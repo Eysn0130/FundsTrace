@@ -24,7 +24,7 @@ import zipfile
 import pytest
 
 from app import case_packages, feedback_import, importer, table_archive, table_import
-from app.services import import_posting_overlap
+from app.services import import_posting_overlap, imports
 from test_archive_profile_upgrade import COLUMNS, transaction
 from test_automatic_table_import import preview
 from test_feedback_import_api import complete
@@ -543,6 +543,48 @@ def test_standalone_fallback_compares_every_stored_fact_and_both_self_identity_f
         assert gap["unresolved_records"] > 0 and gap["financial_interpretation_complete"] is False
     assert source_snapshot(database, cid, first["import_id"]) == frozen
     assert receipt(client, cid, first["import_id"]) == initial["result"]
+
+
+@pytest.mark.parametrize("stored", ["SYN-CHANGED1", "SYN-CHANGED", ""])
+def test_a_new_archive_of_an_original_whose_stored_number_was_altered_waits(client, database, make_case, stored):
+    cid = make_case("Synthetic altered number, current reading")
+    payload = csv_bytes([transaction("SYN-FULL-FACTS1", "SYN-FULL-FACTS1", "1.23")])
+    ingest(client, cid, payload, "standalone.csv")
+    database.x("update flows set trade_no=? where case_id=?", [stored, cid])
+    before = case_flows(database, cid)
+    view, second = ingest(client, cid, archive_bytes([("bank/full-facts.csv", payload)]), "archive.zip")
+    [record] = source_records(client, cid, view["import_id"])
+    assert view["table_summary"]["profile"] == table_archive.PROFILE and case_flows(database, cid) == before
+    assert (second["result"]["ok"], record["disposition"], record["reason_code"]) == (0, "unresolved", "conflicting_field")
+
+
+@pytest.mark.parametrize("profile", [table_archive.REFERENCE_PROFILE, table_archive.CANCELLATION_PROFILE,
+                                     table_archive.HEADER_PROFILE])
+def test_a_session_of_a_frozen_archive_reader_waits_under_the_current_one(client, database, make_case, monkeypatch, profile):
+    from test_archive_profile_upgrade import frozen_preview
+
+    cid = make_case("Synthetic altered number, session of an old reader")
+    payload = csv_bytes([transaction("SYN-FULL-FACTS1", "SYN-FULL-FACTS1", "1.23")])
+    ingest(client, cid, payload, "standalone.csv")
+    database.x("update flows set trade_no='SYN-CHANGED1' where case_id=?", [cid])
+    before = case_flows(database, cid)
+    view = frozen_preview(client, cid, archive_bytes([("bank/full-facts.csv", payload)]), monkeypatch, profile)
+    # A session that old carries none of the later keys.
+    where = "where import_id=?", [view["import_id"]]
+    request = json.loads(database.q_raw("select request_json from import_sessions " + where[0], where[1])[0]["request_json"])
+    for key in (imports.SOURCE_CURRENCY_INTERPRETATION_KEY, import_posting_overlap.POSTING_IDENTITY_KEY, imports.READINGS_KEY):
+        request.pop(key, None)
+    database.x("update import_sessions set request_json=? " + where[0], [json.dumps(request), *where[1]])
+    base = f"/api/v1/cases/{cid}/imports/{view['import_id']}"
+    refused = client.post(base + "/commit", json={"mode": view["mode"], "mapping": view["mapping"], "mark_accounts": []})
+    assert (refused.status_code, refused.json()["error"]["code"]) == (409, "preview_changed"), refused.text
+    again = client.post(base + "/preview", json={"mode": view["mode"], "mapping": view["mapping"]})
+    assert again.status_code == 200, again.text
+    assert again.json()["table_summary"]["profile"] == table_archive.PROFILE
+    second = complete(client, cid, again.json())
+    [record] = source_records(client, cid, view["import_id"])
+    assert case_flows(database, cid) == before
+    assert (second["result"]["ok"], record["disposition"], record["reason_code"]) == (0, "unresolved", "conflicting_field")
 
 
 def test_exact_archive_identity_reserves_its_old_flow_before_earlier_fallback_candidate(
