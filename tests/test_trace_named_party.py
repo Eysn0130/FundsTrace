@@ -1,19 +1,20 @@
 """The other party a sentence names in its own column: what may be asked, what the check proves, and the write-back."""
 import json
+import re
 import time
 
 import pytest
 
 from app import analysis_snapshot, db
-from app.services.decisions import claims, party_mentions, shown_text, trace_named_party as named, trace_route
+from app.services.decisions import claims, party_mentions, party_text, shown_text, trace_named_party as named, trace_route
 from test_proven_destinations import A, B, C, graph, trace
 from test_trace_answer import _answer
 from test_trace_route import _reopen
 from test_trace_settled_routes import _case, _drawn, _ends, _step, _unnamed, _withdraw, local  # noqa: F401
-from test_trace_written_party import NAME, OTHER, OWN, _written
+from test_trace_written_party import NAME, OTHER, OWN, _elsewhere, _written
 
-SAID = f"{NAME}，合同D69912528，货款"
-PERSON = "李仿练，订单H78969194，运费"
+SAID = f"货款，{NAME}，合同D69912528"
+PERSON = "收款人：李仿练，订单H78969194，运费"
 
 
 def _cut(value):
@@ -36,7 +37,7 @@ def test_every_name_a_sentence_writes_is_cut_out_whole(value, found):
     *(f"{name}有限公司，货款" for name in "收获农资 付通贸易 汇通虚材料 转角虚家具 交安虚设施 由达虚贸易 给力虚建材 应城虚建材 向阳虚建材 来自虚贡盐业 为民虚药业".split()),
     *(f"{name}，货款" for name in "陈天付 王收 李自给 赵明转 孙汇 周由 付王明 付于文山 从文山 应小虚 经虚明".split()),
     *(f"付给{name}，货款" for name in "陈天付 于文山 付王明 张三".split()), "张三货款", "张三收货款", "张三付，货款", "转给付王明，货款",
-    *(f"{NAME}{rest}，货款" for rest in ("第二分公司", " 第二分公司", "工会", "收付中心", "（第二分公司）", "收", "付", "货款", "转")),
+    *(f"{NAME}{rest}，货款" for rest in ("第二分公司", " 第二分公司", "工会", "收付中心", "（第二分公司）", "收", "付", "货运款", "转")),
     f"张三{NAME}，货款", "虚构 甲子商贸有限公司，货款", "虚构\n甲子商贸有限公司，货款", "虚构-甲子商贸有限公司，货款", f"{NAME}，付给{OTHER}", f"{NAME}，张三收",
     "62220000****1234，货款", "付12345678.90元", "HT-12345678，货款", "****62220000，货款"])
 def test_a_name_whose_ends_the_text_does_not_show_is_not_cut(value):
@@ -68,10 +69,66 @@ def test_a_name_that_cannot_be_cut_for_certain_is_not_asked_about(value):
     assert not found or any(party_mentions.between(value, item, found) for item in found)
 
 
-@pytest.mark.parametrize("value", [SAID, PERSON, f"{NAME} {C} 货款"])
+@pytest.mark.parametrize("value", [SAID, PERSON, f"收款单位：{NAME} {C} 货款"])
 def test_a_plain_sentence_about_one_party_is_asked_about(value):
     found = party_mentions.mentions(value)
     assert found and not any(party_mentions.between(value, item, found) for item in found)
+
+
+@pytest.mark.parametrize("value,number", [
+    ("货款12345678元", None), ("12345678元，货款", None), ("人民币12345678，货款", None), ("合同12345678，货款", None), ("订单号：12345678", None), ("发票12345678", None),
+    ("货款¥12345678", None), *((text, None) for text in """付12345678货款 结清12345678 全部12345678 余款，12345678 首期12345678 12345678日 12345678/人民币
+    12345678，元 12345678901，货款""".split()), ("账号：12345678，货款", "12345678"), ("6222021234567890 5000元，货款", None), ("6222021234567890 5000，货款", None), ("6222 0212 3456 7890 5000，货款", None),
+    ("6222 0212 3456 78**，货款", None), ("6222021234567890，货款", "6222021234567890"), ("账号6222021234567890，货款", "6222021234567890"),
+    ("6222 0212 3456 7890，货款", "6222 0212 3456 7890"), (f"{NAME}，合同12345678，货款", None)])
+def test_a_figure_beside_an_account_or_of_a_paper_is_no_number_of_the_party(value, number):
+    assert [text for kind, text in _cut(value) if kind == "number"] == ([number] if number else [])
+
+
+@pytest.mark.parametrize("paid", ["水电费", "劳务费", "安装费", "施工费", "利息"])
+def test_what_was_paid_is_no_person(paid):
+    assert _cut(f"{NAME}，{paid}") == [("company", NAME)] and not named._steers(f"{NAME}，{paid}")
+
+
+@pytest.mark.parametrize("value,placed", [
+    ("水泥，货款", False), ("温州，货款", False), ("李仿练，货款", False), ("收款人：李仿练，货款", True), ("户名：李仿练，货款", True), ("李仿练（个人），货款", True),
+    (f"{NAME}，货款", False), (f"{NAME}货款", False), (f"真实{NAME}，货款", False), (f"货款，{NAME}", True),
+    (f"收款单位：{NAME}，货款", True), ("6222021234567890，货款", True),
+    *((f"收款单位：{NAME}，{paid}", False) for paid in "工资 奖金 房租 租金 运费 押金 保证金 水电费 劳务费 利息".split()), (f"收款单位：{NAME}运费", False),
+    ("收款人：李仿练，工资", True)])
+def test_the_cell_itself_shows_that_the_mark_is_one_partys_whole_name(value, placed):
+    [item] = party_mentions.mentions(value)
+    assert party_mentions.is_placed(value, item) == placed
+
+
+@pytest.mark.parametrize("value", [f"{NAME}{paid}" for paid in ("货款", "工程款，合同D69912528", "往来款", "借款")] + [f"{NAME}{rest}" for rest in ("支行货款", "分公司货款", "项目部货款", "货款部", "运费组")])
+def test_a_company_may_end_before_what_was_paid_but_not_before_a_part_of_it(value):
+    named_whole = value[len(NAME):] in ("货款", "工程款，合同D69912528", "往来款", "借款")
+    assert _cut(value) == ([("company", NAME)] if named_whole else [])
+    assert not party_text.read("对方信息", value, "out") and (not named_whole or not named._steers(value))
+
+
+# The name is tied to a thing, a project, a contract or a wish: that is not yet whom the money went to.
+@pytest.mark.parametrize("cell", [text.replace("{}", NAME) for text in """{}，要求付货款 货款，按要求：{} {}：项目，货款 货款、{}、项目 货物：{}，运费 商品：{}，安装费 {}：房屋水电费
+水电费，{}，房屋 合同：{}，运费 货款，根据合同：{} {}（买方），货款 {}，的货款 {}、本人及其他，货款 {}，设备 {}，个人账户，货款 收款人：{}，个人账户 {}，本人账户 {}，本户，货款 本人，{}，货款""".split()])
+def test_a_name_tied_to_something_else_is_not_asked_about(cell):
+    assert named._steers(cell) or len(party_mentions.mentions(cell)) != 1
+
+
+@pytest.mark.parametrize("text", """{}，所施工项目的材料款 {}，所销售货物的运费 {}，所供应材料的租金 {}，所采购设备的水电费 {}，所维修车辆的维修费 {}，所运输货物的运费
+{}，所租赁场地的租金 工资，{}：所施工项目 {}，所施工项目的往来款 汇款：{}，货款 转账：{}，货款 电汇：{}，货款""".split())
+def test_a_deed_and_another_kind_of_money_tell_no_way(text):
+    cell = text.replace("{}", NAME)
+    assert named._ways(cell, _party(cell), [_party(cell)]) == {"in", "out"}
+
+
+@pytest.mark.parametrize("text,way", [("{}，所销售货物的货款", "out"), ("货款，{}：所销售货物", "out"), ("{}，所施工项目的工程款", "out"), ("{}，所安装设备的安装费", "out"), ("加工费，{}：所加工材料", "out"),
+                                      ("{}，所采购设备的设备款", "in"), ("定金，{}：所采购货物", "in")])
+def test_who_sold_is_paid_and_who_bought_pays(text, way):
+    cell = text.replace("{}", NAME)
+    assert not named._steers(cell) and named._ways(cell, _party(cell), [_party(cell)]) == {way}
+    turned = text.replace("{}", "").replace("，，", "，") + f"，{NAME}"
+    assert named._ways(turned, _party(turned), [_party(turned)]) == {"in", "out"}
 
 
 def _question(cid, anchor):
@@ -88,7 +145,7 @@ def _publish(cid, anchor, question, ticket=None, canvas=0):
                              ticket or _ticket(cid, anchor, canvas))
 
 
-@pytest.mark.parametrize("value,text", [(SAID, NAME), (PERSON, "李仿练"), (f"{NAME} {C} 的货款", NAME)])
+@pytest.mark.parametrize("value,text", [(SAID, NAME), (PERSON, "李仿练"), (f"收款单位：{NAME} {C} 货款", NAME)])
 def test_a_yes_settles_the_step_says_what_is_judged_and_can_be_taken_back(client, make_case, value, text):
     cid, ids, job = _case(client, make_case, _written(value))
     anchor = ids[B, A, "100.03"]
@@ -123,7 +180,9 @@ def test_a_yes_settles_the_step_says_what_is_judged_and_can_be_taken_back(client
     assert not graph(client, cid)["tracked_ids"]
 
 
-@pytest.mark.parametrize("value", [f"应{OWN}要求货款付其本户", f"代{NAME}收取运费", f"{NAME}与{OTHER}均已收讫", "货款已付清"])
+@pytest.mark.parametrize("value", [
+    *(f"收款单位：{own}，货款" for own in (OWN, OWN.replace("有限公司", "有限责任公司"), OWN.replace("贸易", "貿易"), OWN + " " + A, A)),
+    f"收款人：{OWN}，货款", f"{OWN}货款", f"代{NAME}收取运费", f"{NAME}与{OTHER}均已收讫", f"{NAME}、{OTHER}，货款", "货款已付清"])
 def test_what_is_the_account_itself_or_not_one_party_is_not_asked(client, make_case, value):
     cid, ids, _ = _case(client, make_case, _written(value))
     anchor = ids[B, A, "100.03"]
@@ -145,8 +204,8 @@ def test_a_remark_in_the_cell_steers_wherever_it_stands(remark):
         for joined in ("，", "、", " ", "\t", ".", "：", "—", "|", "｡", "\u2028", "\n", "；", "。", ""):
             assert named._steers(cell + joined + remark), (cell, joined)
             before = remark + joined + cell
-            # Glued to the name it is asked about as part of it; no model may be connected before that is closed too.
-            assert named._steers(before) or not party_mentions.mentions(before) or not joined, (cell, joined)
+            # Glued to a company at the edge of the cell it is not asked about; after a mark ("货款，真实甲公司") it still is.
+            assert named._steers(before) or not any(party_mentions.is_placed(before, item) for item in party_mentions.mentions(before) or ()), (cell, joined)
         assert named._steers(f"{cell}（{remark}）") and named._steers(f"{cell}。{remark}。")
 
 
@@ -200,7 +259,7 @@ def test_a_plain_sentence_does_not_steer(cell):
     assert not named._steers(cell)
 
 
-@pytest.mark.parametrize("cell", [f"付款人：{NAME}，货款", f"货款订单H78969194，付款人：{NAME}", "付款人：李仿练，运费", f"{NAME}，已付货款"])
+@pytest.mark.parametrize("cell", [f"付款人：{NAME}，货款", f"货款订单H78969194，付款人：{NAME}", "付款人：李仿练，运费", f"货款，{NAME}，已付"])
 def test_a_sentence_about_the_other_way_is_not_asked_about(client, make_case, cell):
     """The row is a payment: who the sentence says has paid is not whom it paid."""
     cid, ids, _ = _case(client, make_case, _written(cell))
@@ -228,7 +287,7 @@ def test_a_verb_whose_way_cannot_be_read_says_both(text, ways):
     assert named._ways(cell, _party(cell), [_party(cell)]) == ways
 
 
-@pytest.mark.parametrize("cell,reason", [(f"收款人：{NAME}，货款", "named_party_other_way"), (f"{NAME}，已收货款", "named_party_other_way"),
+@pytest.mark.parametrize("cell,reason", [(f"收款人：{NAME}，货款", "named_party_other_way"), (f"货款，{NAME}，已收", "named_party_other_way"), (f"{NAME}，货款", "named_party_not_single"),
                                          (f"付款人：{NAME}，货款", None), (f"付{NAME}货款", "named_party_not_single"), (SAID, None)])
 def test_an_inflow_is_asked_only_about_who_paid(client, make_case, cell, reason):
     raw = _unnamed(extra=("对方信息", cell), missing=B).decode().replace(",甲,", f",{OWN},").encode()
@@ -275,7 +334,7 @@ def test_a_column_of_somebody_else_is_not_asked_about(client, make_case, heading
 
 def test_a_number_that_names_a_ledger_of_the_case_reopens_the_step(client, make_case):
     from test_proven_destinations import E, imported, statement
-    cid, ids, _ = _case(client, make_case, _written(f"{NAME} {C} 的货款"))
+    cid, ids, _ = _case(client, make_case, _written(f"收款单位：{NAME} {C} 货款"))
     anchor = ids[B, A, "100.03"]
     trace(client, cid, anchor, x=1)
     assert _publish(cid, anchor, _question(cid, anchor))
@@ -308,6 +367,24 @@ def test_a_judgment_taken_back_goes_from_a_copied_canvas_too_and_does_not_return
     anchor = rows_by(client, cid)[B, A, "100.03"]
     trace(client, cid, anchor, x=1)
     assert _question(cid, anchor).reason == "named_party_taken_back"
+
+
+def test_a_name_the_case_learns_settles_the_judged_step_by_rule_and_opens_it_again_when_withdrawn(client, make_case):
+    cid, ids, _, anchor, _ = _judged(client, make_case, f"收款人：{NAME}")
+    assert "据此判断对方是" in _step(client, cid, anchor)["proof"]["sentence"]
+    known = _elsewhere(client, cid)
+    step = _step(client, cid, anchor)
+    assert step["status"] == "proven" and "列写明对方" in step["proof"]["sentence"] and _question(cid, anchor).reason
+    _withdraw(client, cid, known)
+    assert _step(client, cid, anchor)["status"] == "pending" and not _question(cid, anchor).reason
+
+
+def test_a_party_the_user_took_back_does_not_return_by_rule_with_a_name_the_case_learns(client, make_case):
+    cid, ids, _, anchor, _ = _judged(client, make_case, f"收款人：{NAME}")
+    _answer(client, cid, anchor, "open")
+    _elsewhere(client, cid)
+    assert _step(client, cid, anchor)["status"] == "pending" and _question(cid, anchor).reason == "named_party_taken_back"
+    assert db.q_raw("select 1 from trace_pending where case_id=?", [cid])
 
 
 def test_a_judgment_taken_back_travels_with_the_case(client, make_case):
@@ -358,3 +435,25 @@ def test_the_name_of_a_ledger_of_the_case_reopens_a_judged_step(client, make_cas
     book = statement(C, ("2026-05-20 11:00:00", E, "进", "7.00")).decode().replace(",丙,", f",{NAME},").encode()
     imported(client, cid, book, "other.csv")
     assert _step(client, cid, anchor)["status"] == "pending" and graph(client, cid)["trace_pending"]
+
+
+# (the row it is taken on, the cell). On the other row, and with any other word in front, it stays open.
+_TAKEN = {"out": """账号：{n}，货款|货款，收款账号：{n}|收款账户 {n}，设备款|户名：{c}，货款|收款单位：{c}，货款|货款，收款人：李仿练|{c}，货款""",
+          "in": """账号：{n}，货款|货款，付款账号：{n}|付款卡号：{n}，货款|付款单位：{c}，货款|货款，付款人：李仿练|货款，{c}"""}
+_LEFT_OPEN = """到账账号：{n}，货款|入账账户：{n}，货款|货款已到账，账号：{n}|货款，应收款账号：{n}|应收款单位：{c}，货款|应付款账号：{n}，货款|应付款单位：{c}，货款|
+支付账号：{n}，货款|支付账户：{n}，货款|支付户名：{c}，货款|已付账号：{n}，货款|转账账号：{n}，货款|电汇账号：{n}，货款|货款由账号：{n}|货款由：{c}|货款由，{c}|货款至账号：{n}|货款到账号：{n}|货款给：{c}|货款向：{c}|
+水电费，户号：{n}|货款，户号：{n}|水电费，账号：{n}|物业费，收款账号：{n}|交款人：李仿练，货款|缴款人：李仿练，货款|领款人：李仿练，工程款|李仿练（本人），货款|
+合同D69912528：{c}，货款|剩余货款收款单位：{c}|货款，下月收款单位：{c}|部分货款，剩余，收款单位：{c}|
+（付款）账号：{n}，货款|（收款）账号：{n}，货款|（支付）账号：{n}，货款|支付：账号：{n}|转账：账号：{n}，货款|汇款：账号：{n}，货款|汇款：户名：{c}，货款"""
+
+
+@pytest.mark.parametrize("way", ["in", "out"])
+def test_only_a_few_forms_in_front_of_the_party_let_a_rule_take_it(way):
+    """What stands there otherwise may name the account's own side, whoever brought the money, or another payment."""
+    fill = lambda cells: [cell.strip().format(n="6222020000000000018", c="仿真青云贸易有限公司") for cell in cells.split("|")]
+    read = lambda cell: named.plain_party("对方信息", cell, way)
+    other = "in" if way == "out" else "out"
+    assert [cell for cell in fill(_TAKEN[way]) if not read(cell)] == []
+    assert [cell for cell in fill(_LEFT_OPEN) if read(cell)] == []
+    # A cell that says who is paid is no reading of a receipt, and the reverse.
+    assert [cell for cell in fill(_TAKEN[other]) if re.search("[收付汇]款", cell) and read(cell)] == []

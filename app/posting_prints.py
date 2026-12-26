@@ -409,6 +409,11 @@ def digested(summary):
     return DIGESTED + "；" + "；".join(sorted(hashlib.sha256(part.encode()).hexdigest()[:16] for part in parts))
 
 
+def numberless(row):
+    """``row`` as ``agree`` reads it, without its number."""
+    return {**row, "number": (), "digits": ()}
+
+
 def agree(one, other):
     """Whether nothing that both rows write differs: "posting" when they share a transaction number and the balance
     after the posting, "number" or "balance" when they share one of them, "blank" when only cells that one of them leaves blank tell them apart,

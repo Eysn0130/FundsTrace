@@ -255,7 +255,7 @@ def test_a_row_listed_again_between_payments_of_one_amount_counts_once(client, m
 def test_rows_of_one_batch_count_as_often_as_the_balances_of_the_moment_need(client, make_case, form, turned, moment, count, total):
     """Postings from 1,000 on within one written time, two rows of them under one number with the balance after the
     batch: what the other rows of the moment leave tells whether the account paid once or twice. Two rows of one table
-    under one number that both count are asked all the same (``same-side-pending-v13``)."""
+    under one number that both count are asked all the same (``same-side-pending-v15``)."""
     from datetime import datetime
     template = dict(zip(HEAD, ledger(1)[0]))
     rows = [[{**template, "交易时间": f"{datetime(2025, 1, day, 10, 0, 5):{form}}", "收付标志": side, "交易金额": amount,

@@ -7,6 +7,9 @@ unreadable in an archive), never with every row of the key: on 5ba4378a a
 20,003-row synthetic table took minutes to preview (quadratic pair scans), so
 the installed import-recovery smoke timed out. Synthetic data only.
 """
+import ast
+import inspect
+import symtable
 import time
 
 from app import importer
@@ -85,3 +88,25 @@ def test_the_repeated_rows_are_still_written_once(client, make_case):
     stats = client.get(f"/api/v1/cases/{case_id}/stats").json()
     assert stats["flows"] == 2000
     assert stats["amount_totals"] == [{"currency": "CNY", "amount": "124000.00"}]
+
+
+def test_no_loop_takes_a_name_that_a_function_inside_reads():
+    """``held_rows`` shares names with the functions inside it. A loop or a walrus that binds one of them again gives
+    these functions another value from then on: an import failed, or stored numbers read as unknown."""
+    source = inspect.getsource(overlap)
+    [table] = [found for found in symtable.symtable(source, "overlap", "exec").get_children() if found.get_name() == "held_rows"]
+    [function] = [node for node in ast.parse(source).body if getattr(node, "name", "") == "held_rows"]
+    comprehensions = {"listcomp", "setcomp", "dictcomp", "genexpr"}
+    read = {name for inner in table.get_children() if inner.get_name() not in comprehensions for name in inner.get_frees()}
+    shared = {name.id for statement in function.body if isinstance(statement, ast.Assign) for target in statement.targets
+              for name in ast.walk(target) if isinstance(name, ast.Name)} | {
+        statement.name for statement in function.body if isinstance(statement, ast.FunctionDef)}
+
+    def taken(node):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.Lambda)):
+                continue
+            if isinstance(child, (ast.For, ast.NamedExpr)):
+                yield from (name.id for name in ast.walk(child.target) if isinstance(name, ast.Name) and isinstance(name.ctx, ast.Store))
+            yield from taken(child)
+    assert not read & shared & set(taken(function))

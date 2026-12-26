@@ -6,26 +6,96 @@ again as it was, every other choice of its import unchanged, and replaces that r
 (``imports.REREAD_REPLACES_KEY``), so that canvases, verdicts and the row's place in its original follow. The
 row's journal then holds the answer (``table_amount_sign.ANSWER``) in place of the question, and a new answer
 or none replaces it the same way. The answer goes before what the user said of a flag of the whole column.
-A row whose original settles its direction takes no answer, and one the original comes to settle, as under a later reading, goes by the original.
+A row whose original settles its direction takes no answer, but for a minus read as the spelling of a repayment
+(``table_amount_sign.REPAID_CONVENTION``) and a flag the balances beside it contradict (``table_amount_sign.doubted_flag``), which count and may be overruled; and one the original comes to settle, as under a later reading, goes by the original.
+An answer is about the payment, not about one print of it: every row of the import that is one posting with the
+answered one takes it too, and gives it back with it, so that the copies always read alike and stay one posting.
 """
 import json
 import threading
 
 from app import counterparty, db, source_ledger, table_amount_sign
 
-from . import import_column_decision, imports, upgrade_reread
+from . import import_column_decision, import_posting_overlap, imports, upgrade_reread
 from .cases import ServiceError
 
 
-def _answerable(case_id, source_id, places):
-    """{(member, source row): its answer or None} of the rows among ``places`` that take one."""
+def _answerable(case_id, source_id, places, copies=()):
+    """{(member, source row): its answer or None} of the rows among ``places`` that take one. ``copies``: those that are
+    there as copies of another; each takes what it would take on its own."""
     found = {}
     for row in db.q_raw("""select member_path,source_row,disposition,details_json from import_records
             where case_id=? and source_id=? and source_row in (select unnest(?::bigint[]))""",
                         [case_id, source_id, sorted({row for _, row in places})]):
-        if (choice := table_amount_sign.choice(row["disposition"], json.loads(row["details_json"]))) is not None:
-            found[row["member_path"], int(row["source_row"])] = choice["direction"] if choice["answered"] else None
+        place = row["member_path"], int(row["source_row"])
+        details = json.loads(row["details_json"])
+        # A copy, and an answered row that joined a print before it, stand as the payment they are.
+        standing = "imported" if row["disposition"] == "duplicate" and (
+            place in copies or _for_its_table(details) or table_amount_sign.answered(details.get(table_amount_sign.ANSWER))) else row["disposition"]
+        if (choice := table_amount_sign.choice(standing, details)) is not None:
+            found[place] = choice["direction"] if choice["answered"] else None
     return {place: way for place, way in found.items() if place in places}
+
+
+def _for_its_table(details):
+    """Whether a row asks for all of its table that no balance reaches: there is no other row to ask, a copy or not."""
+    question = details.get(table_amount_sign.QUESTION)
+    return table_amount_sign.valid_question(question) and str(json.loads(question)["reason"]).startswith(table_amount_sign.UNREACHED_REASON)
+
+
+def _marked(case_id, source_id, places):
+    """{place: the direction it counts in} of the rows among ``places`` that count and ask, as the balances beside them
+    contradict their flag."""
+    found = {}
+    for row in db.q_raw("""select r.member_path,r.source_row,r.disposition,r.details_json,
+                case when f.self_account=f.payer_account then 'out' when f.self_account=f.payee_account then 'in' end way
+            from import_records r join flow_sources l on l.case_id=r.case_id and l.source_id=r.source_id and l.source_row=r.record_no
+            join flows f on f.case_id=l.case_id and f.id=l.flow_id and f.payer_account is distinct from f.payee_account
+            where r.case_id=? and r.source_id=? and r.source_row in (select unnest(?::bigint[]))""",
+                        [case_id, source_id, sorted({row for _, row in places})]):
+        place = row["member_path"], int(row["source_row"])
+        details = json.loads(row["details_json"])
+        if place in places and table_amount_sign.doubted_flag("imported" if _for_its_table(details) else row["disposition"], details):
+            found[place] = row["way"]
+    return found
+
+
+def _asking(case_id, source_id, places):
+    """The rows among ``places`` that ask of themselves whether the balances beside them are right, counted or folded."""
+    return {place for row in db.q_raw("""select member_path,source_row,details_json from import_records
+            where case_id=? and source_id=? and source_row in (select unnest(?::bigint[]))""",
+                                      [case_id, source_id, sorted({row for _, row in places})])
+            if (place := (row["member_path"], int(row["source_row"]))) in places
+            and table_amount_sign.doubted_flag("imported", json.loads(row["details_json"]))} if places else set()
+
+
+def _shared(case_id, source_id, places):
+    """The name of another import that holds one of these rows as well, whose copy would count on its own once this one
+    moves otherwise, or None."""
+    for row in db.q_raw("""select r.member_path,r.source_row,s.filename from import_records r
+            join flow_sources l on l.case_id=r.case_id and l.source_id=r.source_id and l.source_row=r.record_no
+            join flow_sources other on other.case_id=l.case_id and other.flow_id=l.flow_id and other.source_id<>l.source_id
+            join import_source_operations o on o.case_id=other.case_id and o.source_id=other.source_id and o.active
+            join import_sources s on s.case_id=other.case_id and s.source_id=other.source_id
+            where r.case_id=? and r.source_id=? and r.source_row in (select unnest(?::bigint[])) order by s.filename""",
+                        [case_id, source_id, sorted({row for _, row in places})]):
+        if (row["member_path"], int(row["source_row"])) in places:
+            return row["filename"]
+    return None
+
+
+def _copies(case_id, source_id, places):
+    """{place: the other rows of this import that are one posting with it}: what its answer is about as well."""
+    found = {}
+    for row in db.q_raw("""select r.member_path,r.source_row,s.member_path other_path,s.source_row other_row from import_records r
+            join flow_sources l on l.case_id=r.case_id and l.source_id=r.source_id and l.source_row=r.record_no
+            join flow_sources k on k.case_id=l.case_id and k.source_id=l.source_id and k.flow_id=l.flow_id and k.source_row<>l.source_row
+            join import_records s on s.case_id=k.case_id and s.source_id=k.source_id and s.record_no=k.source_row
+            where r.case_id=? and r.source_id=? and r.source_row in (select unnest(?::bigint[])) order by s.record_no""",
+                        [case_id, source_id, sorted({row for _, row in places})]):
+        if (place := (row["member_path"], int(row["source_row"]))) in places:
+            found.setdefault(place, []).append((row["other_path"], int(row["other_row"])))
+    return found
 
 
 def _original(case_id, source_id):
@@ -53,21 +123,45 @@ def answer(case_id, source_id, answers):
         old, _ = _original(case_id, source_id)
     with imports.original_again(old) as new_id, db.transaction():
         old, request = _original(case_id, source_id)
-        before = _answerable(case_id, source_id, given)
-        if len(before) != len(given):
+        copied = _copies(case_id, source_id, given)
+        for place, way in list(given.items()):
+            for copy in copied.get(place, ()):
+                if given.setdefault(copy, way) != way:
+                    raise ServiceError(422, "row_direction_invalid", "同一笔的两行不能指定相反的收付方向")
+        before = _answerable(case_id, source_id, given, {copy for copies in copied.values() for copy in copies})
+        if any((item["member_path"], item["source_row"]) not in before for item in answers):
             raise ServiceError(409, "row_direction_settled", "所选原行的收付方向已由原件认定，或不在这份导入中，请刷新后核对")
+        # A row the balances contradict takes its copies with it: each prints the same flag. To confirm it as it
+        # counts leaves every other print of it right.
+        marked = _marked(case_id, source_id, given)
+        copies = {copy for place in marked for copy in copied.get(place, ())}
+        asking = _asking(case_id, source_id, copies)
+        for place in marked:
+            for copy in copied.get(place, ()):
+                if copy[0] == place[0] or copy in asking:
+                    before.setdefault(copy, None)
+        confirmed = {at for place, way in marked.items() if given[place] == way for at in (place, *copied.get(place, ()))}
+        # A copy whose own print states the direction takes no answer: the payment moves as it says.
+        for place, copies in copied.items():
+            if place not in confirmed and given[place] and place in before and given[place] != before[place] and any(copy not in before for copy in copies):
+                raise ServiceError(409, "row_direction_opposed", imports._errors["row_direction_opposed"])
+        given = {place: way for place, way in given.items() if place in before}
         changed = {place: way for place, way in given.items() if way != before[place]}
         if not changed:
             raise ServiceError(409, "row_direction_unchanged", "所选收付方向与现有记录相同")
+        if shared := _shared(case_id, source_id, {place for place, way in changed.items() if way and place not in confirmed}):
+            raise ServiceError(409, "row_direction_shared", f"“{shared}”里也有这一笔。请先收回那一份里对它的指定，或撤回其中一份导入，再指定收付方向")
         kept = {(item["member_path"], item["source_row"]): item["direction"]
                 for item in request.get(import_column_decision.ROWS, ())}
         kept = {place: way for place, way in {**kept, **changed}.items() if way}
         for key in (imports.UPGRADE_REREAD_KEY, imports._REPLACEMENT_BINDING, imports._RESUMED_AFTER_RESTART,
-                    imports._RESUMED_UPDATED, import_column_decision.ROWS):
+                    imports._RESUMED_UPDATED, import_column_decision.ROWS, import_posting_overlap.HOLD,
+                    import_posting_overlap.HOLD_REASONS, import_posting_overlap.BALANCED_HERE):  # what waits is worked out again
             request.pop(key, None)
         if kept:
             request[import_column_decision.ROWS] = [
-                {"member_path": path, "source_row": row, "direction": way} for (path, row), way in sorted(kept.items())]
+                {"member_path": path, "source_row": row, "direction": way}
+                for (path, row), way in sorted(kept.items())]
         now = imports._now()
         # The first reading of the original: one that no answer replaced yet.
         request[import_column_decision.FIRST_READING] = (request.get(import_column_decision.FIRST_READING, source_id)
@@ -85,6 +179,16 @@ def answer(case_id, source_id, answers):
         db.x("delete from import_upload_staging where import_id=?", [new_id])
     threading.Thread(target=imports._run, args=(new_id,), daemon=True, name=f"import-{new_id[:8]}").start()
     return {"import_id": new_id, "started": True, "case_id": str(case_id)}
+
+
+def require_counted(case_id, source_id, request):
+    """Inside the write: a row just given a direction counts, or nothing is written."""
+    given = {(path, row) for path, row, way in request.get(import_column_decision.ANSWERING, ()) if way}
+    for row in db.q_raw("""select member_path,source_row,disposition from import_records
+            where case_id=? and source_id=? and source_row in (select unnest(?::bigint[]))""",
+                        [case_id, source_id, sorted({row for _, row in given})]) if given else ():
+        if (row["member_path"], int(row["source_row"])) in given and row["disposition"] not in ("imported", "duplicate"):
+            raise ServiceError(409, "row_direction_unread", imports._errors["row_direction_unread"])
 
 
 def draw(case_id, source_id, request):
