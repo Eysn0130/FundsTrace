@@ -279,19 +279,15 @@ def test_v4_cross_container_history_checks_self_identity_in_addition_to_money_fa
     before, frozen = case_flows(database, cid), source_snapshot(database, cid, standalone["import_id"])
     content = archive_bytes([("bank/self.csv", payload)], nested=True)
     current = preview(client, cid, content, "current.zip")
-    # The owner's name is not the account: the one physical row under one own account is the registered flow again. The
-    # own account itself in conflict leaves the row waiting. Neither adds a second 1.23.
-    named = field == "self_name"
-    assert (current["table_summary"]["accepted"], current["table_summary"]["unresolved"]) == (int(named), int(not named))
+    # One physical row adds no second 1.23. Another own account, or another holder on an own account that is no complete
+    # number (`two_holders`, docs/money-contract.md), leaves it waiting.
+    assert (current["table_summary"]["accepted"], current["table_summary"]["unresolved"]) == (0, 1)
     job = commit_view(client, cid, current)
-    assert (job["result"]["ok"], job["result"]["rows_dup"]) == (0, int(named))
+    assert (job["result"]["ok"], job["result"]["rows_dup"]) == (0, 0)
     assert case_flows(database, cid) == before
     assert source_snapshot(database, cid, standalone["import_id"]) == frozen
-    if named:
-        assert source_records(client, cid, current["import_id"])[0]["flow_id"] == str(before[0]["id"])
-    else:
-        assert_history_conflicts(source_records(client, cid, current["import_id"]), [0])
-        assert_incomplete(client, cid)
+    assert_history_conflicts(source_records(client, cid, current["import_id"]), [0])
+    assert_incomplete(client, cid)
 
 
 def test_v4_history_without_own_flow_blocks_third_interpretation_but_allows_identical_old_facts(

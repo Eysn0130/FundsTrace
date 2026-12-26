@@ -1,33 +1,188 @@
-"""An import joins as written and may not spill: no query for a few rows holds a whole table of the case."""
+"""An import joins as written and may not spill: its queries read the journal through, and do not hold it.
+
+DuckDB keeps the right side of a join in memory. The journal (``import_records``) carries about 2 KB of
+details for each record, 3 GB for 1.5 million: on the right side of a join, before anything narrows it,
+it exceeds every budget however few records are asked for. Tested here: some reads of a few records in a
+small budget, and the plan of every statement the imports below run over the journal."""
+import json
+import re
+import sys
+import time
+
 import duckdb
 import pytest
 
-RECORDS, DETAIL = 24_000, 4_096  # 94 MiB of details, incompressible
+RECORDS, DETAIL = 24_000, 4_096  # 94 MiB of details
 
 
 @pytest.fixture
-def wide_case(database, make_case):
+def wide_case(request, database, make_case):
+    disposition = "duplicate" if "reprint" in request.node.name else "imported"
     case = make_case("SYN-wide-journal")
     with database.transaction() as c:
         c.execute("""insert into import_sources(source_id,case_id,filename,sha256,size_bytes,mode,mapping_json,sheet,parser_version)
             values ('SYN-wide',?,'SYN-wide.csv','SYN',1,'table','{}','','SYN')""", [case])
+        c.execute("insert into import_source_operations(case_id,source_id,active) values (?,'SYN-wide',true)", [case])
+        c.execute("insert into import_members values (?,'SYN-wide','table.csv','table','SYN',1,'utf-8',?)", [case, RECORDS])
         c.execute(f"""insert into import_records
-            select ?,'SYN-wide',i,'table.csv',i+7,'k'||i,'imported','accepted',
-                json_object('sheet','SYN-'||(i%3),'pad',(select string_agg(md5((i*1000+j)::varchar),'') from range({DETAIL // 32}) p(j)))
-            from range(1,{RECORDS + 1}) t(i)""", [case])
+            select ?,'SYN-wide',i,'table.csv',i+7,'k'||i,?,'accepted',
+                json_object('sheet','SYN-'||(i%3),'direction_basis','explicit_direction','event_reference_evidence','',
+                    'table_structure_basis','{{"duplicate_support":{{"also_states":{{"trade_no":"SYN9"}}}}}}',
+                    'pad',(select string_agg(md5((i*1000+j)::varchar),'') from range({DETAIL // 32}) p(j)))
+            from range(1,{RECORDS + 1}) t(i)""", [case, disposition])
         c.execute("insert into flow_sources select ?,'SYN-wide',i,1000000+i,'imported' from range(1,?) t(i)", [case, RECORDS + 1])
+        c.execute("""insert into flows(id,case_id,self_account,payer_account,payee_account,amount,currency,trade_no,trade_time)
+            select 1000000+i,?,'SYN-A','SYN-A','SYN-B',1,'CNY','SYN'||i,timestamp '2024-01-01' from range(1,?) t(i)""", [case, RECORDS + 1])
     database.con().execute("checkpoint")
     return case
 
 
-def test_the_original_rows_of_a_few_records_are_found_in_a_small_budget(database, wide_case):
-    from app import mirror_pairs
+def _ask(name, case, asked):
+    from app import balance_chain, event_resolution, evidence_resolution, mirror_pairs, table_import
+    from app.services import import_posting_overlap, import_reprints
+    if name == "original rows":
+        assert mirror_pairs._pair_sources(case, asked) == {
+            i: {"source_file": "SYN-wide.csv", "source_sheet": f"SYN-{(i - 1_000_000) % 3}", "source_row": i - 1_000_000 + 7} for i in asked}
+    elif name == "declared references":
+        assert event_resolution.declared_references(case, asked) == {}
+    elif name == "off the balance chain":
+        assert balance_chain.off_chain(case, asked) is False
+    elif name == "written ways":
+        assert balance_chain._written_ways(case, sorted(asked)) == (asked, set())
+    elif name == "stated by a reprint":
+        assert import_reprints.also_stated(case, asked) == {i: {"trade_no": {"SYN9"}} for i in asked}
+    elif name == "stated by each row":
+        priors = {i: {"self_account": "SYN-A", "payer_account": "SYN-A", "payee_account": "SYN-B"} for i in asked}
+        assert {i: [place for place, _ in found] for i, found in import_reprints._stating(case, priors, priors, ()).items()} == {
+            i: [("SYN-wide", i - 1_000_000)] for i in asked}
+    elif name == "trial tables":
+        plan = {"profile": table_import.TRIAL_MEMBER_ARCHIVE_PROFILE, "rows": [{}], "members": [{"member_path": "table.csv", "sha256": "SYN-other"}]}
+        assert evidence_resolution.trial_occurrence_links(case, plan) == {}
+    else:
+        assert import_posting_overlap.repeated_numbers(case, {"SYN5", "SYN6"}) == set()
+
+
+@pytest.mark.parametrize("name", ["original rows", "declared references", "off the balance chain", "written ways",
+                                  "stated by a reprint", "stated by each row", "trial tables", "repeated numbers"])
+def test_a_few_records_are_read_in_a_small_budget(database, wide_case, name):
     asked = {1_000_000 + i for i in (*range(1, 40), RECORDS // 2, RECORDS)}
-    expected = {i: {"source_file": "SYN-wide.csv", "source_sheet": f"SYN-{(i - 1_000_000) % 3}", "source_row": i - 1_000_000 + 7}
-                for i in asked}
     database.con().execute("set memory_limit='64MiB'")
     with database.import_transaction(single_thread=True):
-        assert mirror_pairs._pair_sources(wide_case, asked) == expected
+        _ask(name, wide_case, asked)
     # The budget is a real one: the journal, held as the join did the other way round, does not fit.
     with pytest.raises(duckdb.OutOfMemoryException), database.import_transaction(single_thread=True) as c:
         c.execute("create temp table held as select details_json from import_records")
+
+
+def _nodes(plan):
+    yield plan
+    for child in plan.get("children", ()):
+        yield from _nodes(child)
+
+
+def _columns(node):
+    """The columns a scan hands on, through the filters and projections above it; None for anything else.
+    A projection names a column it passes through, or gives its place among the columns below ("#2")."""
+    listed = node.get("extra_info", {}).get("Projections", [])
+    listed = [listed] if isinstance(listed, str) else listed
+    if "SCAN" in node["name"]:
+        return listed
+    if node["name"].strip() not in ("FILTER", "PROJECTION") or (below := _columns(node["children"][0])) is None:
+        return None
+    if node["name"].strip() == "FILTER":
+        return below
+    return [below[int(name[1:])] if re.fullmatch(r"#\d+", name) and int(name[1:]) < len(below) else name for name in listed]
+
+
+def _held_journals(plan):
+    """The filters of each scan that puts the journal's details, as they stand, on the held side of a join."""
+    for node in _nodes(plan):
+        if "JOIN" not in node["name"] or len(node["children"]) != 2 or "details_json" not in (_columns(node["children"][1]) or ()):
+            continue
+        scan = node["children"][1]
+        while "SCAN" not in scan["name"]:
+            scan = scan["children"][0]
+        facts = scan["extra_info"]
+        if "import_records" in str(facts.get("Table", "")):
+            yield str(facts.get("Filters", ""))
+
+
+class _Explained:
+    """The case's connection; each statement an import runs over the journal is explained first, once for each text."""
+
+    def __init__(self, connection, seen, held):
+        self._connection, self._seen, self._held = connection, seen, held
+
+    def __getattr__(self, name):
+        return getattr(self._connection, name)
+
+    def execute(self, sql, *parameters):
+        run = self._connection.execute
+        text, frame = str(sql), sys._getframe(1)
+        while frame and (frame.f_code.co_filename.endswith("db.py") or "/app/" not in frame.f_code.co_filename.replace("\\", "/")):
+            frame = frame.f_back
+        place = frame and f"{frame.f_code.co_name}:{frame.f_lineno}"
+        if (place and text not in self._seen and "import_records" in text and "details_json" in text
+                and re.match(r"\s*(select|with|insert|create|update|delete)\b", text, re.I)
+                and "join_order" in run("select current_setting('disabled_optimizers')").fetchone()[0]):
+            self._seen[text] = place
+            for plan in json.loads(run("explain (format json) " + text, *parameters).fetchall()[-1][1]):
+                # Few rows are cancelled, and a query of one source holds that file alone.
+                self._held += [(place, filters) for filters in _held_journals(plan)
+                               if "(disposition = 'cancelled')" not in filters and "(source_id = '" not in filters]
+        return run(sql, *parameters)
+
+
+def test_the_guard_sees_a_held_journal(database, wide_case):
+    few = "(select * from flow_sources limit 5) f"
+    on = "on r.case_id=f.case_id and r.source_id=f.source_id and r.record_no=f.source_row"
+    with database.import_transaction() as c:
+        def held(tables):
+            return [filters for plan in json.loads(c.execute(
+                f"explain (format json) select f.flow_id,json_extract_string(r.details_json,'$.sheet') from {tables} {on}").fetchall()[-1][1])
+                for filters in _held_journals(plan)]
+        assert held(f"{few} join import_records r")
+        assert held(f"{few} join (select * from import_records where disposition in ('imported','duplicate')) r")
+        assert not held(f"import_records r join {few}")
+
+
+HEADER = "本方账号,本方户名,交易时间,收付标志,交易金额,余额,对方账号,对方户名,交易流水号,摘要,备注"
+PAYER, PAYEE = ("6222000000000000011", "合成甲"), ("6222000000000000022", "合成乙")
+
+
+def _book(own, other, sign, second, *, crossed=False, note="合成"):
+    """40 transfers of two each, 60 seconds apart; ``crossed``: every fourth pair writes the other one's serial."""
+    lines, balance = [HEADER], 10**7
+    for i in range(40):
+        for k in (0, 1):
+            balance += (1 if sign == "进" else -1) * (100 + i)
+            serial = f"SYN{i:05d}{'AB'[k ^ (crossed and i % 4 == 0)]}"
+            lines.append(f"{','.join(own)},2024-{1 + i // 28:02d}-{1 + i % 28:02d} 10:0{k}:{second:02d},{sign},{100 + i}.00,{balance}.00,"
+                         f"{','.join(other)},{serial},货款,{note}")
+    return "\n".join(lines).encode("utf-8-sig")
+
+
+def test_no_query_of_these_imports_holds_the_journal(client, database, make_case, monkeypatch):
+    seen, held, connect = {}, [], database.con
+    case = make_case("SYN-plans")
+
+    def imported(name, data):
+        preview = client.post(f"/api/v1/cases/{case}/imports/preview", files={"file": (name, data)}).json()
+        body = {"mode": preview["mode"], "mapping": preview["mapping"], "mark_accounts": []}
+        if ready := preview.get("ready_evidence") or preview.get("layout_review"):
+            body["ready_revision"] = ready["revision"]
+        place = f"/api/v1/cases/{case}/imports/{preview['import_id']}"
+        assert client.post(place + "/commit", json=body).status_code == 200
+        while (job := client.get(place).json())["stage"] not in {"done", "error"}:
+            time.sleep(.05)
+        assert job["stage"] == "done", job
+
+    # Data frames are looked up by name in the frame that runs the statement: here one further out.
+    connect().execute("set python_scan_all_frames=true")
+    monkeypatch.setattr(database, "con", lambda: _Explained(connect(), seen, held))
+    imported("SYN-payer.csv", _book(PAYER, PAYEE, "出", 0))
+    imported("SYN-payee.csv", _book(PAYEE, PAYER, "进", 3, crossed=True))
+    imported("SYN-payer-again.csv", _book(PAYER, PAYEE, "出", 0, note=""))
+    assert database.q_raw("select count(*) n from mirror_groups where facts_json like '%serial_conflict%'")[0]["n"]
+    assert {place.split(":")[0] for place in seen.values()} >= {"_pair_sources", "_reversals", "declared_references"}
+    assert not held

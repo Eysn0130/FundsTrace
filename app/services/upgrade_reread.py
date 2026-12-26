@@ -316,13 +316,15 @@ from .cases import ServiceError
 #      A written reversal that names a number no row bears takes back the payment directly before it by the clock, of
 #      the same party and with the balance returned exactly, not the one nearest on the page; none without a number where
 #      the balances do not close; a payment to the party it names is asked about where it took back one that names nobody.
+#      posting-identity-v17: one transaction number and one balance of one complete own account are one payment under
+#      two cards with two holder names of one file as well; formerly each row counted without a question.
 REREAD_GENERATION = 77
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {77: "4c4d7ebab5d6e9530ff9aa88dc5430d3"}
+READINGS_PINNED = {77: "8c54bcda4419124e4f9192befcb36034"}
 
 
 def readings_digest():

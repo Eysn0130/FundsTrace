@@ -877,6 +877,14 @@ def _ways(database, case, row_time):
         where f.case_id=? and strftime(f.trade_time,'%H:%M:%S')=? and f.amount=20 and r.disposition in ('imported','duplicate')""", [case, row_time]))
 
 
+def _counted_ways(client, database, case, row_time):
+    """As ``_ways``, of the payments that count once the same payments are judged: a folded row counts nothing."""
+    client.get(f"/api/v1/cases/{case}/stats").raise_for_status()
+    return sorted("in" if row["received"] else "out" for row in database.q_raw("""select f.payee_account=f.self_account received from flows f
+        where f.case_id=? and strftime(f.trade_time,'%H:%M:%S')=? and f.amount=20
+          and not exists (select 1 from same_side_folds s where s.case_id=f.case_id and s.flow_id=f.id and s.kept_id<>f.id)""", [case, row_time]))
+
+
 def _numberless(data):
     lines = [line.split(",") for line in data.decode().split("\n")]
     import test_table_restorations as ledger
@@ -907,8 +915,10 @@ def test_a_shorter_export_of_the_same_rows_never_counts_a_likely_return_both_way
     case = int(make_case("SYN 一份整本一份几行"))
     for file in reversed(files) if short_first else files:
         register(client, case, file)
-    assert _ways(database, case, "09:01:14") == (["out"] if short_first else ["in"])
-    assert database.q_raw("select count(*) n from import_records where case_id=? and reason_code='direction_balanced_elsewhere'", [case])[0]["n"] == 1
+    # Ruling of 2026-12-26: one number, and balances that prove the direction, decide it in either order. Without a number
+    # the direction of the first file stands and the other row waits.
+    assert _counted_ways(client, database, case, "09:01:14") == (["out"] if short_first and not numbers else ["in"])
+    assert len(_waiting(database, case)) == (0 if numbers else 1)
 
 
 def _last_rows(data, count=6):
@@ -940,9 +950,8 @@ def test_a_payment_and_its_return_in_one_second_are_told_apart_by_their_balances
     files, case = [("a.csv", whole), ("b.csv", _last_rows(whole, 5))], int(make_case("SYN 同一秒"))
     for file in reversed(files) if short_first else files:
         register(client, case, file)
-    assert _ways(database, case, "09:00:00") == (["out", "out"] if short_first else ["in", "out"])
-    [(_, _, _, reason)] = _waiting(database, case)
-    assert reason == "direction_balanced_elsewhere"
+    assert _counted_ways(client, database, case, "09:00:00") == (["out", "out"] if short_first and not numbers else ["in", "out"])
+    assert [reason for *_, reason in _waiting(database, case)] == ([] if numbers else ["direction_balanced_elsewhere"])
 
 
 @pytest.mark.parametrize("numbers", [True, False])
@@ -1027,6 +1036,10 @@ def test_a_print_without_balances_never_counts_a_return_both_ways(client, databa
         assert complete(client, case, preview(client, case, pack.getvalue(), "a.zip"), ready=True)["stage"] == "done"
     for file in {"whole first": files, "short first": files[::-1]}.get(shape, ()):
         register(client, case, file)
+    if numbers and shape != "one archive":
+        # Ruling of 2026-12-26: one number, and the balances of one file prove the direction: one payment, either file first.
+        assert _counted_ways(client, database, case, "09:01:14") == ["in"]
+        return
     assert set(_ways(database, case, "09:01:14")) == ({"out"} if shape == "short first" else {"in"})
     assert "direction_balanced_elsewhere" in {reason for *_, reason in _waiting(database, case)}
 
@@ -1064,8 +1077,9 @@ def test_a_re_read_counts_a_payment_of_two_files_once_and_as_its_balances_say(cl
     for _ in range(3):
         monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", upgrade_reread.REREAD_GENERATION + 1)
         assert upgrade_reread.reread_case(case) in ("current", "unchanged")
-        assert _ways(database, case, "09:01:14") == ["in"]
-        assert _waiting(database, case) == [("table.csv", "b.csv", 4, "direction_balanced_elsewhere")]
+        # Ruling of 2026-12-26: one number, and balances that prove the direction, make the two rows one payment.
+        assert _counted_ways(client, database, case, "09:01:14") == ["in"]
+        assert _waiting(database, case) == []
         assert not upgrade_reread._eligible(case)
 
 

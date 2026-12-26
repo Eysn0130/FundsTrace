@@ -21,7 +21,7 @@ const relay = http.createServer(async (req, res) => {
   let raw = '';
   for await (const chunk of req) raw += chunk;
   const body = JSON.parse(raw), title = !body.tools?.length;
-  if (!title) { seen.push(body); if (!steps.length) failure = Error('one step too many'); }
+  if (!title) { seen.push(body); if (!steps.length) failure = Error('one step too many after ' + JSON.stringify(body.messages.slice(-3)).slice(0, 2500)); }
   let next = title ? '标题' : steps.shift() ?? '停';
   if (typeof next === 'function') next = next(body);
   const delta = typeof next === 'string' ? {role:'assistant', content:next}
@@ -105,7 +105,7 @@ try {
   // The books: the conditions come from the model, every record and sum from the program.
   const books = await ask('把全案流水导出成 Excel', [call('make_office_file', {file:'流水.xlsx', sections:[{heading:'流水', case_flows:{}}]}), '已保存 流水.xlsx。']);
   assert.equal(books.results[0].error, false, books.results[0].text);
-  const total = [...readXlsx(open('流水.xlsx'))[0].cells.values()].filter(cell => !cell.text && cell.value).map(cell => Number(cell.value));
+  const total = readXlsx(open('流水.xlsx')).flatMap(one => [...one.cells.values()]).filter(cell => !cell.text && cell.value).map(cell => Number(cell.value));
   for (const sum of sums) assert.ok(total.includes(Number(sum)), `${sum} in ${total}`);
 
   // ---- what the Windows test found, in its own words ----
@@ -126,6 +126,23 @@ try {
   const never = await ask('把付款情况保存为 从未.xlsx', [summary, '好的。', '好的。']);
   assert.match(never.answer, /这次没有生成或改动任何文件/);
   assert.equal(never.answer.match(/没有生成或改动/g).length, 1);
+  // The requests of the second Windows test. The model fills in the wrong side, headings without rows, or a second file.
+  const row = (name, at) => { const cells = readXlsx(open(name))[0].cells; return ['A','B','C','D'].map(one => cells.get(one + at)?.value ?? null); };
+  const whole = lines.reduce((all, line) => all + Number(line[4]), 0), times = lines.reduce((all, line) => all + Number(line[3]), 0);
+  const single = await ask('用 office 技能新建 逐笔付款.xlsx，列出 SYN-A 的每笔付款：时间、收款方、金额，最后一行合计，保存到本案文件夹。', [
+    call('make_office_file', {file:'逐笔付款.xlsx', sections:[{heading:'付款明细', table:{columns:['时间','收款方','金额'], rows:[['合计','','=SUM(C2:C2)']]}}, {heading:'明细', case_flows:{payee:'SYN-A', currency:'CNY'}}]}),
+    call('make_office_file', {file:'逐笔付款明细.xlsx', sections:[{case_flows:{payee:'SYN-A'}}]}),
+    call('make_office_file', {file:'逐笔付款 2.xlsx', sections:[{heading:'付款明细', case_flows:{payer:'SYN-A', currency:'CNY'}}]}), '已保存，合计 999.00。']);
+  assert.deepEqual(single.results.map(one => one.error), [false, true, false], JSON.stringify(single.results));
+  assert.match(single.results[1].text, /用户只要一个文件，已经存好 逐笔付款\.xlsx/);
+  assert.deepEqual(readdirSync(cwd).filter(name => name.startsWith('逐笔付款')), ['逐笔付款.xlsx']);
+  assert.deepEqual(row('逐笔付款.xlsx', 1), ['时间','收款方','金额',null]);
+  assert.deepEqual([row('逐笔付款.xlsx', times + 2)[0], Number(row('逐笔付款.xlsx', times + 2)[2])], ['合计', Number(whole.toFixed(2))]);
+  for (let at = 2; at < times + 2; at++) assert.equal(row('逐笔付款.xlsx', at)[1], 'SYN-B');
+  assert.match(single.answer, /从文件里读回/); assert.ok(single.answer.includes(whole.toFixed(2)) && !/999|反过来/.test(single.answer), single.answer);
+  const turnedRound = await ask('把 SYN-A 的付款按收款方汇总，做成 Excel 表，保存为 收款方汇总.xlsx，最后一行是合计。', [
+    call('make_office_file', {file:'收款方汇总.xlsx', sections:[{heading:'汇总', case_flows:{payee:'SYN-A', currency:'CNY'}}]}), '已保存。']);
+  assert.deepEqual([row('收款方汇总.xlsx', 2).slice(0, 2), row('收款方汇总.xlsx', 3)[0]], [['SYN-A','SYN-B'], '合计'], turnedRound.results[0].text);
   // Two pages are two slides.
   const deck = await ask('把 SYN-A 的付款做成两页 PowerPoint，保存为 付款汇报.pptx', [call('make_office_file', {file:'付款汇报.pptx', title:'付款汇报', sections:[{heading:'第一页', text:'付款概况\n以下为合计。', case_flows:{}}, {heading:'第二页：说明', text:'金额取自本案流水。'}]}), '已保存 付款汇报.pptx。']);
   assert.equal(deck.results[0].error, false, deck.results[0].text);
@@ -156,7 +173,7 @@ try {
     call('bash', {command:'python3 -c "import win32com.client as w; w.Dispatch(\'KWPP.Application\')"', description:'做文件'}), '已保存为 汇报.pptx。', '已保存为 汇报.pptx。']);
   assert.deepEqual(detours.results.slice(1).map(each => each.error), [true, true, true]);
   assert.match(detours.answer, /没有“汇报\.pptx”/);
-  assert.deepEqual(readdirSync(cwd).sort(), ['对账表.xlsx','台账.xlsx',former,'副本.docx','报告.docx','报告.pdf','报告.pptx','流水.xlsx','付款汇总.xlsx','付款明细.xlsx','付款汇报.pptx','合同.pdf',...extra].sort());
+  assert.deepEqual(readdirSync(cwd).sort(), ['对账表.xlsx','台账.xlsx',former,'副本.docx','报告.docx','报告.pdf','报告.pptx','流水.xlsx','付款汇总.xlsx','付款明细.xlsx','付款汇报.pptx','合同.pdf','逐笔付款.xlsx','收款方汇总.xlsx',...extra].sort());
   assert.deepEqual(readdirSync(path.dirname(root)).filter(name => name.includes('验收')), parents, 'no lookalike folder');
   assert.ok(!existsSync(wrong));
   console.log('office files: made in one call each, checked, listed, and nothing beside the case folder');

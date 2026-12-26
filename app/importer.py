@@ -927,7 +927,8 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                                                   "posting-identity-v13+unmapped-source-reference-v5",
                                                   "posting-identity-v14+unmapped-source-reference-v5",
                                                   "posting-identity-v15+unmapped-source-reference-v5",
-                                                  "posting-identity-v16+unmapped-source-reference-v5"}),
+                                                  "posting-identity-v16+unmapped-source-reference-v5",
+                                                  "posting-identity-v17+unmapped-source-reference-v5"}),
                    # v2 (F69) adds the reversal marks; v3 (T3) reads the shared
                    # balance chain; earlier sources keep their record.
                    "amount_sign": frozenset({"amount-sign-reading-v1", "amount-sign-reading-v2",
@@ -1146,8 +1147,8 @@ def _occurrence_history(con, case_id, fields, digests, *, trial_archive=False):
         member_filter = "and m.sha256 in (select unnest($digests::varchar[]))"
         parameters["digests"] = digests
     parameters["profiles"] = sorted(profiles)
-    # Build on the selected member keys, then on their narrow links, never
-    # the full case's financial rows. record_no owns the link; source_row
+    # Build on the selected member keys, then on the narrow links, never on the
+    # details of the journal or the full case's financial rows. record_no owns the link; source_row
     # is its physical position in the member.
     cursor = con.execute(f"""
         with wanted as materialized (
@@ -1157,8 +1158,8 @@ def _occurrence_history(con, case_id, fields, digests, *, trial_archive=False):
         ), linked as materialized (
             select f.case_id,s.sha256,r.source_row,f.flow_id,json_extract_string(r.details_json,'$.occurrence_scope') as scope
                    {trial_fields}
-            from flow_sources f join (import_records r join wanted s using(case_id,source_id,member_path))
-              on f.case_id=r.case_id and f.source_id=r.source_id and f.source_row=r.record_no
+            from import_records r join wanted s using(case_id,source_id,member_path)
+            join flow_sources f on f.case_id=r.case_id and f.source_id=r.source_id and f.source_row=r.record_no
             where r.case_id=$cid and r.disposition in ('imported','duplicate')
         )
         select l.* exclude(case_id),{','.join('v.' + name for name in fields)}
