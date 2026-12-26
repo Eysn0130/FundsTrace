@@ -359,6 +359,7 @@ def test_late_preview_staging_failure_removes_only_new_operation(
     cid = make_case("Synthetic late preview staging failure")
     content = source(round_trip())[0]
     previous = preview(client, cid, [("previous.csv", content)], scope_bank=None)
+    import_preview_cache.discard()  # The kept reading of this one is not the failed preview's scratch.
     sessions_before = database.q_raw("select * from import_sessions where case_id=? order by import_id", [cid])
     facts_before = snapshot(database, cid)
     files_before = {path.name: path.read_bytes() for path in imports._directory().iterdir()}
