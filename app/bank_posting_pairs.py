@@ -202,17 +202,22 @@ def _identifier(value):
 
 def independent_reference(value):
     # An unsupported long reference is still present, never an absent ID.
-    return isinstance(value, str) and value.strip() not in {"", "0", "-", "--"}
+    from . import counterparty
+    return isinstance(value, str) and value.strip() not in {"", "0", "-", "--"} and not counterparty.export_null(value)
 
 
 def capture(headers, cells):
-    from . import table_import
+    from . import counterparty, table_import
     if len(headers) != len(set(headers)) or frozenset(headers) != table_import.BANK_FEEDBACK_31_COLUMNS:
         return None
     raw = dict(zip(headers, cells))
+    # An earlier reading, replayed, takes the cell as written.
+    if table_import.table_structure_reading.exported_nulls():
+        raw = {key: "" if counterparty.export_null(cell) else cell for key, cell in raw.items()}
     return _json({"policy": POLICY, "source_primary_reference": _identifier(raw.get("交易流水号")),
                   "source_counterparty_bank": _identifier(raw.get("对手开户银行")),
-                  "independent_references": any(independent_reference(raw.get(key)) for key in ("日志号", "传票号", "凭证号"))})
+                  "independent_references": any(
+                      independent_reference(raw.get(key)) or counterparty.export_null(raw.get(key)) for key in ("日志号", "传票号", "凭证号"))})
 
 
 def validate(value):
@@ -238,6 +243,13 @@ def states_booked_reference(contract, trade_no, voucher=None):
     if stated == _identifier(trade_no):
         return True
     return is_placeholder(stated) and (not trade_no or contract["independent_references"] and trade_no == voucher)
+
+
+def states_counterparty_bank(contract, bank):
+    """Whether a contract's counterparty bank is the one booked; the \\N of a database export is booked as written and names none."""
+    from . import counterparty
+    stated = contract["source_counterparty_bank"]
+    return stated == _identifier(bank) or not stated and counterparty.export_null(bank)
 
 
 def has_sources(case_id):

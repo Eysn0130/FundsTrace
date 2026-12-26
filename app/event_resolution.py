@@ -13,7 +13,7 @@ import json
 import re
 import unicodedata
 
-from . import db, transaction_time
+from . import counterparty, db, transaction_time
 from .table_import import TRIAL_MEMBER_ARCHIVE_PROFILE
 
 POLICY = "scoped-event-reference-v1"
@@ -43,7 +43,8 @@ def _json(value):
 
 def _text(value):
     return (isinstance(value, str) and bool(value) and value == value.strip()
-            and len(value) <= _MAX_FIELD and value.casefold() not in {"null", "none", "nan", "n/a", "\\n"}
+            and len(value) <= _MAX_FIELD and value.casefold() not in {"null", "none", "nan", "n/a"}
+            and not counterparty.export_null(value)
             and any(char.isalnum() for char in value)
             and not any(unicodedata.category(char) in {"Cc", "Cf"} for char in value))
 
@@ -634,7 +635,7 @@ def _voucher_candidates(case_id, flow_id, limit):
     join effective_visible_flows f on f.case_id=fs.case_id and f.id=fs.flow_id
     cross join unnest(try_cast(json_extract_string(r.details_json,'$.source_field_evidence') as json[])) e(cell)
     where r.disposition in ('imported','duplicate') and f.id<>? and k.region is not null and k.region<>''
-      and regexp_matches(k.voucher,'[\p{L}\p{N}]') and lower(k.voucher) not in ('0','null','none','nan','n/a','\n')
+      and regexp_matches(k.voucher,'[\p{L}\p{N}]') and lower(k.voucher) not in ('0','null','none','nan','n/a') and k.voucher<>'\N'
       and json_extract_string(json_extract_string(r.details_json,'$.source_ledger_evidence'),'$.header_scope')=k.region
       and json_extract_string(cell,'$.role')='independent_voucher_reference'
       and json_extract_string(cell,'$.column_index')=k.column_no

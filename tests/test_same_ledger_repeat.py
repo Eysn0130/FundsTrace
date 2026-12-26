@@ -1219,9 +1219,10 @@ def test_a_third_payment_can_restore_the_balance_between_identical_edge_rows(cli
             [debit, debit, _row("10:00:30", "贷", "50.00", "950.00", "SYN-B"), credit])
     view, receipt = _upload(client, cid, "SYN-D3.csv", _file(*rows))
     assert (receipt["ok"], receipt["rows_dup"]) == (4, 0)
-    # At the very second the credit proves two debits; elsewhere it may have, and they are asked about
-    # (posting-identity-v14).
-    assert _paid(client, cid) == (4, "350.00", [] if clock == "10:00:20" else [1])
+    # The credit may have come between two debits, and as well before or after one that is printed twice: the balances
+    # close either way, because nothing states the balance before the first row (or after the last). At every clock both
+    # count and are asked (ruling of 2026-12-25: rows alike in every cell that no balance proves).
+    assert _paid(client, cid) == (4, "350.00", [1])
     assert {record["disposition"] for record in _records(cid, view["import_id"]).values()} == {"imported"}
 
 

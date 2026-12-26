@@ -79,6 +79,22 @@ def test_the_two_books_of_a_transfer_meet_an_exported_null_as_a_blank(client, ma
     assert seen[0] == seen[1]
 
 
+@pytest.mark.parametrize("column", ["对手开户银行", "交易流水号", "日志号", "传票号", "凭证号"])
+def test_the_paired_posting_contract_takes_an_exported_null_as_a_blank(client, make_case, column):
+    """The 31 columns of a bank's feedback keep a contract for pairing: it says the same, and the case restores."""
+    from test_cases import import_package
+    from test_package_number_sources import BANK31, _rows
+    seen = []
+    for cell in ("", counterparty.EXPORT_NULL):
+        case = make_case(f"SYN null contract {column} {cell}")
+        view = preview(client, case, payload([{**next(_rows()), column: cell}], BANK31, "csv"), "book.csv")
+        assert complete(client, case, view)["stage"] == "done"
+        seen.append(db.q_raw("select json_extract_string(details_json,'$.bank_posting_pair_evidence') pair from import_records where case_id=?", [case]))
+        restored = import_package(client, client.get(f"/api/cases/{case}/export").content)
+        assert restored.status_code == 200, restored.text
+    assert seen[0] == seen[1] and seen[0][0]["pair"]
+
+
 def test_one_definition_decides_in_python_and_sql():
     for text in ("\\N", " \\N ", "\u3000\\N", "N", "\\n", "\\\\N", "a\\N", "\\NA", "NULL", "-", "0", "甲", "", " "):
         for name in (False, True):
