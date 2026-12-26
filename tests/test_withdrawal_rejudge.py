@@ -12,6 +12,8 @@ import pytest
 from app import funds_projection, source_ledger
 from app.services import imports
 from test_cross_source_support import register
+from test_mirror_pending_groups import decide
+from test_mirror_unnamed_pending import track_all
 from test_row_direction_answer import settle
 
 HEAD = "交易时间,本方账号,本方户名,对方账号,对方户名,收付标志,交易金额,余额,币种,交易流水号,摘要"
@@ -32,7 +34,10 @@ PAID, WRONG, BARE = (line(5, "出", "20.00", balance) for balance in ("85.00", "
 # It names a number no row has: only the balances say what it takes back.
 BACK = line(5, "进", "20.00", "105.00", clock="10:06:00", number="20300605100600000003", text="冲正原交易，原流水号20300601999988887777")
 FILES = {"wrong": table(FIRST, WRONG), "whole": table(FIRST, PAID), "bare": table(line(1, "进", "5.00", "", PAYER), BARE),
-         "corrected": table(FIRST, PAID, LAST), "back": table(BACK, LAST)}
+         "corrected": table(FIRST, PAID, LAST), "back": table(BACK, LAST),
+         # One payment alone: nothing else in the file meets the others.
+         "one bare": table(BARE), "one wrong": table(WRONG), "one corrected": table(PAID),
+         "one of another": table(line(5, "出", "20.00", "", PAYER))}
 
 
 def imported(client, make_case, names):
@@ -75,6 +80,8 @@ def sources(database, case):
     (("wrong", "bare", "back"), "wrong", ("corrected",)),
     (("whole", "bare", "back"), "whole", ()),  # Its balance alone proved what the reversal takes back.
     (("whole", "back", "bare"), "whole", ()),
+    (("one bare", "one wrong", "one corrected"), "one wrong", ()),  # It counted beside the wrong balance, unmarked.
+    (("one bare", "one of another", "one corrected"), "one of another", ()),
 ])
 def test_what_only_the_withdrawn_file_stated_decides_nothing(client, database, make_case, before, gone, after):
     case = imported(client, make_case, before)
@@ -117,6 +124,49 @@ def test_what_the_user_did_follows_the_rows_that_are_judged_again(client, databa
     assert list(map(int, client.get("/api/graph", params={"case_id": case}).json()["tracked_ids"])) == [now["id"]]
 
 
+def test_a_second_withdrawal_keeps_the_order_the_files_were_imported_in(client, database, make_case):
+    """All files of one withdrawal are written in one transaction, whose time they must not take."""
+    order = ["wrong", "bare", "corrected", "back"]
+    case = imported(client, make_case, order)
+    times = "select i.filename,i.imported_at from import_sources i join import_source_operations o using(case_id,source_id) where i.case_id=? and o.active order by 2"
+    before = database.q_raw(times, [case])
+    withdraw(client, database, case, "wrong")
+    assert database.q_raw(times, [case]) == [row for row in before if row["filename"] != "wrong.csv"]
+    withdraw(client, database, case, "corrected")
+    assert shown(client, database, case) == shown(client, database, imported(client, make_case, ["bare", "back"]))
+
+
+@pytest.mark.parametrize("verdict,counted", [("same", 1), ("separate", 2)])
+def test_a_verdict_stays_where_only_the_balance_of_the_withdrawn_file_goes(client, database, make_case, verdict, counted):
+    paid = lambda balance: table(f"2030-06-05 10:00:00,{OWN},合成甲,{SHOP},合成乙,出,100.00,{balance},CNY,SYNA-LOCAL-0001,货款")
+    case = int(make_case(f"SYN verdict {verdict}"))
+    register(client, case, ("whole.csv", paid("900.00")))
+    register(client, case, ("bare.csv", paid("")))
+    register(client, case, ("payee.csv", table(f"2030-06-05 10:00:30,{SHOP},合成乙,{OWN},合成甲,进,100.00,600.00,CNY,SYNB-LOCAL-0001,货款")))
+    [group] = track_all(client, case)["mirror_pending"]
+    assert decide(client, case, group, verdict).status_code == 200
+    withdraw(client, database, case, "whole")
+    assert client.get(f"/api/v1/cases/{case}/stats").json()["flows"] == counted
+    assert not track_all(client, case)["mirror_pending"]
+
+
+def test_a_file_from_a_case_package_is_named(client, database, make_case):
+    package = client.get(f"/api/cases/{imported(client, make_case, ('wrong', 'bare'))}/export")
+    case = client.post("/api/cases/import", files={"file": ("synthetic.fundcase", package.content)}).json()["case_id"]
+    [batch] = database.q_raw("""select o.batch_id from import_source_operations o join import_sources i using(case_id,source_id)
+        where o.case_id=? and i.filename='wrong.csv'""", [case])
+    done = client.delete(f"/api/batches/{batch['batch_id']}", params={"case_id": case})
+    assert done.status_code == 200 and done.json()["import_again"] == {"filenames": ["bare.csv"]}
+
+
+def test_a_canvas_saved_meanwhile_waits_for_the_withdrawal(client, database, make_case, monkeypatch):
+    case, seen = imported(client, make_case, ("wrong", "bare")), []
+    run = imports._run
+    monkeypatch.setattr(imports, "_run", lambda *args, **kw: (seen.append(database._canvases_beside), run(*args, **kw))[1])
+    withdraw(client, database, case, "wrong")
+    assert seen == [0]  # The withdrawal moves the canvases itself: nobody saves one beside it.
+
+
 def test_an_earlier_file_and_one_that_repeats_it_word_for_word_stay_as_they_are(client, database, make_case):
     case = imported(client, make_case, ("whole",))
     register(client, case, ("again.csv", FILES["whole"] + b"\n"))
@@ -127,18 +177,24 @@ def test_an_earlier_file_and_one_that_repeats_it_word_for_word_stay_as_they_are(
     assert database.q_raw("select id,balance from flows where case_id=? order by id", [case]) == before
 
 
-@pytest.mark.parametrize("broken", ["original gone", "refused"])
+@pytest.mark.parametrize("broken", ["original gone", "refused", "refused at the write", "no memory"])
 def test_a_file_that_cannot_be_judged_again_is_named(client, database, make_case, monkeypatch, broken):
     case = imported(client, make_case, ("wrong", "bare", "back"))
     bare = sources(database, case)["bare.csv"]
     if broken == "original gone":
         [session] = database.q_raw("select suffix from import_sessions where import_id=?", [bare])
         imports._path(bare, session["suffix"]).unlink()
+    elif broken != "refused":
+        error = MemoryError("synthetic") if broken == "no memory" else imports.ServiceError(409, "preview_changed", "合成")
+        commit = imports.importer.commit_rows
+        monkeypatch.setattr(imports.importer, "commit_rows", lambda name, *args, **kw: commit(name, *args, **kw)
+                            if name != "bare.csv" else (_ for _ in ()).throw(error))
     else:
         read = imports._parse_committed
         monkeypatch.setattr(imports, "_parse_committed", lambda session, request: read(session, request)
                             if session["import_id"] != bare else (_ for _ in ()).throw(imports.ServiceError(409, "preview_changed", "合成")))
-    assert withdraw(client, database, case, "wrong")["import_again"] == {"filenames": ["bare.csv"]}
+    assert withdraw(client, database, case, "wrong")["import_again"] == {
+        "filenames": ["bare.csv", "back.csv"] if broken == "no memory" else ["bare.csv"]}
     # The withdrawal stands, and nothing else is lost.
     assert set(sources(database, case)) == {"bare.csv", "back.csv"}
     assert [row[1:3] for row in shown(client, database, case)[0]].count(("out", "20.00")) == 1

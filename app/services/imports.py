@@ -77,6 +77,7 @@ _RESUMED_AFTER_RESTART = "_resumed_after_restart"
 # session that re-reads a registered original after an upgrade (upgrade_reread, P5).
 GENERATION_KEY = "_interpretation_generation"
 UPGRADE_REREAD_KEY = "_upgrade_reread"
+JUDGED_AGAIN_KEY = "_judged_again"  # Read again because a file it was judged beside is withdrawn (withdrawal_rejudge).
 UPGRADE_REVERTED_KEY = "_upgrade_reverted"
 # A user's own new reading of an original an upgrade re-read left for review:
 # its write withdraws that registration in the same transaction.
@@ -4105,7 +4106,8 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 ):
                     raise ServiceError(409, "pdf_observations_changed", _errors["pdf_observations_changed"])
                 request[_INTAKE_ITEMS] = materials_after
-            if layout and table_import.confirmed_plan_sha256(table_plan) != layout.get("bound_plan_sha256"):
+            # The digest covers how the rows met the withdrawn file: judged again without it, they may well differ.
+            if layout and not request.get(JUDGED_AGAIN_KEY) and table_import.confirmed_plan_sha256(table_plan) != layout.get("bound_plan_sha256"):
                 raise ServiceError(409, "layout_preview_changed", "案件来源发生变化，请重新核对预览")
             archive_csv = (table_plan is not None and table_plan["profile"] in table_archive.SUPPORTED_PROFILES
                            and table_plan["profile"] not in table_archive.EVIDENCE_PROFILES)
@@ -5223,12 +5225,14 @@ READER_WAIT_SECONDS = 60
 
 @contextlib.contextmanager
 def _withdrawal(case_id):
-    """A withdrawal rebuilds the same ledgers as an import, even for a tiny batch."""
+    """A withdrawal rebuilds the same ledgers as an import, even for a tiny batch.
+
+    Gives the case, and what a withdrawal that uses no canvas row holds meanwhile (``db.canvases_beside``)."""
     from . import upgrade_reread
     with ExitStack() as stack:
         if getattr(db._transaction_state, "depth", 0):
             stack.enter_context(db.transaction())
-            yield _cid(case_id)
+            yield _cid(case_id), nullcontext
             return
         cid = _cid(case_id)
         # A graph reader may keep its old snapshot until the withdrawal
@@ -5240,14 +5244,13 @@ def _withdrawal(case_id):
         stack.enter_context(db._lock)
         if limit is None or not db._read_admission.acquire(timeout=READER_WAIT_SECONDS if large else 0):
             stack.enter_context(db.transaction())
-            yield cid
+            yield cid, nullcontext
             return
         try:
             stack.enter_context(db.import_transaction(single_thread=upgrade_reread.serial_write(cid, limit)))
-            stack.enter_context(db.canvases_beside())
         finally:
             db._read_admission.release()
-        yield cid
+        yield cid, db.canvases_beside
 
 
 # Only a finished request can distinguish a rollback from the old committed
@@ -5275,10 +5278,10 @@ def _withdraw(operation_id, case_id, batch_id, source_id, chosen):
         _report_committed()
         while True:
             try:
-                with upgrade_reread._rolled_back_cleanly(), _withdrawal(case_id) as cid:
+                with upgrade_reread._rolled_back_cleanly(), _withdrawal(case_id) as (cid, canvases_beside):
                     batch = chosen(cid)
                     upgrade_reread.preserve_pending_copies(cid, batch)
-                    steps, kept = withdrawal_rejudge.withdraw(cid, batch, left)
+                    steps, kept = withdrawal_rejudge.withdraw(cid, batch, left, canvases_beside)
                     names = [row["filename"] for row in db.q_raw("""select filename from import_sources
                         where case_id=? and source_id in (select unnest(?::varchar[])) order by imported_at,source_id""", [cid, kept])] if kept else []
                     # A failure while leaving the transaction is not proof of
@@ -5287,7 +5290,8 @@ def _withdraw(operation_id, case_id, batch_id, source_id, chosen):
                 outcome = "withdrawn"
                 break
             except withdrawal_rejudge.Refused as refused:
-                left.add(refused.args[0])
+                left.update(refused.sources)
+                outcome = "not_applied"
     finally:
         if operation_id:
             with _withdrawal_lock:
