@@ -313,6 +313,8 @@ from .cases import ServiceError
 #      payment. One payment two files print both ways counts once, by the file whose balances show how it moved.
 #      table-structure-reading-v21: the literal \N a database export writes for an empty field is a blank cell: no own
 #      account, party, number, currency or status.
+#      The heading of a table that names a time and an account and no money is no record of its own; before, it waited as
+#      one more unread row.
 #      A written reversal that names a number no row bears takes back the payment directly before it by the clock, of
 #      the same party and with the balance returned exactly, not the one nearest on the page; none without a number where
 #      the balances do not close; a payment to the party it names is asked about where it took back one that names nobody.
