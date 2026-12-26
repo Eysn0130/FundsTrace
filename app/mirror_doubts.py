@@ -161,7 +161,8 @@ class _Around:
 
     def writes_more(self, lacking, cards):
         """Whether the book known to lack a row (0: the payer's, 1: the payee's) writes a movement between the two that the
-        whole one does not, or in another order. Either may write the other by its account or by a card that may be its."""
+        whole one does not, or the amount went both ways between the two. Either may write the other by its account or by
+        a card that may be its."""
         from . import mirror_cards
 
         def between(side, reach):
@@ -169,19 +170,16 @@ class _Around:
                 number = _other(row)[0]
                 if number == self.ends[1 - side] or self.ends[1 - side] in cards.of(mirror_cards._whole(number)):
                     yield row
-        few = list(between(lacking, mirror_pairs.WHOLE_REACH))
-        left = list(enumerate(between(1 - lacking, mirror_pairs.WHOLE_REACH + mirror_pairs.TOLERANCE)))
-        places = []
+        few, full = list(between(lacking, mirror_pairs.WHOLE_REACH)), list(between(1 - lacking, mirror_pairs.WHOLE_REACH))
+        left = list(between(1 - lacking, mirror_pairs.WHOLE_REACH + mirror_pairs.TOLERANCE))
         for row in few:
-            met = next((one for one in left if _paying(row) != _paying(one[1]) and _meet(row, one[1])), None)
+            met = next((one for one in left if _paying(row) != _paying(one) and _meet(row, one)), None)
             if met is None:
                 return True
             left.remove(met)
-            places.append(met)
-        # Rows of one written time, or with no time of day, may stand in either order.
-        return any(before[0] > after[0] and before[1]["clock"] != after[1]["clock"] and row["clock"] != other["clock"]
-                   and not any(one["dated"] for one in (before[1], after[1], row, other))
-                   for (row, before), (other, after) in zip(zip(few, places), zip(few[1:], places[1:])))
+        # Of payments sent back, the missing rows may include one each way, which leave no trace in the balances: once the
+        # amount went both ways between the two, one whole book no longer shows which row answers which.
+        return len({_paying(row) for row in few} | {not _paying(row) for row in full}) > 1
 
     def out_of_step(self):
         """Whether the two books write what went to and fro between them in different orders or numbers."""
