@@ -1,9 +1,8 @@
 """The literal \\N a database export writes for an empty field states nothing, in any column: the row reads and counts
 as with a blank cell, and no account, name, number or currency is called \\N. Every row is synthetic."""
-import duckdb
 import pytest
 
-from app import counterparty, db, event_resolution, table_structure_reading
+from app import counterparty, db, duckdb_engine, event_resolution, table_structure_reading
 from test_feedback31_reference import payload
 from test_trial_pair_comparison import complete, preview
 
@@ -98,7 +97,7 @@ def test_the_paired_posting_contract_takes_an_exported_null_as_a_blank(client, m
 def test_one_definition_decides_in_python_and_sql():
     for text in ("\\N", " \\N ", "\u3000\\N", "N", "\\n", "\\\\N", "a\\N", "\\NA", "NULL", "-", "0", "甲", "", " "):
         for name in (False, True):
-            [(said,)] = duckdb.connect().execute(f"select {counterparty.sql_is_placeholder('x', name=name)} from (select ?::varchar x)",
+            [(said,)] = duckdb_engine.connect().execute(f"select {counterparty.sql_is_placeholder('x', name=name)} from (select ?::varchar x)",
                                                  [text]).fetchall()
             assert said == counterparty.is_placeholder(text, name=name), (text, name)
         assert counterparty.export_null(text) == (text.strip() == "\\N")

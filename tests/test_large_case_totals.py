@@ -108,7 +108,9 @@ def test_a_whole_case_is_added_up_within_the_budget_of_its_size(database, make_c
     before, threads = database._current_limit(connection), database.q_raw("select current_setting('threads') n")[0]["n"]
     try:
         connection.execute("set threads=4")
-        database._set_memory_limit(connection, 256 * 1024**2)
+        # Measured 2026-12-26 on 160,000 records, each read 12 times: none ran out at 280 MiB, some still did at 272.
+        # The query graph_summaries had before (``_summary_parts`` over ``cte(source)``) still runs out at 296.
+        database._set_memory_limit(connection, 296 * 1024**2)
         ledger = funds.graph_summaries(source, [cid])[1]
         relations = funds.relation_summaries(source, [cid])
         funds.observation_edges(cid, source, [cid])
