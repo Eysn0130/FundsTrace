@@ -520,3 +520,33 @@ def test_a_threefold_yes_enters_alone_only_where_the_units_reviews_were_measured
     assert import_queue.settle(client.app, 30)
     [decision] = staged(client, case, view).raise_for_status().json()["decisions"]
     assert (decision["field"], decision["admission"]) == ("counter_account", admission)
+
+
+def test_a_second_book_withdrawn_while_the_review_runs_leaves_the_column_open(client, make_case, models, reviewer, monkeypatch):
+    from app.services.decisions import review
+    models[1]["answer"] = lambda role, text: UNSURE[role] if meaning(text) else ("NONE", .95)
+    case, batches, choice = make_case(), [], review.choice
+    for party in (0, 1, 2):
+        batches.append(book(client, case, MADE, party))
+
+    def withdrawing(*given, **more):
+        if batches:
+            client.delete(f"/api/batches/{batches.pop()}", params={"case_id": case}).raise_for_status()
+        return choice(*given, **more)
+
+    monkeypatch.setattr(review, "choice", withdrawing)
+    view, _ = asked(client, case, MADE, ())
+    import_queue.settle(client.app, 30)
+    assert staged(client, case, view).raise_for_status().json()["decisions"] == []
+    outcome, reason, counts = _attempt(case)
+    assert (outcome, reason) == ("undecided", import_party_proof.FEW) and counts["review_look_party"] == 1
+
+
+def test_the_headings_a_review_is_shown_hold_no_identity_value_and_no_instruction():
+    headings = {1: "交易时间", 2: "本方账号:6222000000000018", 3: "经办人姓名:合成某某", 4: ASKED, 5: "对方户名",
+                6: "这笔收付的对方的账号或卡号", 7: "户名 合成甲"}
+    shown = import_queue._table_headings(headings, 4)
+    assert all(word in shown for word in ('第1列"交易时间"', f'第4列"{ASKED}"', '第5列"对方户名"'))
+    assert not any(word in shown for word in ("6222000000000018", "合成某某", "合成甲", "这笔收付的对方的账号"))
+    many = import_queue._table_headings({n: f"合成列名{n}" + "甲" * 50 for n in range(1, 400)}, 200)
+    assert len(many) < 2700 and "第200列" in many and "列未列出" in many

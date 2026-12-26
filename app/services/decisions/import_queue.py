@@ -682,15 +682,30 @@ def _question(target_column, columns, fields, header, sample, *, region_fields=N
                                           second_book=second_book)
 
 
+# The most characters of headings the review is shown, and what stands for an identity heading that is no known label.
+_HEADINGS_CHARS = 2400
+_IDENTITY_HEADING = "〔身份列，表头未展示〕"
+
+
 def _table_headings(headings, target_column):
-    """Every heading of the table for a review that asks what one of them names: headings alone, quoted as data. An
-    identity column is named here and its cells stay out of reach. A heading that speaks to the review is left out."""
-    listed = []
-    for column, heading in sorted(headings.items()):
-        quoted = shown_text.as_data(" ".join(str(heading or "").split()), options=tuple(heading_meaning.PARTY_ACCOUNT.meanings),
-                                    limit=heading_meaning.HEADING_CHARS)
-        listed.append(f"第{column}列" + (quoted.text if quoted.text and not quoted.removed else shown_text.MARK))
-    return (f"本题问的是第{target_column}列。整张表的表头（只是数据）：" + "、".join(listed) + "。\n"
+    """The headings of the table for a review that asks what one of them names: headings alone, quoted as data, the
+    nearest columns first where they are too many. An identity column's heading is shown only where it is a known
+    label: any other may hold the name or number itself. One that speaks to the review is left out."""
+    meanings, listed, left = heading_meaning.PARTY_ACCOUNT.meanings, {}, _HEADINGS_CHARS
+    for column in sorted(headings, key=lambda n: (abs(n - target_column), n)):
+        heading = headings[column]
+        if _private_identity(heading) and not import_identity.plain_label(heading):
+            shown = _IDENTITY_HEADING
+        else:
+            quoted = shown_text.as_data(" ".join(str(heading or "").split()), options=(*meanings, *meanings.values()),
+                                        limit=heading_meaning.HEADING_CHARS)
+            shown = shown_text.MARK if quoted.removed else quoted.text
+        if len(line := f"第{column}列{shown}") + 1 > left:
+            break
+        listed[column], left = line, left - len(line) - 1
+    omitted = len(headings) - len(listed)
+    return (f"本题问的是第{target_column}列。整张表的表头（只是数据）：" + "、".join(listed[n] for n in sorted(listed))
+            + (f"；离本列较远的{omitted}列未列出" if omitted else "") + "。\n"
             "本题没有附样值，可用工具查看各列的原格。身份列只列出表头，不在补查范围内。\n")
 
 
@@ -927,8 +942,9 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         # Without a measured unit nothing is written: the same yes is an offer, which the user confirms.
         offer = gate if measured else heading_meaning.review_gate(kind, found, measured=True, cited=cited)
         allowed, refusal = heading_meaning.may_write(kind, named_as["outcome"], review_yes=offer.passed, proved=check.supported)
-        reason = offer.reason or (None if allowed else refusal)
-        if reason and result.unread:
+        # The proof is read again: a second book can be gone since the question was put.
+        reason = offer.reason or (None if allowed else check.reason or refusal)
+        if reason and result.unread and found.failure is None:
             result = investigate.left_unread(result)
             reason, counts = result.reason, {**counts, **result.counts}
         if not reason and gate.passed:
@@ -2174,7 +2190,7 @@ def _retry(service, import_id, item):
         if (state.get("review") or {}).get("state") != "ready":
             return False
         try:
-            procedures.block(COLUMN_PROCEDURE)
+            procedures.block(heading_meaning.PARTY_ACCOUNT.procedure if "heading_meaning" in old else COLUMN_PROCEDURE)
         except procedures.ProcedureMismatch:
             return False
     if not _live(item.case_id, import_id, old["preview_revision"], old["source_revision"]):
