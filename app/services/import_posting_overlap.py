@@ -45,6 +45,7 @@ UNREADABLE_REASON = "registered_original_unreadable"
 ANSWERED_REASON = "direction_answered_elsewhere"
 BALANCED_REASON = "direction_balanced_elsewhere"
 HOLD_REASONS = "_overlap_hold_reasons"
+BALANCED_HERE = "_direction_by_balance_here"  # on the plan: it holds a row that goes by its own balances against another
 HOLD_TEXTS = {
     NUMBER_UNKNOWN_REASON: "已登记的同一行缺少编号证据，无法判断是否同一笔。本行待核，不新增资金。",
     UNREADABLE_REASON: "已登记原件按其读法回读失败，无法与本行比对。本行待核，不新增资金。",
@@ -2497,17 +2498,20 @@ def _ruled(told):
 
 def _same_print(row, other, *, unwritten=False):
     """Whether two rows of one posting's facts, but for the way they go, are prints of it: of one second of the clock,
-    with one balance after it. ``unwritten``: a print without a balance will do."""
-    if _told_apart(row, other) or importer._tkey(row["trade_time"]).endswith("00:00:00"):
+    or one day where no clock is written, with one balance after it. ``unwritten``: of one second, a print without a
+    balance will do."""
+    if _told_apart(row, other):
         return False
     left = [other.get("balance"), row.get("balance")]
-    return unwritten if None in left else Decimal(left[0]) == Decimal(left[1])
+    if None in left:
+        return unwritten and not importer._tkey(row["trade_time"]).endswith("00:00:00")
+    return Decimal(left[0]) == Decimal(left[1])
 
 
-def _booked(case, excluded, *, detail=None, value=None, numbers=(), beside=None):
+def _booked(case, excluded, *, detail=None, value=None, numbers=(), beside=None, own=None):
     """The flows of the case's other active imports whose row's journal holds ``detail`` (with ``value``, where one is
     named), with what it holds (``told``), that carry one of ``numbers``, or that stand on an own account at a moment of
-    one of the rows ``beside``."""
+    one of the rows ``beside``. ``own``: only those of these own accounts."""
     from app.table_cancellation_links import active_support_sql
     told = f"json_extract_string(r.details_json,'$.{detail}')" if detail else "null"
     if beside is not None:
@@ -2519,6 +2523,8 @@ def _booked(case, excluded, *, detail=None, value=None, numbers=(), beside=None)
             found, values = f"{found} and contains(r.details_json,?) and {told}=?", [*values, f'"{value}"', value]
     else:
         found, values = "list_contains(?::varchar[],f.trade_no)", [sorted(numbers)]
+    if own is not None:
+        found, values = f"{found} and list_contains(?::varchar[],f.self_account)", [*values, sorted(own)]
     return db.q_raw(f"""select f.*,p.filename,r.source_id,r.member_path,{told} told
             from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
             join flow_sources l on l.case_id=r.case_id and l.source_id=r.source_id and l.source_row=r.record_no
@@ -2554,14 +2560,15 @@ def _place(plan, row):
     return record["member_path"], int(record["source_row"])
 
 
-def _opposed(row, own, others, numbered):
+def _opposed(row, own, others, numbered, *, printed=None):
     """Whether one of ``others``, rows printed elsewhere that go the other way, is this very posting. ``own``: the rows
     of its own table that go that way too. As many of them as another table prints account for that table's rows, and
-    this one is a payment of its own. ``numbered``: known by one number, not by the facts alone."""
+    this one is a payment of its own. ``numbered``: known by one number, not by the facts alone. ``printed``: whether
+    two rows are prints of one posting, asked of both sides: a payment and its return in one second are two."""
     def fits(other):
-        return not _told_apart(row, other) and (not numbered or _one_number(row, other))
-    printed = Counter((other.get("source_id"), other["member_path"]) for other in others if fits(other))
-    return max(printed.values(), default=0) > sum(map(fits, own))
+        return not _told_apart(row, other) and (not numbered or _one_number(row, other)) and (printed is None or printed(row, other))
+    prints = Counter((other.get("source_id"), other["member_path"]) for other in others if fits(other))
+    return max(prints.values(), default=0) > sum(map(fits, own))
 
 
 def answered_otherwise(case, plan, rows, excluded=()):
@@ -2582,8 +2589,7 @@ def answered_otherwise(case, plan, rows, excluded=()):
             if _ruled(details.get("sign_convention")):
                 if any(not _told_apart(row, other) for other in answers):
                     found.add(row["_source_row"])
-            elif _opposed(row, beside := _beside(plan, row, counted), [
-                    other for other in answers if _same_print(row, other, unwritten=True)], False):
+            elif _opposed(row, beside := _beside(plan, row, counted), answers, False, printed=_or_unwritten):
                 found.add(row["_source_row"])
             elif _opposed(row, beside, answers, True):
                 stated.append(row)
@@ -2594,22 +2600,42 @@ def answered_otherwise(case, plan, rows, excluded=()):
     return found
 
 
-def balanced_otherwise(case, plan, rows, excluded=()):
-    """The rows another import prints as well, with the same balance after them, and counts the other way, where either
-    of the two goes by its balances and not by its flag: a shorter export of the same ledger may not bear that out.
-    Counted as well, the one payment would be money in and out."""
+def _or_unwritten(row, other):
+    return _same_print(row, other, unwritten=True)
+
+
+def balanced_otherwise(case, plan, rows, excluded=(), held=()):
+    """The rows another import, or another table of this one, prints as well, with the same balance after them, and
+    counts the other way, where either of the two goes by its balances and not by its flag: a shorter export of the same
+    ledger may not bear that out. Counted as well, the one payment would be money in and out. Of two tables of one
+    import the row that goes by its balances counts. ``held``: rows that wait already, and count nothing."""
     from app import table_amount_sign as sign
+    rows = [row for row in rows if row["_source_row"] not in held]
     counted, found = _by_posting(rows), set()
     mine = {row["_source_row"] for row, told in _of_plan(plan, rows, "direction_basis") if told == sign.RUNNING_BASIS}
-    theirs = _by_posting(_booked(case, excluded, detail="direction_basis", value=sign.RUNNING_BASIS))
+    theirs = _by_posting(_booked(case, excluded, detail="direction_basis", value=sign.RUNNING_BASIS,
+                                 own={row["self_account"] for row in rows}))
     turned = [row for row in rows if row["_source_row"] in mine and _way(row)]
     there = _by_posting(_booked(case, excluded, beside=turned)) if turned else {}
     for elsewhere, among in ((theirs, None), (there, mine)):
         for key, others in elsewhere.items():
             for row in counted.get(_opposite(others[0]), ()):
                 if (among is None or row["_source_row"] in among) and _opposed(
-                        row, _beside(plan, row, counted), [other for other in others if _same_print(row, other)], False):
+                        row, _beside(plan, row, counted), others, False, printed=_same_print):
                     found.add(row["_source_row"])
+    if found & mine:
+        plan[BALANCED_HERE] = True
+    for row in turned:
+        if row["_source_row"] in found:
+            continue
+        for other in counted.get(_opposite(row), ()):
+            number, member = other["_source_row"], _place(plan, row)[0]
+            if (_place(plan, other)[0] != member and number not in found and (number not in mine or number > row["_source_row"])
+                    and _opposed(other, _beside(plan, other, counted), [
+                        {**one, "member_path": member} for one in counted[_posting(row, _way(row))]
+                        if _place(plan, one)[0] == member and one["_source_row"] in mine and one["_source_row"] not in found],
+                        False, printed=_same_print)):
+                found.add(number)
     return found
 
 
@@ -2645,8 +2671,8 @@ def counted_otherwise(case, plan, rows, excluded=(), given=()):
         [case, ANSWERED_REASON, list(excluded)])}
     printed = _by_posting(_booked(case, excluded, beside=asked)) if asked else {}
     for row in asked:
-        others = [other for other in printed.get(_opposite(row), ()) if _same_print(row, other, unwritten=True)]
-        if _opposed(row, _beside(plan, row, counted), others, False):
+        others = [other for other in printed.get(_opposite(row), ()) if _or_unwritten(row, other)]
+        if _opposed(row, _beside(plan, row, counted), others, False, printed=_or_unwritten):
             return "row_direction_shared", others[0]["filename"]
     numbers = {row["trade_no"] for row in asked if row.get("trade_no")}
     named = _by_posting(_booked(case, excluded, numbers=numbers)) if numbers else {}

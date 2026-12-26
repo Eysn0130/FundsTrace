@@ -896,6 +896,111 @@ def test_a_shorter_export_of_the_same_rows_never_counts_a_likely_return_both_way
     assert database.q_raw("select count(*) n from import_records where case_id=? and reason_code='direction_balanced_elsewhere'", [case])[0]["n"] == 1
 
 
+def _last_rows(data, count=6):
+    lines = data.decode().split("\n")
+    return "\n".join([lines[0], *lines[-count:]]).encode()
+
+
+def _waiting(database, case):
+    """[(member, file, source row, reason)] of the rows the active imports leave waiting."""
+    return [tuple(row.values()) for row in database.q_raw("""select r.member_path,p.filename,r.source_row,r.reason_code
+        from import_records r join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id and o.active
+        join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
+        where r.case_id=? and r.disposition='unresolved' order by 1,2,3""", [case])]
+
+
+def _one_second():
+    """A payment and its return in one second."""
+    import test_table_restorations as ledger
+    rows = [*ledger._long(100), ledger._row("08:30:00", ledger.D, "1.00", "进", "101.00", f"{ledger.LONG}71"),
+            ledger._row("08:31:00", ledger.D, "1.00", "出", "100.00", f"{ledger.LONG}72"),
+            ledger.PAID, ledger._back("09:00:00"), *ledger._tail(100)]
+    return "\n".join(",".join(row) for row in (ledger.HEADERS, *rows)).encode()
+
+
+@pytest.mark.parametrize("numbers", [True, False])
+@pytest.mark.parametrize("short_first", [False, True])
+def test_a_payment_and_its_return_in_one_second_are_told_apart_by_their_balances(client, database, make_case, short_first, numbers):
+    whole = _one_second() if numbers else _numberless(_one_second())
+    files, case = [("a.csv", whole), ("b.csv", _last_rows(whole, 5))], int(make_case("SYN 同一秒"))
+    for file in reversed(files) if short_first else files:
+        register(client, case, file)
+    assert _ways(database, case, "09:00:00") == (["out", "out"] if short_first else ["in", "out"])
+    [(_, _, _, reason)] = _waiting(database, case)
+    assert reason == "direction_balanced_elsewhere"
+
+
+@pytest.mark.parametrize("numbers", [True, False])
+@pytest.mark.parametrize("short_first", [False, True])
+def test_two_tables_of_one_archive_never_count_a_return_both_ways(client, database, make_case, short_first, numbers):
+    whole = _likely_ledger() if numbers else _numberless(_likely_ledger())
+    case, archive = int(make_case("SYN 一个压缩包")), io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as pack:
+        for name, data in sorted({("b" if short_first else "a") + ".csv": whole, "ab"[not short_first] + ".csv": _last_rows(whole)}.items()):
+            pack.writestr(name, data)
+    view = preview(client, case, archive.getvalue(), "a.zip")
+    assert complete(client, case, view, ready=True)["stage"] == "done"
+    assert _ways(database, case, "09:01:14") == ["in"]
+    assert [(row, reason) for _, _, row, reason in _waiting(database, case)] == [(4, "direction_balanced_elsewhere")]
+
+
+@pytest.mark.parametrize("numbers", [True, False])
+def test_a_second_file_of_rows_with_a_date_alone_waits_for_the_answer(client, database, opened, numbers):
+    import test_table_restorations as ledger
+    rows = [*ledger._long(100), ledger._row("2030-06-01", ledger.B, "20.00", "出", "80.00", f"{ledger.LONG}81"),
+            ledger._row("2030-06-02", ledger.B, "20.00", "出", "100.00", f"{ledger.LONG}82"),
+            *([row[0].replace("08:00:00", "").strip(), *row[1:]] for row in ledger._tail(100))]
+    data = "\n".join(",".join(row) for row in (ledger.HEADERS, *rows)).encode()
+    data = data if numbers else _numberless(data)
+    case = opened(data)
+    [row] = _marked(database, case)
+    settle(client, database, case, "in", row=row)
+    register(client, case, ("b.csv", data + b"\n"))
+    assert [(line, reason) for _, _, line, reason in _waiting(database, case)] == [(row, "direction_answered_elsewhere")]
+
+
+@pytest.mark.parametrize("short_first", [False, True])
+@pytest.mark.parametrize("certain", [False, True])
+def test_a_re_read_counts_a_payment_of_two_files_once_and_as_its_balances_say(client, database, make_case, monkeypatch, certain, short_first):
+    import test_table_restorations as ledger
+    from app import table_restorations
+    from app.services import import_posting_overlap, upgrade_reread
+    whole = _likely_ledger() if not certain else "\n".join(",".join(row) for row in (
+        ledger.HEADERS, *ledger._long(100), ledger.PAID, ledger._back("09:01:14"), *ledger._tail(100))).encode()
+    files, case = [("a.csv", whole), ("b.csv", _last_rows(whole))], int(make_case("SYN 升级重读"))
+    with monkeypatch.context() as former:
+        former.setattr(import_posting_overlap, "balanced_otherwise", lambda *args, **kwargs: set())
+        former.setattr(table_restorations._Book, "likely", lambda self, found: {})
+        for file in reversed(files) if short_first else files:
+            register(client, case, file)
+    assert _ways(database, case, "09:01:14") == (["in", "out"] if certain else ["out"])
+    for _ in range(3):
+        monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", upgrade_reread.REREAD_GENERATION + 1)
+        assert upgrade_reread.reread_case(case) in ("current", "unchanged")
+        assert _ways(database, case, "09:01:14") == ["in"]
+        assert _waiting(database, case) == [("table.csv", "b.csv", 4, "direction_balanced_elsewhere")]
+        assert not upgrade_reread._eligible(case)
+
+
+def test_a_row_confirmed_for_itself_does_not_speak_for_the_ledger(client, database, opened):
+    """Ten rows ask one by one; an eleventh joins them again, and those not yet answered go on asking."""
+    case = opened(_marked_ledger(many=12))
+
+    def say(ways):
+        started = client.post(f"/api/v1/cases/{case}/imports/{source(database, case)}/row-directions", json={"rows": [
+            {"member_path": "table.csv", "source_row": row, "direction": way} for row, way in ways.items()]})
+        assert started.status_code == 200, started.text
+        assert waited(database, started.json()["import_id"])["stage"] == "done"
+    first = min(_marked(database, case))
+    rows = [row for row in range(first, first + 24, 2)]
+    say({rows[0]: "in"})
+    say({rows[1]: "in"})
+    say({row: "out" for row in rows[7:]})
+    say({rows[0]: None})
+    [asking] = [row for row, value in _marked(database, case).items() if value[1]]
+    assert asking == rows[0]
+
+
 def test_answers_among_many_such_rows_are_all_kept(client, database, opened):
     case = opened(_marked_ledger(many=12))
 

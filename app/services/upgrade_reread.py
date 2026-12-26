@@ -1466,6 +1466,26 @@ def _held_at_write(case_id, import_id):
         [case_id, import_id, list(HELD_DISPOSITIONS)])}
 
 
+def _counted_beside(case_id, import_id):
+    """The original rows the write left waiting because another file counts the same payment, the other way."""
+    from .import_posting_overlap import BALANCED_REASON
+    return {(row["member_path"], int(row["source_row"])) for row in db.q_raw(
+        "select member_path, source_row from import_records where case_id=? and source_id=? and reason_code=?",
+        [case_id, import_id, BALANCED_REASON])}
+
+
+def _by_balance_first(prepared):
+    """The files in the order they are written: of two that print one payment both ways, the one whose balances say how
+    it moved comes before the one that waited for it, and counts it."""
+    from .import_posting_overlap import BALANCED_HERE, BALANCED_REASON, HOLD_REASONS
+    ids, place = [new_id for _, new_id, *_ in prepared], {}
+    for row in db.q_raw("select import_id,request_json from import_sessions where list_contains(?::varchar[],import_id)", [ids]):
+        request = json.loads(row["request_json"] or "{}")
+        place[row["import_id"]] = (0 if request.get(BALANCED_HERE) else
+                                   2 if BALANCED_REASON in request.get(HOLD_REASONS, {}).values() else 1)
+    return sorted(prepared, key=lambda item: place[item[1]])
+
+
 def _counted_rows(case_id, import_ids):
     """{source: its original rows that count, or repeat a counted posting}."""
     found = {}
@@ -1753,6 +1773,7 @@ def _reread_pass(case_id, gives_way, left):
                         case_id, [old["batch_id"] for old, *_ in prepared], serial=serial and not appending)
                     own_retained_flows(case_id)
                     held = []
+                    prepared[:] = _by_balance_first(prepared)
                     for index, (old, new_id, parsed, expected) in enumerate(prepared):
                         prepared[index] = (old, new_id, None, expected)  # the write owns and releases it
                         try:
@@ -1774,7 +1795,7 @@ def _reread_pass(case_id, gives_way, left):
                         waiting = _held_at_write(case_id, new_id)
                         if waiting & expected & counted.get(old["import_id"], set()):
                             raise _Refused(old["import_id"], "reread_needs_review")
-                        if found := waiting - expected:
+                        if found := waiting - expected - _counted_beside(case_id, new_id):
                             if old["import_id"] in together:
                                 # A source it was to be replaced with stays as it was read.
                                 raise _Refused(old["import_id"], "reread_needs_review")

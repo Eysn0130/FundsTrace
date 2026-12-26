@@ -587,7 +587,9 @@ class _Book:
                 confirmed = sum(said[row] for _, row in answered)
                 if denied and confirmed + len(denied) > ALONE:
                     speaks = min(denied)
-                    return answered if confirmed else {**answered, speaks: (True, denied[speaks][1])}
+                    # The first of them is asked about the ledger: only a row before all that are left spoke for it.
+                    spoke = any(said[row] and row < speaks[1] for _, row in answered)
+                    return answered if spoke else {**answered, speaks: (True, denied[speaks][1])}
         return {**answered, **denied}
 
     def _beside(self, fact):
