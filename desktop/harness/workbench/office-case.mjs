@@ -24,6 +24,6 @@ export const ordersOffice = question => parts(question).some(one => {
   const found = MADE.exec(one), rest = found ? one.slice(found.index) : '';
   return NAMED.test(rest) || OFFICE.test(found?.[0] ?? '') && !/\.[a-z]\w{0,4}(?!\w)/i.test(rest);
 });
-const NAMED = /(?:word|excel|powerpoint|pptx?|pdf|docx?|xlsx?|工作簿|幻灯片?|演示文?稿)(?!\w|\s*的)/i;
+const NAMED = /\.(?:docx?|xlsx?|pptx?|pdf)(?!\w)|(?:word|excel|powerpoint|pptx?|pdf|docx?|xlsx?|工作簿|幻灯片?|演示文?稿)(?!\w|\s*的?[^，。\s]{0,6}(?:脚本|程序|代码|宏))/i;
 export const OFFICE = /word|excel|ppt|powerpoint|pdf|docx|xlsx|(?<!文本)文档|表格|报表|工作簿|幻灯|演示/i;
 const parts = question => String(question ?? '').normalize('NFKC').split(/(?<=[。？?！!；;\n，,])/).map(part => part.replace(/[。？?！!；;\n，,]+$/, '')).filter(one => !NOT.test(one) && !(ASKS.test(one) && !PLEASE.test(one)));
