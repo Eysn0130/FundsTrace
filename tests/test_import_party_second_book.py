@@ -12,6 +12,7 @@ from test_decisions_import_queue import asked_column, models, staged  # noqa: F4
 from test_folder_evidence import complete
 from test_import_assessed_fields import _adopt, _calibrate
 from test_import_column_decision import repreview
+from test_row_direction_answer import waited
 
 HEAD = "交易时间,本方账号,本方户名,{},对方户名,收付标志,交易金额,币种,交易流水号,摘要{}\n"
 OWN, ASKED = "6222000000000018", "资金去向号码"
@@ -335,3 +336,25 @@ def test_a_few_numbers_beside_two_names_refuse_the_column_only_where_a_proved_on
     assert asked(client, make_case(), made, (0, 1, 2), named=lambda n, party: name if n == at else f"合成{party}")[1]
     books = asked(client, make_case("proved"), made, (0, 1, 2), named=lambda n, party: name.replace("3", "0") if n == 0 else f"合成{party}")[1]
     assert (books == {}) is refused
+
+
+@pytest.mark.parametrize("kind", ["the party", "the channel"])
+def test_a_waiting_row_is_given_its_direction_after_a_column_was_adopted(client, make_case, answers, kind):
+    """The answer counts one more row, which is the user's doing and no change by the column."""
+    answers({"C4": "channel"}, "channel__whole_column")
+    case = make_case()
+    for party in (0, 1, 2):
+        book(client, case, MADE, party)
+    raw = table(MADE, **({} if kind == "the party" else {"heading": "柜台通道信息", "cell": lambda at, party: ("柜面", "网银")[at % 2]}))
+    lines = raw.decode().splitlines()
+    lines[-1] = lines[-1].replace(",出,", ",,")
+    view = ready(client, case, preview(client, case, ("\n".join(lines) + "\n").encode(), filename="own.csv")).raise_for_status().json()
+    complete(client, case, view, ready=True)
+    mine = lambda: db.q_raw("select count(*) n from flows where case_id=? and self_account=?", [case, OWN])[0]["n"]
+    assert mine() == len(MADE) - 1
+    [row] = db.q_raw("select source_row,member_path from import_records where case_id=? and source_id=? and disposition='unresolved'",
+                     [case, view["import_id"]])
+    answered = client.post(f"/api/v1/cases/{case}/imports/{view['import_id']}/row-directions",
+                           json={"rows": [{**row, "direction": "out"}]}).raise_for_status().json()
+    assert not waited(db, answered["import_id"])["error_code"]
+    assert mine() == len(MADE)

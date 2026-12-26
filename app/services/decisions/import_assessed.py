@@ -868,8 +868,9 @@ def opened(entries):
     return {(entry["member_path"], entry["header_row"]) for entry in entries if entry["field"] in OPENING}
 
 
-def keeps(before, plan, regions, party=frozenset()):
-    """Whether `plan` still states everything `before` accepted, and accepts further rows only in `regions`. `party`: the
+def keeps(before, plan, regions, party=frozenset(), given=frozenset()):
+    """Whether `plan` still states everything `before` accepted, and accepts further rows only in `regions` or
+    where the user gave the row its direction since (`given`: {(member, row)}). `party`: the
     members a choice names the other party's account in; where no accepted row stated one, that alone may be new."""
     core = _core(plan)
     kept = [(member, row) for member, spans in sorted(before["rows"].items())
@@ -877,7 +878,7 @@ def keeps(before, plan, regions, party=frozenset()):
     if len(kept) != before["accepted"] or any(key not in core for key in kept):
         return False
     headings = {document["member_path"]: sorted(document.get("header_rows") or ()) for document in plan["documents"]}
-    for member, row in core.keys() - set(kept):
+    for member, row in core.keys() - set(kept) - given:
         heading = max((n for n in headings.get(member, ()) if n < row), default=None)
         if (member, heading) not in regions:
             return False
