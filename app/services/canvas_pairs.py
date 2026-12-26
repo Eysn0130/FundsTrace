@@ -210,6 +210,11 @@ def named(db, question):
     return people or [None] * any(out), bool(between)
 
 
+def people(db, text):
+    """Everyone these words name, once each: a heading, or the name of a file."""
+    return list(dict.fromkeys(name for name, _, _ in _said(db, text)[1])) if text else []
+
+
 def left_out(db, question):
     """The parts that want somebody left out, 除了付给周测试的, in the question's words."""
     question, found, _ = _said(db, question)

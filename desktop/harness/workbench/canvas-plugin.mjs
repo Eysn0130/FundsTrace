@@ -462,6 +462,8 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
       if (known && current(task) && !request.signal?.aborted) {
         // Answered: nothing of it waits to be sent any more.
         if (undelivered.get(task.sessionId) === task) undelivered.delete(task.sessionId);
+        // The program's own words are not held to what the model has read.
+        noted(task.sessionId, [], '');
         yield {type:'block-start', index:0, blockType:'text'};
         yield {type:'text-delta', index:0, text:known};
         yield {type:'block-end', index:0, block:{type:'text', text:known}};
@@ -474,6 +476,7 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
         const result = await exchange(task, 'ftdb.call', {name:'case_db_answer', arguments:done.note ? {text:'', other:true, holds:done.holds} : {text:done.holds, other:true, file:true}, question:task.question}, request.signal);
         if (!current(task) || result?.isError) throw unavailable();
         const text = [result.content[0].text, done.note].filter(Boolean).join('\n\n');
+        noted(task.sessionId, [], '');
         yield {type:'block-start', index:0, blockType:'text'};
         yield {type:'text-delta', index:0, text};
         yield {type:'block-end', index:0, block:{type:'text', text}};

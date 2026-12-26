@@ -5,6 +5,7 @@ import {copyFile, readFile, realpath, rename, stat, unlink, writeFile} from 'nod
 import {createRequire} from 'node:module';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
+import {heard} from './command-text.mjs';
 import {HARMLESS, atTheEnd} from './file-guard.mjs';
 import {savedOutside} from './file-results.mjs';
 import {claims} from './office-claims.mjs';
@@ -55,6 +56,7 @@ const stem = file => path.basename(file, path.extname(file)), PASSING = /[-_ （
 const CHECKED = /(?:核对|核实|校验|比对)[^。；\n]{0,14}(?:一致|无误|准确|相符|吻合)|与[^。；\n]{0,12}流水[^。；\n]{0,8}(?:一致|相符|吻合)/, OF_MONEY = /金额|合计|总额|数额|笔数|数据|流水|账/;
 // Held against the books by name, with other words around it.
 const BOOKS = /(?:金额|合计|数据)[^，。；]{0,6}(?:与|和)[^，。；]{0,6}流水[^，。；]{0,8}(?:一致|相符|吻合)/;
+const NOT_COMPARED = /(?:没有|没|未|尚未)[^，。]{0,8}(?:核对|核实|校验|比对)/;
 const UNCHECKED = /请\s*(?:您|你)?(?:自行|再|先|对照|打开)?\s*(?:核对|核实)|自行|建议|是否|(?:没有|没|未|尚未)[^，。]{0,8}(?:核对|核实|校验|比对|一致)|不一致/;
 // Held against the file it was made from, which the program does compare.
 const ORIGINAL = /原(?:来|件|稿|表)?(?:文件|文档|\s*(?:word|excel|ppt|pdf))|(?:其他|其余)[^，。]{0,12}(?:一致|相符|无误)/i;
@@ -94,7 +96,8 @@ export function wordsOf(messages) {
     }
     if (message.role === 'user') {
       if (['user','retry'].includes(message.source?.kind)) { said.push(textOf(message.content)); asked = []; }
-      given.push(textOf(message.content));
+      // Not the Harness's own notes: its reminder of a repeated call quotes that call with every amount in it.
+      given.push(heard(message));
     }
     if (message.role === 'tool') {
       const name = calls.get(message.toolCallId) ?? '';
@@ -177,14 +180,14 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
       if (!fresh && /\.pdf$/i.test(result.file)) now.turned.add(stem(result.file));
       // What the program took from the books stays so in a PDF, and through a change to other words.
       const loose = fresh ? result.loose : result.amounts && (result.touched || !checked.has(result.former));
-      if (!loose && (fresh ? result.carried : result.amounts)) checked.add(hash);
+      if ((!loose || fresh && result.unchecked === '') && (fresh ? result.carried : result.amounts)) checked.add(hash);
       if (!PASSING.test(stem(result.file)) || MARKED.test(words(agent).said)) saved.set(exec, result.file);
       now.files = true;
       // Until the person asks again, what the program wrote from the books is changed by no tool, nor is it in a copy.
       const old = fresh ? null : keptOf(agent, result.from), earlier = !fresh && now.made.get(result.from), told = earlier?.hash === result.former ? earlier.holds : null;
       const added = result.carried ? result.holds : null, more = !!(result.changed || told?.more || !fresh && !added && !/\.pdf$/i.test(result.file));
       const holds = fresh ? added : told ? {...told, missing:[], tables:[...told.tables, ...added?.tables ?? []], said:[...told.said, ...added?.said ?? []], more} : added && {...added, added:true, more:result.changed};
-      now.made.set(result.file, {hash, loose, fresh, renamed:!!result.renamed, holds:loose ? null : holds});
+      now.made.set(result.file, {hash, loose, fresh, unchecked:fresh ? result.unchecked : result.touched && earlier?.unchecked !== 'all' ? 'part' : earlier?.unchecked, renamed:!!result.renamed, holds:loose ? null : holds});
       if (result.carried || old) now.kept.set(result.file, {bytes:await readFile(result.file), hash, last:words(agent).last, loose:!!(loose || old?.loose), wrote:[...old?.wrote ?? [], ...result.carried ? [{bytes:await readFile(result.file), own:result.own, free:result.free}] : []]});
       if (result.id) doubtful.delete(result.id);
       return {content:[{type:'text', text:result.text}]};
@@ -197,10 +200,10 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
   const keptOf = (agent, file) => { const one = turns.get(agent.session.id)?.kept.get(file); return one?.last === words(agent).last ? one : null; };
   /** Takes over a file in which all that the program wrote is still as it was. */
   function takeOver(now, file, kept, bytes, as) {
-    const hash = digest(bytes), one = now.made.get(file) ?? {}, holds = one.holds ?? [...now.made.values()].find(other => other.hash === kept.hash)?.holds ?? null;
+    const hash = digest(bytes), one = now.made.get(file) ?? {}, {unchecked} = [...now.made.values()].find(other => other.hash === kept.hash) ?? {}, holds = one.holds ?? [...now.made.values()].find(other => other.hash === kept.hash)?.holds ?? null;
     now.kept.set(file, {...kept, bytes, hash, loose:kept.loose || as === 'amounts'});
     if (as !== 'amounts' && checked.has(kept.hash)) checked.add(hash);
-    now.made.set(file, {...one, hash, loose:!!one.loose || kept.loose || as === 'amounts', holds:as === 'amounts' ? null : holds && {...holds, missing:[], more:holds.more || as === 'more'}});
+    now.made.set(file, {...one, hash, loose:!!one.loose || kept.loose || as === 'amounts', unchecked:as === 'amounts' ? 'part' : unchecked, holds:as === 'amounts' ? null : holds && {...holds, missing:[], more:holds.more || as === 'more'}});
   }
   /** Puts back what a script or another tool made of the files the program wrote, and says so. What was found there may be
    * the person's own work, so it stays beside it, and the person is told. */
@@ -316,7 +319,8 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
         const now = turn(exec.agent.session.id);
         now.files = true;
         const bytes = one.size <= 50 * 1024 * 1024 && await readFile(file).catch(() => null);
-        if (!keptOf(exec.agent, file)) now.made.set(file, {was:now.made.get(file) ? now.made.get(file).was : known.sums.get(one.id), loose:!bytes || !checked.has(digest(bytes)) && holdsAmounts(one.name, bytes)});
+        const loose = !bytes || !checked.has(digest(bytes)) && holdsAmounts(one.name, bytes);
+        if (!keptOf(exec.agent, file)) now.made.set(file, {was:now.made.get(file) ? now.made.get(file).was : known.sums.get(one.id), loose, unchecked:loose ? 'unknown' : ''});
         if (one.size > 50 * 1024 * 1024) continue;
         // A copy of a file the program wrote is held to the same.
         for (const [other, kept] of bytes && !keptOf(exec.agent, file) ? now.kept : []) {
@@ -437,6 +441,13 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
     const orders = agent && ordersFile(words(agent).last);
     if (!came.length && !told && !said.length && agent && (orders || nameless && asksForFile(words(agent).said))) said.push(...[nothing(agent, now)].filter(Boolean));
     if (came.length && loose && text.split(/[。；\n]/).some(one => CHECKED.test(one) && OF_MONEY.test(one) && (!UNCHECKED.test(one) || BOOKS.test(one)) && (!ORIGINAL.test(one) || /流水/.test(one)))) said.push('文件里的金额没有和本案流水核对，核对一致的说法不是程序核对的结果。');
+    // Read beside the case's books, a table the model has written itself is not taken for theirs.
+    else if (came.length && agent && words(agent).sources?.books.trim() && !NOT_COMPARED.test(text)) {
+      const kinds = [...now.made.values()].map(one => one.unchecked).filter(Boolean), some = kinds.length === now.made.size && !kinds.includes('part') ? '的' : '有的';
+      // Where a script's amounts are from nobody can tell.
+      if (kinds.includes('unknown')) said.push(`文件里${some}金额没有和本案流水核对。`);
+      else if (kinds.length) said.push(`文件里${some}金额不是程序从本案流水取得的，没有和流水核对。`);
+    }
     for (const [id, owner] of doubtful) {
       if (owner !== sessionId) continue;
       doubtful.delete(id);
