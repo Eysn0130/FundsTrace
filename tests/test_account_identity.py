@@ -143,10 +143,13 @@ def test_a_word_in_the_number_column_is_no_number(word):
     assert [account_identity._numbered(text) for text in ("A000", " 007 ", "网银7", "")] == ["A000", "007", "网银7", ""]
 
 
-@pytest.mark.parametrize("serial,known", [("SN{}", True), ("网银转账", True), (None, False)])
-def test_one_table_that_lists_a_book_twice_is_read_with_the_cells_as_it_writes_them(serial, known):
-    """A blank column does not show it: two savings plans one account pays alike have the same rows."""
-    legs = [leg._replace(serial=serial and serial.format(number)) for number, leg in enumerate(_export(_busy(14)))]
+@pytest.mark.parametrize("serial,known", [
+    (lambda number: f"SN{10_000_019 + 7_919 * number}", True), (lambda number: f"SN{number}", False),
+    (lambda number: "网银转账", False), (lambda number: None, False)], ids=["issued", "counter", "word", "blank"])
+def test_one_table_that_lists_a_book_twice_is_read_by_numbers_the_bank_issued(serial, known):
+    """A blank column, a word or a counter of the rows does not show it (``issued_numbers``): two savings plans one
+    account pays alike have the same rows."""
+    legs = [leg._replace(serial=serial(number)) for number, leg in enumerate(_export(_busy(14)))]
     assert (account_identity._listed(legs, legs) is not None) == known
 
 
