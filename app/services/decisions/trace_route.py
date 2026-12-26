@@ -88,7 +88,7 @@ class _Window(NamedTuple):
     told: dict = {}
     # Of those open because of an unread column: whom its sentence names, where one party may be asked about (`_Named`).
     asked: dict = {}
-    # Of those told: the columns that were judged to hold the party's account (`trace_party_column.place`).
+    # The columns judged to hold the party's account (`trace_party_column.place`) through which a row is read.
     columns: dict = {}
 
 
@@ -169,7 +169,7 @@ def _originals(case_id, revision, rows):
     base = _book(case_id, revision, rows, primary)
     if not base:
         return
-    digests, peers, told, asked = [base.digest], base.peers, base.told, base.asked
+    digests, peers, told, asked, columns = [base.digest], base.peers, base.told, base.asked, base.columns
     for book in copies:
         if book is primary:
             continue
@@ -186,8 +186,9 @@ def _originals(case_id, revision, rows):
         # Asked only where every copy says the same.
         asked = {key: named for key, named in asked.items() if key in other.asked
                  and (named.heading, named.value) == (other.asked[key].heading, other.asked[key].value)}
+        columns = {key: sorted({*columns.get(key, ()), *other.columns.get(key, ())}) for key in {**columns, **other.columns}}
     return base._replace(digest=sha256(card_queue._json(sorted(digests)).encode()).hexdigest(), peers=peers,
-                         told={key: value for key, value in told.items() if not peers.get(key)}, asked=asked)
+                         told={key: value for key, value in told.items() if not peers.get(key)}, asked=asked, columns=columns)
 
 
 def _turned_posting(row, loc, booked, line, columns):
@@ -704,6 +705,11 @@ def _book(case_id, revision, rows, locators):
     if not header:
         return
     columns = table_import._candidates([cell["value"] for cell in header], first["parser_version"])
+    judged = trace_party_column.of_header(case_id, first, header)
+    # A judged column makes the table one that names the other party on every row, as a heading 对方账号 would: the same
+    # checks apply from here on, and each row's party is read from that column (`_written_party`).
+    by_judgment = own_only and any(state == trace_party_column.READ for _, state in judged.values())
+    own_only = own_only and not by_judgment
     if own_only and not _own_only_layout(first, header, region, columns):
         return
     confirmed = None
@@ -718,7 +724,6 @@ def _book(case_id, revision, rows, locators):
     if not split:
         money_fields.append(("amount", table_import._money))
     material, peers, told, asked, judged_at = [], {}, {}, {}, {}
-    judged = trace_party_column.of_header(case_id, first, header)
 
     @cache
     def own_numbers():
@@ -800,13 +805,12 @@ def _book(case_id, revision, rows, locators):
         incoming = row["id"] == ids[0]
         if (verdicts[row["id"]]["evidence_status"] != "supported"
                 or not row["payer_account" if incoming else "payee_account"]):
+            if by_judgment:  # What this row says, a blank cell included, is read through these columns.
+                judged_at[row["id"]] = [key for key, state in judged.values() if state == trace_party_column.READ]
             peers[row["id"]] = _open_peer(row, header, line, own_numbers, incoming=incoming)
             if peers[row["id"]] == UNREAD and (party := _written_party(
                     case_id, row, header, line, own_numbers, source_row=loc["source_row"], incoming=incoming, judged=judged)):
                 peers[row["id"]], told[row["id"]] = None, party
-                if judged and (used := [judged[index][0] for index, *_ in _party_cells(row, header, line, own_numbers, incoming=incoming)
-                                        if index in judged]):
-                    judged_at[row["id"]] = used
             elif peers[row["id"]] == UNREAD and not judged and (named := _named_party(
                     case_id, row, header, line, own_numbers, source_row=loc["source_row"], incoming=incoming)):
                 asked[row["id"]] = named
@@ -822,7 +826,7 @@ def _book(case_id, revision, rows, locators):
                                     ids, packet]).encode()).hexdigest()
     # Split columns, statements without a counterparty and turned flags extend
     # the rule proof only. None grants a new model question about these cells.
-    return _Window(rows, None if split or own_only or any(loc.get("turned") for _, loc in entries) else packet, digest, verdicts,
+    return _Window(rows, None if split or own_only or by_judgment or any(loc.get("turned") for _, loc in entries) else packet, digest, verdicts,
                    tuple((source, loc["record_no"]) for _, loc in entries), peers, told, asked, judged_at)
 
 
@@ -1158,7 +1162,7 @@ def _assess(case_id, rows, verdicts, peers=None, told=(), columns={}):
             # The rows whose party an unread column wrote, with its number: what the case knows of it bears on the step.
             **({"told": written} if not open_peer and (written := {
                 str(key): told[key][0][0] or "" for key in unnamed if key in told}) else {}),
-            **({"columns": places} if not open_peer and (places := sorted({
+            **({"columns": places} if (places := sorted({
                 place for key in unnamed for place in columns.get(key, ())})) else {}),
             "proof": {"grade": grade, "score": ledger_navigation.GRADE_SCORES.get(grade, 0), "certain": certain,
                       "score_basis": "已核实程度", "sentence": sentence,
@@ -1287,7 +1291,7 @@ def revalidate(case_id, anchor_id, revision, receipt):
         # The same reading which first decided it: a model's answer passed the check of the named ends only.
         checked = rule_result(case_id, window) if receipt.get("actor") == "rule" or receipt.get("judged") else _proof(case_id, window)
         if (checked and checked["result"] == receipt["result"] and checked["row_ids"] == receipt["row_ids"]
-                and checked.get("open_peer") == receipt.get("open_peer")):
+                and checked.get("open_peer") == receipt.get("open_peer") and checked.get("columns") == receipt.get("columns")):
             return {**receipt, **checked, "analysis_revision": revision}
 
 

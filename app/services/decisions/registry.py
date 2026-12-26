@@ -176,6 +176,11 @@ def trace_position(canvas_id, anchor_id, direction):
     return f"step:{int(canvas_id)}:{int(anchor_id)}:{direction}"
 
 
+def column_position(digest):
+    """A tracing question about the unread columns of one table (`trace_party_column`), by the table's content."""
+    return f"column:{digest}"
+
+
 # The program's own pending codes of the same-pair and trace rules, by class. "Unfinished" is kept for
 # work the background did not finish (queued, models unavailable, out of time or budget, interrupted):
 # a rule that ran to its end without deciding is never unfinished (ruling of 2026-12-17). Until evidence

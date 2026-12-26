@@ -58,7 +58,7 @@ BATCH_STEP_LIMIT = 10
 # v31: and only a company name that a name column of the case writes too, or that fills a cell headed as a name.
 # v32: nor one that begins with a word of the sentence such as 误 or 冲正. A labelled account number, or a
 # name the case knows, counts beside what was paid too. A column headed 查询账号 holds the holder's own number.
-TRACE_POLICY = "trace-window-v32"
+TRACE_POLICY = "trace-window-v33"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 
@@ -238,7 +238,7 @@ def judged(case_id, canvas_id, anchor_id, flow_ids):
             db.x(f"""insert or ignore into tracked_flows(case_id,flow_id,canvas_id)
                     select ?,f.id,? from effective_visible_flows_among(?,?) f where {counterparty.SQL_DRAWABLE}""",
                  [case_id, request["canvas_id"], case_id, [flow for flow in chosen if not _fold_mates(case_id, [flow]) & removed]])
-        _decide_beside(case_id, beside, anchor[0]["payee_account"])
+        _decide_beside(case_id, beside)
 
 
 def _judge(case_id, anchor_id, direction, chosen):
@@ -280,7 +280,12 @@ def _asked_at(case_id, canvas_id, anchor_id, direction):
 
 def _judged_receipt(case_id, canvas_id, anchor_id, direction):
     receipt = route_receipt(case_id, canvas_id, anchor_id) if direction == "target" else None
-    return receipt if receipt and receipt.get("judged") else None
+    return receipt if receipt and _by_judgment(receipt) else None
+
+
+def _by_judgment(receipt):
+    """Whether who the other party is was judged: in one sentence of an original, or for a whole column of its table."""
+    return bool(receipt.get("judged") or receipt.get("columns") and not receipt.get("open_peer"))
 
 
 def party_refused(case_id, judged):
@@ -301,9 +306,18 @@ def _party_cell(judged):
 
 
 def _refuse_parties(case_id, anchor_ids, direction):
-    """Keep that the user does not follow the judgments the step at these records of one payment stands on. Returns every step that stands on one of them."""
+    """Keep that the user does not follow the judgments the step at these records of one payment stands on, a judged column
+    for its whole table. Returns every step that stands on one of them."""
     if direction != "target":
         return set()
+    from .decisions import trace_party_column
+    read = [(row["canvas_id"], row["anchor_id"], set(json.loads(row["columns"])), row["open_peer"]) for row in db.q_raw(
+        """select canvas_id,anchor_id,json_extract(route_receipt_json,'$.columns')::varchar "columns",
+               json_extract_string(route_receipt_json,'$.open_peer') open_peer from trace_requests
+           where case_id=? and direction='target' and json_extract(route_receipt_json,'$.columns') is not null""", [case_id])]
+    places = set().union(*(columns for _, anchor, columns, waiting in read if anchor in anchor_ids and not waiting))
+    trace_party_column.refuse(case_id, sorted(places))
+    by_column = {(canvas, anchor, direction) for canvas, anchor, columns, _ in read if columns & places}
     held = [(row["canvas_id"], row["anchor_id"], json.loads(row["judged"])) for row in db.q_raw(
         """select canvas_id,anchor_id,json_extract(route_receipt_json,'$.judged')::varchar judged from trace_requests
            where case_id=? and direction='target' and json_extract(route_receipt_json,'$.judged') is not null""", [case_id])]
@@ -314,18 +328,24 @@ def _refuse_parties(case_id, anchor_ids, direction):
         for identity in flow_identities(case_id, [row_id], every=True).get(int(row_id), ()):
             db.x("insert or ignore into trace_party_refusals(case_id,cell,identity) values (?,?,?)",
                  [case_id, cell, json.dumps(["row", *identity])])
-    return {(canvas, anchor, direction) for canvas, anchor, judged in held if (judged["row_id"], _party_cell(judged)) in refused}
+    return by_column | {(canvas, anchor, direction) for canvas, anchor, judged in held if (judged["row_id"], _party_cell(judged)) in refused}
 
 
-def _decide_beside(case_id, steps, account):
+def redecide(case_id, steps):
+    """Decide these destination steps again, whichever accounts they are of."""
+    for account in sorted({row["payee_account"] for row in db.q_raw("select payee_account from effective_flows_among(?,?)", [
+            case_id, sorted({anchor for _, anchor, _ in steps})]) if row["payee_account"]}) if steps else ():
+        rederive(case_id, {account}, only=steps)
+
+
+def _decide_beside(case_id, steps):
     """Decide the steps again that stood on a judgment refused at another one."""
     for canvas, anchor, direction in steps:
         for row in db.q_raw("""select r.origin from trace_requests r where r.case_id=? and r.canvas_id=? and r.anchor_id=? and r.direction=?
                 and r.origin<>'auto' and not exists(select 1 from tracked_flows t where t.case_id=r.case_id
                     and t.canvas_id=r.canvas_id and t.flow_id=r.anchor_id)""", [case_id, canvas, anchor, direction]):
             requested(case_id, canvas, anchor, direction, {"status": "none", "rule": None, "rows": []}, origin=row["origin"])
-    if steps:
-        rederive(case_id, {account}, only=steps)
+    redecide(case_id, steps)
 
 
 def _mark(judgment, receipt=None):
@@ -380,7 +400,7 @@ def answer(case_id, canvas_id, anchor_id, direction, flow_ids, mark):
             # ``rederive`` passes over it until its anchor is on that canvas again: what the earlier answer drew goes now.
             requested(case_id, row["canvas_id"], row["anchor_id"], direction, {"status": "none", "rule": None, "rows": []}, origin=row["origin"])
     rederive(case_id, {end[near] for end in ends.values()}, only={(row["canvas_id"], row["anchor_id"], direction) for row in requests})
-    _decide_beside(case_id, beside, anchor[near])
+    _decide_beside(case_id, beside)
     if flow_ids:
         reconsider(case_id, canvas_id, chosen, skip=[anchor_id])
     return True
@@ -578,9 +598,10 @@ def route_receipt(case_id, canvas_id, anchor_id, *, reread=False):
         and anchor_id=? and direction='target' and route_receipt_json is not null""", [case_id, canvas_id, anchor_id])
     if rows:
         from .. import analysis_snapshot
-        from .decisions import trace_route
+        from .decisions import trace_party_column, trace_route
         receipt = json.loads(rows[0]["route_receipt_json"])
-        if receipt["policy"] == trace_route.POLICY and not (receipt.get("judged") and party_refused(case_id, receipt["judged"])):
+        if (receipt["policy"] == trace_route.POLICY and not (receipt.get("judged") and party_refused(case_id, receipt["judged"]))
+                and trace_party_column.standing(case_id, receipt.get("columns") or ())):
             revision = analysis_snapshot.revision(case_id)
             if reread or receipt["analysis_revision"] != revision:
                 return trace_route.revalidate(case_id, anchor_id, revision, receipt)
@@ -1983,9 +2004,9 @@ def traced_steps(case_id, canvas_id, anchor_id):
                           "rule": "verified_balance_route" if forced else receipt["pending_reason"],
                           **({"route_actor": "rule"} if receipt.get("actor") == "rule" else {}),
                           "route_result": receipt["result"], "row_ids": receipt["row_ids"], "proof": receipt["proof"],
-                          # The amounts are the balances'; who was paid is what a judgment of the original's sentence says.
+                          # The amounts are the balances'; who was paid is what a judgment of the original's sentence or column says.
                           **({"party_basis": "judged", "answer": {"open": False, "party": True, "mark": _mark(None, receipt)}}
-                             if receipt.get("judged") else
+                             if _by_judgment(receipt) else
                              {"answer": {"open": True, "mark": ""}} if requests[direction]["pending_reason"] else {})})
             continue
         decision = ({"status": "judged", "rule": "user_judgment"} if judgment and judgment["state"] == "active"

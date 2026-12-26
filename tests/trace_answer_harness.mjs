@@ -32,7 +32,7 @@ test('an answered step says what was answered, takes it back and lets another be
 
 test('a step whose other party was judged says so, names no record as chosen, and can be taken back', () => {
   const answer = { open: false, party: true, mark: 'judged:1,2' };
-  assert.equal(shown(answer, 'target'), '对方按原句判断[open:撤回认定]');
+  assert.equal(shown(answer, 'target'), '对方按原件判断[open:撤回认定]');
   assert.equal(shown(answer, 'target', ['1']), '');
 });
 

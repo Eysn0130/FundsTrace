@@ -99,8 +99,10 @@ TRACE_PKG_COLS = {
     # Judgments of another party the user took back, by the place in the cell and the original row. A package without
     # them restores without.
     "trace_party_refusals": "cell, identity",
+    # Unread columns judged to hold the party's account, or refused as such, by their place in the file's content. As above.
+    "trace_party_columns": "place, state",
 }
-TRACE_OPTIONAL = {"trace_status", "trace_unfinished", "trace_party_refusals"}
+TRACE_OPTIONAL = {"trace_status", "trace_unfinished", "trace_party_refusals", "trace_party_columns"}
 # The tracing state is the "trace_state" layer, introduced by format 11,
 # after the readings layer.
 TRACE_FORMAT = 11
@@ -255,6 +257,7 @@ def export_package(case_id):
             # Tracing state (the trace_state layer): receipts read from
             # originals the package does not carry, dots, judgments, removals.
             from .services import trace_review, tracing
+            from .services.decisions import trace_party_column
             traced = {"trace_verifications": trace_review.packaged_verifications(case_id),
                       "trace_pending": tracing.packaged_pending(case_id),
                       "untracked_flows": tracing.packaged_removals(case_id),
@@ -262,6 +265,8 @@ def export_package(case_id):
                       "trace_requests": tracing.packaged_requests(case_id)}
             if refused := tracing.packaged_refusals(case_id):
                 traced["trace_party_refusals"] = refused
+            if columns := trace_party_column.packaged(case_id):
+                traced["trace_party_columns"] = columns
             status, unfinished = tracing.packaged_status(case_id), tracing.packaged_unfinished(case_id)
             verifications = any(traced.values()) or bool(unfinished) or any(row["stale"] for row in status)
             traced.update(trace_status=status, trace_unfinished=unfinished)
@@ -2627,7 +2632,7 @@ def _validate_package(content, directory, unlike=None):
                        else "anchor_id,direction,chosen_id" if table == "trace_judgments"
                        else "canvas_id,anchor_id,direction" if table == "trace_requests"
                        else "policy" if table == "trace_status" else "batch_id" if table == "trace_unfinished"
-                       else "cell,identity" if table == "trace_party_refusals" else "account")
+                       else "cell,identity" if table == "trace_party_refusals" else "place" if table == "trace_party_columns" else "account")
                 if check.execute(f"select 1 from {table} group by {key} having count(*) > 1 limit 1").fetchone():
                     _invalid(f"{table} 标识重复")
                 required = key.split(",")
@@ -2665,6 +2670,8 @@ def _validate_package(content, directory, unlike=None):
                 "trace_party_refusals": """select 1 from trace_party_refusals where not regexp_full_match(cell,'[0-9a-f]{64}:[0-9]+-[0-9]+')
                     or not json_valid(identity) or json_type(identity) <> 'ARRAY' or json_array_length(identity) <> 5
                     or json_extract_string(identity,'$[0]') <> 'row' limit 1""",
+                "trace_party_columns": """select 1 from trace_party_columns where not regexp_full_match(place,'[0-9a-f]{64}')
+                    or state is null or state not in ('read','refused') limit 1""",
                 "trace_requests": f"""select 1 from trace_requests where direction not in ('source','target')
                     or origin not in ('user','auto')
                     or drawn_ids is null or not json_valid(drawn_ids) or json_type(drawn_ids) <> 'ARRAY'
@@ -3165,6 +3172,7 @@ def _import_package(content, progress):
                     # original rows; a dot that does not match is decided again.
                     # A restore never puts a record on a canvas.
                     from .services import trace_review, tracing
+                    from .services.decisions import trace_party_column
                     if "untracked_flows" in paths:
                         tracing.restore_removals(con, new_cid, paths["untracked_flows"], mappings["flows"], mappings["canvases"])
                     if "trace_verifications" in paths:
@@ -3173,6 +3181,8 @@ def _import_package(content, progress):
                         tracing.restore_judgments(con, new_cid, paths["trace_judgments"], mappings["flows"])
                     if "trace_party_refusals" in paths:
                         tracing.restore_refusals(con, new_cid, paths["trace_party_refusals"])
+                    if "trace_party_columns" in paths:
+                        trace_party_column.restore(con, new_cid, paths["trace_party_columns"])
                     if "trace_requests" in paths:
                         tracing.restore_requests(con, new_cid, paths["trace_requests"], mappings["flows"], mappings["canvases"])
                     if "trace_pending" in paths:
@@ -3231,7 +3241,7 @@ def delete_package_case(case_id):
                     shutil.rmtree(photo_dir)
                 deleted = con.execute("select count(*) from flows where case_id=?", [case_id]).fetchone()[0]
                 con.execute("insert into import_file_gc(import_id,suffix,sha256,delete_after) select import_id,suffix,sha256,current_timestamp at time zone 'UTC' from import_sessions where case_id=? and source_state='retained' on conflict(import_id) do nothing", [case_id])
-                for table in ("import_intake_entries", "import_intake_files", "import_intake_sessions", "trace_pending", "trace_verifications", "untracked_flows", "trace_judgments", "trace_party_refusals", "trace_requests", "trace_status", "trace_unfinished", "own_transfers", "own_transfer_marks", "source_ledger_index", "source_index_marks", "flow_source_cards", "import_identity_cells", "analysis_state", "event_projection_cache_state", "event_observation_cache", "event_state", "resolved_events", "event_members", "mirror_pairs", "mirror_fold_groups", "mirror_state", "mirror_card_aliases", "mirror_card_ends", "mirror_card_doubts", "account_spellings", "account_spelling_matches", "account_partials", "account_partial_matches", "ledger_identities", "ledger_identity_pairs", "ledger_leg_folds", "ledger_identity_state", "mirror_groups", "mirror_group_members", "mirror_decisions", "mirror_decision_members", "source_number_cells", "source_number_members", "source_number_unnamed", "same_side_state", "same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds", "case_reversals", "same_side_decisions", "same_side_decision_members", "evidence_sources", "import_source_operations", "import_materials", "import_material_groups", "resolution_state", "resolution_revisions", "resolution_entities", "resolved_endpoints", "resolution_subject_aliases", "card_accounts", "import_records", "import_members", "flow_sources", "import_sources", "import_sessions"):
+                for table in ("import_intake_entries", "import_intake_files", "import_intake_sessions", "trace_pending", "trace_verifications", "untracked_flows", "trace_judgments", "trace_party_refusals", "trace_party_columns", "trace_requests", "trace_status", "trace_unfinished", "own_transfers", "own_transfer_marks", "source_ledger_index", "source_index_marks", "flow_source_cards", "import_identity_cells", "analysis_state", "event_projection_cache_state", "event_observation_cache", "event_state", "resolved_events", "event_members", "mirror_pairs", "mirror_fold_groups", "mirror_state", "mirror_card_aliases", "mirror_card_ends", "mirror_card_doubts", "account_spellings", "account_spelling_matches", "account_partials", "account_partial_matches", "ledger_identities", "ledger_identity_pairs", "ledger_leg_folds", "ledger_identity_state", "mirror_groups", "mirror_group_members", "mirror_decisions", "mirror_decision_members", "source_number_cells", "source_number_members", "source_number_unnamed", "same_side_state", "same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds", "case_reversals", "same_side_decisions", "same_side_decision_members", "evidence_sources", "import_source_operations", "import_materials", "import_material_groups", "resolution_state", "resolution_revisions", "resolution_entities", "resolved_endpoints", "resolution_subject_aliases", "card_accounts", "import_records", "import_members", "flow_sources", "import_sources", "import_sessions"):
                     con.execute(f"delete from {table} where case_id=?", [case_id])
                 for table in CASE_PKG_TABLES:
                     con.execute(f"delete from {table} where case_id=?", [case_id])
