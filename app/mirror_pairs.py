@@ -105,7 +105,8 @@ from .table_import import _ISO_CURRENCIES
 # written currency is CNY; a card only the account table ties to a holder is not read past another person's name.
 # v52: two records neither of which names an account wait together when both write one bank number.
 # v53: a serial cell without a digit, or of zeros alone, is no number: no evidence for or against a pair in any rule.
-POLICY = "ledger-mirror-pairs-v53"
+# v54: one number, amount and second fold two rows of which one leaves the other end blank (mirror_blank_end).
+POLICY = "ledger-mirror-pairs-v54"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
@@ -5079,6 +5080,11 @@ def rebuild(case_id):
     found += _keeping([(mirror_mutual.RULE if len(group) == 1 else mirror_mutual.GROUP_RULE,
                         *((row["cls"], _clock(row)) for row in pair)) for group in mutual for pair in group], classes)
     together = [{row["cls"] for pair in group for row in pair} for group in mutual if len(group) > 1]
+    # One number, amount and second, where a book leaves the other end blank (v54).
+    from . import mirror_blank_end
+    settled = {classes.rep(flow_id) for pair in found for flow_id in pair[:2]} | held | classes.retired
+    found += _keeping([(mirror_blank_end.RULE, *((row["cls"], _clock(row)) for row in pair)) for pair in mirror_blank_end.folds(
+        case_id, classes, settled, classes.expand(frozenset(apart)), balance_conflicts)], classes)
     used = {flow_id for kept, folded, _ in found for flow_id in (kept, folded)}
     three, groups = _pending(case_id, used | held | classes.retired, set(), frozenset(apart), classes, serials, withheld,
                              proof_order=long_order)
@@ -5730,7 +5736,8 @@ def rule_pairs(case_id, flow_ids):
     named = sorted({int(value) for value in flow_ids})
     if not named:
         return {}
-    found = db.q_raw("""select p.flow_id,p.peer_id,p.rule,f.trade_no,o.trade_no peer_trade_no
+    found = db.q_raw("""select p.flow_id,p.peer_id,p.rule,f.trade_no,o.trade_no peer_trade_no,
+            p.rule='serial' and exists(select 1 from mirror_card_ends e where e.case_id=p.case_id and e.flow_id in (p.flow_id,p.peer_id)) blank_end
         from mirror_pairs p join flows f on f.case_id=p.case_id and f.id=p.flow_id
         join flows o on o.case_id=p.case_id and o.id=p.peer_id
         where p.case_id=? and p.flow_id in (select unnest(?::bigint[])) and p.flow_id<>p.peer_id
@@ -5758,7 +5765,8 @@ def rule_pairs(case_id, flow_ids):
         elif row["rule"] == "card":
             basis += "，一本账写的卡号属于另一本账的账号，两分钟内一付一收，只有这一对"
         elif row["rule"] == "serial":
-            basis += "，两本账所记的流水号、时刻、金额都相同，各写明对方账号，本案没有别的流水用这个号码，据此"
+            ends = "其中有一行没写对方账号" if row["blank_end"] else "各写明对方账号"
+            basis += f"，两本账所记的流水号、时刻、金额都相同，{ends}，本案没有别的流水用这个号码，据此"
         elif same_reference:
             basis += "，参考号相同"
         elif same_serial and row["rule"] != "three_day":
