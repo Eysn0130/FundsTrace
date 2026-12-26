@@ -2700,21 +2700,27 @@ def _pending_candidates(case_id, used, classes=None):
                         and o.payer_account=case when u.paying then u.payer_account else u.account end
                         and o.payee_account=case when u.paying then u.account else u.payee_account end)
             ), names as (
-                select own_name,min(account) first_account,max(account) last_account from named group by own_name
+                select own_name,min(account) first_account,max(account) last_account,count(*)>8 many from named group by own_name
+            ), sides as materialized (
+                select id,coalesce(paying,false) paying,case when paying then payer_account else payee_account end account,
+                    case when paying then payee_account else payer_account end other,amount,currency from base
             ), called as materialized (
-                -- Records by the ledger they stand in and a name it states. A holder may have thousands of ledgers and be
-                -- named in thousands of records: name and ledger never meet but through an opposite record.
-                select b.id,b.paying,case when b.paying then b.payer_account else b.payee_account end account,
-                    case when b.paying then b.payee_account else b.payer_account end other,b.amount,b.currency,n.own_name
-                from base b join named n on n.account=case when b.paying then b.payer_account else b.payee_account end
-                where n.own_name in (select counter_name from loose)
+                -- The records that name the holder of a ledger. One holder may have thousands of ledgers and be named in
+                -- thousands of records, and one ledger may state thousands of names: of a holder of many ledgers only those
+                -- with an opposite record are ever put beside the record, never all.
+                select l.id,coalesce(l.paying,false) paying,case when l.paying then l.payer_account else l.payee_account end account,
+                    l.counter,l.amount,l.currency,l.counter_name,n.many
+                from loose l join names n on n.own_name=l.counter_name
             ), fits as (
-                -- Only accounts whose ledger holds an opposite record, or one that names nobody (``unnamed``), are asked for.
-                select l.id,o.account from (select id,paying,case when paying then payer_account else payee_account end own,
-                        amount,currency,counter_name from loose where counter_name in (select own_name from names)) l
-                    join (select distinct paying,account,other,amount,currency,own_name from called) o on o.other=l.own
-                    and o.amount=l.amount and o.currency=l.currency and o.own_name=l.counter_name and o.paying<>l.paying
-                union select l.id,u.own from loose l join unnamed u on u.partner=l.id
+                -- Only an account whose ledger holds an opposite record, or one that names nobody (``unnamed``), is asked for.
+                select l.id,n.account from called l join named n on n.own_name=l.counter_name
+                    where not l.many and exists (select 1 from sides o where o.account=n.account and o.other=l.account
+                        and o.amount=l.amount and o.currency=l.currency and o.paying<>l.paying)
+                union select l.id,o.account from (select * from called where many) l
+                    join (select distinct paying,account,other,amount,currency from sides) o on o.other=l.account
+                    and o.amount=l.amount and o.currency=l.currency and o.paying<>l.paying
+                    where (o.account,l.counter_name) in (select (account,own_name) from named)
+                union select l.id,u.own from called l join unnamed u on u.partner=l.id
                     where (u.own,l.counter_name) in (select (account,own_name) from named)
                 union select id,account from digits
                 -- A spelling of the same digits that does not join (split at other
@@ -2749,7 +2755,7 @@ def _pending_candidates(case_id, used, classes=None):
             ), carded_names as materialized (
                 -- Few rows, found by themselves: met with every ledger row in one join, whatever its order, a case of
                 -- a hundred thousand records took more than the budget.
-                select l.*,case when l.paying then l.payer_account else l.payee_account end own from loose l
+                select * from called l
                 where l.id in (select id from carded) and l.id in (select id from ambiguous) and l.counter not in (select account from own)
             ), opposite as (
                 select l.id partial_id,o.id from loose l join (from digits union from contested) d on d.id=l.id
@@ -2761,8 +2767,12 @@ def _pending_candidates(case_id, used, classes=None):
                 union select partner,id from unnamed where partner in (select id from ambiguous)
                 union select id,partner from unnamed where id in (select id from carded) and id in (select id from ambiguous)
                 union select id,peer_id from carded where id in (select id from ambiguous)
-                union select l.id,o.id from called o join carded_names l on o.other=l.own and o.own_name=l.counter_name
+                union select l.id,o.id from sides o join (select l.*,n.account named from carded_names l
+                        join named n on n.own_name=l.counter_name where not l.many) l on o.account=l.named and o.other=l.account
                     and o.amount=l.amount and o.currency=l.currency and o.paying<>l.paying
+                union select l.id,o.id from sides o join (select * from carded_names where many) l on o.other=l.account
+                    and o.amount=l.amount and o.currency=l.currency and o.paying<>l.paying
+                    where (o.account,l.counter_name) in (select (account,own_name) from named)
             ), linked as (
                 select l.id,l.paying,min(n.account) link_account from loose l join fits n on n.id=l.id
                 where (l.counter not in (select account from own) or (l.id,n.account) in (select (id,account) from under))

@@ -1,4 +1,6 @@
-"""One holder with many ledgers, named in many records: the open pairs are found without setting each beside each."""
+"""Holders and ledgers by the thousand: the open pairs are found without setting each beside each."""
+import pytest
+
 from app import mirror_pairs
 from test_cross_source_support import register
 
@@ -6,13 +8,24 @@ HEAD = "交易时间,本方账号,本方户名,对方账号,对方户名,收付�
 COUNT = 2000
 
 
-def test_a_holder_of_many_ledgers_named_in_many_records_needs_little_memory(client, make_case, database):
-    rows = [f"2026-01-{1 + i % 28:02d} 09:{i % 60:02d}:00,SYN-{i:05d}-A,合成甲,SYN-{i:05d}-X,合成甲,出,{100 + i}.00,CNY\n"
-            for i in range(COUNT)]
-    # The other record of the first payment stands in a third ledger of the holder: it waits under that ledger's name.
-    rows.append("2026-01-01 09:00:30,SYN-99999-A,合成甲,SYN-00000-A,合成甲,进,100.00,CNY\n")
-    cid = make_case("SYN one holder")
-    register(client, cid, ("one-holder.csv", (HEAD + "".join(rows)).encode()))
+def one_holder(i):
+    """A ledger of its own for each record, all of one holder, whom each record names."""
+    return f"SYN-{i:05d}-A,合成甲,SYN-{i:05d}-X,合成甲"
+
+
+def one_ledger(i):
+    """One ledger that states another holder for each record, whom the record names."""
+    return f"SYN-00000-A,合成{i:05d},SYN-{i:05d}-X,合成{i:05d}"
+
+
+@pytest.mark.parametrize("written", [one_holder, one_ledger])
+def test_many_names_and_ledgers_need_little_memory(client, make_case, database, written):
+    rows = [f"2026-01-{1 + i % 28:02d} 09:{i % 60:02d}:00,{written(i)},出,{100 + i}.00,CNY\n" for i in range(COUNT)]
+    # The other record of the first payment stands in a ledger of the holder it names: it waits under that ledger.
+    own, name, _, _ = written(0).split(",")
+    rows.append(f"2026-01-01 09:00:30,SYN-99999-A,{name},{own},{name},进,100.00,CNY\n")
+    cid = make_case("SYN many names and ledgers")
+    register(client, cid, ("many.csv", (HEAD + "".join(rows)).encode()))
     with database._lock:
         connection = database.con()
         limit = connection.execute("select current_setting('memory_limit')").fetchone()[0].replace(" ", "")
