@@ -1509,6 +1509,28 @@ def _shared_numbers(case_id):
     return pairs, {flow_id: rows[flow_id] for pair in pairs for flow_id in pair}
 
 
+def _zeros_alone(case_id, flow_ids):
+    """Those of the flows whose balance of zero states nothing: no table that lists one of them writes its account
+    another balance than zero."""
+    if not flow_ids:
+        return set()
+    return {row["flow_id"] for row in db.q_raw(f"""
+            with listed as materialized (
+              select distinct fs.flow_id,fs.source_id,r.member_path,f.self_account own from flow_sources fs
+              join (select id,self_account from {_book(case_id)} where case_id=? and id in (select unnest(?::bigint[]))) f on f.id=fs.flow_id
+              join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
+              join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+              where fs.case_id=?
+            ), moving as (
+              select distinct r.source_id,r.member_path,f.self_account own from import_records r
+              join flow_sources fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
+              join flows f on f.case_id=fs.case_id and f.id=fs.flow_id
+              where r.case_id=? and r.source_id in (select source_id from listed) and f.balance<>0 and f.self_account in (select own from listed)
+            )
+            select flow_id from listed l left join moving m using (source_id,member_path,own)
+            group by flow_id having count(m.own)=0""", [case_id, sorted(flow_ids), case_id, case_id])}
+
+
 def _numbers_apart(case_id):
     """``(full, partial, rows)`` of flows of one own account, moment, amount and side that no file states both of.
 
@@ -1543,8 +1565,11 @@ def _numbers_apart(case_id):
     for row in lacking:
         row["number"] = row["trade_no"] or ""
     _filled(case_id, lacking)
+    silent = _zeros_alone(case_id, {row["id"] for found in slots.values() for row in found if row["balance"] == 0})
     for found in slots.values():
         for row in found:
+            if row["id"] in silent:
+                row["balance"] = None
             row["number"] = import_posting_overlap.stated_trade_no({"trade_no": row.get("number") or row["trade_no"]})
 
     def meet(one, other):

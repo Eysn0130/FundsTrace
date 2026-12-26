@@ -333,7 +333,7 @@ def within(case, plan, incoming, by_position, actual, records, roles, file_of, a
         # A row that names no card is on one of two cards that keep a book each: it joins no record of both.
         kept = posting_prints._root(links, kept)
         together = joined[kept] | {kept}
-        if any(apart(pos, at) in ("name", "books") for at in together):
+        if any(apart(pos, at) == "books" for at in together):
             return
         joined[kept] = together | joined.pop(pos, set()) | {pos}
         links[pos] = kept
@@ -346,7 +346,7 @@ def within(case, plan, incoming, by_position, actual, records, roles, file_of, a
         named = holders.get(key[1])
         order = [listing for _, listing in rows if named and listing[1] == named]
         for pos, kept in posting_prints.listings(rows, order):
-            if (parted := apart(pos, kept)) in ("name", "books"):
+            if (parted := apart(pos, kept)) == "books":
                 continue
             row, peer = by_position[pos], by_position[kept]
             mine, theirs = records[pos], records[kept]
@@ -356,8 +356,8 @@ def within(case, plan, incoming, by_position, actual, records, roles, file_of, a
                         overlap._regions_relation(row, original, other, _mapped(roles, mine.member, original),
                                                   _mapped(roles, theirs.member, other)))
             if parted:
-                if relation is None or relation[0] in ("one", "balance") or (
-                        row.get("balance") is None and _unnamed(original) == _unnamed(other)):
+                if parted == "partial" and (relation is None or relation[0] in ("one", "balance") or (
+                        row.get("balance") is None and _unnamed(original) == _unnamed(other))):
                     undated[key[0], key[1], listing_of[pos], listing_of[kept]].append((pos, kept))
             elif relation is None or relation[0] == "one":
                 link(pos, kept)
@@ -465,7 +465,7 @@ def unproved_beside(groups, by_position, numbers, still, taken, apart):
         return (bool(row["digits"] and other["digits"] and row["digits"] != other["digits"])
                 or None not in (row["balance"], other["balance"]) and row["balance"] != other["balance"]
                 or posting_prints.named_apart(row, other) or same_facts(by_position[pos], by_position[peer])
-                or not _told("number", numbers(pos), [numbers(peer)]) or apart(pos, peer) not in (None, "partial")
+                or not _told("number", numbers(pos), [numbers(peer)]) or apart(pos, peer) not in (None, "partial", "holder")
                 # Rows of one number are told, and asked, by it.
                 or bool(row["digits"] and row["digits"] == other["digits"] and apart(pos, peer) is None))
 
@@ -648,7 +648,7 @@ def told_twice(case, plan, groups, by_position, records, numbers, taken, moved, 
                     moved |= {pos, *(peer for peer in kept if _facts(by_position[pos]) == _facts(by_position[peer]))}
                 # Rows of the very same facts are compared, and asked, by their cells.
                 if may_be := [peer for peer in kept if posting_prints.agree(wrote[pos], wrote[peer]) == "balance"
-                              and not same_facts(by_position[pos], by_position[peer]) and apart(pos, peer) in (None, "partial")
+                              and not same_facts(by_position[pos], by_position[peer]) and apart(pos, peer) in (None, "partial", "holder")
                               and _told("balance", numbers(pos), [numbers(peer)]) and not several(pos, peer, kept)]:
                     unproved[pos] = may_be
                 kept.append(pos)
@@ -1196,7 +1196,9 @@ def _reason(mine, rows, told, others, timed, turned, sheets=False):
         # That balance says nothing: what is left is a row with neither, or with a number the other lacks.
         reason = posting_prints.agree_all({**mine, "balance": None}, [{**row, "balance": None} for row in rows])
     fits = timed or reason in ("posting", "number") or account == accounts and (reason == "balance" or reason == "blank" and not sheets)
-    return reason if reason and fits and _told(reason, told, others) else None
+    # One number and one balance: a file that prints the posting under two log numbers has the row that writes the same one.
+    return reason if reason and fits and (_told(reason, told, others) or reason == "posting" and None not in (told, *others) and any(
+        overlap.own_readings(told) and overlap._shared_relation(told, other) == "same" for other in others)) else None
 
 
 class _Doubt:
@@ -1434,8 +1436,13 @@ def between_sheets(case, plan, groups, by_position, numbers, taken, moved, apart
             unproved[pos] = list(dict.fromkeys([*unproved.get(pos, ()), *(
                 peer for before, peer in rows if before < at and posting_prints.agree(written[pos], written[peer]) in ("blank", "text")
                 and _told("blank", numbers(pos), [numbers(peer)]))]))
-    return {pos: (peer, note(reason)) for pos, (peer, reason) in found.items()
-            if (parted := apart(pos, peer)) is None or parted == "partial" and reason in ("blank", "text")}
+    kept = {}
+    for pos, (peer, reason) in found.items():
+        if (why := apart(pos, peer)) is None or why == "partial" and reason in ("blank", "text"):
+            kept[pos] = peer, note(reason)
+        elif why == "holder":
+            unproved.setdefault(pos, [peer])
+    return kept
 
 
 def _tells(row):

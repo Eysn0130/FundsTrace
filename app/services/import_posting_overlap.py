@@ -611,6 +611,8 @@ NUMBER_QUESTION = "shared_number_question"
 # On rows of one table alike in every cell that no balance proves one posting: the first such row. Both count, and the
 # pair is asked (ruling of 2026-12-25).
 ALIKE_ROWS = "alike_rows"
+# The most rows of one account and second whose every way of having been paid is compared (``all_paid``).
+SMALL_MOMENT = 12
 SHARED_NUMBER_NOTE = "与已登记来源同账户、同一时间、同金额、同方向，交易后余额相同，只有流水号不同，而这个流水号在原件里还写在别的交易上，不能说明是另一笔；按同一笔的另一份导出，不新增资金。"
 # In place of a number's digest: the named row stands in the same file under another card of the account.
 SAME_FILE = "card"
@@ -3024,6 +3026,37 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     def by_the_balances(pos):
         return balances_around(pos)[0]
 
+    def all_paid(pos):
+        """Whether the balances before and after the second of a row count every row of its account that the file lists
+        in it, and would not if any of those alike were listed again: then each is a payment, and nothing is asked. Both
+        neighbours in time have to state one balance, and every time between them the second."""
+        row, (times, moments, _) = by_position[pos], page_of(pos)
+        when = same_ledger_repeat.moment(row)
+        at = bisect_left(times, when)
+        if not 0 < at < len(times) - 1 or unread(pos) or row["self_account"] in still_here():
+            return False
+        earlier, here, later = moments[times[at - 1]], moments[when], moments[times[at + 1]]
+        if len(here) > SMALL_MOMENT or any(
+                same_ledger_repeat.decimal(entry.get("balance")) is None
+                or import_reprints.second(entry, plan["records"][entry["_source_row"] - 1]["details"]) is None
+                for entry in (*earlier, *here, *later)) or any(
+                timeless and clock.date() == when[0][1].date() for (_, clock), timeless in times):
+            return False
+        entry_balances = {same_ledger_repeat.decimal(entry["balance"]) for entry in earlier}
+        exit_balances = {same_ledger_repeat.decimal(entry["balance"]) - moves(entry) for entry in later}
+        if len(entry_balances) != 1 or len(exit_balances) != 1:
+            return False
+        change = exit_balances.pop() - entry_balances.pop()
+        # What the second may have moved: each kind of row once, or as often again as it is listed.
+        kinds = Counter((moves(entry), same_ledger_repeat.decimal(entry["balance"])) for entry in here)
+        sums = Counter({Decimal(0): 1})
+        for (moved, _), often in kinds.items():
+            sums, former = Counter(), sums
+            for total, ways in former.items():
+                for times_paid in range(1, often + 1):
+                    sums[total + moved * times_paid] += ways
+        return sums[change] == 1 and change == sum(map(moves, here))
+
     def balances_around(pos):
         """``read_balances`` of a row, once for all that write its second, amount, side and balance."""
         row = by_position[pos]
@@ -3161,16 +3194,19 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
 
     def booked_apart(pos, peer_pos):
         """Why two rows of one file on two cards of one account (or on one card and none) are not one posting on their
-        own: ``name``, ``partial`` (no number or no balance to prove it; a whole listing may), ``books``. Else None."""
+        own: ``partial`` (no number or no balance to prove it; a whole listing may), ``books``, ``holder``. Else None.
+        One complete own account number is one ledger whatever holder each row writes, but under two holders only one
+        transaction number and one balance prove one payment (ruling of 2026-12-26)."""
         cards = own_card(pos), own_card(peer_pos)
         if None in cards or cards[0][0] == cards[1][0] or file_of(collision_records[pos].member) != file_of(
                 collision_records[peer_pos].member):
             return None
         row, peer = by_position[pos], by_position[peer_pos]
-        if row.get("self_name") and peer.get("self_name") and row["self_name"] != peer["self_name"]:
-            return "name"
         if None not in (row.get("balance"), peer.get("balance")) and own_books(pos, peer_pos, (cards[0][0], cards[1][0])):
             return "books"
+        if row.get("self_name") and peer.get("self_name") and row["self_name"] != peer["self_name"]:
+            return None if ("*" not in (row.get("self_account") or "*") and stated_trade_no(row) == stated_trade_no(peer)
+                            and slot_of(row) == slot_of(peer) and one_number(pos, peer_pos)) else "holder"
         return None if one_number(pos, peer_pos) or by_balance(pos, peer_pos) else "partial"
 
     def one_number(pos, peer_pos):
@@ -3313,7 +3349,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         why = booked_apart(pos, peer_pos) if peer_pos is not None else None
         if why == "books":
             card_notes[pos] = "同一账户的两张卡各自的余额都连续，合在一起不连续，是两笔，分别计入。"
-        elif why == "partial":
+        elif why in ("partial", "holder"):
             ask_of_cards(pos, peer_pos)
         held.discard(pos)
         if not container and not evidence:
@@ -4653,7 +4689,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         if Decimal(row["amount"] or 0) and same_ledger_repeat.moment(row) and original and original[2]:
             alike[record.member, original[0], tuple(original[2][1])].append(pos)
     for found in alike.values():
-        for pos in found if len(found) > 1 else ():
+        for pos in found if len(found) > 1 and not all_paid(found[0]) else ():
             plan["records"][pos - 1]["details"][ALIKE_ROWS] = str(collision_records[found[0]].number)
     # Two sheets of one workbook that nothing proves to print one posting: rows of the same facts are asked by them.
     def asked_beside(unproved):

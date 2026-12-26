@@ -393,20 +393,32 @@ def test_the_kind_of_file_changes_no_cell():
 @pytest.mark.parametrize("seed", range(12))
 def test_however_a_ledger_is_listed_every_posting_counts_once(client, make_case, seed):
     """The rule over all of them: a random ledger, listed for several cards and holders, in stretches, in one
-    file, several or an archive, with columns left out at random. Never none, never two."""
+    file, several or an archive, with columns left out at random. Never none, and two only where it is asked:
+    without a number the balance proves one payment under two cards where the balance right before it leads there,
+    and the first row of a file has none (ruling of 2026-12-26, ``docs/money-contract.md``, row 4). Under two cards
+    and two holders only a number and a balance prove it."""
     draw = random.Random(seed)
     count = draw.randint(8, 14)
-    files = []
+    files, two_holders = [], False
     for number in range(draw.randint(1, 3)):
         blank = draw.choice([(), ("交易流水号",), ("摘要",), ("交易流水号", "摘要"), ("对方户名",)])
         rows = []
         for card, name in draw.sample([(CARD, "合成甲"), (SECOND, "合成甲"), (THIRD, "合成丙"), (CARD, "合成丁")], draw.randint(1, 3)):
             rows += without(ledger(count, 交易卡号=card, 户名=name), *blank)
+        two_holders |= "交易流水号" in blank and len({row[0] for row in rows}) > 1 and len({row[2] for row in rows}) > 1
         files.append((HEAD, rows * draw.choice([1, 1, 3])))
     case = make_case()
     for upload in carried(draw.choice(["csv", "xlsx", "mixed", "zip"]), files):
         result = load(client, case, upload)
         assert result["table_summary"]["unresolved"] == 0
-    assert counted(client, case) == (count, [("CNY", money(count))])
+    payments, total = counted(client, case)
+    paid = Counter(int(float(row["amount"])) for row in client.get(
+        f"/api/v1/cases/{case}/flows", params={"page_size": 100}).raise_for_status().json()["items"]
+        if row["same_side_role"] != "folded")
+    assert (payments, total) == (sum(paid.values()), [("CNY", f"{sum(paid.elements())}.00")])
+    twice = {amount for amount, times in paid.items() if times > 1}
+    assert sorted(paid) == list(range(10, 10 + count)) and asked(client, case) == len(twice)
+    if not two_holders:
+        assert twice <= {10}
     links = Counter(row["flow_id"] for row in db.q_raw("select flow_id from flow_sources where case_id=?", [case]))
-    assert len(links) == count and sum(links.values()) == sum(len(rows) for _, rows in files)
+    assert sum(links.values()) == sum(len(rows) for _, rows in files)
