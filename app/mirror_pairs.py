@@ -140,8 +140,9 @@ def _reversals(case_id):
     A record S0 did not mark is an ordinary record whatever its text says."""
     from .table_amount_sign import reversal_marks
     marked, partners = {}, []
-    for row in db.q_raw("""select fs.flow_id,r.source_id,r.member_path,r.details_json from flow_sources fs
-            join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+    # The journal stands on the left: an import holds the right side of a join in memory (_pair_sources).
+    for row in db.q_raw("""select fs.flow_id,r.source_id,r.member_path,r.details_json from import_records r
+            join flow_sources fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
             where fs.case_id=? and r.disposition<>'removed'
               and (contains(r.details_json,'reversal') or contains(r.details_json,'cancellation_role'))""", [case_id]):
         role, partner, proven = reversal_marks(json.loads(row["details_json"] or "{}"))
@@ -2736,9 +2737,11 @@ def _pending_candidates(case_id, used, classes=None):
                 from loose l join names n on n.own_name=l.counter_name
             ), fits as (
                 -- Only an account whose ledger holds an opposite record, or one that names nobody (``unnamed``), is asked for.
+                -- A semi join, which passes the pairs through; an exists held them all, several for each record.
                 select l.id,n.account from called l join named n on n.own_name=l.counter_name
-                    where not l.many and exists (select 1 from sides o where o.account=n.account and o.other=l.account
-                        and o.amount=l.amount and o.currency=l.currency and o.paying<>l.paying)
+                    semi join sides o on o.account=n.account and o.other=l.account
+                        and o.amount=l.amount and o.currency=l.currency and o.paying=(not l.paying)
+                    where not l.many
                 union select l.id,o.account from (select * from called where many) l
                     join (select distinct paying,account,other,amount,currency from sides) o on o.other=l.account
                     and o.amount=l.amount and o.currency=l.currency and o.paying<>l.paying
@@ -5384,7 +5387,7 @@ def _pair_sources(case_id, flow_ids):
     if not flow_ids:
         return {}
     # Restrict the links before joining the wide record journal, and keep the journal on the left: an
-    # import joins as written and holds the right side in memory, here every record's details of the case.
+    # import joins as written and holds the right side in memory, here every record's details in the database.
     return {row["flow_id"]: {"source_file": row["filename"] if row["member_path"] in ("", "table.csv") else row["member_path"],
                              "source_sheet": row["sheet"] or None, "source_row": int(row["source_row"])}
             for row in db.q_raw("""with focus as materialized (
