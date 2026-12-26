@@ -487,7 +487,7 @@ def _shared_card(client, make_case, **opposite):
                                       "交易对手账卡号": other, "对手户名": name})]
     receipt = {"when": "2039-04-05 09:00:31", "amount": "12.34", "other": "SYN-SINGLE-A", **opposite}
     add_source(client, cid, encoded(ours), "ours.csv")
-    add_source(client, cid, encoded(book(THEIRS, "THEIRS", **receipt)), "theirs.csv")
+    add_source(client, cid, encoded(book(THEIRS, "THEIRS-1", **receipt)), "theirs.csv")
     add_source(client, cid, encoded(book(SECOND, "SECOND", "2039-02-05 09:00:00", "7.00", "SYN-ANOTHER")), "second.csv")
     return cid
 
