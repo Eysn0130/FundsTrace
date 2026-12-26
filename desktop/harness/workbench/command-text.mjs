@@ -371,11 +371,15 @@ function datesIn(text) {
     found.set([m[1] ?? m[4], m[2] ?? m[5], m[3] ?? m[6]].map(Number).join('-'), m[0]);
   return found;
 }
+// Whose words stand in a message of the role user: the person's, another agent's report, a summary of what was read before. The rest
+// are the Harness's own notes. One of them quotes a call the model repeats, and its words there were read nowhere.
+const MATERIAL = new Set(['user', 'retry', 'schedule', 'agent-message', 'compact-checkpoint']);
 /** What the answer says that no text read in this conversation holds. `null` when no file was read for it. */
 export function unconfirmed(messages, said) {
   const calls = new Map(), results = [], mine = [];
   let asked = '', turn = false, damaged = [];
   for (const message of messages) {
+    if (message.role === 'user' && !MATERIAL.has(message.source?.kind)) continue;
     if (message.role === 'user') {
       const text = plain(words(message));
       if (message.source?.kind === 'user') {

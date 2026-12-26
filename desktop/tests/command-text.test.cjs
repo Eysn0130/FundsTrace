@@ -127,6 +127,13 @@ test('names, numbers and amounts must stand in the text that was read', async ()
   const asked = [user('收款人是张三吗？'), ...receipt.slice(1)];
   assert.deepEqual(unconfirmed(asked, '收款人：张三。').missing, ['张三']);
   assert.deepEqual(unconfirmed([user('写一份收据，收款人赵六，700.00 元'), ...used('pwsh', {command:'python make.py'}, '已保存')], '已写好，收款人：赵六，700.00 元。').missing, []);
+  // After five equal calls the Harness quotes them, as a message of the role user: what the model made up there is still read nowhere.
+  const told = (kind, text = '收款人：张三，金额 77,777.77 元') => ({role:'user', source:kind && {kind}, content:[{type:'text', text}]});
+  const quoted = 'Repeated tool call detected:\n- arguments: {"收款人":"张三","金额":"77777.77"}';
+  for (const added of [told('repeat-tool-reminder', quoted), told('goal'), told('not known yet'), told()])
+    assert.deepEqual(unconfirmed([...receipt, added], '收款人：张三，77,777.77 元').missing.sort(), ['77,777.77 元', '张三'].sort());
+  for (const kind of ['retry', 'schedule', 'agent-message', 'compact-checkpoint'])
+    assert.deepEqual(unconfirmed([...receipt, told(kind)], '收款人：张三，77,777.77 元').missing, [], kind);
   assert.match(note([user('读'), ...used('pwsh', {}, '收款人：' + DAMAGED)], '已成功读取文件。'), /已损坏/);
   assert.equal(note([user('读'), ...used('pwsh', {}, '收款人：' + DAMAGED)], '收款人处文字损坏，无法读取。'), '');
   // No file was read, or only the books were: nothing to hold the answer to.
