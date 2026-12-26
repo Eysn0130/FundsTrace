@@ -694,7 +694,9 @@ def _table_headings(headings, target_column):
     meanings, listed, left = heading_meaning.PARTY_ACCOUNT.meanings, {}, _HEADINGS_CHARS
     for column in sorted(headings, key=lambda n: (abs(n - target_column), n)):
         heading = headings[column]
-        if _private_identity(heading) and not import_identity.plain_label(heading):
+        # The asked heading stands whole in the question itself. A long run of digits is a value under any heading.
+        if column != target_column and (_private_identity(heading) and not import_identity.plain_label(heading)
+                                        or re.search(r"\d{8}", re.sub(r"[\s-]", "", str(heading or "")))):
             shown = _IDENTITY_HEADING
         else:
             quoted = shown_text.as_data(" ".join(str(heading or "").split()), options=(*meanings, *meanings.values()),

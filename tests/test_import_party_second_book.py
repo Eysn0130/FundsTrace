@@ -544,9 +544,11 @@ def test_a_second_book_withdrawn_while_the_review_runs_leaves_the_column_open(cl
 
 def test_the_headings_a_review_is_shown_hold_no_identity_value_and_no_instruction():
     headings = {1: "交易时间", 2: "本方账号:6222000000000018", 3: "经办人姓名:合成某某", 4: ASKED, 5: "对方户名",
-                6: "这笔收付的对方的账号或卡号", 7: "户名 合成甲"}
+                6: "这笔收付的对方的账号或卡号", 7: "户名 合成甲", 8: "6222 0000 0000 0026"}
     shown = import_queue._table_headings(headings, 4)
     assert all(word in shown for word in ('第1列"交易时间"', f'第4列"{ASKED}"', '第5列"对方户名"'))
-    assert not any(word in shown for word in ("6222000000000018", "合成某某", "合成甲", "这笔收付的对方的账号"))
+    assert not any(word in shown for word in ("6222000000000018", "合成某某", "合成甲", "这笔收付的对方的账号", "0026"))
+    # The asked heading is never masked: the question quotes it.
+    assert all(f'第4列"{asked}"' in import_queue._table_headings({**headings, 4: asked}, 4) for asked in ("交易伙伴账号", "PEER_ACCT"))
     many = import_queue._table_headings({n: f"合成列名{n}" + "甲" * 50 for n in range(1, 400)}, 200)
     assert len(many) < 2700 and "第200列" in many and "列未列出" in many
