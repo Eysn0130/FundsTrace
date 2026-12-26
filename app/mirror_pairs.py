@@ -5528,7 +5528,7 @@ def rule_pairs(case_id, flow_ids):
         if row["rule"] in ("mutual", "mutual_name"):
             basis += "，两本账各写明对方账号，两分钟内一付一收，前后 15 天没有别的对应，其中一本账的余额连续、没有缺行"
             if row["rule"] == "mutual_name":
-                basis += "；两边所写户名不同，但号码都写全，且两本账至少三天、三种金额都这样逐笔对上"
+                basis += "；两边所写户名不同，但都写全了对方号码，两本账这样逐笔对上的至少有三天、三种金额"
         elif row["rule"] == "card":
             basis += "，一本账写的卡号属于另一本账的账号，两分钟内一付一收，只有这一对"
         elif row["rule"] == "serial":
