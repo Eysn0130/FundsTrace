@@ -236,6 +236,14 @@ def test_a_written_reversal_of_two_named_others_is_asked_about(client, make_case
     others do, though the balance comes back exactly either way (coordinator's question of 2026-12-26)."""
     rows = _named(paid, back, ("A0300608000012345678", "A0300608000012349999"))
     rows[2][9] = text
+    if taken and text != "冲正":
+        # The file alone cannot tell that no row bears the number; the case can (test_reversal_cited_number).
+        from test_amount_direction_rules import _csv, _import, _money_flows
+        from test_case_reversals import _dots
+        case = make_case(why)
+        _import(client, case, "book.csv", _csv(NAMED, rows))
+        assert (len(_money_flows(client, case)), _dots(client, case)) == (len(rows) - 2, 0), why
+        return
     paired, _, records = _read(client, make_case, rows, NAMED)
     assert paired == ({3, 4} if taken else set()), why
     assert taken or records[4]["disposition"] == "imported" and "possible_reversal_pair" in records[4]["details"], why

@@ -25,7 +25,9 @@ payment that went through, as in one file (``table_amount_sign._never_moved``), 
 """
 import json
 import re
+import unicodedata
 from collections import Counter, defaultdict
+from datetime import datetime, timedelta
 from decimal import Decimal
 
 from . import balance_chain, counterparty, db, table_amount_sign as sign
@@ -86,7 +88,7 @@ def rebuild(case_id):
     if not accounts:
         return False
     found, facts = {}, _facts(case_id, keys, accounts, kept, alone, idle)
-    _tell_strange(case_id, facts)
+    _tell_strange(case_id, facts, keys)
     taken = {}
     books = [_pairs(facts[book]) for book in sorted(facts)]
     for certain in (True, False):
@@ -140,13 +142,14 @@ def _accounts(case_id, keys, alone, kept, idle):
         key for key, amount, *file in wanted if failed.get((key, amount), set()) - {tuple(file)}}
 
 
-def _tell_strange(case_id, books):
+def _tell_strange(case_id, books, keys):
     """Mark each 冲正 whose text names a long number no row of the case can bear (``strange``): longer by two digits or
     more than every serial its own book writes, and in no other row of the case, whole, in part,
     masked or as a spreadsheet shortens it. A bank may name its own trace number there, not the serial it prints: that
-    speaks neither for a payment nor against one (2026-12-26). A row nobody could read bears its number all the same."""
-    citing = {}
-    for facts in books.values():
+    speaks neither for a payment nor against one (2026-12-26). A row nobody could read bears its number all the same,
+    and where it may be the payment itself the balances prove no other (``_unread``)."""
+    citing, account_of = {}, {}
+    for (account, _), facts in books.items():
         backs = [fact for fact in facts if fact["reversal"] and sign._serial(fact["original_number"])]
         if not backs:
             continue
@@ -156,44 +159,77 @@ def _tell_strange(case_id, books):
             continue
         longest = max(map(len, written))
         for fact in backs:
-            # A label before the digits (NO.) is none of the number.
-            bare = re.sub(r"^(?:no|sn)(?=[0-9])0*", "", sign._bare_number(fact["original_number"]))
-            if not _SHORTENED.search(fact["original_number"]) and len(bare) > longest + 1:
+            # A label before the digits (NO.) is none of the number, nor does it make one longer.
+            stated = unicodedata.normalize("NFKC", fact["original_number"])
+            bare = re.sub(r"^[a-z]+0*", "", sign._bare_number(stated))
+            if not _SHORTENED.search(stated) and longest + 1 < len(bare) <= LONGEST_NUMBER:
                 citing.setdefault(bare, []).append(fact)
+                account_of[id(fact)] = account
     if not citing:
         return
     # A number cut short keeps its first or its last digits. A few digits from the middle may be a branch that every
-    # number of a bank names, so there more of them have to be alike.
-    parts = [(bare, bare[start:end]) for bare in citing for start in range(len(bare)) for end in range(start + 7, len(bare) + 1)
-             if start == 0 or end == len(bare) or end - start >= 10]
+    # number of a bank names: ten of them have to be alike, or seven that no other number named in the case holds.
+    parts = [(bare, bare[start:end]) for bare in citing for start in range(len(bare)) for end in range(start + 7, len(bare) + 1)]
+    common = Counter(part for _, part in set(parts))
+    parts = [(bare, part) for bare, part in set(parts)
+             if len(part) >= 10 or bare.startswith(part) or bare.endswith(part) or common[part] == 1]
     borne = set()
-    numbers = """with written as materialized (select distinct number from (
+    numbers = f"""with kept_out as (select r.details_json from import_records r
+            join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
+            where r.case_id=? and r.disposition not in ('imported','removed') and {active_support_sql('p')}),
+        written as materialized (select distinct number from (
             select trade_no number from flows where case_id=?
             union all select json_extract_string(cell,'$.raw') from (
                 select unnest(json_extract(json_extract_string(details_json,'$.source_field_evidence'),'$[*]')) cell
-                from import_records where case_id=? and disposition not in ('imported','removed')
-                  and json_valid(json_extract_string(details_json,'$.source_field_evidence')))
+                from kept_out where json_valid(json_extract_string(details_json,'$.source_field_evidence')))
                 where json_extract_string(cell,'$.field')='trade_no'
             union all select json_extract_string(json_extract_string(details_json,'$.source_ledger_evidence'),'$.row.trade_no')
-                from import_records where case_id=? and disposition not in ('imported','removed')
-                  and json_valid(json_extract_string(details_json,'$.source_ledger_evidence'))) where coalesce(number,'')<>''),
-        plain as (select number,ltrim(regexp_replace(lower(number),'[^0-9a-z]','','g'),'0') bare from written)"""
+                from kept_out where json_valid(json_extract_string(details_json,'$.source_ledger_evidence'))) where coalesce(number,'')<>''),
+        plain as (select number,ltrim(regexp_replace(lower(translate(number,'０１２３４５６７８９','0123456789')),'[^0-9a-z]','','g'),'0') bare from written)"""
     for row in db.q_raw(f"""{numbers}
             select distinct c.bare from plain p join (select unnest(?::varchar[]) bare,unnest(?::varchar[]) part) c on c.part=p.bare
             union select c.bare from plain p join (select unnest(?::varchar[]) bare) c on length(p.bare)>length(c.bare) and contains(p.bare,c.bare)""",
-                        [case_id] * 3 + [*map(list, zip(*parts)), sorted(citing)]):
+                        [case_id] * 2 + [*map(list, zip(*parts)), sorted(citing)]):
         borne.add(row["bare"])
     shortened = [row["number"] for row in db.q_raw(f"{numbers} select number from written where regexp_matches(number,?)",
-                                                   [case_id] * 3 + [_SHORTENED.pattern])]
-    shown = {tuple(piece for part in _SHORTENED.split(number) if (piece := sign._bare_number(part))) for number in shortened} - {()}
-    for bare, facts in citing.items():
-        if bare not in borne and not any(_shows(pieces, bare) for pieces in shown):
-            for fact in facts:
-                fact["strange"] = True
+                                                   [case_id] * 2 + [_SHORTENED.pattern])]
+    shown = {tuple(piece for part in _SHORTENED.split(unicodedata.normalize("NFKC", number)) if (piece := sign._bare_number(part))) for number in shortened} - {()}
+    strange = [fact for bare, facts in citing.items()
+               if bare not in borne and not any(_shows(pieces, bare) for pieces in shown) for fact in facts]
+    unread = _unread(case_id) if strange else []
+    raws = defaultdict(set)
+    for raw, key in keys.items() if unread else ():
+        raws[key].add(balance_chain.account_key(raw))
+    for fact in strange:
+        account, back = account_of[id(fact)], datetime.fromisoformat(fact["time"])
+        names = raws[account] | {balance_chain.account_key(account)}
+        fact["strange"] = not any(
+            (own is None or own in names) and (amount is None or amount == Decimal(fact["amount"]))
+            and (at is None or timedelta(0) <= back.replace(tzinfo=None) - at <= timedelta(days=sign.ADJACENT_DAYS + 1))
+            and (way is None or way != fact["flag"]) for own, amount, at, way in unread)
 
 
-# A number masked (6222****4444), cut (6222...4444) or shortened by a spreadsheet (2.03E+27).
-_SHORTENED = re.compile(r"[*＊×●○□?？某…]|\.\.|[0-9][eE][+][0-9]+")
+def _unread(case_id):
+    """What the rows nobody could read say of themselves, ``(account key, amount, time, way)``, None for what is not to
+    be read: each may be the payment a 冲正 took back, however well another fits the balances."""
+    found = []
+    for row in db.q_raw(f"""select distinct json_extract_string(r.details_json,'$.{balance_chain.PENDING_FIELD}') facts,
+                json_extract_string(r.details_json,'$.source_time_evidence') clocks,
+                json_extract_string(json_extract_string(r.details_json,'$.source_ledger_evidence'),'$.direction') way
+            from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
+            where r.case_id=? and r.disposition='unresolved' and contains(r.details_json,'"{balance_chain.PENDING_FIELD}"')
+              and {active_support_sql('p')}""", [case_id]):
+        facts, clocks = json.loads(row["facts"]), json.loads(row["clocks"] or "{}").get("values") or ()
+        at = next((clock["wall_clock"] for clock in clocks if clock.get("role") == "transaction" and clock.get("wall_clock")), None)
+        found.append((facts["account"], None if facts["amount"] is None else abs(Decimal(facts["amount"])),
+                      datetime.fromisoformat(at).replace(tzinfo=None) if at else None, row["way"] if row["way"] in ("in", "out") else None))
+    return found
+
+
+# No bank writes a longer number: what is longer is text.
+LONGEST_NUMBER = 64
+# A number masked (6222****4444, 6222xxxx4444), cut (6222...4444) or shortened by a spreadsheet (2.03E+27).
+_SHORTENED = re.compile(r"[*＊×●○□?？某…#＃]|\.\.|[xXｘＸ]{3,}|[0-9][eE][+][0-9]+|[.][0-9]+[eE][0-9]+")
 
 
 def _shows(pieces, number):
@@ -597,7 +633,7 @@ def _name(case_id, row):
 def note(case_id, flow_id):
     """What the detail of a flow found here says: its own row, the row it pairs with and the file that holds it."""
     rows = db.q_raw("""select x.paired,r.source_row,r.reason_code,r.source_id,r.member_path,p.filename,
-            exists(select 1 from import_records o where o.source_id=x.source_id and o.record_no=x.record_no
+            exists(select 1 from import_records o where o.case_id=x.case_id and o.source_id=x.source_id and o.record_no=x.record_no
                 and o.source_id=r.source_id and o.member_path=r.member_path) beside
         from case_reversals x join import_records r on r.case_id=x.case_id and r.source_id=x.partner_source and r.record_no=x.partner_record
         join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id

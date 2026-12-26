@@ -48,6 +48,14 @@ def _reads(client, make_case, files, taken, left=0, dots=1):
         assert (len(_gone(client, cid)), _dots(client, cid)) == ((left, 0) if taken else (left + 2, dots)), "zip"
 
 
+def _unread(**changed):
+    """A second payment of the amount, a cell of which nobody can read."""
+    row = _row("01-10 10:03:00", "出", "20.00", "85.00", B, S(21))
+    for name, value in changed.items():
+        row[HEAD.index(name)] = value
+    return row
+
+
 @pytest.mark.parametrize("files", [
     {"a": [OPEN, PAID, _back(), LATER]}, {"a": [OPEN, PAID], "b": [_back(), LATER]}, {"a": [OPEN], "b": [PAID, _back()], "c": [LATER]}],
     ids=["one file", "two files", "three files"])
@@ -61,6 +69,9 @@ def test_the_balances_prove_the_payment_a_number_no_row_can_bear_does_not_name(c
     ("two like payments, both back", [PAID, _row("01-10 10:01:00", "出", "20.00", "65.00", B, S(11)), _back(balance="85.00"),
                                     _back("01-10 10:08:00", number=S(13))], 0),
     ("a label before the number", [PAID, _back(cited="NO." + CITED)], 0),
+    ("a row nobody could read, of another amount", [PAID, _unread(交易金额="21.00", 收付标志="", 余额=""), _back()], 0),
+    ("a row nobody could read, eight days before", [_unread(交易时间="2026-01-01 10:00:00", 收付标志="", 余额=""), PAID, _back()], 0),
+    ("a row nobody could read, of another account", [PAID, _unread(本方账号=NEW, 收付标志="", 余额=""), _back()], 0),
 ])
 def test_what_the_balances_prove_is_taken_back(client, make_case, why, rows, left):
     _reads(client, make_case, {"a": [OPEN, *rows]}, True, left)
@@ -78,6 +89,12 @@ def test_what_the_balances_prove_is_taken_back(client, make_case, why, rows, lef
     ("as long as the serials", [PAID, _back(cited=S(7777))], 0),
     ("a serial cut short", [PAID, _back(cited=S(7777)[2:])], 0),
     ("a label and a serial cut short", [PAID, _back(cited="NO." + S(7777)[-8:])], 0),
+    ("a label and a serial of the ledger's own form", [PAID, _back(cited="LSH" + S(7777))], 0),
+    ("a text no number is as long as", [PAID, _back(cited=CITED * 3)], 0),
+    ("a second payment states no direction", [PAID, _unread(收付标志="", 余额=""), _back()], 0),
+    ("a second payment states no time", [PAID, _unread(交易时间="", 余额=""), _back()], 0),
+    ("a second payment states no own account", [PAID, _unread(本方账号="", 余额=""), _back()], 0),
+    ("a second payment states an amount nobody can read", [PAID, _unread(交易金额="20.00?", 余额=""), _back()], 0),
 ])
 def test_what_the_balances_do_not_prove_counts_and_is_asked(client, make_case, why, rows, left):
     _reads(client, make_case, {"a": [OPEN, *rows]}, False, left)
@@ -104,22 +121,30 @@ def _bears(number, amount="3.00", other=C, **changed):
     ("masked", _bears("203006****5555"), CITED),
     ("cut with dots", _bears("203006...5555"), CITED),
     ("shortened by a spreadsheet", _bears("2.0300601999988E+27"), CITED),
+    ("shortened without a plus", _bears("2.0300601999988E27"), CITED),
+    ("masked with letters", _bears("203006xxxxxx5555"), CITED),
+    ("masked with capitals", _bears("203006XXXXXX5555"), CITED),
+    ("masked with signs", _bears("203006######5555"), CITED),
+    ("digits of full width", _bears("".join(chr(ord(digit) + 0xFEE0) for digit in CITED)), CITED),
+    ("a short serial in the middle", _bears("12345678"), "20300601123456780001999"),
 ], ids=lambda value: value if isinstance(value, str) and " " in value else "")
 def test_a_number_some_row_of_the_case_may_bear_speaks_against_the_payment(client, make_case, why, bearer, cited):
     """Wherever that row stands, and though nobody could read it."""
     _reads(client, make_case, {"a": [bearer], "b": [OPEN, PAID, _back(cited=cited), LATER]}, False)
 
 
-def test_a_file_that_bears_the_number_reopens_the_pair_and_its_withdrawal_ends_that(client, make_case):
+@pytest.mark.parametrize("bearer", [_bears(CITED), _bears(CITED, 交易时间=""), _bears(CITED, 交易金额="abc"), _bears(CITED, 本方账号="")],
+                         ids=["read", "no time", "no amount", "no own account"])
+def test_a_file_that_bears_the_number_reopens_the_pair_and_its_withdrawal_ends_that(client, make_case, bearer):
     from app import db
     from app.services import imports
     cid = make_case("后到的文件")
     _load(client, cid, b=[OPEN, PAID, _back(), LATER])
     assert (_gone(client, cid), _dots(client, cid)) == ([], 0)
-    _load(client, cid, a=[_bears(CITED)])
+    _load(client, cid, a=[bearer])
     assert (len(_gone(client, cid)), _dots(client, cid)) == (2, 1)
-    batch = db.q_raw("""select distinct f.batch_id from flows f join flow_sources s on s.case_id=f.case_id and s.flow_id=f.id
-        join import_sources p on p.case_id=s.case_id and p.source_id=s.source_id where f.case_id=? and p.filename='a.csv'""", [int(cid)])[0]["batch_id"]
+    batch = db.q_raw("""select o.batch_id from import_source_operations o join import_sources p on p.case_id=o.case_id
+        and p.source_id=o.source_id where o.case_id=? and p.filename='a.csv'""", [int(cid)])[0]["batch_id"]
     imports.withdraw_batch(int(cid), batch)
     assert (_gone(client, cid), _dots(client, cid)) == ([], 0)
     from app import source_ledger
