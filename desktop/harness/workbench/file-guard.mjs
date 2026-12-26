@@ -15,7 +15,7 @@ import * as shareGuard from './share-guard.mjs';
 export const inject = ['tools', 'llm', 'agents', 'systemPrompt'];
 // Tools that change no file of the case, or whose own calls pass here one by one. All others are looked after, also
 // the ones a later version or a plugin brings.
-const HARMLESS = /^(?:mcp__fundstrace__.*|read|read_image|read_office_file|glob|grep|skill|todo_write|ask_user_question|present|web_\w+|job_\w+|terminal_(?:list|read|close|signal)|schedule_\w+|session_\w+|team_\w+|\w*goal|list_\w+|send_message|wait_agent|interrupt_agent|load_workspace_dependencies|cordis_inspect|(?:sub)?agent\w*|spawn_\w+|workflow\w*|ralph)$/;
+export const HARMLESS = /^(?:mcp__fundstrace__.*|read|read_image|read_office_file|glob|grep|skill|todo_write|ask_user_question|present|web_\w+|job_\w+|terminal_(?:list|read|close|signal)|schedule_\w+|session_\w+|team_\w+|\w*goal|list_\w+|send_message|wait_agent|interrupt_agent|load_workspace_dependencies|cordis_inspect|(?:sub)?agent\w*|spawn_\w+|workflow\w*|ralph)$/;
 const TEXT = new Set(['write', 'edit', 'str_replace_editor', 'apply_patch']);
 const REMOVES = /删|去掉|去除|移除|清空|清除|合并|[只仅]\s*(?:保留|留|要)|不要(?!.{0,4}[动改变碰影])|remove|delete/i;
 

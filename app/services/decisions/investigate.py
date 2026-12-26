@@ -51,8 +51,12 @@ from .evidence import Unavailable as EvidenceUnavailable
 VERSION = "investigate-v12"
 # Codes for an investigation that ends without an answer; all mean the item was
 # not investigated to its end (未查完) unless the tool said the question is stale.
+# The turn that gave the answer reasoned up to its allowance: the model server cut the reasoning there and the
+# answer rests on what was thought so far. It is not adopted, like an input that went over its budget.
+REASONING_SPENT = "review_reasoning_spent"
 REASONS = frozenset({"investigation_reply_invalid", "investigation_mixed_turn", "investigation_unserved", "investigation_timeout",
-                     "investigation_interrupted", "investigation_tool_failed", "input_over_budget", "stale"})
+                     "investigation_interrupted", "investigation_tool_failed", "input_over_budget", "stale",
+                     REASONING_SPENT})
 registry.register_reasons(REASONS)
 
 
@@ -498,14 +502,40 @@ def _handoff(provider, decision, options, pair):
 
 
 def agent(provider, decision, text, question, options, tools, schemas, binding, active, *, require_confidence=False,
-          verdict=None, supplement="", witness=None, abstain=()):
+          verdict=None, supplement="", witness=None, abstain=(), trace=None):
     """Let the official host choose reads or answer directly, under one grant.
 
     The gateway checks every call, original result and following model turn.
     A proposal here can never substitute for the domain's independent proof.
     `abstain` names the options that say the originals cannot tell: such an answer given while a locating tool
     could not be read leaves the question unfinished, to be asked again.
+    `trace` is a tester's `review_trace` function, or None: it is told each turn, each call with its result and
+    how the review ended. It changes nothing of the review.
     """
+    try:
+        result = _agent(provider, decision, text, question, options, tools, schemas, binding, active,
+                        require_confidence=require_confidence, verdict=verdict, supplement=supplement,
+                        witness=witness, abstain=abstain, trace=trace)
+    except BaseException as error:
+        # The queue takes it from here; the trace says that the review ended so, by the error's kind alone.
+        _traced(trace, "end", raised=type(error).__name__)
+        raise
+    _traced(trace, "end", answer=result.answer, reason=result.reason, stage=result.stage,
+            confidence=result.confidence, terminal_matched=result.terminal_matched, unread=result.unread,
+            counts=result.counts)
+    return result
+
+
+def _traced(trace, event, **fields):
+    if trace is not None:
+        try:
+            trace(event, **fields)
+        except Exception:  # noqa: BLE001 - a trace never fails a review
+            pass
+
+
+def _agent(provider, decision, text, question, options, tools, schemas, binding, active, *, require_confidence,
+           verdict, supplement, witness, abstain, trace):
     from .. import desktop_model_trial as native
 
     # Do not reconstruct evidence from an answer or add hidden columns. Both
@@ -619,7 +649,10 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
         reply = provider.review_counterparty(prompt, {}, None, review.freshness(active), binding,
                                              tools=lent, answer_schema=schema, thinking=False,
                                              reasoning=review.Reasoning(review.TOOL_TURN_REASONING,
-                                                                        review.FINAL_REASONING))
+                                                                        review.FINAL_REASONING),
+                                             # Named only where a trace is on: a provider without one is called
+                                             # as it always was.
+                                             **({} if trace is None else {"trace": trace}))
     except Unavailable:
         raise
     except (ProviderError, TimeoutError, InterruptedError) as error:
@@ -676,6 +709,14 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
     unread = library_unread or int(receipt.get("tool_unavailable") or 0) > 0
     matched = matched._replace(unread=unread)
     silent = (*abstain, *(verdict.abstain if verdict is not None else ()))
+
+    def cut_off():
+        # The answer rests on reasoning the model server cut at its allowance: it is not taken. Given while a call
+        # could not be answered, it is unfinished like any other answer that is not adopted then (`left_unread`,
+        # with the counts of this review's own receipt), and is asked again; otherwise the question is settled for
+        # this reviewer as unfinished reasoning.
+        return left_unread(matched) if unread else matched._replace(reason=REASONING_SPENT)
+
     if verdict is not None:
         # Only the final, tool-free turn may answer in text. Read it by the same rules as a hand-in.
         handed = receipt.get("terminal_tool") is True
@@ -689,6 +730,8 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
         reply = accepted
         if unread and reply["answer"] in silent:
             return incomplete(*UNREAD)
+        if review.reasoning_cut(receipt):
+            return cut_off()
         read = read_verdict(reply, verdict)._replace(deduped=receipt.get("verdict_deduped", 0),
                                                      comment_dropped=receipt.get("comment_dropped") is True)
         confidence = normalized_confidence(reply["confidence"]) if require_confidence else None
@@ -700,6 +743,8 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
         return matched
     if unread and reply["answer"] in silent:
         return incomplete(*UNREAD)
+    if review.reasoning_cut(receipt):
+        return cut_off()
     return matched._replace(answer=reply["answer"], reason=None, confidence=confidence)
 
 
@@ -764,7 +809,14 @@ def _paths(receipt):
     last turn answered under the answer schema once the budget or the time was spent."""
     turns = receipt.get("native_turns", ())
     because = [turn.get("withdrawn_because") for turn in turns if isinstance(turn, dict)]
-    return {"review_tool_refused": int(receipt.get("tool_refused") or 0),
+    # Turns that were granted reasoning, and those of them whose reasoning used its whole allowance. Counted only
+    # where a turn was granted any: a review without reasoning has the counts it always had.
+    reasoned = [turn for turn in turns if isinstance(turn, dict)
+                and type(turn.get("reasoning_budget_tokens")) is int and turn["reasoning_budget_tokens"] > 0]
+    reasoning = {"review_reasoning_turns": len(reasoned),
+                 "review_reasoning_spent": sum(turn.get("reasoning_spent") is True for turn in reasoned)} if reasoned else {}
+    return {**reasoning,
+            "review_tool_refused": int(receipt.get("tool_refused") or 0),
             "review_verdict_refused": int(receipt.get("verdict_refused") or 0),
             # Results kept out of a full window, calls that could not be answered (of a tool that only locates
             # or of any other), and whether the tools were withdrawn for the window (the model then answered on
