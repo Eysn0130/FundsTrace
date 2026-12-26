@@ -25,7 +25,8 @@ from . import card_queue, claims, counterparty_numbers, evidence_trace, import_q
 
 
 POLICY = "trace-balance-route-v1"
-_REVIEW_VERSION = "trace-window-evidence-v3"
+# v4: the material a model reads lists a cell as `evidence_trace._listed` shows it (`_review_material`).
+_REVIEW_VERSION = "trace-window-evidence-v4"
 # Whether a model's answer could ever be adopted here. Its check (_assess) is the rule's own proof, so a
 # window still pending fails it whatever a model answers: no question is asked (ruling of 2026-12-17). The
 # model's own path (pointing at the counterparty's cell) comes with a check of its own.
@@ -985,7 +986,20 @@ def revalidate(case_id, anchor_id, revision, receipt):
 
 
 def _review_material(material, options):
-    """Only share a physical header inside this one verified book and header scope."""
+    """The window as a model reads it. A cell is listed as `evidence_trace._listed` shows it: a number, a time
+    or what else cannot carry words as written, any other text (a remark, a name) as one marker, and never
+    one of the question's own options; the file's name the same way. The program's own proof reads the
+    window's material, not this. Only share a physical header inside this one verified book and header scope."""
+    from . import shown_text
+
+    spelled = (*options, *options.values())
+
+    def listed(row):
+        return {**row, "列号、表头、原值": evidence_trace._listed(row["列号、表头、原值"], spelled)}
+
+    material = {**material, "成员": shown_text.loose(material["成员"], spelled),
+                "本笔入账": listed(material["本笔入账"]),
+                "全部候选出账": [listed(row) for row in material["全部候选出账"]]}
     _, over_budget = card_queue._offer(card_queue._json(material), options)
     if not over_budget:
         return material

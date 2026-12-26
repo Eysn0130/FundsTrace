@@ -5,7 +5,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { classifyRequest, foreignFrame, permissionAllowed } = require('../host-policy.cjs');
+const { classifyRequest, webFrame, foreignFrame, permissionAllowed } = require('../host-policy.cjs');
 
 const origin = 'http://127.0.0.1:41000';
 const browser = true;
@@ -26,13 +26,30 @@ test('the app keeps its own requests and headers; pages never reach the app', ()
 
 test('outside requests load as in an ordinary browser, never with FundsTrace headers', () => {
   for (const [url, initiatorOrigin, resourceType] of [
-    ['https://web.example.com/', origin, 'subFrame'], ['https://cdn.example.net/p.png', origin, 'image'],
+    ['https://web.example.com/', origin, 'subFrame'], ['https://cdn.example.net/p.png', 'https://web.example.com', 'image'],
     ['https://cdn.example.net/app.js', 'https://web.example.com', 'script'], ['http://192.168.1.2/', 'https://web.example.com', 'xhr'],
     ['http://localhost:8080/', 'https://web.example.com', 'xhr'], ['wss://web.example.com/s', 'https://web.example.com', 'webSocket'],
   ]) assert.deepEqual(classifyRequest({ url, origin, initiatorOrigin, resourceType, browser }), { allow: true, headers: false }, url);
   // The app window's own document is never an outside page; non-web schemes are not loaded.
   assert.equal(classifyRequest({ url: 'https://web.example.com/', origin, initiatorOrigin: origin, resourceType: 'mainFrame' }).allow, false);
   for (const url of ['file:///etc/hosts', 'ftp://web.example.com/', 'not a url']) assert.equal(classifyRequest({ url, origin }).allow, false, url);
+});
+
+test('the app and the files it previews load nothing outside themselves', () => {
+  for (const initiatorOrigin of [origin, '', undefined]) for (const resourceType of ['image', 'media', 'font', 'stylesheet', 'script', 'xhr', 'ping', 'webSocket', 'object', 'other', undefined]) {
+    assert.equal(classifyRequest({ url: 'https://62220001.example.net/p.png', origin, initiatorOrigin, resourceType, browser }).allow, false, String(resourceType));
+  }
+  // A preview has no origin of its own, like a sandboxed frame inside a web page: where it lies tells them apart.
+  const app = { url: origin + '/__agent/x/', parent: null }, page = { url: 'https://web.example.com/', parent: app };
+  assert.equal(webFrame({ url: 'about:srcdoc', parent: app }, origin), false);
+  assert.equal(webFrame({ url: 'blob:' + origin + '/1', parent: app }, origin), false);
+  assert.equal(webFrame({ url: 'about:srcdoc', parent: page }, origin), true);
+  assert.equal(webFrame(null, origin), false);
+  for (const resourceType of ['image', 'xhr', 'subFrame']) {
+    const sent = { url: 'https://cdn.example.net/', origin, initiatorOrigin: 'null', resourceType, browser };
+    assert.equal(classifyRequest(sent).allow, false, resourceType);
+    assert.equal(classifyRequest({ ...sent, web: true }).allow, true, resourceType);
+  }
 });
 
 test('without the browser tab (installed app, synthetic mode) nothing outside the app loads', () => {

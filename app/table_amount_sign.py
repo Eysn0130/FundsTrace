@@ -124,6 +124,13 @@ CONFLICT = "sign_direction_conflict"
 PAIRED = "reversal_pair"
 REPREVIEW = "amount_sign_repreview"
 QUESTION = "amount_sign_question"
+# A row whose direction nothing in its original settles, as the user answers it (table_import.region_readings, row_directions).
+# What a row whose direction is open would move once it has one (balance_chain.pending_facts); it is listed with it.
+OPEN_ROW = "row_direction_open"
+ANSWER = "row_direction_answer"
+ANSWER_POLICY = "row-direction-answer-v1"
+ANSWER_BASIS = "user_row_direction"
+ANSWER_CONVENTION = "原件不能认定本行收付方向，由用户指定"
 QUESTION_POLICY = "amount-sign-question-v1"
 BREAKPOINT = "balance_chain_breakpoint"
 CONFLICT_REASON = "金额符号与收付标志矛盾"
@@ -242,8 +249,8 @@ TAKEN_BACK = "负数没有余额可核"
 DETAILS_FIELDS = frozenset(("source_signed_amount", BALANCE_ASIDE_FIELD, QUESTION, BREAKPOINT, PAIR_ROW_FIELD,
                             "source_transaction_amount", "source_transaction_currency", BOOK_KIND_FIELD, BOOK_NAMED_FIELD,
                             SUSPECT_FIELD, SUSPECT_REASON_FIELD, ROLE_FIELD, ROLE_NOTE_FIELD,
-                            POSTING_FIELD, CURRENCY_FIELD, PARTY_FIELD))
-COMPARED_DETAILS = frozenset((ROLE_FIELD, PAIR_ROW_FIELD, SUSPECT_FIELD, QUESTION, BOOK_KIND_FIELD, PARTY_FIELD))
+                            POSTING_FIELD, CURRENCY_FIELD, PARTY_FIELD, OPEN_ROW, ANSWER))
+COMPARED_DETAILS = frozenset((ROLE_FIELD, PAIR_ROW_FIELD, SUSPECT_FIELD, QUESTION, BOOK_KIND_FIELD, PARTY_FIELD, ANSWER))
 FACT = "_amount_sign_fact"
 FALLBACK = "_amount_sign_fallback"
 AFFECTED = "_amount_sign_affected"
@@ -1136,6 +1143,42 @@ def question(candidates, cells, reason, field="direction"):
                       ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
+def answer(direction, cells):
+    """What a row the user gave a direction keeps in its journal: the answer and the cells it stands on."""
+    return json.dumps({"policy": ANSWER_POLICY, "direction": direction, "cells": cells},
+                      ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def answered(value):
+    """"in" or "out" where ``value`` is such an answer, else None."""
+    try:
+        item = json.loads(value)
+    except (TypeError, ValueError):
+        return None
+    if (isinstance(item, dict) and set(item) == {"policy", "direction", "cells"} and item["policy"] == ANSWER_POLICY
+            and item["direction"] in ("in", "out") and isinstance(item["cells"], list)
+            and all(isinstance(cell, dict) for cell in item["cells"])):
+        return item["direction"]
+    return None
+
+
+def choice(disposition, details, booked=None):
+    """What the user may say of a journal row's direction: None where its original settles it, else ``{direction,
+    answered}``. ``direction`` is how the row stands now, None while it waits; ``answered``: by an answer about this very
+    row, which taken back leaves what the user said of the whole column, or the open question. ``booked``: the direction
+    the row's record was booked in."""
+    if disposition == "removed":
+        return None
+    if given := answered(details.get(ANSWER)):
+        return {"direction": given, "answered": True}
+    if details.get("sign_convention") == STATED_CONVENTION:
+        return {"direction": booked, "answered": False}
+    if (disposition == "unresolved" and valid_question(details.get(QUESTION))
+            and json.loads(details[QUESTION])["field"] == "direction"):
+        return {"direction": None, "answered": False}
+    return None
+
+
 def valid_question(value):
     try:
         item = json.loads(value)
@@ -1151,6 +1194,20 @@ def valid_question(value):
     return (isinstance(item, dict) and item.get("policy") == QUESTION_POLICY and choices is not None
             and isinstance(item.get("candidates"), list) and set(item["candidates"]) <= choices
             and len(item["candidates"]) >= 1 and isinstance(item.get("cells"), list))
+
+
+def open_facts(value):
+    """The stored facts of a row whose direction is open (``OPEN_ROW``), or None when they are not such facts."""
+    try:
+        item = json.loads(value)
+    except (RecursionError, TypeError, ValueError):
+        return None
+    if (not isinstance(item, dict) or set(item) != {"account", "currency", "amount", "balance"}
+            or any(not (fact is None or isinstance(fact, str)) for fact in item.values())
+            or any(item[key] is not None and not re.fullmatch(sign + r"\d{1,30}(\.\d{1,10})?", item[key], re.ASCII)
+                   for key, sign in (("amount", ""), ("balance", "-?")))):
+        return None
+    return item
 
 
 def _clock(fact):
@@ -3642,7 +3699,7 @@ def _undone(facts, refused, paired, left, owing=frozenset()):
     return _reversal_pairs([*backs, *(fact for fact in refused if not fact.get("reversal"))], ledgers) if backs else {}
 
 
-def decide(facts, unlocated, failed=()):
+def decide(facts, unlocated, failed=(), answers=None):
     """Pass-two decisions from pass one's facts, or None when nothing changes.
 
     A fact: path, header, row, status, direction, basis, candidates, flag,
@@ -4151,6 +4208,11 @@ def decide(facts, unlocated, failed=()):
         _ask_unproved([fact for fact in regions[region] if fact["status"] != "other"],
                       lambda fact: fallback if watched(fact) else final, asked, evidence)
 
+    # What the original leaves open moves as the user says; what it settles does not. A row printed again follows.
+    for key, way in (answers or {}).items():
+        for outcomes in (final, fallback):
+            if outcomes.get(key, ("",))[0] == "question":
+                outcomes[key] = "direction", way, ANSWER_BASIS
     # 出 beside a minus, alike in every cell of the original, moves one way: that of the one its balances show, else of
     # the first, and one turned so asks. Where the balances show both ways, a payment stands beside its return: each
     # keeps its own, as does a row paired with its reversal and one that waits.

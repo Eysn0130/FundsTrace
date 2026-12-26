@@ -49,7 +49,7 @@ from decimal import Decimal
 import datetime
 import hashlib
 import heapq
-from itertools import combinations, islice, product
+from itertools import chain, combinations, count, islice, product
 import json
 import re
 
@@ -68,6 +68,13 @@ POLICY = "same-side-pending-v13"
 NUMBERS_VERSION = "3"
 GROUP_LIMIT = 64
 OPEN_PAIR_LIMIT = 4096
+# Up to so many rows alike ``_two_ended`` asks about every pair a rule leaves open; of more, each row is asked about
+# with one row of each other file and book.
+CROWD_LIMIT = 2 * GROUP_LIMIT
+# How often one ``_Lineup`` looks at a trait before it stops: some seconds. The rows it then leaves are asked about.
+LOOK_LIMIT = 6_000_000
+# How many rows in line one ``_Lineup`` remembers for those who ask again.
+KEPT_LIMIT = 200_000
 VERDICTS = ("same", "separate", "open")
 # v6 (ruling D3): "ordinal", "same_number" and "historical" are gone; rows
 # of one number are one payment or align as multisets, never a dot. v7
@@ -966,6 +973,110 @@ def _once_each(rows):
             [row for row in stated if line(row) not in alone] or stated for flow_id, stated in rows.items()}
 
 
+class _Lineup:
+    """Rows of one place in a fixed order, asked for the first that fits another row, without trying each.
+
+    What decides is written in a row's ``trait`` (what it states and what it was joined with), so rows of one trait
+    are answered by one of them. ``marks``: ``{name: values}``, of which two rows that fit share one of each name or
+    one of the two states none, so only such traits are looked at. A row's trait changes as rows are joined and only
+    ever fits less: it is read again when its turn comes. ``asks``: ``[(name, values)]`` to look a row up by.
+    ``spent``: it looked ``LOOK_LIMIT`` times and answers no more."""
+
+    def __init__(self, trait, marks, fits, asks=None):
+        self.trait, self.marks, self.fits, self.asks = trait, marks, fits, asks or (lambda row: marks(row).items())
+        # ``log``: the traits in the order rows came; ``asked``: by the asking trait, the rows next in line, which
+        # row of each trait is there, how much of the log they cover and how many traits were near.
+        self.queues, self.index, self.log, self.asked = {}, defaultdict(lambda: defaultdict(dict)), [], {}
+        self.kept, self.answers, self.looks, self.spent, self.head, self.turns = 0, {}, 0, False, None, count()
+
+    def add(self, place, row):
+        trait, self.head = self.trait(row), self.head or row
+        if trait not in self.queues:
+            self.queues[trait] = []
+            for name, values in self.marks(row).items():
+                for value in values or (None,):
+                    self.index[name][value][trait] = None
+        heapq.heappush(self.queues[trait], (place, row["id"], row))
+        self.log.append(trait)
+
+    def _look(self, times):
+        self.looks += times
+        self.spent = self.looks > LOOK_LIMIT
+
+    def _near(self, row):
+        """The traits that may fit."""
+        found = min(([self.index[name][value] for value in (*values, None)] if values else [self.queues]
+                     for name, values in self.asks(row)), key=lambda some: sum(map(len, some)))
+        return list(dict.fromkeys(chain.from_iterable(found)))
+
+    def _head(self, trait):
+        """The first row that still has the trait."""
+        queue = self.queues[trait]
+        while queue and self.trait(queue[0][2]) != trait:
+            place, _, moved = heapq.heappop(queue)
+            self.add(place, moved)
+        return queue[0] if queue else None
+
+    def _fit(self, mine, trait, row, other):
+        if (mine, trait) not in self.answers:
+            self._look(20)  # reading two rows takes about as long as so many answers read again
+            self.answers[mine, trait] = self.fits(row, other)
+        return self.answers[mine, trait]
+
+    def first(self, row):
+        """``(place, row)`` of the first that fits, or None."""
+        if self.spent:
+            return None
+        mine = self.trait(row)
+        line, listed, seen, size = self.asked.get(mine) or ([], {}, 0, -1)
+        if len(self.log) - seen > size:
+            line, listed, seen, look = [], {}, len(self.log), self._near(row)
+            size = len(look)
+        else:
+            look = []
+        while not self.spent:
+            look += self.log[seen:]
+            seen = len(self.log)
+            self._look(len(look) + 1)
+            for trait in look:
+                # Whether the row still has the trait is read when its turn comes.
+                queue = self.queues[trait]
+                if queue and listed.get(trait) != (place := queue[0][:2]) and self.answers.get((mine, trait), True):
+                    listed[trait] = place
+                    heapq.heappush(line, (*place, next(self.turns), trait))
+            look = []
+            if len(self.log) > seen:
+                continue
+            if not line:
+                break
+            trait = line[0][3]
+            head = self._head(trait)
+            if not head or head[:2] != line[0][:2]:
+                heapq.heappop(line)
+                look = [trait]
+            elif self._fit(mine, trait, row, head[2]):
+                break
+            else:
+                heapq.heappop(line)
+        # Kept from the second time on, up to a size: most rows that state a number of their own ask once.
+        if self.asked.get(mine) is None and mine in self.asked:
+            self.kept += len(line)
+        self.asked[mine] = (line, listed, seen, size) if mine in self.asked and self.kept <= KEPT_LIMIT else None
+        return None if self.spent or not line else (head[0], head[2])
+
+    def fitting(self, row):
+        """One row of each trait that fits; asked before any is joined."""
+        mine, near = self.trait(row), () if self.spent else self._near(row)
+        self._look(len(near))
+        for trait in near:
+            if not self.spent and self._fit(mine, trait, row, self.queues[trait][0][2]):
+                yield self.queues[trait][0][2]
+
+    def drop(self, row):
+        """Take out the row ``first`` gave."""
+        heapq.heappop(self.queues[self.trait(row)])
+
+
 def _two_ended(case_id):
     """``(full, partial, rows, repeats)``: a payment a table of payers and payees states, and the row of either
     one's own book.
@@ -1024,6 +1135,8 @@ def _two_ended(case_id):
 
     clock = lambda row: (row["trade_time"], row["trade_time_utc"])
     # Only rows that may be one another's are read: a batch pays many accounts one amount at one moment.
+    # ``met``: a row of a table, the rows alike at its time (it among them), those an end or a time leaves open, and
+    # those alike of which one writes the day alone. Rows alike share one list: a file may state thousands.
     met = []
     for listed, booked in moments.values():
         ends, at = defaultdict(list), defaultdict(list)
@@ -1032,24 +1145,35 @@ def _two_ended(case_id):
             at[clock(row), row["whole"]].append(row)
             if row["whole"]:
                 ends[row["payer"], row["payee"]].append(row)
-        days = [row for row in (*booked, *listed) if row["undated"]]
+        clocked, timed = defaultdict(list), defaultdict(list)
+        for ending, alike_rows in ends.items():
+            for row in alike_rows:
+                clocked[ending, clock(row)].append(row)
+                timed[ending, row["undated"]].append(row)
+        everyone = [*booked, *listed]
+        days = [row for row in everyone if row["undated"]]
+        partly, partly_days = ([row for row in some if not row["whole"]] for some in (everyone, days))
         for turn, row in enumerate(listed):
-            same = [other for other in ends[row["payer"], row["payee"]] if other is not row] if row["whole"] else []
-            alike = [other for other in same if clock(other) == clock(row)]
+            ending = row["payer"], row["payee"]
+            alike, crossing = (clocked[ending, clock(row)], timed[ending, not row["undated"]]) if row["whole"] else ((), ())
             # An end that is blank or masked in one of the two, and a time that only one of them writes.
-            open_to = [other for other in (*booked, *listed) if not (row["whole"] and other["whole"])] if row["undated"] else [
-                *at[clock(row), False], *(() if row["whole"] else at[clock(row), True]),
-                *(other for other in days if not (row["whole"] and other["whole"]))]
-            if len(open_to) * len(listed) > OPEN_PAIR_LIMIT:
+            open_to = [partly if row["whole"] else everyone] if row["undated"] else [
+                at[clock(row), False], () if row["whole"] else at[clock(row), True], partly_days if row["whole"] else days]
+            many = sum(map(len, open_to))
+            if many * len(listed) > OPEN_PAIR_LIMIT:
                 # So many of one amount: each is compared with some of the others, those of its own turn first.
-                turn, some = turn % len(open_to), max(1, OPEN_PAIR_LIMIT // len(listed))
-                open_to = (open_to[turn:] + open_to[:turn])[:some]
-            near = [other for other in open_to if other is not row and one_end(row, other, "payer") and one_end(row, other, "payee")
-                    and (not other["own"] or other["own"] in (row["payer"], row["payee"]))]
-            near += [other for other in same if other["undated"] != row["undated"]]
-            if alike or near:
-                met.append((row, alike, near))
-    flows = sorted({flow["id"] for row, alike, near in met for flow in (row, *alike, *near)})
+                turn, some = turn % many, min(many, max(1, OPEN_PAIR_LIMIT // len(listed)))
+                before = [sum(map(len, open_to[:place])) for place in range(len(open_to))]
+                open_to = [[open_to[place := bisect_right(before, number) - 1][number - before[place]]
+                            for number in ((turn + step) % many for step in range(some))]]
+            near = [other for other in chain.from_iterable(open_to) if other is not row
+                    and one_end(row, other, "payer") and one_end(row, other, "payee")
+                    and (not other["own"] or other["own"] in ending)]
+            if len(alike) > 1 or near or crossing:
+                met.append((row, alike, near, crossing))
+    shared = {id(some): some for _, alike, _, crossing in met for some in (alike, crossing)}
+    facts = {flow["id"]: flow for some in (*shared.values(), *([row, *near] for row, _, near, _ in met)) for flow in some}
+    flows = sorted(facts)
     if not flows:
         return set(), set(), {}, set()
     read, confirmed = _rows(case_id, flows), _confirmed(case_id, flows)
@@ -1096,46 +1220,138 @@ def _two_ended(case_id):
         """Whether a row of a book is this payment already."""
         return not booked_in.isdisjoint(joined.members(row["id"]))
 
-    facts = {flow["id"]: flow for row, alike, near in met for flow in (row, *alike, *near)}
+    files = {flow_id: frozenset(_files(rows, [flow_id])) if rows.get(flow_id) else frozenset() for flow_id in flows}
+    readings = {number: number and not blank(number) and reading(number) for number in {flow["number"] for flow in facts.values()}}
+    numbered = lambda row: readings[row["number"]]
+    said = lambda row: frozenset(part.strip() for part in (row["summary"] or "").split("；")) - {""}
+    # ``left``: the rows a line too long to be looked through left.
+    stating, torn, left = {}, set(), set()
+
+    def states(flow_id):
+        """All that ``one`` and ``even`` read of a row."""
+        if flow_id not in stating:
+            flow = facts[flow_id]
+            stating[flow_id] = files[flow_id], flow["number"], flow["balance"], frozenset(
+                (None if row["issued"] is None else frozenset(row["issued"].items()), row["unnamed"]) for row in rows[flow_id])
+        return stating[flow_id]
+
+    def trait(row):
+        members = joined.members(row["id"])
+        return (states(row["id"]), row["own"], frozenset(map(states, members)) if len(members) > 1 else None,
+                stands(row), row["id"] in torn)
+
+    def marks(row, loose=False):
+        """What another row has to state alike, or not at all, to be this one. ``loose``: or to be asked about, where a
+        number may be written with other zeros and separators, and two texts that are no usable number are never told apart."""
+        members, merged = joined.members(row["id"]), import_posting_overlap._merged
+        found = {"balance": {facts[flow_id]["balance"] for flow_id in members} - {None},
+                 "number": {merged(number) for flow_id in members if (number := numbered(facts[flow_id]))}}
+        for name in columns:
+            numbers = {number for flow_id in members for source in rows[flow_id] if (number := (source["issued"] or {}).get(name))}
+            found[name] = numbers if not loose else set() if any(number[0][0] == "x" for number in numbers) else set(map(merged, numbers))
+        return found
+
+    def worded_marks(row):
+        return {**marks(row), "summary": {*said(row), said(row)}}
+
+    def worded_asks(row):
+        """A summary that holds all parts of this one is found under its rarest part, one it holds itself under its whole."""
+        parts, found = said(row), list(marks(row).items())
+        # Of two rows of one number the summary does not matter; a blank one is part of any.
+        if numbered(row) or not parts:
+            return found
+        within = {frozenset(some) for size in range(len(parts) + 1) for some in combinations(parts, size)} if len(parts) < 5 else {*parts, frozenset()}
+        return [*found, *(("summary", {part, *within}) for part in parts)]
+
+    columns = sorted({name for found in rows.values() for row in found for name in row["issued"] or ()} - {"number", "balance"}, key=str)
     places = {}
-    for row, alike, _ in met:
+    for row, alike, _, _ in met:
         if row["id"] in usable and row["whole"]:
-            places.setdefault((clock(row), row["moment"], row["payer"], row["payee"]), ([], [peer for peer in alike if peer["own"]]))[0].append(row)
-    for everyone, booked in places.values():
-        everyone, booked = sorted(everyone, key=stated), sorted((row for row in booked if row["id"] in usable), key=stated)
+            places.setdefault(id(alike), []).append(row)
+    # One file states each of its rows once: a place only one file writes has nothing to match.
+    places = [(everyone, booked) for place, everyone in places.items()
+              for booked in [[peer for peer in shared[place] if peer["own"] and peer["id"] in usable]]
+              if len(frozenset().union(*(files[row["id"]] for row in (*everyone, *booked)))) > 1]
+    for everyone, booked in places:
+        everyone, booked = sorted(everyone, key=stated), sorted(booked, key=stated)
         for file in sorted(_files(rows, [row["id"] for row in everyone]), key=str):
-            listed, used = [row for row in everyone if file in _files(rows, [row["id"]])], 0
+            listed, used = [row for row in everyone if file in files[row["id"]]], 0
             for side in ("payer", "payee"):
                 held = {flow_id for row in listed for flow_id in joined.members(row["id"])}
-                free = [peer for peer in booked if peer["own"] == peer[side] and peer["id"] not in held][used:]
+                free = _Lineup(trait, marks, one)
+                for place, peer in enumerate([peer for peer in booked if peer["own"] == peer[side] and peer["id"] not in held][used:]):
+                    free.add(place, peer)
                 used += sum(peer["id"] in held for peer in booked if peer["own"] == peer[side])
                 for row in listed:
-                    if not stands(row) and (peer := next((peer for peer in free if one(row, peer)), None)):
-                        free.remove(peer)
+                    if not stands(row) and (found := free.first(row)):
+                        free.drop(found[1])
                         used += 1
-                        bind(row, peer)
+                        bind(row, found[1])
+                if free.spent:
+                    left |= {row["id"] for row in listed if not stands(row)}
+                    torn |= left
     # A time only one of the two writes needs one transaction number: of the payer's book, the payee's, another table.
-    numbered = lambda row: row["number"] and not blank(row["number"]) and reading(row["number"])
-    for row, _, near in sorted((item for item in met if item[0]["id"] in usable), key=lambda item: stated(item[0])):
+    # Two rows whose ends are whole and alike: ``near`` holds none of them.
+    told = {}
+    for row, _, _, crossing in sorted((item for item in met if item[0]["id"] in usable), key=lambda item: stated(item[0])):
         if stands(row) or not row["whole"] or not numbered(row):
             continue
-        for peer in sorted((other for other in near if other["id"] in usable), key=lambda other: (
-                not other["own"], other["own"] != other["payer"], stated(other))):
-            if (peer["payer"], peer["payee"]) == (row["payer"], row["payee"]) and numbered(peer) == numbered(row) and one(row, peer):
-                bind(row, peer)
-                if peer["own"]:
-                    break
+        if id(crossing) not in told:
+            told[id(crossing)] = defaultdict(lambda: _Lineup(trait, marks, one))
+            for place, peer in enumerate(sorted((other for other in crossing if other["id"] in usable and numbered(other)), key=lambda other: (
+                    not other["own"], other["own"] != other["payer"], stated(other)))):
+                told[id(crossing)][numbered(peer)].add(place, peer)
+        while (peers := told[id(crossing)].get(numbered(row))) and (found := peers.first(row)):
+            bind(row, found[1])
+            if found[1]["own"]:
+                break
+        if peers and peers.spent and not stands(row):
+            left.add(row["id"])
     # Tables of one case are exports of one another, matched the same way: by the second, by the number, or where a
     # summary only has the text of one more column.
-    # A row that may be one of several payments other files tell apart by number is none of them by rule.
-    torn = set()
-    for everyone, _ in places.values():
+    # A row that may be one of several payments other files tell apart by number is none of them by rule (``torn``), nor
+    # is one that a line too long to be looked through (``_Lineup.spent``) left: it is asked about.
+    def two_payments(some, others):
+        """Whether a row of ``some`` and one of ``others`` tell each other apart: ``agrees`` and ``proved``, column by column."""
+        for name in ("balance", "number", *columns):
+            here, there = (set().union(*(values(row, name) for row in side)) for side in (some, others))
+            if here and there and len(here | there) > 1:
+                return True
+        return False
+
+    def values(row, name):
+        if name == "balance":
+            return {row["balance"]} - {None}
+        if name == "number":
+            number = numbered(row)
+            return {number if [kind for kind, _ in number] != ["9"] else (("9", number[0][1].lstrip("0")),)} if number else set()
+        return {found["issued"][name] for found in rows[row["id"]] if found["issued"] and name in found["issued"]}
+
+    for everyone, _ in places:
+        kinds, line = {}, _Lineup(trait, marks, one)
+        for place, row in enumerate(everyone := sorted(everyone, key=stated)):
+            line.add(place, row)
+        # Only files that share no row with it, nor with one another, can hold two such payments.
+        held = {files[row["id"]] for row in everyone}
+        several = {mine: any(one_file.isdisjoint(other_file) for one_file, other_file in combinations(
+            [some for some in held if some.isdisjoint(mine)], 2)) for mine in held}
         for row in everyone:
-            may = [other for other in everyone if other is not row and not stands(other) and one(row, other)]
-            if any(_files(rows, [first["id"]]).isdisjoint(_files(rows, [second["id"]])) and not (agrees(first, second) and proved(first, second))
-                   for place, first in enumerate(may) for second in may[:place]):
+            if not several[files[row["id"]]]:
+                continue
+            if (mine := trait(row)) not in kinds:
+                may = defaultdict(list)
+                for other in line.fitting(row):
+                    if not stands(other):
+                        may[files[other["id"]]].append(other)
+                kinds[mine] = line.spent and not stands(row) or any(
+                    one_file.isdisjoint(other_file) and two_payments(may[one_file], may[other_file])
+                    for one_file, other_file in combinations(may, 2))
+            if kinds[mine]:
                 torn.add(row["id"])
-    said = lambda row: {part.strip() for part in (row["summary"] or "").split("；")} - {""}
+                left |= {row["id"]} if line.spent else set()
+
+    def by_the_second(row):
+        return not row["undated"] and (row["trade_time"].second or row["trade_time"].microsecond)
 
     def even(row, other):
         """Whether neither table states a number the other lacks, or the balance after both is one."""
@@ -1149,30 +1365,90 @@ def _two_ended(case_id):
     # A number that one of the two tables alone writes proves no one payment, unless one of them lists so many of the
     # other's again, each at a second of its own.
     lists = defaultdict(set)
-    for everyone, _ in places.values():
-        for turn, row in enumerate(everyone):
-            for other in everyone[:turn]:
-                if not row["undated"] and (row["trade_time"].second or row["trade_time"].microsecond) and one(row, other):
-                    for files in product(_files(rows, [row["id"]]), _files(rows, [other["id"]])):
-                        lists[frozenset(files)].add(clock(row))
+    for everyone, _ in places:
+        held = {files[row["id"]] for row in everyone}
+        if len(held) == 1 or not by_the_second(everyone[0]):
+            continue
+        wanted = {frozenset(two) for some, others in combinations(held, 2) if some.isdisjoint(others) for two in product(some, others)}
+        line, kinds = _Lineup(trait, marks, one), {}
+        for place, row in enumerate(everyone := sorted(everyone, key=stated)):
+            kinds.setdefault(trait(row), row)
+            line.add(place, row)
+        for row in kinds.values():
+            for other in line.fitting(row) if wanted else ():
+                for two in map(frozenset, product(files[row["id"]], files[other["id"]])):
+                    lists[two].add(clock(row))
+                    wanted.discard(two)
+                if not wanted:
+                    break
 
     def again(row, other):
-        return even(row, other) or any(len(lists[frozenset(files)]) >= posting_prints.SECONDS_SHOWN for files in product(
-            _files(rows, [row["id"]]), _files(rows, [other["id"]])))
+        return even(row, other) or any(len(lists[frozenset(two)]) >= posting_prints.SECONDS_SHOWN
+                                       for two in product(files[row["id"]], files[other["id"]]))
 
-    for everyone, _ in places.values():
-        for turn, row in enumerate(everyone := sorted(everyone, key=stated)):
-            clocked = not row["undated"] and (row["trade_time"].second or row["trade_time"].microsecond)
-            for other in () if row["id"] in torn else everyone[:turn]:
-                if other["id"] not in torn and (clocked or numbered(row) and numbered(row) == numbered(other)
-                        or said(row) <= said(other) or said(other) <= said(row)) and one(row, other) and again(row, other):
-                    bind(row, other)
-    partial = {pair(row, other) for row, alike, near in met if row["id"] in usable
-               for other in (*near, *(other for other in alike if other["id"] in usable and (
-                   row["id"] in torn or not proved(row, other) or not other["own"] and not again(row, other))))
-               if other["id"] in usable and not stands(row) and (other["own"] or not stands(other)) and one(row, other, lambda *_: True)}
+    def exported(row, other):
+        return other["id"] not in torn and (by_the_second(row) or numbered(row) and numbered(row) == numbered(other)
+                                            or said(row) <= said(other) or said(other) <= said(row)) and one(row, other) and again(row, other)
+
+    def worded(row):
+        return trait(row), said(row)
+
+    for everyone, _ in places:
+        before = _Lineup(trait, marks, exported) if by_the_second(everyone[0]) else _Lineup(worded, worded_marks, exported, worded_asks)
+        for turn, row in enumerate(sorted(everyone, key=stated)):
+            while row["id"] not in torn and (found := before.first(row)):
+                bind(row, found[1])
+            before.add(turn, row)
+            if before.spent:
+                torn.add(row["id"])
+                left.add(row["id"])
+
+    def open_at_one_time(row, other):
+        return (not torn.isdisjoint((row["id"], other["id"])) or not proved(row, other)
+                or not other["own"] and not again(row, other)) and open_at_all(row, other)
+
+    def partial_marks(row):
+        return marks(row, loose=True)
+
+    def open_at_all(row, other):
+        return (other["own"] or not stands(other)) and one(row, other, lambda *_: True)
+
+    # Of a crowd each row is asked about with one of each other file and book: the one asked about least so far.
+    partial, crowds = set(), {}
+    for row, alike, near, crossing in sorted((item for item in met if item[0]["id"] in usable), key=lambda item: stated(item[0])):
+        if stands(row):
+            continue
+        for some, still_open in ((near, open_at_all), (crossing, open_at_all), (alike, open_at_one_time)):
+            if some is near or len(some) <= CROWD_LIMIT:
+                partial |= {pair(row, other) for other in some if other is not row and other["id"] in usable and still_open(row, other)}
+                continue
+            if id(some) not in crowds:
+                crowds[id(some)] = defaultdict(lambda fits=still_open: _Lineup(trait, partial_marks, fits))
+                for place, other in enumerate(sorted((other for other in some if other["id"] in usable), key=stated)):
+                    crowds[id(some)][tuple(sorted(files[other["id"]], key=str)), other["own"]].add(place, other)
+            lines = crowds[id(some)]
+            for held, line in sorted(lines.items(), key=lambda item: str(item[0])):
+                # A file that states this payment already has no other row for it.
+                if not _files(rows, joined.members(row["id"])).isdisjoint(held[0]):
+                    continue
+                if found := line.first(row):
+                    line.drop(found[1])
+                    line.add(found[0] + len(some), found[1])
+                    partial.add(pair(row, found[1]))
+                elif line.spent:
+                    partial.add(pair(row, line.head))
+    # A row left without an answer whose one partner is another's by now is asked about as well.
+    asked, beside = {flow_id for two in partial for flow_id in two}, {}
+    for row, alike, _, crossing in met:
+        if row["id"] in left and row["id"] not in asked and not stands(row):
+            place = id(crossing), id(alike), frozenset(_files(rows, joined.members(row["id"])))
+            if place not in beside:
+                beside[place] = heapq.nsmallest(CROWD_LIMIT, (other for other in chain(crossing, alike) if other["id"] in usable
+                                                              and files[other["id"]].isdisjoint(place[2])), key=stated)
+            if others := beside[place]:
+                partial.add(pair(row, min(others, key=lambda other: (not agrees(row, other), stated(other)))))
     full = {pair(facts[members[0]], facts[flow_id]) for members in joined.sets.values() for flow_id in members[1:]}
-    return full, partial, read, {row["id"] for row, _, _ in met}
+    return full, partial, read, {row["id"] for row, _, _, _ in met}
 
 
 def _shared_numbers(case_id):

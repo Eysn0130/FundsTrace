@@ -975,6 +975,13 @@ export function createImportWorkflow(options) {
         || value.case_id !== options.target.caseId || value.import_id !== item.importId) return;
       accept(item, value);
     },
+    replaced(id, job) {
+      const item = items.find(row => row.id === id);
+      if (!alive() || !item || item.phase !== 'done' || job.case_id !== options.target.caseId || job.stage !== 'done' || !job.result) return;
+      Object.assign(item, { importId: job.import_id, job, resume: null });
+      publish();
+      options.onImported?.();
+    },
     edit(id, change) {
       const item = items.find(row => row.id === id);
       if (!item || !alive() || active(item) || item.phase !== 'ready' || running && !item.autoSubmit) return;

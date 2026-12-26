@@ -14,8 +14,9 @@ ROWS = [("2026-01-01 10:00:00", "SYN-A", "借", "10.00", "90.00", "货款"),
 
 @pytest.fixture(autouse=True)
 def short_tables(monkeypatch):
-    # The tables here are shorter than any whose amount is taken; one test holds the length itself.
+    # The tables here are shorter than any whose amount or direction is taken; one test each holds the length itself.
     monkeypatch.setattr(assessed, "_MOVE_STEPS", 5)
+    monkeypatch.setattr(assessed, "_DIRECTION_STEPS", 1)
 
 
 RULED = {1: "trade_time", 2: "self_account", 3: "direction", 4: "amount", 5: "balance", 6: "summary"}
@@ -367,7 +368,7 @@ def test_a_heading_that_names_another_day_is_never_the_time_of_the_posting(headi
 
 
 @pytest.mark.parametrize("heading, supported", [("款项发生日", True), ("走账日期", True), ("TXN_WHEN", True),
-                                                ("业务日期", True), ("实际发生日", True), ("流水发生日期", True), ("经办日", False), ("记录日", False), ("时间戳", False)])
+                                                ("业务日期", True), ("实际发生日", True), ("流水发生日期", True), ("日期栏", False), ("日期一", False), ("时间戳", False)])
 def test_days_alone_are_taken_only_under_a_heading_that_names_the_posting(heading, supported):
     result = assessed.verify(dated(heading, day), "trade_time", 1, PROFILE)
     assert result.supported is supported
@@ -381,11 +382,16 @@ def test_the_days_written_in_the_serial_numbers_bear_a_time_out_or_refute_it():
     agreed = assessed.verify(dated("款项发生日", day, extra=[("流水号", number)], rows=6), "trade_time", 1, PROFILE)
     assert agreed.path == "trade_time__unfamiliar_whole_column" and "days_in_numbers" in {fact.kind for fact in agreed.facts}
     # The number may be given by the run that wrote the column: it vouches for no heading that does not name the posting.
-    for heading in ("经办日", "日期一", "DT"):
+    for heading in ("日期一", "DT"):
         assert assessed.verify(dated(heading, day, extra=[("流水号", number)], rows=6), "trade_time", 1, PROFILE).reason == assessed.DAY_UNWITNESSED
+    assert assessed.verify(dated("经办日", day, extra=[("流水号", number)], rows=6), "trade_time", 1, PROFILE).path == ANSWER_ONLY
     for heading in ("经办日", "业务日期"):
         other = assessed.verify(dated(heading, day, extra=[("流水号", lambda i: number(i, 1))], rows=6), "trade_time", 1, PROFILE)
         assert (other.status, other.reason) == ("refuted", assessed.OTHER_DAY)
+
+
+# What a heading says that the program cannot read, only an answer may tell: no rule ever takes this path.
+ANSWER_ONLY = "trade_time__unfamiliar_heading_answered"
 
 
 def serial(shift=lambda i: 0, form="SN{day}{i:06d}"):
@@ -399,7 +405,8 @@ def time_of(heading, times, *extra, rows=12):
 @pytest.mark.parametrize("times", [clocked, lambda i: f"{day(i, 1)} 02:{i:02d}:00", lambda i: f"{day(i, 1)} 00:00:00"])
 def test_the_order_of_the_balance_never_shows_which_day_a_time_is(times):
     # A clearing or an archiving a day later follows the postings in the same order.
-    assert time_of("经办时间", times).reason == assessed.DAY_UNWITNESSED
+    assert time_of("时间栏", times).reason == assessed.DAY_UNWITNESSED
+    assert time_of("经办时间", times).path == ANSWER_ONLY
 
 
 @pytest.mark.parametrize("heading", ["时间栏", "日期一", "DATE_COL", "DT", "时点", "时刻", "年月日时"])
@@ -428,15 +435,15 @@ def test_a_clock_of_its_own_column_needs_a_heading_that_says_whose_it_is(heading
 
 def test_a_time_beside_a_witnessed_day_is_told_only_by_a_heading_that_names_the_posting():
     number = ("流水号", serial())
-    assert time_of("经办时间", clocked, number).reason == assessed.DAY_UNWITNESSED
+    assert time_of("经办时间", clocked, number).path == ANSWER_ONLY
     assert time_of("款项发生时间", clocked, number).path.endswith("whole_column")
-    assert time_of("经办时间", lambda i: f"{day(i)} 00:00:00", number).reason == assessed.DAY_UNWITNESSED
+    assert time_of("经办时间", lambda i: f"{day(i)} 00:00:00", number).path == ANSWER_ONLY
 
 
 @pytest.mark.parametrize("name", ["批次号", "合同编号", "清算流水号", "商户订单号", "原交易流水号", "备注"])
 def test_only_the_postings_own_number_speaks_for_its_day(name):
     later = lambda i: day(i, 1)
-    assert time_of("记录日", later, (name, serial(lambda i: 1))).reason == assessed.DAY_UNWITNESSED
+    assert time_of("日期栏", later, (name, serial(lambda i: 1))).reason == assessed.DAY_UNWITNESSED
     # Nor does another number speak against a heading that names the posting.
     assert time_of("业务日期", day, (name, serial(lambda i: 1))).supported
     for extra in ([(name, serial(lambda i: 1)), ("交易流水号", serial())], [("交易流水号", serial()), (name, serial(lambda i: 1))]):
@@ -453,8 +460,8 @@ def test_a_serial_number_of_any_form_that_states_another_day_refutes_the_time(nu
 @pytest.mark.parametrize("name", ["文件流水号", "日志流水号", "数据流水号", "扫描流水号", "贷款流水号", "FILE_SEQ_NO", "LOG_SEQ_NO", "REFUND_TXN_ID"])
 def test_the_serial_number_of_another_process_vouches_for_no_day(name):
     later = lambda i: day(i, 1)
-    assert time_of("记录日", later, (name, serial(lambda i: 1))).reason == assessed.DAY_UNWITNESSED
-    assert not time_of("记录日", later, (name, serial(lambda i: 1)), ("交易流水号", lambda i: f"A{i:05d}")).supported
+    assert time_of("日期栏", later, (name, serial(lambda i: 1))).reason == assessed.DAY_UNWITNESSED
+    assert not time_of("日期栏", later, (name, serial(lambda i: 1)), ("交易流水号", lambda i: f"A{i:05d}")).supported
 
 
 @pytest.mark.parametrize("years", [1, 2, 5])
@@ -484,7 +491,89 @@ def test_a_heading_that_names_another_sum_is_no_amount_though_its_chain_closes(n
 
 def test_a_few_numbered_rows_do_not_speak_for_the_rest():
     partly = ("交易流水号", lambda i: serial()(i) if i < 6 else "")
-    assert time_of("记录日", day, partly).reason == assessed.DAY_UNWITNESSED
+    assert time_of("日期栏", day, partly).reason == assessed.DAY_UNWITNESSED
+
+
+@pytest.mark.parametrize("heading", ["TRNSFR_TS", "JIAOYI_RQ", "钱款进出那天", "这笔钱动的钟点", "TX_DAY", "经办日"])
+def test_a_heading_the_program_cannot_read_is_open_to_an_answer_alone(heading):
+    assert time_of(heading, clocked).path == ANSWER_ONLY
+    # Against the order of the postings, against the day in their numbers, or beside another open time: no.
+    turned = [*range(0, 5), 7, 6, 5, *range(8, 12)]
+    assert time_of(heading, lambda i: clocked(turned[i])).reason == assessed.TIME_AGAINST_ORDER
+    assert time_of(heading, lambda i: day(i, 1), ("交易流水号", serial())).reason == assessed.OTHER_DAY
+    assert time_of(heading, clocked, ("FUND_AT", clocked)).reason == assessed.RIVAL
+
+
+@pytest.mark.parametrize("heading", [
+    "", "-", "***", "D1", "T_COL", "某日", "RQ", "SJ", "钟点", "日期", "TIME_1", "时间列", "DATETIME", "日期栏2", "时间(HH:MM:SS)",
+    "日期栏(yyyy-mm-dd)", "日期信息", "时间数据", "具体时间", "当日", "日子", "时间戳记", "DATE_X", "A_DATE", "DATE_STR", "DATES", "COL_F",
+    "字段F", "列G", "F5", "UNNAMED_5", "時間", "日期欄", "DATESTR", "日期格式", "北京时间",
+    "时间(HH:MM:SS.SSS)"])
+def test_a_heading_of_day_words_alone_stays_with_the_user(heading):
+    result = time_of(heading, clocked)
+    assert not result.supported and result.reason in (assessed.DAY_UNWITNESSED, assessed.SHAPE)
+
+
+@pytest.mark.parametrize("heading", [
+    "上次交易时间", "上笔交易日期", "前次交易日", "原交易日期", "对方交易时间", "PREV_TXN_DATE", "ORIG_TRAN_DATE", "退款时间", "撤销时间",
+    "冲正日期", "扫描时间", "核销日期", "挂失日期", "結算日期", "對賬日期", "創建時間", "處理時間",
+    "導入時間", "簽收日期", "預約日期", "凍結日期", "上个交易日", "前一交易日", "次日", "PRE_TRAN_DT", "NEXTDATE", "原业务日期"])
+def test_a_heading_of_another_event_is_open_to_no_answer(heading):
+    assert (time_of(heading, clocked).status, time_of(heading, clocked).reason) == ("refuted", assessed.SHAPE)
+
+
+def test_a_long_heading_is_told_at_once():
+    # Nothing in the pattern may be read in two ways: this one would take hours.
+    assert not assessed._names_no_event("时分秒" * 4000 + "单")
+
+
+def test_a_stretch_the_balance_orders_is_enough_to_refuse_a_time_that_runs_back():
+    def table(turned, heading="TRNSFR_TS", unread=None):
+        times = [clocked(i) for i in turned]
+        lines = [[times[i], "SYN-A", "贷", "10.00", f"{100 + i * 10 + (500 if i > 7 else 0)}.00", "货款"] for i in range(12)]
+        if unread is not None:
+            lines[unread][2] = "待定"
+        return assessed.verify(region(lines, [heading, *HEAD[1:]], asked={1}), "trade_time", 1, PROFILE)
+
+    # A posting is missing after the eighth: the balances on either side of the gap still tell their order.
+    assert table(range(12)).path == ANSWER_ONLY
+    assert table([0, 1, 2, 3, 6, 5, 4, 7, 8, 9, 10, 11]).reason == assessed.TIME_AGAINST_ORDER
+    # So does a row whose mark nobody reads.
+    assert table([0, 1, 2, 3, 6, 5, 4, 7, 8, 9, 10, 11], unread=10).reason == assessed.TIME_AGAINST_ORDER
+    # Under a heading that names the posting one entry booked late settles nothing.
+    late = table([0, 1, 2, 3, 6, 5, 4, 7, 8, 9, 10, 11], "款项发生时间")
+    assert (late.status, late.reason) == ("insufficient", assessed.TIME_AGAINST_ORDER)
+    # A day without a clock is no midnight.
+    mixed = time_of("TRNSFR_TS", lambda i: day(i // 2) if i % 2 else f"{day(i // 2)} 10:00:00")
+    assert mixed.path == ANSWER_ONLY
+
+
+def flagged(flags, sizes=None):
+    """A closing ledger whose flag column alone is open; 甲 takes from the balance, 乙 adds to it."""
+    balance, lines = 1000, []
+    for i, flag in enumerate(flags):
+        size = sizes[i] if sizes else 10 + i
+        balance += -size if flag == "甲" else size
+        lines.append([f"2026-01-{i + 1:02d}", "SYN-A", {"甲": "借", "乙": "贷"}[flag], f"{size}.00", f"{balance}.00", "货款"])
+    return region(lines, asked={3})
+
+
+@pytest.mark.parametrize("flags, sizes, supported", [
+    ("甲乙" * 5 + "甲", None, True), ("甲乙" * 5, None, False), ("乙" * 14, None, False),
+    # No step reaches the one row that goes the other way; rows of nothing tell nothing of their mark.
+    ("甲" + "乙" * 11, None, False), ("乙" * 11 + "甲", None, False), ("甲乙" * 6, [10, 20] + [0] * 10, False)])
+def test_a_direction_needs_ten_steps_that_move_the_balance_both_ways(monkeypatch, flags, sizes, supported):
+    monkeypatch.setattr(assessed, "_DIRECTION_STEPS", 10)
+    result = assessed.verify(flagged(flags, sizes), "direction", 3, PROFILE)
+    assert result.supported if supported else result.reason in (assessed.CHAIN_MISSING, assessed.CHAIN_BROKEN)
+
+
+def test_a_direction_whose_reverse_closes_as_well_is_not_told():
+    # One account only pays and one only receives, always the same sum: printed the other way round the opposite marks close.
+    lines = [["2026-01-01", account, mark, "10.00", f"{500 + step * i * 10}.00", "货款"]
+             for account, mark, step in (("SYN-A", "借", -1), ("SYN-B", "贷", 1)) for i in range(8)]
+    result = assessed.verify(region(lines, asked={3}), "direction", 3, PROFILE)
+    assert (result.status, result.reason) == ("insufficient", assessed.CHAIN_MISSING)
 
 
 def test_a_second_date_gives_way_only_where_its_heading_names_another_day_or_its_rows_state_one():

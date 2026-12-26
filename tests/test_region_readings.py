@@ -18,10 +18,10 @@ def _table(headings, *rows):
 
 def _read(content, *, path=None, **readings):
     """The plan of one CSV, or of an archive holding it at ``path`` = (member, profile) beside another table."""
-    columns = readings.pop("model_columns", None)
+    columns, version = readings.pop("model_columns", None), readings.pop("version", True)
     if path is None:
         parsed = imports._parse(io.BytesIO(content), suffix=".csv", table_profile=imports.TABLE_PROFILE,
-                                model_columns=columns, region_readings=readings)
+                                model_columns=columns, region_readings=readings, structure_reading=version)
     else:
         path, profile = path
         packed = io.BytesIO()
@@ -538,18 +538,41 @@ def test_a_line_speaking_of_itself_holds_only_itself_answered_or_not(line):
         assert _rows(_read(content, **units), "table.csv")[1] == [("1250.00", "2026-03-01")] * 2
 
 
-@pytest.mark.parametrize("heading", ["外币款项", "原币款项"])
-def test_a_foreign_amount_column_needs_the_currency_the_table_writes(heading):
+@pytest.mark.parametrize("heading, beside, booked", [
+    ("外币款项", None, []), *(("原币款项", beside, []) for beside in (
+        "记账汇率", "原币别", "折算率", "兑换率", "牌价", "Exchange Rate", "折合金额", "等值金额", "折美元", "美元", "USD", "入账金额", "RMB", "换算率", "入账额", "扣款", "Balance USD",
+        "Value_USD")),
+    *(("原币款项", beside, [("5.00", "CNY"), ("7.00", "CNY")]) for beside in (None, "汇款附言", "汇入行", "存折号", "原币余额"))])
+def test_a_foreign_amount_column_needs_the_currency_the_table_writes(heading, beside, booked):
+    """外币 says it is not yuan. 原币 states no currency, and none stated is yuan, unless another heading speaks of one."""
     head = tuple({"交易时间": "本笔时间戳", "交易金额": heading}.get(name, name) for name in NOTED)
     chosen = {("table.csv", 1): {"trade_time": (2, "manual_override"), "amount": (3, "manual_override")}}
     rows = _record("5.00", "N0", ""), _record("7.00", "N1", "")
-    assert _rows(_read(_table(head, *rows), header_rows={"table.csv": [1]}, model_columns=chosen), "table.csv")[1] == []
+    names, lines = (head, rows) if beside is None else ((*head, beside), [(*row, "1") for row in rows])
+    plan = _read(_table(names, *lines), header_rows={"table.csv": [1]}, model_columns=chosen)
+    assert [(str(row["amount"]), row["currency"]) for row in plan["rows"]] == booked
     plan = _read(_table((*head, "币种"), *((*row, "USD") for row in rows)), header_rows={"table.csv": [1]}, model_columns=chosen)
     assert [(str(row["amount"]), row["currency"]) for row in plan["rows"]] == [("5.00", "USD"), ("7.00", "USD")]
 
 
+def test_a_blank_currency_is_not_yuan_where_the_row_states_another_sum():
+    head = (*tuple({"交易时间": "本笔时间戳", "交易金额": "原币款项"}.get(name, name) for name in NOTED), "币种", "折人民币金额")
+    rows = [(*_record("100.00", "N0", ""), "", "720.00"), (*_record("50.00", "N1", ""), "USD", "360.00")]
+    plan = _read(_table(head, *rows), header_rows={"table.csv": [1]},
+                 model_columns={("table.csv", 1): {"trade_time": (2, "manual_override"), "amount": (3, "manual_override")}})
+    assert [(str(row["amount"]), row["currency"]) for row in plan["rows"]] == [("50.00", "USD")]
+
+
+def test_the_reading_before_still_holds_an_original_amount_without_a_currency():
+    head = tuple({"交易时间": "本笔时间戳", "交易金额": "原币款项"}.get(name, name) for name in NOTED)
+    chosen = {("table.csv", 1): {"trade_time": (2, "manual_override"), "amount": (3, "manual_override")}}
+    booked = [_read(_table(head, _record("5.00", "N0", "")), header_rows={"table.csv": [1]}, model_columns=chosen, version=version)["rows"]
+              for version in (17, 18)]
+    assert [len(rows) for rows in booked] == [0, 1]
+
+
 @pytest.mark.parametrize("heading,cells,booked", [
-    ("外币款项", ("USD", ""), ["USD"]), ("原币款项", ("", ""), []), ("折人民币款项", ("USD", "USD"), []), ("外币折人民币款项", ("USD", "CNY"), ["CNY"]),
+    ("外币款项", ("USD", ""), ["USD"]), ("原币款项", ("USD", ""), ["USD", "CNY"]), ("折人民币款项", ("USD", "USD"), []), ("外币折人民币款项", ("USD", "CNY"), ["CNY"]),
     ("本币款项", ("USD", ""), ["CNY"]), ("款项", ("USD", ""), ["USD", "CNY"])])
 def test_the_currency_a_chosen_heading_names_is_not_overruled_by_the_column(heading, cells, booked):
     head = (*tuple({"交易时间": "本笔时间戳", "交易金额": heading}.get(name, name) for name in NOTED), "币种")
