@@ -602,6 +602,7 @@ BESIDE_REASON = ("同一张表另一本账的余额证明收付标志写反了�
                  "原表没有写明本账是存款还是欠款，若是欠款账则应照标志计入")
 BOOK_DOUBT_REASON = "本账户整本的余额变动与原表写明的收付相反，看不出是存款账还是欠款账，已按原表写明的收付计入"
 ROWS_DOUBT_REASON = "本账户有多行的余额变动与原表写明的收付相反，可能漏导了流水，已按原表写明的收付计入"
+TURNED_DOUBT_REASON = "本行与前面紧接的一笔同额同向，余额变动却与原表写明的收付相反，像是退回，已按余额变动的方向计入"
 ROW_DOUBT_REASON = "本行余额变动的金额相符，方向却与原表写明的收付相反，已按原表写明的收付计入"
 # Spending lowers money held and raises money owed (a card, a loan). Interest
 # raises both, but only a deposit pays under one percent a year. Wages say
@@ -1180,7 +1181,7 @@ def answered(value):
 
 def choice(disposition, details, booked=None):
     """What the user may say of a journal row's direction: None where its original settles it, else ``{direction,
-    answered}``. ``direction`` is how the row stands now, None while it waits, or counts as marked and asks (``_doubted``); ``answered``: by an answer about this very
+    answered}``. ``direction`` is how the row stands now, None while it waits, or counts and asks (``marked``); ``answered``: by an answer about this very
     row, which taken back leaves what the user said of the whole column, or the open question. ``booked``: the direction
     the row's record was booked in."""
     if disposition == "removed":
@@ -1196,14 +1197,14 @@ def choice(disposition, details, booked=None):
 
 
 def marked(disposition, details):
-    """Whether a journal row counts as its flag says and asks, as the balances beside it contradict the flag."""
+    """Whether a journal row counts and asks because the balances beside it contradict its flag."""
     return (disposition == "imported" and valid_question(details.get(QUESTION))
             and (asked := json.loads(details[QUESTION]))["field"] == "direction" and _doubted(asked.get("reason")))
 
 
 def _doubted(reason):
     """Whether a question is about one flag, or the flags of one account, that the balances beside contradict."""
-    return bool(reason) and str(reason).startswith((ROW_DOUBT_REASON, ROWS_DOUBT_REASON))
+    return bool(reason) and str(reason).startswith((ROW_DOUBT_REASON, ROWS_DOUBT_REASON, TURNED_DOUBT_REASON))
 
 
 def valid_question(value):
@@ -3992,10 +3993,10 @@ def decide(facts, unlocated, failed=(), answers=None):
     # pairing reads its originals and the rows before them as the table writes them.
     folded = table_restorations.copies(facts)
     once = [fact for fact in facts if (fact["path"], fact["row"]) not in folded]
-    against_flag = {}
+    against_flag, likely = {}, {}
     returned = table_restorations.spread(table_restorations.find(
         once, majorities, paired=paired, fixed=_strict_reach(once, watched), unlocated=unlocated, folded=folded,
-        refused=(*refused, *failed), contradicted=against_flag, answers=answers), folded)
+        refused=(*refused, *failed), contradicted=against_flag, answers=answers, likely=likely), folded)
     # The balances about a row close over each posting once, however often the table prints it.
     single = (_Ledgers([fact for fact in once if (fact["path"], fact["row"]) in ledgers.line], majorities, owing, constant)
               if folded else ledgers)
@@ -4337,6 +4338,9 @@ def decide(facts, unlocated, failed=(), answers=None):
     by_key = {(fact["path"], fact["row"]): fact for fact in as_written}
     # The flag counts, and what denies it is asked about where nothing else is.
     for outcomes in (final, fallback):
+        for key in likely.keys() & outcomes.keys():
+            if outcomes[key][:3] == ("direction", returned.get(key), RUNNING_BASIS) and not any(outcomes[key][4:]):
+                outcomes[key] = (*outcomes[key][:3], False, f"{TURNED_DOUBT_REASON}。{likely[key]}")
         for key in against_flag.keys() & outcomes.keys():
             if outcomes[key][:3] == ("direction", by_key[key]["flag"], "explicit_direction") and not any(outcomes[key][4:]):
                 whole, beside = against_flag[key]

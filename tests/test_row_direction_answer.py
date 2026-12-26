@@ -761,6 +761,15 @@ def test_a_verdict_on_a_row_outlives_its_answer_being_taken_back(client, databas
     assert standing() == given == ([(verdict, ["payee", "payer"])], 0)
 
 
+def _likely_ledger():
+    """An account that once passed a receipt on in halves, and a payment with a row like it 74 seconds later."""
+    import test_table_restorations as ledger
+    halves = [ledger._row(clock, party, amount, flag, f"{left}.00", f"{ledger.LONG}{n}") for n, (clock, party, amount, flag, left) in enumerate((
+        ("08:00:00", ledger.D, "40.00", "进", 140), ("08:10:00", ledger.C, "20.00", "出", 120), ("08:20:00", ledger.C, "20.00", "出", 100)), 50)]
+    rows = [*ledger._long(100), *halves, ledger.PAID, ledger._back("09:01:14"), *ledger._tail(100)]
+    return "\n".join(",".join(row) for row in (ledger.HEADERS, *rows)).encode()
+
+
 def _marked_ledger(twice=False, many=0):
     """A whole ledger with a payment and, half an hour later, a row like it that its balances join only as money in."""
     import test_table_restorations as ledger
@@ -804,6 +813,19 @@ def test_a_row_its_balances_contradict_shows_both_readings_and_takes_an_answer(c
     for said in ("in", "out"):
         settle(client, database, case, said, row=row)
         assert _marked(database, case) == {row: (said, None, said)}
+        settle(client, database, case, None, row=row)
+        assert _marked(database, case) == asked
+
+
+def test_a_likely_return_counts_as_the_balances_say_and_takes_an_answer(client, database, opened):
+    case = opened(_likely_ledger())
+    asked = _marked(database, case)
+    [(row, (way, reason, given))] = asked.items()
+    assert (way, given) == ("in", None) and "已按余额变动的方向计入。按支出" in reason
+    assert len(source_ledger.open_questions(case)) == 1
+    for said in ("in", "out"):
+        settle(client, database, case, said, row=row)
+        assert _marked(database, case) == {row: (said, None, said)} and not source_ledger.open_questions(case)
         settle(client, database, case, None, row=row)
         assert _marked(database, case) == asked
 

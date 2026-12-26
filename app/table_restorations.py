@@ -19,8 +19,9 @@ A flag gives way to the balances only where all of this holds:
 One amount paid and returned several times over joins in more than one order: such a row turns where the ``AROUND``
 moments on both sides of it close without a gap only with it turned. In one second with its own payment, the rows of
 that second must also close in one order and one set of directions only; of one date without a clock, the row must move
-against its flag in every order that closes. A row the balances contradict without this proof counts as marked and is
-asked about; where a ledger has more than ``ALONE`` of them, one question speaks for all (``contradicted``).
+against its flag in every order that closes. Where only the seconds tie the two and the ledger passes receipts on in
+halves, but never received twice the amount between two such payments, the row counts as the balances say and is asked
+about as well (``likely``). A row the balances contradict without this proof counts as marked and is asked about; where a ledger has more than ``ALONE`` of them, one question speaks for all (``contradicted``).
 
 出 -20.00 in a ledger that writes its payments 出 20.00 says nothing the balances would have to deny. Where they join on
 both sides of it, no row like it moved as its flag says and ``TORN`` of the ledger at most joins nothing, it is read by
@@ -202,7 +203,8 @@ class _Book:
     """One own ledger."""
 
     def __init__(self, rows, majorities, numbers, loose, paired, fixed, beside=()):
-        self.beside, self.halves = beside, {}    # rows of the account that this ledger leaves out, by time
+        self.beside = beside    # rows of the account that this ledger leaves out, by time
+        self.halves, self.between, self.strict = {}, {}, True
         self.majorities, self.numbers, self.path = majorities, numbers, rows[0]["path"]
         self.loose = [*loose, *(fact for fact in rows if not fact["time"])]
         self.rows = sorted((fact for fact in rows if fact["time"]), key=lambda fact: (fact["time"], fact["row"]))
@@ -282,7 +284,8 @@ class _Book:
         not, however whole the ledger: a receipt between two payments, left out of the export, reads the same."""
         return signs._one_party(paid, back) and bool(
             paid["sign"] == "+" and self.signed(back) or _own_before(back) is not None or self.numbers.sole(paid, back)
-            or not paid.get("midnight") and not back.get("midnight") and _span(back)[0] - _span(paid)[0] <= WITHIN and not self._halved(back))
+            or not paid.get("midnight") and not back.get("midnight") and _span(back)[0] - _span(paid)[0] <= WITHIN
+            and not (self._halved if self.strict else self._between)(back))
 
     def _halved(self, back):
         """Whether the ledger ever moves twice the amount the other way and passes it on in two equal halves: one such
@@ -294,6 +297,33 @@ class _Book:
                 bisect_right(halves, start + HALVES) - bisect_left(halves, start) >= 2
                 for fact in self.alike.get((signs._turned(key[0]), 2 * key[1]), ()) for start in (_span(fact)[0],))
         return self.halves[key]
+
+    def _between(self, back):
+        """Whether twice the amount ever moves the other way between two such payments ``WITHIN`` of each other: the very
+        place where that movement, left out of the export, makes the second look like the return."""
+        key = back["flag"], Decimal(back["amount"])
+        if key not in self.between:
+            paid = [_span(fact)[0] for fact in self.alike.get(key, ())]
+            self.between[key] = any(
+                0 < (at := bisect_right(paid, moment)) < len(paid) and paid[at] - paid[at - 1] <= WITHIN
+                or at and paid[at - 1] == moment and at > 1 and moment - paid[at - 2] <= WITHIN
+                for fact in self.alike.get((signs._turned(key[0]), 2 * key[1]), ()) for moment in (_span(fact)[0],))
+        return self.between[key]
+
+    def likely(self, found):
+        """{(path, row): (the way it moved, what the balances beside it say)} of further rows, beside those of ``settle``
+        (``found``), that the ledger closes only with them turned, tied to their payment by the seconds alone in a ledger
+        that passes receipts on in halves (``_halved``). They count as the balances say, and ask."""
+        try:
+            sure = self.candidates()
+            self.strict = False
+            if self.candidates().keys() == sure.keys():
+                return {}
+            more = {key: way for key, way in self.settle().items() if key not in found}
+        finally:
+            self.strict = True
+        facts = {fact["row"]: fact for fact in self.rows}
+        return {key: (way, self._beside(facts[key[1]])) for key, way in more.items()}
 
     def _explained(self, paid, back):
         """Whether the file prints, outside this ledger, what makes ``back`` a movement as written: a row between the
@@ -676,14 +706,21 @@ def _books(facts, majorities, paired=(), fixed=(), unlocated=(), folded=(), refu
             yield _Book(rows, majorities, numbers, loose[rows[0]["path"]], paired, fixed, beside)
 
 
-def find(facts, majorities, *, paired=(), fixed=(), unlocated=(), folded=(), refused=(), contradicted=None, answers=None):
+def find(facts, majorities, *, paired=(), fixed=(), unlocated=(), folded=(), refused=(), contradicted=None, answers=None,
+         likely=None):
     """{(path, row): "in" or "out"} of the rows of a table whose money moved against their flag. ``facts``: its rows
     as ``decide`` reads them, without those of ``folded`` (copies); ``paired``: the rows of a reversal; ``fixed``:
     rows that are left as they are written. ``contradicted`` (a dict) receives the rows whose flag stands though the
-    balances beside it say the other way (``_Book.contradicted``); ``answers``: what the user said of single rows."""
+    balances beside it say the other way (``_Book.contradicted``); ``answers``: what the user said of single rows.
+    ``likely`` (a dict) receives those of the rows found that ask all the same, with what the balances beside them say
+    (``_Book.likely``)."""
     found = {}
     for book in _books(facts, majorities, paired, fixed, unlocated, folded, refused):
-        found.update(settled := book.settle())
+        settled = book.settle()
+        if likely is not None and (more := book.likely(settled)):
+            settled.update({key: way for key, (way, _) in more.items()})
+            likely.update({key: beside for key, (_, beside) in more.items()})
+        found.update(settled)
         if contradicted is not None:
             contradicted.update(book.contradicted(settled, answers))
     return found
