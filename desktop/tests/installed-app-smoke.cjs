@@ -714,6 +714,20 @@ function casesFrameExpression(expression, mode='value') {
     const point=project(result);return reachable(point)?point:null;
   })()`;
 }
+/** What the window and its case page show, with the requests that took longest; a request still open has no entry. */
+function readWorkspaceEntry() {
+  const frame=document.querySelector('#casesFrame'),doc=frame?.contentDocument,view=frame?.contentWindow;
+  const text=node=>node?.textContent?.trim().slice(0,200)??null;
+  const calls=scope=>(scope?.performance.getEntriesByType('resource')??[]).filter(entry=>new URL(entry.name).pathname.startsWith('/api/'))
+    .map(entry=>({path:new URL(entry.name).pathname,start:Math.round(entry.startTime),ms:Math.round(entry.duration)}));
+  const slowest=scope=>calls(scope).sort((a,b)=>b.ms-a.ms).slice(0,12);
+  return {readyState:document.readyState,page:new URLSearchParams(location.search).get('page'),now:Math.round(performance.now()),
+    selectedCase:text(document.querySelector('#caseSelect')?.selectedOptions[0]),frameHidden:frame?.hidden??null,
+    framePath:frame?.src?new URL(frame.src).pathname:null,frameReadyState:doc?.readyState??null,frameNow:view?Math.round(view.performance.now()):null,
+    listed:doc?.querySelectorAll('.case-item').length??null,pressed:doc?.querySelector('.case-item[aria-pressed="true"]')?.getAttribute('aria-label')??null,
+    heading:text(doc?.querySelector('.workspace-heading h1')),empty:text(doc?.querySelector('.empty-state')),alert:text(doc?.querySelector('[role="alert"]')),
+    requests:slowest(window),frameRequests:slowest(view)};
+}
 async function evaluateCases(expression,target=page) {return evaluate(casesFrameExpression(expression),target);}
 async function readyCases(expression,target=page) {
   return readyDocument(casesFrameExpression(`document.readyState==='complete'&&(${expression})`),target);
@@ -1450,8 +1464,9 @@ async function restorePresentationPreferences(snapshot) {
   stage = 'installedWorkbenchSave';
   await checkWorkbench(config, true);
   await check('installedReactWorkspaceOpened', async () => {
-    // Which of the waits ran out, and what the case page showed then; fixed words, no page text.
+    // Which of the waits ran out, when each began, and what the page showed then (synthetic cases only).
     const entered=Date.now(),entryStep=name=>{report.workspaceEntryStep=name;(report.workspaceEntryTimes??={})[name]=Date.now()-entered;};
+    try {
     entryStep('redirect');
     const enteringCase=await evaluate(`document.querySelector('#caseSelect').value`);
     assert.ok(typeof enteringCase==='string'&&/^\d+$/.test(enteringCase));
@@ -1471,16 +1486,8 @@ async function restorePresentationPreferences(snapshot) {
       &&[...document.querySelectorAll('.case-item')].some(item=>item.getAttribute('aria-label')===${JSON.stringify(SEED_CASE)})`);
     await clickElement(`[...document.querySelectorAll('.case-item')].find(item=>item.getAttribute('aria-label')===${JSON.stringify(SEED_CASE)})`,page,{frame:true});
     entryStep('case-page');
-    try {
-      await readyCases(`document.querySelector('.workspace-heading h1')?.textContent === ${JSON.stringify(SEED_CASE)}
-        && !!document.querySelector('.empty-state h3') && !document.querySelector('[role="alert"]')`);
-    } catch(error) {
-      const shown=await evaluateCases(`document.querySelector('[role="alert"]')?'alert'
-        :document.querySelector('.workspace-heading h1')?.textContent!==${JSON.stringify(SEED_CASE)}?'other-case'
-        :document.querySelector('.loading-mark')?'loading':'no-empty-state'`).catch(()=>'unreadable');
-      if(['alert','other-case','loading','no-empty-state','unreadable'].includes(shown))entryStep(`case-page-${shown}`);
-      throw error;
-    }
+    await readyCases(`document.querySelector('.workspace-heading h1')?.textContent === ${JSON.stringify(SEED_CASE)}
+      && !!document.querySelector('.empty-state h3') && !document.querySelector('[role="alert"]')`);
     entryStep('host-case');
     await readyDocument(`(() => {
       const doc=document.querySelector('#casesFrame').contentDocument,select=document.querySelector('#caseSelect');
@@ -1490,6 +1497,10 @@ async function restorePresentationPreferences(snapshot) {
     })()`);
     report.workspaceEntry={publicRedirectPreservedCase:true,embeddedCasesSurface:true,caseSelectionLinked:true};
     entryStep('complete');
+    } finally {
+      report.workspaceEntryTimes.ended=Date.now()-entered;
+      report.workspaceEntryPage=await evaluate(`(${readWorkspaceEntry.toString()})()`).catch(()=>null);
+    }
     await startWorkspaceGraphEventObservation();
   });
   await viewportMatrix('reactWorkspaceLayout', page, `!!document.querySelector('.main-workspace[aria-label="资金流水面板"]')
