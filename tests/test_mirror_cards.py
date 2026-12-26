@@ -264,6 +264,37 @@ def test_an_answer_stands_when_what_tied_the_card_is_withdrawn(client, make_case
     assert _state(client, cid) == (["decided_same"], 1, 0)
 
 
+def _chained(own, card, *moves):
+    """A book that writes its balances; an amount of ``lost`` moves them and has no row."""
+    balance, rows = 1000, []
+    for clock, flag, peer, amount, *lost in (("2041-03-05 09:00:00", "进", SHOP, 1), *moves, ("2041-03-25 09:00:00", "进", SHOP, 1)):
+        balance += amount if flag == "进" else -amount
+        if not lost:
+            rows.append((clock, flag, peer, f"{amount}.00", {"交易余额": f"{balance}.00"}))
+    return _book(own, card, *rows)
+
+
+OUT, IN = ("10:00:00", "出", CB, 300), ("10:00:02", "进", A, 300)
+MISSED = "10:00:01", "出", SHOP, 7, "lost"
+BACK = "2041-03-15 15:00:00"
+
+
+@pytest.mark.parametrize("ours,theirs,after", [
+    # One book lacks a row beside the pair and the other is whole.
+    ([OUT], [MISSED, IN], (["card"], 1, 0)),
+    ([MISSED, OUT], [IN], (["card"], 1, 0)),
+    # Both lack one.
+    ([MISSED, OUT], [MISSED, IN], ([], 2, 1)),
+    # The whole one writes a transfer back that the other lacks after the pair; the one with the gap writes one the whole one has not.
+    ([OUT, (BACK, "进", CB, 300)], [IN, (BACK, "出", A, 300, "lost")], (["card"], 2, 0)),
+    ([OUT], [MISSED, IN, (BACK, "出", A, 300)], ([], 3, 1)),
+], ids=["payee-gap", "payer-gap", "both-gaps", "lacks-a-return", "writes-more"])
+def test_a_gap_in_one_book_does_not_hide_a_pair_the_other_proves(client, make_case, ours, theirs, after):
+    # The table gives the card two accounts, so it stays a card.
+    cid = _case(client, make_case, _chained(A, CA, *ours), _chained(B, CB, *theirs), SEVERAL)
+    assert _state(client, cid) == after
+
+
 # One card of two accounts: either book writes, as the other end, the card it prints itself.
 
 def _own_card(own, flag, *, balances=True, first=False, name="合成戊", then=0, kind=""):
