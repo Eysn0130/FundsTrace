@@ -412,6 +412,24 @@ def _settled(given, own, parties):
 _BASE = "with base as (select * from sided_rows)\n"
 
 
+_PAID_MOST = r"(?:付|支出|转出|汇出|花)"
+_GOT_MOST = r"(?:收|转入|汇入|进账|入账)"
+_WHO = r"(?:谁|哪个(?:人|公司|账户)?|哪[家位]|哪一?方)"
+
+
+def _asks_most(question, names):
+    """payer for 谁付出的钱最多, payee for 谁收到的钱最多, of everyone in the books. With anyone named, or a 给 or 他 in it,
+    the question is about one side's own dealings, and with 笔 or 次 it is not about the money."""
+    for clause in re.split(r"[，,。；;？?！!\n]", re.sub(r"\s", "", question)):
+        if "最多" not in clause or re.search("[给向跟和与从被他她它我]|本方|对方|笔|次|月|天|摘要", clause) or any(len(name) > 1 and name in clause for name in names):
+            continue
+        asked = [side for side, word in (("payer", _PAID_MOST), ("payee", _GOT_MOST))
+                 if re.search(rf"{_WHO}[^谁哪]{{0,8}}{word}.{{0,8}}最多|{word}.{{0,8}}最多的?.{{0,6}}?{_WHO}", clause)]
+        if len(asked) == 1:
+            return asked[0]
+    return None
+
+
 def _named(side, value):
     """A person or account on one side: the whole name where the case has it, else part of one, or the whole number.
     What one record leaves out or writes otherwise, another of the same account may say (canvas_sums.ask)."""
@@ -667,6 +685,8 @@ class Flows:
             return "\n\n".join([title, self._returned(db, where, params, word, {"when", "clock_from", "clock_to"} & given.keys(),
                 None if given.get("party", OWN) in OWN_WORDS else given["party"]), *notes]), []
         parts = [title, self._totals(db, given, where, params, notes)]
+        if most := self._most(db, given):
+            parts.insert(1, most)
         if self.export is not None:
             self._exported(db, given, where, params, title.replace("**", ""), notes)
         # Only an unfiltered sum can be set against a contract's price, and only one nothing was left out of.
@@ -941,6 +961,36 @@ class Flows:
             known = {key: replace(party, label=min(self.called[party.party])) if len(self.called.get(party.party, ())) == 1 else party for key, party in known.items()}
             self.sums[key] = [(one, known.get(one.payer, NOBODY), known.get(one.payee, NOBODY)) for one in edges]
         return self.sums[key]
+
+    def _most(self, db, given):
+        """Who of everyone in the books paid or received the most, own side or not, where that is the question."""
+        facts, sides = self.facts, ("payer", "payee")
+        side = _asks_most(facts.question, {*facts.own, *facts.parties})
+        if not side or "trade_no" in given or not all(given.get(name, OWN) in OWN_WORDS for name in (*sides, "party")):
+            return ""
+        where, params, _ = _where({k: v for k, v in given.items() if k not in (*sides, "party", "by", "order", "limit", "original")})
+        sums = {}
+        for one, payer, payee in self._edges(db, where, params):
+            party, other = (payer, payee) if side == "payer" else (payee, payer)
+            if party.own and other.own and party.label == other.label:
+                continue  # From one pocket into the other.
+            line = sums.setdefault(one.currency, {}).setdefault((party.own, party.label if party.own else party.party), Sum(None, party.label, one.currency))
+            line.add(payer, payee, one.count, one.amount)
+        word, said = "付出" if side == "payer" else "收到", []
+        for currency, lines in sorted(sums.items()):
+            nameless = lines.pop((False, ""), None)
+            best = max((line.amount for line in lines.values() if line.amount is not None), default=None)
+            if len(lines) < 2 or None in [line.amount for line in lines.values()] or nameless and (nameless.amount is None or nameless.amount > best):
+                continue  # Another could be the one.
+            parts = []
+            for own in sorted({own for own, _ in lines}, key=lambda own: -max(line.amount for (mine, _), line in lines.items() if mine == own)):
+                top = max(line.amount for (mine, _), line in lines.items() if mine == own)
+                who = "、".join(_text(line.label) for (mine, _), line in lines.items() if mine == own and line.amount == top)
+                parts.append(f"{'本方' if own else '对方'}中{word}最多的是 {who}，{_text(currency or '未写')} {_money(top)}")
+            alone = len(parts) == 1 or parts[0].split()[-1] != parts[1].split()[-1]
+            said.append("；".join([f"**{parts[0].split('中', 1)[1]}**" if alone else parts[0], *parts[1:]]))
+        text = "。".join(said) + "。" if said else ""
+        return "" if any(text in block for block in facts.blocks) else text
 
     def _drawn(self, db, given, where, params):
         """What of it the canvas in front of the person shows, where that is not all of it."""

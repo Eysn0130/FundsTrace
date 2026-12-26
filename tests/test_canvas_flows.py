@@ -1,5 +1,6 @@
 """Who paid whom, told by the program alone. Synthetic books with independent sums."""
 from datetime import date
+from decimal import Decimal
 import io
 import re
 import zipfile
@@ -746,3 +747,29 @@ def test_a_sum_by_the_summary_is_told_for_what_it_is(ask, given):
     asked = ask()
     assert "没有查到" not in asked(**given)
     assert "只作线索" in asked.answer("[[R1]]") and "没有写这些字的流水不在内" in asked.answer("[[R1]]")
+
+
+@pytest.mark.parametrize("question, side", [
+    ("画布上谁付出的钱最多", "payer"), ("谁付出最多？", "payer"), ("付款最多的是谁？", "payer"), ("谁花的钱最多？", "payer"), ("哪个账户转出的钱最多？", "payer"),
+    ("谁收到的钱最多？", "payee"), ("收款最多的是哪家？", "payee"), ("谁收了最多的钱？", "payee"),
+    ("谁付给他的钱最多？", None), ("他付出最多的是谁？", None), ("合成甲付出最多的是谁？", None), ("谁付款笔数最多？", None), ("哪个月付出最多？", None), ("钱付给谁最多？", None),
+    ("哪个对方付的钱最多？", None), ("最大的一笔是谁付的？", None), ("一共付出多少？", None)])
+def test_who_paid_the_most_of_all_is_told_from_whom_one_side_paid(question, side):
+    assert canvas_flows._asks_most(question, {"合成甲", "合成丁"}) == side
+
+
+@pytest.mark.parametrize("money", [{"payer": "本方"}, {"payee": "本方"}, {}])
+def test_who_paid_the_most_is_answered_first_and_over_both_sides(ask, money):
+    asked = ask()
+    asked.facts.ask("画布上谁付出的钱最多？")
+    text = asked(**money, by="对方")
+    sums = {}
+    for _, _, way, peer, amount, currency, _ in ROWS:
+        if currency == "CNY":
+            who = OWN[1] if way == "出" else PEERS[peer][1]
+            sums[who] = sums.get(who, 0) + Decimal(amount)
+    (first, most), (second, less) = sorted(sums.items(), key=lambda one: -one[1])[:2]
+    assert second == OWN[1]
+    assert text.split("\n\n")[1].startswith(f"**付出最多的是 {first}，CNY {most:,.2f}**；本方中付出最多的是 {second}，CNY {less:,.2f}。")
+    asked.facts.ask("谁付给他的钱最多？")
+    assert "付出最多的是" not in asked(**money, by="对方")
