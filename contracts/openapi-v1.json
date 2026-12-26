@@ -12325,7 +12325,7 @@
       },
       "RowDirectionChoice": {
         "additionalProperties": false,
-        "description": "How a row whose direction its original leaves open stands; ``answered``: by an answer about this very row.",
+        "description": "How a row stands whose direction its original leaves open, or gives by a rule the user may overrule; ``answered``: by an answer about this very row.",
         "properties": {
           "answered": {
             "title": "Answered",
