@@ -452,13 +452,15 @@ def _one_number(case_id, links, classes, settled, apart, withheld):
     from . import event_resolution, mirror_same_number
     copies = sorted(flow_id for flow_id, kept in classes.kept.items() if flow_id != kept)
     # Of every record a hash and nothing longer: a large case numbers a million. A fee may bear its payment's number.
+    # A receipt whose other end is its own account, or a card of it, has this account at both ends.
     met = [pair for row in db.q_raw("""with numbered as (
                 select id,hash(trim(trade_no),amount,epoch_us(coalesce(trade_time_utc,trade_time))) met,
-                    self_account=payer_account paying,self_account own,amount,epoch_us(coalesce(trade_time_utc,trade_time)) clock
+                    self_account=payer_account and id not in (select flow_id from own_transfers where case_id=? and direction='in') paying,
+                    self_account own,amount,epoch_us(coalesce(trade_time_utc,trade_time)) clock
                 from ledger_key_flows where case_id=? and coalesce(trim(trade_no),'')<>'' and id not in (select unnest(?::bigint[])))
             select min(id) filter (where paying) payer,min(id) filter (where not paying) payee from numbered group by met
             having count(*)=2 and count(*) filter (where paying)=1 and count(*) filter (where not paying)=1 and count(clock)=2
-                and min(clock)=max(clock) and min(amount)=max(amount) and min(amount)>0 and min(own)<>max(own)""", [case_id, copies])
+                and min(clock)=max(clock) and min(amount)=max(amount) and min(amount)>0 and min(own)<>max(own)""", [case_id, case_id, copies])
            for pair in [(row["payer"], row["payee"])] if settled.isdisjoint(pair) and frozenset(pair) not in apart]
     if not met:
         return [], []
@@ -469,6 +471,8 @@ def _one_number(case_id, links, classes, settled, apart, withheld):
     reversals, paired = classes.reversals
     rows = {row["id"]: row for row in _read_open(case_id, {flow_id: (None, None, False) for flow_id in ids})
             if own.get(row["id"]) != "unknown" and row["id"] not in paired and row["event"] != "confirmed"}
+    for flow_id in own.keys() & rows.keys():
+        rows[flow_id]["payer_account" if own[flow_id] == "in" else "payee_account"] = ""
     dated = _dated(case_id, list(rows.values()))
     references = event_resolution.declared_references(case_id, list(rows))
     books, names, open_pairs, sure = links.own or set().union(*_books(case_id).values()), _Names(links), [], []
@@ -704,6 +708,7 @@ class _Step:
         return [begins(row) for row in rows]
 
     def _stands(self, payer, payee):
+        from . import mirror_same_number
         # Cash, a fee or interest is no transfer by the bank's own column; a card taken to be meant is not read.
         if any(row["sure"] is False or row["own"] and row["kind"] != "other" for row in (payer, payee)):
             return False
@@ -711,6 +716,7 @@ class _Step:
         tied = self._tied(payer, payee), self._tied(payee, payer)
         return (None not in tied and any(tied) and payer["basis"] == payee["basis"] and self.dated.isdisjoint(ids)
                 and self.marked.isdisjoint(ids) and not (payer["event"] or payee["event"])
+                and not mirror_same_number.sent_back(payer, payee, self.classes.owed)
                 and mirror_pairs.posting_order(payer, payee, self.dated) != mirror_pairs.VIOLATES
                 and not mirror_pairs._numbers_contradict(self.references, *ids)
                 and self.serials.against(*self._read(payer, payee), "120s") is None)
