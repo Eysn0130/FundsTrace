@@ -5,6 +5,8 @@ import time
 import openpyxl
 import pytest
 
+from test_posting_prints import asked
+
 
 def _send(client, case_id, name, blob):
     view = client.post(f"/api/v1/cases/{case_id}/imports/preview", files={"file": (name, blob)})
@@ -165,9 +167,9 @@ def test_a_different_instant_under_the_same_number_remains_a_second_flow(client,
 BOOK_HEAD = ["本方账号", "本方户名", "对方账号", "对方户名", "借贷标志", "交易金额", "余额", "交易时间", "交易流水号", "币种", "摘要"]
 
 
-def _book(own, own_name, other, other_name, direction):
+def _book(own, own_name, other, other_name, direction, serial="SYN-SHARED-0001"):
     return _table([BOOK_HEAD, [own, own_name, other, other_name, direction, "100.00", "500.00",
-                               "2026-02-03 11:12:13", "SYN-SHARED-0001", "CNY", "synthetic transfer"]], "csv")
+                               "2026-02-03 11:12:13", serial, "CNY", "synthetic transfer"]], "csv")
 
 
 def _bookends(client, case_id, day, balances):
@@ -182,12 +184,15 @@ def _bookends(client, case_id, day, balances):
     return result
 
 
+@pytest.mark.parametrize("shared", [False, True], ids=["own-numbers", "one-number"])
 @pytest.mark.parametrize("payer_first", [True, False])
-def test_each_ledger_keeps_its_own_observation_after_the_other_is_withdrawn(client, make_case, payer_first):
-    """Payer's book and payee's book state the same number, second, amount and a coincidentally equal balance."""
+def test_each_ledger_keeps_its_own_observation_after_the_other_is_withdrawn(client, make_case, payer_first, shared):
+    """Payer's book and payee's book state the same second, amount and a coincidentally equal balance. Under one number
+    the two are one transfer at once; under a number of each bank's own they wait for the balances."""
     case_id = make_case()
-    books = [("payer.csv", _book("SYN-L-A", "SYN payer", "SYN-L-B", "SYN payee", "借"), "SYN-L-A"),
-             ("payee.csv", _book("SYN-L-B", "SYN payee", "SYN-L-A", "SYN payer", "贷"), "SYN-L-B")]
+    payer, payee = ("SYN-SHARED-0001",) * 2 if shared else ("SYN-PAYER-0001", "SYN-PAYEE-0002")
+    books = [("payer.csv", _book("SYN-L-A", "SYN payer", "SYN-L-B", "SYN payee", "借", payer), "SYN-L-A"),
+             ("payee.csv", _book("SYN-L-B", "SYN payee", "SYN-L-A", "SYN payer", "贷", payee), "SYN-L-B")]
     if not payer_first:
         books.reverse()
     receipts = [_import(client, case_id, name, blob) for name, blob, _ in books]
@@ -198,8 +203,8 @@ def test_each_ledger_keeps_its_own_observation_after_the_other_is_withdrawn(clie
     ids = [item["id"] for item in items]
     pending = _graph(client, case_id, ids)
     [edge] = pending["edges"]
-    assert (edge["cnt"], edge["total"], len(edge["ids"])) == (2, "200.00", 2)
-    assert len(pending["mirror_pending"]) == 1
+    assert (edge["cnt"], edge["total"], len(edge["ids"])) == ((1, "100.00", 2) if shared else (2, "200.00", 2))
+    assert len(pending["mirror_pending"]) == (0 if shared else 1)
     # 600 - 100 = 500 and 400 + 100 = 500. Only the two original entries are selected.
     context = _bookends(client, case_id, "2026-02-03", [
         ("SYN-L-A", "SYN payer", "600.00", "501.00"), ("SYN-L-B", "SYN payee", "400.00", "501.00")])
@@ -230,26 +235,28 @@ def test_an_own_ledger_and_its_counterparties_ledgers_fold_once_on_one_node(clie
     _import(client, case_id, "other.csv", book([
         ["SYN-O-C", "SYN other", "009922", "SYN own", "建设银行", "借", "30.00", "70.00", "2026-04-10 10:00:00", "SYN-O-2", "CNY"]]))
     _import(client, case_id, "own.csv", book([
-        ["009922", "SYN own", "SYN-O-A", "SYN payer", "", "贷", "100.00", "600.00", "2026-04-10 09:00:00", "SYN-O-1", "CNY"],
-        ["009922", "SYN own", "SYN-O-C", "SYN other", "", "贷", "30.00", "630.00", "2026-04-10 10:00:00", "SYN-O-2", "CNY"]]))
+        ["009922", "SYN own", "SYN-O-A", "SYN payer", "", "贷", "100.00", "600.00", "2026-04-10 09:00:00", "SYN-O-3", "CNY"],
+        ["009922", "SYN own", "SYN-O-C", "SYN other", "", "贷", "30.00", "630.00", "2026-04-10 10:00:00", "SYN-O-4", "CNY"]]))
     items = _flows(client, case_id)
     assert len(items) == 4 and {item["payee_account"] for item in items} == {"009922"}
     ids = [item["id"] for item in items]
-    pending = _graph(client, case_id, ids)
-    assert sorted((edge["source"], edge["target"], edge["cnt"], edge["total"]) for edge in pending["edges"]) == [
-        ("SYN-O-A", "009922", 2, "200.00"), ("SYN-O-C", "009922", 2, "60.00")]
-    assert pending["transaction_count"] == 4 and len(pending["mirror_pending"]) == 2
-    # The two incoming entries take the same 009922 book from 500 to 600 to 630.
+
+    def counted_once():
+        graph = _graph(client, case_id, ids)
+        nodes = {node["account"]: node for node in graph["nodes"]}
+        assert sorted(nodes) == ["009922", "SYN-O-A", "SYN-O-C"]
+        assert nodes["009922"].get("status") is None
+        assert sorted((edge["source"], edge["cnt"], edge["total"], len(edge["ids"])) for edge in graph["edges"]) == [
+            ("SYN-O-A", 1, "100.00", 2), ("SYN-O-C", 1, "30.00", 2)]
+        assert graph["transaction_count"] == 2
+
+    # Both books print each transfer with one number, one second and each other's account, which proves it (contract v44).
+    # The balances, once their openings are known, take 009922 from 500 to 600 to 630 and change nothing.
+    counted_once()
     _bookends(client, case_id, "2026-04-10", [
         ("SYN-O-A", "SYN payer", "500.00", "401.00"), ("SYN-O-C", "SYN other", "100.00", "71.00"),
         ("009922", "SYN own", "500.00", "631.00")])
-    graph = _graph(client, case_id, ids)
-    nodes = {node["account"]: node for node in graph["nodes"]}
-    assert sorted(nodes) == ["009922", "SYN-O-A", "SYN-O-C"]
-    assert nodes["009922"].get("status") is None
-    assert sorted((edge["source"], edge["cnt"], edge["total"], len(edge["ids"])) for edge in graph["edges"]) == [
-        ("SYN-O-A", 1, "100.00", 2), ("SYN-O-C", 1, "30.00", 2)]
-    assert graph["transaction_count"] == 2
+    counted_once()
 
 
 def test_a_separator_variant_duplicate_survives_a_case_package_round_trip(client, make_case):
@@ -451,7 +458,9 @@ def _card_shared_flow(client, make_case, database, monkeypatch):
     assert record["details"]["source_account_column"] == "本方卡号"
     assert "source_ledger_evidence" not in record["details"]
     # The stored state of the former rule, which folded this row onto the payer's flow.
-    [flow] = _flows(client, case_id)
+    [flow] = [item for item in _flows(client, case_id) if item["self_account"] == "SYN-L-A"]
+    database.x("delete from flows where case_id=? and id<>?", [case_id, int(flow["id"])])
+    database.x("delete from flow_sources where case_id=? and source_id=?", [case_id, payee["import_id"]])
     database.x("insert into flow_sources(case_id,source_id,source_row,flow_id,disposition) values (?,?,?,?,'duplicate')",
                [case_id, payee["import_id"], record["record_no"], int(flow["id"])])
     return case_id, payer, first, payee, flow
@@ -699,7 +708,7 @@ def _former_ready(client, case_id, monkeypatch, blob, versioned=False):
     request = json.loads(stored["request_json"])
     # F47 (2026-12-04) reads issued numbers by their role: duplicate reading version 5 (was 4).
     # F77 (2026-12-09): a placeholder transaction number states no number: version 7.
-    assert request[import_posting_overlap.POSTING_IDENTITY_KEY] == import_posting_overlap.POSTING_IDENTITY_VERSION == 12
+    assert request[import_posting_overlap.POSTING_IDENTITY_KEY] == import_posting_overlap.POSTING_IDENTITY_VERSION == 15
     if not versioned:
         del request[import_posting_overlap.POSTING_IDENTITY_KEY]
         db.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request, ensure_ascii=False), view["import_id"]])
@@ -967,25 +976,35 @@ def test_rows_of_one_table_numbered_apart_under_one_transaction_number_are_one_p
     assert (first["ok"], first["rows_dup"], paid) == (2, 1, [(1, "100.00")])
 
 
-def test_a_row_of_another_file_differing_only_by_its_ordinal_and_time_spelling_is_pending(client, make_case):
-    """Another table's ordinal says nothing, but nor is that row a plain copy once its time is respelled."""
+def test_a_row_of_another_file_differing_only_by_its_ordinal_and_time_spelling_is_that_row(client, make_case):
+    """Another table's ordinal says nothing, and nor does the spelling of the time: the transaction number, the
+    balance and the second are the same (posting-identity-v14)."""
     row = lambda number, moment: [number, "SYN-P-A", "SYN A", "SYN-P-B", "SYN B", "借", "100.00", "900.00", moment,
                                   "BANK20261201001234", "CNY"]
     first, second, paid, dispositions = _paid_case(client, make_case, [row("1", MOMENT)], [row("3", SPACED)], ORDINAL_HEAD)
-    assert (second["ok"], second["rows_dup"], dispositions, paid) == (0, 0, ["unresolved"], [(1, "100.00")])
+    assert (second["ok"], second["rows_dup"], dispositions, paid) == (0, 1, ["duplicate"], [(1, "100.00")])
     first, second, paid, dispositions = _paid_case(client, make_case, [row("1", MOMENT)], [row("3", MOMENT)], ORDINAL_HEAD)
     assert (second["ok"], second["rows_dup"], dispositions, paid) == (0, 1, ["duplicate"], [(1, "100.00")])
 
 
 def test_a_number_that_begins_with_no_keeps_its_letters(client, make_case):
-    """NOVA1 is no label before VA1: two payments, as two different numbers."""
+    """NOVA1 is no label before VA1: the two numbers differ. Payments are told apart by them where the money went back
+    in between and one balance came twice. Without that, across two files, two payment numbers beside one ledger number
+    and one balance are counted both and asked (Coordinator, 2026-12-25: nothing may be dropped or doubled silently)."""
     case_id = make_case()
     first = _import(client, case_id, "ledger.csv", _table([PAID_HEAD,
         _paid(MOMENT, "SYN-P-B", "借", "900.00", "BANK20261201001234", "NOVA1")], "csv"))
     second = _import(client, case_id, "ledger.csv", _table([PAID_HEAD,
         _paid(SPACED, "SYN-P-B", "借", "900.00", "BANK20261201001234", "VA1")], "csv"))
     assert (first["ok"], second["ok"], second["rows_dup"]) == (1, 1, 0)
-    assert sorted(item["amount"] for item in _flows(client, case_id)) == ["100.00", "100.00"]
+    assert [item["amount"] for item in _flows(client, case_id)] == ["100.00", "100.00"]
+    assert asked(client, case_id) == 1
+    case_id = make_case("Synthetic paid back in between")
+    first = _import(client, case_id, "ledger.csv", _table([PAID_HEAD,
+        _paid(MOMENT, "SYN-P-B", "借", "900.00", "BANK20261201001234", "NOVA1"),
+        _paid(MOMENT, "SYN-P-C", "贷", "1000.00", "BANK20261201001235", "SYN-BACK"),
+        _paid(MOMENT, "SYN-P-B", "借", "900.00", "BANK20261201001234", "VA1")], "csv"))
+    assert (first["ok"], first["rows_dup"]) == (3, 0)
 
 
 @pytest.mark.parametrize("text,plain", [

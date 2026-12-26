@@ -84,7 +84,8 @@ def test_d4_the_balance_chain_decides_a_flag_and_sign_conflict(client, make_case
 
 def test_d4_the_balances_read_a_negative_beside_a_flag(client, make_case):
     """出 -20.00 that raises the balance by 20.00 is money received where another 出 is written without a minus and
-    lowers it. Where it is the only 出, one balance may be a row left out: it waits (2026-12-23)."""
+    lowers it. Where it is the only 出, one balance may be a row left out: it counts so and asks
+    (2026-12-25)."""
     headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "余额", "交易币种"]
     rows = [["2030-02-01 09:00:00", A, B, "50.00", "进", "150.00", "CNY"],
             ["2030-02-01 10:00:00", A, C, "-20.00", "出", "170.00", "CNY"]]
@@ -96,8 +97,8 @@ def test_d4_the_balances_read_a_negative_beside_a_flag(client, make_case):
     assert _money_flows(client, case_id) == sorted([(A, B, "30.00"), (A, B, "6.00"), (B, A, "50.00"), (C, A, "20.00")])
     alone = make_case("D4 flagged negative alone")
     view, _ = _import(client, alone, "alone.csv", _csv(headers, rows))
-    assert _records(client, alone, view)[3]["reason_code"] == "negative_amount"
-    assert _money_flows(client, alone) == [(B, A, "50.00")]
+    assert "amount_sign_question" in _records(client, alone, view)[3]["details"]
+    assert _money_flows(client, alone) == [(B, A, "50.00"), (C, A, "20.00")]
 
 
 def test_ruling1_an_all_positive_table_without_flags_follows_the_chain_or_the_channel(client, make_case):
@@ -354,8 +355,10 @@ def test_trial_coded_csv_reads_a_reversal_worded_negative_by_the_balance_chain_o
         assert records[4]["details"]["possible_reversal_reason"]
 
 
-def test_ruling6_a_direct_read_two_ended_negative_is_registered_for_the_decision_channel(client, make_case):
+def test_ruling6_a_direct_read_two_ended_negative_is_registered_for_the_decision_channel(client, make_case, monkeypatch):
+    from earlier_program import earlier_program
     from test_mirror_pending_groups import export_import
+    earlier_program(monkeypatch)  # v179; 原币金额 alone is an ordinary amount since table-structure-reading-v15.
     case_id = make_case("Ruling 6 direct read")
     content = ("交易时间,付款方账号,收款方账号,原币金额,货币名称\n"
                "2030-03-04 09:10:11,0000100000001,0000200000002,-100.00,人民币\n"

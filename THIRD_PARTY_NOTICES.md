@@ -85,9 +85,9 @@ BIFF8 XLS reading uses [xlrd 2.0.2](https://github.com/python-excel/xlrd) and [o
 
 RAR metadata uses [rarfile 4.5](https://github.com/markokr/rarfile/tree/v4.5), copyright 2005–2026 Marko Kreen, under ISC. Its original copyright and license remain in the Python distribution. RAR decoding runs the separate, unmodified [7-Zip 26.05](https://github.com/ip7z/7zip/releases/tag/26.05) executable, copyright Igor Pavlov and the other authors named in its notice. Official binaries and their SHA-256 manifests are retained in `resources/rar-decoder/`; `LICENSE.txt` preserves the upstream LGPL, BSD and unRAR restrictions and `LGPL-2.1.txt` retains the LGPL text. Corresponding upstream source is available at the linked release. The decoder remains a separate executable and is not relicensed under the FundsTrace community license. Binary redistribution must retain these notices and source/license access. The private RAR fixture creator is not a runtime component or distributed with FundsTrace.
 
-## Rust module (app/_native)
+## Rust module (app/_native) and Agent guard
 
-The desktop backend carries one module compiled from `native/`, FundsTrace's own code. `native/Cargo.lock` fixes the version and checksum of every crate; `scripts/build_native.py` compiles it with the toolchain `native/rust-toolchain.toml` names. The binary contains, unmodified:
+The desktop backend carries one module compiled from `native/`, FundsTrace's own code. `native/Cargo.lock` fixes the version and checksum of every crate; `scripts/build_native.py` compiles it with the toolchain `native/rust-toolchain.toml` names. The Windows application also carries `agent-guard.exe`, compiled from `desktop/agent-guard/`, FundsTrace's own code with no crates beside the Rust standard library listed below. The module contains, unmodified:
 
 | Component | Licence used | Copyright |
 | --- | --- | --- |

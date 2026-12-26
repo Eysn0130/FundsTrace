@@ -34,11 +34,14 @@ import zlib
 
 from ... import account_keys, balance_chain, table_amount_sign, table_structure_reading as structure, \
     table_tiered_headers
+from . import shown_text
 from .evidence import Finding, OriginalCells, Tool, Unavailable, render
 
 
 # v12: an active investigation retains its exact read grant across a rule commit.
-VERSION = "evidence-import-v12"
+# v13: the granted columns of the region can be queried with a read-only SELECT (`RegionRows`).
+# v14: a cell of a column the question is not about is shown only where it cannot carry words (`shown_text`).
+VERSION = "evidence-import-v14"
 SHORT = 300
 # A list longer than this is reported by its count past the first items.
 MAX_ITEMS = 12
@@ -164,8 +167,34 @@ def _show(text):
     return json.dumps(text[:_VALUE_CHARS], ensure_ascii=False) + f"…共{len(text)}字"
 
 
-def _name(region, column):
-    heading = re.sub(r"\s+", " ", str(region.headings.get(column) or "")).strip()
+def _seen(region, column, text, asked):
+    """One written cell as a review of the question about column `asked` is shown it: the asked column's as
+    quoted data, another's only where it cannot carry words or reads as the use the rules gave its column
+    (`import_columns.shown_value`). Without a question (`asked` None) the cell is quoted as written: the
+    tools of this module are lent to a model only through `_run(..., asked=column)`."""
+    if asked is None:
+        return _show(text)
+    from . import import_columns
+
+    if column == asked:
+        return shown_text.as_data(text, limit=_VALUE_CHARS).text
+    seen = import_columns.shown_value(text, region.decided.get(column), False)
+    return seen if seen in (shown_text.MARK, shown_text.UNREAD) else _show(text)
+
+
+def _told(region, column, text, asked):
+    """Whether `_seen` shows any of the cell's own words."""
+    return asked is None or _seen(region, column, text, asked) not in (
+        shown_text.MARK, shown_text.UNREAD, json.dumps(shown_text.OMITTED, ensure_ascii=False))
+
+
+def _name(region, column, asked=None):
+    """A column by its number and heading. Lent to a question (`asked`), the heading is quoted as the first
+    packet quotes it: never a sentence that talks about the review."""
+    heading = str(region.headings.get(column) or "")
+    if asked is not None:
+        heading = shown_text.kept(heading)[0]
+    heading = re.sub(r"\s+", " ", heading).strip()
     if len(heading) > _HEADING_CHARS:
         heading = heading[:_HEADING_CHARS] + "…"
     return f"列{column}「{heading}」"
@@ -220,8 +249,9 @@ def shows_column(finding, target, column):
                for member, row, col in finding.cited)
 
 
-def column_profile(region, column):
-    """How a column's whole content looks: written, digit-only, lengths, distinct, frequent values, check digits."""
+def column_profile(region, column, *, asked=None):
+    """How a column's whole content looks: written, digit-only, lengths, distinct, frequent values, check digits.
+    The frequent values are shown as `_seen` shows them to a question about column `asked`."""
     column = _column(region, column)
     seen, first, lengths = Counter(), {}, Counter()
     written = digit_only = card_like = card_valid = 0
@@ -243,11 +273,12 @@ def column_profile(region, column):
     common = sorted(lengths, key=lambda length: (-lengths[length], length))[:3]
     other = digit_only - sum(lengths[length] for length in common)
     spread = "、".join(f"{length}位{lengths[length]}" for length in common) + (f"、其它{other}" if other else "")
-    head = (f"{_name(region, column)}共{total}行：非空{written}"
+    head = (f"{_name(region, column, asked)}共{total}行：非空{written}"
             + (f"（数值格{numeric}）" if numeric else "") + f"，纯数字{digit_only}"
             + (f"（{spread}）" if digit_only else "") + f"，不同值{len(seen)}"
             + (f"，15至19位校验位合格{card_valid}/{card_like}" if card_like else ""))
-    parts = [("；高频值 " if index == 0 else "、") + f"{_show(value)}×{seen[value]}" for index, value in enumerate(top)]
+    parts = [("；高频值 " if index == 0 else "、") + f"{_seen(region, column, value, asked)}×{seen[value]}"
+             for index, value in enumerate(top)]
     text, cut, shown = _fit(head, parts, lambda dropped: "。" + (f"（另{dropped}个高频值未列）" if dropped else ""),
                             SHORT)
     numbers = {"rows": total, "nonempty": written, "numeric_cells": numeric, "digits_only": digit_only,
@@ -256,12 +287,14 @@ def column_profile(region, column):
     numbers.update({f"length_{length}": lengths[length] for length in common})
     cited = ((region.member_path, region.header_row, column),) + tuple(
         (region.member_path, first[value], column) for value in top[:shown])
-    result = _ColumnValues if any(len(value) <= _VALUE_CHARS for value in top[:shown]) else Finding
+    result = (_ColumnValues if any(len(value) <= _VALUE_CHARS and _told(region, column, value, asked)
+                                   for value in top[:shown]) else Finding)
     return result(text, numbers, cited, cut)
 
 
-def compare_columns(region, left, right):
-    """Row by row, how two columns of the region agree."""
+def compare_columns(region, left, right, *, asked=None):
+    """Row by row, how two columns of the region agree. No cell is shown; the headings are quoted as `_name`
+    quotes them to a question about column `asked`."""
     left, right = _column(region, left), _column(region, right)
     if left == right:
         raise ArgumentError("column 与 other 须是两个不同的列号。")
@@ -280,7 +313,7 @@ def compare_columns(region, left, right):
         else:
             differ += 1
             first_differ = row if first_differ is None else first_differ
-    text = (f"{_name(region, left)}对{_name(region, right)}共{len(region.rows)}行：相同{same}"
+    text = (f"{_name(region, left, asked)}对{_name(region, right, asked)}共{len(region.rows)}行：相同{same}"
             + (f"（其中仅写法不同{loose}，如空格、全半角、分隔符）" if loose else "")
             + f"，不同{differ}，仅列{left}有值{only_left}，仅列{right}有值{only_right}，都空{empty}"
             + (f"；首个不同在第{first_differ}行" if first_differ is not None else "") + "。")
@@ -413,8 +446,9 @@ _CHAIN_NOTES = {"no_balance_column": "本表区没有规则认定的余额列",
                 "several_balance_columns": "本表区有多个余额列"}
 
 
-def direction_balance(region, column):
+def direction_balance(region, column, *, asked=None):
     """For each value of a candidate direction column, how many rows the balance chain proves up, down or flat.
+    The values are shown as `_seen` shows them to a question about column `asked`.
 
     The steps are the shared balance chain's (balance_chain.analyse over each
     own-account and currency stream, every row offered both ways), so a ledger
@@ -440,12 +474,12 @@ def direction_balance(region, column):
     values = sorted(table, key=lambda value: (-sum(table[value].values()), first[value]))
     proven = sum(1 for row in region.rows if region.steps.get(row) not in (None, CONFLICT))
     against = sum(1 for row in region.rows if region.steps.get(row) == CONFLICT)
-    head = (f"{_name(region, column)}按余额链（已证{proven}/{len(region.rows)}行，{region.segments}段"
+    head = (f"{_name(region, column, asked)}按余额链（已证{proven}/{len(region.rows)}行，{region.segments}段"
             + ("" if proven == region.timed else "，未按时刻定序" if not region.timed
                else f"，其中{proven - region.timed}行未按时刻定序")
             + (f"；另{against}行余额与规则已定方向相反或为余额断点，不计" if against else "")
             + (f"；另{region.doubted}行与之同段、未按时刻定序，不计" if region.doubted else "") + "）：")
-    parts = [f"{'；' if index else ''}{'空' if value == '' else _show(value)} "
+    parts = [f"{'；' if index else ''}{'空' if value == '' else _seen(region, column, value, asked)} "
              + " ".join(f"{_SHOWN_STEP[step]}{table[value][step]}" for step in _STEPS
                         if step != CONFLICT or table[value][step])
              for index, value in enumerate(values)]
@@ -460,7 +494,8 @@ def direction_balance(region, column):
     basis = sorted(other for other, field in region.decided.items() if field in _CHAIN_FIELDS and other != column)
     cited = tuple((region.member_path, region.header_row, item) for item in (column, *basis)) + tuple(
         (region.member_path, first[value], column) for value in values[:shown])
-    result = _ColumnValues if any(0 < len(value) <= _VALUE_CHARS for value in values[:shown]) else Finding
+    result = (_ColumnValues if any(0 < len(value) <= _VALUE_CHARS and _told(region, column, value, asked)
+                                   for value in values[:shown]) else Finding)
     return result(text, numbers, cited, cut)
 
 
@@ -858,7 +893,9 @@ def column_spec(column, shown, options, contenders, abstain):
                        against={**against, abstain: ()})
 
 
-def _run(name, *, read_region=None):
+def _run(name, *, read_region=None, asked=None):
+    """The tool `name` over a bound region. A question lends it with `asked`, the column it is about: cell
+    text of any other column is then shown only where it cannot carry words (`_seen`)."""
     def run(binding, target):
         candidates = binding.get("columns") if isinstance(binding, Mapping) else None
         if candidates is not None:
@@ -866,12 +903,12 @@ def _run(name, *, read_region=None):
         bound = (read_region or _read)(binding)
         target = check(name, target, bound.headings)
         if name == "column_profile":
-            return column_profile(bound, target["column"])
+            return column_profile(bound, target["column"], asked=asked)
         if name == "compare_columns":
-            return compare_columns(bound, target["column"], target["other"])
+            return compare_columns(bound, target["column"], target["other"], asked=asked)
         if name == "declarations":
             return declarations(bound)
-        return direction_balance(bound, target["column"])
+        return direction_balance(bound, target["column"], asked=asked)
     return run
 
 
@@ -883,3 +920,159 @@ def _target_schema(name):
 
 
 TOOLS = {name: Tool(SHORT, _run(name), DESCRIPTIONS[name], _target_schema(name)) for name in _TARGETS}
+
+
+# --- the region's granted columns as one read-only table ----------------------------------------------------
+
+# The tool the other domains' reviews query the case with, here over this region alone: the preview's rows are
+# not in the case yet, so there is no case table to read.
+QUERY_TOOL = "case_db_query"
+ROWS_TABLE = "import_rows"
+QUERY_ROWS, QUERY_CHARS = 50, 1500
+# The most memory the table and a query on it may take beside the models.
+_ROWS_MEMORY = 512 * 1024 ** 2
+_ROWS_BATCH = 8192
+# Different texts of one column whose shown form is remembered while its table is built.
+_SHOWN_CACHE = 200_000
+_QUERY_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["sql"],
+                 "properties": {"sql": {"type": "string", "minLength": 1, "maxLength": 2000}}}
+
+
+class RegionRows:
+    """The columns one investigation was granted, of its region's ledger rows, as a table a SELECT can read.
+
+    Built on the first query from the same region every other tool reads (the grant and the preview revision are
+    checked by `read_region` on every call), in a database of its own in memory: no file, nothing of the case,
+    no other region and no column outside the grant. It is locked like a case snapshot (one thread, a memory
+    limit, no access outside it, settings frozen) and read through the case tools' own statement check, which
+    admits one SELECT over this one table. A result only locates: it cites no cell, and an answer still stands
+    on the column tools. `close` ends it with the investigation.
+    """
+
+    def __init__(self, columns, *, withheld=lambda heading: False, asked=None):
+        self.columns = tuple(sorted({int(column) for column in columns}))
+        # The column the question is about. Its cells are the text the question needs; a cell of another
+        # column goes into the table only as a question is shown it (`shown_text`): a remark is one marker.
+        self.asked = asked
+        # A heading the caller never lends, read again from the region itself when the table is built (the
+        # column tools check the same at each read): a column that is the holder's identity stays out even if
+        # the grant named its number.
+        self._withheld = withheld
+        self._lock = threading.Lock()
+        self._built = None  # (the region it was built from, its snapshot)
+        self._closed = False
+        self._shown = {}  # column: {cell text: its shown form}, while the table is built
+
+    def brief(self):
+        """What the task says of the table, so that the first query need not ask for it."""
+        listed = "、".join(f"c{column}" for column in self.columns)
+        return (f"本表区的流水行可用 {QUERY_TOOL} 查：表 {ROWS_TABLE}，每行流水一行，src_row 是原件物理行号，"
+                f"{listed} 是同号列读入的文字（都是文字，比较数值先 try_cast）。"
+                + (f"待判列以外与本题无关的文字格记作{shown_text.MARK}。" if self.asked is not None else "")
+                + f"只读 SELECT，至多返回 {QUERY_ROWS} 行，"
+                "没列完时结果末尾写明下一页。结果只供定位，结论仍须用列工具回查整列。\n")
+
+    def tool(self, read_region):
+        def run(binding, target):
+            from .. import case_database
+
+            region = read_region(binding)
+            snap = self._table(binding, region)
+            try:
+                result = case_database.query(
+                    snap, target["sql"], row_limit=QUERY_ROWS, leads_only=True, tables=(ROWS_TABLE,),
+                    char_limit=QUERY_CHARS - case_database.NEXT_PAGE_ROOM)
+            except case_database.QueryError as error:
+                if error.code in ("snapshot_closed", "io"):
+                    raise Unavailable(error.code) from None
+                # A refused or failed statement is answered: its one line lets the model write another.
+                text, cut = render(str(error), QUERY_CHARS)
+                return Finding(text, {"refused": 1}, (), cut)
+            text = result.text + case_database.next_page(result, QUERY_ROWS, " src_row ")
+            return Finding(text, {"rows": result.total, "listed": result.listed, "more": int(result.more)}, (),
+                           result.truncated)
+
+        return Tool(QUERY_CHARS, run,
+                    f"用只读 SELECT 查本表区的流水行（表 {ROWS_TABLE}，列见题面），至多返回 {QUERY_ROWS} 行。"
+                    "查错可改，没列完按结果末尾的写法取下一页。只供定位。", _QUERY_SCHEMA, ("sql",))
+
+    def _table(self, binding, region):
+        import duckdb
+
+        from ... import duckdb_engine
+        from .. import case_database
+
+        with self._lock:
+            if self._closed:
+                # A read that began before the investigation ended builds nothing nobody would close.
+                raise Unavailable("stale")
+            if self._built is not None and self._built[0] is region:
+                return self._built[1]
+            self._close()
+            columns = [column for column in self.columns
+                       if column in region.cells and not self._withheld(region.headings.get(column) or "")]
+            connection = duckdb_engine.connect()
+            try:
+                case_database._bound(connection, min(case_database._memory_budget(), _ROWS_MEMORY))
+                connection.execute(f"create table {ROWS_TABLE} (src_row bigint not null"
+                                   + "".join(f", c{column} varchar" for column in columns) + ")")
+                import pandas as pd
+                for start in range(0, len(region.rows), _ROWS_BATCH):
+                    stop = start + _ROWS_BATCH
+                    case_database._insert(connection, ROWS_TABLE, pd.DataFrame(
+                        {"src_row": region.rows[start:stop],
+                         **{f"c{column}": self._cells(region, column, start, stop) for column in columns}},
+                        dtype=object))
+                reserved = frozenset(name.lower() for (name,) in connection.execute(
+                    "select view_name from duckdb_views() union select table_name from duckdb_tables()"
+                ).fetchall()) | case_database.REGISTERED
+                case_database._lock(connection)
+            except BaseException as error:
+                connection.close()
+                if isinstance(error, duckdb.Error):
+                    # Too large for the memory it may take, or the engine failed: this lookup is unavailable.
+                    raise Unavailable("memory" if isinstance(error, duckdb.OutOfMemoryException) else "io") from None
+                raise
+            finally:
+                self._shown = {}  # Needed only while the cells are put in.
+            snap = case_database.Snapshot(int(binding["case_id"]), str(binding["preview_revision"]), "memory",
+                                          connection, None, reserved, {ROWS_TABLE: len(region.rows)}, 0.0)
+            self._built = (region, snap)
+            return snap
+
+    def _cells(self, region, column, start, stop):
+        """The column's cells of these rows as the table holds them: the asked column's without a sentence
+        that talks about the review, another's as a question is shown it."""
+        cells = region.cells[column][start:stop]
+        if self.asked is None:
+            return cells
+        from . import import_columns, import_options
+
+        known = self._shown.setdefault(column, {})
+        decided, asked = region.decided.get(column), column == self.asked
+
+        def seen(text):
+            if text is None:
+                return None
+            text = str(text)
+            if text not in known:
+                if len(known) >= _SHOWN_CACHE:
+                    known.clear()
+                known[text] = (shown_text.kept(text)[0] if asked else shown_text.shown(
+                    text, words=import_columns._FIXED_WORDS, word_chars=import_columns._READ_AS.get(decided, 0),
+                    reads=(lambda value: import_options.reads(decided, value))
+                    if decided in import_columns._READ_AS else None))
+            return known[text]
+
+        return tuple(map(seen, cells))
+
+    def _close(self):
+        self._shown = {}
+        if self._built is not None:
+            self._built[1].close()
+            self._built = None
+
+    def close(self):
+        with self._lock:
+            self._closed = True
+            self._close()

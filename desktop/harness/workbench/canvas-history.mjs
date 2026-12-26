@@ -1,8 +1,9 @@
 // Follow the canonical log across compaction, reopen and inherited prefixes.
 // DSH caches this fold by definition and applies just the new events.
 import {randomUUID} from 'node:crypto';
+import {officeTools} from './office-case.mjs';
 
-const retired = 'fundstrace-canvas-withdrawn';
+export const retired = 'fundstrace-canvas-withdrawn';
 // Keep the human transcript intact. DSH puts a prepared reference snapshot
 // immediately after its direct input, so retire it with that input only.
 export function retireInput(ctx, session, start) {
@@ -23,6 +24,8 @@ export function retireInput(ctx, session, start) {
 }
 
 const query = block => block.name?.startsWith('mcp__fundstrace__case_db_') ||
+  // A file filled from the books reports their sums.
+  (officeTools.includes(block.name) && JSON.stringify(block.arguments ?? '').includes('case_flows')) ||
   (block.name === 'run_code' && block.arguments?.includes('mcp__fundstrace__case_db_'));
 const withdrawn = '本次查证已失效，须重新核查。';
 const history = {

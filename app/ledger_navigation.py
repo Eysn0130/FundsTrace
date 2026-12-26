@@ -24,7 +24,7 @@ def _ordered_group(group, account, metadata):
     if any(row.get("self_account") != account for row in group):
         return None
     currencies = {row.get("currency") or "" for row in group}
-    if len(currencies) != 1 or next(iter(currencies)).strip().casefold() in principal_ledger.UNKNOWN_CURRENCIES:
+    if len(currencies) != 1 or principal_ledger.unknown_currency(next(iter(currencies))):
         return None
     ordered = principal_ledger.source_order([{**row, "id": str(row["id"])} for row in group], metadata)
     by_id = {str(row["id"]): row for row in group}
@@ -248,7 +248,7 @@ def neighbors(case_id, account, anchor, direction, count, *, own_entry=...):
         return {"rows": [], "status": "unknown", "reasons": ["mixed_time_basis"]}
     anchor = {**anchor, "trade_time": transaction_time.text(transaction_time.clock(anchor))}
     currency = anchor.get("currency") or ""
-    if currency.strip().casefold() in principal_ledger.UNKNOWN_CURRENCIES:
+    if principal_ledger.unknown_currency(currency):
         return {"rows": [], "status": "unknown", "reasons": ["currency_evidence_unknown"]}
     if not anchor.get("trade_time"):
         return {"rows": [], "status": "unknown", "reasons": ["anchor_time_unknown"]}
@@ -469,7 +469,7 @@ def _proven(case_id, account, anchor, direction):
         return {"status": "pending", "rule": rule, "rows": [], "candidates": list(candidates)}
     before = direction == "source"
     currency = anchor.get("currency") or ""
-    if currency.strip().casefold() in principal_ledger.UNKNOWN_CURRENCIES or transaction_time.clock(anchor) is None:
+    if principal_ledger.unknown_currency(currency) or transaction_time.clock(anchor) is None:
         return pending("order_unknown")
     # What another ledger books shares no proven clock with the account's own ledger (W3t): the step is read from the
     # account's own record of the payment, and is unplaced while its ledger is not known to show one.
@@ -700,7 +700,8 @@ def _other_ledgers_between(case_id, account, anchor, low, high, shown, amount=No
 def _unsettled_moves(case_id, account, currency):
     """The moves inside the account that state no way (own_transfers): neither end names the account."""
     def read():
-        if not db.q_raw("select 1 from own_transfers where case_id=? and direction='unknown' limit 1", [case_id]):
+        if not db.q_raw("""select 1 from own_transfers where case_id=? and direction='unknown'
+                union all select 1 from standing_ledger_identities where case_id=? limit 1""", [case_id, case_id]):
             return []
         return db.q_raw(f"""select f.id,f.trade_time_utc,cast({transaction_time.sql_clock("f")} as varchar) stamp,f.amount,f.currency
             from {_flows(case_id, account)} f where f.case_id=? and f.self_account=? and f.own_transfer='unknown'""", [case_id, account])
@@ -829,6 +830,30 @@ def _movements(case_id, key):
     return _once(("movements", case_id, *key), read)
 
 
+def closed_from(case_id, key, credit_id, start, end, index, rebuilt):
+    """Where the account's ledger closes by time (``balance_chain.closed_by_time``) over [start, end]: "before", from
+    the record before the credit written at ``start``; "credit", from that credit on, the ledger's first record; None
+    where it does not.
+
+    What the account held before its first record is that record's written balance less its amount, and what is not in
+    the ledger left before it. So the credit is its own near end, where its original states the way: one the balances
+    told, or a flag turned by them, states none, and a reversal's flag may be that of the payment it takes back
+    (``balance_chain.off_chain``). No balance before it confirms its way or amount: both rest on its own cells. Where a
+    record stands before the credit and does not join it, one of their balances or amounts says otherwise, and nothing
+    is closed."""
+    from . import balance_chain
+    if balance_chain.closed_by_time(case_id, [(*key, start, end)], index=index, rebuilt=rebuilt)[0]:
+        return "before"
+    records, reach = index[0].get(key, ([], []))[1], index[4]
+    if (not records or records[0]["id"] != credit_id or len(records) > 1 and _overlap(reach(records[0]), reach(records[1]))
+            or credit_id not in balance_chain._written_ways(case_id, [credit_id])[0]
+            or balance_chain.off_chain(case_id, [credit_id])):
+        return None
+    after = reach(records[0])[1] + timedelta(microseconds=1)
+    return "credit" if after <= end and balance_chain.closed_by_time(
+        case_id, [(*key, after, end)], index=index, rebuilt=rebuilt)[0] else None
+
+
 def _retained_until(ledger, anchor_span):
     """The written time of the next debit when the account's own closed ledger shows the whole anchor still
     there, or None.
@@ -836,8 +861,8 @@ def _retained_until(ledger, anchor_span):
     It claims nothing about that debit or any later one. Every own record the ledger posted after the
     anchor and before that debit is a credit, a transfer between two numbers of the account included, and
     leaves at least the anchor's amount. The ledger chains by its balances from the record before the
-    anchor to the one after the debit, in posting order (balance_chain.closed_rows) or in the order of its
-    times (closed_by_time)."""
+    anchor, or the anchor itself (closed_from), to the one after the debit, in posting order
+    (balance_chain.closed_rows) or in the order of its times (closed_by_time)."""
     from . import balance_chain
     anchor, case_id, account = ledger.anchor, ledger.case_id, ledger.account
     amount = Decimal(anchor["amount"])
@@ -878,7 +903,7 @@ def _retained_until(ledger, anchor_span):
     index = _movements(case_id, (account, ledger.currency))
     # Either order will do; the times are the quicker one to read.
     rebuilt = _once("rebuilt", dict)
-    if not (balance_chain.closed_by_time(case_id, [(account, ledger.currency, *span)], index=index, rebuilt=rebuilt)[0]
+    if not (closed_from(case_id, (account, ledger.currency), anchor["id"], *span, index, rebuilt)
             or (rows := balance_chain.closed_rows(case_id, account, ledger.currency, *span)) and not told_by_balances(case_id, account, rows)):
         return None
     return debit["trade_time_original"] or transaction_time.text(debit["trade_time"])

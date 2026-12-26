@@ -108,10 +108,11 @@ def test_public_standalone_v69_history_is_bounded_and_keeps_exact_raw_supports(
     low = database.q_raw('select id from flows where case_id=? and payee_account=?', [cid, exact[2]])[0]['id']
     # Recreate two legacy exact supports. Neither source activity nor NULL vs
     # empty trade number changes the original raw-flow history domain.
-    high = database.con().execute("select nextval('flow_seq')").fetchone()[0]
-    columns = [r[1] for r in database.con().execute("pragma table_info('flows')").fetchall() if r[1] != 'id']
-    fields = ','.join(columns)
-    database.con().execute(f'insert into flows(id,{fields}) select ?,{fields} from flows where case_id=? and id=?', [high, cid, low])
+    with database._lock:  # the connection is shared: a background reading may use it
+        high = database.con().execute("select nextval('flow_seq')").fetchone()[0]
+        columns = [r[1] for r in database.con().execute("pragma table_info('flows')").fetchall() if r[1] != 'id']
+        fields = ','.join(columns)
+        database.con().execute(f'insert into flows(id,{fields}) select ?,{fields} from flows where case_id=? and id=?', [high, cid, low])
     database.x('update flows set trade_no=null where case_id=? and id=?', [cid, low])
     database.x('update import_source_operations set active=false where case_id=? and source_id=?', [cid, first['import_id']])
     database.x('update evidence_sources set active=false where case_id=? and source_id=?', [cid, first['import_id']])
@@ -233,11 +234,12 @@ def test_profile_precedence_then_lowest_fid_survive_multiple_full_matches(client
     second, receipt = accepted(client, cid, content)
     assert receipt['rows_dup'] == 1
     # A controlled legacy fixture with two complete matching supports.
-    high = database.con().execute("select nextval('flow_seq')").fetchone()[0]
-    columns = [r[1] for r in database.con().execute("pragma table_info('flows')").fetchall() if r[1] not in {'id', 'batch_id'}]
-    fields = ','.join(columns)
-    database.con().execute(f'insert into flows(id,batch_id,{fields}) select ?,?,{fields} from flows where case_id=? and id=?',
-                           [high, receipt['batch_id'], cid, low])
+    with database._lock:  # the connection is shared: a background reading may use it
+        high = database.con().execute("select nextval('flow_seq')").fetchone()[0]
+        columns = [r[1] for r in database.con().execute("pragma table_info('flows')").fetchall() if r[1] not in {'id', 'batch_id'}]
+        fields = ','.join(columns)
+        database.con().execute(f'insert into flows(id,batch_id,{fields}) select ?,?,{fields} from flows where case_id=? and id=?',
+                               [high, receipt['batch_id'], cid, low])
     database.x("update flow_sources set flow_id=?,disposition='imported' where case_id=? and source_id=?", [high, cid, second['import_id']])
     database.x("update import_records set disposition='imported',reason_code='imported' where case_id=? and source_id=?", [cid, second['import_id']])
     database.x('update batches set rows_imported=1,rows_dup=0 where case_id=? and id=?', [cid, receipt['batch_id']])
@@ -274,7 +276,7 @@ def test_directory_writer_indexes_only_same_member_bytes(client, database, make_
 
     cid = make_case('Synthetic bounded occurrence history')
     first = table('transaction', [transaction()])
-    second = table('transaction', [transaction(**{'交易流水号': 'SYN-OTHER', '交易金额': '87.65'})])
+    second = table('transaction', [transaction(**{'交易流水号': 'SYN-OTHER1', '交易金额': '87.65'})])
     original, indexed = importer.commit_rows, []
     key = evidence_resolution.occurrence_key
 

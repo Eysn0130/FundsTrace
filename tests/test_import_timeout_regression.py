@@ -110,7 +110,7 @@ def test_manifest_fusion_still_checks_entire_source_journal(
     # A full-width invalid-time tail reaches the staged journal under both
     # tolerant historical CSV and the current strict structural contract.
     payload = source([*[transaction(**{"交易流水号": f"SYN-{i}"}) for i in range(3)],
-                      transaction(**{"交易流水号": "SYN-TAIL", "交易时间": "invalid"})])[0]
+                      transaction(**{"交易流水号": "SYN-TAIL1", "交易时间": "invalid"})])[0]
     view = preview(client, cid, [("synthetic.csv", payload)], scope_bank=None)
     before = snapshot(database, cid)
     manifest = import_validation.table_manifest

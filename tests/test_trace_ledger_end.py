@@ -221,17 +221,18 @@ def test_a_waiting_row_of_another_ledger_that_names_the_account_counts(client, m
     assert _end(client, cid, IN)["state"] == "held"
 
 
-@pytest.mark.parametrize("together", [True, False])
-def test_a_table_nobody_could_read_counts_where_its_original_lists_the_account(client, make_case, together):
+@pytest.mark.parametrize("together,owner,state", [(True, A, "held"), (False, A, "held"), (False, D, "seen")])
+def test_a_table_nobody_could_read_counts_where_its_original_lists_the_account(client, make_case, together, owner, state):
+    # Its rows wait for their time, and each still says whose ledger it is: A's in another original counts, D's does not.
     cid, archive = make_case("SYN unread table"), io.BytesIO()
-    unread = statement(A, ("2026-06-05 10:00:00", C, "出", "90.00")).decode().replace("交易时间", "办理时点").replace("交易金额", "本次数额")
+    unread = statement(owner, ("2026-06-05 10:00:00", C, "出", "90.00")).decode().replace("交易时间", "办理时点").replace("交易金额", "本次数额")
     with zipfile.ZipFile(archive, "w") as target:
         target.writestr("一.csv", statement(A if together else E, PAID))
         target.writestr("二.csv", unread)
     if not together:
         imported(client, cid, statement(A, PAID), "a.csv")
     _load(client, cid, archive.getvalue(), "a.zip")
-    assert _end(client, cid, IN)["state"] == ("held" if together else "seen")
+    assert _end(client, cid, IN)["state"] == state
 
 
 @pytest.mark.parametrize("direction,backwards,state", [("target", True, "cut"), ("source", False, "cut"), ("target", False, "cut")])

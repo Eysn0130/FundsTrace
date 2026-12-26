@@ -111,6 +111,7 @@ _READERS = (
     ("left join resolution_entities ", "left join picked_entities ", 3),
     ("left join account_spellings ", "left join picked_spellings ", 3),
     ("left join account_partials ", "left join picked_partials ", 3),
+    ("left join mirror_card_ends ", "left join picked_card_ends ", 2),
 )
 
 
@@ -142,6 +143,7 @@ _ACCOUNT_IDS = """asked as materialized (
           select account from asked
           union select card from asked_cards
           union select s.account from account_spellings s where s.case_id=cid and s.raw in (select card from asked_cards)
+          union select j.card from card_accounts j where j.case_id=cid and j.account in (select account from asked)
           union select m.card from mirror_card_aliases m where m.case_id=cid and m.account in (select account from asked)
         ), asked_written as materialized (
           select account from asked_named
@@ -150,6 +152,7 @@ _ACCOUNT_IDS = """asked as materialized (
           select f.id from flows f where f.case_id=cid and (f.payer_account in (select account from asked_written)
             or f.payee_account in (select account from asked_written) or f.self_account in (select account from asked_written))
           union select p.flow_id from account_partials p where p.case_id=cid and p.account in (select account from asked_named)
+          union select m.flow_id from mirror_card_ends m where m.case_id=cid and m.account in (select account from asked)
           union select e.flow_id from resolved_endpoints e where e.case_id=cid and e.entity_id in (select account from asked)
           -- A record counted with another as one leg has the ends that one states.
           union select l.flow_id from standing_ledger_leg_folds l where l.case_id=cid
@@ -178,6 +181,8 @@ def _picked_sql(source_effective_sql):
           where e.case_id=cid and e.entity_id in (select entity_id from picked_endpoints)
         ), picked_partials as materialized (
           select p.* from account_partials p where p.case_id=cid and p.flow_id in (select id from wanted)
+        ), picked_card_ends as materialized (
+          select m.* from mirror_card_ends m where m.case_id=cid and m.flow_id in (select id from wanted)
         ), picked_numbers as materialized (
           select distinct unnest([payer_account,payee_account,self_account]) raw from picked_flows
         ), picked_spellings as materialized (
@@ -190,11 +195,10 @@ def _picked_sql(source_effective_sql):
           select c.* from flow_source_cards c where c.case_id=cid and c.own_card in (
             select card from picked_keys
             union select s.raw from account_spellings s where s.case_id=cid and s.account in (select card from picked_keys))
-        ), picked_card_endpoints as materialized (
-          select e.case_id,e.flow_id from resolved_endpoints e
-          where e.case_id=cid and e.flow_id in (select flow_id from picked_card_rows)
+        ), picked_judged as materialized (
+          select j.* from card_accounts j where j.case_id=cid and j.card in (select card from picked_keys)
         ), picked_bindings as materialized ({
-          source_ledger.card_bindings_sql(cards="picked_card_rows", endpoints="picked_card_endpoints")}
+          source_ledger.card_bindings_sql(cards="picked_card_rows", judged="picked_judged")}
         ), picked_decided as materialized (
           select * from mirror_card_aliases where case_id=cid
         ), picked_aliases as materialized (
@@ -206,7 +210,7 @@ def _picked_sql(source_effective_sql):
         ), picked_cards as materialized ({
           source_ledger.card_projection_sql("picked_flows", "picked_own_cards", "picked_endpoints")}
         ), picked_effective as materialized (
-          select case_id,id from ({source_effective_sql("cid", rows="picked_flows")}))"""
+          select case_id,id,currency from ({source_effective_sql("cid", rows="picked_flows")}))"""
 
 
 def qualified(connection, sql):
@@ -229,9 +233,10 @@ def install(connection, projection_sql, source_effective_sql):
     visible = f"""picked_ledger as materialized (
           select l.* from source_ledger_index l where l.case_id=cid and l.flow_id in (select id from wanted))"""
     for view, rows, projection in (
-            ("effective_flows", picked, _scoped(projection_sql, _WANTED_FLOWS.format("picked_effective"))),
+            ("effective_flows", picked, _scoped(projection_sql, f"""(select f.* replace(e.currency as currency)
+                from {_WANTED_FLOWS.format("picked_effective")} f join picked_effective e on e.case_id=f.case_id and e.id=f.id)""")),
             ("effective_visible_flows", f"{picked}, {visible}", source_ledger.with_counter_sql(_scoped(
-                projection_sql, f"({source_ledger.source_visible_sql(_WANTED_FLOWS.format('wanted'), 'picked_ledger', 'picked_effective')})"),
+                projection_sql, f"({source_ledger.source_visible_sql(_WANTED_FLOWS.format('wanted'), 'picked_ledger', 'picked_effective', case='cid')})"),
                 "picked_endpoints"))):
         macro(f"{view}_among(cid,ids)",
               f"with wanted as materialized (select distinct unnest(ids::bigint[]) id), {rows} select * from ({projection})")

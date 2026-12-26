@@ -45,8 +45,12 @@ function assessedColumn(row) {
     && row.proof?.kind === 'assessed_column' && row.proof.level === 'assessed'
     && /^[0-9a-f]{64}$/.test(row.proof.calibration_sha256);
 }
-// Mapping evidence of a column the preview reads by a model's adopted answer.
-export const adoptedColumn = row => row.basis === 'model_agreed' || row.basis === 'model_verified';
+// Mapping evidence of a column adopted without the user. A rule's own column has
+// a receipt to withdraw only when the whole-column check adopted it.
+export const adoptedColumn = row => row.basis === 'model_agreed' || row.basis === 'model_verified'
+  || row.basis === 'rule_verified';
+// What the rules froze before any question was asked stays as it is.
+const ruledColumn = row => row.status === 'frozen' && (row.basis === 'rule_balance_chain' || row.basis === 'rule_column_proof');
 // Undo belongs to an existing frozen receipt, independent of today's admission gate.
 export function canWithdrawColumn(row) {
   return row?.status === 'frozen' && (row.proof?.kind === 'three_vote_agreement'
@@ -100,6 +104,7 @@ export function createImportWorkflow(options) {
     if (item.replacement) item.replacement = { ...item.replacement,
       rowsChanged: item.replacement.rowsChanged || item.replacement.previousRows !== value.table_summary?.accepted };
     if (value.batch) item.batch = value.batch;
+    item.directionValues = undefined;
     item.mode = value.mode; item.mapping = { ...value.mapping }; item.mappingDrafts[value.mode] = item.mapping; item.referencePolicy = value.reference_policy === 'transaction-reference-v1';
     if (!item.selectionInitialized) { item.marked = value.self_accounts_in_file.map(account => account.account); item.selectionInitialized = true; }
     // An upload over a package limit arrives as batches of whole members; each
@@ -172,12 +177,14 @@ export function createImportWorkflow(options) {
         const unplanned = !response.planned && response.questions ? Math.max(0, (item.preview?.column_questions ?? 0) - planned.size) : 0;
         // The submission deadline releases only the original rule result.
         // Keep this single read-only observer across commit, but never poll a missing plan forever.
-        const waitingForPlan = response.planned === false && performance.now() < deadline + COLUMN_WAIT_MS;
+        // With nothing asked, the frozen receipts are all this read is for.
+        const asked = retry || !item.preview || item.preview.column_questions || item.preview.column_review_positions;
+        const waitingForPlan = !!asked && response.planned === false && performance.now() < deadline + COLUMN_WAIT_MS;
         const pending = unplanned + (questions.length
           ? questions.filter(cell => cell.state === 'deciding').length : response.pending ?? 0);
         if (suggested && !retry && !stopped && !item.batch && !item.directory && !item.replacement &&
             !item.checkedColumns?.length && !watch.revoked &&
-            decisions.every(row => assessedColumn(row) || row.status === 'frozen' && row.basis === 'rule_balance_chain')) {
+            decisions.every(row => assessedColumn(row) || ruledColumn(row))) {
           // Every answer so far can stand without the user. The rule result goes
           // in first as it always does; once all questions have ended, the whole
           // set is read in together, before the import or as one replacement.
@@ -188,7 +195,7 @@ export function createImportWorkflow(options) {
         } else if (suggested) item.autoHeld = false;
         else if (item.autoHeld && (!pending || expired)) { item.autoHeld = false; item.autoSubmit = true; }
         const checkedColumns = item.checkedColumns?.filter(id => decisions.some(row => row.position === id && row.status === 'suggested'));
-        const unpublished = response.planned === false && !waitingForPlan;
+        const unpublished = !!asked && response.planned === false && !waitingForPlan;
         update(item, { checkedColumns, columnQuestions: questions, columnDecisions: decisions,
           columnsPending: unpublished ? 0 : pending, columnError: unpublished ? '字段进度尚未返回，请稍后从导入记录查看。' : '' });
         if (item.autoSubmit || watch.assessed) void drain();
@@ -714,6 +721,7 @@ export function createImportWorkflow(options) {
         mapping: item.preview?.feedback ? item.preview.mapping : item.mapping,
         ...(revision ? { ready_revision: revision } : {}),
         ...(choices ? { column_decisions: choices } : {}),
+        ...(item.directionValues ? { direction_values: item.directionValues } : {}),
         ...(referenceChanged ? { reference_policy: item.referencePolicy ? 'transaction-reference-v1' : null } : {}) };
       let value;
       try {
@@ -967,6 +975,13 @@ export function createImportWorkflow(options) {
         || value.case_id !== options.target.caseId || value.import_id !== item.importId) return;
       accept(item, value);
     },
+    replaced(id, job) {
+      const item = items.find(row => row.id === id);
+      if (!alive() || !item || item.phase !== 'done' || job.case_id !== options.target.caseId || job.stage !== 'done' || !job.result) return;
+      Object.assign(item, { importId: job.import_id, job, resume: null });
+      publish();
+      options.onImported?.();
+    },
     edit(id, change) {
       const item = items.find(row => row.id === id);
       if (!item || !alive() || active(item) || item.phase !== 'ready' || running && !item.autoSubmit) return;
@@ -974,10 +989,12 @@ export function createImportWorkflow(options) {
         item.mappingDrafts[item.mode] = item.mapping;
         if (item.mappingDrafts[change.mode]) change = { ...change, mapping: item.mappingDrafts[change.mode] };
       }
-      for (const key of ['mapping', 'mode', 'marked', 'selfAccounts', 'selfAccountsText', 'referencePolicy']) if (Object.hasOwn(change, key)) item[key] = change[key];
+      // What a value means belongs to the column that is the direction now.
+      if ((change.mapping ?? item.mapping).direction !== item.mapping.direction || change.mode) item.directionValues = undefined;
+      for (const key of ['mapping', 'mode', 'directionValues', 'marked', 'selfAccounts', 'selfAccountsText', 'referencePolicy']) if (Object.hasOwn(change, key)) item[key] = change[key];
       if (Object.hasOwn(change, 'selfAccountsText')) item.selfAccounts = change.selfAccountsText.split(/[,，;；\s]+/).filter(Boolean);
       else if (Object.hasOwn(change, 'selfAccounts')) item.selfAccountsText = change.selfAccounts.join(',');
-      if (Object.keys(change).some(key => ['mapping', 'mode', 'referencePolicy'].includes(key))) item.dirty = true;
+      if (Object.keys(change).some(key => ['mapping', 'mode', 'directionValues', 'referencePolicy'].includes(key))) item.dirty = true;
       item.autoHeld = item.autoSubmit = false;
       if (item.dirty) {
         columnWatches.delete(item);

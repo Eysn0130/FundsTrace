@@ -140,10 +140,11 @@ def _other_ledger_balances(case_id, rows):
 def _shared_wall_clock_source(case_id, account, currency):
     """(shared, read): a bare clock can order one ledger source, including all competing rows. Without one, the
     files may still write one clock, unless a heading of theirs speaks of a time zone, which nobody has read."""
-    books = db.q_raw("""with own_rows as (
-        select f.id from flows f
+    from ..source_ledger import settled_flows_sql
+    books = db.q_raw(f"""with own_rows as (
+        select f.id from {settled_flows_sql(case_id)} f
         left join resolved_endpoints e on e.case_id=f.case_id and e.flow_id=f.id and e.role='self'
-        where f.case_id=? and (f.currency=? or lower(trim(coalesce(f.currency,''))) in (select unnest(?::varchar[])))
+        where f.case_id=? and (f.currency=? or upper(trim(coalesce(f.currency,''))) not in (select unnest(?::varchar[])))
           and (f.self_account=? or e.entity_id=?)
     )
     select s.source_id,r.member_path,
@@ -154,7 +155,7 @@ def _shared_wall_clock_source(case_id, account, currency):
     join evidence_sources p on p.case_id=s.case_id and p.source_id=s.source_id and p.active
     where r.disposition in ('imported','duplicate')
     group by s.source_id,r.member_path""",
-        [case_id, currency, list(principal_ledger.UNKNOWN_CURRENCIES), account, account, case_id])
+        [case_id, currency, list(principal_ledger.KNOWN_CURRENCIES), account, account, case_id])
     members = {}
     for book in books:
         members.setdefault(book["source_id"], set()).add(book["member_path"])
@@ -197,7 +198,7 @@ def prepare(case_id, account, observations, *, strict_source_clock=False):
         start = start.replace(hour=0, minute=0, second=0, microsecond=0)
         end = end.replace(hour=23, minute=59, second=59, microsecond=999999)
     result["currency_gaps"] = principal_ledger.source_currency_gaps(case_id, account, ids, start=start, end=end)
-    if len(currencies) != 1 or next(iter(currencies)).strip().casefold() in principal_ledger.UNKNOWN_CURRENCIES:
+    if len(currencies) != 1 or principal_ledger.unknown_currency(next(iter(currencies))):
         return {**result, "reasons": ["currency_evidence_unknown"]}
     [currency] = currencies
     result.update(principal_ledger.read(case_id, account, currency, start, end))
@@ -355,7 +356,7 @@ def evidence(account, incoming, outgoing, interval, *, retain_scope=False, prove
     intake = [_positive_units(row["amount"]) for row in incoming]
     outtake = [_positive_units(row["amount"]) for row in outgoing]
     checks["currency_amount"] = (not unproved_selected and
-        currency.strip().casefold() not in principal_ledger.UNKNOWN_CURRENCIES and None not in intake + outtake)
+        not principal_ledger.unknown_currency(currency) and None not in intake + outtake)
     times = [transaction_time.clock(row) for row in selected]
     comparable = None not in times and len({transaction_time.basis(row) for row in selected}) == 1
     start, end = (min(times), max(times)) if comparable else (None, None)
@@ -442,7 +443,7 @@ def evidence(account, incoming, outgoing, interval, *, retain_scope=False, prove
         reasons.append("source_currency_unproved")
         competition += "，另有原件币种未明的记录"
     mixed_currency = (not unproved_selected and len(currencies) > 1
-                      and all(value.strip().casefold() not in principal_ledger.UNKNOWN_CURRENCIES for value in currencies))
+                      and all(not principal_ledger.unknown_currency(value) for value in currencies))
     if mixed_currency:
         amounts += "，所选币种不同，分别核对"
         reasons.append("mixed_currency")

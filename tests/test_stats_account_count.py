@@ -104,7 +104,7 @@ def test_account_sets_are_read_one_after_the_other_with_narrow_rows(database, ma
     assert 'effective_visible_flows' not in facts[0] and facts[1] == [cid]
     assert 'select case_id,id,amount,currency,balance,payer_account,payee_account' in ' '.join(facts[0].split())
     assert visible[0].count('effective_visible_flows') == 1 and 'ordinary_facts' not in visible[0]
-    assert visible[1] == [cid]
+    assert visible[1] == [cid] * 3
 
 
 @pytest.mark.parametrize('private', [False, True], ids=['shared-lock', 'private-snapshot'])

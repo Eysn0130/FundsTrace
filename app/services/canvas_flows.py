@@ -5,11 +5,12 @@ from the ledger, never by the model: `canvas_answer` puts the answer together fr
 """
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
+from datetime import time
 from decimal import Decimal, InvalidOperation
 import json
 import re
 
-from .. import counterparty
+from .. import counterparty, db as books
 from . import canvas_dates, canvas_pairs, canvas_sums, case_database as database, case_database_drill as drill
 
 OWN = "本方"
@@ -21,7 +22,10 @@ ORDERS = {"不列明细": None, "金额从大到小": "amount desc nulls last", 
           "时间从早到晚": '"time" nulls last', "时间从晚到早": '"time" desc nulls last'}
 # The own side's part in words that read one way only, whoever the question is put from.
 MONEY = {"本方付出，别人收了本方的钱": "payer", "本方收入，别人给了本方钱": "payee"}
+_MOST = {"金额从大到小": "金额最大", "金额从小到大": "金额最小", "时间从早到晚": "最早", "时间从晚到早": "最晚"}
 GROUP_ROWS, LIST_ROWS, ORIGINALS = 40, 20, 3
+EXPORT_ROWS = 20_000  # Of one file.
+MIDNIGHT = time()
 
 _TEXTS = {
     "payer": "付钱的人，姓名或账号。问某人给本方多少钱，填这个人",
@@ -156,6 +160,7 @@ class Facts:
     nowhere: str = ""  # What to do about a number that neither the documents nor the books have.
     late: bool = False  # The program's own reading ahead was cut short.
     papers: set = field(default_factory=set)  # Numbers of papers the question names.
+    orders: dict = field(default_factory=dict)  # {block: the order its records are listed in}
     ahead: set = field(default_factory=set)  # What the program read before the model's first look.
     repeats: int = 0
     pair: tuple = ()  # (payer, payee) where the question says outright who paid whom.
@@ -167,6 +172,7 @@ class Facts:
     first: str = ""  # The result that answers the question's own pair. It is shown before all others.
     # What was read for the last question of the same session that read anything.
     earlier: object = None
+    carry: object = None  # Reads a result for a file the Agent makes (case_database_review.for_canvas).
 
     def found(self):
         return [one for one in self.blocks if one not in self.documents and not one.startswith(NONE)]
@@ -199,6 +205,48 @@ def _text(value):
 
 def plain(text):
     return re.sub(r"(?<=\])(?=[(\[:])|(?<=!)(?=\[)", " ", text.replace("<", "＜").replace("`", "'"))
+
+
+# A place in an original, which the panel opens (static/app.js `FundsRecordLocate`). The model reads its words only.
+_LINK = re.compile(r"\[((?:\\.|[^\\\]])*)\]\(ftrow:\d+\)")
+
+
+def unlinked(text):
+    return _LINK.sub(lambda found: re.sub(r"\\(.)", r"\1", found[1]), text)
+
+
+def _linked(words, flow):
+    words = re.sub(r"([\\\[\]*_~])", r"\\\1", words)
+    return f"[{words}](ftrow:{flow})"
+
+
+def located(case_id, records):
+    """{(source, record): where it stands}, as whoever imported it knows it: the file's own name, the member of an
+    archive, the sheet, and the row. The case's own label for a file, and the names a lone table and a folder are kept
+    under, say nothing."""
+    if not records:
+        return {}
+    from . import imports
+    with database.committed(case_id):
+        database.give_way(case_id)
+        rows = books.q_raw("""select r.source_id,r.record_no,s.filename,r.member_path,r.source_row,
+                json_extract_string(r.details_json,'$.sheet') sheet,json_extract_string(r.details_json,'$.document_page') page,
+                json_extract_string(r.details_json,'$.document_line') line,
+                json_extract_string(session.result_json,'$.table_summary.member_names') names
+            from import_records r join import_sources s on s.case_id=r.case_id and s.source_id=r.source_id
+            left join import_sessions session on session.case_id=s.case_id and session.import_id=s.source_id
+            where r.case_id=? and r.source_id in (select unnest(?::varchar[])) and r.record_no in (select unnest(?::bigint[]))""",
+            [case_id, [source for source, _ in records], [record for _, record in records]])
+    found = {}
+    for row in rows:
+        path = re.sub(r"(?:^|/)worksheets/\d{4}$", "", row["member_path"] or "")
+        shown = json.loads(row["names"] or "{}")
+        shown = re.sub(r"(?:^|/)worksheets/\d{4}$", "", shown.get(row["member_path"], shown.get(path, path)))
+        parts = [*([row["filename"]] if row["filename"] != imports._DIRECTORY_ORIGINAL else []), *([shown] if path and path not in ("table.csv", row["filename"]) else []), None if row["page"] else row["sheet"]]
+        found[row["source_id"], row["record_no"]] = " · ".join(
+            database._cell(part, 120).replace("<", "＜").replace("`", "'") for part in parts if part) + (
+                f" 第 {row['page']} 页第 {row['line']} 笔" if row["page"] else f" 第 {row['source_row']} 行")
+    return found
 
 
 def _money(value):
@@ -288,7 +336,7 @@ def _asked_side(question):
 def _asked_order(question):
     """The order whose first record the question asks for, or None where it names none or several."""
     question = _SPAN.sub(" ", question)
-    if _REST.search(question) or re.search("大额|小额|金额[排前]|从大到小|从小到大|[之以]后|[之以]前", question):
+    if _REST.search(question) or re.search("大额|小额|金额[排前]|从大到小|从小到大|[之以]后|[之以]前|最近[^，,。]{0,6}(?:几|多少)[笔次]", question):
         return None
     found = [order for order, words in _FIRST.items() if re.search(words, question)]
     return found[0] if len(found) == 1 and re.search(
@@ -391,7 +439,8 @@ def _where(given):
         add("(upper(trim(trade_no))=upper(?)" + (" or flow_no=?)" if number.isdecimal() and len(number) < 16 else ")"),
             [number, *([int(number)] if number.isdecimal() and len(number) < 16 else [])], f"流水号：{number}")
     if "file" in given:
-        add("(contains(coalesce(file,''),?) or contains(coalesce(sheet,''),?))", [given["file"]] * 2, f"文件含“{given['file']}”")
+        add("(contains(coalesce(file,''),?) or contains(coalesce(sheet,''),?) or source_id in (select unnest(?::varchar[])))",
+            [given["file"], given["file"], given.get("sources", [])], f"文件含“{given['file']}”")
     if "when" in given:
         spans = given["when"]
         add("(" + " or ".join(['"time"::date between ?::date and ?::date'] * len(spans)) + ")",
@@ -436,6 +485,8 @@ class Flows:
     def __init__(self, facts, opened, canvas=None):
         self.facts, self.opened, self.canvas = facts, opened, canvas
         self.called = {}  # Each account asked for by name, and what it is called for that.
+        self.carried = None  # What `rows` read last.
+        self.export = None  # Set by `rows` while a file asks for the records of a result as well.
         self.others = set()  # What was told of others on a shared number, which leaves the asked person's sum as sure.
 
     def read(self, snap, target):
@@ -454,14 +505,16 @@ class Flows:
             raise database.QueryError("snapshot_closed", "案件已有新的变化，请重试。") from None
         self.facts.unfinished.discard(asked)
         # Outside the snapshot's lock: the retained original is reread and verified.
+        where = located(snap.case_id, [(place.source, place.record) for place in places])
         for place in places:
+            position = plain(where.get((place.source, place.record)) or f"{place.member} 第 {place.row} 行")
             try:
                 cells = json.loads(drill._original(snap, place, database.CHAR_LIMIT).text)
             except database.QueryError as error:
-                block += f"\n\n第 {place.row} 行原件：{error}"
+                block += f"\n\n{position}原件：{error}"
                 continue
             self.opened(cells["source_id"])
-            block += (f"\n\n原件 {_text(place.member)} 第 {place.row} 行原格："
+            block += (f"\n\n原件 {position}原格："
                       + "；".join(f"{_text(head)} = {_text(value)}" for _, head, value in cells["列号、原表头、原值"]))
         empty = block.startswith("**没有查到")
         self.facts.shown = self.facts.shown or self.paired
@@ -470,6 +523,8 @@ class Flows:
         if again := repeated(self.facts, block):
             return again
         self.facts.blocks.append(block)
+        if self.order:
+            self.facts.orders[block] = self.order
         self.facts.unshown = False
         database.record(snap.case_id, digest_text=database.digest(asked),
                         tables=("ledger_rows", "source_records", "pending_members"), rows=block.count("\n| "), outcome="ok")
@@ -478,13 +533,72 @@ class Flows:
                 + "要看原件原格，用同样条件加 original 再查一次，不要去找文件。"
                 + ("先看条件是否填错，填错就改条件再查。" + (
                     self._parties()) if empty else ""))
-        return block + note
+        return unlinked(block) + note
+
+    def rows(self, snap, target):
+        """A result as a file of the Agent takes it: the same conditions, objections and sums as `read`, and every record
+        behind them, each payment once. The program carries them into the file, so that the model copies no amount."""
+        given = _arguments(target)
+        if given.get("by") == RETURNED:
+            raise Refused("同额往返不能直接写入文件。请换成按对方、月份或不分组。")
+        target = {key: value for key, value in target.items() if key not in ("order", "limit", "original")}
+        self.export = {}
+        try:
+            told = self.read(snap, target)
+            if not self.export:
+                raise Refused(told.split("\n\n以上结果由程序")[0].replace("**", ""))
+            return self.export
+        finally:
+            self.export = None
+
+    def _exported(self, db, given, where, params, title, notes):
+        by = given.get("by", "不分组")
+        rows = db.execute(_BASE + f""", chosen as (select *, row_number() over (partition by coalesce(fact_key,'flow:'||flow_no)
+                order by flow_no) rn, list(struct_pack(source_id,record_no,sheet,src_row)) over (partition by coalesce(fact_key,'flow:'||flow_no)
+                order by flow_no rows between unbounded preceding and unbounded following) places from base where {where})
+            select flow_no,"time",payer_label,payer_account,payee_label,payee_account,currency,amount,summary,trade_no,places,
+                fact_key is null conflicted,pending from chosen where rn=1
+            order by "time" nulls last, flow_no limit ?""", [*params, EXPORT_ROWS + 1]).fetchall()
+        if len(rows) > EXPORT_ROWS:
+            raise Refused(f"符合条件的流水超过 {EXPORT_ROWS} 笔，一个文件放不下。请按时间、对方或金额缩小范围。")
+        midnight = [row[0] for row in rows if row[1] and row[1].time() == MIDNIGHT]
+        if midnight:
+            # A day without an hour is kept as its midnight. The file says the day only.
+            if self.snap.unread:
+                self.snap.clocks(midnight)
+            midnight = set(midnight) - {row[0] for row in db.execute("""select distinct flow_no from source_records
+                where flow_no in (select unnest(?::bigint[])) and time_precision in ('minute','second','fraction')""", [midnight]).fetchall()}
+        midnight = set(midnight)
+        grouped, sums = self._grouped(db, by, where, params), {}
+        alike, lines = _alike(grouped), []
+        for one in grouped:
+            sides = self._shown(one, alike, by) if one.kind else ("方向未定", "方向未定")
+            lines.append([*([one.label] if by in ("月份", "摘要") else []), *sides, one.currency or "未写", str(one.count),
+                          None if one.amount is None else format(one.amount, "f")])
+            count, amount = sums.get(one.currency or "未写", (0, Decimal(0)))
+            sums[one.currency or "未写"] = count + one.count, None if None in (amount, one.amount) else amount + one.amount
+        listed = {}
+        for row in rows:
+            count, amount = listed.get(row[6] or "未写", (0, Decimal(0)))
+            listed[row[6] or "未写"] = count + 1, None if None in (amount, row[7]) else amount + row[7]
+        if listed != sums:
+            notes = [*notes, "明细逐笔相加与分组合计不同，因为其中有冲突或待核的流水。合计按画布口径计。"]
+        if undecided := self._undecided(db, where, params, bool({"payer", "payee"} & given.keys()))[0]:
+            notes = [*notes, undecided]
+        self.export.update(title=title, head=[*([by] if by in ("月份", "摘要") else []), "付款方", "收款方", "币种", "笔数", "合计"], sums=lines,
+                           notes=[plain(re.sub(r"\*\*", "", unlinked(one))) for one in notes], midnight=midnight, rows=rows)
 
     def _block(self, db, given):
         facts = self.facts
         scope(db, facts)
         self.answers = self.paired = self.unsure = self.named_alone = False
+        self.order = None
         given = _settled(self._asked(db, given), facts.own, facts.parties)
+        if "file" in given:
+            # The books name a file by the case's own label, a person by the name it came under.
+            with database.committed(self.snap.case_id):
+                given["sources"] = [row["source_id"] for row in books.q_raw(
+                    "select source_id from import_sources where case_id=? and contains(lower(filename),lower(?))", [self.snap.case_id, given["file"]])]
         self._people(db, given)
         self._checked(db, given)
         if self.named_alone:
@@ -538,6 +652,8 @@ class Flows:
             return "\n\n".join([title, self._returned(db, where, params, word, {"when", "clock_from", "clock_to"} & given.keys(),
                 None if given.get("party", OWN) in OWN_WORDS else given["party"]), *notes]), []
         parts = [title, self._totals(db, given, where, params, notes)]
+        if self.export is not None:
+            self._exported(db, given, where, params, title.replace("**", ""), notes)
         # Only an unfiltered sum can be set against a contract's price, and only one nothing was left out of.
         named = [given[name] for name in ("payer", "payee", "party") if name in given]
         if not given.keys() - {"payer", "payee", "party", "by", "order", "limit", "original"} and not db.execute(
@@ -564,13 +680,17 @@ class Flows:
                 back = self._back(db, {**one_way, "payee" if ways == {"出"} else "payer": given["party"]}, alone=False)
         places = []
         order = ORDERS[given.get("order", "不列明细")]
+        if "order" not in given and given.get("by", "不分组") == "不分组":
+            order = ORDERS.get(_asked_order(facts.question))
         if order is None and found <= FEW and (who_asked or given.get("by", "不分组") == "不分组"):
             order, given["limit"] = ORDERS["时间从早到晚"], FEW
         if order is None and ("trade_no" in given or given.get("original")):
             order = ORDERS["金额从大到小"]
         if order:
-            listed, places = self._listed(db, order, given["limit"], where, params, given.get("original"))
+            first, listed, places = self._listed(db, order, given["limit"], where, params, given.get("original"))
+            parts[1:1] = first  # Asked which one it is, that one is named before all else.
             parts.append(listed)
+            self.order = order
         if back:
             # Asked for this very way, that there is none of it is the answer, and what went the other way comes after.
             side = next((name for name in ("payer", "payee") if name in given and _ours(given[name], facts.own, facts.parties)), None)
@@ -616,7 +736,7 @@ class Flows:
             return "没有查到 " + " 付给 ".join(sides) + " 的流水" + (f"（{'；'.join(kept)}）" if kept else "") + "。" + apart
         # A repayment is asked of the one side and stands on the other: so few are shown with their dates.
         return lead + "；".join(back) + "。" + self._undecided(db, sql, values)[0] + apart + (
-            "\n\n" + self._listed(db, ORDERS["时间从早到晚"], FEW, sql, values, None)[0] if few else "")
+            "\n\n" + self._listed(db, ORDERS["时间从早到晚"], FEW, sql, values, None)[1] if few else "")
 
     def _checked(self, db, given):
         """The conditions held to the person's own words, where these leave no doubt. Each objection is made once."""
@@ -1097,27 +1217,55 @@ class Flows:
     def _listed(self, db, order, limit, where, params, original):
         by_amount = order.startswith("amount")
         window = "partition by currency " if by_amount else ""
+        # Those that stand level with it, or the first of several would pass for the only one.
+        level = "partition by currency,amount" if by_amount else 'partition by "time"'
         rows = db.execute(_BASE + f""", chosen as (select *, row_number() over (partition by coalesce(fact_key,'flow:'||flow_no)
                 order by flow_no) rn from base where {where}),
-            placed as (select *, row_number() over ({window}order by {order}, flow_no) place, count(*) over ({window}) many
+            placed as (select *, row_number() over ({window}order by {order}, flow_no) place, count(*) over ({window}) many,
+                count(*) over ({level}) alike
                 from chosen where rn=1)
             select flow_no,"time",payer_label,payee_label,currency,amount,summary,trade_no,source_id,record_no,sheet,src_row,
-                fact_key is null conflicted,pending,place,many from placed where place<=?
+                fact_key is null conflicted,pending,place,many,alike from placed where place<=?
             order by {"currency nulls last," if by_amount else ""} place""", [*params, limit]).fetchall()
-        lines, places, many = [], [], {}
-        for flow, when, payer, payee, currency, amount, summary, trade, source, record, sheet, line, conflicted, pending, place, count in rows:
+        named = next(name for name, sql in ORDERS.items() if sql == order)
+        asked = _asked_order(self.facts.question) == named
+        unclear, dated = "", False
+        if asked and not by_amount and rows and rows[0][1]:
+            # A day without an hour is kept as its midnight, which says nothing of what came before it that day.
+            alike_day = f"""{_BASE}, chosen as (select *, row_number() over (partition by coalesce(fact_key,'flow:'||flow_no)
+                order by flow_no) rn from base where {where}) select flow_no,"time"::time=time '00:00:00' from chosen where rn=1 and "time"::date=?::date"""
+            day = str(rows[0][1])[:10]
+            flows = db.execute(alike_day, [*params, day]).fetchall()
+            if bare := [flow for flow, midnight in flows if midnight]:
+                self.snap.clocks(bare)
+                bare = len(bare) - db.execute("""select count(distinct flow_no) from source_records where flow_no in (select unnest(?::bigint[]))
+                    and time_precision in ('minute','second','fraction')""", [bare]).fetchone()[0]
+            dated = bool(bare) and len(flows) == 1
+            if bare and not dated:
+                unclear = f"**{_MOST[named]}的在 {day}**，当天有 {len(flows)} 笔，其中 {bare} 笔时刻不明，分不出先后。"
+        stands = located(self.snap.case_id, [(row[8], row[9]) for row in rows])
+        lines, places, many, first = [], [], {}, [unclear] if unclear else []
+        if asked:
+            column, words = ("amount", "金额") if by_amount else ('"time"', "时间")
+            if blank := db.execute(_BASE + f"select count(*) from base where {column} is null and ({where})", params).fetchone()[0]:
+                first.append(f"另有 {blank} 条流水没有登记{words}，没有参加比较。")
+        for flow, when, payer, payee, currency, amount, summary, trade, source, record, sheet, line, conflicted, pending, place, count, alike in rows:
             self.facts.listed.add(flow)
             many[currency if by_amount else ""] = count
             state = "、".join(word for word, on in (("冲突", conflicted), ("待核", pending)) if on)
+            position = _linked(stands.get((source, record)) or f"{_text(sheet)} 第 {line} 行", flow)
             lines.append([str(when) if when else "未写", _text(payer) if payer else "方向未定", _text(payee) if payee else "方向未定",
                           _text(currency), "未写" if amount is None else format(amount, ",f"),
-                          _text(summary) + (f"（{state}）" if state else ""), _text(trade), f"{_text(sheet)} 第 {line} 行"])
+                          _text(summary) + (f"（{state}）" if state else ""), _text(trade), position])
+            if asked and not unclear and place == 1 and (amount if by_amount else when) is not None:
+                one = f"{str(when)[:10] + '（时刻不明）' if dated else lines[-1][0]}，{lines[-1][1]} 付给 {lines[-1][2]} {lines[-1][3]} {lines[-1][4]}{f'（{state}）' if state else ''}，{position}。"
+                most = (f"{_text(currency)} " if by_amount else "") + _MOST[named]
+                first.insert(sum(line.startswith("**") for line in first), f"**{most}的一笔**：{one}" if alike == 1 else f"**{most}的有 {alike} 笔，{'金额' if by_amount else '时间'}相同**，其中一笔：{one}")
             if original and len(places) < ORIGINALS:
                 places.append(drill.Place(flow, source, record, sheet, line))
         table = _table(["时间", "付款方", "收款方", "币种", "金额", "摘要", "交易流水号", "原件位置"], lines)
         left = sum(many.values()) - len(rows)
-        named = next(name for name, sql in ORDERS.items() if sql == order)
-        return table + (f"\n\n以上按{'各币种' if by_amount else ''}{named}列出 {len(rows)} 笔，另有 {left} 笔未列。" if left else ""), places
+        return first, table + (f"\n\n以上按{'各币种' if by_amount else ''}{named}列出 {len(rows)} 笔，另有 {left} 笔未列。" if left else ""), places
 
     def _returned(self, db, where, params, word=None, timed=False, person=None):
         other = "另一笔不限摘要" + ("，但也在同一时间内" if timed else "")

@@ -10,7 +10,7 @@ from test_feedback_import_api import complete
 
 def _source():
     rows = [
-        transaction("SYN-WITNESS", "SYN-WITNESS", "1.00", **{"交易余额": "100.00"}),
+        transaction("SYN-WITNESS1", "SYN-WITNESS1", "1.00", **{"交易余额": "100.00"}),
         transaction("SYN-PROTECTED", "SYN-PROTECTED", "10.00", **{
             "交易时间": "2026-01-01 10:01:00", "交易余额": "90.00"}),
         transaction("SYN-PROTECTED", "SYN-PROTECTED", "-10.00", **{
@@ -52,23 +52,25 @@ def test_repeated_table_proofs_keep_public_totals_and_bound_json_join_work(clien
     database.x("delete from import_members where case_id=? and source_id=?", [cid, legacy_source])
     database.x("update import_sources set row_kind='csv_record',parser_version='funds-trace-table-v4' where source_id=?",
                [legacy_source])
-    for _ in range(3):
+    for turn in range(3):
         job = complete(client, cid, preview(client, cid, content, "synthetic.zip"))
         assert job["stage"] == "done" and job["result"]["ok"] == 0, job
         assert job["result"]["table_summary"]["cancelled"] == 4
-        assert job["result"]["table_summary"]["excluded_flows"] == 1
+        # The legacy source prints the payment SYN-PROTECTED took back: read beside the pair, it counts nowhere either.
+        assert job["result"]["table_summary"]["excluded_flows"] == (2 if turn else 1)
     stats = client.get(f"/api/v1/cases/{cid}/stats").json()
-    assert stats["flows"] == 21 and stats["amount_totals"] == [{"currency": "CNY", "amount": '48.00'}]
+    assert stats["flows"] == 20 and stats["amount_totals"] == [{"currency": "CNY", "amount": '38.00'}]
     from funds_assertions import unresolved_funds
-    assert stats["funds"] == unresolved_funds(21, ("CNY", "48.00"))
+    assert stats["funds"] == unresolved_funds(20, ("CNY", "38.00"))
     other_stats = client.get(f"/api/v1/cases/{other}/stats").json()
     assert other_stats["flows"] == 22
     assert other_stats["funds"] == unresolved_funds(22, ("CNY", "55.00"))
     public_rows = client.get(f"/api/v1/cases/{cid}/flows", params={"page_size": 100}).json()
-    assert public_rows["total"] == 24 and public_rows["funds"]["observation_count"] == 21
-    assert sorted(row["amount"] for row in public_rows["items"] if row["source_ledger"]) == ["-10.00", "-7.00", "7.00"]
+    assert public_rows["total"] == 24 and public_rows["funds"]["observation_count"] == 20
+    assert sorted(row["amount"] for row in public_rows["items"] if row["source_ledger"]) == [
+        "-10.00", "-7.00", "10.00", "7.00"]
     numbers = {row["trade_no"] for row in public_rows["items"] if not row["source_ledger"]}
-    assert "SYN-PROTECTED" in numbers and "SYN-EXCLUDED" not in numbers
+    assert "SYN-ACTIVE-3" in numbers and not {"SYN-PROTECTED", "SYN-EXCLUDED"} & numbers
     assert database.q_raw("select count(*) n,sum(amount) amount from flows where case_id=?", [cid]) == [
         {"n": 24, "amount": Decimal("38.00")}]
 

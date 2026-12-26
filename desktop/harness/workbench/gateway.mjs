@@ -41,6 +41,16 @@ function forward(incoming, port, pathname, credentials, upgrade = false) {
 }
 
 // onHostPhase (optional): each case Host's start phases, for the startup page.
+// What a page of the app may load, whatever an answer, a file or the wiki puts into it: the app itself and what the
+// page holds in memory. Previews (blob: and srcdoc documents) inherit it. frame-src stays open for the browser tab;
+// Main lets a frame of the app reach a site only there (classifyRequest in desktop/host-policy.cjs).
+export const contentPolicy = origin => {
+  const own = "'self' data: blob:";
+  return ["script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' data: blob:", "style-src 'unsafe-inline' "+own,
+    'img-src '+own, 'media-src '+own, 'font-src '+own, 'connect-src '+own+' '+origin.replace(/^http/,'ws'), "worker-src "+own,
+    'object-src '+own, "manifest-src 'self'", "form-action 'self'", "base-uri 'self'"].join('; ');
+};
+
 export async function createGateway({ backendOrigin, bootstrap, startHost, shell: system, uiRoot = defaultUiRoot, confirmVersion = async () => false, onHostPhase }) {
   const backend = new URL(backendOrigin);
   if (backend.hostname !== '127.0.0.1' || backend.protocol !== 'http:') throw Error('Expected a local sidecar');
@@ -228,7 +238,7 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
     if (target.startsWith(uiPrefix) && req.method === 'GET') {
       const asset = await uiAsset(target, uiRoot).catch(() => null);
       if (!asset) { res.writeHead(404).end(); return; }
-      res.writeHead(200,{'content-type':asset.type,'cache-control':'no-store','x-content-type-options':'nosniff'}).end(asset.bytes);
+      res.writeHead(200,{'content-type':asset.type,'cache-control':'no-store','x-content-type-options':'nosniff','content-security-policy':contentPolicy(origin),'x-dns-prefetch-control':'off'}).end(asset.bytes);
       return;
     }
     if (target.startsWith(prefix+'outputs/')) { await outputsRoute(req,res,view,target).catch(()=>{ if(!res.headersSent) res.writeHead(500); res.end(); }); return; }
@@ -260,22 +270,30 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
       if (binding) {
         headers['cache-control']='no-store';
         headers['referrer-policy']='no-referrer';
-        if (response.statusCode >= 300 && response.statusCode < 400 && headers.location) {
-          // The embedded client uses Main-owned peer admission without redirect login.
+        if (response.statusCode >= 300 && response.statusCode < 400 && headers.location && !headers.location.startsWith('?')) {
+          // The embedded client uses Main-owned peer admission without redirect login. A picture of the case is sent
+          // on to its current version, on the same path.
           response.destroy();res.writeHead(502).end();return;
         }
       }
+      headers['content-security-policy'] = [headers['content-security-policy'] ?? [], contentPolicy(origin)].flat();
+      headers['x-dns-prefetch-control'] = 'off';
       res.writeHead(response.statusCode,headers);
       response.on('error',()=>res.destroy());
       response.pipe(res);
     });
     next.on('error',()=>{if (!res.headersSent) res.writeHead(502); res.end();});
     res.on('close',()=>next.destroy());
-    if (binding?.host.canvas?.enabled && binding.canvas && req.method === 'POST' &&
-        req.headers['x-ft-canvas-generation'] === String(binding.canvas.generation) &&
-        ['api/session/prompt','api/session/updateQueue'].includes(target.slice(binding.path.length)) &&
-        Number(req.headers['content-length']) <= 1024 * 1024) {
-      await preparePrompt(req, res, binding, next);
+    // The page marks each prompt of its own conversation, with 0 while it has no canvas to lend.
+    const generation = req.headers['x-ft-canvas-generation'];
+    if (binding?.host.canvas?.enabled && generation !== undefined && req.method === 'POST' &&
+        ['api/session/prompt','api/session/updateQueue'].includes(target.slice(binding.path.length))) {
+      if (!(Number(req.headers['content-length']) <= 1024 * 1024)) {
+        next.destroy();
+        return res.writeHead(413).end();
+      }
+      const canvas = binding.canvas && generation === String(binding.canvas.generation) ? binding.canvas : null;
+      await preparePrompt(req, res, binding, canvas, next);
     } else req.pipe(next);
   });
   server.on('upgrade',(req,client,head)=>{

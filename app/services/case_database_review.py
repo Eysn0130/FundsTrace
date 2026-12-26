@@ -7,21 +7,38 @@ from fastapi import HTTPException
 
 from .. import analysis_snapshot, db
 from . import canvas_flows, canvas_library, canvas_pairs, case_database, case_database_drill as drill
-from .decisions import evidence
+from .decisions import evidence, shown_text
 
 SCHEMA_TOOL = "case_db_schema"
 QUERY_TOOL = "case_db_query"
 SUMMARY_TOOL = "case_db_summary"
 DRILL_TOOL = "case_db_drill"
+NAMES = frozenset({SCHEMA_TOOL, QUERY_TOOL, SUMMARY_TOOL, DRILL_TOOL})
+# Never offered to the model: the host asks it for the records a file of the Agent is to hold.
+EXPORT_TOOL = "case_db_export"
 # The tools as a review meets them: their columns, groups, limits and texts. Part of the reviewer's name
 # (decisions.review.REVIEW_VERSION), so a change of any of them is measured anew.
-VERSION = "case-tools-v2"
+# v3: the task lists the tables (`BRIEF`), so a query needs no schema call first; a result that is not listed
+# whole says how to ask for the next page.
+# v4: a result shows a remark, a name or a file's name as one marker (`_seen`).
+VERSION = "case-tools-v4"
 ROW_LIMIT = 50
 CHAR_LIMIT = 1500
 SQL_LIMIT = 2000
 # The schema lists every column with one sentence each: longer than a query's result.
 SCHEMA_LIMIT = 4000
 CANVAS_SCHEMA_LIMIT = 5000
+
+# What a review's task says of the case tables, so that the model can query at once: the tables and the columns
+# a question about one payment or one ledger needs, about a tenth of what `case_db_schema` returns. Every name
+# here is a column of `case_database.DESCRIPTIONS` (held by a test).
+BRIEF = """本案数据库的表（登记值，不是原格文字，只供定位）：
+ledger_rows 每笔生效流水一行：flow_no、source_id、record_no、file、sheet、src_row、time、amount、balance、currency、way（出、入）、own_account、own_name、peer_account、peer_name、payer_account、payee_account、summary、trade_no、fact_key（同键只计一次）。
+pairs_known 已认定的同笔：flow_no 并入 kept_flow_no，另有 kind、basis、decided_by。
+pending_members 待核组成员：flow_no、kind、group_key、side。
+accounts 本方账户：account、name、cards、records。
+source_records 每个登记位置一行：source_id、record_no、flow_no、disposition、reason_code。
+查询结果至多 50 行，篇幅不够时更少。没列完时结果末尾写明下一页的 LIMIT 和 OFFSET。摘要、户名、文件名这类文字在结果里记作〔有文字，未展示〕，仍可用来筛选。全部的列和说明在 case_db_schema，可以不查。"""
 
 _NO_ARGUMENTS = {"type": "object", "additionalProperties": False, "required": [], "properties": {}}
 _QUERY = {"type": "object", "additionalProperties": False, "required": ["sql"],
@@ -39,9 +56,16 @@ def _snapshot(case_id, facts=None):
     try:
         if facts is not None and facts.unread:
             raise case_database.SnapshotError("memory", facts.unread)  # Not tried again for the same question.
-        return case_database.snapshot(case_id)
+        while True:
+            try:
+                return case_database.snapshot(case_id)
+            except case_database.SnapshotError as error:
+                if error.code != "busy" or facts is not None:
+                    raise
+            with db._loans:  # Nobody waits for a review in the background: it goes on after the write.
+                pass
     except case_database.SnapshotError as error:
-        if facts is not None and error.code == "memory":
+        if facts is not None and error.code in ("memory", "busy"):
             # A question is told so. It is no reason to break off without a word.
             facts.unread = str(error)
             raise case_database.QueryError("memory", str(error)) from None
@@ -57,11 +81,54 @@ def _query(binding, target):
     return _query_result(_snapshot(_case(binding)), target)
 
 
-def _query_result(snap, target, *, bound=False, canvas=False):
+# The fixed words the case tables write themselves, and the currencies a statement names.
+_OWN_WORDS = shown_text.CURRENCY_WORDS | {"出", "入", "由账户资料补", "本人账户内划转", "同侧重复", "两侧账本同笔",
+                                          "两侧账本同组", "清算说明同笔", "120s"}
+
+
+# The columns registered as one written number each: an account, a card, a serial, a key of the case's own.
+_NUMBER_COLUMNS = frozenset({"flow_no", "kept_flow_no", "source_id", "record_no", "own_account", "own_card",
+                             "payer_account", "payee_account", "peer_account", "account", "trade_no", "fact_key",
+                             "group_key"})
+# The columns the program fills with its own lower-case codes. Under any other name such a word is text.
+_CODE_COLUMNS = frozenset({"disposition", "reason_code", "kind", "basis", "decided_by", "side", "time_precision",
+                           "event_status", "event_reason", "main_mark"})
+# The uses of the cells a drill reads back from an original (`case_database_drill._FIELDS`): an amount, its
+# unit, a time, a currency. Such a cell is shown where it is written like one (`shown_text.typed`).
+_FIGURE_FIELDS = drill._FIELDS
+
+
+def _seen(name, text, evidence=()):
+    """A text value of result column `name` as a background review is shown it: a number, a time, one of the
+    tables' own words or codes as it stands, and in a column registered as an account, a card or a serial
+    any single written number; every other text (a remark, a name, a file's name) as one marker, the same
+    whatever it says (`shown_text`). A filter may still test such a text; the result never shows it. A
+    column the question is about (`evidence`, the other party's name of a trace) is shown without a sentence
+    that talks about the review. The person's own questions on the canvas read the registered text."""
+    if name in evidence:
+        return shown_text.kept(text)[0]
+    if name == "cards":
+        return text if all(shown_text.token(card) for card in text.split("、")) else shown_text.MARK
+    if (name in _NUMBER_COLUMNS and shown_text.token(text) or name in _CODE_COLUMNS and shown_text.code(text)
+            or name in _FIGURE_FIELDS and shown_text.typed(text)):
+        return text
+    return shown_text.shown(text, words=_OWN_WORDS)
+
+
+def _engine(error):
+    """A refused or failed statement's one line for a background review: the program's own words as they
+    are, the engine's without what they quote of the data (`case_database.engine_words`)."""
+    engine = getattr(error, "engine", None)
+    return "查询未能执行：" + case_database.engine_words(engine) if engine else str(error)
+
+
+def _query_result(snap, target, *, bound=False, canvas=False, shown=None):
     try:
         result = case_database.query(snap, target["sql"], row_limit=case_database.ROW_LIMIT if canvas else ROW_LIMIT,
-                                     char_limit=case_database.CHAR_LIMIT if canvas else CHAR_LIMIT, leads_only=bound,
-                                     guard_totals=bool(canvas))
+                                     char_limit=(case_database.CHAR_LIMIT if canvas
+                                                 else CHAR_LIMIT - case_database.NEXT_PAGE_ROOM),
+                                     leads_only=bound, guard_totals=bool(canvas),
+                                     shown=shown if bound and not canvas else None)
     except case_database.QueryError as error:
         if error.code in ("snapshot_closed", "io"):
             raise evidence.Unavailable(error.code) from None
@@ -69,9 +136,12 @@ def _query_result(snap, target, *, bound=False, canvas=False):
             raise  # Answered to the model all the same, and told of to the person.
         # A refused or failed statement is answered, not a failed review: its one line (the check's reason, or
         # the engine's words about the statement) lets the model write another within its budget of calls.
-        text, cut = evidence.render(str(error), CHAR_LIMIT)
+        text, cut = evidence.render(_engine(error) if shown is not None and not canvas else str(error), CHAR_LIMIT)
         return evidence.Finding(text, {"refused": 1}, (), cut)
     numbers = {"rows": result.total, "listed": result.listed, "more": int(result.more)}
+    if not canvas:
+        # Said with the result itself: the note in the full schema is no longer read first.
+        result.text += case_database.next_page(result, ROW_LIMIT)
     if canvas:
         canvas.queried(snap, result.columns, result.rows)
         # No row, or the one row a count and a total give over none.
@@ -115,8 +185,9 @@ _CANVAS_GUIDE = """问合同、协议、笔录写了什么，用 case_library_se
 原件由循迹保管，不在工作目录，不要用命令或读文件去找。file 是材料名，sheet 是其中的文件或工作表，src_row 是原件第几行。"""
 
 
-def for_question(scope, active):
-    """The review may query the case, but reread cells only for the records of this question."""
+def for_question(scope, active, *, text_columns=()):
+    """The review may query the case, but reread cells only for the records of this question. `text_columns`
+    names the text columns the question is about (`_seen`); every other text is named, not shown."""
     _case(scope)
     ids = [scope[key] for key in ("anchor_id", "record_id") if key in scope]
     for key in ("member_ids", "record_ids"):
@@ -128,7 +199,8 @@ def for_question(scope, active):
     if any(type(value) not in (str, int) or not str(value).isascii() or not str(value).isdecimal() for value in ids):
         raise evidence.Unavailable("binding_invalid")
     permitted = set(map(str, ids))
-    return _bound(scope, active, lambda flow: str(flow) in permitted, canvas=None)
+    return _bound(scope, active, lambda flow: str(flow) in permitted, canvas=None,
+                  text_columns=frozenset(text_columns))
 
 
 @dataclass(frozen=True)
@@ -181,6 +253,17 @@ def for_canvas(scope, active, facts=None, opened=lambda source: None):
     flows = canvas_flows.Flows(canvas_flows.Facts() if facts is None else facts, opened, scope["canvas_id"])
     tools = _bound(scope, active, lambda flow: True, canvas=flows)
     summary = tools.pop(SUMMARY_TOOL)
+    export = tools.pop(EXPORT_TOOL)
+
+    def carry(conditions):
+        flows.carried = None
+        try:
+            refused = export.run(scope, conditions).text
+        except evidence.Unavailable as error:
+            raise investigate.ReviewToolFailure(error.args[0] if error.args else "unavailable") from None
+        return flows.carried, refused
+
+    flows.facts.carry = carry
     lent = official_review_wire.check_tools(
         investigate.as_review_tools(tools, {name: tool.target_schema for name, tool in tools.items()}, scope))
 
@@ -219,7 +302,7 @@ def for_canvas(scope, active, facts=None, opened=lambda source: None):
     return (*(lent[name] for name in (SUMMARY_TOOL, DRILL_TOOL)), library_tool, *(lent[name] for name in (QUERY_TOOL, SCHEMA_TOOL)))
 
 
-def _bound(scope, active, permitted, *, canvas):
+def _bound(scope, active, permitted, *, canvas, text_columns=frozenset()):
     expected = deepcopy(scope)
     case_id = _case(expected)
     revision = expected.get("analysis_revision")
@@ -227,8 +310,12 @@ def _bound(scope, active, permitted, *, canvas):
         raise evidence.Unavailable("binding_invalid")
     described = revoked = False
     limit = case_database.CHAR_LIMIT if canvas else CHAR_LIMIT
+
+    def seen(name, text):
+        return _seen(name, text, text_columns)
+
     pages = drill.Drill(permitted, case_database.ROW_LIMIT if canvas else ROW_LIMIT, limit, log=bool(canvas),
-                        by_number=bool(canvas))
+                        by_number=bool(canvas), shown=None if canvas else seen)
 
     def current(binding):
         nonlocal revoked
@@ -238,21 +325,20 @@ def _bound(scope, active, permitted, *, canvas):
             revoked = True
             raise evidence.Unavailable("stale")
         try:
-            analysis_snapshot.revision(case_id, revision)
+            with case_database.committed(case_id):
+                analysis_snapshot.revision(case_id, revision)
+                if canvas and expected["canvas_id"] and not db.q_raw(
+                        "select 1 from canvases where case_id=? and id=?", [case_id, expected["canvas_id"]]):
+                    raise HTTPException(409)
         except HTTPException:
             revoked = True
             raise evidence.Unavailable("stale") from None
-        if canvas and expected["canvas_id"] and not db.q_raw(
-                "select 1 from canvases where case_id=? and id=?", [case_id, expected["canvas_id"]]):
-            revoked = True
-            raise evidence.Unavailable("stale")
 
     def read(binding, target, name):
         nonlocal described, revoked
         current(binding)
-        # A follow-up question on the canvas has the tables in its own conversation already.
-        if name != SCHEMA_TOOL and not described and not canvas:
-            return evidence.Finding("请先用 case_db_schema 核对本案可查的表和列。", {"refused": 1}, (), False)
+        # A follow-up question on the canvas has the tables in its own conversation already, and a review has
+        # them in its task (`BRIEF`): neither is refused for not having read the schema first.
         try:
             snap = _snapshot(case_id, canvas.facts if canvas else None)
         except case_database.QueryError as error:
@@ -268,9 +354,12 @@ def _bound(scope, active, permitted, *, canvas):
                                             CANVAS_SCHEMA_LIMIT if canvas else SCHEMA_LIMIT)
                 result = evidence.Finding(text, {}, (), cut)
             elif name == QUERY_TOOL:
-                result = _query_result(snap, target, bound=True, canvas=canvas)
+                result = _query_result(snap, target, bound=True, canvas=canvas, shown=seen)
             elif canvas and name == SUMMARY_TOOL:
                 result = evidence.Finding(canvas.read(snap, target), {}, (), False)
+            elif canvas and name == EXPORT_TOOL:
+                canvas.carried = canvas.rows(snap, target)
+                result = evidence.Finding("", {}, (), False)
             else:
                 result = pages.read(snap, target)
                 if canvas:
@@ -281,17 +370,22 @@ def _bound(scope, active, permitted, *, canvas):
                         canvas.opened(place.source)
             if canvas:
                 canvas.facts.unfinished.discard(asked)
-        except evidence.Unavailable:
-            revoked = True
+        except evidence.Unavailable as error:
+            # A failure that may pass (the snapshot closed under the read, the temporary space) leaves the
+            # grant, so the gate's retry can read. Any other closes it for good: the question is no longer the
+            # one asked, or an original changed after it was located, and nothing more is read under it.
+            revoked = revoked or (error.args[0] if error.args else None) not in ("io", "snapshot_closed")
             raise
         except canvas_flows.Refused as error:
             result = evidence.Finding(str(error), {"refused": 1}, (), False)
         except (case_database.SnapshotError, case_database.QueryError) as error:
             if error.code in ("snapshot_closed", "io"):
                 raise evidence.Unavailable(error.code) from None
-            if canvas and name != SUMMARY_TOOL and error.code in ("memory", "timeout"):
+            if canvas and error.code == "busy":
+                canvas.facts.unread = str(error)
+            if canvas and name not in (SUMMARY_TOOL, EXPORT_TOOL) and error.code in ("memory", "timeout"):
                 canvas.facts.unfinished.add(asked)  # The summary keeps its own.
-            text, cut = evidence.render(str(error), limit)
+            text, cut = evidence.render(str(error) if canvas else _engine(error), limit)
             result = evidence.Finding(text, {"refused": 1}, (), cut)
         if canvas and not described and name == QUERY_TOOL and result.numbers.get("refused"):
             result = result._replace(text=result.text + "\n可先用 case_db_schema 核对本案的表和列。")
@@ -305,12 +399,14 @@ def _bound(scope, active, permitted, *, canvas):
         return result
 
     return {
+        **({EXPORT_TOOL: evidence.Tool(limit, lambda b, t: read(b, t, EXPORT_TOOL), "", _SUMMARY)} if canvas else {}),
         SCHEMA_TOOL: TOOLS[SCHEMA_TOOL]._replace(
             limit=CANVAS_SCHEMA_LIMIT if canvas else SCHEMA_LIMIT, run=lambda b, t: read(b, t, SCHEMA_TOOL),
-            **({"description": "只在要自己写 SQL 时用，列出表和列。查金额、笔数、来往、流水号和原件直接用 case_db_summary。"} if canvas else {})),
+            description=("只在要自己写 SQL 时用，列出表和列。查金额、笔数、来往、流水号和原件直接用 case_db_summary。" if canvas else
+                         "列出本案数据库全部的表、列和每列的说明。题面已列出常用的表和列，不够用时再查。")),
         QUERY_TOOL: evidence.Tool(limit, lambda b, t: read(b, t, QUERY_TOOL),
             "case_db_summary 的条件表达不了时，用只读 SELECT 查本案流水。先查表结构，查错可改，截断须按唯一键补页。" if canvas else
-            "先查本案表结构，再用只读 SELECT 找线索。查错可改，截断须按唯一键补页。需下钻的统计用 case_db_summary。",
+            "用只读 SELECT 在题面所列的表里找线索，至多返回 50 行。查错可改，没列完按结果末尾的写法取下一页。需下钻的统计用 case_db_summary。",
             _QUERY, texts=("sql",)),
         SUMMARY_TOOL: evidence.Tool(limit, lambda b, t: read(b, t, SUMMARY_TOOL),
             "按币种等汇总。sql 只写 SELECT flow_no FROM ledger_rows WHERE 条件，不分页。按 by 分组，返回可下钻的 G 编号。",

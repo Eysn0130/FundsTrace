@@ -169,14 +169,14 @@ def _load_special(client, case_id, kind, special, monkeypatch):
 
 
 @pytest.mark.parametrize("kind,variant,payments", [
-    ("direct", "different", 3), ("bank39", "different", 3), ("bank39", "one-matches", 3),
-    ("trial", "different", 3), ("trial", "one-matches", 3)])
+    ("direct", "different", 3), ("bank39", "different", 1), ("bank39", "one-matches", 1),
+    ("trial", "different", 1), ("trial", "one-matches", 1)])
 def test_a_special_table_beside_two_plain_payments_counts_alike_in_either_order(client, make_case, monkeypatch, kind,
                                                                                 variant, payments):
     """On 99d0198: v179 300 or 200, v181 and v95 100 or 200, by order. The special table's comparison of
     originals only proves its own rows copies of registered rows; otherwise numbers decide as for any table:
-    a different or possibly different one is a payment of its own, and the same number unproved is counted
-    and pending (ruling 2026-12-04 item 1; on 27b3468 it was held: 2 payments)."""
+    a different or possibly different one is a payment of its own. The rows of the workbooks share the transaction
+    number, the balance and the second and differ in a journal number alone: one payment (posting-identity-v14)."""
     if kind == "bank39":  # v181 is an earlier program's reading
         earlier_program(monkeypatch)
     counts = []
@@ -187,9 +187,6 @@ def test_a_special_table_beside_two_plain_payments_counts_alike_in_either_order(
         for step in steps if special_first else steps[::-1]:
             step()
         counts.append(_paid(client, case_id))
-    # One-matches: the special row and the plain row of its number are one unproved pair, one dot
-    # (review of 3beacb1, B1); different numbers carry none.
-    dots = [1] if variant == "one-matches" else []
     assert [count[:2] for count in counts] == [(payments, f"{payments}00.00")] * 2
     if variant == "one-matches":
-        assert [count[2] for count in counts] == [dots] * 2
+        assert [count[2] for count in counts] == [[]] * 2

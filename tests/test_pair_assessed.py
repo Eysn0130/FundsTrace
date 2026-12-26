@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from app import db, mirror_pairs
+from app import db, mirror_mutual, mirror_pairs
 from app.services.decisions import calibration, card_queue, evidence_pair, pair_assessed, pair_books, pair_group, queue, registry
 from test_cross_source_support import cold_reopen, register, withdraw
 from test_mirror_pending_groups import decide, name_pairs
@@ -18,8 +18,17 @@ C = "SYN-C-0003"
 
 
 @pytest.fixture(autouse=True)
-def model_path(monkeypatch):
+def ruled(monkeypatch):
+    """The model path alone: its simplest pairs are ones the mutual rule folds by itself (test_mirror_mutual.py).
+    Lists what that rule would have folded after the last import."""
+    real, found = mirror_mutual.folds, []
+
+    def folds(*args):
+        found[:] = real(*args)
+        return []
     monkeypatch.setattr(pair_group, "MODEL_PATH", True)
+    monkeypatch.setattr(mirror_mutual, "folds", folds)
+    return found
 
 
 def _books(client, make_case, paid=(), received=(), after=(), summary=("", ""), kind=("转账", "转账"),
@@ -186,7 +195,7 @@ def test_without_a_calibrated_unit_nothing_is_written(client, make_case, local, 
      "pair_rival_open"),
 ])
 def test_what_the_originals_leave_open_asks_no_model_and_keeps_its_own_reason(
-        client, make_case, local, monkeypatch, change, reason):
+        client, make_case, local, monkeypatch, ruled, change, reason):
     cid, anchor, _ = _books(client, make_case, **change)
     before = state(client, cid)
     assert before[2] == 1
@@ -194,6 +203,8 @@ def test_what_the_originals_leave_open_asks_no_model_and_keeps_its_own_reason(
     review(client, cid, anchor)
     assert _settled(client, cid, "pair")["reason"] == reason
     assert not runtime.seen and not _decisions(cid) and state(client, cid) == before
+    # Two rows of the payer's own file that name no account could be the payment and its return the rule must know of.
+    assert not ruled or "paid" not in change
 
 
 @pytest.mark.parametrize("wide,path", [
@@ -251,7 +262,7 @@ def test_one_row_that_two_of_the_other_ledger_point_to_is_neithers(client, make_
     # Its other end blank, or booked at or just after the row that closes the balances.
     (True, _other("2041-03-12 10:30:00", B, "借", 499, "SN-R011")), (True, row("2041-03-20 11:00:00", B, A, "借", 43, 499, "SN-R011")),
     (True, row("2041-03-20 11:00:20", B, A, "借", 43, 499, "SN-R011"))])
-def test_a_return_the_other_ledger_writes_opens_the_ledger_that_lacks_it(client, make_case, local, monkeypatch, wide, back):
+def test_a_return_the_other_ledger_writes_opens_the_ledger_that_lacks_it(client, make_case, local, monkeypatch, ruled, wide, back):
     """A payment and its return both missing leave the balances closed. The next row that proves them closed can
     stand long after the pair: whatever the other ledger books up to it must be there."""
     cid, anchor, _ = _books(client, make_case, wide=wide, after=[back])
@@ -259,7 +270,7 @@ def test_a_return_the_other_ledger_writes_opens_the_ledger_that_lacks_it(client,
     review(client, cid, anchor)
     near = back[0] < "2041-03-06"
     assert _settled(client, cid, "pair")["reason"] == ("pair_return_open" if near else "pair_ledger_open")
-    assert not _decisions(cid)
+    assert not _decisions(cid) and not ruled
 
 
 @pytest.mark.parametrize("stamp,currency,booked,outcome", [
@@ -268,7 +279,7 @@ def test_a_return_the_other_ledger_writes_opens_the_ledger_that_lacks_it(client,
     ("2041-03-20 11:00:00", "CNY", False, "pair_ledger_open"), ("2041-03-20 11:00:20", "CNY", False, "pair_ledger_open"),
     ("10:30:00", "CNY", True, None)])
 def test_what_a_third_ledger_pays_in_must_be_in_the_payer_s_own(
-        client, make_case, local, monkeypatch, stamp, currency, booked, outcome):
+        client, make_case, local, monkeypatch, ruled, stamp, currency, booked, outcome):
     """The payer's ledger lacks a payment and what a third account sent it: its balances still close."""
     cid = make_case("Synthetic third ledger")
     left = [row("2041-02-20 09:00:00", A, Z, "借", 1, 1000), row("10:00:00", A, B, "借", 43, 957, "SN-P008"),
@@ -283,6 +294,8 @@ def test_what_a_third_ledger_pays_in_must_be_in_the_payer_s_own(
     _runtime(local, monkeypatch)
     review(client, cid, int(ours["rows"][3]["flow_id"]))
     assert _settled(client, cid, "pair")["reason"] == outcome and bool(_decisions(cid)) is (outcome is None)
+    # The mutual rule leaves it as well, and folds the pair where the ledger has the row.
+    assert bool(ruled) is (outcome is None)
 
 
 @pytest.mark.parametrize("onward,reason", [
@@ -360,9 +373,22 @@ def test_an_unread_row_of_somebody_elses_ledger_is_no_rival(client, make_case, l
     cid, anchor, _ = _books(client, make_case)
     booked, lost = row("2041-03-02 08:00:00", C, Z, "借", 7, 100), row("10:00:02", C, Z, "借", 43, 57)
     booked[2] = lost[2] = holder
-    # A currency the import cannot read keeps the row out.
-    lost[1], lost[3], lost[8], lost[-1] = own, peer, "未知币", note
+    # A flag the import cannot read keeps the row out, as no balance tells its direction.
+    lost[1], lost[3], lost[5], lost[7], lost[-1] = own, peer, "未确定", "", note
     register(client, cid, book("third.csv", [booked, lost]))
+    _runtime(local, monkeypatch)
+    review(client, cid, anchor)
+    assert _settled(client, cid, "pair")["reason"] == reason and bool(_decisions(cid)) is (reason is None)
+
+
+@pytest.mark.parametrize("currency", ["CNY", "未知币"])
+@pytest.mark.parametrize("peer,reason", [(Z, None), (B, "pair_rival_open")])
+def test_a_counted_row_whose_currency_nobody_can_read_may_be_in_any(client, make_case, local, monkeypatch, currency, peer, reason):
+    cid, anchor, _ = _books(client, make_case)
+    booked, other = row("2041-03-02 08:00:00", C, Z, "借", 7, 100), row("10:00:02", C, peer, "借", 43, 57)
+    other[8] = currency
+    third = register(client, cid, book("third.csv", [booked, other]))
+    assert len(third["rows"]) == 2
     _runtime(local, monkeypatch)
     review(client, cid, anchor)
     assert _settled(client, cid, "pair")["reason"] == reason and bool(_decisions(cid)) is (reason is None)
@@ -376,7 +402,7 @@ def test_an_unread_row_of_somebody_elses_ledger_is_no_rival(client, make_case, l
     # A second transfer, back, after the first: the same order in both ledgers.
     ("10:01:12", "10:00:05", None),
 ])
-def test_two_payments_each_sent_back_at_once_are_no_pair(client, make_case, local, monkeypatch, theirs, received, reason):
+def test_two_payments_each_sent_back_at_once_are_no_pair(client, make_case, local, monkeypatch, ruled, theirs, received, reason):
     cid = make_case("Synthetic crossing")
     ours = register(client, cid, book("debit.csv", [
         row("2041-02-20 09:00:00", A, Z, "借", 1, 1000), row("10:00:00", A, B, "借", 43, 957, "SN-P008"),
@@ -390,6 +416,8 @@ def test_two_payments_each_sent_back_at_once_are_no_pair(client, make_case, loca
     _runtime(local, monkeypatch, path=pair_assessed.PAYER_PATH)
     review(client, cid, int(ours["rows"][3]["flow_id"]))
     assert _settled(client, cid, "pair")["reason"] == reason and bool(_decisions(cid)) is (reason is None)
+    # Nor does the mutual rule fold them, where the payee's balances prove a gap.
+    assert not ruled
 
 
 def test_a_receipt_that_may_be_its_own_payment_sent_back_is_left_open(client, make_case, local, monkeypatch):
@@ -727,3 +755,31 @@ def test_only_headings_that_name_no_posting_make_another_kind_of_table(heads, ot
 
     heading = {n: ("text", text) for n, text in enumerate(heads, 1)}
     assert unread_postings._another_kind(heading, table_import.IDENTITY_PROFILE) is other
+
+
+@pytest.mark.parametrize("ours,own", [(("本方账号", "本方户名"), ()), (("渠道", "摘要"), ()), (None, ("SYN-0002",))])
+def test_a_number_under_two_rows_of_headings_is_not_taken_for_the_rows_own(client, make_case, ours, own):
+    """对方信息 over 账号: the lower row alone reads as the row's own account, and it is the counterparty's. So it
+    is read only where a title stands above the headings (``ours`` None)."""
+    import io
+    from datetime import date
+    from decimal import Decimal
+
+    from openpyxl import Workbook
+
+    from app.services.decisions import unread_postings
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(["交易信息", None, None, None, None, "本方信息", None, "对方信息", None] if ours else ["合成流水"])
+    sheet.append(["交易时间", "借贷标志", "交易金额", "账户余额", "币种", *(ours or ("渠道", "摘要")), "账号", "户名"])
+    for cells in ("A1:E1", "F1:G1", "H1:I1") if ours else ():
+        sheet.merge_cells(cells)
+    sheet.append(["2041-03-02 10:00:00", "借", "43.00", "957.00", "CNY", "SYN-0001", "合成甲", "SYN-0002", "合成乙"])
+    sheet.append(["2041-03-03 10:00:00", "", "44.00", "", "CNY", "", "", "SYN-0002", "合成乙"])
+    stream = io.BytesIO()
+    workbook.save(stream)
+    cid = make_case("SYN two rows of headings")
+    register(client, cid, ("two.xlsx", stream.getvalue()))
+    [(read, line)] = unread_postings.open_rows(unread_postings.readings(cid), Decimal(44), date(2041, 3, 1), date(2041, 3, 6))
+    assert read == own and "SYN-0002" in line

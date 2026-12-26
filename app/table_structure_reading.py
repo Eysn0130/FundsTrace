@@ -1,4 +1,4 @@
-"""Ordinary statement structures read by rule (table-structure-reading-v13).
+"""Ordinary statement structures read by rule (table-structure-reading-v19).
 
 Maintainer rulings of 2026-12-04: what a statement states plainly is read by
 rule, without further interpretation; what a rule cannot decide is left for a
@@ -31,6 +31,18 @@ decision and is never shown as a pending layout.
   number, or a vertically merged number cell) whose cells complement each
   other into one transaction are read as that transaction; the other rows
   are recorded as its parts. Complete rows are never joined.
+- F92 (v15, 2026-12-24): a 币种 beside 原币金额 is the currency of 原币金额 and
+  not of 变动金额, 交易金额 or an income or expense column. Where the figures
+  differ the balance says which one moved; where it does not, 原币金额 and its
+  currency are taken and the row is asked (original_currency).
+- F93 (v15, 2026-12-24): common ways to write a transaction time or amount
+  (importer.NEAR_SYNONYMS: 业务日期时间, 账面数额, a pair 存入数额 / 取出数额 ...)
+  are read where nothing else in the row names that item. A table without a
+  heading row by every rule before, with a row that names an account and either
+  a time or an amount beside a column that may be the other in words no rule
+  knows (办理日期, 钱数), is shown with that column open: the user, the
+  questions or a closing balance chain decide it, and no row is counted on the
+  look of a column alone.
 - F90 (v13, 2026-12-24): a timed row whose text names a kind before its total
   word (转账合计, 7月份货款合计) may be a payer's remark. It is a total only
   where its amount is the sum of the counted rows and its balance has not
@@ -55,6 +67,22 @@ decision and is never shown as a pending layout.
   A two-row header whose upper cell names a party (对方信息, 本方信息, 付款方信息)
   gives the plain party labels below it (账号, 户名, 开户行) to that party: over
   a merge the merged columns, else the run of such labels from that cell on.
+- F91 (v15, 2026-12-24): what a bank's own system exports. 原币金额 beside a
+  currency column is the amount where no other heading speaks of money. The
+  currency code 001 is CNY, proved by an equal yuan amount of the row; a row
+  whose yuan amount differs, or an unproved one in a column that also writes
+  CNY another way, is asked about. A transaction status written I or A that
+  the source nowhere explains counts as a blank one. A flag column that writes
+  I and O alone means in and out; one of them alone, or beside other words, is
+  a code the balances decide, and balances against a flag I or O overrule it.
+- F86 (v15, 2026-12-24): a last record that lost only its blank tail is read
+  with those cells blank. With its time, amount, direction, currency and own
+  account in place it counts, and is asked about, also where its balance does
+  not go on or its status is lost; one that lost any of these, or whose cells
+  may stand under other headings than their own, is held alone. Role headings (客户帐号 ...) are read beside split amounts as beside
+  one. 对方交易账号 names the counterparty and 对方记账账号 only where it is
+  blank. A time written twice, to the minute and to the second, is the latter;
+  where they truly differ the row counts by it and is marked.
 - F81 (v9, 2026-12-23): the own number stated above the header is read whole:
   written in groups (spaces, tabs, hyphens, line breaks), beside the holder's
   name, or followed by a currency. A suffix (-1) stays part of the number as
@@ -89,8 +117,8 @@ import re
 import unicodedata
 
 
-VERSION = 13
-POLICY = "table-structure-reading-v13"
+VERSION = 19
+POLICY = "table-structure-reading-v19"
 SESSION_KEY = "_table_structure_reading"
 # The name under which a committed source records this reading (its receipt
 # and provenance), with POLICY as its version.
@@ -113,16 +141,33 @@ PLAN_FLAG = "_table_structure_read"
 # v13 reads a total that names the date or page it closes (F87) and fills an own
 # column left blank in every row from what is stated above it (F88). Each statement of a
 # sheet takes its own account (F89), and a total that names a kind is told by balance and sum (F90).
+# v14 counts a row whose currency nobody can read, that currency open as written, and names
+# a party by the card written whole beside its masked account; 摘要名称 and 文字摘要 are summaries.
+# v15 reads a last record whose blank tail was cut, role headings beside split
+# amounts, the counterparty's two accounts and a time written twice (F86);
+# 原币金额 as the only amount, 2020-01-02-03.04.05.123456, the domestic currency
+# code 001 cell by cell, the unexplained status I or A and the flags I and O (F91).
+# It gives a currency column beside 原币金额 to 原币金额 (F92) and looks once more for the
+# heading row of a table that writes its date or its amounts in other words (F93).
+# v16 reads the balance under headings that name it by themselves (importer.PLAIN_SYNONYMS:
+# 本次余额, 结存余额), where nothing else in the row names one.
+# v17 leaves a file whose rows none of its headings can place a table with its columns, also where a
+# direction column is plain to see, so that they can still be chosen.
+# v18 reads 原币类型 as the currency of 原币金额 where that is the only sum, and a chosen 原币 column whose table
+# states no currency, or leaves it blank, as yuan like any other sum.
+# v19 keeps a table without a transaction time open to a choice also where the column of days has a heading without any
+# word for a day (DONGZHANGSJ, TRF_TS). It books nothing by itself.
 # Decoding is unchanged.
 # Earlier versions a replay reads under their own number.
-_REPLAYED = (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)
+_REPLAYED = tuple(range(2, 19))
 # A version's place is its number: a gap made originals recorded under v12 be read as if by none, and what they
 # print again counted twice.
 POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-structure-reading-v3",
             "table-structure-reading-v4", "table-structure-reading-v5", "table-structure-reading-v6",
             "table-structure-reading-v7", "table-structure-reading-v8", "table-structure-reading-v9",
             "table-structure-reading-v10", "table-structure-reading-v11", "table-structure-reading-v12",
-            POLICY)
+            "table-structure-reading-v13", "table-structure-reading-v14", "table-structure-reading-v15", "table-structure-reading-v16",
+            "table-structure-reading-v17", "table-structure-reading-v18", POLICY)
 
 
 # Set on a plan whose original this reading decoded under a profile it then
@@ -198,14 +243,69 @@ def party_accounts():
     return _since(11)
 
 
+def cut_tails_and_twin_headings():
+    """F86."""
+    return _since(15)
+
+
+def open_currencies():
+    """Whether a row counts whose currency nobody can read: from v14 on, closed bank layouts included."""
+    return fixed_headings() and (not _ACTIVE.get() or _since(14))
+
+
+def exported_codes():
+    """F91."""
+    return _since(15)
+
+
+def original_currency():
+    """F92."""
+    return _since(15)
+
+
+def near_headings():
+    """F93."""
+    return _since(15)
+
+
+def plain_headings():
+    """Balances named by the heading itself (importer.PLAIN_SYNONYMS)."""
+    return _since(16)
+
+
+def mappable_when_unread():
+    """Whether a table with a direction column but no known own account stays a table whose columns can be chosen."""
+    return _since(17)
+
+
+def original_is_yuan_unless_stated():
+    """The user's rule: a currency the table states is followed, none stated or a blank one is yuan. 原币 states none."""
+    return _since(18)
+
+
+def days_under_any_heading():
+    """Whether a column that writes a day in every posting may be the missing time whatever word heads it."""
+    return not _ACTIVE.get() or _since(19)
+
+
 def fixed_headings():
     """F84 and F85 (user ruling of 2026-12-24), read from v12 on, closed bank layouts included."""
     return _FIXED.get()
 
 
+def dashed_stamps():
+    """Whether 2020-01-02-03.04.05.123456 is read (F91); a replay of an earlier version leaves it out."""
+    return not _ACTIVE.get() or _since(15)
+
+
 def fixes_headings(version):
     """Whether a parse asked for ``version`` (True for the current one) reads F84 and F85."""
-    return version is True or version == 12
+    return version is True or version in range(12, VERSION)
+
+
+def reads_exported_codes(version):
+    """Whether a session read by ``version`` (True for the current one) reads F91."""
+    return version is True or version in range(15, VERSION)
 
 
 def dated_totals():
@@ -227,18 +327,40 @@ def own_identity_headings():
     return _since(6)
 
 
+def summary_names():
+    return _since(14)
+
+
 SUMMARY_DESCRIPTION = "摘要描述"
+# Summary columns of a bank's coded export, read from v14 on beside its 交易摘要: a 冲正 may stand in any one of them.
+SUMMARY_NAMES = frozenset(("摘要名称", "文字摘要"))
+# The version from which each heading is read: a file imported before it left the cell unread.
+_DESCRIBED_SINCE = {SUMMARY_DESCRIPTION: 5, **dict.fromkeys(SUMMARY_NAMES, 14)}
 
 
 def description_column(entry):
     """A mapped description, including the column suffix on duplicate labels."""
     return (entry.get("field") == "summary"
-            and plain(entry["column"]).removesuffix(f"[列{entry['column_index']}]") == SUMMARY_DESCRIPTION)
+            and _description(entry) in _DESCRIBED_SINCE)
+
+
+def _description(entry):
+    return plain(entry["column"]).removesuffix(f"[列{entry['column_index']}]")
 
 
 def description_regions(plan):
-    return {(entry["member_path"], entry["header_row"]) for entry in plan.get("mapping_evidence", ())
-            if description_column(entry)}
+    """{region: the version from which all its description columns are read}."""
+    found = {}
+    for entry in plan.get("mapping_evidence", ()):
+        if description_column(entry):
+            region = entry["member_path"], entry["header_row"]
+            found[region] = max(found.get(region, 0), _DESCRIBED_SINCE[_description(entry)])
+    return found
+
+
+def left_unread(policy, since):
+    """Whether a source recorded under ``policy`` (None: before this reading) was read before version ``since``."""
+    return policy is None or policy in POLICIES[:since - 1]
 
 
 REPREVIEW = "table_structure_repreview"
@@ -247,6 +369,7 @@ AFFECTED = "_table_structure_affected"
 DETAIL_FIELD = "table_structure_basis"
 SYNONYM_BASIS = "reading_header_alias"
 PARTY_BASIS = "party_word_and_values"
+EITHER_WAY_BASIS = "either_way_heading_over_flags"
 QUERY_OWNER_BASIS = "query_condition_owner"
 NAMED_ACCOUNT_BASIS = "own_account_in_name"
 FOOTER_REASON = "footer_note"
@@ -256,6 +379,11 @@ TOTAL_REASON = "total_line"
 TOTAL_QUESTION_FIELD = "total_line_question"
 TOTAL_QUESTION_CODE = "total_mismatch_counted"
 TOTAL_QUESTION_COUNT = "_total_line_questions"
+# A counted row whose two time columns of one name differ beyond the seconds (F86).
+TIME_QUESTION_FIELD = "time_columns_question"
+# The last record of a file ends early: held where nothing shows which cells it
+# lost, counted with its doubts ("balance", "status") where only these are open (F86).
+TAIL_QUESTION_FIELD = "cut_tail_question"
 # A total its page's counted and listed rows both miss, beside rows read but
 # not counted: held, never counted (F75).
 TOTAL_PENDING_REASON = "total_line_pending"
@@ -296,7 +424,7 @@ def source_name():
 
 
 def active():
-    """False when off, True for current, or 2-12 on replay (including archive members)."""
+    """False when off, True for current, or 2-13 on replay (including archive members)."""
     return _ACTIVE.get()
 
 
@@ -620,6 +748,11 @@ def beside_own_numbers(rows, text):
             for cell in _stated_numbers(rows, text, kind)] if whole_own_number() else []
 
 
+def states_own_number(row, text):
+    """Whether a line states an own or query number by its label."""
+    return any(_stated_numbers([row], text, kind) for kind in ("account", "query"))
+
+
 def _without_fragments(cells):
     """The stated numbers without a remark that only shows part of the one whole number (尾号0018) or a year (2023版)."""
     whole = {_number_key(cell["value"]) for cell in cells if cell["whole"]}
@@ -719,6 +852,17 @@ def split_own_number(text):
             if cell["whole"] and (written := re.search(r"[\s\-]*".join(map(re.escape, key)), plain)):
                 return plain[:written.start()], key, plain[written.end():]
     return plain, "", ""
+
+
+def stated_own_numbers(rows, text):
+    """The own or query numbers some lines state whole, each by its key (number_key)."""
+    return frozenset(_number_key(cell["value"]) for kind in ("account", "query") for cell in _stated_numbers(rows, text, kind)
+                     if cell["whole"])
+
+
+def number_key(value):
+    """An account number without the blanks and hyphens it is written with."""
+    return _number_key(unicodedata.normalize("NFKC", value))
 
 
 def _number_key(value):
@@ -1206,3 +1350,22 @@ def running_total_cell(text):
     With a time such a row is a payment (X23); a later total may include it or leave it out (F75).
     """
     return bool(_RUNNING_TOTAL_CELL.fullmatch(_total_text(text)))
+
+
+# A side of a posting, named in a cell above the heading: that cell may be the upper level of the heading.
+_SIDE_WORD = re.compile(r"对方|对手|对端|本方|我方|本端|双方|第三方|关联|收方|付方|收款|付款|汇款|转入|转出|汇入|汇出|受益|商户|户主|单位")
+# The other side alone: a note may name the own side (本方账号：…) or a unit (单位：元), never this one.
+_OTHER_SIDE_WORD = re.compile("|".join(word for word in _SIDE_WORD.pattern.split("|")
+                                       if word not in ("本方", "我方", "本端", "单位")) + "|往来|他行")
+# A note listing column names (账号、户名) heads those columns.
+_LISTED_COLUMNS = re.compile(r"[:：].*(?:[账帐卡]号|[账帐]户|户名|姓名|名称)\s*(?:$|[、,，/和及])")
+_TITLE = re.compile(r"(?=\S*(?:交易|流水|收支|往来明细|对[账帐]|报表))\S*(?:明细|流水|清单|对[账帐]单|报表)(?:表|单)?(?:[(（].*[)）])?")
+_NOTE = re.compile(r"[^:：]+[:：]\s*\S.*|\S*说明")
+
+
+def title_or_note(text):
+    """Whether a cell above a heading can only be the table's title or a note. Any other words may be the
+    heading's upper level, which says whose the columns below it are, so they are never taken for a title."""
+    text = unicodedata.normalize("NFKC", text).strip()
+    return bool(_NOTE.fullmatch(text) and not _OTHER_SIDE_WORD.search(text) and not _LISTED_COLUMNS.search(text)
+                or _TITLE.fullmatch(text) and not _SIDE_WORD.search(text))

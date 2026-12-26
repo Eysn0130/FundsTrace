@@ -43,6 +43,7 @@ def _whole(cell):
     masked number or one cut to scientific notation is none that two cells share, though both are written alike."""
     return (f"({counterparty.sql_given(cell)} and regexp_matches({cell},'[0-9]')"
             f" and not regexp_matches({cell},'[*＊×●•…]|[xX]{{2,}}|\\.{{2,}}')"
+            f" and not regexp_full_match(regexp_replace({cell},'[\\s-]','','g'),'[0-9]+([xXyY]+[0-9]+|[yY]{{2,}})')"
             f" and not regexp_full_match(trim({cell}),'[0-9](\\.[0-9]+)?[eE]\\+?[0-9]+'))")
 
 
@@ -53,12 +54,14 @@ def _program():
 
 # What a finding is made from, per case, but for the text of import_records.details_json: a record's details are
 # written once with its key (source_ledger._index_facts). The keys an account goes by are read through the view.
-_INPUTS = (("cards", "flow_source_cards", "flow_id,own_account,own_card"),
+_INPUTS = (("bindings", "card_account_bindings", "card,account"),
+           ("conflicts", "card_account_conflicts", "card,accounts"),
+           ("cards", "flow_source_cards", "flow_id,own_account,own_card"),
            ("cells", "import_identity_cells", "source_id,record_no,side,account_value,card_value,joined_value"),
-           ("entities", "resolution_entities", "entity_id,account_number,bank"),
+           ("entities", "resolution_entities", "entity_id,kind,account_number,bank,details_json"),
            ("evidence", "evidence_sources", "source_id,active"),
            ("flows", "ledger_key_flows", """id,payer_account,payee_account,self_account,raw_payer_account,raw_payee_account,
-               raw_self_account,payer_name,payee_name,self_name,summary,channel,trade_time,amount,balance,currency"""),
+               raw_self_account,payer_name,payee_name,self_name,summary,channel,trade_time,amount,balance,currency,payer_bank,payee_bank"""),
            ("folds", "same_side_folds", "flow_id,kept_id"),
            ("links", "flow_sources", "source_id,source_row,flow_id"),
            ("mains", "effective_main_accounts", "account,name"),
@@ -148,6 +151,7 @@ def _find(connection, case_id=None):
         from ledger_key_flows f join _own_told s on s.case_id=f.case_id and s.flow_id=f.id
         where (coalesce(f.payer_account,'')<>'' or coalesce(f.payee_account,'')<>'')
           and (coalesce(f.payer_account,'')='' or coalesce(f.payee_account,'')='' or f.raw_self_account in (f.raw_payer_account,f.raw_payee_account))""" + where, scope)
+    _other_cards(connection, where, scope)
     # The records whose way the ends do not say, before their journals: a journal is a few KB a record, so only the
     # few are held (the right side of the join, which an import builds as written) and the case's own stream past.
     connection.execute("""create or replace temp table _own_open as
@@ -161,7 +165,8 @@ def _find(connection, case_id=None):
         _by_balance(connection)
     if connection.execute("select 1 from _own_moves limit 1").fetchone():
         # The names of each record, the way it is settled to have gone.
-        connection.execute("""create or replace temp table _own_settled as
+        far = "trim(coalesce(case m.direction when 'out' then f.payee_name when 'in' then f.payer_name end,''))"
+        connection.execute(f"""create or replace temp table _own_settled as
             with ways as (
                 select case_id,flow_id,case when count(distinct direction)=1 then min(direction) end direction
                 from _own_ways group by case_id,flow_id
@@ -179,8 +184,15 @@ def _find(connection, case_id=None):
                 from stated m left join judged j on j.case_id=m.case_id and j.flow_id=m.flow_id
             )
                 select m.case_id,m.flow_id,m.account,coalesce(m.direction,'unknown') direction,f.summary,f.channel,
-                    trim(coalesce(case m.direction when 'out' then f.payee_name when 'in' then f.payer_name end,'')) other_name
-                from flows f join settled m on m.case_id=f.case_id and m.flow_id=f.id""")
+                    -- An equal move of the account the other way at that moment of the day, whose cell bears the same name,
+                    -- and no third under its own number then, of this account or another.
+                    count(distinct coalesce(j.kept_id,m.flow_id)) over twin=2 and count(distinct m.direction) over twin=2
+                        and count(distinct m.account) over twin=1 and count(distinct {far}) over twin=1
+                        and f.trade_time::time<>time '00:00:00' twinned,
+                    {far} other_name
+                from flows f join settled m on m.case_id=f.case_id and m.flow_id=f.id
+                left join same_side_folds j on j.case_id=m.case_id and j.flow_id=m.flow_id
+                window twin as (partition by m.case_id,f.amount,f.currency,f.trade_time)""")
         # The names the case's records give each of these accounts: that there are any, and those a record above bears.
         connection.execute(f"""create or replace temp table _own_holders as
             select distinct n.case_id,n.said.account account,m.other_name as name from (
@@ -214,8 +226,10 @@ def _find(connection, case_id=None):
                     else count(distinct name) end=1
             ), named as (
                 -- Another party's name, or cash, a fee or interest, keeps the reading it has without a number.
-                select m.* exclude(held),m.direction='unknown' or {counterparty.sql_terminal_kind('m.summary', 'm.channel')}='other' and (
+                select m.* exclude(held,twinned),m.direction='unknown' or {counterparty.sql_terminal_kind('m.summary', 'm.channel')}='other' and (
                     not {counterparty.sql_given('m.other_name', name=True)} or m.held
+                    -- One out and one in at once under the account's own number, where nobody is known as its holder.
+                    or m.held is null and m.twinned
                     or m.held is null and regexp_matches(coalesce(m.channel,''),'{_INSIDE_TYPES}')) own
                 from (
                     -- One lookup by the name itself: an account may bear thousands of names, and have as many moves.
@@ -231,6 +245,93 @@ def _find(connection, case_id=None):
     for name in ("_own_before", "_own_ways", "_own_open", "_own_told", "_own_moves"):
         connection.execute("drop table " + name)
     return changed
+
+
+def _other_cards(connection, where, scope):
+    """Another card the account table (账户资料表) gives this account, one account of one bank, alone: the account's own.
+
+    So it is though the two ends are not read as one party, where the row names the holder every such table names. An
+    end already read as some other account (an answer, another bank's account of the number), a bank written on the
+    row that is not the registered one, an own name that is not the holder's, a card any other source or row gives to
+    someone else, a number not written whole or one with a ledger of its own stays as it is.
+    """
+    if not connection.execute("select 1 from resolution_entities f where f.kind='account' and f.bank<>''" + where + " limit 1", scope).fetchone():
+        return
+    connection.execute("""create or replace temp table _own_cards as
+        with registered as (
+            select case_id,card,min(entity_id) entity,min(number) number,min(bank) bank from (
+                select f.case_id,f.entity_id,f.account_number number,f.bank,unnest(json_extract_string(f.details_json,'$.reliable_cards[*]')) card
+                from resolution_entities f where f.kind='account' and f.bank<>'' and f.account_number<>''""" + where + """)
+            where regexp_full_match(regexp_replace(card,'[\\s-]','','g'),'[0-9]{8,}')  -- written whole: no mask, tail or exponent
+            group by case_id,card having count(distinct entity_id)=1
+        ), names as (
+            select distinct case_id,card,name from (
+                select case_id,trim(said->>'$.name') as name,unnest([regexp_replace(coalesce(said->>'$.card',''),'[^0-9A-Za-z]','','g'),
+                    regexp_replace(coalesce(said->>'$.account',''),'[^0-9A-Za-z]','','g')]) card
+                from (select f.case_id,json_extract_string(f.details_json,'$.resolution_evidence')::json said from import_records f
+                      join evidence_sources b on b.case_id=f.case_id and b.source_id=f.source_id and b.active
+                      where f.disposition='auxiliary' and contains(f.details_json,'"resolution_evidence"')""" + where + """)
+                where said->>'$.role'='account' and coalesce(trim(said->>'$.name'),'')<>'')
+        ), named as (
+            select case_id,card,min(name) as name from names group by case_id,card having count(*)=1
+        ) select c.*,n.name from registered c join named n on n.case_id=c.case_id and n.card=c.card
+          -- No table gives the account itself another holder.
+          where not exists(select 1 from names a where a.case_id=c.case_id and a.card=regexp_replace(c.number,'[^0-9A-Za-z]','','g')
+            and a.name<>n.name)""", scope * 2)
+    # The few cards stand on the right of each join, so what the case says of all its numbers is only passed over.
+    for said in ("""select f.case_id,unnest(list_prepend(f.account_number,json_extract_string(f.details_json,'$.cards[*]'))) card,f.account_number number
+                    from resolution_entities f where f.kind in ('account','subaccount')""",
+                 "select f.case_id,f.counter_card card,f.counter_account number from flow_counter_cards f where true",
+                 "select f.case_id,f.card,f.account number from card_account_bindings f where true",
+                 "select f.case_id,f.card,null number from card_account_conflicts f where true"):
+        connection.execute(f"""delete from _own_cards where (case_id,card) in (select c.case_id,c.card from ({said}{where}) x
+            join _own_cards c on c.case_id=x.case_id and c.card=regexp_replace(x.card,'[^0-9A-Za-z]','','g')
+              and (x.number is null or x.number<>c.number))""", scope)
+    if connection.execute("select 1 from _own_cards limit 1").fetchone():
+        # The rows that put such a card, with its holder's name, against their own number.
+        connection.execute("""create or replace temp table _own_ends as
+            select e.*,c.entity,c.number,c.bank from (
+                select case_id,id,own,own_key,way,if(way='out',payee,payer) other,if(way='out',payee_key,payer_key) other_key,
+                    trim(coalesce(if(way='out',payer_bank,payee_bank),'')) own_bank,trim(coalesce(if(way='out',payee_bank,payer_bank),'')) other_bank,
+                    trim(coalesce(if(way='out',payee_name,payer_name),'')) other_name,trim(coalesce(if(way='out',payer_name,payee_name),'')) own_label,
+                    trim(coalesce(self_name,'')) own_name
+                from (select f.case_id,f.id,f.raw_self_account own,f.self_account own_key,f.raw_payer_account payer,f.raw_payee_account payee,
+                        f.payer_account payer_key,f.payee_account payee_key,f.payer_bank,f.payee_bank,f.payer_name,f.payee_name,f.self_name,
+                        if(f.raw_self_account=f.raw_payer_account,'out','in') way
+                      from ledger_key_flows f where f.raw_payer_account<>f.raw_payee_account
+                        and f.raw_self_account in (f.raw_payer_account,f.raw_payee_account)""" + where + """)
+            ) e join _own_cards c on c.case_id=e.case_id and c.card=e.other and c.name=e.other_name""", scope)
+        # What speaks against a card: an account that keeps its number, or another name a row gives it.
+        connection.execute("""create or replace temp table _own_heard as
+            select distinct f.case_id,f.said.number number,f.said.kind kind from (
+                select f.case_id,unnest([{'kind':'key','number':f.self_account,'name':''},
+                    {'kind':'kept','number':regexp_replace(f.raw_self_account,'[^0-9A-Za-z]','','g'),'name':''},
+                    {'kind':'named','number':regexp_replace(f.raw_payer_account,'[^0-9A-Za-z]','','g'),'name':trim(coalesce(f.payer_name,''))},
+                    {'kind':'named','number':regexp_replace(f.raw_payee_account,'[^0-9A-Za-z]','','g'),'name':trim(coalesce(f.payee_name,''))}]) said
+                from ledger_key_flows f where true""" + where + """) f
+            join (select case_id,other number,other_name as name from _own_ends union select case_id,other_key,null from _own_ends) e
+              on e.case_id=f.case_id and e.number=f.said.number
+            where f.said.kind='key' or f.said.kind='kept' and e.name is not null or f.said.name<>'' and f.said.name<>e.name""", scope)
+        connection.execute("""insert into _own_moves
+            select e.case_id,e.id,e.entity,e.way from _own_ends e
+                left join _own_cards o on o.case_id=e.case_id and o.card=e.own
+                left join (select case_id,entity_id,account_number number,coalesce(bank,'') bank from resolution_entities) own
+                  on own.case_id=e.case_id and own.entity_id=e.own_key
+                left join (select case_id,entity_id,kind,account_number number from resolution_entities) far
+                  on far.case_id=e.case_id and far.entity_id=e.other_key
+            where e.own_name in ('',e.other_name) and e.own_label in ('',e.other_name)
+              and (e.own_bank='' or contains(e.own_bank,e.bank) or contains(e.bank,e.own_bank))
+              and (e.other_bank='' or contains(e.other_bank,e.bank) or contains(e.bank,e.other_bank))
+              and (e.other_key in (e.other,e.entity) or far.kind='identifier' and far.number=e.other)
+              and (e.own_key=e.entity or (e.own=e.number or o.entity=e.entity)
+                and (e.own_key in (e.own,e.number) or own.bank='' and own.number in (e.own,e.number))
+                and (select count(*) from resolution_entities a where a.case_id=e.case_id and a.account_number=e.number and a.kind='account' and a.bank<>'')=1)
+              and not exists(select 1 from _own_heard x where x.case_id=e.case_id and x.number=e.other)
+              and not exists(select 1 from _own_heard x where x.case_id=e.case_id and x.number=e.other_key and x.kind='key')
+              and not exists(select 1 from _own_moves m where m.case_id=e.case_id and m.flow_id=e.id)""")
+        for name in ("_own_ends", "_own_heard"):
+            connection.execute("drop table " + name)
+    connection.execute("drop table _own_cards")
 
 
 def unstated(case_id, flow_ids=None):

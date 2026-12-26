@@ -5,6 +5,7 @@ import json
 
 import pytest
 
+from app import table_structure_reading
 from app.services import desktop_model_trial
 from test_api_v1 import poll
 
@@ -23,7 +24,9 @@ def sample(balance_heading):
 
 
 @pytest.mark.parametrize(("heading", "expected_factor", "expected_balance"),
-                         [("联机余额", "1", None), ("交易余额(分)", "0.01", "0.40")])
+                         [  # Amounts in 分 beside a balance of no written unit that no step proves: the balance stays empty,
+                            # and the confirmation says so too (rulings of 2026-12-24).
+                             ("联机余额", "", None), ("交易余额(分)", "0.01", "0.40")])
 def test_balance_role_binds_original_column_and_preserves_formal_confirmation(
         client, database, make_case, monkeypatch, heading, expected_factor, expected_balance):
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
@@ -140,7 +143,7 @@ def test_available_balance_role_survives_confirmation_without_mapping_it(
     assert not source_balance_notes(client, job) and client.get(src + "/file").content == raw
 
 
-def test_current_balance_cites_unpadded_tail_row_without_expanding_admission(client, make_case, monkeypatch):
+def test_current_balance_cites_unpadded_tail_row_without_expanding_admission(client, make_case, monkeypatch, earlier_tails):
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
     case = make_case()
     base = f"/api/v1/cases/{case}"
@@ -282,11 +285,17 @@ def test_balance_placeholders_do_not_witness_source_proof_even_after_old_cached_
     assert not source_balance_notes(client, job) and client.get(source + "/file").content == raw
 
 
+@pytest.fixture
+def earlier_tails(monkeypatch):
+    """The profile of a cut last record is what sessions read before table-structure-reading-v15 hold (F86)."""
+    monkeypatch.setattr(table_structure_reading, "cut_tails_and_twin_headings", lambda: False)
+
+
 @pytest.mark.parametrize(("heading", "role"), [
     ("余额", "own_reported_balance"), ("当前余额", "own_reported_balance"), ("可用余额", "available_balance"),
 ])
 def test_ambiguous_last_numeric_cell_never_certifies_a_balance_even_from_an_old_receipt(
-        client, database, make_case, monkeypatch, heading, role):
+        client, database, make_case, monkeypatch, heading, role, earlier_tails):
     from app.services import import_ready_evidence
 
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
@@ -338,7 +347,7 @@ def test_ambiguous_last_numeric_cell_never_certifies_a_balance_even_from_an_old_
 
 
 def test_generic_intake_note_does_not_cite_a_short_row_when_the_full_balance_is_blank(
-        client, make_case, monkeypatch):
+        client, make_case, monkeypatch, earlier_tails):
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
     case = make_case()
     raw = ("交易时间\t本方账号\t对方账号\t借贷标志\t交易金额\t当前余额\t交易流水号\t原交易键\n"
@@ -377,3 +386,31 @@ def test_partial_balance_corroboration_needs_an_independent_anchor_and_an_exact_
     scope = {"member_path": "table.csv", "header_rows": [1]}
     [role] = balances._source_roles_from_grid(scope, header, grid, table_import.CSV_TAIL_COMPLETE_ROWS_PROFILE, "B")
     assert role["source_rows"] == [2, 3] and role["financial_admission"] is False
+
+
+_CUT = "交易时间\t本方账号\t对方账号\t借贷标志\t交易金额\t{}\t原交易键\n2026-03-07 11:00:00\t0010001\t0010002\t借\t10\t90\t\n" \
+       "2026-03-07 12:00:00\t0010001\t0010002\t贷\t110\t005"
+_WHOLE = ("本方账号\t交易时间\t借贷标志\t交易金额\t当前余额\t对方账号\t币种\t交易流水号\t原交易键\n"
+          "000010\t2041-04-03 08:00:00\t借\t3.80\t8.00\t000015\tCNY\tCB-1\t\n"
+          "000010\t2041-04-03 08:00:01\t贷\t2.10\t10.10\t000016\tCNY\tCB-2\t\n"
+          "000010\t2041-04-03 08:00:02\t贷\t0.50\t10.60\t000017\tCNY\tCB-3\n")
+
+
+@pytest.mark.parametrize("raw,amounts,held", [
+    (_WHOLE, ["0.50", "2.10", "3.80"], {}), (_CUT.format("余额"), ["10.00"], {3: "row_width"}), (_CUT.format("可用余额"), ["10.00"], {3: "row_width"})],
+    ids=["whole", "own", "available"])
+def test_today_a_last_record_counts_when_whole_and_asks_when_its_last_figure_may_be_cut(
+        client, database, make_case, monkeypatch, raw, amounts, held):
+    """F86: a record short of one blank tail cell counts; one that stops within its money waits alone, with a question."""
+    monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
+    case = make_case()
+    base = f"/api/v1/cases/{case}"
+    ready = client.post(base + "/imports/preview", files={"file": ("SYN.csv", raw.encode())}).raise_for_status().json()
+    job = f"{base}/imports/{ready['import_id']}"
+    client.post(job + "/commit", json={"mode": ready["mode"], "mapping": ready["mapping"]}).raise_for_status()
+    assert poll(client, case, ready["import_id"])["result"]["ok"] == len(amounts)
+    records = client.get(job + "/records").raise_for_status().json()["items"]
+    assert {row["source_row"]: row["reason_code"] for row in records if row["flow_id"] is None} == held
+    assert database.q_raw("""select source_row from import_records where case_id=? and contains(details_json,'"cut_tail_question"')""",
+                          [case]) == [{"source_row": number} for number in held]
+    assert sorted(flow["amount"] for flow in client.get(base + "/flows").raise_for_status().json()["items"]) == amounts

@@ -29,6 +29,7 @@ from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from decimal import Decimal
+from itertools import groupby
 
 from . import ledger_sequences as sequences
 from . import table_amount_sign as signs
@@ -57,8 +58,8 @@ def copies(facts):
     """{(path, row): the first row printed alike} of the rows of a table that prints a run of them again.
 
     One posting printed twice reads the same in every cell of the original ("cells") and stands in a run of rows
-    printed again in the same order, over more than one moment. Two rows alike within one moment are no copies: a
-    payment that failed, came back and was tried again on one date reads so too."""
+    printed again in the same order, over more than one moment. Two rows alike within one moment are no copies by that:
+    a payment that failed, came back and was tried again on one date reads so too. Their balances tell (_printed_apart)."""
     tables = defaultdict(list)
     for fact in facts:
         if fact.get("cells"):
@@ -85,7 +86,79 @@ def copies(facts):
         for index in sorted(firsts):
             first = rows[firsts[index]]["row"]
             found[path, rows[index]["row"]] = found.get((path, first), first)
+    return _printed_apart(tables, found)
+
+
+def _printed_apart(tables, found):
+    """``found`` and the rows a ledger prints again without a run of them, however far apart: each cell the same, its
+    balance too.
+
+    The page of one ledger is read moment by moment. A row that stands in two places with another moment between is
+    printed twice. Within one moment a payment, its return and the payment again read so too: there it is a copy only
+    where the balances from the moment before to the one after close without it and not with it, or cannot close with
+    it at all; where they close either way, in a ledger a third of which is printed again."""
+    for path, facts in tables.items():
+        if not any(fact.get("balance") is not None for fact in facts):
+            continue
+        ledgers = defaultdict(list)
+        for fact in facts:
+            if fact.get("time"):
+                ledgers[table_ledger(fact)].append(fact)
+        for ledger in ledgers.values():
+            alike = Counter(fact["cells"] for fact in ledger if fact.get("balance") is not None)
+            if len(alike) == alike.total():
+                continue
+            days = {fact["time"][:10] for fact in ledger if fact.get("midnight")}
+            groups = [list(rows) for _, rows in groupby(
+                ledger, key=lambda fact: fact["time"][:10] if fact["time"][:10] in days else fact["time"])]
+            firsts, waiting = {}, []
+            for at, rows in enumerate(groups):
+                once, again, seen = [], [], set()
+                for fact in rows:
+                    (again if alike[fact["cells"]] > 1 and fact["cells"] in seen else once).append(fact)
+                    seen.add(fact["cells"])
+                if again:
+                    closed = _closes_once(rows, once, groups[at - 1] if at else [], groups[at + 1] if at + 1 < len(groups) else [])
+                    if closed is None:
+                        waiting.append((rows, again))
+                    if not closed:
+                        once, again = rows, []
+                _name(path, once, again, firsts, found)
+            # Where the balances close either way the ledger tells: whether it prints much of itself again.
+            if waiting and sum((path, fact["row"]) in found for fact in ledger) * 3 > len(ledger):
+                for rows, again in waiting:
+                    apart = {fact["row"] for fact in again}
+                    _name(path, [fact for fact in rows if fact["row"] not in apart], again, firsts, found)
     return found
+
+
+def _name(path, once, again, firsts, found):
+    """Name the first print of every row of one moment: the nth alike in it is the nth alike of the first moment that
+    prints it (``firsts``)."""
+    nth, apart = Counter(), {fact["row"] for fact in again}
+    for fact in (*once, *again):
+        if fact.get("balance") is None:
+            continue
+        cells = fact["cells"]
+        key = cells, 0 if fact["row"] in apart else nth[cells]
+        nth[cells] += 1
+        first = firsts.setdefault(key, found.get((path, fact["row"]), fact["row"]))
+        if first != fact["row"]:
+            found[path, fact["row"]] = found.get((path, first), first)
+
+
+def _closes_once(rows, once, before, after):
+    """Whether the rows of a moment are printed again within it: True, False, or None where the balances close either
+    way. ``once``: without the copies."""
+    def closes(rows, down):
+        rows = rows if down else rows[::-1]
+        return all(None not in (one.get("balance"), two.get("balance"), two.get("amount"))
+                   and abs(Decimal(two["balance"]) - Decimal(one["balance"])) == abs(Decimal(two["amount"]))
+                   for one, two in zip(rows, rows[1:]))
+    if any(closes([*before[-1:], *once, *after[:1]], down) for down in (True, False)):
+        # Where the rows close as printed too, the balances here do not tell.
+        return True if not any(closes([*before[-1:], *rows, *after[:1]], down) for down in (True, False)) else None
+    return not any(closes(rows, down) for down in (True, False)) and any(closes(once, down) for down in (True, False))
 
 
 def spread(values, folded):
@@ -239,14 +312,55 @@ class _Book:
             candidates = proved
         return None, {}
 
-    def _row(self, fact, turned):
-        # A status nobody can read (00, N on every row) leaves the row to its flag where a balance is printed beside it.
-        if fact["amount"] is None or (fact["balance"] is None if fact.get("doubt") == "status" else fact.get("doubt")) or fact["status"] == "other" and Decimal(fact["amount"]):
+    def unsaid(self, ways):
+        """{row: "in" or "out"} of the rows ``ways`` ({row: how it moved, "either" or None}) leaves open, by the balances of a
+        ledger they bear out from end to end: the row joins the one before it and the one after it and is read one
+        way, and nothing is missing beside it."""
+        if not self._held():
+            return {}
+        ledger = sequences.rebuild([self._row(fact, (), ways) for fact in self.rows])
+        if len(ledger.gaps) > len(self.rows) * BROKEN:
+            return {}
+        return {fact["row"]: "in" if move > 0 else "out" for fact in self.rows if ways.get(fact["row"], "") is None
+                and (move := ledger.proofs[fact["row"]].move) and ledger.span(*_span(fact)).state == sequences.CLOSED}
+
+    def across(self, ways):
+        """{row: "in" or "out"} of the rows without a balance that ``ways`` leaves open: the balances before and after
+        it leave just its amount open, and no other such row stands between them."""
+        if not self._held():
+            return {}
+        ledger, found = sequences.rebuild([self._row(fact, (), ways) for fact in self.rows]), {}
+        bare = [fact for fact in self.rows if not self._balanced(fact)]
+        for gap in ledger.gaps:
+            if gap.left is None or gap.right is None or not gap.difference:
+                continue
+            low, high = ledger.stretches[gap.left].end, ledger.stretches[gap.right].start
+            between = [fact for fact in bare if _span(fact)[1] >= low and _span(fact)[0] <= high]
+            if (len(between) == 1 and ways.get(between[0]["row"], "") is None and between[0]["amount"] is not None
+                    and abs(gap.difference) == Decimal(between[0]["amount"])):
+                found[between[0]["row"]] = "in" if gap.difference > 0 else "out"
+        return found
+
+    def _held(self):
+        """Whether the rows that write how they moved say that the balance is money held. A debt joins from end to
+        end too, every row of it the other way."""
+        borne = Counter()
+        for fact in self.rows:
+            if (fact["flag"] or fact["column"]) and not fact.get("reversal") and self._balanced(fact):
+                for move in self._row(fact, ()).moves[:1]:
+                    borne[self._left(fact, move) - self._left(fact, -move)] += 1
+        return borne[1] > borne[-1]
+
+    def _row(self, fact, turned, ways=None):
+        # A status nobody can read (00, N on every row) leaves the row to its flag where a balance is printed beside it;
+        # I and A, which say nothing, leave every row to it.
+        if fact["amount"] is None or (fact["balance"] is None if fact.get("doubt") == "status" else fact.get("doubt") not in {None, "unexplained"}) or fact["status"] == "other" and Decimal(fact["amount"]):
             moves = ()
         else:
-            # Rows an earlier step paired moved the balance too, one there and one back, and so did a reversal
-            # whose original is not found, which may write either way.
-            way = (None if fact["row"] in self.paired or fact.get("reversal") else signs._turned(fact["flag"]) if fact["row"] in turned
+            # A reversal moved the balance too, whether its original is found or not, and may write either way.
+            # What it took back moved as it is written.
+            way = (ways[fact["row"]] if ways and fact["row"] in ways else
+                   None if fact.get("reversal") else signs._turned(fact["flag"]) if fact["row"] in turned
                    else signs._read(fact, self.majorities) if fact["flag"] or fact["column"] else fact["direction"])
             amount = Decimal(fact["amount"])
             moves = (amount,) if way == "in" else (-amount,) if way == "out" else (amount, -amount)
@@ -306,11 +420,8 @@ class _Numbers:
                     fact["path"], fact["number"], fact["time"][:10]]} == {paid["row"], back["row"]})
 
 
-def find(facts, majorities, *, paired=(), fixed=(), unlocated=(), folded=()):
-    """{(path, row): "in" or "out"} of the rows of a table whose money moved against their flag. ``facts``: its rows
-    as ``decide`` reads them, without those of ``folded`` (copies); ``paired``: the rows of a reversal; ``fixed``:
-    rows that are left as they are written."""
-    found, ledgers, loose = {}, defaultdict(list), defaultdict(list)
+def _books(facts, majorities, paired=(), fixed=(), unlocated=(), folded=()):
+    ledgers, loose = defaultdict(list), defaultdict(list)
     numbers = _Numbers(facts, unlocated, folded)
     for fact in facts:
         if fact["own"] and fact["currency"]:
@@ -319,5 +430,29 @@ def find(facts, majorities, *, paired=(), fixed=(), unlocated=(), folded=()):
             loose[fact["path"]].append(fact)
     for rows in ledgers.values():
         if len({bool(fact.get("utc")) for fact in rows if fact["time"]}) == 1:
-            found.update(_Book(rows, majorities, numbers, loose[rows[0]["path"]], paired, fixed).settle())
+            yield _Book(rows, majorities, numbers, loose[rows[0]["path"]], paired, fixed)
+
+
+def find(facts, majorities, *, paired=(), fixed=(), unlocated=(), folded=()):
+    """{(path, row): "in" or "out"} of the rows of a table whose money moved against their flag. ``facts``: its rows
+    as ``decide`` reads them, without those of ``folded`` (copies); ``paired``: the rows of a reversal; ``fixed``:
+    rows that are left as they are written."""
+    found = {}
+    for book in _books(facts, majorities, paired, fixed, unlocated, folded):
+        found.update(book.settle())
+    return found
+
+
+def unsaid(facts, majorities, ways, unlocated=(), doubted=()):
+    """{(path, row): "in" or "out"} of the rows that write no direction and that ``ways`` leaves open (None), where
+    the rebuilt ledger has only one. ``ways`` {(path, row): how the row moved, "either" where that waits} needs only
+    name rows whose own cells do not say it. A row of the file whose account or time is not known may stand anywhere in it. ``doubted``: the
+    open rows without a balance that the balances around them may decide too."""
+    found, torn = {}, {path for path, _ in unlocated}
+    for book in _books(facts, majorities) if None in ways.values() else ():
+        mine = {fact["row"]: ways[book.path, fact["row"]] for fact in book.rows if (book.path, fact["row"]) in ways}
+        if None in mine.values() and not book.loose and book.path not in torn:
+            found.update({(book.path, row): way for row, way in book.unsaid(mine).items()})
+            found.update({(book.path, row): way for row, way in book.across(mine).items() if (book.path, row) in doubted}
+                         if doubted else {})
     return found

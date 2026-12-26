@@ -1,11 +1,12 @@
 """Questions that set the books against the case's own documents. Synthetic."""
 from contextlib import nullcontext
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from app.services import canvas_answer, canvas_library
-from app.services.knowledge import library, lookup
+from app.services.knowledge import library, lookup, materials
 from tests.test_canvas_flows import OWN, ask  # noqa: F401  the synthetic books
 
 HEAD = "甲方（买方）：合成甲\n乙方（卖方）：合成丙物流\n合同编号：QH-HT-21。"
@@ -16,7 +17,7 @@ ASKED = "合成甲一共转给合成丙物流多少钱？和合同 QH-HT-21 约�
 @pytest.fixture
 def filed(monkeypatch):
     """The published edition's documents, as the reader hands them over."""
-    grant = SimpleNamespace(root="root", head="edition")
+    grant = SimpleNamespace(root=Path("root"), head="edition")
 
     def put(*documents, scans=False):
         view = {"documents": [{"id": str(n), "name": f"资料{n}.docx", "scans": {"0": "x"} if scans else {}, "chunks": [
@@ -24,6 +25,7 @@ def filed(monkeypatch):
             for n, chunks in enumerate(documents, 1)], "pages": []}
         monkeypatch.setattr(lookup, "bind", lambda case: grant)
         monkeypatch.setattr(library, "snapshot", lambda root, head: view)
+        monkeypatch.setattr(materials, "lost", lambda folder, documents: set())
         monkeypatch.setattr(lookup, "search", lambda case, query, limit, binding: [
             {"document": doc["id"], "text": chunk["content"]} for doc in view["documents"] for chunk in doc["chunks"]
             if any(word in chunk["content"] for word in query.split())][:limit])
@@ -108,7 +110,7 @@ def test_a_narrowed_sum_is_not_compared(ask, filed):  # noqa: F811
 def test_a_document_cannot_put_a_picture_or_link_on_the_page(ask, filed):  # noqa: F811
     filed([HEAD, "价款见 ![图](http://example.invalid/x) 与 <img src=x>。\n![a]\n[a]: http://example.invalid/y"])
     said = _asked(ask)[0].answer("")
-    assert "](" not in said and "<img" not in said and "![" not in said and "]:" not in said
+    assert "](" not in said.replace("](ftrow:", "") and "<img" not in said and "![" not in said and "]:" not in said
 
 
 def test_words_without_a_number_and_what_is_not_there(ask, filed):  # noqa: F811
@@ -141,7 +143,7 @@ def test_a_base_that_is_missing_or_unreadable_is_said(ask, monkeypatch):  # noqa
 
     def damaged(root, head):
         raise ValueError
-    monkeypatch.setattr(lookup, "bind", lambda case: SimpleNamespace(root="root", head="edition"))
+    monkeypatch.setattr(lookup, "bind", lambda case: SimpleNamespace(root=Path("root"), head="edition"))
     monkeypatch.setattr(library, "snapshot", damaged)
     assert "现在读不了" in _asked(ask)[1]
     assert "现在读不了" in text and "| 付款方 | 收款方 |" in asked.answer("")
@@ -209,3 +211,50 @@ def test_the_number_of_a_payment_is_no_contract(ask, filed, monkeypatch, questio
     assert canvas_answer.again(asked.facts, "[[R1]]") is None
     asked.tools["library_search"].run({"query": "SYN-0009"})
     assert "没有找到写有" not in asked.answer("") and "这次没有查" not in asked.answer("")
+
+
+@pytest.mark.parametrize("aside", ["hidden", "remark"])
+def test_a_price_in_a_comment_or_hidden_text_leaves_the_comparison_open(ask, filed, aside):  # noqa: F811
+    paid = _paid(ask)
+    filed([HEAD, f"本合同价款为人民币 {paid:,.2f} 元。"])
+    document = library.snapshot("root", "edition")["documents"][0]
+    document["locations"] = [{"where": "正文 · 第 1 段", "text": f"本合同价款为人民币 {paid:,.2f} 元。"},
+                             {"where": "批注 1 · 第 1 段", "text": "请核对日期", "aside": aside}]
+    assert "**两数相等**" in _asked(ask)[0].answer("")
+    document["locations"][1]["text"] = "合同价款另为人民币 60,000.00 元。"
+    said = _asked(ask)[0].answer("")
+    assert "相等" not in said and "批注或隐藏的内容里可能另有价款" in said
+
+
+def test_a_price_whose_figure_is_in_a_hidden_column_leaves_the_comparison_open(ask, filed):  # noqa: F811
+    row = "A2　合同总价 | B2　人民币 50,000.00 元"
+    filed([HEAD, row])
+    assert "50,000.00" in _asked(ask)[0].answer("")
+    at = row.index("人民币")
+    library.snapshot("root", "edition")["documents"][0]["locations"] = [
+        {"where": "表1 · 第 2 行（隐藏列 B）", "text": row, "veiled": [[at, len(row)]]}]
+    assert "批注或隐藏的内容里可能另有价款" in _asked(ask)[0].answer("")
+
+
+@pytest.mark.parametrize("lost", [("2",), ("1", "2")])
+def test_a_damaged_original_is_neither_absent_nor_left_out_of_the_price(ask, filed, monkeypatch, lost):  # noqa: F811
+    paid = _paid(ask)
+    price = f"本合同价款为人民币 {paid:,.2f} 元。"
+    filed([HEAD, price], [HEAD, "合同价款为人民币 900.00 元。"])
+    monkeypatch.setattr(materials, "lost", lambda folder, documents: {*lost})
+    monkeypatch.setattr(lookup, "search", lambda case, query, limit, binding: [
+        {"document": "2", "text": "", "unavailable": True}])
+    asked, text = _asked(ask)
+    said = asked.answer("")
+    known = canvas_library.documents("7")
+    ahead = SimpleNamespace(question=ASKED, own=["合成甲"], used=False, blocks=[], documents=[], agreed=None, absent=set())
+    canvas_library.ahead("7", known, ahead, ["QH-HT-21"], [], [], ["合成丙物流"])
+    for shown in (text, said, ahead.blocks[0]):
+        assert "资料2.docx》" in shown and "已损坏或缺失" in shown
+        assert "900.00" not in shown and "两数" not in shown
+        assert "本案知识库里没有" not in shown and "没有找到写有" not in shown
+    assert not ahead.absent and not asked.facts.absent
+    assert (price in text) is (lost == ("2",))
+    # Words that only the readable part was searched for.
+    said = _asked(ask, "合同里的担保人是谁？", "担保人")[1]
+    assert "读得到的资料里没有查到" in said and "已损坏或缺失" in said

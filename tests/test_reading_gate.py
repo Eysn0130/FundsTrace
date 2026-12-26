@@ -145,11 +145,12 @@ def test_a_session_under_a_retired_cell_reading_is_previewed_again(client, versi
         assert client.get(f"/api/v1/cases/{cid}/flows").json()["total"] == 0
 
 
-@pytest.mark.parametrize(("text", "detail"), [
-    (f"{_HEAD},币种\n{_ROW},abc,CNH\n", "invalid_currency"),
-    (f"{_HEAD},余额\n{_ROW},100.00,100.00元\n", "invalid_balance"),
+@pytest.mark.parametrize(("text", "detail", "code"), [
+    # Several readings decide what a currency nobody can read does to its row: each is named.
+    (f"{_HEAD},币种\n{_ROW},abc,CNH\n", "invalid_currency", "reading_repreview"),
+    (f"{_HEAD},余额\n{_ROW},100.00,100.00元\n", "invalid_balance", "cell_reading_repreview"),
 ], ids=["currency", "balance"])
-def test_a_reading_that_changes_only_the_issues_a_record_shows_is_refused(client, text, detail):
+def test_a_reading_that_changes_only_the_issues_a_record_shows_is_refused(client, text, detail, code):
     """Review of 26da7f0 (low 1): the comparison saw each record's
     disposition and reason only, so a reading that only removed one of the
     issues the record shows (CNH beside an invalid amount; a balance written
@@ -158,7 +159,7 @@ def test_a_reading_that_changes_only_the_issues_a_record_shows_is_refused(client
     view = _preview(client, cid, text)
     _saved_readings(view, {"table_structure": table_structure_reading.VERSION})
     job = _commit(client, cid, view)
-    assert (job["stage"], job["error_code"]) == ("error", "cell_reading_repreview"), job
+    assert (job["stage"], job["error_code"]) == ("error", code), job
 
 
 def test_a_session_the_current_cell_reading_cannot_parse_is_previewed_again(client, monkeypatch):

@@ -8,7 +8,7 @@ import json
 from . import db, source_ledger
 from .money import money_decimal
 
-POLICY = "independent-native31-single-posting-v3"
+POLICY = "independent-native31-single-posting-v4"
 PROOF_FIELD = "current_bank_single_posting_proof"
 PENDING_FIELD = "current_bank_single_posting_pending"
 
@@ -162,7 +162,7 @@ def _eligible_single(row):
     e = row["evidence"]
     return (row["authority"] and e and row["effective"] and e["kind"] == "financial"
             and row["disposition"] in {"imported", "duplicate"} and row["trade_no_basis"] == "source_transaction_id"
-            and e["row"]["trade_no"] == row["reference"] and e["source_currency"] in {"CNY", "USD", "EUR"}
+            and e["row"]["trade_no"] == row["reference"] and source_ledger.currency_of(e) in {"CNY", "USD", "EUR"}
             and row["bank"] and _identifier(e["row"]["self_account"]))
 
 
@@ -185,7 +185,7 @@ def _cross_index(case_id, books, current_rows, wanted):
     # Older registered/legacy observations may predate source-ledger snapshots.
     from .table_cancellation_links import active_support_sql
     rows = db.q_raw(f"""select f.payer_account,f.payee_account,f.self_account,f.currency,f.amount,
-        f.trade_time,f.trade_time_utc from flows f where f.case_id=? and f.amount>0
+        f.trade_time,f.trade_time_utc from {source_ledger.settled_flows_sql(case_id, every=True)} f where f.case_id=? and f.amount>0
         and f.self_account in (f.payer_account,f.payee_account)
         and f.id not in (select unnest(?::bigint[])) and
           (not exists(select 1 from flow_sources fs where fs.case_id=f.case_id and fs.flow_id=f.id)
@@ -208,7 +208,7 @@ def project(case_id, candidates, books, unlocated, effective, current_rows, memb
         if row["effective"] and (fid in excluded_ids or membership.get("status") == "confirmed"
                                   or membership.get("pending_group")):
             blocked.add(row["reference"])
-    wanted = {}
+    wanted, asked = {}, set()
     for row in candidates:
         if row["reference"] in reused or row["reference"] in blocked or not _eligible_single(row):
             continue
@@ -217,8 +217,12 @@ def project(case_id, candidates, books, unlocated, effective, current_rows, memb
         if key is not None:
             owner = 1 if _identifier(e["row"]["self_account"]) == key[0] else 2
             wanted[key] = wanted.get(key, 0) | owner
+            asked.add(int(row["flow_id"]))
+    # The other book may be named by a card, or this one by its card there: asked of the accounts the case reads them as.
+    from . import mirror_cards
+    opposed = mirror_cards.opposed(case_id, asked)
     cross = _cross_index(case_id, books, current_rows, wanted)
-    del wanted, blocked
+    del wanted, blocked, asked
     prepared = _prepare(books, unlocated)
     conflicts = set()
     with db.raw_rows("""select flow_id from resolved_endpoints
@@ -251,7 +255,7 @@ def project(case_id, candidates, books, unlocated, effective, current_rows, memb
                     continue
                 basis, stamp = _clock(source)
                 competing = bool(cross.get(key, 0) & (2 if _identifier(source["self_account"]) == key[0] else 1))
-                if competing:
+                if competing or not opposed.isdisjoint(map(int, flow_ids)):
                     reason = "single_posting_cross_book_candidate"
                     break
                 candidate_id = str(row["flow_id"])
@@ -303,7 +307,7 @@ def project(case_id, candidates, books, unlocated, effective, current_rows, memb
                 proof = {"policy": POLICY, "source_id": row["source_id"], "member_path": row["member_path"],
                     "member_sha256": row["member_sha256"], "source_rows": [row["source_row"]],
                     "source_primary_reference": reference, "own_account": source["self_account"], "own_card": e["own_card"],
-                    "currency": e["source_currency"], "amount": format(key[3], ".2f"),
+                    "currency": source_ledger.currency_of(e), "amount": format(key[3], ".2f"),
                     "source_time": source["trade_time"], "source_time_utc": source["trade_time_utc"],
                     "balance_change": {"before": before, "after": source["balance"], "difference": format(delta, ".2f"),
                         "previous_source_row": prior["source_row"], "basis": "unique_preceding_source_time"},

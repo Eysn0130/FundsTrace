@@ -12,7 +12,7 @@ import {mountQueries, inject} from '../workbench/canvas-plugin.mjs';
 const resolve = createRequire(process.env.FT_HARNESS_STAGE+'/package.json').resolve;
 const sdk = name => import(pathToFileURL(resolve('@deepseek-ai/'+name)).href);
 const {Context} = await sdk('cordis');
-const {LlmAdapter} = await sdk('dsh-llm');
+const {LlmAdapter,LlmError} = await sdk('dsh-llm');
 const {createScope} = await sdk('dsh-scope');
 const {createMcpToolDefinition} = await sdk('dsh-mcp-client');
 // Exercise the pinned publication's command implementation with synthetic stores.
@@ -25,10 +25,11 @@ for (const name of ['llm','session-projection','session-store','session-data-per
   const mod = await sdk('dsh-'+name);
   await ctx.plugin(mod.default ?? mod, name==='agent-loop'?{agents:[]}:name==='compaction-basic'?{auto:false}:undefined);
 }
-const commands = new SessionCommandController({agents:ctx.agents,
+const commands = new SessionCommandController({agents:ctx.agents,sessionProjections:ctx.sessionProjections,
   attachments:{admitPromptContent: async content=>content},
   fileUploads:{resolve(){},retirePrompt(){},bindPrompt:()=>({commit(){},[Symbol.dispose](){}})}},
   {resolveAgent:async id=>({agent:ctx.agents.get(id)})},process.cwd());
+await commands.initialize();
 const channel = new EventEmitter(), child = new EventEmitter();
 for (const [from,to] of [[child,channel],[channel,child]]) {
   from.connected=true;
@@ -43,7 +44,7 @@ const marker='SYNTHETIC-ONLY-41999', prefix='mcp__fundstrace__case_';
 const management='mcp__fundstrace__open_other_tools';
 let preface='';
 const observed=[], issues=[], grants=new Map(), requests=[];
-let rejectQuery, blocked, pause, beforeSend, summary, tail, recheck='read', valid=true;
+let rejectQuery, blocked, pause, beforeSend, summary, tail, recheck='read', valid=true, broken=false;
 ctx.on('agent/error',({error})=>issues.push(error.message));
 ctx.on('agent/pre-step',async ({step},next)=>{
   if (step>1 && beforeSend) { const hook=beforeSend; beforeSend=null; await hook(); }
@@ -66,6 +67,13 @@ class Receiver extends LlmAdapter {
     observed.push({inputs,users,provider:opts.provider,purpose:opts.purpose,text,tools,skill,marked:messages.includes(marker),
       ordinary:opts.messages.some(m=>m.role==='tool'&&JSON.stringify(m).includes('synthetic ordinary error')),
       rejected:messages.includes('请核对工具名称和参数')});
+    if (broken&&!opts.purpose) {
+      if(broken==='late'){
+        yield {type:'block-start',index:0,blockType:'text'};
+        yield {type:'text-delta',index:0,text:'x'};
+      }
+      throw new LlmError('synthetic outage','SERVER');
+    }
     if (pause && text==='hold') { pause.started.resolve(); await pause.resume.promise; }
     const program=text?.startsWith('ptc ')&&opts.tools?.some(t=>t.name==='run_code');
     if (!opts.purpose && (program || (tools && (text?.startsWith('ask') || text?.startsWith('open')))) && opts.messages.at(-1).role!=='tool') {
@@ -126,7 +134,7 @@ const api=http.createServer(async (req,res)=>{
   let result;
   try {
     const value=b.method==='session/prompt'
-      ?await commands.prompt(request,{kind:'user',rpcId:request.requestId})
+      ?await commands.prompt(request,{kind:request.content.length?'user':'retry',rpcId:request.requestId})
       :await commands.updateQueue(request);
     result={ok:true,value};
   }catch(error){result={ok:false,error:{code:error.code,message:error.message}};}
@@ -158,6 +166,8 @@ function submit(text,action,requestId=randomUUID(),{ticket,mode='queue'}={}){
   };
 }
 const ask=async (...args)=>{const r=await submit(...args)();assert.ok(r.ok,JSON.stringify(r));};
+const notReady=/后台正在核对流水.*稍后再问/;
+const lastWords=async()=>(await agent.session.readEvents()).filter(e=>e.type==='assistant/message').at(-1).data.message.content.map(b=>b.text??'').join('');
 const drain=async()=>{await agent.whenIdle();await tick();};
 const failed=[];
 async function other(session){
@@ -209,6 +219,17 @@ try{
       preface='';
     }
   });
+  await scenario('a failed question tried again has its tools, or is told to wait',async()=>{
+    for(const [how,lent] of [['at once',true],['late',true],['at once',false]]){
+      broken=how;await ask('ask 一共花了多少');await drain();broken=false;
+      observed.length=requests.length=0;
+      if(!lent)gateway.bindCanvas(1,{path});
+      await ask([]);await drain();
+      assert.deepEqual(observed.map(o=>[o.tools,o.skill,o.text]),lent?Array(2).fill([5,true,'ask 一共花了多少']):[]);
+      assert.equal(requests.length,Number(lent));
+      if(!lent)assert.match(await lastWords(),notReady);
+    }
+  });
   await scenario('a title asks the model nothing',async()=>{
     for(const [text,title] of [['Generate:\n'+JSON.stringify([{seq:1,text:'  他一共\n花了多少钱？'}]),'他一共 花了多少钱？'],['unreadable','案件问答']]){
       let said='';
@@ -257,7 +278,9 @@ try{
       assert.deepEqual(catalogs.splice(0),[usual]);
       gateway.bindCanvas(1,{path});
       await ask('ordinary');await drain();
-      assert.deepEqual(catalogs.splice(0),[all.filter(n=>n!==management)]);
+      // Without a canvas to lend, no model and no other tool is given the question.
+      assert.deepEqual(catalogs.splice(0),[]);
+      assert.match(await lastWords(),notReady);
       assert.equal(requests.length,1);
     }finally{for(const stop of dispose)stop();}
   });
@@ -533,6 +556,10 @@ try{
     const events=await agent.session.readEvents();
     const reference=events.find(e=>e.type==='user/message'&&e.data.source.kind==='session-reference');
     assert.ok(JSON.stringify(reference?.data.content)?.includes(marker));
+    // Taken from the model only: the panel shows appended events, so a reload finds the question and that it was stopped.
+    assert.deepEqual(events.filter(e=>e.type==='user/message'&&e.surfaceOp==='append'&&e.data.source.kind==='user')
+      .map(e=>e.data.content[0].text.startsWith('withheld ')),[true]);
+    assert.equal(events.findLast(e=>e.type==='turn/end').data.reason.kind,'aborted');
     assert.deepEqual(observed,[]);
     await ask('plain',null,randomUUID(),{ticket});await drain();
     // No tool calls: the original local events alone must exclude raw log contribution.
@@ -566,7 +593,7 @@ try{
       const plain=kind==='unregistered'&&text==='ask C';
       assert.equal(inputs.filter(t=>t===text).length,Number(!expired&&!plain),text);
       if(expired)assert.ok(!observed.some(o=>o.users.includes(text)));
-      else if(plain)assert.ok(observed.some(o=>o.inputs.includes(text)&&!o.tools&&!o.skill));
+      else if(plain){assert.ok(!observed.some(o=>o.inputs.includes(text)));assert.match(await lastWords(),notReady);}
       else assert.ok(active.some(o=>o.text===text&&o.marked&&o.skill));
     }
     assert.deepEqual(requests,kind==='both valid'?[first,ticket]:[interrupted||kind==='expired first'?ticket:first]);

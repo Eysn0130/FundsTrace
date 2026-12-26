@@ -7,9 +7,16 @@ from types import SimpleNamespace
 
 import pytest
 
-from app import table_import
+from app import table_import, table_structure_reading
 from app.services import desktop_model_trial as models, import_verbatim_balance as verbatim, import_verbatim_money
 from test_api_v1 import poll
+
+
+@pytest.fixture
+def cut_row_unread(monkeypatch):
+    """A last row of too few cells held whole, as sessions of before the ruling of 2026-12-24 keep it."""
+    monkeypatch.setattr(table_structure_reading, "fixes_headings", lambda version: False)
+    monkeypatch.setattr(table_structure_reading, "cut_tails_and_twin_headings", lambda: False)
 
 
 @pytest.fixture
@@ -309,7 +316,7 @@ def test_unapproved_host_and_revocation_during_request_stop_before_further_reads
 
 @pytest.mark.parametrize("purpose", ["balance", "units"])
 def test_read_only_review_must_not_validate_a_shiftable_balance_even_when_both_models_agree(
-        client, monkeypatch, review_source, purpose):
+        client, monkeypatch, cut_row_unread, review_source, purpose):
     base, job, body, _, _, grant = review_source
     grant(purpose=purpose)
     answer = (_answer(row="R4") if purpose == "balance" else

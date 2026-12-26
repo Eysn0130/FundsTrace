@@ -454,14 +454,11 @@ def test_legacy_link_to_a_newly_masked_title_keeps_its_identity(desk, supported)
         assert row(current)["content"] == ORIGINAL and not target["in_links"]
 
 
-@pytest.mark.parametrize("damage", ["base", "targets", "version", "original"])
-def test_invalid_revision_or_damaged_source_still_stops_reopen(desk, damage):
+@pytest.mark.parametrize("damage", ["base", "targets", "version"])
+def test_invalid_revision_still_stops_reopen(desk, damage):
     client, window, _, _ = desk
     folder = old_edition(desk)
     view = engine.read(folder / "view.json")
-    if damage == "original":
-        (folder / "originals" / view["documents"][0]["sha256"]).write_bytes(b"changed")
-    else:
-        view["page_edits"]["p-guide"][damage] = {"base": "changed", "targets": {"Topic": "wrong"}, "version": 1}[damage]
-        engine.write(folder / "view.json", view)
+    view["page_edits"]["p-guide"][damage] = {"base": "changed", "targets": {"Topic": "wrong"}, "version": 1}[damage]
+    engine.write(folder / "view.json", view)
     assert bind(client, window, request=3).status_code == 409

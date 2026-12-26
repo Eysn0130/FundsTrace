@@ -146,7 +146,7 @@ def test_table_only_tracked_export_discloses_unresolved_source_coverage(
     cid = make_case('Synthetic table export coverage')
     data = (b'date,account,counterparty account,amount,direction\n'
             b'2026-01-01,SYN-OWN,SYN-OTHER,10.00,out\n'
-            b'2026-01-02,SYN-OWN,SYN-UNKNOWN,99.00,unknown\n')
+            b'2026-01-02,SYN-OWN,SYN-UNKNOWN1,99.00,unknown\n')
     view = preview(client, cid, data)
     assert view['automatic'] and view['table_summary']['unresolved'] == 1
     job = complete(client, cid, view)

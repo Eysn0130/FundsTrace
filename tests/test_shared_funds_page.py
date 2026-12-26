@@ -54,7 +54,7 @@ def test_legacy_narrow_count_matches_wide_count_for_complete_filtered_pages(clie
                   ({'ids': '4'}, [4], [4]),
                   ({'min_amount': '0.00', 'max_amount': '0.00'}, [6], [6]),
                   ({'min_amount': '-2.00', 'max_amount': '-0.01'}, [5], [5]),
-                  ({'kw': 'SYN-ONE-SIDE'}, [1], [1]), ({'kw': 'SYN-MISSING'}, [], []),
+                  ({'kw': 'SYN-ONE-SIDE'}, [1], [1]), ({'kw': 'SYN-MISSING1'}, [], []),
                   ({'account': 'SYN-A', 'account_exact': 'true'}, [7,6,5,3,2,1], [7,6,5,3,1]),
                   ({'tracked': 1, 'canvas_id': 7}, [4,2,1], [4,1])]
     for filters, observation_ids, event_ids in selections:
@@ -265,7 +265,7 @@ def test_public_late_payload_matches_all_fields_with_card_keyword_and_case_filte
     analysis_snapshot.invalidate(other)
     from test_funds_page_payload import wide_listing
     for params in ({}, {'account': 'SYN-A'}, {'account': 'SYN-C1'}, {'kw': 'SYN-KEYWORD'},
-                   {'kw': 'SYN-MISSING'}, {'page': 99}):
+                   {'kw': 'SYN-MISSING1'}, {'page': 99}):
         query = {'granularity': 'observations', 'page_size': 1, **params}
         response = client.get(f'/api/v1/cases/{cid}/flows', params=query)
         assert response.status_code == 200
@@ -274,7 +274,7 @@ def test_public_late_payload_matches_all_fields_with_card_keyword_and_case_filte
             patch.setattr(funds, 'ledger_page', wide_listing)
             reference = client.get(f'/api/v1/cases/{cid}/flows', params=query)
         assert reference.status_code == 200 and value == reference.json()
-        assert value['total'] == (0 if params.get('kw') == 'SYN-MISSING' else 1), params
+        assert value['total'] == (0 if params.get('kw') == 'SYN-MISSING1' else 1), params
         if value['items']:
             row = value['items'][0]
             assert row['case_id'] == str(cid) and row['raw_payer_account'] == 'SYN-C1'

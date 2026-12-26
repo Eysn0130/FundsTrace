@@ -94,9 +94,9 @@ def import_trial(client, case, raw=TRIAL_CSV, header=2):
 def pair_trial(client, case, *, confirmed=False, day_only=False):
     values = entries()
     if not confirmed:
-        values[-1].update({"交易时间": "2038-02-04 09:00:04", "交易流水号": "SYN-FIRST-LATE"})
+        values[-1].update({"交易时间": "2038-02-04 09:00:04", "交易流水号": "SYN-FIRST-LATE1"})
         values.append({**values[-1], "交易时间": "2038-02-04" if day_only else "2038-02-04 09:00:05",
-                       "交易流水号": "SYN-SECOND-LATE"})
+                       "交易流水号": "SYN-SECOND-LATE1"})
         if day_only:
             prefix = "SYN-" + "X" * 116
             values[1]["交易流水号"] = prefix + "A"
@@ -411,12 +411,15 @@ def test_trial_holds_a_registered_account_with_a_contrary_note_until_remapped(cl
     case = make_case()
 
     with monkeypatch.context() as isolated:
-        configure(client, isolated, ModelStub(lambda *_: pytest.fail("registered conflict must skip the models")))
+        configure(client, isolated, ModelStub(lambda *_: pytest.fail("nothing here asks a model")))
         view, route, body = import_trial(client, case, raw)
         assert view["automatic"] and view["table_summary"]["unresolved"] == 0
         assert view["layout_model_trial"] and view["layout_model_trial_conflict"]
+        # Two columns head the own account (F84): which one it is may be asked, and nothing enters meanwhile.
+        configure(client, isolated, ModelStub(lambda *_: None))
         report = client.post(route, json=body).json()
-        assert (report["state"], report["reason"], report["first_calls"]) == ("pending", "source_role_conflict", 0)
+        assert report["state"] in {"pending", "unavailable"} and report["first_calls"] == 2
+        assert client.get(f"/api/v1/cases/{case}/flows").json()["total"] == 0
         base = route.removesuffix("/layout-review/model-trial")
         blocked = client.post(base + "/commit", json={"mode": view["mode"], "mapping": view["mapping"]})
         assert blocked.status_code == 409 and blocked.json()["error"]["code"] == "trial_source_role_conflict"
@@ -488,7 +491,7 @@ def test_only_verifiable_cited_pair_conflict_invokes_recheck(client, make_case, 
     assert selection == {"status": "review_only", "choice": packet["candidates"][1]["id"],
                          "refs": [packet["candidates"][1]["id"]], "gap": None}
     material = json.dumps(stub.calls[0][1], ensure_ascii=False)
-    for private in (packet["packet_sha256"], body["review_token"], "SYN-A", "SYN-FIRST-LATE", "record_url"):
+    for private in (packet["packet_sha256"], body["review_token"], "SYN-A", "SYN-FIRST-LATE1", "record_url"):
         assert private not in material
     assert "independent_voucher_reference" not in material and "source_slip_reference" not in material
 
@@ -862,7 +865,7 @@ def test_query_book_blank_peer_needs_a_distinct_original_account(client, make_ca
     rows = [row(**{"查询帐号": account, "查询卡号": "00001201", "交易对方账卡号": "",
                    "交易对方名称": "", "借贷标志": marker, "币种": "CNY", "交易金额": "30.00",
                    "交易时间": clock, "交易流水号": ref, "凭证号": ref, "交易是否成功": "成功"})
-            for marker, clock, ref in (("贷", "20460113090000", "SYN-IN"), ("借", "20460113100000", "SYN-OUT"))]
+            for marker, clock, ref in (("贷", "20460113090000", "SYN-IN"), ("借", "20460113100000", "SYN-OUT1"))]
     view = preview(client, case, workbook(rows, headers=table_source_roles._TRANSACTION_QUERY_ONLY), "query-book.xlsx")
     assert complete(client, case, view)["stage"] == "done"
     root = f"/api/v1/cases/{case}"

@@ -21,17 +21,17 @@ CARRIERS = ("zip", "directory", "csv")
 
 def pair(before, original=None, after=None):
     """Witness 10:00 out 1.00 → 100.00; ``before`` at 10:00:30; the original
-    SYN-PAIR at 10:01; its reversal at 10:02; ``after`` at 10:03; SYN-LAST."""
+    SYN-PAIR1 at 10:01; its reversal at 10:02; ``after`` at 10:03; SYN-LAST1."""
     rows = [transaction()]
     if before:
-        rows.append(transaction(**{"交易时间": "2026-01-01 10:00:30", "交易流水号": "SYN-BEFORE", **before}))
-    rows += [transaction(**{"交易时间": "2026-01-01 10:01:00", "交易流水号": "SYN-PAIR", **original}),
+        rows.append(transaction(**{"交易时间": "2026-01-01 10:00:30", "交易流水号": "SYN-BEFORE1", **before}))
+    rows += [transaction(**{"交易时间": "2026-01-01 10:01:00", "交易流水号": "SYN-PAIR1", **original}),
              transaction(**{"交易时间": "2026-01-01 10:02:00", "交易金额": "-10.00", "摘要说明": "冲正",
-                            "交易流水号": "SYN-PAIR", "交易余额": original["reversed_to"]})]
+                            "交易流水号": "SYN-PAIR1", "交易余额": original["reversed_to"]})]
     rows[-2].pop("reversed_to")
     if after:
-        rows.append(transaction(**{"交易时间": "2026-01-01 10:03:00", "交易流水号": "SYN-AFTER", **after}))
-    rows.append(transaction(**{"交易时间": "2026-01-01 10:04:00", "交易金额": "2.00", "交易流水号": "SYN-LAST",
+        rows.append(transaction(**{"交易时间": "2026-01-01 10:03:00", "交易流水号": "SYN-AFTER1", **after}))
+    rows.append(transaction(**{"交易时间": "2026-01-01 10:04:00", "交易金额": "2.00", "交易流水号": "SYN-LAST1",
                                "交易余额": str(Decimal(rows[-1]["交易余额"]) - 2)}))
     return rows
 
@@ -68,9 +68,9 @@ def carried(client, make_case, rows, carrier, label=""):
                                     {"交易金额": "5.005", "交易余额": "95.00", "收付标志": "出"}],
                          ids=["direction-unwritten", "past-cents"])
 def test_x1_a_chain_settled_row_is_never_a_reversal_witness(client, make_case, carrier, before):
-    """100 → 95 settles SYN-BEFORE as out 5.00 by the chain alone; it then
+    """100 → 95 settles SYN-BEFORE1 as out 5.00 by the chain alone; it then
     cannot witness the pair, which the strict pairing never cancels. The row
-    says 冲正 all the same, so the one recognition pairs it with SYN-PAIR
+    says 冲正 all the same, so the one recognition pairs it with SYN-PAIR1
     (user, 2026-12-24): 1 + 5 + 2 = 8.00, whatever the carrier."""
     rows = pair(before, {"交易金额": "10.00", "交易余额": "85.00", "reversed_to": "95.00"})
     records, totals = carried(client, make_case, rows, carrier)
@@ -86,7 +86,7 @@ def test_x1_a_chain_settled_row_is_never_a_reversal_witness(client, make_case, c
 
 @pytest.mark.parametrize("carrier", CARRIERS)
 def test_x2_a_reversed_original_is_never_settled_by_the_chain(client, make_case, carrier):
-    """SYN-PAIR writes no direction; 100 → 90 would settle it as out 10.00,
+    """SYN-PAIR1 writes no direction; 100 → 90 would settle it as out 10.00,
     but the row after it reverses it: the two pair, 1 + 2 = 3.00 on every carrier."""
     rows = pair(None, {"交易金额": "10.00", "交易余额": "90.00", "收付标志": "", "reversed_to": "100.00"})
     records, totals = carried(client, make_case, rows, carrier)
@@ -95,19 +95,20 @@ def test_x2_a_reversed_original_is_never_settled_by_the_chain(client, make_case,
 
 
 @pytest.mark.parametrize("carrier", CARRIERS)
-def test_mid1_the_chain_breaks_at_a_reversal_on_every_carrier(client, make_case, carrier):
-    """SYN-AFTER (no direction, 100 → 95) is never settled across the pair.
+def test_mid1_the_chain_goes_on_from_the_balance_a_reversal_restored_on_every_carrier(client, make_case, carrier):
+    """SYN-AFTER1 writes no direction: the reversal put the balance back to 100, 100 - 5 = 95 and the
+    next row goes on from 95, so its own balances say out (generation 49) and nothing is asked.
     Every carrier pairs the reversal (S0, F65: a single CSV states the strict
-    pairing's pairs as D6 pairs): 1 + 2 = 3.00. The chain adds nothing."""
+    pairing's pairs as D6 pairs): 1 + 5 + 2 = 8.00."""
     rows = pair(None, {"交易金额": "10.00", "交易余额": "90.00", "reversed_to": "100.00"},
                 {"交易金额": "5.00", "交易余额": "95.00", "收付标志": ""})
     records, totals = carried(client, make_case, rows, carrier)
-    assert (5, "unresolved", "missing_direction") in records
-    assert totals == [{"currency": "CNY", "amount": "3.00"}]
+    assert (5, "imported", "transaction_valid") in records
+    assert totals == [{"currency": "CNY", "amount": "8.00"}]
 
 
 def test_a_pair_the_commit_would_refuse_is_revoked_alone(client, make_case, monkeypatch):
-    """Two pairs in one member; the second one's witness (SYN-BEFORE, settled
+    """Two pairs in one member; the second one's witness (SYN-BEFORE1, settled
     by the chain) is made to look verified, as before the X1 fix, so the
     preview's own proof check fails. Only that pair is revoked; the first
     stays cancelled, and the commit agrees."""
@@ -117,7 +118,7 @@ def test_a_pair_the_commit_would_refuse_is_revoked_alone(client, make_case, monk
     def unguarded(record, source, **kwargs):
         found = observation(record, source, **kwargs)
         if found["quality"] == "other" and record["disposition"] == "accepted" and record["source_row"] == 6:
-            # SYN-BEFORE (row 6) only: the refused reversal the chain reads is
+            # SYN-BEFORE1 (row 6) only: the refused reversal the chain reads is
             # "other" too (S0, review B3), and is no witness candidate here.
             # Read as verified and written out, while the stored facts keep the
             # source's blank direction: the commit check refuses that witness.
@@ -126,16 +127,16 @@ def test_a_pair_the_commit_would_refuse_is_revoked_alone(client, make_case, monk
         return found
     monkeypatch.setattr(table_cancellations, "_observation", unguarded)
     rows = [transaction(),
-            transaction(**{"交易时间": "2026-01-01 10:01:00", "交易金额": "10.00", "交易余额": "90.00", "交易流水号": "SYN-PA"}),
+            transaction(**{"交易时间": "2026-01-01 10:01:00", "交易金额": "10.00", "交易余额": "90.00", "交易流水号": "SYN-PA1"}),
             transaction(**{"交易时间": "2026-01-01 10:02:00", "交易金额": "-10.00", "交易余额": "100.00",
-                           "摘要说明": "冲正", "交易流水号": "SYN-PA"}),
-            transaction(**{"交易时间": "2026-01-01 10:02:30", "交易金额": "1.00", "交易余额": "99.00", "交易流水号": "SYN-MID"}),
+                           "摘要说明": "冲正", "交易流水号": "SYN-PA1"}),
+            transaction(**{"交易时间": "2026-01-01 10:02:30", "交易金额": "1.00", "交易余额": "99.00", "交易流水号": "SYN-MID1"}),
             transaction(**{"交易时间": "2026-01-01 10:03:00", "交易金额": "5.00", "交易余额": "94.00", "收付标志": "",
-                           "交易流水号": "SYN-BEFORE"}),
-            transaction(**{"交易时间": "2026-01-01 10:04:00", "交易金额": "10.00", "交易余额": "84.00", "交易流水号": "SYN-PB"}),
+                           "交易流水号": "SYN-BEFORE1"}),
+            transaction(**{"交易时间": "2026-01-01 10:04:00", "交易金额": "10.00", "交易余额": "84.00", "交易流水号": "SYN-PB1"}),
             transaction(**{"交易时间": "2026-01-01 10:05:00", "交易金额": "-10.00", "交易余额": "94.00",
-                           "摘要说明": "冲正", "交易流水号": "SYN-PB"}),
-            transaction(**{"交易时间": "2026-01-01 10:06:00", "交易金额": "2.00", "交易余额": "92.00", "交易流水号": "SYN-LAST"})]
+                           "摘要说明": "冲正", "交易流水号": "SYN-PB1"}),
+            transaction(**{"交易时间": "2026-01-01 10:06:00", "交易金额": "2.00", "交易余额": "92.00", "交易流水号": "SYN-LAST1"})]
     records, totals = carried(client, make_case, rows, "zip")
     assert {(3, "cancelled", "matched_cancellation"), (4, "cancelled", "matched_cancellation"),
             (6, "imported", "transaction_valid")} <= records
@@ -151,8 +152,8 @@ def test_a_pair_the_commit_would_refuse_is_revoked_alone(client, make_case, monk
 # two pair, 1 + 2 = 3.00 on every carrier. 退汇 reverses nothing (user,
 # 2026-12-24): 10.00 out, 10.00 back, 1 + 10 + 10 + 2 = 23.00.
 WRITTEN_FORMS = {
-    "own-number-citing-the-original": {"交易流水号": "SYN-R", "摘要说明": "冲正 原交易流水号:SYN-PAIR"},
-    "own-number": {"交易流水号": "SYN-R"},
+    "own-number-citing-the-original": {"交易流水号": "SYN-R1", "摘要说明": "冲正 原交易流水号:SYN-PAIR1"},
+    "own-number": {"交易流水号": "SYN-R1"},
     "no-numbers": {"交易流水号": ""},
     "冲销": {"摘要说明": "冲销"},
     "抹账": {"摘要说明": "抹账"},
@@ -179,9 +180,9 @@ def test_h1_every_written_reversal_takes_its_original_from_the_chain(client, mak
 def test_h1_a_reversal_flag_column_keeps_its_original_from_the_chain(client, make_case, carrier):
     content = ("交易时间,交易流水号,本方账号,对方账号,收付标志,交易金额,余额,币种,是否冲正,摘要\n"
                "2026-01-01 10:00:00,SYN-W,SYN-OWN,SYN-COUNTER,出,1.00,100.00,CNY,否,转账\n"
-               "2026-01-01 10:01:00,SYN-PAIR,SYN-OWN,SYN-COUNTER,,10.00,90.00,CNY,否,转账\n"
-               "2026-01-01 10:02:00,SYN-PAIR,SYN-OWN,SYN-COUNTER,出,-10.00,100.00,CNY,是,转账\n"
-               "2026-01-01 10:04:00,SYN-LAST,SYN-OWN,SYN-COUNTER,出,2.00,98.00,CNY,否,转账\n").encode()
+               "2026-01-01 10:01:00,SYN-PAIR1,SYN-OWN,SYN-COUNTER,,10.00,90.00,CNY,否,转账\n"
+               "2026-01-01 10:02:00,SYN-PAIR1,SYN-OWN,SYN-COUNTER,出,-10.00,100.00,CNY,是,转账\n"
+               "2026-01-01 10:04:00,SYN-LAST1,SYN-OWN,SYN-COUNTER,出,2.00,98.00,CNY,否,转账\n").encode()
     _, totals = carried(client, make_case, content, carrier)
     assert totals == [{"currency": "CNY", "amount": "3.00"}]
 
@@ -192,13 +193,13 @@ def _gap_rows(timed):
     """High 1: SYN-P (no direction, 100 → 90), one row between, then its
     reversal under the same number (87 → 97)."""
     stamp = (lambda minute: f"2026-01-01 10:0{minute}:00") if timed else (lambda minute: "2026-01-01")
-    return [transaction(**{"交易时间": stamp(0), "交易金额": "7.00", "交易余额": "100.00", "交易流水号": "SYN-W"}),
+    return [transaction(**{"交易时间": stamp(0), "交易金额": "7.00", "交易余额": "100.00", "交易流水号": "SYN-W1"}),
             transaction(**{"交易时间": stamp(1), "交易金额": "10.00", "收付标志": "", "交易余额": "90.00",
-                           "交易流水号": "SYN-P"}),
-            transaction(**{"交易时间": stamp(2), "交易金额": "3.00", "交易余额": "87.00", "交易流水号": "SYN-X"}),
+                           "交易流水号": "SYN-P1"}),
+            transaction(**{"交易时间": stamp(2), "交易金额": "3.00", "交易余额": "87.00", "交易流水号": "SYN-X1"}),
             transaction(**{"交易时间": stamp(3), "交易金额": "-10.00", "摘要说明": "冲正", "交易余额": "97.00",
-                           "交易流水号": "SYN-P"}),
-            transaction(**{"交易时间": stamp(4), "交易金额": "2.00", "交易余额": "95.00", "交易流水号": "SYN-L"})]
+                           "交易流水号": "SYN-P1"}),
+            transaction(**{"交易时间": stamp(4), "交易金额": "2.00", "交易余额": "95.00", "交易流水号": "SYN-L1"})]
 
 
 @pytest.mark.parametrize("carrier", CARRIERS)
@@ -214,11 +215,11 @@ def test_an_original_one_row_away_pairs_with_its_reversal(client, make_case, car
 def _tied_rows():
     """High 2: four rows of one date (no posting order written); the
     reversal brings 90 back to 100."""
-    return [transaction(**{"交易时间": "2026-01-01", "交易金额": "1.00", "交易余额": "100.00", "交易流水号": "SYN-W"}),
-            transaction(**{"交易时间": "2026-01-01", "交易金额": "10.00", "交易余额": "90.00", "交易流水号": "SYN-A"}),
+    return [transaction(**{"交易时间": "2026-01-01", "交易金额": "1.00", "交易余额": "100.00", "交易流水号": "SYN-W1"}),
+            transaction(**{"交易时间": "2026-01-01", "交易金额": "10.00", "交易余额": "90.00", "交易流水号": "SYN-A1"}),
             transaction(**{"交易时间": "2026-01-01", "交易金额": "-10.00", "摘要说明": "冲正", "交易余额": "100.00",
-                           "交易流水号": "SYN-R"}),
-            transaction(**{"交易时间": "2026-01-01", "交易金额": "2.00", "交易余额": "98.00", "交易流水号": "SYN-L"})]
+                           "交易流水号": "SYN-R1"}),
+            transaction(**{"交易时间": "2026-01-01", "交易金额": "2.00", "交易余额": "98.00", "交易流水号": "SYN-L1"})]
 
 
 @pytest.mark.parametrize("carrier", CARRIERS)
@@ -257,7 +258,7 @@ def test_a_standalone_32_column_table_with_a_refused_reversal_round_trips_a_pack
     imports."""
     from app import case_packages
     rows = [transaction(**{"交易时间": "2026-01-01 10:02:00", "交易金额": "-10.00", "摘要说明": "冲正",
-                           "收付标志": "", "交易余额": "", "交易流水号": "SYN-ALONE"})]
+                           "收付标志": "", "交易余额": "", "交易流水号": "SYN-ALONE1"})]
     cid = make_case("Synthetic standalone refused reversal")
     payload, _ = source(rows)
     base = f"/api/v1/cases/{cid}/imports"
@@ -313,11 +314,11 @@ def test_a_32_column_reversal_without_a_flag_pairs_by_the_balance(client, make_c
     pairs SYN-R with SYN-A (90 back to 100): 1 + 2 = 3.00."""
     rows = [transaction(),
             transaction(**{"交易时间": "2026-01-01 10:01:00", "交易金额": "10.00", "交易余额": "90.00",
-                           "交易流水号": "SYN-A"}),
+                           "交易流水号": "SYN-A1"}),
             transaction(**{"交易时间": "2026-01-01 10:02:00", "交易金额": "-10.00", "收付标志": "", "摘要说明": "冲正",
-                           "交易余额": "100.00", "交易流水号": "SYN-R"}),
+                           "交易余额": "100.00", "交易流水号": "SYN-R1"}),
             transaction(**{"交易时间": "2026-01-01 10:03:00", "交易金额": "2.00", "交易余额": "98.00",
-                           "交易流水号": "SYN-L"})]
+                           "交易流水号": "SYN-L1"})]
     records, totals = carried(client, make_case, rows, carrier)
     assert {(3, "non_transaction", "reversal_pair"), (4, "non_transaction", "reversal_pair")} <= records
     assert totals == [{"currency": "CNY", "amount": "3.00"}]

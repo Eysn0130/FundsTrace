@@ -41,7 +41,7 @@ def frozen(view):
             for entry in request.get("_column_decision_v1", {}).get("decisions", ())]
 
 
-OPEN_BALANCE = "交易时间,交易金额,收付标志,账号,对方,本次余额"
+OPEN_BALANCE = "交易时间,交易金额,收付标志,账号,对方,当前余额"
 OPEN_DIRECTION = "交易时间,交易金额,标记,账号,对方,余额"
 
 
@@ -112,7 +112,7 @@ def test_a_blank_balance_carries_its_movement_to_the_next(client, make_case):
 @pytest.mark.parametrize("heading", ["可用余额", "交易前余额", "上笔余额", "期初余额"])
 def test_a_balance_other_than_the_book_balance_after_never_feeds_the_chain(client, make_case, heading):
     # The book-balance heading holds other values; only the excluded column closes.
-    content = ledger(f"交易时间,交易金额,收付标志,账号,对方,{heading},本次余额",
+    content = ledger(f"交易时间,交易金额,收付标志,账号,对方,{heading},当前余额",
                      extra=lambda n, amount, side, balance: [str(balance + 7)]).decode().splitlines()
     content = [line.rsplit(",", 2) for line in content]
     swapped = [f"{head},{right},{left}" if n else f"{head},{left},{right}" for n, (head, left, right) in enumerate(content)]
@@ -132,7 +132,7 @@ def test_a_fee_is_never_pieced_into_the_movement(client, make_case):
         side = "付" if n % 3 == 2 else "收"
         balance += amount if side == "收" else -(amount + fee)
         lines.append(f"2026-01-01 10:{n:02d}:00,{amount},{side},SYN-A,SYN-{n % 5},{fee if side == '付' else '0.00'},{balance}")
-    content = (OPEN_BALANCE.replace(",本次余额", ",手续费,本次余额") + "\n" + "\n".join(lines) + "\n").encode()
+    content = (OPEN_BALANCE.replace(",当前余额", ",手续费,当前余额") + "\n" + "\n".join(lines) + "\n").encode()
     view = preview(client, make_case("fee"), content)
     assert frozen(view) == []
 
@@ -224,3 +224,105 @@ def test_an_upgrade_re_read_leaves_a_rule_import_for_review(client, make_case):
     # A rule decision stands on its proof: a newer program never replays it, as for a model's proof.
     assert import_column_decision.needs_proof(request)
     assert not imports._fresh_upload_reproduces({"surface": "v1", "filename": "synthetic.csv"}, request)
+
+
+@pytest.mark.parametrize("currency, amounts, proved", [
+    ("", "钱数", True), ("币种", "钱数", True), ("币种", "折人民币", False)])
+def test_a_chain_names_the_amount_of_a_table_opened_without_one_unless_the_currency_may_be_another_sums(
+        client, make_case, currency, amounts, proved):
+    """F93 opens a ledger whose amount is headed in words no rule knows; what closes the balance is that amount. Beside
+    原币金额 a currency column may be the original sum's, so 折人民币 is never booked in it."""
+    original = amounts == "折人民币"
+    heading = f"交易时间,{amounts},收付标志,账号,对方,余额" + (",原币金额" if original else "") + (f",{currency}" if currency else "")
+    view = preview(client, make_case(f"opened {amounts} {currency}"), ledger(heading, extra=lambda n, amount, side, balance: [
+        *([str(amount / 5)] if original else []), *(["USD"] if currency else [])]))
+    assert view["table_summary"]["documents"][0]["header_row"] == 1
+    assert evidence(view, "amount") == ([(2, "rule_verified")] if proved else [])
+    assert view["table_summary"]["accepted"] == (24 if proved else 0)
+
+
+def _seven(amount, value):
+    return [str(amount * 7 + 3) if item is None else item for item in value]
+
+
+@pytest.mark.parametrize("amount, extra, value, booked", [
+    # What the chain moves by says itself that it is converted, or another column of figures may be what USD names.
+    ("折人民币", "钱数,币种", (None, "USD"), 0), ("人民币", "钱数,币种", (None, "USD"), 0),
+    ("折人民币金额", "交易数值,币种", (None, "USD"), 0), ("本币数额", "款项,币种", (None, "USD"), 0),
+    ("钱数", "外汇,币种", (None, "USD"), 0), ("折人民币金额", "币种", ("USD",), 0),
+    *[("钱数", f"{other},币种", (None, "USD"), 0) for other in ("本次发生", "交易货币金额", "币种金额", "Paid", "Nominal",
+                                                                     "交易流水(美元)", "流水(元)", "Paid to date")],
+    ("钱数", "本次发生,币种", ("USD703", "USD"), 0), ("钱数", "本次发生,币种", ("12345678", "USD"), 0),
+    ("钱数", "本次发生(万元),币种", ("0.0703", "USD"), 0), ("钱数", "外币余额,币种", (None, "USD"), 0),
+    # The account's own currency is written, and differently.
+    ("钱数", "交易币种,账户币种", ("USD", "CNY"), 0),
+    # A row number is no sum, and CNY says nothing foreign.
+    ("钱数", "序号,币种", ("12", "USD"), 24), ("钱数", "柜员,币种", ("0012", "USD"), 24), ("钱数", "款项,币种", (None, "CNY"), 24)])
+def test_a_chain_never_books_an_amount_in_a_currency_that_may_be_another_sums(
+        client, make_case, amount, extra, value, booked):
+    raw = ledger(f"交易时间,{amount},收付标志,账号,对方,余额,{extra}", extra=lambda n, a, side, balance: _seven(a, value))
+    view = preview(client, make_case(f"{amount} {extra}"), raw)
+    assert view["table_summary"]["accepted"] == booked
+
+
+@pytest.mark.parametrize("amount", ("变动金额", "交易金额"))
+def test_a_balance_alone_is_still_named_beside_the_original_amount(client, make_case, amount):
+    raw = ledger(f"交易时间,{amount},收付标志,账号,对方,账面余额,原币金额,币种",
+                 extra=lambda n, a, side, balance: _seven(a, (None, "USD")))
+    view = preview(client, make_case(amount), raw)
+    assert evidence(view, "balance") == [(6, "rule_verified")]
+    assert set(view["table_summary"]["currency_totals"]) == {"CNY"}
+
+
+@pytest.mark.parametrize("extra, value, currency", [
+    ("交易币种,账户币种", ("USD", "CNY"), "CNY"), ("交易币种", ("USD",), "CNY"), ("币种", ("USD",), "USD"),
+    ("币种代码", ("USD",), "USD"), ("currency", ("USD",), "USD"), ("币种,账户币种", ("USD", ""), "USD")])
+def test_the_booked_amount_a_chain_names_is_in_the_account_currency(client, make_case, extra, value, currency):
+    raw = ledger(f"交易时间,记账金额,收付标志,账号,对方,余额,{extra}", extra=lambda n, a, side, balance: value)
+    view = preview(client, make_case(extra), raw)
+    assert set(view["table_summary"]["currency_totals"]) == {currency} and view["table_summary"]["accepted"] == 24
+
+
+@pytest.mark.parametrize("own", ("CNY", "HKD"))
+@pytest.mark.parametrize("written", (lambda n: n == 0, lambda n: n % 5))
+def test_an_account_currency_left_blank_on_some_rows_is_the_one_the_others_write(client, make_case, own, written):
+    raw = ledger("交易时间,记账金额,收付标志,账号,对方,余额,币种,账户币种",
+                 extra=lambda n, a, side, balance: ["USD", own if written(n) else ""])
+    view = preview(client, make_case(own), raw)
+    assert set(view["table_summary"]["currency_totals"]) == {own} and view["table_summary"]["accepted"] == 24
+
+
+@pytest.mark.parametrize("heading, money", [
+    ("币种,账户币种", False), ("交易币种,账户币种", False), ("交易币种,账户币种,交易金额", True), ("币种,账户币种,交易金额", True)])
+def test_an_account_of_two_currencies_reads_a_blank_account_currency_from_the_rows_own(client, make_case, heading, money):
+    def codes(n, a, side, balance):
+        code = "USD" if n < 12 else "HKD"
+        return [code, "" if n in (3, 15) else code, *([str(a)] if money else [])]
+    raw = ledger(f"交易时间,记账金额,收付标志,账号,对方,余额,{heading}", extra=codes)
+    amounts = [Decimal(line.split(",")[1]) for line in raw.decode().splitlines()[1:]]
+    view = preview(client, make_case(heading), raw)
+    assert view["table_summary"]["accepted"] == 24
+    assert view["table_summary"]["currency_totals"] == {
+        "USD": str(sum(amounts[:12])), "HKD": str(sum(amounts[12:]))}
+
+
+def test_a_blank_account_currency_that_nothing_settles_is_held(client, make_case):
+    def codes(n, a, side, balance):
+        return ["EUR", "" if n in (3, 15) else "USD" if n < 12 else "HKD"]
+    view = preview(client, make_case("held"), ledger(
+        "交易时间,记账金额,收付标志,账号,对方,余额,交易币种,账户币种", extra=codes))
+    assert view["table_summary"]["accepted"] == 22
+    assert set(view["table_summary"]["currency_totals"]) == {"USD", "HKD"}
+
+
+@pytest.mark.parametrize("currency", ("币种", "交易币种"))
+def test_the_currency_of_another_amount_never_fills_a_blank_account_currency(client, make_case, currency):
+    def codes(n, a, side, balance):
+        own, other = ("USD", "HKD") if n < 12 else ("HKD", "USD")
+        return [other, "" if n in (3, 15) else own, str(a * 7)] if n in (3, 15, 20) else [own, own, str(a)]
+    raw = ledger(f"交易时间,记账金额,收付标志,账号,对方,余额,{currency},账户币种,交易金额", extra=codes)
+    amounts = [Decimal(line.split(",")[1]) for line in raw.decode().splitlines()[1:]]
+    view = preview(client, make_case(currency), raw)
+    assert view["table_summary"]["accepted"] == 22
+    assert view["table_summary"]["currency_totals"] == {
+        "USD": str(sum(amounts[:12]) - amounts[3]), "HKD": str(sum(amounts[12:]) - amounts[15])}

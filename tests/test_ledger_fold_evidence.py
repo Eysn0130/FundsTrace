@@ -94,19 +94,22 @@ def test_a_chain_of_folds_respects_a_separation_without_losing_the_legal_joins(m
     assert sorted(same_side_pairs._with_ledger_legs(1, folds, apart)) == folds + [(5, 5), (6, 5)]
 
 
-def test_independent_counterparty_books_overrule_one_serial_and_one_name(client, make_case):
+def test_one_number_and_balance_are_one_posting_whichever_counterparty_is_written(client, make_case):
+    """The own account moved once: its number, second, amount and balance are one (ruling of 2026-12-24). A book the
+    case holds of either counterparty does not make it two."""
     cid = make_case()
     first, peer, *facts = _busy(6)[1]
     register(client, cid, _book("one.csv", "本方账号", ACCOUNT, _busy(6)))
     register(client, cid, _book("two.csv", "本方账号", ACCOUNT, [(first, THIRD, *facts)]))
-    _check(client, cid, 6, 7, "427.00")
+    _check(client, cid, 6, 6, "427.00")
     for i, account in enumerate((peer, THIRD)):
         rows = [(START + timedelta(days=i + 2), COUNTERS[3], "贷", 10 + i, 100 + i, f"SYN-P{i}")]
         last = register(client, cid, _book(f"peer-{i}.csv", "本方账号", account, rows, holder="张三"))
-    canvas = _check(client, cid, 9, 9, "498.00")
-    assert {(ACCOUNT, key, 1, "50.00") for key in (peer, THIRD)} <= set(canvas["edges"])
+    canvas = _check(client, cid, 8, 8, "448.00")
+    assert (ACCOUNT, peer, 1, "50.00") in canvas["edges"] and not any(
+        edge[:2] == (ACCOUNT, THIRD) for edge in canvas["edges"])
     assert withdraw(client, cid, last) == 200
-    _check(client, cid, 7, 8, "437.00")
+    _check(client, cid, 7, 7, "437.00")
 
 
 @pytest.mark.parametrize("other,printed", [(1070, True), (970, False)])

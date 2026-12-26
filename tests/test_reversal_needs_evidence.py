@@ -180,6 +180,51 @@ def test_a_reversal_without_an_original_counts_and_is_marked(client, make_case, 
     assert "possible_reversal_pair" in records[row]["details"], why
 
 
+@pytest.mark.parametrize("why,day,back,after,paired", [
+    ("the next day, under another number", "2030-05-31", ("20.00", "进", "105.00", "SYN-LONG-8", "冲正"), "104.00", True),
+    ("a minus", "2030-05-31", ("-20.00", "出", "105.00", "SYN-LONG-8", "冲正"), "104.00", True),
+    ("a week later", "2030-05-25", ("20.00", "进", "105.00", "", "冲正"), "104.00", True),
+    ("more than a week later", "2030-05-24", ("20.00", "进", "105.00", "", "冲正"), "104.00", False),
+    ("the balance goes on from elsewhere", "2030-05-31", ("20.00", "进", "130.00", "", "冲正"), "129.00", False),
+    ("no balance written", "2030-05-31", ("20.00", "进", "", "", "冲正"), "104.00", False),
+    ("a 冲账", "2030-05-31", ("20.00", "进", "105.00", "", "冲账"), "104.00", False),
+    ("no such word", "2030-05-31", ("20.00", "进", "105.00", "", "转账"), "104.00", False),
+])
+def test_of_another_day_the_row_just_before_whose_balance_comes_back_is_the_original(
+        client, make_case, why, day, back, after, paired):
+    """Nothing stands between the two and the reversal names no party (ruling of 2026-12-24)."""
+    rows = [("2030-05-01 08:00:00", C, "4.00", "进", "105.00", "SYN-1", "转账"),
+            (f"{day} 17:00:00", B, "20.00", "出", "85.00", "SYN-LONG-7", "转账"), ("2030-06-01 07:00:00", "", *back)]
+    table = [[clock, A, other, amount, flag, balance, "CNY", number, text] for clock, other, amount, flag, balance, number, text in (
+        *rows, ("2030-06-01 23:00:00", C, "1.00", "出", after, "SYN-9", "转账"))]
+    found, _, _ = _read(client, make_case, table)
+    assert found == ({3, 4} if paired else set()), why
+
+
+@pytest.mark.parametrize("why,number,text,between", [
+    ("its text names a number the table does not hold", "", "冲正 原交易流水号：SYN-LONG-3", []),
+    ("its number stands on a row of another amount", "SYN-1", "冲正", []),
+    ("a row between has no time that can be read", "", "冲正", [("2030-13-31 18:00:00", C, "3.00", "出", "", "SYN-8", "转账")])])
+def test_of_another_day_a_number_of_another_row_or_a_row_unread_leaves_it_open(client, make_case, why, number, text, between):
+    rows = [("2030-05-31 08:00:00", C, "5.00", "进", "105.00", "SYN-1", "转账"), ("2030-05-31 17:00:00", B, "20.00", "出", "85.00", "SYN-LONG-7", "转账"),
+            *between, ("2030-06-01 07:00:00", "", "20.00", "进", "105.00", number, text)]
+    found, flows, _ = _read(client, make_case, [
+        [clock, A, party, amount, flag, balance, "CNY", given, words] for clock, party, amount, flag, balance, given, words in rows])
+    assert not found and (A, B, "20.00") in flows, why
+
+
+@pytest.mark.parametrize("why,other,between", [
+    ("it names another party", C, []),
+    ("a row stands between, and the balance does not come back", "", [("2030-05-31 18:00:00", C, "3.00", "出", "82.00", "SYN-8", "转账")])])
+def test_of_another_day_another_party_or_a_row_between_leaves_it_open(client, make_case, why, other, between):
+    left = "102.00" if between else "105.00"
+    rows = [("2030-05-31 08:00:00", C, "5.00", "进", "105.00", "SYN-1", "转账"), ("2030-05-31 17:00:00", B, "20.00", "出", "85.00", "SYN-LONG-7", "转账"),
+            *between, ("2030-06-01 07:00:00", other, "20.00", "进", left, "", "冲正")]
+    found, _, records = _read(client, make_case, [
+        [clock, A, party, amount, flag, balance, "CNY", number, text] for clock, party, amount, flag, balance, number, text in rows])
+    assert not found and "possible_reversal_pair" in records[len(rows) + 1]["details"], why
+
+
 @pytest.mark.parametrize("why,rows,original", [
     ("the nearest", [PAID, ("10:00:00", B, "20.00", "出", "65.00", "", "转账"), ("10:00:40", B, "20.00", "进", "85.00", "", "冲正")], 4),
     ("its number before the nearest", [PAID, ("10:00:00", B, "20.00", "出", "65.00", "SYN-LONG-8", "转账"),
@@ -294,8 +339,8 @@ def test_a_minus_that_names_a_reversal_still_finds_its_original_and_follows_a_ba
 def test_a_second_reversal_of_one_original_is_marked_in_the_registered_table(client, make_case, carrier):
     """The original went to the first; the second counts and waits for 2+1 (review of a2bdcd8b, 3)."""
     from test_table_cancellations import source, transaction
-    blobs = source([transaction(), transaction(**{"交易时间": "2026-01-01 10:01:00", "交易金额": "10.00", "交易余额": "", "收付标志": "", "交易流水号": "SYN-PAIR"}),
-                    *[transaction(**{"交易时间": f"2026-01-01 10:0{n}:00", "交易金额": "-10.00", "交易余额": "", "摘要说明": "冲正", "交易流水号": "SYN-PAIR"})
+    blobs = source([transaction(), transaction(**{"交易时间": "2026-01-01 10:01:00", "交易金额": "10.00", "交易余额": "", "收付标志": "", "交易流水号": "SYN-PAIR1"}),
+                    *[transaction(**{"交易时间": f"2026-01-01 10:0{n}:00", "交易金额": "-10.00", "交易余额": "", "摘要说明": "冲正", "交易流水号": "SYN-PAIR1"})
                       for n in (2, 3)]])
     case_id = make_case("Second reversal")
     view, _ = _import(client, case_id, f"book.{carrier}", blobs[carrier == "zip"])
@@ -509,3 +554,27 @@ def test_a_table_of_two_amount_columns_with_an_unsuccessful_row_and_no_balance_i
     paired, flows, records = _read(client, make_case, rows, headers)
     assert not paired and sorted(flows) == sorted([(C, A, "10.00"), (A, C, "3.00"), (B, A, "7.00")])
     assert table_amount_sign.SUSPECT_FIELD in records[5]["details"]
+
+
+@pytest.mark.parametrize("word", ["冲正", "撤销", "冲账"])
+@pytest.mark.parametrize("flags", ["出出", "进进", "出进", "进出"])
+@pytest.mark.parametrize("clock", ["09:00:00", "09:00:40"], ids=["one moment", "later"])
+def test_two_rows_the_balance_moves_one_way_are_no_reversal(client, make_case, word, flags, clock):
+    """300 in and 300 in again: whatever the second says, nothing came back; both count and it is marked."""
+    def row(time, amount, way, balance, text="转账"):
+        return [f"2030-06-01 {time}", A, "", amount, way, balance, "CNY", "", text]
+    table = [row("08:00:00", "700.00", "进", "88700.00"), row("09:00:00", "300.00", flags[0], "89000.00"),
+             row(clock, "300.00", flags[1], "89300.00", word)]
+    paired, flows, records = _read(client, make_case, table)
+    assert not paired and [flow[-1] for flow in flows].count("300.00") == 2, flows
+    # 冲账 is also a word for settling a debt: alone it says no reversal and is not marked.
+    assert (table_amount_sign.SUSPECT_FIELD in records[4]["details"]) == (word != "冲账")
+
+
+def test_a_reversal_of_one_moment_that_returns_the_balance_still_pairs(client, make_case):
+    def row(time, amount, way, balance, text="转账"):
+        return [f"2030-06-01 {time}", A, "", amount, way, balance, "CNY", "", text]
+    paired, flows, _ = _read(client, make_case, [
+        row("08:00:00", "700.00", "进", "88700.00"), row("09:00:00", "300.00", "出", "88400.00"),
+        row("09:00:00", "300.00", "出", "88700.00", "冲正")])
+    assert paired == {3, 4} and len(flows) == 1

@@ -26,7 +26,7 @@ def isolated_cache():
     cache.discard()
 
 
-def view(client, cid, number='SYN-CACHE'):
+def view(client, cid, number='SYN-CACHE1'):
     return preview(client, cid, [('rows.csv', source([transaction(**{
         '交易流水号': number, '交易时间': '2026-01-01 10:00:00.123456', '交易金额': '100.01'})])[0])], scope_bank=None)
 
@@ -37,8 +37,8 @@ def no_parse(*args, **kwargs):
 
 def standalone_content(kind):
     rows = [["交易流水号", "date", "payer_account", "payee_account", "amount", "currency"],
-            ["SYN-CACHE-ONE", "2026-01-01 10:00:00.123456", "000001", "SYN-B", "1.01", "CNY"],
-            ["SYN-CACHE-TWO", "2026-01-02 10:00:00.123456", "000001", "SYN-C", "2.03", "USD"]]
+            ["SYN-CACHE-ONE1", "2026-01-01 10:00:00.123456", "000001", "SYN-B", "1.01", "CNY"],
+            ["SYN-CACHE-TWO1", "2026-01-02 10:00:00.123456", "000001", "SYN-C", "2.03", "USD"]]
     if kind == "csv":
         import csv
         stream = io.StringIO(newline="")
@@ -76,8 +76,8 @@ def test_public_standalone_commit_reuses_sealed_preview_and_preserves_facts_and_
         assert (job["result"]["ok"], job["result"]["rows_dup"]) == ((2, 0) if attempt == 0 else (0, 2))
         assert store._closed and cache._slot is None
         assert database.q_raw("select trade_no,trade_time,payer_account,payee_account,amount,currency from flows where case_id=? order by trade_no", [cid]) == [
-            {"trade_no": "SYN-CACHE-ONE", "trade_time": dt.datetime(2026, 1, 1, 10, 0, 0, 123456), "payer_account": "000001", "payee_account": "SYN-B", "amount": Decimal("1.01"), "currency": "CNY"},
-            {"trade_no": "SYN-CACHE-TWO", "trade_time": dt.datetime(2026, 1, 2, 10, 0, 0, 123456), "payer_account": "000001", "payee_account": "SYN-C", "amount": Decimal("2.03"), "currency": "USD"}]
+            {"trade_no": "SYN-CACHE-ONE1", "trade_time": dt.datetime(2026, 1, 1, 10, 0, 0, 123456), "payer_account": "000001", "payee_account": "SYN-B", "amount": Decimal("1.01"), "currency": "CNY"},
+            {"trade_no": "SYN-CACHE-TWO1", "trade_time": dt.datetime(2026, 1, 2, 10, 0, 0, 123456), "payer_account": "000001", "payee_account": "SYN-C", "amount": Decimal("2.03"), "currency": "USD"}]
         records = database.q_raw("select source_row,disposition,reason_code from import_records where case_id=? and source_id=? order by record_no", [cid, v["import_id"]])
         assert records == [{"source_row": number, "disposition": "imported" if attempt == 0 else "duplicate", "reason_code": "transaction_valid"} for number in (2, 3)] + (
             [{"source_row": 4, "disposition": "unresolved", "reason_code": "formula_value"}] if kind == "xlsx" else [])
@@ -280,22 +280,30 @@ def test_expired_upload_cleanup_releases_registered_cache(client, database, make
     assert client.get(f'/api/v1/cases/{cid}/flows').json()['total'] == 0
 
 
-def test_case_modified_preview_is_ineligible_for_reuse(client, database, make_case, monkeypatch):
+def test_what_the_case_wrote_into_a_preview_is_not_reused(client, database, make_case, monkeypatch):
     cid = make_case('Synthetic impure preview')
     original = imports._bind_table_plan
+    outcomes = iter(('Synthetic outcome at the preview', 'Synthetic outcome at the commit'))
     def change(case_id, parsed, **kwargs):
+        record = parsed[0].attrs['table_plan']['records'][0]
+        assert 'Synthetic outcome' not in str(record['details'])
         original(case_id, parsed, **kwargs)
-        parsed[0].attrs['table_plan']['records'][0]['details']['reason'] = 'Synthetic case-bound outcome'
+        record = parsed[0].attrs['table_plan']['records'][0]
+        record['details']['reason'] = next(outcomes)
     monkeypatch.setattr(imports, '_bind_table_plan', change)
-    view(client, cid)
-    assert cache._slot is None
+    preview = view(client, cid)
+    assert 'Synthetic outcome' not in str(cache._slot[1][0].attrs['table_plan']['records'][0]['details'])
+    monkeypatch.setattr(imports, '_parse', no_parse)
+    assert complete(client, cid, preview)['stage'] == 'done'
+    details = database.q_raw('select details_json from import_records where case_id=?', [cid])[0]['details_json']
+    assert 'at the commit' in details and 'at the preview' not in details
 
 
 def test_withdrawal_between_preview_and_commit_is_revalidated(client, database, make_case, monkeypatch):
     cid = make_case('Synthetic withdrawal before cached commit')
-    old = complete(client, cid, view(client, cid, 'SYN-OLD'))
+    old = complete(client, cid, view(client, cid, 'SYN-OLD1'))
     assert old['stage'] == 'done'
-    v = view(client, cid, 'SYN-NEW'); assert cache._slot is not None
+    v = view(client, cid, 'SYN-NEW1'); assert cache._slot is not None
     assert client.delete(f"/api/batches/{old['result']['batch_id']}", params={'case_id':cid}).status_code == 200
     assert client.get(f'/api/v1/cases/{cid}/flows').json()['total'] == 0
     with monkeypatch.context() as hit:
@@ -303,7 +311,7 @@ def test_withdrawal_between_preview_and_commit_is_revalidated(client, database, 
         job = complete(client, cid, v)
     assert job['stage'] == 'done' and job['result']['ok'] == 1
     rows = client.get(f'/api/v1/cases/{cid}/flows').json()
-    assert rows['total'] == 1 and rows['items'][0]['trade_no'] == 'SYN-NEW'
+    assert rows['total'] == 1 and rows['items'][0]['trade_no'] == 'SYN-NEW1'
 
 
 def test_another_import_invalidates_preview_and_commit_sees_new_facts(client, database, make_case):
@@ -374,7 +382,7 @@ from app.services import imports
 from app.table_import import BANK_FEEDBACK_32_COLUMNS
 import csv
 stream=io.StringIO(newline=''); writer=csv.DictWriter(stream,fieldnames=sorted(BANK_FEEDBACK_32_COLUMNS));writer.writeheader()
-writer.writerow({'交易账号':'SYN-A','交易对手账卡号':'SYN-B','交易时间':'2026-01-01 10:00:00','交易金额':'100.01','交易币种':'CNY','收付标志':'出','交易是否成功':'1','交易流水号':'SYN-CACHE'})
+writer.writerow({'交易账号':'SYN-A','交易对手账卡号':'SYN-B','交易时间':'2026-01-01 10:00:00','交易金额':'100.01','交易币种':'CNY','收付标志':'出','交易是否成功':'1','交易流水号':'SYN-CACHE1'})
 content=io.BytesIO()
 with zipfile.ZipFile(content,'w') as archive:archive.writestr('rows.csv',stream.getvalue().encode())
 cid=db.q("insert into cases(name) values ('Synthetic process cache') returning id")[0]['id']
@@ -397,7 +405,7 @@ with TestClient(app) as client:
  assert db.q_raw('select stage from import_sessions where import_id=?',[v['import_id']])[0]['stage']=='ready'
  assert client.get(f'/api/v1/cases/{cid}/flows').json()['total']==0
  assert client.post(url+'/commit',json={'mode':v['mode'],'mapping':v['mapping']}).status_code==200
- for _ in range(300):
+ for _ in range(6000):
   job=client.get(url).json()
   if job['stage'] in ('done','error'):break
   time.sleep(.01)

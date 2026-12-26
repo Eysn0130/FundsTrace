@@ -272,7 +272,8 @@ def _feedback_posting(record, cells, *, allow_missing_card=False):
             or (card or not allow_missing_card) and (not _ACCOUNT_DIGITS.fullmatch(card) or not card.strip("0"))
             or not side or (side, raw_marker) != (book["direction"], book["source_direction"])
             or (account, card) != (snapshot["self_account"], book["own_card"])
-            or counter != snapshot["payer_account" if side == "in" else "payee_account"]
+            # The row's own card written as the other party's names nobody: that end is left blank.
+            or snapshot["payer_account" if side == "in" else "payee_account"] not in ((counter, "") if counter == card else (counter,))
             or not clock or snapshot["trade_time_utc"] is not None
             or clock.isoformat(sep=" ") != snapshot["trade_time"]
             or amount is None or amount <= 0 or amount != Decimal(book["signed_amount"])
@@ -2059,7 +2060,7 @@ def compare(case_id, source_id, body):
         if len(by_record) == 2 and len(set(by_record.values())) == 2:
             first, second = (by_record[number] for number in body.record_nos)
             rule = mirror_pairs.rule_conclusions(int(case_id), [first]).get(first)
-            if rule is not None and int(rule["peer_id"]) == second:
+            if rule is not None and rule["peer_id"] == str(second):
                 result.update(status="same_by_rule", reason="two_ledger_rule",
                               two_ledger_rule={key: rule[key] for key in ("rule", "same_serial", "statement")})
     return result
