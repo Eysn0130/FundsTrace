@@ -713,7 +713,7 @@ test('a preview another window is at, or one submitted meanwhile, is not taken o
     const flow = createImportWorkflow({ target: { caseId: '1', name: 'Synthetic selection' }, signal: new AbortController().signal, client, ...(locks ? { locks } : {}) });
     try {
       await flow.start();
-      expect(flow.snapshot().items.map(item => [item.phase, item.error])).toEqual([[locks ? 'skipped' : 'failed', text]]);
+      expect(flow.snapshot().items.map(item => [item.phase, item.error])).toEqual([[locks ? 'ready' : 'failed', text]]);
       expect(calls).toEqual([]);
     } finally { flow.dispose(); }
   }
@@ -760,8 +760,8 @@ test('a waiting line opens once the other window is closed', async () => {
   try {
     await flow.start();
     const [item] = flow.snapshot().items;
-    expect(item.phase).toBe('skipped');
+    expect(item).toMatchObject({ phase: 'ready', error: '这个文件正在另一个窗口中处理。', preview: null });
     taken = false; flow.select(item.id); await settled();
-    expect(flow.snapshot().items[0].phase).toBe('ready');
+    expect(flow.snapshot().items[0]).toMatchObject({ error: '', preview: { mapping: { amount: '交易金额' } } });
   } finally { flow.dispose(); }
 });

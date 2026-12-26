@@ -527,7 +527,7 @@ export function createImportWorkflow(options) {
       && file.size_bytes === chosen[index].size_bytes && (!exact || file.modified_ms === chosen[index].modified_ms)); };
   // A line whose file can be chosen again in place of it: one an earlier stop left owed, or one this window
   // listed and never got as far as a preview.
-  const awaitsFile = row => row.reopened ? ['ready', 'previewing', 'failed', 'skipped'].includes(row.phase) : row.entry && !row.importId && !row.prepared && !row.batch && (row.owed ? row.entry.state === 'missing' : ['failed', 'skipped'].includes(row.phase));
+  const awaitsFile = row => row.reopened ? ['ready', 'previewing', 'failed'].includes(row.phase) : row.entry && !row.importId && !row.prepared && !row.batch && (row.owed ? row.entry.state === 'missing' : ['failed', 'skipped'].includes(row.phase));
   let owedLoaded = Promise.resolve();
   // One window is at the selections of a case at a time: it holds this from its first selection, or from going
   // on, until it closes. A second window opened on the same case only lists what is unfinished. Where the
@@ -589,7 +589,7 @@ export function createImportWorkflow(options) {
   // another read. A window that is at the files of this case keeps them: none is taken over from it.
   async function openSelected(asked = false) {
     const item = items.find(row => row.id === selectedId);
-    if (!item?.reopened || item.preview || item.resume || !(item.phase === 'ready' || asked && ['failed', 'skipped'].includes(item.phase))
+    if (!item?.reopened || item.preview || item.resume || !(item.phase === 'ready' && !item.error || asked && ['ready', 'failed'].includes(item.phase))
       || !alive() || running || withdrawing || stopped && !asked || items.some(active)) return;
     const token = ++item.request, importId = item.entry.import_ids[0];
     item.stoppedByUser = false;
@@ -597,7 +597,7 @@ export function createImportWorkflow(options) {
     try {
       const free = await goingOn() !== false;
       if (!current(item, token)) return;
-      if (!free) { turn = undefined; update(item, { phase: 'skipped', error: ELSEWHERE_MESSAGE }); return; }
+      if (!free) { turn = undefined; update(item, { phase: 'ready', error: ELSEWHERE_MESSAGE }); return; }
       const history = await options.client.imports(lifetime.signal, importId);
       if (!current(item, token)) return;
       const row = history.items.find(value => value.import_id === importId);
