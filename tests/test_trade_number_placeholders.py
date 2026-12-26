@@ -106,7 +106,9 @@ BOTH = [
     ((None, "-"), (1, "100.00", [])),
     (("-", None), (1, "100.00", [])),
     (("-", "", "SYN-000001"), (2, "200.00", [1])),
-    ((("-", "-"), ""), (2, "200.00", [])),
+    # Two rows of one file alike in every cell, no balance: both count and are asked, as in the file alone
+    # (money-contract, row 6). The third row, in another file, prints one of them and answers nothing.
+    ((("-", "-"), ""), (2, "200.00", [1])),
 ]
 
 
@@ -254,9 +256,10 @@ def test_a_reading_history_hold_restores_from_its_own_package(client, database, 
 
 
 # Review of e90e99eb (medium): one file with two rows under one number apart only in their summary
-# (货款, 退款) is two payments by D3; uploading the same file again, in any carrier, or after a package
-# round trip, finds each row's own registered row: two duplicates, nothing held. So does one archive
-# holding the file and its byte copy (formerly every row was held as conflicting_field).
+# (货款, 退款), in a table without an own account, is two payments by D3 and, as they share their own number, asked
+# (money-contract, same-side v13). Uploading the same file again, in any carrier, or after a package round trip,
+# finds each row's own registered row: two duplicates, nothing held. So does one archive holding the file and its
+# byte copy (formerly every row was held as conflicting_field).
 def _same_number_two_texts():
     return _table([TEXT_HEAD, ["2026-03-01 10:00:00", "SYN-PAY-A", "SYN-PAY-B", "100.00", "CNY", "SYN-000009", "货款"],
                    ["2026-03-01 10:00:00", "SYN-PAY-A", "SYN-PAY-B", "100.00", "CNY", "SYN-000009", "退款"]], "csv")
@@ -267,16 +270,16 @@ def test_a_file_of_one_number_and_two_texts_uploaded_again_is_its_own_duplicate(
     blob = _same_number_two_texts()
     case_id = make_case(f"Synthetic one number two texts {carrier}")
     _carry(client, case_id, carrier, [("SYN-F.csv", blob)])
-    assert _paid(client, case_id) == (2, "200.00", [])
+    assert _paid(client, case_id) == (2, "200.00", [1])
     # The directory entry refuses the same original twice (evidence_context_overlap): it comes again alone.
     again = "table" if carrier == "directory" else carrier
     _carry(client, case_id, again, [("SYN-F-again.csv", blob)])
-    assert _paid(client, case_id) == (2, "200.00", [])
+    assert _paid(client, case_id) == (2, "200.00", [1])
     assert ("unresolved", "conflicting_field") not in _records(case_id)
     assert _records(case_id).count(("duplicate", "transaction_valid")) == 2
     _, restored = export_import(client, case_id)
     _carry(client, restored, again, [("SYN-F-third.csv", blob)])
-    assert _paid(client, restored) == (2, "200.00", [])
+    assert _paid(client, restored) == (2, "200.00", [1])
     assert ("unresolved", "conflicting_field") not in _records(restored)
 
 
@@ -285,5 +288,5 @@ def test_one_container_of_a_file_and_its_copy_reads_the_copy_as_duplicates(clien
     blob = _same_number_two_texts()
     case_id = make_case(f"Synthetic file and copy {carrier}")
     _carry(client, case_id, carrier, [("SYN-F.csv", blob), ("SYN-F-copy.csv", blob)])
-    assert _paid(client, case_id) == (2, "200.00", [])
+    assert _paid(client, case_id) == (2, "200.00", [1])
     assert ("unresolved", "conflicting_field") not in _records(case_id)
