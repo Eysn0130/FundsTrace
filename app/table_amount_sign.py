@@ -2491,7 +2491,7 @@ def _named_beside(facts, paired, ledgers):
     by_key, found = {(fact["path"], fact["row"]): fact for fact in facts}, {}
     taken = [(by_key[key], by_key.get((key[0], partner))) for key, partner in paired.items() if key in by_key]
     taken = [(back, original) for back, original in taken if back.get("reversal") and _party(back) and original is not None
-             and not _says(original) and not _party(original)
+             and not _says(original) and not _party(original) and (original["path"], original["row"]) in ledgers.line
              and (placeholder_number(original["number"]) or original["number"] not in (back["number"], back.get("original_number")))]
     books, wanted = defaultdict(list), {(_book(back), back["amount"]) for back, _ in taken}
     for fact in facts if taken else ():

@@ -463,3 +463,14 @@ def test_an_earlier_payment_without_a_balance_does_not_take_the_place(client, ma
             _came("10:00:46", 14, balance="99.00")]
     _load(client, cid, a=rows if numbered else [[*row[:-1], ""] for row in rows])
     assert (len(_gone(client, cid)), _dots(client, cid)) == (4, 1)
+
+
+@pytest.mark.parametrize("cut", [4, 3], ids=["one table", "reversal apart"])
+def test_a_reversal_of_a_failed_payment_without_a_party_asks_nothing_of_another(client, make_case, cut):
+    cid = make_case("失败的一笔没写对方")
+    rows = [OPEN, _paid("10:00:40", 13), _unnamed(_paid("10:00:43", 15)), _came("10:00:45", 14, balance="85.00", cited=S(15))]
+    rows = [[*row, "失败" if at == 2 else "成功"] for at, row in enumerate(rows)]
+    for at, part in enumerate((rows[:cut], rows[cut:])):
+        if part:
+            _import(client, cid, f"{at}.csv", _csv([*HEAD, "交易状态"], part))
+    assert _gone(client, cid) == [(A, B, "20.00")] and _dots(client, cid) == 0
