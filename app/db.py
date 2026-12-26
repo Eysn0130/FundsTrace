@@ -2095,10 +2095,19 @@ def q_raw(sql, params=None):
             statements = reader.extract_statements(sql)
             if len(statements) != 1 or str(statements[0].type) != "StatementType.SELECT":
                 raise RuntimeError("Only one SELECT is allowed in a read snapshot")
-        cur = (reader if reader is not None else con()).execute(sql, params or [])
+        connection = reader if reader is not None else con()
+        cur = connection.execute(sql, params or [])
+        _stated(connection)
         cols = [d[0] for d in cur.description] if cur.description else []
         rows = cur.fetchall()
     return [dict(zip(cols, row)) for row in rows]
+
+
+def _stated(connection):
+    """Count a statement of this thread on the connection: it replaces the result an open ``raw_rows`` still reads."""
+    counts = _read_state.__dict__.setdefault("statements", {})
+    counts[id(connection)] = counts.get(id(connection), 0) + 1
+    return counts
 
 
 @contextmanager
@@ -2109,6 +2118,7 @@ def raw_rows(sql, params=None, *, frames=False):
 
     Consume rows only inside this context, without other database operations;
     its borrowed connection owns the active result until the context exits.
+    Another statement would end the rows early, as if all were read: reading on raises instead.
     """
     with read_lock():
         reader = getattr(_read_state, "connection", None)
@@ -2118,12 +2128,16 @@ def raw_rows(sql, params=None, *, frames=False):
                 raise RuntimeError("Only one SELECT is allowed in a read snapshot")
         connection = reader if reader is not None else con()
         cur = connection.execute(sql, params or [])
+        counts = _stated(connection)
+        turn = counts[id(connection)]
         cols = [d[0] for d in cur.description] if cur.description else []
         exhausted = False
 
         def iterate():
             nonlocal exhausted
             while True:
+                if counts[id(connection)] != turn:
+                    raise RuntimeError("another statement ended an open read of rows")
                 batch = cur.fetch_df_chunk(32) if frames else cur.fetchmany(1024)
                 if not len(batch):
                     exhausted = True
@@ -2160,6 +2174,7 @@ def x(sql, params=None):
     _require_writable()
     with _lock:
         con().execute(sql, params or [])
+        _stated(con())
 
 
 def executemany(sql, seq):
