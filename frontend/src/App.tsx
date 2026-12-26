@@ -71,7 +71,11 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
   const [createdCase, setCreatedCase] = useState<Case | null>(null);
   const [uncertainCreate, setUncertainCreate] = useState<{ name: string; checked: boolean; matches: Case[] } | null>(null);
   const [hostContext, setHostContext] = useState<(WorkspaceContext & { canvasGeneration?: number }) | null>(null);
-  const [operationBusy, setOperationBusy] = useState(false);
+  const [actionBusy, setActionBusy] = useState(false);
+  const [choosingCase, setChoosingCase] = useState(false);
+  const operationBusy = actionBusy || choosingCase;
+  const wantedCase = useRef<{ id: string } | null>(null);
+  const caseChoice = useRef(0);
   const [openImportRequest, setOpenImportRequest] = useState<{ caseId: string; generation: number; importId: string; sequence: number }>();
   const [importSettlement, setImportSettlement] = useState<{ caseId: string; generation: number; importId: string; sequence: number }>();
   const nextImportSettlement = useRef(0);
@@ -354,10 +358,13 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
     return () => { active = false; controller.abort(); };
   }, [api, listReload, embedded]);
   const selectCase = async (id: string) => {
-    if (id === selectedId) return;
+    // While a switch is under way the case it leads to counts as chosen; the one still shown can be chosen back.
+    if (id === (wantedCase.current?.id ?? (embedded ? bridge.current?.context?.caseId : undefined) ?? selectedId)) return;
     if (embedded) {
       if (!bridge.current) throw new Error('案件工作区尚未连接，请稍后重试。');
-      await bridge.current.request('select-case', { caseId: id }, lifetime.current.signal);
+      const wanted = wantedCase.current = { id };
+      try { await bridge.current.request('select-case', { caseId: id }, lifetime.current.signal); }
+      finally { if (wantedCase.current === wanted) wantedCase.current = null; }
       return;
     }
     // Revoke before React renders a new scope, not after a stale click can run.
@@ -421,18 +428,20 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
   };
   const runOperation = async (action: 'import' | 'export' | 'delete') => {
     if (operationBusy) return;
-    setOperationBusy(true); setError('');
+    setActionBusy(true); setError('');
     try {
       if (embedded && bridge.current) await bridge.current.request('case-action', { action }, lifetime.current.signal);
       else window.location.assign(`/?page=cases&case_id=${encodeURIComponent(selectedId)}&case_action=${action}`);
     } catch (reason) { if ((reason as Error).name !== 'AbortError') setError((reason as Error).message); }
-    finally { if (!lifetime.current.signal.aborted) setOperationBusy(false); }
+    finally { if (!lifetime.current.signal.aborted) setActionBusy(false); }
   };
   const chooseCase = async (id: string) => {
-    setOperationBusy(true); setError('');
+    if (id === wantedCase.current?.id) return; // Already on its way.
+    const choice = ++caseChoice.current, latest = () => choice === caseChoice.current;
+    setChoosingCase(true); setError('');
     try { await selectCase(id); }
-    catch (reason) { if ((reason as Error).name !== 'AbortError') setError((reason as Error).message); }
-    finally { if (!lifetime.current.signal.aborted) setOperationBusy(false); }
+    catch (reason) { if (latest() && (reason as Error).name !== 'AbortError') setError((reason as Error).message); }
+    finally { if (latest() && !lifetime.current.signal.aborted) setChoosingCase(false); }
   };
   const pendingImports = [...new Map([...localImports.filter(item => item.caseId === selectedId), ...(hostContext?.pendingImports ?? [])].map(item => [item.importId, item])).values()];
   const pendingWithdrawal = withdrawals.current.get(selectedId)?.values().next().value;
@@ -531,10 +540,11 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
         <button type="submit" className="case-filter-submit" aria-label="查询案件" disabled={operationBusy || !pageActive}><img className="ui-icon" src="/static/ui-icons/search.svg" alt="" /></button>
       </form>
       <div className="case-list" id="case-list" aria-label="案件列表" data-expanded={caseListOpen}>
-        {casesLoading ? <p className="sidebar-hint">正在加载案件…</p> : visibleCases.map(item =>
+        {/* A list read again stays in place: a click meanwhile must still find its case. */}
+        {casesLoading && !cases.length ? <p className="sidebar-hint">正在加载案件…</p> : visibleCases.map(item =>
           <button key={item.id} className={selectedId === item.id ? 'case-item selected' : 'case-item'}
             ref={selectedId === item.id ? currentCaseButton : undefined} aria-label={item.name} aria-pressed={selectedId === item.id}
-            disabled={operationBusy} onClick={() => void chooseCase(item.id)}>
+            disabled={actionBusy} onClick={() => void chooseCase(item.id)}>
             <img className="case-glyph ui-icon" src="/static/ui-icons/folder.svg" alt="" />
             <span className="case-label"><span title={item.name}>{item.name}</span><small>ID {item.id}
               {selectedId === item.id ? ' · 当前案件' : retainedCaseIds.includes(item.id) ? ' · 工作已保留' : ''}
