@@ -232,3 +232,16 @@ def test_what_each_of_two_moved_is_not_only_what_went_between_them(question, nam
     for conditions in ({}, {"payer": "本方"}, {"payer": names[0], "payee": names[1]}):
         found = export(desktop, register(desktop, binding(client, case)), question, conditions=conditions)
         assert [one["name"] for one in found["split"]] == [name + way for name in names for way in ("付出", "收进")], conditions
+
+
+def test_beside_the_file_an_answer_has_no_sums_that_were_read_for_it(case, client, desktop):  # noqa: F811
+    grant = register(desktop, binding(client, case))
+
+    def said(**arguments):
+        return send(desktop, {"method": "tools/call", "grant": grant, "params": {
+            "name": "case_db_answer", "arguments": arguments, "question": OUT[1]}})["content"][0]["text"]
+    export(desktop, grant, OUT[1], conditions={"payer": "林合成"})
+    told = said(text="主要付给周测试。", other=True, holds="文件里的内容")
+    assert told.startswith("文件里的内容\n\n") and "主要付给周测试" in told and "184,000.00" not in told
+    assert said(text="", late=True, holds="文件里的内容") == "文件里的内容"
+    assert "184,000.00" in said(text="", late=True)  # Without a file it is still an answer.

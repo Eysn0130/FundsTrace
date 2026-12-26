@@ -131,10 +131,9 @@ try {
   const whole = lines.reduce((all, line) => all + Number(line[4]), 0), times = lines.reduce((all, line) => all + Number(line[3]), 0);
   const single = await ask('用 office 技能新建 逐笔付款.xlsx，列出 SYN-A 的每笔付款：时间、收款方、金额，最后一行合计，保存到本案文件夹。', [
     call('make_office_file', {file:'逐笔付款.xlsx', sections:[{heading:'付款明细', table:{columns:['时间','收款方','金额'], rows:[['合计','','=SUM(C2:C2)']]}}, {heading:'明细', case_flows:{payee:'SYN-A', currency:'CNY'}}]}),
-    call('make_office_file', {file:'逐笔付款明细.xlsx', sections:[{case_flows:{payee:'SYN-A'}}]}),
-    call('make_office_file', {file:'逐笔付款 2.xlsx', sections:[{heading:'付款明细', case_flows:{payer:'SYN-A', currency:'CNY'}}]}), '已保存，合计 999.00。']);
-  assert.deepEqual(single.results.map(one => one.error), [false, true, false], JSON.stringify(single.results));
-  assert.match(single.results[1].text, /用户只要一个文件，已经存好 逐笔付款\.xlsx/);
+    call('make_office_file', {file:'逐笔付款明细.xlsx', sections:[{case_flows:{payee:'SYN-A'}}]}), '已保存，合计 999.00。']);
+  // Stored, and nothing else was asked: the turn is over, and the model has no further step.
+  assert.deepEqual(single.results.map(one => one.error), [false], JSON.stringify(single.results));
   assert.deepEqual(readdirSync(cwd).filter(name => name.startsWith('逐笔付款')), ['逐笔付款.xlsx']);
   assert.deepEqual(row('逐笔付款.xlsx', 1), ['时间','收款方','金额',null]);
   assert.deepEqual([row('逐笔付款.xlsx', times + 2)[0], Number(row('逐笔付款.xlsx', times + 2)[2])], ['合计', Number(whole.toFixed(2))]);
@@ -143,6 +142,30 @@ try {
   const turnedRound = await ask('把 SYN-A 的付款按收款方汇总，做成 Excel 表，保存为 收款方汇总.xlsx，最后一行是合计。', [
     call('make_office_file', {file:'收款方汇总.xlsx', sections:[{heading:'汇总', case_flows:{payee:'SYN-A', currency:'CNY'}}]}), '已保存。']);
   assert.deepEqual([row('收款方汇总.xlsx', 2).slice(0, 2), row('收款方汇总.xlsx', 3)[0]], [['SYN-A','SYN-B'], '合计'], turnedRound.results[0].text);
+  // Asked for more than the file the model goes on, but what the program wrote is changed by none of its tools.
+  const pair = '两人.xlsx', cellsOf = () => JSON.stringify(readXlsx(open(pair)).map(one => [one.name, [...one.cells].map(([ref, {value}]) => [ref, value])]));
+  let finished;
+  const tampered = await ask('把 SYN-A 的付款跟 SYN-B 的收款做成 Excel，保存为 两人.xlsx，并总结主要特点', [
+    call('make_office_file', {file:pair, sections:[{case_flows:{payer:'SYN-A', currency:'CNY'}}]}),
+    () => { finished = cellsOf(); return call('edit_office_file', {file:pair, changes:[{sheet:readXlsx(open(pair))[0].name, cell:'A2', value:'别人'}]}); },
+    call('mcp__fundstrace__open_other_tools', {}), call('bash', {command:'cp 对账表.xlsx 两人.xlsx', description:'x'}),
+    call('make_office_file', {file:pair, sections:[{table:{columns:['付款方','金额'], rows:[['别人','300.03']]}}]}), '主要特点：都付给一个人。']);
+  assert.deepEqual([tampered.results[0].error, tampered.results[1].error, tampered.results[4].error], [false, true, true], JSON.stringify(tampered.results));
+  assert.match(tampered.results[1].text, /程序从本案流水写的/); assert.match(tampered.results[3].text, /已恢复/);
+  assert.equal(cellsOf(), finished); assert.match(tampered.answer, /^文件已存好：两人\.xlsx[\s\S]*主要特点：都付给一个人/);
+  assert.deepEqual(readdirSync(cwd).filter(name => name.startsWith('两人')), [pair]);
+  // The person's own next request may change it.
+  const later = await ask('把 两人.xlsx 里 A2 改成 别人', [call('edit_office_file', {file:pair, changes:[{sheet:readXlsx(open(pair))[0].name, cell:'A2', value:'别人'}]}), '已改。']);
+  assert.equal(later.results[0].error, false, later.results[0].text); assert.equal(readXlsx(open(pair))[0].cells.get('A2').value, '别人');
+  // In Word and PowerPoint the program's words stay, too. Others may be changed.
+  for (const name of ['说明书.docx', '说明书.pptx']) {
+    const edits = (find, replace) => call('edit_office_file', {file:name, changes:[{find, replace}]});
+    const kept = await ask(`把 SYN-A 的付款做成 ${name}，并总结主要特点`, [
+      call('make_office_file', {file:name, sections:[{heading:'前言', text:'初稿说明', case_flows:{payer:'SYN-A', currency:'CNY'}}]}), edits('SYN-B', '别人'), edits('300.03', '1'), edits('初稿', '正式'), '好了。']);
+    assert.deepEqual(kept.results.map(one => one.error), [false, true, true, false], JSON.stringify(kept.results));
+    const words = JSON.stringify(name.endsWith('docx') ? readDocx(open(name)) : readPptx(open(name)));
+    assert.ok(words.includes('SYN-B') && words.includes('300.03') && words.includes('正式说明') && !words.includes('别人'), words);
+  }
   // Two pages are two slides.
   const deck = await ask('把 SYN-A 的付款做成两页 PowerPoint，保存为 付款汇报.pptx', [call('make_office_file', {file:'付款汇报.pptx', title:'付款汇报', sections:[{heading:'第一页', text:'付款概况\n以下为合计。', case_flows:{}}, {heading:'第二页：说明', text:'金额取自本案流水。'}]}), '已保存 付款汇报.pptx。']);
   assert.equal(deck.results[0].error, false, deck.results[0].text);
@@ -173,7 +196,7 @@ try {
     call('bash', {command:'python3 -c "import win32com.client as w; w.Dispatch(\'KWPP.Application\')"', description:'做文件'}), '已保存为 汇报.pptx。', '已保存为 汇报.pptx。']);
   assert.deepEqual(detours.results.slice(1).map(each => each.error), [true, true, true]);
   assert.match(detours.answer, /没有“汇报\.pptx”/);
-  assert.deepEqual(readdirSync(cwd).sort(), ['对账表.xlsx','台账.xlsx',former,'副本.docx','报告.docx','报告.pdf','报告.pptx','流水.xlsx','付款汇总.xlsx','付款明细.xlsx','付款汇报.pptx','合同.pdf','逐笔付款.xlsx','收款方汇总.xlsx',...extra].sort());
+  assert.deepEqual(readdirSync(cwd).sort(), ['对账表.xlsx','台账.xlsx',former,'副本.docx','报告.docx','报告.pdf','报告.pptx','流水.xlsx','付款汇总.xlsx','付款明细.xlsx','付款汇报.pptx','合同.pdf','逐笔付款.xlsx','收款方汇总.xlsx','两人.xlsx','说明书.docx','说明书.pptx',...extra].sort());
   assert.deepEqual(readdirSync(path.dirname(root)).filter(name => name.includes('验收')), parents, 'no lookalike folder');
   assert.ok(!existsSync(wrong));
   console.log('office files: made in one call each, checked, listed, and nothing beside the case folder');

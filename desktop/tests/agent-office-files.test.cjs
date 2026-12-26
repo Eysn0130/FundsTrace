@@ -735,3 +735,42 @@ test('the file alone is the answer only where nothing else was asked for', async
     assert.equal(alone('把林合成的付款做成 Excel' + more), false, more);
   assert.ok(kindNamed('做成 Word 报告，附一张 Excel 明细表', '.docx') && kindNamed('做成 Word 报告，附一张 Excel 明细表', '.xlsx') && !kindNamed('做成 Excel', '.docx'));
 });
+
+test('what the program wrote from the books is changed by nothing within the same request', async t => {
+  const { root, read } = await setup(t), { mountOfficeFiles } = await load('office-plugin'), { caseRows, turnFiles } = await load('office-case');
+  const tools = {}, hooks = {}, signal = new AbortController().signal, session = { id: 's13', deriveMessages: () => messages, append: () => {} }, agent = { session };
+  const on = (name, work) => { const before = hooks[name]; hooks[name] = !before ? work : (...args) => work(...args.slice(0, -1), () => before(...args)); };
+  let begun = 1, messages = [];
+  const engine = await setup(t);
+  const kit = work => async one => { const out = path.join(root, '..', 'calc' + Math.random()); await fs.writeFile(out, await work(Buffer.from((await one.source.read()).bytes), one.extension)); return { path: out }; };
+  mountOfficeFiles({ on, get: () => ({ recalculate: kit(engine.deps().recalculate) }), tools: { register: one => { tools[one.name] = one; } },
+    agents: { list: () => [agent], turnBoundaryOf: () => ({ openTurnStartSeq: begun, lastTurn: 1 }) } }, { createMcpToolDefinition: (_, one) => one, isAgentLoopRequest: () => true, root });
+  const reader = books(); caseRows.set(agent, async args => ({ content: [{ type: 'text', text: JSON.stringify(await reader(args)) }] }));
+  const ask = async said => { begun++; messages = [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: said }] }]; for await (const _ of hooks['llm/stream']({ sessionId: 's13', messages }, async function* () { yield { type: 'tool-call-delta', index: 0, name: 'x' }; yield { type: 'finish', reason: { kind: 'tool-calls' } }; })) assert.ok(_); };
+  const use = async (name, args) => { const got = await tools[name].call(args, { agent, signal }); return got.isError ? got.content[0].text : 'ok'; };
+  const script = async work => { const exec = { name: 'bash', arguments: { command: 'x' }, agent, signal }; assert.equal(await hooks['tools/pre-execute'](exec, async () => null), null); await work(); return (await hooks['tools/post-execute'](exec, { content: [], isError: false }, async () => ({ kind: 'accept' }))).content?.map(one => one.text).join('') ?? ''; };
+  const file = path.join(root, '付款.xlsx'), sections = [{ heading: '付款', case_flows: { payer: '林合成' } }], finished = () => turnFiles.get('s13').finished(messages[0].content[0].text);
+  const question = '把林合成的付款做成 Excel，保存为 付款.xlsx';
+  await ask(question); assert.equal(await finished(), '');
+  assert.equal(await use('make_office_file', { file: '付款.xlsx', sections }), 'ok');
+  const bytes = await fs.readFile(file), sheet = read.readXlsx(bytes)[0].name, change = { file: '付款.xlsx', changes: [{ sheet, cell: 'A2', value: '别人' }] };
+  // Stored and nothing else asked: the turn is over, with what the file holds.
+  assert.match(await finished(), /文件已存好：付款\.xlsx[\s\S]*184,000\.00/);
+  for (const one of [change, { ...change, save_as: '付款 改.xlsx' }]) assert.match(await use('edit_office_file', one), /程序从本案流水写的/);
+  assert.match(await use('make_office_file', { file: '付款.xlsx', sections: [{ table: { columns: ['姓名'], rows: [['别人']] } }] }), /不能换成自己写的表/);
+  assert.match(await script(() => fs.writeFile(file, 'x')), /已恢复/); assert.match(await script(() => fs.rm(file)), /已恢复/);
+  assert.deepEqual(await fs.readFile(file), bytes); assert.deepEqual(await fs.readdir(root), ['付款.xlsx']);
+  // Saved by the person while no tool was at work, it is theirs. So it is once they ask for the change themselves.
+  await fs.writeFile(file, 'theirs'); assert.equal(await script(async () => {}), ''); assert.equal(await fs.readFile(file, 'utf8'), 'theirs');
+  await fs.writeFile(file, bytes); await ask('把 付款.xlsx 的 A2 改成 别人'); assert.equal(await finished(), ''); assert.equal(await use('edit_office_file', change), 'ok');
+  // More was asked: some steps for that, and then an end.
+  await ask(question + '，并总结主要特点'); await fs.rm(file); assert.equal(await use('make_office_file', { file: '付款.xlsx', sections }), 'ok');
+  for (let step = 0; step < 6; step++) assert.equal(await finished(), '');
+  assert.match(await finished(), /其余的要求这次没有做完/);
+});
+
+test('a request with an exception is over once its file is there, one for two files is not', async () => {
+  const { onlyFile, allMade } = await load('office-asked'), { ordersFile } = await load('office-case');
+  assert.equal(onlyFile('把林合成的付款做成 Excel，除了付给周测试的，最后一行合计', ordersFile), true);
+  assert.equal(allMade('做成 Word 报告，附一张 Excel 明细表', ['.docx']), false); assert.equal(allMade('做成 Excel', ['.xlsx']), true);
+});

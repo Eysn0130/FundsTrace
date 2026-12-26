@@ -175,6 +175,7 @@ class Facts:
     ahead: set = field(default_factory=set)  # What the program read before the model's first look.
     repeats: int = 0
     ways: dict = None  # {"payer": [names], "payee": [names]} as the question plainly puts them (`canvas_pairs.ways`).
+    carried: set = field(default_factory=set)  # Results read for a file alone. The file tells them, and the answer does not.
     right: dict = None  # Of a file's conditions that contradict them: what to write instead.
     split: list = field(default_factory=list)  # The two directions of a file whose question names none.
     none: bool = False  # Truly nothing in the books, and no question back.
@@ -626,6 +627,8 @@ class Flows:
         if again := repeated(self.facts, block):
             return again
         self.facts.blocks.append(block)
+        if self.export is not None:
+            self.facts.carried.add(block)
         if any(str(target.get(name) or "\n") in self.facts.question for name in ("summary", "trade_no")):
             self.facts.tied.add(block)
         if self.order:

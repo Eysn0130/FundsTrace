@@ -1,7 +1,7 @@
 // Case Host only. Three tools that make, change and read Office files in the case folder, and the program's own word on files:
 // no call runs on a path that only looks like the case folder, and no answer says a file is saved when it is not.
 import {createHash, randomUUID} from 'node:crypto';
-import {readFile, realpath, stat, unlink} from 'node:fs/promises';
+import {readFile, realpath, stat, unlink, writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -11,9 +11,9 @@ import {claims} from './office-claims.mjs';
 import {readOfficeFile} from './office-view.mjs';
 import {below, listOutputs} from './outputs.mjs';
 import {pathObjection} from './office-paths.mjs';
-import {CannotTurn, FORMATS, OfficeFileError, auditOfficeFile, createOfficeFile, editOfficeFile, holdsAmounts} from './office-files.mjs';
+import {CannotTurn, FORMATS, OfficeFileError, auditOfficeFile, createOfficeFile, editOfficeFile, holdsAmounts, textsOf} from './office-files.mjs';
 import {conditionsOf} from './office-books.mjs';
-import {kindNamed, nameAsked, plainName, severalAsked} from './office-asked.mjs';
+import {allMade, kindNamed, nameAsked, onlyFile, plainName, severalAsked} from './office-asked.mjs';
 import {asksForFile, caseRows, officeTools, OFFICE, ordersFile, ordersOffice, turnFiles} from './office-case.mjs';
 
 export const inject = ['tools', 'llm', 'agents'];
@@ -118,7 +118,7 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
   const made = new WeakMap(), saved = new WeakMap(), before = new WeakMap(), doubtful = new Map(), scripts = new Map();
   // Session -> when its turn began, the Office files that came of it, each with its content before and now, and the
   // names of those that were to be turned into another.
-  const turns = new Map(), turn = id => { if (!turns.has(id)) turns.set(id, {since:Date.now() - TICK, files:false, made:new Map(), again:new Set(), turned:new Set(), other:new Set(), removed:false}); return turns.get(id); };
+  const turns = new Map(), turn = id => { if (!turns.has(id)) turns.set(id, {since:Date.now() - TICK, files:false, made:new Map(), kept:new Map(), after:0, again:new Set(), turned:new Set(), other:new Set(), removed:false}); return turns.get(id); };
   ctx.effect?.(() => () => turnFiles.clear());
 
   // The knowledge base's reader, reached over Main.
@@ -170,7 +170,7 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
     });
     try {
       if (work === createOfficeFile) args = await oneFile(args, agent);
-      const result = await work(args, {root, ...words(agent), carry, once:what => { const {again} = turn(agent.session.id), key = '\0' + what; return !again.has(key) && !!again.add(key); }, own:made.get(agent.session), words:one => wordsIn(one, exec.signal), ...engine(exec)});
+      const result = await work(args, {root, kept:file => keptOf(agent, file), ...words(agent), carry, once:what => { const {again} = turn(agent.session.id), key = '\0' + what; return !again.has(key) && !!again.add(key); }, own:made.get(agent.session), words:one => wordsIn(one, exec.signal), ...engine(exec)});
       if (!result.file) return {content:[{type:'text', text:result.text}]};
       const now = turn(agent.session.id), hash = digest(await readFile(result.file)), fresh = work === createOfficeFile;
       if (!fresh && /\.pdf$/i.test(result.file)) now.turned.add(stem(result.file));
@@ -180,6 +180,9 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
       if (!PASSING.test(stem(result.file)) || MARKED.test(words(agent).said)) saved.set(exec, result.file);
       now.files = true;
       now.made.set(result.file, {hash, loose, fresh, renamed:!!result.renamed, holds:!loose && result.carried ? result.holds : null});
+      // Until the person asks again, what the program wrote from the books is changed by no tool.
+      const old = keptOf(agent, result.file), texts = /\.xlsx$/i.test(result.file) ? null : result.holds ? textsOf(result.holds) : [];
+      if (result.carried || old) now.kept.set(result.file, {bytes:await readFile(result.file), hash, last:words(agent).last, loose:!!(loose || !fresh && old?.loose), texts:texts && (fresh ? texts : [...old?.texts ?? [], ...texts])});
       if (result.id) doubtful.delete(result.id);
       return {content:[{type:'text', text:result.text}]};
     } catch (error) {
@@ -187,6 +190,18 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
       if (error instanceof CannotTurn) turn(agent.session.id).cannot = true;
       return {isError:true, content:[{type:'text', text:(work === readOfficeFile ? '没有读到。' : '文件没有保存。') + error.message}]};
     }
+  }
+  const keptOf = (agent, file) => { const one = turns.get(agent.session.id)?.kept.get(file); return one?.last === words(agent).last ? one : null; };
+  /** Puts back what a script or another tool made of the files the program wrote, and says so. */
+  async function putBack(agent) {
+    const notes = [];
+    for (const [file, {hash, bytes}] of turns.get(agent.session.id)?.kept ?? []) {
+      if (!keptOf(agent, file) || digest(await readFile(file).catch(() => '')) === hash) continue;
+      const name = path.basename(file);
+      try { await writeFile(file, bytes); notes.push(`${name} 由程序从本案流水写成，这一问里不能用别的办法改动或删除，已恢复。没有别的要求就直接结束。`); }
+      catch { notes.push(`${name} 被改动了，没能恢复，请关闭正在使用它的程序。里面的内容没有和本案流水核对。`); }
+    }
+    return notes;
   }
   // One request leaves one file, under the name it gives: what is made again takes the place of what this turn has made.
   // Without a name in the request nothing is replaced on a guess: another file is asked about once.
@@ -239,6 +254,9 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
   const sums = async () => { const found = new Map(); for (const one of await listOutputs(root).catch(() => [])) if (isOffice(one) && one.size <= 50 * 1024 * 1024) found.set(one.id, digest(await readFile(path.join(root, one.id)).catch(() => ''))); return found; };
   const commands = /^(?:bash|pwsh|run_code|job_|terminal)/;
   ctx.on('tools/pre-execute', async (exec, next) => {
+    // Changed while no tool was at work, a file is as the person has saved it, and theirs.
+    const mine = exec.agent && turns.get(exec.agent.session.id);
+    if (mine && !mine.open) for (const [file, {hash}] of mine.kept) if (digest(await readFile(file).catch(() => '')) !== hash) mine.kept.delete(file);
     if (exec.name.startsWith('mcp__fundstrace__') || officeTools.includes(exec.name)) return next();
     const said = exec.agent ? words(exec.agent).said : '';
     const reason = pathObjection(exec.arguments, root, said)
@@ -253,10 +271,11 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
     return next();
   }, {prepend:true});
   ctx.on('tools/post-execute', async (exec, result, next) => {
-    const decision = await next(), known = before.get(exec);
+    // Before anything else looks at the files.
+    const back = exec.agent ? await putBack(exec.agent) : [], decision = await next(), known = before.get(exec);
     before.delete(exec);
     if (decision.kind !== 'accept' || decision.value !== undefined) return decision;
-    const notes = [];
+    const notes = [...back];
     if (exec.name === 'skill' && exec.arguments?.name === 'office' && !result.isError) notes.push(skillNote);
     if (exec.agent && !result.isError && WRITERS.test(exec.name)) turn(exec.agent.session.id).other.add(path.basename(String(exec.arguments?.file_path ?? exec.arguments?.path ?? '')));
     if (known && exec.name === 'write' && !result.isError) {
@@ -271,6 +290,7 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
         if (known.get(one.id) === one.mtime + ':' + one.size) continue;
         const file = path.join(root, one.id);
         if (!known.has(one.id) && SCRIPT.test(one.name) && one.size < 1024 * 1024) { const made = helper(exec.agent, one.id, await readFile(file, 'utf8').catch(() => '')); if (made) made.ran = true; }
+        if (keptOf(exec.agent, file)) continue;
         if (!isOffice(one)) { turn(exec.agent.session.id).other.add(one.name); continue; }
         if (COPY.test(one.name)) continue;
         const now = turn(exec.agent.session.id);
@@ -321,7 +341,9 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
       // Where all that came of the turn are files the program filled from the books, their contents are the answer. What
       // the model or an earlier result says beside them could be told of something the file does not hold.
       holds:async () => {
-        const now = turn(id), files = await present(id), agent = agentOf(id);
+        const now = turn(id), agent = agentOf(id);
+        if (agent && now.open) await putBack(agent);
+        const files = await present(id);
         if (!files.length || !agent || now.other.size || now.open || now.removed || !ordersFile(words(agent).last)) return '';
         const said = [];
         for (const {name, size} of files) {
@@ -331,6 +353,18 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
         }
         now.told = true;
         return said.join('\n\n');
+      },
+      // The file is stored and nothing else was asked: the turn is over, whatever the model would still do. Where more was
+      // asked it has a few steps for that.
+      finished:async question => {
+        const now = turns.get(id), agent = agentOf(id);
+        let begun;
+        try { begun = ctx.agents.turnBoundaryOf(agent.session).openTurnStartSeq ?? undefined; } catch { return ''; }
+        if (!now?.kept.size || now.begun !== begun || ![...now.kept.keys()].every(file => keptOf(agent, file))) return '';
+        const only = onlyFile(question, ordersFile) && allMade(words(agent).last, [...now.made.keys()].map(file => path.extname(file).toLowerCase()));
+        if (!only && ++now.after <= 6) return '';
+        const said = await turnFiles.get(id).holds();
+        return said && !only ? said + '\n\n其余的要求这次没有做完，请再问一次。' : said;
       },
       // The model goes on: these were not the last words.
       goesOn:() => { turn(id).goesOn = true; },

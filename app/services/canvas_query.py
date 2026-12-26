@@ -104,10 +104,15 @@ class _Task:
             if params["name"] == canvas_answer.ANSWER_TOOL:
                 # Never offered to the model: the host hands in the answer before it is shown.
                 said = params["arguments"].get("text")
+                holds = params["arguments"].get("holds", "")
                 late, other, file = (params["arguments"].get(name, False) for name in ("late", "other", "file"))
-                if (set(params["arguments"]) - {"late", "other", "file"} != {"text"} or type(said) is not str
+                if (set(params["arguments"]) - {"late", "other", "file", "holds"} != {"text"} or type(holds) is not str or type(said) is not str
                         or type(late) is not bool or type(other) is not bool or type(file) is not bool):
                     raise HTTPException(400)
+                if holds:
+                    # More than the file was asked: its contents, and after them whatever else there is to say.
+                    self._still_current()
+                    return {"content": [{"type": "text", "text": "\n\n".join(filter(None, [holds, said.strip() and canvas_answer.answer(self.facts, said, True, held=True)]))}]}
                 if file:
                     # What the program filled into a file and read back from it answers a request for nothing but the file.
                     self._still_current()

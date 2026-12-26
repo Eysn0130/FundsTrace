@@ -106,14 +106,14 @@ def _carries(other, one, facts):
     return one != other and (one in other or lines < more)
 
 
-def answer(facts, text, other=False):
-    """`other`: the person asked for more than the books, or the model did more, such as a file or a reminder."""
+def answer(facts, text, other=False, held=False):
+    """`held`: what was read for a file is told by its contents already. `other`: the person asked for more than the books, or the model did more, such as a file or a reminder."""
     cited, text = {int(number) for number in _CITED.findall(text)}, canvas_flows.unlinked(_CITED.sub("", text)).strip()
     if other and text and canvas_claims.file_work(facts):
         # The books were looked at on the way, for nothing the person asked.
         return text + "\n\n以上不是查账结果。" + ("另外查到的流水和资料没有列出，可以单独再问。" if facts.used else "")
     if facts.used or facts.unfinished or facts.unread:
-        results = _results(facts, cited)
+        results = _results(facts, cited, held)
         if other and text and results == NOTHING:
             return text + "\n\n以上内容没有和本案流水核对，不能当作查账结果。"  # What was done to a file stands without a word on the books.
         return results + (f"\n\n**其他部分**（不是查账结果）\n\n{text}" if other and text else "")
@@ -137,10 +137,10 @@ def _condition(block):
     return re.sub(r"（本案本方账户.*", "", line).strip("*")[:120]
 
 
-def _results(facts, cited):
+def _results(facts, cited, held=False):
     """The results that answer. The model's choice may add to them, but leaves out nothing of a short answer:
     asked what came in and what went out, it may well name one of the two. What is left out is named."""
-    every = _whole(list(dict.fromkeys(facts.blocks)), facts)
+    every = _whole([one for one in dict.fromkeys(facts.blocks) if not (held and one in facts.carried)], facts)
     # What a longer one took in is told by it, and keeps its place.
     told = lambda block: {one for one in every if one == block or _carries(one, block, facts)}  # noqa: E731
     first = {one for one in every if facts.first and (facts.first in one or _carries(one, facts.first, facts))}

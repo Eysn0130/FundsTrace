@@ -156,7 +156,7 @@ export function readTable(table, {formulas = false, label = '表格'} = {}) {
   const wanted = [table.total ?? []].flat().map(String);
   for (const name of wanted) {
     const column = columns.find(one => one.name === name.trim());
-    if (!column) throw new OfficeFileError(`${label}没有“${name}”这一列，不能合计。`);
+    if (!column) throw new OfficeFileError(`${label}没有“${name}”这一列，不能合计。total 只写要相加的列名。是本案流水就不用自己列表：把 table 换成 case_flows，明细和合计由程序写。`);
     if (!['amount', 'integer', 'number'].includes(column.type) || UNSUMMED.test(name)) throw new OfficeFileError(`${label}“${name}”列不能相加，请从 total 去掉。`);
   }
   const read = {columns, rows: cells, totalRow: ends, parted: some(body.map(row => isPart(marked(row)) || row.some(one => typeof one === 'string' && /^小计$/.test(one.replace(/\s+/g, '')))))};

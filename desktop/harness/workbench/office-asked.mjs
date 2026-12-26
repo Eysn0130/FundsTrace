@@ -50,7 +50,9 @@ const OF_FILE = new RegExp(`^(?:${ANY}|[按以依]|列出|列名?|包括|包含|
 /** Whether every part of the request orders the file or describes it. `orders`: whether a part orders one. */
 export function onlyFile(text, orders) {
   const parts = flat(text).replace(/^\s*用\s*office\s*技能/i, '').split(/[，,；;。！!？?\n]|(?<!合)并(?!列|排)|同时|顺便|然后|另外|再(?!次)/).map(one => one.replace(/[\s“”"'《》]+/g, '')).filter(Boolean);
-  return parts.length > 0 && parts.every(one => OF_FILE.test(one) || (orders(one) || columnsAsked(one) || /^内容[是为]/.test(one) || /^把.*按.*(?:汇总|分组|统计|合计)(?:一下)?$/.test(one)) && !/[总归]结|分析|解释|说明(?!书)|告诉|核对|检查|指出|看看|比较|对比|判断|回答|建议|多少|几[笔次个]|是谁|谁最|为什么|怎么/.test(one));
+  return parts.length > 0 && parts.every(one => OF_FILE.test(one) || (orders(one) || columnsAsked(one) || /^(?:除|不含|不包括|不包含|不要|不算|去掉|剔除|排除)/.test(one) || /^内容[是为]/.test(one) || /^把.*按.*(?:汇总|分组|统计|合计)(?:一下)?$/.test(one)) && !/[总归]结|分析|解释|说明(?!书)|告诉|核对|检查|指出|看看|比较|对比|判断|回答|建议|多少|几[笔次个]|是谁|谁最|为什么|怎么/.test(one));
 }
+/** Whether files with these endings are all that the request can mean. */
+export const allMade = (text, endings) => !severalAsked(text) && Object.keys(KINDS).every(one => endings.includes(one) || !kindNamed(text, one));
 /** 付款明细 2.xlsx and 付款明细（2）.xlsx are 付款明细.xlsx written once more. */
 export const plainName = name => flat(name).split(/[\\/]/).at(-1).toLowerCase().replace(/(?:\s+|\s*[(_-]\s*)(?:\d{1,2}|新|修正版?|更正|正确|最终版?|v\d+)\s*\)?(?=\.\w+$)/, '').replace(/\s+/g, '');
