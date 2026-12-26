@@ -925,6 +925,8 @@ def following(case_id):
                 if not upgrade_reread.large_write(case_id) and _catch_up(case_id, report=False):
                     return
             refresh_later(case_id)
+        except _Ending:  # an import is being written, or the program ends
+            refresh_later(case_id)
         except Exception as error:
             _follow_failed(case_id, error)
         finally:
@@ -1285,11 +1287,12 @@ def _redrawing(case_id, end=None):
     """One transaction of a refresh, or none once ``end`` is set.
 
     It begins once no import is being written: the two would share the memory, and an import that runs out of
-    it is rolled back. A request does not wait for that: its case keeps waiting, and the page asks again."""
+    it is rolled back. A request does not wait for that: its case keeps waiting, and the page asks again. Nor does
+    a thread that holds the writers' lock (``following``): the import could not end."""
     from app import foreground
     from . import upgrade_reread
     while foreground.importing():
-        if foreground.answering() or (end or _ending).wait(GIVE_WAY_EVERY):
+        if foreground.answering() or db._lock._is_owned() or (end or _ending).wait(GIVE_WAY_EVERY):
             raise _Ending
     # Asked with the writers' lock in hand: the program may have ended while another writer was waited for.
     with db._lock:

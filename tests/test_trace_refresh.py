@@ -831,3 +831,43 @@ def test_a_refresh_leaves_the_memory_to_an_import(client, database, make_case, m
         writer.join()
     assert tracing.refresh(cid, wait=60) is True
     assert decided and graph(client, cid)["trace_stale"] is False
+
+
+def test_an_answer_of_the_background_never_waits_for_an_import_with_the_lock_in_hand(client, database, make_case, monkeypatch):
+    """An import wants the writers' lock while the decision queue writes an answer: the answer stands, the import goes on,
+    and the steps are decided once it is through."""
+    import threading
+    from app import analysis_snapshot, diagnostics, mirror_pairs
+    from test_trace_follows_ledger import B as OWN, C as OTHER, flow, trace_all, two_books
+    cid = two_books(client, make_case, "SYN answer beside an import")
+    trace_all(client, cid)
+    [group] = client.get(f"/api/context/{flow(client, cid, OWN, OTHER, OWN)}", params={
+        "case_id": cid, "canvas_id": 0, "review": "true"}).json()["mirror_groups"]
+    revision = analysis_snapshot.revision(cid)
+    failed, inside, wrote = [], threading.Event(), threading.Event()
+    monkeypatch.setattr(diagnostics, "record", lambda code, **_: failed.append(code))
+
+    def importer():
+        inside.wait(30)
+        with database.transaction():
+            wrote.set()
+
+    def answer():
+        with tracing.following(cid), database.transaction():
+            inside.set()
+            mirror_pairs.decide(cid, group["group_key"], group["member_ids"], "same", revision)
+    threads = [threading.Thread(target=importer, name="import-0123abcd", daemon=True),
+               threading.Thread(target=answer, name="decision-queue", daemon=True)]
+    try:
+        for thread in threads:
+            thread.start()
+        for thread in reversed(threads):
+            thread.join(30)
+        assert wrote.is_set() and not any(thread.is_alive() for thread in threads)
+    finally:
+        tracing._ending.set()  # as the end of the program: a refresh still waiting lets go of the lock
+        for thread in threads:
+            thread.join(20)
+        tracing.begin()
+    assert tracing.refresh(cid, wait=60) is True
+    assert "trace_refresh_failed" not in failed and graph(client, cid)["trace_stale"] is False

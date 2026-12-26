@@ -75,9 +75,11 @@ def busy():
 
 
 def importing():
-    """Another thread writes an import or a restore: what the user waits for, and what needs the memory."""
+    """Another thread writes an import, also one interrupted before (``import-resume``), or a restore: what the user
+    waits for, and what needs the memory."""
     this = threading.current_thread()
-    return any(thread is not this and _WRITERS.fullmatch(thread.name) for thread in threading.enumerate())
+    return any(thread is not this and (thread.name == "import-resume" or _WRITERS.fullmatch(thread.name))
+               for thread in threading.enumerate())
 
 
 def answering():
