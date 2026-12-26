@@ -1189,7 +1189,7 @@ def answered(value):
 
 def choice(disposition, details, booked=None):
     """What the user may say of a journal row's direction: None where its original settles it, else ``{direction,
-    answered}``. ``direction`` is how the row stands now, None while it waits, or counts and asks (``marked``); ``answered``: by an answer about this very
+    answered}``. ``direction`` is how the row stands now, None while it waits, or counts and asks (``doubted_flag``); ``answered``: by an answer about this very
     row, which taken back leaves what the user said of the whole column, or the open question. ``booked``: the direction
     the row's record was booked in."""
     if disposition == "removed":
@@ -1198,13 +1198,13 @@ def choice(disposition, details, booked=None):
         return {"direction": given, "answered": True}  # A copy follows the row it repeats.
     if (told := details.get("sign_convention") or "") == STATED_CONVENTION or disposition == "imported" and told.startswith(REPAID_CONVENTION):
         return {"direction": booked, "answered": False}
-    if marked(disposition, details) or (disposition == "unresolved" and valid_question(details.get(QUESTION))
+    if doubted_flag(disposition, details) or (disposition == "unresolved" and valid_question(details.get(QUESTION))
                                         and json.loads(details[QUESTION])["field"] == "direction"):
         return {"direction": None, "answered": False}
     return None
 
 
-def marked(disposition, details):
+def doubted_flag(disposition, details):
     """Whether a journal row counts and asks because the balances beside it contradict its flag."""
     return (disposition == "imported" and valid_question(details.get(QUESTION))
             and (asked := json.loads(details[QUESTION]))["field"] == "direction" and _doubted(asked.get("reason")))

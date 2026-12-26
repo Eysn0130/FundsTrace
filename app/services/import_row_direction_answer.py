@@ -7,7 +7,7 @@ again as it was, every other choice of its import unchanged, and replaces that r
 row's journal then holds the answer (``table_amount_sign.ANSWER``) in place of the question, and a new answer
 or none replaces it the same way. The answer goes before what the user said of a flag of the whole column.
 A row whose original settles its direction takes no answer, but for a minus read as the spelling of a repayment
-(``table_amount_sign.REPAID_CONVENTION``) and a flag the balances beside it contradict (``table_amount_sign.marked``), which count and may be overruled; and one the original comes to settle, as under a later reading, goes by the original.
+(``table_amount_sign.REPAID_CONVENTION``) and a flag the balances beside it contradict (``table_amount_sign.doubted_flag``), which count and may be overruled; and one the original comes to settle, as under a later reading, goes by the original.
 An answer is about the payment, not about one print of it: every row of the import that is one posting with the
 answered one takes it too, and gives it back with it, so that the copies always read alike and stay one posting.
 """
@@ -55,7 +55,7 @@ def _marked(case_id, source_id, places):
                         [case_id, source_id, sorted({row for _, row in places})]):
         place = row["member_path"], int(row["source_row"])
         details = json.loads(row["details_json"])
-        if place in places and table_amount_sign.marked("imported" if _for_its_table(details) else row["disposition"], details):
+        if place in places and table_amount_sign.doubted_flag("imported" if _for_its_table(details) else row["disposition"], details):
             found[place] = row["way"]
     return found
 
@@ -66,7 +66,7 @@ def _asking(case_id, source_id, places):
             where case_id=? and source_id=? and source_row in (select unnest(?::bigint[]))""",
                                       [case_id, source_id, sorted({row for _, row in places})])
             if (place := (row["member_path"], int(row["source_row"]))) in places
-            and table_amount_sign.marked("imported", json.loads(row["details_json"]))} if places else set()
+            and table_amount_sign.doubted_flag("imported", json.loads(row["details_json"]))} if places else set()
 
 
 def _shared(case_id, source_id, places):
