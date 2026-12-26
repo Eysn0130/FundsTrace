@@ -41,7 +41,10 @@ def read(case, facts, run, sides):
     `sides` fills in who the case's own side is and returns the names of all others. Returns whether time ran out."""
     whole, short, loose = numbers(facts.question)
     known = library.documents(case)
-    if not (whole or short or known and (loose or library.titled(known, facts.question)[1])):
+    # A file on the disk may be one of the case's documents: by its name, or by a number in it that a document has.
+    filed = library.filed(known, facts.files)
+    whole += [one for one in library.also(known, facts.files) if one not in whole]
+    if not (whole or short or filed or known and (loose or library.titled(known, facts.question)[1])):
         return  # Most questions: the books are not opened for them.
     others = sides()
     found, whole = library.ahead(case, known, facts, whole, short, loose, others)
