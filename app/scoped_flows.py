@@ -49,6 +49,12 @@ def _whole(case_id, accounts, view):
     return f"{db.case_flows(case_id) if view == 'effective_flows' else view} where case_id={int(case_id)}"
 
 
+def laid_out():
+    """Whether this read has the case's rows in tables of the views' names (``case_book``): those are read as they are."""
+    from . import db
+    return "effective_flows" in db.snapshot_tables()
+
+
 def among(case_id, ids, view="effective_flows"):
     """What to read in place of ``view`` when only these records are asked for."""
     return f"{view}_among({int(case_id)},[{','.join(str(int(item)) for item in ids)}]::bigint[])"
@@ -61,6 +67,8 @@ def of(case_id, accounts, view="effective_flows", ids=()):
     named = " or ".join(f"{end} in (select unnest({listed}))" for end in ("payer_account", "payee_account", "self_account"))
     if extra:
         named += f" or id in ({extra})"
+    if laid_out():
+        return f"(select * from {view} where case_id={case} and ({named}))"
     if whole := _whole(case_id, accounts, view):
         return f"(select * from {whole} and ({named}))"
     wanted = f"select id from account_flow_ids({case},{listed})" + (f" union select unnest([{extra}]::bigint[])" if extra else "")

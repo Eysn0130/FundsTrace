@@ -293,15 +293,19 @@ from .cases import ServiceError
 #      a clock column the user names is the day of that clock.
 #  70  a row whose direction its original leaves open writes its amount, currency, time and account beside the question
 #      (row_direction_open), so that it is listed with them and can be given a direction; no other row reads otherwise.
-#  71  a copy of a payment also keeps the other party it writes itself (import_reprints.PARTY, counterparty_copies), so that
+#  71  amount-sign-reading-v20: a short book beside a book of its table whose flags the balances prove reversed is read
+#      the same way where its own balances say so and no book of the table proves its flags right.
+#      table-structure-reading-v20: 对方账号卡号 is the counterparty's number, as 对方账卡号 is, and a table of one record
+#      that lost no more than the cell of its note is read.
+#  72  a copy of a payment also keeps the other party it writes itself (import_reprints.PARTY, counterparty_copies), so that
 #      the party can be named from any copy that stands; no direction, amount or count changes.
-REREAD_GENERATION = 71
+REREAD_GENERATION = 72
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {71: "68b4cdb42c50fbb6dfca0aa237c688fc"}
+READINGS_PINNED = {72: "786800c39f522ca5e58832cb4c52a0b8"}
 
 
 def readings_digest():
@@ -1636,7 +1640,7 @@ def _withdraw_originals(case_id, batches, *, serial=False):
     from . import imports, trial_pair_decision
 
     state = ("main_accounts", "tracked_flows", "untracked_flows", "trace_requests", "trace_pending",
-             "trace_verifications", "trace_judgments", "trace_status", "trace_unfinished",
+             "trace_verifications", "trace_judgments", "trace_party_refusals", "trace_status", "trace_unfinished",
              "mirror_decisions", "same_side_decisions")
     # Older accepted settlement pairs are replayed from event evidence.
     # An intermediate withdrawal can invalidate that earlier decision.

@@ -1681,10 +1681,11 @@ def _stream_owners(case_id, streams):
     from .balance_chain import account_key
     return {key: row["account"] for row in db.q_raw("""with numbers as (
             select distinct unnest([payer_account,payee_account,self_account]) raw from flows where case_id=?
+            union select account from counterparty_copies where case_id=?  -- named by a copy alone
         ) select n.raw,coalesce(s.account,l.ledger,n.raw) account from numbers n
         left join effective_account_subjects s on s.case_id=? and s.raw_account=n.raw
         left join standing_ledger_identities l on l.case_id=? and l.member=n.raw
-        where coalesce(n.raw,'')<>'' order by n.raw""", [case_id] * 3) if (key := account_key(row["raw"])) in streams}
+        where coalesce(n.raw,'')<>'' order by n.raw""", [case_id] * 4) if (key := account_key(row["raw"])) in streams}
 
 
 def open_row_totals(rows):

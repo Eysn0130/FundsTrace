@@ -279,6 +279,16 @@ def test_one_account_at_opposite_ends_of_two_tables_stays_at_both(client, make_c
     assert ends() == before
 
 
+@pytest.mark.parametrize("turned", [False, True])
+def test_an_open_row_waits_on_the_account_that_only_a_copy_names(client, make_case, turned):
+    case = int(make_case("SYN waiting"))
+    rest = HEAD, [["2026-03-05 09:00:00", C, B, "合成乙", "70.00", "", "CNY", "SYN-301", ""]]
+    prints = carried("csv", [print_of("blank"), print_of("C")][::-1 if turned else 1] + [rest])
+    for upload in prints:
+        load(client, case, upload)
+    assert [(row["account"], row["amount"]) for row in source_ledger.open_rows(case)] == [(C, "70.00")]
+
+
 @pytest.mark.parametrize("unread,expected", [("blank", (C, "合成丙")), ("D", ("", ""))])
 @pytest.mark.parametrize("turned", [False, True])
 def test_a_print_in_an_unknown_currency_names_the_party_too(client, make_case, unread, expected, turned):
