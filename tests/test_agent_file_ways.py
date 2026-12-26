@@ -370,6 +370,7 @@ def test_on_the_way_to_a_file_only_the_direction_asked_for_is_read(client, make_
             assert "收进共" not in ask(payee=one)  # However often it is asked for.
         # Without a file, what the model asks after the first is its own next step.
         ask = asker(cid, "周测试的付款一共多少")
-        assert "周测试 付出共 2 笔" in ask(payee="周测试") and "周测试 收进共 3 笔" in ask(payee="周测试")
+        told = [ask(payee="周测试") for _ in range(3)]  # The second time it is asked back.
+        assert "周测试 付出共 2 笔" in told[0] and "周测试 收进共 3 笔" in told[2]
     finally:
         case_database.release(cid)
