@@ -352,6 +352,23 @@ assert.deepEqual(cited(from).map(r=>r.citation),[undefined,'first'])
 await until(()=>notices.length)
 assert.deepEqual(notices.map(n=>n.title),['上次处理未完成，已清理未发布的临时副本。原版本仍可使用。'])
 checks.push('citation_after_reload_binds_the_page_first')
+// An import that ended while no page was open: the files it went on without are named with their causes.
+for(const [event,total,titles,detail] of [
+  ['published',3,['2 份资料未能收入，其余已收入。'],'《甲.txt》本机检索引擎没有接受这份资料。《乙.txt》出现未能识别的问题，已记入本机运行记录。'],
+  ['published',3,[],null]]){
+  handlers.shown(false)
+  from=requests.length
+  notices.length=0
+  status=()=>reply({busy:false,event,total,rejected:detail?[{name:'甲.txt',reason:'engine'},{name:'乙.txt',reason:'new_code'}]:undefined})
+  handlers.locate('7',{scope:'case',locator:event+total+!!detail})
+  await opened(from,event+total+!!detail)
+  await new Promise(resolve=>setTimeout(resolve,60))
+  const told=notices.filter(n=>n.title.includes('未能收入'))
+  assert.deepEqual([...new Set(told.map(n=>n.title))],titles)
+  if(detail)assert.equal(told[0].detail,detail)
+}
+status=()=>reply({busy:false})
+checks.push('files_left_out_are_named_with_their_causes')
 from=requests.length
 handlers.locate('7',{scope:'case',locator:'second'})
 await opened(from,'second')

@@ -835,6 +835,14 @@ class KnowledgeService:
                 raise HTTPException(503, "本机未能启动处理任务，当前版本未变。") from None
             return {"started": True}
 
+    def left_out(self, work, message):
+        """The files a batch went on without: their names for the page, only their causes for the journal."""
+        files = message.get("rejected") or []
+        if files:
+            work["rejected"] = [{"name": row["name"], "reason": row["code"]} for row in files]
+            self.record("files_left_out", total=work["total"],
+                        files=[{key: row[key] for key in ("code", "kind", "answer")} for row in files])
+
     def execute(self, session, payload, work, desk=None):
         started = time.monotonic()
         result = None
@@ -856,16 +864,18 @@ class KnowledgeService:
                         if event == "uploaded":
                             work.update(part=message.get("part"), parts=message.get("parts"))
                         work["waiting"] = message.get("waiting") is True
-                        if event == "chunks":
+                        if event in ("chunks", "skipped"):
                             work["finished"] += 1
                             work.update(part=None, parts=None)
                         if "calls" in message:
                             work["calls"] = message["calls"].get("wiki")
                         if event == "failed":
                             work["reason"] = message.get("code")
+                            self.left_out(work, message)
                             # Exception messages and engine output may quote paths or originals.
                             self.record("worker_error", kind=message.get("reason"), stage=message.get("stage"),
-                                        reason_code=message.get("code"), requests=message.get("requests"),
+                                        reason_code=message.get("code"), answer=message.get("answer"),
+                                        requests=message.get("requests"),
                                         harness=message.get("harness"))
                 if proc.wait() or not result:
                     raise RuntimeError("Child failed")
@@ -884,6 +894,7 @@ class KnowledgeService:
                     library.activate(workspace, payload["base"], result["head"])
                     work["event"] = "published"
                     work["mode"] = result.get("mode")
+                    self.left_out(work, result)
                     if "change" in result:
                         work["change"] = result["change"]
                     self.record("published", action=payload["action"], scope=payload["scope"],

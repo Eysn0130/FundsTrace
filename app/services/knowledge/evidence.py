@@ -95,6 +95,20 @@ def matched_chunks(documents, evidence):
     return list(seen.values())
 
 
+def with_equal_text(documents, pairs, folder):
+    """The retrieved chunks, and the same text wherever another document of the library holds it too.
+
+    A search returns one of several equal chunks, so an answer resting on it rests on every document that has it.
+    One that cannot be opened, or whose text was recognized from an image, is not brought in this way."""
+    holders = {}
+    for doc, chunk in pairs:
+        holders.setdefault(chunk["content"], set()).add(doc["id"])
+    equal = [(doc, chunk) for doc in documents if not doc.get("scans") for chunk in doc.get("chunks") or []
+             if doc["id"] not in holders.get(chunk["content"], {doc["id"]})]
+    gone = lost(folder, {doc["id"]: doc for doc, _ in equal}.values())
+    return [*pairs, *(pair for pair in equal if pair[0]["id"] not in gone)]
+
+
 def amounts_in_yuan(text):
     return {fact.value for fact in amount_binding.facts(text) if fact.currency == "CNY" and fact.value is not None}
 
@@ -1562,6 +1576,12 @@ def verified_answer(folder, documents, proof, question, answer, *, diagnostics=N
             diagnostics["guard_reason"] = reason
         return message, refs, True
     stored = matched_chunks(documents, proof)
+    if missing := lost(folder, {doc["id"]: doc for doc, _ in stored}.values()):
+        # The model has read text that nobody can check now, so nothing of the answer is shown.
+        gone = "》、《".join(dict.fromkeys(doc["name"] for doc, _ in stored if doc["id"] in missing))
+        return hold("source_unavailable", f"本次查到的《{gone}》原件已损坏或缺失，无法核对，暂不答复。请在知识库的原始文档中补回原件后再问。",
+                    list(dict.fromkeys(doc["id"] for doc, _ in stored if doc["id"] not in missing)))
+    stored = with_equal_text(documents, stored, folder)
     documents = [{**doc, "locations": without(doc["locations"], "apart")} if doc.get("locations") else doc for doc in documents]
     reading = {doc["id"]: doc for doc in documents}
     pairs = [(reading[doc["id"]], chunk) for doc, chunk in stored]
@@ -1570,11 +1590,6 @@ def verified_answer(folder, documents, proof, question, answer, *, diagnostics=N
     original_question = question
     requested = names.select(question, retrieved_parts)
     question = names.pattern.sub(" ", question)
-    if missing := lost(folder, {doc["id"]: doc for doc, _ in pairs}.values()):
-        # The model has read text that nobody can check now, so nothing of the answer is shown.
-        gone = "》、《".join(dict.fromkeys(doc["name"] for doc, _ in pairs if doc["id"] in missing))
-        return hold("source_unavailable", f"本次查到的《{gone}》原件已损坏或缺失，无法核对，暂不答复。请在知识库的原始文档中补回原件后再问。",
-                    list(dict.fromkeys(doc["id"] for doc, _ in pairs if doc["id"] not in missing)))
     available = {value.casefold() for _, c in pairs for value in CODE.findall(c["content"])}
     missing = [value for value in sorted(set(CODE.findall(question))) if value.casefold() not in available]
     refs = list(dict.fromkeys(d["id"] for d, c in pairs))
@@ -1679,6 +1694,8 @@ def reference_links(documents, answer):
     """A name in prose cannot identify one of multiple same-named attachments."""
     seen, citations = [], []
     _, mentions = SourceNames(documents).display(answer["text"], set(answer["ids"]))
+    # The answer rests on this text in every document that has it, whichever of them it names.
+    texts = {chunk["content"] for doc in documents if doc["id"] in mentions for chunk in doc.get("chunks") or []}
     for ordinal, doc in enumerate(documents):
         if doc["id"] not in answer["ids"]:
             continue
@@ -1691,6 +1708,7 @@ def reference_links(documents, answer):
             location = re.sub(r"第 (\d+) 至 \1 行$", r"第 \1 行", where.removeprefix("原文 · "))
             row.update(position=[block, start, end], name=label + " · " + location)
         seen.append(row)
-        if not shared and not answer["blocked"] and doc["id"] in mentions:
+        if not shared and not answer["blocked"] and (
+                doc["id"] in mentions or any(chunk["content"] in texts for chunk in doc.get("chunks") or [])):
             citations.append(row)
     return seen, citations
