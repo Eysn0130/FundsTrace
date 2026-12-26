@@ -156,7 +156,7 @@ def test_closed_when_copies_count_once(client, make_case, judged):
     assert state(client, cid) == (7, "133.00", 0)
 
 
-@pytest.mark.parametrize("leftref", ["", "SYN-A-ONLY"])
+@pytest.mark.parametrize("leftref", ["", "SYN-A-ONLY1"])
 def test_single_side_reference(client, make_case, leftref):
     from test_event_import import transaction, csv_rows
     from test_folder_evidence import accepted

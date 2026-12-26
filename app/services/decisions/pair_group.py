@@ -190,7 +190,7 @@ def _proof(case_id, group, pair, originals):
         if (not found or found["reference_conflict"] or found["order_conflict"]
                 or not (_reciprocal(a, b) or len(ids) > 2 and mirror_pairs._silent(a, b))
                 or any(mirror_pairs._shares(group.references, row["id"], other["id"])
-                       or other["trade_no"] and other["trade_no"] in (row["summary"] or "")
+                       or not mirror_pairs._numberless(other["trade_no"]) and other["trade_no"] in (row["summary"] or "")
                        for row, rivals in ((a, group.payees), (b, group.payers))
                        for other in rivals if other["id"] not in (a["id"], b["id"]))):
             return None

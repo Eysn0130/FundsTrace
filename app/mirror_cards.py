@@ -611,7 +611,7 @@ class _Step:
                  and frozenset((payer["id"], payee["id"])) not in self.apart and self._stands(payer, payee)]
         found = self._less_lone(found)
         # The rows around are read with the pairs on their own relation, as those of any other pair are.
-        _write(self.case_id, self._ends(found))
+        _write(self.case_id, {**self._ends(found), **self.held})
         read = [self._read(*pair) for pair in found]
         against = mirror_doubts.doubted(self.case_id, [[pair] for pair in read], self.classes)
         broken = mirror_pairs._broken(self.case_id, read, self.dated, self.classes.unposted,
@@ -746,13 +746,15 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked
     asked = asked or {}
     answered = _held(case_id)
     step = _Step(case_id, classes, settled, apart, serials, withheld)
+    step.held = answered
     found, waiting = step.pairs() if step.rows else ([], [])
     taken = {row["id"] for pair in found for row in pair} | settled
     # With what waits here already, so that a record several may belong to is asked about with all of them.
     waiting += _unknown(case_id, step.links, classes, taken, asked.keys() | step.asked(waiting), asked)
+    # What the user's answers and the rules before this one read stays, whatever is found here.
+    _write(case_id, {**step._ends(found), **answered})
     if not found and not waiting:
         return [], False
-    _write(case_id, {**step._ends(found), **answered})
     # A pair told apart may be listed twice: at once, and as what is left to either (_late).
     partners = defaultdict(set)
     for payer, payee in waiting:

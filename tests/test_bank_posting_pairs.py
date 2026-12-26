@@ -280,7 +280,7 @@ def test_balance_ambiguity_keeps_observations_and_ranges_without_certain_money(c
               or row["balance"] == ("962.59" if selection == "debit" else "2037.41")]
     if selection == "with-known-event":
         known = [transaction(own, **{"付款账号": "SYN-C", "收款账号": "SYN-D", "交易金额": "11.13",
-                    "跨账簿事件参考号": "SYN-KNOWN-EVENT", "交易流水号": "SYN-KNOWN-" + own})
+                    "跨账簿事件参考号": "SYN-KNOWN-EVENT1", "交易流水号": "SYN-KNOWN-" + own})
                  for own in ("SYN-C", "SYN-D")]
         accepted(client, cid, [("known.csv", csv_rows(known))], scope_bank=None)
         extra = client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations", "kw": "SYN-KNOWN-"}).json()["items"]
@@ -683,6 +683,30 @@ def test_member_primary_reuse_is_not_split_by_counterparty_bank_and_old_confirma
     assert reopened["case_event_summary"]["policy"] == event_resolution.BANK_SUMMARY_POLICY
     assert database.q_raw("select * from import_records where case_id=? order by record_no", [cid]) == records
     assert client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}").json() == receipt
+
+
+def test_an_event_confirmed_on_a_word_is_withdrawn_when_the_case_opens(client, database, make_case, monkeypatch):
+    """Before v7 two opposite rows with 网银转账 in the number cell were one confirmed event."""
+    from app import event_resolution
+    from app.services import import_posting_overlap
+    word, real = "网银转账", import_posting_overlap.is_placeholder
+    cid = make_case("SYN bank event on a word")
+    with monkeypatch.context() as before:
+        before.setattr(import_posting_overlap, "is_placeholder", lambda text: text != word and real(text))
+        add_source(client, cid, encoded([{**row, "交易流水号": row["交易流水号"].replace("SYN-PAIR1", word)} for row in entries()]))
+    summary = event_resolution.summary(cid)
+    assert summary["confirmed_events"] == 1
+    summary["policy"] = "scoped-source-postings-v6"
+    database.x("update event_state set summary_json=? where case_id=?", [json.dumps(summary), cid])
+    event_resolution.ensure_bank_projection()
+    assert event_resolution.summary(cid)["confirmed_events"] == 0
+
+
+@pytest.mark.parametrize("word", ["网银转账", "TRANSFER", "000000"])
+def test_a_word_is_no_matching_reference(word):
+    from app.services import trial_pair_comparison
+    assert not trial_pair_comparison._matching_reference(word, word)
+    assert trial_pair_comparison._matching_reference("SYN-1", "SYN-1")
 
 
 def test_bank_projection_startup_commits_case_by_case(client, database, make_case, monkeypatch):
