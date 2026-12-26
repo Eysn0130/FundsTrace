@@ -878,7 +878,15 @@ def test_whatever_says_the_card_is_someone_elses_keeps_the_payment(client, datab
     # the card's own ledger does not say that it is another's.
     inside = [("out", True)] if says in ("own bank", "other bank", "no name", "spelled", "a dealing row",
                                              "its book under a masked account", "its book under a short account") else []
-    assert _state(client, database, case_id) == (*before[:3], inside) and before[3] == []
+    after = _state(client, database, case_id)
+    if says == "ledger":
+        # The card its own book prints made the two rows one transfer (mirror_cards); a table that gives the card to
+        # the payer contradicts that book, so they wait and are counted as written (money contract, v50).
+        assert (len(before[0]), before[1], after[0], after[1]) == (1, 4, [], 5)
+        assert len(database.q("select 1 from mirror_groups where case_id=? and verdict is null", [case_id])) == 1
+    else:
+        assert after[:3] == before[:3]
+    assert after[3] == inside and before[3] == []
     # The payment is drawn unless it is a move inside; it has a dot only where the holder of A or of the card's own book is in doubt.
     ids = [row["id"] for row in database.q("select id from flows where case_id=?", [case_id])]
     client.post("/api/track", json={"case_id": case_id, "canvas_id": 0, "flow_ids": ids}).raise_for_status()
@@ -1324,7 +1332,7 @@ def test_no_statement_reads_the_accounts_of_the_case_twice(client, database, mak
     "update evidence_sources set active=false", "insert into main_accounts(case_id,account,name) select case_id,min(self_account),'合成王五' from flows group by case_id",
     "insert into same_side_folds(case_id,flow_id,kept_id) select case_id,max(id),min(id) from flows group by case_id",
     "update import_records set disposition='auxiliary'", "delete from flow_sources",
-    "insert into resolution_entities select min(case_id),'SYN-E','account','SYN-E','SYN-E','','{}' from flows", "update import_sources set parser_version='SYN-other'"])
+    "insert into resolution_entities select min(case_id),'SYN-E','account','SYN-E','SYN-E','','{}' from flows", "update import_sources set parser_version='SYN-other1'"])
 def test_a_change_of_anything_the_finding_reads_is_seen(client, database, make_case, change):
     """Whatever ``_find`` reads is among ``_INPUTS``: the refresh leaves nothing for a finding from nothing."""
     from app import own_transfers

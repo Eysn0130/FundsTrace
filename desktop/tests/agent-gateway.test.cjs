@@ -206,6 +206,12 @@ test('the workbench preserves business request identities and cannot act as Main
     const data = await fetch(gateway.origin+'/api/graph', {headers:{...headers,
       'X-FundsTrace-Review':'syn-review','X-FundsTrace-Graph':'syn-graph','X-FundsTrace-Preview-Id':'syn-preview'}});
     assert.deepEqual(await data.json(), ['syn-review','syn-graph','syn-preview']);
+    // Whatever a page shows, it loads nothing from outside.
+    const policy = data.headers.get('content-security-policy').split('; ');
+    for (const kind of ['script','style','img','media','font','connect','worker','object']) assert.ok(policy.some(one=>one.startsWith(kind+'-src ')),kind);
+    assert.ok(policy.includes("form-action 'self'") && policy.includes("base-uri 'self'"));
+    const outside = policy.join(' ').split(' ').filter(one=>/^(?:\*|https?:|wss?:|\/\/)/.test(one));
+    assert.deepEqual(outside,[gateway.origin.replace('http','ws')]);
     assert.equal((await fetch(gateway.origin+'/__desktop/agent-model',{headers})).status,403);
     assert.equal((await fetch(backendOrigin+'/__desktop/agent-model',
       {headers:{'x-fundstrace-desktop':'test-only-bootstrap'}})).status,200);

@@ -7,6 +7,7 @@ order of import changes nothing, and what a withdrawal leaves counts alone. Amou
 from datetime import datetime, timedelta
 from decimal import Decimal
 from itertools import permutations
+from time import perf_counter
 
 import pytest
 
@@ -340,3 +341,75 @@ def test_a_number_another_source_wrote_counts_whatever_the_order_and_is_gone_wit
              _listed(rows, serial="Z", day=True)]
     for order, left in _every_order(client, make_case, files, rows):
         assert left == (4, _sum(rows)), order
+
+
+@pytest.mark.parametrize("turned", [False, True], ids=["table first", "book first"])
+@pytest.mark.parametrize("listed,booked,left", [("N", "N", 10), ("N", "M", 20), (None, None, 10), ("N", None, 10)],
+                         ids=["one number", "two numbers", "no numbers", "a book without numbers"])
+def test_a_crowd_alike_is_matched_by_its_count_unless_its_numbers_say_otherwise(client, make_case, monkeypatch, listed, booked, left, turned):
+    """Ten payments of 25.00 in one second, in the table and in the book: as with a few of them, the rows alike are
+    matched by their count, numbered or not, and two numbers are two payments. Nothing is asked."""
+    monkeypatch.setattr(same_side_pairs, "CROWD_LIMIT", 6)
+    case, [row, *_] = make_case("SYN crowd alike"), _book(1)
+    book = [(*row[:3], f"{Decimal(row[3]) + number * Decimal(row[2]):.2f}", row[4]) for number in range(10)]
+    files = [_listed([row] * 10, serial=listed), _file("book.csv", ACCOUNT, book, serial=booked)]
+    _import(client, case, *(files[::-1] if turned else files))
+    assert counted(client, case) == (left, _sum([row] * left))
+    _, partial, _, _ = same_side_pairs._two_ended(case)
+    assert partial == set()
+    assert same_side_pairs.rebuild(case) is False
+
+
+BOOK, DAY = {"own": ACCOUNT}, {"trade_time": datetime(2026, 3, 1), "undated": True}
+
+
+def _serial(number):
+    return {"number": f"N{number:07d}"}
+
+
+# What the ``number``-th of ``many`` rows of either file states besides its payment; how many of them are one payment
+# with a row of the other file, how many of all rows are asked about, and the files where they are not two.
+ALIKE = {
+    "a book": (lambda file, number, many: BOOK if file else {}, 1, 0),
+    "a numbered book": (lambda file, number, many: {**_serial(number), **(BOOK if file else {})}, 1, 0),
+    "a book that lacks some numbers": (lambda file, number, many: {**({} if file and number > many - 11 else _serial(number)),
+                                                                   **(BOOK if file else {})}, 1, 0),
+    # A number that one table alone writes proves no one payment.
+    "a table that lacks half its numbers": (lambda file, number, many: {} if file and number % 2 else _serial(number), 0, 2),
+    "balances in turned order": (lambda file, number, many: {"balance": Decimal(many - 1 - number if file else number)}, 1, 0),
+    "issued numbers in turned order": (lambda file, number, many: {
+        "issued": {"订单号": (("9", str(700_000 + (many - 1 - number if file else number))),)}}, 1, 0),
+    "other numbers": (lambda file, number, many: _serial(number + file * many), 0, 0),
+    "the day alone": (lambda file, number, many: DAY if file else {}, 0, 2),
+    "the day alone, numbered": (lambda file, number, many: {**_serial(number), **(DAY if file else {})}, 1, 0),
+    "every payment its second": (lambda file, number, many: {"trade_time": datetime(2026, 3, 1) + timedelta(seconds=3 * number + 1)}, 1, 0),
+    "text in the number column": (lambda file, number, many: {"issued": {"订单号": (("x", f"第{number}笔"),)}}, 1, 0),
+    "numbers beside balances": (lambda file, number, many: {"balance": Decimal(number)} if file else _serial(number), 0, 2),
+    "neither beside numbers beside balances": (lambda file, number, many: [
+        {}, {"balance": Decimal(number)}, _serial(number)][file], 0, 3, 3),
+}
+
+
+@pytest.mark.parametrize("many", [150, 5_000])
+@pytest.mark.parametrize("kind", ALIKE)
+def test_thousands_of_one_moment_are_matched_or_asked_in_a_time_that_grows_with_their_number(monkeypatch, kind, many):
+    """Two files or three of so many payments of 25.00 each: comparing each row with each would take hours."""
+    stated, joined, asked, *files = ALIKE[kind]
+    flows, rows = [], {}
+    for file in range(*files or (2,)):
+        for number in range(many):
+            said = {"issued": None, **stated(file, number, many)}
+            flows.append({"id": len(flows) + 1, "own": "", "payer": ACCOUNT, "payee": SHOPS[0], "payer_name": "甲", "payee_name": "丁",
+                          "summary": None, "amount": Decimal("25.00"), "currency": "CNY", "balance": None, "moment": 1, "number": "",
+                          "trade_time": datetime(2026, 3, 1, 9, 7, 5), "trade_time_utc": None, "undated": False, **said})
+            rows[len(flows)] = [{"member_sha256": str(file), "member_size": 1, "source_row": number, "member_path": "a",
+                                 "kind": True, "verified": False, "issued": said["issued"], "unnamed": ()}]
+    monkeypatch.setattr(same_side_pairs, "_filled", lambda *_: None)
+    monkeypatch.setattr(same_side_pairs, "_confirmed", lambda *_: set())
+    monkeypatch.setattr(same_side_pairs, "_rows", lambda *_: rows)
+    monkeypatch.setattr(same_side_pairs.db, "q_raw", lambda *_: flows)
+    started = perf_counter()
+    full, partial, _, _ = same_side_pairs._two_ended("1")
+    assert perf_counter() - started < 90
+    questioned = {flow for pair in partial for flow in pair}
+    assert (len(full), len(questioned)) == (joined * many, asked * many)

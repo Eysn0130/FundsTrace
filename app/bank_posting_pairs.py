@@ -497,12 +497,12 @@ def _has_opposite_candidate(rows):
         if not _eligible_posting(row):
             continue
         evidence, source = row["evidence"], row["evidence"]["row"]
-        if (not evidence["source_currency"] or not source["payer_account"] or not source["payee_account"]
+        if (not source_ledger.currency_of(evidence) or not source["payer_account"] or not source["payee_account"]
                 or source["payer_account"] == source["payee_account"]
                 or money_decimal(evidence["signed_amount"]).copy_abs() <= 0):
             continue
         base = (row["source_id"], row["member_path"], evidence["header_scope"],
-                source["payer_account"], source["payee_account"], evidence["source_currency"], source["amount"])
+                source["payer_account"], source["payee_account"], source_ledger.currency_of(evidence), source["amount"])
         for basis, stamp in (("wall", source["trade_time"]), ("utc", source["trade_time_utc"])):
             if stamp:
                 group = directions[(*base, basis, stamp)]

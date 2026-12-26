@@ -39,6 +39,10 @@ def attach(app, service):
     def plan(case: str = Form(), session: str = Form(), seq: int = Form(), documents: list[UploadFile] = File()):
         return service.plan(case, session, seq, documents)
 
+    @app.post(PREFIX + "/supply")
+    def supply(case: str = Form(), session: str = Form(), seq: int = Form(), id: str = Form(), document: UploadFile = File()):
+        return service.supply(case, session, seq, id, document)
+
     @app.post(PREFIX + "/home", include_in_schema=False)
     def home(request: Request, body: dict):
         # Electron Main calls the data service directly. The renderer gateway never relays this header.

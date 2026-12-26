@@ -162,7 +162,7 @@ def test_post_binding_csv_identity_mismatch_fails_before_writes_and_is_retryable
     assert persisted(database) == before
     assert complete(client, cid, view)["stage"] == "done"
     assert database.q_raw("select trade_no,amount from flows where case_id=?", [cid]) == [
-        {"trade_no": "SYN-NEW", "amount": Decimal("123.45")}]
+        {"trade_no": "SYN-NEW1", "amount": Decimal("123.45")}]
 
 
 @pytest.mark.parametrize("profile", [table_archive.REFERENCE_PROFILE, None], ids=["historical", "current"])
@@ -171,7 +171,7 @@ def test_nonstaged_plan_retains_public_csv_identity_and_facts(
     from test_archive_profile_upgrade import source, transaction
 
     cid = make_case("Synthetic nonstaged preparation")
-    _, payload = source([transaction("SYN-LIST", "SYN-LIST", "1.01")])
+    _, payload = source([transaction("SYN-LIST1", "SYN-LIST1", "1.01")])
     view = (preview(client, cid, payload, "synthetic.zip") if profile is None else
             frozen_preview(client, cid, payload, monkeypatch, profile))
     import_preview_cache.discard(view["import_id"])
@@ -198,4 +198,4 @@ def test_nonstaged_plan_retains_public_csv_identity_and_facts(
     assert job["stage"] == "done", job
     assert (job["result"]["ok"], job["result"]["rows_dup"]) == (1, 0)
     assert database.q_raw("select trade_no,amount,payer_account,payee_account from flows where case_id=?", [cid]) == [
-        {"trade_no": "SYN-LIST", "amount": Decimal("1.01"), "payer_account": "SYN-OWN", "payee_account": "SYN-COUNTER"}]
+        {"trade_no": "SYN-LIST1", "amount": Decimal("1.01"), "payer_account": "SYN-OWN", "payee_account": "SYN-COUNTER"}]

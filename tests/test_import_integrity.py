@@ -161,9 +161,9 @@ def test_http_mode_b_unresolved_direction_is_skipped_with_source_record(
         client, make_case, direction, source_profile, monkeypatch):
     case_id, other_id = make_case("Unresolved direction"), make_case("Other direction case")
     content = ("Synthetic title\n\n交易时间,本方账号,对方账号,收支标志,金额\n"
-               f"2026-01-01 10:00:00,SYN-SELF,SYN-UNKNOWN,{direction},25.00\n"
+               f"2026-01-01 10:00:00,SYN-SELF,SYN-UNKNOWN1,{direction},25.00\n"
                "2026-01-01 11:00:00,SYN-SELF,SYN-IN,收入,50.01\n"
-               "2026-01-01 12:00:00,SYN-SELF,SYN-OUT,支出,+0.01\n")
+               "2026-01-01 12:00:00,SYN-SELF,SYN-OUT1,支出,+0.01\n")
     preview = upload_for_profile(client, case_id, content, source_profile, monkeypatch)
     assert preview["mode"] == "B"
     skipped = 1 if source_profile == "legacy-v4" else 3
@@ -193,7 +193,7 @@ def test_http_mode_b_unresolved_direction_is_skipped_with_source_record(
         }]
     original = flows(client, case_id)
     assert {(row["payer_account"], row["payee_account"], row["amount"]) for row in original} == {
-        ("SYN-IN", "SYN-SELF", "50.01"), ("SYN-SELF", "SYN-OUT", "0.01"),
+        ("SYN-IN", "SYN-SELF", "50.01"), ("SYN-SELF", "SYN-OUT1", "0.01"),
     }
     records = [record for row in original for record in sources(client, case_id, row["id"])]
     assert sorted(record["source_row"] for record in records) == ([5, 6] if source_profile == "legacy-v4" else [4, 5])
@@ -211,7 +211,7 @@ def test_http_mode_b_keeps_direction_amount_column_and_signed_amount_contract(
         client, make_case, source_profile, monkeypatch):
     case_id = make_case("Direction evidence and signed amounts")
     content = ("交易时间,本方账号,对方账号,收支标志,金额,收入金额,支出金额\n"
-               "2026-01-01 10:00:00,SYN-SELF,SYN-EXPLICIT,收入,+1.01,,9.99\n"
+               "2026-01-01 10:00:00,SYN-SELF,SYN-EXPLICIT1,收入,+1.01,,9.99\n"
                "2026-01-01 10:01:00,SYN-SELF,SYN-INC,,,+2.02,\n"
                "2026-01-01 10:02:00,SYN-SELF,SYN-EXP,未知,,,3.03\n"
                "2026-01-01 10:03:00,SYN-SELF,SYN-AMOUNT,,4.04,,8.08\n"
@@ -235,7 +235,7 @@ def test_http_mode_b_keeps_direction_amount_column_and_signed_amount_contract(
     result = complete(client, case_id, preview)
     if source_profile == "legacy-v4":
         assert (result["ok"], result["skipped"]) == (4, 2)
-        expected = {("SYN-EXPLICIT", "SYN-SELF", "1.01"), ("SYN-INC", "SYN-SELF", "2.02"),
+        expected = {("SYN-EXPLICIT1", "SYN-SELF", "1.01"), ("SYN-INC", "SYN-SELF", "2.02"),
                     ("SYN-SELF", "SYN-EXP", "3.03"), ("SYN-SELF", "SYN-AMOUNT", "4.04")}
     else:
         assert (result["ok"], result["skipped"]) == (3, 3)

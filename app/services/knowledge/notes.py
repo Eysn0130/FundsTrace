@@ -7,8 +7,9 @@ from urllib.parse import quote
 
 from . import library
 from . import review
-from .wiki_links import rewrite
+from .wiki_links import ANY_LINK, rewrite
 from .engine import read, write
+from .materials import lost
 
 
 def fields(data, draft=False):
@@ -64,8 +65,14 @@ def _wiki_edit(root, before, view, page, data, resolve, targets):
         else:
             raise ValueError("历史版本不属于当前原稿和来源。")
     # Identical wording can still have a different author when restoring history.
-    current = page.get("body", page["content"]) if target is None else view.get("page_edits", {}).get(key, {}).get("content")
-    if content == current:
+    stored = view.get("page_edits", {}).get(key, {}).get("content")
+    if target is not None:
+        same_text = content == stored
+    else:
+        # The words of a link can be the reader's own, so the stored text counts too, unless it is held.
+        same_text = (content == page.get("body", page["content"])
+                     or not page.get("revision_held") and content == (raw["content"] if stored is None else stored))
+    if same_text:
         raise ValueError("页面正文没有变化。")
     edit = dict(base=base, version=page["version"] + 1, content=content, targets=targets,
                 updated_at=datetime.now(timezone.utc).isoformat())
@@ -127,6 +134,34 @@ def prepare(root, before, data):
         canonical[review.folded_slug(p["slug"])].add(p["id"])
 
     targets = {}
+    withheld = {p["id"]: p for p in visible if p.get("risk") == "source"}
+
+    notices = {review.LOST + review.plain_name(d["name"]) for d in view["documents"]}
+
+    def stored():
+        """Every label that a link of this library has."""
+        for text in [*(p.get("content") or "" for p in view["pages"]),
+                     *(edit["content"] or "" for edit in view.get("page_edits", {}).values())]:
+            yield from filter(None, (review.parts(match)[2] for match in ANY_LINK.finditer(text)))
+
+    def noticed(dest, label):
+        """Whether a label holds words of the reader. They are never saved, so a stored label is the user's own."""
+        title = withheld[dest]["title"] if dest in withheld else None
+        if label in ("", title):
+            return bool(title)
+        return ((title and title in label or review.HIDDEN_MARK in label or re.sub(r"（\d+）$", "", label) in notices)
+                and label != by_id[dest]["title"] and label not in stored())
+
+    def reader_label(dest, label):
+        """The words behind the notice that the reader shows on a link to a page whose original is lost."""
+        page = withheld.get(dest)
+        if page and label in ("", page["title"]):
+            # The target's own title, shown as the notice until the original is back.
+            return re.sub(r"[\[\]|]", lambda m: "［］｜"["[]|".index(m[0])], by_id[dest]["title"])
+        for words in stored() if page else ():
+            if label == page["title"] + review.hidden_mark(page["slug"], words):
+                return words
+        raise ValueError("双链的原显示文字无法核对。请重新打开页面，或自己写明这条双链的显示文字。")
 
     def resolve(match):
         name, _, label = match[1].replace("\\|", "|").partition("|")
@@ -140,7 +175,9 @@ def prepare(root, before, data):
         if dest == key:
             raise ValueError("请移除页面对自身的引用。")
         page = by_id[dest]
-        if wiki and (slugs.get(page["slug"]) != dest or "|" in label):
+        if noticed(dest, label.strip()):
+            label = reader_label(dest, label.strip())
+        elif wiki and (dest not in withheld and slugs.get(page["slug"]) != dest or "|" in label):
             raise ValueError("请检查双链目标和显示文字。")
         if len(canonical[review.folded_slug(page["slug"])]) != 1:
             raise ValueError("当前库中存在仅大小写不同的页面地址。这条双链没有唯一目标。")
@@ -169,6 +206,7 @@ def save(root, before, request, progress, *, engine, model, embedding, operation
         raise RuntimeError("Version changed before save")
     old = before["head"]
     view = library.snapshot(root, old)
+    missing = lost(root / old, view["documents"]) if old else set()
     progress("writing")
     head, folder = library.stage(root, old, operation)
     if request.get("wiki"):
@@ -183,7 +221,7 @@ def save(root, before, request, progress, *, engine, model, embedding, operation
         result["desk_edges"] = len(review.project(result, folder, workspace=True)["graph"]["edges"])
         write(folder / "view.json", result)
         progress("candidate")
-        if library.verify_snapshot(root, head, engine=engine) != result:
+        if library.verify_snapshot(root, head, engine=engine, missing=missing) != result:
             raise ValueError("Changed Wiki revision")
         progress("cold_verified")
         return head, change
@@ -241,7 +279,7 @@ def save(root, before, request, progress, *, engine, model, embedding, operation
         visible = review.project(result, folder, workspace=True)
         result["desk_edges"] = len(visible["graph"]["edges"])
         write(folder / "view.json", result)
-    library.verify_candidate(root, head, result, engine=engine)
+    library.verify_candidate(root, head, result, engine=engine, missing=missing)
     progress("cold_verified")
     return head, result["change"]
 

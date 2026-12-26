@@ -34,19 +34,19 @@ def test_both_ready_version_orders_preserve_one_payment_and_original_receipt(
     before = database.q_raw("select * from flows where case_id=?", [cid])
     rechecked = client.post(f"/api/v1/cases/{cid}/imports/{second['import_id']}/preview",
                             json={"mode": second["mode"], "mapping": second["mapping"]})
-    assert rechecked.status_code == 200 and rechecked.json()["table_summary"]["unresolved"] == 1
+    # The same physical row moves the same money under both readings: it is the registered flow again.
+    assert rechecked.status_code == 200 and rechecked.json()["table_summary"]["unresolved"] == 0
     second_job = complete(client, cid, rechecked.json())
     assert second_job["stage"] == "done" and second_job["result"]["ok"] == 0
-    assert second_job["result"]["table_summary"]["unresolved"] == 1
+    assert (second_job["result"]["rows_dup"], second_job["result"]["table_summary"]["unresolved"]) == (1, 0)
     assert database.q_raw("select * from flows where case_id=?", [cid]) == before
     assert database.q_raw("select sum(amount) amount from effective_flows where case_id=?", [cid]) == [{"amount": Decimal("1.01")}]
     assert client.get(f"/api/v1/cases/{cid}/imports/{first['import_id']}").json()["result"] == first_job["result"]
     record = client.get(f"/api/v1/cases/{cid}/sources/{second['import_id']}/report").json()["items"][0]
-    assert record["disposition"] == "unresolved" and record["flow_id"] is None
-    assert record["details"]["counterparty_basis"] == table_import.HISTORY_CONFLICT_BASIS
-    # A stale v5 evaluation cannot demote a complete, actually stored v6 fact.
-    assert stats(client, cid)["unresolved_records"] == (0 if newest_first else 1)
-    assert stats(client, cid)["financial_interpretation_complete"] is newest_first
+    assert record["disposition"] == "duplicate" and str(record["flow_id"]) == str(before[0]["id"])
+    # Neither evaluation leaves a gap: the one physical row is the one payment in either order.
+    assert stats(client, cid)["unresolved_records"] == 0
+    assert stats(client, cid)["financial_interpretation_complete"] is True
     restored = case_packages.import_package(case_packages.export_package(cid)[0])["case_id"]
     assert database.q_raw("select sum(amount) amount from effective_flows where case_id=?", [restored]) == [{"amount": Decimal("1.01")}]
     assert stats(client, restored) == stats(client, cid)
@@ -63,7 +63,7 @@ def test_commit_rechecks_history_written_after_an_accepted_preview(client, datab
     # Commit without a repreview: final transaction must discover the old fact.
     job = complete(client, cid, current)
     assert job["stage"] == "done" and job["result"]["ok"] == 0
-    assert job["result"]["table_summary"]["unresolved"] == 1
+    assert (job["result"]["rows_dup"], job["result"]["table_summary"]["unresolved"]) == (1, 0)
     assert database.q_raw("select count(*) n,sum(amount) amount from flows where case_id=?", [cid]) == [
         {"n": 1, "amount": Decimal("1.01")}]
 
@@ -78,7 +78,7 @@ def test_role_explicit_repreview_cannot_duplicate_an_existing_physical_payment(c
     view = preview(client, cid, payload)
     changed = client.post(f"/api/v1/cases/{cid}/imports/{view['import_id']}/preview",
                           json={"mode": view["mode"], "mapping": {**view["mapping"], "summary": "channel"}})
-    assert changed.status_code == 200 and changed.json()["table_summary"]["unresolved"] == 1
+    assert changed.status_code == 200 and changed.json()["table_summary"]["unresolved"] == 0
     assert complete(client, cid, changed.json())["stage"] == "done"
     assert database.q_raw("select amount,summary from flows where case_id=?", [cid]) == [{"amount": Decimal("1.01"), "summary": "SYN-MEMO"}]
 

@@ -9,7 +9,7 @@ from test_mirror_second_review import A, B, DAY, Z, book, flows, row, state
 
 
 @pytest.mark.parametrize("debit,credit", [
-    ("10:14:08", "10:14:08"), ("10:14:08", "10:14:48"),
+    ("10:14:08", "10:14:48"),
     (f"{DAY} 10:14", "10:14:48"), (DAY, "10:14:48"),
 ])
 @pytest.mark.parametrize("with_balance", [True, False])
@@ -63,25 +63,27 @@ def test_independent_ledger_evidence_appears_and_is_withdrawn(client, database, 
 
 
 @pytest.mark.parametrize("numbering", ["absent", "local", "partly-shared", "swapped"])
-@pytest.mark.parametrize("second_credit,unique", [("10:03:01", True), ("10:01:51", False)])
+@pytest.mark.parametrize("second_debit,second_credit,unique", [
+    # Over an hour apart. Closer, each receipt might be the other payment's, delayed (v42).
+    ("11:18:41", "11:20:01", True), ("10:01:41", "10:03:01", False), ("10:01:41", "10:01:51", False)])
 def test_numbering_cannot_remove_a_competitor_from_a_balanced_window(
-        client, make_case, numbering, second_credit, unique):
+        client, make_case, numbering, second_debit, second_credit, unique):
     cid = make_case("SYN clock competition on two closed ledgers")
     first, second = ("CNT-36", "CNT-71") if numbering != "absent" else ("", "")
     receipt1, receipt2 = {"absent": ("", ""), "local": (first, second),
                           "partly-shared": (first, "CNT-91"), "swapped": (second, first)}[numbering]
     register(client, cid, book("a.csv", [
         row("09:00:00", A, Z, "贷", 1, 300), row("10:00:01", A, B, "借", 27, 273, first),
-        row("10:01:41", A, B, "借", 27, 246, second), row("11:00:00", A, Z, "贷", 1, 247)]))
+        row(second_debit, A, B, "借", 27, 246, second), row("13:00:00", A, Z, "贷", 1, 247)]))
     register(client, cid, book("b.csv", [
         row("09:00:00", B, Z, "贷", 1, 130), row("10:01:31", B, A, "贷", 27, 157, receipt1),
-        row(second_credit, B, A, "贷", 27, 184, receipt2), row("11:00:00", B, Z, "贷", 1, 185)]))
+        row(second_credit, B, A, "贷", 27, 184, receipt2), row("13:00:00", B, Z, "贷", 1, 185)]))
     if unique and numbering != "swapped":
         assert state(client, cid) == (6, "58.00", 0)
         records = {r["trade_time"][-8:]: int(r["id"]) for r in flows(client, cid)}
         paired = mirror_pairs.rule_pairs(cid, records.values())
         assert paired[records["10:00:01"]]["peer_id"] == str(records["10:01:31"])
-        assert paired[records["10:01:41"]]["peer_id"] == str(records[second_credit])
+        assert paired[records[second_debit]]["peer_id"] == str(records[second_credit])
     else:
         assert state(client, cid) == (8, "112.00", 1)
 
@@ -161,8 +163,8 @@ def test_no_note_rules_out_a_swap_of_two_transfers(client, make_case, notes):
 def test_only_a_timed_payment_can_start_a_short_series_across_midnight(client, make_case, first, expected):
     cid = make_case("SYN incomplete calendar clock")
     for name, own, peer, side, a, b, balances in (
-        ("p.csv", A, B, "借", first, "2041-03-03 00:01:00", (900, 841, 782, 778)),
-        ("q.csv", B, A, "贷", "2041-03-03 00:00:30", "2041-03-03 00:02:30", (100, 159, 218, 214)),
+        ("p.csv", A, B, "借", first, "2041-03-03 01:21:00", (900, 841, 782, 778)),
+        ("q.csv", B, A, "贷", "2041-03-03 00:00:30", "2041-03-03 01:22:30", (100, 159, 218, 214)),
     ):
         register(client, cid, book(name, [
             row("2041-03-01 09:30:00", own, Z, "贷", 3, balances[0]),

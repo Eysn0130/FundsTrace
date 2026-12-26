@@ -20,7 +20,7 @@ def raw_observations():
         for index, value in enumerate(("12.34", "0.02", "3.21"))]
     # "*" is an unmapped code: F6 (2026-12-04) reads "-" as a written outflow.
     # A zero moves no money whatever its way: it is no source observation of a payment (reading v11).
-    rows.append(unknown("0.00", **{"交易流水号": "SYN-RAW-ZERO", "交易账号": "SYN-RAW-OWN-0", "交易卡号": "SYN-RAW-CARD-0", "收付标志": "*\t"}))
+    rows.append(unknown("0.00", **{"交易流水号": "SYN-RAW-ZERO1", "交易账号": "SYN-RAW-OWN-0", "交易卡号": "SYN-RAW-CARD-0", "收付标志": "*\t"}))
     return rows
 
 
@@ -170,7 +170,7 @@ def test_mixed_confirmed_event_and_original_observation_keep_three_sources_and_t
     from test_event_graph import imported, pair
     from test_event_import import transaction
     cid = make_case('SYN mixed event and source')
-    raw = transaction('SYN-A', **{'交易流水号': 'SYN-RAW-EXTRA', '交易金额': '7.00',
+    raw = transaction('SYN-A', **{'交易流水号': 'SYN-RAW-EXTRA1', '交易金额': '7.00',
         **{header: '' for header in event_resolution.HEADERS.values()}})
     rows = imported(client, cid, pair('SYN-MIXED') + [raw])
     graph = tracked_graph(client, cid, rows)

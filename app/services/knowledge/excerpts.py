@@ -10,7 +10,7 @@ from typing import NamedTuple
 import unicodedata
 
 from . import amount_binding, evidence
-from .materials import IMAGES, PLAIN, reread
+from .materials import IMAGES, PLAIN, reread, tabular
 
 LEAD = "以下摘自写有所问编号的文件，未必直接回答问题。这里只列出部分原文，是否有变更或作废请看原件。"
 MANY = "相关记载较多，未逐句列出，请打开原件："
@@ -197,7 +197,7 @@ def units(name, blocks):
         nonlocal tables
         if table:
             tables += 1
-            lines = [int(n) for row in table if (n := (re.findall(r"第 (\d+) 行$", blocks[row[0]]["where"]) or [""])[0])]
+            lines = [int(n) for row in table if (n := (re.findall(r"第 (\d+) 行(?:（隐藏[^（）]*）)?$", blocks[row[0]]["where"]) or [""])[0])]
             gaps = suffix == ".xlsx" and any(b - a != 1 for a, b in zip(lines, lines[1:]))
             result.extend(_table(table[:], tables, equal=suffix in PLAIN, gaps=gaps, doubtful=doubtful))
             table.clear()
@@ -209,7 +209,7 @@ def units(name, blocks):
     last = ""
     for index, block in enumerate(blocks):
         text, where = block["text"], block["where"]
-        if suffix == ".xlsx" or (suffix == ".docx" and where.startswith("表 ")):
+        if tabular(name, where) and block.get("aside") != "apart":
             key = where.rpartition(" · ")[0]
             if key != group:
                 close()
@@ -219,6 +219,10 @@ def units(name, blocks):
         if suffix not in PLAIN:
             close()
             group = None
+            if block.get("aside") == "apart":
+                # Its first words say that it is no current text, so it is never quoted in part.
+                result.append(Row(index, 0, len(text), _join(text), text))
+                continue
             for start, part in _paragraphs(text):
                 for row in _sentences(index, start, part):
                     result.append(row)

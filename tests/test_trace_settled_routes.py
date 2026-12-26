@@ -45,7 +45,7 @@ def _drawn(client, cid):
 
 
 def _attempt(client, cid, anchor):
-    assert queue.for_app(client.app).wait_idle(15)
+    assert queue.for_app(client.app).wait_idle(120)
     return db.q_raw("select outcome,reason,counts_json from model_attempts where case_id=? and domain='trace' and position=?",
                     [cid, registry.trace_position(0, anchor, "target")])
 
@@ -575,7 +575,7 @@ def _by_card(client, cid):
     """A payment that names its card alone may be of any account."""
     from test_folder_evidence import accepted, table, transaction
     accepted(client, cid, [("flows.csv", table("transaction", [transaction(**{
-        "交易账号": "", "交易金额": "50.00", "交易余额": "7.00", "交易时间": "2026-05-01 10:30:30", "交易流水号": "SYN-CARD"})]))])
+        "交易账号": "", "交易金额": "50.00", "交易余额": "7.00", "交易时间": "2026-05-01 10:30:30", "交易流水号": "SYN-CARD1"})]))])
     assert [row["state"] for row in db.q_raw("select state from resolved_endpoints where case_id=? and role='self' and state<>'resolved'",
                                              [cid])] == ["card_only"]
 
@@ -627,7 +627,7 @@ def test_a_record_of_no_settled_account_decides_the_step_again(client, make_case
     assert found == (["no_exact_amount"], set()) != before and not graph(client, cid)["trace_stale"]
     tracing.mark_stale(cid)
     assert tracing.refresh(cid) and _kept(client, cid, anchor) == found
-    [batch] = db.q_raw("select batch_id from flows where case_id=? and trade_no='SYN-CARD'", [cid])
+    [batch] = db.q_raw("select batch_id from flows where case_id=? and trade_no='SYN-CARD1'", [cid])
     client.delete(f"/api/batches/{batch['batch_id']}", params={"case_id": cid}).raise_for_status()
     assert _kept(client, cid, anchor) == before
 

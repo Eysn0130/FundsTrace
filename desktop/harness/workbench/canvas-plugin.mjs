@@ -1,11 +1,13 @@
 // Case Host only. Load the public MCP adapter and scope primitive from the same
 // reviewed runtime as the Web CLI. Main retains the sidecar address and authority.
+import {noted} from './command-text.mjs';
 import {createRequire} from 'node:module';
 import {pathToFileURL} from 'node:url';
 import {randomUUID} from 'node:crypto';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {protectHistory, retired, retireInput} from './canvas-history.mjs';
 import {localProvider} from '../policy/policy.mjs';
+import {asksForFile, caseRows, officeTools} from './office-case.mjs';
 
 export const inject = ['tools', 'llm', 'sessions'];
 const prefix = 'mcp__fundstrace__';
@@ -80,7 +82,7 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
   const send = msg => { if (channel.connected) channel.send(msg, () => {}); };
   const current = task => tasks.get(task.id) === task && sessions.get(task.sessionId) === task;
   function releaseStep(task) {
-    if (sessions.get(task.sessionId) === task) sessions.delete(task.sessionId);
+    if (sessions.get(task.sessionId) === task) { sessions.delete(task.sessionId); caseRows.delete(task.agent); }
     for (const dispose of task.remove.splice(0)) dispose();
     void task.scope?.dispose();
     task.scope = task.turn = task.signal = undefined;
@@ -226,7 +228,8 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
       // optional program registry owns its own bindings.
       const visible = scope.tools.getAll(agent).map(t => t.name);
       if (visible.length && !visible.includes('run_code') && !task.other) {
-        const show = scope.tools.restrict({deny:visible});
+        // Asked for a file, the tools that make one are at hand at once.
+        const show = scope.tools.restrict({deny:asksForFile(question) ? visible.filter(name => !officeTools.includes(name)) : visible});
         task.remove.push(show, scope.tools.register(createMcpToolDefinition(scope, {
           ...otherEntry, rawName:otherEntry.name, name:prefix + otherEntry.name,
           call:async () => {
@@ -243,6 +246,8 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
         });
         task.remove.push(scope.tools.register(definition));
       }
+      // The records of a file go from the books to the file. The model gives the conditions only.
+      caseRows.set(agent, (args, exec) => invoke(task, 'case_db_export', args, exec));
       const skills = scope.get('skills');
       if (skills) task.remove.push(skills.register({name:'case-database', source:'runtime',
         description:'从本案流水按币种核对到原件和竞争观察。', content:guidance}));
@@ -436,6 +441,7 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
           const checked = await exchange(task, 'ftdb.call', {name:'case_db_answer', arguments:{text:'', late:true}}, request.signal);
           if (!current(task) || checked?.isError) throw unavailable();
           const {text} = checked.content[0];
+          noted(task.sessionId, [], '');
           if (text) {
             at ??= last + 1;
             yield {type:'block-start', index:at, blockType:'text'};
@@ -464,8 +470,12 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
           // Also when the model says nothing: the program's result still answers.
           at ??= last + 1;
           if (!current(task)) throw unavailable();
+          // The model's own words about a file are checked here, before the program's result is put above them.
+          let said = [...parts.values()].join('\n\n');
+          const doubt = noted(task.sessionId, request.messages, said);
+          if (doubt) said += '\n\n' + doubt;
           const checked = await exchange(task, 'ftdb.call',
-            {name:'case_db_answer', arguments:{text:[...parts.values()].join('\n\n'), other:!!task.other}, question:task.question}, request.signal);
+            {name:'case_db_answer', arguments:{text:said, other:!!task.other}, question:task.question}, request.signal);
           if (!current(task) || checked?.isError) throw unavailable();
           // One more step when nothing was read, nothing was said, or all of it disagreed.
           if (checked.again && !task.nudged) {

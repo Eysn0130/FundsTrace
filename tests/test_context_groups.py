@@ -11,7 +11,7 @@ def read_context(client, cid, flow_id):
 
 def test_confirmed_pair_is_one_context_group_with_two_unchanged_ledger_balances(client, make_case):
     cid = make_case("Synthetic same transaction context")
-    observations = imported(client, cid, pair("SYN-CONTEXT"))
+    observations = imported(client, cid, pair("SYN-CONTEXT1"))
     anchor = next(row for row in observations if row["raw_self_account"] == "SYN-A")
     result = read_context(client, cid, anchor["id"])
     assert len(result["rows"]) == 2
@@ -29,8 +29,9 @@ def test_equal_time_unknown_records_are_not_ordered_by_amount_or_id(client, make
     cid = make_case("Synthetic unordered context")
     ordinary = [{key: value for key, value in row.items() if key not in event_resolution.HEADERS.values()}
                 for row in pair("SYN-NO-PROOF")]
-    for row in ordinary:
-        row["交易流水号"] = "SYN-SHARED-001"
+    # Each bank numbers its own book: one number in both would prove one transfer at once.
+    for number, row in enumerate(ordinary, 1):
+        row["交易流水号"] = f"SYN-OWN-00{number}"
     observations = imported(client, cid, ordinary)
     from test_mirror_pending_groups import confirm_local_pair
     for anchor in observations:
@@ -48,13 +49,14 @@ def test_equal_time_unknown_records_are_not_ordered_by_amount_or_id(client, make
 
 def test_context_uses_recorded_time_for_before_after_and_withdraws_conflicting_membership(client, make_case):
     cid = make_case("Synthetic chronological context")
-    observations = imported(client, cid, pair("SYN-BEFORE", day="01") + pair("SYN-ANCHOR", day="02") + pair("SYN-AFTER", day="03"))
-    anchor = next(row for row in observations if row["trade_no"] == "SYN-ANCHOR-SYN-A")
+    observations = imported(client, cid, pair("SYN-BEFORE1", day="01") + pair("SYN-ANCHOR1", day="02") + pair("SYN-AFTER1", day="03"))
+    anchor = next(row for row in observations if row["trade_no"] == "SYN-ANCHOR1-SYN-A")
     result = read_context(client, cid, anchor["id"])
-    assert {row["context_relation"] for row in result["rows"] if row["trade_no"].startswith("SYN-BEFORE-")} == {"before"}
-    assert {row["context_relation"] for row in result["rows"] if row["trade_no"].startswith("SYN-AFTER-")} == {"after"}
-    imported(client, cid, pair("SYN-ANCHOR", amount="101.00", day="02")[:1])
+    assert any(row["context_relation"] == "same_transaction" for row in result["rows"])
+    assert {row["context_relation"] for row in result["rows"] if row["trade_no"].startswith("SYN-BEFORE1-")} == {"before"}
+    assert {row["context_relation"] for row in result["rows"] if row["trade_no"].startswith("SYN-AFTER1-")} == {"after"}
+    imported(client, cid, pair("SYN-ANCHOR1", amount="101.00", day="02")[:1])
     changed = read_context(client, cid, anchor["id"])
     assert changed["analysis_revision"] != result["analysis_revision"]
     assert not any(row["context_relation"] == "same_transaction" for row in changed["rows"])
-    assert all(row["event_id"] is None for row in changed["rows"] if row["trade_no"].startswith("SYN-ANCHOR-"))
+    assert all(row["event_id"] is None for row in changed["rows"] if row["trade_no"].startswith("SYN-ANCHOR1-"))

@@ -32,6 +32,12 @@ class CurrencyCount(ContractModel):
     count: int
 
 
+class OpenRowTotal(ContractModel):
+    currency: str
+    count: int
+    amount: Amount | None
+
+
 class CaseListItem(Case):
     # Present only when asked for (with_counts).
     flow_count: int | None = None
@@ -183,6 +189,10 @@ class CaseStats(ContractModel):
     tmax: str | None = None
     time_basis: Literal["utc", "unqualified", "mixed"] | None = None
     undecided_groups: list[CurrencyCount] | None = None
+    # The rows among them that count nowhere because their direction is open.
+    undecided_rows: list[OpenRowTotal] = Field(default_factory=list, exclude_if=lambda rows: not rows)
+    # The rows the user gave a direction.
+    answered_rows: int = Field(default=0, exclude_if=lambda count: not count)
     import_coverage: ImportCoverage | None = None
 
 
@@ -952,6 +962,49 @@ class ColumnDecisionChoice(ContractModel):
     rejected_by_user: bool = Field(default=False, strict=True)
 
 
+class DirectionValues(ContractModel):
+    """What the user says the values of one direction column mean: only values the preview lists as open
+    (`documents[].direction_values`)."""
+    member_path: ReadyMember
+    header_row: PhysicalPosition
+    column: PhysicalPosition
+    values: dict[Annotated[str, Field(min_length=1, max_length=32)], Literal["in", "out"]] = Field(min_length=1, max_length=24)
+
+
+class RowDirection(ContractModel):
+    """One original row whose direction its source leaves open, and what the user says; null takes the answer back."""
+    member_path: ReadyMember
+    source_row: PhysicalPosition
+    direction: Literal["in", "out"] | None
+
+
+class RowDirectionItem(ContractModel):
+    source_id: str
+    record_no: int
+    member_path: str
+    source_row: int
+    filename: str
+    trade_time: str | None
+    amount: Amount | None
+    currency: str
+    summary: str
+    note: str
+    direction: Literal["in", "out"] | None
+
+
+class RowDirectionPage(ContractModel):
+    """The rows whose direction their original leaves open, the ones the user answered among them."""
+    case_id: Identifier
+    page: int
+    page_size: int
+    total: int
+    items: list[RowDirectionItem]
+
+
+class RowDirectionsRequest(ContractModel):
+    rows: list[RowDirection] = Field(min_length=1, max_length=256)
+
+
 class RepreviewRequest(ContractModel):
     mode: Literal["A", "B"]
     mapping: dict[str, str]
@@ -964,6 +1017,8 @@ class RepreviewRequest(ContractModel):
     # Repreview only: a commit uses what the preview froze. One batch, one
     # preview revision: any choice that does not hold refuses the whole batch.
     column_decisions: list[ColumnDecisionChoice] | None = Field(default=None, min_length=1, max_length=64)
+    # Repreview only: every value the user has given a direction, so that leaving one out withdraws it.
+    direction_values: list[DirectionValues] | None = Field(default=None, max_length=64)
 
 
 class CommitRequest(RepreviewRequest):
@@ -1849,8 +1904,15 @@ class ModelTrialResult(ContractModel):
     source_balance_roles: list[ImportSourceBalanceRole] = Field(default_factory=list, exclude_if=lambda roles: not roles)
 
 
+class RowDirectionChoice(ContractModel):
+    """How a row whose direction its original leaves open stands; ``answered``: by an answer about this very row."""
+    direction: Literal["in", "out"] | None
+    answered: bool
+
+
 class ImportReviewRecord(ImportRecord):
     original: list[ImportOriginalCell] | None = None
+    row_direction: RowDirectionChoice | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ImportRowCompareRequest(ContractModel):
@@ -1954,7 +2016,7 @@ class ImportRowAccountPairLead(ContractModel):
 
 class ImportRowTwoLedgerRule(ContractModel):
     """The two-ledger rule that folded the two rows' records as one transfer; the user may answer two payments."""
-    rule: Literal["120s", "same_day", "three_day"]
+    rule: Literal["120s", "same_day", "three_day", "mutual", "serial", "card"]
     same_serial: bool
     statement: str
 

@@ -149,7 +149,8 @@ def _load_ledger_clocks(case_id, flows, members=None, *, show_payer_time=True):
     """Give each fact the time its own ledgers recorded, at the precision they wrote.
 
     A fact joining several observations shows its payer-side time whichever
-    record was imported first, unless ``show_payer_time`` is false; comparisons
+    record was imported first, unless ``show_payer_time`` is false or the fact
+    is one of a group folded by count, which keeps its own; comparisons
     on an account read that account's own entry. A midnight whose source does
     not prove a time of day is a date.
     """
@@ -163,6 +164,9 @@ def _load_ledger_clocks(case_id, flows, members=None, *, show_payer_time=True):
             """select cast(id as varchar) id,self_account,payer_account,trade_time,trade_time_utc,trade_time_original,trade_time_offset
             from effective_flows where case_id=? and id in (select unnest(?::bigint[]))""",
             [case_id, ids[offset:offset + funds_projection.CHUNK]]))
+    # Of a group folded by count, the other ledger's entry of one fact is any of several: it names no time.
+    grouped = {row["id"] for row in db.q_raw("""select cast(flow_id as varchar) id from mirror_fold_groups
+        where case_id=? and flow_id in (select unnest(?::bigint[]))""", [case_id, ids])} if ids else set()
     for row in joined:
         recorded = [entries[key] for key in members[str(row["id"])] if key in entries]
         if len(recorded) < 2:
@@ -174,7 +178,10 @@ def _load_ledger_clocks(case_id, flows, members=None, *, show_payer_time=True):
         row["_ledger_entries"] = {account: values[0] if len(values) == 1 else None
                                   for account, values in by_account.items() if account}
         row["_entries"] = recorded
-        if show_payer_time:
+        if not grouped.isdisjoint(entry["id"] for entry in recorded):
+            row["_ledger_entries"] = {account: entry if account == entries[str(row["id"])]["self_account"] else None
+                                      for account, entry in row["_ledger_entries"].items()}
+        elif show_payer_time:
             shown = transaction_time.display_record(recorded)
             row.update({field: shown[field] for field in ("trade_time", *transaction_time.FIELDS)})
             row["_shown_entry"] = shown
