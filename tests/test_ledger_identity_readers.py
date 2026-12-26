@@ -372,7 +372,7 @@ def test_a_write_that_touches_no_joined_number_leaves_the_identities_standing(cl
         assert bool(db.q_raw("select 1 from standing_ledger_identities where case_id=?", [cid])) != touches
     taken = []
     take_up = account_identity._take_up
-    monkeypatch.setattr(account_identity, "_take_up", lambda case_id: (taken.append(case_id), take_up(case_id)))
+    monkeypatch.setattr(account_identity, "_take_up", lambda case_id, *former: (taken.append(case_id), take_up(case_id, *former)))
     account_identity.ensure_all()
     assert account_identity.wait_idle(120)
     canvas = _canvas(client, cid)
