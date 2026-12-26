@@ -851,8 +851,9 @@ def _listed(left, right, same_cells=None, party=lambda leg, side: {(leg.counter,
         bar = "row_for_row"
     if bar is None:
         return None
-    texts = [Counter(map(written, side)) for side in (left, right)]
-    alone = [{leg for leg in side if written(leg) and count[written(leg)] == 1} for side, count in zip((left, right), texts)]
+    # A word is no number here: standing once in each list, it makes no two payments one.
+    numbers = [Counter(map(_serial, side)) for side in (left, right)]
+    alone = [{leg for leg in side if _serial(leg) and count[_serial(leg)] == 1} for side, count in zip((left, right), numbers)]
     held = [list(side) for side in only]
     shifted = _pair_up(only, _undated, lambda one, other: one.balance is not None and _one_dating(one, other) and agree(one, other))
     dated = _one_date(matched, shifted, alone) if shifted else []

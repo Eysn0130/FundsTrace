@@ -144,13 +144,30 @@ def test_a_word_in_the_number_column_is_no_number(word):
 
 
 @pytest.mark.parametrize("serial,known", [
-    (lambda number: f"SN{10_000_019 + 7_919 * number}", True), (lambda number: f"SN{number}", False),
+    (lambda number: f"SN{10_000_019 + 7_919 * number}", True), (lambda number: f"SN{10_000_019 + number}", False),
     (lambda number: "网银转账", False), (lambda number: None, False)], ids=["issued", "counter", "word", "blank"])
 def test_one_table_that_lists_a_book_twice_is_read_by_numbers_the_bank_issued(serial, known):
     """A blank column, a word or a counter of the rows does not show it (``issued_numbers``): two savings plans one
     account pays alike have the same rows."""
     legs = [leg._replace(serial=serial(number)) for number, leg in enumerate(_export(_busy(14)))]
     assert (account_identity._listed(legs, legs) is not None) == known
+
+
+@pytest.mark.parametrize("serial,joined", [("SN77000003", 1), ("网银转账", 0), (None, 0)], ids=["number", "word", "blank"])
+def test_a_word_that_stands_once_joins_no_two_equal_payments_of_two_days(serial, joined):
+    """Two payments of 50 a day apart, the 50 received back between them: each list lacks one, and both stand between
+    their neighbours. Only a number says they are one."""
+    legs = [leg._replace(serial=f"SN{10_000_019 + 7_919 * number}") for number, leg in enumerate(_export(_busy(40)))]
+    before = legs[20]
+    first = before._replace(serial=serial, clock=balance_chain.clock(before.clock[1] + timedelta(hours=2)), direction=-1,
+                            amount=Decimal(50), balance=before.balance - 50)
+    back = first._replace(serial="SN88000001", clock=balance_chain.clock(before.clock[1] + timedelta(hours=5)), direction=1,
+                          balance=before.balance)
+    second = first._replace(clock=balance_chain.clock(first.clock[1] + timedelta(days=1)))
+    later = [leg._replace(clock=balance_chain.clock(leg.clock[1] + timedelta(days=1)), balance=leg.balance - 50) for leg in legs[21:]]
+    common = [*legs[:21], back, *later]
+    read = account_identity._listed([*common, first], [*common, second])
+    assert len([one for one, other, _ in read.paired if one.clock != other.clock]) == joined
 
 
 def test_a_word_hides_no_number_of_the_other_export():
