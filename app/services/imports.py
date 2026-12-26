@@ -138,6 +138,7 @@ _messages = {"parsing": "解析文件…", "importing": "写入流水…", "done
 _errors = {"import_interrupted": "上次导入被中断，未完成的数据已回滚，请确认后重试",
            "historical_evidence_overlap": "本案已有相同原件的历史资金解释，本次未写入任何资金；请在新案件导入完整目录",
            "preview_history_changed": "本案其他来源或自动映射的依据已变化，与已确认的预览不同，本次未写入任何资金。请重新预览后再确认。",
+           "row_direction_shared": "另一份导入里也有这一笔。请先撤回其中一份导入，再指定收付方向",
            "row_direction_unread": "按所选方向仍不能入账，原记录未改动",
            "source_posting_repreview": "原件对资金成立的说明需要重新核对。请在导入记录中重新预览原件。",
            "posting_identity_repreview": "原行判重的读法已更新，旧预览中的行现在处置不同（接纳或待核）。请按同一原件重新预览后确认。",
@@ -4030,6 +4031,10 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 session["case_id"], parsed, source=session, retained_holds=request.get(HOLD, ()),
                 commit=True, excluded_sources=replaced_sources, reviewed=REREAD_REPLACES_KEY in request,
                 check_repeat_v2=_session_reading(request, same_ledger_repeat.RECEIPT_KEY) == 2)
+            if request.get(import_column_decision.ANSWERING) and table_plan is not None:
+                from .import_posting_overlap import counted_otherwise
+                if counted_otherwise(session["case_id"], table_plan, rows, replaced_sources):
+                    raise ServiceError(409, "row_direction_shared", _errors["row_direction_shared"])
             # The confirmation covers the rows the case's stored sources
             # decided when it was previewed. One that is released or decided
             # differently now is written only after a new preview shows it.

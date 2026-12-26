@@ -167,6 +167,48 @@ def test_a_repayment_two_files_hold_never_counts_both_ways(client, database, mak
                           [case]) == [{"source_row": 5}]
 
 
+def test_a_file_imported_while_an_answer_runs_stops_it(client, database, make_case, monkeypatch):
+    from app.services import import_row_direction_answer
+    rows = [*(line(day, "出", amount) for day, amount in ((1, "101.37"), (2, "233.58"), (3, "412.91"))),
+            *(line(day, "进", f"-{amount}") for day, amount in ((4, "334.95"), (5, "646.49"), (6, "747.86")))]
+    case = int(make_case("SYN 改判途中又导入一份"))
+    register(client, case, ("a.csv", "\n".join((HEAD, *rows, "")).encode()))
+    first = source(database, case)
+    register(client, case, ("b.csv", "\n".join((HEAD, *rows, line(8, "出", "9.13"), "")).encode()))
+    before = state(client, database, case)
+    # As if the other file had come after the answer was taken.
+    monkeypatch.setattr(import_row_direction_answer, "_shared", lambda *_: None)
+    started = client.post(f"/api/v1/cases/{case}/imports/{first}/row-directions",
+                          json={"rows": [{"member_path": "table.csv", "source_row": 5, "direction": "out"}]})
+    assert started.status_code == 200, started.text
+    assert waited(database, started.json()["import_id"]) == {"stage": "error", "error_code": "row_direction_shared"}
+    assert state(client, database, case) == before
+
+
+@pytest.mark.parametrize("number,counted", [("", [True]), ("other", [False, True])])
+def test_a_repayment_one_workbook_holds_twice_counts_as_answered(client, database, make_case, number, counted):
+    rows = [*(line(day, "出", amount) for day, amount in ((1, "101.37"), (2, "233.58"), (3, "412.91"))),
+            *(line(day, "进", f"-{amount}") for day, amount in ((4, "334.95"), (5, "646.49"), (6, "747.86")))]
+    book = openpyxl.Workbook()
+    book.active.title = "一"
+    for sheet, more in ((book.active, []), (book.create_sheet("二"), [line(8, "出", "9.13")])):
+        for at, text in enumerate((HEAD, *rows, *more)):
+            sheet.append((text.replace("SYN", "OTHER") if number and sheet is not book.active and at else text).split(","))
+    body = io.BytesIO()
+    book.save(body)
+    case = int(make_case("SYN 一本里两页同一笔"))
+    complete(client, case, preview(client, case, body.getvalue(), "a.xlsx"), ready=True)
+
+    def ways():
+        return [way for way, amount in state(client, database, case)[0] if amount == "334.95"]
+    assert ways() == [False] * len(counted)
+    member = database.q_raw("select min(member_path) m from import_records where case_id=? and source_row=5 and disposition='imported'", [case])[0]["m"]
+    settle(client, database, case, "out", row=5, member=member)
+    assert ways() == counted
+    settle(client, database, case, None, row=5, member=member)
+    assert ways() == [False] * len(counted)
+
+
 def test_one_answer_leaves_the_other_rows_open(client, database, opened):
     case = opened(table(line(2, "", "50.00"), line(3, "", "70.00")))
     assert state(client, database, case) == (BASE, 2)

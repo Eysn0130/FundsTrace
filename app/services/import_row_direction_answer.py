@@ -76,7 +76,7 @@ def answer(case_id, source_id, answers):
         if not changed:
             raise ServiceError(409, "row_direction_unchanged", "所选收付方向与现有记录相同")
         if shared := _shared(case_id, source_id, {place for place, way in changed.items() if way}):
-            raise ServiceError(409, "row_direction_shared", f"“{shared}”里也有这一笔。请先撤回其中一份导入，再指定收付方向")
+            raise ServiceError(409, "row_direction_shared", f"“{shared}”里也有这一笔。请先收回那一份里对它的指定，或撤回其中一份导入，再指定收付方向")
         kept = {(item["member_path"], item["source_row"]): item["direction"]
                 for item in request.get(import_column_decision.ROWS, ())}
         kept = {place: way for place, way in {**kept, **changed}.items() if way}

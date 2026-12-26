@@ -47,7 +47,7 @@ HOLD_REASONS = "_overlap_hold_reasons"
 HOLD_TEXTS = {
     NUMBER_UNKNOWN_REASON: "已登记的同一行缺少编号证据，无法判断是否同一笔。本行待核，不新增资金。",
     UNREADABLE_REASON: "已登记原件按其读法回读失败，无法与本行比对。本行待核，不新增资金。",
-    ANSWERED_REASON: "同案另一份导入的同一笔已由用户指定相反的收付方向。本行待核，不新增资金。",
+    ANSWERED_REASON: "同一笔的另一行已由用户指定相反的收付方向。本行待核，不新增资金；那一行改回或撤回后，请重新导入本文件。",
 }
 
 
@@ -2469,31 +2469,70 @@ def _count_one_of_each(incoming, history, held, copies, plan, untold, reread):
         plan.get(_REFERENCE_HOLDS, {}).pop(positions[0], None)
 
 
-def answered_otherwise(case, plan, rows, excluded=()):
-    """The rows a rule or a column answer gives a direction, where the user gave this posting of a registered import the
-    other one: same own account, currency, amount and moment. Counted as well, it would be money in and out."""
+def _way(row):
+    own = row.get("self_account")
+    if not own or row["trade_time"] is None:
+        return None
+    return "in" if row.get("payee_account") == own else "out" if row.get("payer_account") == own else None
+
+
+def _posting(row, way):
+    return row["self_account"], row["currency"], Decimal(row["amount"]), importer._tkey(row["trade_time"]), way
+
+
+def _told_apart(one, other):
+    """Whether two rows of the same facts write two numbers, or two accounts on the other side."""
+    def party(row):
+        return next((row[side] for side in ("payer_account", "payee_account") if row.get(side) and row[side] != row["self_account"]), "")
+    return any(left and right and left != right for left, right in ((one.get("trade_no"), other.get("trade_no")), (party(one), party(other))))
+
+
+def _ruled(told):
+    """Whether a row's direction is one the user may overrule: a column answer's or a repayment's."""
     from app import table_amount_sign as sign
+    return told == sign.STATED_CONVENTION or (told or "").startswith(sign.REPAID_CONVENTION)
+
+
+def _booked(case, detail, excluded):
+    """The rows of the case's other active imports whose journal holds ``detail``, with their flow and that value."""
     from app.table_cancellation_links import active_support_sql
-    ruled = {}
-    for row in rows:
-        told = plan["records"][row["_source_row"] - 1]["details"].get("sign_convention") or ""
-        own = row.get("self_account")
-        if own and row["trade_time"] is not None and (told == sign.STATED_CONVENTION or told.startswith(sign.REPAID_CONVENTION)):
-            way = "in" if row.get("payee_account") == own else "out"
-            ruled.setdefault((own, row["currency"], Decimal(row["amount"]), importer._tkey(row["trade_time"]), way), []).append(row["_source_row"])
-    if not ruled:
-        return set()
-    found = set()
-    for row in db.q_raw(f"""select f.self_account,f.currency,f.amount,f.trade_time,json_extract_string(r.details_json,'$.{sign.ANSWER}') answer
+    return db.q_raw(f"""select f.*,p.filename,json_extract_string(r.details_json,'$.{detail}') told
             from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
             join flow_sources l on l.case_id=r.case_id and l.source_id=r.source_id and l.source_row=r.record_no
             join flows f on f.case_id=l.case_id and f.id=l.flow_id
-            where r.case_id=? and contains(r.details_json,'"{sign.ANSWER}"') and r.disposition in ('imported','duplicate')
-              and {active_support_sql('p')} and not list_contains(?::varchar[],r.source_id)""", [case, list(excluded)]):
-        given = sign.answered(row["answer"])
-        found.update(ruled.get((row["self_account"], row["currency"], Decimal(row["amount"]), importer._tkey(row["trade_time"]),
-                                "in" if given == "out" else "out"), ()) if given else ())
-    return found
+            where r.case_id=? and contains(r.details_json,'"{detail}"') and r.disposition in ('imported','duplicate')
+              and {active_support_sql('p')} and not list_contains(?::varchar[],r.source_id) order by p.filename,r.record_no""",
+                    [case, list(excluded)])
+
+
+def _of_plan(plan, rows, detail):
+    return [(row, told) for row in rows if (told := plan["records"][row["_source_row"] - 1]["details"].get(detail))]
+
+
+def answered_otherwise(case, plan, rows, excluded=()):
+    """The rows a rule or a column answer gives a direction, where the user gave this posting the other one, in this
+    import (another member, sheet or table of it) or in a registered one. Counted as well, it would be money in and out."""
+    from app import table_amount_sign as sign
+    given = defaultdict(list)
+    for row, told in [*_of_plan(plan, rows, sign.ANSWER), *((row, row["told"]) for row in _booked(case, sign.ANSWER, excluded))]:
+        if (way := sign.answered(told)) and _way(row):
+            given[_posting(row, "in" if way == "out" else "out")].append(row)
+    if not given:
+        return set()
+    return {row["_source_row"] for row, told in _of_plan(plan, rows, "sign_convention") if _ruled(told) and _way(row)
+            and any(not _told_apart(row, other) for other in given.get(_posting(row, _way(row)), ()))}
+
+
+def counted_otherwise(case, plan, rows, excluded=()):
+    """The name of another active import that counts a posting of this plan against the user's answer about it, or None.
+    Asked inside the write: that import may have come since the answer was given."""
+    from app import table_amount_sign as sign
+    given = defaultdict(list)
+    for row, told in _of_plan(plan, rows, sign.ANSWER):
+        if (way := sign.answered(told)) and _way(row):
+            given[_posting(row, "in" if way == "out" else "out")].append(row)
+    return next((row["filename"] for row in (_booked(case, "sign_convention", excluded) if given else ()) if _ruled(row["told"])
+                 and _way(row) and any(not _told_apart(row, other) for other in given.get(_posting(row, _way(row)), ()))), None)
 
 
 def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(), check_repeat_v2=False):
