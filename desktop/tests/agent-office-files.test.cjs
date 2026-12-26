@@ -957,7 +957,7 @@ test('nobody\'s payments stand in a file named after another', async t => {
   // Without a name the last reading holds, as before; a name of the person's own stays as it is.
   assert.ok((await make('付款表.xlsx', [{ table: empty }])).all.includes('林合成'));
   assert.ok((await make('周测试.xlsx', [{ case_flows: { payer: '林合成' } }], undefined, '列出林合成的付款，保存为 周测试.xlsx')).all.includes('林合成'));
-  const { severalAsked } = await load('office-asked'); for (const words of ['给林合成、周测试各做一个 Excel，列出付款', '给他们各导出一份 Word']) assert.ok(severalAsked(words), words);
+  const { severalAsked } = await load('office-asked'); for (const words of ['给林合成、周测试各做一个 Excel，列出付款', '给他们各导出一份 Word', '给林合成、周测试各做个 Excel', '各做表格']) assert.ok(severalAsked(words), words);
   assert.ok(!severalAsked('林合成、周测试各出多少钱，做成 Excel'));
   // What was applied is told.
   assert.match((await make('付款 b.xlsx', [{ case_flows: { payer: '林合成' } }], undefined, '列出林合成的付款，做成 Excel，表头用斜体')).made.text, /已按要求做好：表头斜体/);
@@ -979,4 +979,23 @@ test('a call that is repeated makes no amount the person\'s, and copied payments
   // Copied in part, wrong or invented: refused, the sixth time as the first.
   for (const wrong of [rows.slice(1), rows.map((row, at) => at ? row : [row[0], '别人', ...row.slice(2)]), rows.map((row, at) => at ? row : [...row.slice(0, 3), 777.77, ...row.slice(4)])]) for (let n = 0; n < 6; n++) await assert.rejects(make({ columns, rows: wrong, total: ['金额'] }), /不要抄写|找不到/);
   await make({ columns: ['事项', '金额'], rows: [['杂费', '12.34'], ['其他', '66.60']] }, undefined);
+});
+
+test('the answer says which amounts are not from the books, whatever tool wrote them', async t => {
+  const { root, build, read } = await setup(t), { mountOfficeFiles } = await load('office-plugin'), { caseRows } = await load('office-case');
+  const tools = {}, hooks = {}, signal = new AbortController().signal, session = { id: 's21', deriveMessages: () => messages, append: () => {} }, agent = { session };
+  const on = (name, work) => { const before = hooks[name]; hooks[name] = !before ? work : (...args) => work(...args.slice(0, -1), () => before(...args)); };
+  let begun = 1, messages = [];
+  const engine = await setup(t), kit = work => async one => { const out = path.join(root, '..', 'calc' + Math.random()); await fs.writeFile(out, await work(Buffer.from((await one.source.read()).bytes), one.extension)); return { path: out }; };
+  mountOfficeFiles({ on, get: () => ({ recalculate: kit(engine.deps().recalculate) }), tools: { register: one => { tools[one.name] = one; } },
+    agents: { list: () => [agent], turnBoundaryOf: () => ({ openTurnStartSeq: begun, lastTurn: 1 }) } }, { createMcpToolDefinition: (_, one) => one, isAgentLoopRequest: () => true, root });
+  const reader = books(); caseRows.set(agent, async args => ({ content: [{ type: 'text', text: JSON.stringify(await reader(args)) }] }));
+  const step = async chunks => { let text = ''; for await (const chunk of hooks['llm/stream']({ sessionId: 's21', messages }, async function* () { yield* chunks; })) if (chunk.type === 'text-delta') text += chunk.text; return text; };
+  const ask = async said => { begun++; messages = [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: said }] }, { role: 'assistant', content: [{ type: 'tool-call', id: 'q', name: 'mcp__fundstrace__case_db_summary', arguments: { payer: '林合成' } }] }, { role: 'tool', toolCallId: 'q', content: [{ type: 'text', text: '合计 184,000.00' }] }]; await step([{ type: 'tool-call-delta', index: 0, name: 'x' }, { type: 'finish', reason: { kind: 'tool-calls' } }]); };
+  const answer = text => step([{ type: 'block-start', index: 0, blockType: 'text' }, { type: 'text-delta', index: 0, text }, { type: 'block-end', index: 0, block: { type: 'text', text } }, { type: 'finish', reason: { kind: 'stop' } }]);
+  const use = async (name, args) => { const got = await tools[name].call(args, { agent, signal }); assert.ok(!got.isError, got.content[0].text); }, script = async work => { const exec = { name: 'bash', arguments: { command: 'x' }, agent, signal }; await hooks['tools/pre-execute'](exec, async () => null); await work(); await hooks['tools/post-execute'](exec, { content: [], isError: false }, async () => ({ kind: 'accept' })); };
+  const flows = { heading: '单笔 5000 元以上的付款', case_flows: { payer: '林合成', at_least: '5000' } }, line = /金额不是程序从本案流水取得的，没有和流水核对/;
+  await ask('列出林合成单笔 5000 元以上的付款，做成 a.xlsx'); await use('make_office_file', { file: 'a.xlsx', sections: [flows] }); await script(() => fs.copyFile(path.join(root, 'a.xlsx'), path.join(root, 'a 副本.xlsx'))); assert.doesNotMatch(await answer('已存好 a.xlsx。'), line);
+  await ask('把杂费 12.34 元和 20 元做成 b.xlsx'); await use('make_office_file', { file: 'b.xlsx', sections: [{ table: { columns: ['事项', '金额'], rows: [['杂费', '12.34'], ['其他', '20']] } }] }); await use('edit_office_file', { file: 'b.xlsx', changes: [{ sheet: read.readXlsx(await fs.readFile(path.join(root, 'b.xlsx')))[0].name, cell: 'A2', value: '交通' }] }); assert.match(await answer('已存好 b.xlsx。'), line);
+  await ask('用脚本做一份付款'); await script(() => fs.writeFile(path.join(root, 'c.docx'), build.buildDocx([{ kind: 'text', text: '合计 99,999.99 元' }]))); assert.match(await answer('已保存为 c.docx。'), line);
 });

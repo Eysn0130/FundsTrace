@@ -788,7 +788,7 @@ class Flows:
         if not self.named or "trade_no" in given or facts.right:
             return
         # 林合成付款（含周测试） is about 林合成. An account stands for its holder.
-        heading, file = (canvas_pairs.people(db, re.sub(r"[（(](?:不?含|不?包括|不?包含)[^（）()]*[）)]", "", self.named.get(one, ""))) for one in ("heading", "file"))
+        heading, file = (canvas_pairs.people(db, re.sub(r"[（(](?:含|包括|包含)[^（）()]*[）)]", "", self.named.get(one, ""))) for one in ("heading", "file"))
         sides = lambda conditions: [conditions[one] for one in ("payer", "payee", "party") if conditions.get(one)]  # noqa: E731
         held = [value for conditions in [one["conditions"] for one in facts.split] or [given] for value in sides(conditions)]
         fits = lambda name, values: any(self._fits(db, value, name) or name not in OWN_WORDS and self._fits(db, name, value) for value in values)  # noqa: E731
