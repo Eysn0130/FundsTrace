@@ -535,8 +535,16 @@ def _verify_assessed(case_id, import_id, session, position, staged):
     if not region or staged["header_sha256"] != import_queue._header_digest(region.headings):
         return False
     check = import_assessed.check(case_id, region, staged["field"], staged["column"], imports._table_profile(session))
+    if told_by_second_book({"decision": staged}):
+        return _still_told(check, proof)
     return check.supported and (check.claim, check.path, check.scope_digest) == (
         proof["claim"], proof["path"], proof["scope_digest"])
+
+
+def _still_told(check, proof):
+    """Second books prove the column now as well. Books that came since may add proof, so the facts need not be the
+    same ones: a book gone or one that contradicts leaves the check without support."""
+    return check.supported and (check.claim, check.path) == (proof["claim"], proof["path"])
 
 
 def _verify_column_rule(case_id, import_id, session, staged):
@@ -637,6 +645,12 @@ def _staged(case_id, import_id, session, choice, revision):
         if not _confirmation_valid(session, revision, choice.receipt_id, staged):
             imports._source(session)
             raise ServiceError(422, "column_decision_invalid", "映射建议与本次原件不符")
+    if choice.confirmed_by_user and told_by_second_book({"decision": staged}):
+        # The offer rests on other books of the case, which may be gone since.
+        from .decisions import import_party_proof, import_queue
+        region = import_queue._whole_region(case_id, import_id, scope)
+        if not region or not import_party_proof.verify(case_id, region, staged["column"]).supported:
+            raise ServiceError(422, "column_decision_unproven", "佐证这一列的另一本账已有变化，请重新预览核对")
     if staged["field"] == "direction":
         # Late and historical suggestions may predate the sign check. Recheck
         # their original region before a single or batch confirmation.
@@ -746,8 +760,7 @@ def check_party(case_id, read):
 
     for entry, region in read:
         proof, check = entry["decision"]["proof"], import_party_proof.verify(case_id, region, entry["column"])
-        if not check.supported or (check.claim, check.path, check.scope_digest) != (
-                proof["claim"], proof["path"], proof["scope_digest"]):
+        if not _still_told(check, proof):
             raise ServiceError(409, "preview_history_changed", "自动映射的依据已变化，请重新预览后核对")
 
 

@@ -6,7 +6,7 @@ import json
 import pytest
 
 from app import db
-from app.services.decisions import import_assessed, import_party_proof, import_queue
+from app.services.decisions import calibration, import_assessed, import_party_proof, import_queue
 from test_automatic_table_import import preview
 from test_decisions_import_queue import asked_column, models, staged  # noqa: F401
 from test_folder_evidence import complete
@@ -211,6 +211,55 @@ def test_another_column_is_adopted_after_the_party(client, make_case, answers):
     [booked] = db.q_raw("""select count(*) filter (coalesce(payee_account,'')<>'') named,count(*) filter (coalesce(channel,'')<>'') channels
         from flows where case_id=? and self_account=?""", [case, OWN])
     assert (booked["named"], booked["channels"]) == (len(MADE), len(MADE))
+
+
+def test_a_book_that_adds_proof_meanwhile_does_not_stop_the_write(client, make_case, answers):
+    case = make_case()
+    view, _ = asked(client, case, MADE, (0, 1, 2))
+    view = ready(client, case, view).raise_for_status().json()
+    book(client, case, MADE, 3)
+    assert complete(client, case, view, ready=True)["result"]["ok"] == len(MADE)
+
+
+def test_an_offer_whose_books_are_gone_cannot_be_confirmed(client, make_case, models):
+    models[1]["answer"] = lambda _role, text: ("PARTY" if meaning(text) else "NONE", 0.95)
+    case = make_case()
+    batches = [book(client, case, MADE, party) for party in (0, 1, 2)]
+    view, _ = asked(client, case, MADE, ())
+    assert import_queue.settle(client.app, 10)
+    [decision] = staged(client, case, view).raise_for_status().json()["decisions"]
+    client.delete(f"/api/batches/{batches[0]}", params={"case_id": case}).raise_for_status()
+    refused = repreview(client, case, view, column_decisions=[{"receipt_id": decision["position"], "confirmed_by_user": True}])
+    assert refused.status_code == 422
+
+
+@pytest.mark.parametrize("names,own", [
+    (("合成同一户", "无", "未知"), "合成甲"), (("合成0", "合成1", "无"), "合成甲"), (("合成0", "待清算款项", "跨行转账过渡户"), "合成甲"),
+    (("张小明", "ZHANG XIAOMING", "明小张"), "合成甲"), (("合成0", "合成1", "合成2"), "无")])
+def test_words_that_name_nobody_and_two_spellings_of_one_person_are_no_people(client, make_case, models, names, own):
+    case = make_case()
+    for party in (0, 1, 2):
+        book(client, case, MADE, party, name="", own=own)
+    raw = table(MADE, named=lambda at, party: names[party] if party < 3 else f"合成{party}").decode().replace("合成甲", own).encode()
+    view = preview(client, case, raw, filename="own.csv")
+    questions, _ = import_queue.plan(case, view["import_id"], view)
+    assert not [1 for _, _, _, scope, _ in questions if scope.get("second_book")]
+
+
+@pytest.mark.parametrize("state", ["admitted", "entry gone"])
+def test_the_user_confirming_an_admitted_choice_keeps_the_whole_number_rule(client, make_case, answers, monkeypatch, state):
+    case = make_case()
+    view, _ = asked(client, case, MADE, (0, 1, 2), cell=lambda at, party: account(party) if party < 3 else "80012345")
+    assert import_queue.settle(client.app, 10)
+    [decision] = staged(client, case, view).raise_for_status().json()["decisions"]
+    assert decision["admission"] == "auto"
+    if state == "entry gone":
+        monkeypatch.setattr(calibration, "ENTRIES", ())
+    view = repreview(client, case, view, column_decisions=[
+        {"receipt_id": decision["position"], "confirmed_by_user": True}]).raise_for_status().json()
+    assert complete(client, case, view, ready=True)["result"]["ok"] == len(MADE)
+    assert db.q_raw("select count(*) n from flows where case_id=? and payee_account='80012345'", [case])[0]["n"] == 0
+    assert db.q_raw("select count(*) n from import_column_memory where field='counter_account'")[0]["n"] == 0
 
 
 @pytest.mark.parametrize("cell", ["622200******0103", "80012345", ""])

@@ -14,7 +14,7 @@ import re
 from typing import NamedTuple
 import unicodedata
 
-from ... import db, table_import
+from ... import account_identity, counterparty, db, table_import
 from . import claims, registry, second_book
 
 FIELD = "counter_account"
@@ -23,6 +23,7 @@ PATH = f"{FIELD}__second_book"
 # The least a question needs (coordinator's ruling, 2026-12-26): payments, and the people they went to or came from. One
 # payee who stands for itself agrees on every payment and with every account it has.
 LEAST_ROWS, LEAST_PARTIES = 4, 3
+_PEOPLE = 20  # Counting stops here: more tell nothing further.
 # One number in this many may stand beside two names. Of the true columns counted on real tables, at most one in 13 did.
 TWO_NAMES = 10
 
@@ -83,6 +84,12 @@ def surely_apart(one, other):
     return not (first.startswith(start) or start.startswith(first)) or not (last.endswith(end) or end.endswith(last))
 
 
+def _somebody(name):
+    """Whether a cell names a holder: not blank, no placeholder and no account of the bank's own bookkeeping."""
+    text = str(name or "").strip()
+    return bool(_name(text).strip("*")) and counterparty.given(text, name=True) and not account_identity._NO_HOLDER.search(text)
+
+
 def possible(region, column):
     """Whether the question can be put at all, from the table alone: what the count needs is read, no other party's
     account is, and the column writes several whole numbers that are not the rows' own."""
@@ -140,9 +147,10 @@ def support(region, count, partners, holders):
     one of them may be the holder's own."""
     from .import_assessed import _digest
 
-    own = {str(name).strip() for name in _texts(region, "self_name") or () if _name(name).strip("*")}
+    own = set(_texts(region, "self_name") or ())
     for use in ("self_account", "self_card"):
         own.update(*(holders.get(_full(text), ()) for text in _texts(region, use) or ()))
+    own = {str(name).strip() for name in own if _somebody(name)}
     names, proved, told, against = _texts(region, "counter_name"), set(count.rows), [], False
     for index, partner in sorted(partners.items()):
         if region.rows[index] not in proved:
@@ -150,13 +158,14 @@ def support(region, count, partners, holders):
         name = str(names[index] or "").strip()
         if any(surely_apart(name, holder) for holder in (partner.holder, *holders.get(table_import._party_key(partner.account), ()))):
             against = True
-        elif _name(name) and "*" not in _name(name) and all(surely_apart(name, one) for one in own):
+        elif _somebody(name) and "*" not in _name(name) and all(account_identity.strangers([name], [one]) for one in own):
             told.append((name, partner.flow, partner.source))
-    groups = []
+    # People who are strangers to each other, whatever the spelling: a name that may be one already counted adds nobody.
+    people = []
     for name in sorted({name for name, *_ in told}):
-        joined = [group for group in groups if not all(surely_apart(name, one) for one in group)]
-        groups = [group for group in groups if group not in joined] + [[name, *(one for group in joined for one in group)]]
-    return Support(len({flow for _, flow, _ in told}), len(groups), len({source for *_, source in told}), against,
+        if len(people) < _PEOPLE and all(account_identity.strangers([name], [one]) for one in people):
+            people.append(name)
+    return Support(len({flow for _, flow, _ in told}), len(people), len({source for *_, source in told}), against,
                    LEAST_PARTIES + (not own), _digest([sorted(own), sorted(map(list, told))]))
 
 
