@@ -35,7 +35,9 @@ const NOT = /(?<!要)不要|(?<!能)不能|(?<!需)不需要|(?<!用)不用|不�
  */
 export function ownWords(said) {
   const about = [...said.matchAll(/(?<=^|\n)引用 \d+\n> (?!元素|图片替代文本)([^\n]*)/g)].map(one => one[1]).filter(one => !/https?:/i.test(one));
-  const words = said.split('\n').filter(line => !/^\s*>|^引用 \d+\s*$/.test(line)).join('\n').split(/[，；;。！!？?\n]|(?<!\d),|,(?!\d{3}(?!\d))|\.(?=\s)|但是?|而是/).filter(part => !NOT.test(part.replace(/(\p{Script=Han})不\1/gu, ''))).join('\n');
+  const words = said.split('\n').filter(line => !/^\s*>|^引用 \d+\s*$/.test(line)).join('\n').split(/[，；;。！!？?\n]|(?<!\d),|,(?!\d)|\.(?=\s)|但是?|而是/).filter(part => !NOT.test(part.replace(/(\p{Script=Han})不\1/gu, '')))
+    // 1,200 is one amount; 1,2 号 are two things.
+    .flatMap(part => part.split(/(?<=\d),(?!\d{3}(?!\d))/)).join('\n');
   return {words, about: about.join('\n')};
 }
 const VERB = {remove: '删除?|去掉|去除|移除|清空|清理|清除|remove|delete|clear', move: '重命名|改名|移动|移到|挪|归档|整理|rename|move',
