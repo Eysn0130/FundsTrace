@@ -358,3 +358,27 @@ def test_a_waiting_row_is_given_its_direction_after_a_column_was_adopted(client,
                            json={"rows": [{**row, "direction": "out"}]}).raise_for_status().json()
     assert not waited(db, answered["import_id"])["error_code"]
     assert mine() == len(MADE)
+
+
+def test_a_confirmed_column_stays_the_users_when_a_later_column_is_taken(client, make_case, models):
+    """The import is replaced by the same reading and one column more; the second books may be gone by then."""
+    from test_import_column_apply import apply, finished
+    models[1]["answer"] = lambda _role, text: ("PARTY" if meaning(text) else {"C11": "channel"}.get(asked_column(text), "NONE"), 0.95)
+    case = make_case()
+    batches = [book(client, case, MADE, party) for party in (0, 1, 2)]
+    raw = table(MADE, more=lambda at, party: ("柜面", "网银")[at % 2]).decode().replace("备查号码", "柜台通道信息").encode()
+    view = preview(client, case, raw, filename="own.csv")
+    for field in ("counter_account", "channel"):
+        assert import_queue.settle(client.app, 10)
+        [decision] = [d for d in staged(client, case, view).raise_for_status().json()["decisions"]
+                      if d["status"] == "suggested" and d["field"] == field]
+        if field == "counter_account":
+            view = repreview(client, case, view, column_decisions=[
+                {"receipt_id": decision["position"], "confirmed_by_user": True}]).raise_for_status().json()
+    complete(client, case, view, ready=True)
+    client.delete(f"/api/batches/{batches[0]}", params={"case_id": case}).raise_for_status()
+    taken = apply(client, case, view, {"receipt_id": decision["position"], "confirmed_by_user": True}).raise_for_status().json()
+    assert finished(client, case, taken["import_id"])["stage"] == "done"
+    [booked] = db.q_raw("""select count(*) filter (coalesce(payee_account,'')<>'') named,count(*) filter (coalesce(channel,'')<>'') channels
+        from flows where case_id=? and self_account=?""", [case, OWN])
+    assert (booked["named"], booked["channels"]) == (len(MADE), len(MADE))

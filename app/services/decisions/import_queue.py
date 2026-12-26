@@ -861,8 +861,8 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         [readings] = found
         readings_receipt.update(readings.receipt())
         # Without a unit nothing is written: the answer is an offer at the routing gate, as a held-out run counts it.
-        measured = calibration.lookup(DOMAIN, import_assessed.CLAIM, import_party_proof.PATH, *unit[1:])
-        lines = ({"threshold": heading_meaning.GATE, "veto": heading_meaning.GATE} if measured is None
+        measured = unit[2] and calibration.lookup(DOMAIN, import_assessed.CLAIM, import_party_proof.PATH, *unit[1:])
+        lines = ({"threshold": heading_meaning.GATE, "veto": heading_meaning.GATE} if not measured
                  else heading_meaning.product(measured.first_threshold))
         outcome = heading_meaning.outcome(kind, readings, **lines)
         first = heading_meaning.Formed({

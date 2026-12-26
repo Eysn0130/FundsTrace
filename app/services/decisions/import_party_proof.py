@@ -151,14 +151,18 @@ def support(region, count, partners, holders):
     for use in ("self_account", "self_card"):
         own.update(*(holders.get(_full(text), ()) for text in _texts(region, use) or ()))
     own = {str(name).strip() for name in own if _somebody(name)}
-    names, proved, told, against = _texts(region, "counter_name"), set(count.rows), [], False
+    names, proved, told, against, counts = _texts(region, "counter_name"), set(count.rows), [], False, {}
     for index, partner in sorted(partners.items()):
         if region.rows[index] not in proved:
             continue
         name = str(names[index] or "").strip()
         if any(surely_apart(name, holder) for holder in (partner.holder, *holders.get(table_import._party_key(partner.account), ()))):
             against = True
-        elif _somebody(name) and "*" not in _name(name) and all(account_identity.strangers([name], [one]) for one in own):
+            continue
+        if name not in counts:
+            counts[name] = _somebody(name) and "*" not in _name(name) and all(
+                account_identity.strangers([name], [one]) for one in own)
+        if counts[name]:
             told.append((name, partner.flow, partner.source))
     # People who are strangers to each other, whatever the spelling: a name that may be one already counted adds nobody.
     people = []
