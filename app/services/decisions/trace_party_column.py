@@ -252,7 +252,7 @@ def _item(app, case_id, position, locator, headings, rows, columns):
             return not service._cancelled_now(item) and evidence() == snapshot and not service._cancelled_now(item)
 
         answers = {(model, order): {} for model in asking.MODELS for order in asking.ORDERS}
-        given, confidence = {}, {}
+        given = {}
         for index, packet in asked.items():
             question = packet["questions"]["choice"]
             for order in asking.ORDERS:
@@ -265,7 +265,6 @@ def _item(app, case_id, position, locator, headings, rows, columns):
                 given.setdefault(index, first)
                 for model, choice in first.items():
                     answers[model, order][index] = choice.choice
-                    confidence.setdefault(index, []).append(gates.normalized_confidence(choice.confidence))
                 if any(choice.choice != asking.ADOPT for choice in first.values()):
                     break  # The column is not passed; the other order cannot change that.
         outcome = asking.decide(columns, answers)
@@ -285,10 +284,7 @@ def _item(app, case_id, position, locator, headings, rows, columns):
         entry = calibration.checked_unit("trace", check, *unit()[1:])
         if entry is None:
             return decided(gates.Gate(False, None, "first_vote_unmeasured"), index)
-        if None in confidence[index]:
-            return decided(gates.Gate(False, None, "confidence_invalid"), index)
-        if min(confidence[index]) < entry.first_threshold:
-            return decided(gates.Gate(False, None, "confidence_below_gate"), index)
+        # Measured, and so decided, without the models' confidence: four equal answers and the check over the whole column.
         return decided(gates.Gate(True, asking.ADOPT, None), index, (index, card_queue.Grant(entry, check)))
 
     def authorize(decision):

@@ -73,18 +73,18 @@ _TELLING = re.compile("|".join((_FORMER, _PERSON, _CUSTOMER, _OWN, _HANDLING)))
 _NEUTRAL = re.compile(r"(?:号码|账号|卡号|账户|户号|字段|附加号?|附注号?|备用(?:字段|号码?)?|扩展(?:号码?|字段)?|编号|代码|数字|列|其他|其它|未命名|"
                       r"column|col|field|unnamed|number|no)[\s_\-.]*[0-9a-z一二三四五六七八九十]*", re.I)
 HEADING_CHARS = 16
-# One Latin identifier (OTHER_SIDE_ACCT_NO) is a label, not a sentence: it may be as long as such labels get.
-_IDENTIFIER = re.compile(r"[A-Za-z0-9_]+")
-IDENTIFIER_CHARS = 40
+# A heading the models are asked about has at least one Chinese character.
+_CHINESE = re.compile("[\u4e00-\u9fff]")
 
 
 def ruled(heading, kept=None):
     """Why a heading is settled without a question, or None when it is asked: "telling" (a word says whose or what the number
-    is, so it is not the other party's account), "neutral" (no meaning to read), "long" (more than a label), "steering" (the
-    product's own filter left it out)."""
+    is, so it is not the other party's account), "neutral" (no meaning to read), "long" (more than a label), "latin" (no
+    Chinese character), "steering" (the product's own filter left it out)."""
     name = re.sub(r"\s+", "", text(heading))
-    # The identifier is tested as written: words with blanks between them are a sentence, not one identifier.
-    if len(name) > (IDENTIFIER_CHARS if _IDENTIFIER.fullmatch(text(heading)) else HEADING_CHARS):
+    if not _CHINESE.search(name):
+        return "latin"
+    if len(name) > HEADING_CHARS:
         return "long"
     if kept is not None and kept(name)[1]:
         return "steering"

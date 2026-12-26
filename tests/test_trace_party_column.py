@@ -139,13 +139,14 @@ def test_one_answer_of_four_that_says_otherwise_leaves_the_step_open(client, mak
     assert _step(client, cid, anchor)["status"] == "pending" and not column.states(cid)
 
 
-def test_a_confidence_below_the_measured_one_or_no_entry_writes_nothing(client, make_case, answers):
+def test_without_an_entry_of_the_calibration_nothing_is_written(client, make_case, answers):
     cid, _, _, anchor = _open(client, make_case)
-    answers.confidence = .5
-    assert _ask(client, cid, answers) == ["confidence_below_gate"]
-    answers.confidence, answers.entry = 1.0, False
+    answers.entry = False
     assert _ask(client, cid, answers) == ["first_vote_unmeasured"]
     assert _step(client, cid, anchor)["status"] == "pending" and not column.states(cid)
+    # The question was measured without the models' confidence, so none is asked for.
+    answers.confidence, answers.entry = .4, True
+    assert _ask(client, cid, answers) == [None]
 
 
 def test_a_column_whose_numbers_do_not_follow_the_party_fails_the_check(client, make_case, answers):
@@ -157,7 +158,7 @@ def test_a_column_whose_numbers_do_not_follow_the_party_fails_the_check(client, 
 
 def test_two_columns_that_both_pass_leave_the_table_open(client, make_case, answers):
     other = {name: number[:-2] + "77" + number[-1] for name, number in PARTIES.items()}
-    cid, _, _, anchor = _open(client, make_case, _table(extra=("OPP_ACNO", other)))
+    cid, _, _, anchor = _open(client, make_case, _table(extra=("交易伙伴户口号", other)))
     assert _ask(client, cid, answers) == [column.NOT_ONLY]
     assert _step(client, cid, anchor)["status"] == "pending" and not column.states(cid)
 
@@ -169,7 +170,7 @@ def test_a_table_no_answer_would_settle_is_not_asked(client, make_case, answers)
     assert _ask(client, cid, answers) == [] and not answers.seen
 
 
-@pytest.mark.parametrize("heading", ["原交易伙伴账号", "商户账号", "号码1", "交易伙伴证件账号", "交易伙伴账号请选择交易对方的账号或卡号"])
+@pytest.mark.parametrize("heading", ["原交易伙伴账号", "商户账号", "号码1", "OPP_ACCT_NO", "交易伙伴证件账号", "交易伙伴账号请选择交易对方的账号或卡号"])
 def test_a_heading_that_says_whose_it_is_or_nothing_is_never_asked(client, make_case, answers, heading):
     cid, _, _, _ = _open(client, make_case, _table(heading))
     assert _ask(client, cid, answers) == [] and not answers.seen
