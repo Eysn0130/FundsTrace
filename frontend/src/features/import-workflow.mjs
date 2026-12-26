@@ -431,7 +431,9 @@ export function createImportWorkflow(options) {
       : item.phase === 'done' && item.job?.result?.batch_id && item.job.result.source_id === item.importId
         && !item.job.withdrawn && item.job.source_available === true && !item.loadingMembers && options.client.previewLateColumns) return watch;
   }
-  async function drain() {
+  // Whatever kept the selected line from opening its waiting preview is over once the queue rests.
+  async function drain() { await drainQueue(); await openSelected(); }
+  async function drainQueue() {
     const awaitingSubmit = item => item.phase === 'ready' && !item.dirty && item.autoSubmit;
     if (!alive() || running || withdrawing || stopped || items.some(item => active(item) || item.phase === 'unknown')
       || !items.some(item => item.phase === 'queued' || awaitingSubmit(item) || assessedReady(item))) return;
@@ -513,7 +515,6 @@ export function createImportWorkflow(options) {
         }
       }
     } finally { if (alive()) { running = false; publish(); } }
-    await openSelected();
   }
   // A selection is listed with the service before its first file is read, so a stop cannot lose the files
   // that were still waiting. What an earlier selection still owes comes back as lines to choose again.
@@ -526,7 +527,7 @@ export function createImportWorkflow(options) {
       && file.size_bytes === chosen[index].size_bytes && (!exact || file.modified_ms === chosen[index].modified_ms)); };
   // A line whose file can be chosen again in place of it: one an earlier stop left owed, or one this window
   // listed and never got as far as a preview.
-  const awaitsFile = row => row.reopened ? ['ready', 'previewing', 'failed'].includes(row.phase) : row.entry && !row.importId && !row.prepared && !row.batch && (row.owed ? row.entry.state === 'missing' : ['failed', 'skipped'].includes(row.phase));
+  const awaitsFile = row => row.reopened ? ['ready', 'previewing', 'failed', 'skipped'].includes(row.phase) : row.entry && !row.importId && !row.prepared && !row.batch && (row.owed ? row.entry.state === 'missing' : ['failed', 'skipped'].includes(row.phase));
   let owedLoaded = Promise.resolve();
   // One window is at the selections of a case at a time: it holds this from its first selection, or from going
   // on, until it closes. A second window opened on the same case only lists what is unfinished. Where the
@@ -588,7 +589,7 @@ export function createImportWorkflow(options) {
   // another read. A window that is at the files of this case keeps them: none is taken over from it.
   async function openSelected(asked = false) {
     const item = items.find(row => row.id === selectedId);
-    if (!item?.reopened || item.preview || item.resume || !(item.phase === 'ready' || asked && item.phase === 'failed')
+    if (!item?.reopened || item.preview || item.resume || !(item.phase === 'ready' || asked && ['failed', 'skipped'].includes(item.phase))
       || !alive() || running || withdrawing || stopped && !asked || items.some(active)) return;
     const token = ++item.request, importId = item.entry.import_ids[0];
     item.stoppedByUser = false;
@@ -596,7 +597,7 @@ export function createImportWorkflow(options) {
     try {
       const free = await goingOn() !== false;
       if (!current(item, token)) return;
-      if (!free) { update(item, { phase: 'failed', error: ELSEWHERE_MESSAGE }); return; }
+      if (!free) { turn = undefined; update(item, { phase: 'skipped', error: ELSEWHERE_MESSAGE }); return; }
       const history = await options.client.imports(lifetime.signal, importId);
       if (!current(item, token)) return;
       const row = history.items.find(value => value.import_id === importId);
@@ -883,7 +884,7 @@ export function createImportWorkflow(options) {
     if (started || !alive()) return;
     started = true;
     const source = options.resume;
-    if (!source) { await loadOwed(); await drain(); await openSelected(); return; }
+    if (!source) { await loadOwed(); await drain(); return; }
     if (source.case_id !== options.target.caseId || source.surface !== (options.surface || 'v1')) { error = '导入记录与当前案件工作区不一致。'; publish(); return; }
     const item = Object.assign(makeItem(source.filename), restored(source));
     items = [item]; selectedId = item.id; publish();
@@ -1011,7 +1012,7 @@ export function createImportWorkflow(options) {
       if (!alive() || withdrawing || !item || item.queryingOnly || !(['queued', 'ready', 'failed', 'skipped'].includes(item.phase) || item.phase === 'done' && item.job?.withdrawn)) return false;
       // Taken out by the user: no longer owed. A failed call leaves the line to come back, never the reverse.
       if (item.entry && item.phase !== 'done' && !items.some(row => row !== item && row.entry === item.entry && row.phase !== 'done')) void selections()?.remove(item.entry.entry_id, lifetime.signal).catch(() => {});
-      removeItem(item);
+      removeItem(item); void openSelected();
       return true;
     },
     select(id) { if (alive() && items.some(item => item.id === id)) { selectedId = id; publish(); void openSelected(true); } },
@@ -1051,7 +1052,7 @@ export function createImportWorkflow(options) {
     },
     async commit(id) {
       const item = items.find(row => row.id === id);
-      if (!item || !alive() || running || withdrawing || item.phase !== 'ready' || item.dirty || item.checkedColumns?.length || !item.preview
+      if (!item || !alive() || running || reading || withdrawing || item.phase !== 'ready' || item.dirty || item.checkedColumns?.length || !item.preview
         || !item.preview.feedback && !item.preview.table_summary && item.preview.stats.ok === 0
         || items.some(row => active(row) || row.phase === 'unknown')) return;
       // Asked for by the user now: an earlier stop no longer holds it back.

@@ -713,7 +713,7 @@ test('a preview another window is at, or one submitted meanwhile, is not taken o
     const flow = createImportWorkflow({ target: { caseId: '1', name: 'Synthetic selection' }, signal: new AbortController().signal, client, ...(locks ? { locks } : {}) });
     try {
       await flow.start();
-      expect(flow.snapshot().items.map(item => [item.phase, item.error])).toEqual([['failed', text]]);
+      expect(flow.snapshot().items.map(item => [item.phase, item.error])).toEqual([[locks ? 'skipped' : 'failed', text]]);
       expect(calls).toEqual([]);
     } finally { flow.dispose(); }
   }
@@ -730,4 +730,38 @@ test('behind a file that was no statement a preview is still opened again', asyn
     expect(calls).toEqual([['repreview', entries[1].import_ids[0]]]);
     expect(again.snapshot().items.map(item => item.phase)).toEqual(['failed', 'ready']);
   } finally { again.dispose(); }
+});
+
+test.each(['another line is read', 'another line is imported', 'the selected line is removed'])('the next waiting line opens although it was selected while %s', async when => {
+  const { client, again } = await closedOnPreview('a.csv', 'b.csv');
+  try {
+    await again.start();
+    const [first, second] = again.snapshot().items.map(item => item.id), read = client.repreview;
+    let release;
+    const held = write => async (...args) => { await new Promise(resolve => { release = resolve; }); return write(...args); };
+    if (when === 'the selected line is removed') again.remove(first);
+    else {
+      if (when === 'another line is read') client.repreview = held(read); else client.commit = held(client.commit);
+      const busy = when === 'another line is read' ? again.repreview(first) : again.commit(first);
+      await settled(); again.select(second); client.repreview = read; release(); await busy;
+    }
+    await settled();
+    expect(again.snapshot().items.find(item => item.id === second).preview?.mapping).toEqual({ amount: '交易金额' });
+    expect(again.snapshot().selectedId).toBe(second);
+  } finally { again.dispose(); }
+});
+
+test('a waiting line opens once the other window is closed', async () => {
+  const { client, again } = await closedOnPreview('a.csv');
+  again.dispose();
+  let taken = true;
+  const locks = { request: (_name, _options, run) => Promise.resolve(run(taken ? null : {})) };
+  const flow = createImportWorkflow({ target: { caseId: '1', name: 'Synthetic selection' }, signal: new AbortController().signal, client, locks });
+  try {
+    await flow.start();
+    const [item] = flow.snapshot().items;
+    expect(item.phase).toBe('skipped');
+    taken = false; flow.select(item.id); await settled();
+    expect(flow.snapshot().items[0].phase).toBe('ready');
+  } finally { flow.dispose(); }
 });
