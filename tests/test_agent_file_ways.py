@@ -192,12 +192,13 @@ def test_what_is_not_surely_read_shows_everyone_named_both_ways(question, case, 
     for conditions in ({"payer": "林合成"}, {"payee": "周测试"}, {"payer": "本方"}, {}, {"payer": "林合成", "payee": "周测试"}, {"payer": "林合成", "party": "周测试"}):
         found = export(desktop, register(desktop, binding(client, case)), question, conditions=conditions)
         assert {"林合成付出", "林合成收进"} <= {one["name"] for one in found["split"]}, (conditions, found)
-        assert "除了" in question or {"周测试付出", "周测试收进"} <= {one["name"] for one in found["split"]}, (conditions, found)
+        assert {"周测试付出", "周测试收进"} <= {one["name"] for one in found["split"]}, (conditions, found)
         assert "周测试付给丙" not in question or "丙测试商行收进" in {one["name"] for one in found["split"]}
 
 
 @pytest.mark.parametrize("question", ["把全部流水做成 Excel，不要周测试的", "把所有付款做成 Excel，除了付给周测试的", "把本方的付款做成 Excel，不含付给周测试的", "把他的付款做成 Excel，除了付给周测试的",
-                                      "林合成除了周测试以外的付款做成表"])
+                                      "林合成除了周测试以外的付款做成表", "把所有付款做成 Excel，除了付给周测试的，还要最后一行合计", "把全部流水做成 Excel，剔除周测试的，也要按月汇总",
+                                      "把所有付款做成 Excel，除了付给周测试的，还要去掉付给丙测试商行的"])
 def test_whom_the_request_leaves_out_is_never_all_that_is_shown(question, case, client, desktop):  # noqa: F811
     for conditions in ({}, {"payer": "林合成"}, {"payer": "林合成", "payee": "周测试"}, {"payer": "林合成", "party": "周测试"}):
         assert parts(desktop, register(desktop, binding(client, case)), question, conditions) == {"本方付出": (5, PAID), "本方收进": (1, GOT)}, conditions
