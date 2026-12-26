@@ -538,8 +538,8 @@ def off_chain(case_id, flow_ids):
     return any(row[BOOK_KIND_FIELD] == LIABILITY_BOOK
                or (heading := _balance_heading(row["mapping_json"])) is not None and not eligible_heading(heading)
                or reversal_break({field: row[field] for field in REVERSAL_DETAILS if row[field] is not None})
-               for row in db.q_raw(f"""select distinct s.mapping_json,{fields} from flow_sources fs
-            join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+               for row in db.q_raw(f"""select distinct s.mapping_json,{fields} from import_records r
+            join flow_sources fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
             join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
             left join import_source_operations o on o.case_id=fs.case_id and o.source_id=fs.source_id
             where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[])) and o.active is distinct from false""",
@@ -912,8 +912,8 @@ def _written_ways(case_id, flow_ids):
                 json_extract_string(r.details_json,'$.direction_basis') basis,
                 coalesce(json_extract_string(r.details_json,?),'') signed,
                 json_extract_string(r.details_json,?) named
-            from flows f join flow_sources s on s.case_id=f.case_id and s.flow_id=f.id
-            join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
+            from import_records r join flow_sources s on s.case_id=r.case_id and s.source_id=r.source_id and s.source_row=r.record_no
+            join flows f on f.case_id=s.case_id and f.id=s.flow_id
             where f.case_id=? and f.id in (select unnest(?::bigint[]))""", [signed, f"$.{BOOK_NAMED_FIELD}", case_id, flow_ids]):
         if row["basis"] in ("explicit_direction", "split_amount"):
             if not row["signed"].startswith("-"):  # a negative beside a flag is read by the rest of its table

@@ -229,11 +229,12 @@ def declared_references(case_id, flow_ids):
     if not flow_ids:
         return found
     profiles = sorted(PROFILES)
+    # The journal stands on the left: an import holds the right side of a join in memory (tests/test_import_query_memory.py).
     rows = db.q_raw(f"""select fs.flow_id,json_extract_string(r.details_json,'$.{DETAIL_FIELD}') evidence
-        from flow_sources fs
+        from import_records r
+        join flow_sources fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
         join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
         join evidence_sources b on b.case_id=fs.case_id and b.source_id=fs.source_id and b.active
-        join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
         where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[]))
           and s.parser_version in ({",".join("?" for _ in profiles)}) and r.disposition<>'removed'
           and contains(r.details_json, '"{DETAIL_FIELD}"')""", [case_id, sorted(flow_ids), *profiles])
