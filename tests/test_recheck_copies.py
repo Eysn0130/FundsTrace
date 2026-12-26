@@ -30,7 +30,7 @@ CARRIERS = {
 def test_a_list_uploaded_twice_counts_its_rows_once_in_every_carrier(client, make_case, carrier):
     """Item 3. On 99d0198 a ZIP of both, two ZIPs or the directory entry read 400 with six pairs, kept
     through a package, against 200 and one pair for two tables. Ruling D3 (2026-12-04): the two rows of
-    one list state one issued number (SYN-Z) and differ only by their row ordinal, so each list is one
+    one list state one issued number (SYN-Z1) and differ only by their row ordinal, so each list is one
     payment, and its byte-identical copy replays it: 100 and no dot in every carrier (formerly 200 and
     one pending pair, when an ordinal alone counted each row)."""
     case_id = make_case(f"Synthetic copies {carrier}")

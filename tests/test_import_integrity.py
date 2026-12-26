@@ -90,7 +90,8 @@ def test_http_subsecond_identity_exact_money_reimport_and_case_isolation(
     assert {datetime.fromisoformat(row["trade_time"]).microsecond for row in original} == {100000, 200000, 200001}
     assert {row["amount"] for row in original} == {"900719925474099.91"}
     assert {row["balance"] for row in original} == {"9999999999999999.99"}
-    assert database.con().execute("select sum(amount) from flows where case_id=?", [case_id]).fetchone()[0] == Decimal("2702159776422299.73")
+    # Under the writers' lock: background work uses the shared connection as well.
+    assert database.q_raw("select sum(amount) total from flows where case_id=?", [case_id]) == [{"total": Decimal("2702159776422299.73")}]
     expected_rows = {100000: [2, 5], 200000: [3], 200001: [4]}
     for row in original:
         records = sources(client, case_id, row["id"])

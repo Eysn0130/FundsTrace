@@ -42,25 +42,25 @@ def test_trial_raw_card_text_competitors_keep_both_originals_pending(client, mak
     first = entry("SYN-OUT1", "SYN-A", second_card, first_card, "出")
     shared = ["SYN-B", first_card, second_card, "入"]
     remaining = [
-        entry("SYN-BOUND-LATER", *shared, day="03"),
+        entry("SYN-BOUND-LATER1", *shared, day="03"),
         entry("SYN-IN1", *shared),
         entry("SYN-IN2", *shared),
-        entry("SYN-ALT", "SYN-B", "1234500000000003", second_card, "入"),
-        entry("SYN-ALT-OWN", "SYN-B", first_card, "1234500000000003", "入"),
-        entry("SYN-CLOCK", *shared, clock="03:04:06"),
-        entry("SYN-CLOCK-BEFORE", *shared, clock="03:04:04"),
-        entry("SYN-BEYOND-LATER", *shared, day="03", clock="03:04:06"),
-        entry("SYN-BEYOND-BEFORE", *shared, day="01", clock="03:04:04"),
-        entry("SYN-BEFORE-BOUND", *shared, day="01"),
-        entry("SYN-CCY", *shared, currency="HKD"),
-        entry("SYN-SAME-DIRECTION", first_card, "SYN-STRANGER", second_card, "出"),
-        entry("SYN-OTHER-CLOCK-BASIS", *shared, clock="03:04:05+08:00"),
+        entry("SYN-ALT1", "SYN-B", "1234500000000003", second_card, "入"),
+        entry("SYN-ALT-OWN1", "SYN-B", first_card, "1234500000000003", "入"),
+        entry("SYN-CLOCK1", *shared, clock="03:04:06"),
+        entry("SYN-CLOCK-BEFORE1", *shared, clock="03:04:04"),
+        entry("SYN-BEYOND-LATER1", *shared, day="03", clock="03:04:06"),
+        entry("SYN-BEYOND-BEFORE1", *shared, day="01", clock="03:04:04"),
+        entry("SYN-BEFORE-BOUND1", *shared, day="01"),
+        entry("SYN-CCY1", *shared, currency="HKD"),
+        entry("SYN-SAME-DIRECTION1", first_card, "SYN-STRANGER", second_card, "出"),
+        entry("SYN-OTHER-CLOCK-BASIS1", *shared, clock="03:04:05+08:00"),
     ]
     extra = [f"SYN-COMPETITOR-{index}" for index in range(65)] if crowded else []
     remaining.extend(entry(label, *shared, clock="04:04:05") for label in extra)
     elsewhere = [entry(f"SYN-OTHER-SHEET-{index}", *shared) for index in range(65)]
     raw = encoded([("Independent sheet", [headers, *elsewhere]),
-                   ("Transactions", [headers, first, *remaining, headers, entry("SYN-OTHER-REGION", *shared)])], ".xlsx")
+                   ("Transactions", [headers, first, *remaining, headers, entry("SYN-OTHER-REGION1", *shared)])], ".xlsx")
     view = preview(client, cid, raw, "synthetic-card-mirrors.xlsx")
     assert view["table_summary"]["profile"] == "funds-trace-table-v95"
     job = complete(client, cid, view)
@@ -71,17 +71,17 @@ def test_trial_raw_card_text_competitors_keep_both_originals_pending(client, mak
     left = review(client, cid, anchor)
     card = left["review"]["pair"]
     assert card["status"] == "unknown" and card["reason"] == "source_card_text_pending"
-    expected = ["SYN-IN1", "SYN-IN2", "SYN-CLOCK", "SYN-CLOCK-BEFORE", *extra,
-                "SYN-BOUND-LATER", "SYN-BEFORE-BOUND"]
+    expected = ["SYN-IN1", "SYN-IN2", "SYN-CLOCK1", "SYN-CLOCK-BEFORE1", *extra,
+                "SYN-BOUND-LATER1", "SYN-BEFORE-BOUND1"]
     assert card["candidate_ids"] == [ids[label] for label in expected[:64]]
     assert card["more"] is crowded
-    right = review(client, cid, ids["SYN-CLOCK"])
+    right = review(client, cid, ids["SYN-CLOCK1"])
     assert right["review"]["pair"]["candidate_ids"] == [anchor]
     original = client.get(
-        f"/api/context/{anchor}/record/{ids['SYN-CLOCK']}", params={"case_id": cid},
+        f"/api/context/{anchor}/record/{ids['SYN-CLOCK1']}", params={"case_id": cid},
         headers={"X-FundsTrace-Review": left["review"]["token"]},
     )
-    position = 3 + next(index for index, row in enumerate(remaining) if row[headers.index("交易流水号")] == "SYN-CLOCK")
+    position = 3 + next(index for index, row in enumerate(remaining) if row[headers.index("交易流水号")] == "SYN-CLOCK1")
     assert original.status_code == 200 and original.json()["originals"][0]["source_row"] == position
     assert "同秒" not in original.json()["message"]
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (object(),))
@@ -109,7 +109,7 @@ def update(client, case, token, desired, *, canvas=0, expected=()):
 
 def test_review_rechecks_reference_competitors_outside_window_and_preserves_bounds(client, make_case):
     cid = make_case("SYN trace review proof")
-    rows = imported(client, cid, pair("SYN-ANCHOR", "37.41"))
+    rows = imported(client, cid, pair("SYN-ANCHOR1", "37.41"))
     anchor = next(row["id"] for row in rows if row["raw_self_account"] == "SYN-A")
     value = review(client, cid, anchor)
     assert value["review"]["pair"]["status"] == "confirmed"
@@ -119,8 +119,8 @@ def test_review_rechecks_reference_competitors_outside_window_and_preserves_boun
         "cnt": 1, "total": "37.41", "amount_totals": [{"currency": "CNY", "amount": "37.41"}]}
     assert {row["balance"] for row in value["rows"]} == {"200.00", "50.00"}
 
-    rows = imported(client, cid, pair("SYN-OTHER-ONE", day="02")
-                    + pair("SYN-OTHER-TWO", day="03") + pair("SYN-ANCHOR", "38.42", day="04")[:1])
+    rows = imported(client, cid, pair("SYN-OTHER-ONE1", day="02")
+                    + pair("SYN-OTHER-TWO2", day="03") + pair("SYN-ANCHOR1", "38.42", day="04")[:1])
     far = next(row["id"] for row in rows if row["amount"] == "38.42")
     response = update(client, cid, value["review"]["token"], [anchor])
     assert response.status_code == 409, response.text
@@ -141,11 +141,11 @@ def test_review_manual_append_is_limited_to_current_canvas_window_and_original(c
     canvas = client.post("/api/canvases/save", json={
         "case_id": cid, "name": "SYN separate canvas", "snapshot": {},
     }).json()["canvas_id"]
-    rows = imported(client, cid, pair("SYN-BIND") + pair("SYN-ADJACENT", day="02")
-                    + pair("SYN-DISTANT", day="12"))
-    anchor = next(row["id"] for row in rows if row["trade_no"] == "SYN-BIND-SYN-A")
-    allowed = next(row["id"] for row in rows if row["trade_no"] == "SYN-BIND-SYN-B")
-    outside = next(row["id"] for row in rows if row["trade_no"] == "SYN-DISTANT-SYN-A")
+    rows = imported(client, cid, pair("SYN-BIND1") + pair("SYN-ADJACENT1", day="02")
+                    + pair("SYN-DISTANT1", day="12"))
+    anchor = next(row["id"] for row in rows if row["trade_no"] == "SYN-BIND1-SYN-A")
+    allowed = next(row["id"] for row in rows if row["trade_no"] == "SYN-BIND1-SYN-B")
+    outside = next(row["id"] for row in rows if row["trade_no"] == "SYN-DISTANT1-SYN-A")
     value = review(client, cid, anchor, canvas)
     token = value["review"]["token"]
     link = f"/api/context/{anchor}/record/{allowed}"
@@ -156,7 +156,7 @@ def test_review_manual_append_is_limited_to_current_canvas_window_and_original(c
     record = original.json()["originals"][0]
     assert record["source_row"] == 3
     assert record["cells"][0] == {
-        "column": 1, "header": "交易流水号", "value": "SYN-BIND-SYN-B", "fields": ["trade_no"], "kind": "text",
+        "column": 1, "header": "交易流水号", "value": "SYN-BIND1-SYN-B", "fields": ["trade_no"], "kind": "text",
     }
     assert client.get(record["download_url"]).status_code == 200
     assert client.get(link, params={**params, "case_id": other}, headers=headers).status_code == 409
@@ -179,10 +179,10 @@ def ledger_row(database, case, payer, payee, own, stamp, reference, amount="25.0
 
 def test_only_own_ledger_and_proved_anchor_confer_clue_order(client, database, make_case):
     cid = make_case("SYN own ledger recheck")
-    anchor = ledger_row(database, cid, "A", "B", "A", "2026-01-01 10:00:00", "SYN-ANCHOR")
-    credit = ledger_row(database, cid, "C", "A", "A", "2026-01-01 09:59:00", "SYN-A-CREDIT")
-    other_book = ledger_row(database, cid, "B", "D", "D", "2026-01-01 10:01:00", "SYN-OTHER-BOOK")
-    undated = ledger_row(database, cid, "B", "F", "B", None, "SYN-NO-TIME")
+    anchor = ledger_row(database, cid, "A", "B", "A", "2026-01-01 10:00:00", "SYN-ANCHOR1")
+    credit = ledger_row(database, cid, "C", "A", "A", "2026-01-01 09:59:00", "SYN-A-CREDIT1")
+    other_book = ledger_row(database, cid, "B", "D", "D", "2026-01-01 10:01:00", "SYN-OTHER-BOOK1")
+    undated = ledger_row(database, cid, "B", "F", "B", None, "SYN-NO-TIME1")
     value = review(client, cid, anchor, x=5)
     assert value["suggestions"]["sources"][0]["ids"] == [str(credit)]
     assert value["suggestions"]["targets"] == []
@@ -196,7 +196,7 @@ def test_only_own_ledger_and_proved_anchor_confer_clue_order(client, database, m
     assert roles[str(undated)]["review_roles"] == []
 
     mirror = ledger_row(database, cid, "A", "B", "B", "2026-01-01 10:00:00", "SYN-MIRROR1")
-    actual_debit = ledger_row(database, cid, "B", "E", "B", "2026-01-01 10:02:00", "SYN-B-DEBIT")
+    actual_debit = ledger_row(database, cid, "B", "E", "B", "2026-01-01 10:02:00", "SYN-B-DEBIT1")
     after = review(client, cid, anchor, x=5)
     assert after["review"]["pair"]["status"] == "unknown"
     assert after["review"]["pair"]["candidate_ids"] == [str(mirror)]

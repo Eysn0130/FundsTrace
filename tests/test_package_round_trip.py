@@ -176,23 +176,28 @@ PARTIES = ("付款账号", "付款户名", "收款账号", "收款户名", "交�
     (OWN_AND_COUNTER, ("本方账号", "本方户名", "收付标志", *PARTIES)),
     (("本方账号", "本方户名", "对方账号", "对方户名", "收入金额", "支出金额", "余额", "币种"), ("本方账号", "收付标志", *PARTIES))])
 @pytest.mark.parametrize("order", [1, -1])
-def test_a_payment_two_kinds_of_table_brought_in_restores_as_it_was(client, database, make_case, heads, order):
+@pytest.mark.parametrize("numbered", [True, False], ids=["numbers", "no numbers"])
+def test_a_payment_two_kinds_of_table_brought_in_restores_as_it_was(client, database, make_case, heads, order, numbered):
     """The second table's row links the payment the first one brought in, whose own account or holder the first
-    left out or wrote otherwise."""
+    left out or wrote otherwise. Without a number the balance alone joins them, after the import (decision table row 4)."""
     case = make_case("SYN two tables")
     for at, head in enumerate(heads[::order]):
         facts = {**FACTS, "本方户名": ("合成甲（对公）",) * 2} if at and "付款账号" in head else FACTS
-        rows = [f"2026-01-01 10:0{side}:00," + ",".join(facts[name][side] for name in head) for side in (0, 1)]
-        result = _imported(client, case, "file", "\n".join([",".join(("交易时间", *head)), *rows, ""]).encode("utf-8-sig"))
+        rows = [f"2026-01-01 10:0{side}:00,{f'SYN-T{side}' if numbered else ''}," + ",".join(facts[name][side] for name in head) for side in (0, 1)]
+        result = _imported(client, case, "file", "\n".join([",".join(("交易时间", "交易流水号", *head)), *rows, ""]).encode("utf-8-sig"))
         # The account's own table after one of payers and payees books its own rows, and the two are folded: two payments
         # in either order.
         own_later = at and heads[::order] == (PARTIES, OWN_AND_COUNTER)
-        assert (result["ok"], result["rows_dup"]) == ((0, 2) if at and not own_later else (2, 0))
+        if numbered or not at:
+            assert (result["ok"], result["rows_dup"]) == ((0, 2) if at and not own_later else (2, 0))
+        assert result["ok"] + result["rows_dup"] == 2
+        booked = result["ok"] + (booked if at else 0)
         assert client.get(f"/api/v1/cases/{case}/stats").json()["flows"] == 2
     before = _facts(client, case)
     restored = _restore(client, _package(client, case))
     assert restored.status_code == 200, restored.text
-    assert _facts(client, restored.json()["case_id"]) == before and before[0]["total"] == (4 if own_later else 2)
+    assert _facts(client, restored.json()["case_id"]) == before and before[0]["total"] == booked
+    assert not numbered or booked == (4 if own_later else 2)
 
 
 @pytest.mark.parametrize("how", ["file", "folder"])
