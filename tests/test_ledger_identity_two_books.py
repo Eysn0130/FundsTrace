@@ -298,3 +298,24 @@ def test_a_reprint_that_names_the_blank_party_leaves_one_payment(client, make_ca
     for file in files[::-1] if before else files:
         register(client, case, file)
     assert (len(_standing(case)), undecided_count(case)) == (60, 0)
+
+
+@pytest.mark.parametrize("together", [True, False], ids=["one table", "two files"])
+def test_a_reprint_leaves_a_party_written_by_its_card_the_same_party(client, make_case, together):
+    """Both books name a card the case reads as an account. A reprint names somebody else for one of the two rows:
+    its party is open, and the card it was booked with is still that account's."""
+    case, card = make_case(), "6222000033330037"
+    rows = _write(_book(), {10}, card, "合成P")
+    register(client, case, ("card.csv", "\n".join([
+        "交易时间,本方账号,本方卡号,查询账号,对方账号,收付标志,交易金额,币种",
+        f"2024-01-05 09:00:00,SYN-ACC-P,{card},SYN-ACC-P,SYN-PEER-1,收,10.00,CNY",
+        f"2024-01-06 09:00:00,,{card},,SYN-PEER-2,付,2.00,CNY", ""]).encode()))
+    assert db.q("select account from card_account_aliases where case_id=? and card=?", [case, card]) == [{"account": "SYN-ACC-P"}]
+    for file in [_table(rows, rows)] if together else [_file("one", (ACCOUNT, H, rows)), _file("two", (THIRD, H, rows))]:
+        register(client, case, file)
+    links = db.q("select member,ledger from standing_ledger_identities where case_id=?", [case])
+    assert (len(_standing(case)), undecided_count(case), len(links)) == (62, 0, 1)
+    register(client, case, _file("again", (ACCOUNT, H, [_write(_book(), {10}, "SYN-P2", "合成P2")[10]])))
+    assert {row["account"] for row in db.q("select account from counterparty_copies where case_id=? and held is not null", [case])} == {""}
+    assert (len(_standing(case)), undecided_count(case)) == (62, 0)
+    assert db.q("select member,ledger from standing_ledger_identities where case_id=?", [case]) == links

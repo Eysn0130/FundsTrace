@@ -1747,7 +1747,15 @@ def con():
                 candidate.execute("create or replace view source_effective_flows as " + counted_sql())
                 # The rows of a ledger as it was kept: those a reversal of another file takes back stand in its
                 # balances, though they leave the totals.
-                candidate.execute("create or replace view source_ledger_flows as " + counted_sql(paired=True))
+                # Where the prints of a posting name different parties, a reader is shown none. Here that end keeps the
+                # party the row was booked with: two blank ends would make two payments look alike.
+                book = counted_sql(paired=True)
+                for side in ("payer", "payee"):
+                    named = f"named_{side}.side='{side}'"
+                    if book.count(named) != 1:
+                        raise RuntimeError("source_ledger_flows: the parties of the prints are no longer read once per side")
+                    book = book.replace(named, f"{named} and named_{side}.held is null")
+                candidate.execute("create or replace view source_ledger_flows as " + book)
                 candidate.execute("create or replace macro case_source_effective_flows(cid) as table "
                                   + scoped_flows.qualified(candidate, counted_sql("cid")))
                 candidate.execute("create or replace macro case_uncancelled_flows(cid) as table "
