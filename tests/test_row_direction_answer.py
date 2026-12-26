@@ -817,6 +817,21 @@ def test_a_row_its_balances_contradict_shows_both_readings_and_takes_an_answer(c
         assert _marked(database, case) == asked
 
 
+def test_only_an_answer_the_balances_stand_behind_says_so(client, database, opened, make_case):
+    from app import table_amount_sign as sign
+
+    def note(case, row):
+        return json.loads(database.q_raw("""select r.details_json from import_records r join import_source_operations o
+            on o.case_id=r.case_id and o.source_id=r.source_id and o.active where r.case_id=? and r.source_row=?""", [case, row])[0]["details_json"])["sign_convention"]
+    case = opened(_marked_ledger())
+    settle(client, database, case, "in", row=223)
+    assert note(case, 223) == sign.TURNED_ANSWER_CONVENTION
+    case = int(make_case("SYN 没有余额的一行"))
+    register(client, case, ("a.csv", "\n".join((HEAD, line(1, "进", "9.00"), OPEN["minus against the flag"], "")).encode()))
+    settle(client, database, case, "out")
+    assert note(case, 3) == sign.ANSWER_CONVENTION
+
+
 def test_a_likely_return_counts_as_the_balances_say_and_takes_an_answer(client, database, opened):
     case = opened(_likely_ledger())
     asked = _marked(database, case)
@@ -990,6 +1005,30 @@ def test_a_payment_the_other_table_prints_as_well_does_not_wait(client, database
     register(client, case, ("a.csv", "\n".join([head, *rows, ""]).encode()))
     register(client, case, ("b.csv", flagged.encode()))
     assert not [row for row in _waiting(database, case) if row[1] == "b.csv"]
+
+
+@pytest.mark.parametrize("numbers", [True, False])
+@pytest.mark.parametrize("shape", ["whole first", "short first", "one archive"])
+@pytest.mark.parametrize("certain", [False, True])
+def test_a_print_without_balances_never_counts_a_return_both_ways(client, database, make_case, certain, shape, numbers):
+    import test_table_restorations as ledger
+    whole = _likely_ledger() if not certain else "\n".join(",".join(row) for row in (
+        ledger.HEADERS, *ledger._long(100), ledger.PAID, ledger._back("09:01:14"), *ledger._tail(100))).encode()
+    whole = whole if numbers else _numberless(whole)
+    at = next(n for n, name in enumerate(ledger.HEADERS) if "余额" in name)
+    head, *rows = _last_rows(whole).decode().split("\n")
+    bare = "\n".join([head, *(",".join("" if n == at else cell for n, cell in enumerate(row.split(","))) for row in rows)]).encode()
+    files, case = [("a.csv", whole), ("b.csv", bare)], int(make_case("SYN 没写余额"))
+    if shape == "one archive":
+        pack = io.BytesIO()
+        with zipfile.ZipFile(pack, "w") as archive:
+            for file in files:
+                archive.writestr(*file)
+        assert complete(client, case, preview(client, case, pack.getvalue(), "a.zip"), ready=True)["stage"] == "done"
+    for file in {"whole first": files, "short first": files[::-1]}.get(shape, ()):
+        register(client, case, file)
+    assert set(_ways(database, case, "09:01:14")) == ({"out"} if shape == "short first" else {"in"})
+    assert "direction_balanced_elsewhere" in {reason for *_, reason in _waiting(database, case)}
 
 
 @pytest.mark.parametrize("numbers", [True, False])
