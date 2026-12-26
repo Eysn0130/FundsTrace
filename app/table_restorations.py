@@ -452,7 +452,14 @@ class _Book:
         # The same amount paid and returned several times over joins in more than one order.
         if "loose_edge" in around and not together:
             return False
-        return not around - {"repeat_or_real", "loose_edge", "gap_nearby"} and self._only_turned(turned, back)
+        return not around - {"repeat_or_real", "loose_edge", "gap_nearby"} and not self._repeats(turned, back) and self._only_turned(turned, back)
+
+    def _repeats(self, turned, back):
+        """Whether ``back``, moving against its flag, would read like another row of its moment: the rebuilt ledger then
+        takes the two for one row printed twice and names no gap where one is."""
+        at, move = bisect_left(self.times, back["time"]), _change(back, signs._turned(back["flag"]))
+        return any(fact is not back and self._balanced(fact) and Decimal(fact["balance"]) == Decimal(back["balance"])
+                   and self._row(fact, turned).moves == (move,) for fact in self._at(at, at))
 
     def _at(self, first, last):
         """The rows of the moments from ``first`` to ``last``."""

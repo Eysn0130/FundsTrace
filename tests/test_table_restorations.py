@@ -563,6 +563,16 @@ def test_rows_of_one_second_that_close_in_more_than_one_way_stay_as_marked(why, 
     assert [flows[n][0] == A for n in range(1, 5)] == [flag == "出" for _, _, flag, _ in rows], why
 
 
+@pytest.mark.parametrize("out,back", [("出", "进"), ("进", "出")])
+def test_a_payment_that_would_repeat_a_row_of_its_second_is_not_turned(out, back):
+    """A receipt of 20 is missing from the second. Turned, the fourth row reads like the third printed again."""
+    level = (lambda n: n) if out == "出" else (lambda n: 200 - n)
+    rows = [_row(clock, party, "20.00", flag, f"{level(left)}.00", f"{LONG}{n}") for n, (clock, party, flag, left) in enumerate((
+        ("09:00:05", C, out, 80), ("09:00:05", B, out, 60), ("09:00:25", C, back, 80), ("09:00:25", B, out, 80), ("09:00:45", B, back, 100)))]
+    _, flows, details = _read(100, *rows, after=100, pads=_long(100))
+    assert (flows[4][0] == A) is (out == "出") and _asks(details)
+
+
 def test_a_balance_only_passed_through_does_not_silence_a_contradicted_row():
     rows = [_row("09:00:00", C, "20.00", "进", "120.00", LONG + "1"), _row("09:00:00", C, "20.00", "出", "100.00", LONG + "2"),
             _row("09:00:00", B, "20.00", "出", "80.00", LONG + "3"), _back(number=LONG + "4")]
