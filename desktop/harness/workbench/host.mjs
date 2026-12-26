@@ -256,6 +256,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     if (role==='case') entries.push({id:'fundstrace-case-archive',name:path.join(adapterRoot,'workbench/case-archive.mjs')});
     if (role==='case') entries.push({id:'fundstrace-command-text',name:path.join(adapterRoot,'workbench/command-text.mjs')});
     if (queries) entries.push({id:'fundstrace-case-query',name:path.join(adapterRoot,'workbench/canvas-plugin.mjs')});
+    if (role==='tools') entries.push({id:'fundstrace-tools-folder',name:path.join(adapterRoot,'workbench/tools-folder.mjs')});
     const overlay=fixture?.overlay || local?.overlay || '';
     // Reopen history only for this window and the same case incarnation.
     let home;
@@ -457,7 +458,17 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
         if (!signal.aborted && child.connected) child.send({type:'fundstrace-local-ready',
           route:ready.entry.config,key:ready.key,implicit},()=>{});
       } : undefined;
-      return {timings,port,peer,work,canvas,editorRuntime:role==='case'?{node,runtimeDir}:undefined,pid:child.pid,child:role==='settings'?child:undefined,exited,enableLocalModel,stop:async()=>{try{await stop();}finally{release();}},readback:first[0].readback};
+      // Where the next terminal opens; a reply means that the Host has it.
+      let folders=0;
+      const openIn=role!=='tools' ? undefined : folder=>new Promise(resolve=>{
+        if (!child.connected) return resolve(false);
+        const n=++folders, done=value=>{clearTimeout(timer);child.off('message',heard);resolve(value);};
+        const heard=message=>{ if(message?.type==='fundstrace-tools-folder-set' && message.n===n) done(true); };
+        const timer=setTimeout(()=>done(false),3000);
+        child.on('message',heard);
+        child.send({type:'fundstrace-tools-folder',path:folder,n},error=>{ if(error) done(false); });
+      });
+      return {timings,port,peer,work,canvas,openIn,editorRuntime:role==='case'?{node,runtimeDir}:undefined,pid:child.pid,child:role==='settings'?child:undefined,exited,enableLocalModel,stop:async()=>{try{await stop();}finally{release();}},readback:first[0].readback};
     } catch(error) { await stop(); throw error; }
     } catch(error) {
       // A cancelled initialization or a rejected policy can fail after

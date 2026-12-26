@@ -228,3 +228,20 @@ def test_reviewing_a_finished_import_starts_from_the_words_said_for_it(client, m
         "manual_review": True, "ready_revision": told["ready_evidence"]["revision"], "preview_only": True})
     assert again.status_code == 200, again.text
     assert again.json()["preview"]["table_summary"]["accepted"] == 3
+
+
+def test_the_words_of_a_finished_import_can_be_said_the_other_way_round(client, make_case):
+    """What the import dialog offers after booking: the earlier batch stays until the new reading is confirmed, then it is replaced."""
+    case = make_case()
+    view = preview(client, case, table(["甲", "乙", "甲"]))
+    member = view["table_summary"]["documents"][0]["member_path"]
+    told = reread(client, case, view, direction_values=values({"甲": "in", "乙": "out"}, member=member)).raise_for_status().json()
+    complete(client, case, told, ready=True)
+    assert ways(client, case) == ["in", "out", "in"]
+    again = client.post(f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions/apply", json={
+        "manual_review": True, "ready_revision": told["ready_evidence"]["revision"], "preview_only": True}).raise_for_status().json()["preview"]
+    turned = reread(client, case, again, direction_values=values({"甲": "out", "乙": "in"}, member=member)).raise_for_status().json()
+    assert ways(client, case) == ["in", "out", "in"]
+    complete(client, case, turned, ready=True)
+    assert ways(client, case) == ["out", "in", "out"]
+    assert db.q_raw("select count(*) n from import_source_operations where case_id=? and active", [case]) == [{"n": 1}]

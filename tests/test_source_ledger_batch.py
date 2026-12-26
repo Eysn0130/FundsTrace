@@ -29,7 +29,7 @@ def complex_source(scale=2, *, ledger_amount="-0.01"):
         posting("000SYN-PAIR-A", "000SYN-PAIR-B", "SYN-PAIR1", "出", "09:00:01", "37.41", "962.59"),
         posting("000SYN-PAIR-B", "000SYN-PREV-Y", "SYN-PREV-B1", "进", "09:00:00", "1.00", "2000.00"),
         posting("000SYN-PAIR-B", "000SYN-PAIR-A", "SYN-PAIR1", "进", "09:00:01", "37.41", "2037.41"),
-        posting("000SYN-LEG-A", "000SYN-LEG-X", "SYN-LEG-PREV", "出", "10:00:00", "1.00", "1.00", "USD"),
+        posting("000SYN-LEG-A", "000SYN-LEG-X", "SYN-LEG-PREV0", "出", "10:00:00", "1.00", "1.00", "USD"),
         posting("000SYN-LEG-A", "000SYN-LEG-B", "SYN-LEG-1", "出", "10:00:01", "0.10", "0.90", "USD"),
         posting("000SYN-LEG-A", "000SYN-LEG-B", "SYN-LEG-2", "出", "10:00:02", "0.10", "0.80", "USD"),
     ]

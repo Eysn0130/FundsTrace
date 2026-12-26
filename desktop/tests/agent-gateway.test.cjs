@@ -291,3 +291,54 @@ test('an open that gives way to a newer request, a case switch or the window clo
     await assert.rejects(gateway.open(1, '9'), {message:'Case unavailable'});
   } finally { release.resolve(); await gateway.dispose(); await api.close(); }
 });
+
+test('a terminal opens in the folder of the case that is open, and in the tools\' own folder with none', async () => {
+  const { createGateway } = await import('../harness/workbench/gateway.mjs');
+  const api = await backend({ current: [{ id: 1, created_at: 'a' }, { id: 2, created_at: 'b' }] });
+  const named = [];
+  let heard = true, held = null;
+  const startHost = async ({ role, caseKey }) => ({ port: 1, peer: 'x', exited: new Promise(() => {}), stop: async () => {},
+    ...(role === 'tools' ? { work: '/tools', openIn: async folder => { named.push(folder); await held; return heard; } } : { work: '/' + caseKey }) });
+  const gateway = await createGateway({ backendOrigin: api.origin, bootstrap: 't', startHost });
+  const ask = async () => (await fetch(gateway.origin + '/__agent/outputs/terminal-folder', { method: 'POST', headers: gateway.headersFor(1) })).json();
+  try {
+    await gateway.openTools(1);
+    assert.deepEqual(await ask(), { folder: '' });
+    await gateway.open(1, '1');
+    assert.deepEqual(await ask(), { folder: 'case:1-a' });
+    // Told at the change itself, for a terminal that is started without asking.
+    await gateway.open(1, '2');
+    assert.deepEqual(named.slice(-2), [null, '/2-b']);
+    assert.deepEqual(await ask(), { folder: 'case:2-b' });
+    heard = false;
+    assert.deepEqual(await ask(), { folder: null });
+    heard = true;
+    // The case changes while the answer is on its way: it belongs to neither.
+    let let_go; held = new Promise(resolve => { let_go = resolve; });
+    const asked = ask();
+    while (named.at(-1) !== '/2-b' || named.length < 9) await new Promise(resolve => setTimeout(resolve, 5));
+    const opening = gateway.open(1, '1');
+    let_go(); held = null;
+    await opening;
+    assert.deepEqual(await asked, { folder: null });
+    gateway.close(1);
+    assert.equal(named.at(-1), null);
+  } finally { await gateway.dispose(); await api.close(); }
+});
+
+test('the tools Host starts a terminal in the named folder, and never in one that is gone', async () => {
+  const { apply } = await import('../harness/workbench/tools-folder.mjs');
+  const { EventEmitter } = require('node:events'), { mkdtempSync, rmdirSync } = require('node:fs');
+  const channel = Object.assign(new EventEmitter(), { sent: [], send(message) { this.sent.push(message); } });
+  let access;
+  apply({ effect: run => run(), on: (_name, listener) => { access = listener; } }, {}, channel);
+  const folder = mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'ft 案件-'));
+  const own = async () => 'own';
+  assert.equal(await access({ path: null }, own), 'own');
+  channel.emit('message', { type: 'fundstrace-tools-folder', path: folder, n: 1 });
+  assert.deepEqual(channel.sent, [{ type: 'fundstrace-tools-folder-set', n: 1 }]);
+  assert.equal(await access({ path: null }, own), folder);
+  assert.equal(await access({ path: 'x' }, own), 'own', 'a folder asked for is left alone');
+  rmdirSync(folder);
+  assert.equal(await access({ path: null }, own), 'own');
+});

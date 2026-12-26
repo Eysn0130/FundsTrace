@@ -23,6 +23,15 @@ export function missingItems(mode: 'A' | 'B', used: ReadonlySet<string>, reasons
       : !(has('payer_account', 'payer_name') && has('payee_account', 'payee_name')) && '付款方和收款方'),
   ].filter((item): item is string => !!item);
 }
+/** Where choosing begins for a question about a column whose use is open: at the item the table still lacks. */
+export function openField(mode: 'A' | 'B', mapping: Record<string, string>, reasons: Record<string, number>) {
+  const free = (field: string) => !mapping[field];
+  if ((reasons.missing_direction || reasons.invalid_direction || reasons.direction_balance_conflict)
+    && mode === 'B' && free('income_amt') && free('expense_amt')) return 'direction';
+  const fields = mode === 'A' ? fieldsA : fieldsB;
+  const open = fields.filter(field => free(field) && !(field === 'self_account' && mapping.self_card));
+  return open.find(field => importFieldRequirement(field, mode, mapping).required) ?? open[0] ?? fields[0];
+}
 export function importFieldRequirement(field: string, mode: 'A' | 'B', mapping: Record<string, string>) {
   const amounts = mapping.income_amt && mapping.expense_amt;
   if (field === 'trade_time' || (field === 'self_account' && mode === 'B')) return { required: true, note: '必填' };

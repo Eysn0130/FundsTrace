@@ -70,9 +70,9 @@ def test_independent_voucher_does_not_conflict_with_source_transaction_id():
 
 
 @pytest.mark.parametrize("transaction,voucher,expected,basis", [
-    ("SYN-MAIN", "", "SYN-MAIN", "source_transaction_id"),
-    ("", "SYN-LEGACY", "SYN-LEGACY", "legacy_voucher_fallback"),
-    ("SYN-SAME", "SYN-SAME", "SYN-SAME", "source_transaction_id"),
+    ("SYN-MAIN1", "", "SYN-MAIN1", "source_transaction_id"),
+    ("", "SYN-LEGACY1", "SYN-LEGACY1", "legacy_voucher_fallback"),
+    ("SYN-SAME1", "SYN-SAME1", "SYN-SAME1", "source_transaction_id"),
     ("", "", "", "none"),
 ])
 def test_every_previously_accepted_reference_combination_preserves_all_facts(transaction, voucher, expected, basis):
