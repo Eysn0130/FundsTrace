@@ -5,7 +5,8 @@ from itertools import permutations
 
 import pytest
 
-from app import table_import
+from app import table_import, table_structure_reading as structure
+from app.services import imports
 from test_automatic_table_import import preview
 from test_folder_evidence import complete
 from test_identity_dedup_p0 import MOMENT, PAID_HEAD, _import, _paid, _table
@@ -116,6 +117,24 @@ def test_a_reversal_names_its_original_by_the_number_of_the_row(client, make_cas
     assert sorted(flow["amount"] for flow in flows) == left
     if named == 2:
         assert "2026-01-03 10:00:00" in {flow["trade_time"] for flow in flows if flow["amount"] == "100.00"}
+
+
+@pytest.mark.parametrize("numbered,named", [(False, "123456"), (True, "2")], ids=["no number column", "row numbers"])
+def test_a_reversal_in_another_file_still_finds_its_original(client, make_case, numbered, named):
+    """A number that no posting of the case bears leaves the rest to tell, as where the text names none."""
+    rows = [[str(at), f"2026-01-0{at} 10:00:00", OWN.format(10007), OTHER.format(20007), "出", f"{amount}.00", "转账"]
+            for at, amount in enumerate((50, 100, 70), 1)]
+    first = [line if numbered else line[1:] for line in (HEADING.split(","), *rows)]
+    back = [HEADING.split(",")[1:], ["2026-01-02 11:00:00", OWN.format(10007), OTHER.format(20007), "进", "100.00", f"冲正 原流水号：{named}"]]
+    case = load(client, make_case, *("\n".join(map(",".join, file)).encode() for file in (first, back)))
+    assert counted(client, case) == (2, [("CNY", "120.00")])
+
+
+def test_a_table_without_a_known_time_stays_open_to_a_chosen_one():
+    rows = [line.split(",") for line in (HEADING.replace("交易时间", "DONGZHANGSJ"), *lines(0, 5, 1))]
+    with structure.reading(structure.session_reading(structure.VERSION), "synthetic.csv"):
+        found = table_import._candidates(rows[0], imports.TABLE_PROFILE, region_rows=(rows, 1, ""))
+    assert "amount" in found and "trade_no" not in found and "trade_time" not in found
 
 
 def test_issued_numbers_are_kept(client, make_case):

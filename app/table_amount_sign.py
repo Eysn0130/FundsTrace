@@ -1399,9 +1399,9 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None):
         return None if fact.get("counted") or placeholder_number(number) else (number, None if _serial(number) else fact["time"][:10])
 
     def another(original, back):
-        """Whether the text of the reversal names the number of another row, in the table or not (2026-12-24). Between
-        files a short number may be a row's own in its table, which no posting keeps: it names none of these."""
-        if back.get("original_number") and not original["number"] and original.get("counted", False) is None:
+        """Whether the text of the reversal names the number of another row, in the table or not (2026-12-24). In the
+        reversal's own file a short number may be the row's in its table, which no posting keeps: its table was asked."""
+        if back.get("original_number") and not original["number"] and not {*original.get("sources", ())}.isdisjoint(back.get("sources", ())):
             return 0 < len(_bare_number(back["original_number"])) <= 6
         return bool(back.get("original_number") and _another_number(back["original_number"], original["number"]))
 

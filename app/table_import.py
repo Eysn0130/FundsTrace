@@ -3283,7 +3283,8 @@ def _row_counters(found, region_rows):
             found["trade_no"] = kept
         else:
             del found["trade_no"]
-            found["trade_time"] = [{**item, "row_count": items[0]["index"]} for item in found.get("trade_time", ())]
+            if times:
+                found["trade_time"] = [{**item, "row_count": items[0]["index"]} for item in found["trade_time"]]
 
 
 def _party_account(headers, profile, found, region_rows):

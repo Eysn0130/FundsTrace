@@ -310,8 +310,7 @@ def _number(text):
 def _fact(**known):
     known["number"] = _number(known.get("number"))
     return {"path": "", "header": 0, "status": sign.DECIDED, "reason": None, "refund": False, "doubt": None,
-            "held": False, "column": None, "witness": None, "original_number": "", "owed": False, "kept": None, "idle": False, "offset": False, "reversed": False,
-            "counted": None, **known}
+            "held": False, "column": None, "witness": None, "original_number": "", "owed": False, "kept": None, "idle": False, "offset": False, "reversed": False, **known}
 
 
 def _of_flow(flow, link, keys):
