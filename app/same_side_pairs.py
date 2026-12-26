@@ -2021,6 +2021,8 @@ class _Classes:
         self.linked = set()
         # Flows a rule matched file by file (``_groups``' "rule").
         self.placed = set()
+        # Pairs a rule would join against the user's "separate" (``_told_two``): open until answered again.
+        self.contested = set()
 
     def find(self, item):
         if item not in self.parent:
@@ -2351,6 +2353,35 @@ def _conflicts(rows, classes, left, right, apart):
     return None
 
 
+def _told_two(case_id, rows, standing, cliques, pairs):
+    """``told(x, y)``: whether the user answered these two flows as two payments, which no later file undoes (ruling of
+    2026-12-26), and ``renewed(x, y)``: whether a row that answer did not know states either now. ``pairs``: the rule's."""
+    apart = {pair: decision_id for pair, (verdict, decision_id, _) in standing.items() if verdict == "separate"}
+    if not pairs or not (apart or cliques):
+        return (lambda x, y: False), (lambda x, y: False)
+    known = {decision["decision_id"]: decision["left"] | decision["right"] | decision["group"] for decision in _decisions(case_id)}
+    balances = {row["id"]: row["balance"] for row in db.q_raw(
+        "select id,balance from flows where case_id=? and id in (select unnest(?::bigint[]))", [case_id, sorted({flow for pair in pairs for flow in pair})])}
+
+    def fresh(decision_id, x, y):
+        return any(row["identity"] not in known[decision_id] for flow in (x, y) for row in rows[flow])
+
+    def proved_then(decision_id, x, y):
+        """Whether the rows of a group answer showed one number and one balance: a rule had joined the two before it."""
+        trades = [{row["trade"] for row in rows[flow] if row["trade"] and row["identity"] in known[decision_id]} for flow in (x, y)]
+        return bool(trades[0] & trades[1]) and balances.get(x) is not None and balances.get(x) == balances.get(y)
+
+    def answers(x, y):
+        return [found for found in (apart.get(frozenset((x, y))), *(
+            decision_id for decision_id, _, flows in cliques if x in flows and y in flows)) if found]
+
+    def told(x, y):
+        return frozenset((x, y)) in apart or any(
+            fresh(found, x, y) and not proved_then(found, x, y) for found in answers(x, y))
+    # Answered again after the later file, by the pair or by its group, it is settled: that answer knew every row.
+    return told, lambda x, y: all(fresh(found, x, y) for found in answers(x, y))
+
+
 def _resolve(case_id, groups, rows):
     """Apply the standing facts in the order given: ``(classes, apart, standing, notes)``.
 
@@ -2358,6 +2389,8 @@ def _resolve(case_id, groups, rows):
     with the classes and separations formed so far, or touches a confirmed
     event member (the event counts first), stays unapplied and is noted. A
     group verdict tells apart the flows of different classes it held then.
+    A rule that would join two flows the user told apart joins nothing: the
+    answer stands and the pair is asked again (``classes.contested``).
     """
     standing, cliques, notes = _standing(case_id, rows)
     in_group = {flow_id: group for group in groups for flow_id in group["members"]}
@@ -2365,9 +2398,18 @@ def _resolve(case_id, groups, rows):
     classes, apart = _Classes(), _Apart()
     # Two observations of one payment a related number links (F47 ruling
     # item 4) are one by rule, before any answer: no answer is asked of them.
+    told, renewed = _told_two(case_id, rows, standing, cliques, {pair for group in groups for pair in group.get("rule", ())})
     for group in groups:
         classes.linked.update(frozenset(pair) for pair in (*group.get("rule", ()), *group.get("links", ())))
-        for left, right in sorted(group.get("rule", ())):
+        # By the original rows, so that a payment that may be either of two joins the same one whatever the order of import.
+        for left, right in sorted(group.get("rule", ()), key=lambda pair: sorted((_stable(rows[flow]), flow) for flow in pair)):
+            if classes.find(left) != classes.find(right) and any(
+                    told(x, y) for x in classes.members(left) for y in classes.members(right)):
+                pair = frozenset((left, right))
+                group["links"] = {**group.get("links", {}), pair: _pair_relation(group, left, right) or "related"}
+                if renewed(left, right):
+                    classes.contested.add(pair)
+                continue
             classes.union(left, right)
             classes.placed |= {left, right}
     for group in groups:
@@ -2405,6 +2447,7 @@ def _resolve(case_id, groups, rows):
 def _judged(rows, classes, left, right, apart):
     """``same``, ``separate``, ``excluded`` or ``None`` (open) for one pair.
 
+    A pair a later file speaks against the user's "separate" for is open again, and counts as answered.
     ``excluded``: the user judged one of them the same payment as a record
     whose number differs from the other's part by part, or a rule matched the
     two with two payments of one file, so the pair can no longer be one
@@ -2412,6 +2455,8 @@ def _judged(rows, classes, left, right, apart):
     """
     if classes.find(left) == classes.find(right):
         return "same"
+    if frozenset((left, right)) in classes.contested:
+        return None
     found = _conflicts(rows, classes, left, right, apart)
     if found is None and {left, right} <= classes.placed and _files(rows, [left]).isdisjoint(_files(rows, [right])) and not (
             _files(rows, classes.members(left)).isdisjoint(_files(rows, classes.members(right)))):
@@ -3369,13 +3414,17 @@ def decide(case_id, group_key, member_ids, verdict, expected_revision, *, scope=
                 raise ServiceError(409, "same_side_conflict",
                                    f"这两条已由其他认定{_named(case_id, chain)}并为同一笔；请先撤回那项认定" if chain else
                                    "这两条按关联编号规则是同一笔的两条观察（编号对应、两端与金额相同），不能认定为两笔")
-            if verdict == "same" and joined or verdict == "separate" and current[0] == "separate":
+            contested = frozenset((left, right)) in classes.contested
+            if verdict == "same" and joined or verdict == "separate" and current[0] == "separate" and not contested:
                 raise ServiceError(409, "same_side_pair_already_judged",
                                    "这一对已认定为同一笔" if verdict == "same" else "这一对已认定不是同一笔")
             if verdict == "open" and current[0] == "open":
                 raise ServiceError(409, "same_side_pair_already_judged", "这一对尚无认定可撤回；整组认定请在组上撤回")
             if verdict == "same" and (message := _mirror_conflict(case_id, groups, rows, classes, left, right, apart)):
                 raise ServiceError(409, "same_side_conflict", message)
+            if contested and current[0] == "separate":
+                # Answered "same" this time: its own earlier answer is the one replaced.
+                apart.pairs.pop(frozenset((left, right)), None)
             if verdict == "same" and (found := _conflicts(rows, classes, left, right, apart)):
                 reason, blocking = found
                 raise ServiceError(409, "same_side_conflict",
