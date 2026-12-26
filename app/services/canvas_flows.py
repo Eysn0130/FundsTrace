@@ -144,7 +144,7 @@ class Facts:
     unread: str = ""  # Why the case could not be read for questions at all.
     unfinished: set = field(default_factory=set)  # What ran out of memory or time and was not asked again with success.
     empties: int = 0
-    most: str = ""  # Who of everyone paid or received the most, told before all results.
+    most: dict = field(default_factory=dict)  # Who of everyone paid or received the most, by the conditions. Told before all results.
     used: bool = False
     own: set = field(default_factory=set)
     # The other sides met most often, to tell a name from a word of the question.
@@ -418,14 +418,14 @@ _BASE = "with base as (select * from sided_rows)\n"
 
 
 _MOST = {"payer": r"(?:付|支出|转出|转账|汇出|汇款|花|打(?:的|出的?)?钱|出(?:的)?钱)", "payee": r"(?:收|转入|汇入|进账|入账|拿到|得到)"}
-_WHO = r"(?:谁|哪个(?:人|公司)|哪[家位]|哪一?方)"
+_WHO = r"(?:谁|哪些人|哪个(?:人|公司)|哪[家位]|哪一?方)"
 _ONE_SIDE = re.compile("[给向跟和与从被他她它我]|本方|对方")  # Whose dealings are asked about, not everyone's.
 _NO_SUM = re.compile("笔|次|账户|哪个月|几月|每个?月|月份|哪一?天|每天|几号|摘要|时间最多|最多(?:不|只|能|可)")
 
 
 def _asks_most(question, names):
     """The sides asked about: payer for 谁付出的钱最多, payee for 谁收到的钱最多, of everyone in the books."""
-    question = re.sub(r"\s|帮我|给我|告诉我|我想(?:知道|问|看|查)?", "", question)
+    question = re.sub(r"\s|帮我|给我|告诉我|我想(?:知道|问|看|查)?|从(?:当前|这个)?画布上?", "", question)
     if _ONE_SIDE.search(question) or any(len(name) > 1 and name in question for name in names):
         return []
     top, asked = "(?:最多|总[额数]最[高大])", []
@@ -570,7 +570,7 @@ class Flows:
                         tables=("ledger_rows", "source_records", "pending_members"), rows=block.count("\n| "), outcome="ok")
         note = ("\n\n以上结果由程序原样显示给用户，你写的话不会显示。还缺什么就接着查，查够了就只写用到的结果编号来结束，"
                 f"这个结果是 [[R{len(self.facts.blocks)}]]。"
-                + (f"另外已经写给用户：{self.facts.most}" if self.facts.most else "")
+                + (f"另外已经写给用户：{''.join(self.facts.most.values())}" if self.facts.most else "")
                 + "要看原件原格，用同样条件加 original 再查一次，不要去找文件。"
                 + ("先看条件是否填错，填错就改条件再查。" + (
                     self._parties()) if empty else ""))
@@ -693,8 +693,7 @@ class Flows:
             return "\n\n".join([title, self._returned(db, where, params, word, {"when", "clock_from", "clock_to"} & given.keys(),
                 None if given.get("party", OWN) in OWN_WORDS else given["party"]), *notes]), []
         parts = [title, self._totals(db, given, where, params, notes)]
-        if most := self._most(db, given):
-            facts.most = most
+        self._most(db, given)
         if self.export is not None:
             self._exported(db, given, where, params, title.replace("**", ""), notes)
         # Only an unfiltered sum can be set against a contract's price, and only one nothing was left out of.
@@ -976,10 +975,10 @@ class Flows:
         facts, sides = self.facts, ("payer", "payee")
         asked = _asks_most(facts.question, {*facts.own, *facts.parties})
         if not asked or "trade_no" in given or not all(given.get(name, OWN) in OWN_WORDS for name in (*sides, "party")):
-            return ""
+            return
         free = {k: v for k, v in given.items() if k not in (*sides, "party", "by", "order", "limit", "original")}
-        where, params, _ = _where(free)
-        place = "本案全部流水里"
+        where, params, told = _where(free)
+        place = "本案流水里" if free else "本案全部流水里"
         if "画布" in facts.question and self.canvas is not None and (held := canvas_sums.drawn(self.snap, self.canvas)):
             where, params, place = f"({where}) and flow_no in (select unnest(?::bigint[]))", [*params, sorted(held)], "当前画布上"
         # What may be one payment recorded twice: of each group at least the largest stays. Of a conflict nothing is sure.
@@ -987,39 +986,56 @@ class Flows:
             select currency,sum(amount)-max(amount) less from (select distinct b.flow_no,b.currency,b.amount,p.kind,p.group_key
                 from (select * from base where {where}) b join pending_members p on p.flow_no=b.flow_no) group by currency,kind,group_key
             union all select currency,sum(amount) from base where ({where}) and event_status='conflict' group by currency) group by currency""", [*params, *params]).fetchall())
-        alike, said = {row[0] for row in db.execute("select key from own_alike").fetchall()}, []
+        alike, said, edges = {row[0] for row in db.execute("select key from own_alike").fetchall()}, [], self._edges(db, where, params)
+        if any(len(party.label) > 1 and party.label in facts.question for _, *both in edges for party in both if party.party):
+            return
         for side in asked:
             word, sums, unclear, unread = "付出" if side == "payer" else "收到", {}, {}, set()
-            for one, payer, payee in self._edges(db, where, params):
+            for one, payer, payee in edges:
                 (party, key), other = ((payer, one.payer), payee) if side == "payer" else ((payee, one.payee), payer)
+                people = sums.setdefault(one.currency, {})
                 if one.amount is None:
                     unread.add(one.currency)
-                elif not party.party or key in alike:  # No name, or the name of the own side on an account that may be another's.
+                elif party.own and other.own and party.label == other.label:
+                    pass  # From one pocket into the other.
+                elif not party.party or key in alike or "*" in party.label or party.label == other.label:
+                    # No name or part of one, or one name on two accounts, which may be the same person's.
                     unclear[one.currency] = unclear.get(one.currency, 0) + one.amount
-                elif not (party.own and other.own and party.label == other.label):  # Not from one pocket into the other.
-                    accounts = sums.setdefault(one.currency, {}).setdefault((party.own, party.label), {})
-                    account = "" if party.own else party.party
+                else:
+                    accounts, account = people.setdefault(party.label, {}), OWN if party.own else party.party
                     accounts[account] = accounts.get(account, 0) + one.amount
-            first, second, open_ = [], [], sorted({*unread, *unclear, *sums} - {None})
+            first, second, open_ = [], [], []
             for currency, people in sorted(sums.items(), key=lambda one: one[0] or ""):
-                def best(people):
-                    """The one ahead of all others whatever is open, else None. A name on several accounts may be several people."""
-                    order = sorted(people, key=lambda who: -sum(people[who].values()))
-                    if currency in unread or not order or len(people[order[0]]) > 1:  # noqa: B023
-                        return None
-                    ahead, behind = (sum(people[who].values()) if who else 0 for who in (order + [None])[:2])
-                    gap = ahead - behind - unclear.get(currency, 0) - (twice.get(currency) or 0)  # noqa: B023
-                    return (order[0], f"{_text(order[0][1])}，{_text(currency or '未写')} {_money(ahead)}") if gap > 0 else None  # noqa: B023
-                if len(people) < 2 or not (top := best(people)):
+                doubt = unclear.get(currency, 0) + (twice.get(currency) or 0)
+
+                def best(people, doubt, kind=None):
+                    """Whoever is ahead with one account alone, whatever is open: a name on several may be one person or more."""
+                    single = {who: max((amount for account, amount in accounts.items() if kind is None or (account == OWN) is kind), default=0) for who, accounts in people.items()}
+                    top = max(single.values(), default=0)
+                    lead = [who for who, amount in single.items() if amount == top]
+                    rest = max((sum(accounts.values()) for who, accounts in people.items() if who not in lead), default=0)
+                    if not top or currency in unread or top - rest - doubt <= 0 or len(lead) > 1 and (doubt or any(len(people[who]) > 1 for who in lead)):  # noqa: B023
+                        return [], ""
+                    more = "（同名另有账户，没有合并）" if any(len(people[who]) > 1 for who in lead) else ""
+                    return lead, f"{'、'.join(map(_text, lead))}，{_text(currency or '未写')} {_money(top)}{more}"  # noqa: B023
+                lead, text = best(people, doubt)
+                if not lead:
+                    if people or currency in unread or currency in unclear:
+                        open_.append(_text(currency or "未写"))
                     continue
-                open_ = [one for one in open_ if one != currency]
-                first.append(top[1])
-                if rest := best({who: accounts for who, accounts in people.items() if who[0] != top[0][0]}):
-                    second.append(f"{'对方' if top[0][0] else '本方'}中{word}最多的是 {rest[1]}")
+                first.append(text)
+                if len({OWN in people[who] for who in lead}) == 1:
+                    own = OWN not in people[lead[0]]
+                    # The own side's name on another account may be the own side or one more of the others.
+                    loose = 0 if own else sum(amount for accounts in people.values() if OWN in accounts for account, amount in accounts.items() if account != OWN)
+                    if text := best({who: accounts for who, accounts in people.items() if (OWN in accounts) is own}, doubt + loose, own)[1]:
+                        second.append(f"{'本方' if own else '对方'}中{word}最多的是 {text}")
             if first:
-                said.append(f"不分本方对方，{'按所查条件，' if free else ''}{place}{word}最多的是 **{'；'.join(first)}**。" + ("；".join(second) + "。" if second else "")
-                            + (f"{'、'.join(map(_text, open_))} 的不能确定是谁最多，见下表。" if open_ else ""))
-        return "".join(said)
+                said.append(f"{place}{word}最多的是 **{'；'.join(first)}**。" + ("；".join(second) + "。" if second else ""))
+            if open_:
+                said.append(f"{'' if first else place}不能确定谁{word}最多" + (f"的币种：{'、'.join(open_)}" if first else "") + "，因为同名的不同账户、户名不全、待核或金额没有读出的流水可能改变结果。")
+        if said:
+            facts.most[where, tuple(map(str, params))] = "不分本方对方，" + (f"按“{_text_long(told)}”，" if free else "") + "".join(said)
 
     def _drawn(self, db, given, where, params):
         """What of it the canvas in front of the person shows, where that is not all of it."""

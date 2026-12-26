@@ -1185,27 +1185,51 @@ def test_a_query_of_the_models_own_that_ran_out_of_time_is_told_of(two, client, 
 
 
 A, B = ("6200000000000201", "合成甲"), ("6200000000000202", "合成乙")
-D1, D2, NONAME, LIKE_A = ("6200000000000203", "合成丁"), ("6200000000000204", "合成丁"), ("", ""), ("", "合成甲")
+D1, D2, NONAME, LIKE_A, A2 = ("6200000000000203", "合成丁"), ("6200000000000204", "合成丁"), ("", ""), ("", "合成甲"), ("6200000000000205", "合成甲")
+NOT_SURE = "不能确定谁付出最多，因为"
 
 
-@pytest.mark.parametrize("paid, wanted, open_", [
-    ([(A, B, "100"), (B, A, "300"), (D1, A, "200")], "付出最多的是 **合成乙，CNY 300.00**。本方中付出最多的是 合成甲，CNY 100.00。", ""),
+@pytest.mark.parametrize("paid, wanted", [
+    ([(A, B, 100), (B, A, 300), (D1, A, 200)], "付出最多的是 **合成乙，CNY 300.00**。本方中付出最多的是 合成甲，CNY 100.00。"),
     # One name on two accounts may be one person or two.
-    ([(A, B, "100000"), (D1, A, "60000"), (D2, A, "70000")], "", "付出最多"),
-    ([(A, B, "200000"), (D1, A, "60000"), (D2, A, "70000")], "付出最多的是 **合成甲，CNY 200,000.00**。", "对方中"),
+    ([(A, B, 100000), (D1, A, 60000), (D2, A, 70000)], NOT_SURE),
+    ([(A, B, 200000), (D1, A, 60000), (D2, A, 70000)], "付出最多的是 **合成甲，CNY 200,000.00**。对方中付出最多的是 合成丁，CNY 70,000.00（同名另有账户，没有合并）。"),
+    ([(A, B, 100000), (D1, A, 150000), (D2, A, 70000)], "付出最多的是 **合成丁，CNY 150,000.00（同名另有账户，没有合并）**。本方中付出最多的是 合成甲，CNY 100,000.00。"),
     # Whoever has no name may be any of them.
-    ([(A, B, "100000"), (NONAME, A, "50000"), (B, A, "10000")], "付出最多的是 **合成甲，CNY 100,000.00**。", "对方中"),
-    ([(A, B, "100000"), (NONAME, A, "95000"), (B, A, "10000")], "", "付出最多"),
-    # The own name without an account may be the own side or somebody else.
-    ([(A, B, "30000"), (LIKE_A, A, "50000"), (B, A, "20000")], "", "付出最多")])
-def test_who_paid_the_most_is_named_only_where_nothing_open_could_change_it(client, make_case, paid, wanted, open_):
-    cid = load(client, make_case, [(A, f"2026-03-{day:02} 09:00:00", payer, payee, amount + ".00", "CNY") for day, (payer, payee, amount) in enumerate(paid, 1)])
+    ([(A, B, 100000), (NONAME, A, 50000), (B, A, 10000)], "付出最多的是 **合成甲，CNY 100,000.00**。"),
+    ([(A, B, 100000), (NONAME, A, 95000), (B, A, 10000)], NOT_SURE),
+    # The own name without an account, or on one whose statement is not there, may be the own side or somebody else.
+    ([(A, B, 30000), (LIKE_A, A, 50000), (B, A, 20000)], NOT_SURE),
+    ([(A, B, 100), (A2, B, 50), (B, A, 120)], NOT_SURE),
+    ([(A, B, 200), (A2, B, 90), (B, A, 80)], "付出最多的是 **合成甲，CNY 200.00（同名另有账户，没有合并）**。"),
+    ([(A, A2, 500), (A, B, 10), (B, A, 80)], NOT_SURE),
+    # Equal sums, and one party alone.
+    ([(A, B, 50), (B, A, 80), (D1, A, 80)], "CNY 80.00**。本方中付出最多的是 合成甲，CNY 50.00。"),
+    ([(A, B, 50)], "付出最多的是 **合成甲，CNY 50.00**。")])
+def test_who_paid_the_most_is_named_only_where_nothing_open_could_change_it(client, make_case, paid, wanted):
+    cid = load(client, make_case, [(A, f"2026-03-{day:02} 09:00:00", payer, payee, f"{amount}.00", "CNY") for day, (payer, payee, amount) in enumerate(paid, 1)])
     try:
         asked = asker(cid, "谁付出的钱最多？")
         asked(payer="本方", by="对方")
-        said = canvas_answer.answer(asked.facts, "")
-        assert wanted in said
-        assert not open_ or open_ + ("最多的是" if open_ == "付出最多" else "") not in said.split("\n\n")[0], said[:300]
+        lead = canvas_answer.answer(asked.facts, "").split("\n\n")[0]
+        assert lead.startswith("不分本方对方，本案全部流水里" + wanted) or "80.00" in wanted and lead.endswith(wanted), lead
+        assert wanted == NOT_SURE or lead.endswith(wanted), lead
+    finally:
+        case_database.release(cid)
+
+
+@pytest.mark.parametrize("months", [(None, "2026-03"), ("2026-03", None)])
+def test_each_set_of_conditions_has_its_own_answer_to_who_paid_the_most(client, make_case, months):
+    cid = load(client, make_case, [(A, "2026-02-01 09:00:00", B, A, "90000.00", "CNY"), (A, "2026-03-01 09:00:00", D1, A, "60000.00", "CNY"), (A, "2026-03-02 09:00:00", A, B, "10.00", "CNY"),
+                                   (A, "2026-03-03 09:00:00", D1, A, "50.00", "USD")])
+    try:
+        asked = asker(cid, "谁付出的钱最多？")
+        for month in months:
+            asked(payer="本方", by="对方", **({"when": month} if month else {}))
+        said = canvas_answer.answer(asked.facts, "").split("\n\n")[:2]
+        whole, march = said if months[0] is None else said[::-1]
+        assert whole.startswith("不分本方对方，本案全部流水里付出最多的是 **合成乙，CNY 90,000.00；合成丁，USD 50.00**。")
+        assert march.startswith("不分本方对方，按“") and "2026-03" in march and "本案流水里付出最多的是 **合成丁，CNY 60,000.00；合成丁，USD 50.00**。" in march
     finally:
         case_database.release(cid)
 
