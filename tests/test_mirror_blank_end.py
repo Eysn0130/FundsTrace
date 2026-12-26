@@ -214,6 +214,42 @@ def test_what_a_print_without_the_number_writes_counts_too(client, make_case, ou
     assert bool(_groups(cid)) is not bool(rules)
 
 
+@pytest.mark.parametrize("payer,account,name,first,rules", [
+    (True, B, NAMES[B], False, ["serial"]), (True, "", "", False, ["serial"]),
+    (True, OTHER, "", False, []), (True, "", ANOTHER, False, []), (True, OTHER, "", True, []),
+    (False, OTHER, "", False, []), (False, A, NAMES[A], False, ["serial"])])
+def test_what_a_row_merged_into_the_record_writes_counts_too(client, make_case, payer, account, name, first, rules):
+    """The second file writes the number too: the import makes both rows one record, whichever file comes first."""
+    cid = make_case("Synthetic merged rows")
+    whole = lambda ours, theirs: ([BEFORE, ours, AFTER], [theirs, SPENT])
+    a, b = whole(_blank(PAID), _blank(GOT))
+    again = whole(_blank(PAID, name, _3=account), _blank(GOT, name, _3=account))[not payer]
+    files = [("a.csv", a), ("b.csv", b), ("again.csv", again)]
+    for file, rows in files[::-1] if first else files:
+        register(client, cid, book(file, rows, head=HEAD))
+    assert _rules(cid) == rules and bool(_groups(cid)) is not bool(rules)
+    assert db.q_raw("select 1 from same_side_folds where case_id=? and flow_id<>kept_id", [cid]) == []
+
+
+def test_a_reversal_written_in_the_other_file_counts_too(client, make_case):
+    cid = make_case("Synthetic reversal in one file")
+    bare = lambda row: [value for index, value in enumerate(row) if index != 9]
+    register(client, cid, book("a.csv", [BEFORE, _blank(PAID), AFTER], head=HEAD))
+    register(client, cid, book("b.csv", [_blank(GOT), SPENT], head=HEAD))
+    register(client, cid, book("a2.csv", [bare(row) for row in (BEFORE, _blank(PAID, _10="冲正"), AFTER)], head=bare(HEAD)))
+    assert "serial" not in _rules(cid)
+
+
+@pytest.mark.parametrize("ours,theirs", [(PAID, _blank(GOT)), (_blank(PAID), GOT)])
+def test_a_list_of_payers_and_payees_agrees_with_the_pair(client, make_case, ours, theirs):
+    cid = make_case("Synthetic list of transfers")
+    register(client, cid, book("a.csv", [BEFORE, ours, AFTER], head=HEAD))
+    register(client, cid, book("b.csv", [theirs, SPENT], head=HEAD))
+    register(client, cid, book("list.csv", [[PAID[0], A, NAMES[A], B, NAMES[B], "43.00", "CNY", ""]],
+                               head=["交易时间", "付款账号", "付款户名", "收款账号", "收款户名", "交易金额", "币种", "交易流水号"]))
+    assert "serial" in _rules(cid) and _groups(cid) == []
+
+
 def test_a_row_between_two_numbers_of_one_ledger_is_nobodys_other_end(client, make_case):
     """The account's export numbers the row and leaves its other end blank; the card's export has no numbers and writes the account."""
     cid = make_case("Synthetic joined ledger")
