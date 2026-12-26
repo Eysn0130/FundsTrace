@@ -227,6 +227,13 @@ def validate(value):
     return data
 
 
+def states_booked_reference(contract, trade_no):
+    """Whether a contract's original number is the one booked. A placeholder, such as zeros or a word, is booked as none."""
+    from .services.import_posting_overlap import is_placeholder
+    stated, booked = contract["source_primary_reference"], _identifier(trade_no)
+    return stated == booked or not booked and is_placeholder(stated)
+
+
 def has_sources(case_id):
     return bool(db.q_raw("""select 1 from import_sources s join import_records r
         on r.case_id=s.case_id and r.source_id=s.source_id where s.case_id=?
