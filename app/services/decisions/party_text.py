@@ -38,6 +38,28 @@ _OTHER_NUMBER = re.compile("1[3-9][0-9]{9}|[48]00[0-9]{7}|0[0-9]{9,11}|[0-9]{12}
 _NUMBERED = re.compile("账号|账户|卡号|户号|账卡|account|acct")
 
 
+# A name stands complete in a text only where the text itself shows both its ends: a mark or the edge of the cell. "收获农资
+# 有限公司" may be 收 and a name or a name that begins so, "来自贡盐业有限公司" 来自 or 自贡, "…有限公司第二分公司" is more than its
+# first half; no list of words can tell. A space is no mark: a line break may stand inside a name.
+_MARKS = ",。、;:|"
+# At the edge too the first word may be the sentence's: what was done, whose part somebody has, what did not come about.
+_NOT_FIRST = re.compile("[(款付汇转交结缴收领支给予由向应为系至到往从自来与和及代替经按因受帮请再即是均现本该此其]|全部|"
+                        "[甲乙丙丁买卖供需收付发出承租对]方|(?:厂|商|买|卖|店|上|下)家|(?:业|货|店|雇|户)主|房东|[房租乘]客|(?:客|商|用)户|对手|[上下]游|"
+                        "(?:供应|[总分]?承包|分包|开发|经销|代理|制造|服务|运营)商|厂商|(?:合作|施工|发包|承包|出租|承租|委托|第三)方|(?:债权|债务|委托|申请|受益|联系)人|"
+                        "工人|员工|职工|会计|出纳|老板|经理|[另第][一二三四五六七八九十]|[0-9一二三四五六七八九十两]+个?[月年期季日号]|[本上下当今去][月年期季]|"
+                        "撤销|作废|取消|拒绝|停止|暂停|暂缓|禁止|否认|待|催|通知|须|责令|计划|若|如果|据|谎|假|冒|仿冒|伪造|盗用|挂名|化名|未|没|无(?!锡)|非|除|疑|另")
+
+
+def whole(text, start, end):
+    """Whether the name at ``start:end`` of this NFKC text begins and ends where the text shows it: the one test for every
+    name taken from a text, by rule or for a question."""
+    before, after = text[:start].rstrip(), text[end:].lstrip()
+    in_brackets = before.endswith("(") and after.startswith(")")
+    return (not _NOT_FIRST.match(text, start)
+            and (not before or before[-1] in _MARKS or in_brackets)
+            and (not after or after[0] in _MARKS or in_brackets or bool(re.match(rf"[(/]?\s*{_NUMBER}|\((?:个人|本人)\)", after))))
+
+
 class Party(NamedTuple):
     """What the cell writes: the number as written, or None, and the company name, or None."""
     number: str | None
@@ -78,15 +100,15 @@ def read(heading, value, way):
     text = _narrow(value)
     if not headed(heading, way) or not text:
         return None
-    if way == "in" and (whole := re.fullmatch("由(.+?)(?:汇|转|付)(?:入|来)", text)):
-        text = whole[1].strip()  # "由…汇入" stands around the party instead of before it.
+    if way == "in" and (inside := re.fullmatch(f"由({_NUMBER})(?:汇|转|付)(?:入|来)", text)):
+        text = inside[1]  # A number shows its own ends; a name between two words does not.
     found = re.fullmatch(
         rf"(?:(?:{_WORDS[way]}|{_NEUTRAL})\s*:?\s*)?(?:(?P<a>{_NAME})(?:\s*[,;/:(]?\s*(?:{_NEUTRAL})?\s*:?\s*(?P<b>{_NUMBER})\s*\)?)?"
         rf"|(?P<c>{_NUMBER})(?:\s*[,;/:(]?\s*(?:{_NEUTRAL})?\s*:?\s*(?P<d>{_NAME})\s*\)?)?)", text)
     if not found:
         return None
     name, number = found["a"] or found["d"], found["b"] or found["c"]
-    if name and not is_name(name):
+    if name and not (is_name(name) and whole(text, *found.span("a" if found["a"] else "d"))):
         return None
     if number and is_other_number(heading, text[:found.start("b" if found["b"] else "c")], number):
         return None

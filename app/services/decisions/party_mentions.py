@@ -25,7 +25,7 @@ _SURNAME = ("欧阳|上官|司马|诸葛|东方|皇甫|尉迟|公孙|令狐|慕�
 _AFTER = re.compile(_MONEY + "|$|[，。、；：！？,.;:!?\\s（()）/|—-]|已|按|应|因|向|由|给|代|替|为|与|和|本人|个人|本户|确认|要求|收|付|转|垫|欠|退|领|交|汇|提|预|所|的|"
                     "先生|女士|同志|名下|处|支|来|自|将|于|再|结|在|报|经|取|另|打|划|汇|开")
 # Words that begin like a surname.
-_NO_NAME = re.compile("[款金费]$|^付[清款货运设租材工劳服加给出讫现至]|^别[家人处]|[款票]人$|^应[付收]|^付的|^支[付出取]")
+_NO_NAME = re.compile("[款金费]$|^付[清款货运设租材工劳服加给出讫现至]|^别[家人处]|[款票]人$|^应[付收]|^付的|^支[付出取]|^单位")
 _SEPARATORS = re.compile("[，。、；：！？,.;:!?\\s/|—“”\"']+")
 
 
@@ -94,11 +94,18 @@ def mentions(value):
             found.append(Mention("company", start, match.end()))
     for low, high in _between(text, taken):
         found += [Mention("person", low + start, low + end) for start, end in _people(text[low:high], text[high:high + 1])]
+    # One name whose ends the text does not show, and nothing is certain about the others beside it either.
+    if any(item.kind != "number" and not party_text.whole(text, item.start, item.end) for item in found):
+        return []
     return sorted(found, key=lambda item: (item.start, item.end))
 
 
+# Not a part of a masked number, an amount or the number of a paper.
+_WHOLE_NUMBER = r"(?<![0-9A-Za-z*×•_#])(?<![A-Za-z]-)(?<![0-9][.,/])[0-9](?:[0-9 -]{6,30}[0-9])(?![0-9A-Za-z*×•_]|[.,/-][0-9A-Za-z]| *[*×•])"
+
+
 def _numbers(text):
-    return [match.span() for match in re.finditer("(?<![0-9A-Za-z])[0-9](?:[0-9 -]{6,30}[0-9])(?![0-9A-Za-z])", text)
+    return [match.span() for match in re.finditer(_WHOLE_NUMBER, text)
             if len(counterparty_numbers.runs(match[0])) == 1]
 
 

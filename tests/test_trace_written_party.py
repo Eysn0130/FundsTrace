@@ -12,16 +12,16 @@ NAME, OTHER, OWN = "虚构甲子商贸有限公司", "虚构乙丑材料有限�
 
 @pytest.mark.parametrize("way,value,number,name", [
     ("out", C, C, None), ("out", "汇至" + C, C, None), ("out", "款入" + C, C, None), ("out", "收款账号：" + C, C, None),
-    ("out", NAME, None, NAME), ("out", "收款单位：" + NAME, None, NAME), ("out", "付给" + NAME, None, NAME),
-    ("out", f"收方{NAME}，户号{C}", C, NAME), ("out", f"{C}（{NAME}）", C, NAME), ("out", f"{NAME} {C}", C, NAME),
-    ("in", "来自" + C, C, None), ("in", f"由{C}汇入", C, None), ("in", f"由{NAME}转来", None, NAME), ("in", "付款人：" + NAME, None, NAME)])
+    ("out", NAME, None, NAME), ("out", "收款单位：" + NAME, None, NAME), ("out", "付给：" + NAME, None, NAME), ("out", "付给" + C, C, None),
+    ("out", f"收方：{NAME}，户号{C}", C, NAME), ("out", f"{C}（{NAME}）", C, NAME), ("out", f"{NAME} {C}", C, NAME),
+    ("in", "来自" + C, C, None), ("in", f"由{C}汇入", C, None), ("in", "付款人：" + NAME, None, NAME)])
 def test_a_cell_that_is_nothing_but_the_party(way, value, number, name):
     assert party_text.read("对方信息", value, way) == (number, name)
 
 
 @pytest.mark.parametrize("way,value", [
     # Money received does not go to the payee it names, nor money paid come from a payer.
-    ("in", "收款单位：" + NAME), ("in", "付给" + NAME), ("in", "汇至" + C), ("out", "来自" + C), ("out", "付款人：" + NAME),
+    ("in", "收款单位：" + NAME), ("in", "付给：" + NAME), ("in", "汇至" + C), ("out", "来自" + C), ("out", "付款人：" + NAME),
     *(("out", value) for value in (
         "由" + NAME + "代办", NAME + "经手", NAME + "收银台", NAME + "门店消费", NAME + "、" + OTHER, NAME + "或" + OTHER,
         "虚构甲子商贸", "虚构甲子商贸工程进度款", "非" + C, "原收款户" + C + "已停用", "上次误付" + C + "，本次已改户", "代" + NAME, "替" + NAME,
@@ -30,9 +30,14 @@ def test_a_cell_that_is_nothing_but_the_party(way, value, number, name):
         # Somebody between, a former name, somebody behind the party, a house money only passes through, no name at all.
         *(word + NAME for word in ("经", "通过", "居间", "中介", "挂靠", "平台", "指定", "via", "前", "旧", "曾用名", "更名", "法人", "股东",
                                    "实际控制", "工资", "利息", "同", "即")),
+        # Where the name begins or ends is not shown: 付给+排水… or 付+给排水…, 对方+圆… or 对+方圆….
+        "付给" + NAME, "收方" + NAME, "付给排水工程有限公司", "对方圆虚科技有限公司", "收款方圆虚科技有限公司", "转入海虚贸易有限公司", "收获农资有限公司", "付通贸易有限公司",
+        "汇丰虚贸易有限公司", "由达虚贸易有限公司", "给力虚建材有限公司", "转角虚家具有限公司", f"{C} 360安全虚拟有限公司", f"{C} {NAME}", "虚构 甲子商贸有限公司，",
+        NAME + "第二分公司", NAME + " 第二分公司", NAME + "工会", NAME + "收", NAME + "付", "甲方" + NAME, "撤销" + NAME, "（假冒）" + NAME,
         "合成清算有限公司", "合成保理有限公司", "合成人力资源有限公司", "某某有限公司", "贸易有限公司",
         # A telephone, a bank's own number, a number that begins with a day.
-        "13800138000", "010-88886666", "400 800 8888", "102100099996", "202605190001"))])
+        "13800138000", "010-88886666", "400 800 8888", "102100099996", "202605190001")),
+    ("in", "来自贡虚盐业有限公司"), ("in", f"由{NAME}转来"), ("in", "由达虚贸易有限公司汇入"), ("in", "收自" + NAME), ("in", "付款人和虚贸易有限公司")])
 def test_a_cell_that_says_anything_else_names_no_one_for_sure(way, value):
     assert party_text.read("对方信息", value, way) is None
 

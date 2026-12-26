@@ -1,13 +1,13 @@
 """The other party a sentence names, in the column an original keeps for it: the question, and the check of its answer.
 
-The balances already prove every amount of the step. Open is one thing: whether the one name a sentence writes ("…已收讫
-运费", "应…要求货款付其本户") is whom the money went to or came from. A model may judge that. It names no name, number or
+The balances already prove every amount of the step. Open is one thing: whether the one name a cell writes beside other
+words ("…，合同…，货款") is whom the money went to or came from. A model may judge that. It names no name, number or
 amount of its own: the program cuts the name out of the cell, and the answer is only yes, no or not sure.
 
 The check rests nothing on the answer. It reads the originals again and proves by itself that every amount closes by the
 balances, that the marked text stands in its cell, that it is not the account's own holder or number nor a ledger of the
 case, and that no listed word for somebody in between stands beside it. What the sentence means is judged, never proven:
-that the marked text is the whole name, that nobody stands between, that this is the other party. The claim
+that no word before the name was glued to it, that nobody stands between, that this is the other party. The claim
 (``ASSESSED``), the step (``party_basis``) and the sentence shown say so.
 
 The cell is quoted as data (``shown_text``), and it is asked about only where a closed list of payment words covers all of

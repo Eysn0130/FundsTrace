@@ -54,7 +54,8 @@ BATCH_STEP_LIMIT = 10
 # v27: a ledger that begins with the inflow needs no record before it: the inflow's own balance says what it found.
 # v28: a table without a currency column and a blank currency cell are in CNY, as the maintainer rules: no open currency.
 # v29: an unread column headed as the other end names the party where its whole cell is a complete number or company name.
-TRACE_POLICY = "trace-window-v29"
+# v30: and only where the cell shows both ends of that name; a word glued to it may be the name's own.
+TRACE_POLICY = "trace-window-v30"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 
