@@ -585,7 +585,11 @@ test('only what this answer made is told of, and no file of a person is ever rem
   assert.match(await turnFiles.get('s9').missing(), /还没有做出来/); assert.match(await answer('好的。'), /这次没有生成或改动任何文件/);
   // Another tool left the file elsewhere: that is a file, too.
   await ask('把付款做成 Excel 表，保存为 付款.xlsx'); (await load('file-results')).savedOutside.set(session, Date.now());
-  assert.equal(await turnFiles.get('s9').missing(), null); assert.equal(await turnFiles.get('s9').words(), ''); assert.equal(await answer('好的。'), '');
+  assert.equal(await turnFiles.get('s9').missing(), null); assert.equal(await turnFiles.get('s9').words(), ''); assert.equal(await answer('好的。'), ''); (await load('file-results')).savedOutside.delete(session);
+  // A text file is a file, but not the one that was asked for.
+  const note = async () => { const exec = { name: 'write', arguments: { file_path: '说明.txt', content: 'x' }, agent, signal }; await hooks['tools/pre-execute'](exec, async () => null); await fs.writeFile(file('说明.txt'), 'x'); await hooks['tools/post-execute'](exec, { content: [], isError: false }, async () => ({ kind: 'accept' })); };
+  await ask('新建文件 说明.txt'); await note(); assert.equal(await turnFiles.get('s9').missing(), null); assert.equal(await answer('已创建文件。'), '');
+  await ask('把付款做成 Excel 表'); await note(); assert.match(await turnFiles.get('s9').missing(), /还没有做出来/); assert.match(await answer('好的。'), /这次没有做成 Word、Excel、PPT 或 PDF 文件。/);
   // A word added while the turn runs takes nothing back.
   await ask('做一份 Excel 表'); await sheet('表一.xlsx'); messages = [...messages, { ...messages[0], id: 'later', content: [{ type: 'text', text: '保存为 Excel 就好' }] }]; await answer(null);
   assert.equal(await answer('已保存 表一.xlsx。'), '');

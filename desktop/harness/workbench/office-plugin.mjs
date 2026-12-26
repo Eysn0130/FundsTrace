@@ -45,6 +45,8 @@ const skillNote = '在循迹里，新建 Word、Excel、PowerPoint、PDF 直接�
 
 // Driving another program's window writes whatever that program likes, on computers that have it.
 const DRIVES = /(?:New-Object\s+-Com|CreateObject|GetActiveObject|Dispatch(?:Ex)?|ActiveXObject|EnsureDispatch)[^\n]{0,40}?(?:Word|Excel|PowerPoint|KWPS|KWPP|KET|WPS|WPP|ET)\.Application/i;
+// The tools that write a file which is no Office file.
+const WRITERS = /^(?:write|edit|str_replace_editor|apply_patch)$/;
 const SCRIPT = /\.(?:py|ps1|js|mjs|cjs|vbs|bat|cmd|sh)$/i, ABOUT = /docx|pptx|xlsx|openpyxl|reportlab|\.pdf\b/i;
 // 合同临时.docx, made on the way to 合同.pdf: the same name with a mark behind it. 临时用电合同.docx is a contract.
 const stem = file => path.basename(file, path.extname(file)), PASSING = /[-_ （(]*(?:临时|中间|过渡|te?mp)(?:版本?|文件|稿)?[)）]?$/i, MARKED = /临时|中间|过渡|草稿|te?mp|word[^。；\n]{0,12}(?:都要|也要|各)|(?:word|docx)\s*(?:和|、|与|跟|及|以及)|(?:和|、|与|跟|及)\s*(?:一份)?\s*word/i;
@@ -222,6 +224,7 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
     if (decision.kind !== 'accept' || decision.value !== undefined) return decision;
     const notes = [];
     if (exec.name === 'skill' && exec.arguments?.name === 'office' && !result.isError) notes.push(skillNote);
+    if (exec.agent && !result.isError && WRITERS.test(exec.name) && !SCRIPT.test(String(exec.arguments?.file_path ?? exec.arguments?.path ?? ''))) turn(exec.agent.session.id).other = true;
     if (known && exec.name === 'write' && !result.isError) {
       const {file_path:name, content} = exec.arguments ?? {}, id = typeof name === 'string' && path.relative(root, path.resolve(root, name)).split(path.sep).join('/');
       if (!known.has(id) || scripts.get(exec.agent.session.id)?.has(path.resolve(root, name))) helper(exec.agent, name, content);
@@ -229,7 +232,7 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
       if (known.get(one.id) === one.mtime + ':' + one.size) continue;
       const file = path.join(root, one.id);
       if (!known.has(one.id) && SCRIPT.test(one.name) && one.size < 1024 * 1024) { const made = helper(exec.agent, one.id, await readFile(file, 'utf8').catch(() => '')); if (made) made.ran = true; }
-      if (!isOffice(one)) continue;
+      if (!isOffice(one)) { if (!SCRIPT.test(one.name)) turn(exec.agent.session.id).other = true; continue; }
       if (COPY.test(one.name)) continue;
       const now = turn(exec.agent.session.id);
       now.files = true;
@@ -266,23 +269,25 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
       // Asked for a file and none is there: what the model is told, once, before the person is answered.
       missing:async () => {
         const now = turn(id), agent = agentOf(id);
-        return !now.cannot && agent && ordersFile(words(agent).last) && !elsewhere(agent, now.since) && !(await present(id)).length ? NOT_YET : null;
+        return !now.cannot && agent && ordersFile(words(agent).last) && nothing(agent, now) && !(await present(id)).length ? NOT_YET : null;
       },
       // The model said nothing: what is on the disk is still an answer.
       words:async () => {
         const files = await present(id), agent = agentOf(id);
-        if (!files.length && !(agent && ordersFile(words(agent).last) && !elsewhere(agent, turn(id).since))) return '';
+        if (!files.length && !(agent && ordersFile(words(agent).last) && nothing(agent, turn(id)))) return '';
         turn(id).told = true;
-        return files.length ? files.map(({name, size}) => `文件已存好：${name}（${size < 1024 ? size + ' 字节' : Math.round(size / 1024) + ' KB'}）。`).join('\n') : NONE;
+        return files.length ? files.map(({name, size}) => `文件已存好：${name}（${size < 1024 ? size + ' 字节' : Math.round(size / 1024) + ' KB'}）。`).join('\n') : nothing(agent, turn(id));
       },
       // The model goes on: these were not the last words.
       goesOn:() => { turn(id).goesOn = true; },
     });
     return next();
   });
-  const NONE = '这次没有生成或改动任何文件。', NOT_YET = `用户要的文件还没有做出来。现在就调用 ${MAKE} 做，一次写全内容，本案流水用 case_flows 由程序取数。修改已有文件或转成 PDF 用 ${EDIT}。做不了就用一句话说明原因。`;
+  const OFFICE = /word|excel|ppt|powerpoint|pdf|docx|xlsx|表格|报表|工作簿|幻灯|演示/i, NONE = '这次没有生成或改动任何文件。', NOT_YET = `用户要的文件还没有做出来。现在就调用 ${MAKE} 做，一次写全内容，本案流水用 case_flows 由程序取数。修改已有文件或转成 PDF 用 ${EDIT}。做不了就用一句话说明原因。`;
   /** Whether another tool left a file outside the case folder in this turn, as file-results.mjs saw it. */
   const elsewhere = (agent, since) => savedOutside.get(agent.session) >= since;
+  /** What can be said when no Office file came of a turn: a text file or one saved elsewhere is a file, too. */
+  const nothing = (agent, {since, other}) => elsewhere(agent, since) ? '' : !other ? NONE : OFFICE.test(words(agent).last) ? '这次没有做成 Word、Excel、PPT 或 PDF 文件。' : '';
   /** The files of this turn, as they are on the disk now. */
   async function present(id) {
     const {since, made:mine, open} = turn(id), found = [];
@@ -310,7 +315,7 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
     const {missing, nameless} = claims(text, [...files, ...outside]);
     const said = missing.map(({name, elsewhere}) => elsewhere ? `本案文件夹里没有“${name}”，程序也没有存到别处的记录，请到所说的位置核对。` : `本案文件里没有“${name}”，这个文件没有存成。`);
     const orders = agent && ordersFile(words(agent).last);
-    if (!came.length && !told && !said.length && !(agent && elsewhere(agent, now.since)) && (orders || nameless && agent && asksForFile(words(agent).said))) said.push(NONE);
+    if (!came.length && !told && !said.length && agent && (orders || nameless && asksForFile(words(agent).said))) said.push(...[nothing(agent, now)].filter(Boolean));
     if (came.length && loose && text.split(/[。；\n]/).some(one => CHECKED.test(one) && OF_MONEY.test(one) && (!UNCHECKED.test(one) || BOOKS.test(one)) && (!ORIGINAL.test(one) || /流水/.test(one)))) said.push('文件里的金额没有和本案流水核对，核对一致的说法不是程序核对的结果。');
     for (const [id, owner] of doubtful) {
       if (owner !== sessionId) continue;
