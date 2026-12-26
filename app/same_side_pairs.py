@@ -2075,11 +2075,12 @@ def _groups(case_id, printed=None):
         printed += copies
     halves, unproved, half_rows = halves | opposed, unproved | opposed_open, {**half_rows, **opposed_rows}
     unproved = (unproved | near | open_cards | loose - listed - carded | vague - full - halves - dates - listed - carded) - named
-    full, links = full | halves | dates | listed | carded | named, {**dict.fromkeys(unproved, "unproved"), **dict.fromkeys(shared, "shared"), **dict.fromkeys(partial, "related")}
+    answered = _copies_told_two(case_id, copies, account_rows)
+    full, links = full | halves | dates | listed | carded | named | answered, {**dict.fromkeys(unproved, "unproved"), **dict.fromkeys(shared, "shared"), **dict.fromkeys(partial, "related")}
     link_rows = {**shared_rows, **link_rows}
     rows = _rows(case_id, [flow_id for ids in candidates for flow_id in ids]) if candidates else {}
     for flow_id, found in (*link_rows.items(), *half_rows.items(), *dated_rows.items(), *listed_rows.items(), *carded_rows.items(), *vague_rows.items(),
-                           *((flow_id, account_rows[flow_id]) for pair in loose for flow_id in pair)):
+                           *((flow_id, account_rows[flow_id]) for pair in loose | answered for flow_id in pair)):
         rows.setdefault(flow_id, found)
     book, unread, owns = _book(case_id), set(), _written_own(case_id, rows)
     if book != "flows":
@@ -2137,6 +2138,19 @@ def _groups(case_id, printed=None):
         groups = _with_links(groups, full, links, rows)
     groups.sort(key=lambda group: group["members"][0])
     return groups, rows
+
+
+def _copies_told_two(case_id, copies, rows):
+    """The pairs of records printed under several numbers of one account (``_one_account``) that the user answered as
+    two: ``_resolve`` weighs them as any pair a rule joins, so that the answer stands and is asked again."""
+    if not copies or not db.q_raw("select 1 from same_side_decisions where case_id=? and verdict='separate' limit 1", [case_id]):
+        return set()
+    record_of = {flow_id: index for index, record in enumerate(copies) for flow_id, _ in record}
+    standing, cliques, _ = _standing(case_id, {flow_id: rows[flow_id] for flow_id in record_of})
+    apart = {tuple(sorted(pair)) for pair, (verdict, _, _) in standing.items() if verdict == "separate"}
+    for _, _, flows in cliques:
+        apart.update(combinations(sorted(flows), 2))
+    return {(left, right) for left, right in apart if record_of[left] == record_of[right]}
 
 
 def _with_links(groups, full, partial, rows):
@@ -2477,6 +2491,8 @@ def _open_left(group, rows, classes, apart):
         roots[classes.find(flow_id)].append(flow_id)
     if len(roots) < 2:
         return False
+    if not classes.contested.isdisjoint(group["links"]):
+        return True
     # One group verdict covering every class, each under its own class then.
     for _, snapshot in apart.cliques:
         seen = [{snapshot[flow_id] for flow_id in members if flow_id in snapshot} for members in roots.values()]
