@@ -24,7 +24,8 @@ import zlib
 
 from ... import analysis_snapshot, db, import_originals, table_amount_sign, table_financial, table_import
 from ..cases import ServiceError
-from . import calibration, claims, gates, import_agreement, import_assessed, import_columns, import_identity, import_options, import_party_proof, import_proofs, investigate, registry, review
+from ..desktop_model_trial import Choice
+from . import calibration, claims, gates, heading_meaning, import_agreement, import_assessed, import_columns, import_identity, import_options, import_party_proof, import_proofs, investigate, registry, review
 from . import procedures, review_trace, shown_text
 from .queue import Evidence, Pending, for_app, runtime_revision
 
@@ -619,6 +620,8 @@ def _party_asks(case_id, import_id, preview, session, manifest, revision, member
         if len(told) != 1:
             continue
         [(column, check)] = told
+        if heading_meaning.packet(heading_meaning.PARTY_ACCOUNT, region.headings[column]) is None:
+            continue
         entry, decided = regions[member, header], reserved.get((member, header), {})
         with imports._source(session, snapshot=True) as snapshot:
             cells = import_ready_evidence._cells(snapshot, session, entry, set(range(header, min(ends[member, header], header + _SCAN_ROWS) + 1)),
@@ -675,7 +678,8 @@ def _question(target_column, columns, fields, header, sample, *, region_fields=N
         return RULE_ONLY
     return import_columns.column_material(target_column, columns, fields, header_row=header, sample_rows=sample,
                                           version=import_columns.COLUMN_VERSION, region_fields=region_fields, first=first,
-                                          unread={field: unread[field] for field in fields if field in (unread or {})})
+                                          unread={field: unread[field] for field in fields if field in (unread or {})},
+                                          second_book=second_book)
 
 
 def _column_tool(target, allowed, check, entry, sample_rows, *, omitted=False, asked=None):
@@ -757,6 +761,9 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
     if narrowed:
         binding["question_version"] = import_columns.SCOPED_QUESTION_VERSION
         binding["region_fields"] = ",".join(scope["region_fields"])
+    if scope.get("second_book"):
+        binding["question_version"] = import_columns.SECOND_BOOK_QUESTION
+        binding["heading_meaning"] = heading_meaning.VERSION
     if "direction" in scope["fields"]:
         binding["proof_version"] = import_proofs.PROOF_VERSION
         if DIRECTION_HINT_VERSION and not narrowed:
@@ -765,7 +772,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
     def rebind():
         nonlocal unit, calibrated, reviews_calibrated
         # The unit an assessed conclusion must be calibrated under before it may enter without the user.
-        unit = (DOMAIN, import_assessed.question(narrowed),
+        unit = (DOMAIN, import_assessed.question(narrowed, bool(scope.get("second_book"))),
                 calibration.model_revision(runtime(), review.REVIEW_VERSION))
         calibrated = calibration.binding(*unit)
         reviews_calibrated = calibration.reviews_measured(*unit)
@@ -840,9 +847,32 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                 and _live(case_id, import_id, revision, scope["source_sha256"])
                 and not service._cancelled_now(item))
 
+    def named(provider):
+        """The first answers of a second-book question. The two models are asked what the heading names, not which
+        use the column has (heading_meaning); their readings become this question's answers."""
+        readings = heading_meaning.ask(provider, heading_meaning.PARTY_ACCOUNT, headings[target_column], active)
+        if readings is None:
+            return "stale"
+        yes = heading_meaning.PARTY_ACCOUNT.yes
+        found = heading_meaning.outcome(heading_meaning.PARTY_ACCOUNT, readings)
+        first = {tag: Choice(PARTY_FIELD if reading.meaning == yes else import_columns.ABSTAIN,
+                             0. if reading.meaning is None else reading.confidence)
+                 for tag, reading in readings.items()}
+        if found.state == "agreed" and found.meaning == yes:
+            gate = gates.Gate(True, PARTY_FIELD, None)
+        elif found.state == "agreed" or found.vetoed:
+            # No review: what a first model surely names something else is never written.
+            gate = gates.Gate(False, None, "first_abstained")
+        else:
+            gate = gates.first_agreement(first, threshold=import_columns.THRESHOLD, abstain=(import_columns.ABSTAIN,))
+        return import_columns.Decision(gate, first, asked.counts, asked.sha256,
+                                       {"field": PARTY_FIELD, "column": asked.column} if gate.passed else None)
+
     def answered(provider, evidence):
-        decision = import_columns.answer(provider, asked, active=active)
-        if isinstance(decision, str):
+        decision = named(provider) if scope.get("second_book") else import_columns.answer(provider, asked, active=active)
+        if isinstance(decision, str) or decision.gate.reason == "first_abstained" and scope.get("second_book") and any(
+                answer.confidence is not None and answer.confidence >= import_columns.THRESHOLD
+                for answer in decision.first.values()):
             return decision
         if evidence.binding["review"] == "none":
             if gates.reviewable(decision.first, decision.gate, threshold=import_columns.THRESHOLD,

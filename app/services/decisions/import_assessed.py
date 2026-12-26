@@ -902,8 +902,12 @@ def names_party(entries):
     return {entry["member_path"] for entry in entries if entry["field"] == import_party_proof.FIELD}
 
 
-def question(narrowed):
-    """The question version a unit is calibrated under: packet, options and this check."""
+def question(narrowed, second_book=False):
+    """The question version a unit is calibrated under: packet, options and this check. A second-book question also
+    asks the first models what the heading names."""
+    if second_book:
+        from . import heading_meaning
+        return f"{import_columns.COLUMN_VERSION}|{import_columns.SECOND_BOOK_QUESTION}|{heading_meaning.VERSION}|{VERSION}"
     asked = import_columns.SCOPED_QUESTION_VERSION if narrowed else import_columns.COLUMN_VERSION
     return f"{import_columns.COLUMN_VERSION}|{asked}|{VERSION}"
 

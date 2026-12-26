@@ -1,6 +1,8 @@
 """The other party's account under a heading no rule knows, told by payments that stand in a second book of the case.
 
 Synthetic originals and calibration entries that exist only inside these tests."""
+import json
+
 import pytest
 
 from app import db
@@ -56,7 +58,7 @@ MADE = payments(2, 2, 2, 3, 3)
 def test_the_question_is_asked_where_four_payments_of_three_parties_prove_it_and_the_answer_names_the_party(
         client, make_case, models, monkeypatch):
     seen, rule = models
-    rule["answer"] = lambda _role, text: ("counter_account" if asked_column(text) == "C4" else "NONE", 0.95)
+    rule["answer"] = lambda _role, text: ("PARTY" if meaning(text) else "NONE", 0.95)
     _calibrate(client, monkeypatch, import_party_proof.PATH)
     case = make_case()
     view, questions = asked(client, case, MADE, (0, 1, 2))
@@ -74,7 +76,7 @@ def test_the_question_is_asked_where_four_payments_of_three_parties_prove_it_and
 
 def test_without_a_measured_unit_the_answer_is_only_offered(client, make_case, models):
     _, rule = models
-    rule["answer"] = lambda _role, text: ("counter_account" if asked_column(text) == "C4" else "NONE", 0.95)
+    rule["answer"] = lambda _role, text: ("PARTY" if meaning(text) else "NONE", 0.95)
     case = make_case()
     view, _ = asked(client, case, MADE, (0, 1, 2))
     assert import_queue.settle(client.app, 10)
@@ -139,6 +141,12 @@ def test_books_that_name_nobody_prove_by_the_names_of_the_rows(client, make_case
     assert bool([1 for _, _, _, scope, _ in questions if scope.get("second_book")]) is asks
 
 
+def meaning(text):
+    """The options of a question about what a heading names, in the order shown, or None for a question on a column."""
+    options = list(json.loads(text)["questions"]["choice"]["criteria"])
+    return options if "PARTY" in options else None
+
+
 def ready(client, case, view):
     """The preview with the answered column adopted."""
     assert import_queue.settle(client.app, 10)
@@ -150,7 +158,7 @@ def ready(client, case, view):
 @pytest.fixture
 def answers(client, models, monkeypatch):
     def set_(more=None, *paths):
-        models[1]["answer"] = lambda _role, text: ({"C4": "counter_account", **(more or {})}.get(asked_column(text), "NONE"), 0.95)
+        models[1]["answer"] = lambda _role, text: ("PARTY" if meaning(text) else (more or {}).get(asked_column(text), "NONE"), 0.95)
         _calibrate(client, monkeypatch, import_party_proof.PATH, *paths)
     set_()
     return set_
@@ -206,7 +214,7 @@ def test_another_column_is_adopted_after_the_party(client, make_case, answers):
 
 @pytest.mark.parametrize("cell", ["622200******0103", "80012345", ""])
 def test_an_offer_the_user_confirms_reads_whole_numbers_only_and_is_not_remembered(client, make_case, models, cell):
-    models[1]["answer"] = lambda _role, text: ("counter_account" if asked_column(text) == "C4" else "NONE", 0.95)
+    models[1]["answer"] = lambda _role, text: ("PARTY" if meaning(text) else "NONE", 0.95)
     case = make_case()
     view, questions = asked(client, case, MADE, (0, 1, 2), cell=lambda at, party: account(party) if party < 3 else cell)
     assert questions and import_queue.settle(client.app, 10)
@@ -219,6 +227,27 @@ def test_an_offer_the_user_confirms_reads_whole_numbers_only_and_is_not_remember
     assert sorted((row["account"], row["name"]) for row in booked) == sorted(
         (account(party) if party < 3 else "", f"合成{party}") for _, party, _, _ in MADE)
     assert db.q_raw("select count(*) n from import_column_memory where field='counter_account'")[0]["n"] == 0
+
+
+@pytest.mark.parametrize("one,other,offered", [
+    (("PARTY", .95), ("PARTY", .95), True),
+    # Another meaning, from both or surely from one, one that moves with the order, and too little confidence.
+    (("THIRD", .95), ("THIRD", .95), False), (("PARTY", .95), ("THIRD", .95), False), (("OWN", .95), ("THIRD", .95), False),
+    (("FIRST", .95), ("PARTY", .95), False), (("PARTY", .95), ("PARTY", .7), False)])
+def test_only_two_models_that_name_the_other_party_in_both_orders_offer_the_column(client, make_case, models, one, other, offered):
+    def reply(role, text):
+        choice, confidence = (one, other)[role]
+        return (meaning(text)[0] if choice == "FIRST" else choice) if meaning(text) else "NONE", confidence
+
+    models[1]["answer"] = reply
+    case = make_case()
+    view, questions = asked(client, case, MADE, (0, 1, 2))
+    assert questions and import_queue.settle(client.app, 10)
+    decisions = staged(client, case, view).raise_for_status().json()["decisions"]
+    assert [(d["field"], d["column"]) for d in decisions if d["status"] == "suggested"] == [("counter_account", 4)] * offered
+    # Each model was asked for this heading in both orders, and shown nothing else of the table.
+    texts = [text for text in map(str, models[0]) if "资金去向号码" in text and "PARTY" in text]
+    assert len(texts) == 4 and not any(OWN in text or "合成" in text for text in texts)
 
 
 @pytest.mark.parametrize("one,other,apart", [
