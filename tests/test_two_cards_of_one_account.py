@@ -1,4 +1,8 @@
-"""One account printed once for each of its cards (ruling of 2026-12-25): one posting where number and balance tell, else both and a question."""
+"""One account printed once for each of its cards (ruling of 2026-12-25): one posting where number and balance tell, else both and a question.
+
+Since 2026-12-26 the balance tells without a number where the balance right before, in the same file, leads to it with
+one payment (``test_two_cards_one_balance.py``); the first posting of a file has none, so there both still count.
+"""
 import io
 import json
 import zipfile
@@ -168,7 +172,7 @@ def test_a_posting_both_pages_print_counts_once_though_each_page_reads_on(client
     assert _found(database, case) == (["1000.00", "1000.00", "2000.00", "2000.00", "0.50"], 0, 0)
 
 
-@pytest.mark.parametrize("known,expected", [("both", (3, 0, 0)), ("number", (6, 0, 3)), ("balance", (6, 0, 3))])
+@pytest.mark.parametrize("known,expected", [("both", (3, 0, 0)), ("number", (6, 0, 3)), ("balance", (4, 0, 1))])
 def test_a_sheet_for_each_card_is_read_as_one_file(client, database, make_case, known, expected):
     from openpyxl import Workbook
     case = make_case("Synthetic sheets")

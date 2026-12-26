@@ -1,13 +1,13 @@
 """Existing canvas paths share a complete first-exit recorded-book model."""
 import pytest
 
-from test_event_import import csv_rows, transaction
+from test_event_import import csv_rows, transaction, event_number
 from test_folder_evidence import accepted
 
 
 def posting(own, payer, payee, reference, second, amount, balance, *, currency="CNY"):
     return transaction(own, **{"付款账号": payer, "收款账号": payee,
-        "交易流水号": reference + "-" + own, "跨账簿事件参考号": reference,
+        "交易流水号": reference + "-" + own, "跨账簿事件参考号": event_number(reference),
         "交易时间": f"2026-01-01 10:00:{second:02d}", "交易金额": amount,
         "本笔交易后账面余额": balance, "交易币种": currency, "记账顺序号": str(second + 1)})
 

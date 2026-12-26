@@ -456,7 +456,8 @@ def test_a_card_an_answer_ties_to_an_account_reads_the_ledgers_again(client, mak
     tied = "6230000000000999"
     cid = make_case("readers alias")
     _two_exports(client, cid)
-    assert account_identity.unread(cid) is None
+    # A worker that has begun its read may still wait for the database: it would read the case for real below.
+    assert account_identity.wait_idle(120) and account_identity.unread(cid) is None
     judged = mirror_pairs._judged_cards
 
     def answered(case_id):

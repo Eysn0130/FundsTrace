@@ -227,6 +227,13 @@ def validate(value):
     return data
 
 
+def states_booked_reference(contract, trade_no):
+    """Whether a contract's original number is the one booked. A placeholder, such as zeros or a word, is booked as none."""
+    from .services.import_posting_overlap import is_placeholder
+    stated, booked = contract["source_primary_reference"], _identifier(trade_no)
+    return stated == booked or not booked and is_placeholder(stated)
+
+
 def has_sources(case_id):
     return bool(db.q_raw("""select 1 from import_sources s join import_records r
         on r.case_id=s.case_id and r.source_id=s.source_id where s.case_id=?
@@ -290,6 +297,7 @@ def _input_rows(case_id):
 
 def _inputs(case_id, *, role_pairs_only=False):
     from . import table_import
+    from .services.import_posting_overlap import is_placeholder
     from .table_cancellation_links import ordinary_csv_member
     # Do not carry the full source-details payload through link joins/sorting.
     # Select the original source/member scope before extracting its contracts.
@@ -329,6 +337,8 @@ def _inputs(case_id, *, role_pairs_only=False):
             reference = (contract["source_primary_reference"] if authority else
                          _identifier(evidence["row"]["trade_no"]) if evidence and
                          fetched["trade_no_basis"] == "source_transaction_id" else "")
+            if reference and is_placeholder(reference):
+                reference = ""  # A word that fills the column, or zeros alone, is no number.
             bank = (contract["source_counterparty_bank"] if authority else shared_label(_identifier(
                 evidence["row"]["payee_bank" if evidence["direction"] == "out" else "payer_bank"])) if evidence else "")
             if authority and reference:

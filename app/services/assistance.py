@@ -8,7 +8,7 @@ import stat
 from types import SimpleNamespace
 from urllib.parse import urlencode
 
-from .. import bank_posting_pairs, db, event_resolution, feedback_import, source_ledger, table_import, table_source_roles, transaction_time
+from .. import bank_posting_pairs, db, event_resolution, feedback_import, rar_archive, source_ledger, table_import, table_source_roles, transaction_time
 from ..money import money_decimal
 from ..table_mapping import ACCOUNT_CARD_FIELDS, document_number_header, identity_field
 from . import import_ready_evidence, imports, trace_group_evidence, trace_review
@@ -674,7 +674,7 @@ def _native_csv_direction(row, account, headings, cells):
 
 
 def _is_native_csv_origin(locator):
-    return (locator["suffix"] == ".zip" and locator["parser_version"] == table_import.BANK_SOURCE_EVIDENCE_ARCHIVE_PROFILE
+    return (locator["suffix"] in rar_archive.ARCHIVE_SUFFIXES and locator["parser_version"] == table_import.BANK_SOURCE_EVIDENCE_ARCHIVE_PROFILE
             and locator["member_path"].lower().endswith(".csv") and locator["header_scope"] == "1")
 
 
@@ -703,7 +703,7 @@ def _split_ledger_directions(case_id, account, selected):
             continue
         standalone = (locator["suffix"] == ".xlsx"
                       and locator["parser_version"] in table_import.BANK_SPLIT_LEDGER_PROFILES)
-        archived = (locator["suffix"] == ".zip" and locator["parser_version"] == table_import.TRIAL_MEMBER_ARCHIVE_PROFILE
+        archived = (locator["suffix"] in rar_archive.ARCHIVE_SUFFIXES and locator["parser_version"] == table_import.TRIAL_MEMBER_ARCHIVE_PROFILE
                     and locator["trial_member_profile"] in table_import.BANK_SPLIT_LEDGER_PROFILES)
         if (((standalone or archived or uniform) and locator["encoding"] == "xlsx" or native_csv)
                 and locator["disposition"] in {"imported", "duplicate"}):
@@ -730,7 +730,7 @@ def _split_ledger_directions(case_id, account, selected):
             registered = imports._registered_original(case_id, source_id)
             if not registered["active"] or registered["active_batch_id"] is None or registered["sha256"] != origin["sha256"]:
                 continue
-            if origin["suffix"] == ".zip" and not scoped_csv:
+            if origin["suffix"] in rar_archive.ARCHIVE_SUFFIXES and not scoped_csv:
                 member = origin["member_path"]
                 workbook = table_import.archive_workbook_path(member)
                 if (not workbook or not workbook.lower().endswith(".xlsx")
@@ -968,7 +968,7 @@ def _selected_order_bound(case_id, selected, sources, targets, currency, *, allo
         return None
     first = locators[0]
     workbook = first["suffix"] == ".xlsx"
-    archive = (allow_archive and len(sources) == len(targets) == 2 and first["suffix"] == ".zip"
+    archive = (allow_archive and len(sources) == len(targets) == 2 and first["suffix"] in rar_archive.ARCHIVE_SUFFIXES
                and first["parser_version"] == table_import.BANK_SOURCE_EVIDENCE_ARCHIVE_PROFILE
                and first["member_path"].lower().endswith(".csv"))
     profile = table_import.BANK_SOURCE_EVIDENCE_ARCHIVE_PROFILE if archive else table_import.VOUCHER_REFERENCE_PROFILE

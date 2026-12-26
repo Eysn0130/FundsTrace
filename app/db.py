@@ -1123,7 +1123,7 @@ create table if not exists mirror_card_doubts (
     alone boolean not null, primary key (case_id, flow_id, peer_id)
 );
 -- Identifiers the originals prove to be one ledger (account_identity,
--- ledger-identity-v3). Each member is read as the ledger key of its class and
+-- ledger-identity-v4). Each member is read as the ledger key of its class and
 -- basis states the evidence in a sentence. Derived, never packaged.
 create table if not exists ledger_identities (
     case_id integer not null, member varchar not null, ledger varchar not null, basis varchar not null,

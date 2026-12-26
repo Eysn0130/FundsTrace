@@ -18,7 +18,7 @@ import zlib
 import duckdb
 from fastapi import HTTPException
 
-from . import db, diagnostics, duckdb_engine, balance_chain, feedback_import, feedback_limits, importer, evidence_resolution, import_attachments, event_resolution, table_direction_recheck, table_tiered_headers, table_status
+from . import db, diagnostics, duckdb_engine, balance_chain, feedback_import, feedback_limits, importer, evidence_resolution, import_attachments, event_resolution, rar_archive, table_direction_recheck, table_tiered_headers, table_status
 
 CASE_PKG_COLS = {
     "flows": "id, batch_id, trade_no, trade_time, payer_name, payer_account, payer_bank, "
@@ -132,6 +132,10 @@ MAX_PACKAGE_META_BYTES = 1024 * 1024
 CONTENT_DIGEST = "content_sha256"
 # In meta.json: a digest of the own sides the case keeps though no record left in it wrote them (``_own_sides_kept``).
 OWN_SIDES_KEPT = "own_sides_kept"
+# In meta.json: the [account, card] pairs the originals list side by side under a heading that does not say whose the
+# card is (mirror_cards), so a restored case asks what the case asked.
+LISTED_OWN_CARDS = "listed_own_cards"
+MAX_LISTED_OWN_CARDS = 10000
 _PARTIES = tuple(f"{side}_{field}" for side in ("payer", "payee") for field in ("name", "account", "bank"))
 MAX_PACKAGE_MEMBERS = 10_000
 MAX_PACKAGE_ROWS = 10_000_000
@@ -305,6 +309,14 @@ def export_package(case_id):
             digests = {}
             # The digest has one length whatever the members hold: the budget counts it before it is known.
             encoded_meta = _encoded_meta({**metadata, CONTENT_DIGEST: _content_digest(metadata, digests)})
+            # They only help to ask, those a record names first: they take what room is left and stop no export.
+            listed = _listed_own_cards(con, case_id)
+            while listed:
+                more = {**metadata, LISTED_OWN_CARDS: listed}
+                if len(encoded := _encoded_meta({**more, CONTENT_DIGEST: _content_digest(more, digests)})) <= MAX_PACKAGE_META_BYTES:
+                    metadata, encoded_meta = more, encoded
+                    break
+                listed = listed[:len(listed) // 2]
             if len(encoded_meta)>MAX_PACKAGE_META_BYTES:
                 raise HTTPException(409,'检材登记元数据超出案件包处理范围，无法生成完整案件包')
             expanded_bytes = len(encoded_meta)
@@ -423,6 +435,22 @@ def _own_sides_kept(con, case_id):
             where r.disposition='duplicate' and coalesce(f.self_account,'')<>'' and e.own<>f.self_account
                 and not coalesce((f.payer_account=e.own and f.payee_account=f.self_account) or (f.payee_account=e.own and f.payer_account=f.self_account),false)
             order by f.id""", [case_id] * 4).fetchall())
+
+
+def _listed_own_cards(con, case_id):
+    """The pairs of LISTED_OWN_CARDS, those whose card another record names first."""
+    from . import mirror_cards
+    from .evidence_resolution import sql_key
+    printed = set(con.execute(f"select distinct own_account,{sql_key('own_card')} from flow_source_cards where case_id=? and own_card<>own_account",
+                              [case_id]).fetchall())
+    return [list(pair) for pair in mirror_cards.listed_cards(case_id, unnamed=True)
+            if pair not in printed and _listed_own_card(pair)][:MAX_LISTED_OWN_CARDS]
+
+
+def _listed_own_card(pair):
+    """Whether a pair of LISTED_OWN_CARDS is an account and a whole card."""
+    return (isinstance(pair, (list, tuple)) and len(pair) == 2 and all(isinstance(value, str) for value in pair)
+            and 1 <= len(pair[0]) <= 64 and pair[0].isprintable() and re.fullmatch(r"[0-9]{8,30}", pair[1], re.ASCII) is not None)
 
 
 def _sides_digest(sides):
@@ -2022,7 +2050,7 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
                         and bank_posting_pairs.independent_reference(item.get("raw")) for item in source_fields):
                     _invalid("独立凭证与银行双侧过账契约不一致")
                 if ledger_entry and ledger_entry["kind"] == "financial" and (
-                        pair_contract["source_primary_reference"] != bank_posting_pairs._identifier(ledger_entry["row"]["trade_no"])
+                        not bank_posting_pairs.states_booked_reference(pair_contract, ledger_entry["row"]["trade_no"])
                         or pair_contract["source_counterparty_bank"] != bank_posting_pairs._identifier(ledger_entry["row"][
                             "payee_bank" if ledger_entry["direction"] == "out" else "payer_bank"])):
                     _invalid("银行双侧过账契约与来源事实不一致")
@@ -2513,6 +2541,11 @@ def _validate_package(content, directory, unlike=None):
                 _invalid("案件包版本较新，请升级程序后再导入")
             if not isinstance(meta, dict) or type(meta.get("format")) is not int or meta["format"] not in range(1, LATEST_FORMAT + 1):
                 _invalid("不支持的格式版本")
+            listed_cards = meta.pop(LISTED_OWN_CARDS, [])
+            if (not isinstance(listed_cards, list) or len(listed_cards) > MAX_LISTED_OWN_CARDS
+                    or not all(map(_listed_own_card, listed_cards))
+                    or len(set(map(tuple, listed_cards))) != len(listed_cards)):
+                _invalid("本方卡号对照无效")
             mirror_members = {f"{table}.parquet" for table in MIRROR_PKG_COLS} & set(names)
             same_side_members = {f"{table}.parquet" for table in SAME_SIDE_PKG_COLS} & set(names)
             trace_members = {f"{table}.parquet" for table in TRACE_PKG_COLS} & set(names)
@@ -2830,7 +2863,7 @@ def _validate_package(content, directory, unlike=None):
                                                and (parser_version not in {table_tiered_headers.PROFILE, *table_import.TRIAL_XLSX_PROFILES}
                                                     or suffix == ".xlsx")
                                                and (parser_version != table_import.CODED_BANK_CSV_TRIAL_PROFILE or suffix == ".csv")
-                                               and ((suffix in (".zip", ".rar", ".7z") and parser_version in table_archive.SUPPORTED_PROFILES and sheet == ""
+                                               and ((suffix in rar_archive.ARCHIVE_SUFFIXES and parser_version in table_archive.SUPPORTED_PROFILES and sheet == ""
                                                      and (suffix == ".zip" or parser_version in table_import.NATIVE_OBSERVATION_PROFILES))
                                                     or (suffix in (".csv", ".tsv", ".txt", ".xlsx", ".xls")
                                                         and parser_version in table_import.SUPPORTED_PROFILES
@@ -2980,7 +3013,7 @@ def _validate_package(content, directory, unlike=None):
     # Last, so that what is wrong with the content is named where a rule above can name it.
     if CONTENT_DIGEST in exported and exported[CONTENT_DIGEST] != _content_digest(exported, digests):
         _invalid("内容与导出时不一致，文件可能损坏、缺少内容或被改过")
-    return meta["name"].strip(), paths, photos, material_groups
+    return meta["name"].strip(), paths, photos, material_groups, listed_cards
 
 
 def import_package(content, progress=None):
@@ -3000,7 +3033,7 @@ def _import_package(content, progress):
     with tempfile.TemporaryDirectory(prefix="fundcase-import-") as tmp:
         progress("validating")
         unlike = set()
-        name, paths, photos, material_groups = _validate_package(content, Path(tmp), unlike)
+        name, paths, photos, material_groups, listed_cards = _validate_package(content, Path(tmp), unlike)
         progress("writing")
         photo_root = db.DATA_DIR / "photos"
         photo_root.mkdir(parents=True, exist_ok=True)
@@ -3023,6 +3056,9 @@ def _import_package(content, progress):
                         final_name = f"{name}(导入{suffix})"
                         suffix += 1
                     new_cid = con.execute("insert into cases(name) values (?) returning id", [final_name]).fetchone()[0]
+                    if listed_cards:
+                        con.execute("insert into restored_own_cards select ?,unnest(?::varchar[]),unnest(?::varchar[])",
+                                    [new_cid, *map(list, zip(*listed_cards))])
                     prefix = "pkg_" + uuid.uuid4().hex
                     mappings = {}
                     for table, sequence in (("batches", "batch_seq"), ("canvases", "canvas_seq"), ("flows", "flow_seq")):
@@ -3239,7 +3275,7 @@ def delete_package_case(case_id):
                         shutil.rmtree(photo_dir)
                 deleted = con.execute("select count(*) from flows where case_id=?", [case_id]).fetchone()[0]
                 con.execute("insert into import_file_gc(import_id,suffix,sha256,delete_after) select import_id,suffix,sha256,current_timestamp at time zone 'UTC' from import_sessions where case_id=? and source_state='retained' on conflict(import_id) do nothing", [case_id])
-                for table in ("import_intake_entries", "import_intake_files", "import_intake_sessions", "trace_pending", "trace_verifications", "untracked_flows", "trace_judgments", "trace_party_refusals", "trace_requests", "trace_status", "trace_unfinished", "own_transfers", "own_transfer_marks", "source_ledger_index", "source_index_marks", "flow_source_cards", "import_identity_cells", "analysis_state", "event_projection_cache_state", "event_observation_cache", "event_state", "resolved_events", "event_members", "mirror_pairs", "mirror_fold_groups", "mirror_state", "mirror_card_aliases", "mirror_card_ends", "mirror_card_doubts", "account_spellings", "account_spelling_matches", "account_partials", "account_partial_matches", "ledger_identities", "ledger_identity_pairs", "ledger_leg_folds", "ledger_identity_state", "mirror_groups", "mirror_group_members", "mirror_decisions", "mirror_decision_members", "source_number_cells", "source_number_members", "source_number_unnamed", "same_side_state", "same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds", "case_reversals", "same_side_decisions", "same_side_decision_members", "evidence_sources", "import_source_operations", "import_materials", "import_material_groups", "resolution_state", "resolution_revisions", "resolution_entities", "resolved_endpoints", "resolution_subject_aliases", "card_accounts", "import_records", "import_members", "flow_sources", "import_sources", "import_sessions"):
+                for table in ("import_intake_entries", "import_intake_files", "import_intake_sessions", "trace_pending", "trace_verifications", "untracked_flows", "trace_judgments", "trace_party_refusals", "trace_requests", "trace_status", "trace_unfinished", "restored_own_cards", "own_transfers", "own_transfer_marks", "source_ledger_index", "source_index_marks", "flow_source_cards", "import_identity_cells", "analysis_state", "event_projection_cache_state", "event_observation_cache", "event_state", "resolved_events", "event_members", "mirror_pairs", "mirror_fold_groups", "mirror_state", "mirror_card_aliases", "mirror_card_ends", "mirror_card_doubts", "account_spellings", "account_spelling_matches", "account_partials", "account_partial_matches", "ledger_identities", "ledger_identity_pairs", "ledger_leg_folds", "ledger_identity_state", "mirror_groups", "mirror_group_members", "mirror_decisions", "mirror_decision_members", "source_number_cells", "source_number_members", "source_number_unnamed", "same_side_state", "same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds", "case_reversals", "same_side_decisions", "same_side_decision_members", "evidence_sources", "import_source_operations", "import_materials", "import_material_groups", "resolution_state", "resolution_revisions", "resolution_entities", "resolved_endpoints", "resolution_subject_aliases", "card_accounts", "import_records", "import_members", "flow_sources", "import_sources", "import_sessions"):
                     con.execute(f"delete from {table} where case_id=?", [case_id])
                 for table in CASE_PKG_TABLES:
                     con.execute(f"delete from {table} where case_id=?", [case_id])

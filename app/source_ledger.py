@@ -292,6 +292,10 @@ def install_source_views(connection):
         account_column integer,account_value varchar,card_column integer,card_value varchar,
         joined_column integer,joined_value varchar,joined_shape varchar,key_from varchar,others_json varchar,
         primary key(case_id,source_id,record_no,side))""")
+    # The own cards a restored case's originals listed under a heading that does not say whose they are (mirror_cards):
+    # the cells above do not travel with a case package.
+    connection.execute("""create table if not exists restored_own_cards (
+        case_id integer not null,account varchar not null,card varchar not null,primary key(case_id,account,card))""")
     # A counterparty account and card written on the same row, per flow: read
     # through the flows that stand, so a withdrawn source leaves nothing behind.
     # Co-occurrence only: nothing here binds the two numbers.
@@ -1638,7 +1642,7 @@ def _answered_rows(case_id):
             from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
             left join flow_sources l on l.case_id=r.case_id and l.source_id=r.source_id and l.source_row=r.record_no
             left join flows f on f.case_id=l.case_id and f.id=l.flow_id
-            where r.case_id=? and contains(r.details_json,'"{ANSWER}"') and r.disposition<>'removed' and {active_support_sql('p')}
+            where r.case_id=? and contains(r.details_json,'"{ANSWER}"') and r.disposition not in ('removed','duplicate') and {active_support_sql('p')}
             order by p.filename,r.source_id,r.record_no""", [case_id])]
 
 
