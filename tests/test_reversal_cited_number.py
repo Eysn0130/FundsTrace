@@ -515,17 +515,26 @@ def test_a_row_after_the_reversal_proves_no_balance(client, make_case, after, nu
     assert (len(_gone(client, cid)), _dots(client, cid)) == (3 if after else 2, 1)
 
 
+def EARLY(amount, balance, other=B):
+    return _unread(交易时间="2026-01-10 10:00:20", 交易金额=amount, 余额=balance, 对方账号=other)
+
+
 NEAR, PAST = _paid("10:00:40", 13, "300.00"), _came("10:00:46", 14, balance="700.00")
 
 
 @pytest.mark.parametrize("rows,left,dots", [
-    ([_unread(交易时间="见附件", 余额=""), NEAR, PAST], 2, 1),
-    ([_unread(交易时间="2026-01-10 10:00:20", 交易金额="2O.0O", 余额=""), NEAR, PAST], 2, 1),
-    ([_unread(交易时间="2026-01-10 10:00:20", 本方账号="", 余额=""), NEAR, PAST], 2, 1),
-    ([_unread(交易时间="2026-01-10 10:03:00", 本方账号="", 余额=""), NEAR, PAST], 0, 0),
-    ([_unread(交易时间="见附件", 交易金额="21.00", 余额=""), NEAR, PAST], 0, 0),
+    ([_unread(交易时间="见附件", 余额="480.00"), NEAR, PAST], 2, 1),
+    ([EARLY("2O.0O", "480.00"), NEAR, PAST], 2, 1),
+    ([EARLY("", "480.00"), NEAR, PAST], 2, 1),
+    ([_unread(交易时间="2026-01-10 10:00:20", 本方账号="", 余额="480.00"), NEAR, PAST], 2, 1),
+    ([NEAR, EARLY("2O.0O", "480.00"), ["2026-01-10", *PAST[1:]]], 2, 1),
+    ([NEAR, ["2026-01-10", *PAST[1:]]], 0, 0),
+    ([_unread(交易时间="2026-01-10 10:03:00", 本方账号="", 余额="480.00"), NEAR, PAST], 0, 0),
+    ([_unread(交易时间="见附件", 交易金额="21.00", 余额="480.00"), NEAR, PAST], 0, 0),
+    ([EARLY("2O.0O", "480.00", C), NEAR, PAST], 0, 0),
     ([_row("01-10", "进", "3.00", "650.00", C, S(30)), _row("01-10 10:00:43", "出", "7.00", "293.00", C, S(16)), NEAR, PAST], 2, 1),
-], ids=["no time", "no amount", "no account", "no account, after the reversal", "no time, another amount", "a fee after it, printed above it"])
+], ids=["no time", "no amount", "a blank amount", "no account", "no amount, the reversal a date alone", "the reversal a date alone",
+        "no account, after the reversal", "no time, another amount", "no amount, another party", "a fee after it, printed above it"])
 def test_balances_that_do_not_run_take_no_payment_where_another_may_fit_or_they_do_run(client, make_case, rows, left, dots):
     cid = make_case("余额不连续而另有可能")
     _load(client, cid, a=_adrift(*rows))
@@ -543,3 +552,14 @@ def test_payments_of_weeks_ago_or_no_balance_to_compare_prove_nothing(client, ma
     cid = make_case("没有可比的余额")
     _load(client, cid, a=[[*row[:-1], ""] for row in rows])
     assert (len(_gone(client, cid)), _dots(client, cid)) == (left, 1)
+
+
+@pytest.mark.parametrize("unread", [None, _unread(交易时间="见附件", 余额="480.00"), EARLY("2O.0O", "480.00"),
+                                    _unread(交易时间="2026-01-10 10:00:20", 本方账号="", 余额="480.00")], ids=["none", "time", "amount", "account"])
+@pytest.mark.parametrize("split", [lambda above, near, past, below: {"a": [*above, near], "b": [past, below]},
+                                   lambda above, near, past, below: {"a": above, "b": [near], "c": [past, below]}], ids=["two files", "three files"])
+def test_a_row_nobody_can_read_is_weighed_over_files_where_the_balances_do_not_run(client, make_case, unread, split):
+    cid = make_case("余额不连续分在几份文件")
+    *above, near, past, below = _adrift(*([unread] if unread else []), NEAR, PAST)
+    _load(client, cid, **split(above, near, past, below))
+    assert (len(_gone(client, cid)), _dots(client, cid)) == ((2, 1) if unread else (0, 0))

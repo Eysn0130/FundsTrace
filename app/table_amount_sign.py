@@ -1431,7 +1431,10 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None):
         if _pairable(fact):
             books[_book(fact), fact["amount"]].append(fact)
     numbers = {(fact["path"], fact["number"]) for fact in facts if fact["number"]}
-    vague = [fact for fact in facts if not (fact["time"] and fact["amount"] and fact["own"]) and fact["status"] != "other" and not _says(fact)]
+    from .table_import import _MONEY_QUESTION, _QUESTION_FIELDS
+    # The rows held for a question of their own. One whose amount is the question is kept with the status "other", as a failed one.
+    vague = [fact for fact in facts if not _pairable(fact) and not _says(fact) and (
+        fact["reason"] in _QUESTION_FIELDS or fact["status"] != "other" and not (fact["time"] and fact["amount"] and fact["own"]))]
 
     def named(fact):
         number = fact.get("original_number")
@@ -1456,12 +1459,17 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None):
     def lone(original, back):
         """Whether the balances do not run at the payment either, and of all payments of the week it alone fits the
         party, the amount and the account of the reversal. A row whose time, amount or account nobody can read may
-        fit as well."""
-        return (_same_party(original, back) and _days(original, back) <= ADJACENT_DAYS and ledgers.adrift(original) and not any(
+        fit as well; over the files of a case ``strange`` has weighed those."""
+        def may_be(fact):
+            own = fact["own"] in (None, "", back["own"])
+            amount = fact["amount"] in (None, "", back["amount"]) or _QUESTION_FIELDS.get(fact["reason"]) == _MONEY_QUESTION
+            known = 10 if fact["time"] and (back.get("midnight") or fact.get("midnight")) else 19
+            return (own and amount and _may_be_one(fact, back)
+                    and (not fact["time"] or fact["time"][:known] <= back["time"][:known] and _days(fact, back) <= ADJACENT_DAYS))
+        return (back.get("strange", True) and _same_party(original, back) and _days(original, back) <= ADJACENT_DAYS and ledgers.adrift(original) and not any(
             fact is not original and not _says(fact) and _days(fact, back) <= ADJACENT_DAYS and ledgers.moment(fact) <= ledgers.moment(back)
             and ledgers.way(fact) in (None, ledgers.way(original)) and _may_be_one(fact, back) for fact in books[_book(back), back["amount"]])
-            and not any(fact["own"] in (None, "", back["own"]) and fact["amount"] in (None, "", back["amount"]) and _may_be_one(fact, back)
-                        and (not fact["time"] or fact["time"] <= back["time"] and _days(fact, back) <= ADJACENT_DAYS) for fact in vague))
+            and not any(map(may_be, vague)))
 
     def proven(original, back):
         """Whether the balances say that the money of this row, and of no other row still free, came back. A row that
@@ -2369,7 +2377,7 @@ class _Ledgers:
         """What the balance moved by from the row above, where that is the row's own amount one way or the other."""
         balance, above = self.balance(fact), self.above(fact)
         moved = None if None in (balance, above) else balance - above
-        return moved if moved and abs(moved) == Decimal(fact["amount"]) else None
+        return moved if moved and fact["amount"] and abs(moved) == Decimal(fact["amount"]) else None
 
     def returned(self, original, back):
         """Whether the reversal leaves what stood before its original."""
