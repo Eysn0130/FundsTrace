@@ -18,6 +18,7 @@ from test_cross_source_support import register
 from test_ledger_fold_evidence import _check
 from test_ledger_identity import ACCOUNT, COUNTERS, START, THIRD, _busy, _total
 from test_ledger_identity_copies import OTHER_CARD, _verdicts
+from test_ledger_identity_readers import _canvas
 
 HEAD = ["交易时间", "本方账号", "本方户名", "对方账号", "对方户名", "借贷标志", "交易金额", "余额", "币种", "交易流水号", "摘要", "IP地址", "商户名称"]
 NUMBERS = [ACCOUNT, THIRD, OTHER_CARD, "6000100020099"]
@@ -342,6 +343,31 @@ def test_of_three_numbers_two_that_name_one_other_party_count_its_rows_once(clie
     register(client, case, _table("listed.csv", books))
     _check(client, case, 66, 180, _total(rows + [rows[place] for place in places]))
     assert not undecided_count(case)
+
+
+def test_every_record_of_a_leg_names_the_party_that_one_more_export_writes(client, make_case):
+    """Two numbers of one ledger, whose exports leave one party out; a second export of the first names it."""
+    rows = _busy(60)
+    blank = _change(_rows(rows), [7], **{"对方账号": "", "对方户名": ""})
+    exports = {"account.csv": [(ACCOUNT, blank)], "third.csv": [(THIRD, blank)], "again.csv": [(ACCOUNT, _rows(rows))]}
+    for order in (list(exports), list(exports)[::-1]):
+        case = make_case(f"SYN {order}")
+        for name in order:
+            register(client, case, _table(name, exports[name]))
+        _check(client, case, 60, 120, _total(rows))
+        ends = db.q_raw("""select payer_account,payee_account,payer_name,payee_name from effective_flows
+            where case_id=? and trade_no=?""", [case, rows[7][5]])
+        assert len(ends) == 2 and ends[0] == ends[1] and rows[7][1] in ends[0].values(), order
+
+
+@pytest.mark.parametrize("masked", [0, 1])
+def test_every_record_of_a_leg_names_the_whole_number_that_one_book_masks(client, make_case, masked):
+    rows = _busy(60)
+    hidden = [[*row[:3], row[3][:6] + "******" + row[3][-4:], *row[4:]] if at % 7 == 0 else row for at, row in enumerate(_rows(rows))]
+    case = make_case()
+    register(client, case, _table("listed.csv", [(own, hidden if turn == masked else _rows(rows)) for turn, own in enumerate(NUMBERS[:2])]))
+    canvas = _check(client, case, 60, 120, _total(rows))
+    assert set(canvas["nodes"]) - set(NUMBERS) == set(COUNTERS) and all(edge[2] for edge in canvas["edges"])
 
 
 @pytest.mark.parametrize("change", [{"交易流水号": ""}, {"余额": ""}, {"本方户名": ""}], ids=["no number", "no balance", "no holder"])

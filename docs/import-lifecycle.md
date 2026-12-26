@@ -507,6 +507,12 @@ v2、v3 会话沿用各自的表头规则。旧预览若改变写入内容须重
 
 所有当前托管新导入（包括普通表格、legacy 入口和 evidence profile）均记录独立操作关系。删除批次只撤回该次导入的有效支持，并在同一事务内重建身份、卡账与事件结果、使分析缓存失效。同一流水仍有其他有效导入的来源链接时，保留流水 ID、原字段和图上引用；最后一份支持撤回后才移除流水及图上引用。重复批次即使新增笔数为零，也可能提供有效支持。
 
+撤回一份文件后，只有它写过的余额、收付方向、流水号等都不得再作依据，结果应与只导入剩余文件时相同（`app/services/withdrawal_rejudge.py`）。在它之后导入、与它有相同本方账号或卡号，并且有行挂到写法不同的流水上，或因别的文件而待核，或另行计入而与它的某一行金额相同、日期相差不超过一天的，在同一事务内按原先后次序从留存原件重新入账：沿用用户确认过的映射、本方账号和逐行答案，不再要求确认；导入编号和材料编号不变，回执按新的结果更新，画布引用和同笔认定随原行移到新的流水 ID，同笔认定不因余额随撤回的文件变动而退回待核。这些重新入账的文件会影响更晚的文件，照同一条件继续往后查。先于它导入的，以及各行与已有流水写得完全一样的，不重新入账，流水 ID 不变。
+
+原件未留存、来自案件包、或按现行读法无法照原请求重新入账的，撤回照常完成，这份文件保持原来的核对结果，返回的 `import_again` 列出文件名，界面提示撤回后重新导入。
+
+需要重新入账的原件先在写锁之外读完，其间案件仍可写入；读完后重新核定范围，案件若已变化则按新的范围补读。撤回与重新入账在同一事务，中途退出程序时案件保持撤回前的原样。同时留在内存里的解析结果以升级重读的行数上限为限，超出的在写入时逐份读取。进行中 `GET /api/batches/{batch_id}/withdrawal` 的 `message` 给出正在处理的文件和步骤，界面照此显示。
+
 `flows.batch_id` 是现存流水的存储归属：删除原归属批次但仍有有效支持时，改归剩余有效批次中 ID 最小的一项，仅用于保持引用完整，不认定该批次最早、最可靠或改变交易事实。历史导入回执、原文件及其 SHA 保留，来源日志沿用 `removed/flow_deleted` 表示该次导入与流水的链接已撤回。案件包的操作关联与兼容规则见[案件包格式与兼容](#案件包格式与兼容)。本地旧库只从明确 evidence 关联，或同案、同来源 ID、同摘要/大小且成功回执中明确的 source_id/batch_id 迁移。已退休批次的回执只能撤去旧残留链接，不恢复流水；无法核对关联的历史来源保留原归属删除行为，不从文件名或相似字段猜补支持。普通新上传不属于这个历史缺口。
 
 解析器 `funds-trace-table-v4` 在全列去重指纹中保留交易时间的完整微秒；同一秒内其他字段相同但微秒不同的记录是不同流水。去重时从本案已存流水的真实列重建指纹，不增加 schema 或改写历史来源版本。旧解析器已经合并而未保存的交易无法由现存数据推断或自动补回，需取得原始文件并重新预览、核对后导入。
@@ -673,7 +679,7 @@ G6数据工具复用顶栏二级菜单；导入确认面板位于原生顶层，
     - A row that only the balance would join to a payment (one of the two writes no transaction number) is registered as a payment of its own. `same_side_pairs._numbers_apart` reads from the current records whether the two are one: where the balance follows the account, and both write the second or the amount did not come back within the day or the minute written, they are folded and counted once; else both count and are asked. A file imported later may show that a balance proves nothing, and withdrawing it takes that back. Nothing is moved when a file arrives or is withdrawn, so the order of the files does not matter.
     - Known limit: a single row with neither number nor balance, printed by two files of which one has no summary column, counts once and raises no question, even where no other row supports that the two files are one ledger.
     - Known limit: the word for a reversal that only one of two files writes beside one number does not make a second payment.
-    - 对方从仍有效的几份原件一起读（`app/counterparty_copies.py`）：先导入的一份没写对方，后来的副本写了的，画布、追踪、统计和导出都按写明的那份显示，并指到那份的行和格；那份撤回即恢复空白。入账记录本身不改，笔数和金额不变，补出来的对方也不作为与对方账本同一笔的证明。
+    - 对方从仍有效的几份原件一起读（`app/counterparty_copies.py`）：先导入的一份没写对方，后来的副本写了的，画布、追踪、统计和导出都按写明的那份显示，并指到那份的行和格；那份撤回即恢复空白。入账记录本身不改，笔数和金额不变，补出来的对方也不作为与对方账本同一笔的证明。认同一本账、认一行印了两遍（`app/account_identity.py`，读 `ledger_book_flows`）只看每条记录自己的各份副本写的对方（`counterparty_own_prints`），不看由另一条同笔记录补出来的，也不看因两条记录写法矛盾而留空的，所以重读多少次结论都一样。
       - 另一份已登记为自己的一笔、后来与这一笔认作同一笔的（`same_side_folds`），这几条都读几份合起来写明的同一个对方；只写付款方、收款方而没有本方账号的表，付款和收款两端各自这样读。币种读不出、由另一份写明的同一笔也一样。不再认作同一笔时，各自恢复原样。
       - 遮蔽、截短、带币种后缀或分段写的号码与全号相容时取全号。同一行写了账号和卡号的，是这一端的同一个对方。
       - 本方一侧已证明是同一笔、几份写了不同全号而户名是同一个完整户名的，对方是同一收款人，只对这一笔成立，不把两个号码连成一个账户。画哪个号码与导入次序无关：先取本案已有账本的号码，再取账号而不是卡号，最后按固定次序。没画出的号码写在来源说明里，按它也能搜到。

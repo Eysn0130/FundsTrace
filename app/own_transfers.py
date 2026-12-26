@@ -65,6 +65,7 @@ _INPUTS = (("bindings", "card_account_bindings", "card,account"),
            ("folds", "same_side_folds", "flow_id,kept_id"),
            ("links", "flow_sources", "source_id,source_row,flow_id"),
            ("mains", "effective_main_accounts", "account,name"),
+           ("parties", "counterparty_copies", "flow_id,side,name,held"),
            ("records", "import_records", "source_id,record_no,member_path,disposition"),
            ("sources", "import_sources", "source_id,parser_version"))
 _OUTPUTS = (("own", "own_transfers", "flow_id,direction,own"),)
@@ -182,7 +183,7 @@ def _find(connection, case_id=None):
             ), settled as (
                 select m.case_id,m.flow_id,m.account,case coalesce(j.ways,0) when 0 then m.direction when 1 then j.direction end direction
                 from stated m left join judged j on j.case_id=m.case_id and j.flow_id=m.flow_id
-            )
+            ) select * exclude(names),unnest(names) other_name from (
                 select m.case_id,m.flow_id,m.account,coalesce(m.direction,'unknown') direction,f.summary,f.channel,
                     -- An equal move of the account the other way at that moment of the day, whose cell bears the same name,
                     -- and no third under its own number then, of this account or another. The name its own row was booked
@@ -190,12 +191,17 @@ def _find(connection, case_id=None):
                     count(distinct coalesce(j.kept_id,m.flow_id)) over twin=2 and count(distinct m.direction) over twin=2
                         and count(distinct m.account) over twin=1 and count(distinct {far}) over twin=1
                         and f.trade_time::time<>time '00:00:00' twinned,
-                    case when n.side is not null then trim(n.name) else {far} end other_name
+                    -- Prints that disagree: one that states the move inside is enough, unless another writes a
+                    -- number that is not the own one.
+                    case when n.held is not null then list_distinct(list_transform(from_json(n.held,'[["VARCHAR"]]'),lambda x: trim(x[2])))
+                        when n.side is not null then [trim(n.name)] else [{far}] end "names",
+                    coalesce(len(list_filter(from_json(n.held,'[["VARCHAR"]]'),lambda x: x[1]<>''
+                        and regexp_replace(x[1],'[\\s-]','','g')<>f.self_account))>0,false) parties_open
                 from flows f join settled m on m.case_id=f.case_id and m.flow_id=f.id
                 left join same_side_folds j on j.case_id=m.case_id and j.flow_id=m.flow_id
                 left join counterparty_copies n on n.case_id=m.case_id and n.flow_id=m.flow_id
                     and n.side=case m.direction when 'out' then 'payee' when 'in' then 'payer' end
-                window twin as (partition by m.case_id,f.amount,f.currency,f.trade_time)""")
+                window twin as (partition by m.case_id,f.amount,f.currency,f.trade_time))""")
         # The names the case's records give each of these accounts: that there are any, and those a record above bears.
         connection.execute(f"""create or replace temp table _own_holders as
             select distinct n.case_id,n.said.account account,m.other_name as name from (
@@ -229,7 +235,7 @@ def _find(connection, case_id=None):
                     else count(distinct name) end=1
             ), named as (
                 -- Another party's name, or cash, a fee or interest, keeps the reading it has without a number.
-                select m.* exclude(held,twinned),m.direction='unknown' or {counterparty.sql_terminal_kind('m.summary', 'm.channel')}='other' and (
+                select m.* exclude(held,twinned,parties_open),m.direction='unknown' or {counterparty.sql_terminal_kind('m.summary', 'm.channel')}='other' and not m.parties_open and (
                     not {counterparty.sql_given('m.other_name', name=True)} or m.held
                     -- One out and one in at once under the account's own number, where nobody is known as its holder.
                     or m.held is null and m.twinned
@@ -240,7 +246,7 @@ def _find(connection, case_id=None):
                     left join (select distinct case_id,account from holders) k on k.case_id=m.case_id and k.account=m.account
                     left join holders h on h.case_id=m.case_id and h.account=m.account and h.name=m.other_name
                 ) m
-            ) select case_id,flow_id,direction,coalesce(own,false) from named""", scope * 2)
+            ) select case_id,flow_id,direction,bool_or(coalesce(own,false)) from named group by all""", scope * 2)
         for name in ("_own_settled", "_own_holders"):
             connection.execute("drop table " + name)
     changed = connection.execute(f"""select 1 from (from _own_before except from own_transfers{of_case})
