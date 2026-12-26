@@ -13,6 +13,7 @@ import {below, listOutputs} from './outputs.mjs';
 import {pathObjection} from './office-paths.mjs';
 import {CannotTurn, FORMATS, OfficeFileError, auditOfficeFile, createOfficeFile, editOfficeFile, holdsAmounts} from './office-files.mjs';
 import {conditionsOf} from './office-books.mjs';
+import {kindNamed, nameAsked, plainName, severalAsked} from './office-asked.mjs';
 import {asksForFile, caseRows, officeTools, OFFICE, ordersFile, ordersOffice, turnFiles} from './office-case.mjs';
 
 export const inject = ['tools', 'llm', 'agents'];
@@ -24,7 +25,7 @@ const table = {type:'object', additionalProperties:false, required:['columns','r
   total:{type:'array', items:{type:'string'}, description:'要合计的列名，合计行由程序算好写入。'}}};
 const sections = {type:'array', items:{type:'object', additionalProperties:false, properties:{
   heading:{type:'string'}, text:{type:'string', description:'正文，换行分段。'}, table,
-  case_flows:{type:'object', description:'放本案流水时用。写和 case_db_summary 相同的条件，如 {"party":"张三"}，全案写 {}。金额、明细和合计由程序从数据库取，不要抄写。show 可选 both、sums、rows。'}}},
+  case_flows:{type:'object', description:'放本案流水时用。写和 case_db_summary 相同的条件，如 {"party":"张三"}，全案写 {}。金额、明细和合计由程序从数据库取，不要抄写，也不要另写只有列名的 table。show 可选 both、sums、rows，columns 写要哪几列。'}}},
   description:'依次的内容。Excel 每个 table 一张工作表，PowerPoint 每节一页，heading 写这一页的内容，不写“第一页”。'};
 const definitions = {
   [MAKE]:{description:'新建 Word、Excel、PowerPoint 或 PDF 文件，一次给全内容。程序排版、算合计、重新打开核对并存入本案文件夹。',
@@ -63,6 +64,18 @@ const TICK = 50;
 const digest = data => createHash('sha256').update(data).digest('hex');
 const textOf = content => (Array.isArray(content) ? content : []).filter(block => block.type === 'text').map(block => block.text).join('\n');
 const own = new Set([MAKE, EDIT, 'write', 'edit', 'apply_patch', 'str_replace_editor', 'present']);
+
+const cell = text => String(text ?? '').replace(/[\r\n]+/g, ' ').replace(/([\\|*_`\[\]<>])/g, '\\$1');
+/** What a file holds, in the words and tables that were found in it when it was opened again after it was written. */
+function contents(name, size, {tables, said}) {
+  const parts = [`文件已存好：${name}（${size < 1024 ? size + ' 字节' : Math.round(size / 1024) + ' KB'}）。下面是从文件里读回的内容。`];
+  for (const {name:title, columns, rows, total} of tables) {
+    const body = total ? rows.slice(0, -1) : rows, shown = body.slice(0, 20), line = row => `| ${row.map(cell).join(' | ')} |`;
+    parts.push([`**${cell(title || '表格')}**，${body.length} 行${total ? '，最后一行是合计' : ''}`, '', line(columns), line(columns.map(() => '---')).replaceAll('\\', ''), ...shown.map(line), ...(total ? [line(rows.at(-1))] : [])].join('\n')
+      + (body.length > shown.length ? `\n\n只显示前 ${shown.length} 行，其余在文件里。` : ''));
+  }
+  return [...parts, ...said.flatMap(one => one.split('\n')).filter(Boolean).map(cell)].join('\n\n');
+}
 
 /** The person's words, the conditions this question has read the books by, the last first, and what the model was given to read, with the books apart. Null for `given`: pictures too. */
 export function wordsOf(messages) {
@@ -105,7 +118,7 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
   const made = new WeakMap(), saved = new WeakMap(), before = new WeakMap(), doubtful = new Map(), scripts = new Map();
   // Session -> when its turn began, the Office files that came of it, each with its content before and now, and the
   // names of those that were to be turned into another.
-  const turns = new Map(), turn = id => { if (!turns.has(id)) turns.set(id, {since:Date.now() - TICK, files:false, made:new Map(), turned:new Set(), other:new Set(), removed:false}); return turns.get(id); };
+  const turns = new Map(), turn = id => { if (!turns.has(id)) turns.set(id, {since:Date.now() - TICK, files:false, made:new Map(), again:new Set(), turned:new Set(), other:new Set(), removed:false}); return turns.get(id); };
   ctx.effect?.(() => () => turnFiles.clear());
 
   // The knowledge base's reader, reached over Main.
@@ -156,7 +169,8 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
       return JSON.parse(result.content[0].text);
     });
     try {
-      const result = await work(args, {root, ...words(agent), carry, own:made.get(agent.session), words:one => wordsIn(one, exec.signal), ...engine(exec)});
+      if (work === createOfficeFile) args = await oneFile(args, agent);
+      const result = await work(args, {root, ...words(agent), carry, once:what => { const {again} = turn(agent.session.id), key = '\0' + what; return !again.has(key) && !!again.add(key); }, own:made.get(agent.session), words:one => wordsIn(one, exec.signal), ...engine(exec)});
       if (!result.file) return {content:[{type:'text', text:result.text}]};
       const now = turn(agent.session.id), hash = digest(await readFile(result.file)), fresh = work === createOfficeFile;
       if (!fresh && /\.pdf$/i.test(result.file)) now.turned.add(stem(result.file));
@@ -165,7 +179,7 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
       if (!loose && (fresh ? result.carried : result.amounts)) checked.add(hash);
       if (!PASSING.test(stem(result.file)) || MARKED.test(words(agent).said)) saved.set(exec, result.file);
       now.files = true;
-      now.made.set(result.file, {hash, loose, fresh});
+      now.made.set(result.file, {hash, loose, fresh, renamed:!!result.renamed, holds:!loose && result.carried ? result.holds : null});
       if (result.id) doubtful.delete(result.id);
       return {content:[{type:'text', text:result.text}]};
     } catch (error) {
@@ -173,6 +187,26 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
       if (error instanceof CannotTurn) turn(agent.session.id).cannot = true;
       return {isError:true, content:[{type:'text', text:(work === readOfficeFile ? '没有读到。' : '文件没有保存。') + error.message}]};
     }
+  }
+  // One request leaves one file, under the name it gives: what is made again takes the place of what this turn has made.
+  // Without a name in the request nothing is replaced on a guess: another file is asked about once.
+  async function oneFile(args, agent) {
+    const {last} = words(agent), ending = name => path.extname(name).toLowerCase(), name = path.basename(String(args?.file ?? '').trim()), kind = ending(name);
+    if (!name || severalAsked(last)) return args;
+    const now = turn(agent.session.id), named = nameAsked(last), asked = named && ending(named) === kind ? named : null, before = [];
+    for (const [file, one] of now.made) if (one.fresh && (await stat(file).catch(() => null))?.size) before.push([file, one]);
+    const alike = before.filter(([file]) => ending(file) === kind);
+    for (const [file, {renamed}] of alike) {
+      if (path.basename(file).toLowerCase() === name.toLowerCase()) return args;
+      // Saved under the next number, it is still the file that was asked for.
+      if ((asked || renamed) && plainName(file) === plainName(name)) return {...args, file:path.relative(root, file).startsWith('..') ? file : path.relative(root, file)};
+    }
+    if (before.length && (alike.length || !kindNamed(last, kind)) && (alike.length && asked || !now.again.has(name))) {
+      now.again.add(name);
+      throw new OfficeFileError(`用户只要一个文件，已经存好 ${path.basename((alike[0] ?? before[0])[0])}。内容要改就用这个文件名重做一次，会直接替换。没有要改的就直接结束，不要再做别的文件。${alike.length && asked ? '' : '用户确实要几个文件，才照原样再做一次。'}`);
+    }
+    if (asked && !alike.length && asked.toLowerCase() !== name.toLowerCase()) return {...args, file:args.file.slice(0, args.file.lastIndexOf(name)) + asked};
+    return args;
   }
   for (const [name, work] of [[MAKE, createOfficeFile], [EDIT, editOfficeFile], [READ, readOfficeFile]])
     ctx.tools.register(createMcpToolDefinition(ctx, {name, rawName:name, ...definitions[name], call:(args, exec) => call(work, args, exec)}));
@@ -283,6 +317,20 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
         if (!files.length && !(agent && ordersFile(words(agent).last) && nothing(agent, turn(id)))) return '';
         turn(id).told = true;
         return files.length ? files.map(({name, size}) => `文件已存好：${name}（${size < 1024 ? size + ' 字节' : Math.round(size / 1024) + ' KB'}）。`).join('\n') : nothing(agent, turn(id));
+      },
+      // Where all that came of the turn are files the program filled from the books, their contents are the answer. What
+      // the model or an earlier result says beside them could be told of something the file does not hold.
+      holds:async () => {
+        const now = turn(id), files = await present(id), agent = agentOf(id);
+        if (!files.length || !agent || now.other.size || now.open || now.removed || !ordersFile(words(agent).last)) return '';
+        const said = [];
+        for (const {name, size} of files) {
+          const file = [...now.made.keys()].find(one => (below(root, one) ? path.relative(root, one).split(path.sep).join('/') : path.basename(one)) === name), one = now.made.get(file);
+          if (!one?.holds || digest(await readFile(file).catch(() => '')) !== one.hash) return '';
+          said.push(contents(name, size, one.holds));
+        }
+        now.told = true;
+        return said.join('\n\n');
       },
       // The model goes on: these were not the last words.
       goesOn:() => { turn(id).goesOn = true; },
