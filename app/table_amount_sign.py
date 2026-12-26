@@ -3898,8 +3898,8 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
     cell says they failed, as they would read had they happened. strict: a row of a registered 32-column
     archive member whose strict reversal pairing reads its held rows first;
     their decisions are returned apart ("fallback") for the rows that
-    pairing leaves unpaired. no_payment: {(path, row): the numbers it
-    names} of the bank's answers to a query that gave no rows. flagged_negative, wording, kind_wording,
+    pairing leaves unpaired. no_payment: {(path, row): "nothing" or
+    "failed"} of the bank's answers to a query (feedback_limits.answer). flagged_negative, wording, kind_wording,
     balance_kind, table: what flagged_books reads a written flag by.
     """
     from . import table_restorations

@@ -17763,14 +17763,14 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         *(next(filter(None, (_text(_value(row, item)) for item in items)), "") for items in (accounts, cards))):
                     details[feedback_limits.DETAIL_FIELD] = limit
                 elif reason == "feedback_only":
-                    # Only a line that writes nothing but the answer, and at most whose it is, is no payment for certain.
+                    # A line that writes nothing but the answer, and at most whose it is.
                     named = {item["index"] for field in ("self_account", "self_card", "self_name", "feedback_reason")
                              for item in candidates.get(field, ()) if "index" in item}
-                    told = [_text(_value(row, item)) for item in candidates["feedback_reason"]]
-                    if (all(at in named or not _text(cell).strip() for at, cell in enumerate(row))
-                            and all(feedback_limits.no_rows(text) for text in told if text.strip())):
-                        no_payment[sheet["path"], index] = frozenset(
-                            number for at in named if at < len(row) for number in re.findall(r"[0-9A-Za-z]{8,}", _text(row[at])))
+                    told = {feedback_limits.answer(text) for item in candidates["feedback_reason"]
+                            if (text := _text(_value(row, item))).strip()}
+                    if len(told) == 1 and None not in told and all(
+                            at in named or not _text(cell).strip() for at, cell in enumerate(row)):
+                        no_payment[sheet["path"], index] = told.pop()
             if result is not None and _ranked(candidates):
                 # The row's own account and every card it writes, for the balance alert (H2, H-4).
                 accounts, cards = _identity_columns(candidates, "self_account")
