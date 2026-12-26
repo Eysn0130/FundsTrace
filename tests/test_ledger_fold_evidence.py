@@ -53,7 +53,12 @@ def test_a_later_export_cannot_bridge_payments_judged_apart(client, database, ma
         assert db.q_raw("select verdict,scope from same_side_decisions where case_id=?", [cid]) == [
             {"verdict": "separate", "scope": scope}]
         assert not db.q_raw("select id from effective_flows where case_id=? and raw_payee_account<>payee_account", [cid])
-        assert same_side_pairs.undecided_count(int(cid)) == 0
+        # The answer stands. The third payment's other number beside the same balance is a question of its own (row 1).
+        judged = {frozenset((row["left_id"], row["right_id"])): row["judged"] for row in db.q_raw(
+            "select left_id,right_id,judged from same_side_group_pairs where case_id=?", [cid])}
+        assert judged.pop(frozenset(map(int, group["member_ids"]))) == "separate"
+        assert list(judged.values()) == ([None, None] if scope == "pair" else [])
+        assert same_side_pairs.undecided_count(int(cid)) == (1 if scope == "pair" else 0)
     assert withdraw(client, cid, third) == 200
     assert _check(client, cid, 3, 3, "1200.00") == before
 
