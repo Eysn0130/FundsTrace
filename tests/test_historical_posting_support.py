@@ -106,21 +106,21 @@ def test_current_support_outlives_the_old_registration_without_adding_a_payment(
     assert _facts(client, restored) == []
     _withdraw(client, cid, original)
     cold_reopen(database)
-    assert _facts(client, cid) == before
+    # Booked as if the old registration had never been imported: with both names, as the file that is left writes them
+    # (withdrawal_rejudge). The payment and its amount are the same.
+    written = [(ROW[0], "10.01", ROW[5], ROW[6])]
+    assert _facts(client, cid) == written
     _, restored = export_import(client, cid)
-    assert _facts(client, restored) == before
+    assert _facts(client, restored) == written
     for case in (cid, restored):
         expanded = _preview(client, case, _book(version, expanded=True), carrier)
         receipt = _commit(client, case, expanded)["result"]
         # A name only one of the two readings holds tells no payments apart (posting-identity-v14).
         assert (receipt["ok"], receipt["rows_dup"], receipt["table_summary"]["unresolved"]) == (1, 1, 0)
-        # It writes the other party of the payment it states too, which the old reading left out (counterparty_copies);
-        # the name of the own side is no other party.
-        named = [(*before[0][:3], ROW[6])]
-        assert _facts(client, case) == [*named, ("2041-02-01 08:00:10", "10.01", ROW[5], ROW[6])]
+        assert _facts(client, case) == [*written, ("2041-02-01 08:00:10", "10.01", ROW[5], ROW[6])]
     # The larger export states the payment too, and keeps it.
     _withdraw(client, cid, second)
-    assert _facts(client, cid) == [*named, ("2041-02-01 08:00:10", "10.01", ROW[5], ROW[6])]
+    assert _facts(client, cid) == [*written, ("2041-02-01 08:00:10", "10.01", ROW[5], ROW[6])]
 
 
 def test_imported_package_and_missing_original_do_not_authorize_history_links(client, make_case, monkeypatch):
