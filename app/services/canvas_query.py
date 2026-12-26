@@ -9,10 +9,13 @@ from time import monotonic, time
 from fastapi import HTTPException
 
 from .. import analysis_snapshot, db
-from . import canvas_ahead, canvas_answer, canvas_flows, case_database, case_database_review
+from . import canvas_ahead, canvas_answer, canvas_claims, canvas_flows, case_database, case_database_review
 from .decisions import evidence
 from .decisions.investigate import ReviewToolFailure
 from .inference_slot import Scope
+
+
+EXPORT_BYTES = 160_000  # Of one reply, well within what Main takes.
 
 
 class _Task:
@@ -25,6 +28,7 @@ class _Task:
         self.described = self.retried = False
         self.looked = False
         self.more = 2  # Looks left to the model for a number that is nowhere to be found.
+        self.carried = []  # The parts of a file's records the host has still to fetch.
         self.rounds = {}  # How often each tool was asked for what it had given.
         self.canvas = canvas
         self.expiry = monotonic() + 1800
@@ -32,11 +36,17 @@ class _Task:
         self.ticket = None
         self.ticket_until = 0
         self.serial = Lock()  # A registration owns mutable schema and drill state.
-        with db.read_lock():
-            if (not self.same_case()
-                    or canvas and not db.q_raw("select 1 from canvases where case_id=? and id=?", [cid, canvas])):
-                raise HTTPException(409)
-            revision = analysis_snapshot.revision(cid, owner["revision"])
+        try:
+            with case_database.committed(cid):
+                if (not self.same_case()
+                        or canvas and not db.q_raw("select 1 from canvases where case_id=? and id=?", [cid, canvas])):
+                    raise HTTPException(409)
+                revision = analysis_snapshot.revision(cid, owner["revision"])
+                case_database.give_way(cid)
+        except case_database.SnapshotError:
+            raise HTTPException(503) from None  # Main asks again, and then says so.
+        except HTTPException:
+            raise HTTPException(409) from None
         self.revision = revision
         scope = dict(case_id=cid, canvas_id=canvas, session_id=owner["sessionId"],
                      generation=owner["generation"], analysis_revision=revision)
@@ -45,7 +55,8 @@ class _Task:
             scope, lambda: self.active() and self.same_case(), self.facts, self.sources.add)}
 
     def same_case(self):
-        rows = db.q("select created_at from cases where id=?", [self.case_id])
+        with case_database.committed(self.case_id):
+            rows = db.q("select created_at from cases where id=?", [self.case_id])
         return bool(rows) and self.case_key == f"{self.case_id}-{rows[0]['created_at']}"
 
     def active(self):
@@ -62,8 +73,10 @@ class _Task:
         if not self.active():
             raise HTTPException(409)
         for source in self.sources:
-            imports._source(imports._source_session(self.case_id, source))
-        with db.read_lock():
+            with case_database.committed(self.case_id):
+                session = imports._source_session(self.case_id, source)
+            imports._source(session)
+        with case_database.committed(self.case_id):
             analysis_snapshot.revision(self.case_id, self.revision)
             if (not self.active() or not self.same_case() or self.canvas and not db.q_raw(
                     "select 1 from canvases where case_id=? and id=?", [self.case_id, self.canvas])):
@@ -76,27 +89,34 @@ class _Task:
                 raise HTTPException(409)
             if (not isinstance(params, dict) or set(params) - {"question"} != {"name", "arguments"}
                     or type(params.get("question", "")) is not str
-                    or not isinstance(params["name"], str) or params["name"] not in (*self.tools, canvas_answer.ANSWER_TOOL)
+                    or not isinstance(params["name"], str) or params["name"] not in (*self.tools, canvas_answer.ANSWER_TOOL, case_database_review.EXPORT_TOOL)
                     or not isinstance(params["arguments"], dict)):
                 raise HTTPException(400)
-            self.facts.question = params.get("question", self.facts.question)[:2000]
+            if "question" in params:
+                self.facts.ask(params["question"][:2000])
+            if params["name"] == case_database_review.EXPORT_TOOL:
+                return {"content": [{"type": "text", "text": json.dumps(self._export(params["arguments"]), ensure_ascii=False)}]}
+            if params["name"] == canvas_answer.ANSWER_TOOL and params["arguments"] == {"text": "", "first": True}:
+                # Before the model is asked at all: what the program can tell without it.
+                text = canvas_claims.nothing_there(self.case_id, self.facts.worded)
+                return {"content": [{"type": "text", "text": text}], "library": not text and canvas_claims.in_library(self.case_id, self.facts, params.get("question", ""))}
             first = "" if params["arguments"].get("late") is True else self._ahead()
             if params["name"] == canvas_answer.ANSWER_TOOL:
                 # Never offered to the model: the host hands in the answer before it is shown.
                 said = params["arguments"].get("text")
-                late, other = (params["arguments"].get(name, False) for name in ("late", "other"))
-                if (set(params["arguments"]) - {"late", "other"} != {"text"} or type(said) is not str
-                        or type(late) is not bool or type(other) is not bool):
+                late, other, file = (params["arguments"].get(name, False) for name in ("late", "other", "file"))
+                if (set(params["arguments"]) - {"late", "other", "file"} != {"text"} or type(said) is not str
+                        or type(late) is not bool or type(other) is not bool or type(file) is not bool):
                     raise HTTPException(400)
+                if file:
+                    # What the program filled into a file and read back from it answers a request for nothing but the file.
+                    self._still_current()
+                    return {"content": [{"type": "text", "text": said}]}
                 if late and not (self.facts.blocks or self.facts.unfinished or self.facts.unread):
                     return {"content": [{"type": "text", "text": ""}]}
                 if self.facts.used or self.facts.earlier:
                     # The model may write for minutes. What it read is shown only while the books are still the same.
-                    try:
-                        self._current()
-                    except Exception:
-                        self.closed.set()
-                        raise HTTPException(409) from None
+                    self._still_current()
                 if not late and not other:
                     self._pair()
                 if not late and not other and not self.retried and (again := canvas_answer.again(self.facts, said, self.described)):
@@ -117,14 +137,71 @@ class _Task:
             self.described = self.described or params["name"] == "case_db_schema"
             return {"content": [{"type": "text", "text": first + self._run(params["name"], params["arguments"])}]}
 
+    def _export(self, arguments):
+        """Records and sums for a file, part by part: {"conditions": …} reads them, {"next": true} goes on. "each" with
+        the conditions: one of the two directions told apart in `split`. {"against": [amounts]}: those of the wrong way."""
+        if arguments == {"next": True} and self.carried:
+            self._still_current()
+            return self.carried.pop(0)
+        against = arguments.get("against")
+        if set(arguments) == {"against"}:
+            if not isinstance(against, list) or len(against) > 1000 or not all(
+                    isinstance(one, str) and re.fullmatch(r"\d{1,15}(?:\.\d{1,4})?", one) for one in against):
+                raise HTTPException(400)
+        elif set(arguments) - {"each"} != {"conditions"} or not isinstance(arguments["conditions"], dict) or arguments.get("each", True) is not True \
+                or {"each", "against"} & arguments["conditions"].keys():
+            raise HTTPException(400)
+        self.carried = []
+        self.facts.right, self.facts.split, self.facts.none = None, [], False
+        try:
+            found, refused = self.facts.carry({"against": against} if against is not None else {**arguments["conditions"], **({"each": True} if "each" in arguments else {})})
+        except ReviewToolFailure:
+            self.closed.set()
+            raise HTTPException(409) from None
+        if not found:
+            return {"refused": refused or "没有读到流水。", **({"empty": True} if self.facts.none else {}), **({"right": self.facts.right} if self.facts.right else {}),
+                    **({"split": self.facts.split} if self.facts.split else {})}
+        if "against" in found:
+            return found
+        # A payment both ledgers state is one row, with where it stands in each.
+        places = canvas_flows.located(self.case_id, [(one["source_id"], one["record_no"]) for row in found["rows"] for one in row[10]])
+        rows = []
+        for flow, when, payer, payer_account, payee, payee_account, currency, amount, summary, trade, stands, conflicted, pending in found["rows"]:
+            stamp = "" if when is None else str(when.date() if flow in found["midnight"] else when.replace(microsecond=0))
+            rows.append([stamp, payer or "方向未定", payer_account or "", payee or "方向未定", payee_account or "", currency or "未写",
+                         None if amount is None else format(amount, "f"), summary or "", trade or "",
+                         "；".join(places.get((one["source_id"], one["record_no"])) or f"{one['sheet'] or ''} 第 {one['src_row']} 行" for one in stands),
+                         "、".join(word for word, on in (("冲突", conflicted), ("待核", pending)) if on)])
+        parts, size = [[]], 0
+        for row in rows:
+            length = len(json.dumps(row).encode())  # As sent at the worst, every letter escaped.
+            if size + length > EXPORT_BYTES and parts[-1]:
+                parts.append([])
+                size = 0
+            parts[-1].append(row)
+            size += length
+        self._still_current()
+        self.carried = [{"rows": part, "more": at < len(parts) - 1} for at, part in enumerate(parts)]
+        return {**{key: found[key] for key in ("title", "head", "sums", "notes")}, "count": len(rows), **self.carried.pop(0)}
+
+    def _still_current(self):
+        try:
+            self._current()
+        except Exception:
+            self.closed.set()
+            raise HTTPException(409) from None
+
     def _ahead(self):
         """A question that speaks of the case's papers has them and the books read once by the program."""
         if self.looked or not self.facts.question:
             return ""
         self.looked = True
         try:
-            late = canvas_ahead.read(self.case_id, self.facts, self._run,
-                                     lambda: case_database_review.sides(self.case_id, self.revision, self.facts))
+            sides = lambda: case_database_review.sides(self.case_id, self.revision, self.facts)  # noqa: E731
+            late = canvas_ahead.read(self.case_id, self.facts, self._run, sides)
+            if not late:
+                canvas_ahead.settle(self.case_id, self.facts, self._run, sides, lambda *asked: case_database_review.stands(
+                    self.case_id, self.revision, self.facts, *asked))
         except evidence.Unavailable:
             self.closed.set()
             raise HTTPException(409) from None

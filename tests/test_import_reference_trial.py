@@ -19,14 +19,9 @@ from test_uniform35_reference import row, workbook
 
 @pytest.fixture
 def trial_first_reading(monkeypatch):
-    """Read the whole route as before the user's ruling of 2026-12-24 (F84, F85).
-
-    Known defect, reported to the import line: a trial upload still reads its first
-    preview that way while its session records the current reading, so the commit
-    reads other rows than the preview showed. test_trial_preview_and_commit_agree
-    holds the defect; these tests keep the route's safeguards until it is fixed.
-    """
+    """Read the whole route as before the user's ruling of 2026-12-24 (F84, F85), for the safeguards of its sessions."""
     monkeypatch.setattr(table_structure_reading, "fixes_headings", lambda version: False)
+    monkeypatch.setattr(table_structure_reading, "cut_tails_and_twin_headings", lambda: False)  # F86, read since v15
 
 
 _HEADER = "交易时间,本方账号,对方账号,交易金额,收付标志,交易币种,凭证号,交易流水号,隐私表头SYN-SENSITIVE"
@@ -41,7 +36,10 @@ _WRONG = {"choice": "SEPARATE", "transaction": "C7", "voucher": "C8"}
 
 def original(client, cid, raw=_PAYLOAD, name="synthetic.csv", *, earlier=False):
     """Preview an original; ``earlier``: as a session prepared before F84 and F85 (structure reading v11)."""
-    value = preview(client, cid, raw, name)
+    with pytest.MonkeyPatch.context() as before:
+        if earlier:
+            before.setattr(table_structure_reading, "fixes_headings", lambda version: False)
+        value = preview(client, cid, raw, name)
     if earlier:
         [session] = imports.db.q_raw("select request_json from import_sessions where import_id=?", [value["import_id"]])
         request = json.loads(session["request_json"])
@@ -62,7 +60,7 @@ def trial(client, route, body):
 def test_registered_workbook_corrects_voucher_fallback_without_new_financial_rows(
         client, database, make_case, monkeypatch):
     headings = table_source_roles._TRANSACTION_EXPLICIT
-    entries = [row(), row(**{"交易流水号": "", "凭证号": "SYN-ONLY-VOUCHER", "交易时间": "2041-01-02 01:02:03"})]
+    entries = [row(), row(**{"交易流水号": "", "凭证号": "SYN-ONLY-VOUCHER1", "交易时间": "2041-01-02 01:02:03"})]
     book = load_workbook(io.BytesIO(payload(entries, headings, "xlsx")))
     for number in (2, 3):
         book.active.cell(number, len(headings) + 3).number_format = "@"
@@ -75,7 +73,7 @@ def test_registered_workbook_corrects_voucher_fallback_without_new_financial_row
     old = preview(client, case, raw, "synthetic.xlsx")
     assert old["automatic"] and old["stats"]["ok"] == 2
     assert not old["reference_policy_basis"]
-    assert {flow["trade_no"] for flow in old["preview"]} == {"SYN-PRIMARY", "SYN-ONLY-VOUCHER"}
+    assert {flow["trade_no"] for flow in old["preview"]} == {"SYN-PRIMARY1", "SYN-ONLY-VOUCHER1"}
 
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,))
     monkeypatch.setattr(model, "_LoopbackProvider", lambda *_: pytest.fail("A literal source rule needs no model"))
@@ -83,7 +81,7 @@ def test_registered_workbook_corrects_voucher_fallback_without_new_financial_row
     base, job, fixed, body = original(client, case, raw, "synthetic.xlsx")
     assert fixed["reference_policy_basis"] == "rule_verified_source_columns"
     assert not fixed["automatic"] and fixed["stats"]["ok"] == 2
-    assert {flow["trade_no"] for flow in fixed["preview"]} == {"SYN-PRIMARY", ""}
+    assert {flow["trade_no"] for flow in fixed["preview"]} == {"SYN-PRIMARY1", ""}
     assert client.post(job + "/commit", json={
         "mode": fixed["mode"], "mapping": fixed["mapping"], "ready_revision": body["revision"],
     }).raise_for_status().json()["started"]
@@ -93,12 +91,12 @@ def test_registered_workbook_corrects_voucher_fallback_without_new_financial_row
         database._con.close()
         database._con = None
     flows = client.get(base + "/flows").raise_for_status().json()
-    assert {flow["trade_no"] for flow in flows["items"]} == {"SYN-PRIMARY", ""}
+    assert {flow["trade_no"] for flow in flows["items"]} == {"SYN-PRIMARY1", ""}
     assert flows["funds"]["confirmed_event_count"] == 0
     [journal] = client.get(job + "/records", params={"source_row": 3}).raise_for_status().json()["items"]
     assert journal["details"]["trade_no_basis"] == "none"
     references = {ref["role"]: ref["raw"] for ref in json.loads(journal["details"]["source_field_evidence"])}
-    assert references["source_transaction_id"] == "" and references["independent_voucher_reference"] == "SYN-ONLY-VOUCHER"
+    assert references["source_transaction_id"] == "" and references["independent_voucher_reference"] == "SYN-ONLY-VOUCHER1"
     src = base + "/sources/" + fixed["import_id"]
     assert client.delete(src + "/operation", params={"expected_batch_id": receipt["batch_id"]}).status_code == 200
     assert client.get(base + "/flows").raise_for_status().json()["total"] == 0
@@ -110,8 +108,8 @@ def test_distinct_vouchers_stay_separate_when_verified_primary_is_blank(
         client, database, make_case, monkeypatch, long_voucher):
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
     cid = make_case("Scoped voucher occurrences")
-    left = row(**{"交易流水号": "", "凭证号": "SYN-A-VOUCHER" + ("A" * 2200 if long_voucher else "")})
-    right = {**left, "凭证号": "SYN-B-VOUCHER"}
+    left = row(**{"交易流水号": "", "凭证号": "SYN-A-VOUCHER1" + ("A" * 2200 if long_voucher else "")})
+    right = {**left, "凭证号": "SYN-B-VOUCHER1"}
     raw = payload([left, right, left], table_source_roles._TRANSACTION_EXPLICIT, "xlsx")
 
     def confirm():
@@ -864,7 +862,7 @@ def test_verified_original_tab_keeps_physical_tail_and_identifiers(client, datab
     ("missing_middle", 400),
     ("unclassified_tail", 200),
 ])
-def test_reference_tail_does_not_promote_unsafe_shapes(client, make_case, monkeypatch, variant, expected_status):
+def test_reference_tail_does_not_promote_unsafe_shapes(client, make_case, monkeypatch, variant, expected_status, trial_first_reading):
     from app import table_import
 
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
@@ -877,6 +875,30 @@ def test_reference_tail_does_not_promote_unsafe_shapes(client, make_case, monkey
         assert response.json()["table_summary"]["profile"] == table_import.CSV_TAIL_SOURCE_PROFILE
         assert response.json()["stats"]["accepted"] == 0
     assert client.get(base + "/flows").raise_for_status().json()["total"] == 0
+
+
+@pytest.mark.parametrize("variant,counted,held", [
+    (None, [2, 3, 4], {}), ("lost_primary", [2, 3, 4], {}), ("unclassified_tail", [2, 3, 4], {}),
+    ("nonempty_tail", [2, 3], {4: "row_width"}), ("missing_middle", [3, 4], {2: "row_width"}),
+    ("invalid_currency", [2, 3], {4: "row_width"})])
+def test_today_only_a_row_cut_in_doubt_waits(client, make_case, monkeypatch, variant, counted, held):
+    """F86: a last record short of blank tail cells counts as it stands; a cut elsewhere, one that may have lost a
+    text, or one whose currency cannot be read as well holds its own row and no other."""
+    monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
+    cid = make_case(f"SYN tail {variant}")
+    raw, rows = tab_with_optional_reference_tail(variant)
+    ready = preview(client, cid, raw)
+    assert ready["table_summary"]["reason_counts"] == {
+        "transaction_valid": len(counted), **({"row_width": len(held)} if held else {})}
+    base = f"/api/v1/cases/{cid}"
+    route = f"{base}/imports/{ready['import_id']}"
+    assert client.post(route + "/commit", json={"mode": ready["mode"], "mapping": ready["mapping"]}).status_code == 200
+    assert poll(client, cid, ready["import_id"])["result"]["ok"] == len(counted)
+    records = client.get(route + "/records").raise_for_status().json()["items"]
+    assert {row["source_row"]: row["reason_code"] for row in records if row["flow_id"] is None} == held
+    flows = client.get(base + "/flows").raise_for_status().json()["items"]
+    assert sorted((flow["amount"], flow["currency"], flow["payer_account"], flow["payee_account"]) for flow in flows) == sorted(
+        (row[3], "CNY", *((row[2], row[1]) if row[4] == "入" else (row[1], row[2]))) for row in (rows[n - 1] for n in counted))
 
 
 def test_reference_tail_still_rejects_a_row_with_unrecognized_currency(client, make_case, monkeypatch, trial_first_reading):
@@ -893,11 +915,7 @@ def test_reference_tail_still_rejects_a_row_with_unrecognized_currency(client, m
     assert job["result"]["ok"] == 2
 
 
-@pytest.mark.parametrize("trial_route", [
-    False,
-    pytest.param(True, marks=pytest.mark.xfail(strict=True, reason=(
-        "试用入口首次预览仍按旧读法扣下编号不同的行，提交却按新读法入账；已报导入线，修好后去掉本标记"))),
-])
+@pytest.mark.parametrize("trial_route", [False, True])
 def test_trial_preview_and_commit_agree(client, make_case, monkeypatch, trial_route):
     """User ruling of 2026-12-24: a voucher number unlike the transaction number holds no row back."""
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,) if trial_route else None, raising=False)

@@ -112,10 +112,12 @@ def test_current_support_outlives_the_old_registration_without_adding_a_payment(
     for case in (cid, restored):
         expanded = _preview(client, case, _book(version, expanded=True), carrier)
         receipt = _commit(client, case, expanded)["result"]
-        assert (receipt["ok"], receipt["table_summary"]["unresolved"]) == (1, 1)
+        # A name only one of the two readings holds tells no payments apart (posting-identity-v14).
+        assert (receipt["ok"], receipt["rows_dup"], receipt["table_summary"]["unresolved"]) == (1, 1, 0)
         assert _facts(client, case) == [*before, ("2041-02-01 08:00:10", "10.01", ROW[5], ROW[6])]
+    # The larger export states the payment too, and keeps it.
     _withdraw(client, cid, second)
-    assert _facts(client, cid) == [("2041-02-01 08:00:10", "10.01", ROW[5], ROW[6])]
+    assert _facts(client, cid) == [*before, ("2041-02-01 08:00:10", "10.01", ROW[5], ROW[6])]
 
 
 def test_imported_package_and_missing_original_do_not_authorize_history_links(client, make_case, monkeypatch):
@@ -167,8 +169,11 @@ def _legacy_journal(client, database, make_case, second, raw, carrier="csv", *, 
     database.x("""update import_sessions set request_json=json_merge_patch(request_json,
                '{"_posting_identity_interpretation":7}') where import_id=?""", [second["source_id"]])
     if not relabelled:
-        database.x("update import_sources set readings_json=replace(readings_json,'posting-identity-v12','posting-identity-v7') "
-                   "where source_id=?", [second["source_id"]])
+        [recorded] = database.q_raw("select readings_json from import_sources where source_id=?", [second["source_id"]])
+        former = recorded["readings_json"].replace(
+            f"posting-identity-v{import_posting_overlap.POSTING_IDENTITY_VERSION}+", "posting-identity-v7+")
+        assert former != recorded["readings_json"]
+        database.x("update import_sources set readings_json=? where source_id=?", [former, second["source_id"]])
     return evidence
 
 
@@ -307,8 +312,9 @@ def test_promoted_support_still_prevents_a_second_payment(client, database, make
     cold_reopen(database)
     _, restored = export_import(client, cid)
     for case in (cid, restored):
+        # The one posting is found again and the row beside it is new: none is left open (posting-identity-v14).
         job = _commit(client, case, preview(client, case, _book(2, expanded=True)))
-        assert (job["result"]["ok"], job["result"]["table_summary"]["unresolved"]) == (1, 1)
+        assert (job["result"]["ok"], job["result"]["rows_dup"], job["result"]["table_summary"]["unresolved"]) == (1, 1, 0)
         assert _facts(client, case) == [(ROW[0], "10.01", ROW[5], ""),
                                         ("2041-02-01 08:00:10", "10.01", ROW[5], ROW[6])]
 
@@ -326,13 +332,15 @@ def test_each_historical_posting_accounts_for_at_most_one_independent_payment(
         assert _commit(client, cid, preview(client, cid, raw))["result"]["rows_dup"] == 1
     _withdraw(client, cid, earlier)
     # Put the row with the other number first, so position alone cannot decide.
+    # The file states two payments and the case held one of them: that one is a repeat, the other counts, and
+    # neither is left open (posting-identity-v14: the fuller export says how many there are).
     numbered = heading not in (None, "序号")
     view = preview(client, cid, lines(head, last, first))
     job = _commit(client, cid, view)
-    assert (job["result"]["ok"], job["result"]["table_summary"]["unresolved"]) == (1, 1)
+    assert (job["result"]["ok"], job["result"]["rows_dup"], job["result"]["table_summary"]["unresolved"]) == (1, 1, 0)
     records = client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}/records").json()["items"]
     assert [r["disposition"] for r in records] == (
-        ["imported", "unresolved"] if numbered else ["unresolved", "imported"])
+        ["imported", "duplicate"] if numbered else ["duplicate", "imported"])
     assert len(_facts(client, cid)) == 2
 
 
@@ -373,7 +381,8 @@ def test_f75_does_not_count_balance_proved_reprints_as_new_postings(client, make
     closing = ["2041-01-01 09:05:30", *ROW[1:3], "借", "5.00", *ROW[5:], "105.00"]
     combined = lines(head, opening, first, first, closing)
     receipt = _commit(client, cid, _preview(client, cid, combined, carrier))["result"]
-    assert receipt["ok"] == 2 and receipt["table_summary"]["unresolved"] == 2
+    # One of the two is the posting the case holds, the other its reprint (posting-identity-v14): none is left open.
+    assert (receipt["ok"], receipt["rows_dup"], receipt["table_summary"]["unresolved"]) == (2, 2, 0)
     _, restored = export_import(client, cid)
     assert [row[1] for row in _facts(client, restored)] == ["100.00", "10.01", "5.00"]
 
@@ -393,8 +402,8 @@ def test_each_older_flow_can_withhold_one_new_occurrence_in_a_file(client, make_
     _withdraw(client, cid, before)
     middle = [*ROW[:-1], ""] if confirmed else ROW
     after = _commit(client, cid, preview(client, cid, lines(head, ROW, middle, ROW)))["result"]
-    assert (after["ok"], after["rows_dup"], after["table_summary"]["unresolved"]) == (
-        (1, 1, 1) if confirmed else (1, 0, 2))
+    # The file lists three and the case holds two of them (posting-identity-v14): one is new and none left open.
+    assert (after["ok"], after["rows_dup"], after["table_summary"]["unresolved"]) == (1, 2, 0)
     assert len(_facts(client, cid)) == 3
 
 
@@ -436,7 +445,8 @@ def test_an_earlier_observation_survives_reordered_columns_and_empty_extras(
     if variant == "moved":
         expanded = [[*r[4:], *r[:4]] for r in expanded]
     result = _commit(client, cid, preview(client, cid, lines(*expanded)))["result"]
-    assert (result["ok"], result["table_summary"]["unresolved"]) == ((2, 0) if change else (1, 1))
+    # The row of the earlier file is found again by its cells, whatever the order of the columns (posting-identity-v14).
+    assert (result["ok"], result["rows_dup"], result["table_summary"]["unresolved"]) == ((2, 0, 0) if change else (1, 1, 0))
     assert len(_facts(client, cid)) == (3 if change else 2)
 
 
@@ -463,8 +473,11 @@ def test_ancillary_columns_never_replace_the_original_value(
     _earlier(client, cid, monkeypatch, 2, old)
     expanded = lines([*head, "附加列"], [*ROW, "合成说明"])
     result = _commit(client, cid, preview(client, cid, expanded))["result"]
-    assert (result["ok"], result["table_summary"]["unresolved"]) == (
-        (0, 1) if earlier_name == ROW[6] else (1, 0))
+    # Only a cell both files write and write otherwise makes another payment (ruling of 2026-12-24): the old reading
+    # left the name aside, and the original cell still speaks. A name the old file leaves out or blank does not.
+    other = earlier_name == "合成另名"
+    assert (result["ok"], result["rows_dup"], result["table_summary"]["unresolved"]) == ((1, 0, 0) if other else (0, 1, 0))
+    assert len(_facts(client, cid)) == 1 + other
 
 
 @pytest.mark.parametrize("heading", ["交易流水号", "本笔支付唯一编号"])
@@ -476,7 +489,8 @@ def test_one_old_payment_still_accounts_for_both_prints_of_its_number(
     _earlier(client, cid, monkeypatch, 2, lines(head, first))
     expanded = lines(head, first, first, [*ROW, "SYN-0002"])
     result = _commit(client, cid, preview(client, cid, expanded))["result"]
-    assert (result["ok"], result["table_summary"]["unresolved"]) == (1, 2)
+    # Both prints of the first number are the registered payment (posting-identity-v14): the second one is new.
+    assert (result["ok"], result["rows_dup"], result["table_summary"]["unresolved"]) == (1, 2, 0)
     assert len(_facts(client, cid)) == 2
 
 
@@ -568,19 +582,18 @@ def test_all_orders_of_interchangeable_reuses_and_old_observations(
     extra = ["2041-01-01 09:01:31", *ROW[1:]]
     expanded = lines(head, *(values[k] for k in new_order), extra)
     result = _commit(client, cid, _preview(client, cid, expanded, carrier))["result"]
-    assert (result["ok"], result["rows_dup"], result["table_summary"]["unresolved"]) == (
-        1, old_order.count("_"), len(old_order) - old_order.count("_"))
+    # The old reading left the names out. The same cells are the same rows, in whatever order (posting-identity-v14).
+    assert (result["ok"], result["rows_dup"], result["table_summary"]["unresolved"]) == (1, len(old_order), 0)
     assert _facts(client, cid) == [(ROW[0], "10.01", ROW[5], "")] * len(old_order) + [
         (extra[0], "10.01", ROW[5], ROW[6])]
-    # Later confirmed blank rows must support the earlier blank rows. A
-    # hold can use capacity but cannot become a second source of a flow.
+    # Each supports one of the earlier rows, and none a second one.
     linked = database.q_raw("""
         select a.source_row from import_records a
         join flow_sources f on f.source_id=a.source_id and f.source_row=a.record_no and f.case_id=a.case_id
         join flow_sources g on g.case_id=f.case_id and g.flow_id=f.flow_id
         where f.case_id=? and f.source_id=? and g.source_id=? order by a.source_row
         """, [cid, old["source_id"], result["source_id"]])
-    assert [r["source_row"] for r in linked] == [i for i, key in enumerate(old_order, 2) if key == "_"]
+    assert [r["source_row"] for r in linked] == list(range(2, 2 + len(old_order)))
 
 
 @pytest.mark.parametrize("heading", ["银行记账凭证号", "本笔支付唯一编号"])
@@ -729,8 +742,8 @@ def test_unverifiable_promoted_history_is_restored_by_uploading_the_file_again(
     old = _earlier(client, cid, monkeypatch, 2, raw)
     upgrade_reread.run_pending()
     current = _commit(client, cid, preview(client, cid, raw))["result"]
-    view = client.post(f"/api/v1/cases/{cid}/reread/sources/{old['source_id']}/preview").raise_for_status().json()
-    assert _commit(client, cid, view)["stage"] == "done"
+    # Read again beside it the old source states the payment as well (posting-identity-v14): withdraw it.
+    _withdraw(client, cid, old)
     _legacy_journal(client, database, make_case, current, raw)
     imports._path(old["source_id"], ".csv").write_bytes(b"SYN damaged original")
     refused = client.get(f"/api/cases/{cid}/export")

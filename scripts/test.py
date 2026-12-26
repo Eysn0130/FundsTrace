@@ -13,7 +13,7 @@ import sys
 import tempfile
 
 
-PYTHON_SHARDS = 32
+PYTHON_SHARDS = 40
 # These measure elapsed time, memory or their own process tree, wait only a second or two
 # for another thread, or give a child process a time limit of which one undisturbed run
 # already used a fifth, so nothing else may run beside them on a CI machine.
@@ -21,7 +21,7 @@ PYTHON_SHARDS = 32
 # file is too long to run alone. Move it here if that check ever fails on a busy machine.
 ALONE = frozenset(f"tests/test_{name}.py" for name in (
     "account_workspace", "agent_model", "analysis_link", "analysis_workspace", "api_v1",
-    "bank_pair_scope_payload", "benchmarks", "canvas_editor", "capture_budget", "case_headroom",
+    "bank_pair_scope_payload", "benchmarks", "canvas_editor", "canvas_paths", "capture_budget", "case_headroom",
     "case_workspace", "context_workspace", "db_spill_guard", "db_thread_budget", "desktop_backend",
     "desktop_model_trial", "evidence_lifetime", "first_screen_refresh", "flow_read_snapshot", "funds_page_payload",
     "graph_benchmark", "graph_expansion_layout", "graph_interaction", "graph_read_snapshot",

@@ -1,0 +1,85 @@
+import {fireEvent,render,screen,waitFor} from '@testing-library/react';
+import {expect,it,vi} from 'vitest';
+import type {ImportJob,ImportReviewPage,ImportReviewRecord,RowDirectionPage} from '../../../contracts/api-v1';
+import type {FundsCaseClientV1} from '../panel/host';
+import {ImportReview} from './ImportReview';
+import {RowDirectionsDialog} from './RowDirections';
+
+const NEXT='b'.repeat(32);
+const record=(number:number,disposition:ImportReviewRecord['disposition'],row_direction?:ImportReviewRecord['row_direction']):ImportReviewRecord=>({record_no:number-1,source_row:number,member_path:'table.csv',record_key:`SYN-${number}`,
+  disposition,reason_code:disposition==='imported'?'transaction_valid':'missing_direction',details:{},...(row_direction?{row_direction}:{}),flow_id:null,preview:null,original:[{column:1,header:'交易金额',value:'50.00',fields:['amount']}]});
+const review=(source:string,items:ImportReviewRecord[]):ImportReviewPage=>({case_id:'1',source_id:source,member_path:'table.csv',view:'all',
+  counts:{all:items.length,review:0,accepted:1},items,total:items.length,page:1,page_size:50,issue:null,original_error:null});
+const job=(stage:ImportJob['stage'],error:string|null=null)=>({case_id:'1',import_id:NEXT,stage,done:0,total:0,message:'',result:null,error}) as unknown as ImportJob;
+const listed=():RowDirectionPage=>({case_id:'1',page:1,page_size:50,total:2,items:[3,4].map(number=>({source_id:'a'.repeat(32),record_no:number-1,member_path:'table.csv',source_row:number,
+  filename:'合成.csv',trade_time:'2026-03-02 10:00:00',amount:'50.00',currency:'CNY',summary:'转账',note:'原表没有可认定收付方向的依据',direction:null}))});
+function client(more:Partial<FundsCaseClientV1>):FundsCaseClientV1 {
+  return {binding:{caseId:'1',scopeKey:'directions',generation:1},stats:vi.fn(),flows:vi.fn(),preview:vi.fn(),repreview:vi.fn(),commit:vi.fn(),imports:vi.fn(),sources:vi.fn(),cleanup:vi.fn(),
+    job:vi.fn().mockResolvedValueOnce(job('importing')).mockResolvedValue(job('done')),answerRowDirections:vi.fn(async()=>({case_id:'1',import_id:NEXT,started:true})),...more};
+}
+const open={direction:null,answered:false};
+const signal=()=>new AbortController().signal;
+
+it('takes a direction only on the rows of the review table whose original leaves it open',async()=>{
+  const rows=[record(2,'imported'),record(3,'unresolved',open),
+    record(4,'imported',{direction:'out',answered:true}),
+    record(5,'unresolved'),{...record(6,'imported',{direction:'in',answered:false}),details:{sign_convention:'第 6 行等于第 2、3 行付款的合计'}}];
+  const own=client({importReview:vi.fn(async(source:string)=>review(source,rows))}),replaced=vi.fn();
+  render(<ImportReview client={own} scopeSignal={signal()} sourceId="SYN-SOURCE" memberPath="table.csv" onReplaced={replaced}/>);
+  const waiting=await screen.findByRole('combobox',{name:'原始第 3 行收付方向'}) as HTMLSelectElement;
+  expect(screen.getAllByRole('combobox')).toHaveLength(3);
+  expect([waiting.value,(screen.getByRole('combobox',{name:'原始第 4 行收付方向'}) as HTMLSelectElement).value]).toEqual(['','out']);
+  // A direction read from the whole column can be turned for the row, not taken back.
+  expect([...(screen.getByRole('combobox',{name:'原始第 6 行收付方向'}) as HTMLSelectElement).options].map(item=>item.value)).toEqual(['in','out']);
+  // It says what the direction rests on.
+  expect(screen.getByTitle('第 6 行等于第 2、3 行付款的合计')).toBe(screen.getByRole('combobox',{name:'原始第 6 行收付方向'}));
+  fireEvent.change(waiting,{target:{value:'in'}});
+  expect(waiting.disabled).toBe(true);
+  await waitFor(()=>expect(replaced).toHaveBeenCalledWith(expect.objectContaining({import_id:NEXT,stage:'done'})));
+  expect(own.answerRowDirections).toHaveBeenCalledExactlyOnceWith('SYN-SOURCE',{rows:[{member_path:'table.csv',source_row:3,direction:'in'}]},expect.any(AbortSignal));
+});
+
+it('offers no direction in a review nobody can write to',async()=>{
+  render(<ImportReview client={client({answerRowDirections:undefined,importReview:vi.fn(async(source:string)=>review(source,[record(3,'unresolved',open)]))})}
+    scopeSignal={signal()} sourceId="SYN-SOURCE" memberPath="table.csv" onReplaced={vi.fn()}/>);
+  await screen.findByText('50.00');
+  expect(screen.queryByRole('combobox')).toBeNull();
+});
+
+it('settles the rows of the case one by one, the next one in the import that replaced the first',async()=>{
+  const own=client({rowDirections:vi.fn(async()=>listed())}),settled=vi.fn();
+  render(<RowDirectionsDialog client={own} scopeSignal={signal()} onSettled={settled} onClose={vi.fn()}/>);
+  fireEvent.change(await screen.findByRole('combobox',{name:'合成.csv原始第 3 行收付方向',hidden:true}),{target:{value:'out'}});
+  await waitFor(()=>expect(settled).toHaveBeenCalledTimes(1));
+  const second=screen.getByRole('combobox',{name:'合成.csv原始第 4 行收付方向',hidden:true}) as HTMLSelectElement;
+  await waitFor(()=>expect(second.disabled).toBe(false));
+  expect((screen.getByRole('combobox',{name:'合成.csv原始第 3 行收付方向',hidden:true}) as HTMLSelectElement).value).toBe('out');
+  fireEvent.change(second,{target:{value:'in'}});
+  await waitFor(()=>expect(settled).toHaveBeenCalledTimes(2));
+  expect(vi.mocked(own.answerRowDirections!).mock.calls.map(call=>call[0])).toEqual(['a'.repeat(32),NEXT]);
+});
+
+it('says why a direction was refused and reads the rows again',async()=>{
+  const own=client({rowDirections:vi.fn(async()=>listed()),job:vi.fn(async()=>job('error','按所选方向仍不能入账，原记录未改动'))}),settled=vi.fn();
+  render(<RowDirectionsDialog client={own} scopeSignal={signal()} onSettled={settled} onClose={vi.fn()}/>);
+  fireEvent.change(await screen.findByRole('combobox',{name:'合成.csv原始第 3 行收付方向',hidden:true}),{target:{value:'out'}});
+  await screen.findByText('按所选方向仍不能入账，原记录未改动');
+  await waitFor(()=>expect(own.rowDirections).toHaveBeenCalledTimes(2));
+  expect((screen.getByRole('combobox',{name:'合成.csv原始第 3 行收付方向',hidden:true}) as HTMLSelectElement).value).toBe('');
+  expect(settled).not.toHaveBeenCalled();
+});
+
+it('goes on with the rows that moved up when some of a page were answered, and keeps the focus on the control used',async()=>{
+  const own=client({rowDirections:vi.fn(async(page=1)=>({...listed(),page,total:60}))});
+  render(<RowDirectionsDialog client={own} scopeSignal={signal()} onSettled={vi.fn()} onClose={vi.fn()}/>);
+  const used=await screen.findByRole('combobox',{name:'合成.csv原始第 3 行收付方向'}) as HTMLSelectElement;
+  used.focus();
+  fireEvent.change(used,{target:{value:'in'}});
+  await waitFor(()=>expect(used.disabled).toBe(false));
+  expect(document.activeElement).toBe(used);
+  fireEvent.click(screen.getByRole('button',{name:'下一页'}));
+  await waitFor(()=>expect(own.rowDirections).toHaveBeenLastCalledWith(1,expect.any(AbortSignal)));
+  expect(own.rowDirections).toHaveBeenCalledTimes(2);
+  fireEvent.click(screen.getByRole('button',{name:'下一页'}));
+  await waitFor(()=>expect(own.rowDirections).toHaveBeenLastCalledWith(2,expect.any(AbortSignal)));
+});

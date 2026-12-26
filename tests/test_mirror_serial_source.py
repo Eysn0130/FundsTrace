@@ -52,22 +52,22 @@ def test_serial_is_not_an_independent_proof_in_a_reused_column(client, make_case
 def test_different_account_or_direction_keeps_its_own_numbering_scope(client, make_case, own, side, scoped):
     cid = make_case("SYN independent serial sequences")
     register(client, cid, serial_book("SYN-books.csv", [
-        row("09:00:00", own, Z, side, 9, 991, "SYN-REF-BATCH"),
-        row("09:01:00", own, Z, side, 2, 989, "SYN-REF-BATCH"),
+        row("09:00:00", own, Z, side, 9, 991, "SYN-REF-BATCH-7"),
+        row("09:01:00", own, Z, side, 2, 989, "SYN-REF-BATCH-7"),
         row("09:03:00", A, B, "借", 17, 972, "SYN-EXPORT-2")], scoped, at=2))
     register(client, cid, serial_book("SYN-receipt.csv", [
         row("09:03:30", B, A, "贷", 17, 117, "SYN-EXPORT-2")], scoped))
     assert state(client, cid) == ((3, "28.00", 0) if scoped else (4, "45.00", 1))
     reused = mirror_pairs._Classes(cid).reused_serial_rows
-    assert reused == {int(r["id"]) for r in flows(client, cid) if r["trade_no"] == "SYN-REF-BATCH"}
+    assert reused == {int(r["id"]) for r in flows(client, cid) if r["trade_no"] == "SYN-REF-BATCH-7"}
 
 
 @pytest.mark.parametrize("owner", [A, "SYN-C-0003"])
 def test_cross_window_counterevidence_survives_loss_of_serial_proof(client, make_case, owner):
     cid = make_case("SYN conflicting clocks in two windows")
     long = [row(f"{DAY} 10:00:00.100", A, B, "借", 43, 957, "SYN-101"),
-            row("2041-02-22 07:12:01", owner, Z, "借", 7, 993, "SYN-REUSED"),
-            row("2041-02-22 07:24:01", owner, Z, "借", 4, 989, "SYN-REUSED")]
+            row("2041-02-22 07:12:01", owner, Z, "借", 7, 993, "SYN-REUSED-4"),
+            row("2041-02-22 07:24:01", owner, Z, "借", 4, 989, "SYN-REUSED-4")]
     short = [row("2041-03-01 09:00:00", A, Z, "借", 1, 1000),
              row(f"{DAY} 10:00:40.200", A, B, "借", 43, 914, "SYN-102"),
              row("2041-03-03 09:00:00", A, Z, "贷", 1, 915)]
@@ -106,8 +106,8 @@ def test_coarse_clock_counterexamples_stay_independent_of_other_accounts(client,
 def test_short_balance_proof_still_works_across_midnight(client, make_case, number):
     cid = make_case("SYN ten seconds across midnight")
     register(client, cid, book("SYN-a.csv", [
-        row("2041-02-24 08:00:10", A, Z, "借", 9, 991, "SYN-REUSED-X"),
-        row("2041-02-24 08:01:10", A, Z, "借", 2, 989, "SYN-REUSED-X"),
+        row("2041-02-24 08:00:10", A, Z, "借", 9, 991, "SYN-REUSED-X5"),
+        row("2041-02-24 08:01:10", A, Z, "借", 2, 989, "SYN-REUSED-X5"),
         row("2041-03-01 08:00:10", A, Z, "借", 1, 1000),
         row("2041-03-02 23:59:55", A, B, "借", 17, 983, number),
         row("2041-03-04 08:00:10", A, Z, "贷", 1, 984)]))
@@ -132,11 +132,11 @@ def test_short_balance_proof_still_works_across_midnight(client, make_case, numb
 def test_reuse_requires_incompatible_original_cells(client, make_case, first, second, balance, reused, scoped):
     cid = make_case("SYN number scope with uncertain time or missing balance")
     register(client, cid, serial_book("SYN-a.csv", [
-        row(first, A, Z, "借", 9, "", "SYN-REPEATED"),
-        row(second, A, Z, "借", 9, balance, "SYN-REPEATED"),
-        row("09:32:01", A, B, "借", 17, 974, "SYN-CURRENT")], scoped, at=2))
-    register(client, cid, serial_book("SYN-b.csv", [row("09:32:07", B, A, "贷", 17, 117, "SYN-CURRENT")], scoped))
-    current = [item for item in listing(client, cid)["items"] if item["trade_no"] == "SYN-CURRENT"]
+        row(first, A, Z, "借", 9, "", "SYN-REPEATED-3"),
+        row(second, A, Z, "借", 9, balance, "SYN-REPEATED-3"),
+        row("09:32:01", A, B, "借", 17, 974, "SYN-CURRENT-6")], scoped, at=2))
+    register(client, cid, serial_book("SYN-b.csv", [row("09:32:07", B, A, "贷", 17, 117, "SYN-CURRENT-6")], scoped))
+    current = [item for item in listing(client, cid)["items"] if item["trade_no"] == "SYN-CURRENT-6"]
     assert len(current) == 2
     assert bool(mirror_pairs._Classes(cid).reused_serial_rows) is reused
     assert sorted(item["mirror_role"] or "" for item in current) == (["folded", "kept"] if scoped else ["", ""])

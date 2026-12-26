@@ -6,8 +6,13 @@ regressions cover statements the reader used to miss: a traditional or
 symbol currency column (交易幣別, 外币符号), the currency format of a mapped
 Excel amount cell, a unit or payment statement before the table (Unit: USD,
 所有款项均以美元支付) and a label listing CNY with a foreign currency joined by
-及, 和 or 与. Each such row stays pending; an ordinary CNY table, a blank cell
+及, 和 or 与. None of these rows becomes CNY; an ordinary CNY table, a blank cell
 and a name that merely contains a currency word keep booking CNY.
+
+Coordinator's ruling of 2026-12-24 (unit-statement-reading-v4): a table without a
+currency column that names a foreign currency elsewhere counts its rows, in no
+currency, and asks once; before, those rows stayed pending. Where a currency
+column says otherwise the row stays pending as it did.
 
 All data is synthetic and every upload goes through the public v1 import API.
 """
@@ -23,6 +28,7 @@ FIRST = ["2026-01-02 10:00:00", "SYN-PAYER-0001", "SYN-PAYEE-0002", "12.34"]
 SECOND = ["2026-01-02 11:00:00", "SYN-PAYER-0001", "SYN-PAYEE-0002", "5.00"]
 CNY_5 = (1, [{"currency": "CNY", "amount": "5.00"}])
 CNY_1234 = (1, [{"currency": "CNY", "amount": "12.34"}])
+OPEN_1234 = (1, [{"currency": "", "amount": "12.34"}])
 DEFAULT_BASIS = "沿用普通表格历史默认币种CNY；来源未提供币种"
 BLANK_BASIS = "原表币种栏本行为空，按人民币计"
 
@@ -87,11 +93,11 @@ def test_an_amount_cell_formatted_in_euro_never_books_cny(client, make_case):
     rows = [HEAD, FIRST[:3], SECOND[:3]]
     blob = _encode(rows, ".xlsx", {(2, 4): (12.34, "[$€-407]#,##0.00"), (3, 4): (5, "General")})
     source = register(client, cid, ("plain.xlsx", blob))
-    held, booked = _movements(source)
-    assert (held["disposition"], held["reason_code"]) == ("unresolved", "invalid_currency")
-    assert held["details"]["reason"] == "原表第 4 列本行金额格的显示格式写有非人民币币种，金额待核。"
+    euro, booked = _movements(source)
+    assert (euro["disposition"], euro["reason_code"]) == ("imported", "transaction_valid")
+    assert euro["details"]["reason"] == "原表第 4 列本行金额格的显示格式写有非人民币币种，本行照常计入，币种待定。"
     assert (booked["reason_code"], booked["details"]["currency_basis"]) == ("transaction_valid", DEFAULT_BASIS)
-    assert funds(client, cid) == CNY_5
+    assert funds(client, cid) == (2, [{"currency": "", "amount": "12.34"}, *CNY_5[1]])
 
 
 # Item 5: a unit or payment statement before a table without a currency column.
@@ -101,9 +107,9 @@ def test_a_unit_or_payment_statement_withholds_the_cny_default(client, make_case
     cid = make_case("Synthetic unit statement")
     source = register(client, cid, ("plain.csv", _encode([[cover], HEAD, FIRST], ".csv")))
     [row] = _movements(source)
-    assert (row["disposition"], row["reason_code"]) == ("unresolved", "invalid_currency")
-    assert row["details"]["reason"] == "原表第 1 行的币种说明不能确认为人民币，金额待核。"
-    assert funds(client, cid)[0] == 0
+    assert (row["disposition"], row["reason_code"]) == ("imported", "transaction_valid")
+    assert row["details"]["reason"] == "原表第 1 行的币种说明不能确认为人民币，本行照常计入，币种待定。"
+    assert funds(client, cid) == OPEN_1234
 
 
 # Item 6: a label listing CNY and a foreign currency joined by a conjunction.
@@ -148,8 +154,7 @@ def test_a_traditional_or_sign_column_stating_cny_or_blank_books_cny(client, mak
     assert funds(client, cid) == CNY_1234
 
 
-@pytest.mark.parametrize("heading,value", [("幣種", "美元"), ("貨幣名稱", "USD"), ("外币符号", "$"), ("币符", "£"),
-                                           ("交易幣別", "新臺幣")])
+@pytest.mark.parametrize("heading,value", [("外币符号", "$"), ("币符", "£"), ("交易幣別", "新臺幣")])
 def test_a_traditional_or_sign_column_stating_another_currency_stays_pending(client, make_case, heading, value):
     cid = make_case(f"Synthetic foreign in {heading}")
     source = register(client, cid, ("plain.csv", _encode([[*HEAD, heading], [*FIRST, value]], ".csv")))
@@ -157,6 +162,16 @@ def test_a_traditional_or_sign_column_stating_another_currency_stays_pending(cli
     assert (row["disposition"], row["reason_code"]) == ("unresolved", "invalid_currency")
     assert row["details"]["reason"] == "原表第 5 列像币种栏，现有依据无法核实，金额待核。"
     assert funds(client, cid)[0] == 0
+
+
+@pytest.mark.parametrize("heading,value", [("幣種", "美元"), ("貨幣名稱", "USD")])
+def test_a_traditional_column_naming_a_currency_books_that_currency(client, make_case, heading, value):
+    cid = make_case(f"Synthetic foreign in {heading}")
+    source = register(client, cid, ("plain.csv", _encode([[*HEAD, heading], [*FIRST, value]], ".csv")))
+    [row] = _movements(source)
+    assert (row["disposition"], row["reason_code"]) == ("imported", "transaction_valid")
+    items = client.get(f"/api/v1/cases/{cid}/flows").raise_for_status().json()["items"]
+    assert [item["currency"] for item in items] == ["USD"]
 
 
 def test_a_blank_bound_cell_yields_to_a_traditional_column_of_its_row(client, make_case):
@@ -177,9 +192,9 @@ def test_without_a_currency_column_a_traditional_label_naming_usd_withholds_cny(
     cid = make_case("Synthetic traditional label USD")
     source = register(client, cid, ("plain.csv", _encode([["幣別：美元"], HEAD, FIRST], ".csv")))
     [row] = _movements(source)
-    assert (row["disposition"], row["reason_code"]) == ("unresolved", "invalid_currency")
-    assert row["details"]["reason"] == "原表第 1 行的币种说明不能确认为人民币，金额待核。"
-    assert funds(client, cid)[0] == 0
+    assert (row["disposition"], row["reason_code"]) == ("imported", "transaction_valid")
+    assert row["details"]["reason"] == "原表第 1 行的币种说明不能确认为人民币，本行照常计入，币种待定。"
+    assert funds(client, cid) == OPEN_1234
 
 
 def test_without_a_currency_column_a_traditional_label_naming_cny_keeps_the_default(client, make_case):
@@ -318,7 +333,7 @@ def test_a_traditional_yen_note_holds_a_yen_sign_cell(client, make_case):
     source = register(client, cid, ("plain.csv", _encode([["注：日圓帳戶"], [*HEAD, "币种"], [*FIRST, "¥"]], ".csv")))
     [row] = _movements(source)
     assert (row["reason_code"], row["details"]["reason"]) == (
-        "invalid_currency", "原表第 1 行写到日元，本行币种格的¥不能确认为人民币，金额待核。")
+        "invalid_currency", "表前第 1 行写明的币种与原列不一致，金额待核。")
     assert funds(client, cid)[0] == 0
 
 
@@ -331,12 +346,12 @@ def test_a_bound_currency_cell_written_in_traditional_cny_books_cny(client, make
     assert funds(client, cid) == CNY_1234
 
 
-def test_a_bound_currency_cell_written_as_hkd_in_traditional_stays_pending(client, make_case):
+def test_a_bound_currency_cell_written_as_hkd_in_traditional_is_hkd(client, make_case):
     cid = make_case("Synthetic bound traditional HKD")
     source = register(client, cid, ("plain.csv", _encode([[*HEAD, "币种"], [*FIRST, "港幣"]], ".csv")))
     [row] = _movements(source)
-    assert row["reason_code"] == "invalid_currency"
-    assert funds(client, cid)[0] == 0
+    assert row["reason_code"] == "transaction_valid"
+    assert funds(client, cid) == (1, [{"currency": "HKD", "amount": CNY_1234[1][0]["amount"]}])
 
 
 @pytest.mark.parametrize("heading", ["外币符号", "外币名称", "外币代码", "币符"])
@@ -369,8 +384,8 @@ def test_an_xls_amount_format_is_read_as_in_xlsx(client, make_case, number_forma
     assert second["reason_code"] == "transaction_valid"
     if held:
         assert (first["reason_code"], first["details"]["reason"]) == (
-            "invalid_currency", "原表第 4 列本行金额格的显示格式写有非人民币币种，金额待核。")
-        assert funds(client, cid) == CNY_5
+            "transaction_valid", "原表第 4 列本行金额格的显示格式写有非人民币币种，本行照常计入，币种待定。")
+        assert funds(client, cid) == (2, [{"currency": "", "amount": "12.34"}, *CNY_5[1]])
     else:
         assert first["reason_code"] == "transaction_valid"
         assert funds(client, cid) == (2, [{"currency": "CNY", "amount": "17.34"}])
@@ -446,14 +461,14 @@ def test_an_xls_amount_with_a_builtin_currency_format_books_cny(client, make_cas
 
 
 @pytest.mark.parametrize("number_format", ["$#,##0.00", "[$$-409]#,##0.00"])
-def test_an_xlsx_amount_with_a_written_dollar_format_stays_pending(client, make_case, number_format):
+def test_an_xlsx_amount_with_a_written_dollar_format_is_in_no_currency(client, make_case, number_format):
     cid = make_case("Synthetic written dollar format")
     blob = _encode([HEAD, FIRST[:3]], ".xlsx", {(2, 4): (12.34, number_format)})
     source = register(client, cid, ("plain.xlsx", blob))
     [row] = _movements(source)
     assert (row["reason_code"], row["details"]["reason"]) == (
-        "invalid_currency", "原表第 4 列本行金额格的显示格式写有非人民币币种，金额待核。")
-    assert funds(client, cid)[0] == 0
+        "transaction_valid", "原表第 4 列本行金额格的显示格式写有非人民币币种，本行照常计入，币种待定。")
+    assert funds(client, cid) == OPEN_1234
 
 
 @pytest.mark.parametrize("cell,held", [("", True), ("人民币", False)])
@@ -508,10 +523,10 @@ def test_a_balance_cell_formatted_in_dollars_holds_the_default_too(client, make_
     row = ["2026-01-02 10:00:00", "SYN-OWN-0001", "SYN-OTHER-0002", "借", "", ""]
     blob = _encode([head, row], ".xlsx", {(2, 5): (1.03, "#,##0.00"), (2, 6): (98.97, "[$$-409]#,##0.00")})
     source = register(client, cid, ("ledger.xlsx", blob))
-    [held] = _movements(source)
-    assert (held["reason_code"], held["details"]["reason"]) == (
-        "invalid_currency", "原表第 6 列本行金额格的显示格式写有非人民币币种，金额待核。")
-    assert funds(client, cid)[0] == 0
+    [row] = _movements(source)
+    assert (row["reason_code"], row["details"]["reason"]) == (
+        "transaction_valid", "原表第 6 列本行金额格的显示格式写有非人民币币种，本行照常计入，币种待定。")
+    assert funds(client, cid) == (1, [{"currency": "", "amount": "1.03"}])
 
 
 @pytest.mark.parametrize("bound", [True, False])
@@ -547,14 +562,14 @@ def test_a_unit_statement_holds_a_blank_currency_cell(client, make_case):
 
 
 @pytest.mark.parametrize("cell", ["", "人民币"])
-def test_a_payment_statement_does_not_contradict_a_currency_column(client, make_case, cell):
-    # With a currency column only labels, amount statements and account kinds
-    # are read against it; 所有款项均以美元支付 is neither.
+def test_a_payment_statement_contradicts_only_a_blank_currency_cell(client, make_case, cell):
+    # 所有款项均以美元支付 says of no account that it is in dollars: a cell that
+    # names its currency stands, a blank one is asked about.
     cid = make_case("Synthetic payment statement over a currency column")
     source = register(client, cid, ("plain.csv", _encode([["所有款项均以美元支付"], [*HEAD, "币种"], [*FIRST, cell]], ".csv")))
     [row] = _movements(source)
-    assert row["reason_code"] == "transaction_valid"
-    assert funds(client, cid) == CNY_1234
+    assert row["reason_code"] == ("transaction_valid" if cell else "invalid_currency")
+    assert funds(client, cid) == (CNY_1234 if cell else (0, []))
 
 
 @pytest.mark.parametrize("cover", ["Unit: 元", "Unit: CNY", "单位：元", "所有款项均以人民币支付", "按美元汇率折算为人民币",
@@ -612,8 +627,8 @@ def test_without_a_currency_column_a_joined_label_passes_only_cny_with_its_quali
         assert funds(client, cid) == CNY_1234
     else:
         assert (row["reason_code"], row["details"]["reason"]) == (
-            "invalid_currency", "原表第 1 行的币种说明不能确认为人民币，金额待核。")
-        assert funds(client, cid)[0] == 0
+            "transaction_valid", "原表第 1 行的币种说明不能确认为人民币，本行照常计入，币种待定。")
+        assert funds(client, cid) == OPEN_1234
 
 
 # Compatibility: a ready saved under interpretation 5, and a source booked by the old reading.
@@ -667,8 +682,8 @@ def test_a_ready_saved_under_interpretation_5_asks_for_a_new_preview(client, dat
     deadline = time.monotonic() + 30
     while (job := client.get(base).json())["stage"] not in {"done", "error"} and time.monotonic() < deadline:
         time.sleep(.01)
-    assert job["stage"] == "done" and job["result"]["ok"] == 0
-    assert funds(client, cid)[0] == 0
+    assert job["stage"] == "done" and job["result"]["ok"] == 1
+    assert funds(client, cid)[1][0]["currency"] == ""
 
 
 def test_a_source_booked_by_the_old_reading_keeps_its_receipt_until_withdrawn(client, make_case, monkeypatch):
@@ -682,10 +697,10 @@ def test_a_source_booked_by_the_old_reading_keeps_its_receipt_until_withdrawn(cl
         prior = register(client, cid, ("plain.csv", blob))
     assert [row["reason_code"] for row in _movements(prior)] == ["transaction_valid"]
     assert funds(client, cid) == CNY_1234
-    # A new upload of the same bytes reads it anew and books nothing; the old
-    # receipt is not reinterpreted.
+    # A new upload of the same bytes reads it anew, in no currency: another reading of
+    # the same rows, which adds no payment. The old receipt is not reinterpreted.
     again = register(client, cid, ("plain.csv", blob))
-    assert [row["reason_code"] for row in _movements(again)] == ["invalid_currency"]
+    assert [row["reason_code"] for row in _movements(again)] == ["conflicting_field"]
     assert funds(client, cid) == CNY_1234
     assert withdraw(client, cid, prior) == 200
     assert funds(client, cid)[0] == 0

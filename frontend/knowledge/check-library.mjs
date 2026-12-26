@@ -3,9 +3,10 @@ import {createRequire} from 'node:module'
 import {readFileSync} from 'node:fs'
 import {fileURLToPath} from 'node:url'
 import {build} from 'vite'
+import {checkOriginal} from './check-original.mjs'
 import {checkHistory} from './check-history.mjs'
 import assert from 'node:assert/strict'
-import {readingText,matchRanges,snippet,passageText} from './find.mjs'
+import {readingText,matchRanges,snippet,passageText,pageOf} from './find.mjs'
 import {revisionLines,graphScope,citationPath,graphCaptions} from './changes.mjs'
 import {sourceLink,citationFocus} from './citation.mjs'
 const {JSDOM}=createRequire(new URL('../package.json',import.meta.url))('jsdom')
@@ -28,6 +29,7 @@ test('whitespace',()=>assert.deepEqual(results(' '),[]))
 test('preserve_identifier',()=>assert.ok(snippet('很长的引文。'.repeat(30)+'ABC-000012345-9056','9056').includes('ABC-000012345-9056')))
 const scan={where:'第 2 页 · 本机识别',text:'清 泉 档 案\n材　料 QS-4178 金 额 1 000.00'}
 test('ocr_search_preserves_values',()=>assert.equal(passageText(scan,'清泉档案'),'清泉档案\n材料 QS-4178 金额 1 000.00'))
+test('page_of_note',()=>assert.deepEqual(['第 12 页','第 2 页 · 批注 1','图片 · 本机识别'].map(where=>pageOf({where})),[12,2,1]))
 test('ocr_spacing_literal',()=>assert.equal(passageText(scan,'清 泉'),scan.text))
 test('document_spacing_unchanged',()=>assert.equal(passageText({...scan,where:'正文 · 第 2 段'}),scan.text))
 test('repeated_lines',()=>assert.deepEqual([...revisionLines('导语\n甲\n甲\n乙','导语\n甲\n乙').removed],[2]))
@@ -350,6 +352,32 @@ assert.deepEqual(cited(from).map(r=>r.citation),[undefined,'first'])
 await until(()=>notices.length)
 assert.deepEqual(notices.map(n=>n.title),['上次处理未完成，已清理未发布的临时副本。原版本仍可使用。'])
 checks.push('citation_after_reload_binds_the_page_first')
+// How an import ended is kept by the service until a page has shown it, once, also while something else is running.
+const skipped=[{name:'甲.txt',reason:'engine'},{name:'乙.txt',reason:'new_code'}]
+const why='《甲.txt》本机检索引擎没有接受这份资料。《乙.txt》出现未能识别的问题，已记入本机运行记录。'
+for(const [ended,title,detail] of [
+  [{event:'published',total:3,rejected:skipped},'2 份资料未能收入，其余已收入。',why],
+  [{event:'failed',total:2,rejected:skipped,reason:'engine'},'2 份资料未能收入，已保留上一版本。',why],
+  [{event:'failed',total:3,rejected:skipped,reason:'capacity'},'没有足够的空间留存上一版。已保留上一版本。',why],
+  [{event:'failed',total:3,rejected:null,reason:'new_code'},'出现未能识别的问题，已记入本机运行记录。已保留上一版本。',undefined]]){
+  handlers.shown(false)
+  from=requests.length
+  notices.length=0
+  const id=title+ended.total
+  let acknowledged=false
+  const working=ended.total===2
+  status=body=>{
+    acknowledged||=body.shown===id
+    return reply({busy:working,action:'consult',...(acknowledged?{}:{ended:{id,...ended}})})
+  }
+  handlers.locate('7',{scope:'case',locator:id})
+  await opened(from,id)
+  await until(()=>acknowledged)
+  const said=()=>notices.filter(n=>n.title!=='上次处理未完成，已清理未发布的临时副本。原版本仍可使用。')
+  assert.deepEqual(said().map(n=>[n.title,n.detail]),[[title,detail]])
+}
+status=()=>reply({busy:false})
+checks.push('files_left_out_are_named_with_their_causes')
 from=requests.length
 handlers.locate('7',{scope:'case',locator:'second'})
 await opened(from,'second')
@@ -384,3 +412,4 @@ w.close()
 console.log('Library interaction checks',checks.length,'passed')
 window.close()
 await checkHistory(bundle)
+await checkOriginal(bundle)

@@ -13,11 +13,11 @@ import json
 import re
 import unicodedata
 
-from . import db, transaction_time
+from . import counterparty, db, transaction_time
 from .table_import import TRIAL_MEMBER_ARCHIVE_PROFILE
 
 POLICY = "scoped-event-reference-v1"
-BANK_SUMMARY_POLICY = "scoped-source-postings-v5"
+BANK_SUMMARY_POLICY = "scoped-source-postings-v7"  # v7: a word or zeros in the number cell join no two postings.
 LEDGER_POLICY = "explicit-ledger-fields-v1"
 DETAIL_FIELD = "event_reference_evidence"
 LEDGER_FIELD = "analysis_evidence"
@@ -44,6 +44,7 @@ def _json(value):
 def _text(value):
     return (isinstance(value, str) and bool(value) and value == value.strip()
             and len(value) <= _MAX_FIELD and value.casefold() not in {"null", "none", "nan", "n/a"}
+            and not counterparty.export_null(value)
             and any(char.isalnum() for char in value)
             and not any(unicodedata.category(char) in {"Cc", "Cf"} for char in value))
 
@@ -85,6 +86,13 @@ def validate_reference(value):
             or data.get("policy") != POLICY or not all(_text(data.get(key)) for key in HEADERS)):
         raise ValueError("invalid scoped event reference")
     return data
+
+
+def _names_event(evidence):
+    """Whether a valid declaration's reference is a number. A word that fills the column, or zeros alone, names no event:
+    it is kept as the source states it, and the row then counts like one whose cell is empty."""
+    from .services.import_posting_overlap import is_placeholder
+    return not is_placeholder(validate_reference(evidence)["reference"])
 
 
 def validate_ledger(value):
@@ -204,7 +212,7 @@ def _observations(case_id, source_ids=None):
         where r.case_id=? and s.parser_version in ({placeholders}) and r.disposition<>'removed'{selected}
           and json_extract_string(r.details_json,'$.{DETAIL_FIELD}') is not null
         order by r.source_id,r.record_no"""
-    rows = db.q_raw(query, params)
+    rows = [row for row in db.q_raw(query, params) if _names_event(row["evidence"])]
     for row in rows:
         try:
             identity = json.loads(row.pop("identity_evidence") or "{}")
@@ -241,11 +249,13 @@ def declared_references(case_id, flow_ids):
             evidence = validate_reference(row["evidence"])
         except (ValueError, TypeError):
             continue
+        if not _names_event(row["evidence"]):
+            continue
         found[row["flow_id"]][tuple(evidence[key] for key in ("issuer", "channel", "business_scope"))].add(evidence["reference"])
     return found
 
 
-def rebuild(case_id, *, changed_sources=None, force_full=False, pair_decision=None, ledgers_read=False):
+def rebuild(case_id, *, changed_sources=None, force_full=False, pair_decision=None, ledgers_read=False, _settle=2):
     """Maintain events, then same-side and two-ledger mirror folds, in the caller's transaction.
 
     Mirror pairs depend on the final event membership (confirmed and conflict
@@ -253,7 +263,13 @@ def rebuild(case_id, *, changed_sources=None, force_full=False, pair_decision=No
     ``ledgers_read``: the caller is ``account_identity``, deriving the case
     again under the identities it has just read.
     """
-    from . import account_identity, account_keys, mirror_pairs, same_side_pairs
+    from . import account_identity, account_keys, case_reversals, counterparty_copies, mirror_cards, mirror_pairs, same_side_pairs
+    # What the last rebuild read a card as is found again below; nothing before that may rest on it.
+    mirror_cards.clear(case_id)
+    # A reversal and its original in two files are read again on the rows the case now holds.
+    cleared = case_reversals.clear(case_id)
+    # The party the active prints of a posting name, then the numbers they are read as.
+    counterparty_copies.refresh(case_id)
     # Spellings of one account number are one account (F15) for every reader below.
     account_keys.refresh(case_id)
     # Which keys are one ledger is read from the whole case after this transaction, which it cannot
@@ -261,12 +277,26 @@ def rebuild(case_id, *, changed_sources=None, force_full=False, pair_decision=No
     # answer about a pair changes no record, and the identities stand through it.
     if not ledgers_read and pair_decision is None:
         account_identity.read_later(case_id)
-    result = _rebuild_events(case_id, changed_sources=changed_sources, force_full=force_full,
+    result = _rebuild_events(case_id, changed_sources=changed_sources, force_full=force_full or cleared,
                              pair_decision=pair_decision)
+    aliases = mirror_pairs.card_aliases(case_id)
     # Same-side folds read event membership and come before the two-ledger
     # rule, which pairs one record of each same-side payment.
     same_side_pairs.rebuild(case_id)
+    # One posting printed in two exports is one before a reversal looks for it; what it takes back then leaves both books.
+    if case_reversals.rebuild(case_id):
+        result = _rebuild_events(case_id, force_full=True, pair_decision=pair_decision)
+        same_side_pairs.rebuild(case_id)
+    # Now that it stands which records are one payment, the one counted goes by the party any of them names.
+    if counterparty_copies.refresh_folded(case_id):
+        account_keys.refresh(case_id)
     mirror_pairs.rebuild(case_id)
+    # A card an answer makes an account's is read as that account by the pairs above: where the rows of this
+    # very change gave or took such a card, they are found again.
+    # So are the parties the prints of a posting name: a card and its account are one.
+    if (_settle and mirror_pairs.card_aliases(case_id) != aliases
+            and (case_reversals.concerned(case_id) or counterparty_copies.refresh(case_id, folded=True))):
+        return rebuild(case_id, force_full=True, pair_decision=pair_decision, ledgers_read=ledgers_read, _settle=_settle - 1)
     return result
 
 
@@ -569,11 +599,16 @@ def ensure_bank_projection():
         where s.parser_version in (select unnest(?::varchar[])) and contains(r.details_json,?)
           and coalesce(json_extract_string(e.summary_json,'$.policy'),'')<>?""",
         [sorted(bank_posting_pairs.PROFILES), '"' + bank_posting_pairs.FIELD + '"', BANK_SUMMARY_POLICY])
+    # An earlier version let a word or zeros name an event; the cache still holds such a declaration. A rebuild leaves none.
+    held = db.q_raw("""select distinct case_id,evidence from event_observation_cache
+        where not regexp_matches(coalesce(json_extract_string(evidence,'$.reference'),''),'[1-9]')""")
+    known = {row["case_id"] for row in stale}
+    stale += [{"case_id": case_id} for case_id in sorted({row["case_id"] for row in held if not _names_event(row["evidence"])} - known)]
     if stale:
         # One case per transaction: a startup stopped midway keeps the cases
         # already done (their policy mark commits with them).
         for row in stale:
-            with db.case_headroom("bank_projection_policy", row["case_id"]), db.transaction():
+            with db.case_headroom("bank_projection_policy", row["case_id"]), db.case_transaction(row["case_id"]):
                 rebuild(row["case_id"], force_full=True)
                 analysis_snapshot.invalidate(row["case_id"])
         with db._lock:
@@ -621,7 +656,7 @@ def _voucher_candidates(case_id, flow_id, limit):
     join effective_visible_flows f on f.case_id=fs.case_id and f.id=fs.flow_id
     cross join unnest(try_cast(json_extract_string(r.details_json,'$.source_field_evidence') as json[])) e(cell)
     where r.disposition in ('imported','duplicate') and f.id<>? and k.region is not null and k.region<>''
-      and regexp_matches(k.voucher,'[\p{L}\p{N}]') and lower(k.voucher) not in ('0','null','none','nan','n/a')
+      and regexp_matches(k.voucher,'[\p{L}\p{N}]') and lower(k.voucher) not in ('0','null','none','nan','n/a') and k.voucher<>'\N'
       and json_extract_string(json_extract_string(r.details_json,'$.source_ledger_evidence'),'$.header_scope')=k.region
       and json_extract_string(cell,'$.role')='independent_voucher_reference'
       and json_extract_string(cell,'$.column_index')=k.column_no
@@ -814,6 +849,7 @@ def _explicit_metadata(case_id, flow_ids):
     # Even an empty list of matched registrations can make the planner
     # hash the whole journal, including its JSON. Resolve the keys first,
     # then read just those record numbers within each source.
+    from .source_ledger import settled_flows_sql
     marks = ",".join("?" for _ in flow_ids)
     query = f"""
         select fs.case_id,fs.source_id,fs.source_row,fs.flow_id,
@@ -821,7 +857,7 @@ def _explicit_metadata(case_id, flow_ids):
         from flow_sources fs
         join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
         join evidence_sources b on b.case_id=s.case_id and b.source_id=s.source_id and b.active
-        join (select case_id,id,self_account,currency from flows where case_id=? and id in ({marks})) f
+        join (select case_id,id,self_account,currency from {settled_flows_sql(case_id, every=True)} where case_id=? and id in ({marks})) f
           on f.case_id=fs.case_id and f.id=fs.flow_id
         left join (select case_id,flow_id,entity_id from resolved_endpoints
                    where case_id=? and role='self' and flow_id in ({marks})) o

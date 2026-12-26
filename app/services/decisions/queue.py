@@ -905,8 +905,10 @@ class DecisionQueue:
         # way, which never waits for anything (this item's lease has already ended).
         from .. import tracing
         try:
-            with (decision.wiki.lock(), db.case_headroom("decision_adopt", item.case_id),
-                  tracing.following(item.case_id) if item.domain == "pair" else contextlib.nullcontext(), db.transaction()):
+            decision.wiki.wait()  # before the memory loan, which imports need too
+            with (db.case_headroom("decision_adopt", item.case_id), decision.wiki.lock(),
+                  tracing.following(item.case_id) if item.domain == "pair" else contextlib.nullcontext(),
+                  db.case_transaction(item.case_id)):
                 if (cut := self._cut_reason(item)) is not None:
                     raise _Refused(cut)
                 if not decision.wiki.valid_for(item.case_id):

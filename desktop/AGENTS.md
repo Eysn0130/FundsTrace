@@ -1,17 +1,19 @@
-# Electron、安装器与离线签发工具
+# Electron, installer and offline issuing tool
 
-继承[根规则](../AGENTS.md)。根目录的 [desktop_backend.py](../desktop_backend.py) 也适用本文件。应用保持独立的 appId、数据目录、更新源、升级与签名身份，不借用 Analytix 权限。Issuer 离线运行，不读案件。依[许可说明](../docs/licensing.md)携带许可证，保留[历史签发材料](../docs/activation-history.md)。
+Inherits the [root rules](../AGENTS.md). This file also applies to [desktop_backend.py](../desktop_backend.py) in the root directory. The app keeps its own appId, data directory, update source, and upgrade and signing identity, and does not borrow Analytix permissions. The Issuer runs offline and does not read cases. Carry licences according to the [licensing notes](../docs/licensing.md) and keep the [historical issuing material](../docs/activation-history.md).
+
+Use Rust for new parsing, conversion and calculation with settled rules where that does not delay the version in progress. This does not ask for the Electron connecting code to be rewritten in Rust. See the [Rust rule](../AGENTS.md#rust).
 
 ## Code Review Rules
 
-- 每次特权操作核对当前窗口、文档来源和绑定。新 IPC、导航、下载不得把 Main 权限或认证头交给页面。允许的外部浏览器请求也不能携带 FundsTrace 请求头。换案、窗口关闭或导航后，旧回调不能取得新上下文的权限。
-- 安装、升级与卸载只关闭能证明归属的服务，进程名相同不够。默认卸载保留案件数据。下载失败、更新包不匹配或服务未安全退出时不得继续安装。资源白名单不授予运行时访问权。
-- 知识库入口须核对 [Main 策略](host-policy.cjs) 的 `KNOWLEDGE_ENTRY` 与[后端](../app/services/knowledge/__init__.py) 的 `ENTRY_OPEN`。两端须一致。引擎随包且摘要匹配不代表功能已开放。改动时验证关闭分支，开放条件按授权在隔离环境取证。
+- Every privileged operation checks the current window, the document's origin and the binding. New IPC, navigation or downloads must not hand Main's permissions or authentication headers to a page. Allowed requests to an external browser must not carry FundsTrace request headers either. After a case switch, window close or navigation, an old callback must not gain the permissions of the new context.
+- Install, upgrade and uninstall close only services whose ownership can be proven; the same process name is not enough. Default uninstall keeps case data. Do not continue installing when a download failed, the update package does not match or the service has not exited safely. A resource allowlist grants no runtime access.
+- For the knowledge base entry, check `KNOWLEDGE_ENTRY` in the [Main policy](host-policy.cjs) and `ENTRY_OPEN` in the [back end](../app/services/knowledge/__init__.py). Both ends must agree. An engine in the package with a matching digest does not mean the feature is open. When changing this, verify the closed branch; evidence for the opening conditions is gathered in an isolated environment as authorized.
 
-## 按影响验证
+## Verification by impact
 
-- 从仓库根运行 `npm --prefix desktop ci --ignore-scripts` 可在隔离环境准备 Node 检查，随后运行 `npm --prefix desktop test`。验 GUI 另核 Electron 运行时。按[合成预览](../CONTRIBUTING.md#合成界面与本地启动)隔离临时库、用户和会话目录，改变 Main、preload 或启动流程后重启测试实例。
-- 等启动遮罩退出并实际操作工作台。调整真实 `BrowserWindow`，对照内容区、业务 `WebContentsView` 与渲染视口，计入标题栏和缩放，用带边界的整窗截图核对灰边、遮挡与裁切。
-- 按改动核对[来源策略](tests/browser-policy.test.cjs)、[会话失效](tests/agent-gateway.test.cjs)、[更新](tests/updates.test.cjs)和[知识库资源](tests/knowledge-engine.test.cjs)。后端与资源改动联查 [Python 资源检查](../tests/test_desktop_resources.py)、构建配置和实际清单。
-- 原生后端使用 Python 3.11 和 [桌面锁文件](../requirements-desktop.lock)。安装、升级、卸载、更新安装链或装载契约改动，在目标系统按[桌面交付](../docs/desktop-delivery.md)核对 Windows x64、PowerShell 7 和 [构建入口](../scripts/build-windows.ps1)。仅改状态提示验证实际流程，不默认正式打包。
-- 记录候选、版本和安装包摘要。区分源码预览、包内冒烟、静默安装与 Windows GUI、DPI、系统保存和恢复。[知识库专项](../docs/knowledge/windows-acceptance.md)只用合成资料。正式资金业务验收另按根规则，用授权副本从普通安装入口核对导入、同笔、追踪、画布和 Agent Harness。
+- From the repository root, `npm --prefix desktop ci --ignore-scripts` prepares the Node checks in an isolated environment; then run `npm --prefix desktop test`. For GUI checks, also verify the Electron runtime. Follow the [synthetic preview](../CONTRIBUTING.md#合成界面与本地启动) to isolate the temporary database, user and session directories. After changing Main, preload or the start-up flow, restart the test instance.
+- Wait for the start-up mask to go and actually operate the workspace. Resize the real `BrowserWindow`, compare the content area, the business `WebContentsView` and the rendering viewport, taking the title bar and scaling into account, and use whole-window screenshots with their borders to check for grey edges, covering and clipping.
+- According to the change, check [origin policy](tests/browser-policy.test.cjs), [session invalidation](tests/agent-gateway.test.cjs), [updates](tests/updates.test.cjs) and [knowledge base resources](tests/knowledge-engine.test.cjs). For back-end and resource changes, also check the [Python resource checks](../tests/test_desktop_resources.py), the build configuration and the actual manifest.
+- The native back end uses Python 3.11 and the [desktop lock file](../requirements-desktop.lock). For changes to install, upgrade, uninstall, the update install chain or the loading contract, check Windows x64, PowerShell 7 and the [build entry](../scripts/build-windows.ps1) on the target system according to [desktop delivery](../docs/desktop-delivery.md). If only a status hint changes, verify the real workflow; formal packaging is not the default.
+- Record the candidate, version and installer digest. Keep source preview, smoke test inside the package, silent install, and Windows GUI, DPI, system save and recovery apart. The [knowledge base acceptance](../docs/knowledge/windows-acceptance.md) uses only synthetic material. Formal acceptance of the funds business follows the root rules separately: with authorized copies and from the normal install entry, check import, same transaction, tracing, the canvas and the Agent Harness.

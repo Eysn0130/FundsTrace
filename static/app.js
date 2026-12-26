@@ -31,6 +31,7 @@ window.FundsCanvasMemory = Object.freeze({ last: rememberedCanvas, remember: rem
 let linkedCanvas = false;
 let cancelGraphImageExport = null;
 let exportWorkspace = null;
+window.FundsRecordLocate = locateFlowRecord;
 let caseWorkspace = null;
 let dataToolsWorkspace = null;
 let mainAccountsWorkspace = null;
@@ -906,6 +907,8 @@ function flowObservationIds(row) {
 
 // Two-ledger mirror rows (both present) select, track and untrack together.
 function mirrorRowNote(row) {
+  // Several that could be exchanged fold as a group: no row of it is any one other's.
+  if (row.mirror_role && !row.mirror_peer_id) return '，与对侧账本的几笔整组对应';
   return row.mirror_role === 'folded' ? '，对侧账本记录，与另一行为同一笔' : row.mirror_role === 'kept' ? '，与对侧账本记录为同一笔' : '';
 }
 
@@ -924,7 +927,8 @@ async function trackFlows(ids) {
   state.forceFit = false;  // 追加保持相机；首批无坐标图谱由初布局适配。
   // Records with no account at either end are counted, not drawn (L6).
   const undrawable = Number(result?.undrawable?.count || 0);
-  toast(`已上图 ${ids.length - undrawable} 条记录${state.canvasName ? `（画布「${state.canvasName}」）` : ''}${undrawable ? `；${undrawable} 条两端都没有可显示的账号，未上图` : ''}`, undrawable ? 'warn' : 'ok');
+  const offset = Number(result?.offset?.count || 0);  // Taken back by a reversal of another file: counts nowhere.
+  toast(`已上图 ${ids.length - undrawable - offset} 条记录${state.canvasName ? `（画布「${state.canvasName}」）` : ''}${undrawable ? `；${undrawable} 条两端都没有可显示的账号，未上图` : ''}`, undrawable ? 'warn' : 'ok');
   await loadGraph();
 }
 
@@ -2567,8 +2571,12 @@ function initGraph() {
     // A subtotal line's dot opens the trace review at its anchor (Mid 4).
     if(!TRACE_NODE_DOT_SHAPES.includes(ev.target?.get?.('name')))return;
     if(layoutJob||state.graphLoading||window.FundsCanvasEditor?.history.status().busy)return;
-    const model=ev.item.getModel(), line=(model.data?.terminal_subtotals||[])[traceNodeDotLine(model)];
-    if(line)void openContext(String(line.trace_anchors[0])).catch(() => {});
+    const model=ev.item.getModel(), line=nodeSubtotalLines(model.data)[traceNodeDotLine(model)];
+    const hits=line&&nodePairHits(model)?.get(line.label);
+    if(hits)requestMirrorJudgment('dot',hits);
+    // Rows whose direction is open are settled in their own import.
+    else if(line?.source_id)void window.FundsUnifiedImport?.restore(line.source_id);
+    else if(line)void openContext(String(line.trace_anchors[0])).catch(() => {});
   });
   // The circled "!" after a number names the account's other cards on hover.
   let cardTitle=false;
@@ -3539,7 +3547,8 @@ function graphHitsAsking(hits) {
     :!hit.kind&&hit.group_key!=null&&asked('pair group:'+hit.group_key));
 }
 function graphNodeAsking(model) {
-  return graphHitsAsking((model?.data?.terminal_subtotals||[]).flatMap(line=>line.trace_anchors||[]).map(anchor=>({kind:'trace',anchor:String(anchor)})));
+  const traced=(model?.data?.terminal_subtotals||[]).flatMap(line=>line.trace_anchors||[]).map(anchor=>({kind:'trace',anchor:String(anchor)}));
+  return graphHitsAsking([...traced,...[...nodePairHits(model)?.values()||[]].flat()]);
 }
 function graphDotPaint(shape,asking) {
   if(!shape||shape.destroyed)return false;
@@ -4861,6 +4870,11 @@ async function loadGraph(retry = true, context = caseContext()) {
       opening.error = error;
       renderGraph();
     }
+  } else if (window.FundsDefaultCanvasLayout?.apply(g)) {
+    // Reopening the default canvas shows the picture it was left with.
+    state.forceRebuild = true; state.forceFit = false;
+    renderGraph(null, false, { restoringCanvas: true });
+    scheduleCanvasOpeningFit();
   } else if (rebinding?.overview) applyGraphOverview();
   else renderGraph(rebinding, sameRelations);
   updateHeader();
@@ -4977,8 +4991,17 @@ function labelMarked(id) {
   const view=state.graphView;
   return !!(view.traceDotNodes?.has(id) || view.cardMarkNodes?.has(id));
 }
+// The lines under an account's number: its records with no counterparty, then its rows whose direction is open.
+function nodeSubtotalLines(data) {
+  return [...data?.terminal_subtotals||[],...data?.open_rows?[data.open_rows]:[]];
+}
+// A node has one dot. As on an edge, a same-pair group is asked before a traced step.
 function traceNodeDotLine(model) {
-  return (model?.data?.terminal_subtotals||[]).findIndex(line=>line.trace_anchors?.length);
+  const lines=nodeSubtotalLines(model?.data), pairs=nodePairHits(model), row=lines.findIndex(line=>pairs?.has(line.label));
+  return row>=0?row:lines.findIndex(line=>line.trace_anchors?.length||line.source_id);
+}
+function nodePairHits(model) {
+  return state.graphView.mirrorDotNodes?.get(model?.id);
 }
 // Marks sit after the right end of one label line, in order; each takes the next free x.
 function labelLineMarks(item) {
@@ -5021,7 +5044,7 @@ function syncTraceNodeDot(item) {
     {x:card.x,y:card.y,r:5.5,fill:'rgba(0,0,0,0)',stroke:ink,lineWidth:1,cursor:'help'},
     {x:card.x,y:card.y+.5,text:'!',fontSize:8,fontWeight:700,fontFamily:'Arial',fill:ink,textAlign:'center',textBaseline:'middle',cursor:'help'}],
     ['circle','circle','text']);
-  const subtotals=model.data?.terminal_subtotals||[], row=traceNodeDotLine(model);
+  const subtotals=nodeSubtotalLines(model.data), row=traceNodeDotLine(model);
   const dot=marks&&row>=0&&view.traceDotNodes?.has(model.id)?marks.place(marks.lines.length-subtotals.length+row,5):null;
   const asking=!!dot&&!view.exportDepth&&graphNodeAsking(model);
   syncLabelMark(item,TRACE_NODE_DOT_SHAPES,'node-dot:',dot,dot&&[
@@ -5143,6 +5166,7 @@ function nodeLabel(n) {
   if (state.showIds && n.id_no) t += `\n证件 ${n.id_no}`;   // 身份证号（可在工具栏开关）
   // Records with no counterparty: exact subtotals of this account, one line each (F37).
   for (const line of n.terminal_subtotals || []) t += `\n${line.label} ${FundsMoney.count(line.cnt)}笔·${totalLabel(line.amount_totals, line.total)}`;
+  if (n.open_rows) t += `\n收付待定 ${FundsMoney.count(n.open_rows.cnt)}条·${totalLabel(n.open_rows.amount_totals)}`;
   return t;
 }
 
@@ -5290,10 +5314,12 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
   const filtered = !fullScene && typeof FundsGraphPresentation !== 'undefined'
     ? FundsGraphPresentation.displayData(scoped, state.presentation) : scoped;
   const g = window.FundsInvestigation?.scopeGraph?.(filtered, projected) || filtered;
-  view.mirrorDotEdges = mergeDotHits(mirrorDotEdgeHits(g.edges, full.mirror_pending),
+  view.mirrorDotEdges = mergeDotHits(mirrorDotEdgeHits(g.edges, full.mirror_pending, g.nodes),
     sameSideDotEdgeHits(g.edges, full.same_side_pending), traceDotEdgeHits(g.edges, full.trace_pending),
     directionQuestionDotHits(g.edges));
-  view.traceDotNodes = new Set(g.nodes.filter(n => (n.terminal_subtotals || []).some(line => line.trace_anchors?.length)).map(n => n.account));
+  view.mirrorDotNodes = mirrorDotNodeHits(g.nodes, g.edges, full.mirror_pending);
+  view.traceDotNodes = new Set(g.nodes.filter(n => nodeSubtotalLines(n).some(line => line.trace_anchors?.length || line.source_id
+    || view.mirrorDotNodes.get(n.account)?.has(line.label))).map(n => n.account));
   view.cardMarkNodes = new Set(g.nodes.filter(n => otherCards(n).length).map(n => n.account));
   updateGraphLedgerSummary(g.ledger_summary, g.edges.some(edge => edge.source_observation_notice), projected.undrawn, full.trace_stale);
   view.index = projected!==full || view.visibleIds || graphViewIsFiltered() ? FundsGraphView.createIndex(g)
@@ -5386,7 +5412,7 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
     }
     for(const item of oldEdges){try{
       if(externalOnly){const bounds=graphItemBounds(item,inverse);if(bounds)obstacle(bounds);}
-      else {const points=edgePts(item)?.pts;if(points)obstacles.push({points});}
+      else {const points=edgePts(item)?.pts,{source,target}=item.getModel();if(points)obstacles.push({points,source,target});}
     }catch(_){/* Incomplete host adapter. */}}
     const fresh=new Set(additions.map(n=>n.id)), contacts=[], neighbours=new Set();
     if (externalOnly) for (const edge of g.edges) {
@@ -5410,7 +5436,7 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
           minY:d.y+d.offsetY-d.height/2,maxY:d.y+d.offsetY+d.height/2});
       }
     }
-    const placed=FundsGraphLayout.placeIncremental({width:W,height:H,anchorId:view.selectedAccount||view.root,
+    const placed=FundsGraphLayout.placeIncremental({width:W,height:H,direction:state.layoutDirection,straight:state.edgeType!=='quadratic',anchorId:view.selectedAccount||view.root,
       externalOnly,obstacles,
       nodes:placementNodes,
       edges:externalOnly ? contacts : g.edges.map(e=>{
@@ -5581,6 +5607,8 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
     graph.setAutoPaint(false);
     graph.changeData({ nodes, edges });
     try { graph.stopLayout(); } catch (err) { /* 忽略 */ }
+    // changeData merges an account's former facts into the ones it is given: a line it no longer has would stay.
+    const facts = new Map(g.nodes.map(n => [n.account, n]));
     graph.getNodes().forEach(n => {
       const id = n.getModel().id;
       const upd = {};
@@ -5592,8 +5620,9 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
         if (Math.abs(m.x - p.x) > 0.5 || Math.abs(m.y - p.y) > 0.5) upd.x = p.x, upd.y = p.y;
       }
       // 2) 强制同步主账号的标签与样式——G6 的 changeData 不会更新已有节点的这两项
-      const nm = byId.get(id)?.data;
+      const nm = facts.get(id);
       if (nm) {
+        n.getModel().data = nm;
         const wantImg = nodePhotoUrl(nm);
         const wantLabel = nodeLabel(nm);
         const wantStyle = wantImg ? {} : nodeStyle(nm);   // 照片节点不能带圆点样式（防色块）
@@ -5972,6 +6001,30 @@ async function locateGraphAdditions() {
     .filter(id => !state.graphView.index || state.graphView.index.nodeIds.has(id)).map(id => graph?.findById(id)).filter(Boolean);
   if (!items.length) return false;
   const result = await focusGraphItems(items, { readingEnvelope: true, preferredZoom: Math.max(.85, graph.getZoom?.() || 1) });
+  return result.ok;
+}
+
+// After a trace every account it added to the picture is in view. `before` holds
+// the accounts drawn until then. A view that already shows the new ones stays as
+// it is; otherwise the whole graph is framed while it is readable.
+async function revealGraphAdditions(before) {
+  const graph = state.graph, container = $('#graphContainer');
+  const items = graph?.getNodes().filter(item => !before.has(item.getModel().id)) || [];
+  if (!items.length || !container) return false;
+  const width = container.clientWidth, height = container.clientHeight, chrome = graphFocusObstacles();
+  // Where they end up, read from the model: their shapes may still be on the way.
+  const matrix = graph.get('group')?.getMatrix?.() || [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  const boxes = items.map(item => {
+    const n = graphLayoutNode(item.getModel(), true);
+    return { minX: (n.x - n.width / 2) * matrix[0] + matrix[6], maxX: (n.x + n.width / 2) * matrix[0] + matrix[6],
+      minY: (n.y + n.offsetY - n.height / 2) * matrix[4] + matrix[7], maxY: (n.y + n.offsetY + n.height / 2) * matrix[4] + matrix[7] };
+  });
+  if (boxes.every(box => box.minX >= 0 && box.minY >= 0 && box.maxX <= width && box.maxY <= height
+    && !chrome.some(({ bounds }) => box.minX < bounds.maxX && box.maxX > bounds.minX && box.minY < bounds.maxY && box.maxY > bounds.minY))) return false;
+  window.FundsGraphMotion?.finish(graph);
+  const zoom = graph.getZoom?.() || 1;
+  const result = await focusGraphItems(items, { surround: graph.getNodes(), surroundZoom: Math.min(.5, zoom),
+    maxZoom: Math.max(.85, zoom), preferredZoom: zoom, readingEnvelope: true, allowHistoryBusy: true });
   return result.ok;
 }
 
@@ -7387,7 +7440,7 @@ const mirrorJudgment = { binding: null, dismissed: new Set(), queue: [], current
  * two records sit on two edges (a counterparty's card on one ledger, its
  * owner's account on the other, linked by name only: F34) marks both, each
  * opening at its own record. */
-function mirrorDotEdgeHits(edges, pending) {
+function mirrorDotEdgeHits(edges, pending, nodes) {
   const groups = [], hits = new Map();
   for (const group of pending || []) {
     if (group?.group_key == null) continue;
@@ -7399,10 +7452,7 @@ function mirrorDotEdgeHits(edges, pending) {
     groups.push({ group_key: group.group_key, payers, payees, pairs, open });
   }
   if (!groups.length) return hits;
-  const drawn = new Set();
-  for (const edge of edges || []) {
-    if (edge && edge.kind !== 'source_ledger') for (const id of edge.ids || []) drawn.add(String(id));
-  }
+  const drawn = mirrorDrawnIds(edges, nodes);
   for (const edge of edges || []) {
     if (!edge || edge.kind === 'source_ledger') continue;
     const ids = (edge.ids || []).map(String), shown = new Set(ids), found = [];
@@ -7474,19 +7524,20 @@ function sameSideDotEdgeHits(edges, pending) {
   return hits;
 }
 
-/* Source relations (no money) holding a row whose direction the rules and
- * the decision channel (2+1) left undecided: the yellow dot opens that row's
- * detail, whose note names the original cells and why. No user direction
- * choice is offered (ruling of 2026-12-04). */
+/* Relations holding a row whose registered question (which way it moved, whether
+ * it moved at all) neither the rules nor the decision channel (2+1) answered,
+ * counted or not: the yellow dot opens that row's detail, whose note names the
+ * original cells and why. No user direction choice is offered (ruling of 2026-12-04). */
 function directionQuestionDotHits(edges) {
   const hits = new Map();
   for (const edge of edges || []) {
-    const ids = edge?.kind === 'source_ledger' ? (edge.direction_question?.ids || []).map(String) : [];
-    if (ids.length) hits.set(edgeKey(edge), [{ kind: 'direction_question', anchor: ids[0], ids }]);
+    const found = [], ids = (edge?.direction_question?.ids || []).map(String);
+    if (ids.length) found.push({ kind: 'direction_question', anchor: ids[0], ids });
     // A money relation holding a pair the strict reversal pairing refused:
     // both rows count by their proven directions; the dot opens why.
     const suspects = edge && edge.kind !== 'source_ledger' ? (edge.possible_reversal?.ids || []).map(String) : [];
-    if (suspects.length) hits.set(edgeKey(edge), [{ kind: 'possible_reversal', anchor: suspects[0], ids: suspects }]);
+    if (suspects.length) found.push({ kind: 'possible_reversal', anchor: suspects[0], ids: suspects });
+    if (found.length) hits.set(edgeKey(edge), found);
   }
   return hits;
 }
@@ -7509,6 +7560,53 @@ function traceDotEdgeHits(edges, pending) {
 async function openDirectionQuestion(id) {
   await openContext(id);
   if (state.ctx?.data?.review?.token && String(state.ctx.flowId) === String(id)) await openContextRecord(id, null);
+}
+
+// The records drawn: on an edge, or on their own account's subtotal line when they name no counterparty.
+// Both are read off this drawing, so a time window or a hidden account takes its records away.
+function mirrorDrawnIds(edges, nodes) {
+  const drawn = new Set((nodes || []).flatMap(node => (node.terminal_subtotals || []).flatMap(line => (line.pair_members || []).map(String))));
+  for (const edge of edges || []) {
+    if (edge && edge.kind !== 'source_ledger') for (const id of edge.ids || []) drawn.add(String(id));
+  }
+  return drawn;
+}
+
+/* An undecided same-pair group with a record that names no counterparty: that
+ * record has no edge, so the dot sits on its account's subtotal line. As on an
+ * edge, both records of an open pair must be drawn. Account -> label -> hits. */
+function mirrorDotNodeHits(nodes, edges, pending) {
+  const drawn = mirrorDrawnIds(edges, nodes), marked = new Map(), groups = new Map();
+  for (const group of pending || []) {
+    if (group?.group_key == null) continue;
+    for (const id of [...(group.payer_ids || []), ...(group.payee_ids || [])]) groups.set(String(id), group);
+  }
+  for (const node of nodes || []) for (const line of node.terminal_subtotals || []) for (const id of (line.pair_members || []).map(String)) {
+    const group = groups.get(id);
+    if (!group) continue;
+    const asked = Array.isArray(group.open_pairs)
+      ? group.open_pairs.some(pair => pair.map(String).includes(id) && pair.every(member => drawn.has(String(member))))
+      : [group.payer_ids, group.payee_ids].every(ids => (ids || []).some(member => drawn.has(String(member))));
+    if (!asked) continue;
+    const lines = marked.get(node.account) || new Map(), hits = lines.get(line.label) || [];
+    if (!hits.some(hit => hit.group_key === group.group_key)) hits.push({ group_key: group.group_key, anchor: id });
+    marked.set(node.account, lines.set(line.label, hits));
+  }
+  return marked;
+}
+
+/* A place in an original named in an Agent answer (canvas_flows `ftrow:`). Called in the Agent frame's capture phase:
+ * the link is claimed before anything loads, and opens that record as the canvas itself does. */
+function locateFlowRecord(caseId, event) {
+  const link = event.target?.closest?.('a[href^="ftrow:"]');
+  if (!link) return;
+  event.preventDefault(); event.stopImmediatePropagation();
+  const [, id] = /^ftrow:([1-9]\d{0,18})$/.exec(link.getAttribute('href')) || [];
+  if (!id || !event.isTrusted || event.button !== 0 || String(state.caseId) !== caseId) return;
+  const context = caseContext();
+  openDirectionQuestion(id).then(() => String(state.ctx?.flowId) === id && !state.ctx.closed && !!state.ctx.data, () => false).then(opened => {
+    if (!opened && isCurrentCase(context, false)) toast('没能打开这笔原始记录，可能流水已撤回或画布还在载入，请稍后再点', 'warn');
+  });
 }
 
 function mergeDotHits(...maps) {
@@ -7558,7 +7656,11 @@ function requestMirrorJudgment(trigger, scope = null) {
 function mirrorJudgmentAnchor(key, group) {
   const fallback = group.facts?.pairs?.[0]?.kept || group.member_ids[0];
   if (!mirrorJudgment.anchors.has(key)) return fallback;
-  for (const hits of state.graphView?.mirrorDotEdges?.values?.() || []) {
+  const view = state.graphView, onNodes = [...view?.mirrorDotNodes?.values?.() || []].flatMap(lines => [...lines.values()]);
+  // The row the dot was clicked at first, when its group is still shown there.
+  const at = onNodes.flat().find(item => item.group_key === key && String(item.anchor) === String(mirrorJudgment.anchors.get(key)));
+  if (at) return String(at.anchor);
+  for (const hits of [...view?.mirrorDotEdges?.values?.() || [], ...onNodes]) {
     const hit = hits.find(item => item.group_key === key);
     if (hit) return String(hit.anchor);
   }
@@ -7635,8 +7737,13 @@ function mirrorGroupBasis(group) {
   const conflicts = [facts.reciprocal_balance_gaps && '两侧余额均有缺口，可能缺少同额流水，请核对凭证',
     facts.reference_conflict && (multi ? '含同域不同号的参考号' : '两侧参考号同域不同号'),
     facts.order_conflict && (multi ? '含摘要单号不同的记录' : '两侧摘要单号不同'),
-    facts.ambiguous_accounts && '号码可能对应多个本方账户，不折叠也不配对',
+    facts.unnamed === 'no_number' && '两侧都没写对方账号，也没有流水号',
+    facts.unnamed === 'same_number' && '两侧都没写对方账号，流水号相同',
+    facts.unnamed === 'different_numbers' && '两侧都没写对方账号，流水号不同',
+    facts.unnamed === 'one_number' && '两侧都没写对方账号，只有部分记录有流水号',
+    facts.ambiguous_accounts && (facts.unnamed || facts.met ? '这些记录可能对应几条，不折叠也不配对' : '号码可能对应多个本方账户，不折叠也不配对'),
     facts.serial_conflict && `时间最近的是第 ${esc(facts.serial_conflict.nearest_row ?? '—')} 行，流水号相同的是第 ${esc(facts.serial_conflict.same_serial_row ?? '—')} 行`,
+    facts.answer_contradicted && '此前答过“同一笔”，后来导入的另一本账也有对应的一笔，请重新认定',
     facts.same_serial && '流水号相同'].filter(Boolean).map(text => ` · ${text}`).join('');
   if (multi) return `付款方 ${fmtCount(facts.payer_count)} 条 · 收款方 ${fmtCount(facts.payee_count)} 条 · 每条 ${money}${conflicts}`;
   // A pair a rule folded, or one the user answered, names its two records'
@@ -7673,7 +7780,7 @@ function mirrorSameUnavailable(group) {
 
 function mirrorSameBlocked(group, multi) {
   if (group.oversize) return `记录过多（${fmtCount(group.member_ids.length)} 条），请在下方逐对认定`;
-  if (group.facts?.ambiguous_accounts) return '号码可能对应多个本方账户，不给建议配对，请在下方逐对认定';
+  if (group.facts?.ambiguous_accounts) return `${group.facts.unnamed || group.facts.met ? '这些记录可能对应几条' : '号码可能对应多个本方账户'}，不给建议配对，请在下方逐对认定`;
   if (Number(group.facts?.pair_count) > 0) return '两侧条数不同或有记录配不上，请在下方逐对指定哪一对是同一笔';
   return group.facts?.reference_conflict
     ? `两侧参考号同域不同号，无法配成${multi ? '同一批' : '同一笔'}；可答${multi ? '各自独立' : '两笔'}${multi ? '或逐对认定' : ''}`
@@ -8100,7 +8207,7 @@ function syncContextSelection() {
       || !group?.member_ids.every(id => visible.has(String(id)))
       || button.dataset.mirrorVerdict === 'same' && mirrorSameUnavailable(group);
   });
-  $$('#ctxSuggest [data-mirror-pair], #ctxSuggest [data-mirror-page], #ctxSuggest [data-same-side], '
+  $$('#ctxSuggest [data-trace-answer], #ctxSuggest [data-mirror-pair], #ctxSuggest [data-mirror-page], #ctxSuggest [data-same-side], '
     + '#ctxSuggest [data-same-side-page], #ctxSuggest [data-same-side-group-verdict]').forEach(button => {
     button.disabled = !ready || !!selection?.mirrorSubmitting || !!selection?.mirrorPaging || button.dataset.locked === 'true';
   });
@@ -8473,6 +8580,47 @@ function reportedDestinationMarkup(value, visible) {
   </section>`;
 }
 
+/* The user's answer to an open step of a trace. With ``ids``, the button of one candidate, which joins those already
+ * chosen, as one sum may go out in several payments; without, what the step itself takes: none of the records shows it, or the answer given is taken back. */
+function traceAnswerMarkup(answer, role, ids = null) {
+  if (!answer) return '';
+  const word = role === 'source' ? '来源' : '去向', chosen = answer.row_ids;
+  if (answer.party && ids) return ''; // Whom the original names was judged, not which record: that is taken back first.
+  const button = (verdict, label) => `<button type="button" class="btn small" data-trace-answer="${verdict}"
+    data-trace-role="${role}" data-trace-mark="${esc(answer.mark || '')}"${ids ? ` data-ids="${esc([...new Set([...(chosen || []), ...ids])].join(','))}"` : ''}>${label}</button>`;
+  if (ids) {
+    const kept = chosen && ids.every(id => chosen.includes(id));
+    return `<span class="sg-pair-actions sg-trace-actions">${kept ? `<span>已认定为${word}</span>` : button('chosen', `认定为${word}`)}</span>`;
+  }
+  return `<span class="sg-pair-actions sg-trace-actions">${answer.open ? button('unknown', `认定${word}不明`) + (answer.mark ? button('open', '撤回认定') : '')
+    : `<span role="status">${answer.party ? '对方按原句判断' : chosen.length ? `已认定 ${fmtCount(chosen.length)} 笔${word}` : `已认定${word}不明`}</span>${button('open', '撤回认定')}`}</span>`;
+}
+
+async function submitTraceAnswer(selection, { traceRole: role, traceAnswer: verdict, traceMark: mark, ids }) {
+  const context = selection.context, operation = beginMirrorSubmission(selection, context);
+  if (!operation) return;
+  try {
+    await api('/api/track/answer', { method: 'POST', ...jsonOpts({ case_id: context.caseId, canvas_id: context.canvasId || 0,
+      anchor_id: String(selection.flowId), direction: role, verdict, mark, flow_ids: verdict === 'chosen' ? ids.split(',') : [],
+      review_token: selection.data.review.token }) });
+    if (!operation.canRefresh()) return;
+    const picks = $$('#ctxTbody .ctx-ck:checked').map(box => box.dataset.id), scroll = $('#ctxTableScroll').scrollTop;
+    if (operation.current()) selection.reloadingDecision = true;
+    await loadGraph();
+    if (!operation.current()) return;
+    selection.keepPicks = picks;
+    await loadContext();
+    if (operation.reloaded()) {
+      $('#ctxTableScroll').scrollTop = scroll;
+      $(`#ctxSuggest [data-trace-role="${role}"]`)?.focus({ preventScroll: true });
+    }
+  } catch (error) {
+    if (operation.current()) toast(error.message || '认定未完成', 'err');
+  } finally {
+    operation.release();
+  }
+}
+
 function renderSuggestions(rows) {
   const wrap = $('#ctxSuggest'), selection = state.ctx, context = selection.context;
   stopContextExplanations(selection);
@@ -8492,6 +8640,8 @@ function renderSuggestions(rows) {
   const checkNames = { ledger_roles: '收付角色', currency_amount: '同币金额', order: '时序',
     own_balance: '本方余额', adjacent_balances: '对侧余额', interval_records: '区间流水' };
   const group = (role, title) => {
+    // A traced step with nothing to decide shows no dot; its basis is named here so it never reads as decided.
+    const step = completeWindow && !selection.edge && (review.trace_steps || []).find(entry => entry.direction === role);
     const list = (suggestions[role + 's'] || []).map((item, index) => {
       const ids = (item.ids || []).map(String).filter(id => visible.has(id));
       const complete = completeWindow && ids.length === item.ids.length
@@ -8517,10 +8667,9 @@ function renderSuggestions(rows) {
         ${allocation ? `<span class="sg-allocation">${esc(allocation)}</span>` : ''}
         <span class="sg-evidence" hidden>${esc((basis || '可回查高亮的原始记录。') + scoreNote)}${locations.length ? `<br>${esc(locations.join('；'))}` : ''}
         ${fieldCheck}</span></button>
-        <p id="${description}" class="sg-judgment" role="status">${esc(scopeNotice)}</p></div>`;
+        <p id="${description}" class="sg-judgment" role="status">${esc(scopeNotice)}</p>${
+          complete ? traceAnswerMarkup(step?.answer, role, ids) : ''}</div>`;
     }).join('');
-    // A traced step with nothing to decide shows no dot; its basis is named here so it never reads as decided.
-    const step = completeWindow && !selection.edge && (review.trace_steps || []).find(entry => entry.direction === role);
     const settled = step?.status === 'none';
     const reviewedRange = step?.status === 'pending' && (step.route_result === 'range' || step.conditional_range === true);
     const proof = (step?.status === 'proven' || reviewedRange) && !step.withdrawn && visible.has(String(selection.flowId))
@@ -8550,10 +8699,17 @@ function renderSuggestions(rows) {
     </section>` : '';
     const observed = role === 'target' ? sourceDestination + (recorded || scoped) : '';
     return `<section class="sgroup"><h3 class="sg-title">${title}</h3>
-      <div class="sg-items" tabindex="0" role="region" aria-label="${title}列表">${refusal}${withdrawn}${grade}${allocations}${observed}${list || (refusal || withdrawn || observed || grade ? '' : `<p class="sg-empty">${empty}</p>`)}</div></section>`;
+      <div class="sg-items" tabindex="0" role="region" aria-label="${title}列表">${step?.answer?.open ? '' : traceAnswerMarkup(step?.answer, role)}${refusal}${withdrawn}${grade}${allocations}${observed}${list || (refusal || withdrawn || observed || grade ? '' : `<p class="sg-empty">${empty}</p>`)}${
+        step?.answer?.open ? traceAnswerMarkup(step.answer, role) : ''}</div></section>`;
   };
   wrap.innerHTML = mirrorGroupMarkup(selection, visible) + sameSideGroupMarkup(selection, visible)
     + group('source', '来源') + group('target', '去向');
+  wrap.querySelectorAll('[data-trace-answer]').forEach(button => {
+    button.onclick = () => {
+      if (!contextIsCurrent(selection, context) || selection.phase !== 'ready' || !button.isConnected || button.disabled) return;
+      void submitTraceAnswer(selection, button.dataset);
+    };
+  });
   wrap.querySelectorAll('[data-same-side]').forEach(button => {
     button.onclick = () => {
       if (!contextIsCurrent(selection, context) || selection.phase !== 'ready' || !button.isConnected || button.disabled) return;
@@ -9487,15 +9643,16 @@ function renderCtxRows(rows, picked) {
     const datetime = stamp ? `<span>${esc(stamp[1])}</span><span class="context-time-second">${esc(stamp[2])}</span>` : text(date || row.trade_time);
     const uncertainTime = fields.trade_time_precision === 'date_or_midnight' ? '<span class="context-ownership">时刻未证</span>' : '';
     const direction = { in: '入账', out: '出账' }[fields.book_direction];
-    const directionBasis = direction && fields.book_direction_basis === 'source_own_endpoint'
-      ? `<span class="context-ownership">${fields.book_direction === 'in' ? '据收款方' : '据付款方'}</span>` : '';
+    const basis = { source_own_endpoint: fields.book_direction === 'in' ? '据收款方' : '据付款方',
+      user_word: '据您指定', balances: '据余额' }[fields.book_direction_basis];
+    const directionBasis = direction && basis ? `<span class="context-ownership">${basis}</span>` : '';
     const accountPair = (card, account) => `<span class="context-account-pair"><span>${text(card)}</span>
       <span class="context-overview-only"><span class="sr-only">账号 </span>${text(account)}</span></span>`;
     const counterRole = fields.counter_kind === 'account_or_card' && fields.counter_account ?
       `<span class="context-ownership">${esc(fields.counter_column || '对手账卡号')}</span>` : '';
     const checkbox = tracked.has(id) ? '<span class="ctx-on">已上图</span>' :
       `<input type="checkbox" class="ctx-ck" data-id="${esc(id)}"${row.mirror_peer_id ? ` data-mirror-peer="${esc(row.mirror_peer_id)}"` : ''} ${picked.has(id) ? 'checked' : ''}
-        aria-label="选择流水 ${esc(row.trade_time || '')} ${esc(fields.name || id)}${row.mirror_role ? '，与对侧账本记录为同一笔' : ''}">`;
+        aria-label="选择流水 ${esc(row.trade_time || '')} ${esc(fields.name || id)}${mirrorRowNote(row)}">`;
     const rowClass = (anchor ? 'anchor' : '') + (row.mirror_role === 'folded' ? ' mirror-folded' : '');
     return `<tr class="${rowClass.trim()}" data-flow-id="${esc(id)}">
       <td>${checkbox}</td><td class="mono">${accountPair(fields.card, fields.account)}</td><td class="mono context-account-column">${text(fields.account)}</td><td>${text(fields.name)}</td>
@@ -10223,13 +10380,19 @@ async function refreshManagedCases(canSwitch) {
 }
 
 async function openManagedCase(id, context, options = {}) {
-  const current = () => isCurrentCase(context) && (!options.canSwitch || options.canSwitch());
+  // The last case chosen is the one that opens. An earlier choice still waiting here gives way to it.
+  const choice = options.choice ?? (state.caseChoice = (state.caseChoice || 0) + 1);
+  // The case may still be opening, and that opening settles on a canvas of its own. The choice is for the case
+  // and holds through it, but not through a canvas the user picks.
+  const opening = state.firstScreen;
+  const current = () => choice === state.caseChoice && (!options.canSwitch || options.canSwitch())
+    && (isCurrentCase(context) || !!opening && isCurrentCase(context, false) && isCurrentCase(opening.context));
   if (!current()) return false;
   const startup = state.firstScreen?.startup;
   if (startup) {
     // The opening settles on a canvas of its own (the one the case last showed, a link's) after the case was
     // chosen. The choice is for the case: it holds while the case does, and goes on from that canvas.
-    if (!await startup || !isCurrentCase(context, false) || options.canSwitch && !options.canSwitch()) return false;
+    if (!await startup || choice !== state.caseChoice || !isCurrentCase(context, false) || options.canSwitch && !options.canSwitch()) return false;
     context = caseContext();
   }
   if (window.FundsImportWorkflow) {
@@ -10652,7 +10815,11 @@ function bindUI() {
     if (button) {
       if (button.disabled) return;
       const ids=flowObservationIds(tr),tracked=new Set([...state.tracked].map(String));
-      void (ids.some(id=>tracked.has(String(id))) ? untrackFlows : trackFlows)(ids); return;
+      const included=!ids.some(id=>tracked.has(String(id))),queue=window.FundsCanvasEditor?.membership;
+      // Rows clicked one after another wait for their turn, also while the canvas is busy.
+      if(queue)void queue.set(ids,included,{announce:true});
+      else void (included ? trackFlows : untrackFlows)(ids);
+      return;
     }
     openContext(id);
   });

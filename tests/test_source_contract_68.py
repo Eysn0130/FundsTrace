@@ -29,7 +29,7 @@ def payload(delimiter=",", changes=None, unknown=False, postings=POSTINGS):
             "交易时间": stamp, "交易金额": amount, "交易余额": balance, "收付标志": side,
             "交易对手账卡号": other, "对手户名": "SYN-BETA", "对手开户银行": "SYN-BANK",
             "摘要说明": 'alpha\t,beta;quoted "evidence"', "交易币种": "CNY",
-            "交易流水号": number, "凭证号": "SYN-VOUCHER", "交易网点名称": branch}
+            "交易流水号": number, "凭证号": "SYN-VOUCHER1", "交易网点名称": branch}
         row.update(changes or {})
         rows.append([row.get(h, "") for h in HEADERS])
     stream = io.StringIO(newline="")
@@ -110,7 +110,7 @@ def test_trial_v78_still_reviews_mixed_issues_or_workbook(client, make_case, mon
     reasons = {"transaction_valid": 1, "negative_amount": 1}
     if suffix == ".csv":
         third = list(csv.reader(io.StringIO(payload().decode("utf-8-sig"), newline="")))[-1]
-        third[HEADERS.index("交易金额")] = "SYN-UNKNOWN"
+        third[HEADERS.index("交易金额")] = "SYN-UNKNOWN1"
         cells.append(third)
         reasons["invalid_amount"] = 1
     view = preview(client, cid, encoded([("SYN source", cells)], suffix), "source" + suffix)
@@ -180,9 +180,9 @@ def test_a_number_shared_with_its_reversal_does_not_fold_the_repeated_posting(cl
     reversal and the debit again, in one second under one number, the two
     debits differing only in the branch label. Folding them leaves a debit
     and a credit, a net of zero, while the account ends 17.00 lower. The
-    number also names the reversal, so it cannot show the debits are one.
+    number also names the reversal, so it cannot show the debits are one:
+    all three count, and the two debits are asked about.
     """
-    from app.services import import_posting_overlap
     cid = make_case("SYN reversed and repeated posting")
     stamp = "2036-08-22 09:11:12"
     chain = [("SYN-P1", stamp, "17.00", "983.00", "SYN-B", "SYN-BR1", "出"),
@@ -193,13 +193,12 @@ def test_a_number_shared_with_its_reversal_does_not_fold_the_repeated_posting(cl
         view = preview(client, cid, payload(changes={"摘要说明": "SYN original", "备注": "SYN remark"}, postings=chain))
     assert complete(client, cid, view)["stage"] == "done"
     records = client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}/records").json()["items"]
+    # The balance moved twice: every row counts (both debits were held, 0 of 34.00 counted, until 2026-12-24).
     assert [(record["source_row"], record["disposition"]) for record in records] == [
-        (2, "unresolved"), (3, "imported"), (4, "unresolved")]
-    for record in (records[0], records[2]):
-        assert (record["reason_code"], record["flow_id"]) == ("conflicting_field", None)
-        assert record["details"]["counterparty_basis"] == import_posting_overlap.BASIS
+        (2, "imported"), (3, "imported"), (4, "imported")]
     rows = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
-    assert [(row["amount"], row["payee_account"]) for row in rows] == [("17.00", "SYN-A")]
+    assert sorted((row["amount"], row["payee_account"]) for row in rows) == [
+        ("17.00", "SYN-A"), ("17.00", "SYN-B"), ("17.00", "SYN-B")]
 
 
 @pytest.mark.parametrize("suffix,archive,profile", [
@@ -285,7 +284,7 @@ def test_complete_source_postings_keep_roles_originals_and_two_supports(client, 
     assert all(r["details"]["reported_status"] == "unknown" for r in records)
     evidence = json.loads(records[0]["details"]["source_field_evidence"])
     assert {(x["role"], x["raw"]) for x in evidence if x["field"] == "trade_no"} == {
-        ("source_transaction_id", "SYN-P1"), ("independent_voucher_reference", "SYN-VOUCHER"),
+        ("source_transaction_id", "SYN-P1"), ("independent_voucher_reference", "SYN-VOUCHER1"),
         ("source_slip_reference", ""), ("source_log_reference", "")}
 
 
@@ -298,9 +297,8 @@ def test_complete_source_postings_keep_roles_originals_and_two_supports(client, 
 # A heading nobody knows (unrecognized) turns the source into a plain table. The
 # number of the account beside the number of its card, and a voucher beside the
 # transaction's own number, contradict nothing there (2026-12-24), so P2 and P3
-# count. The two P1 rows still hold each other where the table has two columns
-# of notes (test_two_prints_of_one_payment_beside_two_columns_of_notes_count_once).
-@pytest.mark.parametrize("changes,unknown,ok,flows", [({"交易是否成功": "失败"}, False, 0, 0), ({}, True, 2, 2),
+# count. The two P1 rows are one payment there too (ruling of 2026-12-24).
+@pytest.mark.parametrize("changes,unknown,ok,flows", [({"交易是否成功": "失败"}, False, 0, 0), ({}, True, 4, 3),
                                                       ({"交易余额": ""}, False, 4, 3)])
 def test_closed_source_status_rule_never_infers_success_without_ledger_facts(client, make_case, changes, unknown, ok,
                                                                              flows):
@@ -317,8 +315,7 @@ def test_closed_source_status_rule_never_infers_success_without_ledger_facts(cli
         assert "按同一编号记为一笔" in duplicate["details"]["reason"]
 
 
-@pytest.mark.parametrize("notes", [
-    ("a",), pytest.param(("a", ""), marks=pytest.mark.xfail(strict=True, reason="同账认定线：摘要、备注两列并存时两行都不计入"))])
+@pytest.mark.parametrize("notes", [("a",), ("a", ""), ("a", "b")])
 def test_two_prints_of_one_payment_beside_two_columns_of_notes_count_once(client, make_case, notes):
     """One own number and every mapped cell alike, only the branch differs: one payment, whatever columns hold notes."""
     from test_signed_amount_direction import _csv

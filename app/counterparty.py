@@ -4,7 +4,8 @@ The one placeholder vocabulary (F14): a filled cell says "no counterparty was
 given" when, once whitespace, separators, brackets and every other character
 that is no letter or digit are removed, nothing is left, only zeros are left
 (``--``, ``/``, ``0000000000``, ``000-000-000``, ``0.00``), or one of
-``WORDS`` is left (``无``, ``暂无``, ``N/A`` ...). Such a cell is no account, no
+``WORDS`` is left (``无``, ``暂无``, ``N/A`` ...), or when it is the ``\\N`` a
+database export writes for an empty field (``export_null``). Such a cell is no account, no
 identity, no graph node and no tracing hop; the original cell stays readable
 (``raw_*_account``, ``*_display_account``). Identity (``evidence_resolution``),
 the effective projection (``db``) and so the graph, tracing and the two-ledger
@@ -25,6 +26,16 @@ _ZEROS = "0０"
 _SQL_SPACE = r" \t\r\n\f\v\x{a0}\x{3000}"
 
 
+# What a database export (MySQL, Hive) writes for a field that holds nothing. The letters left of it are a plain N,
+# which may be a name or a code, so the cell is compared whole.
+EXPORT_NULL = "\\N"
+
+
+def export_null(value):
+    """Whether a cell is the literal ``\\N`` of a database export: an empty field, in any column."""
+    return isinstance(value, str) and value.strip(_SPACE) == EXPORT_NULL
+
+
 def _core(value):
     return "".join(character for character in value if character.isalnum())
 
@@ -38,6 +49,8 @@ def is_placeholder(value, *, name=False):
     """True when a cell is filled but names no counterparty (``name``: a name column)."""
     if not isinstance(value, str) or not value.strip(_SPACE):
         return False
+    if export_null(value):
+        return True
     core = _core(value)
     if name and core.casefold() == "na":
         return "".join(character for character in value if character not in _SPACE).casefold() == "n/a"
@@ -48,9 +61,10 @@ def sql_is_placeholder(expression, *, name=False):
     """The SQL twin of ``is_placeholder`` for a VARCHAR expression."""
     words = "|".join(NAME_WORDS if name else WORDS)
     value = f"coalesce({expression},'')"
+    null = rf" or regexp_full_match({value},'[{_SQL_SPACE}]*\\N[{_SQL_SPACE}]*')"
     slash = rf" or regexp_full_match({value},'[{_SQL_SPACE}]*(?i:n)[{_SQL_SPACE}]*/[{_SQL_SPACE}]*(?i:a)[{_SQL_SPACE}]*')" if name else ""
     return (rf"(regexp_matches({value},'[^{_SQL_SPACE}]')"
-            rf" and (regexp_full_match(regexp_replace({value},'[^\pL\pN]','','g'),'(?i:[{_ZEROS}]*|{words})'){slash}))")
+            rf" and (regexp_full_match(regexp_replace({value},'[^\pL\pN]','','g'),'(?i:[{_ZEROS}]*|{words})'){slash}{null}))")
 
 
 def given(value, *, name=False):
@@ -154,3 +168,19 @@ def terminal_records(source):
             case when f.own_transfer='unknown' or f.own_transfer is not null and {kind}='other' then 'own' else {kind} end _terminal_kind
         from ({source}) f where f.own_transfer='unknown' or (coalesce(f.payer_account,'')='')<>(coalesce(f.payee_account,'')='')
           and (f.own_transfer is not null or not {sql_given(absent, name=True)})"""
+
+
+# The mark between the parts of a name (阿里木·买买提), which every bank writes in its own way or not at all, and every space.
+_NAME_MARKS = "·•・‧･.．" + "".join(map(chr, (*range(9, 14), *range(28, 33), 0x85, 0xa0, 0x1680, *range(0x2000, 0x200b), 0x2028, 0x2029,
+                                            0x202f, 0x205f, 0x3000)))
+_UNMARKED = str.maketrans("", "", _NAME_MARKS)
+
+
+def unmarked(name):
+    """A name without the marks and spaces within it, to compare it with another writing of it."""
+    return (name or "").translate(_UNMARKED)
+
+
+def sql_unmarked(expression):
+    """``unmarked`` as SQL reads it, over the one list."""
+    return f"translate(coalesce({expression},''),'{_NAME_MARKS}','')"

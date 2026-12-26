@@ -6,7 +6,7 @@ import { linkAbortSignal } from '../panel/cancellation';
 import { SourceFieldEvidence } from './SourceFieldEvidence';
 import { ImportDataPreview } from './ImportDataPreview';
 
-import { fieldNames } from './import-fields';
+import { fieldNames, headingWithoutMoney } from './import-fields';
 const feedbackReasons: Record<string, string> = {
   field_note_wrong_header_row: '说明指向数据行，请核对原表头位置',
   signed_leg_outside_scope: '符号说明仅适用于本方腿，此行保留待核',
@@ -60,6 +60,9 @@ const feedbackReasons: Record<string, string> = {
   conflicting_direction: '收付方向依据相互矛盾', conflicting_income_expense: '收入与支出同时非零',
   missing_identity: '缺少必要的本方或双边身份', conflicting_field: '同一字段的多个候选列不一致',
   overlap_number_unknown: '已登记的同一行缺少编号证据，无法判断是否同一笔，本行待核',
+  direction_answered_elsewhere: '同一笔的另一行已由用户指定相反的收付方向，本行待核',
+  repeat_check_unavailable: '本格式的原件尚不能核对是否重复计入，原件已保留，本行待核',
+  direction_balanced_elsewhere: '另一份文件里也有这一笔，两份的收付方向相反，本行待核',
   registered_original_unreadable: '已登记原件按其读法回读失败，无法与本行比对，本行待核',
   pdf_unverified: 'PDF 中的余额、小计或合计不能证明本行',
   row_width: '来源记录列数与表头不同', column_count_mismatch: '来源记录列数与表头不同',
@@ -96,6 +99,7 @@ const mappingBasis: Record<string, string> = { exact_header_alias: '按完整表
   header_alias: '已识别', rule_verified: '已识别', model_verified: '已识别', model_agreed: '已识别',
   reading_header_alias: '按常见表头写法识别', paired_split_heading: '收入、支出两列表头成对识别',
   party_word_and_values: '列名写明对方，整列为多个对方账号',
+  either_way_heading_over_flags: '列名并列收入与支出，整列写的是收付标志',
   matched_query_account_name: '查询账号与本方账号逐行一致',
   query_condition_owner: '查询条件只有一个值，作为本方', own_account_above_header: '本方账号取自表头上方',
   own_account_in_name: '本方账号取自文件名或工作表名' };
@@ -104,12 +108,14 @@ export const mappingExplanation = (item: Record<string, string>, shown: (path: s
   /^[1-9]\d*$/.test(item.header_row) && /^[1-9]\d*$/.test(item.column_index) ? `表头第 ${item.header_row} 行第 ${item.column_index} 列` : '',
   item.time_format ? `时间格式：${item.time_format}` : '',
   item.unit && ['amount', 'balance', 'income_amt', 'expense_amt'].includes(item.field) ? `来源单位：${item.unit}` : '', item.unit_factor && ['amount', 'balance', 'income_amt', 'expense_amt'].includes(item.field) ? `金额单位换算系数：${item.unit_factor}` : '',
-  item.candidate_count ? `候选列：${item.candidate_count}` : '', Object.hasOwn(mappingBasis, item.basis) ? mappingBasis[item.basis] : '',
+  item.candidate_count ? `候选列：${item.candidate_count}` : '', item.decided_by === 'balance' ? '按余额变动识别' : Object.hasOwn(mappingBasis, item.basis) ? mappingBasis[item.basis] : '',
 ].filter(Boolean).join(' · ');
 const documentExplanation = (item: Record<string, unknown>, isAttachment: boolean, shown: (path: string) => string) => isAttachment ? `${shown(String(item.member_path))} · 附件原件已保留` : [
   item.member_path ? shown(String(item.member_path)) : '来源表格', item.sheet ? `工作表：${String(item.sheet)}` : '',
-  item.header_row != null ? `表头第 ${String(item.header_row)} 行` : '未能唯一识别表头',
+  item.header_row != null ? `表头第 ${String(item.header_row)} 行`
+    : headingWithoutMoney(item) ? `表头第 ${item.heading_without_money.row} 行` : '未能唯一识别表头',
   item.row_count != null ? `来源记录 ${String(item.row_count)} 条` : '',
+  item.pages_without_rows ? `第 ${String(item.pages_without_rows)} 页没有流水` : '',
 ].filter(Boolean).join(' · ');
 
 export function ResolutionSummary({ value, complete }: { value: NonNullable<ImportPreview['resolution']>; complete: boolean }) {
@@ -158,7 +164,7 @@ export function TableSummary({ summary, complete = false, uncertain = false, dup
   // document always lists no columns: it is not a table and never takes this hint.
   const tables = documents.filter(document => !('pdf_status' in document) && document.role !== 'pdf');
   const headerless = summary.accepted === 0 && tables.length > 0 && tables.every(document =>
-    document.header_row == null && (!Array.isArray(document.columns) || document.columns.length === 0));
+    document.header_row == null && !headingWithoutMoney(document) && (!Array.isArray(document.columns) || document.columns.length === 0));
   return <section className="resume-summary" aria-label="表格自动识别与全量校验汇总">
     <p><strong>表格自动识别 · 全量校验</strong></p>
     <ReconcileFigures summary={summary} duplicates={duplicates} />

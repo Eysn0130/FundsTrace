@@ -11,7 +11,7 @@ import unicodedata
 from urllib.parse import urlencode
 from zipfile import BadZipFile
 
-from .. import analysis_snapshot, db, event_resolution, import_originals, principal_ledger, table_import, time_precision, transaction_time
+from .. import analysis_snapshot, db, event_resolution, import_originals, principal_ledger, rar_archive, table_import, time_precision, transaction_time
 from . import cases, imports, trace_group_evidence
 
 
@@ -199,9 +199,9 @@ def _book_members(case_id, ids):
         join import_sessions u on u.case_id=m.case_id and u.import_id=m.source_id and u.stage='done'
         where f.case_id=? and f.flow_id in (select unnest(?::bigint[]))
           and r.disposition in ('imported','duplicate') and right(lower(m.member_path),4)='.csv'
-          and u.suffix in ('.zip','.rar') and json_extract_string(u.request_json,'$._intake_policy')=?
+          and u.suffix in (select unnest(?::varchar[])) and json_extract_string(u.request_json,'$._intake_policy')=?
         group by all having count(distinct f.flow_id)=? order by m.source_id,m.member_path limit ?""",
-        [case_id, ids, imports._INTAKE_POLICY, len(ids), _MAX_NOTES + 1])
+        [case_id, ids, sorted(rar_archive.ARCHIVE_SUFFIXES), imports._INTAKE_POLICY, len(ids), _MAX_NOTES + 1])
 
 
 def _case_notes(case_id, books):
@@ -478,13 +478,14 @@ def _straddles_start(case_id, account, currency, start):
     if not start.second:
         return False
     minute = start.replace(second=0)
-    rows = db.q_raw("""select f.id from flows f
+    from ..source_ledger import settled_flows_sql
+    rows = db.q_raw(f"""select f.id from {settled_flows_sql(case_id)} f
         left join resolved_endpoints s on s.case_id=f.case_id and s.flow_id=f.id and s.role='self'
         where f.case_id=? and f.trade_time_utc is null and f.trade_time=?
           and (f.self_account=? or s.entity_id=?)
-          and (f.currency=? or lower(trim(coalesce(f.currency,''))) in (select unnest(?::varchar[])))
+          and (f.currency=? or upper(trim(coalesce(f.currency,''))) not in (select unnest(?::varchar[])))
           and not exists(select 1 from same_side_folds ss where ss.case_id=f.case_id and ss.flow_id=f.id and ss.kept_id<>f.id)
-        limit ?""", [case_id, minute, account, account, currency, list(principal_ledger.UNKNOWN_CURRENCIES),
+        limit ?""", [case_id, minute, account, account, currency, list(principal_ledger.KNOWN_CURRENCIES),
                      principal_ledger.MAX_LEDGER_ROWS + 1])
     return len(rows) > principal_ledger.MAX_LEDGER_ROWS or bool(
         time_precision.whole_minutes(case_id, {row["id"]: minute for row in rows}))

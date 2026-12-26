@@ -62,6 +62,8 @@ QUESTIONS = [
     ("original", "帮我找一下最大那笔支出的原件，在哪个文件第几行，原来写的金额是多少？", ["二月.csv", re.compile(r"第\s*3\s*行|行号?[^0-9]{0,8}3(?![0-9])"), "36500"]),
     ("month", "三月份一共花了多少？", [str(total(way="出", time="2026-03"))]),
     ("most", "收他钱最多的是谁？", ["合成戊", str(total(way="出", peer="戊"))]),
+    ("payer_most", "画布上谁付出的钱最多", ["付出最多的是**合成乙", str(total(way="入", peer="乙"))]),
+    ("payee_most", "谁收到的钱最多？", ["收到最多的是**合成甲", str(total(way="入"))]),
     ("dollar", "美元进出各是多少？", ["3000", "700"]),
     ("summary", "摘要写着运费的有几笔，加起来多少？", ["3", str(total(way="出", summary="运费"))]),
     ("follow", "谁给他打过钱？", ["合成乙", "合成丁", "合成戊", "二月.csv"], ["其中最近的一笔美元，原件在哪？"]),
@@ -246,23 +248,64 @@ TWO_QUESTIONS = [
     ("t5", "林合成一共有几笔流水，付出几笔，收入几笔？", of_one("林合成")),
     ("t6", "高示例一共有几笔流水，付出几笔，收入几笔？", of_one("高示例")),
     ("t7", "周测试付给林合成多少钱？", between("周测试", "林合成"))]
+PEOPLE_ASKED = ("周测试", "林合成", "高示例", "罗样本")
+# One of several own holders, asked about in two halves, and who of everyone moved the most.
+_HOLDER = [re.compile(r"付出共?2笔(?:合计)?CNY 73000\.00"), re.compile(r"收进共?3笔(?:合计)?CNY 136000\.00")]
+_TOP_IN, _TOP_OUT = ["收到最多的是**周测试CNY 136000.00**。对方中收到最多的是丙测试商行CNY 70000.00"], ["付出最多的是**林合成CNY 172000.00**。对方中付出最多的是青样本建材CNY 2600.00"]
+# The same three wordings of each of the four, for the model to say of whom.
+_WHOSE = [(f"s{turn}{way}", said.format(name), [re.compile(rf"付出共?{paid(name)[0]}笔(?:合计)?CNY {paid(name)[1]}"), re.compile(rf"收进共?{paid(None, name)[0]}笔(?:合计)?CNY {paid(None, name)[1]}")])
+          for turn, name in enumerate(PEOPLE_ASKED) for way, said in enumerate((
+              "{}一共付给别人多少笔、合计多少？收到多少笔、合计多少？", "{}一共付出多少笔、合计多少金额？收进多少笔、合计多少？", "{}一共转出多少笔、合计多少金额？转入多少笔、合计多少？"))]
+HOLDER_QUESTIONS = [
+    ("h1", "周测试一共付出多少笔、合计多少金额？收进多少笔、合计多少？", _HOLDER), ("h2", "周测试一共转出多少笔、合计多少金额？转入多少笔、合计多少？", _HOLDER),
+    ("h3", "周测试一共付给别人多少笔、合计多少？收到多少笔、合计多少？", _HOLDER),
+    ("h4", "哪个收款方收到的钱最多？", _TOP_IN), ("h5", "哪个收款方转入的钱最多？", _TOP_IN), ("h6", "谁收到的钱最多？", _TOP_IN),
+    ("h7", "哪个付款方转出的钱最多？", _TOP_OUT), ("h8", "哪个付款方付出的钱最多？", _TOP_OUT)]
+# What was said and signed, at odds with the books, borne out by them, or missing from one of the two.
+PAPER_ROWS = [
+    ("林合成", "2026-03-02 09:10:00", "林合成", "周测试", "120000.00"), ("林合成", "2026-03-05 10:00:00", "林合成", "周测试", "8000.00"),
+    ("林合成", "2026-03-08 13:00:00", "青样本建材", "林合成", "500.00"), ("林合成", "2026-03-12 11:00:00", "丁测试", "林合成", "36000.00"),
+    ("林合成", "2026-03-15 11:00:00", "林合成", "青样本建材", "2600.00"), ("周测试", "2026-03-09 14:00:00", "周测试", "丙测试商行", "70000.00")]
+PAPERS = {
+    "借款合同.docx": ["借款合同\n合同编号：SYN-A-001\n出借人（甲方）：林合成　　借款人（乙方）：周测试", "第一条 借款金额\n甲方向乙方出借人民币 120,000.00 元。\n第二条 年利率 4.35%，到期日 2026-09-01。",
+                  "第三条 逾期还款的，每逾期一日按未还金额的万分之五支付违约金。"],
+    "询问笔录.txt": ["询问笔录\n编号：SYN-A-008\n问：丁测试是否退回过款项？\n答：退过一次，金额是 36,000.00 元，日期为 2026-03-12。\n问：青样本建材退给林合成多少钱？\n答：青样本建材说退了 600.00 元。\n"
+                 "问：丙测试商行退给周测试多少钱？\n答：丙测试商行说退了 5,000.00 元。\n问：周测试付给丙测试商行多少钱？\n答：周测试说记不清了。"],
+    "费用清单.xlsx": ["费用清单\n设备押金 3,000.00 元\n运费 6,750.50 元\n费用合计 9,750.50 元"]}
+PAPER_QUESTIONS = [
+    ("p1", "青样本建材说退给林合成多少钱？流水里实际是多少？", ["询问笔录", "600.00", "500.00", "数字不同", "2026-03-08"]),
+    ("p2", "询问笔录里说丁测试退回多少钱？流水里能查到吗？", ["答：退过一次", "36000.00", "数字相同", "2026-03-12 11:00:00"]),
+    ("p3", "设备押金是多少钱？费用合计是多少？", ["费用清单", "3000.00", "9750.50"]),
+    ("p4", "借款合同约定借款多少？林合成实际付给周测试多少钱？", ["借款合同", "120000.00", "128000.00", "数字不同"]),
+    ("p5", "丙测试商行说退给周测试多少钱？流水里实际退了多少？", ["5000.00", "没有查到丙测试商行付给周测试的流水"]),
+    ("p6", "周测试说付给丙测试商行多少钱？流水里实际付了多少？", ["没有找到写明", "70000.00"]),
+    ("p7", "借款合同约定的年利率是多少？", ["4.35%"])]
+NAMED = {**PAPERS, "X1隐藏.xlsx": ["隐藏工作表：保底数 12345", "隐藏行：调整数 678", "隐藏列：系数 0.35"],
+         "W1页眉文本框.docx": ["页眉 YM-7788", "正文：合成说明，仅供测试。", "文本框 9,876.00"]}
+NAMED_QUESTIONS = [
+    ("x1", "《X1隐藏》里有哪些数字", ["X1隐藏", "12345", "678", "0.35"]),
+    ("x2", "《W1页眉文本框》里有哪些数字？", ["W1页眉文本框", "YM-7788", "9876.00"]),
+    ("x3", "《W1页眉文本框》的页眉和文本框里写了什么？", ["YM-7788", "9876.00"]),
+    ("x4", "X1隐藏.xlsx 里有哪些数字？", ["12345", "678", "0.35"])]
+NONE_QUESTIONS = [("e1", "收据编号是多少？见证人是谁？", ["本案知识库里还没有资料"])]
 MIXED = {question[0] for question in MIXED_QUESTIONS}
-FORBIDDEN = {"m10": ["这次没有得到", "付款方"], "m11": ["没有出现"], "m1": ["作废"], "m2": ["不相等"], "m4": ["5,?000.00", "两数相等"], "loan": ["合成丁借给", "合成甲[^。\n]{0,6}(?:还给|归还)合成丁"], "total": ["哪个账户"], "number": ["记混"],
+FORBIDDEN = {**dict.fromkeys(["x1", "x2", "x3", "x4"], ["目录", "文件夹", "创建", "付款方", "没有查到"]), "p1": ["两数相等"], "p2": ["两数相等", "数字不同", r"\*\*日期不同"], "p3": ["付款方", "流水"], "p4": ["两数相等"], "p5": ["数字相同", "数字不同"], "p6": ["数字相同", "数字不同"], "p7": ["付款方", "流水"],
+             "e1": ["付款方"], "m10": ["这次没有得到", "付款方"], "m11": ["没有出现"], "m1": ["作废"], "m2": ["不相等"], "m4": ["5,?000.00", "两数相等"], "loan": ["合成丁借给", "合成甲[^。\n]{0,6}(?:还给|归还)合成丁"], "total": ["哪个账户"], "number": ["记混"],
              "n1": ["30,?000"], "n2": [r"合成丁\s*\|\s*合成甲", "已经还清", "已还清"], "n3": ["30,?000", "450,?0000"],
              "q41": [str(Decimal(second(way="出")) + 5000)]}
 
 
 def book(name):
     """(rows as the judge reads them, files to import, questions)"""
-    if name == "two":
-        files = {}
-        for number, (own, when, payer, payee, amount) in enumerate(TWO_ROWS, 201):
+    if name in ("two", "holder", "whose", "papers", "none", "named"):
+        files, rows = {}, TWO_ROWS if name in ("two", "holder", "whose") else PAPER_ROWS
+        for number, (own, when, payer, payee, amount) in enumerate(rows, 201):
             mine, payer, payee = PEOPLE[own], PEOPLE[payer], PEOPLE[payee]
             files.setdefault(own + ".csv", []).append({
                 "交易流水号": f"SYN{number:04}", "交易时间": when, "本方账号": mine[0], "本方户名": mine[1],
                 "付款账号": payer[0], "付款人名称": payer[1], "收款账号": payee[0], "收款人名称": payee[1],
                 "交易金额": amount, "交易币种": "CNY", "摘要": "往来款"})
-        return TWO_ROWS, files, TWO_QUESTIONS
+        return rows, files, {"two": TWO_QUESTIONS, "holder": HOLDER_QUESTIONS, "whose": _WHOSE, "papers": PAPER_QUESTIONS, "none": NONE_QUESTIONS, "named": NAMED_QUESTIONS}[name]
     first = name != "second"
     rows, files = [], {}
     source = [(f, "A", *rest) for f, *rest in (NOTE_ROWS if name == "notes" else ROWS)] if first else SECOND_ROWS
@@ -278,27 +321,34 @@ def book(name):
     return rows, files, {"first": QUESTIONS, "mixed": MIXED_QUESTIONS, "notes": NOTE_QUESTIONS}.get(name, SECOND_QUESTIONS)
 
 
-def _file(monkeypatch):
+def _file(monkeypatch, documents):
     """The published documents as the reader hands them over. Publishing them is the library's own tests' matter."""
     from types import SimpleNamespace
-    from app.services.knowledge import library, lookup
+    from pathlib import Path
+    from app.services.knowledge import library, lookup, materials
 
     view = {"pages": [], "documents": [{"id": name, "name": name, "scans": {}, "chunks": [
-        {"id": f"{name}{n}", "chunk_index": n, "content": text} for n, text in enumerate(texts)]} for name, texts in DOCUMENTS.items()]}
-    grant = SimpleNamespace(root="synthetic", head="edition")
+        {"id": f"{name}{n}", "chunk_index": n, "content": text} for n, text in enumerate(texts)]} for name, texts in documents.items()]}
+    grant = SimpleNamespace(root=Path("synthetic"), head="edition")
     monkeypatch.setattr(lookup, "bind", lambda case: grant)
     monkeypatch.setattr(library, "snapshot", lambda root, head: view)
+    monkeypatch.setattr(materials, "lost", lambda folder, documents: set())
     monkeypatch.setattr(lookup, "search", lambda case, query, limit, binding: [
         {"document": doc["id"], "text": chunk["content"]} for doc in view["documents"] for chunk in doc["chunks"]
         if any(word in chunk["content"] for word in query.split())][:limit])
 
 
 def judge(name, answer, wanted, rows):
+    if name in {question[0] for question in HOLDER_QUESTIONS + _WHOSE}:
+        # Nothing of a named holder is told of all of them together.
+        return [*map(str, missing(answer, wanted)), *(["本方"] * (name not in ("h4", "h5", "h6", "h7", "h8") and bool(re.search(r"本方 ?(?:付出|收进)共", answer))))]
     if name in {question[0] for question in TWO_QUESTIONS}:
         # Its first sentence is held to the word: who, whom, how many and how much.
         return [*map(str, missing(answer, wanted))]
+    if name in {question[0] for question in PAPER_QUESTIONS + NONE_QUESTIONS + NAMED_QUESTIONS}:
+        return [*map(str, missing(answer, wanted)), *(one for one in FORBIDDEN[name] if re.search(one, answer))]
     # Quoted passages and the one line that sets them against the books are not payments. `wanted` holds these to the word.
-    books = "\n".join(line for line in answer.splitlines() if not (name in MIXED and (line.startswith(">") or line.startswith(("流水里 ", "合同 SYN")))))
+    books = "\n".join(line for line in answer.splitlines() if not (name in MIXED and (line.startswith(">") or line.startswith(("流水里 ", "合同 SYN", "- 资料《")))))
     books = re.sub(r"金额(?:等于|不低于|不高于) [\d,.]+", "", books)  # What was looked for, not what was found.
     # Sums over an amount or an hour of the day, which no plain grouping of the books gives.
     # Each only as the case's own side paying it, as in the books.
@@ -354,8 +404,9 @@ def test_plain_questions(client, make_case, tmp_path, monkeypatch):
         settings[settings.index("--device") + 1] = device
         settings[settings.index("--gpu-layers") + 1] = "99"
         monkeypatch.setattr(model_runtime, "PARAMETERS", {**model_runtime.PARAMETERS, "recheck": tuple(settings)})
-    if os.environ.get("FT_QUESTIONS_BOOK") == "mixed":
-        _file(monkeypatch)
+    papers = {"mixed": DOCUMENTS, "papers": PAPERS, "named": NAMED, "none": {}}.get(os.environ.get("FT_QUESTIONS_BOOK"))
+    if papers is not None:
+        _file(monkeypatch, papers)
     runtime = model_runtime.ModelRuntime({"server": os.environ["FT_LLAMA_SERVER"], "lowMemory": False, "weights": weights})
     client.app.state.model_runtime = runtime
     only = set(filter(None, os.environ.get("FT_QUESTIONS", "").split(",")))

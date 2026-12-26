@@ -1,11 +1,15 @@
 // Case Host only. Load the public MCP adapter and scope primitive from the same
 // reviewed runtime as the Web CLI. Main retains the sidecar address and authority.
+import {noted} from './command-text.mjs';
 import {createRequire} from 'node:module';
 import {pathToFileURL} from 'node:url';
 import {randomUUID} from 'node:crypto';
 import {AsyncLocalStorage} from 'node:async_hooks';
-import {protectHistory, retireInput} from './canvas-history.mjs';
+import {protectHistory, retired, retireInput} from './canvas-history.mjs';
 import {localProvider} from '../policy/policy.mjs';
+import {asksForFile, caseRows, libraryFirst, officeTools, ordersFile, turnFiles} from './office-case.mjs';
+import {onlyFile} from './office-asked.mjs';
+import {looksOnly} from './ask-guard.mjs';
 
 export const inject = ['tools', 'llm', 'sessions'];
 const prefix = 'mcp__fundstrace__';
@@ -15,6 +19,7 @@ const names = ['case_db_summary', 'case_db_drill', 'case_library_search', 'case_
 const local = selection => selection?.provider === localProvider && selection.model === 'qwen35-9b';
 const late = Symbol('late');
 const unavailable = () => Error('本次查证已失效，请核对案件、画布和本机模型后重新提问。');
+const notReady = '后台正在核对流水，或者画布还没有读出，这一问还没有查账。请稍后再问一次。';
 const guidance = '问题提到合同、协议、笔录，用 case_library_search 查原文。'
   + '问金额、笔数、谁最多、来往、流水号和原件，用 case_db_summary 填条件，结论由程序算好并直接显示给用户。'
   + '没说哪个账户就按本案全部本方账户查，不要反问。条件表达不了时，先用 case_db_schema 再用 case_db_query。'
@@ -37,9 +42,10 @@ export function installTransport() {
       try {
         const rpc = JSON.parse(init.body);
         const generation = window.FundsQueryRequest?.(rpc.method, rpc.payload.args.request);
-        if (Number.isSafeInteger(generation) && generation > 0) {
+        // Null: this conversation's own, but the page has no canvas to lend yet. Main then says so to the Host.
+        if (generation === null || Number.isSafeInteger(generation) && generation > 0) {
           const headers = new Headers(init.headers);
-          headers.set('x-ft-canvas-generation', String(generation));
+          headers.set('x-ft-canvas-generation', String(generation ?? 0));
           return fetch(url, {...init, headers});
         }
       } catch { /* No registration on an unrecognized client request. */ }
@@ -63,6 +69,13 @@ export async function apply(ctx) {
 export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition, isAgentLoopRequest, undici}) {
   const attempt = new AsyncLocalStorage();
   const tasks = new Map(), sessions = new Map(), undelivered = new Map();
+  // Questions that asked for the case's tools, lent or not, by request or queue item, and the turns that have come to be without.
+  const wanted = new Set(), unanswered = new Map();
+  const want = (...key) => {
+    if (typeof key.at(-1) !== 'string' || !key.at(-1)) return;
+    wanted.add(JSON.stringify(key));
+    if (wanted.size > 1024) wanted.delete(wanted.values().next().value);
+  };
   const withdrawn = new WeakMap(), settling = new WeakSet(), interrupted = new WeakMap();
   const direct = m => m.source.kind === 'user' || m.source.kind === 'retry';
   const matches = (task, message) => task.messageId === message.id && task.requestId === message.source.rpcId;
@@ -71,7 +84,7 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
   const send = msg => { if (channel.connected) channel.send(msg, () => {}); };
   const current = task => tasks.get(task.id) === task && sessions.get(task.sessionId) === task;
   function releaseStep(task) {
-    if (sessions.get(task.sessionId) === task) sessions.delete(task.sessionId);
+    if (sessions.get(task.sessionId) === task) { sessions.delete(task.sessionId); caseRows.delete(task.agent); libraryFirst.delete(task.agent); }
     for (const dispose of task.remove.splice(0)) dispose();
     void task.scope?.dispose();
     task.scope = task.turn = task.signal = undefined;
@@ -80,6 +93,7 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
   function end(task) {
     if (!task || !tasks.delete(task.id)) return;
     task.inference?.resolve(null);
+    task.before?.resolve();
     for (const call of task.calls.values()) call.reject(unavailable());
     task.calls.clear();
     releaseStep(task);
@@ -88,10 +102,17 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
   function receive(message) {
     const {type, id} = message ?? {};
     if (type === 'ftdb.route') relay = message.address;
+    if (type === 'ftdb.refuse') {
+      const {sessionId, requestId, itemId} = message;
+      want(sessionId, 'request', requestId);
+      want(sessionId, 'item', itemId);
+      return send({type:'ftdb.refused', id});
+    }
     if (type === 'ftdb.offer') {
       const {tools, address} = message;
       if (tasks.has(id) || relay !== address || !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/v1$/.test(address)
           || tools?.length !== names.length || names.some((n,i) => tools[i].name !== n)) return;
+      want(message.sessionId, 'request', message.requestId);
       tasks.set(id, {...message, calls:new Map(), remove:[], late:Promise.withResolvers()});
       send({type:'ftdb.ready', id});
     }
@@ -126,6 +147,7 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
     if (type === 'ftdb.settled' && !task.messageId) end(task);
     if (type === 'ftdb.ticket' && task.inference && task.inference.call === message.call)
       task.inference.resolve(message.ticket);
+    if (type === 'ftdb.said' && task.before?.call === message.call) task.before.resolve(message);
     if (type === 'ftdb.result' && current(task)) task.calls.get(message.call)?.resolve(message.result);
   }
   channel.on('message', receive);
@@ -154,6 +176,7 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
     if (!valid()) throw unavailable();
     const result = await exchange(task, 'ftdb.call', {name, arguments:args, question:task.question}, exec.signal);
     if (!valid()) throw unavailable();
+    if (task.library && !result?.isError) task.library.searched = true;  // Its first result brings the named document with it.
     if (!result?.isError) (task.reads ??= new Set()).add(exec.rootCallId);
     return result;
   }
@@ -184,20 +207,34 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
     if (previous?.proposed) return;
     end(previous);
     const task = queued(agent, message);
-    if (!task || message.source.principal || !local(agent.model.current())) return end(task);
+    // Tried again without words, it is the question before it, unless that one was taken back.
+    let words = message;
+    if (message.source.kind === 'retry') {
+      try { words = agent.session.deriveMessages().findLast(m => m.role === 'user' && ['user', retired].includes(m.source?.kind)); }
+      catch { words = null; }
+    }
+    const without = () => {
+      if (wanted.has(JSON.stringify([sessionId, 'request', message.source.rpcId]))
+          || wanted.has(JSON.stringify([sessionId, 'item', message.id]))) unanswered.set(sessionId, turn);
+      end(task);
+    };
+    unanswered.delete(sessionId);
+    if (!task || message.source.principal || !local(agent.model.current())
+        || !words || words.source.kind === retired) return without();
     sessions.set(sessionId, task);
     // The conditions of a query are held to the person's own words.
-    const question = message.content.filter(b => b.type === 'text').map(b => b.text).join(' ').slice(0, 2000);
+    const question = words.content.filter(b => b.type === 'text').map(b => b.text).join(' ').slice(0, 2000);
     // `other`: more than the books is asked for or done, and the model's own words belong to the answer.
-    Object.assign(task, {turn, question, proposed:true, other:message.content.some(b => b.type !== 'text')});
+    Object.assign(task, {turn, question, proposed:true, other:words.content.some(b => b.type !== 'text')});
     try {
       task.scope = createScope(ctx, agent);
       const scope = task.scope.ctx;
       // ToolStep captures the native registry afresh on every step. The
       // optional program registry owns its own bindings.
       const visible = scope.tools.getAll(agent).map(t => t.name);
-      if (visible.length && !visible.includes('run_code') && message.content.every(b => b.type === 'text')) {
-        const show = scope.tools.restrict({deny:visible});
+      if (visible.length && !visible.includes('run_code') && !task.other) {
+        // Asked for a file, the tools that make one are at hand at once.
+        const show = scope.tools.restrict({deny:asksForFile(question) ? visible.filter(name => !officeTools.includes(name)) : visible});
         task.remove.push(show, scope.tools.register(createMcpToolDefinition(scope, {
           ...otherEntry, rawName:otherEntry.name, name:prefix + otherEntry.name,
           call:async () => {
@@ -214,10 +251,12 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
         });
         task.remove.push(scope.tools.register(definition));
       }
+      // The records of a file go from the books to the file. The model gives the conditions only.
+      caseRows.set(agent, (args, exec) => invoke(task, 'case_db_export', args, exec));
       const skills = scope.get('skills');
       if (skills) task.remove.push(skills.register({name:'case-database', source:'runtime',
         description:'从本案流水按币种核对到原件和竞争观察。', content:guidance}));
-    } catch { end(task); }
+    } catch { without(); }
   });
   ctx.on('agent/pre-step', ({agent, messages, signal}, next) => {
     const task = sessions.get(agent.session.id);
@@ -324,6 +363,7 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
     }
     if (event.type !== 'turn/end') return;
     const {turn, reason} = event.data;
+    if (unanswered.get(session.id) === turn) unanswered.delete(session.id);
     const wake = interrupted.get(session);
     if (wake) {
       const cause = reason.kind === 'aborted' ? reason.reason : null;
@@ -332,6 +372,8 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
       else interrupted.delete(session);
     }
     if (!task || task.agent.session !== session || task.turn !== turn) return;
+    // The model failed on a question that is still good. It stays in the conversation, for the person's 重试 carries no words.
+    if (reason.kind === 'error' && current(task) && undelivered.get(session.id) === task) undelivered.delete(session.id);
     // DSH restores an unopened claim to the head before turn/end. Detach
     // its tools, keeping the same revocable registration and deadline.
     if (!task.step && !task.routed && task.agent.inbox.nextTurn.some(m => matches(task, m)))
@@ -340,6 +382,7 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
   });
   ctx.on('agent/disposed', ({agent}) => {
     if (undelivered.get(agent.session.id)?.agent === agent) undelivered.delete(agent.session.id);
+    unanswered.delete(agent.session.id);
     for (const task of tasks.values()) if (task.sessionId === agent.session.id) end(task);
   });
   // Headers permit the route before pi-ai sends the body. Only content
@@ -384,6 +427,27 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
       yield {type:'finish', reason:{kind:'stop'}};
     })();
   });
+  // What the program can tell without the model, such as that the case has no documents yet.
+  async function before(task, signal) {
+    if (task.looked || task.other || task.routed || !task.messageId || !channel.connected) return '';
+    task.looked = true;
+    const waiting = AbortSignal.any([...signal ? [signal] : [], AbortSignal.timeout(5000)]);
+    const pending = task.before = {...Promise.withResolvers(), call:randomUUID()};
+    const cancel = () => pending.resolve();
+    waiting.addEventListener('abort', cancel, {once:true});
+    try {
+      const {id, messageId, requestId, sessionId, address, question} = task;
+      send({type:'ftdb.before', id, call:pending.call, messageId, requestId, sessionId, address, params:question});
+      const said = await pending.promise;
+      // It names a document the case's library holds: that is where it is read, before any file on the computer.
+      if (said?.library) libraryFirst.set(task.agent, task.library = {searched:false});
+      // A file is to be made or changed: that is work, and no question the program could answer.
+      return ordersFile(question) ? '' : said?.text ?? '';
+    } finally {
+      waiting.removeEventListener('abort', cancel);
+      delete task.before;
+    }
+  }
   // An answer about the books is shown only after the sidecar has put the
   // program's own result first and held the model's words to it. The text of
   // a step is therefore kept back until the step is known to be the last.
@@ -391,6 +455,19 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
     const task = sessions.get(request.sessionId);
     if (!task || request.purpose || !local(request) || !isAgentLoopRequest(request)) return next();
     return (async function* () {
+      if (task.library?.read) task.other = true;
+      // A file handed over earlier in the conversation may be what is asked about.
+      const files = request.messages.some(m => m.role === 'user' && m.content.some(b => b.type !== 'text'));
+      const known = files ? '' : await before(task, request.signal);
+      if (known && current(task) && !request.signal?.aborted) {
+        // Answered: nothing of it waits to be sent any more.
+        if (undelivered.get(task.sessionId) === task) undelivered.delete(task.sessionId);
+        yield {type:'block-start', index:0, blockType:'text'};
+        yield {type:'text-delta', index:0, text:known};
+        yield {type:'block-end', index:0, block:{type:'text', text:known}};
+        yield {type:'finish', reason:{kind:'stop'}};
+        return;
+      }
       let at, last = -1, calls = false;
       const parts = new Map();
       const source = next()[Symbol.asyncIterator]();
@@ -403,6 +480,7 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
           const checked = await exchange(task, 'ftdb.call', {name:'case_db_answer', arguments:{text:'', late:true}}, request.signal);
           if (!current(task) || checked?.isError) throw unavailable();
           const {text} = checked.content[0];
+          noted(task.sessionId, [], '');
           if (text) {
             at ??= last + 1;
             yield {type:'block-start', index:at, blockType:'text'};
@@ -425,18 +503,44 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
         if (chunk.type === 'tool-call-delta' || kind === 'tool-call') {
           calls = true;
           const name = chunk.name ?? chunk.block?.name;
-          if (name && name !== 'run_code' && !name.startsWith(prefix + 'case_')) task.other = true;
+          // Only looking around for a document that the library holds is no other work: 文件夹里没有这个文件 is no answer then.
+          if (name && name !== 'run_code' && !name.startsWith(prefix + 'case_') && !(task.library && looksOnly(name))) task.other = true;
         }
         if (chunk.type === 'finish' && !calls && ['stop','max-tokens'].includes(chunk.reason.kind)) {
           // Also when the model says nothing: the program's result still answers.
           at ??= last + 1;
           if (!current(task)) throw unavailable();
-          const checked = await exchange(task, 'ftdb.call',
-            {name:'case_db_answer', arguments:{text:[...parts.values()].join('\n\n'), other:!!task.other}, question:task.question}, request.signal);
-          if (!current(task) || checked?.isError) throw unavailable();
+          // The model's own words about a file are checked here, before the program's result is put above them.
+          let said = [...parts.values()].join('\n\n');
+          const doubt = noted(task.sessionId, request.messages, said);
+          if (doubt) said += '\n\n' + doubt;
+          // A file was asked for and none is on the disk: one more step to make it.
+          const files = turnFiles.get(task.sessionId), missing = !task.nudged && await files?.missing();
+          if (missing) {
+            task.nudged = missing;
+            files.goesOn();
+            yield chunk;
+            continue;
+          }
+          // Without a word of the model's, the files themselves are the answer, and not that nothing was found.
+          const present = !said.trim() && await files?.words();
+          if (present) { said = present; task.other = true; }
+          // Files filled from the books speak for themselves. Asked something beside the file, the answer has both.
+          const holds = await files?.holds?.(), alone = holds && onlyFile(task.question, ordersFile);
+          if (holds) { said = alone ? holds : [holds, said.includes('文件已存好：') ? '' : said].filter(Boolean).join('\n\n'); task.other = true; }
+          const check = async () => {
+            const result = await exchange(task, 'ftdb.call',
+              {name:'case_db_answer', arguments:{text:said, other:!!task.other, ...(alone ? {file:true} : {})}, question:task.question}, request.signal);
+            if (!current(task) || result?.isError) throw unavailable();
+            return result;
+          };
+          let checked = await check();
+          // It wants one more step, which the file has already taken: asked again, it gives the answer as it stands.
+          if (checked.again && task.nudged) checked = await check();
           // One more step when nothing was read, nothing was said, or all of it disagreed.
           if (checked.again && !task.nudged) {
             task.nudged = checked.again;
+            files?.goesOn();
             yield chunk;
             continue;
           }
@@ -452,7 +556,7 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
   // Separate from tool calls: failure to get an optional ticket must not
   // withdraw a tool, authorize a delivery, or stall the loop on lost IPC.
   async function requestTicket(task, signal) {
-    const waiting = AbortSignal.any([signal, AbortSignal.timeout(4000)]);
+    const waiting = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
     const pending = task.inference = {...Promise.withResolvers(), call:randomUUID()};
     const cancel = () => pending.resolve(null);
     waiting.addEventListener('abort', cancel, {once:true});
@@ -578,4 +682,14 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
   });
   protectHistory(ctx, {local, unavailable, current:id => sessions.get(id),
     verify:(task, signal) => exchange(task, 'ftdb.verify', undefined, signal)});
+  // Said by the program in place of an answer. Neither the model nor a tool is asked.
+  ctx.on('llm/stream', (request, next) => {
+    if (!unanswered.has(request.sessionId) || sessions.has(request.sessionId) || request.purpose || !local(request)) return next();
+    return (async function* () {
+      yield {type:'block-start', index:0, blockType:'text'};
+      yield {type:'text-delta', index:0, text:notReady};
+      yield {type:'block-end', index:0, block:{type:'text', text:notReady}};
+      yield {type:'finish', reason:{kind:'stop'}};
+    })();
+  }, {prepend:true});
 }

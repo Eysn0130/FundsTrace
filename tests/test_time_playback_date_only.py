@@ -191,12 +191,12 @@ def source_postings(client, make_case, timed=0):
     """
     cid = make_case("SYN date-only source posting")
     rows = []
-    for number, stamp, value, balance, label in [("SYN-WITNESS", "2037-02-03 09:00:00", "10.00", "100.00", "转账"),
-                                                ("SYN-NEGATIVE", "2037-02-03", "-5.00", "105.00", "退费"),
+    for number, stamp, value, balance, label in [("SYN-WITNESS1", "2037-02-03 09:00:00", "10.00", "100.00", "转账"),
+                                                ("SYN-NEGATIVE1", "2037-02-03", "-5.00", "105.00", "退费"),
                                                 *((f"SYN-REFUND-{n}", f"2037-02-03 10:00:{n:02d}", "-1.00", f"{105 + n}.00", "退费")
                                                   for n in range(1, timed + 1))]:
         values = {"交易账号": "000A", "交易方户名": "SYN owner", "交易时间": stamp, "交易金额": value, "交易余额": balance,
-                  "收付标志": "出", "交易对手账卡号": "000B", "交易流水号": number, "凭证号": "SYN voucher",
+                  "收付标志": "出", "交易对手账卡号": "000B", "交易流水号": number, "凭证号": "SYN voucher1",
                   "交易币种": "CNY", "交易是否成功": "成功", "交易类型": label, "摘要说明": "SYN " + label}
         rows.append([values.get(header, "") for header in SOURCE_HEADERS])
     stream = io.StringIO(newline="")
@@ -255,7 +255,7 @@ def test_a_frame_reads_only_the_source_postings_its_point_leaves_open(client, ma
     assert reads == {"canvas": 0, "information": []}
     # Inside the day only the midnight record whose time is unproved is read, however many postings the canvas holds.
     assert projection(client, cid, until="2037-02-03 09:00:00")["summary"]["time_of_day_unknown"]["source_ledger_count"] == 1
-    assert reads == {"canvas": 0, "information": [[flows["SYN-NEGATIVE"]]]}
+    assert reads == {"canvas": 0, "information": [[flows["SYN-NEGATIVE1"]]]}
 
 
 def test_an_exported_day_end_frame_names_the_day(client):

@@ -20,7 +20,7 @@ from package_formats import layered
 COLUMNS = tuple("交易卡号 交易账号 查询反馈结果原因 交易户名 交易证件号码 交易时间 交易金额 交易余额 收付标志 交易对手账卡号 现金标志 对手户名 对手身份证号 对手开户银行 摘要说明 交易币种 交易网点名称 交易发生地 交易是否成功 传票号 IP地址 MAC地址 对手交易余额 交易流水号 日志号 凭证种类 凭证号 交易柜员号 备注 商户名称 商户代码 交易类型".split())
 
 
-def transaction(number="SYN-MAIN", voucher="SYN-VOUCHER", amount="1.01", **changes):
+def transaction(number="SYN-MAIN1", voucher="SYN-VOUCHER1", amount="1.01", **changes):
     row = dict.fromkeys(COLUMNS, "")
     row.update({"交易账号": "SYN-OWN", "交易户名": "Synthetic owner",
                 "交易时间": "2026-01-01 10:00:00", "交易金额": amount,
@@ -83,8 +83,8 @@ def test_historical_ready_archive_keeps_v1_after_default_upgrade(client, databas
 
 def test_v2_adds_only_prior_unresolved_and_repeated_v1_cannot_restore_old_coverage(client, database, make_case, monkeypatch):
     cid = make_case("Synthetic archive semantic upgrade")
-    _, content = source([transaction(), transaction("SYN-KEEP", "SYN-KEEP", "2.02"),
-                         transaction("", "SYN-FALLBACK", "3.03"), transaction("", "", "4.04")])
+    _, content = source([transaction(), transaction("SYN-KEEP1", "SYN-KEEP1", "2.02"),
+                         transaction("", "SYN-FALLBACK1", "3.03"), transaction("", "", "4.04")])
     old = frozen_preview(client, cid, content, monkeypatch)
     first = complete(client, cid, old)
     assert first["stage"] == "done" and first["result"]["ok"] == 3
@@ -98,7 +98,7 @@ def test_v2_adds_only_prior_unresolved_and_repeated_v1_cannot_restore_old_covera
     assert (upgraded["result"]["ok"], upgraded["result"]["rows_dup"]) == (1, 3)
     after = database.q_raw("select * from flows where case_id=? order by id", [cid])
     assert after[:3] == before
-    assert after[3]["trade_no"] == "SYN-MAIN"
+    assert after[3]["trade_no"] == "SYN-MAIN1"
     assert sum(row["amount"] for row in after) == Decimal("10.10")
     notes = [record["details"]["trade_no_basis"] for record in report(client, cid, current)["items"]]
     assert notes == ["source_transaction_id", "source_transaction_id", "legacy_voucher_fallback", "none"]
@@ -117,7 +117,7 @@ def test_v2_adds_only_prior_unresolved_and_repeated_v1_cannot_restore_old_covera
 
 def test_ordinary_csv_upgrades_by_same_physical_key_without_readding_accepted_facts(client, database, make_case, monkeypatch):
     cid = make_case("Synthetic CSV archive promotion")
-    payload, content = source([transaction("SYN-KEEP", "SYN-KEEP", "2.02"), transaction()])
+    payload, content = source([transaction("SYN-KEEP1", "SYN-KEEP1", "2.02"), transaction()])
     from test_table_mapping_versions import profile_preview
     ordinary = complete(client, cid, profile_preview(client, cid, payload, monkeypatch, table_import.PRECISE_PROFILE))
     assert ordinary["stage"] == "done" and ordinary["result"]["ok"] == 1
@@ -149,7 +149,7 @@ def test_unknown_future_evaluation_still_precedes_latest_supported_v2(client, da
 
 def test_envelope_reuse_prefers_v2_then_v1_then_ordinary_with_matching_facts(client, database, make_case, monkeypatch):
     cid = make_case("Synthetic archive reuse preference")
-    payload, content = source([transaction("SYN-KEEP", "SYN-KEEP")])
+    payload, content = source([transaction("SYN-KEEP1", "SYN-KEEP1")])
     ordinary = preview(client, cid, payload)
     complete(client, cid, ordinary)
     historical = frozen_preview(client, cid, content, monkeypatch)
@@ -177,7 +177,7 @@ def test_envelope_reuse_prefers_v2_then_v1_then_ordinary_with_matching_facts(cli
 
 def test_mixed_v1_v2_package_keeps_versions_notes_and_no_originals(client, database, make_case, monkeypatch):
     cid = make_case("Synthetic mixed archive package")
-    _, content = source([transaction(), transaction("SYN-KEEP", "SYN-KEEP", "2.02")])
+    _, content = source([transaction(), transaction("SYN-KEEP1", "SYN-KEEP1", "2.02")])
     complete(client, cid, frozen_preview(client, cid, content, monkeypatch))
     complete(client, cid, preview(client, cid, content, "synthetic.zip"))
     package = case_packages.export_package(cid)[0]
@@ -201,7 +201,7 @@ def test_mixed_v1_v2_package_keeps_versions_notes_and_no_originals(client, datab
                                              (table_archive.PROFILE, "synthetic.zip")])
 def test_package_rejects_new_notes_disguised_as_old_or_unknown_basis(client, database, make_case, tmp_path, profile, filename):
     cid = make_case("Synthetic archive metadata rejection")
-    _, content = source([transaction("SYN-KEEP", "SYN-KEEP")])
+    _, content = source([transaction("SYN-KEEP1", "SYN-KEEP1")])
     complete(client, cid, preview(client, cid, content, "synthetic.zip"))
     members = _members(case_packages.export_package(cid)[0])
     basis = "guessed" if profile in (table_archive.PROFILE, table_import.PROFILE) else "source_transaction_id"
@@ -217,7 +217,7 @@ def test_package_rejects_new_notes_disguised_as_old_or_unknown_basis(client, dat
 @pytest.mark.parametrize("profile", [table_archive.IDENTITY_PROFILE, table_archive.PROFILE])
 def test_archive_failure_rolls_back_and_unresolved_original_remains_protected(client, database, make_case, monkeypatch, profile):
     cid = make_case("Synthetic archive rollback and retention")
-    _, content = source([transaction(), transaction("SYN-KEEP", "SYN-KEEP", "-2.02")])
+    _, content = source([transaction(), transaction("SYN-KEEP1", "SYN-KEEP1", "-2.02")])
     view = frozen_preview(client, cid, content, monkeypatch, profile)
     original = database.insert_dataframe
 

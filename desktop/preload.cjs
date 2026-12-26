@@ -105,13 +105,14 @@ ipcRenderer.on('funds-trace:runtime-state', (_event, state) => {
   if (!state || typeof state.state !== 'string') return;
   const copy = Object.freeze({ state: state.state, done: Number(state.done) || 0, total: Number(state.total) || 0,
     ...(Number(state.checkTotal) > 0 ? { checked: Number(state.checked) || 0, checkTotal: Number(state.checkTotal) } : {}),
-    ...(typeof state.reason === 'string' ? { reason: state.reason } : {}) });
+    ...(typeof state.reason === 'string' ? { reason: state.reason } : {}),
+    ...(typeof state.advice === 'string' ? { advice: state.advice } : {}) });
   for (const callback of runtimeListeners) { try { callback(copy); } catch { /* One subscriber cannot stop the others. */ } }
 });
 // The first window's conversation tells the startup page once it is bound and its own input shows (Main keeps only
 // the first of each, and only while starting).
 const STARTUP_EVENTS = ['session-bound', 'input-ready', 'failed', 'files-ready', 'files-failed'];
-const STARTUP_REASONS = ['tar_missing', 'disk_full', 'verify_failed', 'unpack_failed', 'path_too_long', 'harness_start_failed', 'session_failed', 'timeout'];
+const STARTUP_REASONS = ['tar_missing', 'disk_full', 'verify_failed', 'unpack_failed', 'path_too_long', 'data_unprotected', 'harness_start_failed', 'session_failed', 'timeout'];
 contextBridge.exposeInMainWorld('FundsAgentStartup', Object.freeze({
   prewarm: typeof process !== 'undefined' && process.isMainFrame === true && process.argv?.includes('--fundstrace-startup-prewarm') === true,
   report: async (name, reason) => {

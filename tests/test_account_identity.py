@@ -1,4 +1,4 @@
-"""Which identifiers name one ledger: the pure evidence functions (E line, ledger-identity-v2).
+"""Which identifiers name one ledger: the pure evidence functions (E line, ledger-identity-v4).
 
 Every case is synthetic. X and Y are two ledger keys (an account and a card, two cards); a row is
 ``(key, movement, balance after)`` in the physical order of one table region.
@@ -128,6 +128,32 @@ def test_the_bar_is_met_with_or_without_serials():
     """Without issued serials alike on both, the bar stands; their absence does not raise it."""
     assert _twice(_busy(), serial=None) == ("same", None, 60, 0, 0)
     assert _twice(_busy(49), serial=None) == ("open", "copy_short_rows", 49, 0, 0)
+
+
+@pytest.mark.parametrize("word", ["网银转账", "无", "-", "0000", "0-0"])
+def test_a_word_in_the_number_column_is_no_number(word):
+    """A cell without a digit, or of zeros alone, neither joins two exports nor keeps them apart."""
+    legs = _export(_busy(), serial=None)
+    worded = [leg._replace(serial=word) for leg in legs]
+    assert _copies(worded, worded)[:3] == _copies(legs, legs)[:3]
+    # To the minute only: the same number says one posting whose balance one export leaves out, the same word does not.
+    one, other = (leg._replace(to_second=False) for leg in (worded[0], worded[0]._replace(balance=None)))
+    assert not account_identity._left_out(one, other)
+    assert account_identity._left_out(one._replace(serial="A7"), other._replace(serial="A7"))
+    assert [account_identity._numbered(text) for text in ("A000", " 007 ", "网银7", "")] == ["A000", "007", "网银7", ""]
+
+
+@pytest.mark.parametrize("serial,known", [("SN{}", True), ("网银转账", True), (None, False)])
+def test_one_table_that_lists_a_book_twice_is_read_with_the_cells_as_it_writes_them(serial, known):
+    """A blank column does not show it: two savings plans one account pays alike have the same rows."""
+    legs = [leg._replace(serial=serial and serial.format(number)) for number, leg in enumerate(_export(_busy(14)))]
+    assert (account_identity._listed(legs, legs) is not None) == known
+
+
+def test_a_word_hides_no_number_of_the_other_export():
+    word, number = (leg._replace(serial=serial) for serial in ("网银转账", "B1") for leg in _export(_busy(1)))
+    assert account_identity._fuller(word, number).serial == account_identity._fuller(number, word).serial == "B1"
+    assert account_identity._fuller(word, word._replace(serial=None)).serial == "网银转账"
 
 
 def test_a_number_the_ledger_repeats_is_no_reason_against():
@@ -356,7 +382,8 @@ def test_the_detail_counts_legs_that_differ_in_one_thing():
     verdict = account_identity.copies(_export(_busy(), start=START + timedelta(seconds=7), serial=None), half)
     assert verdict.reason == "copy_short_rows" and verdict.detail == (
         "numbered=0 twins=0 two_ways=30 shifted=0 rows=30 balances=30 counters=6 each_way=15 days=30 amounts=30 sides=3 carried=16 "
-        "coarse=0 placed=0 book rows=30 moments=30 amounts=30 counters=6 sides=3 each_way=15 carried=16")
+        "coarse=0 placed=0 book rows=30 moments=30 amounts=30 counters=6 sides=3 each_way=15 carried=16 "
+        "balances=30 hours=1 own_days=0 related=0")
 
 
 def _rewritten(change, rows=range(10, 14)):
@@ -485,6 +512,28 @@ def _legs(rows):
     return legs
 
 
+@pytest.mark.parametrize("came,went", [(5, 55), (0, 55), (5, 60), (0, 60)])
+def test_money_each_book_took_in_and_passed_on_between_two_common_rows_parts_them(came, went):
+    """Review of 2026-12-24, fifth round: what passes through breaks no balance, also where it comes in at the very
+    second of the common row before it and goes out at the very second of the one after it."""
+    def book(amount, label):
+        rows, at = [], START
+        for number in range(120):
+            stamp = at + timedelta(minutes=number)
+            rows.append((stamp, f"SYN-P-{number % 9}", 900 + 7 * number if number % 2 else -100 - 3 * number, f"SYN-{number}"))
+            if number == 40:
+                rows += [(stamp + timedelta(seconds=came), f"SYN-GUEST-{label}", amount, f"SYN-{label}-IN"),
+                         (stamp + timedelta(seconds=went), "SYN-POOL", -amount, f"SYN-{label}-OUT")]
+        return _legs([(at - timedelta(days=1), "SYN-OWNER", 90000, "SYN-FIRST1"), *rows])
+
+    ours, theirs = book(31, "X"), book(47, "Y")
+    assert len(set(ours) & set(theirs)) == 121
+    for sourced in (False, True):
+        assert account_identity.copies(ours, theirs, sourced=sourced).status == "open"
+    # One export alone may lack the two rows: that leaves one book.
+    assert account_identity.copies(ours, [leg for leg in theirs if "-Y-" not in leg.serial]).status == "same"
+
+
 def test_two_accounts_swept_by_one_batch_are_two_ledgers():
     """Review of 2026-12-24: two accounts of one company, credited by one payer and swept to one account at
     the same seconds every day, a batch number on each row. Three debits under equal serials joined them
@@ -584,7 +633,7 @@ def _shared_out(days, own=0, label="X"):
         amount = 20 + 3 * number + (label == "X")
         rows += [(at, f"SYN-GUEST-{label}-{number}", amount, f"SYN-{label}-IN-{number}"),
                  (at + timedelta(seconds=1), "SYN-POOL", -amount, f"SYN-{label}-OUT-{number}")]
-    return _legs([(START.replace(hour=0) - timedelta(days=1), "SYN-OWNER", 5000, "SYN-FIRST"), *sorted(rows)])
+    return _legs([(START.replace(hour=0) - timedelta(days=1), "SYN-OWNER", 5000, "SYN-FIRST1"), *sorted(rows)])
 
 
 @pytest.mark.parametrize("days,own", [(60, 0), (60, 5), (60, 100), (200, 300)])
@@ -621,7 +670,7 @@ def _swept_hourly(days, platforms, own, label="X"):
         amount = 31 + 3 * number + (label == "X")
         rows += [(at, f"SYN-GUEST-{label}-{number}", amount, f"SYN-{label}-IN-{number}"),
                  (at + timedelta(minutes=20), "SYN-POOL", -amount, f"SYN-{label}-OUT-{number}")]
-    return _legs([(START.replace(hour=0) - timedelta(days=1), "SYN-OWNER", 5000, "SYN-FIRST"), *sorted(rows)])
+    return _legs([(START.replace(hour=0) - timedelta(days=1), "SYN-OWNER", 5000, "SYN-FIRST1"), *sorted(rows)])
 
 
 @pytest.mark.parametrize("platforms,own", [(4, 1), (4, 4), (8, 8), (8, 30)])
@@ -685,10 +734,11 @@ def test_a_holder_who_pays_through_two_wallets_has_dealings_enough():
                  for number, leg in enumerate(legs)]
         found = account_identity.copies(legs, other, sourced=True)
         assert found.status == "same" and found.renumbered and len(found.paired) == count
-        # The same payments, each party at an hour of its own.
+        # The same payments, each party at an hour of its own: held to what one table is, row for row with a moving
+        # balance, they are one book as well (ruling of 2026-12-24, 10:29).
         fixed = [leg._replace(clock=balance_chain.clock(leg.clock[1].replace(hour=len(leg.counter) % 7, minute=0) + timedelta(days=number)))
                  for number, leg in enumerate(legs)]
-        assert account_identity.copies(fixed, fixed).status == "open"
+        assert account_identity.copies(fixed, fixed).status == "same"
 
 
 def test_a_long_book_whose_two_exports_leave_the_balances_out_is_one_ledger():
@@ -792,7 +842,8 @@ def test_two_currencies_numbered_otherwise_are_two_numberings():
 
 def test_a_shorter_book_needs_more_parties_and_hardly_an_amount_twice():
     """Twenty rows of ten counterparties, each amount its own, lying whole in the longer book, are one
-    ledger; with five counterparties, or where each states a row the other lacks, they stay open. So do nineteen."""
+    ledger, and so are twenty of five counterparties that pay ten amounts to four of them and move every balance
+    (ruling of 2026-12-24, 10:29). Nineteen, or two books that each state a row the other lacks, stay open."""
     def short(count, parties=10):
         rows = _export(_busy(count), counter=lambda number: f"SYN-PARTY-{number % parties}")
         return rows
@@ -802,7 +853,7 @@ def test_a_shorter_book_needs_more_parties_and_hardly_an_amount_twice():
     assert found[:5] == ("same", None, 20, 0, 0) and found.detail.endswith(" bar=short")
     assert account_identity.copies(longer[8:27], longer)[:2] == ("open", "copy_short_rows")
     few = short(40, parties=5)
-    assert account_identity.copies(few[8:28], few)[:2] == ("open", "copy_short_rows")
+    assert account_identity.copies(few[8:28], few)[:2] == ("same", None)
     own = longer[7:15] + longer[16:28] + [longer[27]._replace(clock=balance_chain.clock(longer[27].clock[1] + timedelta(seconds=5)), serial="SYN-OWN")]
     assert account_identity.copies(own, longer).status == "open"
 
@@ -832,7 +883,7 @@ def test_what_one_export_leaves_blank_contradicts_nothing():
         found = account_identity.copies(left, right)
         assert found[:5] == ("same", None, 0, 0, 0) and len(found.paired) == 80
         assert {one.posting().clock == other.posting().clock for one, other, _ in found.paired} == {True}
-    for change in ({"counter": "SYN-OTHER"}, {"balance": Decimal(7)}, {"serial": "SYN-OTHER"}):
+    for change in ({"counter": "SYN-OTHER"}, {"balance": Decimal(7)}, {"serial": "SYN-OTHER1"}):
         other = [leg._replace(**change) if number == 33 else leg for number, leg in enumerate(full)]
         found = account_identity.copies([leg._replace(serial=None) for leg in full] if "serial" not in change else full,
                                         [leg._replace(serial=None) for leg in other] if "serial" not in change else other)

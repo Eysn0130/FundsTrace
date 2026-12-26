@@ -30,7 +30,7 @@ UNPROVED = {
     # v6 (user ruling of 2026-12-16): a joined own account/card column is read value
     # by value (tests/test_own_identity_headings.py); a product number still is not.
     1: ("产品号",),
-    2: ("交易对方账卡号（对手方账号）", "对方账号卡号"),
+    2: ("对方账号或卡号",),
     5: ("姓名(查询条件)", "企业名称(查询条件)", "企业名称/姓名(查询条件)", "查询对象名称", "查询账号姓名", "查询账户名称", "姓名"),
     6: ("对方户名2", "对方客户名备注"),
 }
@@ -63,6 +63,39 @@ def test_ordinary_preview_only_recognizes_explicit_roles(client, make_case):
             header[column] = label
             view = preview(client, cid, lines(header, ROW))
             assert label not in view["mapping"].values(), label
+    # Both halves say whose number the column holds (F93).
+    header = [*HEAD[:2], "交易对方账卡号（对手方账号）", *HEAD[3:]]
+    assert preview(client, cid, lines(header, ROW))["mapping"]["counter_account"] == header[2]
+
+
+@pytest.mark.parametrize("own", ["本人账号", "查询账号"])
+@pytest.mark.parametrize("heading", ["对方账号卡号", "交易对方账号卡号", "对手卡号/账号", "对方账卡号"])
+def test_one_column_for_the_other_partys_account_or_card_keeps_each_number_as_written(client, make_case, own, heading):
+    """对方账号卡号 says the same as 对方账卡号. No number is cut, joined or taken for another one."""
+    written = ["12345678901234567", "12-123456789012345", "12345678 a", ""]
+    header = ["交易时间", own, heading, "收支标志", "交易金额", "交易网点名称", "现金标志", "账号开户行"]
+    rows = [[f"2041-01-0{day} 10:00:11", ROW[1], number, "借", f"{day}.01", "合成网点", "转账", "合成行"]
+            for day, number in enumerate(written, 1)]
+    view = preview(client, make_case("Synthetic joined heading"), lines(header, *rows))
+    assert view["mapping"]["counter_account"] == heading and view["stats"]["ok"] == 4
+    assert [row["payee_account"] for row in view["preview"]] == written
+
+
+@pytest.mark.parametrize("heading", ["对方账号卡号", "对方账卡号"])
+def test_a_joined_column_never_replaces_the_other_partys_own_account_column(client, make_case, heading):
+    """Another number in it is asked about, as under 对方账卡号."""
+    view = preview(client, make_case("Synthetic joined heading beside"), lines([*HEAD, heading], [*ROW, "009999999999"], [*ROW, ROW[2]]))
+    assert [row["payee_account"] for row in view["preview"]] == [ROW[2]] * 2
+    assert view["table_summary"]["question_counts"] == {"identity_conflict": 1}
+
+
+@pytest.mark.parametrize("other,number", [("对方账号", "009123450002"), ("对方账号", ""), ("对方卡号", "009123450002"), ("交易对方账号卡号", "009123450002"),
+    ("对方银行卡号", "009123450002"), ("对方银行账号", "009123450002"), ("往来账号", "009123450002"), ("对方编号", "009123450002")])
+def test_a_joined_column_beside_another_number_waits_where_the_own_column_is_no_plain_one(client, make_case, other, number):
+    """Under 本人账号 the two are not compared, so none is dropped in silence."""
+    header = ["交易时间", "本人账号", other, "对方账号卡号", "收支标志", "交易金额", "交易网点名称"]
+    view = preview(client, make_case("Synthetic joined heading waits"), lines(header, [ROW[0], ROW[1], number, "009999999999", "借", "5.00", "合成网点"]))
+    assert not view["table_summary"].get("accepted")
 
 
 def test_one_odd_cell_never_takes_its_role_from_a_heading(client, make_case):
@@ -79,8 +112,9 @@ def test_one_odd_cell_never_takes_its_role_from_a_heading(client, make_case):
         assert heading in view["mapping"].values(), heading
         read = view["preview"][0]
         assert (read["payer_account"], read["payee_account"], read["amount"]) == (ROW[1], ROW[2], "10.01"), (heading, bad)
-        # A direction or an owner that cannot be read leaves its own row open; another number is still counted.
-        assert view["stats"]["ok"] == (2 if index == 3 or bad == "00000000" else 3), (heading, bad)
+        # A direction or an owner that cannot be read leaves its own row open; another number is still counted, and so
+        # is a flag whose letter and word part, by its word (ruling of 2026-12-24).
+        assert view["stats"]["ok"] == (2 if index == 3 and bad != "C:借" or bad == "00000000" else 3), (heading, bad)
         assert {row["source_row"] for row in view["stats"]["bad_examples"]} <= {3}
 
 
@@ -126,7 +160,11 @@ def test_product_number_does_not_pick_the_ledger_owner(client, make_case):
     values = ["0011111111", "0099999999", "合成甲", "2041-01-01 10:00:11", "19.11", "借", "0002111122", "合成乙"]
     case = make_case("SYN product ledger")
     view = preview(client, case, lines(headings, values))
-    assert "self_account" not in view["mapping"] and view["stats"]["ok"] == 0
+    # From v15 on the account number beside it is the own account; before, the reading took neither.
+    assert view["mapping"]["self_account"] == "核算账号" and view["stats"]["ok"] == 1
+    assert _commit(client, case, view)["result"]["ok"] == 1
+    [flow] = client.get(f"/api/v1/cases/{case}/flows").json()["items"]
+    assert (flow["payer_account"], flow["payee_account"]) == ("0011111111", "0002111122")
 
 
 def test_new_roles_keep_direction_and_separate_the_own_account_from_its_card(client, database, make_case):
@@ -137,7 +175,7 @@ def test_new_roles_keep_direction_and_separate_the_own_account_from_its_card(cli
     view = preview(client, cid, raw)
     assert view["mapping"]["self_account"] == "本人账号" and view["mapping"]["self_card"] == "本人卡号"
     job = _commit(client, cid, view)
-    assert job["result"]["readings"]["table_structure"] == "table-structure-reading-v13"
+    assert job["result"]["readings"]["table_structure"] == "table-structure-reading-v21"
     cold_reopen(database)
     base = f"/api/v1/cases/{cid}"
     rows = client.get(base + "/flows?granularity=observations").json()["items"]
@@ -232,9 +270,15 @@ def test_literal_markers_must_agree_with_their_declared_codes(client, make_case,
         "1.01": ROW[1], "2.01": ROW[2], "3.01": ROW[2], "4.01": ROW[1]}
     assert client.get(base + f"/sources/{view['import_id']}/file").content == raw
     for bad in ("D:贷", "C:借"):
-        invalid = preview(client, cid, lines(header, [*ROW[:3], bad, *ROW[4:]]))
-        assert invalid["mapping"]["direction"] == heading
-        assert invalid["table_summary"]["reason_counts"] == {"invalid_direction": 1}
+        # The letter and the word part: the row counts by its word and is asked about (ruling of 2026-12-24).
+        parted = preview(client, cid, lines(header, [*ROW[:3], bad, *ROW[4:]]))
+        assert parted["mapping"]["direction"] == heading
+        assert parted["table_summary"]["reason_counts"] == {"transaction_valid": 1}
+        assert parted["table_summary"]["currency_direction_totals"]["CNY"] == (
+            {"in": "10.01", "out": "0.00"} if bad == "D:贷" else {"in": "0.00", "out": "10.01"})
+        assert _commit(client, cid, parted)["result"]["ok"] == 1
+        [record] = client.get(f"/api/v1/cases/{cid}/imports/{parted['import_id']}/records").json()["items"]
+        assert json.loads(record["details"]["amount_sign_question"])["field"] == "direction"
 
 
 @pytest.mark.parametrize("other", ["本人账号", "本方账号", "本人账号/卡号"])
@@ -743,13 +787,13 @@ def _v4_reader(old):
     old.setitem(imports._READING_GATES, "table_structure", (4, table_structure_reading.REPREVIEW))
 
 
-def test_isolated_trial_keeps_its_own_summary_and_direction_reading(client, make_case, monkeypatch):
+def test_isolated_trial_reads_the_summary_as_the_formal_entry_and_keeps_its_direction_proof(client, make_case, monkeypatch):
     from test_import_posting_role_trial import no_models
     no_models(client, monkeypatch)
     cid = make_case("SYN original direction")
     raw = lines([*HEAD, "摘要描述"], [*ROW, "转账"])
     view = preview(client, cid, raw)
-    assert "summary" not in view["mapping"]
+    assert view["mapping"]["summary"] == "摘要描述"
     body = {"revision": view["layout_review"]["revision"], "member_path": "table.csv",
             "header_row": 1, "source_row": 2, "field": "own_direction_amount"}
     path = f"/api/v1/cases/{cid}/imports/{view['import_id']}/layout-review/model-trial"
@@ -815,8 +859,9 @@ def test_an_older_description_cannot_book_the_same_row_again(
     later = preview(client, cid, raw, "later.csv")
     job = _commit(client, cid, later)
     assert job["stage"] == "done"
-    assert job["result"]["table_summary"]["unresolved"] == 1
-    assert job["result"]["rows_dup"] == 0
+    # In another file the same cells are the same row, a repeat of the registered one (posting-identity-v14). The
+    # very bytes the old reading registered are held, and name the source to withdraw (F75).
+    assert (job["result"]["rows_dup"], job["result"]["table_summary"]["unresolved"]) == ((1, 0) if additional else (0, 1))
     rows = client.get(base + "/flows?granularity=observations").json()["items"]
     assert sorted((r["summary"], r["amount"]) for r in rows) == (
         [("", "10.01"), ("合成说明乙", "10.01")] if additional else [("", "10.01")])
@@ -847,7 +892,7 @@ def test_withdrawing_the_older_batch_keeps_only_agreeing_description_support(
 
     for attempt in range(2):
         repeat = _commit(client, cid, preview(client, cid, raw, "repeat.csv"))["result"]
-        assert repeat["readings"]["table_structure"] == "table-structure-reading-v13"
+        assert repeat["readings"]["table_structure"] == "table-structure-reading-v21"
         assert (repeat["ok"], repeat["rows_dup"], repeat["table_summary"]["unresolved"]) == (
             (0, 0, 1) if description else (0, 1, 0))
         assert observations(cid) == [("", "10.01")]
@@ -888,14 +933,20 @@ def test_a_changed_description_does_not_lend_old_money_a_conflicting_summary(cli
     assert sorted((r["summary"], r["amount"]) for r in rows) == [("合成乙项", "10.01"), ("合成甲项", "10.01")]
 
 
-def test_distinct_unnumbered_descriptions_in_current_exports_keep_both_transactions(client, make_case):
+@pytest.mark.parametrize("texts", [("合成说明甲", "合成说明乙"), ("合成说明乙", "合成说明甲"), ("合成说明甲", "合成说明甲")])
+def test_two_descriptions_without_a_balance_or_a_number_count_both_and_are_asked(client, make_case, texts):
+    """Without a balance or a number nothing proves two rows with two descriptions one payment: both count, and one
+    question is asked (ruling of 2026-12-25). A row written alike in both exports counts once, as the fuller export has it."""
+    alike = texts[0] == texts[1]
     cid = make_case("SYN current descriptions")
-    for text in ("合成说明甲", "合成说明乙"):
+    for text, counted in zip(texts, ((1, 0), (0, 1) if alike else (1, 0))):
         view = preview(client, cid, lines([*HEAD, "摘要描述"], [*ROW, text]))
-        assert _commit(client, cid, view)["result"]["ok"] == 1
+        result = _commit(client, cid, view)["result"]
+        assert (result["ok"], result["rows_dup"]) == counted
     result = client.get(f"/api/v1/cases/{cid}/flows?granularity=observations").json()
-    assert sorted((r["summary"], r["amount"]) for r in result["items"]) == [
-        ("合成说明乙", "10.01"), ("合成说明甲", "10.01")]
+    assert sorted((r["summary"], r["amount"]) for r in result["items"]) == sorted({(text, "10.01") for text in texts})
+    asked = client.get(f"/api/v1/cases/{cid}/stats").json()["undecided_groups"]
+    assert asked == ([] if alike else [{"currency": "CNY", "count": 1}])
 
 
 @pytest.mark.parametrize("field,value", [("primary", ""), ("summary", ""), ("balance", "77.10"),

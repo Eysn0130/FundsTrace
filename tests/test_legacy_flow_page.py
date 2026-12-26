@@ -211,7 +211,7 @@ def page_case(database, make_case):
 def test_full_public_dto_matches_frozen_r4_for_filters_and_deep_pages(client, database, make_case, monkeypatch, granularity):
     cid, huge = page_case(database, make_case)
     selections = [{}, {'ids': '1,2'}, {'ids': '2'}, {'ids': '4'},
-                  {'min_amount': '0.00', 'max_amount': '0.00'}, {'kw': 'SYN-MISSING'},
+                  {'min_amount': '0.00', 'max_amount': '0.00'}, {'kw': 'SYN-MISSING1'},
                   {'tfrom': '2026-01-01T11:59:59Z', 'tto': '2026-01-01T12:00:01Z'},
                   {'ids': '2', 'canvas_id': 7}, {'tracked': 1, 'canvas_id': 7},
                   {'ids': '2', 'tracked': 1}, {'ids': '2', 'tracked': 1, 'canvas_id': 0}]

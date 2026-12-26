@@ -15,17 +15,19 @@ from typing import NamedTuple
 from uuid import uuid4
 
 from fastapi import HTTPException
+from openpyxl.utils.datetime import from_excel
 
-from ... import account_keys, analysis_snapshot, balance_chain, counterparty, db, ledger_navigation, principal, principal_ledger
-from ... import event_resolution, ledger_sequences, scoped_flows, source_ledger, table_financial, table_import, table_mapping, table_time_formats, transaction_time
+from ... import account_identity, account_keys, analysis_snapshot, balance_chain, counterparty, db, ledger_navigation, principal, principal_ledger
+from ... import event_resolution, ledger_sequences, scoped_flows, source_ledger, table_amount_sign, table_financial, table_import, table_mapping, table_time_formats, transaction_time
 from ...table_mapping import ACCOUNT_CARD_FIELDS
 from .. import import_column_decision, import_report, trace_group_evidence, trace_review, tracing
 from ..cases import ServiceError
-from . import card_queue, claims, counterparty_numbers, evidence_trace, import_queue, investigate, pair_assessed, pair_books, registry
+from . import card_queue, claims, counterparty_numbers, evidence_trace, import_queue, investigate, pair_assessed, pair_books, party_mentions, party_text, registry
 
 
 POLICY = "trace-balance-route-v1"
-_REVIEW_VERSION = "trace-window-evidence-v3"
+# v4: the material a model reads lists a cell as `evidence_trace._listed` shows it (`_review_material`).
+_REVIEW_VERSION = "trace-window-evidence-v4"
 # Whether a model's answer could ever be adopted here. Its check (_assess) is the rule's own proof, so a
 # window still pending fails it whatever a model answers: no question is asked (ruling of 2026-12-17). The
 # model's own path (pointing at the counterparty's cell) comes with a check of its own.
@@ -51,7 +53,13 @@ _PARTY_HEADING = re.compile(
     "|转入|转出|转账(?=户名|人|方)|他行|[入出进]账方|[借贷]方(?=[户账卡姓名开行客银]|单位(?!元|万|人民币))|counter(?=part|account|name|card|bank)"
     "|otherparty|opponent|pay(?:ee|er|or(?!der))|receiver|recipient|benefici|remit|sender|originator|transfer(?:ee|or(?!der))|creditor|debtor|merchant")
 _OWN_HEADING = re.compile("本[方人端]|主端|[我己]方|我行|调单|^(?:own|self|our|my)")
+# The number the data were asked by is the holder's own, by its heading alone (F85). Any word more may name another account.
+_QUERIED_HEADING = re.compile("查询(?:账[号户]|卡号)")
 _ACCOUNT_HEADING = re.compile("账[号户]|卡号|[方款]卡|账卡|account|acct|card|iban")
+# An account in other words. Such a heading only keeps a step open, for a number as long as an account's.
+_OTHER_ACCOUNT_HEADING = re.compile("户口(?:号|$)|户头(?:号|$)|(?<![客用商])户号|(?<![mf])acc?(?:no)*(?:no|nums?|number|nbr)$")
+_SLASHED_ACCOUNT = re.compile(r"(?<![a-z0-9])a\s?/\s?c(?![a-z0-9])")
+_FEE_ACCOUNT_HEADING = re.compile("手续费(?:账[号户]|卡号|户[号口头])(?:号码?)?$|fees?(?:account|acct?|card)(?:no|nums?|number)?$")
 _MEMO_HEADING = re.compile("摘要|备注|附言|用途|说明|留言|remark|memo|note|purpose|narrat|descri|summary")
 _FIGURE_HEADING = re.compile("(?<![大小定全差])额(?!外)|手续费|利率|币种|时间|日期|日$|有效期|amount|balance|currency|date|time|fee")
 _KIND_HEADING = re.compile("方式|方向|渠道|种类|标志|标识|类型|类别|状态|结果|原因|type|kind|status|channel|flag|category|city|result|reason|code")
@@ -80,6 +88,10 @@ class _Window(NamedTuple):
     cited: tuple
     # Each row whose other end is not proved: None when its original names no one, else why that is open.
     peers: dict
+    # Of those naming no one: what an unread column writes as the whole party ({row: "原第3行“对方信息”列：…"}).
+    told: dict = {}
+    # Of those open because of an unread column: whom its sentence names, where one party may be asked about (`_Named`).
+    asked: dict = {}
 
 
 def _tickets(case_id, canvas_id, anchor_ids, revision):
@@ -91,12 +103,14 @@ def _tickets(case_id, canvas_id, anchor_ids, revision):
         where p.case_id=? and p.canvas_id=? and p.anchor_id in (select unnest(?::bigint[])) and p.direction='target'
           and r.origin='user' and p.reason in (select unnest(?::varchar[]))
           and (p.canvas_id=0 or exists(select 1 from canvases where case_id=p.case_id and id=p.canvas_id))
-          and exists(select 1 from effective_main_accounts where case_id=p.case_id and account=f.payee_account)
-          and not exists(select 1 from trace_judgments where case_id=p.case_id and anchor_id=p.anchor_id
-                           and direction='target')""",
+          and exists(select 1 from effective_main_accounts where case_id=p.case_id and account=f.payee_account)""",
                     [case_id, list(anchor_ids), case_id, canvas_id, list(anchor_ids), sorted(_PENDING)])
+    # The user may have answered at the other record of the same payment.
+    answered = tracing._judgments(case_id, [row["anchor_id"] for row in rows])
     found = {}
     for row in rows:
+        if (row["anchor_id"], "target") in answered:
+            continue
         key = [_SESSION, POLICY, case_id, canvas_id, revision, *map(str, row.values())]
         found[row["anchor_id"]] = {**row, "ticket": sha256(card_queue._json(key).encode()).hexdigest()}
     return found
@@ -126,7 +140,13 @@ def _originals(case_id, revision, rows):
     """A repeated full book can corroborate a window, never fill a gap in another one."""
     ids = [row["id"] for row in rows]
     books, facts = {}, {}
+    by_id, layouts = {row["id"]: row for row in rows}, {}
     for loc in trace_review._locators(case_id, ids, include_ledger=True, every_source=True):
+        if not loc["ledger_evidence"] and loc["direction_basis"] == table_amount_sign.BOOK_BASIS:
+            member = loc["source_id"], loc["member_path"]
+            if member not in layouts:
+                layouts[member] = trace_review._original_layout(case_id, loc)[0]
+            loc = trace_review._turned_locator(by_id[loc["flow_id"]], loc, layouts[member])
         if not loc["suffix"] or not loc["ledger_evidence"] or loc["disposition"] not in {"imported", "duplicate"}:
             return
         book = books.setdefault((loc["source_id"], loc["member_path"], loc["header_scope"]), {})
@@ -151,7 +171,7 @@ def _originals(case_id, revision, rows):
     base = _book(case_id, revision, rows, primary)
     if not base:
         return
-    digests, peers = [base.digest], base.peers
+    digests, peers, told, asked = [base.digest], base.peers, base.told, base.asked
     for book in copies:
         if book is primary:
             continue
@@ -163,12 +183,62 @@ def _originals(case_id, revision, rows):
         digests.append(other.digest)
         # A copy may write a party where the first one is blank.
         peers = {key: peers.get(key) or other.peers.get(key) for key in {**peers, **other.peers}}
-    return base._replace(digest=sha256(card_queue._json(sorted(digests)).encode()).hexdigest(), peers=peers)
+        if {key: party for key, (party, _) in told.items()} != {key: party for key, (party, _) in other.told.items()}:
+            peers.update(dict.fromkeys({**told, **other.told}, UNREAD))
+        # Asked only where every copy says the same.
+        asked = {key: named for key, named in asked.items() if key in other.asked
+                 and (named.heading, named.value) == (other.asked[key].heading, other.asked[key].value)}
+    return base._replace(digest=sha256(card_queue._json(sorted(digests)).encode()).hexdigest(), peers=peers,
+                         told={key: value for key, value in told.items() if not peers.get(key)}, asked=asked)
+
+
+def _turned_posting(row, loc, booked, line, columns):
+    """Whether the cells of a `trace_review._turned_locator` posting write what was booked, and its flag plainly the opposite way.
+
+    The way itself is not proved here: `_assess` asks the balances for it, row by row. They prove it for money held;
+    that the ledger is no debt, the import has shown by the interest it pays (`table_amount_sign`)."""
+    if (booked["reported_status"] not in {"unknown", "source_reported_success"} or loc["time_evidence_limited"]
+            or not loc["time_evidence"] or not table_time_formats.validate_source_time_evidence(loc["time_evidence"])):
+        return False
+    if any(len(columns.get(field, ())) != 1 for field in ("trade_time", "direction", "amount")):
+        return False
+
+    def text(field, place=0):
+        index = columns[field][place]["index"]
+        cell = line[index] if index < len(line) else {"present": False}
+        return table_import._text(cell["value"]) if cell["present"] and cell["kind"] in {"text", "number"} else ""
+    amount, error = table_import._money(text("amount"), columns["amount"][0])
+    if error or amount is None or amount <= 0:  # A minus beside the flag says the way too: two marks, not one.
+        return False
+    stamps = json.loads(loc["time_evidence"])["values"]
+
+    def same_time():
+        """The cell the import read, or a date cell of the workbook, which stores a number of days."""
+        if stamps[0]["raw"] == text("trade_time"):
+            return True
+        cell = line[columns["trade_time"][0]["index"]]
+        try:
+            return (cell["kind"] == "number"
+                    and from_excel(float(cell["value"])).replace(microsecond=0) == row["trade_time"].replace(microsecond=0))
+        except (OverflowError, TypeError, ValueError):  # No date is stored under this number.
+            return False
+    values = [table_import._text(cell["value"]) if cell["present"] else "" for cell in line]
+    written = table_import._written_currency(values, columns)
+    return (row["raw_self_account"] in {text(field, place) for field in ("self_account", "self_card")
+                                        for place in range(len(columns.get(field, ())))}
+            and source_ledger.states_direction(text("direction"), "out" if booked["direction"] == "in" else "in")
+            and (written or "CNY") == row["currency"] and not any(table_import._unbound_currency_columns(
+                [cell["header"] or "" for cell in line], columns))
+            and len(stamps) == 1 and stamps[0]["role"] == "transaction"
+            and stamps[0]["column_index"] == columns["trade_time"][0]["index"] + 1 and same_time()
+            and stamps[0]["basis"] in {"source_wall_clock", "explicit_offset"}
+            and table_import._time(stamps[0]["wall_clock"]) == row["trade_time"]
+            and transaction_time.clock({"trade_time_utc": stamps[0]["utc"]}) == row["trade_time_utc"])
 
 
 def _split_amount_matches(header, line, columns, ledger, amount):
     """Corroborate the frozen posting using both physical amount cells and its independent marker."""
-    if (len(line) != len(header) or not ledger["source_currency"]
+    if (len(line) != len(header) or not source_ledger.currency_of(ledger)
             or ledger["reported_status"] not in {"unknown", "source_reported_success"}):
         return False
     movement = "income_amt" if ledger["direction"] == "in" else "expense_amt"
@@ -235,7 +305,7 @@ def _confirmed_money(case_id, first, last, header, region, columns):
         return
     # Another physical heading can compete even when the user selected
     # only one and both columns happen to contain the very same values.
-    fields = {"currency", "balance"} | ({"amount"} if columns.get("amount") else {"income_amt", "expense_amt"})
+    fields = {"balance"} | (columns.keys() & {"currency"}) | ({"amount"} if columns.get("amount") else {"income_amt", "expense_amt"})
     if financial.intersection(columns) != fields or any(table_import._unbound_currency_columns(names, columns)):
         return
     for index, name in enumerate(names):
@@ -261,9 +331,9 @@ def _confirmed_money(case_id, first, last, header, region, columns):
 
 def _own_only_layout(first, header, region, columns):
     """Admit only fully identified own-ledger columns, with no possible second endpoint."""
-    required = {"trade_time", "self_account", "direction", "currency", "balance"}
+    required = {"trade_time", "self_account", "direction", "balance"}
     required.update({"amount"} if "amount" in columns else {"income_amt", "expense_amt"})
-    if (not required <= columns.keys() <= required | {"self_name", "summary", "trade_no", "transaction_type"}
+    if (not required <= columns.keys() <= required | {"currency", "self_name", "summary", "trade_no", "transaction_type"}
             or len(columns) != len(header) or any(len(items) != 1 for items in columns.values())
             or len({items[0]["index"] for items in columns.values()}) != len(header)
             or any(not cell["present"] or cell["kind"] != "text" for cell in header)):
@@ -280,7 +350,7 @@ def _own_only_posting(row, locator, ledger, line, columns):
     peer = "payer" if ledger["direction"] == "in" else "payee"
     if (any(row.get(peer + "_" + key) or ledger["row"][peer + "_" + key] or row.get("source_counter_" + key)
             for key in ("account", "name", "bank"))
-            or row.get(peer + "_card") or not ledger["source_currency"]
+            or row.get(peer + "_card") or not source_ledger.currency_of(ledger)
             or ledger["reported_status"] not in {"unknown", "source_reported_success"}
             or len(line) != len(columns) or locator["time_evidence_limited"]
             or not table_time_formats.validate_source_time_evidence(locator["time_evidence"])):
@@ -288,9 +358,11 @@ def _own_only_posting(row, locator, ledger, line, columns):
     values = {}
     for field, [column] in columns.items():
         cell = line[column["index"]]
+        if field == "currency" and not cell["present"]:
+            continue  # A blank cell says CNY, as no column does.
         if (not cell["present"] or cell["kind"] not in {"text", "number"} or cell["fields"] != [field]
                 or cell.get("header_row") != ledger["header_scope"]
-                or column.get("unit_currency") and column["unit_currency"] != ledger["source_currency"]):
+                or column.get("unit_currency") and column["unit_currency"] != source_ledger.currency_of(ledger)):
             return False
         values[field] = table_import._text(cell["value"])
     times = json.loads(locator["time_evidence"])["values"]
@@ -304,7 +376,25 @@ def _own_only_posting(row, locator, ledger, line, columns):
             and table_import._time(stamp["wall_clock"]) == row["trade_time"]
             and transaction_time.clock({"trade_time_utc": stamp["utc"]}) == row["trade_time_utc"]
             and values["self_account"] == row["raw_self_account"] and values["direction"] == ledger["source_direction"]
-            and table_import._source_currency(values["currency"]) == ledger["source_currency"])
+            and (table_import._source_currency(values["currency"]) if values.get("currency") else "") == ledger["source_currency"])
+
+
+def _writes_a_number(value, digits, own):
+    """Whether a cell writes a number other than our own, in ``digits`` digits however spelled, or in part."""
+    text = unicodedata.normalize("NFKC", value).strip()
+    found = counterparty_numbers.runs(text)
+    if any(key not in own() for *_, key in found):
+        return True
+    for start, end, *_ in reversed(found):
+        text = text[:start] + text[end:]
+    count = sum(map(str.isdecimal, text))
+    return count >= digits or count >= 2 and bool(_MASK.search(text))
+
+
+def _writes_party(heading, value, own):
+    """Whether a column the import left unread writes, by its heading, who the other end is."""
+    digits = _party_digits(heading)
+    return digits is not None and (_writes_a_number(value, digits, own) if digits else account_keys.spelling_key(value) not in own())
 
 
 def _open_peer(row, header, line, own, *, incoming):
@@ -316,17 +406,6 @@ def _open_peer(row, header, line, own, *, incoming):
             peer + "_account", "raw_" + peer + "_account", peer + "_card", "source_counter_account")):
         return UNVERIFIED
 
-    def writes_a_number(value, digits):
-        """Whether a cell writes a number other than our own, in ``digits`` digits however spelled, or in part."""
-        text = unicodedata.normalize("NFKC", value).strip()
-        found = counterparty_numbers.runs(text)
-        if any(key not in own() for *_, key in found):
-            return True
-        for start, end, *_ in reversed(found):
-            text = text[:start] + text[end:]
-        count = sum(map(str.isdecimal, text))
-        return count >= digits or count >= 2 and bool(_MASK.search(text))
-
     for index, cell in enumerate(line):
         value = table_import._text(cell["value"]) if cell["present"] else ""
         if not counterparty.given(value):
@@ -334,20 +413,24 @@ def _open_peer(row, header, line, own, *, incoming):
         fields = set(cell["fields"])
         if fields & counterparty_numbers.OTHER_END:
             # A name or a bank alone leaves the account unwritten. A bank's own number has 12 digits.
-            if (counterparty_numbers.names_other_end(fields) or writes_a_number(value, 4)
+            if (counterparty_numbers.names_other_end(fields) or _writes_a_number(value, 4, own)
                     and not (all("bank" in field for field in fields) and re.fullmatch("[0-9]{12}", value.strip()))):
                 return UNVERIFIED
         elif fields <= counterparty_numbers.FREE_TEXT:
-            digits = _party_digits(header[index]["value"] if index < len(header) else "")
-            if digits is not None and (writes_a_number(value, digits) if digits else account_keys.spelling_key(value) not in own()):
+            if _writes_party(header[index]["value"] if index < len(header) else "", value, own):
                 return UNREAD
 
 
 @cache
-def _party_digits(heading):
+def _party_digits(heading, *, others=True):
     """How many digits make a cell under this heading the other party's number: 0 when any value names the
-    party, None when none does. What the data were asked for by ("查询条件") is no party."""
+    party, None when none does. What the data were asked for by ("查询条件") is no party.
+
+    Without ``others`` an account in other words counts as none: such a heading keeps a step open, no rule reads it."""
     heading = table_import._simplified(unicodedata.normalize("NFKC", heading)).translate(_TRADITIONAL).casefold()
+    if others and (spelled := _SLASHED_ACCOUNT.sub("ac no", heading)) != heading:
+        # Read both ways: the spelling only ever adds, and never hides what the heading says as written.
+        return min((d for d in (_party_digits(heading, others=False), _party_digits(spelled)) if d is not None), default=None)
     heading = _ENGLISH_GAP.sub("", heading)
     whole = "".join(_HEADING_PARTS.split(heading))
     if "查询条件" in whole or "查询对象" in whole:
@@ -366,8 +449,10 @@ def _party_digits(heading):
     found = []
     for part in parts:
         party, account = _PARTY_HEADING.search(part), _ACCOUNT_HEADING.search(part)
-        if (_FIGURE_HEADING.search(part) or not party and _OWN_HEADING.search(part) or _PAPER_HEADING.search(part) and not account
+        if (_FIGURE_HEADING.search(part) or not party and (_OWN_HEADING.search(part) or _QUERIED_HEADING.fullmatch(part)) or _PAPER_HEADING.search(part) and not account
                 or _MEMO_HEADING.search(part) and not (account or re.search("户名|名称|全称|姓名|信息|name", part))):
+            if others and _FEE_ACCOUNT_HEADING.search(part) and not _OWN_HEADING.search(part):
+                found.append(8)
             continue
         coded = _KIND_HEADING.search(part) or _MEMO_HEADING.search(part)
         if party:
@@ -375,14 +460,169 @@ def _party_digits(heading):
         elif account:
             numbered = _SERIAL_HEADING.search(part) or coded and not re.search("账号|卡号", part)
             found.append(8 if numbered else 4)
+        elif others and _OTHER_ACCOUNT_HEADING.search(part):
+            found.append(8)
     return min(found, default=None)
+
+
+def _party_cells(row, header, line, own, *, incoming):
+    """The unread columns of this row headed as its other end, as (index, heading, value); none where a column the
+    import does know writes a number of that end."""
+    unread = [set(cell["fields"]) <= counterparty_numbers.FREE_TEXT for cell in line]
+    if _open_peer(row, header, [{**cell, "present": False} if skip else cell for cell, skip in zip(line, unread)], own,
+                  incoming=incoming):
+        return []
+    found = []
+    for index, cell in enumerate(line):
+        value = table_import._text(cell["value"]) if cell["present"] else ""
+        heading = header[index]["value"] if index < len(header) else ""
+        if unread[index] and counterparty.given(value) and _writes_party(heading, value, own):
+            found.append((index, heading, value))
+    return found
+
+
+def _may_be_party(case_id, row, own, name, number, *, incoming):
+    """Whether nothing says that this name or number is the account itself, and the case does not know it otherwise:
+    a name must be a stranger's to every holder a ledger of the case writes, however spelled; a number may not stand
+    under another holder's name, be disputed or be one of the case's own ledgers. Such a ledger would have to hold the
+    other side (`_recorded_elsewhere`)."""
+    end, mine = ("payer", "payee") if incoming else ("payee", "payer")
+    written = row.get(end + "_name")
+    if name:
+        held = ledger_navigation._once(("holder names", case_id), lambda: pair_books.holder_names(case_id))
+        given = lambda names: {held for held in names if counterparty.given(held, name=True)}
+        holders = given((row.get("self_name"), row.get(mine + "_name"), *held.get(row["self_account"], ())))
+        others = given(other for names in held.values() for other in names)
+        # A traditional spelling cannot be told from another name.
+        if not holders or any(not _simplified_only(text) for text in (name, *holders, *others)) or any(
+                not account_identity.strangers({name}, {other}) for other in holders | others):
+            return False
+        if counterparty.given(written, name=True) and account_identity.names_apart({name}, {written}):
+            return False
+    if number:
+        key = account_keys.spelling_key(number)
+        try:
+            if (not counterparty_numbers.excludes_own(number, own()) or counterparty_numbers.disputed(case_id, {key})
+                    or counterparty_numbers.reused(case_id, key, holder=name or (written or ""))
+                    or counterparty_numbers.ledger_key(case_id, number)):
+                return False
+        except ValueError:
+            return False
+    return bool(name or number)
+
+
+def _simplified_only(text):
+    """Whether every character is one the simplified standard holds (GB 2312)."""
+    try:
+        return bool(unicodedata.normalize("NFKC", text).encode("gb2312"))
+    except UnicodeEncodeError:
+        return False
+
+
+def _known_names(case_id):
+    """Every company's or person's name that stands on its own in a name column of the case, the other end's or the holder's."""
+    return {key for row in db.q_raw(f"""select distinct unnest([self_name,payer_name,payee_name]) as name
+                from {db.case_flows(case_id)} where case_id=?""", [case_id])
+            if party_text.is_company(key := party_text.name_key(row["name"])) or party_text.is_person(key)}
+
+
+def _written_party(case_id, row, header, line, own, *, source_row, incoming):
+    """The other party an unread column of this row writes in full (`party_text.read`), as (party, where), or None.
+    Every column headed as the other end must say the same (`_may_be_party`).
+
+    A text does not show where a name begins: a remark may have grown together with it ("收款人：急办甲公司").
+    Such a name counts only where a name column of the case writes the very same one, or where the heading itself asks
+    for a name and the cell holds nothing else. Beside a complete number the step rests on the number, without the name."""
+    from . import trace_named_party
+    found, way = {}, "in" if incoming else "out"
+    for _, heading, value in _party_cells(row, header, line, own, incoming=incoming):
+        party = _party_digits(heading, others=False) is not None and (
+            party_text.read(heading, value, way) or trace_named_party.plain_party(heading, value, way))
+        if not party:
+            return None
+        found.setdefault((account_keys.spelling_key(party.number or ""), party.name), []).append((heading, value, party.number))
+    if len(found) != 1:
+        return None
+    [((key, name), cells)] = found.items()
+    # Of several cells that say the same, one whose heading asks for a name speaks for all.
+    heading, value, number = next((cell for cell in cells if name and party_text.is_whole_cell(*cell[:2], name)), cells[0])
+    if not _may_be_party(case_id, row, own, name, number, incoming=incoming):
+        return None
+    if any(tracing.text_refused(case_id, row["id"], _cell_hash(*cell[:2])) for cell in cells):
+        return None  # The user did not follow what a judgment read here; a name learned later does not outrank that.
+    where = f"原第 {source_row} 行“{heading.strip()}”列"
+    if name and not party_text.is_whole_cell(heading, value, name) and party_text.name_key(name) not in ledger_navigation._once(
+            ("company names", case_id), lambda: _known_names(case_id)):
+        return ((key, None), f"{where}写着：{value.strip()}。按其中的账号认定对方，名称未经核实。") if number else None
+    return (key, name), f"{where}写明对方：{value.strip()}。"
+
+
+class _Named(NamedTuple):
+    """The one name, or name and number, a sentence in the other party's column writes: what a question may ask about."""
+    row_id: int
+    source_row: int
+    column: int  # From one, as the original's cells are cited.
+    heading: str
+    value: str
+    start: int
+    end: int
+    kind: str
+    number: str | None
+
+
+def _named_party(case_id, row, header, line, own, *, source_row, incoming):
+    """Whom the one unread column of this row headed as the other end names in a sentence, or None. A cell that names
+    several, or speaks of somebody who stands between, is left to the user."""
+    cells = _party_cells(row, header, line, own, incoming=incoming)
+    if len(cells) != 1:
+        return None
+    [(index, heading, value)] = cells
+    if _party_digits(heading, others=False) is None or not party_text.headed(heading, "in" if incoming else "out"):
+        return None  # "对方代理人", "原收款单位": the column itself is somebody else's.
+    found = party_mentions.mentions(value) or []
+    names, numbers = [m for m in found if m.kind != "number"], [m for m in found if m.kind == "number"]
+    if len(names) > 1 or len(numbers) > 1 or not found or any(party_mentions.between(value, mention, found) for mention in found):
+        return None
+    [asked] = names or numbers
+    if not party_mentions.is_placed(value, asked):
+        return None
+    number = value[numbers[0].start:numbers[0].end] if numbers else None
+    if party_text.may_be_another(value[asked.start:asked.end]) or number and party_text.is_other_number(heading, value[:numbers[0].start], number):
+        return None
+    if not _may_be_party(case_id, row, own, value[asked.start:asked.end] if names else None, number, incoming=incoming):
+        return None
+    return _Named(row["id"], source_row, index + 1, heading, value, asked.start, asked.end, asked.kind, number)
+
+
+def with_judged(window, receipt):
+    """The window with the party an adopted judgment names, where its cell still writes it at the same place; None
+    where it does not. The judgment names a party only: every amount stays as the balances prove it."""
+    named = window.asked.get(int(receipt["row_id"]))
+    if named is None or judgment_of(named) != {key: receipt[key] for key in judgment_of(named)}:
+        return None
+    text = named.value[named.start:named.end]
+    said = f"原第 {named.source_row} 行“{named.heading.strip()}”列写着：{named.value.strip()}。据此判断对方是{text}，金额仍只按余额核算。"
+    return window._replace(peers={**window.peers, named.row_id: None},
+                           told={**window.told, named.row_id: ((None, text), said)})
+
+
+def judgment_of(named):
+    """What a judgment is bound to: the row, the place in its cell and the whole cell as written."""
+    return {"row_id": str(named.row_id), "source_row": named.source_row, "column": named.column,
+            "start": named.start, "end": named.end,
+            "cell_sha256": _cell_hash(named.heading, named.value)}
+
+
+def _cell_hash(heading, value):
+    return sha256(card_queue._json([heading, value]).encode()).hexdigest()
 
 
 def _opposite(case_id, ids):
     """The records that may book one of these again by currency, amount and day: ``[{mine, id}]``."""
     clock = transaction_time.sql_clock
     # The narrow stored rows: the effective projection is read for the few of one amount only.
-    return db.q_raw(f"""select m.id mine,f.id from flows m join flows f on f.case_id=m.case_id and f.amount=m.amount
+    book = source_ledger.settled_flows_sql(case_id)
+    return db.q_raw(f"""select m.id mine,f.id from {book} m join {book} f on f.case_id=m.case_id and f.amount=m.amount
             and f.currency is not distinct from m.currency and f.id<>m.id
             and ({clock("f")} is null or abs(datediff('day',{clock("f")},{clock("m")}))<=?)
         where m.case_id=? and m.id in (select unnest(?::bigint[]))""", [_PEER_DAYS, case_id, sorted(ids)])
@@ -477,15 +717,16 @@ def _book(case_id, revision, rows, locators):
     money_fields = [("balance", table_import._balance_money)]
     if not split:
         money_fields.append(("amount", table_import._money))
-    material, peers = [], {}
+    material, peers, told, asked = [], {}, {}, {}
 
     @cache
     def own_numbers():
         return counterparty_numbers.own_numbers(case_id, SimpleNamespace(id=ids[0]))
 
     for row, loc in entries:
+        turned = loc.get("turned")
         try:
-            raw = source_ledger.validate(loc["ledger_evidence"])
+            raw = json.loads(loc["ledger_evidence"]) if turned else source_ledger.validate(loc["ledger_evidence"])
         except ValueError:
             return
         observed = raw["row"]
@@ -497,24 +738,28 @@ def _book(case_id, revision, rows, locators):
                 or not cells.get(loc["source_row"])):
             return
         line = cells[loc["source_row"]]
+        if turned and (own_only or split or confirmed or two_ended or not _turned_posting(row, loc, raw, line, columns)):
+            return
         if own_only and not _own_only_posting(row, loc, raw, line, columns):
             return
         # Respect the units of the original heading, including cents. A
         # matching calculated balance may not stand in for the physical cells.
         current = columns
         if confirmed:
-            if (len(line) != len(header) or not raw["source_currency"]
+            if (len(line) != len(header) or not source_ledger.currency_of(raw)
                     or raw["reported_status"] not in {"unknown", "source_reported_success"}):
                 return
             for field in confirmed:
                 cell = line[columns[field][0]["index"]]
+                if field == "currency" and not cell["present"]:
+                    continue
                 if (not cell["present"] or cell["kind"] not in {"text", "number"}
                         or cell.get("header_row") != raw["header_scope"] or cell["fields"] != [field]):
                     return
             values = [cell["value"] for cell in line]
             current, issues = table_import._financial_candidates(values, columns)
             if (issues or table_import._written_currency(values, current) != raw["source_currency"]
-                    or any(c.get("unit_currency") and c["unit_currency"] != raw["source_currency"]
+                    or any(c.get("unit_currency") and c["unit_currency"] != source_ledger.currency_of(raw)
                            for field in table_financial.MONEY_FIELDS for c in current.get(field, ()))):
                 return
         if split and not _split_amount_matches(header, line, current, raw, row["amount"]):
@@ -555,6 +800,12 @@ def _book(case_id, revision, rows, locators):
         if (verdicts[row["id"]]["evidence_status"] != "supported"
                 or not row["payer_account" if incoming else "payee_account"]):
             peers[row["id"]] = _open_peer(row, header, line, own_numbers, incoming=incoming)
+            if peers[row["id"]] == UNREAD and (party := _written_party(
+                    case_id, row, header, line, own_numbers, source_row=loc["source_row"], incoming=incoming)):
+                peers[row["id"]], told[row["id"]] = None, party
+            elif peers[row["id"]] == UNREAD and (named := _named_party(
+                    case_id, row, header, line, own_numbers, source_row=loc["source_row"], incoming=incoming)):
+                asked[row["id"]] = named
         # Display labels de-duplicate headings and invent labels for blank cells.
         # Keep the physical header and distinguish absent cells from explicit blanks.
         material.append({"原行": loc["source_row"], "列号、表头、原值": [
@@ -565,10 +816,10 @@ def _book(case_id, revision, rows, locators):
               "本笔入账": material[0], "全部候选出账": material[1:]}
     digest = sha256(card_queue._json([source, first["sha256"], first["member_sha256"], first["parser_version"],
                                     ids, packet]).encode()).hexdigest()
-    # Split columns and statements without a counterparty extend the rule
-    # proof only. Neither grants a new model question about these cells.
-    return _Window(rows, None if split or own_only else packet, digest, verdicts,
-                   tuple((source, loc["record_no"]) for _, loc in entries), peers)
+    # Split columns, statements without a counterparty and turned flags extend
+    # the rule proof only. None grants a new model question about these cells.
+    return _Window(rows, None if split or own_only or any(loc.get("turned") for _, loc in entries) else packet, digest, verdicts,
+                   tuple((source, loc["record_no"]) for _, loc in entries), peers, told, asked)
 
 
 def _read(case_id, anchor_id, revision):
@@ -641,7 +892,7 @@ def _outside_window(case_id, account, rows):
 
 
 def _proof(case_id, window, *, share_only=False):
-    proof, _ = _assess(case_id, window.rows, window.verdicts, window.peers if share_only else None)
+    proof, _ = _assess(case_id, window.rows, window.verdicts, window.peers if share_only else None, window.told)
     return proof
 
 
@@ -764,26 +1015,28 @@ def _rebuilt(case_id, rows, interval):
             or ledger_navigation.unposted_may_cancel(case_id, account, currency, low, high)
             or not ledger_navigation._once(("waiting originals", case_id), lambda: pending_clock.originals_stand(case_id))):
         return
-    if not balance_chain.closed_by_time(case_id, [(*key, min(written), max(written))], index=index, rebuilt=kept)[0]:
+    if not (near := ledger_navigation.closed_from(case_id, key, ids[0], min(written), max(written), index, kept)):
         return
     ledger = balance_chain.rebuilt_ledger(case_id, key, index, kept)
-    if ledger is None or any(row_id not in ledger.proofs or ledger.proofs[row_id].verdict != ledger_sequences.ONLY for row_id in ids):
+    # Nothing stands before a ledger's first record, whose own balance says what it found (`closed_from`).
+    if ledger is None or any(row_id not in ledger.proofs or ledger.proofs[row_id].verdict != ledger_sequences.ONLY
+                             for row_id in (ids if near == "before" else ids[1:])):
         return
     after, order = {ledger.proofs[row_id].prior: row_id for row_id in ids[1:]}, ids[:1]
     while order[-1] in after:
         order.append(after.pop(order[-1]))
-    span = ledger.span(min(clocks[row_id][0] for row_id in ids), spent)
+    span = ledger.span(min(clocks[row_id][0] for row_id in ids), spent) if near == "before" else ledger.since(ids[0], spent)
     if len(order) != len(ids) or span.state != ledger_sequences.CLOSED:
         return
-    prior = ledger.proofs[ids[0]].prior
-    keys = {prior, *span.keys, *(row_id for row_id, clock in clocks.items() if spent < clock[0] <= high)}
+    prior = [ledger.proofs[ids[0]].prior] if near == "before" else []
+    keys = {*prior, *ids, *span.keys, *(row_id for row_id, clock in clocks.items() if spent < clock[0] <= high)}
     beside = [row for row in records if row["id"] in keys]
     if len(beside) != len(keys) or ledger_navigation.told_by_balances(case_id, account, beside) or any(
             row["balance"] is None or min(row["balance"], *(row["balance"] - move for move in balance_chain._moves(row))) < 0 for row in beside):
         return
-    followers = [row_id for row_id in keys - {prior, *ids} if ledger.proofs[row_id].prior == order[-1]]
+    followers = [row_id for row_id in keys - {*prior, *ids} if ledger.proofs[row_id].prior == order[-1]]
     if (principal_ledger.source_currency_gaps(case_id, account, keys) or balance_chain.off_chain(case_id, keys)
-            or not _declared_in_order(case_id, [prior, *order, *followers])):
+            or not _declared_in_order(case_id, [*prior, *order, *followers])):
         return
     found = {row["id"]: row for row in interval["rows"]}
     order = [str(row_id) for row_id in order]
@@ -795,7 +1048,7 @@ def _rebuilt(case_id, rows, interval):
             "competition": interval.get("competition") or ledger_navigation.group_competition(case_id, account, rows)}
 
 
-def _assess(case_id, rows, verdicts, peers=None):
+def _assess(case_id, rows, verdicts, peers=None, told=()):
     """Check all competing books, original positions, posting order and individual extrema.
 
     With ``peers`` (`_Window.peers`) a row whose other end is not proved is placed by its original row alone.
@@ -892,10 +1145,15 @@ def _assess(case_id, rows, verdicts, peers=None):
         grade = "balance_range"
         sentence = "账面可算出本笔在各项支出中的金额，" + _OPEN_PEER[open_peer]
     elif unnamed:
-        sentence += "原件未写对方账号。"
+        sentence += "".join(told[key][1] for key in unnamed if key in told)
+        sentence += "" if all(key in told for key in unnamed) else "其余原件未写对方账号。" if any(
+            key in told for key in unnamed) else "原件未写对方账号。"
     return {"result": "destination" if settled and not open_peer else "range", "row_ids": ids[1:],
             **({"unnamed": [str(key) for key in unnamed]} if unnamed else {}),
             **({"open_peer": open_peer} if open_peer else {}),
+            # The rows whose party an unread column wrote, with its number: what the case knows of it bears on the step.
+            **({"told": written} if not open_peer and (written := {
+                str(key): told[key][0][0] or "" for key in unnamed if key in told}) else {}),
             "proof": {"grade": grade, "score": ledger_navigation.GRADE_SCORES.get(grade, 0), "certain": certain,
                       "score_basis": "已核实程度", "sentence": sentence,
                       "basis": "balance_certain" if forced else "balance_cleared" if cleared else "balance_range",
@@ -943,18 +1201,59 @@ def rivalled(case_id):
 
     It reads every ledger: a change to one that no step stands on can decide a step otherwise, and is seen only
     by asking before and after it (``tracing.watch``)."""
-    rows = set()
-    for row in db.q_raw("""select t.anchor_id,json_extract_string(t.route_receipt_json,'$.unnamed') unnamed,p.candidate_ids
+    blank = _nameless(case_id)[0]
+    return _recorded_elsewhere(case_id, blank) if blank else set()
+
+
+def known_parties(case_id):
+    """For the rows an unread column may name the party of (`_may_be_party`): what the case knows of holders and
+    numbers, as one digest a row. Asked before and after a change, as `rivalled` is: a ledger of the party named, or
+    another holder beside its number, decides the step again, wherever its records lie."""
+    blank, told = _nameless(case_id)
+    # Of an open step nothing says whom its originals name: any of them may, where the case keeps the file. A step a
+    # package brought without its files has no cell to read, and could not be decided again.
+    waiting = sorted(set(blank) - _settled_rows(case_id))
+    rows = set(told) | {row["flow_id"] for row in db.q_raw("""select distinct f.flow_id from flow_sources f join import_sessions s
+        on s.case_id=f.case_id and s.import_id=f.source_id and s.suffix is not null
+        where f.case_id=? and f.flow_id in (select unnest(?::bigint[]))""", [case_id, waiting])}
+    if not rows:
+        return {}
+    known = [sorted(str(sorted(link.items())) for link in counterparty_numbers._aliases(case_id)), sorted((account or "", sorted(name or "" for name in names)) for account, names in pair_books.holder_names(case_id).items()),
+             *(sorted(map(str, (tuple(row.values()) for row in db.q_raw(sql, [case_id])))) for sql in (
+                 "select card,accounts from card_account_conflicts where case_id=?",
+                 "select raw from account_spelling_matches where case_id=?",
+                 "select endpoint_card from resolved_endpoints where case_id=? and card_state='conflict'",
+                 "select member,ledger from ledger_identities where case_id=?",
+                 "select member from standing_ledger_identities where case_id=?"))]
+    # A name a text writes counts by what the name columns hold (`_written_party`).
+    known.append(sorted(_known_names(case_id)))
+    known = sha256(card_queue._json(known).encode()).hexdigest()
+    holders = {number: sorted(counterparty_numbers._holders(case_id, number)) for number in set(told.values()) - {""}}
+    return {key: sha256(card_queue._json([known, holders.get(told.get(key, ""), [])]).encode()).hexdigest() for key in rows}
+
+
+def _settled_rows(case_id):
+    """The rows which name no one, of the steps that are settled."""
+    return {int(key) for row in db.q_raw("""select json_extract_string(route_receipt_json,'$.unnamed') unnamed from trace_requests
+        where case_id=? and route_receipt_json is not null""", [case_id]) for key in json.loads(row["unnamed"] or "[]")}
+
+
+def _nameless(case_id):
+    """The rows which name no one, of the steps the user traced, and of them those an unread column names, by number."""
+    rows, told = set(), {}
+    for row in db.q_raw("""select t.anchor_id,json_extract_string(t.route_receipt_json,'$.unnamed') unnamed,
+                json_extract_string(t.route_receipt_json,'$.told') told,p.candidate_ids
             from trace_requests t left join trace_pending p on p.case_id=t.case_id and p.canvas_id=t.canvas_id
                  and p.anchor_id=t.anchor_id and p.direction=t.direction
             where t.case_id=? and t.direction='target' and t.origin='user'
               and (t.route_receipt_json is not null or p.reason in (select unnest(?::varchar[])))""", [case_id, sorted(_PENDING)]):
         rows.update(map(int, json.loads(row["unnamed"] or "[]")))
+        told.update({int(key): number for key, number in json.loads(row["told"] or "{}").items()})
         if row["candidate_ids"]:
             rows.update((int(row["anchor_id"]), *map(int, json.loads(row["candidate_ids"]))))
     blank = [row["id"] for row in db.q_raw("""select id from effective_flows_among(?,?)
         where coalesce(payer_account,'')='' or coalesce(payee_account,'')=''""", [case_id, sorted(rows)])] if rows else []
-    return _recorded_elsewhere(case_id, blank) if blank else set()
+    return blank, told
 
 
 def conditional_range(case_id, anchor_id, reason):
@@ -975,16 +1274,31 @@ def conditional_range(case_id, anchor_id, reason):
 def revalidate(case_id, anchor_id, revision, receipt):
     """An unrelated import can change the case revision without revisiting this ledger."""
     window = _read(case_id, anchor_id, revision)
+    if window and receipt.get("judged"):
+        window = with_judged(window, receipt["judged"])
     if window and window.digest == receipt["source_sha256"]:
         # The same reading which first decided it: a model's answer passed the check of the named ends only.
-        checked = rule_result(case_id, window) if receipt.get("actor") == "rule" else _proof(case_id, window)
+        checked = rule_result(case_id, window) if receipt.get("actor") == "rule" or receipt.get("judged") else _proof(case_id, window)
         if (checked and checked["result"] == receipt["result"] and checked["row_ids"] == receipt["row_ids"]
                 and checked.get("open_peer") == receipt.get("open_peer")):
             return {**receipt, **checked, "analysis_revision": revision}
 
 
 def _review_material(material, options):
-    """Only share a physical header inside this one verified book and header scope."""
+    """The window as a model reads it. A cell is listed as `evidence_trace._listed` shows it: a number, a time
+    or what else cannot carry words as written, any other text (a remark, a name) as one marker, and never
+    one of the question's own options; the file's name the same way. The program's own proof reads the
+    window's material, not this. Only share a physical header inside this one verified book and header scope."""
+    from . import shown_text
+
+    spelled = (*options, *options.values())
+
+    def listed(row):
+        return {**row, "列号、表头、原值": evidence_trace._listed(row["列号、表头、原值"], spelled)}
+
+    material = {**material, "成员": shown_text.loose(material["成员"], spelled),
+                "本笔入账": listed(material["本笔入账"]),
+                "全部候选出账": [listed(row) for row in material["全部候选出账"]]}
     _, over_budget = card_queue._offer(card_queue._json(material), options)
     if not over_budget:
         return material

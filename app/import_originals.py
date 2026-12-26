@@ -142,29 +142,67 @@ def _layout_csv_delimiter(wrapper):
     raise ValueError('原始列结构不能唯一对应')
 
 
-@contextmanager
-def _member(source, path, depth=0):
-    """Follow only the registered exact member, including closed nested archives."""
-    if depth > table_archive.MAX_DEPTH:
-        raise ValueError('归档层级超出来源阅览范围')
-    with rar_archive.open_archive(source) as archive:
+class ArchiveMembers:
+    """The registered exact members of one retained archive, closed nested archives included.
+
+    An archive is opened when its first member is asked for and stays open
+    until the end, so that several members of one file cost one listing (and a
+    7z one decoding) between them. An archive that cannot be opened is not
+    tried again: every member of it raises the same error.
+    """
+
+    def __init__(self, source):
+        self._source, self._open, self._failed = source, {}, {}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        while self._open:
+            _, (archive, _, payload) = self._open.popitem()  # The innermost archive first.
+            archive.__exit__(None, None, None)
+            if payload is not None:
+                payload.close()
+
+    def _archive(self, place, source, payload=None):
+        if place in self._failed:
+            raise self._failed[place]
+        if place not in self._open:
+            try:
+                if place.count('\0') > table_archive.MAX_DEPTH:
+                    raise ValueError('归档层级超出来源阅览范围')
+                archive = rar_archive.open_archive(source)
+                try:
+                    archive.__enter__()
+                    found = self._listed(archive)
+                except BaseException:
+                    archive.__exit__(None, None, None)
+                    raise
+            except (ValueError, OSError, RuntimeError, zipfile.BadZipFile) as error:
+                self._failed[place] = error
+                raise
+            self._open[place] = archive, found, payload
+        return self._open[place][:2]
+
+    @staticmethod
+    def _listed(archive):
         infos = archive.infolist()
         if len(infos) > table_archive.EVIDENCE_MAX_MEMBERS:
             raise ValueError('归档成员数超出来源阅览范围')
-        seen, matches = set(), []
+        found = {}
         for info in infos:
             name = table_archive._path(info.orig_filename)
-            if name in seen or info.flag_bits & 1 or stat.S_IFMT(info.external_attr >> 16) == stat.S_IFLNK:
+            if name in found or info.flag_bits & 1 or stat.S_IFMT(info.external_attr >> 16) == stat.S_IFLNK:
                 raise ValueError('归档来源位置无法唯一核实')
-            seen.add(name)
-            if not info.is_dir() and (path == name or path.startswith(name + '/')):
-                matches.append((name, info))
-        if len(matches) != 1:
-            raise ValueError('无法定位已登记的原始成员')
-        name, info = matches[0]
+            found[name] = info
+        return found
+
+    @staticmethod
+    def _payload(archive, info):
         if not 0 <= info.file_size <= table_archive.MAX_MEMBER_BYTES:
             raise ValueError('归档成员超出来源阅览范围')
-        with tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024, mode='w+b') as payload:
+        payload = tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024, mode='w+b')
+        try:
             size = 0
             with archive.open(info) as stream:
                 while block := stream.read(min(1024 * 1024, table_archive.MAX_MEMBER_BYTES - size + 1)):
@@ -175,13 +213,40 @@ def _member(source, path, depth=0):
             if size != info.file_size:
                 raise ValueError('原始成员大小校验失败')
             payload.seek(0)
-            if path == name:
-                yield payload
-            elif name.lower().endswith(('.zip', '.rar', '.7z')):
-                with _member(payload, path[len(name) + 1:], depth + 1) as nested:
-                    yield nested
-            else:
-                raise ValueError('无法定位已登记的原始成员')
+            return payload
+        except BaseException:
+            payload.close()
+            raise
+
+    def open(self, path, _place='', _source=None, _held=None):
+        """A readable copy of the member registered at ``path``; its caller closes it."""
+        archive, found = self._archive(_place, self._source if _source is None else _source, _held)
+        parts = path.split('/')
+        matches = [name for count in range(1, len(parts) + 1)
+                   if (name := '/'.join(parts[:count])) in found and not found[name].is_dir()]
+        if len(matches) != 1:
+            raise ValueError('无法定位已登记的原始成员')
+        [name] = matches
+        if path == name:
+            return self._payload(archive, found[name])
+        if not name.lower().endswith(tuple(rar_archive.ARCHIVE_SUFFIXES)):
+            raise ValueError('无法定位已登记的原始成员')
+        place, rest = f'{_place}\0{name}', path[len(name) + 1:]
+        if place in self._open or place in self._failed:
+            return self.open(rest, place)
+        nested = self._payload(archive, found[name])
+        try:
+            return self.open(rest, place, nested, nested)
+        finally:
+            if place not in self._open:
+                nested.close()
+
+
+@contextmanager
+def _member(source, path):
+    """Follow only the registered exact member, including closed nested archives."""
+    with ArchiveMembers(source) as members, members.open(path) as payload:
+        yield payload
 
 
 @contextmanager
@@ -434,7 +499,7 @@ def _xlsx_rows(source, sheet_index, sheet_name, wanted, *, source_columns=None, 
         return {number: [shared[value[1]] if isinstance(value, tuple) else value for value in result.get(number, [])] for number in wanted}, kinds
 
 
-def _xls_rows(source, sheet_index, sheet_name, wanted, *, pdf=False):
+def _xls_rows(source, sheet_index, sheet_name, wanted):
     import olefile
     import xlrd
     from . import table_xls
@@ -444,7 +509,7 @@ def _xls_rows(source, sheet_index, sheet_name, wanted, *, pdf=False):
     if not raw.startswith(table_xls.OLE_MAGIC):
         # An HTML table, Excel 2003 XML or OOXML saved under a BIFF name is
         # read back through the same reader that registered it.
-        sheets = table_xls.read_workbook(raw, pdf=pdf)
+        sheets = table_xls.read_workbook(raw, pdf=True)
         if not 1 <= sheet_index <= len(sheets) or sheet_name and sheets[sheet_index - 1]['name'] != sheet_name:
             raise ValueError('工作表与冻结来源不一致')
         result, kinds = {}, {}
@@ -526,10 +591,10 @@ def read_cells(source, suffix, member, document, evidence, positions, profile, *
                 raise ValueError('工作表坐标未登记')
             if member['encoding'] == 'xlsx':
                 return _xlsx_rows(stream, int(match[1]), document.get('sheet', ''), wanted, shown_dates=shown_dates)
-            return _xls_rows(stream, int(match[1]), document.get('sheet', ''), wanted, pdf=physical == path)
+            return _xls_rows(stream, int(match[1]), document.get('sheet', ''), wanted)
         return _csv_rows(stream, member['encoding'], document, wanted, profile, for_layout=for_layout), {}
 
-    if suffix in {'.zip', '.rar', '.7z'}:
+    if suffix in rar_archive.ARCHIVE_SUFFIXES:
         with _member(source, physical) as stream:
             rows, kinds = read(stream)
     else:
@@ -754,8 +819,7 @@ def iter_region_rows(source, suffix, member, document, profile, first, last, *,
             match = re.search(r'(?:^|/)worksheets/([0-9]{4})$', path)
             if match is None:
                 raise ValueError('工作表坐标未登记')
-            found, kinds = _xls_rows(stream, int(match[1]), document.get('sheet', ''), set(range(first, last + 1)),
-                                     pdf=physical == path)
+            found, kinds = _xls_rows(stream, int(match[1]), document.get('sheet', ''), set(range(first, last + 1)))
             for number in sorted(found):
                 yield number, {column: (kinds.get((number, column), 'text'), value)
                                for column, value in enumerate(found[number], 1)}
@@ -769,7 +833,7 @@ def iter_region_rows(source, suffix, member, document, profile, first, last, *,
                             raise ValueError('原始列数超出来源阅览范围')
                         yield number, {column: ('text', value) for column, value in enumerate(values, 1)}
 
-    if suffix in {'.zip', '.rar', '.7z'}:
+    if suffix in rar_archive.ARCHIVE_SUFFIXES:
         with _member(source, physical) as stream:
             yield from rows(stream)
     else:

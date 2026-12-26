@@ -276,7 +276,7 @@ def test_suggested_accounts_are_those_the_records_name(database, make_case, monk
                     for account, (near, order, value) in sorted(best.items(), key=lambda item: (item[1][:2], item[0]))]
         with database.read_lock():
             found = database.q_raw(account_suggestions._CANDIDATES.format(source_sql="select account from flow_accounts"),
-                                   [cid] * 8 + [text.lower()] * 3 + [1000, 0])
+                                   [cid] * 9 + [text.lower()] * 3 + [1000, 0])
         assert [(row["account"], row["name"], row["id_no"], row["matched_field"], row["matched_text"]) for row in found] == expected, text
         kinds |= {row["matched_field"] for row in found}
         suggested = [item["account"] for offset in range(0, 90, 30)
@@ -330,7 +330,8 @@ def test_a_records_card_is_the_only_one_its_role_states(database, make_case):
         left join account_spellings k on k.case_id=c.case_id and k.raw=c.own_card
         left join account_spellings a on a.case_id=c.case_id and a.raw=c.own_account
         where coalesce(k.account,c.own_card)<>coalesce(a.account,c.own_account) and c.own_account=f.self_account
-          and not exists(select 1 from resolved_endpoints e where e.case_id=c.case_id and e.flow_id=c.flow_id) order by all"""
+          and c.case_id not in (select case_id from resolution_state)
+        union all select case_id,card,account from card_accounts order by all"""  # a case with typed sources judges each number once
     assert database.q_raw("select * from card_account_bindings order by all") == database.q_raw(bindings) != []
 
 
@@ -342,7 +343,7 @@ def test_a_page_of_one_weighs_a_pending_reference_shared_with_a_record_off_the_p
         flow(database, cid, number, "10.00")
         database.x("insert into event_members(case_id,flow_id,status,reason) values (?,?,'unknown','time_basis_incomparable')", [cid, number])
         database.x("""insert into event_observation_cache(case_id,source_id,record_no,reference_key,flow_id,effective,source_typed,typed_accounts,evidence)
-            values (?,'SYN',?,?,?,true,false,false,'')""", [cid, number, "SYN-SHARED" if number < 3 else "SYN-ALONE", number])
+            values (?,'SYN',?,?,?,true,false,false,'')""", [cid, number, "SYN-SHARED" if number < 3 else "SYN-ALONE1", number])
     pages = [funds.ledger_page("select * from flows where case_id=?", [cid], 1, offset) for offset in range(3)]
     assert {page.rows[0]["id"]: page.rows[0]["fact_time_pending"] for page in pages} == {1: True, 2: True, 3: False}
 

@@ -285,9 +285,9 @@ def test_feedback_csv_lookup_requires_retained_bytes_and_preserves_unknown_clock
     aux_raw = table("account", [account(book, card, **{"账户开户名称": name})])
     ledger_raw = table("transaction", [
         transaction(**{"交易卡号": card, "交易账号": book, "交易时间": "2026-01-01",
-                       "收付标志": "", "交易流水号": "SYN-ONLY-DATE"}),
+                       "收付标志": "", "交易流水号": "SYN-ONLY-DATE1"}),
         transaction(**{"交易卡号": card, "交易账号": book, "交易时间": "date unavailable",
-                       "交易流水号": "SYN-NO-CLOCK"}),
+                       "交易流水号": "SYN-NO-CLOCK1"}),
     ])
     auxiliary, _ = _upload_feedback_csv(client, case, aux_raw, profile="funds-trace-table-v71")
     ledger, _ = _upload_feedback_csv(client, case, ledger_raw, profile="funds-trace-table-v69")
@@ -317,7 +317,7 @@ def test_feedback_csv_lookup_requires_retained_bytes_and_preserves_unknown_clock
     aux_path.write_bytes(aux_raw)
 
     ledger_path = database.DATA_DIR / "uploads" / f"{ledger}.csv"
-    ledger_path.write_bytes(ledger_raw.replace(b"SYN-ONLY-DATE", b"SYN-ONLY-LATE", 1))
+    ledger_path.write_bytes(ledger_raw.replace(b"SYN-ONLY-DATE1", b"SYN-ONLY-LATE", 1))
     report = search(query)
     assert report["choices"] == [] and not report["source_observations"]["complete"]
     [snapshot] = report["source_observations"]["matches"]
@@ -335,18 +335,20 @@ def test_native32_registration_lookup_and_selected_rows_keep_original_roles_and_
     root = f"/api/v1/cases/{case}"
     a, b, other, card_a = "000100211", "000100212", "000100213", "0007002120"
 
-    def txn(own, card, counter, minute, direction, amount, balance):
+    def txn(own, card, counter, clock, direction, amount, balance):
         return {"交易账号": own, "交易卡号": card, "交易对手账卡号": counter,
-                "交易时间": f"2026-01-01 10:0{minute}:00", "交易金额": amount, "交易余额": balance,
+                "交易时间": f"2026-01-01 {clock}:00", "交易金额": amount, "交易余额": balance,
                 "收付标志": direction, "交易币种": "CNY", "交易是否成功": "1"}
 
+    # Both books begin and end hours away from the transfer: beside their ends it would wait for an answer
+    # (mirror_doubts.beside_ends).
     postings = [
-        txn(a, card_a, other, 0, "进", "3.00", "30.00"),
-        txn(a, card_a, b, 3, "出", "5.00", "25.00"),
-        txn(a, card_a, other, 6, "出", "1.00", "24.00"),
-        txn(b, "", other, 0, "进", "3.00", "8.00"),
-        txn(b, "", a, 3, "进", "5.00", "13.00"),
-        txn(b, "", other, 6, "出", "1.00", "12.00"),
+        txn(a, card_a, other, "08:00", "进", "3.00", "30.00"),
+        txn(a, card_a, b, "10:03", "出", "5.00", "25.00"),
+        txn(a, card_a, other, "12:06", "出", "1.00", "24.00"),
+        txn(b, "", other, "08:00", "进", "3.00", "8.00"),
+        txn(b, "", a, "10:03", "进", "5.00", "13.00"),
+        txn(b, "", other, "12:06", "出", "1.00", "12.00"),
     ]
     transaction_heads = tuple(reversed(sorted(table_import.BANK_FEEDBACK_32_COLUMNS)))
     tx, transaction = _upload_feedback_csv(client, case, payload(postings, transaction_heads), profile="funds-trace-table-v69")

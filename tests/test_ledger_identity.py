@@ -1,4 +1,4 @@
-"""Which identifiers a case reads as one ledger, and which records as one leg (E line, ledger-identity-v2).
+"""Which identifiers a case reads as one ledger, and which records as one leg (E line, ledger-identity-v4).
 
 Every case is synthetic. A case is read after each write that changes its records. What the canvas and
 the totals make of the reading is in test_ledger_identity_readers.
@@ -115,17 +115,18 @@ def test_a_ledger_that_posts_once_to_each_key_keeps_them_apart(client, make_case
     """Two keys hold one leg alike, under one number. The payer's own ledger posts twice under that number,
     once to each: two receipts on two ledgers. Paying one of them and a stranger tells nothing of the two."""
     cid = make_case("identity posted twice")
+    # The last two imports wait for the comparison of the two long books: 15 s alone, more beside other tests.
     register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, _busy()))
     register(client, cid, _book("card.csv", "本方卡号", CARD, _busy()))
     stamp, _, _, amount, _, number = _busy()[0]
     batch = [(stamp, ACCOUNT, "借", amount, Decimal("900.00"), number),
              (stamp, THIRD, "借", amount, Decimal("900.00") - amount, number)]
-    stranger = register(client, cid, _book("payer.csv", "本方账号", PAYER, batch, holder="张三"))
+    stranger = register(client, cid, _book("payer.csv", "本方账号", PAYER, batch, holder="张三"), timeout=120)
     joined, held, _ = _read(cid)
     assert len(joined) == 1 and held == {}
     assert withdraw(client, cid, stranger) == 200
     batch[1] = (stamp, CARD, *batch[1][2:])
-    register(client, cid, _book("payer.csv", "本方账号", PAYER, batch, holder="张三"))
+    register(client, cid, _book("payer.csv", "本方账号", PAYER, batch, holder="张三"), timeout=120)
     joined, held, _ = _read(cid)
     assert joined == {} and held[tuple(sorted((ACCOUNT, CARD)))] == "counter_posts_twice"
 
@@ -216,10 +217,9 @@ def test_one_table_that_holds_the_ledger_under_both_numbers_states_each_posting_
 
 def test_a_row_one_table_prints_twice_is_one_posting_where_the_ledger_runs_through_it_once(client, make_case):
     """Each number's rows state one posting twice, the counterparty by two of its numbers. The
-    balance before it and the row after it show one posting. At the end of the ledger nothing follows to
-    show it: the two rows count as written, marked as possibly counted twice, and the other number's two are
-    the same two, not two more."""
-    for position, legs in ((70, {"records": 282, "legs": 140, "held": 0}), (139, {"records": 282, "legs": 141, "held": 0})):
+    transaction number and the balance after it are one, so it is one posting before any two numbers are compared,
+    at the end of the ledger as well (posting-identity-v14)."""
+    for position, legs in ((70, {"records": 280, "legs": 140, "held": 0}), (139, {"records": 280, "legs": 140, "held": 0})):
         cid = make_case(f"identity printed twice {position}")
         rows = _busy(140)
         stamp, _, *rest = rows[position]
@@ -230,7 +230,7 @@ def test_a_row_one_table_prints_twice_is_one_posting_where_the_ledger_runs_throu
         joined, held, found = _read(cid)
         assert len(joined) == 1 and held == {} and found == legs
         [ledger] = joined.values()
-        assert account_identity.node_marks(cid, {ledger})[ledger]["legs"] == (0 if position == 70 else 1)
+        assert account_identity.node_marks(cid, {ledger})[ledger]["legs"] == 0
 
 
 def test_two_postings_of_one_instant_that_print_the_balance_after_both_stay_two(client, make_case):
@@ -268,22 +268,22 @@ def test_only_numbers_the_comparison_joined_count_once_without_the_balance_befor
 
 
 def test_one_leg_written_with_two_counterparty_numbers_is_one_leg(client, make_case):
-    """P3 of the plan: one ledger exported twice, one export naming the counterparty's account and the
-    other its card. A table that states the leg twice shows two postings instead."""
+    """P3 of the plan: one ledger exported twice, one export naming the counterparty's account and the other its
+    card, or one table stating the leg twice: the number and the balance are one, and the import counts one posting."""
     cid = make_case("identity counter")
     rows = _busy(6)
     other = [(stamp, CARD if counter == PAYER else counter, side, amount, balance, number)
              for stamp, counter, side, amount, balance, number in rows]
     register(client, cid, _book("one.csv", "本方账号", ACCOUNT, rows))
     register(client, cid, _book("two.csv", "本方账号", ACCOUNT, other))
-    assert _read(cid)[2] == {"records": 2, "legs": 1, "held": 0}
+    assert _read(cid)[2] == {"records": 0, "legs": 0, "held": 0}
+    assert db.q_raw("select count(*) n from flows where case_id=?", [cid])[0]["n"] == 6
     stamp, _, _, amount, balance, _ = rows[-1]
     batch = [(stamp + timedelta(days=1), counter, "借", amount, balance - amount, "SYN-B-001")
              for counter in (PAYER, THIRD)]
     register(client, cid, _book("batch.csv", "本方账号", ACCOUNT, batch))
-    assert _read(cid)[2] == {"records": 4, "legs": 2, "held": 2}
-    assert {row["held"] for row in db.q_raw(
-        "select held from ledger_leg_folds where case_id=? and held is not null", [cid])} == {"leg_repeats_in_source"}
+    assert _read(cid)[2] == {"records": 0, "legs": 0, "held": 0}
+    assert db.q_raw("select count(*) n from flows where case_id=?", [cid])[0]["n"] == 7
 
 
 def test_a_holder_name_written_two_ways_keeps_no_keys_apart(client, make_case):

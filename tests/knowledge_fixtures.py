@@ -43,7 +43,8 @@ def document(folder, number, name, data):
                        "content": payload.decode()})
     return {"id": pieces[0]["id"], "name": name, "sha256": digest, "bytes": len(data),
             "engine_name": pieces[0]["engine_name"], "engine_sha256": pieces[0]["engine_sha256"],
-            "locations": blocks, "parts": pieces, "chunks": chunks, "scans": {}, "index_only": False}
+            "locations": blocks, "parts": pieces, "chunks": chunks, "scans": {}, "index_only": False,
+            "reader": materials.READER}
 
 
 def page(key, slug, title, page_type, content, refs=(), chunks=()):

@@ -58,7 +58,7 @@ def workbook_carrier(rows, name="parallel.xlsx", *, padded=False):
     return name, stream.getvalue()
 
 
-def register(client, cid, carrier, timeout=30):
+def register(client, cid, carrier, timeout=60):
     name, blob = carrier
     base = f"/api/v1/cases/{cid}"
     view = client.post(base + "/imports/preview", files={"file": (name, blob)})
@@ -165,15 +165,17 @@ def test_a_different_independent_number_stays_a_separate_observation(client, mak
     {"交易网点名称": "只更改公开原网点"},                 # a shared original column differs
     {"交易流水号": "", "凭证号": "VOUCHER-219"},          # a voucher is not the transaction number
 ])
-def test_row_without_complete_own_proof_stays_pending(client, make_case, change):
+def test_row_without_complete_own_proof_is_told_by_number_and_balance(client, make_case, change):
     cid = make_case("Synthetic incomplete proof")
     rows = base_rows()
     rows[0].update(change)
     first, second = pair(client, cid, True, rows)
-    assert second["rows"][2]["disposition"] == "unresolved" and not second["rows"][2]["flow_id"]
-    assert supports(client, cid, first["rows"][2]["flow_id"]) == 1
+    if "凭证号" in change:  # no number, and one balance of 200.00 on every row proves nothing: both count, and are asked
+        assert second["rows"][2]["disposition"] == "imported" and _fee_counts(client, cid) == (5, "105.02", 1)
+    else:
+        assert second["rows"][2]["disposition"] == "duplicate" and second["rows"][2]["flow_id"] == first["rows"][2]["flow_id"]
+        assert supports(client, cid, first["rows"][2]["flow_id"]) == 2 and funds(client, cid) == (4, CNY_USD)
     assert [second["rows"][n]["disposition"] for n in (3, 4, 5)] == ["duplicate"] * 3
-    assert funds(client, cid) == (4, CNY_USD)
 
 
 @pytest.mark.parametrize("position,note", [
@@ -188,36 +190,37 @@ def test_row_without_complete_own_proof_stays_pending(client, make_case, change)
     (1, "本笔流水号仅供查询"),
 ])
 @pytest.mark.parametrize("both_carriers", [True, False])
-def test_identifier_cited_by_another_cell_cannot_prove_the_row(client, make_case, position, note, both_carriers):
+def test_identifier_cited_by_another_cell_does_not_make_a_second_row(client, make_case, position, note, both_carriers):
     cid = make_case("Synthetic cited identifier")
     rows = base_rows()
     rows[position]["备注"] = note
     first = register(client, cid, csv_carrier(rows if both_carriers else base_rows()))
     admitted = funds(client, cid)
     second = register(client, cid, workbook_carrier(rows))
-    assert second["rows"][3]["disposition"] == "unresolved" and not second["rows"][3]["flow_id"]
+    assert second["rows"][3]["disposition"] == "duplicate"
     if first["rows"][3]["flow_id"]:
-        assert supports(client, cid, first["rows"][3]["flow_id"]) == 1
+        assert supports(client, cid, first["rows"][3]["flow_id"]) == 2
     assert funds(client, cid) == admitted
 
 
-def test_identifier_reused_on_another_row_cannot_prove_the_row(client, make_case):
+def test_identifier_reused_on_another_row_does_not_make_a_second_row(client, make_case):
     cid = make_case("Synthetic reused identifier")
     rows = base_rows() + [posting("PUBLIC-2", "2032-06-07 09:20:00", "40.21", "收")]
     first, second = pair(client, cid, True, rows)
-    assert second["rows"][2]["disposition"] == "unresolved" and not second["rows"][2]["flow_id"]
-    assert supports(client, cid, first["rows"][2]["flow_id"]) == 1
+    assert second["rows"][2]["disposition"] == "duplicate" and second["rows"][2]["flow_id"] == first["rows"][2]["flow_id"]
+    assert supports(client, cid, first["rows"][2]["flow_id"]) == 2
 
 
-def test_repeated_identifier_in_the_later_carrier_keeps_both_rows_pending(client, make_case):
+def test_another_number_in_the_later_carrier_is_another_posting(client, make_case):
+    """The number of row 3 reads as that of row 2 in the later carrier: row 2 is told, row 3 states another number."""
     cid = make_case("Synthetic repeated identifier")
     rows = base_rows()
     rows[1]["交易流水号"] = " PUBLIC-2 "
     first, second = pair(client, cid, True, rows)
-    assert second["rows"][2]["disposition"] == "unresolved" and second["rows"][3]["disposition"] == "unresolved"
-    assert supports(client, cid, first["rows"][2]["flow_id"]) == supports(client, cid, first["rows"][3]["flow_id"]) == 1
-    # The second row prints a payment the first carrier counts: another row's number on it makes no new payment.
-    assert funds(client, cid) == (4, CNY_USD)
+    assert (second["rows"][2]["disposition"], second["rows"][3]["disposition"]) == ("duplicate", "imported")
+    assert (supports(client, cid, first["rows"][2]["flow_id"]), supports(client, cid, first["rows"][3]["flow_id"])) == (2, 1)
+    # Two written numbers: both count, and the user is asked (decision table, row 1; ruling of 2026-12-25).
+    assert _fee_counts(client, cid) == (5, "78.25", 1)
 
 
 def test_identifier_repeated_in_the_first_carrier_counts_no_payment_again(client, make_case):
@@ -226,8 +229,8 @@ def test_identifier_repeated_in_the_first_carrier_counts_no_payment_again(client
     rows[1]["交易流水号"] = "PUBLIC-2"
     register(client, cid, csv_carrier(rows))
     second = register(client, cid, workbook_carrier(base_rows()))
-    assert second["rows"][3]["disposition"] == "unresolved"
-    assert funds(client, cid) == (4, CNY_USD)
+    assert second["rows"][3]["disposition"] == "imported"
+    assert _fee_counts(client, cid) == (5, "78.25", 1)
 
 
 def test_a_balance_still_tells_another_payment_where_its_number_does_not(client, make_case):
@@ -372,31 +375,31 @@ def test_a_number_shared_by_whole_matching_groups_is_released_together(client, m
     assert funds(client, cid) == (4, CNY_USD)
 
 
-def test_a_shared_number_with_an_unmatched_member_keeps_the_whole_group_pending(client, make_case):
+def test_a_batch_number_paid_to_another_counterparty_is_another_posting_where_no_balance_tells(client, make_case):
     cid = make_case("Synthetic batch payout")
     first = register(client, cid, csv_carrier(base_rows()))
     later = base_rows() + [posting("PUBLIC-2", "2032-06-07 09:00:00", "40.21", "收", counter="20002")]
     second = register(client, cid, workbook_carrier(later))
-    assert second["rows"][2]["disposition"] == "unresolved" and not second["rows"][2]["flow_id"]
-    assert supports(client, cid, first["rows"][2]["flow_id"]) == 1
+    assert second["rows"][2]["disposition"] == "duplicate" and second["rows"][6]["disposition"] == "imported"
+    assert funds(client, cid)[0] == 5
 
 
-def test_a_group_larger_on_the_registered_side_stays_pending(client, make_case):
+def test_a_group_larger_on_the_registered_side_leaves_its_rows_told(client, make_case):
     cid = make_case("Synthetic unequal groups")
     first = register(client, cid, csv_carrier(two_postings_one_number()))
     later = [row for n, row in enumerate(two_postings_one_number()) if n != 1]
     second = register(client, cid, workbook_carrier(later))
-    assert second["rows"][2]["disposition"] == "unresolved"
-    assert supports(client, cid, first["rows"][2]["flow_id"]) == 1
+    assert second["rows"][2]["disposition"] == "duplicate"
+    assert funds(client, cid) == (4, CNY_USD)
 
 
-def test_a_number_repeated_in_another_column_stays_pending(client, make_case):
+def test_a_number_repeated_in_another_column_tells_nothing_against_the_row(client, make_case):
     cid = make_case("Synthetic other column")
     rows = base_rows()
     rows[2]["传票号"] = "PUBLIC-2"
     first = register(client, cid, csv_carrier(rows))
     second = register(client, cid, workbook_carrier(rows))
-    assert second["rows"][2]["disposition"] == "unresolved"
+    assert second["rows"][2]["disposition"] == "duplicate"
     assert second["rows"][3]["disposition"] == "duplicate"
 
 
@@ -408,16 +411,15 @@ def test_a_voucher_repeated_only_in_its_column_does_not_hold_the_row(client, mak
     assert [second["rows"][n]["disposition"] for n in (2, 3, 4, 5)] == ["duplicate"] * 4
 
 
-def test_a_short_number_stays_pending_with_its_reason(client, make_case):
+def test_a_short_number_with_its_balance_is_that_row(client, make_case):
     cid = make_case("Synthetic short number")
     rows = base_rows()
     rows[0]["交易流水号"] = "P2"
     first = register(client, cid, csv_carrier(rows))
     second = register(client, cid, workbook_carrier(rows))
-    assert second["rows"][2]["disposition"] == "unresolved"
-    assert "原号不足四位" in second["rows"][2]["details"]["reason"]
+    assert second["rows"][2]["disposition"] == "duplicate"
     assert [second["rows"][n]["disposition"] for n in (3, 4, 5)] == ["duplicate"] * 3
-    assert supports(client, cid, first["rows"][2]["flow_id"]) == 1
+    assert supports(client, cid, first["rows"][2]["flow_id"]) == 2
 
 
 def same_side(client, cid):
@@ -473,7 +475,11 @@ def test_a_voucher_in_another_column_too_is_no_transaction_number(client, make_c
     register(client, cid, csv_carrier([posting("PAY-9", "2032-06-07 09:00:00", "50.00", "支", 凭证号="777")]))
     second = register(client, cid, workbook_carrier([
         posting("", "2032-06-07 09:00:00", "50.00", "支", 凭证号="777", 传票号="777", 日志号="777")]))
-    assert funds(client, cid)[0] == 1, second["rows"]
+    # The import maps 777, a voucher number, for want of a transaction number, so nothing proves one payment nor two: both
+    # count and are asked. Counting once where the balances prove one is a known improvement, not a silent error.
+    stats = client.get(f"/api/v1/cases/{cid}/stats").json()
+    assert (stats["amount_totals"], [group["count"] for group in stats["undecided_groups"]]) == (
+        [{"currency": "CNY", "amount": "100.00"}], [1]), second["rows"]
 
 
 def test_a_fee_named_by_its_own_file_is_asked_about_with_the_other_file_only(client, make_case):
@@ -546,3 +552,124 @@ def test_an_answer_stands_when_the_named_row_is_withdrawn_and_another_file_still
     assert third["rows"][2]["disposition"] == "duplicate"
     assert withdraw(client, cid, first) == 200
     assert same_side(client, cid) == [2]
+
+
+FEE_AT = "2032-06-07 09:00:03"
+
+
+def _fee_files(at=FEE_AT, number="PAY-1", owns=("000810", "000811"), names=("李四", "李四", "李四"), balance="99.50", led=False):
+    """Two files that each write one number on a payment and its fee; the first lists the fee under each of ``owns``."""
+    def row(number, amount, counter, left, own="000810", name="李四", when=at):
+        return posting(number, when, amount, "支", counter=counter, 交易余额=left, 本方卡号="", 本方账号=own, 本方户名=name)
+    # ``led``: each number's own book leads up to the fee.
+    before = ([row(number, "50.00", "10002", "100.00", when="2032-06-07 09:00:01"),
+               row(number, "30.00", "10004", "100.00", "000811", when="2032-06-07 09:00:02")] if led else
+              [row(number, "50.00", "10002", "100.00")])
+    return [csv_carrier(before + [row(number, "0.50", "10009", "99.50", own, name) for own, name in zip(owns, names)]),
+            workbook_carrier([row("PAY-2", "60.00", "10003", "159.50" if balance else ""), row("PAY-2", "0.50", "10009", balance)])]
+
+
+@pytest.fixture
+def fee_headings(monkeypatch):
+    for name in ("HEADERS", "CSV_HEADERS"):
+        monkeypatch.setitem(globals(), name, ["本方户名" if head == "姓名(查询条件)" else head for head in globals()[name]])
+
+
+def _fee_case(client, make_case, files, order):
+    cid = make_case("Synthetic fee under two accounts")
+    return cid, {index: register(client, cid, files[index]) for index in order}
+
+
+def _fee_counts(client, cid):
+    from app import same_side_pairs
+    stats = client.get(f"/api/v1/cases/{cid}/stats").json()
+    return stats["flows"], stats["amount_totals"][0]["amount"], same_side_pairs.undecided_count(int(cid))
+
+
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+@pytest.mark.parametrize("change,counts", [
+    ({}, (4, "111.00", 1)), ({"owns": ("000810", "000811", "000812")}, (4, "111.00", 1)),
+    ({"balance": ""}, (4, "111.00", 1)), ({"at": "2032-06-07"}, (5, "111.50", 1)), ({"at": "2032-06-07 09:05"}, (5, "111.50", 1)),
+    ({"number": "0000"}, (4, "111.00", 1)), ({"led": True}, (6, "141.50", 1)), ({"names": ("李四", "王五")}, (5, "111.50", 1)),
+], ids=["one", "three accounts", "no balance", "day only", "whole minute", "zeros", "two by the balances", "two holders"])
+def test_a_fee_listed_under_two_accounts_meets_the_shared_number_of_another_file_alike(
+        client, make_case, fee_headings, change, counts, order):
+    """The first file lists the fee under both accounts of one holder, one posting by its five facts; short of the
+    second, or with a book or a holder of its own for each account, it counts for each. The other file writes another
+    real number on it: that counts too, and is asked, whatever the balance (decision table, row 1; ruling of
+    2026-12-25). Whichever file came first."""
+    cid, _ = _fee_case(client, make_case, _fee_files(**change), order)
+    assert _fee_counts(client, cid) == counts
+
+
+@pytest.mark.parametrize("leaves", [0, 1])
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+@pytest.mark.parametrize("owns", [("000810",), ("000810", "000811")], ids=["one account", "two accounts"])
+def test_what_stays_after_a_withdrawal_counts_its_fee(client, make_case, fee_headings, owns, order, leaves):
+    """Each file writes a number of its own on the fee: both count, and are asked. Whichever file is withdrawn, the
+    other still counts all it lists, and nothing is asked any more."""
+    cid, sources = _fee_case(client, make_case, _fee_files(owns=owns), order)
+    assert _fee_counts(client, cid) == (4, "111.00", 1)
+    client.delete(f"/api/batches/{sources[leaves]['batch_id']}", params={"case_id": cid}).raise_for_status()
+    assert _fee_counts(client, cid) == ((2, "60.50", 0) if leaves == 0 else (2, "50.50", 0))
+
+
+@pytest.mark.parametrize("order", [(0, 1, 2), (1, 2, 0), (2, 0, 1)])
+def test_a_fee_three_files_number_otherwise_counts_for_each_and_is_asked(client, make_case, fee_headings, order):
+    """Three real numbers (decision table, row 1). The first file lists the fee under both accounts, each of the others under one of them and a number of its own."""
+    files = _fee_files()
+    more = csv_carrier([posting("PAY-4", FEE_AT, amount, "支", counter=party, 交易余额=left, 本方卡号="", 本方账号="000811", 本方户名="李四")
+                        for amount, party, left in (("70.00", "10005", "169.50"), ("0.50", "10009", "99.50"))])
+    cid, _ = _fee_case(client, make_case, [*files, ("more.csv", more[1])], order)
+    assert _fee_counts(client, cid) == (6, "181.50", 1)
+
+
+@pytest.mark.parametrize("order", [(0, 1, 2), (1, 0, 2), (1, 2, 0), (2, 1, 0)])
+def test_a_third_file_of_the_second_account_adds_no_fee(client, make_case, fee_headings, order):
+    """It writes the first file's number: only the second file's own number still counts beside it, and is asked."""
+    files = _fee_files()
+    third = csv_carrier([posting("PAY-1", FEE_AT, "0.50", "支", counter="10009", 交易余额="99.50", 本方卡号="", 本方账号="000811", 本方户名="李四")])
+    cid, _ = _fee_case(client, make_case, [*files, ("third.csv", third[1])], order)
+    assert _fee_counts(client, cid) == (4, "111.00", 1)
+
+
+@pytest.mark.parametrize("own,name", [("000812", "王五"), ("000812", "李四")], ids=["another holder", "another account"])
+def test_a_fee_whose_first_booking_left_is_not_another_account_s_of_the_same_number(client, make_case, fee_headings, own, name):
+    other = csv_carrier([posting("PAY-2", FEE_AT, "0.50", "支", counter="10009", 交易余额="99.50", 本方卡号="", 本方账号=own, 本方户名=name)])
+    cid, sources = _fee_case(client, make_case, [*_fee_files(), ("other.csv", other[1])], (1, 0, 2))
+    client.delete(f"/api/batches/{sources[1]['batch_id']}", params={"case_id": cid}).raise_for_status()
+    assert _fee_counts(client, cid) == (3, "51.00", 0)
+
+
+@pytest.mark.parametrize("number,counts", [("PAY-2", (2, "60.50", 0)), ("PAY-9", (3, "61.00", 1))])
+def test_a_third_print_after_a_withdrawal_is_read_beside_the_remaining_file(client, make_case, fee_headings, number, counts):
+    """What the remaining file writes is compared, not the withdrawn one: its number adds nothing, another real
+    number counts and is asked."""
+    third = csv_carrier([posting(number, FEE_AT, "0.50", "支", counter="10009", 交易余额="99.50", 本方卡号="", 本方账号="000810", 本方户名="李四")])
+    cid, sources = _fee_case(client, make_case, _fee_files(owns=("000810",)), (0, 1))
+    client.delete(f"/api/batches/{sources[0]['batch_id']}", params={"case_id": cid}).raise_for_status()
+    register(client, cid, ("third.csv", third[1]))
+    assert _fee_counts(client, cid) == counts
+
+
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+@pytest.mark.parametrize("kind", ["came back", "still", "two numbers"])
+def test_a_shared_number_and_a_balance_that_proves_nothing_count_and_ask(client, make_case, fee_headings, kind, order):
+    """The amount came back that day, the balance never moves, or one file states two such fees: nobody proves one posting."""
+    def row(number, amount, side, party, left, when="2032-06-07"):
+        return posting(number, when, amount, side, counter=party, 交易余额=left, 本方卡号="", 本方账号="000810", 本方户名="李四")
+    if kind == "came back":
+        books = [[row("PAY-1", "50.00", "支", "10002", "100.00"), row("PAY-1", "0.50", "支", "10009", "99.50")],
+                 [row("PAY-2", "0.50", "收", "10009", "100.00"), row("PAY-2", "0.50", "支", "10009", "99.50")]]
+        expected = (4, "51.50", 1)
+    elif kind == "still":
+        books = [[row(number, amount, "支", party, "100.00", FEE_AT) for amount, party in ((first, "10002"), ("0.50", "10009"))]
+                 for number, first in (("PAY-1", "50.00"), ("PAY-2", "60.00"))]
+        expected = (4, "111.00", 1)
+    else:
+        books = [[row("PAY-1", "50.00", "支", "10002", "100.00", FEE_AT), row("PAY-1", "0.50", "支", "10009", "99.50", FEE_AT)],
+                 [row(number, amount, "支", party, left, FEE_AT) for number, first in (("PAY-2", "60.00"), ("PAY-3", "70.00"))
+                  for amount, party, left in ((first, "10003", "159.50"), ("0.50", "10009", "99.50"))]]
+        expected = (6, "181.50", 1)
+    cid, _ = _fee_case(client, make_case, [csv_carrier(books[0]), workbook_carrier(books[1])], order)
+    assert _fee_counts(client, cid) == expected

@@ -160,6 +160,10 @@ try {
     await doc.getByText('First preview fixture').first().waitFor();
     await page.locator('#outputsPage .op-frame:not(.op-tools)').waitFor({state:'visible'});
   }
+  // A link opens once the user has agreed to its whole address.
+  const agree = page.locator('dialog.feedback-confirm[open]').getByRole('button', {name:'打开'});
+  await link.click();
+  await agree.click();
   // Hold the web response and sample the surface under the pointer on every animation frame.
   await page.evaluate(file => {
     const previous = document.querySelector(file ? '#outputsPage .op-frame:not(.op-tools)' : '#graphPage');
@@ -172,7 +176,6 @@ try {
     };
     sample();
   }, fromFile);
-  await link.click();
   await until(() => visits.includes('/article'), 'web request did not start');
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const keptPrevious = await page.evaluate(() => {
@@ -238,6 +241,7 @@ try {
     await page.waitForFunction(() => new URL(location.href).searchParams.get('page') !== 'outputs');
   }
   await chat.locator('a').filter({hasText:'不允许嵌入'}).first().click();
+  await agree.click();
   await until(() => visits.includes('/no-embed'), 'second reply link did not open');
   await page.waitForFunction(() => new URL(location.href).searchParams.get('page') === 'outputs');
   assert.equal(await address.count(),1);

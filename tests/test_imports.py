@@ -60,7 +60,7 @@ def test_import_rejects_missing_case_without_creating_orphans(database, flow_row
 
 def test_later_chunk_failure_rolls_back_batch_and_all_imported_rows(database, make_case, flow_row, monkeypatch):
     case_id = make_case()
-    original = importer.commit_rows("existing.csv", "A", [flow_row(trade_no="EXISTING")], case_id=case_id)
+    original = importer.commit_rows("existing.csv", "A", [flow_row(trade_no="EXISTING1")], case_id=case_id)
     original_insert = database.insert_dataframe
     inserted_chunk_sizes = []
 
@@ -78,7 +78,7 @@ def test_later_chunk_failure_rolls_back_batch_and_all_imported_rows(database, ma
         importer.commit_rows("failing.csv", "A", rows, case_id=case_id)
 
     assert inserted_chunk_sizes == [50000, 1]
-    assert database.q("select trade_no from flows where case_id = ?", [case_id]) == [{"trade_no": "EXISTING"}]
+    assert database.q("select trade_no from flows where case_id = ?", [case_id]) == [{"trade_no": "EXISTING1"}]
     assert database.q("select id, filename from batches where case_id = ?", [case_id]) == [
         {"id": original["batch_id"], "filename": "existing.csv"},
     ]

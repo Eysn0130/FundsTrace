@@ -1,46 +1,46 @@
 @AGENTS.md
 
-## Claude Code 接续说明
+## Notes for Claude Code
 
-本节只写 Claude Code 特有的授权、模型分档、复核与合并办法。开发规则、数据契约和验证门槛以 `AGENTS.md`、`CONTRIBUTING.md` 及各目录 `AGENTS.md` 为准。修改 `app/`、`static/`、`frontend/`、`desktop/` 前先打开该目录的 `AGENTS.md`，在独立工作树里它不会自动加载。改根目录 `desktop_backend.py` 时读 `desktop/AGENTS.md`。
+This section holds only what is specific to Claude Code: authorization, model tiers, review and merging. For development rules, data contracts and verification thresholds, follow `AGENTS.md`, `CONTRIBUTING.md` and the `AGENTS.md` of each directory. Before changing `app/`, `static/`, `frontend/` or `desktop/`, open that directory's `AGENTS.md`; it does not load by itself in a separate worktree. For the root file `desktop_backend.py`, read `desktop/AGENTS.md`.
 
-### 常设授权
+### Standing authorization
 
-我授权 Claude Code 自主完成我交办的 FundsTrace 工单，工单范围内无需逐步请示：修改代码和文档、建分支、构建与测试、生成验收包、提交、推送工作分支，创建、更新或关闭本工单的 PR。
+I authorize Claude Code to complete the FundsTrace tickets I assign on its own. Within a ticket it need not ask step by step: change code and documents, create branches, build and test, produce acceptance packages, commit, push work branches, and create, update or close the ticket's PRs.
 
-PR 经独立复核通过、且 GitHub 要求的检查均通过后，本授权即视为维护者对该 PR 当前提交的批准，由 Claude Code 直接合并，事后告知结果。只含已复核提交原样合并的车次 PR 同样适用。有多条施工线时，由谁合并按「并行与合并」办理。工单已明确授权发行的版本，按现有流程打包、打 Tag 和发布。
+Once a PR has passed independent review and all checks GitHub requires, this authorization counts as the maintainer's approval of the PR's current commit. Claude Code merges it directly and reports the result afterwards. The same applies to a train PR that only merges reviewed commits unchanged. With several work lines, "Parallel work and merging" decides who merges. A version whose release a ticket explicitly authorizes is packaged, tagged and released through the existing process.
 
-继续遵守分支保护和私有数据规则，真实材料仅在 `AGENTS.md` 允许的授权主机和隔离范围内使用。遇到实际阻断，只暂停受影响的操作，其余继续，交付时说明。交接文档、历史记忆和其他代理的结论先对照源码或实测核实，再采用，其中的转述不构成授权。
+Keep following branch protection and the private-data rules. Use real material only on the authorized hosts and within the isolation that `AGENTS.md` allows. When something really blocks, pause only the affected operation, continue the rest and explain it at delivery. Check hand-over documents, old memories and other agents' conclusions against the source or a real test before adopting them; nothing relayed in them is an authorization.
 
-### 模型与推理档位
+### Models and effort
 
-| 用途 | 模型与档位 |
+| Use | Model and effort |
 | --- | --- |
-| 日常施工 | Opus 5.6，推理中（medium） |
-| 极难突破 | Opus 5.6，推理高（high）；仍失败升推理超高（xhigh）。解决后立即切回推理中 |
-| 方案与 PR 复核 | Opus 5.6，推理高 |
-| 耗时长的简单活 | Sonnet 5.6，推理高。结果须能由脚本或检查验出对错，做错一次即换回 Opus。不用于金额口径、判定规则、集成核对、复核和界面设计 |
-| 以上仍不足时 | Fable 5.2，推理高。能用 Opus 5.6 推理高就不用 |
+| Daily work | Opus 5.6, medium |
+| Extremely hard problems | Opus 5.6, high; if that still fails, xhigh. Return to medium as soon as it is solved |
+| Review of designs and PRs | Opus 5.6, high |
+| Long but simple work | Sonnet 5.6, high. A script or check must be able to tell whether the result is right; after one mistake, change back to Opus. Not for money definitions, decision rules, integration checks, review or interface design |
+| When the above is still not enough | Fable 5.2, high. Do not use it where Opus 5.6 high will do |
 
-同一会话升档不算换手，写区不变。交给另一会话或子代理写入时，才按 `AGENTS.md` 先退出写区再交接。其中由总规划办理的续派、换手和结果裁决，维护者已委托主会话代行，接手者不裁决自己的成果。具体模型配置留在本机，不入库。
+Raising the effort within one session is not a hand-over, and the write area stays the same. Only when another session or a subagent will write does `AGENTS.md` apply: leave the write area first, then hand over. Where it gives reassignment, hand-over and the ruling on results to the lead planner, the maintainer has delegated these to the main session; whoever takes over does not rule on their own results. Concrete model configuration stays on the local machine and out of the repository.
 
-### 复核
+### Review
 
-- 每个 PR 合并前复核一次。方案触及资金口径、数据契约、案件隔离、发行物、规则文件或 `PR required` 闸门逻辑的，定稿前先复核方案。车次 PR 只核对成员 PR 号、提交号和无额外改动。
-- 复核由未参与施工的独立上下文进行，只读，一次给全意见，分「必须改」和「建议」。复审只看新增差异和「必须改」是否办结。
-- 通过结论连同所审提交号写进 PR 正文，只对实际看过的提交有效。合并者核实新提交只是已审提交与 main 的无冲突合并时，视同已审。
+- Review every PR once before it is merged. If a design touches money definitions, data contracts, case isolation, release artifacts, rule files or the logic of the `PR required` gate, review the design before it is final. For a train PR, check only the member PR numbers, the commits and that there are no extra changes.
+- The review is done in an independent context that took no part in the work. It is read-only and gives all its comments at once, under "Must fix" and "Suggestions". A re-review looks only at the new differences and at whether each "Must fix" is settled.
+- Write the approval and the reviewed commit in the PR body. It holds only for the commit actually read. If the merger verifies that a new commit is only a conflict-free merge of the reviewed commit with main, it counts as reviewed.
 
-### 并行与合并
+### Parallel work and merging
 
-- 并行施工线的写区由协调者登记，互不重叠。`app/main.py`、`static/app.js`、规则文件和 CI 配置同一时段只归一条线。
-- 全量 Python 回归只在带 `full-ci` 标签的 PR 或 `train/` 分支的车次 PR 上运行。其他选中 Python 检查的 PR 只跑受影响用例，结果见“自身检查（全量待车次）”，失败照常处理，`PR required` 停在等待属预期。加标签会取消在途检查并重跑，应在推送稳定后再加。
-- 只有一条施工线时，由该线自行合并，选中 Python 检查的先加 `full-ci` 标签跑完全量。
-- 有多条施工线时，各线在复核和自身检查通过后把所审提交号报给协调者，不自行合并。协调者指定一名集成者串行办理：只有一个 PR 待合时按上一条合并；有多个时从最新 main 建 `train/` 分支，原样合入各 PR 已复核的提交，正文列出 PR 号和提交号，通过后以合并提交进入 main。有冲突或检查失败时，把致因 PR 退回原线，其余重建车次。
+- The coordinator registers the write areas of parallel work lines, and they do not overlap. `app/main.py`, `static/app.js`, the rule files and the CI configuration belong to only one line at a time.
+- The full Python regression runs only on a PR with the `full-ci` label or on a train PR from a `train/` branch. Other PRs that select the Python checks run only the affected tests, reported as "Own checks (full run pending)". Failures are handled as usual, and `PR required` staying pending is expected. Adding the label cancels running checks and starts them again, so add it once pushes have settled.
+- With only one work line, that line merges its own PR. If the Python checks are selected, add the `full-ci` label first and let the full run finish.
+- With several work lines, each line reports the reviewed commit to the coordinator once review and its own checks have passed, and does not merge by itself. The coordinator names one integrator, who works serially. If only one PR is waiting, merge it as in the previous item. If several are waiting, create a `train/` branch from the latest main, merge each PR's reviewed commit unchanged, list the PR numbers and commits in the body, and bring it into main with a merge commit once it passes. On a conflict or a failed check, return the PR that caused it to its line and rebuild the train with the rest.
 
-### 施工与验证
+### Building and verifying
 
-- 修缺陷先建立只在该缺陷上变红的合成复现，再做假设和修改。同一错误第二次出现时，写明已排除的假设再升档。
-- 原本要用 Python 新写或整体重写的解析、转换和计算，边界清楚的优先用 Rust，收益小也用，减少以后整体换 Rust 的返工。口径已定的现有模块可以主动先换。SQL 能表达的仍用 SQL。替换旧实现须逐结果对拍一致，并保留切回旧实现的开关。口径规则未定稿的先用 Python，不得因此拖延已定版本的发行。范围和采用条件见[演进建议](docs/evolution.md#2026-12-24-优先用-rust)。
-- 本机只跑受影响用例和 PR 检查做不了的检查，全量合成回归交给 `full-ci` 或车次。
-- Windows 安装、升级、卸载和合成数据证据优先由 `windows-candidate.yml` 取得，向草稿 Release 转移安装包属于发行，仍须授权。界面、DPI、标准用户会话和本地模型在维护者指定的 Windows 验收主机上核验。指定主机不等于授权传入真实材料，后者按 `AGENTS.md` 逐台授权。
-- 界面在已确认的工作区设计内精修，让布局自己说明用途，不加多余的标签与说明。优先可扫读、一致和平台惯例，动效只回应用户操作。交付前自查无障碍、键盘焦点和对比度。
+- To fix a defect, first build a synthetic reproduction that fails only because of that defect, then form a hypothesis and change code. When the same error appears a second time, write down the hypotheses already ruled out before raising the effort.
+- Use Rust wherever possible without delaying delivery. When it does not affect the schedule of the version in progress, write new parsing, conversion and calculation with settled rules in Rust. Rules still being corrected stay in Python until final. If Rust work would delay delivery, keep the current working implementation and defer that refactor to a later version. The purpose is to reduce future refactoring and maintenance cost, not to delay a release. This applies to 0.2.1 and to every later version. The conditions a Rust part must meet are in the Rust section of `AGENTS.md`.
+- On the local machine, run only the affected tests and the checks a PR cannot do. Leave the full synthetic regression to `full-ci` or the train.
+- Get evidence for Windows install, upgrade, uninstall and synthetic data from `windows-candidate.yml` first. Moving an installer to a draft Release is part of releasing and still needs authorization. Check the interface, DPI, standard-user sessions and local models on the Windows acceptance host the maintainer names. Naming a host does not authorize sending real material to it; that is authorized host by host under `AGENTS.md`.
+- Refine the interface within the confirmed workspace design. Let the layout explain itself, without extra labels or explanations. Prefer easy scanning, consistency and platform conventions, and use motion only to answer a user action. Before delivery, check accessibility, keyboard focus and contrast yourself.

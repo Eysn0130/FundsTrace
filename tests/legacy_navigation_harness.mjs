@@ -2864,6 +2864,23 @@ test('graph redraw revokes item and viewport caches before G6 changeData callbac
   assert.equal(h.run('state.graphView.nodeItems.size'),5);
 });
 
+test('an account loses the subtotal line it no longer has, though G6 merges its former facts', () => {
+  const h=harness('app.js');installSyntheticHub(h,5);
+  const graph=lines=>`state.lastGraph={...state.lastGraph,nodes:state.lastGraph.nodes.map(node=>node.account!=='SYN-00001'?node
+    :(({terminal_subtotals,...rest})=>({...rest,...(${JSON.stringify(lines)}.length?{terminal_subtotals:${JSON.stringify(lines)}}:{})}))(node))};`;
+  // As G6 does: the model it is given takes over every former fact it does not state itself.
+  h.run(`const change=state.graph.changeData;state.graph.changeData=function(data){
+    const former=new Map(this.getNodes().map(item=>[item.getModel().id,item.getModel().data]));
+    for(const node of data.nodes)node.data={...former.get(node.id),...node.data};
+    return change.call(this,data)};`);
+  const label=()=>h.run("state.graph.getNodes().find(item=>item.getModel().id==='SYN-00001').getModel().fundsLabel");
+  h.run(graph([{kind:'other',direction:'in',label:'无对手方收入',cnt:1,total:'43.00',amount_totals:[{currency:'CNY',amount:'43.00'}]}])+'renderGraph();');
+  assert.match(label(),/无对手方收入/);
+  h.run(graph([])+'renderGraph();');
+  assert.doesNotMatch(label(),/无对手方收入/);
+  assert.equal(h.run("state.graph.getNodes().find(item=>item.getModel().id==='SYN-00001').getModel().data.terminal_subtotals"),undefined);
+});
+
 test('empty saved canvases restore presentation and synchronize existing display controls', async () => {
   const h=harness('app.js');h.run('globalThis.bindSavedRibbonCanvases=bindCanvases;globalThis.savedRibbonGraphLoader=loadGraph;');installSyntheticHub(h,2);
   h.run(`loadGraph=savedRibbonGraphLoader;globalThis.restoredControls=0;window.FundsCanvasEditor={syncControls(){

@@ -11,26 +11,40 @@ so nodes, pairs and traces see one account. A spelling alone keeps its own
 form, so an ordinary number is never rewritten. The table is derived from the
 flows and card columns of the case and is rebuilt with the mirror pairs.
 
-Two spellings join only when they split the number at the same places, or
-one of them is not split at all, and the names written with them do not
-conflict (review of b57bdd9): SYN-A1-23 and SYN-A12-3, or 6222-0000-1111-22
-and 6222-0000-1111-2-2, stay two accounts. Spellings of one key that do not
+Whole numbers of eight digits or more that are the same without spaces and
+hyphens are one account, wherever they are split and whatever names stand
+beside them (maintainer rule, 2026-12-03). Shorter numbers and those with
+letters join only when they split the number at the same places, or one of
+them is not split at all, and the names written with them do not conflict
+(review of b57bdd9): SYN-A1-23 and SYN-A12-3 stay two accounts. Spellings of one key that do not
 join may still be one account: ``account_spelling_matches`` links each to the
 others, so a payment and a receipt written that way wait with a yellow dot.
 """
 import re
 import unicodedata
 from collections import defaultdict
+from functools import lru_cache
 
 from . import db
 
 _WRAPPED = re.compile(r'^="(.*)"$', re.S)
 _DECORATION = re.compile(r"[\s\-']")
+# A number in groups of four or more parted by dots; one dot alone may be a decimal's.
+_DOTTED = re.compile(r"[0-9]{4,}(\.[0-9]+){2,}")
 _KEY = re.compile(r"[0-9A-Za-z]*[0-9][0-9A-Za-z]*")
 
 
+def visible(value):
+    """``value`` without the characters no reader sees: zero-width ones, byte order and direction marks, controls.
+    A line break parts what stands before and after it, and stays."""
+    if value.isprintable():
+        return value
+    return "".join(character for character in value
+                   if character in "\r\n\v\f\x85" or unicodedata.category(character) not in ("Cc", "Cf"))
+
+
 def _unwrapped(value):
-    text = unicodedata.normalize("NFKC", value).strip()
+    text = visible(unicodedata.normalize("NFKC", value)).strip()
     wrapped = _WRAPPED.match(text)
     return (wrapped.group(1) if wrapped else text).strip().strip("'")
 
@@ -39,8 +53,48 @@ def spelling_key(value):
     """The letters-and-digits key of an account spelling, or None when it is not a plain number."""
     if not isinstance(value, str):
         return None
-    key = _DECORATION.sub("", _unwrapped(value))
+    text = _unwrapped(value)
+    key = _DECORATION.sub("", text.replace(".", "") if _DOTTED.fullmatch(text) else text)
     return key if key and _KEY.fullmatch(key) else None
+
+
+def masked(value):
+    """Whether ``value`` hides digits: asterisks, dots or a run of X, or an X or Y among digits alone."""
+    text = _DECORATION.sub("", unicodedata.normalize("NFKC", value))
+    return bool(re.search(r"[*×●•]|[xX]{2,}|…|\.{2,}|^[0-9]+([xXyY]+[0-9]+|[yY]{2,})$", text))
+
+
+FULL_DIGITS = 8
+
+
+@lru_cache(maxsize=65536)
+def full_number(value):
+    """The digits of a whole account number however it is split, else ``value`` as written."""
+    key = spelling_key(value)
+    return key if key is not None and _whole_digits(key) else value
+
+
+# A bank may write the ledger of one currency as the account's number, the currency's code and a digit.
+CURRENCY_CODES = frozenset(("CNY RMB CNH USD HKD EUR JPY GBP AUD CAD SGD NZD CHF KRW THB MYR MOP TWD RUB INR BRL ZAR AED SAR SEK "
+                            "NOK DKK PLN CZK HUF TRY IDR PHP VND MXN ILS").split())
+_CURRENCY_LEDGER = re.compile(r"([0-9]{%d,})([A-Z]{3})[0-9]" % FULL_DIGITS)
+
+
+@lru_cache(maxsize=65536)
+def currency_ledger(value):
+    """``(number, account number)`` of a number written with a currency's code and a digit behind it, else None."""
+    key = (spelling_key(value) or "").upper()
+    found = _CURRENCY_LEDGER.fullmatch(key)
+    return (key, found[1]) if found and found[2] in CURRENCY_CODES else None
+
+
+def currency_code(value):
+    """A currency as a ledger is told apart by it: RMB is CNY."""
+    return {"RMB": "CNY"}.get(value.upper(), value.upper())
+
+
+def _whole_digits(key):
+    return len(key) >= FULL_DIGITS and key.isascii() and key.isdigit()
 
 
 def _splits(value):
@@ -60,9 +114,15 @@ def _spellings(case_id):
             select payer_account a,trim(payer_name) n from flows where case_id=?
             union all select payee_account,trim(payee_name) from flows where case_id=?
             union all select self_account,trim(self_name) from flows where case_id=?
+            -- And the numbers another print of a posting names for its other end.
+            union all select account,"name" from counterparty_copies where case_id=? and held is null
             union all select own_card,null from flow_source_cards where case_id=?
-            union all select own_account,null from flow_source_cards where case_id=?)
-        where coalesce(a,'')<>'' group by a""", [case_id] * 5)
+            union all select own_account,null from flow_source_cards where case_id=?
+            -- The numbers whose card or account the case has judged (evidence_resolution), by their key.
+            union all select unnest([card,account]),null from card_accounts where case_id=? and account not like 'fte\\_%' escape '\\'
+            -- A table with typed evidence reads a number in groups whole even where no row writes it plain.
+            union all select account_number,null from resolution_entities where case_id=?)
+        where coalesce(a,'')<>'' group by a""", [case_id] * 8)
     return {row["raw"]: set(row["stated"] or ()) for row in rows}
 
 
@@ -109,7 +169,7 @@ def _spelling_readings(case_id):
     for key, members in groups.items():
         if len(members) < 2:
             continue
-        clusters = _clusters(members)
+        clusters = [sorted(members)] if _whole_digits(key) else _clusters(members)
         accounts = []
         for cluster in clusters:
             account = key if len(clusters) == 1 or key in cluster else min(cluster)
@@ -209,13 +269,13 @@ def _partials(case_id):
     """``{(flow_id, raw): (account, basis, matches)}`` for the partial numbers of the case's records, and for
     each record a "same" answer reads on an own account (mirror_pairs.judged_readings)."""
     import bisect
-    from . import mirror_pairs
+    from . import counterparty_copies, mirror_pairs
     judged = mirror_pairs.judged_readings(case_id)
 
-    rows = db.q_raw("""select f.id,f.payer_account,f.payee_account,f.self_account,
+    rows = db.q_raw(f"""select f.id,f.payer_account,f.payee_account,f.self_account,
             trim(coalesce(f.payer_name,'')) payer_name,trim(coalesce(f.payee_name,'')) payee_name,
             trim(coalesce(f.self_name,'')) self_name
-        from flows f where f.case_id=?
+        from {counterparty_copies.filled("flows")} f where f.case_id=?
             and regexp_matches(concat_ws('|',f.payer_account,f.payee_account),'[*＊]|[0-9][eE][+]?[0-9]')""",
         [case_id])
     wanted = {}
@@ -363,6 +423,12 @@ def unusable_identifier(value):
     key = spelling_key(text)
     return (not text or "*" in text or bool(_EXPONENT.fullmatch(text))
             or (key is not None and bool(re.fullmatch(r"0+", key))))
+
+
+def whole_number(value):
+    """Whether a cell writes one account in full: no blank, placeholder, mask or damaged number."""
+    from . import counterparty
+    return not unusable_identifier(value) and counterparty.given(value) and partial_number(value) is None
 
 
 def identifier_shape(value):

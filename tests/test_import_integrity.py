@@ -90,7 +90,8 @@ def test_http_subsecond_identity_exact_money_reimport_and_case_isolation(
     assert {datetime.fromisoformat(row["trade_time"]).microsecond for row in original} == {100000, 200000, 200001}
     assert {row["amount"] for row in original} == {"900719925474099.91"}
     assert {row["balance"] for row in original} == {"9999999999999999.99"}
-    assert database.con().execute("select sum(amount) from flows where case_id=?", [case_id]).fetchone()[0] == Decimal("2702159776422299.73")
+    # Under the writers' lock: background work uses the shared connection as well.
+    assert database.q_raw("select sum(amount) total from flows where case_id=?", [case_id]) == [{"total": Decimal("2702159776422299.73")}]
     expected_rows = {100000: [2, 5], 200000: [3], 200001: [4]}
     for row in original:
         records = sources(client, case_id, row["id"])
@@ -161,9 +162,9 @@ def test_http_mode_b_unresolved_direction_is_skipped_with_source_record(
         client, make_case, direction, source_profile, monkeypatch):
     case_id, other_id = make_case("Unresolved direction"), make_case("Other direction case")
     content = ("Synthetic title\n\n交易时间,本方账号,对方账号,收支标志,金额\n"
-               f"2026-01-01 10:00:00,SYN-SELF,SYN-UNKNOWN,{direction},25.00\n"
+               f"2026-01-01 10:00:00,SYN-SELF,SYN-UNKNOWN1,{direction},25.00\n"
                "2026-01-01 11:00:00,SYN-SELF,SYN-IN,收入,50.01\n"
-               "2026-01-01 12:00:00,SYN-SELF,SYN-OUT,支出,+0.01\n")
+               "2026-01-01 12:00:00,SYN-SELF,SYN-OUT1,支出,+0.01\n")
     preview = upload_for_profile(client, case_id, content, source_profile, monkeypatch)
     assert preview["mode"] == "B"
     skipped = 1 if source_profile == "legacy-v4" else 3
@@ -193,7 +194,7 @@ def test_http_mode_b_unresolved_direction_is_skipped_with_source_record(
         }]
     original = flows(client, case_id)
     assert {(row["payer_account"], row["payee_account"], row["amount"]) for row in original} == {
-        ("SYN-IN", "SYN-SELF", "50.01"), ("SYN-SELF", "SYN-OUT", "0.01"),
+        ("SYN-IN", "SYN-SELF", "50.01"), ("SYN-SELF", "SYN-OUT1", "0.01"),
     }
     records = [record for row in original for record in sources(client, case_id, row["id"])]
     assert sorted(record["source_row"] for record in records) == ([5, 6] if source_profile == "legacy-v4" else [4, 5])
@@ -211,7 +212,7 @@ def test_http_mode_b_keeps_direction_amount_column_and_signed_amount_contract(
         client, make_case, source_profile, monkeypatch):
     case_id = make_case("Direction evidence and signed amounts")
     content = ("交易时间,本方账号,对方账号,收支标志,金额,收入金额,支出金额\n"
-               "2026-01-01 10:00:00,SYN-SELF,SYN-EXPLICIT,收入,+1.01,,9.99\n"
+               "2026-01-01 10:00:00,SYN-SELF,SYN-EXPLICIT1,收入,+1.01,,9.99\n"
                "2026-01-01 10:01:00,SYN-SELF,SYN-INC,,,+2.02,\n"
                "2026-01-01 10:02:00,SYN-SELF,SYN-EXP,未知,,,3.03\n"
                "2026-01-01 10:03:00,SYN-SELF,SYN-AMOUNT,,4.04,,8.08\n"
@@ -235,7 +236,7 @@ def test_http_mode_b_keeps_direction_amount_column_and_signed_amount_contract(
     result = complete(client, case_id, preview)
     if source_profile == "legacy-v4":
         assert (result["ok"], result["skipped"]) == (4, 2)
-        expected = {("SYN-EXPLICIT", "SYN-SELF", "1.01"), ("SYN-INC", "SYN-SELF", "2.02"),
+        expected = {("SYN-EXPLICIT1", "SYN-SELF", "1.01"), ("SYN-INC", "SYN-SELF", "2.02"),
                     ("SYN-SELF", "SYN-EXP", "3.03"), ("SYN-SELF", "SYN-AMOUNT", "4.04")}
     else:
         assert (result["ok"], result["skipped"]) == (3, 3)

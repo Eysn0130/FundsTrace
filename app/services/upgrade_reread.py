@@ -22,7 +22,9 @@ import threading
 import time
 import uuid
 
-from .. import analysis_snapshot, db, diagnostics, foreground
+import duckdb
+
+from .. import analysis_snapshot, db, diagnostics, foreground, import_progress
 from . import tracing
 from .cases import ServiceError
 
@@ -210,20 +212,126 @@ from .cases import ServiceError
 #      or sheet name is every row's own.
 #      An own account in a cell merged down is every row's of the merge. F89: of statements one below the other
 #      each takes the account its own first lines state. F90: a total that names a kind (转账合计) is one by the balance and the sum.
-REREAD_GENERATION = 48
+#  49  amount-sign-reading-v13: a row that writes no direction, among rows of one
+#      moment printed the other way round, moves as the balances of its whole
+#      ledger prove; a written zero without a direction is a zero, not a question;
+#      money that came back right beside a reversal of the same amount is read too.
+#      A minus no balance reads is a card's repayment where the table prints them
+#      so, or money back from a like row before it; it is no refused reversal.
+#  50  a reversal or a 冲账 left alone in its file, both rows of a pair, and a row recorded as not
+#      successful keep their posting (reversal_posting), which the case-wide pairing reads (case_reversals).
+#  51  amount-sign-reading-v14: a flag of several parts (借-人民币, C-贷-CNY, 贷-冲正) states the direction, the
+#      currency and the reversal it writes out; one with a part of no known meaning is left to the balances.
+#  52  pdf-v1 in archives and directories: a text PDF member is read as its
+#      tables and held to its pages like the same file alone; it was only kept.
+#  53  pdf-v2: where a PDF's balances break and close again, the stretches on
+#      either side count; the whole original waited before.
+#  54  a liability book whose title names it a credit card's bill says so on its records
+#      (source_book_named_by); no direction, amount or count changes in the reading.
+#  55  amount-sign-reading-v15: a 冲正 whose original the table says failed counts nowhere, tied to it by a number or a
+#      balance, and counts and is marked where neither tells; it takes back no payment where a row that failed, or
+#      whose status leaves it open, may be its original, nor where its number or the one its text names is another
+#      row's. A table that writes payer and payee pairs its 冲正 as well. 出 beside a minus counted as paid is marked
+#      where the ledger writes as many payments without one or paid the same amount.
+#  56  A row whose income and expense stand in two columns keeps the own card written beside
+#      its own account (source_ledger.OWN_CARD_FIELD), which its case then reads on that account.
+#      A number with a character no reader sees keeps its typed evidence (evidence_resolution.number_text).
+#  57  table-structure-reading-v14 (ruling of 2026-12-24): a row whose currency cell nobody can read (01, 本外币)
+#      counts, its currency open as written; another currency column or the money heading of the row names it.
+#      A card written whole beside a masked account names the party, own or other.
+#      摘要名称 and 文字摘要 are summary columns.
+#  58  unit-statement-reading-v4: the currency the lines above and below the
+#      transactions state is read however its label is spaced (币　种：美元) or
+#      written beside the own number (账号：6222… USD). A blank currency cell is
+#      that currency, one that names another is held; a currency named without
+#      saying whose it is holds the rows and asks (currency_question); a table without
+#      a currency column counts its rows in no currency and asks once.
+#      table-structure-reading-v15 (F86): a last record whose blank tail was cut no longer
+#      leaves the whole table out; 客户帐号 and alike are the own account beside split
+#      amounts too; 对方交易账号 names the counterparty, 对方记账账号 where that is blank;
+#      a time written to the minute and to the second counts by the latter.
+#      F91: 原币金额 is the amount where no other
+#      heading speaks of money; 2020-01-02-03.04.05.123456 is read; the currency
+#      code 001 is CNY cell by cell, proved by an equal yuan amount, and an open
+#      currency where one denies it; a status I or A nowhere explained counts as blank;
+#      a flag I or O is in or out, or what the balances prove; a day that reads counts
+#      where its clock does not (20240105., 5).
+#      A counterparty number named twice in one heading, or as the payee or payer
+#      beside an own account, is the counterparty's.
+#      F92: a currency column beside 原币金额 is the currency of 原币金额. Another
+#      amount of the row that differs from it is read in the account's currency
+#      where the balances move by it, and otherwise 原币金额 is taken with its currency.
+#      F93: 业务日期时间, 账面数额, 存入数额 / 取出数额 ... are read as time and amounts where
+#      nothing else in the row names the item; a ledger whose time or amount is headed in
+#      words no rule knows is shown with that column open instead of not at all, and counts
+#      nothing until it is decided; an original the reading before could read is read alike.
+#  59  posting-identity-v14: rows are compared by their original cells first. An account listed once for
+#      each of its cards or holder names, rows listed again anywhere in the file and a copy read with one
+#      more column count once; where every copy was held one of them counts.
+#  60  amount-sign-reading-v16: a direction that nothing but the sign of an amount tells counts with a question,
+#      one for the whole table where neither its balances nor its classes show what a sign means.
+#      出 beside a minus that nothing explains counts with a question; so does a card's bill its words alone explain.
+#      Balances close over a block printed again once, and 出 -x alike in every cell moves one way.
+#  61  amount-sign-reading-v17: a row whose table heads its balance otherwise than a running balance says so (source_balance_aside), so that
+#      each table of an archive or a workbook is asked for its own; no direction, amount or count changes in the reading.
+#  62  amount-sign-reading-v18: a row printed again is known by its cells and its balance, however far it stands from
+#      its first print, and balances close over it once. Two alike of one second printed against their order close too.
+#  63  amount-sign-reading-v19: a direction column that writes the two words of one pair and nothing else (来 / 去) says in and out;
+#      two words no rule knows mean what the balances of their whole table allow.
+#  64  table-structure-reading-v16: a balance whose heading names it by itself (本次余额) is read where nothing else
+#      of the row names one.
+#  65  posting-identity-v15: rows of one account that differ only by their card count once where their number and the
+#      balance after the posting prove one, else each, with a question; an export that a wrong or shared number
+#      parted from the registered posting follows it, and stands for it once that is withdrawn. A number's cell without
+#      a digit, whatever its word, or of zeros alone states no number.
+#  67  table-structure-reading-v17: a file with a time, a direction and a balance whose own account no heading names
+#      keeps its columns open to a choice instead of being kept as a source only (table-v175). 66 was never used.
+#  68  table-structure-reading-v18: 原币类型 is read as the currency of 原币金额 where that is the only sum; a chosen 原币
+#      column without a stated currency is yuan.
+#  69  table-structure-reading-v19: a table without a transaction time whose column of days has a heading without a word
+#      for a day (DONGZHANGSJ) keeps its columns open to a choice instead of being an unknown table. A posting day the user names beside
+#      a clock column the user names is the day of that clock.
+#  70  a row whose direction its original leaves open writes its amount, currency, time and account beside the question
+#      (row_direction_open), so that it is listed with them and can be given a direction; no other row reads otherwise.
+#  71  amount-sign-reading-v20: a short book beside a book of its table whose flags the balances prove reversed is read
+#      the same way where its own balances say so and no book of the table proves its flags right.
+#      table-structure-reading-v20: 对方账号卡号 is the counterparty's number, as 对方账卡号 is, and a table of one record
+#      that lost no more than the cell of its note is read.
+#  74  amount-sign-reading-v21: 进 with a minus in a ledger without a balance counts as a repayment only where three
+#      of these rows repay runs of earlier payments to the cent; a row without a direction right after the first row of
+#      its ledger takes the direction its balances give.
+#  75  the rows of a RAR or a 7z are compared for repeats, in the file and with the rest of the case, as those of a ZIP;
+#      before, each of them counted, however often it was printed. posting-identity-v16: one balance after two rows of
+#      one file, account, second, amount and side with one other party or one log number is one payment.
+#  76  amount-sign-reading-v22: money that came back later than two minutes, or among several returns of its amount,
+#      moves as the balances of a complete ledger show; a flag the balances contradict without that proof is asked
+#      about.
+#  77  a copy of a payment also keeps the other party it writes itself (import_reprints.PARTY, counterparty_copies), so that
+#      the party can be named from any copy that stands; no direction, amount or count changes.
+#      amount-sign-reading-v23: a likely return in a ledger that passes receipts on in halves, or with a failed query
+#      printed before it, counts as the balances say and asks; a line that only says a query found nothing hides no
+#      payment. One payment two files print both ways counts once, by the file whose balances show how it moved.
+#      table-structure-reading-v21: the literal \N a database export writes for an empty field is a blank cell: no own
+#      account, party, number, currency or status.
+#      A written reversal that names a number no row bears takes back the payment directly before it by the clock, of
+#      the same party and with the balance returned exactly, not the one nearest on the page; none without a number where
+#      the balances do not close; a payment to the party it names is asked about where it took back one that names nobody.
+#      posting-identity-v17: one transaction number and one balance of one complete own account are one payment under
+#      two cards with two holder names of one file as well; formerly each row counted without a question.
+REREAD_GENERATION = 77
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {48: "ee3fb1bfb7292bc363eb7f7b5f04972e"}
+READINGS_PINNED = {77: "8c54bcda4419124e4f9192befcb36034"}
 
 
 def readings_digest():
     """A digest of every versioned reading of registered originals in this program."""
     from app import importer, pdf_import, pdf_text_import, table_archive, table_contracts, table_import
     from app import source_posting_scope
-    from app import table_sign_declarations, table_time_formats, feedback_import, evidence_resolution, table_cancellations
+    from app import pdf_tables, table_sign_declarations, table_time_formats, feedback_import, evidence_resolution, table_cancellations
     from .decisions import import_readings
     from .import_posting_overlap import POSTING_IDENTITY_VERSION
     from .imports import SOURCE_CURRENCY_INTERPRETATION_VERSION
@@ -233,7 +341,7 @@ def readings_digest():
                 "versions": [table_time_formats.SOURCE_TIME_POLICY, SOURCE_CURRENCY_INTERPRETATION_VERSION,
                              POSTING_IDENTITY_VERSION, table_contracts.VERSION, table_sign_declarations.VERSION,
                              table_cancellations.REFERENCE_READING, source_posting_scope.READING, import_readings.VERSION,
-                             import_readings.HEADER_VERSION, import_readings.OPEN_HEADER_VERSION, import_readings.DAY_VERSION],
+                             import_readings.HEADER_VERSION, import_readings.OPEN_HEADER_VERSION, import_readings.DAY_VERSION, pdf_tables.READING],
                 "source_readings": {name: sorted(versions) for name, versions in importer.SOURCE_READINGS.items()},
                 "current": {profile: current_readings(profile, amount_sign=True) for profile in sorted({
                     *table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES})
@@ -329,7 +437,7 @@ UPDATED_AGAIN = "程序在重读之后又更新过，上一修订不能一键退
 NOTHING_TO_REVERT = "当前没有可以退回的升级重读"
 # User data that is not part of a revision: canvases keep their layout, main
 # marks and identity notes stay as the user left them, receipts are history.
-_KEPT = {"account_ids", "account_photos", "analysis_state", "canvases", "focus_nodes", "import_sessions",
+_KEPT = {"account_ids", "account_photos", "analysis_state", "canvases", "default_canvas_layouts", "focus_nodes", "import_sessions",
          "import_intake_entries", "import_intake_files", "import_intake_sessions",
          "main_accounts", "tracked_flows", "case_rereads"}
 _SAMPLES = 100
@@ -542,7 +650,7 @@ _PAIR_COLUMNS = ("amount", "currency", "payer_account", "payee_account", "trade_
 _KEY = ("original", "member_path", "member", "source_row")
 _K = ",".join(_KEY)
 _TEMP = ("reread_sources", "reread_before", "reread_after", "reread_before_src", "reread_after_src",
-         "reread_bflows", "reread_aflows", "reread_unmatched", "reread_keys", "reread_pairs", "reread_records",
+         "reread_bflows", "reread_aflows", "reread_unmatched", "reread_kept", "reread_tangled", "reread_keys", "reread_pairs", "reread_records",
          "reread_tracked", "reread_elsewhere", "reread_owned", "reread_edges", *tracing.HELD)
 
 
@@ -780,9 +888,6 @@ def _diff():
         select {_K}, case when is_content then 'content' when bfi is distinct from afi then 'other'
                           when bdi is distinct from adi then 'display' else 'other' end kind
         from compared where is_content or bfi is distinct from afi or bri is distinct from ari or bdi is distinct from adi""")
-    counts = db.q_raw("""select count(distinct flow_id) filter (where kind='added' and side='a') added,
-            count(distinct flow_id) filter (where kind='removed' and side='b') removed,
-            count(distinct flow_id) filter (where kind='changed' and side='a') changed from reread_unmatched""")[0]
     rows = db.q_raw("select count(*) filter (where kind='display') display, count(*) filter (where kind='other') other from reread_keys")[0]
     elsewhere = abs(db.q_raw("""select coalesce(sum(case side when 'a' then n else -n end), 0) n
         from reread_elsewhere""")[0]["n"])
@@ -804,73 +909,125 @@ def _diff():
             from (select * from reread_bflows where counted and {predicate}) b
             join (select * from reread_aflows where counted and {predicate}) a using ({_K})
             where b.fact_digest is not distinct from a.fact_digest""")
+    # Payments another original still supports after the re-read copies moved off them stay counted.
+    db.x("""create temp table reread_kept as select id from source_effective_flows
+        where case_id=(select case_id from reread_sources limit 1) and id in (select flow_id from reread_bflows where counted)""")
+    # Leftovers their own rows tell alone (gained, lost, or one payment read as one other) are counted here. One that
+    # also stands beside an equal flow or meets different ones is told below from its connected set, together with
+    # whatever else is left over at the same rows. So is a row where a kept payment is not the only one left over:
+    # the kept one takes no part, and must not stand in for the partner of another.
+    facing = (f"""reread_unmatched u left join reread_unmatched o on o.rank=u.rank and o.side<>u.side and """
+              + " and ".join(f"o.{column} is not distinct from u.{column}" for column in _KEY))
+    db.x(f"""create temp table reread_tangled as
+        select side, flow_id from reread_unmatched
+        where case side when 'b' then flow_id in (select bid from reread_edges) else flow_id in (select aid from reread_edges) end
+        union
+        select side, flow_id from reread_unmatched where flow_id in (select id from reread_kept)
+            and flow_id in (select bid from reread_edges union all select aid from reread_edges)
+        union
+        select side, flow_id from reread_unmatched where ({_K}) in (select ({_K}) from reread_unmatched group by {_K}
+            having bool_or(flow_id in (select id from reread_kept)) and max(rank) > 1)
+        union
+        select u.side, u.flow_id from {facing} group by all having count(distinct coalesce(o.flow_id, -1)) > 1""")
+    size, grown = 0, db.q_raw("select count(*) n from reread_tangled")[0]["n"]
+    while grown > size:
+        db.x(f"""insert into reread_tangled
+            select distinct side, flow_id from reread_unmatched
+            where ({_K}) in (select ({_K}) from reread_unmatched semi join reread_tangled using (side, flow_id))
+              and (side, flow_id) not in (select (side, flow_id) from reread_tangled)""")
+        size, grown = grown, db.q_raw("select count(*) n from reread_tangled")[0]["n"]
+    by_currency = {}
+
+    def tell(currency, kind, count, amount):
+        counts[kind] += count
+        entry = by_currency.setdefault(currency, {"currency": currency, "added": 0, "removed": 0, "changed": 0,
+                                                  "added_amount": Decimal("0.00"), "removed_amount": Decimal("0.00")})
+        entry[kind] += count
+        if kind != "changed":
+            entry[f"{kind}_amount"] += amount
+
+    counts = {"added": 0, "removed": 0, "changed": 0}
+    # A kept payment is neither gained nor lost; one kept under the same number with other facts was changed in place.
+    for row in db.q_raw(f"""with told as (
+            select distinct u.flow_id, u.currency, u.amount, case when o.flow_id is not null and o.flow_id not in (select id from reread_kept)
+                       then 'changed' when u.side='a' then 'added' else 'removed' end kind, u.side
+            from {facing}
+            where u.flow_id not in (select id from reread_kept) and (u.side, u.flow_id) not in (select (side, flow_id) from reread_tangled)
+            union all
+            select distinct a.flow_id, a.currency, a.amount, 'changed', 'a' from reread_aflows a
+            join reread_bflows b on a.flow_id=b.flow_id and a.counted and b.counted and a.fact_digest is distinct from b.fact_digest)
+        select coalesce(currency,'') currency, kind, count(*) n, cast(sum(cast(amount as decimal(38,2))) as varchar) total
+        from told where side='a' or kind='removed' group by all order by all"""):
+        tell(row["currency"], row["kind"], row["n"], Decimal(row["total"]))
     pairs = db.q_raw("""with bd as (select bid from reread_edges group by bid having min(aid) <> max(aid)),
             ad as (select aid from reread_edges group by aid having min(bid) <> max(bid)),
             changed as (select distinct bid, aid from reread_edges
-                        where bid in (select bid from bd) or aid in (select aid from ad))
+                        where bid in (select bid from bd) or aid in (select aid from ad)
+                           or bid <> aid and (bid in (select id from reread_kept) or aid in (select id from reread_kept))
+                           or bid in (select flow_id from reread_tangled where side='b')
+                           or aid in (select flow_id from reread_tangled where side='a'))
         select distinct bid, aid, coalesce(b.currency,'') currency,
                cast(cast(b.amount as decimal(38,2)) as varchar) amount
         from reread_bflows b join changed on b.flow_id=changed.bid where b.counted""")
+    left_over = db.q_raw(f"""select {_K}, side, flow_id, coalesce(currency,'') currency,
+               cast(cast(amount as decimal(38,2)) as varchar) amount
+        from reread_unmatched semi join reread_tangled using (side, flow_id) order by {_K}, side, rank""")
+    facts = {}
+    for pair in pairs:
+        facts[("b", pair["bid"])] = facts[("a", pair["aid"])] = pair["currency"], Decimal(pair["amount"])
+    for row in left_over:
+        facts[(row["side"], row["flow_id"])] = row["currency"], Decimal(row["amount"])
+    # A different original can still support a payment after the re-read copies move off it: it stands on both sides.
+    kept = db.q_raw("select id from reread_kept where id in (select unnest(?::bigint[]))",
+                    [list({flow for _, flow in facts})]) if facts else []
     db.x("drop table reread_edges")
-    if pairs:
-        # A different original can still support a payment after the
-        # re-read copies move off it. Its identity edge keeps that counted
-        # payment on both sides of the same connected component.
-        prior = {pair["bid"]: pair for pair in pairs}
-        kept = db.q_raw("""select id from source_effective_flows
-            where case_id=(select case_id from reread_sources limit 1)
-              and id in (select unnest(?::bigint[]))""", [list(prior)])
-        pairs.extend({**prior[row["id"]], "aid": row["id"]} for row in kept)
-    parent = {}
+    db.x("drop table reread_tangled")
+    pairs.extend({"bid": row["id"], "aid": row["id"]} for row in kept)
+    for row in kept:
+        before, after = ("b", row["id"]), ("a", row["id"])
+        facts[before] = facts[after] = facts.get(before) or facts[after]
+    parent = {node: node for node in facts}
 
     def find(node):
-        while parent.setdefault(node, node) != node:
+        while parent[node] != node:
             parent[node] = parent[parent[node]]
             node = parent[node]
         return node
 
     for pair in pairs:
-        left, right = find(("b", pair["bid"])), find(("a", pair["aid"]))
-        if left != right:
-            parent[left] = right
-    components = {}
-    for pair in pairs:
-        entry = components.setdefault(find(("b", pair["bid"])), {"b": set(), "a": set(), "currency": pair["currency"],
-                                                                "amount": Decimal(pair["amount"])})
-        entry["b"].add(pair["bid"])
-        entry["a"].add(pair["aid"])
-    adjustments = []
-    for entry in components.values():
-        delta = len(entry["a"]) - len(entry["b"])
-        if delta:
-            kind = "added" if delta > 0 else "removed"
-            counts[kind] += abs(delta)
-            adjustments.append((entry["currency"], kind, abs(delta), abs(delta) * entry["amount"]))
+        parent[find(("b", pair["bid"]))] = find(("a", pair["aid"]))
+    net = dict.fromkeys(map(find, facts), 0)
+    for node in facts:
+        net[find(node)] += 1 if node[0] == "a" else -1
+    # A payment lost and one gained at the same row are one payment read differently.
+    rows_left = {}
+    for row in left_over:
+        sides = rows_left.setdefault(tuple(row[column] for column in _KEY), {"b": [], "a": []})
+        sides[row["side"]].append((row["side"], row["flow_id"]))
+    for sides in rows_left.values():
+        for was in sides["b"]:
+            for now in sides["a"]:
+                lost, gained = find(was), find(now)
+                if net[lost] < 0 < net[gained]:
+                    net[lost] += 1
+                    net[gained] -= 1
+                    tell(facts[gained][0], "changed", 1, None)
+    told = {root: "added" if n > 0 else "removed" for root, n in net.items() if n}
+    for root, kind in told.items():
+        tell(facts[root][0], kind, abs(net[root]), abs(net[root]) * facts[root][1])
     summary = {"added": counts["added"], "removed": counts["removed"], "changed": counts["changed"],
                "display": rows["display"], "other": rows["other"] + elsewhere, "sources": sources["n"],
                "_read": sources["reread_by_reading"]}
     summary["total"] = summary["added"] + summary["removed"] + summary["changed"]
-    by_currency = {}
-    for row in db.q_raw("""select coalesce(currency,'') currency, kind, count(distinct flow_id) n,
-            cast(sum(cast(amount as decimal(38,2))) as varchar) total
-        from (select distinct flow_id, currency, amount, kind from reread_unmatched
-              where (kind='added' and side='a') or (kind='removed' and side='b') or (kind='changed' and side='a'))
-        group by all order by all"""):
-        entry = by_currency.setdefault(row["currency"], {"currency": row["currency"], "added": 0, "removed": 0, "changed": 0,
-                                                         "added_amount": Decimal("0.00"), "removed_amount": Decimal("0.00")})
-        entry[row["kind"]] += row["n"]
-        if row["kind"] in ("added", "removed"):
-            entry[f"{row['kind']}_amount"] += Decimal(row["total"])
-    for currency, kind, count, amount in adjustments:
-        entry = by_currency.setdefault(currency, {"currency": currency, "added": 0, "removed": 0, "changed": 0,
-                                                  "added_amount": Decimal("0.00"), "removed_amount": Decimal("0.00")})
-        entry[kind] += count
-        entry[f"{kind}_amount"] += amount
+    if not (summary["total"] or summary["display"] or summary["other"]):
+        # Rows that only changed places on the same payments leave every count, and are a change all the same.
+        summary["other"] = db.q_raw("select count(*) n from reread_keys where kind='content'")[0]["n"]
     samples = []
     for key in db.q_raw(f"select * from reread_keys order by kind='display', kind='other', {_K} limit {_SAMPLES}"):
         match = " and ".join(f"{column} is not distinct from ?" for column in _KEY)
         values = [key[column] for column in _KEY]
-        found = db.q_raw(f"select * from reread_unmatched where {match} order by side, rank", values)
+        found = db.q_raw(f"""select *, flow_id in (select id from reread_kept) stays from reread_unmatched
+            where {match} order by side, rank""", values)
         name = db.q_raw(f"""select filename from (select 0 side,filename from reread_after where {match}
                             union all select 1,filename from reread_before where {match}) order by side,filename limit 1""",
                         [*values, *values])
@@ -883,8 +1040,13 @@ def _diff():
         for index in range(max(len(befores), len(afters))):
             previous = befores[index] if index < len(befores) else None
             current = afters[index] if index < len(afters) else None
-            samples.append({**identity, "change": (current or previous)["kind"], "before": _fact_of(previous),
+            shown = current or previous
+            kind, node = shown["kind"], (shown["side"], shown["flow_id"])
+            if kind != "changed" and (told.get(find(node)) != kind if node in facts else shown["stays"]):
+                kind = "other"  # the row moved; the payment it stood on or joins is still counted as before
+            samples.append({**identity, "change": kind, "before": _fact_of(previous),
                             "after": _fact_of(current)})
+    db.x("drop table reread_kept")
     currencies = [{**entry, "added_amount": format(entry["added_amount"], ".2f"),
                    "removed_amount": format(entry["removed_amount"], ".2f")} for _, entry in sorted(by_currency.items())]
     return {**summary, "by_currency": currencies, "rows": samples[:_SAMPLES]}
@@ -1198,7 +1360,73 @@ def _headings(case_id, preview, surface):
         return preview  # as for an upload: the preview stands as it was read
 
 
-def _prepare(case_id, old, replacing, budget):
+# How long a write of the user's waits for a case that is being written before the case gives way.
+GIVE_WAY_AFTER = 1.0
+# A case that gave way is taken again once the user has written nothing for this long, and longer
+# each time; after the last it is read to its end, so that it does not give way for ever.
+RETRY_AFTER = (30.0, 60.0, 120.0, 240.0, 480.0)
+# Nor does it wait for that quiet longer than this: then it runs at the next moment nobody writes.
+RETRY_LIMIT = 3600.0
+
+
+class _GivesWay(import_progress.Rows):
+    """What ends the re-read of a case before its commit once the user waits (``foreground.GaveWay``).
+
+    ``asked`` is set by a preview that waits for the slot, or, inside ``writing``, once a write waits
+    for the lock. A running statement is interrupted; reading an original stops at its next rows.
+    Whoever catches either of them on the way, ``check`` before the commit has the last word: a write
+    that was interrupted anywhere is rolled back whole.
+    """
+
+    def __init__(self, asked):
+        super().__init__()
+        self.asked = asked  # None: the case is read to its end
+
+    def check(self):
+        if self.asked is not None and self.asked.is_set():
+            raise foreground.GaveWay()
+
+    def at(self, position):
+        self.check()
+        super().at(position)
+
+    def __setattr__(self, name, value):
+        super().__setattr__(name, value)
+        if name == "member_share" and "asked" in self.__dict__:
+            self.check()  # rows interpreted (import_progress.rows_interpreted)
+
+    @contextlib.contextmanager
+    def writing(self, connection):
+        """Around the statements of the write, inside its transaction and before its commit or rollback."""
+        if self.asked is None:
+            yield
+            return
+        over, guard = threading.Event(), threading.Lock()
+
+        def watch():
+            while not over.wait(0.05):
+                if self.asked.is_set() or foreground.kept_waiting(GIVE_WAY_AFTER):
+                    self.asked.set()
+                    with guard:  # never a statement of the rollback, or of whoever writes next
+                        if not over.is_set():
+                            connection.interrupt()
+
+        watcher = threading.Thread(target=watch, daemon=True, name="upgrade-reread-watch")
+        watcher.start()
+        try:
+            yield
+        except BaseException as error:
+            if self.asked.is_set():
+                raise foreground.GaveWay() from error
+            raise
+        finally:
+            with guard:
+                over.set()
+            watcher.join()
+        self.check()
+
+
+def _prepare(case_id, old, replacing, budget, gives_way):
     """A new session reading this original as a new upload would, committed but not yet written.
 
     Returns its id, its parsed plan (or None: parsed at the write, see
@@ -1217,18 +1445,22 @@ def _prepare(case_id, old, replacing, budget):
         raise ServiceError(409, "reread_needs_review", "新版本读法需要人工核对这份原件的映射")
     surface = old["surface"]
     # Marked when inserted: a stop before its commit leaves no upload of the user's (F45).
-    with imports._source(old, snapshot=True) as stream, imports._redo_preview(REREAD_BUSY):
+    with imports._source(old, snapshot=True) as stream, imports._redo_preview(REREAD_BUSY, gives_way):
         # Read as a fresh upload into the case without the registration it replaces (from
         # the re-read's own list, never a scan); overlap with every other source counts.
         # Another source re-read in the same pass is met as registered now; the
         # write binds each new reading again after all earlier ones are withdrawn.
         held = set()
-        preview = imports._upload_sync(threading.Event(), case_id, stream, old["filename"], surface,
+        preview = imports._upload_sync(gives_way or threading.Event(), case_id, stream, old["filename"], surface,
                                        redo_probe_of=old["import_id"], replacing=replacing, held_out=held)
         preview = _headings(case_id, preview, surface)
     new_id = preview["import_id"]
     try:
         imports.share_original(old, new_id)
+        kept = json.loads(db.q_raw("select request_json from import_sessions where import_id=?", [new_id])[0]["request_json"] or "{}")
+        if imports.pdf_cut_short(kept):
+            # A PDF was not read to its end this time: never settled as this generation's reading.
+            raise ServiceError(409, imports.PDF_INTERRUPTED, imports._errors[imports.PDF_INTERRUPTED])
         if (preview.get("automatic") is not True or preview.get("mode") != frozen.get("mode")
                 or preview.get("mapping") != frozen.get("mapping") or _new_mapped_column(preview, old)):
             raise ServiceError(409, "reread_needs_review", "新版本读法需要人工核对这份原件的映射")
@@ -1263,6 +1495,32 @@ def _prepare(case_id, old, replacing, budget):
         raise
 
 
+def _sharing_sources(case_id, sources):
+    """{source: the sources among ``sources`` that registered one of its tables from the same bytes}."""
+    ids = sorted(source["import_id"] for source in sources)
+    found = {}
+    for row in db.q_raw("""
+            with tables as (select source_id,sha256 from import_members where case_id=? and role in ('table','transaction')
+                              and source_id in (select unnest(?::varchar[])))
+            select distinct a.source_id,b.source_id other from tables a join tables b using(sha256) where a.source_id<>b.source_id""",
+            [case_id, ids]):
+        found.setdefault(row["source_id"], set()).add(row["other"])
+    originals = {}
+    for source in sources:
+        originals.setdefault((source["sha256"], source["size_bytes"]), []).append(source["import_id"])
+    for same in originals.values():
+        for source in same if len(same) > 1 else ():
+            found.setdefault(source, set()).update(set(same) - {source})
+    return found
+
+
+def _active_originals(case_id):
+    """Every registration that stands in the case, whether or not it can be read again."""
+    return db.q_raw("""select s.source_id import_id, s.sha256, s.size_bytes from import_sources s
+                       join import_source_operations o on o.case_id=s.case_id and o.source_id=s.source_id and o.active
+                       where s.case_id=?""", [case_id])
+
+
 def _held_at_write(case_id, import_id):
     """The original rows the write left for review."""
     from .imports import HELD_DISPOSITIONS
@@ -1270,6 +1528,36 @@ def _held_at_write(case_id, import_id):
         """select distinct member_path, source_row from import_records
            where case_id=? and source_id=? and disposition in (select unnest(?::varchar[]))""",
         [case_id, import_id, list(HELD_DISPOSITIONS)])}
+
+
+def _counted_beside(case_id, import_id):
+    """The original rows the write left waiting because another file counts the same payment, the other way."""
+    from .import_posting_overlap import BALANCED_REASON
+    return {(row["member_path"], int(row["source_row"])) for row in db.q_raw(
+        "select member_path, source_row from import_records where case_id=? and source_id=? and reason_code=?",
+        [case_id, import_id, BALANCED_REASON])}
+
+
+def _by_balance_first(prepared):
+    """The files in the order they are written: of two that print one payment both ways, the one whose balances say how
+    it moved comes before the one that waited for it, and counts it."""
+    from .import_posting_overlap import BALANCED_HERE, BALANCED_REASON, HOLD_REASONS
+    ids, place = [new_id for _, new_id, *_ in prepared], {}
+    for row in db.q_raw("select import_id,request_json from import_sessions where list_contains(?::varchar[],import_id)", [ids]):
+        request = json.loads(row["request_json"] or "{}")
+        place[row["import_id"]] = (0 if request.get(BALANCED_HERE) else
+                                   2 if BALANCED_REASON in request.get(HOLD_REASONS, {}).values() else 1)
+    return sorted(prepared, key=lambda item: place[item[1]])
+
+
+def _counted_rows(case_id, import_ids):
+    """{source: its original rows that count, or repeat a counted posting}."""
+    found = {}
+    for row in db.q_raw("""select distinct source_id, member_path, source_row from import_records
+                           where case_id=? and source_id in (select unnest(?::varchar[])) and disposition in ('imported','duplicate')""",
+                        [case_id, sorted(import_ids)]):
+        found.setdefault(row["source_id"], set()).add((row["member_path"], int(row["source_row"])))
+    return found
 
 
 def _queue_folder(path):
@@ -1324,6 +1612,15 @@ class _NeedsReview(Exception):
     """The write found rows to hold that its preview did not: nothing is written."""
 
 
+# What a write may refuse in one original alone: it holds a file another registration holds under
+# another scope, or a PDF in it was not read to its end this time.
+_REFUSALS = frozenset(("evidence_context_overlap", "historical_evidence_overlap", "pdf_read_interrupted"))
+
+
+class _Refused(Exception):
+    """The write refused one original (source, reason) that its preview accepted: nothing is written yet."""
+
+
 def _record_count(case_id):
     return db.q_raw("select count(*) n from import_records where case_id=?", [case_id])[0]["n"]
 
@@ -1347,6 +1644,25 @@ def _large(case_id):
     return 2 * _record_count(case_id) > PACKAGE_SAFE_RECORDS
 
 
+def snapshot_sources(case_id):
+    """The registrations the case's snapshot can put back; None where it cannot be read."""
+    rows = db.q_raw("select snapshot_dir from case_rereads where case_id=? and snapshot_dir is not null", [case_id])
+    if not rows:
+        return set()
+    # A failed read ends the transaction it is made in, which here is the user's own write.
+    with db.con().cursor() as beside:
+        try:
+            return {source for source, in beside.execute(
+                f"select source_id from read_parquet({_quoted(Path(rows[0]['snapshot_dir']) / 'import_sources.parquet')})").fetchall()}
+        except duckdb.Error:
+            return None
+
+
+def over_package_limit(case_id):
+    """Whether the case's journals, as they stand, are more than one package member holds."""
+    return _record_count(case_id) > PACKAGE_SAFE_RECORDS
+
+
 def _memory_failure(row):
     # The failed receipt survives the user's request to retry (state pending).
     return json.loads(row.get("summary_json") or "{}").get("error") in ("MemoryError", "OutOfMemoryException")
@@ -1363,7 +1679,7 @@ def _withdraw_originals(case_id, batches, *, serial=False):
     from . import imports, trial_pair_decision
 
     state = ("main_accounts", "tracked_flows", "untracked_flows", "trace_requests", "trace_pending",
-             "trace_verifications", "trace_judgments", "trace_status", "trace_unfinished",
+             "trace_verifications", "trace_judgments", "trace_party_refusals", "trace_status", "trace_unfinished",
              "mirror_decisions", "same_side_decisions")
     # Older accepted settlement pairs are replayed from event evidence.
     # An intermediate withdrawal can invalidate that earlier decision.
@@ -1375,7 +1691,7 @@ def _withdraw_originals(case_id, batches, *, serial=False):
         for batch in batches:
             imports._withdraw_batch(case_id, batch)
         return False
-    from .. import account_keys, event_resolution, evidence_resolution
+    from .. import account_keys, counterparty_copies, event_resolution, evidence_resolution
 
     # Each replacement needs a current identity projection for its own
     # receipt. Only the final event projection is observed on an untouched
@@ -1383,7 +1699,7 @@ def _withdraw_originals(case_id, batches, *, serial=False):
     # the write budget. A prior fold or card alias may affect later reads.
     defer_events = serial and not any(
         db.q_raw(f"select 1 from {table} where case_id=? limit 1", [case_id])
-        for table in ("mirror_decision_members", "same_side_decision_members", "mirror_card_aliases"))
+        for table in ("mirror_decision_members", "same_side_decision_members", "mirror_card_aliases", "mirror_card_ends"))
     for batch in batches:
         imports._withdraw_batch(case_id, batch, defer_projection=True)
     analysis_snapshot.invalidate(case_id)
@@ -1392,6 +1708,7 @@ def _withdraw_originals(case_id, batches, *, serial=False):
         # the first replacement. There is no receipt or event projection
         # for the transient withdrawal. Each replacement still resolves
         # identities before issuing its own receipt, in this transaction.
+        counterparty_copies.refresh(case_id)
         account_keys.refresh(case_id)
     else:
         evidence_resolution.rebuild(case_id)
@@ -1399,12 +1716,26 @@ def _withdraw_originals(case_id, batches, *, serial=False):
     return defer_events
 
 
-def reread_case(case_id):
-    """Re-read one case; returns ``current``, ``unchanged``, ``waiting``, ``review``, ``deferred`` or ``failed``.
+def reread_case(case_id, *, to_the_end=False):
+    """Re-read one case; returns ``current``, ``unchanged``, ``waiting``, ``review``, ``deferred`` or ``failed``,
+    or, unless ``to_the_end``, ``gave_way`` when the user waited for it: the case is as it was, to be read again.
 
     A case this generation already read is read again only for originals that were unreadable
     then and are back (``_due``): that is the same upgrade. It keeps the case's state, its
     snapshot from before this generation and its revert, and a revert undoes both reads.
+    """
+    gives_way = _GivesWay(None if to_the_end else threading.Event())
+    left = {}
+    with import_progress.reporting(gives_way):
+        while isinstance(outcome := _reread_pass(case_id, gives_way, left), _Refused):
+            left[outcome.args[0]] = outcome.args[1]
+    return outcome
+
+
+def _reread_pass(case_id, gives_way, left):
+    """One read and write of a case, as ``reread_case``, or the ``_Refused`` original it met.
+
+    ``left``: {source: reason} the write of an earlier pass refused; they are listed and the rest is read.
     """
     from . import imports
     with db._lock:
@@ -1437,18 +1768,35 @@ def reread_case(case_id):
     # records this generation as always (it schedules, and names what a revert declines). A start
     # reads such an original again once it is back, only after a re-read that finished (``_due``).
     prepared, skipped, staging = [], [_review_item(old, MISSING) for old in missing], None
+    sharing, together = _sharing_sources(case_id, sources), set()
     # Retry under the same memory cap. Keep just the plan being written and
     # avoid parallel query buffers, still committing all originals together.
     low_memory = previous.get("state") in ("pending", "waiting", "failed") and _memory_failure(previous)
     budget = [0 if low_memory else _PARSED_RECORDS]
     try:
         for done, old in enumerate(sources, 1):
+            if reason := left.get(old["import_id"]):
+                skipped.append(_review_item(old, reason))
+                continue
+            itself = frozenset({old["import_id"]})
+            copies = itself | {source for source in sharing.get(old["import_id"], ()) if source not in left}
             try:
-                prepared.append((old, *_prepare(case_id, old, frozenset({old["import_id"]}), budget)))
+                try:
+                    prepared.append((old, *_prepare(case_id, old, itself, budget, gives_way.asked)))
+                except ServiceError as error:
+                    gives_way.check()
+                    if error.code not in _REFUSALS and error.code != "reread_needs_review" or copies == itself:
+                        raise
+                    # Registrations of one file, alone or in an archive, refuse or
+                    # hold each other's former reading: they are replaced together.
+                    prepared.append((old, *_prepare(case_id, old, copies, budget, gives_way.asked)))
+                    together.add(old["import_id"])
             except ServiceError as error:
+                gives_way.check()  # its reading was cut short: that says nothing about the original
                 skipped.append(_review_item(old, error.code))
             with db.transaction():
                 _set(case_id, progress_done=done)
+            gives_way.check()
             time.sleep(0)  # yield to request threads between originals
         if not prepared:
             raise _Unchanged()
@@ -1462,8 +1810,9 @@ def reread_case(case_id):
         # Parallel Parquet writers each retain input buffers. At 480k
         # journal rows they exhausted 2 GiB even with 2048-row groups.
         # Budget 5 KiB per record for parallel work, or serialize the write.
+        from .. import case_reversals, event_resolution
         with (db.memory_headroom("upgrade_reread", relieve=True) as limit, _rolled_back_cleanly(),
-              db.import_transaction(single_thread=(serial := low_memory or serial_write(case_id, limit)))):
+              db.import_transaction(single_thread=(serial := low_memory or serial_write(case_id, limit))) as connection):
             old_ids = [old["import_id"] for old, *_ in prepared]
             new_ids = [new_id for _, new_id, *_ in prepared]
             now = _row(case_id) or {}
@@ -1475,40 +1824,62 @@ def reread_case(case_id):
                                       or (now.get("declined_generation") or 0) >= REREAD_GENERATION)):
                 raise _Moved()
             try:
-                _hold(case_id, dict(zip(old_ids, new_ids)))
-                if not appending:
-                    _snapshot(case_id, staging)
-                # An appended mapping lives in the previous snapshot directory.
-                # Complete event checks before writing into that retained tree.
-                defer_events = _withdraw_originals(
-                    case_id, [old["batch_id"] for old, *_ in prepared], serial=serial and not appending)
-                own_retained_flows(case_id)
-                held = []
-                for index, (old, new_id, parsed, expected) in enumerate(prepared):
-                    prepared[index] = (old, new_id, None, expected)  # the write owns and releases it
-                    if defer_events:
-                        imports._run(new_id, parsed, defer_events=True)
-                    else:
-                        imports._run(new_id, parsed)
-                    stage = db.q_raw("select stage,error_code from import_sessions where import_id=?", [new_id])[0]
-                    if stage["stage"] != "done":
-                        raise RuntimeError(f"re-read import ended {stage['stage']} {stage['error_code']}")
-                    # By original row, not by number: a row held now that its preview accepted
-                    # needs the user, even when as many others were released (review L4).
-                    if found := _held_at_write(case_id, new_id) - expected:
-                        held.append(_review_item(old, "reread_held_at_write", len(found)))
-                if held:
-                    raise _NeedsReview(held)
-                _follow(case_id)
-                summary = _diff()
-                if not _changed(summary):
-                    raise _Unchanged(_labels(), _identity_cells_read(directory))
-                summary.pop("_read")
-                _carry_over(case_id)
-                mapping = _write_mapping(directory, previous.get("mapping_file") if appending else None)
-                lost = db.q_raw("""select count(distinct m.flow_id) n from mirror_decision_members m
-                    where m.case_id=? and m.flow_id in (select flow_id from reread_bflows)
-                      and not exists (select 1 from flows f where f.case_id=m.case_id and f.id=m.flow_id)""", [case_id])[0]["n"]
+                with gives_way.writing(connection):
+                    _hold(case_id, dict(zip(old_ids, new_ids)))
+                    if not appending:
+                        _snapshot(case_id, staging)
+                    # A file also registered by a source that keeps its former reading: its rows would
+                    # wait beside that source's, and go with it when it is withdrawn.
+                    beside = _sharing_sources(case_id, _active_originals(case_id))
+                    counted = _counted_rows(case_id, [source for source in old_ids if beside.get(source, set()) - set(old_ids)])
+                    # An appended mapping lives in the previous snapshot directory.
+                    # Complete event checks before writing into that retained tree.
+                    defer_events = _withdraw_originals(
+                        case_id, [old["batch_id"] for old, *_ in prepared], serial=serial and not appending)
+                    own_retained_flows(case_id)
+                    held = []
+                    prepared[:] = _by_balance_first(prepared)
+                    for index, (old, new_id, parsed, expected) in enumerate(prepared):
+                        prepared[index] = (old, new_id, None, expected)  # the write owns and releases it
+                        try:
+                            if defer_events:
+                                imports._run(new_id, parsed, defer_events=True)
+                            else:
+                                imports._run(new_id, parsed)
+                        except ServiceError as error:
+                            if error.code not in _REFUSALS:
+                                raise
+                            raise _Refused(old["import_id"], error.code) from None
+                        stage = db.q_raw("select stage,error_code from import_sessions where import_id=?", [new_id])[0]
+                        if stage["stage"] != "done" and stage["error_code"] in _REFUSALS:
+                            raise _Refused(old["import_id"], stage["error_code"])
+                        if stage["stage"] != "done":
+                            raise RuntimeError(f"re-read import ended {stage['stage']} {stage['error_code']}")
+                        # By original row, not by number: a row held now that its preview accepted
+                        # needs the user, even when as many others were released (review L4).
+                        waiting = _held_at_write(case_id, new_id)
+                        if waiting & expected & counted.get(old["import_id"], set()):
+                            raise _Refused(old["import_id"], "reread_needs_review")
+                        if found := waiting - expected - _counted_beside(case_id, new_id):
+                            if old["import_id"] in together:
+                                # A source it was to be replaced with stays as it was read.
+                                raise _Refused(old["import_id"], "reread_needs_review")
+                            held.append(_review_item(old, "reread_held_at_write", len(found)))
+                    if held:
+                        raise _NeedsReview(held)
+                    if defer_events and case_reversals.concerned(case_id):
+                        # What a reversal of another file takes back is part of what the re-read changed.
+                        event_resolution.rebuild(case_id, force_full=True)
+                    _follow(case_id)
+                    summary = _diff()
+                    if not _changed(summary):
+                        raise _Unchanged(_labels(), _identity_cells_read(directory))
+                    summary.pop("_read")
+                    _carry_over(case_id)
+                    mapping = _write_mapping(directory, previous.get("mapping_file") if appending else None)
+                    lost = db.q_raw("""select count(distinct m.flow_id) n from mirror_decision_members m
+                        where m.case_id=? and m.flow_id in (select flow_id from reread_bflows)
+                          and not exists (select 1 from flows f where f.case_id=m.case_id and f.id=m.flow_id)""", [case_id])[0]["n"]
             except BaseException as error:
                 _release(error)
                 raise
@@ -1516,8 +1887,8 @@ def reread_case(case_id):
             if defer_events:
                 # Still in the same write transaction. All changed sources,
                 # including corrected links, must participate before publish.
-                from .. import event_resolution
-                event_resolution.rebuild(case_id, force_full=True)
+                with gives_way.writing(connection):
+                    event_resolution.rebuild(case_id, force_full=True)
             summary.update(verdicts_to_confirm=lost, skipped_sources=skipped, generation=REREAD_GENERATION,
                            sessions=new_ids, completed_at_utc=_now().isoformat(timespec="seconds") + "Z")
             if appending:
@@ -1568,6 +1939,14 @@ def reread_case(case_id):
                      **_unreachable(previous, "review"))
         _drain_folders()
         return "review"
+    except _Refused as refused:
+        # Only this original meets another one's new rows: it is listed, and the rest is read without it.
+        _discard(prepared, staging)
+        with db.transaction():
+            if not restoring:
+                _set(case_id, staging_dir=None, state=previous.get("state") or "pending", attempts=previous.get("attempts") or 0)
+        _drain_folders()
+        return _Refused(*refused.args)  # Without its traceback, which holds what this pass parsed.
     except _Moved:
         _discard(prepared, staging)
         with db.transaction():
@@ -1576,6 +1955,14 @@ def reread_case(case_id):
             else:
                 _set(case_id, staging_dir=None, state="waiting", attempts=0)
         return "waiting"
+    except (foreground.GaveWay, imports._PreviewCancelled):
+        _discard(prepared, staging)
+        with db.transaction():
+            # As it was before this attempt; the worker reads it again (``_drain``), or the next start does.
+            # What the user waited for may have been its deletion.
+            if not restoring and db.q_raw("select 1 from cases where id=?", [case_id]):
+                _set(case_id, staging_dir=None, state="pending", attempts=previous.get("attempts") or 0, progress_done=0)
+        return "gave_way"
     except Exception as error:
         diagnostics.record("import_failed", error=error, code="upgrade_reread_failed")
         _discard(prepared, staging)
@@ -1757,16 +2144,24 @@ def _mark_due():
 QUEUED_IMPORT_LIMIT = 300.0
 
 
-def _yield_to_user():
-    """Before a case is taken: wait while the user writes, waits for an answer or imports.
+def _yield_to_user(gave_way=0, since=0.0):
+    """Before a case is taken: wait while the user writes, waits for an answer or imports; False when a
+    case the user asks for meanwhile comes first.
+
+    One that gave way ``gave_way`` times, the last time at ``since``, also waits for a longer quiet.
 
     A case holds the write lock from withdrawing its old readings to its commit, and this worker
     would take the lock again before a request that waited for the last case got it.
     """
     from . import import_intake_queue
     while foreground.busy() or (time.monotonic() - foreground.imported_at < QUEUED_IMPORT_LIMIT
-                                and import_intake_queue.unread()):
+                                and import_intake_queue.unread()) or (
+            gave_way and foreground.idle_for() < RETRY_AFTER[min(gave_way, len(RETRY_AFTER)) - 1]
+            and time.monotonic() - since < RETRY_LIMIT):
+        if gave_way and _requeued:
+            return False
         time.sleep(0.1)
+    return True
 
 
 def _drain():
@@ -1778,12 +2173,14 @@ def _drain():
     """
     global _running
     counts = {"reread": 0, "skipped": 0}
-    seen = set()
+    seen, gave_way = set(), {}  # case -> how often it gave way, and when last
     while True:
         with _worker_lock:
             seen -= _requeued
+            for case_id in _requeued:
+                gave_way.pop(case_id, None)  # asked for by the user: at once
             _requeued.clear()
-        due = [case_id for case_id in _due() if case_id not in seen]
+        due = sorted((case_id for case_id in _due() if case_id not in seen), key=lambda item: item in gave_way)
         if not due:
             _settle_pending()
             with _worker_lock:
@@ -1793,11 +2190,17 @@ def _drain():
                     _running = None
                 return counts
         for case_id in due:
-            _yield_to_user()
+            times, since = gave_way.get(case_id, (0, 0.0))
+            if not _yield_to_user(times, since):
+                break
             seen.add(case_id)
             if not db.q_raw("select 1 from cases where id=?", [case_id]):
                 continue  # deleted meanwhile
-            outcome = reread_case(case_id)
+            outcome = reread_case(case_id, to_the_end=True) if times >= len(RETRY_AFTER) else reread_case(case_id)
+            if outcome == "gave_way":
+                gave_way[case_id] = times + 1, time.monotonic()
+                seen.discard(case_id)
+                break
             counts["reread" if outcome in ("current", "unchanged") else "skipped"] += 1
 
 
@@ -2016,7 +2419,8 @@ def revert(case_id, *, expected_revision):
     """Restore the previous revision exactly, atomically, while the case has not been written since."""
     from .. import account_identity
     from . import imports
-    with db.memory_headroom("upgrade_reread_revert", relieve=True), _rolled_back_cleanly(), db.import_transaction():
+    with (db.memory_headroom("upgrade_reread_revert", relieve=True) as limit, _rolled_back_cleanly(),
+          db.import_transaction(single_thread=serial_write(case_id, limit))):
         _require_case(case_id)
         row = _row(case_id)
         if not row or row["state"] != "current" or not row["snapshot_dir"]:

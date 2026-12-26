@@ -12,6 +12,8 @@ from app.services import imports
 def earlier_program(monkeypatch):
     """For the rest of the test, or of ``with monkeypatch.context() as former``."""
     monkeypatch.setattr(table_structure_reading, "fixed_headings", lambda: False)
+    monkeypatch.setattr(table_structure_reading, "_since", lambda version: (
+        10 if table_structure_reading._ACTIVE.get() is True else table_structure_reading._ACTIVE.get()) >= version)
     monkeypatch.setattr(table_structure_reading, "VERSION", 10)
     monkeypatch.setattr(table_structure_reading, "POLICY", "table-structure-reading-v10")
     monkeypatch.setattr(table_amount_sign, "VERSION", 7)

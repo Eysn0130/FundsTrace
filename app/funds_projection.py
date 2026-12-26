@@ -385,7 +385,7 @@ def cte(source_sql, *, include_ids=False, scope=None, unique=False, totals=False
                 and (fact_same_side_kept is null or fact_same_side_kept=id)
                 then case when id=fact_rep_id then 'kept' else 'folded' end end mirror_role,
             case when fact_mirror_rule is not null and _funds_mirror_count=2 and fact_mirror_rule<>'pending'
-                and (fact_same_side_kept is null or fact_same_side_kept=id)
+                and fact_mirror_rule<>'mutual_group' and (fact_same_side_kept is null or fact_same_side_kept=id)
                 then fact_mirror_peer_id end mirror_peer_id,
             case when fact_same_side_kept is not null and _funds_same_side_count>=2
                 then case when id=fact_same_side_kept then 'kept' else 'folded' end end same_side_role,
@@ -992,11 +992,12 @@ def from_rows(case_id, rows):
         flow_id = _selected_id(row.get("id"))
         if flow_id is not None and (row.get("case_id") is None or _selected_id(row["case_id"]) == case_id):
             selected.setdefault(flow_id, row)
+    from .source_ledger import settled_flows_sql
     grouped = {}
     with db.read_lock():
-        ids = sorted(selected)
+        ids, book = sorted(selected), settled_flows_sql(case_id, every=True)
         for start in range(0, len(ids), CHUNK):
-            query = cte("select * from flows where case_id=? and id in (select unnest(?::bigint[]))")
+            query = cte(f"select * from {book} where case_id=? and id in (select unnest(?::bigint[]))")
             observed = db.q_raw(query + "select id,amount,currency,balance,fact_status,fact_event_id,fact_rep_id,fact_amount,fact_currency,fact_time_pending,fact_pending_reference,fact_pair_pending,fact_single_posting "
                                 "from selected_observations order by id", [case_id, ids[start:start + CHUNK]])
             for fact in observed:

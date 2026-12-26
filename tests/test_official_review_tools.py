@@ -16,6 +16,8 @@ STEP = "balance_recount"
 TARGETS = ("G1", "G2")
 FILES, NODE = os.environ.get("FUNDS_TRACE_REVIEW_FILES"), os.environ.get("FUNDS_TRACE_REVIEW_NODE")
 PROFILE = Path(__file__).resolve().parents[1] / "desktop/review-runtime/profile"
+# The end of every correction line: how often a call may still be corrected.
+CORRECT = "请按工具说明改正后再调用；连续3次或累计5次不合规，本次复核即结束。"
 
 
 def _schema(targets=TARGETS):
@@ -127,7 +129,7 @@ def test_a_target_outside_the_lent_schema_is_answered_with_its_rule_and_spends_n
 
     assert (answer, ran) == (gate.ANSWER, ["G2"])
     refusal = seen[1]["messages"][-1]["content"]
-    assert refusal == f"{GROUP} 未执行：target 须是所列取值之一：G1、G2。请按工具说明改正后再调用一次；再不合规本次复核即结束。"
+    assert refusal == f"{GROUP} 未执行：target 须是所列取值之一：G1、G2。{CORRECT}"
     receipt = provider.official_review_receipt
     assert receipt["tool_refused"] == 1 and receipt["tool_count"] == 2
     assert receipt["tools_executed"] == receipt["tools_forwarded"] == 1
@@ -137,13 +139,46 @@ def test_a_target_outside_the_lent_schema_is_answered_with_its_rule_and_spends_n
     assert receipt["tool_calls"][0]["summary"] == {"refused": True} and "G9" not in json.dumps(receipt)
 
 
-def test_a_second_refused_target_closes_the_review():
-    tool, ran = _tool()
-    answer, provider, _ = _review([calls(GROUP, "G9"), calls(GROUP, "G8", "call_2"), gate.says(gate.ANSWER)],
-                                  (tool,))
+def _wrong(count, first=1):
+    return [calls(GROUP, f"G{9 - number % 2}", f"call_{number}") for number in range(first, first + count)]
 
-    assert (answer, ran, provider.last_review_stage) == (None, [], "tool_arguments_invalid")
-    assert provider.last_review_paths["tool_refused"] == 2
+
+def test_a_call_may_be_corrected_twice_in_a_row_and_the_third_closes_the_review():
+    tool, ran = _tool()
+    answer, provider, seen = _review([*_wrong(2), calls(GROUP, "G2", "call_3"), gate.says(gate.ANSWER)], (tool,),
+                                     tool_budget=1)
+
+    # Two corrections spend no budget: the one call the budget allows still runs.
+    assert (answer, ran) == (gate.ANSWER, ["G2"])
+    assert [turn["messages"][-1]["content"].endswith(CORRECT) for turn in seen[1:3]] == [True, True]
+    receipt = provider.official_review_receipt
+    assert (receipt["tool_refused"], receipt["tools_executed"], receipt["tool_count"]) == (2, 1, 3)
+
+    answer, provider, _ = _review([*_wrong(3), gate.says(gate.ANSWER)], (tool,))
+    assert (answer, ran, provider.last_review_stage) == (None, ["G2"], "tool_arguments_invalid")
+    assert provider.last_review_paths["tool_refused"] == 3
+
+
+def test_corrections_are_limited_over_the_whole_review_too():
+    # A good call between two wrong ones starts the row anew; the count over the review goes on.
+    targets = tuple(f"G{number}" for number in range(1, 7))
+
+    def replies(wrong):
+        script = []
+        for number in range(wrong):
+            script += _wrong(1, 2 * number + 1) + [calls(GROUP, targets[number], f"call_{2 * number + 2}")]
+        return script
+
+    tool, ran = _tool(targets=targets)
+    answer, provider, _ = _review([*replies(wire.CORRECTIONS), gate.says(gate.ANSWER)], (tool,), tool_budget=9)
+    assert (answer, ran) == (gate.ANSWER, list(targets[:wire.CORRECTIONS]))
+    assert provider.official_review_receipt["tool_refused"] == wire.CORRECTIONS
+
+    tool, ran = _tool(targets=targets)
+    answer, provider, _ = _review([*replies(wire.CORRECTIONS), *_wrong(1, 99), gate.says(gate.ANSWER)], (tool,),
+                                  tool_budget=9)
+    assert (answer, provider.last_review_stage) == (None, "tool_arguments_invalid")
+    assert provider.last_review_paths["tool_refused"] == wire.CORRECTIONS + 1
 
 
 @pytest.mark.parametrize("sent", [False, True])
@@ -211,30 +246,314 @@ class _Failure(Exception):
         self.code = code
 
 
+FAILED = (f"{GROUP} 这一次没有查成，是工具自身的原因，不等于没有查到。不要用同样的参数再查；"
+          "可换参数、改用其他工具，或按已取得的证据作答。")
+
+
 @pytest.mark.parametrize("outcome,code", [
-    (RuntimeError("synthetic"), "unclassified"), (_Failure("source_changed"), "source_changed"),
+    (RuntimeError("synthetic detail"), "unclassified"), (_Failure("outside_limits"), "outside_limits"),
     (_Failure("Not A Code!"), "unclassified"), (("", {}), "result_shape"), (("text", {"raw": "x" * 2000}), "result_shape"),
     (("text", "not a summary"), "result_shape"), (None, "result_shape"), (("text", {}, "more"), "result_shape"),
     (("text", {"n": float("nan")}), "result_shape"), (("text", {1: "integer key"}), "result_shape"),
     (("\ud800", {}), "result_shape"), (("text", {"deep": DEEP}), "result_shape")])
-def test_a_tool_that_fails_or_answers_out_of_shape_fails_the_review(outcome, code):
+def test_a_call_that_fails_or_answers_out_of_shape_is_told_of_and_the_review_goes_on(outcome, code):
+    ran = []
+
     def run(arguments):
+        ran.append(arguments["target"])
+        if arguments["target"] != "G1":
+            return "合成结论", {"rows": 1}
         if isinstance(outcome, Exception):
             raise outcome
         return outcome
 
     tool, _ = _tool(run=run)
+    answer, provider, seen = _review(
+        [calls(GROUP, "G1"), calls(GROUP, "G1", "call_2"), calls(GROUP, "G2", "call_3"), gate.says(gate.ANSWER)],
+        (tool,), tool_budget=4)
+
+    # The call that failed is told of in one fixed line, and again without being run when it is repeated. Another
+    # call of the same tool is still answered.
+    assert (answer, ran) == (gate.ANSWER, ["G1", "G2"])
+    assert [turn["messages"][-1]["content"] for turn in seen[1:4]] == [FAILED, FAILED, "合成结论"]
+    receipt = provider.official_review_receipt
+    assert (receipt["tool_unavailable"], receipt["tools_executed"], receipt["tool_refused"]) == (2, 1, 0)
+    assert [call["summary"] for call in receipt["tool_calls"][:2]] == [
+        {"unavailable": True, "failed": True, "code": code}] * 2
+    # The failure is recorded once, with the tool's name and its fixed code; the repeated call adds a line, not a failure.
+    assert receipt["tool_failures"] == [[GROUP, code]] == provider.last_review_paths["tool_failures"]
+    # Nothing of the error, of the arguments or of a result is in what the model read or in the receipt.
+    assert "synthetic detail" not in json.dumps(receipt) + json.dumps(seen[1:3], ensure_ascii=False)
+
+
+def test_a_changed_original_still_ends_the_review_from_a_tool_the_answer_rests_on():
+    def run(arguments):
+        raise _Failure("source_changed")
+
+    tool, _ = _tool(run=run)
     answer, provider, _ = _review([calls(GROUP, "G1"), gate.says(gate.ANSWER)], (tool,))
 
-    assert (answer, provider.last_review_stage, provider.last_tool_failure) == (None, "tool_failed", code)
+    assert (answer, provider.last_review_stage, provider.last_tool_failure) == (None, "tool_failed", "source_changed")
+    assert provider.last_review_paths["tool_failures"] == [[GROUP, "source_changed"]]
 
 
-def test_a_tool_result_too_large_for_the_model_is_refused_not_cut():
+def test_a_review_whose_calls_keep_failing_ends_as_a_failed_tool_and_cannot_go_round():
+    ran = []
+
+    def run(arguments):
+        ran.append(arguments["target"])
+        raise RuntimeError("synthetic detail")
+
+    tool, _ = _tool(run=run)
+    replies = [calls(GROUP, target, f"call_{number}") for number, target in enumerate(("G1", "G2", "G1", "G2", "G1"), 1)]
+    answer, provider, seen = _review([*replies, gate.says(gate.ANSWER)], (tool,), tool_budget=9)
+
+    # Three lines at most, the repeated calls among them: the fourth ends the review. Only two calls were ever run.
+    assert (answer, provider.last_review_stage, provider.last_tool_failure) == (None, "tool_failed", "unclassified")
+    assert ran == ["G1", "G2"] and len(seen) == wire.UNAVAILABLE_ANSWERS + 1
+    assert provider.last_review_paths["tool_unavailable"] == wire.UNAVAILABLE_ANSWERS + 1
+    # Two failures, and the line that ended the review.
+    assert provider.last_review_paths["tool_failures"] == [[GROUP, "unclassified"]] * 3
+
+
+WITHHELD = f"{GROUP} 的结果放不进剩余篇幅，未送达。工具已收回，请按已取得的证据作答；证据不足时选待核项。"
+
+
+def test_a_tool_result_too_large_for_the_model_is_kept_out_whole_and_the_review_answers():
+    # Never cut, and no longer the end of the review: the model is told, loses its tools and answers.
+    tool, ran = _tool(run=lambda arguments: ("合" * 40000, {}))
+    answer, provider, seen = _review([calls(GROUP, "G1"), gate.says(gate.ANSWER)], (tool,), tool_budget=3)
+
+    assert (answer, provider.last_review_stage) == (gate.ANSWER, "terminal_matched")
+    assert seen[1]["messages"][-1]["content"] == WITHHELD and "tools" not in seen[1]
+    receipt = provider.official_review_receipt
+    assert (receipt["tool_withheld"], receipt["tools_executed"], receipt["tools_forwarded"]) == (1, 0, 0)
+    assert receipt["tool_calls"][0]["summary"] == {"withheld": True, "withheld_bytes": 120000}
+    assert receipt["native_turns"][1]["withdrawn_because"] == "window"
+    assert provider.last_review_tool_progress == (0, 0)
+
+
+def test_a_call_after_the_window_was_found_full_closes_the_review():
     tool, _ = _tool(run=lambda arguments: ("合" * 40000, {}))
+    answer, provider, _ = _review([calls(GROUP, "G1"), calls(GROUP, "G2", "call_2")], (tool,), tool_budget=3)
+
+    assert (answer, provider.last_review_stage) == (None, "tool_budget_exceeded")
+
+
+def _decision(replies, tools, *, tokens_per_character, **options):
+    """A background decision's review: the model server counts every turn's text."""
+    with gate._model(replies, tokens_per_character) as (port, seen):
+        provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)},
+                                          gate.Host(gate.Session.review, context_window=wire.CONTEXT), wire.CHAT)
+        provider.begin_decision()
+        try:
+            answer = provider.review_counterparty(gate.PROMPT, {}, None, (lambda: None), None, tools=tools, **options)
+        except models.ProviderError:
+            answer = None
+    return answer, provider, seen
+
+
+def test_the_tools_are_withdrawn_before_the_window_fills_and_the_final_answer_keeps_its_share():
+    # Each result fills about a third of the window. After the second, a third could not come in and still leave
+    # the final answer its share: the tools are withdrawn and the model answers on what it read.
+    size = (wire.CONTEXT - gateway._TEMPLATE_ALLOWANCE) // 3
+    tool = wire.ReviewTool(GROUP, "Count the synthetic group's interval closure.", _schema(),
+                           lambda arguments: ("合" * size, {"rows": 1}), limit=size)
+    schema = {"type": "object", "additionalProperties": False, "required": ["answer"],
+              "properties": {"answer": {"type": "string", "enum": ["YES", "NO"]}}}
+    answer, provider, seen = _decision(
+        [calls(GROUP, "G1"), calls(GROUP, "G2", "call_2"), gate.says({"answer": "YES"})], (tool,),
+        tokens_per_character=1, tool_budget=9, answer_schema=schema)
+
+    assert (answer, provider.last_review_stage) == ({"answer": "YES"}, "terminal_matched")
+    assert "tools" in seen[1] and "tools" not in seen[2] and seen[2]["json_schema"] == schema
+    receipt = provider.official_review_receipt
+    turns = receipt["native_turns"]
+    assert turns[2]["withdrawn_because"] == "window" and "withdrawn_because" not in turns[1]
+    assert (receipt["tools_executed"], receipt["tool_withheld"]) == (2, 0)
+    # Every turn's receipt says what the model server counted, and the last still has the final answer's share.
+    counted = [turn["window_tokens"] for turn in turns]
+    assert counted == sorted(counted) and wire.CONTEXT - gateway._TEMPLATE_ALLOWANCE - counted[-1] >= wire.FINAL_ANSWER_TOKENS
+    assert seen[2]["max_tokens"] >= wire.FINAL_ANSWER_TOKENS
+
+
+def test_a_result_that_would_take_the_final_answers_share_is_kept_out():
+    # It would fit the window, but not beside the answer that must follow it.
+    size = wire.CONTEXT - gateway._TEMPLATE_ALLOWANCE - wire.FINAL_ANSWER_TOKENS
+    tool = wire.ReviewTool(GROUP, "Count the synthetic group's interval closure.", _schema(),
+                           lambda arguments: ("合" * size, {"rows": 1}), limit=300)
+    answer, provider, seen = _decision([calls(GROUP, "G1"), gate.says(gate.ANSWER)], (tool,),
+                                       tokens_per_character=1, tool_budget=9)
+
+    assert answer == gate.ANSWER and seen[1]["messages"][-1]["content"] == WITHHELD
+    assert provider.official_review_receipt["tool_withheld"] == 1
+
+
+def test_the_same_call_again_is_pointed_to_its_result_and_not_run_twice():
+    # Seen with the real model: it asks the same thing again and again. The result is not delivered twice, and
+    # the repeat still spends the budget, so the review cannot go round for ever.
+    tool, ran = _tool()
+    answer, provider, seen = _review(
+        [calls(GROUP, "G1"), calls(GROUP, "G1", "call_2"), calls(GROUP, "G2", "call_3"), gate.says(gate.ANSWER)],
+        (tool,), tool_budget=3)
+
+    assert (answer, ran) == (gate.ANSWER, ["G1", "G2"])
+    assert seen[2]["messages"][-1]["content"] == (
+        f"{GROUP} 用同样的参数已在第 1 次调用查过，结果同前，不再重复。请换参数、改用其他工具，或按已取得的证据作答。")
+    receipt = provider.official_review_receipt
+    assert (receipt["tool_repeated"], receipt["tools_executed"], receipt["tool_count"]) == (1, 2, 3)
+    assert receipt["tool_calls"][1]["summary"] == {"repeated": True, "of": 1}
+    # The third call was the last the budget allowed: the answer came without tools.
+    assert "tools" not in seen[3]
+
+
+def test_a_second_repeat_withdraws_the_tools_and_the_model_answers():
+    tool, ran = _tool()
+    answer, provider, seen = _review(
+        [calls(GROUP, "G1"), calls(GROUP, "G1", "call_2"), calls(GROUP, "G1", "call_3"), gate.says(gate.ANSWER)],
+        (tool,), tool_budget=9)
+
+    assert (answer, ran) == (gate.ANSWER, ["G1"])
+    assert "tools" in seen[2] and "tools" not in seen[3]
+    receipt = provider.official_review_receipt
+    assert receipt["tool_repeated"] == wire.REPEATS and receipt["native_turns"][3]["withdrawn_because"] == "repeat"
+
+
+class _Busy(Exception):
+    code = "busy"
+
+
+def test_a_failure_that_may_pass_is_tried_again_before_it_counts(monkeypatch):
+    monkeypatch.setattr(gateway, "_RETRY_PAUSES", (0, 0))
+    tries = []
+
+    def run(arguments):
+        tries.append(arguments["target"])
+        if len(tries) < 3:
+            raise _Busy
+        return "合成结论", {"rows": 1}
+
+    tool, _ = _tool(run=run)
     answer, provider, _ = _review([calls(GROUP, "G1"), gate.says(gate.ANSWER)], (tool,))
 
-    assert (answer, provider.last_review_stage) == (None, "witness_over_budget")
-    assert provider.last_review_tool_progress == (1, 0)
+    assert (answer, tries) == (gate.ANSWER, ["G1"] * 3)
+    assert provider.official_review_receipt["tools_executed"] == 1
+
+
+def test_a_tool_the_review_needs_that_stays_busy_is_tried_three_times_then_told_of(monkeypatch):
+    monkeypatch.setattr(gateway, "_RETRY_PAUSES", (0, 0))
+    tries = []
+
+    def run(arguments):
+        tries.append(1)
+        raise _Busy
+
+    tool, _ = _tool(run=run)
+    answer, provider, seen = _review([calls(GROUP, "G1"), gate.says(gate.ANSWER)], (tool,))
+
+    assert (answer, len(tries), seen[1]["messages"][-1]["content"]) == (gate.ANSWER, 3, FAILED)
+    assert provider.official_review_receipt["tool_failures"] == [[GROUP, "busy"]]
+
+
+LOOKUP = "knowledge_search"
+UNAVAILABLE = (f"{LOOKUP} 现在不可用，这一步没有查成，不等于没有查到。不要再调用它；"
+               "请改用其他工具，或按已取得的证据作答。")
+
+
+def _lookup(run, name=LOOKUP):
+    return wire.ReviewTool(name, "Look up the synthetic library.", _schema(), run, optional=True)
+
+
+def test_an_optional_tool_that_cannot_answer_is_told_of_and_the_review_goes_on(monkeypatch):
+    monkeypatch.setattr(gateway, "_RETRY_PAUSES", (0, 0))
+    tries = []
+
+    def fail(arguments):
+        tries.append(1)
+        raise _Failure("knowledge_unavailable")
+
+    tool, ran = _tool()
+    answer, provider, seen = _review(
+        [calls(LOOKUP, "G1"), calls(LOOKUP, "G2", "call_2"), calls(GROUP, "G1", "call_3"), gate.says(gate.ANSWER)],
+        (tool, _lookup(fail)), tool_budget=4)
+
+    # Tried again, then told. The second call of it is answered without running it; the needed tool still runs.
+    assert (answer, ran, len(tries)) == (gate.ANSWER, ["G1"], 3)
+    assert [turn["messages"][-1]["content"] for turn in seen[1:3]] == [UNAVAILABLE, UNAVAILABLE]
+    receipt = provider.official_review_receipt
+    assert (receipt["tool_unavailable"], receipt["tools_executed"], receipt["tool_refused"]) == (2, 1, 0)
+    assert [call["summary"] for call in receipt["tool_calls"][:2]] == [
+        {"unavailable": True, "code": "knowledge_unavailable"}, {"unavailable": True}]
+    assert "synthetic detail" not in json.dumps(receipt)
+
+
+def test_an_optional_tool_that_answers_out_of_shape_is_told_of_like_one_that_cannot_answer():
+    tool, ran = _tool()
+    answer, provider, seen = _review(
+        [calls(LOOKUP, "G1"), calls(GROUP, "G1", "call_2"), gate.says(gate.ANSWER)],
+        (tool, _lookup(lambda arguments: ("", {}))), tool_budget=4)
+
+    assert (answer, ran, seen[1]["messages"][-1]["content"]) == (gate.ANSWER, ["G1"], UNAVAILABLE)
+    receipt = provider.official_review_receipt
+    assert receipt["tool_calls"][0]["summary"] == {"unavailable": True, "code": "result_shape"}
+    assert receipt["tool_failures"] == [[LOOKUP, "result_shape"]]
+
+
+def test_lines_for_unavailable_tools_and_for_failed_calls_count_together_towards_the_end():
+    def fail(arguments):
+        raise _Failure("unclassified_fault")
+
+    tool, _ = _tool(run=fail)
+    lent = (tool, *(_lookup(fail, f"lookup_{number}") for number in range(2)))
+    replies = [calls("lookup_0", "G1"), calls(GROUP, "G1", "call_2"), calls("lookup_1", "G1", "call_3"),
+               calls(GROUP, "G2", "call_4")]
+    answer, provider, seen = _review([*replies, gate.says(gate.ANSWER)], lent, tool_budget=9)
+
+    assert (answer, provider.last_review_stage, len(seen)) == (None, "tool_failed", 4)
+    assert provider.last_review_paths["tool_unavailable"] == wire.UNAVAILABLE_ANSWERS + 1
+    assert provider.last_review_paths["tool_failures"] == [
+        ["lookup_0", "unclassified_fault"], [GROUP, "unclassified_fault"], ["lookup_1", "unclassified_fault"],
+        [GROUP, "unclassified_fault"]]
+
+
+def test_an_optional_tool_whose_question_was_withdrawn_still_ends_the_review():
+    def stale(arguments):
+        raise _Failure("stale")
+
+    answer, provider, _ = _review([calls(LOOKUP, "G1"), gate.says(gate.ANSWER)], (_lookup(stale),))
+    assert (answer, provider.last_review_stage, provider.last_tool_failure) == (None, "tool_failed", "stale")
+
+
+@pytest.mark.parametrize("code", ["investigation_timeout", "investigation_interrupted", "source_unavailable",
+                                  "source_unreadable", "source_changed", "source_missing", "region_not_in_preview"])
+def test_time_an_interruption_or_a_changed_original_ends_the_review_from_an_optional_tool_too(monkeypatch, code):
+    # None of these is a tool that merely could not answer: the review is not told "not searched" and does not
+    # go on. It ends under the code itself, at once, so that an interruption is asked again as one and a
+    # changed original is never followed by another read.
+    monkeypatch.setattr(gateway, "_RETRY_PAUSES", (0, 0))
+    tries = []
+
+    def fail(arguments):
+        tries.append(1)
+        raise _Failure(code)
+
+    tool, ran = _tool()
+    answer, provider, seen = _review([calls(LOOKUP, "G1"), calls(GROUP, "G1", "call_2"), gate.says(gate.ANSWER)],
+                                     (tool, _lookup(fail)), tool_budget=4)
+    assert (answer, provider.last_review_stage, provider.last_tool_failure) == (None, "tool_failed", code)
+    assert (len(tries), ran) == (1, [])
+
+
+def test_a_review_told_too_often_that_tools_are_unavailable_ends_as_a_failed_tool():
+    def fail(arguments):
+        raise _Failure("unclassified_fault")
+
+    lent = tuple(_lookup(fail, f"lookup_{number}") for number in range(wire.UNAVAILABLE_ANSWERS + 1))
+    replies = [calls(tool.name, "G1", f"call_{number}") for number, tool in enumerate(lent, 1)]
+    answer, provider, _ = _review([*replies, gate.says(gate.ANSWER)], lent, tool_budget=9)
+
+    assert (answer, provider.last_review_stage) == (None, "tool_failed")
+    assert provider.last_review_paths["tool_unavailable"] == wire.UNAVAILABLE_ANSWERS + 1
 
 
 def test_two_tools_keep_their_order_and_each_its_own_targets():
@@ -264,7 +583,7 @@ def test_tools_without_arguments_or_with_two_closed_arguments_are_served():
 
 @pytest.mark.parametrize("arguments", [{"column": 3}, {"column": 3, "other": 5}, {"column": True, "other": 4},
                                        {"column": "3", "other": 4}, {"column": 3, "other": 4, "more": 1}])
-def test_arguments_outside_the_closed_schema_are_refused_and_twice_close_the_review(arguments):
+def test_arguments_outside_the_closed_schema_are_refused_and_three_in_a_row_close_the_review(arguments):
     schema = {"type": "object", "additionalProperties": False, "required": ["column", "other"],
               "properties": {"column": {"type": "integer", "enum": [1, 3]}, "other": {"type": "integer", "enum": [4]}}}
     tool, ran = _tool("compare_columns", schema=schema)
@@ -272,8 +591,8 @@ def test_arguments_outside_the_closed_schema_are_refused_and_twice_close_the_rev
 
     assert (answer, ran, provider.official_review_receipt["tool_refused"]) == (gate.ANSWER, [], 1)
     assert seen[1]["messages"][-1]["content"].startswith("compare_columns 未执行：")
-    answer, provider, _ = _review([calls("compare_columns", arguments),
-                                   calls("compare_columns", arguments, "call_2"), gate.says(gate.ANSWER)], (tool,))
+    answer, provider, _ = _review([calls("compare_columns", arguments, f"call_{number}") for number in (1, 2, 3)]
+                                  + [gate.says(gate.ANSWER)], (tool,))
     assert (answer, ran, provider.last_review_stage) == (None, [], "tool_arguments_invalid")
 
 
@@ -384,9 +703,10 @@ def test_tool_definitions_count_against_both_limits_and_a_large_result_is_refuse
     answer, provider, _ = _review([gate.says(gate.ANSWER)], many, window=8192)
     assert (answer, provider.last_review_stage) == (None, "prompt_over_budget")
 
+    # Past the host's own count of the conversation: kept out whole, and the review answers.
     tool, _ = _tool(run=lambda arguments: ("合" * 13500, {}))
-    answer, provider, _ = _review([calls(GROUP, "G1"), gate.says(gate.ANSWER)], (tool,), window=8192)
-    assert (answer, provider.last_review_stage) == (None, "witness_over_budget")
+    answer, provider, seen = _review([calls(GROUP, "G1"), gate.says(gate.ANSWER)], (tool,), window=8192)
+    assert (answer, seen[1]["messages"][-1]["content"]) == (gate.ANSWER, WITHHELD)
 
 
 def test_the_model_side_count_includes_the_lent_definitions():
@@ -789,12 +1109,11 @@ def test_a_target_the_domain_refuses_is_answered_with_its_line_and_counts_as_a_r
                                      (tool,), tool_budget=1)
 
     assert answer == gate.ANSWER
-    assert seen[1]["messages"][-1]["content"] == (f"{GROUP} 未执行：target 须是结果里列出过的记录。"
-                                                  "请按工具说明改正后再调用一次；再不合规本次复核即结束。")
+    assert seen[1]["messages"][-1]["content"] == f"{GROUP} 未执行：target 须是结果里列出过的记录。{CORRECT}"
     receipt = provider.official_review_receipt
     assert receipt["tool_refused"] == 1 and receipt["tool_calls"][0]["target"] == {"target": "G1"}
-    answer, provider, _ = _review([calls(GROUP, "G1"), calls(GROUP, "G1", "call_2"), gate.says(gate.ANSWER)],
-                                  (tool,))
+    answer, provider, _ = _review([calls(GROUP, "G1", f"call_{number}") for number in (1, 2, 3)]
+                                  + [gate.says(gate.ANSWER)], (tool,))
     assert (answer, provider.last_review_stage) == (None, "tool_arguments_invalid")
 
 

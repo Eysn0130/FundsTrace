@@ -56,10 +56,10 @@ def test_a_date_only_payment_naming_a_receipts_order_takes_part_in_its_window(cl
     the 08:00:09 payment's serial. Neither summary proves a pair: four observations of 20.00 and four coverage rows (1+1+2+2)."""
     cid = make_case("SYN date-only order")
     register(client, cid, book("payer.csv", HEAD, [
-        line("2041-03-01 08:00:00", "P", ["101.00", "SYN-LEFT", "转账", ""], "1.00", C),
+        line("2041-03-01 08:00:00", "P", ["101.00", "SYN-LEFT1", "转账", ""], "1.00", C),
         line("08:00:09", "P", ["81.00", "SYN-P2", "转账", ""]),
         line(DAY, "P", ["61.00", "SYN-P1", "转账", "订单号 PAY-0001"]),
-        line("2041-03-03 08:00:00", "P", ["60.00", "SYN-RIGHT", "转账", ""], "1.00", C)]))
+        line("2041-03-03 08:00:00", "P", ["60.00", "SYN-RIGHT1", "转账", ""], "1.00", C)]))
     register(client, cid, book("payee.csv", HEAD, [
         line("2041-03-01 08:00:00", "R", ["100.00", "SYN-START", "转账", ""], "2.00"),
         line("08:00:10", "R", ["120.00", "SYN-B1", "转账", "订单号 PAY-0001"]),
@@ -71,23 +71,35 @@ def test_a_date_only_payment_naming_a_receipts_order_takes_part_in_its_window(cl
 
 
 @pytest.mark.parametrize("numbers,dots", [(short, 2), (tuple, 1)], ids=["short", "full"])
-@pytest.mark.parametrize("stamp,reversal", [("10:00:40", False), (DAY, False), ("10:00:40", True)])
-def test_a_judged_payment_against_two_receipts_on_its_two_relations_waits(client, make_case, stamp, reversal, numbers, dots):
+@pytest.mark.parametrize("stamp", ["10:00:40", DAY])
+def test_a_judged_payment_against_two_receipts_on_its_two_relations_waits(client, make_case, stamp, numbers, dots):
     """Items 3 and 4: one payment, judged one across the folder ledger and payer.csv, and two candidate
-    receipts on its two relations (one written with its date only, or marked a reversal): 3 records of
-    100.00 counted each, both relations with a dot. Full numbers are one account in every file: one
-    relation, one dot, the same three records."""
-    cid = make_case(f"SYN joint {stamp} {reversal} {dots}")
+    receipts on its two relations (one written with its date only): 3 records of 100.00 counted each, both
+    relations with a dot. Full numbers are one account in every file: one relation, one dot, the same
+    three records."""
+    cid = make_case(f"SYN joint {stamp} {dots}")
+    _two_receipts(client, cid, numbers, stamp, "转账")
+    track(client, cid)
+    _judge_rows(client, cid, {"ledger.csv#2", "payer.csv#2"})
+    assert state(client, cid) == (3, "300.00", dots)
+
+
+@pytest.mark.parametrize("numbers", [short, tuple], ids=["short", "full"])
+def test_a_receipt_a_reversal_of_another_file_takes_back_is_no_candidate(client, make_case, numbers):
+    """The second receipt is marked a reversal: it takes back the first, though that stands in another file, as
+    it does in one file. Neither is counted or drawn; the payment's two records are left, and no relation."""
+    cid = make_case("SYN joint reversal")
+    _two_receipts(client, cid, numbers, "10:00:40", "转账冲正")
+    assert state(client, cid) == (2, "200.00", 0)
+
+
+def _two_receipts(client, cid, numbers, stamp, kind):
     head = [*JHEAD, "交易类型"]
     accepted(client, cid, [numbers(book("ledger.csv", head, [line("10:00:00", "P", ["SYN-1-23", "转账"], "100.00"),
                                                              line("10:00:10", "R", ["SYN-R2", "转账"], "100.00")]))],
              scope_bank=None)
     register(client, cid, numbers(book("payer.csv", head, [line("10:00:00", "P", ["SYN123", "转账"], "100.00")])))
-    register(client, cid, numbers(book("payee.csv", head, [line(stamp, "R", ["SYN-R1", "转账冲正" if reversal else "转账"],
-                                                                "100.00")])))
-    track(client, cid)
-    _judge_rows(client, cid, {"ledger.csv#2", "payer.csv#2"})
-    assert state(client, cid) == (3, "300.00", dots)
+    register(client, cid, numbers(book("payee.csv", head, [line(stamp, "R", ["SYN-R1", kind], "100.00")])))
 
 
 @pytest.mark.parametrize("stamp,expected", [("08:00:49", (3, "60.00", 1)), (DAY, (3, "60.00", 1))])

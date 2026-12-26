@@ -3,7 +3,7 @@ import type { Case, CaseList, CaseStats, FlowPage, ImportPreview, ImportJob, Imp
 import type { ImportReferenceTrialRequest, ImportRowCompareRequest, ImportRowComparison, ImportSignedAmountReview } from '../../../contracts/api-v1';
 import type { FundsFlowFiltersV1, ImportModelTrialRequest, FundsReportDownloadV1, FundsReportQueryV1, FundsReportRecordsQueryV1, FundsReportAccountQueryV1 } from '../panel/host';
 import type { ColumnUseDecisions, ColumnUseAskRequest, ColumnUseAsked, ColumnApplyRequest, ColumnApplyResult, ColumnMappingReview, ImportColumnEvidence, ImportColumnEvidenceRequest, IntakeReceipt, ModelTrialStatus } from '../../../contracts/api-v1';
-import type { RereadRevertRequest, RereadStatus } from '../../../contracts/api-v1';
+import type { CommitStarted, RereadRevertRequest, RereadStatus, RowDirectionPage, RowDirectionsRequest } from '../../../contracts/api-v1';
 
 export class ApiError extends Error {
   constructor(public code: string, message: string, public status?: number, public failureKind?: string) { super(message); }
@@ -149,6 +149,10 @@ export const api = {
     request<ImportReviewPage>(`${casePath(id)}/imports/${encodeURIComponent(sourceId)}/review?${new URLSearchParams({member_path:memberPath,view:query.view,page:String(query.page),page_size:'50',...(query.issueIndex !== undefined ? {issue_index:String(query.issueIndex)} : {})})}`, {signal}),
   compareImportRows: (id: string, sourceId: string, body: ImportRowCompareRequest, signal?: AbortSignal) =>
     request<ImportRowComparison>(`${casePath(id)}/imports/${encodeURIComponent(sourceId)}/review/compare`, { ...json(body), signal }),
+  rowDirections: (id: string, page: number, signal?: AbortSignal) =>
+    request<RowDirectionPage>(`${casePath(id)}/row-directions?page=${page}`, { signal }),
+  answerRowDirections: (id: string, sourceId: string, body: RowDirectionsRequest, signal?: AbortSignal) =>
+    request<CommitStarted>(`${casePath(id)}/imports/${encodeURIComponent(sourceId)}/row-directions`, { ...json(body), signal }),
   importSignedAmounts: (id: string, sourceId: string, memberPath: string, signal?: AbortSignal) =>
     request<ImportSignedAmountReview | null>(`${casePath(id)}/imports/${encodeURIComponent(sourceId)}/review/signed-amounts?${new URLSearchParams({member_path:memberPath})}`, {signal}),
   importFundsReport: (id: string, sourceId: string, query: FundsReportQueryV1, signal?: AbortSignal) =>
@@ -201,5 +205,5 @@ export const api = {
     request<ImportPreview>(`${casePath(id)}/reread/sources/${encodeURIComponent(sourceId)}/preview`, { method: 'POST', signal }),
 };
 
-type OptionalUseCase = 'caseCounts' | 'storeSelectionFile' | 'previewSelection' | 'forgetSelectionFiles' | 'selections' | 'recordSelection' | 'bindSelection' | 'removeSelection' | 'previewDirectory' | 'reread' | 'revertReread' | 'applyReread' | 'reviewRereadSource' | 'importSourceMetadata' | 'withdrawImportSource' | 'withdrawalStatus' | 'importRecords' | 'importReview' | 'compareImportRows' | 'importSignedAmounts' | 'importFundsReport' | 'verifyImportSource' | 'importReportRecords' | 'importReportAccounts' | 'downloadFundsReport' | 'importModelTrial' | 'importReferenceTrial' | 'importColumnEvidence' | 'columnDecisions' | 'askColumn' | 'previewLateColumns' | 'intakeStatus' | 'importIntake' | 'importIntakePage' | 'downloadIntakeMember';
+type OptionalUseCase = 'caseCounts' | 'storeSelectionFile' | 'previewSelection' | 'forgetSelectionFiles' | 'selections' | 'recordSelection' | 'bindSelection' | 'removeSelection' | 'previewDirectory' | 'reread' | 'revertReread' | 'applyReread' | 'reviewRereadSource' | 'importSourceMetadata' | 'withdrawImportSource' | 'withdrawalStatus' | 'importRecords' | 'importReview' | 'compareImportRows' | 'rowDirections' | 'answerRowDirections' | 'importSignedAmounts' | 'importFundsReport' | 'verifyImportSource' | 'importReportRecords' | 'importReportAccounts' | 'downloadFundsReport' | 'importModelTrial' | 'importReferenceTrial' | 'importColumnEvidence' | 'columnDecisions' | 'askColumn' | 'previewLateColumns' | 'intakeStatus' | 'importIntake' | 'importIntakePage' | 'downloadIntakeMember';
 export type FundsApi = Omit<typeof api, OptionalUseCase> & Partial<Pick<typeof api, OptionalUseCase>>;

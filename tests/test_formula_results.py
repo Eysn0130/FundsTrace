@@ -166,12 +166,12 @@ def test_each_committed_source_records_its_cell_reading_through_a_package(client
     # low 1).
     from app.services import import_posting_overlap
     expected = {"cell_reading": f"cell-reading-v{table_import.CELL_READING_VERSION}",
-                "table_structure": table_structure_reading.POLICY, "amount_sign": "amount-sign-reading-v12",
+                "table_structure": table_structure_reading.POLICY, "amount_sign": "amount-sign-reading-v23",
                 "xlsx_long_numbers": "xlsx-long-number-reading-v1",
                 # The 交易余额 column was read by the balance reading (T3).
                 "balance_reading": "balance-reading-v1",
                 # Every table source read by the unit-statement reading (R1) records it.
-                "unit_statement": "unit-statement-reading-v3",
+                "unit_statement": "unit-statement-reading-v4",
                 "posting_identity": import_posting_overlap.POSTING_IDENTITY_READING}
     assert job["stage"] == "done" and job["result"]["readings"] == expected, job
     records = f"/api/v1/cases/{cid}/imports/{view['import_id']}/records"
@@ -549,6 +549,11 @@ def test_a_row_read_differently_after_an_upgrade_is_held_not_booked_twice(client
     flows = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
     assert len(flows) == 1 and flows[0]["amount"] in ("12.30", "10.25")
     records = client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}/records").json()["items"]
+    if variant == "feedback28":
+        # Ruling of 2026-12-24: one physical row that moves the same money of the same own account is the posting it
+        # was registered as, whatever its summary was read as. The other two tables name no own account.
+        assert (job["result"]["ok"], job["result"]["rows_dup"]) == (0, 1)
+        return
     held = [record for record in records if record["reason_code"] == "conflicting_field"]
     assert [(record["disposition"], record["details"]["validation_issues"]) for record in held] == [("unresolved", "conflicting_field")]
     assert job["result"]["ok"] == 0

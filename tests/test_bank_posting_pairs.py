@@ -20,10 +20,10 @@ from test_source_ledger import add_source
 def entries():
     result = []
     for own, other, reference, direction, stamp, amount, balance in [
-        ("SYN-A", "SYN-PREV-X", "SYN-PREV-A", "出", "09:00:00", "1.00", "1000.00"),
-        ("SYN-A", "SYN-B", "SYN-PAIR", "出", "09:00:01", "37.41", "962.59"),
-        ("SYN-B", "SYN-PREV-Y", "SYN-PREV-B", "进", "09:00:00", "1.00", "2000.00"),
-        ("SYN-B", "SYN-A", "SYN-PAIR", "进", "09:00:01", "37.41", "2037.41"),
+        ("SYN-A", "SYN-PREV-X", "SYN-PREV-A1", "出", "09:00:00", "1.00", "1000.00"),
+        ("SYN-A", "SYN-B", "SYN-PAIR1", "出", "09:00:01", "37.41", "962.59"),
+        ("SYN-B", "SYN-PREV-Y", "SYN-PREV-B1", "进", "09:00:00", "1.00", "2000.00"),
+        ("SYN-B", "SYN-A", "SYN-PAIR1", "进", "09:00:01", "37.41", "2037.41"),
     ]:
         row = dict.fromkeys(HEADERS, "")
         row.update({"交易账号": own, "交易卡号": own, "交易方户名": "SYN owner",
@@ -140,7 +140,7 @@ def test_paired_postings_count_once_and_retain_both_balances_status_and_proof(cl
     assert stats.status_code == 200, stats.text
     assert (stats.json()["flows"], stats.json()["amount_total"]) == (3, "39.41")
     assert graph["funds"]["status"] == "exact" and graph["funds"]["observation_count"] == 2
-    canonical = client.get(f"/api/v1/cases/{cid}/flows", params={"kw": "SYN-PAIR"}).json()
+    canonical = client.get(f"/api/v1/cases/{cid}/flows", params={"kw": "SYN-PAIR1"}).json()
     assert canonical["total"] == 1 and canonical["items"][0]["observation_count"] == 2
     assert canonical["items"][0]["balance"] is None
     sources = client.get(f"/api/v1/cases/{cid}/flows/{canonical['items'][0]['id']}/sources").json()
@@ -150,7 +150,7 @@ def test_paired_postings_count_once_and_retain_both_balances_status_and_proof(cl
     proof, = database.q_raw("select evidence_json from resolved_events where case_id=?", [cid])
     proof = json.loads(proof["evidence_json"])
     assert proof["policy"] == "bank-feedback31-paired-postings-v1"
-    assert proof["source_primary_reference"] == "SYN-PAIR"
+    assert proof["source_primary_reference"] == "SYN-PAIR1"
     assert proof["source_counterparty_bank"] == "SYN Bank"
     assert len(proof["member_sha256"]) == 64
     assert not {"issuer", "channel", "business_scope", "reference"} & proof.keys()
@@ -175,40 +175,45 @@ def test_paired_postings_count_once_and_retain_both_balances_status_and_proof(cl
     assert (restored_graph["transaction_count"], restored_graph["edges"][0]["total"]) == (1, "37.41")
 
 
-def _unproved_pair(graph, observed):
-    # A local serial can occur on two different payments. With no posting
-    # contract and no closed window both original rows still count.
+def _unproved_pair(graph, observed, folded):
+    # No posting contract proves an event. One number of one second on rows that name each other still folds them
+    # (v44); without it both original rows count.
     assert len(observed) == 2 and all(row["amount"] == "37.41" for row in observed)
     ids = {row["id"] for row in observed}
     edge, = graph["edges"]
-    pending, = graph["mirror_pending"]
-    assert set(map(str, edge["ids"])) == set(pending["member_ids"]) == ids
-    assert (graph["transaction_count"], edge["cnt"], edge["total"]) == (2, 2, "74.82")
+    assert set(map(str, edge["ids"])) == ids
+    assert [set(group["member_ids"]) for group in graph["mirror_pending"]] == ([] if folded else [ids])
+    count, total = (1, "37.41") if folded else (2, "74.82")
+    assert (graph["transaction_count"], edge["cnt"], edge["total"]) == (count, count, total)
     funds = graph["funds"]
     assert funds["confirmed_event_count"] == 0 and funds["observation_count"] == 2
-    assert funds.get("folded_observation_count", 0) == 0
-    assert funds["count"] == {"lower": 0, "upper": 2}
-    assert funds["totals"] == [{"currency": "CNY", "amount": None, "lower": "0.00", "upper": "74.82"}]
+    assert funds.get("folded_observation_count", 0) == int(folded)
+    assert funds["count"] == {"lower": 0, "upper": count}
+    assert funds["totals"] == [{"currency": "CNY", "amount": None, "lower": "0.00", "upper": total}]
     return edge
 
 
-@pytest.mark.parametrize("changes,pending", [
-    ([(3, {"交易余额": ""})], True), ([(3, {"交易余额": "2037.42"})], True),
-    ([(2, {"交易余额": ""})], True), ([(2, {"交易金额": ""})], True), ([(2, {"交易是否成功": "失败"})], True),
-    ([(3, {"交易时间": "2038-02-04 09:00:02"})], False),
-    ([(2, {"交易时间": "2038-02-04 09:00:01"})], True),
-    ([(3, {"交易时间": "2038-02-04T09:00:01+08:00"})], True),
-    ([(3, {"对手开户银行": "SYN Other Institution"})], False), ([(3, {"对手开户银行": ""})], False),
-    ([(1, {"对手开户银行": "不详"}), (3, {"对手开户银行": "不详"})], False),
-    ([(1, {"对手开户银行": "未知"}), (3, {"对手开户银行": "未知"})], False),
+@pytest.mark.parametrize("changes,pending,folded", [
+    ([(3, {"交易余额": ""})], True, True), ([(3, {"交易余额": "2037.42"})], True, True),
+    ([(2, {"交易余额": ""})], True, True),
+    # The payee's row left out for want of an amount may be the one its book lacks, and the payer's two rows prove
+    # nothing: one transfer in truth, but not proved.
+    ([(2, {"交易金额": ""})], True, False),
+    ([(2, {"交易是否成功": "失败"})], True, True),
+    ([(3, {"交易时间": "2038-02-04 09:00:02"})], False, False),
+    ([(2, {"交易时间": "2038-02-04 09:00:01"})], True, True),
+    ([(3, {"交易时间": "2038-02-04T09:00:01+08:00"})], True, False),
+    ([(3, {"对手开户银行": "SYN Other Institution"})], False, True), ([(3, {"对手开户银行": ""})], False, True),
+    ([(1, {"对手开户银行": "不详"}), (3, {"对手开户银行": "不详"})], False, True),
+    ([(1, {"对手开户银行": "未知"}), (3, {"对手开户银行": "未知"})], False, True),
     # Different/missing primary IDs do not prove a merge; v2 also withholds
     # certainty when a different owner may be the opposite source observation.
-    ([(3, {"交易流水号": "SYN independent transaction"})], True), ([(3, {"交易流水号": "-"})], True),
-    ([(3, {"日志号": "SYN independent log"})], False), ([(3, {"凭证号": "SYN independent voucher"})], False),
-    ([(3, {"凭证号": "SYN-" + "V" * 129})], False),
-    ([(3, {"交易卡号": "SYN different subledger card"})], True),
+    ([(3, {"交易流水号": "SYN independent transaction1"})], True, False), ([(3, {"交易流水号": "-"})], True, False),
+    ([(3, {"日志号": "SYN independent log1"})], False, True), ([(3, {"凭证号": "SYN independent voucher1"})], False, True),
+    ([(3, {"凭证号": "SYN-" + "V" * 129})], False, True),
+    ([(3, {"交易卡号": "SYN different subledger card"})], True, True),
 ])
-def test_missing_or_conflicting_pair_evidence_keeps_two_observations(client, make_case, changes, pending):
+def test_missing_or_conflicting_pair_evidence_proves_no_event(client, make_case, changes, pending, folded):
     rows = entries()
     for index, change in changes:
         rows[index].update(change)
@@ -216,12 +221,13 @@ def test_missing_or_conflicting_pair_evidence_keeps_two_observations(client, mak
     raw = encoded(rows)
     view, _ = add_source(client, cid, raw)
     observed = targets(client, cid)
-    edge = _unproved_pair(tracked_graph(client, cid, observed), observed)
+    edge = _unproved_pair(tracked_graph(client, cid, observed), observed, folded)
     # Bank posting candidates have a separate disclosure from the mirror
     # question. Neither creates an event or a time-basis decision.
     # An absent primary leaves only the other posting registered as a
     # single-book candidate. Both observations still participate in review.
     candidates = sum(row["交易流水号"] != "-" for row in (rows[1], rows[3])) if pending else 0
+    candidates = min(candidates, edge["cnt"])  # A folded pair is disclosed once.
     assert edge.get("pending_observation_count", 0) == candidates
     assert edge.get("pending_pair_observation_count", 0) == candidates
     assert not edge.get("time_basis_pending")
@@ -252,7 +258,7 @@ def test_legitimate_same_amount_debits_and_reused_reference_are_not_paired(clien
     rows[3].update({"交易账号": "SYN-A", "交易卡号": "SYN-A", "交易对手账卡号": "SYN-B",
                     "收付标志": "出", "交易时间": "2038-02-04 09:00:02", "交易金额": amount, "交易余额": second_balance})
     if not same_reference:
-        rows[3]["交易流水号"] = "SYN independent transaction"
+        rows[3]["交易流水号"] = "SYN independent transaction1"
     cid = make_case("SYN two legitimate same-amount debits")
     add_source(client, cid, encoded(rows))
     graph = tracked_graph(client, cid, targets(client, cid))
@@ -274,7 +280,7 @@ def test_balance_ambiguity_keeps_observations_and_ranges_without_certain_money(c
               or row["balance"] == ("962.59" if selection == "debit" else "2037.41")]
     if selection == "with-known-event":
         known = [transaction(own, **{"付款账号": "SYN-C", "收款账号": "SYN-D", "交易金额": "11.13",
-                    "跨账簿事件参考号": "SYN-KNOWN-EVENT", "交易流水号": "SYN-KNOWN-" + own})
+                    "跨账簿事件参考号": "SYN-KNOWN-EVENT1", "交易流水号": "SYN-KNOWN-" + own})
                  for own in ("SYN-C", "SYN-D")]
         accepted(client, cid, [("known.csv", csv_rows(known))], scope_bank=None)
         extra = client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations", "kw": "SYN-KNOWN-"}).json()["items"]
@@ -283,20 +289,20 @@ def test_balance_ambiguity_keeps_observations_and_ranges_without_certain_money(c
     graph = tracked_graph(client, cid, chosen)
     ambiguous = next(edge for edge in graph["edges"] if edge.get("pending_pair_observation_count"))
     expected_observations = 1 if selection in {"debit", "credit"} else 2
-    # A cent missing on the payer ledger defeats both the bank posting
-    # proof and the mirror fold. Count only the original rows selected.
-    expected_amount = "37.41" if expected_observations == 1 else "74.82"
-    assert graph["transaction_count"] == len(chosen)
-    assert (ambiguous["cnt"], ambiguous["total"]) == (expected_observations, expected_amount)
+    # A cent missing on the payer ledger defeats the bank posting proof: no event. The one number of one second
+    # still folds the two rows (v44); a balance that is off by a cent says nothing of a second transfer.
+    folded = expected_observations - 1
+    expected_amount = "37.41"
+    assert graph["transaction_count"] == len(chosen) - folded
+    assert (ambiguous["cnt"], ambiguous["total"]) == (1, expected_amount)
     assert ambiguous["funds"]["confirmed_event_count"] == 0
-    assert ambiguous["funds"].get("folded_observation_count", 0) == 0
+    assert ambiguous["funds"].get("folded_observation_count", 0) == folded
     stats = client.get(f"/api/v1/cases/{cid}/stats")
     assert stats.status_code == 200, stats.text
-    assert stats.json()["flows"] == (5 if selection == "with-known-event" else 4)
-    assert stats.json()["amount_total"] == ("87.95" if selection == "with-known-event" else "76.82")
+    assert stats.json()["flows"] == (4 if selection == "with-known-event" else 3)
+    assert stats.json()["amount_total"] == ("50.54" if selection == "with-known-event" else "39.41")
     assert ambiguous["amount_totals"] == [{"currency": "CNY", "amount": expected_amount}]
-    assert ambiguous["pending_observation_count"] == expected_observations
-    assert ambiguous["pending_pair_observation_count"] == expected_observations
+    assert ambiguous["pending_observation_count"] == ambiguous["pending_pair_observation_count"] == 1
     assert ambiguous["funds"]["observation_count"] == expected_observations and ambiguous["funds_pending"] is True
     assert not ambiguous.get("time_basis_pending")
     assert ambiguous["funds"]["totals"] == [{"currency": "CNY", "amount": None, "lower": "0.00", "upper": expected_amount}]
@@ -318,8 +324,8 @@ def test_balance_ambiguity_keeps_observations_and_ranges_without_certain_money(c
     main = list(book["追踪流水"].values)
     projected = [dict(zip(main[0], row)) for row in main[1:]]
     pending = [row for row in projected if row["资金关联说明"]]
-    # No unproved fold in the export either.
-    assert len(pending) == expected_observations and all(row["交易金额"] == "37.41" for row in pending)
+    # The export counts the folded pair once and lists both original rows.
+    assert len(pending) == 1 and all(row["交易金额"] == "37.41" for row in pending)
     original = list(book["原始账簿观察"].values)
     original = [dict(zip(original[0], row)) for row in original[1:]]
     assert sum(row["观察金额"] == "37.41" for row in original) == expected_observations
@@ -330,15 +336,20 @@ def test_balance_ambiguity_keeps_observations_and_ranges_without_certain_money(c
         restored = client.post("/api/cases/import", files={"file": ("pending.fundcase", package.content)})
         assert restored.status_code == 200, restored.text
         reopened = client.get("/api/graph", params={"case_id": restored.json()["case_id"]}).json()
-        assert reopened["transaction_count"] == 2 and reopened["edges"][0]["total"] == "74.82"
+        assert reopened["transaction_count"] == 1 and reopened["edges"][0]["total"] == "37.41"
         assert reopened["funds"] == graph["funds"]
-        assert len(reopened["mirror_pending"]) == 1
+        assert not reopened["mirror_pending"]
     if expected_observations == 2:
-        # The same observations can still count once on an explicit decision.
+        # The user may tell the folded pair apart, and take that back.
         # The bank evidence and the unrelated event keep their original status.
         from test_mirror_pending_groups import decide
-        group, = graph["mirror_pending"]
-        assert set(group["member_ids"]) == {row["id"] for row in observed}
+        from test_mirror_recheck_fixes import modal_groups
+        group, = modal_groups(client, cid, observed[0]["id"])
+        assert set(group["member_ids"]) == {row["id"] for row in observed} and group["facts"]["rule"] == "serial"
+        assert not graph["mirror_pending"] and decide(client, cid, group, "separate").status_code == 200
+        apart = client.get("/api/graph", params={"case_id": cid}).json()
+        assert apart["transaction_count"] == len(chosen)
+        group, = modal_groups(client, cid, observed[0]["id"])
         answer = decide(client, cid, group, "same")
         assert answer.status_code == 200, answer.text
         judged = client.get("/api/graph", params={"case_id": cid}).json()
@@ -369,7 +380,7 @@ def test_currencies_and_members_do_not_create_cross_source_pair_authority(client
         z.writestr("b.csv", encoded(entries()[2:]))
     add_source(client, cid, out.getvalue(), "separate.zip")
     observed = targets(client, cid)
-    _unproved_pair(tracked_graph(client, cid, observed), observed)
+    _unproved_pair(tracked_graph(client, cid, observed), observed, True)
 
 
 def test_generic_primary_field_and_nonreciprocal_parties_do_not_gain_bank_pair_authority(client, make_case):
@@ -380,7 +391,7 @@ def test_generic_primary_field_and_nonreciprocal_parties_do_not_gain_bank_pair_a
     cid = make_case("SYN unregistered source family")
     add_source(client, cid, encoded(rows, headers=generic))
     observed = targets(client, cid)
-    _unproved_pair(tracked_graph(client, cid, observed), observed)
+    _unproved_pair(tracked_graph(client, cid, observed), observed, True)
     rows = entries()
     rows[3]["交易对手账卡号"] = "SYN-C"
     cid = make_case("SYN nonreciprocal accounts")
@@ -430,7 +441,7 @@ def test_flow_sources_uses_equality_join_and_keeps_proof_confirmed_only(client, 
         assert (item["observation_flow_id"], item["observation_balance"]) == (flow_id, balance)
         proof = json.loads(item["record_details"]["current_bank_posting_pair_proof"])
         assert proof["policy"] == "bank-feedback31-paired-postings-v1"
-        assert proof["source_primary_reference"] == "SYN-PAIR"
+        assert proof["source_primary_reference"] == "SYN-PAIR1"
 
     # Retain the event IDs and proof so the join must check membership status.
     database.x("""update event_members set status='unknown',reason='bank_pair_reference_reused',
@@ -508,7 +519,7 @@ def test_old_ready_parser_replays_old_interpretation_until_explicit_new_import(c
     rows = targets(client, cid)
     # The frozen old parser never registered bank proof. Only an explicit
     # new import supplies the missing contract for this same member.
-    _unproved_pair(tracked_graph(client, cid, rows), rows)
+    _unproved_pair(tracked_graph(client, cid, rows), rows, True)
     add_source(client, cid, raw)
     current = client.get("/api/graph", params={"case_id": cid}).json()
     assert (current["transaction_count"], current["edges"][0]["total"]) == (1, "37.41")
@@ -536,7 +547,7 @@ def test_repeated_support_cannot_hide_a_retained_independent_reference(client, m
     cid = make_case("SYN independent reference on repeated support")
     view, _ = add_source(client, cid, encoded(rows))
     observed = targets(client, cid)
-    _unproved_pair(tracked_graph(client, cid, observed), observed)
+    _unproved_pair(tracked_graph(client, cid, observed), observed, True)
     records = client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}/records").json()["items"]
     assert len(records) == 5 and records[4]["flow_id"] == records[1]["flow_id"]
     assert json.loads(records[4]["details"]["bank_posting_pair_evidence"])["independent_references"]
@@ -604,8 +615,8 @@ def test_earlier_bank_draft_reopens_with_rebuilt_pending_fields_and_unchanged_so
         database.con()
     graph = client.get("/api/graph", params={"case_id": cid}).json()
     # Rebuild both kinds of pending information, retaining the original amounts.
-    edge = _unproved_pair(graph, observed)
-    assert edge["pending_observation_count"] == edge["pending_pair_observation_count"] == 2
+    edge = _unproved_pair(graph, observed, True)
+    assert edge["pending_observation_count"] == edge["pending_pair_observation_count"] == 1
     assert graph["case_event_summary"]["policy"] == event_resolution.BANK_SUMMARY_POLICY
     assert database.q_raw("select * from import_records where case_id=? order by record_no", [cid]) == before
     assert client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}").json() == receipt
@@ -642,7 +653,7 @@ def test_member_primary_reuse_is_not_split_by_counterparty_bank_and_old_confirma
     from app import event_resolution
     cid = make_case("SYN same-member primary namespace")
     rows = entries()
-    rows[0].update({"交易流水号": "SYN-PAIR", "交易金额": "23.54", "对手开户银行": "SYN Context Bank"})
+    rows[0].update({"交易流水号": "SYN-PAIR1", "交易金额": "23.54", "对手开户银行": "SYN Context Bank"})
     view, _ = add_source(client, cid, encoded(rows))
     observed = targets(client, cid)
     paired = [row for row in observed if row["amount"] == "37.41"]
@@ -672,6 +683,30 @@ def test_member_primary_reuse_is_not_split_by_counterparty_bank_and_old_confirma
     assert reopened["case_event_summary"]["policy"] == event_resolution.BANK_SUMMARY_POLICY
     assert database.q_raw("select * from import_records where case_id=? order by record_no", [cid]) == records
     assert client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}").json() == receipt
+
+
+def test_an_event_confirmed_on_a_word_is_withdrawn_when_the_case_opens(client, database, make_case, monkeypatch):
+    """Before v7 two opposite rows with 网银转账 in the number cell were one confirmed event."""
+    from app import event_resolution
+    from app.services import import_posting_overlap
+    word, real = "网银转账", import_posting_overlap.is_placeholder
+    cid = make_case("SYN bank event on a word")
+    with monkeypatch.context() as before:
+        before.setattr(import_posting_overlap, "is_placeholder", lambda text: text != word and real(text))
+        add_source(client, cid, encoded([{**row, "交易流水号": row["交易流水号"].replace("SYN-PAIR1", word)} for row in entries()]))
+    summary = event_resolution.summary(cid)
+    assert summary["confirmed_events"] == 1
+    summary["policy"] = "scoped-source-postings-v6"
+    database.x("update event_state set summary_json=? where case_id=?", [json.dumps(summary), cid])
+    event_resolution.ensure_bank_projection()
+    assert event_resolution.summary(cid)["confirmed_events"] == 0
+
+
+@pytest.mark.parametrize("word", ["网银转账", "TRANSFER", "000000"])
+def test_a_word_is_no_matching_reference(word):
+    from app.services import trial_pair_comparison
+    assert not trial_pair_comparison._matching_reference(word, word)
+    assert trial_pair_comparison._matching_reference("SYN-1", "SYN-1")
 
 
 def test_bank_projection_startup_commits_case_by_case(client, database, make_case, monkeypatch):
@@ -712,7 +747,7 @@ def test_reused_primary_number_needs_both_independent_balance_changes_at_one_ins
         client, make_case, change):
     cid = make_case("SYN reused primary requires both movements")
     rows = entries()
-    rows[0].update({"交易流水号": "SYN-PAIR", "交易金额": "23.54", "对手开户银行": "SYN Context Bank"})
+    rows[0].update({"交易流水号": "SYN-PAIR1", "交易金额": "23.54", "对手开户银行": "SYN Context Bank"})
     if change == "different-second":
         rows[3]["交易时间"] = "2038-02-04 09:00:02"
     elif change == "debit-balance":
@@ -733,12 +768,12 @@ def test_reused_primary_number_needs_both_independent_balance_changes_at_one_ins
 
 def _reused_book():
     rows = entries()
-    rows[0].update({"交易流水号": "SYN-PAIR", "交易金额": "23.54", "对手开户银行": "SYN Context Bank"})
+    rows[0].update({"交易流水号": "SYN-PAIR1", "交易金额": "23.54", "对手开户银行": "SYN Context Bank"})
     return rows
 
 
 def _check_reused_pair(client, cid, *, folded):
-    observed = [row for row in targets(client, cid) if row["amount"] == "37.41" and row["trade_no"] == "SYN-PAIR"]
+    observed = [row for row in targets(client, cid) if row["amount"] == "37.41" and row["trade_no"] == "SYN-PAIR1"]
     assert len(observed) == 2
     graph = tracked_graph(client, cid, observed)
     edge = next(e for e in graph["edges"] if set(map(str, e["ids"])) == {r["id"] for r in observed})
@@ -794,7 +829,7 @@ def test_native_balance_witness_counts_other_cards_and_files(client, make_case, 
     cid = make_case("SYN independent account movements")
     rows = _reused_book()
     extra = {**rows[0], "交易账号": account, "交易卡号": account, "交易对手账卡号": "SYN-C",
-             "交易时间": "2038-02-04 " + stamp if stamp else "", "交易流水号": "SYN-OTHER-OP",
+             "交易时间": "2038-02-04 " + stamp if stamp else "", "交易流水号": "SYN-OTHER-OP1",
              "交易金额": "5.00", "交易余额": "995.00" if account == "SYN-A" else "2005.00",
              "收付标志": "出" if account == "SYN-A" else "进"}
     if variant in {"unknown", "equal"}:

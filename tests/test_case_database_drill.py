@@ -18,7 +18,7 @@ def books(client, make_case):
     def row(own, trade, clock, currency="CNY", *, reverse=False):
         return transaction("SYN-" + own, **SCOPE, **{
             "交易流水号": "SYN-" + trade, "交易时间": "2026-01-01 " + clock,
-            "交易金额": "100.01", "交易币种": currency, "跨账簿事件参考号": "REF-" + trade,
+            "交易金额": "100.01", "交易币种": currency, "跨账簿事件参考号": "REF-1" + trade,
             "付款账号": "SYN-B" if reverse else "SYN-A", "收款账号": "SYN-A" if reverse else "SYN-B"})
 
     cid = make_case("Synthetic query")
@@ -122,13 +122,15 @@ def test_group(books, client):
         original = json.loads(_ask(tools, "drill", handle=handle))
         assert (original["flow_no"], original["source_id"], original["record_no"]) == (flow, sid, record)
         assert (original["成员"], original["表头行"], original["物理行"]) == (member, 1, int(physical))
-        places.add((member, int(physical)))
+        places.add((sid, int(physical)))
         assert fields["trade_no"] == ("SYN-P1" if physical == "2" else "SYN-P2")
         assert [9, "交易金额", "100.01"] in original["列号、原表头、原值"]
         assert [11, "交易币种", "CNY"] in original["列号、原表头、原值"]
         assert "账号" not in str(original) and "SYN-A" not in str(original)
     assert len(observed) == 2
-    assert places == {(name, row) for name in ("payer.csv", "copy.csv") for row in (2, 3)}
+    # Both files were reached, each at both rows. A file's name is text a background review is not shown
+    # (the member read as the marker above), so the files are told apart by their source numbers.
+    assert len(places) == 4 and len({source for source, _ in places}) == 2 and {row for _, row in places} == {2, 3}
     # Original precision and a reverse transfer on the same ledger, not a third mirror candidate.
     incoming = _ask(tools, "query", sql="""select trade_no,payer_account,payee_account,time_precision
         from ledger_rows join source_records using(flow_no) where trade_no='SYN-R1'""")
@@ -256,7 +258,7 @@ def test_confirmed_transfer_both_ledgers_and_a_selection_of_one(client, make_cas
 
     # A payment beside them is totalled, and they are counted as they are written: the canvas draws and sums them so.
     accepted(client, cid, [("apart.csv", csv_rows([transaction("SYN-A", 交易流水号="SYN-APART", 交易金额="7.00",
-                                                               跨账簿事件参考号="REF-APART", 交易时间="2026-02-02 08:00:00")]))],
+                                                               跨账簿事件参考号="REF-APART1", 交易时间="2026-02-02 08:00:00")]))],
              scope_bank=None)
     partly = _canvas({"case_id": cid, "analysis_revision": analysis_snapshot.revision(cid)}, generation=3)
     text = _ask(partly, "summary", payer="本方")
@@ -277,7 +279,11 @@ def test_original_changed_after_location_is_not_replaced_by_a_different_support(
     tools = _tools(scope)
     _ask(tools, "schema")
     detail = _ask(tools, "drill", handle=_group(tools))
-    handle = next(line.split()[0] for line in _lines(detail) if "copy.csv" in line)
+    # The file's name is not shown to a background review: the copy is found by its source number.
+    columns = detail.splitlines()[0].split(" | ")
+    handle = next(fields["handle"] for fields in (dict(zip(columns, line.split(" | "), strict=True))
+                                                  for line in _lines(detail))
+                  if fields["source_id"] == str(copy["source_id"]))
     source = json.loads(_ask(tools, "drill", handle=handle))["source_id"]
     assert source == copy["source_id"]
     # Only a temporary synthetic upload. Keep its size and database revision unchanged.
@@ -286,8 +292,12 @@ def test_original_changed_after_location_is_not_replaced_by_a_different_support(
     path.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
     with pytest.raises(investigate.ReviewToolFailure, match="source_unavailable"):
         tools[review.DRILL_TOOL].run({"handle": handle})
-    with pytest.raises(investigate.ReviewToolFailure, match="stale"):
-        tools[review.SCHEMA_TOOL].run({})
+    # After an original changed, nothing more is read under this question: not another support of the
+    # record, and not the case tables either.
+    for name, arguments in ((review.DRILL_TOOL, {"handle": handle}), (review.SCHEMA_TOOL, {}),
+                            (review.QUERY_TOOL, {"sql": "select count(*) from ledger_rows"})):
+        with pytest.raises(investigate.ReviewToolFailure, match="stale"):
+            tools[name].run(arguments)
 
 
 def test_decimal_carry_is_exact_and_same_amount_in_another_case_is_absent(client, make_case):
@@ -314,7 +324,9 @@ def test_unposted_workbook_rival_stays_searchable_and_confirmed_supports_keep_ph
 
     cid = make_case("Synthetic mixed carriers")
     rows = base_rows()
-    rows[0]["交易网点名称"] = "合成不同网点"
+    # Another branch beside one number, time, amount and balance is that payment again (ruling of 2026-12-24): what stays
+    # unposted is a row whose amount cannot be read.
+    rows[0]["交易金额"] = "金额不清"
     _, workbook = pair(client, cid, True, rows)
     assert workbook["rows"][2]["disposition"] == "unresolved"
     tools = _case_tools(client, cid)
@@ -530,8 +542,11 @@ def test_largest_counterparty_first(client, make_case):
     accepted(client, cid, [("a.csv", csv_rows(rows))], scope_bank=None)
     tools = _case_tools(client, cid)
     text = _ask(tools, "summary", sql="select flow_no from ledger_rows where way='出'", by="currency,way,peer_account,peer_name")
+    # A background review reads the accounts and the sums; a name is text it is not shown unless the question
+    # is about the name (`case_database_review._seen`).
+    hidden = "〔有文字，未展示〕"
     assert [line.split(" | ")[3:5] + [line.split(" | ")[8]] for line in _lines(text)] == [
-        ["SYN-2", "SYN-2名", "70.10"], ["SYN-3", "SYN-3名", "20.00"], ["SYN-1", "SYN-1名", "11.00"]]
+        ["SYN-2", hidden, "70.10"], ["SYN-3", hidden, "20.00"], ["SYN-1", hidden, "11.00"]]
     canvas = _canvas({"case_id": cid, "analysis_revision": analysis_snapshot.revision(cid)})
     assert "最多的：SYN-2名，CNY 70.10" in _ask(canvas, "summary", payer="本方", by="对方")
     case_database.release(cid)
@@ -582,8 +597,10 @@ def test_a_canvas_question_needs_no_schema_and_leaves_counts_only_in_the_log(boo
     text = _ask(_canvas(books[0]), "summary", party="SYN-B")
     assert "| CNY |" in text and "| USD |" in text
     lent = _tools(books[0])
+    # A background review's task lists the tables (`review.BRIEF`): its first summary is answered too, with no
+    # schema call before it.
     first = lent["case_db_summary"].run({"sql": "select flow_no from ledger_rows", "by": "currency"})
-    assert "case_db_schema" in first[0] and first[1]["numbers"] == {"refused": 1}
+    assert "| CNY |" in first[0] and "| USD |" in first[0] and not first[1]["numbers"].get("refused")
     log = database.DATA_DIR / "logs" / "case-query.jsonl"
     assert not log.exists() or all(value not in log.read_text(encoding="utf-8") for value in ("select ", "100.01", "SYN-", ".csv"))
 

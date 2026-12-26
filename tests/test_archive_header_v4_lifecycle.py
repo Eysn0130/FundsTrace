@@ -279,12 +279,14 @@ def test_v4_cross_container_history_checks_self_identity_in_addition_to_money_fa
     before, frozen = case_flows(database, cid), source_snapshot(database, cid, standalone["import_id"])
     content = archive_bytes([("bank/self.csv", payload)], nested=True)
     current = preview(client, cid, content, "current.zip")
+    # One physical row adds no second 1.23. Another own account, or another holder on an own account that is no complete
+    # number (`two_holders`, docs/money-contract.md), leaves it waiting.
     assert (current["table_summary"]["accepted"], current["table_summary"]["unresolved"]) == (0, 1)
     job = commit_view(client, cid, current)
     assert (job["result"]["ok"], job["result"]["rows_dup"]) == (0, 0)
-    assert_history_conflicts(source_records(client, cid, current["import_id"]), [0])
     assert case_flows(database, cid) == before
     assert source_snapshot(database, cid, standalone["import_id"]) == frozen
+    assert_history_conflicts(source_records(client, cid, current["import_id"]), [0])
     assert_incomplete(client, cid)
 
 
@@ -336,9 +338,10 @@ def test_v4_direct_history_compares_all_ordinary_old_interpretations_not_only_on
     old_eur = mapped_v5_ready(client, cid, payload, monkeypatch, currency_column="unused_eur")
     later_cny = mapped_v5_ready(client, cid, payload, monkeypatch)
     assert commit_view(client, cid, old_cny)["result"]["ok"] == 1
-    assert commit_view(client, cid, old_eur)["result"]["ok"] == 1
+    # One physical row is one payment: its second reading, in another currency, is no second 1.23.
+    assert commit_view(client, cid, old_eur)["result"]["ok"] == 0
     before = case_flows(database, cid)
-    assert [row["currency"] for row in before] == ["CNY", "EUR"]
+    assert [row["currency"] for row in before] == ["CNY"]
     old_sources = {view["import_id"]: source_snapshot(database, cid, view["import_id"])
                    for view in (old_cny, old_eur)}
     content = archive_bytes([("bank/multiple-history.csv", payload)], nested=True)
@@ -346,20 +349,18 @@ def test_v4_direct_history_compares_all_ordinary_old_interpretations_not_only_on
     current_job = commit_view(client, cid, current)
     assert (current_job["result"]["ok"], current_job["result"]["rows_dup"]) == (0, 0)
     assert_history_conflicts(source_records(client, cid, current["import_id"]), [0])
-    # CNY matches one stored fact but disagrees with the other direct ordinary
-    # interpretation. It cannot be accepted as a duplicate of just one row.
+    # The reading in CNY is the registered row again, whatever another reading of it, which counts nothing, says.
     later = refresh(client, cid, later_cny)
-    assert (later["table_summary"]["accepted"], later["table_summary"]["unresolved"]) == (0, 1)
+    assert (later["table_summary"]["accepted"], later["table_summary"]["unresolved"]) == (1, 0)
     job = commit_view(client, cid, later)
-    assert (job["result"]["ok"], job["result"]["rows_dup"]) == (0, 0)
-    assert_history_conflicts(source_records(client, cid, later["import_id"]), [0])
+    assert (job["result"]["ok"], job["result"]["rows_dup"]) == (0, 1)
     assert case_flows(database, cid) == before
     for source_id, snapshot in old_sources.items():
         assert source_snapshot(database, cid, source_id) == snapshot
     assert_incomplete(client, cid)
 
 
-def test_v4_history_does_not_follow_an_ordinary_bridge_to_another_archive_path(
+def test_v4_history_compares_the_same_bytes_under_another_archive_path(
         client, database, make_case, monkeypatch):
     cid = make_case("Synthetic direct archive matching without transitive closure")
     payload = csv_data([
@@ -368,31 +369,30 @@ def test_v4_history_does_not_follow_an_ordinary_bridge_to_another_archive_path(
     ])
     ordinary = preview(client, cid, payload, "standalone.csv")
     assert commit_view(client, cid, ordinary)["result"]["ok"] == 1
-    ordinary_id = case_flows(database, cid)[0]["id"]
     content_a = archive_bytes([("bank/A.csv", payload)], nested=True)
     old_a = old_ready(client, cid, payload, content_a, monkeypatch)
     old_job = commit_view(client, cid, old_a)
-    assert (old_job["result"]["ok"], old_job["result"]["rows_dup"]) == (1, 0)
+    # The same bytes read in another currency are no second 1.23.
+    assert (old_job["result"]["ok"], old_job["result"]["rows_dup"]) == (0, 1)
     before = case_flows(database, cid)
-    assert [row["currency"] for row in before] == ["USD", "CNY"]
+    assert [row["currency"] for row in before] == ["USD"]
     current_a = preview(client, cid, content_a, "current-a.zip")
-    assert commit_view(client, cid, current_a)["result"]["ok"] == 0
-    assert_history_conflicts(source_records(client, cid, current_a["import_id"]), [0])
+    result = commit_view(client, cid, current_a)["result"]
+    assert (result["ok"], result["rows_dup"]) == (0, 1)
     frozen = source_snapshot(database, cid, current_a["import_id"])
     content_b = archive_bytes([("bank/B.csv", payload)], nested=True)
     current_b = preview(client, cid, content_b, "current-b.zip")
+    # A file is known by its bytes, never by its name (ruling 2026-12-24): B is
+    # A again, the registered 1.23 USD read as it was booked.
     assert (current_b["table_summary"]["accepted"], current_b["table_summary"]["unresolved"]) == (1, 0)
     job = commit_view(client, cid, current_b)
     assert (job["result"]["ok"], job["result"]["rows_dup"]) == (0, 1)
-    record = source_records(client, cid, current_b["import_id"])[0]
-    assert (record["disposition"], int(record["flow_id"])) == ("duplicate", ordinary_id)
     assert case_flows(database, cid) == before
     assert source_snapshot(database, cid, current_a["import_id"]) == frozen
-    assert_incomplete(client, cid)
 
 
 @pytest.mark.parametrize("scope", ["other-case", "other-archive-path"])
-def test_v4_history_binding_does_not_merge_different_cases_or_archive_member_paths(
+def test_v4_history_binding_joins_the_same_bytes_within_a_case_only(
         client, database, make_case, monkeypatch, scope):
     original_case = make_case("Synthetic archive physical scope")
     payload = currency_data()
@@ -403,21 +403,19 @@ def test_v4_history_binding_does_not_merge_different_cases_or_archive_member_pat
     cid = make_case("Synthetic other case") if scope == "other-case" else original_case
     path = "bank/original.csv" if scope == "other-case" else "bank/independent.csv"
     current = preview(client, cid, archive_bytes([(path, payload)], nested=True), "current.zip")
-    assert (current["table_summary"]["accepted"], current["table_summary"]["unresolved"]) == (3, 0)
+    held = 0 if scope == "other-case" else 1
+    assert (current["table_summary"]["accepted"], current["table_summary"]["unresolved"]) == (3 - held, held)
     job = commit_view(client, cid, current)
     if scope == "other-case":
         assert (job["result"]["ok"], job["result"]["rows_dup"]) == (3, 0)
         assert case_flows(database, original_case) == before
         assert client.get(f"/api/v1/cases/{cid}/sources/{old['import_id']}/report").status_code == 404
     else:
-        # Another member path is no physical history of the old rows. An
-        # archive record that reads as a registered flow row for row, with no
-        # record of its own archive there, joins it as a standalone table's
-        # row does (B1, same-side review of e40a2ed item 1): the CNY rows.
-        # The old profile read the third row as CNY; this one reads USD, so
-        # it is a payment of its own.
-        assert (job["result"]["ok"], job["result"]["rows_dup"]) == (1, 2)
-        assert case_flows(database, cid)[:3] == before and len(case_flows(database, cid)) == 4
+        # A file is known by its bytes, never by its name (ruling 2026-12-24):
+        # the CNY rows are the registered ones. The old profile read the third
+        # row as CNY and this one reads USD, so it waits, as under its own path.
+        assert (job["result"]["ok"], job["result"]["rows_dup"]) == (0, 2)
+        assert case_flows(database, cid) == before
 
 
 def test_v4_history_conflict_new_money_and_receipt_roll_back_together_after_late_failure(
@@ -577,20 +575,21 @@ def test_v4_history_conflicting_witness_revokes_its_pair_without_changing_old_fa
     # The public commit must finish with retained uncertainty rather than an
     # invalid evidence graph failing the strict manifest boundary.
     job = commit_view(client, cid, current)
-    assert (job["result"]["ok"], job["result"]["rows_dup"]) == (0, 0)
+    assert (job["result"]["ok"], job["result"]["rows_dup"]) == (0, 1)
     for summary in (current["table_summary"], job["result"]["table_summary"]):
-        assert (summary["accepted"], summary["cancelled"], summary["unresolved"]) == (0, 0, 3)
+        assert (summary["accepted"], summary["cancelled"], summary["unresolved"]) == (1, 0, 2)
     records = source_records(client, cid, current["import_id"])
-    assert_history_conflicts(records, [0])
     assert [record["reason_code"] for record in records] == [
-        "conflicting_field", "cancellation_historical_conflict", "cancellation_historical_conflict"]
-    assert all(record["disposition"] == "unresolved" and record["flow_id"] is None for record in records)
+        "transaction_valid", "cancellation_historical_conflict", "cancellation_historical_conflict"]
+    # The witness itself is the registered row under another summary: that payment again, and no money.
+    assert records[0]["disposition"] == "duplicate"
+    assert all(record["disposition"] == "unresolved" and record["flow_id"] is None for record in records[1:])
     assert case_flows(database, cid) == before
     assert source_snapshot(database, cid, old["import_id"]) == frozen
     assert receipt(client, cid, old["import_id"]) == first["result"]
     assert database.q_raw("select count(*) n,sum(amount) amount from effective_flows where case_id=?", [cid]) == [
         {"n": 2, "amount": Decimal("11.00")}]
-    assert assert_incomplete(client, cid)["unresolved_records"] == 3
+    assert assert_incomplete(client, cid)["unresolved_records"] == 2
     assert_clean_cancellation_package_restore(client, database, cid, monkeypatch, tmp_path)
 
 
@@ -601,8 +600,8 @@ def test_v4_history_conflicting_root_revokes_only_its_chain_and_keeps_independen
 
     rows = round_trip()
     rows += [
-        transaction(**{"交易时间": "2026-01-01 10:03:00", "交易金额": "20.00", "交易余额": "80.00", "交易流水号": "SYN-NEXT"}),
-        transaction(**{"交易时间": "2026-01-01 10:04:00", "交易金额": "-20.00", "摘要说明": "撤销", "交易流水号": "SYN-NEXT"}),
+        transaction(**{"交易时间": "2026-01-01 10:03:00", "交易金额": "20.00", "交易余额": "80.00", "交易流水号": "SYN-NEXT1"}),
+        transaction(**{"交易时间": "2026-01-01 10:04:00", "交易金额": "-20.00", "摘要说明": "撤销", "交易流水号": "SYN-NEXT1"}),
     ]
     rows += [row | {"交易账号": "SYN-INDEPENDENT"} for row in round_trip()]
     for row in rows:
@@ -619,15 +618,15 @@ def test_v4_history_conflicting_root_revokes_only_its_chain_and_keeps_independen
     current = preview(client, cid, content, "current.zip")
     assert current["table_summary"]["profile"] == NEW_PROFILE
     job = commit_view(client, cid, current)
-    assert (job["result"]["ok"], job["result"]["rows_dup"]) == (0, 1)
+    assert (job["result"]["ok"], job["result"]["rows_dup"]) == (0, 2)
     for summary in (current["table_summary"], job["result"]["table_summary"]):
-        assert (summary["accepted"], summary["cancelled"], summary["unresolved"]) == (1, 2, 5)
+        assert (summary["accepted"], summary["cancelled"], summary["unresolved"]) == (2, 2, 4)
     records = source_records(client, cid, current["import_id"])
-    assert_history_conflicts(records, [0])
     assert [record["reason_code"] for record in records] == [
-        "conflicting_field", *(["cancellation_historical_conflict"] * 4),
+        "transaction_valid", *(["cancellation_historical_conflict"] * 4),
         "transaction_valid", "matched_cancellation", "matched_cancellation"]
-    assert all(record["disposition"] == "unresolved" and record["flow_id"] is None for record in records[:5])
+    assert all(record["disposition"] == "unresolved" and record["flow_id"] is None for record in records[1:5])
+    assert records[0]["disposition"] == "duplicate"
     assert records[5]["disposition"] == "duplicate"
     assert [record["disposition"] for record in records[6:]] == ["cancelled", "cancelled"]
     assert all(record["details"]["cancellation_witness_record_no"] == "6" for record in records[6:])
@@ -636,7 +635,7 @@ def test_v4_history_conflicting_root_revokes_only_its_chain_and_keeps_independen
     assert receipt(client, cid, old["import_id"]) == first["result"]
     assert database.q_raw("select count(*) n,sum(amount) amount from effective_flows where case_id=?", [cid]) == [
         {"n": 4, "amount": Decimal("32.00")}]
-    assert assert_incomplete(client, cid)["unresolved_records"] == 5
+    assert assert_incomplete(client, cid)["unresolved_records"] == 4
     assert_clean_cancellation_package_restore(client, database, cid, monkeypatch, tmp_path)
 
 
@@ -686,7 +685,7 @@ def test_v4_nonwitness_observer_history_conflict_keeps_valid_pair_and_old_observ
 
     rows = round_trip() + [transaction(**{
         "交易时间": "2026-01-01 10:03:00", "交易金额": "2.00", "交易余额": "98.00",
-        "交易流水号": "SYN-OBSERVER", "凭证号": "SYN-OBSERVER"})]
+        "交易流水号": "SYN-OBSERVER1", "凭证号": "SYN-OBSERVER1"})]
     for row in rows:
         row["凭证号"] = row["交易流水号"]
         row["商户名称"] = row["交易流水号"]
@@ -705,12 +704,11 @@ def test_v4_nonwitness_observer_history_conflict_keeps_valid_pair_and_old_observ
     current = preview(client, cid, content, "current.zip")
     assert current["table_summary"]["profile"] == NEW_PROFILE
     job = commit_view(client, cid, current)
-    assert (job["result"]["ok"], job["result"]["rows_dup"]) == (0, 1)
+    assert (job["result"]["ok"], job["result"]["rows_dup"]) == (0, 2)
     for summary in (current["table_summary"], job["result"]["table_summary"]):
-        assert (summary["accepted"], summary["cancelled"], summary["unresolved"]) == (1, 2, 1)
+        assert (summary["accepted"], summary["cancelled"], summary["unresolved"]) == (2, 2, 0)
     records = source_records(client, cid, current["import_id"])
-    assert [record["disposition"] for record in records] == ["duplicate", "cancelled", "cancelled", "unresolved"]
-    assert_history_conflicts(records, [3])
+    assert [record["disposition"] for record in records] == ["duplicate", "cancelled", "cancelled", "duplicate"]
     assert [record["reason_code"] for record in records[1:3]] == ["matched_cancellation", "matched_cancellation"]
     assert all(record["details"]["cancellation_witness_record_no"] == "1" for record in records[1:3])
     assert case_flows(database, cid) == before
@@ -718,7 +716,7 @@ def test_v4_nonwitness_observer_history_conflict_keeps_valid_pair_and_old_observ
     assert receipt(client, cid, old["import_id"]) == first["result"]
     assert database.q_raw("select count(*) n,sum(amount) amount from effective_flows where case_id=?", [cid]) == [
         {"n": 2, "amount": Decimal("3.00")}]
-    assert assert_incomplete(client, cid)["unresolved_records"] == 1
+    assert coverage(client, cid)["unresolved_records"] == 0
     assert_clean_cancellation_package_restore(client, database, cid, monkeypatch, tmp_path)
 
 
@@ -736,24 +734,24 @@ def test_old_ready_cancellation_profile_closes_pair_when_v4_history_blocks_its_w
     before, frozen_old = case_flows(database, cid), source_snapshot(database, cid, old["import_id"])
     current = preview(client, cid, content, "current.zip")
     current_job = commit_view(client, cid, current)
-    assert (current_job["result"]["ok"], current_job["result"]["rows_dup"]) == (0, 0)
-    assert_history_conflicts(source_records(client, cid, current["import_id"]), [0])
+    assert (current_job["result"]["ok"], current_job["result"]["rows_dup"]) == (0, 1)
+    assert source_records(client, cid, current["import_id"])[0]["disposition"] == "duplicate"
     frozen_current = source_snapshot(database, cid, current["import_id"])
     legacy = refresh(client, cid, legacy)
     assert legacy["table_summary"]["profile"] == OLD_PROFILE
     assert (legacy["table_summary"]["accepted"], legacy["table_summary"]["cancelled"],
-            legacy["table_summary"]["unresolved"]) == (0, 0, 3)
+            legacy["table_summary"]["unresolved"]) == (1, 0, 2)
     job = commit_view(client, cid, legacy)
-    assert (job["result"]["ok"], job["result"]["rows_dup"]) == (0, 0)
+    assert (job["result"]["ok"], job["result"]["rows_dup"]) == (0, 1)
     records = source_records(client, cid, legacy["import_id"])
-    assert_history_conflicts(records, [0])
+    assert records[0]["disposition"] == "duplicate"
     assert [record["reason_code"] for record in records[1:]] == ["cancellation_historical_conflict"] * 2
-    assert all(record["disposition"] == "unresolved" and record["flow_id"] is None for record in records)
+    assert all(record["disposition"] == "unresolved" and record["flow_id"] is None for record in records[1:])
     assert case_flows(database, cid) == before
     assert source_snapshot(database, cid, old["import_id"]) == frozen_old
     assert source_snapshot(database, cid, current["import_id"]) == frozen_current
     assert receipt(client, cid, old["import_id"]) == first["result"]
-    assert assert_incomplete(client, cid)["unresolved_records"] == 3
+    assert assert_incomplete(client, cid)["unresolved_records"] == 2
     assert_clean_cancellation_package_restore(client, database, cid, monkeypatch, tmp_path)
 
 
@@ -836,13 +834,12 @@ def test_unrelated_zero_amount_v4_source_does_not_make_superseded_v5_history_sti
     assert current_job["result"]["ok"] == 1
     before = case_flows(database, cid)
     old = refresh(client, cid, old)
-    assert old["table_summary"]["unresolved"] == 1
+    # The older reading leaves out a name: the same physical row is the same 1.01.
+    assert old["table_summary"]["unresolved"] == 0
     old_job = commit_view(client, cid, old)
-    assert (old_job["result"]["ok"], old_job["result"]["rows_dup"]) == (0, 0)
+    assert (old_job["result"]["ok"], old_job["result"]["rows_dup"]) == (0, 1)
     record = source_records(client, cid, old["import_id"])[0]
-    assert (record["disposition"], record["reason_code"], record["flow_id"]) == (
-        "unresolved", "conflicting_field", None)
-    assert record["details"]["counterparty_basis"] == table_import.HISTORY_CONFLICT_BASIS
+    assert (record["disposition"], record["flow_id"]) == ("duplicate", str(before[0]["id"]))
     assert case_flows(database, cid) == before
     assert len(before) == 1 and before[0]["amount"] == Decimal("1.01")
     assert source_snapshot(database, cid, archive["import_id"]) == frozen_zero
@@ -901,6 +898,8 @@ def held_under_v4(client, database, cid, content, monkeypatch):
     """Commit 币种：全部 as currency interpretation 4 read it: every row pending."""
     with monkeypatch.context() as v4:
         v4.setattr(table_import, "_permitted_currency_value", lambda value: table_import._cny_words(value) is True)
+        # Interpretation 4 held such rows; since unit-statement-reading-v4 they count in no currency.
+        v4.setattr(table_import, "_block_currency_read", lambda: False)
         view = preview(client, cid, content, "held.zip")
         assert (view["table_summary"]["accepted"], view["table_summary"]["unresolved"]) == (0, 2)
         job = commit_view(client, cid, view)

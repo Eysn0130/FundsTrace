@@ -24,8 +24,8 @@ import zlib
 
 from ... import analysis_snapshot, db, import_originals, table_amount_sign, table_financial, table_import
 from ..cases import ServiceError
-from . import calibration, claims, gates, import_agreement, import_assessed, import_columns, import_identity, import_proofs, investigate, registry, review
-from . import procedures
+from . import calibration, claims, gates, import_agreement, import_assessed, import_columns, import_identity, import_options, import_proofs, investigate, registry, review
+from . import procedures, shown_text
 from .queue import Evidence, Pending, for_app, runtime_revision
 
 
@@ -35,6 +35,8 @@ COLUMN_PROCEDURE = "import-column"
 # A preview of a directory can hold many regions; past this many questions the
 # rest stay with the rules and the user (each preview asks the same first ones).
 MAX_ITEMS = 256
+# Columns whose cells are read to see which uses they can have; many are then not asked.
+SURVEYED_COLUMNS = 4 * MAX_ITEMS
 # Side attribution failed on original headings, too. Keep these roles in
 # the deterministic mapper and offer unresolved positions to the user.
 # One exception: the other party's account may be asked of a column whose heading
@@ -202,16 +204,6 @@ def _lacks(region, field):
             or field == "amount" and "trade_time" in given and not money & given)
 
 
-def _written_as(field, column, cells, header):
-    """Whether an open column writes dates, or money, wherever it writes at all: what its heading does not say."""
-    texts = [text for row, found in cells.items() if row != header for cell in found if cell["column"] == column
-             and cell["value"] is not None and (text := str(cell["value"]).strip())]
-    if field == "trade_time":
-        return bool(texts) and all(table_import._time(text) is not None for text in texts)
-    return bool(texts) and not all(re.fullmatch(r"\d{8,}", text) for text in texts) and all(
-        _chain_money(text) is not None for text in texts)
-
-
 def _present_fields(summary):
     """(member, header row) -> every field with a rule candidate, tied or not."""
     present = {}
@@ -224,19 +216,21 @@ def _present_fields(summary):
     return present
 
 
-def _columns(cells, header, reserved, *, fixed=None):
-    """Every physical column of the heading row with the first non-blank data rows' original values."""
+def _columns(cells, header, reserved, *, fixed=None, rows=None):
+    """Every physical column of the heading row with the original values of the first three data rows that are not
+    blank, or of the given `rows`, blank ones left out."""
+    wanted = rows
     headings = {cell["column"]: None if cell.get("present") is False else cell["value"]
                 for cell in cells.get(header, ())}
     sample, rows = [], []
-    for row in sorted(number for number in cells if number > header):
+    for row in sorted(number for number in cells if number > header and (wanted is None or number in wanted)):
         # The text the preview reads, as str; None only where the row has no such cell.
         values = {cell["column"]: None if cell["value"] is None or cell.get("present") is False
                   else str(cell["value"]) for cell in cells[row]}
         if any(value not in (None, "") for value in values.values()):
             sample.append(row)
             rows.append(values)
-        if len(rows) == 3:
+        if wanted is None and len(rows) == 3:
             break
     columns = []
     for column, heading in sorted(headings.items()):
@@ -410,8 +404,11 @@ def _layout(case_id, import_id, preview):
         # Complete ledgers often have dozens of unrelated metadata columns.
         # A missing optional field opens only the physical columns with a
         # relevant heading. Never read the source on this request path.
-        hints = {n: _open_uses(labels[n - 1].removesuffix(f" [列{n}]"), summary["profile"])
-                 for n in targets}
+        # A note about another subject (网点备注) stays among the open columns: only its answer is ruled out (_column_roles).
+        headings = {n: labels[n - 1].removesuffix(f" [列{n}]") for n in targets}
+        hints = {n: _open_uses(heading, summary["profile"])
+                 or tuple(filter(None, [table_import.unfamiliar_use(heading, present.get(key, ()), summary["profile"])]))
+                 for n, heading in headings.items()}
         fields = _open_fields(unique.get(key, {}), reasons[key], present.get(key, set()),
                               hints={field for names in hints.values() for field in names})
         if not fields:
@@ -441,8 +438,11 @@ _OTHER_NOTE = re.compile(
     r"(?:信息|内容|说明|栏|名称|类型)?")
 
 
-def _column_roles(heading, profile):
+def _column_roles(heading, profile, decided=()):
+    """The uses a heading allows; an unfamiliar one, the item its region (the `decided` fields) lacks altogether."""
     roles = _open_uses(heading, profile)
+    if not roles and decided and (field := table_import.unfamiliar_use(heading, decided, profile)):
+        return (field,)
     if ("summary" in roles or "channel" in roles) and _OTHER_NOTE.fullmatch(table_import._norm(heading)):
         return tuple(role for role in roles if role not in {"summary", "channel"})
     return roles
@@ -462,7 +462,7 @@ def plan(case_id, import_id, preview, *, layout=None):
     profile = imports._table_profile(session)
     readings = json.loads(session["request_json"] or "{}").get(imports.READINGS_KEY) or {}
     ends = _region_ends(manifest, preview.get("table_summary") or {})
-    asks, skipped = [], []
+    asks, skipped, opened, wanted, columns_seen = [], [], [], {}, 0
     fixed = _unique_fields(preview.get("table_summary") or {})
     for (member, header), fields, targets, private, held_back in open_cells:
         entry = regions[(member, header)]
@@ -472,7 +472,7 @@ def plan(case_id, import_id, preview, *, layout=None):
         fields = tuple(field for field in fields if field not in held_back)
         if not fields or not targets:
             continue
-        if len(asks) >= MAX_ITEMS:
+        if columns_seen >= SURVEYED_COLUMNS:
             skipped.extend((prefix + f"c{n}", (member, header, f"C{n}"), QUESTION_LIMIT) for n in targets)
             continue
         last = ends.get((member, header))
@@ -486,25 +486,9 @@ def plan(case_id, import_id, preview, *, layout=None):
                                    fixed=fixed.get((member, header), {}))
         scope = {"source_sha256": session["sha256"], "member_path": member, "header_row": header,
                  "region_last_row": last, "preview_revision": revision,
-                 "sample_rows": sample, "readings": readings}
+                 "sample_rows": sample, "first": len(sample), "readings": readings}
         headings = {column.column: column.heading or "" for column in columns}
         columns = [item for item in columns if item.column not in private]
-        # Only a complete physical read can prove an optional column empty.
-        # Reuse the bounded scan, including rows beyond the three sent as examples.
-        complete = ((member, header) in ends and header < last <= header + _SCAN_ROWS and rows <= cells.keys())
-        empty_columns = set()
-        # An empty column cannot tell us which way money moved. Check
-        # the whole physical region, never just the three examples. A
-        # spreadsheet formula can have a value outside the quoted cells.
-        text_direction = fields == ("direction",) and entry["encoding"] in import_originals.CSV_ENCODINGS
-        if complete and (set(fields) <= {"summary", "channel", "trade_no"} or text_direction):
-            written = {cell["column"] for r in rows if r != header for cell in cells[r]
-                       if cell["value"] is not None and str(cell["value"]).strip()}
-            empty_columns = headings.keys() - written
-        # Only plain-text ledger rows can refute a flag from the scan.
-        # A workbook citation can show formulas instead of their stored results.
-        # Mixed real markers still go through the full direction and memory checks.
-        nonbinary = set()
         summary = preview["table_summary"]
         # Neither a memo nor a channel can clear an opaque posting status. Use the
         # complete count, never the sampled reasons: a single posted row can
@@ -513,18 +497,9 @@ def plan(case_id, import_id, preview, *, layout=None):
         all_status_held = (type(size) is int and size > 0 and summary.get("accepted") == 0
                            and summary.get("unresolved") == size
                            and summary.get("reason_counts") == {"unknown_status": size})
-        if (text_direction and complete
-                and len(ends) == 1 and header == 1
-                and len(summary["documents"]) == 1 and summary["record_total"] == last - header
-                and set(summary["reason_counts"]) <= {"transaction_valid", "missing_direction", "invalid_direction"}):
-            markers = {}
-            for r in rows - {header}:
-                for cell in cells[r]:
-                    if value := table_import._enum(cell["value"]):
-                        markers.setdefault(cell["column"], set()).add(value)
-            nonbinary = {n for n, values in markers.items()
-                         if len(values) > 2 and not any(values & pair for pair in _DIRECTION_MARKERS)}
         scope.update(decided=set(reserved.get((member, header), {})), region_fields=fields)
+        given = {field for uses in reserved.get((member, header), {}).values() for field in uses}
+        possible = {}
         for n in targets:
             position = prefix + f"c{n}"
             key = (member, header, f"C{n}")
@@ -534,41 +509,111 @@ def plan(case_id, import_id, preview, *, layout=None):
             if _private_identity(headings[n], reserved.get((member, header), {}).get(n, ())):
                 skipped.append((position, key, RULE_ONLY))
                 continue
-            if n in empty_columns:
-                skipped.append((position, key, SHAPE_UNTOLD))
-                continue
-            if n in nonbinary:
-                skipped.append((position, key, SHAPE_VETO))
-                continue
             # Only extended roles require a compatible heading. In particular
-            # a column of unfamiliar direction markers is still askable.
-            roles = _column_roles(headings[n], profile)
-            choices = tuple(field for field in fields if field == PARTY_FIELD and table_import.party_account_heading(headings[n])
-                            or field != PARTY_FIELD and field in import_columns.FIELDS or field in roles
-                            or field == _missing(fields) and _written_as(field, n, cells, header))
-            if not choices:
+            # a column under an unfamiliar heading can still hold the directions.
+            roles = _column_roles(headings[n], profile, given)
+            named = tuple(field for field in fields if field == PARTY_FIELD and table_import.party_account_heading(headings[n])
+                          or field != PARTY_FIELD and field in import_columns.FIELDS or field in roles)
+            # A heading that names another day or sum (起息日) is not asked for this one.
+            named = tuple(field for field in named if not import_assessed.names_other(field, headings[n], profile))
+            # The one item the table lacks may stand under any other heading: there the cells must speak for it.
+            lacking = _missing(fields)
+            if lacking and import_assessed.names_other(lacking, headings[n], profile):
+                lacking = None
+            if named or lacking:
+                possible[n] = named, tuple(field for field in fields if field in named or field == lacking)
+            else:
                 skipped.append((position, key, COLUMN_ROLE_CONFLICT))
+        if possible:
+            columns_seen += len(possible)
+            seen = {n: import_options.Column(uses) for n, (_named, uses) in possible.items()}
+            for row in sorted(cells.keys() - {header}):
+                for cell in cells[row]:
+                    if cell["column"] in seen:
+                        seen[cell["column"]].add(row, cell["value"])
+            if last is not None and last > header:
+                wanted[member, header] = last, {n: uses for n, (_named, uses) in possible.items()}
+            opened.append((member, header, prefix, columns, scope, headings, possible, seen, all_status_held))
+    whole = import_options.survey(session, wanted, lambda: _live(case_id, import_id, revision))
+    if not _live(case_id, import_id, revision):
+        return [], []
+    for member, header, prefix, columns, scope, headings, possible, seen, all_status_held in opened:
+        # A region that cannot be read whole leaves only its first rows to go by.
+        read = whole.get((member, header))
+        spread = _spread(session, regions[(member, header)], profile, columns, scope, read, possible,
+                         (reserved.get((member, header), {}), fixed.get((member, header), {}))) if read else {}
+        for n, (named, uses) in possible.items():
+            position, key, column = prefix + f"c{n}", (member, header, f"C{n}"), (read or seen)[n]
+            choices = tuple(field for field in uses if column.allows(field, whole=read is not None)
+                            and (field in named or column.speaks_for(field)))
+            if "direction" in choices and column.only_words and set(_open_uses(headings[n], profile)) - {"direction"}:
+                choices = tuple(field for field in choices if field != "direction")
+            if read is not None and column.blank:
+                # An empty column tells nothing of its use.
+                skipped.append((position, key, SHAPE_UNTOLD))
+            elif not choices and uses == ("trade_no",) and read is not None and column.counts_rows:
+                continue  # a row counter, kept as its own column: nothing is left open there
+            elif not choices:
+                skipped.append((position, key, SHAPE_VETO if named else COLUMN_ROLE_CONFLICT))
             elif all_status_held and set(choices) <= {"summary", "channel"}:
                 skipped.append((position, key, STATUS_UNRESOLVED))
             elif len(asks) >= MAX_ITEMS:
                 skipped.append((position, key, QUESTION_LIMIT))
             else:
-                asks.append((position, key, columns, {**scope, "fields": choices}, headings))
+                unread = {field: stated for field in choices if read is not None and (stated := column.stated(field))}
+                shown, sample = spread.get(n) if "direction" in choices and n in spread else (columns, scope["sample_rows"])
+                asks.append((position, key, shown, {**scope, "sample_rows": sample, "fields": choices, "unread": unread}, headings))
     return asks, skipped
 
 
-def _question(target_column, columns, fields, header, sample, *, region_fields=None):
+def _spread(session, entry, profile, columns, scope, read, possible, given):
+    """{column: (columns, rows)} for the questions about a flag whose first rows do not show what it says: the
+    rows of each of its values, read back from the retained original in one pass."""
+    from .. import import_ready_evidence, imports
+
+    header, first = scope["header_row"], scope["sample_rows"]
+    wanted = {n: rows for n, (named, uses) in possible.items() if "direction" in uses and read[n].allows("direction") and (
+        "direction" in named or read[n].speaks_for("direction")) and (
+        rows := import_columns.flag_rows(first, read[n].places)) != list(first)}
+    if not wanted:
+        return {}
+    kept, (reserved, fixed) = {column.column for column in columns}, given
+    try:
+        with imports._source(session, snapshot=True) as snapshot:
+            cells = import_ready_evidence._cells(snapshot, session, entry, {header}.union(*wanted.values()), profile,
+                                                 physical_presence=True)
+    except (*_READ_ERRORS, ServiceError):
+        return {}
+    found = {}
+    for n, rows in wanted.items():
+        shown, sample = _columns(cells, header, reserved, fixed=fixed, rows=frozenset(rows))
+        # The question keeps its first rows in their place: the other columns show only these.
+        if sample[:len(first)] == list(first):
+            found[n] = [item for item in shown if item.column in kept], sample
+    return found
+
+
+def _first_only(columns, scope):
+    """The packet of a question that asks for no flag any more: its first rows alone, as it always was."""
+    first = scope["first"]
+    return ([item._replace(values=item.values[:first]) for item in columns],
+            {**scope, "sample_rows": scope["sample_rows"][:first]})
+
+
+def _question(target_column, columns, fields, header, sample, *, region_fields=None, unread=None, first=3):
     # Preserve original numbering and compare other relevant columns without
     # lending the models a rule-only identity as a target or context.
     columns = [item for item in columns if not _private_identity(item.heading, (item.decided,))]
     if not any(item.column == target_column for item in columns):
         return RULE_ONLY
     return import_columns.column_material(target_column, columns, fields, header_row=header, sample_rows=sample,
-                                          version=import_columns.COLUMN_VERSION, region_fields=region_fields)
+                                          version=import_columns.COLUMN_VERSION, region_fields=region_fields, first=first,
+                                          unread={field: unread[field] for field in fields if field in (unread or {})})
 
 
-def _column_tool(target, allowed, check, entry, sample_rows, *, omitted=False):
-    """Return omitted first-packet samples or one selected ledger cell of an open column."""
+def _column_tool(target, allowed, check, entry, sample_rows, *, omitted=False, asked=None):
+    """Return omitted first-packet samples or one selected ledger cell of an open column. `asked` is the column
+    the question is about: only its cells are text the question needs (`import_columns.column_line`)."""
     from .. import import_ready_evidence, imports
     from . import evidence, evidence_import
 
@@ -579,7 +624,7 @@ def _column_tool(target, allowed, check, entry, sample_rows, *, omitted=False):
         first = max(samples, default=header) + 1
         schema["properties"]["row"] = {"type": "integer", "minimum": first, "maximum": last}
         schema["required"].append("row")
-        description = f"按首包样值之后的物理行号（{first} 至 {last}）和列号查一笔流水的原格与表头，可核对样值外的反例。"
+        description = f"按首包前三行样值之后的物理行号（{first} 至 {last}）和列号查一笔流水的原格与表头，可核对样值外的反例。"
     else:
         description = "按列号补查首包因篇幅省略的参照列原表头和同一组样格。"
 
@@ -612,15 +657,20 @@ def _column_tool(target, allowed, check, entry, sample_rows, *, omitted=False):
         if not item or _private_identity(item.heading) or tuple(physical_rows) != rows:
             raise evidence.Unavailable("stale")
         check(binding)
-        text = import_columns.column_line(item, "参照", header, rows)
+        text = import_columns.column_line(item, "参照", header, rows, asked=asked)
         if len(text) > import_columns.MAX_MATERIAL_CHARS:
             raise evidence.Unavailable("outside_limits")
         places = tuple((member, row, column) for row in (header, *rows))
-        kind = (evidence.OriginalCells if len(item.values) == len(rows)
-                and any(value is not None and str(value).strip() for value in item.values) else evidence.Finding)
+        # A cell with words the question does not need is named, not shown, and so is one left out for a
+        # sentence about the review: neither is original content read.
+        kept_back = 0 if asked is None else import_columns.withheld(item, asked)
+        heading_held = asked is not None and item.heading is not None and shown_text.kept(item.heading)[1] > 0
+        written = sum(value is not None and bool(str(value).strip()) for value in item.values)
+        kind = (evidence.OriginalCells if len(item.values) == len(rows) and written > kept_back - heading_held
+                else evidence.Finding)
         # Cite every requested location, including an absent header, but
         # never count an absent cell as delivered original content.
-        present = sum(v is not None for v in (item.heading, *item.values))
+        present = sum(v is not None for v in (item.heading, *item.values)) - kept_back
         return kind(text, {"sample_rows": len(rows), "present_cells": present}, places, False)
 
     return evidence.Tool(import_columns.MAX_MATERIAL_CHARS, read, description, schema)
@@ -631,7 +681,8 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
     narrowed = scope["fields"] != scope["region_fields"]
     review_measured = REVIEW_MEASURED and not narrowed
     asked = _question(target_column, columns, scope["fields"], scope["header_row"], scope["sample_rows"],
-                      region_fields=scope["region_fields"] if narrowed else None)
+                      region_fields=scope["region_fields"] if narrowed else None, unread=scope.get("unread"),
+                      first=scope["first"])
     binding = {"source_revision": scope["source_sha256"], "analysis_revision": analysis, "policy": policy,
                "packet_version": import_columns.COLUMN_VERSION, "column_context": "roles-and-memory-v9",
                "question_version": import_columns.COLUMN_VERSION, "fields": ",".join(scope["fields"]),
@@ -677,6 +728,8 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             from . import evidence_import
             current.update(investigation=investigate.VERSION, column_tools=evidence_import.VERSION,
                            procedure=procedures.digest(COLUMN_PROCEDURE), delivery=procedures.DELIVERY)
+        # What a model is shown of a cell decides its answer: the rule's version is part of what was asked.
+        current["shown_text"] = shown_text.VERSION
         return Evidence(current, asked.sha256)
 
     # The answer column's shape, judged when the answer
@@ -769,31 +822,43 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                 check_grant(binding)
                 return region
 
-            tools = {name: tool._replace(run=evidence_import._run(name, read_region=read_region))
+            tools = {name: tool._replace(run=evidence_import._run(name, read_region=read_region, asked=target_column))
                      for name, tool in evidence_import.TOOLS.items() if name != "declarations"}
             schemas = {name: evidence_import.schema(name, target["columns"]) for name in tools}
-            if target["region_last_row"] > max(scope["sample_rows"], default=target["header_row"]):
-                tools["column_cell"] = _column_tool(target, asked.review_columns, check_grant, entry, scope["sample_rows"])
+            # The tools go by the first rows: every later one can be read, shown in the question or not.
+            first_rows = scope["sample_rows"][:scope["first"]]
+            if target["region_last_row"] > max(first_rows, default=target["header_row"]):
+                tools["column_cell"] = _column_tool(target, asked.review_columns, check_grant, entry, first_rows,
+                                                    asked=target_column)
                 schemas["column_cell"] = tools["column_cell"].target_schema
             if omitted := asked.review_columns - asked.shown_columns:
-                tools["column_samples"] = _column_tool(target, omitted, check_grant, entry, scope["sample_rows"], omitted=True)
+                tools["column_samples"] = _column_tool(target, omitted, check_grant, entry, first_rows,
+                                                       omitted=True, asked=target_column)
                 schemas["column_samples"] = tools["column_samples"].target_schema
+            # The same columns the tools above may read, as one read-only table: the review can count and filter
+            # the region's rows itself. Under the same grant, and gone with the investigation.
+            rows = evidence_import.RegionRows(asked.review_columns, withheld=_private_identity, asked=target_column)
+            tools[evidence_import.QUERY_TOOL] = rows.tool(read_region)
+            schemas[evidence_import.QUERY_TOOL] = tools[evidence_import.QUERY_TOOL].target_schema
             try:
                 procedure = procedures.block(COLUMN_PROCEDURE)
                 omitted = sorted(asked.review_columns - asked.shown_columns)
-                context = (f"首包展示 {asked.counts['sample_rows']} 行样值，不能代替整列核证。"
-                           f"因篇幅省略、可补查的参照列号为 {omitted}。未授权的身份列不在补查范围内。\n")
+                context = (f"首包最多展示 {asked.counts['sample_rows']} 行样值，不能代替整列核证。"
+                           f"因篇幅省略、可补查的参照列号为 {omitted}。未授权的身份列不在补查范围内。\n"
+                           + rows.brief())
                 result = investigate.agent(provider, decision, asked.text, asked.question,
                                            asked.options, tools, schemas, target, active,
                                            require_confidence=reviews_calibrated, supplement=context + procedure,
                                            witness=lambda finding: evidence_import.shows_column(
-                                               finding, target, target_column))
+                                               finding, target, target_column),
+                                           abstain=(import_columns.ABSTAIN,))
             except procedures.ProcedureMismatch:
                 return unavailable("procedure_mismatch")
             except wire.InvalidTools:
                 return unavailable("tool_schema_invalid")
             finally:
                 investigating = False
+                rows.close()
             if not active():
                 return "stale"
             reason = result.reason
@@ -824,6 +889,11 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                     # A further look is not a newly grounded first answer.
                     reason = ("review_disagree" if decision.review_gate.reason == "review_disagree"
                               and result.answer == decision.review else "review_vote_unmeasured")
+            if reason and not result.reason and result.unread:
+                # Not adopted, and a call could not be answered while the answer was given: unfinished, asked
+                # again, never settled as if the column had been read and could not tell.
+                result = investigate.left_unread(result)
+                reason = result.reason
             checked = gates.Gate(False, None, reason) if reason else gates.Gate(True, result.answer, None)
             decision = replace(decision, review=result.answer, review_gate=checked,
                                counts={**decision.counts, **result.counts,
@@ -1065,7 +1135,8 @@ def _field_shape(field, column, region, profile):
     on the user's repreview, including documentary units and row conflicts.
     """
     heading = region.headings.get(column, "")
-    if (column in region.decided or field not in _column_roles(heading, profile) and not _lacks(region, field)
+    if (column in region.decided
+            or field not in _column_roles(heading, profile, region.decided.values()) and not _lacks(region, field)
             or table_import._MODEL_COVERS[field].intersection(region.decided.values())):
         return "misfits"
     cells = region.cells.get(column, ())
@@ -1214,6 +1285,46 @@ def _chain_flag(text):
     return "in" if marker in table_import._IN else "out" if marker in table_import._OUT else None
 
 
+_CONVERTED = re.compile(r"折|本币|本位币|人民币|RMB|CNY", re.I)
+_NO_SUM = re.compile(r"(?<!外币)(?<!原币)余额$|balance|手续费|工本费|费用|利息|fee|(?:号|码|次数|笔次|笔数|序|页|页数|柜员|机构|网点|状态|标志|积分|流水|日期|日|时间|电话|手机)$"
+                     r"|^(?:id|no\.?)$", re.I)
+
+
+# A figure, whatever its unit, size or currency word (USD703, 703美元, 12345678); a longer number is an account's.
+_FIGURE = re.compile(r"([^\d\s.,+-]{0,4})\s*[+-]?(?=[\d,]{1,13}(?![\d,]))\d+(?:,\d{3})*(?:\.\d+)?\s*([^\d\s.,+-]{0,4})")
+
+
+def _figure(text):
+    match = _FIGURE.fullmatch(text)
+    return bool(match) and len(re.sub(r"\..*|\D", "", text)) <= 10 and all(
+        not word or word in "¥￥$元" or table_import._source_currency(word) in table_import._ISO_CURRENCIES
+        for word in match.groups())
+
+
+def _may_be_of_another_sum(region, moved, currency, others):
+    """Whether the currency column may name another sum than the `moved` one the chain chose by its figures:
+    beside another sum by its heading, or, where it writes a foreign currency, another column of figures,
+    a heading that says the sum is converted, or the account's own currency written differently."""
+    if not import_assessed.one_sum(region, moved, standing=True):
+        return True
+    said = [table_import._source_currency(str(text or "").strip()) for text in region.cells.get(currency, ())]
+    if not set(said) - {"", "CNY"}:
+        return False
+    names = {column: table_import._norm(heading) for column, heading in region.headings.items()}
+    if any(_CONVERTED.search(names.get(column, "")) for column in moved):
+        return True
+    if any(column not in moved and not _NO_SUM.search(names.get(column, "")) and (
+            written := [str(text).strip() for text in region.cells[column] if str(text or "").strip()])
+           and all(map(_figure, written)) for column in others):
+        return True
+    if all(names.get(column) in table_import.BOOKED_AMOUNT_HEADINGS for column in moved):
+        return False  # Read in the account's currency by its own rule (_booked_amount).
+    return any(name in table_import.ACCOUNT_CURRENCY_HEADINGS and column != currency and any(
+        own and code and table_import._source_currency(own) != code
+        for own, code in zip((str(text or "").strip() for text in region.cells.get(column, ())), said))
+        for column, name in names.items())
+
+
 def balance_rule(region, fields, profile):
     """{field: column} the import's balance-chain rule proves in one region, the proof, or ({}, None).
 
@@ -1271,9 +1382,24 @@ def balance_rule(region, fields, profile):
         when=(lambda row: table_import._time(row[clock]) if row.get(clock) else None) if clock is not None else None,
         # Income and expense both from the chain: only the clock tells them from their swap.
         timed=lambda combination: (combination.income is not None and "income_amt" in open_fields
-                                   and "expense_amt" in open_fields))
+                                   and "expense_amt" in open_fields),
+        lone_flag=open_fields == {"direction"} and {"amount", "balance"} <= by_field.keys())
     if proof is None:
         return {}, None
+    moved = {column for column in proof.combination[:3] if column is not None}
+    if "currency" in by_field and moved - decided.keys() and _may_be_of_another_sum(
+            region, moved, by_field["currency"], [c for c in region.cells if c not in decided and c != proof.combination.balance]):
+        # The chain is in the account's money; the currency column may name the other sum's.
+        return {}, None
+    if "direction" in open_fields and (flag := proof.combination.direction) is not None:
+        for other in region.cells:
+            if other == flag or other in decided:
+                continue
+            ways = [(_chain_flag(one), _chain_flag(two)) for one, two in zip(region.cells[flag], region.cells[other])]
+            both = [one != two for one, two in ways if None not in (one, two)]
+            if all(both) and len(both) * 2 > len(ways):
+                # Another column says the opposite wherever it says a side: of a balance owed, the wrong one of the two closes.
+                return {}, None
     # A direction column is decided with them where it is the one flag
     # column whose reading closes the chain (advisor ruling 6).
     chosen = {field: column for field, column in (("amount", proof.combination.amount),
@@ -1356,7 +1482,7 @@ def _admit_rules(case_id, import_id, preview, revision, receipts):
         return imports.repreview(case_id, import_id, RepreviewRequest(
             mode=preview["mode"], mapping=preview["mapping"], ready_revision=revision,
             column_decisions=[ColumnDecisionChoice(receipt_id=receipt) for receipt in receipts]))
-    except ServiceError:
+    except Exception:
         # Not admitted (the preview moved on): no rule result is left behind as a suggestion.
         with db.transaction() as con:
             con.execute(f"""delete from import_column_decisions where import_id=? and preview_revision=?
@@ -1566,7 +1692,9 @@ def settle_readings(case_id, import_id, preview):
         size = size and size * 2
         for key in taken:
             del found[key]
-        preview["automatic"] = automatic_after_readings(case_id, before, preview)
+        # An upload that waits for the user's word on its direction values goes on waiting.
+        preview["automatic"] = automatic_after_readings(case_id, before, preview) and (
+            before.get("automatic") is True or not imports._words_wait(preview))
     return preview
 
 
@@ -1630,8 +1758,27 @@ def _same_tables(left, found, documents):
 
 
 def apply_rules(case_id, import_id, preview):
-    """Rules first: the balance-chain rule decides the open money, balance and
-    direction columns of a ready preview, before any question and with no model.
+    """Rules first, before any question and with no model: units and day orders, the columns the balance
+    chain proves, then those the whole-column check decides by itself (`import_verified`).
+
+    A rule's decision asks nothing of the user: the import stays as automatic as it was, unless the rows
+    now read show a reason to wait."""
+    from .. import imports
+    from . import import_verified
+
+    preview = settle_readings(case_id, import_id, settle_headers(case_id, import_id, preview))
+    for rule in (_balance_columns, import_verified.apply):
+        result = rule(case_id, import_id, preview)
+        if result is not preview:
+            result["automatic"] = preview.get("automatic") if preview.get("automatic") is not True else (
+                not _waits(preview, result,
+                           json.loads(imports._session(case_id, import_id)["request_json"] or "{}")))
+            preview = result
+    return preview
+
+
+def _balance_columns(case_id, import_id, preview):
+    """The balance-chain rule decides the open money, balance and direction columns of a ready preview.
 
     Returns the preview read again with the decided columns, or the preview
     itself where the rule decides nothing. Each decision is staged on the
@@ -1641,7 +1788,6 @@ def apply_rules(case_id, import_id, preview):
     from app import import_balance_proof
     from .. import imports
 
-    preview = settle_readings(case_id, import_id, settle_headers(case_id, import_id, preview))
     layout = _layout(case_id, import_id, preview)
     if layout is None:
         return preview
@@ -1653,7 +1799,8 @@ def apply_rules(case_id, import_id, preview):
     receipts, looked, started = [], False, time.monotonic()
     # Too few rows for the chain's minimum: the original is not read again.
     eligible = [(key, fields) for key, fields, _targets, _private, _held in open_cells
-                if set(fields) & set(RULE_FIELDS) and key in ends and ends[key] - key[1] > import_balance_proof.MIN_STEPS]
+                if set(fields) & set(RULE_FIELDS) and key in ends and ends[key] - key[1] > (
+                    import_balance_proof.FLAG_STEPS if "direction" in fields else import_balance_proof.MIN_STEPS)]
     for (member, header), fields in _affordable(preview, eligible):
         # What one repreview cannot take, or takes too long to read, is left to the questions.
         if len(receipts) + len(set(fields) & set(RULE_FIELDS)) > RULE_BATCH or (
@@ -1673,18 +1820,13 @@ def apply_rules(case_id, import_id, preview):
     if not receipts:
         return preview
     try:
-        result = _admit_rules(case_id, import_id, preview, revision, receipts)
+        return _admit_rules(case_id, import_id, preview, revision, receipts)
     except ServiceError as refused:
         if not _live(case_id, import_id, revision):
             raise
         # The columns stay open; the readings settled above are the session's and stay shown.
         _log.info("balance rule not applied: %s", refused.code)
         return preview
-    # A rule's decision asks nothing of the user: the import stays as automatic as it was,
-    # unless the rows now read show a reason to wait.
-    result["automatic"] = preview.get("automatic") if preview.get("automatic") is not True else (
-        not _waits(preview, result, json.loads(imports._session(case_id, import_id)["request_json"] or "{}")))
-    return result
 
 
 def enqueue(app, case_id, import_id, preview, *, layout=None):
@@ -1705,14 +1847,16 @@ def enqueue(app, case_id, import_id, preview, *, layout=None):
     with db.transaction():
         analysis = analysis_snapshot.revision(int(case_id))
     # A column the user confirmed under the same heading row is offered again, asking no model.
-    items, remembered = {}, {}
+    items, remembered, texts = {}, {}, {}
     for position, key, columns, scope, headings in asks:
         member, header, code = key
         region = (member, header)
+        texts[region] = headings
         if region not in remembered:
             prefix = position.rsplit(":", 1)[0]
             remembered[region] = {
-                field: n for field in scope["fields"] if field in table_import.MODEL_COLUMN_FIELDS
+                # Every use of the region: the column asked first may offer fewer.
+                field: n for field in scope["region_fields"] if field in table_import.MODEL_COLUMN_FIELDS
                 if (n := _remembered(case_id, import_id, revision, f"{prefix}:{field}", field, scope, headings))
             }
         known = remembered[region]
@@ -1729,9 +1873,16 @@ def enqueue(app, case_id, import_id, preview, *, layout=None):
             continue
         if known:
             columns = [c._replace(decided="remembered") if c.column in known.values() else c for c in columns]
+        if "direction" not in fields:
+            columns, scope = _first_only(columns, scope)
         entry = regions.get(region) if ends.get(region) == scope["region_last_row"] else None
         items[key] = _item(case_id, import_id, revision, policy, analysis, position, column, columns,
                            {**scope, "fields": fields}, headings, queue, entry)
+    # A column left out only because it is no marker has nothing open once the marker is remembered.
+    skipped = [(position, key, reason) for position, key, reason in skipped
+               if not (reason == SHAPE_VETO and "direction" in remembered.get(key[:2], ())
+                       and not (table_import.party_account_heading(heading := texts[key[:2]].get(int(key[2][1:]), ""))
+                                or _open_uses(heading, policy)))]
     # Never hold the plan mutex while waiting for a case writer. Polls
     # can already own read admission when they copy the published plan.
     with db._lock, _plans_lock:

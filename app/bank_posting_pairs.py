@@ -202,17 +202,22 @@ def _identifier(value):
 
 def independent_reference(value):
     # An unsupported long reference is still present, never an absent ID.
-    return isinstance(value, str) and value.strip() not in {"", "0", "-", "--"}
+    from . import counterparty
+    return isinstance(value, str) and value.strip() not in {"", "0", "-", "--"} and not counterparty.export_null(value)
 
 
 def capture(headers, cells):
-    from . import table_import
+    from . import counterparty, table_import
     if len(headers) != len(set(headers)) or frozenset(headers) != table_import.BANK_FEEDBACK_31_COLUMNS:
         return None
     raw = dict(zip(headers, cells))
+    # An earlier reading, replayed, takes the cell as written.
+    if table_import.table_structure_reading.exported_nulls():
+        raw = {key: "" if counterparty.export_null(cell) else cell for key, cell in raw.items()}
     return _json({"policy": POLICY, "source_primary_reference": _identifier(raw.get("交易流水号")),
                   "source_counterparty_bank": _identifier(raw.get("对手开户银行")),
-                  "independent_references": any(independent_reference(raw.get(key)) for key in ("日志号", "传票号", "凭证号"))})
+                  "independent_references": any(
+                      independent_reference(raw.get(key)) or counterparty.export_null(raw.get(key)) for key in ("日志号", "传票号", "凭证号"))})
 
 
 def validate(value):
@@ -225,6 +230,26 @@ def validate(value):
                 or data[key] != _identifier(data[key]) for key in ("source_primary_reference", "source_counterparty_bank"))):
         raise ValueError("无效的银行双侧过账契约")
     return data
+
+
+def states_booked_reference(contract, trade_no, voucher=None):
+    """Whether a contract's original number agrees with the one booked.
+
+    A placeholder, such as zeros or a word, states no number: the posting has none, or the row's own ``voucher``
+    where the import booked that instead.
+    """
+    from .services.import_posting_overlap import is_placeholder
+    stated = contract["source_primary_reference"]
+    if stated == _identifier(trade_no):
+        return True
+    return is_placeholder(stated) and (not trade_no or contract["independent_references"] and trade_no == voucher)
+
+
+def states_counterparty_bank(contract, bank):
+    """Whether a contract's counterparty bank is the one booked; the \\N of a database export is booked as written and names none."""
+    from . import counterparty
+    stated = contract["source_counterparty_bank"]
+    return stated == _identifier(bank) or not stated and counterparty.export_null(bank)
 
 
 def has_sources(case_id):
@@ -290,6 +315,7 @@ def _input_rows(case_id):
 
 def _inputs(case_id, *, role_pairs_only=False):
     from . import table_import
+    from .services.import_posting_overlap import is_placeholder
     from .table_cancellation_links import ordinary_csv_member
     # Do not carry the full source-details payload through link joins/sorting.
     # Select the original source/member scope before extracting its contracts.
@@ -329,6 +355,8 @@ def _inputs(case_id, *, role_pairs_only=False):
             reference = (contract["source_primary_reference"] if authority else
                          _identifier(evidence["row"]["trade_no"]) if evidence and
                          fetched["trade_no_basis"] == "source_transaction_id" else "")
+            if reference and is_placeholder(reference):
+                reference = ""  # A word that fills the column, or zeros alone, is no number.
             bank = (contract["source_counterparty_bank"] if authority else shared_label(_identifier(
                 evidence["row"]["payee_bank" if evidence["direction"] == "out" else "payer_bank"])) if evidence else "")
             if authority and reference:
@@ -491,12 +519,12 @@ def _has_opposite_candidate(rows):
         if not _eligible_posting(row):
             continue
         evidence, source = row["evidence"], row["evidence"]["row"]
-        if (not evidence["source_currency"] or not source["payer_account"] or not source["payee_account"]
+        if (not source_ledger.currency_of(evidence) or not source["payer_account"] or not source["payee_account"]
                 or source["payer_account"] == source["payee_account"]
                 or money_decimal(evidence["signed_amount"]).copy_abs() <= 0):
             continue
         base = (row["source_id"], row["member_path"], evidence["header_scope"],
-                source["payer_account"], source["payee_account"], evidence["source_currency"], source["amount"])
+                source["payer_account"], source["payee_account"], source_ledger.currency_of(evidence), source["amount"])
         for basis, stamp in (("wall", source["trade_time"]), ("utc", source["trade_time_utc"])):
             if stamp:
                 group = directions[(*base, basis, stamp)]
@@ -511,7 +539,7 @@ def _has_opposite_candidate(rows):
 # write transaction. Both use the very same flows row for money and time.
 _TYPED_FLOWS = """(select f.case_id,f.id,coalesce(p.entity_id,f.payer_account) payer_account,
         coalesce(q.entity_id,f.payee_account) payee_account,coalesce(s.entity_id,f.self_account) self_account,
-        f.currency,f.amount,f.trade_time,f.trade_time_utc from flows f
+        f.currency,f.amount,f.trade_time,f.trade_time_utc from {book} f
     left join resolved_endpoints p on p.case_id=f.case_id and p.flow_id=f.id and p.role='payer'
     left join resolved_endpoints q on q.case_id=f.case_id and q.flow_id=f.id and q.role='payee'
     left join resolved_endpoints s on s.case_id=f.case_id and s.flow_id=f.id and s.role='self')"""
@@ -529,7 +557,7 @@ def _page_corrections(case_id, ids, start):
     with db.raw_rows(f"""select b.id,e.id is null as missing,e.payer_account,e.payee_account,e.self_account
         from (select id,payer_account,payee_account,self_account from effective_flows
             where case_id=? and id between ?::bigint and ?::bigint) e
-        right join (select id,payer_account,payee_account,self_account from {_TYPED_FLOWS}
+        right join (select id,payer_account,payee_account,self_account from {_TYPED_FLOWS.format(book='flows')}
             where case_id=? and id between ?::bigint and ?::bigint and id in ({requested})) b on b.id=e.id
         where e.id is null or e.payer_account is distinct from b.payer_account
             or e.payee_account is distinct from b.payee_account or e.self_account is distinct from b.self_account
@@ -566,7 +594,7 @@ def _effective_pages(case_id, ids):
             yield "effective_flows"
         else:
             with db.transaction():
-                yield _TYPED_FLOWS
+                yield _TYPED_FLOWS.format(book=source_ledger.settled_flows_sql(case_id, every=True))
         return
     # Only the caller's write transaction may create a temporary projection.
     # Each reading has its own lifetime: a later identity pass in the very same
@@ -599,10 +627,11 @@ def _projection_inputs(case_id, candidates, books):
     currencies = {value: value for value in ("CNY", "USD", "EUR")}
     current_rows = {}
     with db.read_lock():
+        stored = source_ledger.settled_flows_sql(case_id, every=True)
         for start in range(0, len(book_ids), 4096):
             page = book_ids[start:start + 4096]
-            with db.raw_rows("""select id,trade_no,payer_account,payee_account,
-                self_account,currency,amount,balance,trade_time,trade_time_utc from flows
+            with db.raw_rows(f"""select id,trade_no,payer_account,payee_account,
+                self_account,currency,amount,balance,trade_time,trade_time_utc from {stored}
                 where case_id=? and id in (select unnest(?::bigint[]))
                   and id between ?::bigint and ?::bigint""", [case_id, page, page[0], page[-1]]) as raw:
                 for row in raw:
@@ -624,7 +653,7 @@ def _projection_inputs(case_id, candidates, books):
     with db.read_lock(), _effective_pages(case_id, ids) as relation:
         checked, changes = 0, {}
         for start in range(0, len(ids), 4096):
-            if relation == _TYPED_FLOWS and start >= checked:
+            if relation.startswith("(") and start >= checked:
                 checked, changes = _page_corrections(case_id, ids, start)
             page = ids[start:start + 4096]
             source_relation = "effective_flows" if changes is None else relation

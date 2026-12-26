@@ -336,13 +336,14 @@ def test_public_commit_shares_bounded_reads_for_manifest_and_csv_identity(
     job = complete(client, cid, view)
     assert job["stage"] == "done", job
     assert (job["result"]["ok"], job["result"]["rows_dup"]) == (18, 0)
-    actual = database.con().execute("""
-        select r.member_path,r.source_row,f.trade_no,f.amount,f.payer_account,f.payee_account
-        from import_records r join flow_sources s
-          on s.case_id=r.case_id and s.source_id=r.source_id and s.source_row=r.record_no
-        join flows f on f.case_id=s.case_id and f.id=s.flow_id
-        where r.case_id=? and r.source_id=? order by r.record_no
-        """, [cid, view["import_id"]]).fetchall()
+    with database._lock:  # The reading of ledger identities, begun by the import, uses the same connection.
+        actual = database.con().execute("""
+            select r.member_path,r.source_row,f.trade_no,f.amount,f.payer_account,f.payee_account
+            from import_records r join flow_sources s
+              on s.case_id=r.case_id and s.source_id=r.source_id and s.source_row=r.record_no
+            join flows f on f.case_id=s.case_id and f.id=s.flow_id
+            where r.case_id=? and r.source_id=? order by r.record_no
+            """, [cid, view["import_id"]]).fetchall()
     assert actual == expected
     # One complete journal proof plus one joined row/record scan. A second
     # identity replay would exceed this bound even with the tiny tail cache.
@@ -483,7 +484,7 @@ def test_late_row_alias_and_replacement_keep_original_requested_rebuild(client, 
         close_plan(plan)
 
 
-@pytest.mark.parametrize("field,value", [("_source_row", 0), ("_record_key", "invalid"), ("_source_sheet", "SYN-other")])
+@pytest.mark.parametrize("field,value", [("_source_row", 0), ("_record_key", "invalid"), ("_source_sheet", "SYN-other1")])
 def test_invalid_later_staged_row_never_writes_partial_source(database, make_case, field, value):
     from test_import_history_filter import data, package
     cid = make_case("Synthetic invalid validated tail")

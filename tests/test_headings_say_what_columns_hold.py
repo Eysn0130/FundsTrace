@@ -183,6 +183,52 @@ def test_two_numbers_for_the_other_side_count_under_one_and_mark_the_row(head, c
     assert [(item["heading"], item["kind"]) for item in conflicts] == ([(marked, "differs")] if marked else [])
 
 
+@pytest.mark.parametrize("heads,numbers,taken,asked", [
+    (("对方账号", "对手账号", "交易对手账号"), ("SYN-X", "SYN-B", "SYN-B"), "SYN-B", True),
+    (("对方账号", "对手账号", "交易对手账号"), ("SYN-B", "SYN-X", "SYN-B"), "SYN-B", True),
+    (("对方账号", "对手账号", "交易对手账号"), ("SYN-X", "SYN-B", "SYN-C"), "SYN-X", True),  # as many each: the first printed
+    (("对方账号", "对手账号", "交易对手账号"), ("SYN-B", "", "SYN-B"), "SYN-B", False),
+])
+def test_the_number_most_columns_write_is_the_other_partys(heads, numbers, taken, asked):
+    """Headings equally close cannot tell whose number each is (ruling of 2026-12-24)."""
+    plan = table_import.parse(lines(["交易时间", "本方账号", *heads, "收付标志", "交易金额"],
+                                    ["2024-01-01 10:00:00", "SYN-A", *numbers, "出", "5.00"]), suffix=".csv",
+                              _structure_reading=True, _auto_event_profile=True, _amount_sign=True)
+    [flow], [record] = plan["rows"], plan["records"]
+    assert (flow["payer_account"], flow["payee_account"], str(flow["amount"])) == ("SYN-A", taken, "5.00")
+    cells = json.loads(record["details"]["identity_cells"])["counter"]
+    assert (cells["key_from"], cells["account"]["value"]) == ("account", taken)
+    question = record["details"].get("party_account_question")
+    assert (question is not None) == asked
+    if asked:
+        question = json.loads(question)
+        assert [cell["raw"] for cell in question["cells"]] == [number for number in numbers if number]
+        assert question["field"] == "party" and question["candidates"] == ["column_3", "column_4", "column_5"]
+
+
+def test_a_payment_whose_party_columns_disagree_carries_the_dot_and_survives_a_package(client, make_case):
+    from app import source_ledger
+    from test_transaction_status_rules import _csv, _import
+    case_id = make_case("party columns disagree")
+    head = ["交易时间", "本方账号", "对方账号", "对手账号", "收付标志", "交易金额", "币种"]
+    rows = [["2024-01-01 10:00:00", OWN, "SYN-P", "SYN-Q", "付", "5.00", "CNY"],
+            ["2024-01-02 10:00:00", OWN, "SYN-P", "SYN-P", "付", "6.00", "CNY"]]
+    _import(client, case_id, "a.csv", _csv(head, rows))
+    flows = client.get(f"/api/v1/cases/{case_id}/flows?granularity=observations").json()["items"]
+    assert sorted((flow["payee_account"], flow["amount"]) for flow in flows) == [("SYN-P", "5.00"), ("SYN-P", "6.00")]
+    ids = {flow["amount"]: int(flow["id"]) for flow in flows}
+    assert client.post("/api/track", json={"case_id": case_id, "flow_ids": list(ids.values())}).status_code == 200
+    edges = client.get("/api/graph", params={"case_id": case_id}).json()["edges"]
+    assert [edge["possible_reversal"]["ids"] for edge in edges if edge.get("possible_reversal")] == [[str(ids["5.00"])]]
+    note = source_ledger.direction_question_note(int(case_id), ids["5.00"])
+    assert "SYN-P" in note and "SYN-Q" in note and "照常计入" in note
+    assert source_ledger.direction_question_note(int(case_id), ids["6.00"]) is None
+    package = client.get(f"/api/cases/{case_id}/export")
+    assert package.status_code == 200
+    restored = client.post("/api/cases/import", files={"file": ("a.fundcase", package.content, "application/octet-stream")})
+    assert restored.status_code == 200, restored.text
+
+
 # Two columns of one matter that write different things, by a table's form. None names an amount, a direction, a
 # currency or the own account, so none may take a row out or change what it adds up to (2026-12-24).
 MATTERS = [("交易流水号", "凭证号"), ("交易流水号", "日志号"), ("交易流水号", "传票号"), ("交易流水号", "业务编号"), ("交易流水号", "流水号"),

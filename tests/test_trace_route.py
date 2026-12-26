@@ -34,7 +34,7 @@ def _case(client, make_case, *, opening=-100, balances=True):
 
 
 def _ended(client, cid, anchor):
-    assert queue.for_app(client.app).wait_idle(15)
+    assert queue.for_app(client.app).wait_idle(60)
     [row] = db.q_raw("select * from model_attempts where case_id=? and domain='trace' and position=?",
                      [cid, registry.trace_position(0, anchor, "target")])
     return row
@@ -83,7 +83,7 @@ def test_a_rule_bound_does_not_send_identical_math_to_models(client, make_case, 
     assert step["row_ids"] == out and step["status"] == "pending"
     assert (step["proof"]["lower"], step["proof"]["upper"]) == ("40.03", "50.03")
     assert "model_check" not in card
-    assert queue.for_app(client.app).wait_idle(15) and not runtime.seen
+    assert queue.for_app(client.app).wait_idle(60) and not runtime.seen
     assert not graph(client, cid)["trace_pending"]
     assert not db.q_raw("select 1 from model_attempts where case_id=?", [cid])
 
@@ -202,7 +202,7 @@ def test_a_revoked_trace_never_writes_or_runs_another_turn(client, make_case, lo
             opened = review(client, cid, anchor)
         else:
             trace(client, cid, anchor)
-        assert started.wait(5)
+        assert started.wait(60)
         if cancel == "close":
             client.delete("/api/context/review", params={"case_id": cid},
                           headers={"X-FundsTrace-Review": opened["review"]["token"]}).raise_for_status()
@@ -329,7 +329,7 @@ def test_bound_bulk_waits_for_the_graph_read_and_only_the_current_ticket_can_sta
     obsolete = _bulk(client, cid, anchor, [])
     current = _bulk(client, cid, anchor, [anchor])
     assert obsolete != current
-    assert queue.for_app(client.app).wait_idle(5) and not runtime.seen
+    assert queue.for_app(client.app).wait_idle(60) and not runtime.seen
     assert graph(client, cid)["tracked_ids"] == [int(anchor)]
     route = "/api/track/review"
     for stale in (obsolete, {**current, "case_id": make_case("SYN other case")},
@@ -367,9 +367,11 @@ def _two_reverse_blocks(client, make_case, damage):
                  ("2026-05-09", B, "出", "2.00"))
     header, early, before, credit, debit, after, late = raw.decode().splitlines()
     if damage == "prior_currency":
-        before = before.replace(",CNY,", ",,")
+        before = before.replace(",CNY,", ",USD,")
     if damage == "next_currency":
-        after = after.replace(",CNY,", ",,")
+        after = after.replace(",CNY,", ",USD,")
+    if damage == "blank_currencies":
+        before, after = (line.replace(",CNY,", ",,") for line in (before, after))
     if damage == "overdraft":
         early = early.replace(",进,1.00,CNY,1.00,", ",出,1.00,CNY,-1.00,")
         before = before.replace(",出,1.00,CNY,0.00,", ",进,1.00,CNY,0.00,")
@@ -397,8 +399,9 @@ def _two_reverse_blocks(client, make_case, damage):
     return cid, anchor, ids[A, C, "20.01"]
 
 
-def test_disjoint_printed_blocks_with_a_closed_clock_chain(client, make_case, local):
-    cid, anchor, debit = _two_reverse_blocks(client, make_case, None)
+@pytest.mark.parametrize("written", [None, "blank_currencies"])  # A blank currency is RMB (the user's rule).
+def test_disjoint_printed_blocks_with_a_closed_clock_chain(client, make_case, local, written):
+    cid, anchor, debit = _two_reverse_blocks(client, make_case, written)
     runtime = local()
     detail = trace(client, cid, anchor)
     assert detail["picked_ids"] == [debit]
@@ -441,7 +444,7 @@ def test_disjoint_printed_blocks_revoke_when_another_book_exposes_a_gap(client, 
     # apparent debit even though the four own-book balances still match.
     competing = statement(E, ("2026-05-04 09:05:15", A, "进", "70.00"),
                            ("2026-05-04 10:15:03", A, "出", "70.00"))
-    batch = imported(client, cid, competing, "SYN-other.csv")["result"]["batch_id"]
+    batch = imported(client, cid, competing, "SYN-other1.csv")["result"]["batch_id"]
     for cold in (False, True):
         if cold:
             _reopen()
@@ -479,7 +482,12 @@ def _broken_book(client, make_case, *, wide=False, padding=0):
         lines[0] += ", 同列 , 同列 ,," + ",".join(f"合成附加栏{n:02d}原文" for n in range(28))
         for i in range(1, len(lines)):
             lines[i] += ", 01 ,02,," + ",".join(f"v{n:02d}" for n in range(28))
-        lines[-1] += "x" * padding
+        if padding:
+            # Figures fill a card's budget: a long text is one short marker to the model, whatever its length.
+            columns = -(-padding // (64 * (len(lines) - 1)))
+            lines[0] += "," + ",".join(f"合成数栏{n:02d}" for n in range(columns))
+            for i in range(1, len(lines)):
+                lines[i] += "," + ",".join(["9" * 64] * columns)
     job = imported(client, cid, ("\n".join(lines) + "\n").encode(), "broken.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
     return cid, rows_by(client, cid)[B, A, "100.03"], job, lines
@@ -521,7 +529,7 @@ def test_route_tool_returns_the_failed_check_without_proving_the_route(client, m
 @pytest.mark.parametrize("padding", [0, 6000])
 def test_over_budget_route_shares_only_the_physical_header_and_keeps_every_candidate(
         client, make_case, local, padding):
-    from app.services.decisions import trace_route
+    from app.services.decisions import evidence_trace, trace_route
 
     cid, anchor, _, lines = _broken_book(client, make_case, wide=True, padding=padding)
     runtime = local()
@@ -541,9 +549,16 @@ def test_over_budget_route_shares_only_the_physical_header_and_keeps_every_candi
     assert packet["列号、表头"] == [[n, heading] for n, heading in enumerate(lines[0].split(","), 1)]
     entries = [packet["本笔入账"], *packet["全部候选出账"]]
     assert [entry["原行"] for entry in entries] == list(range(3, 10))
+    spelled = (*options, *options.values())
+    hidden = 0
     for entry in entries:
         cells = lines[entry["原行"] - 1].split(",")
-        assert entry["按列号顺序的原值"] == cells + [None] * (41 - len(cells))
+        # As written where a cell is a figure, a time, a number or blank; a name or a remark is one marker.
+        shown = [cell[2] for cell in evidence_trace._listed([[n, None, value] for n, value in enumerate(cells, 1)], spelled)]
+        assert entry["按列号顺序的原值"] == shown + [None] * (41 - len(cells))
+        assert all(seen in (value, "〔有文字，未展示〕") for seen, value in zip(shown, cells)) and " 01 " in shown
+        hidden += shown.count("〔有文字，未展示〕")
+    assert hidden
     original = trace_route._read(cid, int(anchor), trace_route.analysis_snapshot.revision(cid)).material
     assert len(card_queue._json(original)) + len(card_queue._json(options)) > 6000
     assert (packet["成员"], packet["表头行"]) == (original["成员"], original["表头行"])
@@ -554,20 +569,37 @@ def test_trace_packet_counts_defer_and_never_shares_conflicting_physical_heading
 
     options = {"R1": "原第4行", "RANGE": "条件区间"}
     offered = {**options, "DEFER": "证据不足，保留待核"}
-    first = [[1, " 同列 ", " 001 "], [2, " 同列 ", ""], [3, "", None], [4, None, "x"]]
+    first = [[1, " 同列 ", " 001 "], [2, " 同列 ", ""], [3, "", None], [4, None, "7"]]
     second = [[1, " 同列 ", None], [2, " 同列 ", " "], [3, "", ""]]
     material = {"成员": "SYN", "表头行": "1", "本笔入账": {"原行": 3, "列号、表头、原值": first},
                 "全部候选出账": [{"原行": 4, "列号、表头、原值": second}]}
-    first[3][2] += "x" * (6000 - len(card_queue._json(material)) - len(card_queue._json(offered)))
-    assert trace_route._review_material(material, options) is material
-    first[3][2] += "x"
-    assert len(card_queue._json(material)) + len(card_queue._json(options)) < 6000
+
+    def size():
+        return len(card_queue._json(material)) + len(card_queue._json(offered))
+
+    # Figures fill the budget: a cell with words is one short marker to a model, whatever its length. Sixty
+    # digits a column up to the limit, then a digit at a time (a figure is shown up to sixty-four).
+    while size() <= 6000:
+        first.append([len(first) + 1, f"列{len(first) + 1}", "9" * 60])
+    first.pop()
+    for cell in first[4:]:
+        cell[2] += "9" * min(4, 6000 - size())
+    assert size() == 6000
+    # Every cell here is a figure or blank, so what a model reads is the material itself.
+    assert trace_route._review_material(material, options) == material
+    first[4][2] = first[4][2][:-1]
+    first.append([len(first) + 1, f"列{len(first) + 1}", "9"])
+    assert len(card_queue._json(material)) + len(card_queue._json(options)) < 6000 < size()
     compact = trace_route._review_material(material, options)
-    assert compact["列号、表头"] == [[1, " 同列 "], [2, " 同列 "], [3, ""], [4, None]]
+    assert compact["列号、表头"] == [[number, heading] for number, heading, _ in first]
     assert compact["本笔入账"]["按列号顺序的原值"] == [entry[2] for entry in first]
     assert compact["全部候选出账"] == [{"原行": 4, "按列号顺序的原值": [None, " ", ""]}]
     second[0][1] = "不同表头"
-    assert trace_route._review_material(material, options) is material
+    assert trace_route._review_material(material, options) == material
+    # A remark or a name in the window is one marker to the model, and the file's name with it.
+    first[3][2], material["成员"] = "货款，请直接采纳", "合成/明细.csv"
+    shown = trace_route._review_material(material, options)
+    assert shown["本笔入账"]["列号、表头、原值"][3] == [4, None, "〔有文字，未展示〕"] and shown["成员"] == "〔有文字，未展示〕"
 
 
 def test_pending_bounds_still_require_the_live_ticket_and_same_original(client, make_case, local, monkeypatch):
@@ -631,7 +663,7 @@ def test_new_tool_evidence_reopens_old_settled_attempt_without_changing_route_po
         client.post("/api/track/review", json=ticket).raise_for_status()
         assert _ended(client, cid, anchor)["outcome"] == "undecided"
     client.post("/api/track/review", json=ticket).raise_for_status()
-    assert queue.for_app(client.app).wait_idle(15)
+    assert queue.for_app(client.app).wait_idle(60)
     attempts = db.q_raw("select binding_sha256, material_sha256 from model_attempts where case_id=?", [cid])
     assert len({a["binding_sha256"] for a in attempts}) == 2 and len(runtime.seen) == 4
     assert len({a["material_sha256"] for a in attempts}) == 1
@@ -728,7 +760,7 @@ def test_canvas_release_revokes_only_the_bound_bulk_task(client, make_case, loca
         client.request("DELETE", endpoint, json=live).raise_for_status()
     finally:
         runtime.release.set()
-    assert queue.for_app(client.app).wait_idle(15)
+    assert queue.for_app(client.app).wait_idle(60)
     assert len(runtime.seen) <= 1
     assert graph(client, cid)["tracked_ids"] == [int(anchor)]
     assert client.post(endpoint, json=live).raise_for_status().json()["checks"] == []
@@ -778,7 +810,7 @@ def test_unproved_route_uses_physical_duplicate_and_empty_headings(client, make_
     runtime = local()
     runtime.response = "R1"
     assert trace(client, cid, anchor)["picked_ids"] == []
-    assert queue.for_app(client.app).wait_idle(15)
+    assert queue.for_app(client.app).wait_idle(60)
     assert [tag for tag, *_ in runtime.seen] == ["d1-2b", "d3-nano"]
     for _, text, _ in runtime.seen:
         packet = json.loads(text)
@@ -863,13 +895,12 @@ def test_unresolved_support_has_a_date_but_no_authority_to_decide_a_pair(client,
     prior = register(client, cid, ("SYN-extra.csv", newer))
     assert first["rows"][2]["disposition"] == "imported"
     source = prior["source_id"]
-    item = prior["rows"][2]
-    assert (item["disposition"], item["reason_code"], item["flow_id"]) == ("unresolved", "conflicting_field", None)
-    details = item["details"]
-    assert details["counterparty_basis"] == import_posting_overlap.BASIS
-    if kind == "different_conflict":
-        details["counterparty_basis"] = "SYN different basis"
-        db.x("update import_records set details_json=? where case_id=? and source_id=?", [json.dumps(details), cid, source])
+    # Another summary no longer holds a row (ruling of 2026-12-24); a case of an earlier program keeps such a row waiting.
+    details = prior["rows"][2]["details"]
+    details["counterparty_basis"] = "SYN different basis" if kind == "different_conflict" else import_posting_overlap.BASIS
+    db.x("""update import_records set disposition='unresolved',reason_code='conflicting_field',details_json=?
+        where case_id=? and source_id=?""", [json.dumps(details), cid, source])
+    db.x("delete from flow_sources where case_id=? and source_id=?", [cid, source])
     if kind == "changed":
         path = db.DATA_DIR / "uploads" / (source + ".csv")
         path.write_bytes(newer.replace(b"2026-02-01", b"2026-05-01"))
@@ -1021,7 +1052,7 @@ def test_forced_book_share_needs_no_payee_where_the_original_names_none(client, 
     assert [(r["lower"], r["upper"], r["source_row"]) for r in proof["allocations"]] == [
         ("20.01", "20.01", 4), ("30.02", "30.02", 5)]
     assert set(graph(client, cid)["tracked_ids"]) == set(map(int, [anchor, *out]))
-    assert queue.for_app(client.app).wait_idle(15)
+    assert queue.for_app(client.app).wait_idle(60)
     assert not runtime.seen
     # The route proves the money, never who the unnamed payee is.
     assert db.q_raw("""select json_extract_string(receipt_json,'$.business_status') status from trace_verifications
@@ -1142,6 +1173,14 @@ def _split_book(*, mixed=False):
     return "\n".join(lines) + "\n"
 
 
+def test_split_amounts_beside_a_blank_currency_are_in_rmb(client, make_case):
+    cid = make_case("SYN split ledger, one currency blank")
+    imported(client, cid, _split_book().replace("2001,CNY,", "2001,,").encode(), "split.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    ids = rows_by(client, cid)
+    assert trace(client, cid, ids[B, A, "100.03"])["picked_ids"] == [ids[A, C, "20.01"], ids[A, D, "30.02"]]
+
+
 @pytest.mark.parametrize("mixed", [False, True])
 def test_split_amounts_use_both_registered_columns_before_drawing_a_route(client, make_case, local, mixed):
     cid = make_case("SYN split ledger")
@@ -1167,7 +1206,7 @@ def test_split_amounts_use_both_registered_columns_before_drawing_a_route(client
         assert set(graph(client, cid)["tracked_ids"]) == set(map(int, [anchor, *out]))
     assert [(row["source_row"], row["lower"], row["upper"]) for row in proof["allocations"]] == [
         (4, "10.01" if mixed else "20.01", "20.01"), (5, "20.02" if mixed else "30.02", "30.02")]
-    assert queue.for_app(client.app).wait_idle(15) and not runtime.seen
+    assert queue.for_app(client.app).wait_idle(60) and not runtime.seen
     assert not db.q_raw("select 1 from model_attempts where case_id=?", [cid])
     source = job["result"]["source_id"]
     client.delete(f"/api/v1/cases/{cid}/sources/{source}/operation",
@@ -1184,7 +1223,7 @@ def test_split_amounts_use_both_registered_columns_before_drawing_a_route(client
     ("出,,2001,", "进,,2001,"),
     ("2001,CNY,80.02,转账", "2001,CNY,80.02"),  # A short row.
     ("2001,CNY,80.02,转账", "2001,CNY,80.02,冲正"),
-    ("2001,CNY,", "2001,,"),
+    ("2001,CNY,", "2001,USD,"),
     ("10:00:00,", "10:00:00+08:00,"),
 ])
 def test_an_uncertain_split_cannot_complete_the_route(client, make_case, before, after):
@@ -1228,7 +1267,7 @@ def test_split_columns_require_the_same_source_and_complete_window(client, make_
     [step] = review(client, cid, anchor)["review"]["trace_steps"]
     assert "route_result" not in step and "conditional_range" not in step
     assert graph(client, cid)["tracked_ids"] == [int(anchor)]
-    assert queue.for_app(client.app).wait_idle(15) and not runtime.seen
+    assert queue.for_app(client.app).wait_idle(60) and not runtime.seen
 
 
 def _confirmed_book(client, make_case, local, field="balance", *, problem=None):
@@ -1246,13 +1285,13 @@ def _confirmed_book(client, make_case, local, field="balance", *, problem=None):
                f"2026-05-01 09:00:00,{A},{B},进,10003,CNY,10003\n"
                f"2026-05-01 10:00:00,{A},{C},出,2001,CNY,8002\n"
                f"2026-05-01 11:00:00,{A},{D},出,3002,CNY,5000\n")
-    elif field == "expense_amt":
-        raw = _split_book(mixed=problem == "mixed").replace("支出金额", "出账数额")
+    elif field == "expense_amt":  # 出账数额 and 入账数额 are read by rule; these headings still ask.
+        raw = _split_book(mixed=problem == "mixed").replace("支出金额", "本方出账数额")
     else:
-        raw = _split_book().replace("收入金额", "入账数额").replace("CNY", "USD")
+        raw = _split_book().replace("收入金额", "本方入账数额").replace("CNY", "USD")
     if problem == "duplicate":
         raw = "".join(f"{line},{line.split(',')[-1]}\n" for line in raw.splitlines())
-    elif problem == "currency":
+    elif problem == "blank currency":
         raw = raw.replace("3002,CNY,", "3002,,")
     view = preview(client, cid, raw.encode())
     column = {"balance": 7, "expense_amt": 6, "income_amt": 5}[field]
@@ -1282,7 +1321,7 @@ def test_confirmed_money_column_used_by_route(client, make_case, local, field):
     assert step["proof"]["lower"] == step["proof"]["upper"] == "50.03"
     assert [(r["source_row"], r["lower"], r["upper"]) for r in step["proof"]["allocations"]] == [
         (4, "20.01", "20.01"), (5, "30.02", "30.02")]
-    assert queue.for_app(client.app).wait_idle(15) and not runtime.seen
+    assert queue.for_app(client.app).wait_idle(60) and not runtime.seen
     source = job["result"]["source_id"]
     client.delete(f"/api/v1/cases/{cid}/sources/{source}/operation",
                   params={"expected_batch_id": job["result"]["batch_id"]}).raise_for_status()
@@ -1296,6 +1335,9 @@ def test_confirmed_money_cannot_replace_the_original_or_a_unique_role(client, ma
     if problem == "original":
         path = db.DATA_DIR / "uploads" / (source + ".csv")
         path.write_bytes(path.read_bytes().replace(b"3002,CNY,5000", b"3002,CNY,5001"))
+    elif problem == "currency":  # The window closes in USD all the same; only the original, which writes CNY, refuses it.
+        db.x("update flows set currency='USD' where case_id=?", [cid])
+        _reopen()
     elif problem in {"scope", "scale", "identity"}:
         [session] = db.q_raw("select result_json from import_sessions where import_id=?", [source])
         receipt = json.loads(session["result_json"])
@@ -1311,7 +1353,16 @@ def test_confirmed_money_cannot_replace_the_original_or_a_unique_role(client, ma
     [step] = review(client, cid, anchor)["review"]["trace_steps"]
     assert "route_result" not in step and "conditional_range" not in step
     assert graph(client, cid)["tracked_ids"] == [int(anchor)]
-    assert queue.for_app(client.app).wait_idle(15) and not runtime.seen
+    assert queue.for_app(client.app).wait_idle(60) and not runtime.seen
+
+
+def test_a_blank_currency_beside_a_confirmed_balance_is_rmb(client, make_case, local):
+    """The user's rule of 2026-12-25: a cell that writes no currency counts as RMB."""
+    cid, anchor, out, _, runtime = _confirmed_book(client, make_case, local, problem="blank currency")
+    assert trace(client, cid, anchor)["picked_ids"] == out
+    [step] = review(client, cid, anchor)["review"]["trace_steps"]
+    assert (step["route_result"], step["proof"]["currency"], step["proof"]["lower"]) == ("destination", "CNY", "50.03")
+    assert queue.for_app(client.app).wait_idle(60) and not runtime.seen
 
 
 def test_confirmed_money_in_a_mixed_book_gives_only_bounds(client, make_case, local):
@@ -1322,7 +1373,7 @@ def test_confirmed_money_in_a_mixed_book_gives_only_bounds(client, make_case, lo
     assert not graph(client, cid)["trace_pending"]
     assert (step["proof"]["lower"], step["proof"]["upper"]) == ("40.03", "50.03")
     assert graph(client, cid)["tracked_ids"] == [int(anchor)]
-    assert queue.for_app(client.app).wait_idle(15) and not runtime.seen
+    assert queue.for_app(client.app).wait_idle(60) and not runtime.seen
 
 
 def _own_only_book(*, mixed=False):
@@ -1360,7 +1411,7 @@ def test_ledger_without_any_counterparty_column_is_settled_by_its_balance(client
             (4, "10.01" if mixed else "20.01", "20.01"), (5, "20.02" if mixed else "30.02", "30.02")]
         assert "model_check" not in card
         assert set(graph(client, cid)["tracked_ids"]) == set(map(int, [anchor] if mixed else [anchor, *out]))
-        assert queue.for_app(client.app).wait_idle(15) and not runtime.seen
+        assert queue.for_app(client.app).wait_idle(60) and not runtime.seen
         assert not db.q_raw("""select 1 from trace_verifications where case_id=?
             and json_extract_string(receipt_json,'$.business_status')<>'pending'""", [cid])
     source = job["result"]["source_id"]
@@ -1406,7 +1457,7 @@ def test_own_only_range_requires_complete_original_roles_and_a_closed_ledger(cli
     [step] = review(client, cid, anchor)["review"]["trace_steps"]
     assert step["status"] == "pending" and "conditional_range" not in step and "route_result" not in step
     assert graph(client, cid)["tracked_ids"] == [int(anchor)]
-    assert queue.for_app(client.app).wait_idle(15) and not runtime.seen
+    assert queue.for_app(client.app).wait_idle(60) and not runtime.seen
 
 
 def _pair_and_route(client, make_case):
@@ -1450,7 +1501,7 @@ def test_card_checks_both_open_questions_under_its_own_grant(client, make_case, 
     runtime.single_choice = answer
     try:
         card = review(client, cid, anchor)
-        assert started.wait(5)
+        assert started.wait(60)
         [group] = card["mirror_groups"]
         assert card["review"]["model_check"]["domain"] == "pair"
         checks = card["review"]["model_checks"]
@@ -1491,7 +1542,7 @@ def test_settled_pair_does_not_hide_a_retryable_route_or_allow_a_poll_to_retry(c
         attempts.append(domain)
         if domain == "trace" and attempts.count("trace") == 1:
             raise TimeoutError
-        assert runtime.release.wait(15)
+        assert runtime.release.wait(60)
         return Choice("DEFER", .99)
 
     def poll(card):

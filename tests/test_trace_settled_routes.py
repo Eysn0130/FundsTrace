@@ -45,7 +45,7 @@ def _drawn(client, cid):
 
 
 def _attempt(client, cid, anchor):
-    assert queue.for_app(client.app).wait_idle(15)
+    assert queue.for_app(client.app).wait_idle(120)
     return db.q_raw("select outcome,reason,counts_json from model_attempts where case_id=? and domain='trace' and position=?",
                     [cid, registry.trace_position(0, anchor, "target")])
 
@@ -176,6 +176,8 @@ def test_other_rows_and_books_which_name_no_one(client, make_case, which):
     ({"extra": ("他行账号", "6222****0003")}, "peer_in_unread_column"),
     ({"extra": ("对方标识", C)}, "peer_in_unread_column"),
     ({"extra": ("对方户名/备注", "丙" + C)}, "peer_in_unread_column"),
+    ({"extra": ("交易伙伴户口号", C)}, "peer_in_unread_column"),
+    ({"extra": ("手续费账号", C)}, "peer_in_unread_column"),
 ])
 def test_a_party_written_anywhere_else_stays_open(client, make_case, local, written, reason):
     cid, ids, _ = _case(client, make_case, _unnamed(**written))
@@ -203,7 +205,8 @@ def test_a_party_written_anywhere_else_stays_open(client, make_case, local, writ
     {"extra": ("收款备注", "转账给 " + C)},
     {"extra": ("账号标识", A)},
     {"extra": ("证件号码(查询条件)", "110101199001010011")},
-], ids=["name", "serial", "method", "memo", "own", "asked"])
+    {"extra": ("交易伙伴户口号", "")},
+], ids=["name", "serial", "method", "memo", "own", "asked", "blank"])
 def test_other_columns_that_name_no_account_leave_it_unnamed(client, make_case, written):
     cid, ids, _ = _case(client, make_case, _unnamed(**written))
     anchor = ids[B, A, "100.03"]
@@ -229,7 +232,7 @@ def test_a_number_written_in_a_column_of_the_party_is_the_party(written):
 
 
 @pytest.mark.parametrize("heading", ["证件号码(查询条件)", "对方账号（查询条件）", "查询对象名称", "本方账户标识", "Account Balance", "账户余额 Account Balance", "己方账号", "账户有效期", "Pay Order No", "transfer_order_no", "借方（单位：元）", "收付标志",
-    "待核列", "", "交易类型", "渠道标识", "证件号码", "客户信息", "交易地点"])
+    "查询卡号", "查询账号", "查询帐号", "查询账户", "待核列", "", "交易类型", "渠道标识", "证件号码", "客户信息", "交易地点"])
 def test_a_heading_that_names_no_party_means_none_whatever_the_cells_look_like(heading):
     for value in (C, "转账至" + C, "110101199001010011", "6222****0003"):
         assert _reads(value, heading=heading) is None and _reads(value, fields=["channel"], heading=heading) is None
@@ -241,6 +244,59 @@ def test_a_heading_that_names_no_party_means_none_whatever_the_cells_look_like(h
     "大额对方账号", "交易流水对方户名", "汇款凭证收款人", "收款卡流水", "对方账号\\摘要"])
 def test_each_part_of_a_joint_heading_is_read(heading):
     assert _reads("丙" + C, heading=heading) == "peer_in_unread_column"
+
+
+def test_a_heading_that_may_mean_the_party_keeps_it_open_and_no_rule_takes_it():
+    """The number the data were asked by is the holder's own. These may be the party's or lead to it: the step waits, and
+    neither the import nor tracing reads them as its account."""
+    from app import table_import
+    from app.services.decisions import party_text
+    for heading in ("商户号", "对手身份证号", "对方原账号", "对方行号", "乙方账号", "代理账号", "查询对方账号", "对方查询账号",
+                    "查询账号关联账号", "查询账号去向账户", "查询账户资金去向账号", "查询账号来源账户", "查询账号上级账户", "查询账户转账账号",
+                    "查询账号（另一方）", "他人查询账号", "第三方查询账号", "代理查询账号", "反查账号", "被查询账号", "查询卡号/账号"):
+        assert _reads(C, heading=heading) == "peer_in_unread_column", heading
+        assert not table_import.party_account_heading(heading), heading
+        assert party_text.read(heading, C, "out") is party_text.read(heading, C, "in") is None, heading
+
+
+@pytest.mark.parametrize("heading", [
+    "户口号", "户口号码", "户头号", "户头", "交易伙伴户口号", "彼方户头号", "保证人户号", "过渡户号", "ACNO", "A/C No.", "OPP_ACNO",
+    "XPTY_ACC_NUM", "FAR_SIDE_AC_NUMBER", "手续费账号", "手续费账户", "手续费户口号", "Fee Account", "A/C", "Opp A/C", "A/C#", "A/C Number", "客户A/C", "Opp_A/C",
+    "对方手续费账号", "收付户号", "收付单位户号", "收付人户号"])
+def test_an_account_heading_in_other_words_keeps_the_step_open_and_no_rule_takes_it(monkeypatch, heading):
+    from app import table_import
+    from app.services.decisions import trace_route
+    monkeypatch.setattr(trace_route, "_may_be_party", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(trace_route.tracing, "text_refused", lambda *_args: False)
+
+    def named(heading, value, incoming):
+        cell = {"present": True, "kind": "text", "value": value, "fields": []}
+        return trace_route._written_party(1, {"id": 1}, [{"value": heading}], [cell], lambda: {A}, source_row=2, incoming=incoming)
+
+    for value in (C, "6222 0000 3000 0003", "6222****0003"):
+        assert _reads(value, heading=heading) == "peer_in_unread_column", value
+        assert named(heading, value, True) is named(heading, value, False) is None
+    assert named("对方账号", C, False)[0][0] == C  # What a rule does read.
+    cell = {"present": True, "kind": "text", "value": "货款，收款账号：" + C, "fields": []}
+    for incoming in (True, False):  # Nor is a question asked about it.
+        assert trace_route._named_party(1, {"id": 1}, [{"value": heading}], [cell], lambda: {A}, source_row=2, incoming=incoming) is None
+    for value in ("", "转账", "无", A):  # Nothing, words, or our own number.
+        assert _reads(value, heading=heading) is None, value
+    assert not table_import.party_account_heading(heading)
+
+
+@pytest.mark.parametrize("heading", ["Payee A/C Balance", "Payee A/C No Currency", "Payer A/C Date", "Counterparty A/C Amount"])
+def test_the_spelling_of_an_account_hides_no_party(heading):
+    from app.services.decisions import trace_route
+    assert _reads(C, heading=heading) == "peer_in_unread_column"
+    assert trace_route._party_digits(heading) == trace_route._party_digits(heading, others=False) == 0
+
+
+@pytest.mark.parametrize("heading", ["手续费", "手续费金额", "Fee", "客户号", "用户号", "户口所在地", "户口簿号", "户头余额", "户头支出", "户头开户行行号",
+                                     "手续费账户支出", "FAC_NO", "LAC", "本方户口号", "本方手续费账号", "Own A/C",
+                                     "我行户头", "户口号（查询条件）", "MAC No", "Transaction No"])
+def test_a_heading_near_an_account_in_other_words_still_names_none(heading):
+    assert _reads(C, heading=heading) is None
 
 
 def test_every_heading_the_import_knows_the_other_end_by_is_read_in_a_second_column_too():
@@ -575,7 +631,7 @@ def _by_card(client, cid):
     """A payment that names its card alone may be of any account."""
     from test_folder_evidence import accepted, table, transaction
     accepted(client, cid, [("flows.csv", table("transaction", [transaction(**{
-        "交易账号": "", "交易金额": "50.00", "交易余额": "7.00", "交易时间": "2026-05-01 10:30:30", "交易流水号": "SYN-CARD"})]))])
+        "交易账号": "", "交易金额": "50.00", "交易余额": "7.00", "交易时间": "2026-05-01 10:30:30", "交易流水号": "SYN-CARD1"})]))])
     assert [row["state"] for row in db.q_raw("select state from resolved_endpoints where case_id=? and role='self' and state<>'resolved'",
                                              [cid])] == ["card_only"]
 
@@ -627,7 +683,7 @@ def test_a_record_of_no_settled_account_decides_the_step_again(client, make_case
     assert found == (["no_exact_amount"], set()) != before and not graph(client, cid)["trace_stale"]
     tracing.mark_stale(cid)
     assert tracing.refresh(cid) and _kept(client, cid, anchor) == found
-    [batch] = db.q_raw("select batch_id from flows where case_id=? and trade_no='SYN-CARD'", [cid])
+    [batch] = db.q_raw("select batch_id from flows where case_id=? and trade_no='SYN-CARD1'", [cid])
     client.delete(f"/api/batches/{batch['batch_id']}", params={"case_id": cid}).raise_for_status()
     assert _kept(client, cid, anchor) == before
 

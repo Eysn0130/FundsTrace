@@ -415,7 +415,7 @@ def _trace_rule_matches(packet):
         return False
     accounts = {row["raw"]["raw_self_account"] for row in rows.values()}
     currency = facts["currency"]
-    if len(accounts) != 1 or not next(iter(accounts)) or currency.strip().casefold() in principal_ledger.UNKNOWN_CURRENCIES:
+    if len(accounts) != 1 or not next(iter(accounts)) or principal_ledger.unknown_currency(currency):
         return False
     locations = set()
     totals = {side: {"count": 0, "units": 0} for side in ("in", "out")}

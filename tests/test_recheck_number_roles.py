@@ -97,17 +97,18 @@ def test_two_refunds_of_one_order_in_one_file_are_two_payments_without_review(cl
 
 
 # Rule 3: only a parent number shared (the generic 交易单号 states the
-# original order, as 原订单号 does), no number of the rows' own: two physical
-# rows of one file are two payments without a dot. On 7ed1b2a: one payment.
+# original order, as 原订单号 does), no number of the rows' own: it makes two physical
+# rows of one file no payment. On 7ed1b2a: one payment. Alike in every cell and without a
+# balance, the two are asked about (row 6 of the decision table in docs/money-contract.md).
 PARENT_HEAD = ["本方账号", "对方账号", "收付标志", "交易金额", "交易时间", "币种", "交易单号", "原订单号"]
 
 
-def test_rows_sharing_only_a_parent_number_are_two_payments_without_a_dot(client, make_case):
+def test_rows_sharing_only_a_parent_number_are_two_payments_and_asked(client, make_case):
     case_id = make_case("Synthetic F47 parent only")
     row = [MERCHANT, CUSTOMER, "支出", "12.34", WHEN, "CNY", ORDER, ORDER]
     _, receipt = _upload(client, case_id, "SYN-P.csv", _csv(PARENT_HEAD, row, row))
     assert (receipt["ok"], receipt["rows_dup"]) == (2, 0)
-    assert _paid(client, case_id) == (2, "24.68", [])
+    assert _paid(client, case_id) == (2, "24.68", [1])
 
 
 # Regression guard (D3): two rows of one file with the same own numbers and

@@ -4,7 +4,7 @@ import re
 
 import pytest
 
-from test_event_import import csv_rows, transaction
+from test_event_import import csv_rows, transaction, event_number
 from test_folder_evidence import accepted
 from test_source_ledger import add_source
 from test_trace_review import review
@@ -107,7 +107,7 @@ def day_ledger(credit_time, debit_time="2026-01-02 00:05:00", orders=None, split
     def row(payer, payee, balance, stamp, ref, order):
         value = transaction("SYN-B", **{
             "付款账号": payer, "收款账号": payee, "交易金额": "100.00", "本笔交易后账面余额": balance,
-            "交易时间": stamp, "交易流水号": f"SYN-B-{ref}", "跨账簿事件参考号": ref, "记账顺序号": order})
+            "交易时间": stamp, "交易流水号": f"SYN-B-{ref}", "跨账簿事件参考号": event_number(ref), "记账顺序号": order})
         if order is None:
             del value["记账顺序号"]
         return value
@@ -264,7 +264,7 @@ def test_same_second_folded_transfer_is_ordered_by_the_transit_ledger(client, da
     case = make_case("Synthetic same-second mirror")
     stamp = "2026-06-02 10:00:00"
     payer = ("payer.csv", csv_rows([plain("SYN-A", "SYN-A", "SYN-B", stamp, "SYN-A1", "58.93")]))
-    payee = ("payee.csv", csv_rows([plain("SYN-B", "SYN-A", "SYN-B", stamp, "SYN-A1", "141.07", "1"),
+    payee = ("payee.csv", csv_rows([plain("SYN-B", "SYN-A", "SYN-B", stamp, "SYN-B1", "141.07", "1"),
                                     plain("SYN-B", "SYN-B", "SYN-C", stamp, "SYN-B2", "100.00", "2")]))
     for source in ((payee, payer) if payee_first else (payer, payee)):
         accepted(client, case, [source], scope_bank=None)

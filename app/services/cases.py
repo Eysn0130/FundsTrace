@@ -53,25 +53,39 @@ UNMARKED_CURRENCY = "__none__"
 _COUNTS = {}
 
 
+def undecided_rows(case_id):
+    """The case's original rows that count nowhere because their direction is open: how many and what amount, by currency."""
+    from app import source_ledger
+    return source_ledger.open_row_totals(source_ledger.open_rows(case_id))
+
+
 def undecided_groups(case_id):
-    """Each currency's groups not decided yet, counted as the exported workbook's 待认定组数 is, for the whole case."""
-    from app import funds_projection, same_side_pairs
+    """Each currency's groups not decided yet, counted as the exported workbook's 待认定组数 is, for the whole
+    case, its rows whose registered question is open included: one each."""
+    from app import funds_projection, same_side_pairs, source_ledger
     counts = funds_projection.undecided_by_currency(
         case_id, [row["group_key"] for row in raw_query(
             "select group_key from mirror_groups where case_id=? and verdict is null", [case_id])],
         [group["group_key"] for group in same_side_pairs.undecided_groups(case_id)])
+    for currency, count in source_ledger.question_counts(source_ledger.open_questions(case_id)).items():
+        counts[currency] = counts.get(currency, 0) + count
     return [{"currency": currency, "count": count} for currency, count in sorted(counts.items())]
 
 
 @analysis_snapshot.beside_writes("case_counts")
 def _case_counts(cid):
-    from app import funds_projection
+    from app import case_book, funds_projection
     with db.read_lock():
         if not raw_query("select 1 from cases where id=?", [cid]):
             return None  # Deleted since the list was read.
         key, revision = (str(db.DB_PATH), cid), analysis_snapshot.revision(cid)
         held = _COUNTS.get(key)
         if held is None or held[0] != revision:
+            case_book.lay_out(cid)
+            # Short of memory, laying out leaves the snapshot for a new one.
+            if not raw_query("select 1 from cases where id=?", [cid]):
+                return None
+            revision = analysis_snapshot.revision(cid)
             _, fields, _ = funds_projection.summaries("select * from effective_flows where case_id=?", [cid], unique=True)
             held = _COUNTS[key] = revision, {"flow_count": fields["cnt"], "account_count": account_count(cid),
                                              "undecided_groups": undecided_groups(cid)}
@@ -79,11 +93,18 @@ def _case_counts(cid):
 
 
 def list_cases(with_counts=False):
-    with db.read_snapshot():
+    # The list opens a page: it does not wait for the reads of the pages beside it.
+    with db.brief_snapshot():
         items = [case_json(row) for row in raw_query("select id,name,created_at from cases order by id")]
+        current = {row["case_id"]: analysis_snapshot.shown(row["revision"]) for row in raw_query(
+            "select case_id,revision from analysis_state")} if with_counts else {}
     if with_counts:
+        def counts_of(cid):
+            held = _COUNTS.get((str(db.DB_PATH), cid))
+            return held[1] if held is not None and held[0] == current.get(cid) else _case_counts(cid)
+
         # One case at a time, so that other requests are served in between.
-        counted = [(item, _case_counts(int(item["id"]))) for item in items]
+        counted = [(item, counts_of(int(item["id"]))) for item in items]
         items = [{**item, **counts} for item, counts in counted if counts is not None]
     return {"items": items}
 
@@ -92,6 +113,7 @@ def create_case(name):
     try:
         with db.transaction():
             row = raw_query("insert into cases(name) values (?) returning id,name,created_at", [name])[0]
+            analysis_snapshot.revision(row["id"])  # as the start does: its first opening waits for no writer
     except duckdb.ConstraintException:
         raise ServiceError(409, "case_name_exists", "案件名已存在，请使用其他名称") from None
     return case_json(row)
@@ -117,13 +139,15 @@ def account_count(case_id):
                                case when l.flow_id is not null then f.payee_account end,
                                case when l.flow_id is not null or f.own_transfer='unknown' then f.self_account end,
                                f.source_counter_id]) account
-                from effective_visible_flows f left join source_ledger_index l
-                  on l.case_id=f.case_id and l.flow_id=f.id where f.case_id=?)
-            where coalesce(account,'')<>''""", [case_id]))
+                from effective_visible_flows f left join (
+                    select flow_id from source_ledger_index where case_id=?
+                    union select flow_id from case_reversals where case_id=? and paired) l
+                  on l.flow_id=f.id where f.case_id=?)
+            where coalesce(account,'')<>''""", [case_id] * 3))
         return len(accounts)
 
 
-@analysis_snapshot.beside_writes("case_stats")
+@analysis_snapshot.beside_writes("case_stats", book=True)
 def stats(case_id):
     from app import evidence_resolution, event_resolution, funds_projection
     with db.read_lock():
@@ -147,7 +171,8 @@ def stats(case_id):
                 "resolution": resolution, "resolution_revision": resolution["revision"] if resolution else None,
                 "tmin": bounds["tmin"], "tmax": bounds["tmax"], "time_basis": bounds["time_basis"],
                 "currency_counts": currency_counts,
-                "undecided_groups": undecided_groups(cid),
+                "undecided_groups": undecided_groups(cid), "undecided_rows": undecided_rows(cid),
+                "answered_rows": len(source_ledger.answered_rows(cid)),
                 **row, "amount_total": fields["total"],
                 "currency": fields["amount_totals"][0]["currency"] if len(fields["amount_totals"]) == 1 else None,
                 "amount_totals": fields["amount_totals"], "import_coverage": coverage}
@@ -211,7 +236,7 @@ def _flow_filters(time_from, time_to, min_amount, max_amount, currency):
     return conditions, params, bool(clause) and basis == "utc"
 
 
-@analysis_snapshot.beside_writes("case_flows")
+@analysis_snapshot.beside_writes("case_flows", book=True)
 def flows(case_id, account, kw, page, page_size, granularity="events", *, time_from="", time_to="",
           min_amount=None, max_amount=None, currency=None, sort="time_desc"):
     with db.read_lock():
@@ -223,8 +248,9 @@ def flows(case_id, account, kw, page, page_size, granularity="events", *, time_f
             conditions.append(f"""(payer_account ilike ? or payee_account ilike ? or payer_display_account ilike ? or payee_display_account ilike ? or source_counter_account ilike ? or source_counter_id ilike ?
                 or self_account ilike ? or raw_self_account ilike ?
                 or id in (select c.flow_id from flow_source_card_aliases c where c.case_id=? and c.own_card ilike ?)
+                or id in (select o.flow_id from counterparty_other_numbers o where o.case_id=? and o.other ilike ?)
                 or {entities})""")
-            params += [f"%{account.strip()}%"] * 8 + [cid, f"%{account.strip()}%"] + entity_params
+            params += [f"%{account.strip()}%"] * 8 + [cid, f"%{account.strip()}%"] * 2 + entity_params
         if kw.strip():
             conditions.append("(summary ilike ? or trade_no ilike ?)")
             params += [f"%{kw.strip()}%"] * 2

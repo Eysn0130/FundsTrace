@@ -1,11 +1,13 @@
 """The public review uses source-backed intervals and keeps read-only evidence separate."""
 from itertools import product
+import json
 
 import pytest
 
 from app import db
 from app.services import trace_group_evidence
 from app.services.trace_group_evidence import _joint_share
+from app.table_import import UNBOUND_CURRENCY_BASIS
 from test_automatic_table_import import preview
 from test_feedback_import_api import complete
 from test_graph_owner_lifecycle import table_bytes
@@ -32,7 +34,7 @@ def test_v69_uniform35_reviews_the_observed_own_side_without_inventing_a_peer(cl
     case = make_case("Synthetic uniform35 posting directions")
     base = f"/api/v1/cases/{case}"
     contents = []
-    for reference, stamp, direction in (("DEBIT", "20460101080100", "出"), ("CREDIT", "20460101080500", "进")):
+    for reference, stamp, direction in (("DEBIT1", "20460101080100", "出"), ("CREDIT1", "20460101080500", "进")):
         contents.append(row(**{"本方账号": "SYN-OWN", "本方卡号": "", "查询账号": "SYN-OTHER-QUERY",
                                "交易对方账号": "", "交易对方卡号": "", "交易对方名称": "",
                                "交易时间": stamp, "借贷标志": direction, "交易流水号": reference,
@@ -48,8 +50,8 @@ def test_v69_uniform35_reviews_the_observed_own_side_without_inventing_a_peer(cl
         assert job["stage"] == "done" and job["result"]["ok"] == len(source), job
         jobs.append((view["import_id"], job["result"]["batch_id"], raw))
     flows = {row["trade_no"]: row for row in client.get(base + "/flows?granularity=observations").json()["items"]}
-    assert flows["CREDIT"]["raw_payer_account"] == flows["DEBIT"]["raw_payee_account"] == ""
-    credit, debit = (flows[name]["id"] for name in ("CREDIT", "DEBIT"))
+    assert flows["CREDIT1"]["raw_payer_account"] == flows["DEBIT1"]["raw_payee_account"] == ""
+    credit, debit = (flows[name]["id"] for name in ("CREDIT1", "DEBIT1"))
     if scenario == "reversed":
         credit, debit = debit, credit
     token = review(client, case, credit, x=20)["review"]["token"]
@@ -191,7 +193,7 @@ def test_existing_source_card_uses_same_book_and_untracked_other_entries(client,
     def append(direction, amount, key, selected):
         nonlocal balance
         balance += amount if direction == "in" else -amount
-        payer, payee = ("SYN-PREV", "B") if direction == "in" else ("B", "SYN-NEXT")
+        payer, payee = ("SYN-PREV1", "B") if direction == "in" else ("B", "SYN-NEXT1")
         if not selected:
             payer, payee = ("SYN-COMPETING-PAYER", "B") if direction == "in" else ("B", "SYN-COMPETING-PAYEE")
         rows.append(book_row("B", payer, payee, f"{amount}.00", f"{balance}.00", len(rows), len(rows) + 1, key))
@@ -205,7 +207,7 @@ def test_existing_source_card_uses_same_book_and_untracked_other_entries(client,
     received = 0
     for i, value in enumerate(debits):
         received += value
-        mirrors.append(book_row("SYN-NEXT", "B", "SYN-NEXT", f"{value}.00", f"{received}.00",
+        mirrors.append(book_row("SYN-NEXT1", "B", "SYN-NEXT1", f"{value}.00", f"{received}.00",
                                 len(rows), i + 1, f"DEBIT{i}"))
         append("out", value, f"DEBIT{i}", True)
     observed = import_books(client, cid, rows + mirrors)
@@ -241,7 +243,7 @@ def test_existing_source_card_uses_same_book_and_untracked_other_entries(client,
 def test_voucher_collision_is_observed_without_merged_or_more_permissive_tracking(client, make_case):
     cid = make_case("Synthetic voucher collision")
     left = payload()
-    right = payload(changes={"交易流水号": "SYN-OTHER", "交易金额": "10.56", "交易时间": "2026-01-01 10:04:00"}, missing_peer=True)
+    right = payload(changes={"交易流水号": "SYN-OTHER1", "交易金额": "10.56", "交易时间": "2026-01-01 10:04:00"}, missing_peer=True)
     raw = left + right.splitlines(keepends=True)[1]
     assert complete(client, cid, preview(client, cid, raw, "synthetic-vouchers.csv"))["stage"] == "done"
     data = client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations"}).json()
@@ -259,7 +261,7 @@ def test_voucher_collision_is_observed_without_merged_or_more_permissive_trackin
 def test_voucher_placeholders_with_source_tabs_do_not_find_a_candidate(client, make_case, placeholder):
     cid = make_case("Synthetic missing voucher")
     left = payload(changes={"凭证号": placeholder})
-    right = payload(changes={"凭证号": placeholder, "交易流水号": "SYN-OTHER",
+    right = payload(changes={"凭证号": placeholder, "交易流水号": "SYN-OTHER1",
                              "交易金额": "15.29", "交易时间": "2026-01-01 10:04:00"})
     raw = left + right.splitlines(keepends=True)[1]
     assert complete(client, cid, preview(client, cid, raw, "synthetic-empty-vouchers.csv"))["stage"] == "done"
@@ -317,7 +319,7 @@ def test_end_day_date_only_models_no_range_with_other_same_day_entries(client, m
 
 @pytest.mark.parametrize("competitor", ["inside", "date_only_competitor", "uncertain_end", "outside",
                                         "minute_overlap", "second_outside"])
-def test_known_default_currency_competitor_is_scoped_to_its_possible_time(client, database, make_case, competitor):
+def test_unread_currency_competitor_is_scoped_to_its_possible_time(client, database, make_case, competitor):
     cid = make_case("Synthetic uncertain currency in the book")
     credit = book_row("B", "A", "B", "100.00", "100.00", 1, 1, "CREDIT")
     debit = book_row("B", "B", "C", "100.00", "0.00", 3, 3, "DEBIT")
@@ -334,12 +336,12 @@ def test_known_default_currency_competitor_is_scoped_to_its_possible_time(client
         credit["交易时间"] = "2026-01-01 10:01:30"
         assumed["交易时间"] = "2026-01-01 10:01" + (":00" if competitor == "second_outside" else "")
     observed = import_books(client, cid, [credit, assumed, debit])
-    # This is the historical fallback marker, paired with a stored CNY
-    # observation. It is independent of the USD filter of the review.
+    # The table writes a currency that cannot be read. It may be the USD of
+    # the review, whatever currency the row is stored under.
     database.x("""update import_records r set details_json=json_merge_patch(r.details_json,?)
         where r.case_id=? and exists (select 1 from flow_sources f
           where f.case_id=r.case_id and f.source_id=r.source_id and f.source_row=r.record_no and f.flow_id=?)""",
-        ['{"currency_basis":"沿用普通表格历史默认币种CNY；来源未提供币种"}', cid, observed["SYN-B-ASSUMED"]["id"]])
+        [json.dumps({"currency_basis": UNBOUND_CURRENCY_BASIS}), cid, observed["SYN-B-ASSUMED"]["id"]])
     ids = [observed[key]["id"] for key in ("SYN-B-CREDIT", "SYN-B-DEBIT")]
     view = review(client, cid, ids[1])
     item, = view["suggestions"]["sources"]
@@ -358,11 +360,10 @@ def test_known_default_currency_competitor_is_scoped_to_its_possible_time(client
         assert all(not candidate["targets"] for candidate in principal["source_candidates"])
 
 
-def test_historical_default_currency_has_no_evidence_weight_and_can_be_withdrawn(client, database, make_case, monkeypatch):
+def test_table_without_a_currency_column_is_cny_evidence_and_can_be_withdrawn(client, database, make_case, monkeypatch):
     cid = make_case("Synthetic historical currency evidence")
     old = "funds-trace-table-v17"
-    # Only a table without a currency column keeps the historical CNY default.
-    # A blank cell under a currency heading is held (see test_default_currency).
+    # User rule: a table without a currency column is in CNY.
     source = profile_preview(client, cid, (
         b"date,payer_account,payee_account,amount,self_account,trade_no\n"
         b"2026-01-01 10:01:00,SYN-A,SYN-B,100.00,SYN-B,SYN-OLD-CREDIT\n"), monkeypatch, old)
@@ -382,8 +383,8 @@ def test_historical_default_currency_has_no_evidence_weight_and_can_be_withdrawn
     view = review(client, cid, anchor)
     candidate, = view["suggestions"]["sources"]
     assert candidate["ids"] == [credit["id"]]
-    assert candidate["total"] is None and not candidate["evidence"]["checks"]["currency_amount"]
-    assert "source_currency_unproved" in candidate["evidence"]["reasons"]
+    assert candidate["total"] == "100.00" and candidate["evidence"]["checks"]["currency_amount"]
+    assert "source_currency_unproved" not in candidate["evidence"]["reasons"]
 
     removed = client.delete(f"/api/batches/{saved['result']['batch_id']}", params={"case_id": cid})
     assert removed.status_code == 200, removed.text

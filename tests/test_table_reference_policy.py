@@ -20,7 +20,7 @@ def source_row(**changes):
         "交易时间": "2026-01-02 03:04:05", "交易金额": "12.34", "交易余额": "123.45",
         "收付标志": "收入", "交易对手账卡号": "SYN-COUNTER", "对手户名": "Synthetic counter",
         "对手开户银行": "Synthetic bank", "摘要说明": "Synthetic transfer", "交易币种": "CNY",
-        "交易是否成功": "成功", "交易流水号": "SYN-TRANSACTION", "凭证号": "SYN-VOUCHER",
+        "交易是否成功": "成功", "交易流水号": "SYN-TRANSACTION1", "凭证号": "SYN-VOUCHER1",
     }
     values.update(changes)
     return values
@@ -49,14 +49,14 @@ def test_independent_voucher_does_not_conflict_with_source_transaction_id():
 
     policy = tables.parse(data, suffix=".csv", reference_policy=POLICY,
                           profile="funds-trace-table-v5")
-    assert policy["rows"][0]["trade_no"] == "SYN-TRANSACTION"
+    assert policy["rows"][0]["trade_no"] == "SYN-TRANSACTION1"
     assert policy["rows"][0]["amount"] == Decimal("12.34")
     details = policy["records"][0]["details"]
     assert details["trade_no_basis"] == "source_transaction_id"
     assert details.keys() <= tables.DETAILS_FIELDS | tables.REFERENCE_DETAILS_FIELDS
     assert "trade_no_basis" not in tables.DETAILS_FIELDS
-    assert "SYN-TRANSACTION" not in str(details)
-    assert "SYN-VOUCHER" not in str(details)
+    assert "SYN-TRANSACTION1" not in str(details)
+    assert "SYN-VOUCHER1" not in str(details)
     assert policy["records"][0]["record_key"] == default["records"][0]["record_key"]
     assert tables.TRANSACTION_REFERENCE_POLICY == POLICY
     assert tables.BANK_FEEDBACK_32_COLUMNS == frozenset(COLUMNS)
@@ -70,9 +70,9 @@ def test_independent_voucher_does_not_conflict_with_source_transaction_id():
 
 
 @pytest.mark.parametrize("transaction,voucher,expected,basis", [
-    ("SYN-MAIN", "", "SYN-MAIN", "source_transaction_id"),
-    ("", "SYN-LEGACY", "SYN-LEGACY", "legacy_voucher_fallback"),
-    ("SYN-SAME", "SYN-SAME", "SYN-SAME", "source_transaction_id"),
+    ("SYN-MAIN1", "", "SYN-MAIN1", "source_transaction_id"),
+    ("", "SYN-LEGACY1", "SYN-LEGACY1", "legacy_voucher_fallback"),
+    ("SYN-SAME1", "SYN-SAME1", "SYN-SAME1", "source_transaction_id"),
     ("", "", "", "none"),
 ])
 def test_every_previously_accepted_reference_combination_preserves_all_facts(transaction, voucher, expected, basis):
@@ -137,7 +137,7 @@ def test_policy_is_rechecked_at_every_region_boundary():
     ]
     assert "trade_no_basis" not in policy["records"][2]["details"]
     assert [record["record_key"] for record in policy["records"]] == [record["record_key"] for record in default["records"]]
-    assert [row["trade_no"] for row in policy["rows"]] == ["SYN-TRANSACTION", "SYN-TRANSACTION"]
+    assert [row["trade_no"] for row in policy["rows"]] == ["SYN-TRANSACTION1", "SYN-TRANSACTION1"]
 
 
 @pytest.mark.parametrize("column,value,issues", [
@@ -167,7 +167,7 @@ def test_reference_policy_does_not_accept_other_invalid_financial_fields(column,
     ("transaction id", "SYN-OTHER", "conflicting_field"),
 ])
 def test_additional_same_role_candidates_are_not_suppressed(alias, value, reason):
-    row = source_row(**{"交易流水号": "SYN-SAME", "凭证号": "SYN-SAME", alias: value})
+    row = source_row(**{"交易流水号": "SYN-SAME1", "凭证号": "SYN-SAME1", alias: value})
     headers = COLUMNS + (alias,)
     default, policy = parse([row], headers), parse([row], headers, reference_policy=POLICY)
     assert policy == default

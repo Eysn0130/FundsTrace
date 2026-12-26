@@ -1,11 +1,17 @@
 """Who paid whom, told by the program alone. Synthetic books with independent sums."""
 from datetime import date
+from decimal import Decimal
+import io
+import re
+import zipfile
 
+from openpyxl import Workbook
 import pytest
 
 from app import analysis_snapshot
 from app.services import canvas_answer, canvas_dates, canvas_flows, case_database, case_database_review as review
 from test_canvas_questions import NOTE_ROWS, OWN, PEERS, ROWS, total
+from test_automatic_table_import import complete, preview
 from test_event_import import csv_rows
 from test_folder_evidence import accepted
 
@@ -86,9 +92,138 @@ def test_conditions(ask):
 def test_a_trade_number_is_found_and_its_original_read(ask):
     asked = ask()
     text = asked(trade_no="syn0009", original=True)
-    assert "| 合成甲 | 合成丁 | USD | 3,000.00 | 境外汇款 | SYN0009 | 二月.csv 第 5 行 |" in text
+    assert "| 合成甲 | 合成丁 | USD | 3,000.00 | 境外汇款 | SYN0009 | 二月.csv 第 5 行 |" in text  # Of a folder, the path within it.
     assert "原件 二月.csv 第 5 行原格" in text and "= 3000.00" in text and "= USD" in text
     assert len(asked.opened) == 1
+
+
+def test_a_place_is_written_with_the_files_own_name_and_opens_that_record(client, database, make_case):
+    cid = make_case("Synthetic originals")
+    def rows(*numbers):
+        return [{"交易流水号": f"SYN-{n}", "交易时间": f"2026-03-0{n} 09:00:00", "本方账号": "SYN-A", "付款账号": "SYN-A",
+                 "收款账号": "SYN-B", "交易金额": f"{n}.00", "交易币种": "CNY"} for n in numbers]
+    book, packed = Workbook(), io.BytesIO()
+    for sheet, number in ((book.active, 3), (book.create_sheet(), 4)):
+        sheet.title = f"表{number}"
+        sheet.append(list(rows(1)[0]))
+        sheet.append(list(rows(number)[0].values()))
+    sheets = io.BytesIO()
+    book.save(sheets)
+    with zipfile.ZipFile(packed, "w") as archive:
+        # A name written in GB18030 without the UTF-8 mark, as Windows archivers do.
+        archive.writestr("in-side.csv", csv_rows(rows(5)))
+    packed = packed.getvalue().replace(b"in-side.csv", "内/成员.csv".encode("gb18030"))
+    for name, content in (("林_[合成].csv", csv_rows(rows(1, 2))), ("两表.xlsx", sheets.getvalue()), ("反馈.zip", packed)):
+        done = complete(client, cid, preview(client, cid, content, name))
+        assert done["stage"] == "done", done
+    flows = {row["trade_no"]: row["id"] for row in database.q_raw("select id,trade_no from flows where case_id=?", [cid])}
+    tool = canvas_flows.Flows(canvas_flows.Facts(), print)
+    try:
+        told = tool.read(case_database.snapshot(cid), {"order": "时间从早到晚"})
+        places = {1: "林_[合成].csv 第 2 行", 2: "林_[合成].csv 第 3 行", 3: "两表.xlsx · 表3 第 2 行", 4: "两表.xlsx · 表4 第 2 行",
+                  5: "反馈.zip · 内/成员.csv 第 2 行"}
+        for number, place in places.items():
+            # The model reads the words, the person can open them.
+            assert f"| SYN-{number} | {place} |" in told
+            escaped = place.replace("_", "\\_").replace("[", "\\[").replace("]", "\\]")
+            assert f"| SYN-{number} | [{escaped}](ftrow:{flows[f'SYN-{number}']}) |" in tool.facts.blocks[0]
+        assert "ftrow" not in told
+        assert "共 2 笔" in tool.read(case_database.snapshot(cid), {"file": "林_[合成]"})
+        assert "原件 林_[合成].csv 第 2 行原格" in tool.read(case_database.snapshot(cid), {"trade_no": "SYN-1", "original": True})
+    finally:
+        case_database.release(cid)
+
+
+@pytest.mark.parametrize("question, given, first", [
+    ("合成甲付出去最大的一笔是哪笔？", {"order": "金额从大到小"}, ["CNY 金额最大的一笔**：", "USD 金额最大的一笔**："]),
+    ("最早的一笔是哪天？", {"order": "时间从早到晚"}, ["最早的一笔**：2026-01-05"]),
+    ("合成甲付出去多少？", {"order": "金额从大到小"}, [])])
+def test_the_one_asked_for_is_named_before_the_list(ask, question, given, first):
+    asked = ask()
+    asked.facts.question = question
+    asked(payer="本方", limit=1, **given)
+    asked(payer="本方", limit=5, **given)
+    shown = asked.answer("[[R1]]")
+    assert shown.count("的一笔**：") == len(first)
+    for words in first:
+        assert words in shown and shown.index(words) < shown.index("| 付款方 |")  # Before every table.
+    # The longer list has all of the shorter one, which is not told twice.
+    assert shown.count("原件位置") == 1
+
+
+@pytest.mark.parametrize("question,named", [("本方最近转出去几笔？", 0), ("本方最近一笔转给了谁？", 1)])
+def test_how_many_of_late_is_not_which_was_last(ask, question, named):
+    asked = ask()
+    asked.facts.question = question
+    assert asked(payer="本方").count("**最晚的一笔**") == named
+
+
+def test_one_of_several_alike_is_not_named_as_the_only_one(client, make_case):
+    cid = make_case("Synthetic ties")
+    accepted(client, cid, [("a.csv", csv_rows([
+        {"交易流水号": f"SYN-{n}", "交易时间": f"2026-03-0{n} 09:00:00", "本方账号": "SYN-A", "付款账号": "SYN-A", "收款账号": "SYN-B",
+         "交易金额": amount, "交易币种": "CNY"} for n, amount in enumerate(("5.00", "9.00", "9.00"), 1)]))], scope_bank=None)
+    tool = canvas_flows.Flows(canvas_flows.Facts(question="最大的一笔是哪笔？"), print)
+    text = tool.read(case_database.snapshot(cid), {"order": "金额从大到小", "limit": 1})
+    assert "**CNY 金额最大的有 2 笔，金额相同**，其中一笔：2026-03-02 09:00:00，" in text and "的一笔**" not in text
+    case_database.release(cid)
+
+
+def _taken(client, cid, files):
+    accepted(client, cid, [(name, csv_rows([
+        {"交易流水号": number, "交易时间": when, "本方账号": "SYN-A", "付款账号": "SYN-A", "收款账号": "SYN-B",
+         "交易金额": amount, "交易币种": "CNY"} for number, when, amount in rows])) for name, rows in files.items()], scope_bank=None)
+    return case_database.snapshot(cid)
+
+
+@pytest.mark.parametrize("question,order,said", [
+    ("最早的一笔是哪笔？", "时间从早到晚", "**最早的在 2026-03-01**，当天有 2 笔，其中 1 笔时刻不明，分不出先后。"),
+    ("最晚的一笔是哪笔？", "时间从晚到早", "**最晚的一笔**：2026-03-05（时刻不明），"),
+])
+def test_a_day_without_its_hour_is_not_told_as_midnight(client, make_case, question, order, said):
+    cid = make_case("Synthetic hours")
+    snap = _taken(client, cid, {"a.csv": [("SYN-1", "2026-03-01 08:00:00", "9.00"), ("SYN-2", "2026-03-04 00:00:00", "8.00")],
+                                "b.csv": [("SYN-3", "2026-03-01", "7.00"), ("SYN-4", "2026-03-05", "6.00")]})
+    tool = canvas_flows.Flows(canvas_flows.Facts(question=question), print)
+    text = tool.read(snap, {"order": order, "limit": 1})
+    assert said in text and text.count("**最") == 1
+    case_database.release(cid)
+
+
+def test_the_largest_few_are_not_lost_in_a_longer_list_by_time(client, make_case):
+    cid = make_case("Synthetic orders")
+    snap = _taken(client, cid, {"a.csv": [(f"SYN-{n}", f"2026-03-{n:02} 09:00:00", f"{1000 + n if n in (3, 6) else n}.00") for n in range(1, 13)]})
+    for longer, tables in (({"order": "时间从早到晚", "limit": 8}, 2), ({"order": "时间从早到晚", "limit": 20}, 2), ({"order": "金额从大到小", "limit": 8}, 1)):
+        tool = canvas_flows.Flows(canvas_flows.Facts(question="金额排前两名的是哪几笔？"), print)
+        for given in ({"order": "金额从大到小", "limit": 2}, longer):
+            tool.read(snap, given)
+        assert canvas_answer.answer(tool.facts, "[[R1]]").count("原件位置") == tables, longer
+    case_database.release(cid)
+
+
+def test_the_pair_asked_for_stays_first_when_a_longer_list_takes_it_in(ask):
+    asked = ask()
+    asked.facts.question = "合成甲付给合成戊咨询多少？"
+    for limit in (1, 5):
+        asked(payer="合成甲", payee="合成戊咨询", order="金额从大到小", limit=limit)
+    assert asked.facts.first
+    for given in ({"over": "1000"}, {"under": "3000"}, {"over": "2000"}, {"currency": "USD"}):
+        asked(**given)
+    shown = asked.answer(f"[[R{len(asked.facts.blocks)}]]")
+    assert shown.startswith("**付款方：合成甲；收款方：合成戊咨询**"), shown[:200]
+
+
+def test_a_file_name_is_no_link_of_its_own(client, make_case):
+    cid = make_case("Synthetic names")
+    row = {"交易流水号": "SYN-1", "交易时间": "2026-03-01 08:00:00", "本方账号": "SYN-A", "付款账号": "SYN-A", "收款账号": "SYN-B",
+           "交易金额": "9.00", "交易币种": "CNY"}
+    complete(client, cid, preview(client, cid, csv_rows([row]), "[点此](https:e.example)流水.csv"))
+    snap = case_database.snapshot(cid)
+    tool = canvas_flows.Flows(canvas_flows.Facts(), print)
+    tool.read(snap, {"trade_no": "SYN-1", "original": True})
+    assert "原格：" in tool.facts.blocks[0] and not re.search(r"(?<!\\)\]\((?!ftrow:\d+\))", tool.facts.blocks[0])
+    assert canvas_answer.answer(tool.facts, "[点此](ftrow:9)", True).endswith("点此")
+    case_database.release(cid)
 
 
 def test_same_amount_out_and_back(ask):
@@ -213,7 +348,7 @@ def test_a_free_query_beside_a_result_is_shown_too(ask):
     shown = asked.answer("[[R1]]")
     assert "4,731.25" in shown and "| 2026-01-09 | 合成甲 | 合成丁 | CNY | 8,000.00 |" in shown
     asked.query("select count(*) from ledger_rows")
-    assert "flow_no" in canvas_answer.again(asked.facts, "") and "只得到汇总数字" in asked.answer("")
+    assert "flow_no" in canvas_answer.again(asked.facts, "") and "汇总数字" not in asked.answer("")
     asked(payer="本方", payee="合成戊咨询")
     assert not canvas_answer.again(asked.facts, "")
 
@@ -612,3 +747,40 @@ def test_a_sum_by_the_summary_is_told_for_what_it_is(ask, given):
     asked = ask()
     assert "没有查到" not in asked(**given)
     assert "只作线索" in asked.answer("[[R1]]") and "没有写这些字的流水不在内" in asked.answer("[[R1]]")
+
+
+@pytest.mark.parametrize("question, sides", [
+    ("画布上谁付出的钱最多", ["payer"]), ("谁付出最多？", ["payer"]), ("付款最多的是谁？", ["payer"]), ("谁花的钱最多？", ["payer"]), ("帮我看看谁付出最多", ["payer"]),
+    ("谁出的钱最多", ["payer"]), ("谁转账最多", ["payer"]), ("谁打的钱最多", ["payer"]), ("谁付出的总额最高", ["payer"]), ("从画布上看，谁付出的钱最多？", ["payer"]), ("哪些人付出的钱最多？", ["payer"]), ("哪个收款方收到的钱最多？", ["payee"]), ("哪个付款方转出的钱最多？", ["payer"]), ("哪个收款人转入的钱最多？", ["payee"]), ("钱付给哪个收款方最多？", []), ("3月谁付出的钱最多？", ["payer"]),
+    ("谁收到的钱最多？", ["payee"]), ("收款最多的是哪家？", ["payee"]), ("谁收了最多的钱？", ["payee"]), ("谁拿到的钱最多", ["payee"]), ("谁付出最多，谁收到最多？", ["payer", "payee"]),
+    ("谁付给他的钱最多？", []), ("他付出最多的是谁？", []), ("合成甲付出最多的是谁？", []), ("谁付款笔数最多？", []), ("哪个月付出最多？", []), ("钱付给谁最多？", []),
+    ("本方付出去的钱，谁收到的最多？", []), ("合成甲付出去的钱，谁收到的最多？", []), ("我们付出去的钱里，谁收到的最多？", []), ("对方里面，谁付出最多？", []), ("哪个账户转出的钱最多？", []),
+    ("谁付款最多不超过5000？", []), ("谁花的时间最多？", []), ("哪个对方付的钱最多？", []), ("最大的一笔是谁付的？", []), ("一共付出多少？", [])])
+def test_who_paid_the_most_of_all_is_told_from_whom_one_side_paid(question, sides):
+    assert canvas_flows._asks_most(question, {"合成甲", "合成丁"}) == sides
+
+
+@pytest.mark.parametrize("money", [{"payer": "本方"}, {"payee": "本方"}, {}])
+def test_who_paid_the_most_is_answered_first_and_over_both_sides(ask, money):
+    asked = ask()
+    asked.facts.ask("画布上谁付出的钱最多？")
+    asked(**money, by="对方")
+    asked(**money, by="对方")
+    for peer in ("合成丁", "合成戊咨询", "合成乙商贸"):
+        asked(party=peer)
+    sums = {}
+    for _, _, way, peer, amount, currency, _ in ROWS:
+        who = OWN[1] if way == "出" else PEERS[peer][1]
+        sums.setdefault(currency, {})
+        sums[currency][who] = sums[currency].get(who, 0) + Decimal(amount)
+    (first, most), (second, less) = sorted(sums["CNY"].items(), key=lambda one: -one[1])[:2]
+    dollars = max(sums["USD"].items(), key=lambda one: one[1])
+    assert second == OWN[1] == dollars[0]
+    for cited in ("", "[[R3]]"):
+        said = asked.answer(cited)
+        assert said.startswith(f"不分本方对方，本案全部流水里付出最多的是 **{first}，CNY {most:,.2f}；{OWN[1]}，USD {dollars[1]:,.2f}**。本方中付出最多的是 {second}，CNY {less:,.2f}；")
+        assert said.count("付出最多的是 **") == 1
+    asked = ask()
+    asked.facts.ask("谁付给他的钱最多？")
+    asked(**money, by="对方")
+    assert "付出最多的是" not in asked.answer("")

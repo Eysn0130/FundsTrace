@@ -131,6 +131,16 @@ class ApiFailure(RuntimeError):
         self.body = data
         super().__init__(f"{path.split('?')[0]} HTTP {code}")
 
+    @property
+    def answer(self):
+        """What the engine answered, as codes only: its message and data can quote a file name or a document."""
+        try:
+            body = json.loads(self.body)
+            name = body.get("code") or (body.get("error") or {}).get("code")
+        except (ValueError, TypeError, AttributeError):
+            name = None
+        return {"http": self.code, "code": str(name) if re.fullmatch(r"[A-Za-z0-9_]{1,40}", str(name or "")) else None}
+
 
 def request(p, path, body=None, key=None, method=None, mime="application/json", binary=False):
     headers = {"Accept": "application/json", "Accept-Language": "zh-CN"}
@@ -204,6 +214,11 @@ def mcp(store, tool=None, args=None):
         return body["result"]
 
 
+# How long the engine lets one embedding request take, in seconds. While a conversation or the review has the model,
+# the relay holds the request; the engine's own 60 seconds and three repeats would end the import instead.
+EMBEDDING_WAIT = 21600
+
+
 class WeKnora:
     """REST control plane. Keys are unique to this workspace."""
     def __init__(self, root, engine):
@@ -213,6 +228,7 @@ class WeKnora:
         self.proc = None
         self.token = None
         self.kb = None
+        self.embedding = None  # the one model whose own route may be used, see keep_waiting
 
     def environment(self, keys, *, register=False):
         env = clean_env(self.root)
@@ -242,8 +258,11 @@ class WeKnora:
                 shutil.copytree(self.engine / name, dest)
         config = self.root / "config/config.yaml"
         cfg = config.read_text("utf8")
-        if 'host: "0.0.0.0"' in cfg:
-            config.write_text(cfg.replace('host: "0.0.0.0"', 'host: "127.0.0.1"', 1), encoding="utf8")
+        # One document may wait for the model for hours (EMBEDDING_WAIT).
+        local = cfg.replace('host: "0.0.0.0"', 'host: "127.0.0.1"', 1).replace(
+            "document_process_timeout: 2h\n", "document_process_timeout: 24h\n", 1)
+        if local != cfg:
+            config.write_text(local, encoding="utf8")
         if 'host: "127.0.0.1"' not in config.read_text("utf8"):
             raise RuntimeError("Missing local-only server configuration")
         env = self.environment(keys, register=register)
@@ -278,7 +297,8 @@ class WeKnora:
     def api(self, path, body=None, method=None, **kwargs):
         route = path.partition("?")[0]
         # A dot segment could be normalized by the engine's router into another route.
-        if (not any(pattern.fullmatch(route) for pattern in ROUTES)
+        own = bool(self.embedding) and route == "/models/" + self.embedding
+        if (not own and not any(pattern.fullmatch(route) for pattern in ROUTES)
                 or {".", ".."} & {unquote(part) for part in route.split("/")}):
             raise ValueError("Engine route not allowed: " + route)
         out = request(self.p, "/api/v1" + path, body, self.token, method, **kwargs)
@@ -295,7 +315,8 @@ class WeKnora:
         if embedding:
             emb = self.api("/models", {"name": embedding, "type": "Embedding", "source": "remote",
                 "parameters": {"provider": "openai", "base_url": f"http://{LOOP}:{gateway}/v1",
-                               "api_key": key, "embedding_parameters": {"dimension": 1024}}})
+                               "api_key": key, "embedding_parameters": {"dimension": 1024},
+                               "spec": {"compat": {"request_timeout_seconds": EMBEDDING_WAIT}}}})
             embed_id = emb["id"]
         knowledge = self.api("/knowledge-bases", {
             "embedding_model_id": embed_id,
@@ -319,11 +340,40 @@ class WeKnora:
         return {"model": model_id, "embedding": embed_id, "kb": self.kb, "mcp": reader["path"],
                 "bearer": reader["token"]}
 
-    def upload(self, name, data):
+    def keep_waiting(self, embedding):
+        """Give the embedding model of a library made by an earlier version the same time to wait for its turn."""
+        if not embedding:
+            return
+        self.embedding = embedding
+        path = "/models/" + embedding
+        before = self.api(path)
+        stored = before["parameters"]
+        spec = stored.get("spec") or {}
+        compat = spec.get("compat") or {}
+        if compat.get("request_timeout_seconds") == EMBEDDING_WAIT:
+            return
+        wanted = {**stored, "spec": {**spec, "compat": {**compat, "request_timeout_seconds": EMBEDDING_WAIT}}}
+        # The engine keeps the stored key. It takes the description from the request, so that is sent back too.
+        self.api(path, {"name": before["name"], "type": before["type"], "source": before["source"],
+                        "description": before.get("description") or "", "parameters": wanted}, "PUT")
+        after = self.api(path)
+        if (after["parameters"] != wanted
+                or any(before.get(k) != after.get(k) for k in ("id", "name", "type", "source", "description"))):
+            raise ValueError("Embedding model settings were not kept")
+
+    def upload(self, name, data, source):
+        """Add one engine document. `source` tells it from every other one of this library.
+
+        The engine refuses a second file of the same type and bytes (HTTP 409 duplicate_file), so two originals that
+        read the same could not both be kept. For the channels of its own connectors (usesSourceIdentityDuplicateCheck
+        in v0.9.1) it compares only files that come from the same external source; the channel has no other effect.
+        A question's model can see `source` beside the document, so it must be short and say nothing."""
         boundary = "ftlab" + secrets.token_hex(16)
-        info = json.dumps({"summary_enabled": False})
-        body = (f'--{boundary}\r\nContent-Disposition: form-data; name="process_config"\r\n\r\n{info}\r\n'
-                f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\n'
+        fields = {"process_config": {"summary_enabled": False},
+                  "metadata": {"datasource_id": "fundstrace", "external_id": source}}
+        body = ("".join(f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'
+                        for key, value in {**{k: json.dumps(v) for k, v in fields.items()}, "channel": "confluence"}.items())
+                + f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\n'
                 'Content-Type: application/octet-stream\r\n\r\n').encode() + data + f'\r\n--{boundary}--\r\n'.encode()
         return self.api(f"/knowledge-bases/{self.kb}/knowledge/file", body,
                         mime=f"multipart/form-data; boundary={boundary}")

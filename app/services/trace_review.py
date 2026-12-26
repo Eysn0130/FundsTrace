@@ -7,6 +7,7 @@ from hashlib import file_digest
 import csv
 import io
 import json
+import threading
 import unicodedata
 from uuid import uuid4
 import zipfile
@@ -14,8 +15,8 @@ import zipfile
 from fastapi import HTTPException
 
 from .. import account_keys, analysis_snapshot, bank_posting_pairs, canvas_totals, counterparty, db, event_resolution, feedback_import, funds_projection
-from .. import import_originals, ledger_navigation, principal_evidence, source_ledger, source_transaction_status
-from .. import table_import, time_precision, transaction_time
+from .. import import_originals, ledger_navigation, principal_evidence, rar_archive, source_ledger, source_transaction_status
+from .. import table_amount_sign, table_contracts, table_import, time_precision, transaction_time
 from ..table_mapping import ACCOUNT_CARD_FIELDS, identity_field
 from . import import_layout_trial, import_report, imports, trace_group_evidence
 from .cases import ServiceError
@@ -35,8 +36,9 @@ class Review:
     pair_receipt: dict = field(default_factory=dict, compare=False)
 
 
-# All callers that issue, use or revoke a review hold the existing DB lock.
+# A review is used under the writers' lock. It may be issued without it, by a card read beside the writers.
 _reviews: dict[str, Review] = {}
+_opening = threading.Lock()
 _MAX_OPEN = 128
 _EDGE_RELATED_LIMIT = 500
 _PAIR_REVIEW_LIMIT = 64
@@ -52,14 +54,15 @@ def canvas_membership(case_id, canvas_id):
 
 def _issue(case_id, canvas_id, anchor_id, revision, rows, forward, reverse, *, membership, trace_cards=None,
            limited_principal_targets=()):
-    while len(_reviews) >= _MAX_OPEN:
-        del _reviews[next(iter(_reviews))]
     token = uuid4().hex
-    _reviews[token] = Review(case_id, canvas_id, anchor_id, revision, frozenset(rows), membership,
-                             tuple(frozenset(row["id"] for row in direction) for direction in (forward, reverse)),
-                             {key: tuple(item["evidence"] for item in items)
-                              for key, items in (trace_cards or {}).items()},
-                             frozenset(limited_principal_targets))
+    review = Review(case_id, canvas_id, anchor_id, revision, frozenset(rows), membership,
+                    tuple(frozenset(row["id"] for row in direction) for direction in (forward, reverse)),
+                    {key: tuple(item["evidence"] for item in items) for key, items in (trace_cards or {}).items()},
+                    frozenset(limited_principal_targets))
+    with _opening:
+        while len(_reviews) >= _MAX_OPEN:
+            del _reviews[next(iter(_reviews))]
+        _reviews[token] = review
     return token
 
 
@@ -81,12 +84,27 @@ def _require(token, case_id, canvas_id, *, anchor_id=None):
     return review
 
 
+def stands(token, case_id, canvas_id, anchor_id):
+    """Whether the case and the canvas are still as this review read them."""
+    try:
+        _require(token, case_id, canvas_id, anchor_id=anchor_id)
+    except HTTPException:
+        return False
+    return True
+
+
 def verify_selection(token, case_id, canvas_id, removed, added):
     """The review the selection was made in; its anchor is the step the user judges."""
     review = _require(token, case_id, canvas_id)
     if removed or not set(added) <= review.flow_ids:
         raise HTTPException(409, "只能上图本次核对中手选的原始记录")
     return review
+
+
+def verify_answer(token, case_id, canvas_id, anchor_id, flow_ids, kept=frozenset()):
+    """The review opened at this very step listed every record the user names, but those of the answer it adds to."""
+    if not set(flow_ids) - kept <= _require(token, case_id, canvas_id, anchor_id=anchor_id).flow_ids:
+        raise HTTPException(409, "只能认定本次核对中列出的原始记录")
 
 
 def pair_receipt(token, case_id, canvas_id, anchor_id, card):
@@ -111,9 +129,10 @@ def pair_receipt(token, case_id, canvas_id, anchor_id, card):
 
 
 def revoke(token, case_id, canvas_id):
-    review = _reviews.get(token)
-    if review is not None and (review.case_id, review.canvas_id) == (case_id, canvas_id):
-        del _reviews[token]
+    with _opening:
+        review = _reviews.get(token)
+        if review is not None and (review.case_id, review.canvas_id) == (case_id, canvas_id):
+            del _reviews[token]
 
 
 def summary(token, case_id, canvas_id, flow_ids):
@@ -145,6 +164,10 @@ def _locators(case_id, flow_ids, *, include_ledger=False, unique=False, every_so
     ledger = ("json_extract_string(r.details_json,'$.source_ledger_evidence') ledger_evidence,"
               "json_extract_string(r.details_json,'$.source_time_evidence') time_evidence,"
               "json_extract_string(r.details_json,'$.source_time_evidence_limited') time_evidence_limited,"
+              "json_extract_string(r.details_json,'$.direction_basis') direction_basis,"
+              "json_extract_string(r.details_json,'$.reported_status') reported_status,"
+              "json_extract_string(r.details_json,'$.sign_convention') sign_convention,"
+              f"json_extract_string(r.details_json,'$.{table_amount_sign.QUESTION}') sign_question,"
               "m.sha256 member_sha256,"
               f"json_extract_string(r.details_json,'$.{table_import.TRIAL_MEMBER_PROFILE_FIELD}') trial_member_profile,"
               if include_ledger else "")
@@ -257,6 +280,31 @@ def _review_book_direction(row, identity, locator, marker, excerpts):
         if meaning != direction:
             return None, None
     return direction, "source_marker"
+
+
+# What says a direction where the balances of the ledger gave it.
+_TOLD_BY_BALANCES = frozenset((table_amount_sign.BOOK_BASIS, table_amount_sign.RUNNING_BASIS, table_amount_sign.WITNESS_BASIS,
+                               table_amount_sign.CODE_BASIS, table_amount_sign.PEER_BASIS, table_contracts.CHAIN_DIRECTION_BASIS))
+
+
+def _booked_direction(row, locator):
+    """The direction of a posting whose import keeps no snapshot of the original: the user said what its word means
+    ("user_word"), the balances of its ledger did ("balances"), or the original writes it in a way the import read
+    ("source_words"). It proves nothing; it only says what was booked, and by whom."""
+    basis = locator.get("direction_basis")
+    if locator.get("ledger_evidence") or locator.get("identity_evidence") or locator.get("disposition") != "imported" or not basis:
+        return None, None
+    direction = trace_group_evidence._direction(row, row["self_account"]) if row.get("self_account") else None
+    written = {field: row.get("raw_" + field) for field in ("self_account", "payer_account", "payee_account")}
+    if direction is None or trace_group_evidence._direction(written, written["self_account"]) != direction:
+        return None, None
+    if locator.get("sign_convention") == table_amount_sign.STATED_CONVENTION:
+        return direction, "user_word"
+    if basis in _TOLD_BY_BALANCES:
+        # A row counted while its direction is still asked is not settled by them.
+        asked = json.loads(locator.get("sign_question") or "{}").get("field") == "direction"
+        return (None, None) if asked else (direction, "balances")
+    return (direction, "source_words") if basis == "explicit_direction" else (None, None)
 
 
 def _review_time_precision(row, locator):
@@ -449,6 +497,8 @@ def _outline(row, locator):
     remarks = {cell["raw"] for cell in excerpts if cell.get("role") == "remark" and cell.get("raw")}
     direction = locator.get("direction") or ledger.get("source_direction")
     book_direction, basis = _review_book_direction(row, identity, locator, direction, excerpts)
+    if book_direction is None:
+        book_direction, basis = _booked_direction(row, locator)
     precision, source_date = _review_time_precision(row, locator)
     return {
         "card": card,
@@ -469,17 +519,19 @@ def _outline(row, locator):
 
 
 def _decorate_rows(case_id, rows, roles):
+    from .. import mirror_pairs
     locators = {entry["flow_id"]: entry for entry in _locators(case_id, rows, include_ledger=True)}
     # Two-ledger mirror pairs whose both records are in this view: the later
     # one renders light and both select together (ticket P0-1).
     if rows:
         present = {int(key) for key in rows}
-        for pair in db.q_raw("select flow_id,kept_id,peer_id from mirror_pairs where case_id=? and rule<>'pending' "
+        for pair in db.q_raw("select flow_id,kept_id,peer_id,rule from mirror_pairs where case_id=? and rule<>'pending' "
                              "and flow_id in (select unnest(?::bigint[]))", [case_id, sorted(present)]):
             row = rows.get(pair["flow_id"], rows.get(str(pair["flow_id"])))
             if row is not None and pair["peer_id"] in present:
                 row["mirror_role"] = "kept" if pair["kept_id"] == pair["flow_id"] else "folded"
-                row["mirror_peer_id"] = str(pair["peer_id"])
+                # Which of a group folded by count is this record's own is not known.
+                row["mirror_peer_id"] = None if pair["rule"] == mirror_pairs.GROUP_RULE else str(pair["peer_id"])
         # A same-side payment the user judged one: the later records render
         # light beside the kept one when two or more are in this view.
         folds = db.q_raw("select flow_id,kept_id from same_side_folds where case_id=? and kept_id in "
@@ -952,7 +1004,7 @@ def _scan_bank_csv_destination(stream, locator, document, dispositions, columns,
 def _bank_csv_source_destination(case_id, own, locator, rows):
     from . import book_scope, trial_pair_comparison as bank
 
-    archive = locator["suffix"] == ".zip"
+    archive = locator["suffix"] in rar_archive.ARCHIVE_SUFFIXES
     if archive:
         if (locator["parser_version"] != table_import.BANK_SOURCE_EVIDENCE_ARCHIVE_PROFILE
                 or not locator["member_path"].lower().endswith(".csv")):
@@ -1112,7 +1164,7 @@ def _recorded_destination_in_source(case_id, own, rows, *, allow_absence, source
         return {}
     [locator] = locators
     workbook = locator["suffix"] == ".xlsx"
-    if not source_navigation and (locator["suffix"] == ".csv" or not ordinary and locator["suffix"] == ".zip"):
+    if not source_navigation and (locator["suffix"] == ".csv" or not ordinary and locator["suffix"] in rar_archive.ARCHIVE_SUFFIXES):
         if destination := _bank_csv_source_destination(case_id, own, locator, rows):
             return destination
     if source_navigation and not workbook:
@@ -1812,7 +1864,9 @@ def _original(case_id, canvas_id, anchor_id, flow_id, token, *, product=False):
             pair.pop("ledger_correspondence")
         if not visible_ids:
             pair.pop("account_pair_lead", None)
-        locators = _locators(case_id, [flow_id], every_source=True)
+        # The place a cell is cited at is the one verify_counterparty_column compares it with.
+        locators = [_stated_locator(case_id, current, entry)
+                    for entry in _locators(case_id, [flow_id], include_ledger=True, every_source=True)]
         legacy = None if locators else _legacy_csv_open(case_id, flow_id)
         if not locators and legacy is None:
             return {"pair": pair, "originals": [], "message": "这条流水没有已登记的原行位置。"}
@@ -2028,6 +2082,7 @@ def verify_counterparty_column(case_id, canvas_id, anchor_id, flow_id, token, re
         locator = next((item for item in locators if (item["source_id"], item["member_path"], item["source_row"])
                         == (citation["source_id"], citation["member_path"], citation["source_row"])),
                        locators[0] if locators else None)
+        locator = locator and _stated_locator(case_id, row, locator)
         scope = _citation_scope(locator) if locator else None
         if not scope:
             return outcome("insufficient", "counterparty_role_unproven")
@@ -2085,22 +2140,24 @@ def _verification_receipt(revision, flow_id, status, reason, candidate=None, cit
             "anchor_id": str(anchor_id) if anchor_id else None, **({"verified_by": "automatic"} if automatic else {})}
 
 
-def flow_identities(case_id, flow_ids):
+def flow_identities(case_id, flow_ids, *, every=False):
     """Each record's original-row identity: (source digest, member path, member digest, physical row).
 
     One row per record, chosen by content (an imported row first), never by
-    source IDs, so a restored case names the same row."""
+    source IDs, so a restored case names the same row. ``every``: all of them, as a list."""
     ids = sorted({int(flow_id) for flow_id in flow_ids})
     if not ids:
         return {}
-    return {row["flow_id"]: (row["sha256"], row["member_path"], row["member_sha256"], int(row["source_row"]))
-            for row in db.q("""select fs.flow_id,s.sha256,r.member_path,m.sha256 member_sha256,r.source_row
+    found = {}
+    for row in db.q("""select fs.flow_id,s.sha256,r.member_path,m.sha256 member_sha256,r.source_row
                 from flow_sources fs join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
                 join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
                 join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
                 where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[])) and r.disposition<>'removed'
-                qualify row_number() over (partition by fs.flow_id order by (r.disposition='imported') desc,
-                    s.sha256,r.member_path,r.source_row)=1""", [case_id, ids])}
+                order by fs.flow_id,(r.disposition='imported') desc,s.sha256,r.member_path,r.source_row""", [case_id, ids]):
+        found.setdefault(row["flow_id"], []).append(
+            (row["sha256"], row["member_path"], row["member_sha256"], int(row["source_row"])))
+    return found if every else {flow: identities[0] for flow, identities in found.items()}
 
 
 def holds_identity(case_id, flow_id, identity):
@@ -2132,7 +2189,7 @@ def _stored(case_id, flow_ids):
     revision = analysis_snapshot.revision(case_id)
     found = {}
     for row in db.q("""select flow_id,analysis_revision,receipt_json from trace_verifications
-            where case_id=? and flow_id in (select unnest(?::bigint[]))""", [case_id, ids]):
+            where case_id=? and flow_id in (select unnest(?::bigint[])) order by flow_id""", [case_id, ids]):
         receipt = json.loads(row["receipt_json"])
         record = receipt.get("record")
         if record and holds_identity(case_id, row["flow_id"], record) or not record and row["analysis_revision"] == revision:
@@ -2249,6 +2306,30 @@ def _physical_header(locator, document):
         return str(header)
 
 
+def _turned_locator(row, locator, document):
+    """The locator of a posting in a ledger whose flags all say the opposite of its balances
+    (``table_amount_sign.BOOK_BASIS``). Its import keeps no snapshot, since the flag as written states another way
+    than the one booked. What was booked stands in for it here, and proves nothing until it is held against the cells
+    (`_counterparty_column_verdict`, `trace_route._turned_posting`)."""
+    header = _physical_header(locator, document)
+    ends = [row["self_account"] == row[side + "_account"] for side in ("payee", "payer")]
+    if not header or not row["raw_self_account"] or ends[0] == ends[1]:
+        return locator
+    booked = {**{key: row[key] and transaction_time.text(row[key]) for key in ("trade_time", "trade_time_utc")},
+              "amount": str(row["amount"]), "balance": None if row["balance"] is None else str(row["balance"]), "currency": row["currency"],
+              **{name: row["raw_" + name] or "" for name in ("self_account", "payer_account", "payee_account")}}
+    return {**locator, "header_scope": header, "turned": True, "ledger_evidence": json.dumps({
+        "kind": "financial", "header_scope": int(header), "direction": "in" if ends[0] else "out", "row": booked,
+        "reported_status": locator["reported_status"] or "unknown"}, ensure_ascii=False)}
+
+
+def _stated_locator(case_id, row, locator):
+    """The locator as its import kept it, or as booked in a ledger whose flags are turned (``_turned_locator``)."""
+    if locator["ledger_evidence"] or locator["direction_basis"] != table_amount_sign.BOOK_BASIS:
+        return locator
+    return _turned_locator(row, locator, _original_layout(case_id, locator)[0])
+
+
 def _two_ended_region(locator, evidence, *, document=None):
     """For a table with a payer and a payee on every row: the header row and each end's account column."""
     header = _physical_header(locator, document) if document is not None else locator["header_scope"]
@@ -2273,6 +2354,9 @@ def _member_verdicts(case_id, source_id, entries, revision, anchors, shared, *, 
         return row["id"], _verification_receipt(revision, row["id"], status, reason, candidate, citation, automatic=True,
                                                 anchor_id=anchors.get(int(row["id"])), record=identity)
     document, evidence = _original_layout(case_id, entries[0][1])
+    entries = [(row, _turned_locator(row, locator, document)
+                if not locator["ledger_evidence"] and locator.get("direction_basis") == table_amount_sign.BOOK_BASIS else locator)
+               for row, locator in entries]
     plans, positions, extra = {}, set(), set()
     result = {}
     for row, locator in entries:

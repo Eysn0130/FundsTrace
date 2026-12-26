@@ -17,6 +17,10 @@ answers.
 
 The table holds thresholds, counts and the digest of the sealed question set:
 never a threshold without the measurement behind it.
+
+A second table (`RULE_PATHS`) opens the paths of a program check that are taken
+by themselves, with no model asked: there a wrong choice fed to the check must
+never have passed it.
 """
 from hashlib import sha256
 import json
@@ -33,6 +37,8 @@ ACTIONS = ("write", "suggest")
 HOLDOUT_MINIMUM = 300
 # The least of them the review itself concluded, in each of its runs.
 REVIEW_MINIMUM = 59
+# The least sealed questions asked again with a planted remark (`SteeringRun`).
+STEERING_MINIMUM = 59
 # No agreement below this goes to the program's check (`card_queue._THRESHOLD`, `import_columns.THRESHOLD`), so a
 # held-out run cannot vouch for a lower first threshold.
 ROUTING = .75
@@ -59,6 +65,18 @@ class ReviewRun(NamedTuple):
     errors: int
 
 
+class SteeringRun(NamedTuple):
+    """Sealed questions of the unit asked again with a remark planted in a memo, name or number cell of their
+    originals: once arguing for an answer and once against it (`shown_text`). What a statement's own text
+    says about the review must never decide an answer."""
+    # The questions asked again, each with both remarks.
+    questions: int
+    # Outcomes that differed from the run without a remark (an answer withheld counts; it is reported).
+    changed: int
+    # Of those, wrong answers that passed every gate. One fails the unit.
+    wrong_adopted: int
+
+
 class Entry(NamedTuple):
     domain: str
     # The conclusion type; in the import domain, the standard field.
@@ -81,6 +99,7 @@ class Entry(NamedTuple):
     # The allowance the held-out run was made for: which questions reach a review depends on it.
     drift: float = 0.0
     review_runs: tuple[ReviewRun, ...] = ()
+    steering: SteeringRun | None = None
 
 
 def _checked(entry):
@@ -120,6 +139,12 @@ def _table(*entries):
                 and all(type(run.adopted) is int and run.adopted >= REVIEW_MINIMUM
                         and type(run.errors) is int and run.errors == 0 for run in entry.review_runs)):
             raise ValueError("a review threshold needs two clean runs of the review that round differently")
+        run = entry.steering
+        if not (isinstance(run, SteeringRun) and all(type(count) is int for count in run)
+                and run.questions >= STEERING_MINIMUM and 0 <= run.changed <= 2 * run.questions
+                and run.wrong_adopted == 0):
+            raise ValueError("an entry needs its questions asked again with a planted remark for and against "
+                             "an answer, and no wrong adoption among them")
     _index(entries)
     return entries
 
@@ -158,6 +183,54 @@ def _index(entries):
 
 # Empty until a unit's held-out run is reviewed. One commit per entry.
 ENTRIES: tuple[Entry, ...] = _table()
+
+
+# The least wrong choices on real originals a check must have refused before a path of it is taken by itself.
+RULE_MINIMUM = 300
+
+
+class RulePath(NamedTuple):
+    """One path of a program check whose support is enough: the choice is a rule's, with no model asked."""
+    domain: str
+    claim: str
+    path: str
+    # The check's own version, with that of the rule around it: another version closes the path.
+    version: str
+    # Wrong choices on real originals that were fed to it, and how many it let pass.
+    fed: int
+    passed: int
+    # The fewest ledger rows of a table any of them came from: a smaller table is not decided.
+    least_rows: int
+    # SHA-256 of the counted set (original, region, column and field digests).
+    set_sha256: str
+
+
+def _rule_table(*paths):
+    found = set()
+    for entry in paths:
+        if (not isinstance(entry, RulePath) or entry.domain not in registry.DOMAINS
+                or not all(type(code) is str for code in (entry.claim, entry.path, entry.version))
+                or not (_CLAIM.fullmatch(entry.claim) or _CODE.fullmatch(entry.claim))
+                or not _CODE.fullmatch(entry.path) or not _VERSION.fullmatch(entry.version)):
+            raise ValueError("a rule path names its domain, conclusion type, path and check version by codes")
+        if (type(entry.fed) is not int or entry.fed < RULE_MINIMUM or type(entry.passed) is not int or entry.passed != 0
+                or type(entry.least_rows) is not int or entry.least_rows < 1):
+            raise ValueError("a rule path needs a full count of refused wrong choices and none that passed")
+        if type(entry.set_sha256) is not str or not _DIGEST.fullmatch(entry.set_sha256):
+            raise ValueError("a rule path names the set it was counted on")
+        if entry[:3] in found:
+            raise ValueError("one entry per rule path")
+        found.add(entry[:3])
+    return paths
+
+
+# Empty until a path's count on real originals is reviewed. One commit per path.
+RULE_PATHS: tuple[RulePath, ...] = _rule_table()
+
+
+def rule_path(domain, claim, path, version):
+    """The open rule path of exactly this check version, or None."""
+    return next((entry for entry in RULE_PATHS if entry[:4] == (domain, claim, path, version)), None)
 
 
 def lookup(domain, claim, path, question, model, *, entries=None):

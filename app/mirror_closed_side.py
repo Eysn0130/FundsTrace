@@ -110,7 +110,7 @@ def _competitors(case_id, own, peer, sample, low, high, names):
     paying = sample["self_account"] == sample["payer_account"]
     end = "payee" if paying else "payer"
     rows = db.q_raw(f"""select id, {end}_account peer_account, raw_{end}_account raw_peer, {end}_name peer_name,
-            id in (select flow_id from own_transfers where case_id=?) inside
+            own_transfer is not null or id in (select flow_id from own_transfers where case_id=?) inside
         from effective_flows where case_id=? and self_account=? and currency=? and amount=?
           and {"payer" if paying else "payee"}_account=self_account and trade_time between ? and ?""",
                     [case_id, case_id, own, sample["currency"], sample["amount"], low, high])
@@ -179,7 +179,7 @@ def _order_refuted(case_id, payer_account, payee_account, group_ids, skew, known
     """Whether a pair already established between these two ledgers books its receipt before its payment
     by more than the skew. Such a pair stands on a number, a closure or the user's word, not on C; it
     shows that these two ledgers' time columns do not run as C assumes. `known` (`Established`) gives
-    those pairs; without it they are read from the stored pairs."""
+    those pairs; without it they are read from the stored pairs. A group folded by count pairs no two records."""
     group_ids = set(group_ids)
     if known is not None:
         rows = [row for row in known.between(payer_account, payee_account)
@@ -188,7 +188,7 @@ def _order_refuted(case_id, payer_account, payee_account, group_ids, skew, known
         rows = db.q_raw("""select a.trade_time paid, a.trade_time_utc paid_utc, b.trade_time received, b.trade_time_utc received_utc
             from mirror_pairs m join effective_flows a on a.case_id=m.case_id and a.id=m.flow_id
             join effective_flows b on b.case_id=m.case_id and b.id=m.peer_id
-            where m.case_id=? and m.flow_id<>m.peer_id and a.self_account=? and b.self_account=?
+            where m.case_id=? and m.flow_id<>m.peer_id and m.rule<>'mutual_group' and a.self_account=? and b.self_account=?
               and a.payer_account=? and a.payee_account=? and b.payer_account=? and b.payee_account=?
               and a.id not in (select unnest(?::bigint[])) and b.id not in (select unnest(?::bigint[]))""",
                         [case_id, payer_account, payee_account, payer_account, payee_account, payer_account,
@@ -345,7 +345,7 @@ def prove(case_id, group, *, horizon=HORIZON, skew=SKEW, scan=SCAN, established=
         for row, rivals in ((payer, payees), (payee, payers)):
             if any(other["id"] not in (payer_id, payee_id)
                    and (mirror_pairs._shares(group.references, row["id"], other["id"])
-                        or other["trade_no"] and other["trade_no"] in (row["summary"] or "")) for other in rivals):
+                        or not mirror_pairs._numberless(other["trade_no"]) and other["trade_no"] in (row["summary"] or "")) for other in rivals):
                 return "names_another"
         return None
 

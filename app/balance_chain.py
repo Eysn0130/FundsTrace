@@ -19,7 +19,8 @@ The chain reads deposit-type ledgers (a balance rises with a credit). A
 liability ledger (credit card, 贷记卡) runs the other way: a record the
 amount-sign reading marks ``source_book_kind=liability`` (F53) only breaks its
 stream at import and at analysis; that reading itself reads such a book's
-chain with the movement reversed.
+chain with the movement reversed, and so does the two-ledger rule where the
+whole ledger proves its balances are the debt (``owed_ledgers``).
 
 Stable API, version 2 (other rules call it; extend, do not change it):
 
@@ -120,9 +121,9 @@ amount (F13): offer both cent values and adopt ``movement[i]``.
 """
 from __future__ import annotations
 
-from collections import OrderedDict, defaultdict
+from collections import Counter, OrderedDict, defaultdict, namedtuple
 from dataclasses import dataclass
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from decimal import Decimal
 import hashlib
 from itertools import permutations
@@ -130,7 +131,7 @@ import json
 import re
 import threading
 
-from . import ledger_sequences
+from . import counterparty, ledger_sequences
 
 POLICY = "balance-chain-v1"
 BASIS = "balance_chain"
@@ -148,6 +149,9 @@ REVERSAL_ROLES = frozenset(("reversal", "reversed", "possibly_reversed"))
 REVERSAL_DETAILS = ("reversal_role", "reversal_pair_row", "possible_reversal_pair", "cancellation_role")
 # table_amount_sign.BOOK_KIND_FIELD / LIABILITY_BOOK (F53).
 BOOK_KIND_FIELD, LIABILITY_BOOK = "source_book_kind", "liability"
+# table_amount_sign.BOOK_NAMED_FIELD: what names the book a card's bill, and not only mentions a card.
+BOOK_NAMED_FIELD = "source_book_named_by"
+SIGNED_AMOUNT_FIELD = "source_signed_amount"
 ACCOUNT_KEY_POLICY = "balance-chain-account-v1"
 _ORDINARY = frozenset(("余额", "账户余额", "合约账户余额", "交易余额", "交易后余额", "账面余额", "联机余额", "当前余额", "结存余额",
                        "本次余额", "本次交易余额", "交易后账面余额", "本笔交易后余额", "本笔交易后账面余额",
@@ -835,28 +839,120 @@ def untimed_records(rows):
             yield details["row"]
 
 
-def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, same_side=None, index=None, rebuilt=None):
+def owed_ledgers(case_id, *, account_claims=None, same_side=None):
+    """The (account, currency) ledgers whose balances are proved to be the debt.
+
+    A source names the book a credit card or other liability ledger (``source_book_kind``), and every record of the
+    ledger, from all its sources and in the order of the written times, joins the next when a payment out raises
+    the balance and a receipt lowers it. The name alone proves nothing: many such books write the balance as money
+    held, a debt being negative. Nor do the balances alone. Left out, and read as before, is a ledger
+
+    - that could be money held too, whole or with one record missing;
+    - with a gap, or with two records alike in time, amount, direction and balance;
+    - with a record without a time, balance or direction, or a balance a statement says is no book balance;
+    - where the records whose way is written, not told by those balances (``_written_ways``), do not show it alone."""
+    from . import db
+    named = {(row["account"], row["currency"]) for row in db.q_raw(f"""with marked as (
+            select s.flow_id from import_records r
+            join import_source_operations op on op.case_id=r.case_id and op.source_id=r.source_id
+            join flow_sources s on s.case_id=r.case_id and s.source_id=r.source_id and s.source_row=r.record_no
+            where r.case_id=? and op.active is distinct from false and contains(r.details_json,?)
+              and json_extract_string(r.details_json,?)=?)
+        select distinct self_account account,currency from {db.case_flows(case_id)}
+        where case_id=? and id in (select flow_id from marked)""",
+        [case_id, f'"{BOOK_KIND_FIELD}"', f"$.{BOOK_KIND_FIELD}", LIABILITY_BOOK, case_id]) if row["account"]}
+    if not named:
+        return frozenset()
+    timelines, _, undated, withheld, reach = _movement_index(
+        case_id, named, account_claims=account_claims, same_side=same_side)
+
+    def owed(key):
+        rows = timelines.get(key, ([], []))[1]
+        if key in undated or not 2 <= len(rows) <= REBUILT_ROWS or any(
+                row["balance"] is None or len(_moves(row)) > 1 or row["id"] in withheld for row in rows):
+            return False
+        posted = [ledger_sequences.Row(row["id"], *reach(row), _moves(row), Decimal(row["balance"])) for row in rows]
+        if len({(row.start, row.end, row.moves, row.balance) for row in posted}) < len(posted):
+            return False  # one record printed twice, or two: the balances cannot say
+
+        def loose(sign, rows=posted):
+            """How many of ``rows`` start, in whatever order, from a balance no record left: one, the first, if all join."""
+            started = Counter(row.balance - sign * row.moves[0] for row in rows)
+            return (started - Counter(row.balance for row in posted)).total()
+        # Money held that lacks one record has two. Where it may join so, even in an order the clocks rule out, the
+        # writing is not told: a few round amounts with one of them missing can join as a debt by chance.
+        if loose(1) <= 2 or loose(-1) > 1:
+            return False
+        # A way read from these balances agrees with whatever they were taken for, and so may a sign read as a card's
+        # writes it: the rows whose way is written must deny money held by themselves.
+        plain, worded = _written_ways(case_id, [row.key for row in posted])
+        if loose(1, [row for row in posted if row.key in plain | worded]) <= 2 or loose(
+                1, [row for row in posted if row.key in plain]) < 2:
+            return False
+        ledger = ledger_sequences.rebuild(posted, liability=True)
+        return len(ledger.stretches) == 1 and all(
+            proof.stretch is not None and proof.same_as is None for proof in ledger.proofs.values())
+
+    return frozenset(key for key in named if owed(key))
+
+
+# A card's bill writes spending as plus and a deposit as minus: these words with a plus are the first kind. A repayment
+# with a minus (还款) is written alike by an account that pays a loan; interest (利息) is received by one.
+_SPENT = re.compile("消费|取现|年费|手续费")
+
+
+def _written_ways(case_id, flow_ids):
+    """(plain, worded) of these records: those whose way a flag, a column of its own or a plus beside the word for
+    spending states, and those whose way a sign states beside another word than interest. A sign is read as a card's
+    bill writes it only in a book named as one (``source_book_named_by``). Every other way
+    (direction_basis) is left out: it is told by balances or by the reading of a whole table."""
+    from . import db
+    plain, worded, signed = set(), set(), f"$.{SIGNED_AMOUNT_FIELD}"
+    for row in db.q_raw("""select f.id,f.self_account=f.payer_account paid,concat_ws(' ',f.summary,f.channel) words,
+                json_extract_string(r.details_json,'$.direction_basis') basis,
+                coalesce(json_extract_string(r.details_json,?),'') signed,
+                json_extract_string(r.details_json,?) named
+            from flows f join flow_sources s on s.case_id=f.case_id and s.flow_id=f.id
+            join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
+            where f.case_id=? and f.id in (select unnest(?::bigint[]))""", [signed, f"$.{BOOK_NAMED_FIELD}", case_id, flow_ids]):
+        if row["basis"] in ("explicit_direction", "split_amount"):
+            if not row["signed"].startswith("-"):  # a negative beside a flag is read by the rest of its table
+                plain.add(row["id"])
+        elif row["basis"] == "source_card_action" and row["named"] and "利息" not in row["words"]:
+            spent = row["paid"] and _SPENT.search(row["words"])
+            (plain if spent else worded).add(row["id"])
+    told = read_from_balances(case_id, flow_ids)
+    return plain - told, worded - told
+
+
+def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, same_side=None, index=None, rebuilt=None,
+                   wide=False, owed=frozenset()):
     """For each (account, currency, start, end) of ``spans``: whether the account's own ledger in that
     currency chains by its balances, record by record, in the order of the records' own times, from the
     nearest record before ``start`` to the nearest after ``end`` (P0-M v21, ruling of 2026-12-11: W5, closed
     in time order). Records of several source files make one ledger. Overlapping time intervals leave
     some orders open, but a chain must close in an order possible for every written interval: each
     balance is the previous one moved by the amount. Not closed: no record on a side,
+    outermost records of one undecided time that come back to where they began (``_round``) with none beyond them,
     a record with no balance, two records alike in time, amount, direction and balance (a repeated row,
     left to the same-side rule), more than TIE_ORDERS records of one undecided time that the ledger rebuilt
     from its balances (``ledger_sequences``) does not answer closed, or a gap, including
     one another ledger exposes despite the balances closing. ``index``: the ``_movement_index`` of these
     ledgers, when the caller keeps it for several questions, and ``rebuilt`` a dict kept with it, for the
     ledger rebuilt last: whole, since a record that states only its day or minute may stand in a span it is
-    not written in, and once for all its spans."""
-    from bisect import bisect_left, bisect_right
+    not written in, and once for all its spans. ``wide``: what another ledger exposes counts as far as the two
+    outer records, whose balances carry the chain across all that lies between them, and the clocks' tolerance.
+    ``owed``: the ``owed_ledgers``, whose balances rise with a payment out; every other ledger is read as money held."""
     by_ledger = {(account, currency) for account, currency, _, _ in spans}
     index = index or _movement_index(case_id, by_ledger, account_claims=account_claims, same_side=same_side)
     timelines, intervals, undated, withheld, reach = index
     rebuilt = {} if rebuilt is None else rebuilt
 
+    def index_of(key):
+        return (*timelines.get(key, ([], [])), reach, intervals.get((key, "own"), ()))
+
     def closed(key, start, end):
-        ledger = rebuilt_ledger(case_id, key, index, rebuilt)
+        ledger = rebuilt_ledger(case_id, key, index, rebuilt, owed=key in owed)
         return ledger is not None and ledger.span(start, end).state == ledger_sequences.CLOSED
 
     answers = [False] * len(spans)
@@ -865,34 +961,158 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
         account, currency, start, end = spans[number]
         key = account, currency
         clocks, ordered = timelines.get(key, ([], []))
-        first, last = bisect_left(clocks, start), bisect_right(clocks, end)
-        if key in undated or first == 0 or last == len(clocks):
+        before, first, last, beyond = _around(index_of(key), start, end)
+        if key in undated or before == first or last == beyond:
             continue
-        before = bisect_left(clocks, clocks[first - 1])
-        beyond = bisect_right(clocks, clocks[last])
         rows = ordered[before:beyond]
+        outer = _runs(rows, reach)
+        if _round(outer[0]) or _round(outer[-1]):
+            continue
         # The three-day rule has separately verified the two original IDs by
         # number. Reserve both slots for this span only: neither can cover
         # another movement. Both remain in the balance chain.
         reserved = named_pairs[number // 2] if named_pairs else ()
+        low, high = start, end
+        if wide:
+            from .mirror_pairs import TOLERANCE, _clamped
+            low = min(start, _clamped(clocks[before], -TOLERANCE))
+            high = max(end, _clamped(max(reach(row)[1] for row in ordered[last:beyond]), TOLERANCE))
         answers[number] = (not any(row["id"] in withheld for row in rows)
-                           and _chains_by_time(rows, [reach(row) for row in rows], TIE_ORDERS, lambda: closed(key, start, end))
-                           and not _missing_movements(key, start, end, rows, intervals, reserved))
+                           and _chains_by_time(rows, [reach(row) for row in rows], TIE_ORDERS, lambda: closed(key, start, end),
+                                               key in owed)
+                           and not _missing_movements(key, low, high, rows, intervals, reserved))
     return answers
 
 
-def rebuilt_ledger(case_id, key, index, rebuilt):
+def _around(ledger, start, end):
+    """(before, first, last, beyond): places in one ledger's records, in time order. From ``first`` to ``last`` stand
+    those whose written times reach into [start, end], with all whose times overlap theirs; from ``before`` and to
+    ``beyond`` those next to them, again whole: a record that states only its day may stand before or after any of
+    its day. One written to the second stands at its clock against ``start``, which a caller may set just past it.
+    Outer records that come back to where they began (``_round``) fix no balance: those next to them are taken too.
+    ``ledger``: the clocks, the records, ``reach`` and the widths of the written times."""
+    from bisect import bisect_left, bisect_right
+    from .mirror_pairs import DAY, _clamped
+    clocks, ordered, reach, widths = ledger
+    width = max(widths, default=DAY)
+
+    def back(place, stamp, least=timedelta(0)):
+        """The first record from which on the written times overlap up to ``stamp``, the time of record ``place``.
+        ``least``: how wide the written time of one must be to reach a ``stamp`` that is no record's."""
+        while (found := next((number for number in range(bisect_left(clocks, _clamped(stamp, -width)), place)
+                              if (ends := reach(ordered[number]))[1] >= stamp and ends[1] - ends[0] >= least), None)) is not None:
+            place, stamp, least = found, clocks[found], timedelta(0)
+        return place
+
+    def on(place, read):
+        """The place past every record whose written time overlaps those from ``read`` to ``place``."""
+        while read < place:
+            read, place = place, max(place, bisect_right(clocks, max(reach(row)[1] for row in ordered[read:place])))
+        return place
+
+    first, last = back(bisect_left(clocks, start), start, timedelta(seconds=1)), bisect_right(clocks, end)
+    last = on(last, first)
+    before = back(first - 1, clocks[first - 1]) if first else 0
+    beyond = on(last + 1, last) if last < len(clocks) else last
+    place = first
+    while 0 < before < place and _round(ordered[before:place]):
+        before, place = back(before - 1, clocks[before - 1]), before
+    place = last
+    while place < beyond < len(clocks) and _round(ordered[place:beyond]):
+        beyond, place = on(beyond + 1, beyond), beyond
+    return before, first, last, beyond
+
+
+def _round(run):
+    """Whether records of one undecided time may come back to the balance they began with: any of them may then be
+    first, so its balances do not say which one the ledger held before or after them."""
+    return len(run) > 1 and (any(len(_moves(row)) > 1 for row in run) or not sum(_moves(row)[0] for row in run))
+
+
+def broken_by_time(spans, index, unread, *, owed):
+    """For each (account, currency, start, end): whether the ledger's own balances prove that it lacks a row there,
+    from the nearest record before ``start`` to the nearest after ``end`` as far as the ledger goes.
+
+    They do when they follow the amounts somewhere, and no order at all, in or out of time, carries them all from the
+    balance before the first records to the one after the last. Read apart from each other are the stretches either
+    side of what proves nothing: records of one undecided time that hold one with no balance or no direction, two
+    alike, one a statement contradicts, or more than TIE_ORDERS; and a step that a row of another amount, which the import could
+    not enter, may fill (``unread(number, low, high)``: whether span ``number`` has one between two times). ``index``:
+    the ``_movement_index`` of these ledgers. ``owed``: the ``owed_ledgers``, whose balances a payment out raises."""
+    timelines, intervals, undated, withheld, reach = index
+    answers = []
+    for number, (account, currency, start, end) in enumerate(spans):
+        key = account, currency
+        clocks, ordered = timelines.get(key, ([], []))
+        outer, first, last, beyond = _around((clocks, ordered, reach, intervals.get((key, "own"), ())), start, end)
+        if key in undated or first == last:
+            answers.append(False)
+            continue
+        stretches, before = [[]], None
+        for run in _runs(ordered[outer:beyond], reach):
+            plain = (len(run) <= TIE_ORDERS and not any(
+                         row["id"] in withheld or row["balance"] is None or len(_moves(row)) > 1 for row in run)
+                     and len({(_moves(row), row["balance"]) for row in run}) == len(run))
+            if not plain or before is not None and unread(number, before, run[-1]["trade_time"]):
+                stretches.append([])
+            if plain:
+                stretches[-1].append(run)
+            before = run[0]["trade_time"]
+        way = -1 if key in owed else 1
+        steps = [[[(row["balance"] - way * moved, row["balance"]) for row in run for moved in _moves(row)] for run in runs]
+                 for runs in stretches if runs]
+        answers.append(any({old for run in runs for old, _ in run} & {new for run in runs for _, new in run} for runs in steps)
+                       and not all(map(_one_path, steps)))
+    return answers
+
+
+def _one_path(runs):
+    """Whether the runs' steps (balance before, balance after) make one unbroken way in some order, from a balance
+    before the first run to one after the last: an Eulerian path between the two."""
+    degree, parent = defaultdict(int), {}
+
+    def root(value):
+        while parent.setdefault(value, value) != value:
+            parent[value] = value = parent[parent[value]]
+        return value
+    for old, new in (step for run in runs for step in run):
+        degree[old] -= 1
+        degree[new] += 1
+        parent[root(old)] = root(new)
+    starts, ends = {old for old, _ in runs[0]}, {new for _, new in runs[-1]}
+    uneven = sorted((count, value) for value, count in degree.items() if count)
+    return (len({root(value) for value in degree}) == 1 and
+            (bool(starts & ends) if not uneven else [count for count, _ in uneven] == [-1, 1]
+             and uneven[0][1] in starts and uneven[1][1] in ends))
+
+
+def _runs(rows, reach):
+    """The records, in time order, by runs whose written times overlap."""
+    runs, latest = [], None
+    for row in rows:
+        low, high = reach(row)
+        if latest is not None and low <= latest:
+            runs[-1].append(row)
+            latest = max(latest, high)
+        else:
+            runs.append([row])
+            latest = high
+    return runs
+
+
+def rebuilt_ledger(case_id, key, index, rebuilt, *, owed=False):
     """The ledger of ``key`` (account, currency) in its ``_movement_index`` as its balances rebuild it
-    (``ledger_sequences.Ledger``), or None past REBUILT_ROWS records. ``rebuilt`` keeps the last one asked for."""
-    name = case_id, *key
+    (``ledger_sequences.Ledger``), or None past REBUILT_ROWS records. ``rebuilt`` keeps the last one asked for.
+    ``owed``: its balances are a debt (``owed_ledgers``)."""
+    name = case_id, *key, owed
     if name not in rebuilt:
         timelines, reach = index[0], index[4]
         ordered = timelines[key][1] if key in timelines else []
         rebuilt.clear()
-        rebuilt[name] = ledger_sequences.rebuild(
+        rebuilt[name] = ledger_sequences.rebuild((
             ledger_sequences.Row(row["id"], *reach(row), _moves(row),
                                  None if row["balance"] is None else Decimal(row["balance"]))
-            for row in ordered) if len(ordered) <= REBUILT_ROWS else None
+            for row in ordered), liability=owed) if len(ordered) <= REBUILT_ROWS else None
     return rebuilt[name]
 
 
@@ -971,16 +1191,25 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None, 
     minutes = {int(key) for key in time_precision.whole_minutes(case_id, stamps)}
     # Only the mirror caller supplies active same-side decisions. A copy
     # cannot erase a competing movement, a different balance or a clock
-    # of different precision, even if a user linked the records.
+    # of different precision, even if a user linked the records. One of the two may leave
+    # the counterparty out, and each may print the account under another of its numbers.
     copies = set()
     if same_side:
         affected = set(same_side) | set(same_side.values())
         by_id = {r["id"]: r for r in records if r["id"] in affected}
         fields = ("self_account", "payer_account", "payee_account", "currency", "amount",
-                  "balance", "trade_time", "trade_time_utc", "raw_self_account")
+                  "balance", "trade_time", "trade_time_utc")
+
+        def listed(copy, kept):
+            # A table of payers and payees states the kept row once more and names no book of its own.
+            return (not copy["self_account"] and copy["balance"] in (None, kept["balance"])
+                    and all(copy[name] == kept[name] for name in fields if name not in ("self_account", "balance")))
+
         copies = {key for key, kept in same_side.items() if key in by_id and kept in by_id
                   and (key in days) == (kept in days) and (key in minutes) == (kept in minutes)
-                  and all(by_id[key][name] == by_id[kept][name] for name in fields)}
+                  and (all(by_id[key][name] == by_id[kept][name] or name in ("payer_account", "payee_account")
+                           and not (by_id[key][name] and by_id[kept][name]) for name in fields)
+                       or listed(by_id[key], by_id[kept]))}
 
     def reach(row):
         stamp, flow_id = row["trade_time"], int(row["id"])
@@ -992,7 +1221,8 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None, 
 
     # Within one precision both ends of the intervals are in the same order. Index each
     # separately so a single date-only record never forces every search to scan a whole day.
-    timelines, intervals = {}, defaultdict(lambda: defaultdict(list))
+    timelines, intervals = {}, _Movements(lambda: defaultdict(list))
+    intervals.cards, intervals.words = _claimed_cards(case_id, [row for rows in books.values() for row in rows])
     for (key, basis), records in books.items():
         if copies:
             records = [row for row in records if row["id"] not in copies]
@@ -1027,8 +1257,80 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None, 
     return timelines, intervals, undated, withheld, reach
 
 
+class _Movements(defaultdict):
+    """The movements of each ledger by clock. ``cards``: {number that keeps a node of its own, a card or a short
+    number of two holders: the accounts the case's register or records state for it}; ``words``: {record that
+    writes one of either: what it says of its two ends (``_Words``)}."""
+    cards, words = {}, {}
+
+    def books(self, own, other, end):
+        """Whether a ledger's record books the movement another book records: the ledger's own end the same, and
+        at the other ``end`` a number stated for the other book's account. As others may hold that number too,
+        the records must also say whose it is here: the same holder's name on both, or, where a name is
+        missing, the number printed beside the account on the very row."""
+        from . import account_keys
+        from .account_identity import _holder_conflict, holder
+        (_, _, movement, one), (_, _, transfer, two) = own, other
+        left, right = movement[end], transfer[end]
+        if movement[1 - end] != transfer[1 - end]:
+            return False
+        if right in self.cards.get(left, ()):
+            number, beside = left, two
+        elif left in self.cards.get(right, ()):
+            number, beside = right, one
+        else:
+            return False
+        one, two = self.words.get(one, _SILENT), self.words.get(two, _SILENT)
+        names = one.names[end], two.names[end]
+        if _holder_conflict(set(names)):
+            return False
+        return (all(counterparty.given(name, name=True) and holder(name)[0] for name in names)
+                or (account_keys.spelling_key(number) or number) in self.words.get(beside, _SILENT).numbers[end])
+
+
+# What a record says of its (payer, payee): their names and the numbers printed for each.
+_Words = namedtuple("_Words", "names numbers")
+_SILENT = _Words(("", ""), (frozenset(), frozenset()))
+
+
+def _claimed_cards(case_id, records):
+    """``cards`` and ``words`` of these records (``_Movements``)."""
+    from . import account_keys, db
+    ends = {end for row in records for end in (row["payer_account"], row["payee_account"]) if end}
+    cards = defaultdict(set)
+    for row in db.q_raw("""with claims as (select card,account from card_accounts where case_id=? and card<>account
+                and card in (select unnest(?::varchar[])))
+            select card,account from claims union select c.card,e.entity_id from claims c
+            join resolution_entities e on e.case_id=? and e.account_number=c.account""", [case_id, sorted(ends), case_id]):
+        cards[row["card"]].add(row["account"])
+    if not cards:
+        return {}, {}
+    either = cards.keys() | set().union(*cards.values())
+    asked = sorted({int(row["id"]) for row in records if not either.isdisjoint((row["payer_account"], row["payee_account"]))})
+    # A name cell filled with a placeholder names nobody: the ledger's own holder is still the one it states.
+    name = """coalesce(case when {given} then {side}_name end,case when self_account={side}_account then self_name end,'') {side}"""
+    rows = db.q_raw("select id," + ",".join(
+        name.format(side=side, given=counterparty.sql_given(side + "_name", name=True)) for side in ("payer", "payee"))
+        + " from flows where case_id=? and id in (select unnest(?::bigint[]))", [case_id, asked])
+    numbers = defaultdict(lambda: {"payer": set(), "payee": set()})
+    for row in db.q_raw("""with asked as (select unnest(?::bigint[]) id)
+            select c.flow_id id,case when c.own_account=f.payer_account then 'payer' when c.own_account=f.payee_account then 'payee' end role,
+                    c.own_card number
+                from flow_source_cards c join flows f on f.case_id=c.case_id and f.id=c.flow_id
+                where c.case_id=? and c.flow_id in (select id from asked) and f.payer_account is distinct from f.payee_account
+            union select flow_id,role,unnest([endpoint_card,endpoint_account]) from resolved_endpoints
+                where case_id=? and flow_id in (select id from asked)
+            union select flow_id,role,unnest([counter_card,counter_account]) from flow_counter_cards
+                where case_id=? and flow_id in (select id from asked)""", [asked, case_id, case_id, case_id]):
+        if row["role"] in ("payer", "payee") and row["number"]:
+            numbers[row["id"]][row["role"]].add(account_keys.spelling_key(row["number"]) or row["number"])
+    return dict(cards), {row["id"]: _Words((row["payer"], row["payee"]), tuple(
+        frozenset(numbers[row["id"]][side]) for side in ("payer", "payee"))) for row in rows}
+
+
 def _missing_movements(key, start, end, rows, intervals, reserved):
     """Other books recording a movement in the proof window need a possible booking here.
+    An own row that writes the other book's card books that book's movement, though the card is no one's node.
     The window already includes W3's tolerance. Its two neighbours test the balance links only:
     a later gap beyond this window may affect a subsequent trace but not this pair."""
     from bisect import bisect_left, bisect_right
@@ -1041,7 +1343,7 @@ def _missing_movements(key, start, end, rows, intervals, reserved):
             last = bisect_right(entries, upper, key=lambda entry: entry[0])
             for stamp, movement, flow_id in entries[first:last]:
                 if flow_id not in reserved:
-                    yield stamp, stamp + width, movement
+                    yield stamp, stamp + width, movement, flow_id
 
     # Bring each book's clock to this ledger's wall time, allowing all supported offsets
     # when just one side has an explicit zone. Do not infer an order across mixed clocks.
@@ -1058,30 +1360,40 @@ def _missing_movements(key, start, end, rows, intervals, reserved):
             early, late = offset - _BARE_AHEAD, offset + _BARE_BEHIND
         else:
             early = late = timedelta()
-        for low, high, movement in overlapping(basis, _clamped(start, -late), _clamped(end, -early)):
-            required.append((_clamped(low, early - TOLERANCE), _clamped(high, late + TOLERANCE), movement))
+        for low, high, movement, flow_id in overlapping(basis, _clamped(start, -late), _clamped(end, -early)):
+            required.append((_clamped(low, early - TOLERANCE), _clamped(high, late + TOLERANCE), movement, flow_id))
     if not required:
         return False
     # A counterpart can be just outside the proof window. Each own row may explain only
     # one other-book record. No existing or about-to-be-made fold is used as evidence.
     own = defaultdict(list)
-    lower, upper = min(low for low, _, _ in required), max(high for _, high, _ in required)
-    for low, high, movement in overlapping("own", lower, upper):
-        own[movement].append((low, high))
+    lower, upper = min(item[0] for item in required), max(item[1] for item in required)
+    for record in overlapping("own", lower, upper):
+        own[record[2]].append(record)
     # In order of earliest deadline, consume the compatible own interval that ends first.
     # Swapping it with a later-ending match leaves the latter available to every later deadline.
     for slots in own.values():
-        slots.sort(key=lambda span: span[1], reverse=True)
-    for low, high, transfer in sorted(required, key=lambda item: item[1]):
-        slots = own[transfer]
+        slots.sort(key=lambda record: record[1], reverse=True)
+
+    def booked(slots, other, fits=lambda record: True):
         for index in reversed(range(len(slots))):
-            left, right = slots[index]
-            if left <= high and low <= right:
+            if slots[index][0] <= other[1] and other[0] <= slots[index][1] and fits(slots[index]):
                 slots.pop(index)
-                break
-        else:
-            return True
-    return False
+                return True
+        return False
+
+    required.sort(key=lambda item: item[1])
+    # The rows that write the same ends first: what a card may stand for takes only what they leave.
+    required = [other for other in required if not booked(own[other[2]], other)]
+    if not required or not intervals.cards:
+        return bool(required)
+    left = defaultdict(list)
+    for movement, slots in own.items():
+        left[movement[2]] += slots
+    for slots in left.values():
+        slots.sort(key=lambda record: record[1], reverse=True)
+    return not all(booked(left[other[2][2]], other, lambda record: intervals.books(record, other, int(other[2][0] == key[0])))
+                   for other in required)
 
 
 def _paying(row):
@@ -1100,10 +1412,14 @@ def _moves(row):
 def read_from_balances(case_id, flow_ids=None):
     """The records whose direction, or amount, only the balances of their ledger tell: following those balances they
     prove no ledger whole. A row the ledger lacks may have turned the record's way, or hidden its amount.
+    A flag turned with all the others of its ledger is none of them: one missing row turns no whole ledger, and
+    each flag still states its row's way. But beside a reversal it may name the payment taken back.
     Of these ``flow_ids`` only, when they are given: a large case's journal is slow to read through."""
     from . import db, own_transfers
     told = """(contains(r.details_json,'"balance_chain_basis"') or regexp_matches(r.details_json,
-            '"direction_basis": ?"(source_running_balance|balance_chain|source_flagged_negative_balance_chain)"'))"""
+            '"direction_basis": ?"(source_running_balance|balance_chain|source_flagged_negative_balance_chain)"')
+        or regexp_matches(r.details_json,'"direction_basis": ?"source_flag_reversed_by_balances"')
+            and regexp_matches(r.details_json,'"(""" + "|".join(REVERSAL_DETAILS) + """)"'))"""
     if flow_ids is None:
         found = db.q_raw(f"""select distinct s.flow_id from import_records r
             join flow_sources s on s.case_id=r.case_id and s.source_id=r.source_id and s.source_row=r.record_no
@@ -1120,11 +1436,11 @@ def read_from_balances(case_id, flow_ids=None):
     return found | own_transfers.unstated(case_id, flow_ids)
 
 
-def _chains_by_time(rows, reach, limit, closed):
+def _chains_by_time(rows, reach, limit, closed, owed=False):
     """Whether some order the written times allow chains ``rows``, an interval with its neighbours. ``closed()``
     answers for the interval when more than ``limit`` of them share an undecided time. Never which record
     stood before which, nor that several which cancel out are not missing: a caller concluding that asks the
-    rows the imports kept waiting too."""
+    rows the imports kept waiting too. ``owed``: the balances are a debt, which a payment out raises."""
     if any(row["balance"] is None for row in rows):
         return False
     seen = set()
@@ -1156,7 +1472,8 @@ def _chains_by_time(rows, reach, limit, closed):
                     # Place each record as early as allowed by all preceding ones.
                     earliest = max(earliest, low)
                     if earliest > high or (balance is not None
-                                           and Decimal(row["balance"]) - Decimal(balance) not in _moves(row)):
+                                           and (Decimal(balance) - Decimal(row["balance"]) if owed else
+                                                    Decimal(row["balance"]) - Decimal(balance)) not in _moves(row)):
                         break
                     balance = row["balance"]
                 else:
