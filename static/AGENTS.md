@@ -2,6 +2,8 @@
 
 Inherits the [root rules](../AGENTS.md). The graph, tables and exports consume the exact values, ranges, unknowns and calculation definitions the back end gives. In the interface, ordinary fund displays count in “笔”, and source observations and audits in “条”.
 
+The [Rust rule](../AGENTS.md#rust) covers back-end parsing, conversion and calculation with settled rules, in Rust wherever that does not delay the version in progress. It does not ask for interface code to be rewritten in Rust.
+
 ## Entry points and state
 
 - When changing `loadGraph`, `selectCase`, `activateCanvas`, refresh or the script order, compare with the [wrapping order](../docs/graph-workspace-plan.md#现有入口与包装次序) and [index.html](index.html). Keep the relative order app → canvas-history → canvas-editor → table-workspace → workspace-session, the synchronous or Promise return, capture before clearing a table, reading only after old writes have settled, and the single re-query per binding after the first success. When a caller explicitly takes over the query, do not query ahead of it.
