@@ -190,3 +190,57 @@ def test_a_file_of_zero_balances_repeats_no_payment(client, database, make_case,
             load(client, case, upload)
         assert sorted(amount for *_, amount in payments(database, client, case)) == sorted(total)
         assert asked(client, case) == questions
+
+
+def _second(*cells, credit=True, level=1000, balances=True):
+    """A file: a receipt, and in one later second payments ``(number, amount, balance)`` or with a party of their own."""
+    rows = [row("2030-06-01 08:00:00", "进", level, level, number="SYNCREDIT001")] if credit else []
+    for number, amount, balance, *other in cells:
+        rows.append(row("2030-06-01 09:00:00", "出", amount, balance if balances else None, number=number, other=other[0] if other else OTHER))
+    return table(rows)
+
+
+ALIKE = _second(("", 100, None), ("", 100, None), credit=False)
+
+
+@pytest.mark.parametrize("cells,out", [
+    ([("SYNTWICE001", 100, 900), ("SYNTWICE002", 100, 800)], [100, 100]),
+    ([("SYNTWICE001", 100, 900), ("SYNBETWEEN1", 50, 850, "6222000000000042"), ("SYNTWICE002", 100, 750)], [50, 100, 100]),
+    ([("", 100, 900), ("", 100, 800)], [100, 100]),
+    ([("", 100, 900), ("", 50, 850, "6222000000000042"), ("", 100, 750)], [50, 100, 100]),
+], ids=["one after the other", "another between", "without numbers", "another between, without numbers"])
+@pytest.mark.parametrize("steps", ["table book", "table same book", "book table same"])
+def test_a_table_of_the_same_layout_never_counts_below_the_book(client, database, make_case, cells, out, steps):
+    """The table's rows are booked first, or answered first: the balances the book prints still prove each payment."""
+    from test_alike_rows_beside_a_book import answer_all, open_questions
+    case = make_case("SYN alike, same layout")
+    for step in steps.split():
+        if step == "same":
+            answer_all(client, case, "same")
+        else:
+            load(client, case, (f"{step}.csv", ALIKE if step == "table" else _second(*cells)))
+    found = sorted(amount for _, way, amount in payments(database, client, case) if way == "out")
+    if cells[0][0] and not steps.endswith("same"):
+        # Only the book writes numbers: what is not answered counts beside it, and is asked.
+        assert len(found) > len(out) and open_questions(case)
+    else:
+        assert found == out and not open_questions(case)
+
+
+@pytest.mark.parametrize("numbered", [False, True], ids=["no number", "a number in one file"])
+def test_zeros_without_a_number_are_asked(client, database, make_case, numbered):
+    files = [("real.csv", _second(("SYNPAID0001" if numbered else "", 100, 900))), ("zeros.csv", _second(("", 100, 0), credit=False))]
+    for turn, order in enumerate((files, files[::-1])):
+        case = make_case(f"SYN zeros without numbers {turn}")
+        for upload in order:
+            load(client, case, upload)
+        assert (len(payments(database, client, case)), asked(client, case)) == (3, 1)
+
+
+def test_a_payroll_beside_zeros_counts_once(client, database, make_case):
+    """More rows of one second and amount than are compared each with each."""
+    cells = [(f"SYNWAGE{n:04d}", 10, 1000 - 10 * n, f"62220000001{n:05d}") for n in range(1, 41)]
+    case = make_case("SYN payroll")
+    load(client, case, ("real.csv", _second(*cells)))
+    load(client, case, ("zeros.csv", _second(*((number, amount, 0, other) for number, amount, _, other in cells), credit=False)))
+    assert len(payments(database, client, case)) == 41 and asked(client, case) == 0

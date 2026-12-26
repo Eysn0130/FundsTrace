@@ -491,6 +491,20 @@ def test_two_voucher_numbers_that_differ_are_asked(client, make_case):
         [{"currency": "CNY", "amount": "100.00"}], 1)
 
 
+@pytest.mark.parametrize("numbers", [("PAY-9", "PAY-8", ""), ("PAY-9", "", "")], ids=["two numbers", "two vouchers"])
+@pytest.mark.parametrize("turned", [False, True])
+def test_a_voucher_settles_no_question_between_two_numbers_of_one_kind(client, make_case, numbers, turned):
+    """The voucher's row is one payment with one of the others; which two of one kind are one is still asked."""
+    cid = make_case("Synthetic three files, two kinds")
+    files = [carrier([posting(number, "2032-06-07 09:00:00", "50.00", "支", 凭证号=voucher)])
+             for carrier, number, voucher in zip((csv_carrier, workbook_carrier, csv_carrier), numbers, ("", "" if numbers[1] else "777", "888"))]
+    for file in files[::-1] if turned else files:
+        register(client, cid, file)
+    stats = client.get(f"/api/v1/cases/{cid}/stats").json()
+    assert (stats["amount_totals"], sum(group["count"] for group in stats["undecided_groups"])) == (
+        [{"currency": "CNY", "amount": "100.00"}], 1)
+
+
 @pytest.mark.parametrize("turned", [False, True], ids=["number first", "voucher first"])
 @pytest.mark.parametrize("change,total,questions", [
     ({}, "50.00", 0),

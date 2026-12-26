@@ -1770,8 +1770,8 @@ def _numbers_apart(case_id):
         if None not in (one["balance"], other["balance"]):
             return one["balance"] == other["balance"] != 0
         # The import read the zeros of a table that knows no balance as another balance.
-        return bool(one["number"] and other["number"]) and (
-            one["number"] != other["number"] or one["copied"] or other["copied"] or (one["id"] in zeros) != (other["id"] in zeros))
+        return (one["id"] in zeros) != (other["id"] in zeros) or bool(one["number"] and other["number"]) and (
+            one["number"] != other["number"] or one["copied"] or other["copied"])
 
     near = {}
     for slot, found in slots.items():
@@ -1779,12 +1779,15 @@ def _numbers_apart(case_id):
             near[slot] = [(one, other) for turn, one in enumerate(found) for other in found[turn + 1:] if meet(one, other)]
         else:
             # A crowd: rows of one balance are looked up, a few of each.
-            alike = defaultdict(list)
+            alike, blank = defaultdict(list), any(row["id"] in zeros for row in found)
             for row in found:
                 if row["balance"]:
                     alike[row["balance"]].append(row)
-            near[slot] = [(one, other) for same in alike.values() if len(same) <= GROUP_LIMIT
-                          for turn, one in enumerate(same) for other in same[turn + 1:]]
+                if row["number"] and blank:
+                    alike["number", row["number"]].append(row)
+            near[slot] = list({(one["id"], other["id"]): (one, other) for same in alike.values() if len(same) <= GROUP_LIMIT
+                          for turn, one in enumerate(same) for other in same[turn + 1:]
+                          if meet(one, other)}.values())
     flows = {row["id"]: row for pairs in near.values() for pair in pairs for row in pair}
     if not flows:
         return set(), set(), {}
@@ -2386,7 +2389,7 @@ class _Apart:
 
     def proved(self, left, right):
         """Whether the balances of one file prove these two rows of it two payments (``_proved_apart``)."""
-        return left != right and self.runs.get(left, left) == self.runs.get(right, right)
+        return left != right and not self.runs.get(left, frozenset()).isdisjoint(self.runs.get(right, ()))
 
     def between(self, left, right):
         """The decision telling two flows apart, or None."""
@@ -2410,26 +2413,64 @@ def _trades(rows):
     return {row["trade"] for row in rows}
 
 
+def _one_line(steps):
+    """Whether these ``(balance before, balance after)`` make one line that takes each step once, in some order."""
+    turns, joined = defaultdict(int), _Classes()
+    for before, after in steps:
+        turns[before] -= 1
+        turns[after] += 1
+        joined.union(before, after)
+    return all(abs(turn) < 2 for turn in turns.values()) and sum(map(abs, turns.values())) <= 2 and len(set(map(joined.find, turns))) == 1
+
+
 def _proved_apart(case_id, flow_ids):
-    """``{flow: run}``: the rows of one file, own account, second, side and amount whose balances follow one another by
-    that amount, each one payment of its own: no answer about a row matched with one of them makes two of them one."""
-    runs = defaultdict(dict)
-    for row in db.q_raw("""select f.id,f.balance,f.amount,l.source_id,r.member_path,f.self_account,f.currency,f.trade_time,f.trade_time_utc,
-                f.payer_account=f.self_account paid
-            from flows f join flow_sources l on l.case_id=f.case_id and l.flow_id=f.id
-            join import_source_operations op on op.case_id=l.case_id and op.source_id=l.source_id and op.active
-            join import_records r on r.case_id=l.case_id and r.source_id=l.source_id and r.record_no=l.source_row and r.disposition='imported'
-            where f.case_id=? and f.id in (select unnest(?::bigint[])) and f.balance is not null and f.amount<>0
-              and f.self_account in (f.payer_account,f.payee_account) and coalesce(f.payer_account,'')<>coalesce(f.payee_account,'')""",
-                        [case_id, sorted(flow_ids)]):
-        balance, amount = row.pop("balance"), abs(row["amount"])
-        runs[tuple(value for name, value in row.items() if name != "id")][row["id"]] = balance, amount
-    found = {}
-    for number, run in enumerate(runs.values()):
-        said = sorted(balance for balance, _ in run.values())
-        amount = next(iter(run.values()))[1]
-        if len(said) > 1 and all(after - before == amount for before, after in zip(said, said[1:])):
-            found.update(dict.fromkeys(run, ("run", number)))
+    """``{flow: runs}``: rows alike of one file, own account, second, side and amount whose balances prove each a payment of
+    its own: they follow one another by that amount, or with every other row the file holds of that second. No answer
+    about a row matched with one of them makes two of them one. Every file's own balances count, whichever came first."""
+    from .services import import_reprints
+    if not flow_ids:
+        return {}
+
+    def written(flow_ids):
+        """``{(file, account, currency, second): {flow: (side, amount, balance)}}``."""
+        priors = {row["flow_id"]: row for row in db.q_raw(f"""select id flow_id,{",".join(import_reprints.FIELDS)},trade_time_utc from flows
+            where case_id=? and id in (select unnest(?::bigint[])) and amount<>0 and self_account in (payer_account,payee_account)
+              and coalesce(payer_account,'')<>coalesce(payee_account,'')""", [case_id, sorted(flow_ids)])}
+        member = {(row["source_id"], row["source_row"]): row["member_path"] for row in db.q_raw("""select l.source_id,l.source_row,r.member_path
+            from flow_sources l join import_records r on r.case_id=l.case_id and r.source_id=l.source_id and r.record_no=l.source_row
+            where l.case_id=? and l.flow_id in (select unnest(?::bigint[]))""", [case_id, sorted(priors)])}
+        found = defaultdict(dict)
+        for flow, entries in import_reprints._stating(case_id, priors, priors, ()).items():
+            for place, row in entries:
+                balance = None if row["balance"] in (None, "") else Decimal(str(row["balance"]))
+                found[place[0], member[place], row["self_account"], row["currency"], row["trade_time"], row["trade_time_utc"]].setdefault(
+                    flow, (row["payer_account"] == row["self_account"], abs(Decimal(str(row["amount"]))), balance))
+        return found
+
+    found, alike, rest = defaultdict(set), defaultdict(list), set()
+    for place, listed in written(flow_ids).items():
+        for flow, (paid, amount, balance) in listed.items():
+            if balance is not None:
+                alike[place, paid, amount].append((balance, flow))
+    for run, listed in alike.items():
+        said = sorted(balance for balance, _ in listed)
+        if len(said) > 1 and all(after - before == run[2] for before, after in zip(said, said[1:])):
+            for _, flow in listed:
+                found[flow].add(run)
+        elif len(said) > 1:
+            rest.add(run)
+    if rest:
+        sources, accounts, times = (sorted({place[at] for place, *_ in rest}) for at in (0, 2, 4))
+        beside = {row["id"] for row in db.q_raw("""select distinct f.id from flows f join flow_sources l on l.case_id=f.case_id and l.flow_id=f.id
+            where f.case_id=? and l.source_id in (select unnest(?::varchar[])) and f.self_account in (select unnest(?::varchar[]))
+              and f.trade_time in (select unnest(?::timestamp[]))""", [case_id, sources, accounts, times])}
+        whole = written(beside)
+        for run in rest:
+            steps = whole.get(run[0], {}).values()
+            if all(balance is not None for *_, balance in steps) and _one_line(
+                    [(balance + amount if paid else balance - amount, balance) for paid, amount, balance in steps]):
+                for _, flow in alike[run]:
+                    found[flow].add(run)
     return found
 
 
@@ -2520,6 +2561,7 @@ def _resolve(case_id, groups, rows):
     confirmed = _confirmed(case_id, in_group)
     classes, apart = _Classes(), _Apart()
     apart.runs = _proved_apart(case_id, in_group)
+    vouched = _vouched(case_id, {flow_id for group in groups if "shared" in group.get("links", {}).values() for flow_id in group["members"]})
     # Two observations of one payment a related number links (F47 ruling
     # item 4) are one by rule, before any answer: no answer is asked of them.
     told, renewed = _told_two(case_id, rows, standing, cliques, {pair for group in groups for pair in group.get("rule", ())},
@@ -2544,6 +2586,8 @@ def _resolve(case_id, groups, rows):
                 left, right = pair
                 classes.linked.update(frozenset((x, y)) for x in classes.members(left) if _trades(rows[x]) == _trades(rows[left])
                                       for y in classes.members(right) if _trades(rows[y]) == _trades(rows[right]))
+                classes.linked.update(frozenset((x, y)) for x in classes.members(left) for y in classes.members(right)
+                                      if (x in vouched) != (y in vouched))
     facts = sorted([(seq, "pair", pair, verdict, decision_id) for pair, (verdict, decision_id, seq) in standing.items()]
                    + [(seq, "group", flows, "separate", decision_id) for decision_id, seq, flows in cliques],
                    key=lambda item: item[0])
