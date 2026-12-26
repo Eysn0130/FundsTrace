@@ -1562,8 +1562,43 @@ test('a refresh neither moves the rows nor replaces them while a button is press
   f.element('flowTbody').fire('pointerdown', {button:0});
   gate.resolve(); await flush();
   assert.deepEqual(values(), before, 'the pressed row is still there');
+  f.windowEvent('blur', {target:f.rows()[0]}); await flush();
+  assert.deepEqual(values(), before, 'the focus leaving another element does not end the press');
   f.windowEvent('pointerup'); assert.equal(await refresh, true);
   assert.deepEqual(values(), ['3']);
+});
+
+for (const [name, press, end] of [['a cancelled pointer', ['pointerdown', {button:0}], ['pointercancel', {}]],
+  ['a window left', ['pointerdown', {button:0}], null], ['Space', ['keydown', {key:' '}], ['keyup', {}]]]) {
+  test('a held press ends with ' + name, async () => {
+    const f = harness(); await f.search();
+    const before = f.rows().map(row => row.dataset.id); f.network(() => ({ ...pageResult(1, 1), rows: [flow(3)] }));
+    const button = f.rows()[0].querySelector('.act-track'); button.closest = selector => selector === 'button' ? button : null;
+    f.element('flowTbody').fire(press[0], {target:button, ...press[1]});
+    const refresh = f.search(1, {refresh:true}); await flush();
+    assert.deepEqual(f.rows().map(row => row.dataset.id), before);
+    end ? f.windowEvent(...end) : f.windowEvent('blur', {target:f.context.window});
+    assert.equal(await refresh, true); assert.deepEqual(f.rows().map(row => row.dataset.id), ['3']);
+  });
+}
+
+test('a query replaced during a press does not publish its rows', async () => {
+  const f = harness(); await f.search();
+  f.element('flowTbody').fire('pointerdown', {button:0});
+  f.network(() => ({ ...pageResult(1, 1), rows: [flow(3)] })); const old = f.search(1, {refresh:true}); await flush();
+  f.network(() => ({ ...pageResult(1, 1), rows: [flow(4)] })); const next = f.search(1); await flush();
+  f.windowEvent('pointerup');
+  assert.equal(await old, false); assert.equal(await next, true); assert.deepEqual(f.rows().map(row => row.dataset.id), ['4']);
+});
+
+test('a refresh that takes over an unanswered query, or a retry, still says that it runs', async () => {
+  const f = harness(); await f.search();
+  const gate = deferred(); f.network(() => gate.promise);
+  const query = f.search(1); await flush(); assert.equal(f.element('resultInfo').textContent, '查询中…');
+  const refresh = f.search(1, {refresh:true}); await flush(); assert.equal(f.element('resultInfo').textContent, '查询中…');
+  gate.resolve(pageResult(1, 2)); await Promise.all([query, refresh]); assert.equal(f.element('resultInfo').hidden, true);
+  f.network(() => Promise.reject(new Error('Synthetic refresh failure')));
+  assert.equal(await f.search(1, {refresh:true}), false); assert.match(f.element('resultInfo').textContent, /查询失败/);
 });
 
 test('overview page-all and keyboard membership use selected observation sets without expanding a filtered event', async () => {

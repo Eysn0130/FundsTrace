@@ -744,6 +744,14 @@
       await new Promise(resolve => setTimeout(resolve, 50));
     }
   }
+  // Written rows are on the canvas once the view in force (a time window, a scope) has been read with them.
+  async function waitMembershipDrawn(current) {
+    const view = window.FundsInvestigation, deadline = Date.now() + 30000;
+    while (current() && view?.projectionReady?.() === false && view.projectionPending?.() === true && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    return view?.projectionReady?.() !== false;
+  }
   function membershipSnapshot() {
     const current = isCurrentCase(membershipContext);
     const confirmed = current ? confirmedList(state.tracked) : Object.freeze([]);
@@ -757,7 +765,10 @@
       }
     }
     const failures = {};
-    if (current) for (const [id, failure] of membershipFailures) failures[id] = failure.message;
+    // Another command may have done since what failed here.
+    if (current) for (const [id, failure] of membershipFailures) {
+      if (state.tracked.has(Number(id)) !== failure.included) failures[id] = failure.message;
+    }
     return Object.freeze({ token: membershipToken, bindingToken: membershipToken,
       context: Object.freeze({ ...membershipContext }),
       confirmedIds: confirmed, desiredIds: desired ? Object.freeze([...desired].sort(order)) : confirmed,
@@ -813,11 +824,11 @@
 
   function announceMembership(added, removed, result) {
     if (removed) closeDrawer();
-    // Records with no account at either end are counted, not drawn (L6).
-    const undrawable = added ? Number(result.undrawable?.count || 0) : 0;
-    // Taken back by a reversal of another file: such records count nowhere.
-    const offset = added ? Number(result.offset?.count || 0) : 0;
-    toast([added ? `已上图 ${added - undrawable - offset} 条记录` : '', removed ? `已移除 ${removed} 条记录` : '',
+    // Left out: records with no account at either end are counted, not drawn (L6); those
+    // taken back by a reversal of another file count nowhere. The write may hold other rows too.
+    const tracked = new Set(result.tracked_ids.map(String)), drawn = added.filter(id => tracked.has(String(id))).length;
+    const undrawable = Math.min(added.length - drawn, Number(result.undrawable?.count || 0));
+    toast([added.length ? `已上图 ${drawn} 条记录` : '', removed ? `已移除 ${removed} 条记录` : '',
       undrawable ? `${undrawable} 条两端都没有可显示的账号，未上图（原始流水仍在明细中）` : ''].filter(Boolean).join('；'), undrawable ? 'warn' : 'ok');
   }
 
@@ -827,7 +838,7 @@
     membershipDraining = true; publishMembership();
     try {
       while (token === membershipToken && isCurrentCase(context) && membershipDesired.size) {
-        let batch = [];
+        let batch = [], announce = null;
         const current = () => token === membershipToken && isCurrentCase(context);
         try {
           await waitMembershipReady(current);
@@ -874,17 +885,23 @@
               if (membershipDesired.get(id) === intent) membershipDesired.delete(id);
               membershipFailures.delete(id);
             }
-            if (announced.length) announceMembership(added.size, announced.length - added.size, result);
+            if (announced.length) announce = () => announceMembership([...added], announced.length - added.size, result);
           });
+          // Outside the lock: the rows stay waiting, other commands go on.
+          if (await waitMembershipDrawn(current) && current()) announce?.();
         } catch (error) {
-          if (token !== membershipToken || !isCurrentCase(context)) break;
+          if (token !== membershipToken || !isCurrentCase(context)) {
+            // Refused because this canvas changed elsewhere: it was read again, which ended the queue.
+            if (isCurrentCase(context) && batch.some(([, intent]) => intent.announce)) toast(error.message || '画布操作失败', 'err');
+            break;
+          }
           // An explicit failure rolls back only this flight. Later intent remains
           // queued; successfully confirmed changes from earlier flights stay intact.
           const failed = batch.length ? batch : [...membershipDesired];
           for (const [id, intent] of failed) {
             if (membershipDesired.get(id) !== intent) continue;
             membershipDesired.delete(id);
-            membershipFailures.set(id, { sequence: intent.sequence, message: error.message || '上图操作失败，请重试。' });
+            membershipFailures.set(id, { sequence: intent.sequence, included: intent.included, message: error.message || '上图操作失败，请重试。' });
           }
           if (failed.some(([, intent]) => intent.announce)) toast(error.message || '画布操作失败', 'err');
         }
@@ -1148,7 +1165,7 @@
         state.justAdded = new Set(result.tracked_ids.filter(id => added.has(String(id)))); state.forceFit = false;
       } });
       if (result && isCurrentCase(context)) {
-        announceMembership(remove ? 0 : ids.length, remove ? ids.length : 0, result);
+        announceMembership(remove ? [] : ids, remove ? ids.length : 0, result);
       }
     });
   }

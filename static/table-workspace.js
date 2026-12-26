@@ -211,13 +211,16 @@
   function holdPress() {
     let release;
     const held = { ended: new Promise(resolve => { release = resolve; }) };
-    const end = () => {
-      for (const type of ['pointerup', 'pointercancel', 'blur']) window.removeEventListener(type, end, true);
+    const ends = ['pointerup', 'pointercancel', 'keyup', 'blur'];
+    const end = event => {
+      // The press itself takes the focus from another element, whose blur passes here too.
+      if (event?.type === 'blur' && event.target !== window) return;
+      for (const type of ends) window.removeEventListener(type, end, true);
       clearTimeout(limit);
       setTimeout(() => { if (press === held) press = null; release(); }, 0);
     };
-    const limit = setTimeout(end, 2000);
-    for (const type of ['pointerup', 'pointercancel', 'blur']) window.addEventListener(type, end, true);
+    const limit = setTimeout(() => end(), 2000);
+    for (const type of ends) window.addEventListener(type, end, true);
     press = held;
   }
   const originalRender = renderFlows;
@@ -762,15 +765,16 @@
     const flight = { context, binding: generation, sequence, page, parameters: new URLSearchParams(parameters),
       filters, resolution: state.lastGraph?.resolution_revision ?? null, membership: state.lastGraph?.membership_digest, position };
     const live = () => generation === binding && sequence === request && isCurrentCase(context) && validResolution(flight);
+    flight.quiet = !!options.refresh && rows.length > 0 && (!prepared || prepared.quiet === true);
     pendingQuery = flight;
     if (window.FundsCanvasEditor?.membership?.awaitingGraph) {
       flight.membershipChanged = true;
       status('正在更新画布，稍后查询…');
       return false;
     }
-    // The status takes a line above the table. A refresh keeps the rows, so it must
-    // not move them under the pointer; aria-busy still says that it is running.
-    if (mounted) { $('#flowTableScroll').setAttribute('aria-busy', 'true'); status(options.refresh && rows.length ? '' : '查询中…'); }
+    // The status takes a line above the table. A refresh of the
+    // rows shown must not move them under the pointer; aria-busy still says that it runs.
+    if (mounted) { $('#flowTableScroll').setAttribute('aria-busy', 'true'); status(flight.quiet ? '' : '查询中…'); }
     try {
       let result, clampedReads = 0;
       for (;;) {
@@ -819,7 +823,7 @@
       // A failed new query keeps the old readable result, with a fresh epoch so
       // its retired scroll request can never append into that retained result.
       if (previous && isCurrentCase(previous.context)) query = { ...previous, sequence, loading: null, failedPage: null };
-      const saved = { ...flight, parameters: new URLSearchParams(parameters) };
+      const saved = { ...flight, quiet: false, parameters: new URLSearchParams(parameters) };
       updateQueryState();
       status(rows.length ? '查询失败 · 保留上次结果' : '查询失败 · 请重试', () => search(page, { ...options, locate: false }, saved));
       $('#resultInfo').title += '：' + String(error?.message || '请求未完成').slice(0, 300);
@@ -1271,6 +1275,8 @@
       if (picker) entityPickers.push(picker);
     }
     $('#flowTbody').addEventListener('pointerdown', event => { if (event.button === 0 && !press) holdPress(); }, true);
+    // Space clicks a button when it is released.
+    $('#flowTbody').addEventListener('keydown', event => { if (event.key === ' ' && event.target.closest('button') && !press) holdPress(); }, true);
     $('#flowTbody').addEventListener('click', event => {
       const tr = event.target.closest('tr[data-id]'); if (!tr) return;
       if (event.target.matches('.flow-ck') || event.target.closest('.flow-anchor')) {
