@@ -62,9 +62,10 @@ class _Links:
         self.printed, self.declared = defaultdict(set), defaultdict(set)
         self.names = defaultdict(set)
         # Every number something here says whose it is, with a book here or without: a card of an account, an account of
-        # the account table.
+        # the account table. A card listed as its own account is not among them: that does not say whose it is.
         self.known = {key for key in map(_whole, [row["own_card"] for row in printed]
-                                         + [row[name] for row in stated for name in ("card", "account")]) if key}
+                                         + [row["card"] for row in stated if _whole(row["card"]) != _whole(row["account"])]
+                                         + [row["account"] for row in stated if account_keys.identifier_shape(row["account"]) != "card"]) if key}
         if not printed and not stated:
             return
         self.books = _books(case_id)

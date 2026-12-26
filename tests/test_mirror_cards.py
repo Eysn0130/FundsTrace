@@ -189,6 +189,9 @@ TO_UNKNOWN = ("10:00:00", "出", UNKNOWN, "300.00")
     # Or it registers the number as an account of its own, with a card or without.
     ([("10:00:00", "出", SHOP, "300.00")], [_book(B, "", GOT)], [_holders((SHOP, "", "合成丁"))], 2, 0),
     ([("10:00:00", "出", SHOP, "300.00")], [_book(B, "", GOT)], [_holders((SHOP, UNKNOWN, "合成丁"))], 2, 0),
+    # A card registered as its own account: that does not say whose it is.
+    ([TO_UNKNOWN], [_book(B, "", GOT)], [_holders((UNKNOWN, "", "合成丁"))], 2, 1),
+    ([TO_UNKNOWN], [_book(B, "", GOT)], [_holders((UNKNOWN, UNKNOWN, "合成丁"))], 2, 1),
     # The receipt names a number nobody explains, the payment the receipt's account.
     ([("10:00:00", "出", B, "300.00")], [_book(B, "", ("10:00:02", "进", "7000000000000", "300.00"))], [], 2, 1),
     # The receipt names another payer; the amounts differ; both are payments; the receipt is too late.
@@ -207,7 +210,7 @@ TO_UNKNOWN = ("10:00:00", "出", UNKNOWN, "300.00")
     ([("2041-03-15", *TO_UNKNOWN[1:])], [_book(B, "", ("2041-03-15", *GOT[1:]))], [], 2, 0),
     # The payment names a person who is not the receipt's.
     ([(*TO_UNKNOWN, {"对手户名": "合成戊己"})], [_book(B, "", GOT)], [_holders((B, "", "张三丰"))], 2, 0),
-], ids=["one", "two-minutes", "two-receipts", "two-payments", "registered", "account-registered", "account-and-card-registered", "receipt-names-it", "other-payer", "amount", "direction", "late", "check-digit",
+], ids=["one", "two-minutes", "two-receipts", "two-payments", "registered", "account-registered", "account-and-card-registered", "card-as-account", "card-as-both", "receipt-names-it", "other-payer", "amount", "direction", "late", "check-digit",
         "length", "account-late", "short", "masked", "dates", "two-names"])
 def test_a_payment_to_a_card_nobody_explains_waits_with_a_receipt_from_its_account(
         client, make_case, payments, receipts, more, count, waiting):
