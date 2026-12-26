@@ -139,7 +139,7 @@ export function fileResults({root, own = [], readable = '', question}) {
   }
   const passed = async file => within(await leadsTo(file), home);
   function turnOf(agent) {
-    const {id, words, about, session} = question(agent), known = turns.get(session.id);
+    const {id, words, all, about, session} = question(agent), known = turns.get(session.id);
     if (known?.id === id) return known.turn;
     // Before the first call of the question: what comes later is held against this.
     const turn = (async () => {
@@ -147,7 +147,7 @@ export function fileResults({root, own = [], readable = '', question}) {
       for (const one of await pathsIn(words)) if (one.sure) said.push({...one, was: await stateOf(one.file), closed: await closed(one.file)});
       const into = [];
       for (const file of destinations(words, said)) if (!within(root, file)) into.push({file, closed: said.find(one => one.file === file).closed, was: await contentOf(file)});
-      return {words, about, session, said, into, refused: new Set(), made: new Set()};
+      return {words, all, about, session, said, into, refused: new Set(), made: new Set()};
     })();
     turns.set(session.id, {id, turn});
     return turn;
@@ -160,8 +160,9 @@ export function fileResults({root, own = [], readable = '', question}) {
     return leaves({words, about}, 'remove', [file]) || /移动|移到|移走|重命名|改名|\b(?:move|rename)\b/i.test(words) && leaves({words, about}, 'move', [file]);
   }
   /** The person asked for something at a place of the app's own to go: whatever it was, it did not. */
-  function unwantedThere({words}, file) {
-    const parts = words.split('\n').filter(part => part.trim()), named = part => part.includes(file) || part.includes(path.basename(file));
+  function unwantedThere({all}, file) {
+    // Also what they said not to do: that it was not removed is true all the same.
+    const parts = all.split(/[\n，。；！？]/).filter(part => part.trim()), named = part => part.includes(file) || part.includes(path.basename(file));
     // 删除以下文件： / 把它删除: the wish stands beside the name, and names no other file.
     const beside = part => part !== undefined && !named(part) && /删|清[空理除]|移除|移动|移走|移[到至]/.test(part) && !/[行列]|重复|空格|内容|[\\/]|\.[a-z]\w{1,4}\b/i.test(part);
     return parts.some((part, at) => named(part) && (wants(part, 'remove', 'move') || beside(parts[at - 1]) || beside(parts[at + 1])));
@@ -241,7 +242,7 @@ export function fileResults({root, own = [], readable = '', question}) {
     const removed = claims(answer, 'remove'), changed = claims(answer, 'change'), wrote = claims(answer, 'write');
     if (!removed.length && !changed.length && !wrote.length) return [];
     const turn = await turnOf(agent), lines = new Map();
-    const about = file => turn.said.some(one => same(one.file, file)) || answer.includes(path.basename(file)) || turn.words.includes(path.basename(file));
+    const about = file => turn.said.some(one => same(one.file, file)) || answer.includes(path.basename(file)) || turn.all.includes(path.basename(file));
     if (removed.length) for (const file of new Set([...turn.refused, ...turn.said.map(one => one.file)])) {
       const shut = await closed(file), was = turn.said.find(one => one.file === file)?.was;
       if (!about(file) || !(shut ? unwantedThere(turn, file) : was && !was.folder && unwanted(turn, file))) continue;
@@ -286,6 +287,6 @@ export function questions(ctx) {
       if (message.source.kind === 'user' && !continues(textOf(message).trim()) || own.length >= 6) break;
     }
     // 继续 goes on with the question before it, and with what its files were then.
-    return {session: one.session, id: own.at(-1)?.id ?? '', ...ownWords(own.map(textOf).join('\n'))};
+    return {session: one.session, id: own.at(-1)?.id ?? '', all: own.map(textOf).join('\n'), ...ownWords(own.map(textOf).join('\n'))};
   };
 }

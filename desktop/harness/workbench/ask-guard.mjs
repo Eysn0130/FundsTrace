@@ -28,7 +28,7 @@ export const wants = (words, ...kinds) => kinds.some(kind => WANTS[kind].test(wo
 const CONTINUES = /^(?:继续|接着|好|可以|是|对|行|嗯|同意|确认|再试|重试|重来|再来|一次|一下|吧|了|的|啊|呀|请|ok|okay|yes|sure|please|go on|go ahead|continue|retry|[\s，,。.！!、])+$/i;
 /** 继续, 好的, 再试一次: words that stand for the question before them. */
 export const continues = said => said.length <= 20 && CONTINUES.test(said);
-const NOT = /就不要|(?<!要)不要(?!了(?!解))|(?<!能)不能|(?<!需)不需要|(?<!用)不用|不必|不许|不得|不可以|禁止|无需|切勿|请勿|严禁|避免|防止|无须|不准|不可(?!以)|勿|[不没未][^\n]{0,5}?(?:删|改|修|换|覆盖|动|移|写|编辑|更新|清[空理除]|去[掉除]|重命名|调整|联网|上网|运行|执行|保存|导出|生成)|(?<![级分特区性类个识辨派])别(?![的人处名墅])|\b(?:don't|do not|never|without|must not)\b/i;
+const NOT = /(?<!要)不要|(?<!能)不能|(?<!需)不需要|(?<!用)不用|不必|不许|不得|不可以|禁止|无需|切勿|请勿|严禁|避免|防止|无须|不准|不可(?!以)|勿|[不没未][^\n]{0,5}?(?:删|改|修|换|覆盖|动|移|写|编辑|更新|清[空理除]|去[掉除]|重命名|调整|联网|上网|运行|执行|保存|导出|生成)|(?<![级分特区性类个识辨派])别(?![的人处名墅])|\b(?:don't|do not|never|without|must not)\b/i;
 /**
  * What the person said themselves, without what they quoted (an annotation puts the passage into their message as "> "
  * lines) and without what they said not to do. `about` are the lines the app wrote to name the annotated files.
@@ -43,8 +43,8 @@ const VERB = {remove: '删除?|去掉|去除|移除|清空|清理|清除|remove|
 const THINGS = {remove: '文件|目录|附件|副本|files?|folders?', move: '文件|目录|附件|副本|files?|folders?', change: '文件|文档|附件|报告|报表|表格|材料|笔记|幻灯片|演示稿|files?|documents?|reports?'};
 // A question about what happened is not leave to do it again. For a file that is named, any wish about its text will do.
 const ASKS = /谁|什么时候|何时|有没有|是否|过吗|过没|了吗|了没|为什么|为何|怎么|如何|\b(?:who|when|why|how|did|was)\b/i;
-const EDITS = /完善|优化|重写|改写|改正|修一|加|增|插|删|去掉|去除|精简|缩短|扩写|翻译|润色|排序|合并|应[为该是]|替|调[到为成低高]|加粗|居中|写成(?!的|了)|补|标[注红出]|\b(?:add|insert|remove|delete|shorten|translate|polish|sort|merge)\b/i;
-// A question about what stands there asks for no change, whatever words it uses.
+const EDITS = /完善|优化|重写|改写|改正|修一|加|增|插|删|去掉|去除|精简|缩短|扩写|翻译|润色|排序|合并|应[为该是]|替|补|标[注红出]|\b(?:add|insert|remove|delete|shorten|translate|polish|sort|merge)\b/i;
+// A question about what stands there. Only for the words on the card: what gives leave is above.
 const READS = /多少|什么|哪|第几|\b(?:what|which)\b/i;
 const FILE = /[^\s"'“”‘’《》「」、]+\.[a-z]\w{1,4}(?![\w.])/i;
 /**
@@ -54,7 +54,7 @@ const FILE = /[^\s"'“”‘’《》「」、]+\.[a-z]\w{1,4}(?![\w.])/i;
 export function leaves({words, about = ''}, kind, files) {
   const near = new RegExp(`(?:${VERB[kind]})[^\\n]{0,6}(?:${THINGS[kind]})|(?:${THINGS[kind]})[^\\n]{0,8}(?:${VERB[kind]})`, 'i');
   const wishes = words.split('\n').filter(part => !ASKS.test(part)), parts = wishes.filter(part => WANTS[kind].test(part));
-  const spoken = kind === 'change' ? wishes.filter(part => WANTS.change.test(part) || EDITS.test(part) && !READS.test(part)) : parts, text = spoken.join('\n');
+  const spoken = kind === 'change' ? wishes.filter(part => WANTS.change.test(part) || EDITS.test(part)) : parts, text = spoken.join('\n');
   const named = file => { const base = path.win32.basename(file), stem = base.replace(/\.\w+$/, ''); return base !== '' && (names(text, base) || stem.length > 1 && names(text, stem) || kind === 'change' && spoken.length > 0 && names(about, base)); };
   return parts.some(part => near.test(part) && !FILE.test(part)) || files.length > 0 && files.every(named);
 }
