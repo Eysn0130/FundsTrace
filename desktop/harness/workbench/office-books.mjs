@@ -27,11 +27,11 @@ const HOLDER = /^(?:待.{0,4}|见.{0,6}|[-—–_\/.…]+|暂无|暂缺|未填|n
 // With any doubt, wish or condition in the question it is not said: a nought too few is asked for again, one too many is
 // a wrong amount in a file.
 const NIL = /(?<![\d.,])0(?:\.0+)?\s*(?=元|[，。；,;\n]|$)|(?<![\d一二两三四五六七八九十百千万])零\s*元|(?:结清|还清|付清)了?\s*(?=[，。；,;\n]|$)|免费|(?:不欠|没有?欠)\s*(?:款|钱|债|账|了|(?=[，。；,;\n]|$))|不用[付还]/;
-const NOT_NIL = /大于|高于|超过|不[为是]\s*[0零]|不要[写填有]|别[写填]|去掉|去除|排除|剔除|重新|重做|再做|再来|改正|更正|修改|补上|怎么|为什么|[吗么]|是不是|[是能与]否|看看|查一?下|核实|核对|检查|显示|错|有误|不对|不能|不应|有问题|(?:未|没|不|否)[^，。；,;\n]{0,6}清|清了?没|(?:0|零)\s*元?的|(?:结清|还清|付清)的|(?:没|无|空|缺)[^，。]{0,8}(?:的|就|则|时)?[^，。]{0,6}(?:写|填|记|算|为|按|补)|小数/;
+const NOT_NIL = /大于|高于|超过|不[为是]\s*[0零]|不要[写填有]|别[写填]|去掉|去除|排除|剔除|重新|重做|再做|再来|改|补上|不到|不足|其余|其他|怎么|为什么|[吗么]|是不是|[是能与]否|看看|查一?下|核实|核对|检查|显示|错|有误|不对|不能|不应|有问题|(?:未|没|不|否)[^，。；,;\n]{0,6}清|清了?没|(?:0|零)\s*元?的|(?:结清|还清|付清)的|(?:没|无|空|缺)[^，。]{0,8}(?:的|就|则|时)?[^，。]{0,6}(?:写|填|记|算|为|按|补)|小数/;
 // An amount of money in the question, 5 万元 or >50000, is a limit on the payments; one on a sum of theirs is not.
 const FIGURE = '(?![一二两三四]块(?!钱))(?:\\d[\\d,]*(?:\\.\\d+)?\\s*(?:多|余|来)?\\s*(?:[百千万亿wW]+\\s*(?:多|余)?\\s*(?:元|块)?|元|块)|[一二两三四五六七八九十壹贰叁肆伍陆柒捌玖拾][一二两三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟]*(?:多|余)?(?:元|块)|[一二两三四五六七八九十壹贰叁肆伍陆柒捌玖拾][一二两三四五六七八九十百千壹贰叁肆伍陆柒捌玖拾佰仟]*[千万])(?![笔人次字户])';
-const LIMITED = new RegExp(`(?<![\\d.,])${FIGURE}|(?:[<>≥≤]=?|大于|高于|低于|小于|少于|超过|不到|不足|至少|最多|满)(?:等于)?\\s*[1-9][\\d,]{2,}(?![\\d,]*\\s*[字笔人次个天页])|上[百千万]+元|(?<![\\d.,-])(?!(?:19|20)\\d\\d(?!\\d))[1-9][\\d,]{2,}\\s*[到至~]\\s*[1-9][\\d,]{2,}(?![\\d,]*\\s*[字笔人次个天页])|[1-9][\\d,]{2,}\\s*(?:及|或)?\\s*(?:以上|以下)`, 'g'), SUMMED = /(?:合计|累计|总计|总额|总和|加起来)[^，。；\n笔次]{0,8}$/, STATED = /(?:一共|总共|共计)[^，。；\n笔次的]{0,8}$/;
-const limited = text => [...text.matchAll(LIMITED)].some(({index, 0: {length}}) => { const before = text.slice(0, index); return !SUMMED.test(before) && (!STATED.test(before) || /以[上下内]/.test(text.slice(index, index + length + 6))); });
+const LIMITED = new RegExp(`(?<![\\d.,])${FIGURE}|(?:[<>≥≤]=?|大于|高于|低于|小于|少于|超过|不到|不足|至少|最多|满)(?:等于)?\\s*[1-9][\\d,]{2,}(?![\\d,]*\\s*[字笔人次个天页])|上[百千万]+元|(?<![\\d.,-])(?!(?:19|20)\\d\\d(?!\\d))[1-9][\\d,]{2,}\\s*[到至~]\\s*[1-9][\\d,]{2,}(?![\\d,]*\\s*[字笔人次个天页])|[1-9][\\d,]{2,}\\s*(?:及|或)?\\s*(?:以上|以下)`, 'g'), SUMMED = /(?:合计|累计|总计|总额|总和|加起来)[^，。；\n笔次]{0,8}$/, STATED = /(?:一共|总共|共计)\s*(?:[付收转支还借欠汇][了到出给款]{0,2}|了|为|是)?\s*$/;
+const limited = text => [...text.matchAll(LIMITED)].some(({index, 0: {length}}) => { const before = text.slice(0, index); return !SUMMED.test(before) && (!STATED.test(before) || /^[<>≥≤大高低小少超不至最满]/.test(text.slice(index)) || /以[上下内]/.test(text.slice(index, index + length + 6))); });
 
 /** What a case_flows section says, without what is no condition. */
 export const conditionsOf = ({show, order, limit, original, ...rest} = {}) => rest;
@@ -127,7 +127,9 @@ export async function withFigures(table, {asked, given, books, last = '', recent
   // A nought may be one the person gave to this name, as long as this question has not turned to the books.
   // One name in several rows, with a month beside it, speaks for none of them.
   const who = row => compact(row.find(one => !empty(one) && worded(one)) ?? label(row)), named = row => who(row) && compact(last).includes(who(row)) && body.filter(one => who(one) === who(row)).length === 1;
-  const nil = (row, at) => !empty(row[at]) && !!decimal(row[at]) && !asked.length && named(row) && NIL.test(last) && !NOT_NIL.test(last);
+  // All noughts are a file gone wrong, unless of debts: there must be an amount beside them that the person gave as well.
+  const figures = compact(last).replace(/[,，]/g, ''), dictated = /欠|清|债|免费/.test(last) || body.some(row => money.some(at => { const value = !empty(row[at]) && decimal(row[at]); return value && value.units !== 0n && new RegExp(`(?<![\\d.])${String(row[at]).replace(/[,，\s]/g, '').replace(/\.0+$/, '').replace(/[^\d.]/g, '').replaceAll('.', '\\.')}(?!\\d)`).test(figures); }));
+  const nil = (row, at) => dictated && !empty(row[at]) && !!decimal(row[at]) && !asked.length && named(row) && NIL.test(last) && !NOT_NIL.test(last);
   if (!missing || body.every(row => [...(money.length && money.every(at => none(row, at) && !nil(row, at)) ? [1] : []), ...counts.filter(at => none(row, at) && !nil(row, at))].length === 0)) return {table, from: null};
   const at = nothing ?? [...money, ...counts].find(one => body.some(row => none(row, one)));
   // What was refused, or nothing asked at all, gives no example: without conditions it would be the whole case.
