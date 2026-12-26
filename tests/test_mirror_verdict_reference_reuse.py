@@ -103,9 +103,9 @@ def test_a_verdict_dropped_under_the_previous_policy_is_restored_at_startup(clie
 
 # A "same" verdict joined two records on one payer/payee key through account
 # evidence (a bank's account list tying each own account to its card). With
-# that evidence withdrawn the two records sit on two different relations
-# again: the verdict waits, still standing and still carried by a package,
-# and applies again once the evidence returns. Synthetic records only.
+# that evidence withdrawn the answer still says whose the two cards are
+# (mirror_cards), so the verdict stands on one relation, alone and in a
+# package, and the evidence changes nothing when it returns. Synthetic only.
 def account_joined_case(client, make_case):
     from test_folder_evidence import account, table, transaction as feedback
     cid = make_case("Synthetic verdict across account evidence")
@@ -138,33 +138,46 @@ def relations(client, cid):
     return sorted((edge["cnt"], edge["total"]) for edge in graph["edges"]), len(graph["mirror_pending"])
 
 
-def test_a_same_verdict_waits_while_its_records_sit_on_different_relations(client, make_case):
+def stated_cards(cid):
+    """What the user's answer says of the two cards, each for the one record it was given about (mirror_cards)."""
+    from app import db
+    return sorted(row["basis"] for row in db.q_raw("select basis from mirror_card_ends where case_id=?", [cid]))
+
+
+CARDS_BY_ANSWER = [f"按用户认定同一笔，SYN-C{end} 认定为账号 SYN-{end}（认定）" for end in "AB"]
+
+
+def test_a_same_verdict_stands_when_the_register_of_its_cards_is_withdrawn(client, make_case):
+    """The answer that two records are one transfer also says whose the two cards are: without the register the transfer
+    still stands on one relation and counts once (formerly two relations and twice 100.00)."""
     from app import mirror_pairs
     cid, batch, accounts = account_joined_case(client, make_case)
     withdraw(client, cid, batch)
-    # Two relations, one transfer each: nothing is folded across them.
-    assert relations(client, cid) == ([(1, "100.00"), (1, "100.00")], 0)
+    assert relations(client, cid) == ([(1, "100.00")], 0)
+    assert stated_cards(cid) == CARDS_BY_ANSWER
     assert len(mirror_pairs.valid_decision_ids(cid)) == 1  # still standing
     accepted(client, cid, accounts, scope_bank=None)
     assert relations(client, cid) == ([(1, "100.00")], 0)
 
 
-def test_a_package_exported_while_the_verdict_waits_carries_it(client, make_case):
+def test_a_package_exported_without_the_register_carries_the_verdict(client, make_case):
     cid, batch, accounts = account_joined_case(client, make_case)
     withdraw(client, cid, batch)
     content, restored = export_import(client, cid)
     meta, names = package_meta(content)
     assert layered(meta) == 8 and "mirror_decisions.parquet" in names
-    assert relations(client, restored) == ([(1, "100.00"), (1, "100.00")], 0)
+    assert relations(client, restored) == ([(1, "100.00")], 0)
+    assert stated_cards(restored) == CARDS_BY_ANSWER
     accepted(client, restored, accounts, scope_bank=None)
     assert relations(client, restored) == ([(1, "100.00")], 0)
 
 
-def test_a_previous_policy_database_with_a_waiting_verdict_upgrades(client, database, make_case):
+def test_a_previous_policy_database_with_a_verdict_and_no_register_upgrades(client, database, make_case):
     from app import mirror_pairs
     cid, batch, _ = account_joined_case(client, make_case)
     withdraw(client, cid, batch)
     database.x("update mirror_state set policy='ledger-mirror-pairs-v6' where case_id=?", [cid])
     mirror_pairs.ensure()
     assert database.q_raw("select policy from mirror_state where case_id=?", [cid])[0]["policy"] == mirror_pairs.POLICY
-    assert relations(client, cid) == ([(1, "100.00"), (1, "100.00")], 0)
+    assert relations(client, cid) == ([(1, "100.00")], 0)
+    assert stated_cards(cid) == CARDS_BY_ANSWER
