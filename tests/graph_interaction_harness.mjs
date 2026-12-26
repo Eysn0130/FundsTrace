@@ -938,6 +938,34 @@ test('neighborhood direction: continuing uses the applied direction and a change
   assert.equal(JSON.stringify(f.state.presentation.relationFilter),filter);assert.equal(JSON.stringify(f.state.lastGraph),before);
 });
 
+test('returning accounts: rounds of taking off and adding in any order never put one on another or move the rest',async()=>{
+  const f=stableExpansionScene(),copy=value=>JSON.parse(JSON.stringify(value));
+  const ids=['SYN-A',...Array.from({length:24},(_,i)=>`SYN-R${i}`)],edge=i=>f.edge(i%2?ids[i]:'SYN-A',i%2?'SYN-A':ids[i],i,`${i}00.00`);
+  let on=[1,2,3];
+  const graph=()=>({nodes:on.length?['SYN-A',...on.map(i=>ids[i])].map(id=>f.node(id)):[],edges:on.map(edge),tracked_ids:[...on],membership_digest:on.join()});
+  f.h.network(path=>response(path.startsWith('/api/graph?')?graph():{}));
+  f.state.lastGraph=graph();f.state.positions={'SYN-A':{x:300,y:300},'SYN-R1':{x:60,y:300},'SYN-R2':{x:600,y:260},'SYN-R3':{x:60,y:480}};
+  f.state.edgeBendPos={};f.state.edgeLabelPos={};f.state.edgeTypes={};f.state.graphView.fullIndex=null;f.h.run('renderGraph()');f.settle();
+  // A fixed sequence of draws: every round takes some payments off and adds others, in changing order.
+  let seed=7;const draw=n=>((seed=Math.imul(seed,1103515245)+12345&0x7fffffff)>>>12)%n;
+  let returned=0;const known=new Set(on);
+  for(let round=0;round<40;round++){
+    const before=new Map(on.length?f.state.graph.getNodes().map(n=>[n.getModel().id,copy({x:n.getModel().x,y:n.getModel().y})]):[]);
+    const off=on.filter(()=>draw(3)>0),back=ids.map((_,i)=>i).filter(i=>i&&!on.includes(i)&&draw(4)===0);
+    on=round%2?[...on,...back.sort(()=>draw(2)?1:-1)]:on.filter(i=>!off.includes(i));
+    if(round===20)on=[]; // The canvas is emptied once.
+    if(round%2)returned+=back.filter(i=>known.has(i)).length;for(const i of on)known.add(i);
+    await f.h.run('loadGraph()');f.settle();
+    const boxes=f.state.graph.getNodes().map(n=>{const {id,x,y}=n.getModel(),d=f.h.run('item=>graphLayoutNode(item.getModel())')(n);
+      const old=before.get(id);if(old)assert.deepEqual({x,y},old,`round ${round}: ${id} stays`);
+      return{id,x,y,minX:x-d.width/2,maxX:x+d.width/2,minY:y+d.offsetY-d.height/2,maxY:y+d.offsetY+d.height/2};});
+    assert.equal(boxes.length,on.length?on.length+1:0);
+    for(const a of boxes)for(const b of boxes)if(a.id<b.id)
+      assert.equal(a.minX<b.maxX-6&&b.minX<a.maxX-6&&a.minY<b.maxY-6&&b.minY<a.maxY-6,false,`round ${round}: ${a.id} lies on ${b.id}`);
+  }
+  assert.ok(returned>20);
+});
+
 test('stable expansion: tracking new accounts preserves old geometry, selection and camera without entering the crossing core',async()=>{
   const f=stableExpansionScene(),copy=value=>JSON.parse(JSON.stringify(value));
   const before={positions:copy(f.state.positions),camera:f.camera,bends:copy(f.state.edgeBendPos),

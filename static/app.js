@@ -4804,6 +4804,23 @@ function retireGraphConsumers(context, g) {
   }
 }
 
+// The canvas keeps the place of an account that is taken off, for when it comes back. Another account may have been
+// put there meanwhile: the one that comes back then gets the nearest free place, and nothing else moves.
+function settleReturningAccounts(previous, next) {
+  const before=new Set((previous?.nodes||[]).map(node=>node.account)), pos=state.positions;
+  const placed=next.nodes.filter(node=>Number.isFinite(pos[node.account]?.x)&&Number.isFinite(pos[node.account]?.y));
+  if(placed.length<2||placed.every(node=>before.has(node.account)))return;
+  const amounts=[],inverse=graphUnprojector(),edges=state.graph?.getEdges?.()||[];
+  if(inverse&&edges.length<=800)for(const item of edges){
+    const label=graphLabelBounds(item,'edge');if(!label)continue;
+    const a=inverse(label.minX,label.minY),b=inverse(label.maxX,label.maxY);
+    amounts.push({minX:Math.min(a.x,b.x),minY:Math.min(a.y,b.y),maxX:Math.max(a.x,b.x),maxY:Math.max(a.y,b.y)});
+  }
+  for(const {id,x,y} of FundsGraphLayout.returnPlaces({amounts,nodes:placed.map(node=>({
+    ...graphLayoutNode({id:node.account,data:node,fundsLabel:nodeLabel(node),size:nodePhotoUrl(node)?Math.max(40,nodeSize(node)):nodeRenderSize(node),...pos[node.account]},false,placed.length<=500),
+    returning:!before.has(node.account)}))})) pos[id]={x,y};
+}
+
 async function loadGraph(retry = true, context = caseContext()) {
   if (window.FundsUnifiedImport?.pendingWithdrawal?.(context)) return;
   if ((state.screenFailed || state.screenRefreshRequired) && !state.firstScreen) return;
@@ -4873,7 +4890,7 @@ async function loadGraph(retry = true, context = caseContext()) {
     renderGraph(null, false, { restoringCanvas: true });
     scheduleCanvasOpeningFit();
   } else if (rebinding?.overview) applyGraphOverview();
-  else renderGraph(rebinding, sameRelations);
+  else { settleReturningAccounts(previous, g); renderGraph(rebinding, sameRelations); }
   updateHeader();
   publishedGraphSequence = read.sequence;
   refreshStaleTracing(g, context);
@@ -5393,6 +5410,10 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
       const p=pos[n.account],d=graphLayoutNode({id:n.account,data:n,fundsLabel:nodeLabel(n),size:nodePhotoUrl(n)?Math.max(40,nodeSize(n)):nodeSize(n)});
       obstacle({minX:p.x-d.width/2,maxX:p.x+d.width/2,minY:p.y+d.offsetY-d.height/2,maxY:p.y+d.offsetY+d.height/2});
     }
+    // An account the user fixed keeps its place while it is off the canvas: it comes back there whatever else came.
+    const present=new Set(full.nodes.map(n=>n.account));
+    for(const id of state.presentation.pinnedAccounts||[])if(!present.has(id)&&hasPosition(id))
+      obstacle({minX:pos[id].x-80,maxX:pos[id].x+80,minY:pos[id].y-30,maxY:pos[id].y+70});
     for(const item of externalOnly?oldNodes:[...oldNodes,...oldEdges]) {
       // Actual displaced text and the complete curved/manual route are
       // obstacles too; a source-target chord misses a right-bowing branch.
