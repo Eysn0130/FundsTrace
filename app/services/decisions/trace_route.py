@@ -22,7 +22,7 @@ from ... import event_resolution, ledger_sequences, scoped_flows, source_ledger,
 from ...table_mapping import ACCOUNT_CARD_FIELDS
 from .. import import_column_decision, import_report, trace_group_evidence, trace_review, tracing
 from ..cases import ServiceError
-from . import card_queue, claims, counterparty_numbers, evidence_trace, import_queue, investigate, pair_assessed, pair_books, party_mentions, party_text, registry
+from . import card_queue, claims, counterparty_numbers, evidence_trace, import_queue, investigate, pair_assessed, pair_books, party_mentions, party_text, registry, trace_party_column
 
 
 POLICY = "trace-balance-route-v1"
@@ -88,6 +88,8 @@ class _Window(NamedTuple):
     told: dict = {}
     # Of those open because of an unread column: whom its sentence names, where one party may be asked about (`_Named`).
     asked: dict = {}
+    # Of those told: the columns that were judged to hold the party's account (`trace_party_column.place`).
+    columns: dict = {}
 
 
 def _tickets(case_id, canvas_id, anchor_ids, revision):
@@ -513,17 +515,26 @@ def _known_names(case_id):
             if party_text.is_company(key := party_text.name_key(row["name"])) or party_text.is_person(key)}
 
 
-def _written_party(case_id, row, header, line, own, *, source_row, incoming):
+def _written_party(case_id, row, header, line, own, *, source_row, incoming, judged=()):
     """The other party an unread column of this row writes in full (`party_text.read`), as (party, where), or None.
     Every column headed as the other end must say the same (`_may_be_party`).
 
     A text does not show where a name begins: a remark may have grown together with it ("收款人：急办甲公司").
     Such a name counts only where a name column of the case writes the very same one, or where the heading itself asks
-    for a name and the cell holds nothing else. Beside a complete number the step rests on the number, without the name."""
+    for a name and the cell holds nothing else. Beside a complete number the step rests on the number, without the name.
+
+    ``judged``: the columns judged to hold the party's account, by index (`trace_party_column.of_header`): such a cell
+    counts where it is one complete number."""
     from . import trace_named_party
-    found, way = {}, "in" if incoming else "out"
-    for _, heading, value in _party_cells(row, header, line, own, incoming=incoming):
-        party = party_text.read(heading, value, way) or trace_named_party.plain_party(heading, value, way)
+    found, way, by_judgment = {}, "in" if incoming else "out", None
+    for index, heading, value in _party_cells(row, header, line, own, incoming=incoming):
+        if index in judged:
+            party = judged[index][1] == trace_party_column.READ and party_text.read(trace_party_column.HEADING, value, way)
+            if not party or not party.number or party.name:
+                return None
+            by_judgment = by_judgment or (heading, value)
+        else:
+            party = party_text.read(heading, value, way) or trace_named_party.plain_party(heading, value, way)
         if not party:
             return None
         found.setdefault((account_keys.spelling_key(party.number or ""), party.name), []).append((heading, value, party.number))
@@ -536,6 +547,9 @@ def _written_party(case_id, row, header, line, own, *, source_row, incoming):
         return None
     if any(tracing.text_refused(case_id, row["id"], _cell_hash(*cell[:2])) for cell in cells):
         return None  # The user did not follow what a judgment read here; a name learned later does not outrank that.
+    if by_judgment:
+        heading, value = by_judgment
+        return (key, name), f"原第 {source_row} 行“{heading.strip()}”列写着：{value.strip()}。据判断这一列是对方账号，金额仍只按余额核算。"
     where = f"原第 {source_row} 行“{heading.strip()}”列"
     if name and not party_text.is_whole_cell(heading, value, name) and party_text.name_key(name) not in ledger_navigation._once(
             ("company names", case_id), lambda: _known_names(case_id)):
@@ -703,7 +717,8 @@ def _book(case_id, revision, rows, locators):
     money_fields = [("balance", table_import._balance_money)]
     if not split:
         money_fields.append(("amount", table_import._money))
-    material, peers, told, asked = [], {}, {}, {}
+    material, peers, told, asked, judged_at = [], {}, {}, {}, {}
+    judged = trace_party_column.of_header(case_id, first, header)
 
     @cache
     def own_numbers():
@@ -787,9 +802,12 @@ def _book(case_id, revision, rows, locators):
                 or not row["payer_account" if incoming else "payee_account"]):
             peers[row["id"]] = _open_peer(row, header, line, own_numbers, incoming=incoming)
             if peers[row["id"]] == UNREAD and (party := _written_party(
-                    case_id, row, header, line, own_numbers, source_row=loc["source_row"], incoming=incoming)):
+                    case_id, row, header, line, own_numbers, source_row=loc["source_row"], incoming=incoming, judged=judged)):
                 peers[row["id"]], told[row["id"]] = None, party
-            elif peers[row["id"]] == UNREAD and (named := _named_party(
+                if judged and (used := [judged[index][0] for index, *_ in _party_cells(row, header, line, own_numbers, incoming=incoming)
+                                        if index in judged]):
+                    judged_at[row["id"]] = used
+            elif peers[row["id"]] == UNREAD and not judged and (named := _named_party(
                     case_id, row, header, line, own_numbers, source_row=loc["source_row"], incoming=incoming)):
                 asked[row["id"]] = named
         # Display labels de-duplicate headings and invent labels for blank cells.
@@ -805,7 +823,7 @@ def _book(case_id, revision, rows, locators):
     # Split columns, statements without a counterparty and turned flags extend
     # the rule proof only. None grants a new model question about these cells.
     return _Window(rows, None if split or own_only or any(loc.get("turned") for _, loc in entries) else packet, digest, verdicts,
-                   tuple((source, loc["record_no"]) for _, loc in entries), peers, told, asked)
+                   tuple((source, loc["record_no"]) for _, loc in entries), peers, told, asked, judged_at)
 
 
 def _read(case_id, anchor_id, revision):
@@ -878,7 +896,7 @@ def _outside_window(case_id, account, rows):
 
 
 def _proof(case_id, window, *, share_only=False):
-    proof, _ = _assess(case_id, window.rows, window.verdicts, window.peers if share_only else None, window.told)
+    proof, _ = _assess(case_id, window.rows, window.verdicts, window.peers if share_only else None, window.told, window.columns)
     return proof
 
 
@@ -1034,7 +1052,7 @@ def _rebuilt(case_id, rows, interval):
             "competition": interval.get("competition") or ledger_navigation.group_competition(case_id, account, rows)}
 
 
-def _assess(case_id, rows, verdicts, peers=None, told=()):
+def _assess(case_id, rows, verdicts, peers=None, told=(), columns={}):
     """Check all competing books, original positions, posting order and individual extrema.
 
     With ``peers`` (`_Window.peers`) a row whose other end is not proved is placed by its original row alone.
@@ -1140,6 +1158,8 @@ def _assess(case_id, rows, verdicts, peers=None, told=()):
             # The rows whose party an unread column wrote, with its number: what the case knows of it bears on the step.
             **({"told": written} if not open_peer and (written := {
                 str(key): told[key][0][0] or "" for key in unnamed if key in told}) else {}),
+            **({"columns": places} if not open_peer and (places := sorted({
+                place for key in unnamed for place in columns.get(key, ())})) else {}),
             "proof": {"grade": grade, "score": ledger_navigation.GRADE_SCORES.get(grade, 0), "certain": certain,
                       "score_basis": "已核实程度", "sentence": sentence,
                       "basis": "balance_certain" if forced else "balance_cleared" if cleared else "balance_range",
@@ -1213,6 +1233,7 @@ def known_parties(case_id):
                  "select member from standing_ledger_identities where case_id=?"))]
     # A name a text writes counts by what the name columns hold (`_written_party`).
     known.append(sorted(_known_names(case_id)))
+    known.append(sorted(trace_party_column.states(case_id).items()))
     known = sha256(card_queue._json(known).encode()).hexdigest()
     holders = {number: sorted(counterparty_numbers._holders(case_id, number)) for number in set(told.values()) - {""}}
     return {key: sha256(card_queue._json([known, holders.get(told.get(key, ""), [])]).encode()).hexdigest() for key in rows}

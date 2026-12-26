@@ -922,6 +922,15 @@ create table if not exists trace_party_refusals (
     primary key (case_id, cell, identity)
 );
 
+-- Whether an unread column of an original writes the other party's account, judged once for its table: its place there by
+-- content (trace_party_column.place), read by every step that stands on the table, or refused by the user.
+create table if not exists trace_party_columns (
+    case_id integer not null,
+    place varchar not null,
+    state varchar not null,
+    primary key (case_id, place)
+);
+
 -- The original-row check of a record's counterparty, written back to the
 -- record (F32), valid while the record keeps the original row it read (the
 -- receipt's record identity), or else for the revision it was made at.
