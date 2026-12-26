@@ -33,8 +33,13 @@ const FIGURE = '(?![一二两三四]块(?!钱))(?:\\d[\\d,]*(?:\\.\\d+)?\\s*(?:�
 const LIMITED = new RegExp(`(?<![\\d.,])${FIGURE}|(?:[<>≥≤]=?|大于|高于|低于|小于|少于|超过|不到|不足|至少|最多|满)(?:等于)?\\s*[1-9][\\d,]{2,}(?![\\d,]*\\s*[字笔人次个天页])|上[百千万]+元|(?<![\\d.,-])(?!(?:19|20)\\d\\d(?!\\d))[1-9][\\d,]{2,}\\s*[到至~]\\s*[1-9][\\d,]{2,}(?![\\d,]*\\s*[字笔人次个天页])|[1-9][\\d,]{2,}\\s*(?:及|或)?\\s*(?:以上|以下)`, 'g'), SUMMED = /(?:合计|累计|总计|总额|总和|加起来)[^，。；\n笔次]{0,8}$/, STATED = /(?:一共|总共|共计)\s*(?:[付收转支还借欠汇][了到出给款]{0,2}|了|为|是)?\s*$/;
 const limited = text => [...text.matchAll(LIMITED)].some(({index, 0: {length}}) => { const before = text.slice(0, index); return !SUMMED.test(before) && (!STATED.test(before) || /^[<>≥≤大高低小少超不至最满]/.test(text.slice(index)) || /以[上下内]/.test(text.slice(index, index + length + 6))); });
 
+/** A time or a limit on the amounts that the question gives and these conditions do not hold, in words, or ''. */
+export const omitted = (conditions, question = '') => [TIMED.test(question) && !conditions.when && '时间', limited(question) && !['over', 'at_least', 'under', 'at_most'].some(name => conditions[name] !== undefined) && '单笔金额'].filter(Boolean).join('和');
 /** What a case_flows section says, without what is no condition. */
-export const conditionsOf = ({show, order, limit, original, ...rest} = {}) => rest;
+export const conditionsOf = ({show, order, limit, original, columns, ...rest} = {}) => rest;
+/** Headings of payments with nothing below them, or a total alone. Not where the person wants a form to fill in. */
+export const unfilled = (table, last) => !!table && Array.isArray(table.columns) && (!table.rows || Array.isArray(table.rows) && table.rows.every(row => Array.isArray(row) && (isTotal(label(row)) || row.every(empty))))
+  && table.columns.some(one => isSum(nameOf(one))) && !(BLANK.test(last) && !NOT_BLANK.test(last));
 // Words where an amount should stand.
 const worded = value => typeof value === 'string' && !isFormula(value) && !decimal(value) && !/\d/.test(value);
 
@@ -105,7 +110,7 @@ export async function withFigures(table, {asked, given, books, last = '', recent
   const nothing = [...money, ...counts].find(at => body.every(row => none(row, at)) && (ended || total.includes(names[at]))), missing = nothing !== undefined || (books || asked.length ? body.some(hollow) : body.every(hollow));
   if (!typed && !missing) return {table, from: null};
   if (!typed && !asked.length && BLANK.test(last) && !NOT_BLANK.test(last)) return {table, from: null};
-  const refused = new Set(), untimed = one => TIMED.test(recent) && !one.when;
+  const refused = new Set(), rights = new Map(), untimed = one => TIMED.test(recent) && !one.when;
   const unlimited = one => limited(recent) && !['over', 'at_least', 'under', 'at_most'].some(name => one[name] !== undefined), wider = one => untimed(one) || unlimited(one);
   if (carry) {
     const found = [];
@@ -113,7 +118,18 @@ export async function withFigures(table, {asked, given, books, last = '', recent
       // Asked about a time or a limit and read without one: these are other sums.
       if (wider(one)) continue;
       for (const conditions of one.by ? [one] : [one, {...one, by: '对方'}]) {
-        const result = await carry({conditions});
+        let result = await carry({conditions});
+        // The side the request names, whatever the model read by.
+        if (result.right) { rights.set(one, conditionsOf(result.right)); result = await carry({conditions: result.right}); }
+        // A request that names no direction gets both, which this one table does not hold: the program builds them, as
+        // long as every name of the table is met in them.
+        if (result.split) {
+          const met = new Set();
+          for (const {conditions: way} of result.split) for (const line of (await carry({conditions: way, each: true})).sums ?? []) for (const value of line) { met.add(compact(value)); met.add(bare(value)); }
+          if (body.every(row => row.every((value, c) => money.includes(c) || counts.includes(c) || empty(value) || met.has(compact(value))))) return {flows: {...one, columns: names}};
+          refused.add(one);
+          break;
+        }
         if (result.refused) { refused.add(one); continue; }
         const fits = matched(table, result);
         if (!fits) continue;
@@ -133,7 +149,7 @@ export async function withFigures(table, {asked, given, books, last = '', recent
   if (!missing || body.every(row => [...(money.length && money.every(at => none(row, at) && !nil(row, at)) ? [1] : []), ...counts.filter(at => none(row, at) && !nil(row, at))].length === 0)) return {table, from: null};
   const at = nothing ?? [...money, ...counts].find(one => body.some(row => none(row, one)));
   // What was refused, or nothing asked at all, gives no example: without conditions it would be the whole case.
-  const example = asked.find(one => !refused.has(one) && !wider(one)), wanted = example ? JSON.stringify({case_flows: {...example, show: 'sums'}}) : 'case_flows';
+  const example = asked.find(one => !refused.has(one) && !wider(one)), wanted = example ? JSON.stringify({case_flows: {...rights.get(example) ?? example, show: 'sums'}}) : 'case_flows';
   throw new OfficeFileError(`表格的“${names[at]}”没有写数${nothing === undefined ? '' : '，合计会得 0'}。`
     + `本案流水的数不要留空，也不要自己填：把这一节的 table 删掉，换成 ${wanted}，条件照 case_db_summary 写${asked.some(untimed) ? '，用户说的时间写进 when' : ''}${asked.some(unlimited) ? '，用户限定了单笔金额就写进 at_least、over、at_most 或 under' : ''}，姓名、笔数、金额和合计都由程序写。要逐笔明细就把 show 写成 rows。不是本案流水的，写上用户给的数，没有就去掉这一列。`);
 }
