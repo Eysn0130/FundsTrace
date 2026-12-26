@@ -2628,6 +2628,20 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                              if suffix in {".zip", ".rar", ".7z"} else table_import.VOUCHER_REFERENCE_XLS_PROFILE if suffix == ".xls" else table_import.VOUCHER_REFERENCE_EVIDENCE_PROFILE if resolve_evidence else TABLE_PROFILE)
             if suffix in {".zip", ".rar", ".7z"} and table_profile in table_archive.SUPPORTED_PROFILES and not books:
                 member_isolation = table_archive.MEMBER_ISOLATION_POLICY
+            # An isolated upload over a package limit continues as batches of whole members.
+            batched = batch is None and surface == "v1" and member_isolation and financial_scope is None
+            if batched and suffix == ".zip" and table_archive.listed_over_limit(source, table_profile):
+                # Reading up to the limit first would only be thrown away.
+                try:
+                    return _upload_batches(cancelled, case_id, source, filename, surface, resolve_evidence,
+                                           intake_trial, trial_members, None, table_profile)
+                except ServiceError as error:
+                    if cancelled.is_set():
+                        raise _PreviewCancelled() from None
+                    if error.status != 400:
+                        raise
+                    # The file cannot be read so: the reading below names what is wrong, as for every other archive.
+                    source.seek(0)
             try:
                 with pdf_glyphs.cancellable(cancelled):
                     parsed = _parse(source, suffix=suffix, table_profile=table_profile, posting_selection=financial_scope,
@@ -2650,10 +2664,8 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
             except ServiceError as error:
                 if cancelled.is_set():
                     raise _PreviewCancelled() from None
-                # An isolated upload over a package limit continues as batches
-                # of whole members; a batch reports its limit to its caller.
-                if (batch is None and surface == "v1" and member_isolation and financial_scope is None
-                        and error.message in table_archive.BATCH_LIMIT_ERRORS):
+                # A batch reports its limit to its caller.
+                if batched and error.message in table_archive.BATCH_LIMIT_ERRORS:
                     return _upload_batches(cancelled, case_id, source, filename, surface, resolve_evidence,
                                            intake_trial, trial_members, error, table_profile)
                 raise
