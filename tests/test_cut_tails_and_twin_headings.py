@@ -1510,7 +1510,7 @@ def test_a_word_two_columns_may_hold_does_not_show_the_cells_before_it_in_place(
         assert (str(flow["amount"]), flow["payee_account"], flow["payer_account"]) == ("50.00", "SYN-OWN-1", "SYN-B-1")
 
 
-@pytest.mark.parametrize("status", ["是", "", "交易成功"])
+@pytest.mark.parametrize("status", ["是", "", "交易成功", "-", "无", "0000", "SUCCESS"])
 @pytest.mark.parametrize("branch", ["8001", None])
 @pytest.mark.parametrize("missing", ["对方账号", "交易金额", "余额", "网点号", "交易是否成功", None])
 def test_a_word_repeated_after_a_number_never_takes_the_balance_for_the_amount(client, make_case, status, branch, missing):

@@ -6153,8 +6153,8 @@ def _shifted(row, candidates):
                 and any(_cell_kind(cell(item, 1)) in numbers for item in amounts) and told())
 
 
-# What a currency or status cell may hold, a code of up to three characters included.
-_LIKE_A_TELLING_WORD = re.compile(r"^[0-9A-Za-z]{1,3}$|[是否]|成功|失败|完成|完毕|正常|异常|有效|无效|入账|记账|处理|撤|冲|交易|[币元圆钞汇]")
+# What a currency or status cell may hold: such words, a dash, letters alone, a code of up to three characters or with a leading 0.
+_LIKE_A_TELLING_WORD = re.compile(r"^(?:[0-9A-Za-z]{1,3}|[A-Za-z]+|0[0-9A-Za-z]*|[\W_]+)$|[是否无未]|其他|其它|成功|失败|完成|完毕|正常|异常|有效|无效|入账|记账|处理|撤|冲|交易|[币元圆钞汇]")
 
 
 def _single_record_lost_its_note(rows, start, last, candidates):
