@@ -153,6 +153,7 @@ class Facts:
     question: str = ""
     files: list = field(default_factory=list)  # What the files it speaks of are called. The question itself is without them.
     pieces: set = field(default_factory=set)  # The parts of their paths.
+    worded: str = ""  # The question with 文件 where it names one, for what looks at the work asked for.
     apart: str = ""  # Its clauses that speak of no file.
     objected: set = field(default_factory=set)
     # {(payer, payee): [whole sums]}, None among them where records had to be left out. With the documents' side
@@ -163,6 +164,9 @@ class Facts:
     trades: set = field(default_factory=set)  # Numbers that turned out to be a payment's.
     agreed: object = None
     nowhere: str = ""  # What to do about a number that neither the documents nor the books have.
+    read: set = field(default_factory=set)  # The documents the question itself names.
+    against: str = ""  # What the documents say was paid, set beside what the books have (canvas_claims).
+    tied: set = field(default_factory=set)  # Results looked for by a word or number of the question itself.
     late: bool = False  # The program's own reading ahead was cut short.
     papers: set = field(default_factory=set)  # Numbers of papers the question names.
     orders: dict = field(default_factory=dict)  # {block: the order its records are listed in}
@@ -181,7 +185,7 @@ class Facts:
 
     def ask(self, question):
         """Takes the person's words. Where a file lies is no word to look up in the case."""
-        self.question, self.files, self.pieces, self.apart = canvas_paths.split(question)
+        self.question, self.files, self.pieces, self.apart, self.worded = canvas_paths.split(question)
 
     def kept(self):
         """What was read so far, to `back` out of a search that asked for nothing of the person's."""
@@ -557,6 +561,8 @@ class Flows:
         if again := repeated(self.facts, block):
             return again
         self.facts.blocks.append(block)
+        if any(str(target.get(name) or "\n") in self.facts.question for name in ("summary", "trade_no")):
+            self.facts.tied.add(block)
         if self.order:
             self.facts.orders[block] = self.order
         self.facts.unshown = False
@@ -1454,6 +1460,18 @@ class Flows:
 
 def _text_long(text):
     return text.replace("|", "¦").replace("\n", " ").replace("*", "＊")
+
+
+def counted(db, given):
+    where, params, _ = _where(given)
+    return db.execute(_BASE + f"select count(distinct coalesce(fact_key,'flow:'||flow_no)) from base where {where}", params).fetchone()[0]
+
+
+def times(db, given):
+    """When each payment was, one that two ledgers have told of once."""
+    where, params, _ = _where(given)
+    return [row[0] or "未写时间" for row in db.execute(_BASE + f"""select min("time")::varchar from base where {where}
+        group by coalesce(fact_key,'flow:'||flow_no) order by 1 nulls last""", params).fetchall()]
 
 
 def scope(db, facts):

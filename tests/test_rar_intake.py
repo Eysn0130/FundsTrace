@@ -32,18 +32,24 @@ def test_real_native_formats_preserve_source_fields_observations_and_own_node(cl
     base = f"/api/v1/cases/{cid}"
     page = client.get(base + "/flows", params={"granularity": "observations"}).json()
     assert page["total"] == expected["flow_count"]
-    flows = {item["trade_no"]: item for item in page["items"]}
-    assert {key: item["amount"] for key, item in flows.items()} == dict(zip(expected["primary_references"], expected["signed_amounts"]))
+    # The number cells of these fixed files are "0" or hold no digit: no transaction number (ruling of 2026-12-25,
+    # import_posting_overlap.is_placeholder). The amounts tell the rows, and the records below keep the cells as written.
+    flows = dict(zip(expected["primary_references"], [
+        next(item for item in page["items"] if item["amount"] == amount) for amount in expected["signed_amounts"]]))
+    assert sorted(item["amount"] for item in page["items"]) == sorted(expected["signed_amounts"])
+    assert {item["trade_no"] for item in page["items"]} == {""}
     assert flows["0"]["summary"] == expected["summary0"]
-    assert flows["SYN-NEG1"]["source_ledger"]["economic_effect"] == "unknown"
-    assert flows["SYN-ZERO1"]["source_ledger"]["economic_effect"] == "no_movement"
+    assert flows["SYN-NEG"]["source_ledger"]["economic_effect"] == "unknown"
+    assert flows["SYN-ZERO"]["source_ledger"]["economic_effect"] == "no_movement"
     stats = client.get(base + "/stats").json()
     assert stats["amount_total"] is None
     assert stats["source_ledger"]["count"] == expected["source_ledger_count"]
     source_id = job["result"]["source_id"]
     records = client.get(base + f"/sources/{source_id}/report").json()["items"]
     assert len(records) == expected["record_count"]
-    evidence = {item["column"]: item for item in json.loads(records[0]["details"]["source_field_evidence"])}
+    written = [{item["column"]: item for item in json.loads(record["details"]["source_field_evidence"])} for record in records]
+    assert [cells["交易流水号"]["raw"] for cells in written] == expected["primary_references"]
+    evidence = written[0]
     assert evidence["交易流水号"]["raw"] == "0" and evidence["凭证号"]["role"] == "independent_voucher_reference"
     assert evidence["备注"]["raw"] == expected["remark0"]
     assert client.get(base + f"/sources/{source_id}/file").content == raw
