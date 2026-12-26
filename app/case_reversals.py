@@ -28,7 +28,7 @@ import re
 import unicodedata
 from collections import Counter, defaultdict
 from datetime import datetime, time, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 from . import balance_chain, counterparty, db, table_amount_sign as sign
 from .principal_ledger import KNOWN_CURRENCIES
@@ -148,7 +148,7 @@ def _tell_strange(case_id, books, keys):
     masked or as a spreadsheet shortens it. A bank may name its own trace number there, not the serial it prints: that
     speaks neither for a payment nor against one (2026-12-26). A row nobody could read bears its number all the same,
     and where it may be the payment itself the balances prove no other (``_unread``)."""
-    citing, forms, account_of = {}, {}, {}
+    citing, forms, account_of, unnumbered = {}, {}, {}, set()
     for (account, _), facts in books.items():
         backs = [fact for fact in facts if fact["reversal"] and sign._serial(fact["original_number"])]
         if not backs:
@@ -167,6 +167,8 @@ def _tell_strange(case_id, books, keys):
                 citing.setdefault(bare, []).append(fact)
                 forms[bare] = {bare, digits}
                 account_of[id(fact)] = account
+                if not written:
+                    unnumbered.add(id(fact))
     if not citing:
         return
     # A number cut short keeps its first or its last digits. A few digits from the middle may be a branch that every
@@ -222,7 +224,16 @@ def _tell_strange(case_id, books, keys):
 
         fact["strange"] = not any(
             (own is None or own in names) and (amount is None or amount == Decimal(fact["amount"])) and (at is None or before(at))
-            for own, amount, at in unread)
+            for own, amount, at in unread) and ("unnumbered" if id(fact) in unnumbered else True)
+
+
+def _object(text):
+    """A stored JSON object; what is none says nothing."""
+    try:
+        found = json.loads(text or "{}")
+    except ValueError:
+        return {}
+    return found if isinstance(found, dict) else {}
 
 
 def _unread(case_id):
@@ -238,13 +249,16 @@ def _unread(case_id):
             from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
             where r.case_id=? and r.disposition='unresolved' and contains(r.details_json,'"{balance_chain.PENDING_FIELD}"')
               and {active_support_sql('p')}""", [case_id]):
-        facts = json.loads(row["facts"])
+        facts = _object(row["facts"])
         # As written, whatever the form, the date and the time of day perhaps in two columns (balance_chain.reversed_apart).
-        clocks = [item["wall_clock"] or "" for item in json.loads(row["clocks"] or "{}").get("values") or ()
-                  if item["role"] in ("transaction", "unspecified")]
+        clocks = [str(item.get("wall_clock") or "") for item in _object(row["clocks"]).get("values") or ()
+                  if isinstance(item, dict) and item.get("role") in ("transaction", "unspecified")]
         at = table_import._time(" ".join(clocks)) if clocks and not row["limited"] else None
-        amount = None if row["blank"] or facts.get("amount") is None else abs(Decimal(facts["amount"]))
-        found.append((facts.get("account"), amount, at and at.replace(tzinfo=None)))
+        try:
+            amount = None if row["blank"] or facts.get("amount") is None else abs(Decimal(str(facts["amount"])))
+        except InvalidOperation:
+            amount = None
+        found.append((own if isinstance(own := facts.get("account"), str) else None, amount, at and at.replace(tzinfo=None)))
     return found
 
 

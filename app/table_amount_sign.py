@@ -1407,16 +1407,20 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None):
 
     def proven(original, back):
         """Whether the balances say that the money of this row, and of no other row still free, came back. A row that
-        writes no balance may be the one as well, and one whose way nobody can read."""
+        writes no balance may be the one as well, and one whose way nobody can read. In a book that states no serial
+        (``strange`` is "unnumbered") the nearest of several that the balances fit is the one (2026-12-26)."""
         key = back["path"], back["row"], len(taken)
         if key not in returned_by:
             way = ledgers.went(back)
-            returned_by[key] = {_printed(fact) for fact in books[_book(back), back["amount"]]
+            fits = [fact for fact in books[_book(back), back["amount"]]
                                 if way and fact is not back and (fact["path"], fact["row"]) not in taken
                                 and not _says(fact) and ledgers.way(fact) != way
                                 and ledgers.moment(fact) <= ledgers.moment(back) and _days(fact, back) <= ADJACENT_DAYS
                                 and _may_be_one(fact, back)
-                                and (None in (ledgers.balance(fact), ledgers.way(fact)) or ledgers.returned(fact, back))}
+                                and (None in (ledgers.balance(fact), ledgers.way(fact)) or ledgers.returned(fact, back))]
+            if fits and back["strange"] == "unnumbered" and not any(None in (ledgers.balance(fact), ledgers.way(fact)) for fact in fits):
+                fits = [max(fits, key=lambda fact: (ledgers.moment(fact), ledgers.place(fact)))]
+            returned_by[key] = {_printed(fact) for fact in fits}
         return (ledgers.balance(original) is not None and ledgers.returned(original, back)
                 and returned_by[key] == {_printed(original)})
 
@@ -1660,8 +1664,6 @@ def _bare_number(number):
 def _another_number(stated, number):
     """Whether the number a text states is plainly not the row's: neither a part of the other, whatever separates its
     digits. A text may cut or mask a number, or leave out its leading zeros; six digits or fewer are a counter's, whole."""
-    if placeholder_number(number):  # One word in every cell, zeros or a blank state no number to compare.
-        return False
     one, two = _bare_number(stated), _bare_number(number)
     if one and two and min(len(one), len(two)) <= 6:
         return one != two
