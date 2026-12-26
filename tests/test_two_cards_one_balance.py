@@ -259,6 +259,14 @@ def test_an_unread_row_later_in_a_day_or_minute_written_alone_is_seen(client, da
         assert (result["flows"], result["total"]) == (9, Decimal(181)) and result["questions"], turn
 
 
+@pytest.mark.parametrize("when", ["9999-12-31", "9999-12-31 00:00:00", "9999-12-31 23:59", "9999-12-31 23:59:00"])
+def test_the_last_day_a_date_can_name_is_imported(client, database, make_case, when):
+    found = [slip(A, **OPENING), slip(交易时间=when, **SERIAL), slip(CARDS[1], 交易时间=when, **SERIAL)]
+    assert counted(client, database, make_case, (".csv", found)) == (2, Decimal(130), 0)
+    flows, _, asked = counted(client, database, make_case, (".csv", [found[0], slip(交易时间=when), slip(交易时间=when, **OTHER_TYPE)]), name="SYN no number")
+    assert flows == 2 or asked
+
+
 def test_payments_within_seconds_of_a_whole_minute_count_once_under_two_cards(client, database, make_case):
     found = [slip(A, **OPENING), *(slip(card, left=left, 交易时间=f"2026-01-05 10:01:0{second}", **changed)
                                    for second, left in enumerate(("970.00", "940.00", "910.00")) for card, changed in zip(CARDS, ({}, OTHER_TYPE)))]

@@ -3004,9 +3004,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         place in the file where it writes none."""
         until = when[0][1]
         if until.time() == dt.time.min:
-            until += dt.timedelta(days=1)    # The day alone: any time of it.
+            until = until.replace(hour=23, minute=59, second=59, microsecond=999999)    # The day alone: any time of it.
         elif not until.second and not until.microsecond:
-            until += dt.timedelta(minutes=1)
+            until = until.replace(second=59, microsecond=999999)
 
         def may_stand(at, clock):
             if clock is None or when[0][0] != "wall":
