@@ -631,6 +631,28 @@ def test_an_account_that_passes_receipts_on_in_two_halves_turns_no_payment(lost,
     assert sum(bool(details.get("amount_sign_question")) for *_, details in read.values()) == len(lost)
 
 
+@pytest.mark.parametrize("lost", [{100}, {50, 120, 200}])
+def test_a_quick_account_that_passes_receipts_on_in_halves_turns_no_payment(lost):
+    """The half before the lost receipt and the one after it stand 40 seconds apart, as a payment and its return do."""
+    level, rows = 5000, []
+    for n in range(330):
+        for second, party, amount, flag in ((0, D, 1000, "进"), (20, B, 500, "出"), (40, B, 500, "出")):
+            level += amount if flag == "进" else -amount
+            if second or n not in lost:
+                rows.append(_row(f"{9 + n // 60:02d}:{n % 60:02d}:{second:02d}", party, f"{amount}.00", flag, f"{level}.00", f"{LONG}{n}{second:02d}"))
+    read = _parse(rows)
+    assert all((read[n][1][0] == A) is (row[4] == "出") for n, row in enumerate(rows, 2))
+    assert sum(bool(details.get("amount_sign_question")) for *_, details in read.values()) == len(lost)
+
+
+def test_an_account_that_once_paid_a_receipt_out_in_halves_still_has_its_returns_read():
+    """The two halves went out ten minutes after the receipt: nothing like it stands between a payment and its return."""
+    halves = [_row(clock, party, amount, flag, f"{left}.00", f"{LONG}{n}") for n, (clock, party, amount, flag, left) in enumerate((
+        ("08:00:00", D, "40.00", "进", 140), ("08:10:00", C, "20.00", "出", 120), ("08:20:00", C, "20.00", "出", 100)), 50)]
+    _, flows, details = _read(100, *halves, PAID, _back("09:01:14"), pads=_long(100))
+    assert flows[5] == BACK and not _asks(details)
+
+
 def test_a_row_with_a_date_alone_is_held_against_the_balances_of_its_day():
     rows = [PAID, _back("2030-06-01"), _row("11:00:00", C, "5.00", "进", "105.00", LONG + "4")]
     _, flows, details = _read(100, *rows, pads=_long(100))
