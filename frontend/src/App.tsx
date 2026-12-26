@@ -286,6 +286,9 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
         }
         if (result.trace_withdrawn?.steps && isOwnContext()) feedbackPort?.notify({ id: `trace-withdrawn:${sourceId}`, operation: 'import',
           severity: 'info', title: `有 ${result.trace_withdrawn.steps} 条自动追踪的去向因新数据不再唯一，已撤下。` });
+        const again = result.import_again?.filenames;
+        if (again?.length && isOwnContext()) feedbackPort?.notify({ id: `withdraw-again:${sourceId}`, operation: 'import',
+          severity: 'warning', title: `${again.length === 1 ? `“${again[0]}”` : `“${again[0]}”等 ${again.length} 份文件`}曾与它一起核对，无法自动重新核对，请撤回后重新导入。` });
         try {
           await ownBridge().request('data-changed', {}, signal);
         } catch {

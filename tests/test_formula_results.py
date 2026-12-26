@@ -291,7 +291,8 @@ CARRIER_CASES = {
 CARRIER_EXPECTED = {
     "transaction": ([(2, "imported", "transaction_valid", True)], ["120.00"]),
     "identity": ([(2, "unresolved", "formula_value", False)], []),
-    "header": ([(1, "unresolved", "unknown_table", False), (2, "unresolved", "unknown_table", False)], []),
+    # The heading is known, without an amount, and is no waiting row (test_heading_without_money).
+    "header": ([(2, "unresolved", "unknown_table", False)], []),
 }
 
 

@@ -29,6 +29,7 @@ import unicodedata
 from collections import Counter, defaultdict
 from datetime import datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
+from functools import lru_cache
 
 from . import balance_chain, counterparty, db, table_amount_sign as sign
 from .principal_ledger import KNOWN_CURRENCIES
@@ -144,8 +145,10 @@ def _accounts(case_id, keys, alone, kept, idle):
 
 def _tell_strange(case_id, books, keys):
     """Mark each 冲正 whose text names a long number no row of the case can bear (``strange``): longer by two digits or
-    more than every serial its own book writes, and in no other row of the case, whole, in part,
-    masked or as a spreadsheet shortens it. A bank may name its own trace number there, not the serial it prints: that
+    more than every serial its own book writes, and in no other row of the case. A row that writes it whole speaks
+    against the pair whatever its amount; one that writes a part of it, or shows it masked or as a spreadsheet shortens
+    it, does where it may be the payment itself (``_leave_out``). A day of the calendar inside the number is no number of
+    a row (2026-12-26). A bank may name its own trace number there, not the serial it prints: that
     speaks neither for a payment nor against one (2026-12-26). A row nobody could read bears its number all the same,
     and where it may be the payment itself the balances prove no other (``_unread``)."""
     citing, forms, account_of, unnumbered = {}, {}, {}, set()
@@ -179,55 +182,129 @@ def _tell_strange(case_id, books, keys):
     parts = {(bare, bare[start:end]) for bare in citing for start in range(len(bare)) for end in range(start + 7, len(bare) + 1)}
     common = Counter(part for _, part in parts)
     parts = [(bare, part) for bare, part in parts
-             if len(part) >= 10 or any(form.startswith(part) or form.endswith(part) for form in forms[bare])
-             or common[part] < COMMON_PART or 2 * common[part] < len(citing)]
-    whole = [(bare, form) for bare in citing for form in forms[bare]]
-    borne = set()
-    numbers = f"""with kept_out as (select r.details_json from import_records r
-            join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
-            where r.case_id=? and r.disposition not in ('imported','removed') and {active_support_sql('p')}),
-        written as materialized (select distinct number from (
-            select trade_no number from flows where case_id=?
-            union all select json_extract_string(cell,'$.raw') from (
-                select unnest(json_extract(json_extract_string(details_json,'$.source_field_evidence'),'$[*]')) cell
-                from kept_out where json_valid(json_extract_string(details_json,'$.source_field_evidence')))
-                where json_extract_string(cell,'$.field')='trade_no'
-            union all select json_extract_string(json_extract_string(details_json,'$.source_ledger_evidence'),'$.row.trade_no')
-                from kept_out where json_valid(json_extract_string(details_json,'$.source_ledger_evidence'))) where coalesce(number,'')<>''),
-        plain as (select number,ltrim(regexp_replace(lower(translate(number,'０１２３４５６７８９','0123456789')),'[^0-9a-z]','','g'),'0') bare from written)"""
-    for row in db.q_raw(f"""{numbers}
-            select distinct c.bare from plain p join (select unnest(?::varchar[]) bare,unnest(?::varchar[]) part) c on c.part=p.bare
-            union select c.bare from plain p join (select unnest(?::varchar[]) bare,unnest(?::varchar[]) form) c
-              on length(p.bare)>length(c.form) and contains(p.bare,c.form)""",
-                        [case_id] * 2 + [*map(list, zip(*parts)), *map(list, zip(*whole))]):
-        borne.add(row["bare"])
-    shortened = [row["number"] for row in db.q_raw(f"{numbers} select number from written where regexp_matches(number,?)",
-                                                   [case_id] * 2 + [_SHORTENED.pattern])]
-    shown = {tuple(piece for part in _SHORTENED.split(unicodedata.normalize("NFKC", number)) if (piece := sign._bare_number(part))) for number in shortened} - {()}
-    strange = [fact for bare, facts in citing.items()
-               if bare not in borne and not any(_shows(pieces, form) for pieces in shown for form in forms[bare]) for fact in facts]
-    if not strange:
-        return
-    unread, raws = _unread(case_id), defaultdict(set)
+             if not _is_date(part) and (len(part) >= 10 or any(form.startswith(part) or form.endswith(part) for form in forms[bare])
+             or common[part] < COMMON_PART or 2 * common[part] < len(citing))]
+    borne, named = _named(case_id, forms, parts)
+    left = {bare: facts for bare, facts in citing.items() if bare not in borne}
+    raws = defaultdict(set)
     for raw, key in keys.items():
         raws[key].add(balance_chain.account_key(raw))
+    names = {account: raws[account] | {balance_chain.account_key(account)} for account in account_of.values()}
+    if named and left:
+        keyed = lru_cache(maxsize=4096)(balance_chain.account_key)
+        with db.raw_rows("""select distinct trade_no number,self_account own,abs(amount) amount,trade_time from flows
+                where case_id=? and trade_no in (select unnest(?::varchar[]))""", [case_id, sorted(named)]) as rows:
+            bearing = ((row["number"], keyed(row["own"]), row["amount"], row["trade_time"]) for row in rows)
+            _leave_out(left, named, names, account_of, bearing)
+        _leave_out(left, named, names, account_of, _kept_out(case_id, sorted(named)))
+    strange = [fact for facts in left.values() for fact in facts]
+    if not strange:
+        return
+    unread = _unread(case_id)
     # Money of a currency nobody can read stands in a book of its own.
     for (account, currency), facts in books.items():
         if (currency or "").strip().upper() not in KNOWN_CURRENCIES:
             unread += [(balance_chain.account_key(account), Decimal(fact["amount"]), datetime.fromisoformat(fact["time"]))
                        for fact in facts if fact["time"] and not fact["reversal"]]
     for fact in strange:
-        account, back = account_of[id(fact)], datetime.fromisoformat(fact["time"]).replace(tzinfo=None)
-        names = raws[account] | {balance_chain.account_key(account)}
+        fact["strange"] = not any((own is None or own in names[account_of[id(fact)]]) and _may_be(fact, amount, at)
+                                  for own, amount, at in unread) and ("unnumbered" if id(fact) in unnumbered else True)
 
-        def before(at):
-            """Whether a moment is one at which the reversal could find a payment; a date alone may be any of its day."""
-            timed = not fact["midnight"] and at.time() != time.min
-            return at.date() <= back.date() <= at.date() + timedelta(days=sign.ADJACENT_DAYS) and (not timed or at <= back)
 
-        fact["strange"] = not any(
-            (own is None or own in names) and (amount is None or amount == Decimal(fact["amount"])) and (at is None or before(at))
-            for own, amount, at in unread) and ("unnumbered" if id(fact) in unnumbered else True)
+# The rows of the case the journal holds without a posting of their own, or as a repeat of one.
+_KEPT_OUT = f"""select r.source_id,r.record_no,json_extract_string(r.details_json,'$.source_field_evidence') cells,
+        json_extract_string(r.details_json,'$.source_ledger_evidence') evidence,
+        json_extract_string(r.details_json,'$.{balance_chain.PENDING_FIELD}') facts,
+        json_extract_string(r.details_json,'$.{sign.POSTING_FIELD}') posting,
+        json_extract_string(r.details_json,'$.source_time_evidence') clocks,
+        json_extract_string(r.details_json,'$.source_time_evidence_limited') limited,
+        contains(coalesce(json_extract_string(r.details_json,'$.validation_issues'),''),'missing_amount') blank
+    from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
+    where r.case_id=? and r.disposition not in ('imported','removed') and {active_support_sql('p')}"""
+# The number each states: in the cell kept of it, or in what was read of the row.
+_KEPT_OUT_NUMBERS = f"""select * exclude (cell),json_extract_string(cell,'$.raw') number from (
+            select * exclude (cells),unnest(json_extract(cells,'$[*]')) cell from ({_KEPT_OUT}) where json_valid(cells))
+        where json_extract_string(cell,'$.field')='trade_no'
+    union all select * exclude (cells),json_extract_string(evidence,'$.row.trade_no') number from ({_KEPT_OUT}) where json_valid(evidence)"""
+
+
+def _named(case_id, forms, parts):
+    """What the numbers written in the case are to the named ones: those some row writes whole, and ``{number as written:
+    {named number: whether ten digits of it stand there}}`` for those that are a part of one or show one shortened."""
+    numbers = f"""with written as materialized (select distinct number from (
+            select trade_no number from flows where case_id=? union all select number from ({_KEPT_OUT_NUMBERS})) where coalesce(number,'')<>''),
+        plain as (select number,ltrim(regexp_replace(lower(translate(number,'０１２３４５６７８９','0123456789')),'[^0-9a-z]','','g'),'0') bare from written)"""
+    whole, scope = [(bare, form) for bare in forms for form in forms[bare]], [case_id] * 3
+    borne = {row["bare"] for row in db.q_raw(f"""{numbers}
+            select distinct c.bare from plain p join (select unnest(?::varchar[]) bare,unnest(?::varchar[]) form) c
+              on length(p.bare)>=length(c.form) and contains(p.bare,c.form)""", [*scope, *map(list, zip(*whole))])}
+    named = defaultdict(dict)
+    for row in db.q_raw(f"""{numbers}
+            select p.number,c.bare,length(c.part)>=10 long from plain p join (select unnest(?::varchar[]) bare,unnest(?::varchar[]) part) c
+              on c.part=p.bare""", [*scope, *map(list, zip(*parts))]) if parts else ():
+        named[row["number"]][row["bare"]] = row["long"]
+    for row in db.q_raw(f"{numbers} select number from written where regexp_matches(number,?)", [*scope, _SHORTENED.pattern]):
+        pieces = [piece for part in _SHORTENED.split(unicodedata.normalize("NFKC", row["number"])) if (piece := sign._bare_number(part))]
+        if pieces and not (len(pieces) == 1 and _is_date(pieces[0])):
+            for bare in forms:
+                if any(_shows(pieces, form) for form in forms[bare]):
+                    named[row["number"]].setdefault(bare, False)
+    return borne, named
+
+
+def _kept_out(case_id, numbers):
+    """``(number, account key, amount, time)`` of the rows without a posting of their own that write one of the numbers,
+    None for what is not known: of the posting a repeat goes with, else as read, of a failed payment too, else what the row shows."""
+    for row in db.q_raw(f"""select distinct n.number,n.facts,n.posting,n.clocks,n.limited,n.blank,json_valid(n.evidence) and f.id is null as told,
+                coalesce(f.self_account,case when json_valid(n.evidence) then json_extract_string(n.evidence,'$.row.self_account') end) own,
+                abs(coalesce(f.amount,case when json_valid(n.evidence) then try_cast(json_extract_string(n.evidence,'$.row.amount') as decimal(38,2)) end)) amount,
+                coalesce(f.trade_time,case when json_valid(n.evidence) then try_cast(json_extract_string(n.evidence,'$.row.trade_time') as timestamp) end) trade_time,
+                f.id is not null posted
+            from ({_KEPT_OUT_NUMBERS}) n
+            left join flow_sources s on s.case_id=? and s.source_id=n.source_id and s.source_row=n.record_no
+            left join flows f on f.case_id=s.case_id and f.id=s.flow_id
+            where n.number in (select unnest(?::varchar[]))""", [case_id, case_id, case_id, numbers]):
+        if row["posted"] or row["told"]:
+            yield row["number"], balance_chain.account_key(row["own"]), row["amount"], row["trade_time"]
+        elif stated := sign.read_posting(row["posting"]):
+            yield (row["number"], balance_chain.account_key(stated["own"]), stated["amount"] and abs(Decimal(stated["amount"])),
+                   stated["time"] and datetime.fromisoformat(stated["time"]))
+        else:
+            yield row["number"], *_shown(row)
+
+
+def _leave_out(left, named, names, account_of, rows):
+    """Take from ``left`` each 冲正 for whose payment one of the rows speaks. A part of its number does where the row may
+    be that payment: of its amount, and of its own account on any day before, for the text may name an old one, else
+    within the days a payment is looked for. Ten digits of it on a row of its own account do whatever the row says."""
+    for number, own, amount, at in rows:
+        for bare, long in named[number].items():
+            if left.get(bare):
+                left[bare] = [fact for fact in left[bare] if not (
+                    (same := own is None or own in names[account_of[id(fact)]]) and long or _may_be(fact, amount, at, any_day=same))]
+
+
+def _may_be(fact, amount, at, any_day=False):
+    """Whether a row of this amount and time may be the payment a reversal took back; None is not known. A date alone may
+    be any moment of its day."""
+    if amount is not None and amount != Decimal(fact["amount"]):
+        return False
+    if at is None:
+        return True
+    back = datetime.fromisoformat(fact["time"]).replace(tzinfo=None)
+    timed = not fact["midnight"] and at.time() != time.min
+    return (at.date() <= back.date() and (any_day or back.date() <= at.date() + timedelta(days=sign.ADJACENT_DAYS))
+            and (not timed or at <= back))
+
+
+def _is_date(part):
+    """Whether eight digits are a day a bank writes into its numbers (20260105): it tells no row from another."""
+    if len(part) != 8 or part[:2] not in ("19", "20"):
+        return False
+    try:
+        return bool(datetime.strptime(part, "%Y%m%d"))
+    except ValueError:
+        return False
 
 
 def _object(text):
@@ -243,7 +320,6 @@ def _unread(case_id):
     """What the rows nobody could read say of themselves, ``(account key, amount, time)``, None for what is not to
     be read: each may be the payment a 冲正 took back, however well another fits the balances. Its direction decides
     nothing, for a bank may copy the flag of the payment on its reversal."""
-    from . import table_import
     found = []
     for row in db.q_raw(f"""select distinct json_extract_string(r.details_json,'$.{balance_chain.PENDING_FIELD}') facts,
                 json_extract_string(r.details_json,'$.source_time_evidence') clocks,
@@ -252,20 +328,26 @@ def _unread(case_id):
             from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
             where r.case_id=? and r.disposition='unresolved' and contains(r.details_json,'"{balance_chain.PENDING_FIELD}"')
               and {active_support_sql('p')}""", [case_id]):
-        facts = _object(row["facts"])
-        # As written, whatever the form, the date and the time of day perhaps in two columns (balance_chain.reversed_apart).
-        values = _object(row["clocks"]).get("values")
-        clocks = [str(item.get("wall_clock") or "") for item in (values if isinstance(values, list) else ())
-                  if isinstance(item, dict) and item.get("role") in ("transaction", "unspecified")]
-        at = table_import._time(" ".join(clocks)) if clocks and not row["limited"] else None
-        try:
-            amount = None if row["blank"] or facts.get("amount") is None else abs(Decimal(str(facts["amount"])))
-        except InvalidOperation:
-            amount = None
-        if amount is not None and not amount.is_finite():
-            amount = None
-        found.append((own if isinstance(own := facts.get("account"), str) and own else None, amount, at and at.replace(tzinfo=None)))
+        found.append(_shown(row))
     return found
+
+
+def _shown(row):
+    """``(account key, amount, time)`` of a row nobody could read, None for what is not to be read."""
+    from . import table_import
+    facts = _object(row["facts"])
+    # As written, whatever the form, the date and the time of day perhaps in two columns (balance_chain.reversed_apart).
+    values = _object(row["clocks"]).get("values")
+    clocks = [str(item.get("wall_clock") or "") for item in (values if isinstance(values, list) else ())
+              if isinstance(item, dict) and item.get("role") in ("transaction", "unspecified")]
+    at = table_import._time(" ".join(clocks)) if clocks and not row["limited"] else None
+    try:
+        amount = None if row["blank"] or facts.get("amount") is None else abs(Decimal(str(facts["amount"])))
+    except InvalidOperation:
+        amount = None
+    if amount is not None and not amount.is_finite():
+        amount = None
+    return own if isinstance(own := facts.get("account"), str) and own else None, amount, at and at.replace(tzinfo=None)
 
 
 # How many of the numbers named in a case, and at least half of them, hold a piece that names a branch.
@@ -369,8 +451,8 @@ def _facts(case_id, keys, accounts, kept, alone, idle):
             balanced = next((link for link in rows if flows[link["flow_id"]]["balance"] is not None), first)
             if fact["balance"] is None and flows[balanced["flow_id"]]["balance"] is not None:
                 fact["balance"] = format(flows[balanced["flow_id"]]["balance"], ".2f")
-            fact["number"] = fact["number"] or next((flows[link["flow_id"]]["trade_no"] for link in rows
-                                                     if flows[link["flow_id"]]["trade_no"]), "")
+            fact["number"] = fact["number"] or next((number for link in rows
+                                                     if (number := _number(flows[link["flow_id"]]["trade_no"]))), "")
             words = [said[key] for link in rows if (key := (link["source_id"], link["record_no"])) in said]
             if words:
                 # As the row writes it: a minus counted by its flag is a plus among the flows.
@@ -456,7 +538,13 @@ def _position(row):
     return row["source_id"], row["member_path"], int(row["source_row"])
 
 
+def _number(text):
+    """A posting's number, "" where its cell states none: it joins no reversal to a payment."""
+    return "" if not text or sign.placeholder_number(text) else text
+
+
 def _fact(**known):
+    known["number"] = _number(known.get("number"))
     return {"path": "", "header": 0, "status": sign.DECIDED, "reason": None, "refund": False, "doubt": None,
             "held": False, "column": None, "witness": None, "original_number": "", "strange": False, "owed": False, "kept": None, "idle": False, "offset": False, "reversed": False, **known}
 

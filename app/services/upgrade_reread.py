@@ -313,11 +313,16 @@ from .cases import ServiceError
 #      payment. One payment two files print both ways counts once, by the file whose balances show how it moved.
 #      table-structure-reading-v21: the literal \N a database export writes for an empty field is a blank cell: no own
 #      account, party, number, currency or status.
+#      The heading of a table that names a time and an account and no money is no record of its own; before, it waited as
+#      one more unread row.
 #      A written reversal that names a number no row bears takes back the payment directly before it by the clock, of
 #      the same party and with the balance returned exactly, not the one nearest on the page; none without a number where
 #      the balances do not close; a payment to the party it names is asked about where it took back one that names nobody.
 #      posting-identity-v17: one transaction number and one balance of one complete own account are one payment under
 #      two cards with two holder names of one file as well; formerly each row counted without a question.
+#      table-structure-reading-v22: a number column that only counts the rows of its table (1, 2, 3 …) is a row number,
+#      whatever it is headed: two exports that number their own rows print one posting under two such numbers.
+#      A number's cell without a digit is blank in every comparison.
 #      What one table lists under two numbers is counted by its counterparties (ledger-identity-v5,
 #      same-side-pending-v17): no original is read otherwise, and cases kept from before are counted again.
 REREAD_GENERATION = 77
@@ -326,7 +331,7 @@ REREAD_GENERATION = 77
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {77: "8c54bcda4419124e4f9192befcb36034"}
+READINGS_PINNED = {77: "c08df03682089048b87fb2e91f22d59a"}
 
 
 def readings_digest():
@@ -605,7 +610,8 @@ def _candidates(case_id):
 
 
 def _candidate_ids(candidates):
-    return tuple({source["import_id"] for source in group} for group in candidates)
+    # With its last write: a withdrawal may have written a registration again meanwhile (withdrawal_rejudge).
+    return tuple({(source["import_id"], source["updated_at"]) for source in group} for group in candidates)
 
 
 def _busy(case_id, own=()):
@@ -656,7 +662,7 @@ _TEMP = ("reread_sources", "reread_before", "reread_after", "reread_before_src",
          "reread_tracked", "reread_elsewhere", "reread_owned", "reread_edges", *tracing.HELD)
 
 
-def _hold(case_id, replacing):
+def _hold(case_id, replacing, pair=_PAIR_COLUMNS):
     """Before the replaced registrations are withdrawn: what the comparison and the carry-over need.
 
     ``replacing``: {old source: new source}. Other active registrations of the
@@ -673,16 +679,16 @@ def _hold(case_id, replacing):
         join import_sources s on s.case_id=o.case_id and s.sha256=o.sha256 and s.size_bytes=o.size_bytes
         where o.case_id=? and s.source_id in (select unnest(?::varchar[]))
           and o.source_id not in (select unnest(?::varchar[]))""", [case_id, olds, [*olds, *news]])
-    _capture("reread_before", case_id, "old_source")
+    _capture("reread_before", case_id, "old_source", pair)
     db.x("create temp table reread_tracked as select flow_id,canvas_id,tracked_at from tracked_flows where case_id=?",
          [case_id])
     tracing.hold(case_id)
     db.x("create temp table reread_elsewhere as select 'b' side, (" + _ELSEWHERE + ") n", [case_id, case_id])
 
 
-def _follow(case_id):
+def _follow(case_id, pair=_PAIR_COLUMNS):
     """After the new readings are written: the flow each original row now uses."""
-    _capture("reread_after", case_id, "new_source")
+    _capture("reread_after", case_id, "new_source", pair)
     db.x("insert into reread_elsewhere select 'a' side, (" + _ELSEWHERE + ") n", [case_id, case_id])
     # Group in the same whole-physical-row partitions as the comparison.
     # All copies of a row stay together even across registrations; the
@@ -708,7 +714,7 @@ _ELSEWHERE = """select (select count(*) from source_number_cells where case_id=?
         from reread_sources union select new_source from reread_sources))"""
 
 
-def _capture(name, case_id, side):
+def _capture(name, case_id, side, pair):
     """Every record of the compared sources with its complete persisted facts, in the engine (never in Python).
 
     Per original row: its record (key, disposition, reason, details), its
@@ -720,7 +726,7 @@ def _capture(name, case_id, side):
     fact = ",".join(f"f.{column}" for column in _FACT_COLUMNS)
     display = ",".join(f"f.{column}" for column in _DISPLAY_COLUMNS)
     text = lambda columns: "to_json(struct_pack(" + ",".join(f"{column} := f.{column}" for column in columns) + "))"
-    facts, both, pair = text(_FACT_COLUMNS), text((*_FACT_COLUMNS, *_DISPLAY_COLUMNS)), text(_PAIR_COLUMNS)
+    facts, both, pair = text(_FACT_COLUMNS), text((*_FACT_COLUMNS, *_DISPLAY_COLUMNS)), text(pair)
     record = ("to_json(struct_pack(k := r.record_key, d := case when r.disposition in ('imported','duplicate') then 'linked' "
               "else r.disposition end, c := r.reason_code, j := r.details_json, hi := c.hi, lo := c.lo))")
     sources = f"(select {side} from reread_sources)"
@@ -1328,9 +1334,9 @@ def release_replacement():
             diagnostics.record("import_failed", error=cleanup, code="upgrade_reread_cleanup_failed")
 
 
-def follow_replacement(case_id):
+def follow_replacement(case_id, pair=_PAIR_COLUMNS):
     """After that import wrote its rows, in the same transaction: carry the user's work over."""
-    _follow(case_id)
+    _follow(case_id, pair)
     _carry_over(case_id)
     _drop_temp()
 
