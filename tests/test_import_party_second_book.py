@@ -423,3 +423,100 @@ def test_a_runtime_that_names_no_model_revision_still_gets_its_offer(client, mak
     assert import_queue.settle(client.app, 30)
     assert [(item["field"], item["admission"]) for item in staged(client, case, view).raise_for_status().json()["decisions"]] == [
         ("counter_account", "confirm_required")]
+
+
+@pytest.fixture
+def reviewer(monkeypatch):
+    """The review model by its three answers: what it names after looking, and in each option order."""
+    from app.services.decisions import investigate, review
+    said = {"look": "PARTY", "forward": "PARTY", "backward": "PARTY", "witness": True, "unread": False, "seen": [], "answers": []}
+
+    def agent(_provider, decision, text, question, options, tools, schemas, binding, _active, **more):
+        found = tools["column_profile"].run({**binding, "seen": ()}, {"column": 4})
+        said["seen"].append({"text": text, "question": question, "options": dict(options), "tools": set(tools), "found": found.text,
+                             "supplement": more["supplement"], "first": {tag: one.choice for tag, one in decision.first.items()}})
+        return investigate.AgentResult(said["look"], None if said["look"] else "investigation_unserved", 1, partial=(1, 1), terminal_matched=True,
+                                       witness_delivered=said["witness"] and more["witness"](found), unread=said["unread"])
+
+    def choice(_provider, text, question, options, *, active=None):
+        order = "forward" if next(iter(options)) == "PARTY" else "backward"
+        said["answers"].append((order, text, question))
+        return said[order]
+
+    monkeypatch.setattr(investigate, "agent", agent)
+    monkeypatch.setattr(review, "choice", choice)
+    monkeypatch.setattr(review, "ready", lambda _provider: True)
+    monkeypatch.setattr(review, "binding", lambda *_a, **_k: "probe")
+    return said
+
+
+UNSURE = (("PARTY", .6), ("PARTY", .5))
+
+
+def _attempt(case):
+    [row] = db.q_raw("select outcome,reason,counts_json from model_attempts where case_id=? and position like '%c4'", [case])
+    return row["outcome"], row["reason"], json.loads(row["counts_json"])
+
+
+@pytest.mark.parametrize("first,said,reason", [
+    (UNSURE, {}, None),
+    # Each of the three can take the yes away, and none can be made up for by the others.
+    (UNSURE, {"look": "THIRD"}, "review_disagree"), (UNSURE, {"look": "OPEN"}, "review_abstained"),
+    (UNSURE, {"forward": "THIRD"}, "review_disagree"), (UNSURE, {"backward": "OPEN"}, "review_abstained"),
+    (UNSURE, {"backward": None}, "review_invalid"), (UNSURE, {"witness": False}, "review_evidence_missing"),
+    # The same for a first model that surely names somebody else: the review is not even asked.
+    ((("PARTY", .95), ("THIRD", .8)), {}, "first_abstained"),
+])
+def test_the_review_looks_and_then_answers_in_both_orders_and_offers_only_a_threefold_yes(
+        client, make_case, models, reviewer, first, said, reason):
+    models[1]["answer"] = lambda role, text: first[role] if meaning(text) else ("NONE", .95)
+    reviewer.update(said)
+    case = make_case()
+    view, _ = asked(client, case, MADE, (0, 1, 2))
+    assert import_queue.settle(client.app, 30)
+    decisions = staged(client, case, view).raise_for_status().json()["decisions"]
+    outcome, told, counts = _attempt(case)
+    assert [(d["field"], d["admission"]) for d in decisions if d["status"] == "suggested"] == (
+        [] if reason else [("counter_account", "confirm_required")])
+    assert told == reason if reason else decisions[0]["agreement"]["reason"] == "review_vote_unmeasured"
+    if reason == "first_abstained":
+        assert not reviewer["seen"] and not reviewer["answers"]
+        return
+    [look] = reviewer["seen"]
+    # It is asked what the heading names, with every heading and the tools, and told no count and no first answer.
+    assert ASKED in look["text"] and set(look["options"]) == {"PARTY", "OWN", "THIRD", "NOT", "OPEN"}
+    assert all(heading in look["supplement"] for heading in ("本方账号", "对方户名", "收付标志", "摘要", "第4列"))
+    assert {"column_profile", "column_samples", "column_cell"} <= look["tools"]
+    shown = "".join((look["text"], look["question"], look["supplement"], *(text for _, text, _ in reviewer["answers"])))
+    assert "其他账本核对" not in shown and OWN not in shown and "合成甲" not in shown
+    assert [order for order, _, _ in reviewer["answers"]] == ["forward", "backward"]
+    assert all(look["found"] in text for _, text, _ in reviewer["answers"])
+    # What each of the three named stays with the attempt.
+    for part in ("look", "forward", "backward"):
+        if named := reviewer[part]:
+            assert counts[f"review_{part}_{named.lower()}"] == 1
+
+
+def test_a_look_that_could_not_be_served_leaves_the_question_to_be_asked_again(client, make_case, models, reviewer):
+    models[1]["answer"] = lambda role, text: UNSURE[role] if meaning(text) else ("NONE", .95)
+    reviewer["look"] = None
+    case = make_case()
+    view, _ = asked(client, case, MADE, (0, 1, 2))
+    import_queue.settle(client.app, 30)
+    assert staged(client, case, view).raise_for_status().json()["decisions"] == []
+    outcome, reason, _ = _attempt(case)
+    assert (outcome, reason) == ("failed", "investigation_unserved") and not reviewer["answers"]
+
+
+@pytest.mark.parametrize("threshold,admission", [(.8, "auto"), (None, "confirm_required")])
+def test_a_threefold_yes_enters_alone_only_where_the_units_reviews_were_measured(
+        client, make_case, models, reviewer, monkeypatch, threshold, admission):
+    models[1]["answer"] = lambda role, text: UNSURE[role] if meaning(text) else ("NONE", .95)
+    _calibrate(client, monkeypatch, import_party_proof.PATH)
+    entries = tuple(entry._replace(review_threshold=threshold) for entry in calibration.ENTRIES)
+    monkeypatch.setattr(calibration, "ENTRIES", entries)
+    case = make_case()
+    view, _ = asked(client, case, MADE, (0, 1, 2))
+    assert import_queue.settle(client.app, 30)
+    [decision] = staged(client, case, view).raise_for_status().json()["decisions"]
+    assert (decision["field"], decision["admission"]) == ("counter_account", admission)
