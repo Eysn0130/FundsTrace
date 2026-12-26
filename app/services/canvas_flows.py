@@ -906,12 +906,15 @@ class Flows:
         """One of several own holders named in the question is whom every part of it is about: 收进多少 after 周测试付出多少
         is not asked of all of them. The name stands in the result's title, where the person sees whose it is."""
         facts, name = self.facts, self.facts.alone  # Empty where the question asks of more than one (`canvas_pairs`).
+        ways, person = [side for side in ("payer", "payee") if given.get(side) in OWN_WORDS], given.get("party", OWN)
+        if ("trade_no" not in given and given.get("by") != RETURNED and person not in OWN_WORDS and _ours(person, facts.own, facts.parties) and len(ways) == 1 and not {"payer", "payee"} - {*ways} & given.keys()
+                and len([one for one in facts.own if not re.fullmatch(r"[\d*]+", one)]) > 1):
+            # What 本方 paid with one own holder on either side adds what the others paid them: no answer to anything asked.
+            if name and _ours(person, {name}, facts.parties) and canvas_pairs.leads(facts.question, name):
+                return {**{key: value for key, value in given.items() if key != "party"}, ways[0]: name}
+            raise Refused(f"“{person}”是本方的人，填在 party 又填 money，会把付出和收进混在一起。问“{person}”付出的就只填 payer，问“{person}”收进的就只填 payee，不填 money 和 party，再查一次。")
         if not name or "trade_no" in given or given.get("by") == "本方账户":
             return given
-        ways = [side for side in ("payer", "payee") if given.get(side) in OWN_WORDS]
-        if given.get("party") == name and len(ways) == 1 and not {"payer", "payee"} - {*ways} & given.keys() and canvas_pairs.leads(facts.question, name):
-            # 周测试付出多少, asked as what 本方 paid with 周测试 on either side, would add what the others paid them.
-            return {**{key: value for key, value in given.items() if key != "party"}, ways[0]: name}
         if any(given.get(side, OWN) not in OWN_WORDS and _ours(given[side], facts.own, facts.parties) for side in ("payer", "payee", "party")):
             return given  # The model has said whom it means, and 本方 beside it is somebody else.
         sides = [side for side in ("payer", "payee", "party") if given.get(side) in OWN_WORDS]

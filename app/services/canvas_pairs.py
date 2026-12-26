@@ -117,8 +117,9 @@ def apart(question, own):
 
 def leads(question, name):
     """Whether the question opens with this name as the one who does what it asks about."""
-    before, found, _ = re.sub(r"[\s“”\"'「」]", "", question).partition(name)
-    return bool(found) and not before.endswith("从") and bool(_BEFORE.fullmatch(before))
+    before, found, after = re.sub(r"[\s“”\"'「」]", "", question).partition(name)
+    return bool(found) and not before.endswith("从") and bool(_BEFORE.fullmatch(before)) and not re.search(
+        rf"[{_STOP}].*?[给向往从由][他她它]", after)  # 周测试是谁？一共付给他多少
 
 
 def read(db, question):

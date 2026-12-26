@@ -1290,8 +1290,6 @@ def test_who_paid_the_most_on_the_canvas_is_told_of_the_canvas(client, make_case
     ("周测试收到多少？付给别人多少？", {"payer": "本方"}, "付款方：周测试"), ("周测试付出多少？去掉一千以下的。", {"payer": "本方", "at_least": "1000"}, "付款方：周测试"),
     ("周测试一共付给别人多少？收到多少？", {"party": "周测试", "money": "本方付出，别人收了本方的钱"}, "付款方：周测试"),
     ("请问周测试一共付出多少？收进多少？", {"party": "周测试", "money": "本方收入，别人给了本方钱"}, "收款方：周测试"),
-    ("一共付给周测试多少钱？", {"party": "周测试", "money": "本方付出，别人收了本方的钱"}, "付款方：本方；往来涉及：周测试"),
-    ("从周测试收到多少钱？", {"party": "周测试", "money": "本方收入，别人给了本方钱"}, "收款方：本方；往来涉及：周测试"),
     ("周测试收到本方多少钱？", {"payer": "本方", "payee": "周测试"}, "付款方：本方；收款方：周测试"), ("付给周测试多少？付给别人多少？", {"payer": "本方"}, "付款方：本方"),
     ("一共付出多少？其中周测试付了多少？", {"payer": "本方"}, "付款方：本方"), ("本方一共付出多少？其中周测试付出多少？", {"payer": "本方"}, "付款方：本方"),
     ("不算周测试，一共收进多少？", {"payee": "本方"}, "收款方：本方"), ("去掉周测试，一共付出多少？", {"payer": "本方"}, "付款方：本方"), ("周测试等人一共付出多少？", {"payer": "本方"}, "付款方：本方"),
@@ -1322,5 +1320,20 @@ def test_own_holders_are_named_singly_among_those_who_moved_the_most(client, mak
         asked(payee="本方", by="对方")
         said = canvas_answer.answer(asked.facts, "")
         assert said.startswith("不分本方对方，本案全部流水里" + wanted), said[:300]
+    finally:
+        case_database.release(cid)
+
+
+@pytest.mark.parametrize("question", ["一共付给周测试多少钱？", "从周测试收到多少钱？", "周测试和林合成一共付出多少？",
+                                      "周测试是谁？一共付给他多少钱？", "周测试，一共从他那里收了多少钱？"])
+@pytest.mark.parametrize("money", ["本方付出，别人收了本方的钱", "本方收入，别人给了本方钱"])
+def test_what_went_both_ways_with_an_own_holder_is_never_one_sum(client, make_case, question, money):
+    cid = load(client, make_case)
+    try:
+        asked = asker(cid, question)
+        for _ in range(3):
+            said = asked(party="周测试", money=money)
+            assert "周测试”是本方的人" in said and "只填 payer" in said, said[:300]
+        assert asked(payer="周测试").startswith(("**付款方：周测试", "核对条件"))
     finally:
         case_database.release(cid)
