@@ -464,7 +464,7 @@ def _facts(rows, headers=HEADERS):
     taken = []
     decide = table_amount_sign.decide
     try:
-        table_amount_sign.decide = lambda facts, unlocated, failed=(): taken.extend(facts)
+        table_amount_sign.decide = lambda facts, *_: taken.extend(facts)
         table_import.parse(_csv(headers, rows), suffix=".csv", _amount_sign=True, _structure_reading=True)
     finally:
         table_amount_sign.decide = decide
@@ -585,6 +585,29 @@ def _all(**cells):
 ])
 def test_a_row_without_a_direction_waits_where_the_ledger_has_no_one_place_for_it(why, rows, after, options, expected):
     assert _unsaid(rows, after, **options) == expected, why
+
+
+@pytest.mark.parametrize("why,rows,expected", [
+    ("money in", [("100.00", "", "100.00"), ("30.00", "", "130.00"), ("7.00", "出", "123.00")], [None, "in"]),
+    ("money out", [("100.00", "", "100.00"), ("30.00", "", "70.00"), ("7.00", "出", "63.00")], [None, "out"]),
+    ("all of it out again", [("100.00", "", "100.00"), ("100.00", "", "0.00"), ("70.00", "进", "70.00")], [None, "out"]),
+    ("a posting is missing after the first", [("100.00", "", "100.00"), ("30.00", "", "150.00"), ("7.00", "出", "143.00")], [None, None]),
+    ("a posting is missing after the second", [("100.00", "", "100.00"), ("30.00", "", "130.00"), ("7.00", "出", "143.00")], [None, None]),
+    ("two rows begin the ledger in one moment", [("60.00", "", "100.00"), ("40.00", "", "40.00")], [None, None]),
+])
+@pytest.mark.parametrize("turned", [False, True])
+def test_the_row_after_a_first_one_without_a_direction_moves_as_the_balance_between_them_says(why, rows, expected, turned):
+    """Nothing says how the first row of a ledger moved, but the balance after it is written. The table prints its rows
+    in no order of their times, so that only the rebuilt ledger reads them."""
+    one = len(rows) == 2
+    head = [_row(f"2030-04-01 {9 if one else 9 + n:02d}:00:00", B, *row) for n, row in enumerate(rows)]
+    level = 100 if one else int(Decimal(rows[-1][2]))
+    rest = _pads(level)
+    head = head[::-1] if turned else head
+    table = [*rest[1::2], head[0], *rest[:10:2], *head[1:2], *rest[10::2], *head[2:]]
+    read = (table_amount_sign.decide(_facts(table), set()) or {}).get("direction", {})
+    ways = [(read.get(("table.csv", 2 + table.index(row))) or (None, None))[1] for row in sorted(head)[:2]]
+    assert [way if way in {"in", "out"} else None for way in ways] == expected, why
 
 
 def test_a_print_of_a_reversed_row_is_not_read_apart_from_its_copy():

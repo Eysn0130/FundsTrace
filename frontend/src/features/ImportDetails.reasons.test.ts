@@ -6,6 +6,7 @@ it('names the record reasons of the ordinary structure reading', () => {
   expect(feedbackReason('total_line')).toContain('合计行，未计入');
   expect(feedbackReason('summary_row')).toContain('汇总行，未计入');
   expect(feedbackReason('overlap_number_unknown')).toContain('缺少编号证据');
+  expect(feedbackReason('direction_answered_elsewhere')).toContain('相反的收付方向');
   expect(feedbackReason('registered_original_unreadable')).toContain('回读失败');
   expect(feedbackReason('row_group_part')).toContain('合读为一笔');
   expect(feedbackReason('header_upper_row')).toContain('两行表头');
