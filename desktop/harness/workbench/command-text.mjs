@@ -242,6 +242,10 @@ const WORDS = /^(?:任何|张数|余额|付款|付清|付出|江苏.?|石油.?|�
 const AFTER = /^(?:的|付|收|支|转|向|于|在|共|以|已|通过|先生|女士|即|等|汇|交|签|开|经|和|与|及|领)/;
 // A verb of two characters whose first could be the last one of a name.
 const HANDED = /^(?:交[来回付给纳到还款易]|转[来回给账入出到交]|付[来给款清出讫现]|汇[来款给入出到]|还[来款清给]|退[回还款给]|[送拿带寄][来到给去]|领[取走到用]|开[具出立]|支[付取出]|经[手办]|借[款到给出入走]|出[具借]|取[走款得]|存[入款])$/;
+// 张立开出具, 孙玉领到庭: the next word begins right after the name.
+const NEXT = /^(?:出[具借资庭席]|到[庭场]|手机)/;
+// 余款支付 and 付款人 begin with a surname and name nobody.
+const THING = new RegExp(`^(?:${LABEL})$|(?:支付|交付|退还|归还|偿还|转交|汇付)$|^(?:付款|余款|余额|金额|高额|万元)`);
 const VERB = '(?:支付|付款|付给|付了|转账|转给|转了|收到|收取|收款|收了|签字|签名|交给|交来|汇款|汇给|领取|领走|领了|取走|经手|经办)';
 const EDGE = '(?=["”」\']?(?:$|[^\\u4e00-\\u9fff]|的|是|于\\d|在\\d|' + VERB + '|开具))';
 const REGION = '(?:北京|上海|天津|重庆|河北|山西|辽宁|吉林|黑龙江|江苏|浙江|安徽|福建|江西|山东|河南|湖北|湖南|广东|海南|四川|贵州|云南|陕西|甘肃|青海|台湾|内蒙古|广西|西藏|宁夏|新疆|香港|澳门|广州|深圳|杭州|南京|苏州|无锡|常州|南通|徐州|扬州|宁波|温州|绍兴|嘉兴|金华|台州|合肥|福州|厦门|泉州|南昌|济南|青岛|烟台|潍坊|临沂|郑州|洛阳|武汉|长沙|佛山|东莞|珠海|中山|惠州|汕头|南宁|桂林|海口|三亚|成都|绵阳|贵阳|昆明|拉萨|西安|兰州|西宁|银川|乌鲁木齐|石家庄|唐山|保定|太原|大同|呼和浩特|包头|沈阳|大连|长春|哈尔滨|中国|华东|华南|华北|华中)(?:省|市|自治区)?';
@@ -450,14 +454,14 @@ export function unconfirmed(messages, said) {
     const real = name.slice(0, -1), last = name.at(-1), gaps = [...name].join('[^\\S\\n]*');
     if (!new RegExp(`^${SURNAME}[\\u4e00-\\u9fff]{1,2}[^收签等]$`).test(name) || new RegExp(ORG + '$').test(name) || !read(real)) return false;
     // 今收到林合成交来借款: 交来 is one word, and the name ends before it. A file that has 林合成交 anywhere else has it as a name.
-    const words = results.flatMap(r => [...r.text.matchAll(new RegExp(name + '([\\u4e00-\\u9fff]?)', 'g'))].map(m => HANDED.test(last + m[1])));
+    const words = results.flatMap(r => [...r.text.matchAll(new RegExp(name + '([\\u4e00-\\u9fff]{0,2})', 'g'))].map(m => HANDED.test(last + m[1].slice(0, 1)) && !NEXT.test(m[1])));
     if (words.includes(false) || results.some(r => new RegExp(gaps + '(?![\\u4e00-\\u9fff])').test(r.text))) return false;
     if (!listed && !bare(name)) return false;
     return words.length > 0 || !listed && AFTER.test(last) || results.some(r => new RegExp(`${real}[^\\S\\n]+${last}[\\u4e00-\\u9fff]`).test(r.text));
   };
   // Names asked for are given one by one: - 林合成交(交来借款的人), or 人名: 林合成交、周测试. Nothing else is asked of such a word.
-  for (const [, name] of all(answer, `(?:(?:^|\\n)[^\\S\\n]*(?:(?:[-•+]|\\d+[.、)])[^\\S\\n]*)?|[、:][^\\S\\n]*)["“「]?(${SURNAME}[\\u4e00-\\u9fff]{2,3})(?=["”」]?[^\\S\\n]*(?:$|[\\n、,，():;；]))`))
-    if (overrun(name, true)) missing.add(name);
+  for (const name of new Set([...all(answer, `(?:(?:^|\\n)[^\\S\\n]*(?:(?:[-•+]|\\d+[.、)])[^\\S\\n]*)?|[、:|][^\\S\\n]*)["“「]?(${SURNAME}[\\u4e00-\\u9fff]{2,3})(?=["”」]?[^\\S\\n]*(?:$|[\\n、,，():;；|—–-]))`)].map(m => m[1])))
+    if (!THING.test(name) && overrun(name, true)) missing.add(name);
   for (const [name, labelled] of namesIn(answer)) if (overrun(name) || !named(name, labelled, read, like)) missing.add(new RegExp(ORG + '$').test(name) ? company(name, labelled) : name);
   return {missing:[...missing], damaged:damaged.length > 0};
 }
