@@ -10,6 +10,8 @@ The Agent panel runs upstream's Harness with upstream's permissions: with 完全
 | The data service's temporary files and opened copies of originals (`userData\t`) | the same |
 | The shared speech files | reads only |
 
+By its exact name a protected file is still seen to exist, with its size and time. Without that, a script that was refused reads "no such file" and the model reports a deletion that never happened.
+
 The current case is still read through the tools the app provides, which ask the data service. Permission modes are unchanged. What the Agent asks about before it goes online or changes files is a separate rule: [Asking before anything leaves a case](agent-asks-first.md).
 
 ## How
@@ -27,9 +29,25 @@ The 浏览器/终端 Host lacks all of these groups. The settings Host is not co
 
 The app stamps its data at every start, before any Host. That covers older data folders, files moved in from elsewhere, and a start that was cut short. A failure never closes the data to the app or the user; it only means that the Agent panel stays off and says 案件数据未能设置访问保护. That is also what happens on a disk without access lists (FAT32, exFAT, some network drives) and when `agent-guard.exe` is missing.
 
+A case folder can hold things of another account, such as files a program wrote as administrator, whose access list the user may not change. The Agent, being the same user, could still open them. The app copies such a file into a new one, which takes the case folder's access and then the old one's place in one step. For such a folder it makes a new one, moves the content over piece by piece and gives it the old name; the content is then protected in the same way. Content, names and a file's date of change stay; the owner and the date of creation change. A replacement that is cut off loses nothing: what has moved stands under `.fundstrace-moving-` and the folder's name, and the next start goes on from there. If the replacement fails, no Agent starts and the panel says 案件数据未能设置访问保护; the app itself starts as usual. A file that this user cannot open at all is left as it is: the Agent cannot open it either.
+
+Private temporary folders of the data service take the access of the folder they are made in (`inherit_folder_access` in `desktop_backend.py`), since newer Pythons would otherwise give them a list that lets the Agent in.
+
 Explorer and other programs of the user keep full access: opening, copying, moving and deleting work, a copy carries no stamp, and an administrator can open the folder on another computer. Uninstalling is unchanged. Should a sign-in ever lack both groups, an administrator restores ordinary access with `takeown /f <folder> /r` and `icacls <folder> /reset /t`.
 
 Imported originals are also marked read-only (`app/originals.py`), and their registered SHA-256 is checked whenever they are read. A change made in any way is reported as a changed original and not used.
+
+## What the model and the user are told
+
+`desktop/harness/workbench/file-results.mjs` looks at the files a call names, and at the places the user's request names, before and after each call. The result the model reads then ends with lines of the program's own:
+
+- the app's own data was named: access is not allowed, the command did not change it, and "no such file" in the output is not a fact. Originals stay as they are, also with administrator rights, and a copy can be edited instead. The Harness's file tools are refused with the same words before they run;
+- a file was to be deleted or moved and still stands where it was, or a file outside the case folder was made, changed or removed;
+- the request names a place to write to, nothing there has changed, and a file went into the case folder instead.
+
+If the answer still reports the opposite, the same fact stands under the answer after 程序核对. An answer that already says so gets no such line.
+
+Only what is certain is said. A place counts as not written to when a file of this question went into the case folder and nothing in the named place has changed since the question began. Where the wording leaves open what is meant, there is no line. So some false answers stay without one: a path that a script puts together from pieces, or a claim in unusual words.
 
 ## What it cannot stop
 
@@ -50,4 +68,5 @@ Also open: files that the Agent of one case leaves in the user's temporary folde
 - `desktop/agent-guard/tests/attack.mjs` tries every way above, as an administrator and as a standard user, and checks that the app and the user can still work.
 - `desktop/harness/tests/guarded-host.mjs` starts the real Harness behind the guard.
 - `.github/workflows/agent-guard.yml` runs both on Windows, and the background review inside a stamped folder.
-- `desktop/tests/data-guard.test.cjs`, `desktop/tests/profile-sync.test.cjs`, `tests/test_originals.py`.
+- `desktop/harness/tests/file-results.mjs` lets a model report success after a refusal, in the real Harness.
+- `desktop/tests/agent-file-results.test.cjs`, `desktop/tests/data-guard.test.cjs`, `desktop/tests/profile-sync.test.cjs`, `tests/test_originals.py`.
