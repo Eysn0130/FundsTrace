@@ -1447,6 +1447,11 @@ _NOT_THE_ANCHOR = f"""f.id<>? and f.id not in (select m.flow_id from {SAME_PAYME
         and a.event_id=m.event_id where a.case_id=? and a.flow_id=? and a.status='confirmed' and m.status='confirmed')"""
 
 
+# What a step may go on by: a payment stands once, by the record it is counted under, however often it is printed.
+_CANDIDATE = f"""{_NOT_THE_ANCHOR}
+    and not exists(select 1 from same_side_folds s where s.case_id=f.case_id and s.flow_id=f.id and s.kept_id<>f.id)"""
+
+
 _COMPARISONS = {"<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge}
 
 
@@ -1466,7 +1471,7 @@ class _StepLedger:
         if not account:
             return
         rows = db.q(f"""select f.*,cast({transaction_time.sql_clock("f")} as varchar) _clock,
-                ({_NOT_THE_ANCHOR}) _candidate
+                ({_CANDIDATE}) _candidate
             from {_flows(case_id, account)} f where case_id=? and (payer_account=? or payee_account=?)
                 and payer_account is distinct from payee_account limit ?""",
             [anchor["id"], case_id, anchor["id"], case_id, anchor["id"], case_id, account, account, PROOF_WINDOW + 1])
@@ -1536,7 +1541,7 @@ def _ledger_records(case_id, account, anchor, kind, comparison, at, *, until=Non
         from {_flows(case_id, account)} f where case_id=? and (self_account=?{bare}) and {endpoint}
           and {"currency is distinct from ?" if other_currency else "currency=?"}
           and payer_account is distinct from payee_account and trade_time is not null
-          {''.join(' and ' + clause for clause in clauses)} and {_NOT_THE_ANCHOR}
+          {''.join(' and ' + clause for clause in clauses)} and {_CANDIDATE}
         order by trade_time {order},id {order} {f'limit {int(limit)}' if limit else ''}""",
         [*params, anchor["id"], case_id, anchor["id"], case_id, anchor["id"]])
     for row in rows:

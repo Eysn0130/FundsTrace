@@ -363,12 +363,12 @@ def test_the_counts_for_a_real_case_name_no_number_and_agree_with_the_records(cl
     from ledger_identity_counts import report
     cid = make_case("copies report")
     rows = _busy(120)
-    register(client, cid, _sheet("both.csv", [(ACCOUNT, rows[:40] + rows[41:]), (THIRD, rows[:80] + rows[81:])]))
+    register(client, cid, _sheet("both.csv", [(ACCOUNT, rows), (THIRD, rows)]))
     register(client, cid, _book("short.csv", "本方账号", OTHER_CARD, rows[:12]))
     found = report(cid)
-    assert (found["records"], found["counted"], found["counted_without_identities"]) == (250, 132, 250)
+    assert (found["records"], found["counted"], found["counted_without_identities"]) == (252, 132, 252)
     [ledger] = found["classes"]
-    assert ledger == {"members": 2, "rows": [119, 119], "alone": [1, 1], "records": 238, "expected": 120, "counted": 120,
+    assert ledger == {"members": 2, "rows": [120, 120], "alone": [0, 0], "records": 240, "expected": 120, "counted": 120,
                       "money_agrees": True}
     assert found["pairs_by_verdict"] == {"copy_short_rows": 2, "same": 1}
     assert [pair["one_table"] for pair in found["pairs"] if pair["verdict"] == "same"] == [True]

@@ -62,7 +62,8 @@ from .services.import_posting_overlap import vector_relation
 # v11: the currency another original names (``_book``). v12 (the same day): an export that writes the day alone beside one that writes the time (``_dated``).
 # v13 (2026-12-25): two cards of one account in one file, asked where the import could not tell; ``_two_numbers`` goes by the
 # number each table itself writes. v14 (2026-12-26): rows that write the day or 00:00:00 are asked as rows of any other time.
-POLICY = "same-side-pending-v14"
+# v15 (the same day): ``_two_numbers`` compares the counterparty as one table's two numbers are (account_identity.same_party).
+POLICY = "same-side-pending-v15"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
 NUMBERS_VERSION = "3"
@@ -777,10 +778,12 @@ def _two_numbers(case_id):
     the second, direction, amount, balance and transaction number is one posting, however few there are; the numbers
     stay two accounts. ``full``: these. ``partial``: where one of the five is not written (a zero balance says nothing
     either, nor do leading zeros), the time is no second, the holder is not written, or the balances show two postings
-    (``_moved_in_both``): each counts, and is asked beside one it may be. Two holders are never one. Numbers read as one
+    (``_moved_in_both``): each counts, and is asked beside one it may be. So does each where the counterparty is not
+    surely one, and two counterparties are two postings nobody asks about (``account_identity.same_party``, 2026-12-26):
+    money may pass through two accounts of a holder in one second. Two holders are never one. Numbers read as one
     ledger are left to ``account_identity``.
     """
-    from . import table_structure_reading, time_precision
+    from . import account_identity, table_structure_reading, time_precision
     from .services import import_reprints
     from .source_ledger import open_currency_twins_sql
     # One table writes one currency for all numbers of the posting, though another original names it for one alone
@@ -829,6 +832,7 @@ def _two_numbers(case_id):
                        trim(json_extract_string(json_extract_string(r.details_json,'$.{table_structure_reading.DETAIL_FIELD}'),
                                                 '$.duplicate_support.{import_reprints.OWN_NUMBER}')) end,trim(f.trade_no),'') number,
                      coalesce(case when f.paid then f.payee_account else f.payer_account end,'') other,
+                     coalesce(case when f.paid then f.payee_name else f.payer_name end,'') other_name,
                      f.source_id,f.member_path,f.written
               from import_records r join (
                 select a.*,f.* exclude (id) from {book} f join chosen a on a.id=f.id where f.case_id=?
@@ -870,14 +874,33 @@ def _two_numbers(case_id):
         return set(), set(), {}
     order = {flow_id: (_stable(rows[flow_id]), flow_id) for flow_id in set().union(*slots.values())}
     slots = sorted(((flows, lines_of[slot]) for slot, flows in slots.items()), key=lambda entry: sorted(map(order.get, entry[0])))
-    joined = _Classes()
+    joined, parties = _Classes(), {}
+
+    def party(one, other):
+        key = one["other"], one["other_name"], other["other"], other["other_name"]
+        if key not in parties:
+            parties[key] = account_identity.same_party(key[:2], key[2:])
+        return parties[key]
+
     for flows, lines in slots:
         sure = defaultdict(lambda: defaultdict(list))
         for flow_id in sorted(flows, key=order.get):
             row = lines[flow_id]
             if flows[flow_id] and row["clocked"] and row["reading"] and row["left"] is not None:
                 sure[flows[flow_id], row["reading"], row["left"]][row["book"]].append(flow_id)
+        of_one = []
         for books in sure.values():
+            # The rows of one counterparty: those of another are other postings.
+            parts = []
+            for number, listed in books.items() if len(books) > 1 else ():
+                for flow_id in listed:
+                    part = next((part for part in parts if all(
+                        party(lines[flow_id], lines[one]) == "same" for held in part.values() for one in held)), None)
+                    if part is None:
+                        parts.append(part := defaultdict(list))
+                    part[number].append(flow_id)
+            of_one += parts
+        for books in of_one:
             # A number that states the posting twice states two: each of its rows meets one of every other number.
             for turn in range(max(map(len, books.values())) if len(books) > 1 else 0):
                 first, *others = [listed[turn] for listed in books.values() if len(listed) > turn]
@@ -891,6 +914,8 @@ def _two_numbers(case_id):
     def near(flows, lines, one, other):
         """Whether two rows may be one posting all the same."""
         left, right = lines[one], lines[other]
+        if party(left, right) == "apart":
+            return False
         if left["digits"] and right["digits"] and left["digits"] != right["digits"] or (
                 None not in (left["left"], right["left"]) and left["left"] != right["left"]):
             return False
@@ -946,7 +971,11 @@ def _two_numbers(case_id):
     for index, group in enumerate(groups):
         first, *others = sorted(group.values(), key=order.get)
         (partial if index in twice else full).update((min(first, other), max(first, other)) for other in others)
-    return full, partial - full, rows
+    # Two accounts whose book this table prints twice (``account_identity.ONCE``): such a row is one already.
+    legs = {row["flow_id"]: row["leg"] for row in db.q_raw(
+        "select flow_id,leg from standing_ledger_leg_folds where case_id=? and held is null", [case_id])} if partial else {}
+    once = {pair for pair in partial if pair[0] in legs and legs[pair[0]] == legs.get(pair[1])}
+    return full, partial - full - once, rows
 
 
 def _numbers_differ(left_rows, right_rows):
