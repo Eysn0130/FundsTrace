@@ -740,7 +740,8 @@ def _held(case_id):
 
 
 def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked=None):
-    """([(payer row, payee row)] this rule proves one transfer, whether any two wait); stores what it read.
+    """([(rule, (payer row, payee row))] this rule or that of a number proves one transfer, whether any two wait); stores
+    what it read.
 
     ``settled``: the records a user or an older rule decided; ``apart``: the pairs told apart; ``withheld``: records
     whose balances already speak against their pair; ``asked``: {record: group} of those that wait in one already."""
@@ -775,7 +776,8 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked
         db.x("""insert into mirror_card_doubts(case_id,flow_id,peer_id,account,alone)
                 select ?,unnest(?::bigint[]),unnest(?::bigint[]),unnest(?::varchar[]),unnest(?::boolean[])""",
              [case_id, *map(list, zip(*keys)), [doubts[key][0] for key in keys], [doubts[key][1] for key in keys]])
-    return [step._read(*({**row, "cls": row["id"]} for row in pair)) for pair in (*found, *numbered)], bool(doubts)
+    return ([(rule, step._read(*({**row, "cls": row["id"]} for row in pair)))
+             for rule, pairs in ((RULE, found), (number_proof.CODE, numbered)) for pair in pairs], bool(doubts))
 
 
 def answer(case_id, same):

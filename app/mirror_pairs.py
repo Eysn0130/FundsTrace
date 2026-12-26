@@ -4871,8 +4871,8 @@ def rebuild(case_id):
                                          {classes.rep(flow_id): number for number, group in enumerate((*groups, *locked))
                                           if group["verdict"] != "separate" for flow_id in group["members"]})
     if carded or waiting:
-        found += _keeping([(mirror_cards.RULE, *((row["cls"], _clock(row)) for row in pair)) for pair in carded], classes)
-        settled |= {row["cls"] for pair in carded for row in pair}
+        found += _keeping([(rule, *((row["cls"], _clock(row)) for row in pair)) for rule, pair in carded], classes)
+        settled |= {row["cls"] for _, pair in carded for row in pair}
         for cached in ("pending_rows", "pending_coverage"):
             classes.__dict__.pop(cached, None)
         asked = {classes.rep(row["id"]) for row in classes.pending_rows if row["carded"]}
@@ -5467,7 +5467,7 @@ def groups_for_rows(case_id, flow_ids):
 
 
 RULE_NAMES = {"120s": "120 秒规则", "same_day": "同日规则", "three_day": "三日规则", "mutual": "双方互写规则",
-              "serial": "同流水号规则", "card": "卡号对应规则"}
+              "serial": "同流水号规则", "card": "卡号对应规则", "number": "号码对应规则"}
 # Folded by count alone (mirror_fold_groups): kept_id and peer_id of such a pair only keep a transfer from being counted
 # twice, and never say which receipt is whose.
 GROUP_RULE = "mutual_group"
@@ -5520,6 +5520,8 @@ def rule_pairs(case_id, flow_ids):
             basis += "，两本账各写明对方账号，两分钟内一付一收，前后 15 天没有别的对应，其中一本账的余额连续、没有缺行"
         elif row["rule"] == "card":
             basis += "，一本账写的卡号属于另一本账的账号，两分钟内一付一收，只有这一对"
+        elif row["rule"] == "number":
+            basis += "，几本账写同一个号码的付款或收款，在本案只有这一本账各有一笔同额、两分钟内、互写对方的对应，这一笔是其中之一"
         elif row["rule"] == "serial":
             basis += "，两本账所记的流水号、时刻、金额都相同，各写明对方账号，本案没有别的流水用这个号码，据此"
         elif same_reference:

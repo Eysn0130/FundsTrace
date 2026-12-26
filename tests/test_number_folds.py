@@ -31,7 +31,7 @@ def test_the_numbers_are_cards_a_question_would_be_asked_of():
 def test_the_payments_shown_are_counted_once_and_nothing_else_is_read(client, make_case):
     """Other payments to the number, whose receipts the case has not, stay payments to that number."""
     cid = _case(client, make_case, *_members(extra={A: ALONE}))
-    assert _state(client, cid) == (["card"] * 4, 4 + len(ALONE), 0)
+    assert _state(client, cid) == (["number"] * 4, 4 + len(ALONE), 0)
     assert _read_as(cid) == {B: 4} and not _tied(cid)
     assert db.q_raw("select count(*) n from effective_flows where case_id=? and payee_account=?", [cid, N])[0]["n"] == len(ALONE)
     [basis] = db.q_raw("select distinct basis from mirror_card_ends where case_id=?", [cid])
@@ -60,7 +60,7 @@ def test_two_cards_of_one_account_are_each_shown_by_their_own_payments(client, m
     books = {book: [*writes(first, N, book), *writes(second, N2, book)] for book in (A, E)}
     books[B] = [(c[:-1] + "2", "进", b, a) for b, c, a in (*first, *second)]
     cid = _case(client, make_case, *(_book(book, "", *rows) for book, rows in books.items()))
-    assert _state(client, cid) == ((["card"] * 8, 8, 0) if enough else ([], 8, 4))
+    assert _state(client, cid) == ((["number"] * 8, 8, 0) if enough else ([], 8, 4))
 
 
 def test_a_pair_told_apart_leaves_the_others_to_the_user(client, make_case):
@@ -75,10 +75,10 @@ def test_a_pair_told_apart_leaves_the_others_to_the_user(client, make_case):
 def test_the_reading_goes_back_with_the_files_it_rests_on(client, make_case):
     members = _members()
     cid = _case(client, make_case, *members)
-    assert _state(client, cid)[0] == ["card"] * 4
+    assert _state(client, cid)[0] == ["number"] * 4
     # Another book that answers for one payment takes it back; without that book it stands again.
     accepted(client, cid, [_book(D, "", ("2041-03-01 10:00:05", "进", A, "300.00"))], scope_bank=None)
     assert _state(client, cid)[0] == [] and _read_as(cid) == {}
     [batch] = db.q_raw("select distinct batch_id from flows where case_id=? and self_account like '%303%'", [cid])
     client.delete(f"/api/batches/{batch['batch_id']}", params={"case_id": cid}).raise_for_status()
-    assert _state(client, cid) == (["card"] * 4, 4, 0)
+    assert _state(client, cid) == (["number"] * 4, 4, 0)

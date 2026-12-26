@@ -26,7 +26,8 @@ from typing import NamedTuple
 
 from . import account_keys, counterparty, db, mirror_cards, mirror_doubts, mirror_pairs
 
-RULE = "one_book_only"
+# The reason of a proof, and the code of the mirror rule that rests on it.
+RULE, CODE = "one_book_only", "number"
 DAYS, AMOUNTS, BOOKS = 3, 3, 2
 _WITHIN = f"interval {int(mirror_pairs.TOLERANCE.total_seconds())} second"
 
