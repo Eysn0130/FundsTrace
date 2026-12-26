@@ -1,4 +1,4 @@
-"""A payment and a receipt of one second and amount under one serial are one transfer although a book leaves the other end blank (v54).
+"""A payment and a receipt of one second and amount under one serial are one transfer although a book leaves the other end blank (v55).
 
 A pays B 43 at 10:00:00 under one number that nothing else bears; at least one of the two rows writes no other account.
 """

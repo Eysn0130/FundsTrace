@@ -1,4 +1,4 @@
-"""One transfer under one bank number where a book leaves the other end blank (``serial``, v54).
+"""One transfer under one bank number where a book leaves the other end blank (``serial``, v55).
 
 ``mirror_same_number`` folds two rows that each write the other's account. Here at least one of them writes none. The
 number, the amount and the second then tell: a payment and a receipt of two books, of one amount and currency, written

@@ -108,7 +108,8 @@ from .table_import import _ISO_CURRENCIES
 # v54: a serial cell without a digit, or of zeros alone, is no number: no evidence for or against a pair in any rule.
 # v55: one number, amount and second fold two rows of which one leaves the other end blank (mirror_blank_end).
 # v56: every two rows of one bank number, time and amount are asked about; a card one book alone prints settles whose it is.
-POLICY = "ledger-mirror-pairs-v56"
+# v57: v55 holds every print of a payment to its proof and leaves out a move inside one account (v56 named a trial build).
+POLICY = "ledger-mirror-pairs-v57"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
@@ -188,7 +189,7 @@ def _meets(rule, row, other, dated=frozenset()):
 
 def _serial(value):
     """A record's bank serial (交易流水号) as evidence, or None for a blank or placeholder one. A cell without a
-    digit is a word that stands on every row, never a number (v53); import_posting_overlap says so for every rule."""
+    digit is a word that stands on every row, never a number (v54); import_posting_overlap says so for every rule."""
     text = unicodedata.normalize("NFKC", value or "").strip().upper()
     if not text or len(set(text)) == 1 or counterparty.is_placeholder(text) or _numberless(text):
         return None
@@ -3892,7 +3893,7 @@ def _waiting_group(left_rows, right_rows, dated, judged, references, orders, key
 
 def _meetings(case_id, classes, settled, busy=frozenset(), apart=frozenset()):
     """[(payment, receipt, by number)]: opposite records of two ledgers, of one amount and currency within TOLERANCE, that
-    no account ties together (v52). They meet by one bank number, whomever they name: a bank also writes its clearing
+    no account ties together (v53). They meet by one bank number, whomever they name: a bank also writes its clearing
     account beside it. A record that names somebody needs a number its book writes once on that side: a code comes back.
     Two that write no account meet without a number too, and with two different ones when each writes the name of the
     other's holder: every bank has numbers of its own. All of this says that they may be one transfer, never that they are.
@@ -5105,7 +5106,7 @@ def rebuild(case_id):
     found += _keeping([(mirror_mutual.RULE if len(group) == 1 else mirror_mutual.GROUP_RULE,
                         *((row["cls"], _clock(row)) for row in pair)) for group in mutual for pair in group], classes)
     together = [{row["cls"] for pair in group for row in pair} for group in mutual if len(group) > 1]
-    # One number, amount and second, where a book leaves the other end blank (v54).
+    # One number, amount and second, where a book leaves the other end blank (v55).
     from . import mirror_blank_end
     answered = mirror_cards._held(case_id)
     settled = {classes.rep(flow_id) for pair in found for flow_id in pair[:2]} | held | classes.retired
