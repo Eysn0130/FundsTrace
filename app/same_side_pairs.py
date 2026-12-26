@@ -780,6 +780,7 @@ def _marked_otherwise(case_id):
     the other writes no balance or the same one, it is one payment in that direction (ruling of 2026-12-26); ``turned`` are the flows of
     the unproved one. ``partial``: without that proof each counts as its file writes it, and is asked."""
     from . import table_amount_sign
+    from .services import import_reprints
     book = _book(case_id)
     slots = defaultdict(lambda: ([], []))
     # Few of a case's flows move one amount both ways at one time: those are found first, by their keys alone.
@@ -812,22 +813,26 @@ def _marked_otherwise(case_id):
             where l.case_id=? and l.flow_id in (select unnest(?::bigint[])) and r.disposition in ('imported','duplicate')""",
                         [f"$.{table_amount_sign.ANSWER}", case_id, sorted(found)]):
         told[row["flow_id"]].append(row)
+    # A flow keeps the balance of the file that came first; every file's own counts here, whatever the order.
+    stated = {flow_id: {row["balance"] for row in prints} for flow_id, prints in import_reprints.stating(case_id, sorted(found)).items()}
     full, partial, turned = set(), set(), set()
 
     def proved(flow_id):
         return any(row["basis"] == table_amount_sign.RUNNING_BASIS for row in told[flow_id])
 
     def unproved(flow_id, balances):
-        return all(row["balance"] in balances and row["basis"] != table_amount_sign.RUNNING_BASIS and not row["answer"] for row in told[flow_id])
+        return stated.get(flow_id, set()) <= balances and all(
+            row["balance"] in balances and row["basis"] != table_amount_sign.RUNNING_BASIS and not row["answer"] for row in told[flow_id])
 
     for sides in slots.values():
         inward, outward = ([row for row in side if rows.get(row["id"]) and row["id"] not in confirmed] for side in sides)
         if _files(rows, [row["id"] for row in inward]) & _files(rows, [row["id"] for row in outward]):
             continue
         for one, other in zip(sorted(inward, key=lambda row: _stable(rows[row["id"]])), sorted(outward, key=lambda row: _stable(rows[row["id"]]))):
-            if one["other"] and other["other"] and one["other"] != other["other"]:
-                continue
             pair = min(one["id"], other["id"]), max(one["id"], other["id"])
+            if one["other"] and other["other"] and one["other"] != other["other"]:
+                partial.add(pair)
+                continue
             sure = [(here["id"], there["id"]) for here, there in ((one, other), (other, one)) if proved(here["id"])
                     and unproved(there["id"], {None, *(row["balance"] for row in told[here["id"]])})]
             if sure:

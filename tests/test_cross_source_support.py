@@ -475,7 +475,11 @@ def test_a_voucher_in_another_column_too_is_no_transaction_number(client, make_c
     register(client, cid, csv_carrier([posting("PAY-9", "2032-06-07 09:00:00", "50.00", "支", 凭证号="777")]))
     second = register(client, cid, workbook_carrier([
         posting("", "2032-06-07 09:00:00", "50.00", "支", 凭证号="777", 传票号="777", 日志号="777")]))
-    assert funds(client, cid)[0] == 1, second["rows"]
+    # The import maps 777, a voucher number, for want of a transaction number, so nothing proves one payment nor two: both
+    # count and are asked. Counting once where the balances prove one is a known improvement, not a silent error.
+    stats = client.get(f"/api/v1/cases/{cid}/stats").json()
+    assert (stats["amount_totals"], [group["count"] for group in stats["undecided_groups"]]) == (
+        [{"currency": "CNY", "amount": "100.00"}], [1]), second["rows"]
 
 
 def test_a_fee_named_by_its_own_file_is_asked_about_with_the_other_file_only(client, make_case):

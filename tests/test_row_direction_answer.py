@@ -918,7 +918,7 @@ def test_a_shorter_export_of_the_same_rows_never_counts_a_likely_return_both_way
     # Ruling of 2026-12-26: one number, and balances that prove the direction, decide it in either order. Without a number
     # the direction of the first file stands and the other row waits.
     assert _counted_ways(client, database, case, "09:01:14") == (["out"] if short_first and not numbers else ["in"])
-    assert len(_waiting(database, case)) == (0 if short_first and numbers else 1)
+    assert len(_waiting(database, case)) == (0 if numbers else 1)
 
 
 def _last_rows(data, count=6):
@@ -951,7 +951,7 @@ def test_a_payment_and_its_return_in_one_second_are_told_apart_by_their_balances
     for file in reversed(files) if short_first else files:
         register(client, case, file)
     assert _counted_ways(client, database, case, "09:00:00") == (["out", "out"] if short_first and not numbers else ["in", "out"])
-    assert [reason for *_, reason in _waiting(database, case)] == ([] if short_first and numbers else ["direction_balanced_elsewhere"])
+    assert [reason for *_, reason in _waiting(database, case)] == ([] if numbers else ["direction_balanced_elsewhere"])
 
 
 @pytest.mark.parametrize("numbers", [True, False])

@@ -1716,7 +1716,8 @@ def left_out(plan, by_position):
         if pos in by_position or record["disposition"] != "non_transaction" or record["source_row"] is None:
             continue
         details = record["details"]
-        if posting := details.get(sign.POSTING_FIELD):
+        # A failed row keeps there what it would have moved: only a payment paired with its reversal did move.
+        if (posting := details.get(sign.POSTING_FIELD)) and record["reason_code"] == sign.PAIRED:
             said = json.loads(posting)
             own, when, amount, currency, balance = (said.get(field) for field in ("own", "time", "amount", "currency", "balance"))
             paid = said.get("flag") == "out"

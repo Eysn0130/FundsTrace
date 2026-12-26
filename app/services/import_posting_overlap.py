@@ -3052,15 +3052,22 @@ def balanced_otherwise(case, plan, rows, excluded=(), held=()):
                       if _place(plan, other)[0] == _place(plan, row)[0])
             if against and all(same[table] >= own for table in against):
                 found.discard(row["_source_row"])
-        # Balances that prove the row's direction decide it, whichever file came first (ruling of 2026-12-26): it is booked, and
-        # is one payment with the row of its number that proves nothing (``same_side_pairs._marked_otherwise``).
-        answers = {row["id"] for row in _booked(case, excluded, beside=doubted, detail=sign.ANSWER) if sign.answered(row["told"])} if found & mine else set()
+        # Balances that prove the direction of one of the two decide it, whichever file came first (ruling of 2026-12-26):
+        # both are booked, and are one payment where the row of its number proves nothing (``same_side_pairs._marked_otherwise``).
+        # So the payment still counts when either file is withdrawn.
+        answers = {row["id"] for row in _booked(case, excluded, beside=doubted, detail=sign.ANSWER) if sign.answered(row["told"])}
         proved = {row["id"] for group in theirs.values() for row in group}
+
+        def settles(row, other):
+            return (_way(other) != _way(row) and other["id"] not in answers and (other["id"] in proved) != (row["_source_row"] in mine)
+                    and (None in (row["balance"], other["balance"]) or row["balance"] == other["balance"]))
         for row in doubted:
-            named = [other for way in (_posting(row, _way(row)), _opposite(row)) for other in alike.get(way, ()) if _one_number(row, other)]
-            if row["_source_row"] in found & mine and named and (stated_trade_no(row) or "").strip("0") and not any(
-                    _one_number(row, other) for other in _beside(plan, row, counted)) and all(
-                    other["balance"] in (None, row["balance"]) and other["id"] not in answers | proved and _way(other) != _way(row) for other in named):
+            if row["_source_row"] not in found or not (stated_trade_no(row) or "").strip("0") or sign.answered(
+                    plan["records"][row["_source_row"] - 1]["details"].get(sign.ANSWER)):
+                continue
+            named = [other for key in (_posting(row, _way(row)), _opposite(row)) for other in alike.get(key, ()) if _one_number(row, other)]
+            if named and all(settles(row, other) for other in named) and not any(
+                    _one_number(row, other) for other in _beside(plan, row, counted)):
                 found.discard(row["_source_row"])
     if found & mine:
         plan[BALANCED_HERE] = True
@@ -3802,7 +3809,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         printed = [(change, left), *(entry[:2] for entry in {entry for entry in here if entry[1] is not None} if entry[:2] != (change, left))]
         sure = not unbooked and returned < abs(change) and not any(
             same_ledger_repeat.decimal(entry.get("balance")) is None and moves(entry) for entry in passed) and (
-            any(entry[1] is None for entry in here) or leads(before or {balance - moved for moved, balance in printed}, None, printed))
+            all(entry[1] is not None for entry in here) and leads(before or {balance - moved for moved, balance in printed}, None, printed))
         return "once" if once and sure else None, unbooked
 
     def readings_at(pos):
