@@ -4,8 +4,8 @@
 number, the amount and the second then tell: a payment and a receipt of two books, of one amount and currency, written
 at one instant to the second, under a serial that nothing else in the case bears. What a row does write of the other
 end must be the other book's: its account in full, or the name of its known holder, and no other bank's name. A name
-beside a holder the case does not know, a masked or unknown number, a book that numbers batches, and anything the balances
-or another row say against the pair leave it waiting. Where neither row writes anything of the other end, two transfers
+beside a holder the case does not know, a masked or unknown number, one the import did not trust and left out, a row that
+writes its own number there, a book that numbers batches, and anything the balances or another row say against the pair leave it waiting. Where neither row writes anything of the other end, two transfers
 with outsiders under one number, amount and second look the same; nothing in the records tells them apart.
 Measured on real books of 2026-12-26: 601 such pairs name each other, and none of the two that name a third book folds.
 
@@ -14,12 +14,16 @@ the other book's account on that one record (``mirror_card_ends``), as after the
 """
 from __future__ import annotations
 
+import json
 import unicodedata
 from collections import defaultdict
 
 from . import account_identity, account_keys, counterparty, db, mirror_cards, mirror_doubts, mirror_pairs, mirror_relations, mirror_same_number
 
 RULE = "serial"
+# The import's own words (table_import) for a row whose table gives no account of the other end. Any other reason it
+# records for the blank left out something the original writes there.
+_NOT_GIVEN = "来源未提供对手账号；保留为空，不以姓名代造账号"
 # Shorter ones are codes and row counts that repeat.
 SHORTEST = 6
 
@@ -30,7 +34,8 @@ def folds(case_id, classes, settled, apart, withheld=frozenset()):
     ``settled``: the records a user or another rule decided; ``apart``: the pairs told apart; ``withheld``: records
     whose balances already speak against their pair."""
     closed = set(settled) | withheld | set().union(*classes.reversals)
-    rows = [row for row in _rows(case_id, classes) if row["cls"] not in closed and row["id"] not in closed]
+    closed |= {classes.rep(flow_id) for flow_id in closed}  # What is known of one print holds for the payment.
+    rows = [row for row in _rows(case_id, classes) if row["cls"] not in closed]
     sides = defaultdict(lambda: ([], []))
     for row in rows:
         sides[row["trade_no"].strip()][row["self_account"] != row["payer_account"]].append(row)
@@ -45,7 +50,7 @@ def folds(case_id, classes, settled, apart, withheld=frozenset()):
              and not mirror_pairs._numbers_contradict(references, *(row["id"] for row in pair))
              and not any(mirror_same_number._only_time(row, dated) for row in pair)
              and not mirror_same_number.sent_back(*pair, classes.owed)
-             and _names(*pair, links) and _names(*pair[::-1], links)]
+             and all(_names(print_, other, links) for row, other in (pair, pair[::-1]) for print_ in row["prints"])]
     if not pairs:
         return []
     alone = mirror_same_number._written_once(case_id, pairs, classes)
@@ -88,24 +93,43 @@ def _rows(case_id, classes):
             select number from numbered group by number having count(distinct posting)=2 and count(distinct own)=2
                 and count(distinct paying)=2 and count(distinct (amount,currency,clock,utc))=1 and bool_or(bare)
         ) select id from numbered join sole using(number)""", [list(classes.kept), list(classes.kept.values()), *params, case_id])
-    ids = [row["id"] for row in found]
-    if not ids:
+    numbered = {row["id"] for row in found}
+    if not numbered:
         return []
+    # Every print of these payments is read: one without the number may write whom the numbered one leaves blank.
+    ids = sorted(numbered.union(*(classes.members.get(classes.rep(flow_id), ()) for flow_id in numbered)))
     from . import scoped_flows
     rows = db.q_raw(f"""select {mirror_cards._COLUMNS},f.payer_bank,f.payee_bank,case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis,
             exists(select 1 from event_members m where m.case_id=f.case_id and m.flow_id=f.id
                    and m.status in ('confirmed','conflict')) event
         from {scoped_flows.among(case_id, ids)} f where f.case_id=? order by f.id""", [case_id])
-    # A payment judged one of several prints is read by the print that names the other end most fully.
-    chosen = {}
+    # A payment judged one of several prints is read by the numbered print that names the other end most fully; what any
+    # of its prints writes there must hold (``prints``).
+    chosen, prints = {}, defaultdict(list)
     for row in rows:
         row["cls"] = classes.rep(row["id"])
+        row["prints"] = prints[row["cls"]]
+        row["prints"].append(row)
+        row["far"] = "payee" if row["self_account"] == row["payer_account"] else "payer"
+        if row["id"] not in numbered:
+            continue
         rank = not _other(row)[0], classes.rank(row["id"])
         if row["cls"] not in chosen or rank < chosen[row["cls"]][0]:
             chosen[row["cls"]] = rank, row
-    events = {row["cls"] for row in rows if row["event"]}
+    for _, row in chosen.values():
+        for one in row["prints"]:  # A list of payers and payees has no book of its own: the pair's row says which end is the other.
+            one["far"] = row["far"]
+    closed = {row["cls"] for row in rows if row["event"]} | _merged(case_id, {row["id"]: row for row in rows})
+    # A row that writes its own account's number as the other end may be a move inside it (own_transfers): it is nobody's
+    # other end here, though it bears the number.
+    closed |= {classes.rep(row["flow_id"]) for row in db.q_raw("select flow_id from own_transfers where case_id=?", [case_id])}
+    # A blank the import made is none: the original writes a number there that the import did not trust, or its own account.
+    closed |= {classes.rep(row["flow_id"]) for row in db.q_raw("""select s.flow_id from flow_sources s
+        join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
+        where s.case_id=? and s.flow_id in (select unnest(?::bigint[])) and contains(r.details_json,'"counterparty_basis"')
+          and coalesce(json_extract_string(r.details_json,'$.counterparty_basis'),?)<>?""", [case_id, ids, _NOT_GIVEN, _NOT_GIVEN])}
     reused = classes.reused_numbers
-    return [row for _, row in chosen.values() if row["cls"] not in events and row["id"] not in reused]
+    return [row for _, row in chosen.values() if row["cls"] not in closed and row["id"] not in reused]
 
 
 def _one_moment(payer, payee, dated):
@@ -138,15 +162,39 @@ def _batching(case_id, pairs, classes):
 
 def _other(row):
     """(account, number as written, name) the row gives its other end."""
-    side = "payee" if row["self_account"] == row["payer_account"] else "payer"
+    side = row["far"]
     return row[side + "_account"], row[f"raw_{side}_account"], row[side + "_name"]
+
+
+def _merged(case_id, rows):
+    """Adds to each record's prints what a row the import merged into it writes of the other end (``import_reprints.adopt``).
+    -> the classes where such a row writes more there than the case keeps."""
+    from . import table_structure_reading
+    from .services import import_reprints
+    unread = set()
+    for found in db.q_raw(f"""select s.flow_id,json_extract_string(json_extract_string(r.details_json,'$.{table_structure_reading.DETAIL_FIELD}'),
+                '$.duplicate_support') support from flow_sources s
+            join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
+            where s.case_id=? and s.flow_id in (select unnest(?::bigint[])) and contains(r.details_json,'not_adopted')""", [case_id, list(rows)]):
+        row, support = rows[found["flow_id"]], json.loads(found["support"] or "{}")
+        far, stated = row["far"], support.get(import_reprints.ALSO_STATES) or {}
+        kept = {"account": row[f"raw_{far}_account"], "name": row[far + "_name"], "bank": row[far + "_bank"]}
+        fields = {end: f"{far}_{end}" for end in kept}
+        if any(field in support.get("not_adopted", ()) and not kept[end] and not stated.get(field) for end, field in fields.items()):
+            unread.add(row["cls"])
+        elif stated.get(fields["account"]) or stated.get(fields["name"]):
+            row["prints"].append({**row, fields["account"]: None, f"raw_{far}_account": stated.get(fields["account"]) or "",
+                                  fields["name"]: stated.get(fields["name"]) or "", fields["bank"]: ""})
+    return unread
 
 
 def _names(row, other, links):
     """Whether all the row writes of its other end is the other book's."""
     account, written, name = _other(row)
-    side = "payee" if row["self_account"] == row["payer_account"] else "payer"
-    if _two_banks(row[side + "_bank"], other[side + "_bank"]):
+    side = row["far"]
+    if account is None and written in (other["self_account"], other["raw_self_account"]):
+        account = other["self_account"]  # A merged row keeps the number as it writes it.
+    if any(_two_banks(row[side + "_bank"], one[side + "_bank"]) for one in other["prints"]):
         return False
     known = {mirror_cards._unmarked(one) for one in {*links.holders(other["self_account"]), other["self_name"], other[side + "_name"]}
              if counterparty.given(one, name=True)}

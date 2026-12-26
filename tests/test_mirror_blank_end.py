@@ -2,10 +2,14 @@
 
 A pays B 43 at 10:00:00 under one number that nothing else bears; at least one of the two rows writes no other account.
 """
+from datetime import timedelta
+from decimal import Decimal
+
 import pytest
 
 from app import db, mirror_blank_end, mirror_pairs
 from test_cross_source_support import register
+from test_ledger_identity import ACCOUNT, CARD, _busy
 from test_mirror_mutual import A, B, NAMES, OTHER, _rules
 from test_mirror_pending_groups import decide
 from test_mirror_recheck_fixes import track_all
@@ -62,6 +66,11 @@ def test_one_number_and_second_fold_the_pair(client, make_case, ours, theirs):
       _row(A, B, -1, "2041-03-17 09:00:00", "8.00", number="SYN-M100")], [_blank(GOT), SPENT], True),
     ([BEFORE, _blank(PAID), *(_blank(_row(A, OTHER, -1, f"2041-03-1{day} 09:00:00", "7.00", number="SYN-M100"), _3="6222****0002") for day in (6, 7))],
      [_blank(GOT), SPENT], True),
+    # A row that names its own account moved money inside it: one batch number on two such rows, or on one and a blank one.
+    ([BEFORE, _blank(PAID, _3=A), AFTER], [_blank(GOT, _3=B), SPENT], True),
+    ([BEFORE, _blank(PAID, NAMES[A], _3=A), AFTER], [_blank(GOT, NAMES[B], _3=B), SPENT], True),
+    ([BEFORE, _blank(PAID, _3=A), AFTER], [_blank(GOT), SPENT], True),
+    ([BEFORE, _blank(PAID), AFTER], [_blank(GOT, _3=B), SPENT], True),
     # A number of the other end that cannot be read whole.
     ([BEFORE, _blank(PAID, _3="6222****0002"), AFTER], [_blank(GOT), SPENT], None),
     # A short code, a word, zeros.
@@ -172,3 +181,95 @@ def test_a_pair_put_back_as_disputed_reads_blank_again(client, make_case):
     assert [end["number"] for end in ends] == ["SYN-N0004"]
     assert db.q_raw("""select count(*) n from effective_flows where case_id=? and trade_no in (?,'SYN-N0003')
         and (coalesce(payer_account,'')='' or coalesce(payee_account,'')='')""", [cid, NUMBER])[0]["n"] == 2
+
+
+@pytest.mark.parametrize("written", [OTHER, "6222****0002", ""])
+def test_a_number_the_import_did_not_trust_is_no_blank(client, make_case, written):
+    """A note on the other end makes the import leave out its number: the original still writes somebody there."""
+    cid = make_case("Synthetic note on the other end")
+    rows = [[*row, "对手账号待核" if written and row[0] == PAID[0] else ""] for row in (BEFORE, _blank(PAID, _3=written), AFTER)]
+    register(client, cid, book("a.csv", rows, head=[*HEAD, "端点说明"]))
+    register(client, cid, book("b.csv", [_blank(GOT), SPENT], head=HEAD))
+    assert _rules(cid) == ([] if written else ["serial"])
+    assert (_groups(cid) == [_flows(cid)]) is bool(written)
+
+
+@pytest.mark.parametrize("ours,theirs,note,rules", [
+    ("", None, "", ["serial"]), ((B, NAMES[B]), None, "", ["serial"]),
+    ((OTHER, ""), None, "", []), ((OTHER, ""), None, "对手账号待核", []), (("", ANOTHER), None, "", []), (("6222****0002", ""), None, "", []),
+    (None, (OTHER, ""), "", []), (None, ("", ANOTHER), "", [])])
+def test_what_a_print_without_the_number_writes_counts_too(client, make_case, ours, theirs, note, rules):
+    """One book is in the case twice: one file has the number and a blank end, the other no number and what is given here."""
+    cid = make_case("Synthetic two prints")
+    bare = lambda row: [value for index, value in enumerate(row) if index != 9]
+    register(client, cid, book("a.csv", [BEFORE, _blank(PAID), AFTER], head=HEAD))
+    register(client, cid, book("b.csv", [_blank(GOT), SPENT], head=HEAD))
+    if ours is not None:
+        account, name = ours or ("", "")
+        rows = [[*bare(row), note if row[0] == PAID[0] else ""] for row in (BEFORE, _blank(PAID, name, _3=account), AFTER)]
+        register(client, cid, book("a2.csv", rows, head=[*bare(HEAD), "端点说明"]))
+    else:
+        register(client, cid, book("b2.csv", [bare(row) for row in (_blank(GOT, theirs[1], _3=theirs[0]), SPENT)], head=bare(HEAD)))
+    assert [rule for rule in _rules(cid) if rule == "serial"] == rules
+    assert bool(_groups(cid)) is not bool(rules)
+
+
+@pytest.mark.parametrize("payer,account,name,first,rules", [
+    (True, B, NAMES[B], False, ["serial"]), (True, "", "", False, ["serial"]),
+    (True, OTHER, "", False, []), (True, "", ANOTHER, False, []), (True, OTHER, "", True, []),
+    (False, OTHER, "", False, []), (False, A, NAMES[A], False, ["serial"])])
+def test_what_a_row_merged_into_the_record_writes_counts_too(client, make_case, payer, account, name, first, rules):
+    """The second file writes the number too: the import makes both rows one record, whichever file comes first."""
+    cid = make_case("Synthetic merged rows")
+    whole = lambda ours, theirs: ([BEFORE, ours, AFTER], [theirs, SPENT])
+    a, b = whole(_blank(PAID), _blank(GOT))
+    again = whole(_blank(PAID, name, _3=account), _blank(GOT, name, _3=account))[not payer]
+    files = [("a.csv", a), ("b.csv", b), ("again.csv", again)]
+    for file, rows in files[::-1] if first else files:
+        register(client, cid, book(file, rows, head=HEAD))
+    assert _rules(cid) == rules and bool(_groups(cid)) is not bool(rules)
+    assert db.q_raw("select 1 from same_side_folds where case_id=? and flow_id<>kept_id", [cid]) == []
+
+
+def test_a_reversal_written_in_the_other_file_counts_too(client, make_case):
+    cid = make_case("Synthetic reversal in one file")
+    bare = lambda row: [value for index, value in enumerate(row) if index != 9]
+    register(client, cid, book("a.csv", [BEFORE, _blank(PAID), AFTER], head=HEAD))
+    register(client, cid, book("b.csv", [_blank(GOT), SPENT], head=HEAD))
+    register(client, cid, book("a2.csv", [bare(row) for row in (BEFORE, _blank(PAID, _10="冲正"), AFTER)], head=bare(HEAD)))
+    assert "serial" not in _rules(cid)
+
+
+@pytest.mark.parametrize("ours,theirs", [(PAID, _blank(GOT)), (_blank(PAID), GOT)])
+def test_a_list_of_payers_and_payees_agrees_with_the_pair(client, make_case, ours, theirs):
+    cid = make_case("Synthetic list of transfers")
+    register(client, cid, book("a.csv", [BEFORE, ours, AFTER], head=HEAD))
+    register(client, cid, book("b.csv", [theirs, SPENT], head=HEAD))
+    register(client, cid, book("list.csv", [[PAID[0], A, NAMES[A], B, NAMES[B], "43.00", "CNY", ""]],
+                               head=["交易时间", "付款账号", "付款户名", "收款账号", "收款户名", "交易金额", "币种", "交易流水号"]))
+    assert "serial" in _rules(cid) and _groups(cid) == []
+
+
+def test_a_row_between_two_numbers_of_one_ledger_is_nobodys_other_end(client, make_case):
+    """The account's export numbers the row and leaves its other end blank; the card's export has no numbers and writes the account."""
+    cid = make_case("Synthetic joined ledger")
+    rows = _busy()
+    at, balance = rows[-1][0] + timedelta(hours=1), rows[-1][4]
+
+    def export(name, column, own, holder, moves, numbered=True):
+        head = f"交易时间,{column},本方户名,对方账号,对方户名,借贷标志,交易金额,余额" + ",交易流水号" * numbered
+        lines = [f"{when:%Y-%m-%d %H:%M:%S},{own},{holder},{peer},,{way},{amount:.2f},{left:.2f}" + f",{number}" * numbered
+                 for when, peer, way, amount, left, number in moves]
+        return name, "\n".join([head, *lines, ""]).encode()
+
+    moved = lambda peer: [*rows, (at, peer, "借", Decimal(12), balance - 12, "SYN-L-9001")]
+    far, peer = "6230000000000317", "6217000000000082"
+    register(client, cid, export("account.csv", "本方账号", ACCOUNT, "合成李四", moved("")))
+    register(client, cid, export("card.csv", "本方卡号", CARD, "合成李四", moved(ACCOUNT), numbered=False))
+    register(client, cid, export("far.csv", "本方账号", far, "合成王五", [
+        (at - timedelta(days=5), peer, "贷", Decimal(100), Decimal(100), "SYN-B-0001"),
+        (at, "", "贷", Decimal(12), Decimal(112), "SYN-L-9001"),
+        (at + timedelta(days=5), peer, "借", Decimal(3), Decimal(109), "SYN-B-0002")]))
+    assert "serial" not in _rules(cid) and len(_groups(cid)) == 1
+    # The receipt still counts by itself.
+    assert len(db.q_raw("select id from effective_flows where case_id=? and self_account=? and amount=12", [cid, far])) == 1
