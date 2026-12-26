@@ -82,8 +82,9 @@ def _without(book, column):
     return name, "\n".join(",".join(line[:at] + line[at + 1:]) for line in lines).encode()
 
 
-# What fills a column of transaction numbers and is none: counters, a batch, the date of the row.
-FORMS = ("N{:07d}", "{:010d}", "{1}", "BATCH2026", "{2:%Y%m%d}", "{2:%Y%m%d}{0:03d}")
+# What fills a column of transaction numbers and is none: counters, one with a gap, a batch, the date of the row.
+FORMS = ("N{:07d}", "{:010d}", "{1}", "BATCH2026", "{2:%Y%m%d}", "{2:%Y%m%d}{0:03d}",
+         "{2.year}/{2.month}/{2.day}", "{3}", "{3} beside a word")
 
 
 @pytest.mark.parametrize("legs,serials", [
@@ -99,7 +100,8 @@ def test_accounts_one_batch_pays_and_debits_stay_two(client, make_case, legs, se
     books = []
     for own in (ACCOUNT, THIRD):
         rows = [(leg.clock[1], leg.counter, "贷" if leg.direction > 0 else "借", leg.amount, leg.balance,
-                 leg.serial if serials == "batch" else serials.format(number + 1, 10000001 + number, leg.clock[1]) if "{" in serials or serials in FORMS else f"SYN-{own[-3:]}-{number:04d}")
+                 leg.serial if serials == "batch" else "工资" if number == 7 and "word" in serials
+                 else serials.split(" ")[0].format(number + 1, 10000001 + number, leg.clock[1], 10000001 + number + (number > 40)) if "{" in serials or serials in FORMS else f"SYN-{own[-3:]}-{number:04d}")
                 for number, leg in enumerate(legs)]
         books.append((own, rows))
     register(client, cid, _sheet("batches.csv", books, serial=serials != "none",

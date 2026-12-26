@@ -29,7 +29,7 @@ from contextlib import contextmanager, nullcontext, suppress
 from datetime import datetime, time
 from decimal import Decimal
 from functools import partial
-from itertools import combinations, islice, product
+from itertools import combinations, islice, pairwise, product
 import json
 from operator import ge
 import os
@@ -151,6 +151,8 @@ LISTED_ROWS, LISTED_BALANCES = 11, 3
 STILL_SERIALS, ISSUED_DIGITS, STILL_ROWS = 10, 8, 100
 # A running number of the day has fewer digits than this behind the date.
 DAY_NUMBER = 4
+# Numbers that mostly follow each other this closely count the rows of the list.
+COUNTED_STEP = 10
 # One number that is the other with a few digits more, as an account and its sequence.
 NUMBER_STEM, NUMBER_TAIL = 12, 4
 # Of rows that two keys state alike but for the number, or but for a balance one leaves out, how many amounts
@@ -367,33 +369,43 @@ def _serial(leg):
 
 
 def issued_numbers(rows):
-    """The serials of one own number that are transaction numbers the bank issued, of all its ``(time, serial)``: what
-    proves a posting. Not a word, zeros or a counter of the rows, whatever letters and zeros stand before it; not one
-    that stands at three times or more (a batch, a branch: two may be a posting and its reversal); not the date or
-    the time of its own row, a running number of the day behind it or not; and none where the numbers of the whole
-    list run on one by one (2026-12-26)."""
-    times = {}
-    for at, serial in rows:
+    """The serials of one own number that are transaction numbers the bank issued, of all its ``(time, side, serial)``:
+    what proves a posting (2026-12-26). None is:
+
+    - a word, or fewer than ``ISSUED_DIGITS`` digits behind the letters and zeros it begins with;
+    - one that stands at several times (a batch, a branch), but for a posting and its reversal, one on either side;
+    - the date or the time of its own row, however written, with a running number of the day behind it or not;
+    - a counter: of the numbers of one form, those that follow each other are mostly ``COUNTED_STEP`` apart or less,
+      whatever else the list holds and with gaps. A fee may bear the next number of its payment in the same second."""
+    stands = {}
+    for at, side, serial in rows:
         if serial:
-            times.setdefault(serial, set()).add(at)
+            stands.setdefault(serial, set()).add((at, side))
+    forms = {}
+    for serial, places in stands.items():
+        if (len(re.sub(r"\D", "", re.sub(r"^\D*0*", "", serial))) < ISSUED_DIGITS
+                or len({at for at, _ in places}) > 1 and (len(places) > 2 or len({side for _, side in places}) < 2)
+                or any(_tells_time(serial, at) for at, _ in places)):
+            continue
+        lead, number = re.fullmatch(r"(.*?)([0-9]*)\D*", serial, re.S).groups()
+        forms.setdefault((lead, len(number)), []).append((int(number or 0), min(at for at, _ in places), serial))
     found = set()
-    for serial, stands in times.items():
-        digits = re.sub(r"\D", "", serial)
-        if len(re.sub(r"^\D*0*", "", serial)) < ISSUED_DIGITS or len(stands) > 2:
-            continue
-        stamps = [at.strftime("%Y%m%d%H%M%S") for at in stands]
-        if any(stamp.startswith(digits) or digits.startswith(stamp[:8]) and (
-                len(digits[8:].lstrip("0")) < DAY_NUMBER or digits.startswith(stamp) and len(digits[14:].lstrip("0")) < DAY_NUMBER)
-               for stamp in stamps):
-            continue
-        found.add(serial)
-    # A counter numbers every row of the list: among other numbers a few that follow each other are no counter.
-    forms = [re.fullmatch(r"(.*?)([0-9]+)", serial) for serial in found] if len(found) == len(times) > 2 else []
-    if forms and all(forms) and len({(form[1], len(form[2])) for form in forms}) == 1:
-        values = [int(form[2]) for form in forms]
-        if max(values) - min(values) == len(values) - 1:
-            return set()
+    for numbers in forms.values():
+        numbers.sort()
+        steps = sorted(after[0] - before[0] for before, after in pairwise(numbers) if before[1] != after[1])
+        if len(steps) < 2 or steps[len(steps) // 2] > COUNTED_STEP:
+            found.update(serial for _, _, serial in numbers)
     return found
+
+
+def _tells_time(serial, at):
+    """Whether a serial is the date or the time ``at`` of its row, or that date and a running number of the day."""
+    groups, digits = [int(group) for group in re.findall(r"[0-9]+", serial)], re.sub(r"\D", "", serial)
+    day, clock, stamp = [at.year, at.month, at.day], [at.hour, at.minute, at.second], at.strftime("%Y%m%d%H%M%S")
+    if groups in (clock, clock[:2]) or groups[:3] == day and (groups[3:] == clock[:len(groups) - 3] or max(groups[3:]) < 10 ** (DAY_NUMBER - 1)):
+        return True
+    behind = digits[14:] if digits.startswith(stamp) else digits[8:] if digits.startswith(stamp[:8]) else None
+    return stamp.startswith(digits) or behind is not None and len(behind.lstrip("0")) < DAY_NUMBER
 
 
 def _plain(serial):
@@ -796,7 +808,7 @@ def _listed(left, right, same_cells=None, party=lambda leg, side: {(leg.counter,
         same_party(ours, theirs) == "apart" for ours, theirs in product(party(one, 0), party(other, 1))))
     if not pairs or len(pairs) + len(unsure) < LISTED_SHARE * shorter:
         return None
-    issued = issued_numbers((leg.clock[1], _serial(leg)) for leg in left) & issued_numbers((leg.clock[1], _serial(leg)) for leg in right)
+    issued = set.intersection(*(issued_numbers((leg.clock[1], leg.direction, _serial(leg)) for leg in side) for side in (left, right)))
     numbered = [one for one, _ in pairs if _serial(one) in issued and one.amount]
     balances = len({one.balance for one, _ in pairs if one.amount and (proved or _serial(one) in issued)} - {None, 0})
     if not proved:

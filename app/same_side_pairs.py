@@ -880,9 +880,9 @@ def _two_numbers(case_id):
         having count(balance)>1 and min(balance)=max(balance)""", [case_id, owns])}
     # What is a transaction number shows in the whole list of its own number.
     listed_numbers = defaultdict(list)
-    for row in db.q_raw("""select distinct self_account own,trade_time stands,trim(trade_no) number from ledger_book_flows where case_id=?
+    for row in db.q_raw("""select distinct self_account own,trade_time stands,self_account=payer_account paid,trim(trade_no) number from ledger_book_flows where case_id=?
             and self_account in (select unnest(?::varchar[])) and coalesce(trim(trade_no),'')<>'' and trade_time is not null""", [case_id, owns]):
-        listed_numbers[row["own"]].append((row["stands"], row["number"]))
+        listed_numbers[row["own"]].append((row["stands"], row["paid"], row["number"]))
     issued = {own: account_identity.issued_numbers(entries) for own, entries in listed_numbers.items()}
     for lines in lines_of.values():
         for row in lines.values():

@@ -118,13 +118,20 @@ CASES = {
     "two books, five rows under a counter with a letter": (lambda: [_table(
         *(_own(tag) + _renumbered(_alike(5, COUNTERS[0], "王五"), "N{}") for tag in "ab"))], 70, 5, False),
     "two books, five rows under long numbers": (lambda: [_table(
-        *(_own(tag) + _renumbered(_alike(5, COUNTERS[0], "王五"), "2030010112{:04d}") for tag in "ab"))], 65, 0, False),
+        *(_own(tag) + _renumbered(_alike(5, COUNTERS[0], "王五"), "20300101{:03d}4217") for tag in "ab"))], 65, 0, False),
     **{f"two books, five rows under {name}": (lambda form=form: [_table(
         *(_own(tag) + _renumbered(_alike(5, COUNTERS[0], "王五"), form) for tag in "ab"))], 70, 5, False)
        for name, form in (("a padded counter", "N0000{:04d}"), ("a counter with a word", "RECORD-{}"), ("a batch", "BATCH2026"),
-                          ("a branch", "10290001"))},
-    "two books, five rows under their date": (lambda: [_table(
-        *(_own(tag) + [(*row[:5], f"{row[0]:%Y%m%d}", row[6]) for row in _alike(5, COUNTERS[0], "王五")] for tag in "ab"))], 70, 5, False),
+                          ("a branch", "10290001"), ("a counter before a word", "{}-RECORD"))},
+    **{f"two books, five rows under their {name}": (lambda form=form: [_table(
+        *(_own(tag) + [(*row[:5], form.format(row[0]), row[6]) for row in _alike(5, COUNTERS[0], "王五")] for tag in "ab"))], 70, 5, False)
+       for name, form in (("date", "{:%Y%m%d}"), ("date and time", "{0.year}/{0.month}/{0.day} {0:%H:%M:%S}"), ("time", "{:%H:%M:%S}"))},
+    "two books, two rows of one branch": (lambda: [_table(
+        *(_own(tag) + _renumbered(_alike(2, COUNTERS[0], "王五"), "10290001") for tag in "ab"))], 64, 2, False),
+    "two books, a counter, and a second file": (lambda: [
+        _table(*(_renumbered(_own(tag) + _alike(5, COUNTERS[0], "王五"), "100{:05d}") for tag in "ab")),
+        _file("later", *((own, H, [(row[0] + timedelta(days=90), *row[1:5], f"SYN-{own[-2:]}-{20301001 + 7919 * n}", row[6])
+                                   for n, row in enumerate(_own(tag, 5))]) for own, tag in ((ACCOUNT, "a"), (THIRD, "b"))))], 80, 5, False),
     "a later file names another holder": (lambda: [_table(_book(), _book()), _file("later", (THIRD, "李四", _own("b", 20, 90)))], 140, 60, False),
     "minutes alone": (lambda: [_minutes(_table(_book(), _book()))], 60, 0, True),
     "minutes alone, and a transfer after the days both cover": (lambda: [_minutes(_table([*_book(), _paid()], _book()))], 61, 0, False),
