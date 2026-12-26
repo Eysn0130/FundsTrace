@@ -369,10 +369,10 @@ def test_a_receipt_printed_without_its_balance_explains_the_payment(newest_first
 
 
 def test_what_the_user_said_of_a_row_stands():
-    book = _refunds(LEAST + 4)
+    book = _refunds(2 * LEAST)
     wrong = [at + 2 for at, bad in enumerate(book.wrong) if bad]
-    said = {("table.csv", wrong[0]): "out", ("table.csv", wrong[5]): "in"}
+    said = {("table.csv", wrong[2]): "out", ("table.csv", wrong[5]): "in"}
     with table_import.region_readings(row_directions=said):
         read = book.read()
-    assert [read[row - 2][0] for row in wrong] == [False, *[True] * (len(wrong) - 1)]
+    assert [read[row - 2][0] for row in wrong] == [at != 2 for at in range(len(wrong))]
     assert not any(read[row - 2][1] for row in wrong)
