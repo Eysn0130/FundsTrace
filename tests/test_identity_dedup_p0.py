@@ -235,8 +235,8 @@ def test_an_own_ledger_and_its_counterparties_ledgers_fold_once_on_one_node(clie
     _import(client, case_id, "other.csv", book([
         ["SYN-O-C", "SYN other", "009922", "SYN own", "建设银行", "借", "30.00", "70.00", "2026-04-10 10:00:00", "SYN-O-2", "CNY"]]))
     _import(client, case_id, "own.csv", book([
-        ["009922", "SYN own", "SYN-O-A", "SYN payer", "", "贷", "100.00", "600.00", "2026-04-10 09:00:00", "SYN-O-3", "CNY"],
-        ["009922", "SYN own", "SYN-O-C", "SYN other", "", "贷", "30.00", "630.00", "2026-04-10 10:00:00", "SYN-O-4", "CNY"]]))
+        ["009922", "SYN own", "SYN-O-A", "SYN payer", "", "贷", "100.00", "600.00", "2026-04-10 09:00:00", "SYN-O-1", "CNY"],
+        ["009922", "SYN own", "SYN-O-C", "SYN other", "", "贷", "30.00", "630.00", "2026-04-10 10:00:00", "SYN-O-2", "CNY"]]))
     items = _flows(client, case_id)
     assert len(items) == 4 and {item["payee_account"] for item in items} == {"009922"}
     ids = [item["id"] for item in items]
@@ -944,10 +944,9 @@ def test_rows_of_one_table_numbered_apart_under_different_balances_are_two(clien
 
 
 @pytest.mark.parametrize("first_number,second_number,kind,payments", [
-    # Ruling 2026-12-04 (Codex recheck of 99d0198, item 1): an Excel cell cannot
-    # state a leading zero, so 000123 beside 123 is possibly one number: two
-    # payments, left to the user (formerly one payment).
-    ("000123", 123, "xlsx", 2),
+    # An Excel cell cannot state a leading zero, so 000123 beside 123 is no difference. The transaction number and
+    # the balance are the same: one payment (posting-identity-v15, row 2; two under the ruling of 2026-12-04).
+    ("000123", 123, "xlsx", 1),
     ("PAY0001", "pay0001", "csv", 1), ("PAY0001", "PAY-0001", "csv", 1), ("PAY0001", "NO.PAY0001", "csv", 1),
     ("NO.PAY0001", "PAY0001", "csv", 1),
 ])
@@ -1002,7 +1001,7 @@ def test_a_number_that_begins_with_no_keeps_its_letters(client, make_case):
     case_id = make_case("Synthetic paid back in between")
     first = _import(client, case_id, "ledger.csv", _table([PAID_HEAD,
         _paid(MOMENT, "SYN-P-B", "借", "900.00", "BANK20261201001234", "NOVA1"),
-        _paid(MOMENT, "SYN-P-C", "贷", "1000.00", "BANK20261201001235", "SYN-BACK"),
+        _paid(MOMENT, "SYN-P-C", "贷", "1000.00", "BANK20261201001235", "SYN-BACK1"),
         _paid(MOMENT, "SYN-P-B", "借", "900.00", "BANK20261201001234", "VA1")], "csv"))
     assert (first["ok"], first["rows_dup"]) == (3, 0)
 

@@ -88,9 +88,9 @@ def test_public_standalone_v69_history_is_bounded_and_keeps_exact_raw_supports(
     headers = ['date', 'payer_account', 'payee_account', 'amount', '交易流水号', 'currency', '摘要']
     payer = '000SYN-STANDALONE-HISTORY-A'
     exact = ['2026-01-01 10:00:00', payer, '000SYN-STANDALONE-HISTORY-B', '1.01', '', 'CNY', 'Synthetic exact']
-    changed = ['2026-01-02 10:00:00', payer, '000SYN-STANDALONE-HISTORY-C', '2.03', 'SYN-CHANGED', 'USD', 'Synthetic new fact']
-    foreign = ['2026-01-03 10:00:00', payer, '000SYN-STANDALONE-HISTORY-D', '3.07', 'SYN-FOREIGN', 'EUR', 'Synthetic foreign case']
-    fresh = ['2026-01-04 10:00:00', payer, '000SYN-STANDALONE-HISTORY-E', '4.09', 'SYN-FRESH', 'CNY', 'Synthetic in-file repeat']
+    changed = ['2026-01-02 10:00:00', payer, '000SYN-STANDALONE-HISTORY-C', '2.03', 'SYN-CHANGED1', 'USD', 'Synthetic new fact']
+    foreign = ['2026-01-03 10:00:00', payer, '000SYN-STANDALONE-HISTORY-D', '3.07', 'SYN-FOREIGN1', 'EUR', 'Synthetic foreign case']
+    fresh = ['2026-01-04 10:00:00', payer, '000SYN-STANDALONE-HISTORY-E', '4.09', 'SYN-FRESH1', 'CNY', 'Synthetic in-file repeat']
 
     def upload(case_id, records, filename):
         view = preview(client, case_id, encoded_table(headers, records, '.xlsx'), filename)

@@ -19,7 +19,7 @@ from test_same_side_pending import _state, _upload
 LISTED_HEAD = [*PAYMENT_HEAD, "支付唯一编号", "行号"]
 # One list: one number on two rows told apart by their row ordinal alone (two
 # payments of the list, a same-side pair left to the user).
-LISTED = _table([LISTED_HEAD, [*PAYMENT_ROW, "SYN-Z", "1"], [*PAYMENT_ROW, "SYN-Z", "2"]], "csv")
+LISTED = _table([LISTED_HEAD, [*PAYMENT_ROW, "SYN-Z1", "1"], [*PAYMENT_ROW, "SYN-Z1", "2"]], "csv")
 
 
 def _zip(members):

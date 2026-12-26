@@ -99,12 +99,23 @@ def _chain(text):
     return None
 
 
+def bare(name):
+    """The name without its ending. 1.借款合同 has none."""
+    return re.sub(rf"{_KIND}$", "", name, flags=re.I)
+
+
+def ending(name):
+    found = re.search(rf"{_KIND}$", name, re.I)
+    return found[0].casefold() if found else ""
+
+
 def _base(path):
-    return re.sub(rf"{_KIND}$", "", re.split(r"[\\/]+", path.rstrip("\\/ "))[-1], flags=re.I)
+    return bare(re.split(r"[\\/]+", path.rstrip("\\/ "))[-1])
 
 
 def split(text):
-    """(the question without paths and file names, what the files are called, every piece of the paths, its clauses without any)."""
+    """(the question without paths and file names, what the files are called, every piece of the paths, its clauses without any,
+    the question with 文件 for each of them)."""
     files, pieces, mark = [], set(), "\0"
     text = text.replace(mark, " ")
 
@@ -161,7 +172,7 @@ def split(text):
     text = re.sub(rf"(?:(?<![A-Za-z0-9_-])(?=[A-Za-z_-]*\d){_CODE}[ ]+)?(?:(?!{_KIND})[^\s\\/:：,;()（），。？！；、“”‘’「」《》\"'<>|*?\0]){{1,80}}(?:[ ]?[(（][A-Za-z0-9_-]{{1,40}}[)）])?{_KIND}", named, text, flags=re.I)
     text = _FOLDER.sub(lambda found: found[0].replace(found[1] or found[2], gone(found[1] or found[2])), text)
     apart = _apart(text, mark) if pieces else text
-    return text.replace(mark, " "), list(dict.fromkeys(filter(None, files))), pieces, apart.replace(mark, " ")
+    return text.replace(mark, " "), list(dict.fromkeys(filter(None, files))), pieces, apart.replace(mark, " "), text.replace(mark, "文件")
 
 
 _LINKS = "[和与跟及按]|对照|核对|对比|比较|符合|依照|根据|[再另并](?:去)?(?:查|找|看|核实)"

@@ -5397,7 +5397,7 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
     }
     for(const item of oldEdges){try{
       if(externalOnly){const bounds=graphItemBounds(item,inverse);if(bounds)obstacle(bounds);}
-      else {const points=edgePts(item)?.pts;if(points)obstacles.push({points});}
+      else {const points=edgePts(item)?.pts,{source,target}=item.getModel();if(points)obstacles.push({points,source,target});}
     }catch(_){/* Incomplete host adapter. */}}
     const fresh=new Set(additions.map(n=>n.id)), contacts=[], neighbours=new Set();
     if (externalOnly) for (const edge of g.edges) {
@@ -5421,7 +5421,7 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
           minY:d.y+d.offsetY-d.height/2,maxY:d.y+d.offsetY+d.height/2});
       }
     }
-    const placed=FundsGraphLayout.placeIncremental({width:W,height:H,anchorId:view.selectedAccount||view.root,
+    const placed=FundsGraphLayout.placeIncremental({width:W,height:H,direction:state.layoutDirection,straight:state.edgeType!=='quadratic',anchorId:view.selectedAccount||view.root,
       externalOnly,obstacles,
       nodes:placementNodes,
       edges:externalOnly ? contacts : g.edges.map(e=>{
@@ -5983,6 +5983,30 @@ async function locateGraphAdditions() {
     .filter(id => !state.graphView.index || state.graphView.index.nodeIds.has(id)).map(id => graph?.findById(id)).filter(Boolean);
   if (!items.length) return false;
   const result = await focusGraphItems(items, { readingEnvelope: true, preferredZoom: Math.max(.85, graph.getZoom?.() || 1) });
+  return result.ok;
+}
+
+// After a trace every account it added to the picture is in view. `before` holds
+// the accounts drawn until then. A view that already shows the new ones stays as
+// it is; otherwise the whole graph is framed while it is readable.
+async function revealGraphAdditions(before) {
+  const graph = state.graph, container = $('#graphContainer');
+  const items = graph?.getNodes().filter(item => !before.has(item.getModel().id)) || [];
+  if (!items.length || !container) return false;
+  const width = container.clientWidth, height = container.clientHeight, chrome = graphFocusObstacles();
+  // Where they end up, read from the model: their shapes may still be on the way.
+  const matrix = graph.get('group')?.getMatrix?.() || [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  const boxes = items.map(item => {
+    const n = graphLayoutNode(item.getModel(), true);
+    return { minX: (n.x - n.width / 2) * matrix[0] + matrix[6], maxX: (n.x + n.width / 2) * matrix[0] + matrix[6],
+      minY: (n.y + n.offsetY - n.height / 2) * matrix[4] + matrix[7], maxY: (n.y + n.offsetY + n.height / 2) * matrix[4] + matrix[7] };
+  });
+  if (boxes.every(box => box.minX >= 0 && box.minY >= 0 && box.maxX <= width && box.maxY <= height
+    && !chrome.some(({ bounds }) => box.minX < bounds.maxX && box.maxX > bounds.minX && box.minY < bounds.maxY && box.maxY > bounds.minY))) return false;
+  window.FundsGraphMotion?.finish(graph);
+  const zoom = graph.getZoom?.() || 1;
+  const result = await focusGraphItems(items, { surround: graph.getNodes(), surroundZoom: Math.min(.5, zoom),
+    maxZoom: Math.max(.85, zoom), preferredZoom: zoom, readingEnvelope: true, allowHistoryBusy: true });
   return result.ok;
 }
 

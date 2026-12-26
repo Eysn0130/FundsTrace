@@ -24,7 +24,7 @@ async function serve(t, handler) {
 
 // Exercise the same Main and plugin callbacks without an installed runtime.
 // The real ToolStep, MCP definition, skill, relay and DuckDB run in test_canvas_query.py.
-async function setup(t) {
+async function setup(t, {isAgentLoopRequest, reply} = {}) {
   const {createGateway} = await import('../harness/workbench/gateway.mjs');
   const {mountQueries} = await import('../harness/workbench/canvas-plugin.mjs');
   const grants = new Map(), calls = [], registrations = [], forwarded = [];
@@ -53,7 +53,7 @@ async function setup(t) {
     }
     calls.push({...grants.get(body.grant), question:body.params?.question});
     if (hold) { hold.started.resolve(); await hold.done.promise; }
-    res.end(JSON.stringify({content:[{type:'text',text:'synthetic result'}]}));
+    res.end(JSON.stringify(reply?.(body.params) ?? {content:[{type:'text',text:'synthetic result'}]}));
   });
   const messages = new Map();
   const hostPort = await serve(t, async (req,res,body) => {
@@ -88,7 +88,7 @@ async function setup(t) {
         owned.set(definition.rawName, definition);
         return () => owned.delete(definition.rawName);
       }}}}),
-      createMcpToolDefinition:(_ctx, def) => def,
+      createMcpToolDefinition:(_ctx, def) => def, isAgentLoopRequest,
     });
     const denied = [];
     ctx.mute = () => channel.removeAllListeners('message');
@@ -432,4 +432,50 @@ test('a prompt the case Host cannot be told about does not go', {timeout:20000},
   const body = {type:'client-request',rpcId:randomUUID(),method:'session/prompt',payload:{args:{request:{sessionId:'s1',requestId:randomUUID(),content:[{type:'text',text:'synthetic question'}]}}}};
   assert.equal((await post(path+'api/session/prompt',body)).status,502);
   assert.equal(forwarded.length,0);
+});
+
+test('looking around for a document of the library is no other work, and a file that was read is', async t => {
+  const {libraryFirst} = await import('../harness/workbench/office-case.mjs');
+  let library = true;
+  const answers = [];
+  const {open,hosts} = await setup(t, {isAgentLoopRequest:() => true, reply:params => {
+    if (params?.name !== 'case_db_answer') return;
+    if (params.arguments.first) return {content:[{type:'text',text:''}], library};
+    answers.push(params.arguments.other);
+    return {content:[{type:'text',text:'checked'}]};
+  }});
+  const win = await open(1,'s1'), host = hosts[0];
+  host.canvas.enable(address);
+  const one = session(host,'s1');
+  // One step of the model, through the handler that holds the answer back.
+  const step = async chunks => {
+    const request = {...local, sessionId:'s1', messages:one.agent.session.deriveMessages()}, seen = [];
+    const run = host.ctx.listeners('llm/stream').find(one => String(one).includes('case_db_answer'))(request, async function* () { yield* chunks; });
+    for await (const chunk of run) seen.push(chunk);
+    return seen;
+  };
+  const tool = name => [{type:'block-end', index:0, block:{type:'tool-call', name}}, {type:'finish', reason:{kind:'tool-calls'}}];
+  const words = [{type:'block-end', index:0, block:{type:'text', text:'文件夹里没有这个文件'}}, {type:'finish', reason:{kind:'stop'}}];
+  const ask = async (names, read) => {
+    const call = one.claim(await win.prompt());
+    for (const name of names) await step(tool(name));
+    one.route();
+    const held = libraryFirst.get(one.agent);
+    assert.equal(Boolean(held), library);
+    if (held) {
+      assert.equal(held.searched, false);
+      await one.call(call);
+      assert.equal(held.searched, true);
+      if (read) held.read = true;
+    }
+    assert.equal((await step(words)).find(c => c.type === 'text-delta').text, 'checked');
+    return answers.at(-1);
+  };
+  const looking = ['mcp__fundstrace__open_other_tools','glob','read'];
+  assert.equal(await ask(looking), false);
+  assert.equal(await ask(looking, true), true);
+  assert.equal(await ask([...looking,'write']), true);
+  library = false;  // Nothing of the question before it stays.
+  assert.equal(await ask(looking), true);
+  assert.equal(libraryFirst.has(one.agent), false);
 });

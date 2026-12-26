@@ -5,6 +5,7 @@ from decimal import Decimal
 from contextlib import nullcontext
 from functools import lru_cache, partial
 from itertools import chain, combinations
+import datetime as dt
 import hashlib
 import json
 import re
@@ -3356,10 +3357,11 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         """Whether a row states a transaction number, zeros alone being none, and the balance after it."""
         return bool((stated_trade_no(row) or "").strip("0")) and untelling.states_balance(row)
 
-    pages_of, slots_of = {}, {}
+    pages_of, slots_of, unread_in, read_so = {}, {}, {}, {}
 
     def page_of(pos):
-        """The rows of the own account and currency in the file of a row, by their time: ``(times in order, {time: [row]})``."""
+        """The rows of the own account and currency in the file of a row, by their time: ``(times in order, {time: [row]},
+        their positions in order)``."""
         row = by_position[pos]
         if not pages_of:
             for entry in by_position.values():
@@ -3367,20 +3369,76 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                     pages_of.setdefault((file_of(plan["records"][entry["_source_row"] - 1]["member_path"]), entry["self_account"],
                                          entry.get("currency") or ""), defaultdict(list))[same_ledger_repeat.moment(entry)].append(entry)
             for key, moments in pages_of.items():
-                pages_of[key] = sorted(moments), moments
+                pages_of[key] = sorted(moments), moments, sorted(entry["_source_row"] for entries in moments.values() for entry in entries)
         return pages_of[file_of(plan["records"][pos - 1]["member_path"]), row["self_account"], row.get("currency") or ""]
 
     def moves(row):
         amount = Decimal(str(row["amount"] or 0))
         return amount if _own_side(row) else -amount
 
+    def unread(pos):
+        """The rows of the file of a row that the import could not book, and that may be of its account and currency:
+        ``[(position, written time or None)]``."""
+        if not unread_in:
+            unread_in[None] = ()
+            for record in plan["records"]:
+                if record["disposition"] in ("unresolved", "review") and record["source_row"] is not None:
+                    details = record["details"]
+                    own = (json.loads(details.get("identity_cells") or "{}").get("self") or {}).get("account") or {}
+                    own = own.get("value") or (json.loads(details.get("source_ledger_evidence") or "{}").get("row") or {}).get("self_account") or ""
+                    clocks = [value.get("wall_clock") if value.get("utc") is None else None for value in
+                              json.loads(details.get("source_time_evidence") or "{}").get("values") or () if value.get("role") == "transaction"]
+                    try:
+                        clock = dt.datetime.fromisoformat(clocks[0]) if len(clocks) == 1 and clocks[0] else None
+                    except ValueError:
+                        clock = None
+                    unread_in.setdefault(file_of(record["member_path"]), []).append((re.sub(r"\s", "", own), record["record_no"], clock))
+        own = re.sub(r"\s", "", by_position[pos]["self_account"])
+        return [(at, clock) for account, at, clock in unread_in.get(file_of(plan["records"][pos - 1]["member_path"]), ()) if account in ("", own)]
+
+    def stands_between(rows, places, here, when, since):
+        """Whether one of ``unread`` rows may stand between the time ``since`` and ``when``: by its written time, and by its
+        place in the file where it writes none."""
+        until = when[0][1]
+        if until.time() == dt.time.min:
+            until += dt.timedelta(days=1)    # The day alone: any time of it.
+        elif not until.second and not until.microsecond:
+            until += dt.timedelta(minutes=1)
+
+        def may_stand(at, clock):
+            if clock is None or when[0][0] != "wall":
+                return first <= at <= last
+            if clock.time() == dt.time.min:
+                return since.date() <= clock.date() <= when[0][1].date()
+            return since.replace(second=0, microsecond=0) <= clock <= until
+        if not rows:
+            return False
+        # Up to the next booked rows of the account on either side.
+        before, after = bisect_left(places, min(here)), bisect_right(places, max(here))
+        first, last = places[before - 1] if before else 0, places[after] if after < len(places) else len(plan["records"])
+        return any(may_stand(*row) for row in rows)
+
     def by_the_balances(pos):
-        """How often the balances around it say that the rows which write the second, amount, side and balance of this one
-        were paid: "once", "each" (each row a payment), or None. A bank may print the closing balance of a second beside
-        each of its rows, so all of them are read together. "once" needs the balance right before in the same file: no
-        other file, nor a movement without a balance, may then have come in between. As much moved the other way within
+        return balances_around(pos)[0]
+
+    def balances_around(pos):
+        """``read_balances`` of a row, once for all that write its second, amount, side and balance."""
+        row = by_position[pos]
+        if not row.get("self_account") or not row.get("trade_time") or _own_side(row) is None or row.get("balance") is None:
+            return None, False
+        key = file_of(plan["records"][pos - 1]["member_path"]), *slot_of(row)
+        if key not in read_so:
+            read_so[key] = read_balances(pos)
+        return read_so[key]
+
+    def read_balances(pos):
+        """``(how often, whether a row the import could not book may stand among them)``: how often the balances around it
+        say that the rows which write the second, amount, side and balance of this one were paid: "once", "each" (each
+        row a payment), or None. A bank may print the closing balance of a second beside each of its rows, so all of
+        them are read together. "once" needs the balance right before in the same file, and no movement without a
+        balance, nor a row the import could not book, that may have come in between. As much moved the other way within
         the second, or at a time of the day that is not written, leaves both possible."""
-        row, (times, moments) = by_position[pos], page_of(pos)
+        row, (times, moments, places) = by_position[pos], page_of(pos)
         when, left, change = same_ledger_repeat.moment(row), same_ledger_repeat.decimal(row.get("balance")), moves(row)
         here = [(moves(entry), same_ledger_repeat.decimal(entry.get("balance")), entry.get("payer_account") or "", entry.get("payee_account") or "")
                 for entry in moments[when]]
@@ -3388,24 +3446,35 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         single = [entry[0] for entry in here if entry[1] is None] + [entry[0] for entry in {entry for entry in here if entry[1] is not None}
                                                                      if entry[:2] != (change, left)]
         (basis, clock), _ = when
-        day, minute = clock.replace(hour=0, minute=0, second=0, microsecond=0), clock.replace(second=0, microsecond=0)
-        unwritten = [entry for at in {((basis, day), True), ((basis, day), False), ((basis, minute), False)} - {when} for entry in moments.get(at, ())
-                     if at[0][1] == day or import_reprints.second(entry, plan["records"][entry["_source_row"] - 1]["details"]) is None]
+
+        def without_clock(basis, clock):
+            """The rows that write the day or the minute of a time alone."""
+            day, minute = clock.replace(hour=0, minute=0, second=0, microsecond=0), clock.replace(second=0, microsecond=0)
+            return [entry for at in {((basis, day), True), ((basis, day), False), ((basis, minute), False)} - {when} for entry in moments.get(at, ())
+                    if at[0][1] == day or import_reprints.second(entry, plan["records"][entry["_source_row"] - 1]["details"]) is None]
+        unwritten, day = without_clock(basis, clock), clock.replace(hour=0, minute=0, second=0, microsecond=0)
         returned = sum(abs(moved) for moved in (*single, *map(moves, unwritten)) if (moved > 0) != (change > 0))
-        before, place = set(), bisect_left(times, when)
+        place, since, passed = bisect_left(times, when), None, []
         while place:
             place -= 1
-            if any(same_ledger_repeat.decimal(entry.get("balance")) is None and moves(entry) for entry in moments[times[place]]):
-                return None
-            before |= {same_ledger_repeat.decimal(entry.get("balance")) for entry in moments[times[place]]} - {None}
-            if before and not times[place][1]:
-                break    # A row that writes the day alone stands anywhere in it: the time before it tells as well.
+            passed += moments[times[place]]
+            (basis, since), _ = times[place]
+            # A row that writes the day alone stands anywhere in it: beside a time of that day the time before tells as well.
+            if (not times[place][1] or since < day) and any(
+                    same_ledger_repeat.decimal(entry.get("balance")) is not None for entry in moments[times[place]]):
+                # Rows of that day or minute that write no clock may stand after it as well.
+                passed += without_clock(basis, since)
+                break
+        before = {same_ledger_repeat.decimal(entry.get("balance")) for entry in passed} - {None}
+        unbooked = since is not None and stands_between(unread(pos), places, [entry["_source_row"] for entry in (*passed, *moments[when])], when, since)
         beside = {entry[1] for entry in here if entry[:2] != (change, left) and entry[1] is not None}
         each = left - sum(entry[0] for entry in here) in before
         once = left - change in before | beside or left - change - sum(single) in before
         if each:
-            return None if once else "each"
-        return "once" if once and returned < abs(change) else None
+            return None if once else "each", unbooked
+        sure = not unbooked and returned < abs(change) and not any(
+            same_ledger_repeat.decimal(entry.get("balance")) is None and moves(entry) for entry in passed)
+        return "once" if once and sure else None, unbooked
 
     def readings_at(pos):
         """The numbers a row writes under any heading, whatever column the import reads as a number; None if unread."""
@@ -3421,6 +3490,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         under which they write two different numbers, and what every other row compared writes."""
         row = by_position[pos]
         if not slots_of:
+            slots_of[None] = []
             for at in collision_records:
                 entry = by_position[at]
                 if entry.get("self_account") and entry.get("trade_time") and (found := readings_at(at)):
@@ -3526,6 +3596,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             carded[kept] = named
     compared = {key: [row for row in group if row["_source_row"] not in prints] for key, group in compared.items()}
     relisted = import_reprints.relisted(plan, compared, by_position, actual, collision_records, roles, prints, moved, numbers_of)
+    # A row the import could not book may be what the ledger misses: only equal cells tell a repeat then.
+    relisted = {pos: kept for pos, kept in relisted.items() if not unread(pos) or not balances_around(pos)[1] or len({import_reprints.original_cells(
+        actual[collision_records[at].member, collision_records[at].number]) for at in (pos, kept)}) == 1}
     compared = {key: [row for row in group if row["_source_row"] not in relisted] for key, group in compared.items()}
     booked, others = import_reprints.across(
         case, plan, compared, by_position, similar, shared, numbers_of,
@@ -3703,6 +3776,10 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             member, number = record.member, record.number
             comparison.append((item,member,number,actual.get((member,number))))
         membership, established = _card_sets(comparison, roles, plan, collision_records)
+        for anchor in [anchor for anchor in established if by_the_balances(anchor) == "each"]:
+            # The balances around them count each of the two: they are read, and asked, as rows of two cards.
+            for item, _, _, _ in established.pop(anchor):
+                membership.pop(item["_source_row"], None)
         if len(present) > 1:
             partly_written(present)
         # A misaligned line joined back on import (F23) carries a text rebuilt
