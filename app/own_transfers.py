@@ -22,7 +22,7 @@ case's journals take about a minute to read again.
 """
 from collections import defaultdict
 
-from . import counterparty
+from . import counterparty, counterparty_copies
 
 # What one row's journal states: the way the import read it (table_import.OWN_ACCOUNT_DIRECTION_FIELD), a typed
 # posting's direction, or the flag of a fixed bank format.
@@ -196,7 +196,7 @@ def _find(connection, case_id=None):
                     case when n.held is not null then list_distinct(list_transform(from_json(n.held,'[["VARCHAR"]]'),lambda x: trim(x[2])))
                         when n.side is not null then [trim(n.name)] else [{far}] end "names",
                     coalesce(len(list_filter(from_json(n.held,'[["VARCHAR"]]'),lambda x: x[1]<>''
-                        and regexp_replace(x[1],'[\\s-]','','g')<>f.self_account))>0,false) parties_open
+                        and {counterparty_copies.number_sql('x[1]')}<>{counterparty_copies.number_sql('f.self_account')}))>0,false) parties_open
                 from flows f join settled m on m.case_id=f.case_id and m.flow_id=f.id
                 left join same_side_folds j on j.case_id=m.case_id and j.flow_id=m.flow_id
                 left join counterparty_copies n on n.case_id=m.case_id and n.flow_id=m.flow_id
