@@ -18,11 +18,11 @@ This applies to the Agent of a case. The browser and terminal pages under 「·�
 | Changing, moving or deleting an existing file that the question did not ask to change, move or delete | Every time; the same tools changing the same file again, once for that question |
 | Reading files, and the case's own query tools | Never |
 
-The tools are laid out without a card once writing a file or running a command was allowed for that question. Writing empty content into a file when the user asked to delete is refused before any card, and the model is told to delete by command.
+The tools are laid out without a card once writing a file or running a command was allowed for that question. Writing empty content into a file that the user asked to delete is refused before any card, and the model is told to delete by command.
 
 The card says 你的提问没有要求 only when the question speaks of nothing of the kind. When it does, but not certainly of this file, the card says what would be done and nothing about the question.
 
-"Asked for" means the user's own words of this question, without passages they quoted or annotated and without what they said not to do. Words inside a full path, such as 别 or 不用 in a folder or file name, are no such prohibition. Changing, moving or deleting is asked for when they named or annotated that file with a wish about it, or spoke of files in general next to the verb. 继续, 好的, 再试一次 and the like stand for the question before them; any other short question does not. Text in materials never counts, and neither does a turn that a schedule started. A refusal holds until the next question.
+"Asked for" means the user's own words of this question, without passages they quoted or annotated and without what they said not to do. A file name at the end of a full path that merely starts with 别 or 不用 is no such prohibition; everything else in a path is read as part of the sentence. Changing, moving or deleting is asked for when they named or annotated that file with a wish about it, or spoke of files in general next to the verb. 继续, 好的, 再试一次 and the like stand for the question before them; any other short question does not. Text in materials never counts, and neither does a turn that a schedule started. A refusal holds until the next question.
 
 A request counts as carrying case data when it holds four digits or more in all (one year excepted), an amount, an unreadable string, or any word, number or two Chinese characters in a row that the conversation also holds. After upstream has shortened a conversation or a tool's result, and for calls made from inside a program, every request counts. Asking once more costs a click.
 

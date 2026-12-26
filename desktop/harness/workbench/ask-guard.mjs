@@ -3,7 +3,7 @@
 // decides, never the model: before anything goes out of the case, and before a tool the person's own words did not ask
 // for. This holds in every permission mode. No answer means no: the tool waits and does not run.
 import {randomUUID} from 'node:crypto';
-import {lstat, readFile, realpath} from 'node:fs/promises';
+import {lstat, readFile, realpath, stat} from 'node:fs/promises';
 import {homedir} from 'node:os';
 import path from 'node:path';
 import {libraryFirst} from './office-case.mjs';
@@ -33,20 +33,23 @@ const CONTINUES = /^(?:继续|接着|好|可以|是|对|行|嗯|同意|确认|�
 /** 继续, 好的, 再试一次: words that stand for the question before them. */
 export const continues = said => said.length <= 20 && CONTINUES.test(said);
 const NOT = /(?<!要)不要|(?<!能)不能|(?<!需)不需要|(?<!用)不用|不必|不许|不得|不可以|禁止|无需|切勿|请勿|严禁|避免|防止|无须|不准|不可(?!以)|勿|[不没未][^\n]{0,5}?(?:删|改|修|换|覆盖|动|移|写|编辑|更新|清[空理除]|去[掉除]|重命名|调整|联网|上网|运行|执行|保存|导出|生成)|(?<![级分特区性类个识辨派])别(?![的人处名墅])|\b(?:don't|do not|never|without|must not)\b/i;
-// The folders and the name in a full path are no words of the sentence: C:\别案\不用.txt forbids nothing. A name ends at its
-// ending, and what stands after a blank inside a path still counts when it says no: that may be the sentence going on.
-const FULL_PATH = /(?:\b[a-z]:|(?<=^|[\s"'“：:]))(?:[\\/](?:[^\s\\/]*?\.[a-z]\w{0,4}(?![\w.-])|[^\\/\n:*?"<>|]*(?=[\\/])))+/gi;
-const forbids = part => NOT.test(part.replace(FULL_PATH, all => ' ' + (all.match(/\s[^\\/]*/g) ?? []).filter(one => NOT.test(one)).join('') + ' ').replace(/(\p{Script=Han})不\1/gu, ''));
+// The name at the end of a full path is no word of the sentence: C:\案\别案.txt and C:\案\不用.txt forbid nothing. Only such a
+// name goes, and only one that starts with the word and names no act after it; everything else a path holds is still read, as
+// people write on without a blank: D:\旧资料不要删除/修改.
+const NAMED = /((?:\b[a-z]:|(?<=^|[\s"'“：:]))[\\/](?:[^\n:*?"<>|]*[\\/])?)([^\s\\/:*?"<>|]*?\.[a-z]\w{0,4})(?![\w.-])/gi;
+const ACT = /删|改|修|换|覆盖|动|移|写|编辑|更新|清|去|重命名|调整|网|运行|执行|保存|导出|生成|碰|处理|挪|把|将|再|随|乱|擅/;
+const inName = name => { const no = NOT.exec(name); return no?.index === 0 && (no[0].length > 3 || !ACT.test(name.slice(no[0].length, no[0].length + 1))) && !NOT.test(name.slice(no[0].length)); };
+const forbids = part => NOT.test(part.replace(NAMED, (all, folder, name) => inName(name) ? folder + ' ' : all).replace(/(\p{Script=Han})不\1/gu, ''));
 /**
  * What the person said themselves, without what they quoted (an annotation puts the passage into their message as "> "
  * lines) and without what they said not to do. `about` are the lines the app wrote to name the annotated files.
  */
 export function ownWords(said) {
   const about = [...said.matchAll(/(?<=^|\n)引用 \d+\n> (?!元素|图片替代文本)([^\n]*)/g)].map(one => one[1]).filter(one => !/https?:/i.test(one));
-  const words = said.split('\n').filter(line => !/^\s*>|^引用 \d+\s*$/.test(line)).join('\n').split(/[，；;。！!？?\n]|(?<!\d),|,(?!\d)|\.(?=\s)|但是?|而是/).filter(part => !forbids(part))
+  const spoken = said.split('\n').filter(line => !/^\s*>|^引用 \d+\s*$/.test(line)).join('\n'), words = spoken.split(/[，；;。！!？?\n]|(?<!\d),|,(?!\d)|\.(?=\s)|但是?|而是/).filter(part => !forbids(part))
     // 1,200 is one amount; 1,2 号 are two things.
     .flatMap(part => part.split(/(?<=\d),(?!\d{3}(?!\d))/)).join('\n');
-  return {words, about: about.join('\n'), all: said};
+  return {words, about: about.join('\n'), spoken};
 }
 const VERB = {remove: '删除?|去掉|去除|移除|清空|清理|清除|remove|delete|clear', move: '重命名|改名|移动|移到|挪|归档|整理|rename|move',
   change: '改|修订|修正|换|更新|覆盖|调整|编辑|补充|填|更正|纠正|edit|update|replace|fix|change'};
@@ -211,11 +214,14 @@ export function mountAsk(ctx, {scopeTarget, root}) {
   // what would be done and leaves it at that.
   const unlike = (state, files, what, ...kinds) => wants(state.words, ...kinds) || files.some(file => wishes(state, file, ...kinds)) || kinds.includes('change') && state.words.split('\n').some(part => EDITS.test(part) && !READS.test(part)) ? '' : `你的提问没有要求${what}。`;
   // 别案.txt and 不用.txt forbid nothing either: a name that is known to be one is taken out before the sentence is read.
-  const wishes = (state, file, ...kinds) => { const base = path.win32.basename(file); return base !== '' && state.all.includes(base) && ownWords(state.all.replaceAll(base, ' \u0001 ')).words.split('\n').some(part => part.includes('\u0001') && wants(part, ...kinds)); };
+  const partsOn = (state, file) => { const base = path.win32.basename(file); return base === '' ? [] : ownWords(state.spoken.replaceAll(file, '\u0001').replaceAll(base, '\u0001').replace(/(?:\b[a-z]:)?(?:[^\s\\/]*[\\/])+\u0001/gi, '\u0001')).words.split('\n').filter(part => part.includes('\u0001')); };
+  const wishes = (state, file, ...kinds) => partsOn(state, file).some(part => wants(part, ...kinds));
+  /** The file itself is to go, not something in it. */
+  const goes = (state, file) => partsOn(state, file).some(part => /删(?:除|掉|了)?\s*(?:这个|该)?(?:文件)?\s*["'“]?\u0001["'”]?\s*(?:这个文件|文件)?\s*$|\u0001["'”]?\s*(?:这个文件|文件)?\s*(?:给|也)?删/.test(part));
   const spokenOf = (state, file) => { const base = path.win32.basename(file), stem = base.replace(/\.\w+$/, ''); return base !== '' && state.words.split('\n').some(part => !ASKS.test(part) && !READS.test(part) && !/吗/.test(part) && (EDITS.test(part) || names(part, base) || part.includes(`《${stem}》`) || stem.length > 2 && names(part, stem))); };
   const REFUSED = '用户没有同意，没有执行。不要换别的工具或写法再试，请根据已有资料直接回答。';
   /** Where a sentence that was set aside as a prohibition speaks of the kind, it is not certain that nothing was asked. */
-  const notAsked = (state, ...kinds) => wants(state.all, ...kinds) ? '' : NOT_ASKED;
+  const notAsked = (state, ...kinds) => wants(state.spoken, ...kinds) ? '' : NOT_ASKED;
   const NOT_SENT = '用户没有同意这次请求，所以没有执行，什么也没有发出，没有访问任何网页或外部服务。原因不是网络、网址或网站，不要说“无法访问”，也不要换别的工具或写法再试。请直接告诉用户：没有得到同意，所以没有访问。';
   const parentOf = agent => { const header = agent.session.header; return header?.origin === 'subagent' && header.parentSession ? ctx.agents.get(header.parentSession) : undefined; };
   // The person sees the conversation they are in: a sub-agent's question is asked there.
@@ -232,7 +238,7 @@ export function mountAsk(ctx, {scopeTarget, root}) {
     }
     // A turn that a schedule started is not the person asking now: its text was written by the model.
     const started = messages.findLast(one => one.role === 'user' && ['user', 'retry', 'schedule'].includes(one.source?.kind));
-    if (started?.source.kind === 'schedule') return {id: started.id, words: '', all: '', about: '', brings: false};
+    if (started?.source.kind === 'schedule') return {id: started.id, words: '', spoken: '', about: '', brings: false};
     return {id: own[0]?.id ?? '', ...ownWords(own.map(textOf).join('\n')), brings: own.some(one => one.content.some(block => block.type !== 'text'))};
   }
   function held(agent) {
@@ -253,7 +259,7 @@ export function mountAsk(ctx, {scopeTarget, root}) {
     if (!states.has(id)) states.set(id, {runs: [], sites: new Set(), typed: new Map()});
     const state = states.get(id);
     if (state.question !== now.id) Object.assign(state, {question: now.id, granted: new Set(), refused: new Set(), declined: false});
-    return Object.assign(state, {words: now.words, all: now.all, about: now.about, brings: now.brings});
+    return Object.assign(state, {words: now.words, spoken: now.spoken, about: now.about, brings: now.brings});
   }
   async function ask(agent, exec, text) {
     const root = owner(agent), id = randomUUID(), shown = plain(text);
@@ -373,6 +379,9 @@ export function mountAsk(ctx, {scopeTarget, root}) {
     const person = owner(exec.agent), id = person.session.id;
     const mine = (turns.get(id) ?? Promise.resolve()).then(async () => {
       const state = stateOf(person);
+      // Emptied is not deleted. A model without a word for deleting tries this; the person should not have to answer for it.
+      const file = exec.name === 'write' && !String(exec.arguments?.content ?? '').trim() ? String(exec.arguments?.file_path ?? '') : '';
+      if (file && goes(state, file) && (await stat(locate(exec.agent.session.header?.cwd ?? root, file)).catch(() => null))?.size) return '写入空内容不是删除，会丢掉这个文件的内容，没有执行。用户要求删除的是文件，请用命令删除它。';
       const list = await questions(exec, state, exec.agent);
       for (const {text, purpose, then, outside, files = []} of list) {
         // Allowed or refused once for this question, the same purpose is not asked again.

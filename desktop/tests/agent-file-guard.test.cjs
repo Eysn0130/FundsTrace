@@ -241,15 +241,6 @@ test('the Agent may rework its own file, and a log that only grows needs no copy
   assert.match(await run('bash', {}, () => put('a.zip', zip([['a', 'a'], ['b', Buffer.alloc(125e6)]]))), /已改动/);
 });
 
-test('writing nothing into a file is no way to delete it', async t => {
-  const { begin, put, get, said } = await setup(t);
-  await put('a.txt', '合成'); await put('空.txt', '');
-  for (const text of ['删除文件 a.txt', '把 a.txt 删掉']) { said.text = text; assert.match((await begin('write', { file_path: 'a.txt', content: '' })).refused, /不是删除.*用命令删除/, text); }
-  assert.equal(String(await get('a.txt')), '合成');
-  // Emptying it, a file with nothing in it, and content are written as before.
-  for (const [text, args] of [['删除 a.txt 的内容', { file_path: 'a.txt', content: '' }], ['删除 a.txt', { file_path: '空.txt', content: '' }], ['删除 a.txt', { file_path: 'a.txt', content: 'x' }]]) { said.text = text; const call = await begin('write', args); assert.equal(call.refused, null, text); await call.end(); }
-});
-
 test('nothing runs when the copy cannot be made', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async t => {
   const { begin, put, file } = await setup(t);
   await put('a.md', 'a'); await fs.chmod(file('a.md'), 0);

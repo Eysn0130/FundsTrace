@@ -844,7 +844,10 @@ else {
           // An open that gave way to a newer request is no failure: it answers null and logs nothing.
           return agentGateway.open(event.sender.id, caseId).catch(error => {
             if (error?.message === 'Superseded') return null;
-            console.error('[agent-workbench] open failed:', error?.message); throw Error(error?.code === 'too_many_cases' ? '打开的案件过多，请先关闭一个案件窗口' : error?.code === 'data_unprotected' ? 'DATA_UNPROTECTED ' + (error.advice ?? '') : '隔离会话未能启动');
+            console.error('[agent-workbench] open failed:', error?.message);
+            // As an answer: Electron writes what a handler throws to the log, and this names a file of the case.
+            if (error?.code === 'data_unprotected') return { unprotected: error.advice ?? '' };
+            throw Error(error?.code === 'too_many_cases' ? '打开的案件过多，请先关闭一个案件窗口' : '隔离会话未能启动');
           });
         });
         ipcMain.on('fundstrace:agent-canvas', (event, selection) => {

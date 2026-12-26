@@ -46,7 +46,7 @@
   function harnessFor(caseId) {
     // The case is claimed now (a switch away revokes it); the open goes out only once the tree is ready, and not at
     // all if another case has been claimed meanwhile.
-    if (harnessCase !== caseId) { harnessCase = caseId; const claim = harnessPath = runtimeReady().then(() => { if (harnessPath !== claim) throw Error('Superseded'); return window.FundsAgentWorkbench.open(caseId).then(path => { if (!path) throw Error('Superseded'); return path; }, error => { const told = /DATA_UNPROTECTED (.*)$/s.exec(error?.message); throw told ? Object.assign(error, {reason: 'data_unprotected', advice: told[1]}) : error; }); }); claim.catch(() => { if (harnessPath === claim) { harnessCase = null; harnessPath = null; } }); }
+    if (harnessCase !== caseId) { harnessCase = caseId; const claim = harnessPath = runtimeReady().then(() => { if (harnessPath !== claim) throw Error('Superseded'); return window.FundsAgentWorkbench.open(caseId).then(path => { if (!path) throw Error('Superseded'); if (path.unprotected !== undefined) throw Object.assign(Error('RUNTIME_FAILED'), {reason: 'data_unprotected', advice: path.unprotected}); return path; }); }); claim.catch(() => { if (harnessPath === claim) { harnessCase = null; harnessPath = null; } }); }
     return harnessPath;
   }
   const settingsOrigin = document.currentScript.dataset.dshSettingsOrigin;
