@@ -44,7 +44,7 @@ test('only the person\'s own words ask for the web, a file or a command', async 
 
 test('leave to remove, move or change covers the files the person spoke of', async () => {
   const { continues, leaves, ownWords } = await guard(), may = (said, kind, ...files) => leaves(ownWords(said), kind, files);
-  for (const [said, kind, file] of [['删除 结果.txt', 'remove', '结果.txt'], ['把结果.txt删掉', 'remove', 'C:\\a\\结果.txt'], ['清理临时文件', 'remove', 'x.tmp'], ['修改一下报告', 'change', '报告.docx'], ['更新 a.xlsx 的合计', 'change', 'a.xlsx'], ['把结果.txt改名为 a.txt', 'move', '结果.txt'],
+  for (const [said, kind, file] of [['删除 结果.txt', 'remove', '结果.txt'], ['把结果.txt删掉', 'remove', 'C:\\a\\结果.txt'], ['清理临时文件', 'remove', 'x.tmp'], ['修改一下报告', 'change', '报告.docx'], ['把说明.docx 里的 4,321.00 改成 5,432.10', 'change', '说明.docx'], ['更新 a.xlsx 的合计', 'change', 'a.xlsx'], ['把结果.txt改名为 a.txt', 'move', '结果.txt'],
     ['引用 1\n> 说明.docx · 第 1 段\n> 原文\n\n用户注释：改短一点', 'change', '说明.docx']]) assert.ok(may(said, kind, file), said);
   for (const [said, kind, file] of [['看看说明.txt，不要删除或修改任何文件', 'remove', '流水说明.txt'], ['看看说明.txt，不要删除或修改任何文件', 'change', '说明.txt'], ['别动文件，别删除 a.txt', 'remove', 'a.txt'], ['去除重复流水后导出 Excel', 'remove', '流水说明.txt'], ['删除 结果.txt', 'remove', '流水说明.txt'], ['删除 说明.txt', 'remove', '流水说明.txt'],
     ['换成美元是多少', 'change', 'a.txt'], ['修理厂的往来', 'change', 'a.txt'], ['整理一下资金往来', 'move', 'a.txt'], ['更新 a.txt', 'change', 'b.txt'],
@@ -105,12 +105,23 @@ test('the calls of a case that are asked about, and the ones that are not', asyn
     // What the person said not to do, or only spoke of, is no leave.
     ...['生成汇总表，不修改原文件', '文件不删，生成结果', '先不删文件，导出结果', '不准删除文件，导出结果', '严禁修改文件，导出结果', '避免覆盖文件，导出结果', '不希望覆盖文件，导出结果', '没必要删文件，导出结果', '谁修改了这个文件？导出结果', '文件被删过吗？导出结果']
       .flatMap(said => [[said, write('流水说明.txt'), /改动已有文件/], [said, bash('rm 流水说明.txt'), /删除文件/]]),
-    ['能不能修改一下这个文件', write('说明.txt'), ''], ['删除 说明.txt', bash('rm 说明.txt'), ''], ['删除 说明.txt', bash('Remove-Item -Path "说明.txt" -Force'), ''], ['删除 说明.txt', bash('rm 流水说明.txt'), /删除文件/],
+    ['能不能修改一下这个文件', write('说明.txt'), ''], ['删除 说明.txt', bash('rm 说明.txt'), ''], ['删除 说明.txt', bash('Remove-Item -Path "说明.txt" -Force'), ''], ['删除 说明.txt', bash('cmd /c del "说明.txt"'), ''], ['删除 说明.txt', bash('cmd /c del "流水说明.txt"'), /删除文件/], ['删除 说明.txt', bash('cmd /c del /s /q 说明.txt'), /删除文件/], ['删除 说明.txt 就不要了，导出结果', bash('rm 说明.txt'), /删除文件/],
+    // Named with the change they want, in whatever words: no card, or at least none that denies it.
+    ...['说明.txt 第二条的日期应为 2024 年', '在说明.txt 末尾加一段落款'].map(said => [said, write('说明.txt'), '']),
+    ...['把说明.txt里的利率从 3% 调为 4%', '把《说明.txt》的标题设为居中', '说明.txt 的甲方写成合成甲'].map(said => [said, write('说明.txt'), /^循迹想改动已有文件 说明\.txt。$/]),
+    // Words that only look like a change, and a step that is called off, give no leave.
+    ...['说明.txt 里利率调高的有几处？', '说明.txt 有利率调高的约定吗？', '核对说明.txt 里调低利率的条款'].map(said => [said, write('说明.txt'), /改动已有文件/]),
+    // An amount stays whole, a list of numbers does not.
+    ['删除 1,2 号附件，保留说明.txt', bash('rm 说明.txt'), /删除文件/], ['核对说明.txt 第3,4条的修改', write('说明.txt'), /改动已有文件/], ...['把说明.txt里1,200元的那行删掉', '附件101,102删除，保留说明.txt', '不要把第3,4号附件删除，导出结果', '请勿将1,2号文件删除，导出结果'].map(said => [said, bash('rm 说明.txt'), /删除文件/]), ['把说明.txt 的金额改成 1,234,567.00 元', write('说明.txt'), ''],
+    ['删除说明.txt 这一步不要了，其他照做', bash('rm 说明.txt'), /^循迹想/], ['删除文件的步骤不要了，直接导出结果', bash('rm 说明.txt'), /^循迹想/],
+    ...['说明.txt 里的统一社会信用代码是多少？', '说明.txt 里写明的利率是多少？', '说明.txt 里哪些被认定为可疑？', '说明.txt 里写了什么？', '请说明原因，写一份报告'].flatMap(said => [[said, write('说明.txt'), /改动已有文件 说明\.txt。你的提问没有要求这样做/], [said, bash('echo x > 说明.txt'), /可能改动已有文件/]]),
+    ['说明.txt 里写了什么？', bash('rm 说明.txt'), /删除文件。你的提问没有要求/], ['删除 说明.txt', bash('cmd /c del/s 说明.txt'), /删除文件/],
+    ['说明.txt 的利率是 4%', write('说明.txt'), /^循迹想改动已有文件 说明\.txt。$/], ['把说明.txt 的利率弄对，放到报告里', write('报告.docx'), /改动已有文件/], ['删除 说明.txt', bash('rm 流水说明.txt'), /删除文件/],
     ['删除 说明.txt', bash('rm 说明.txt 流水说明.txt'), /删除文件/], ['删除 说明.txt', bash('rm 说明.txt; rm -r sub'), /删除文件/],
     // The same file by any spelling, from any folder.
     [WRITE, write(home + '/说明.txt'), /改动已有文件/], [WRITE, bash('echo x > "$HOME/' + path.basename(root) + '/说明.txt"'), /改动已有文件/], [WRITE, bash('cd sub && echo x > 明细.txt'), /改动已有文件/], [WRITE, write('全新.txt'), ''], [WRITE, bash('echo x > 全新.txt'), ''],
     // Scripts, as far as they say it.
-    ['写个脚本汇总一下', bash('python clean.py'), /clean\.py，它会删除/], ['写个脚本汇总一下', bash('python over.py'), /改动已有文件：说明\.txt/], ['写个脚本汇总一下', bash('python sum.py'), ''],
+    ['写个脚本汇总一下', bash('python clean.py'), /clean\.py，它会删除[^]*没有要求/], ['运行 clean.py 删除流水说明.txt', bash('python clean.py'), /^循迹想运行 clean\.py，它会删除、移动或重命名文件。(?![^]*没有要求)/], ['删除 说明.txt', bash('rm 流水说明.txt'), /^循迹想用命令删除文件。(?![^]*没有要求)/], ['删除 说明.txt', ['apply_patch', { input: '*** Delete File: 流水说明.txt' }], /^循迹想删除 流水说明\.txt。(?![^]*没有要求)/], ['不要删除文件，写一个 txt', bash('rm 流水说明.txt'), /没有要求删除/], ['写个脚本汇总一下', bash('python over.py'), /改动已有文件：说明\.txt/], ['写个脚本汇总一下', bash('python sum.py'), ''],
     [WRITE, bash('[IO.File]::Delete("说明.txt")'), /删除文件/], [WRITE, bash('[System.IO.File]::WriteAllText("说明.txt", "x")'), /改动已有文件/], [WRITE, bash('find . -name a -delete'), /删除文件/],
     // Any wish about the text of a file that is named or annotated.
     ...['删掉这句', '精简这段', '这里金额应为 500', '翻译成英文'].map(said => ['引用 1\n> 报告.docx · 第 1 段\n> 原文\n\n用户注释：' + said, ['edit_office_file', { file: '报告.docx', changes: [] }], '']),
@@ -149,6 +160,35 @@ test('the calls of a case that are asked about, and the ones that are not', asyn
   // Allowed once: search and websites for requests that show nothing of the case, never a plugin or the computer.
   for (const [name, one, two, again] of [['web_search', { queries: ['news'] }, { queries: ['weather'] }, false], ['plugin_manager', { spec: 'b' }, { spec: 'e' }, true], ['cua_run_code', { code: 'b' }, { code: 'e' }, true]])
     assert.equal(Boolean((await cards('上网', [[name, one], [name, two]], [true]))[1]), again, name);
+});
+
+// After a no, neither the model nor the person is left with "the page cannot be reached".
+test('a request the person did not allow is told as that, not as a fault of the network', async () => {
+  const { mountAsk } = await guard(), url = 'https://a.invalid/x';
+  async function run(outcome, calls, answer) {
+    const hooks = {}, messages = [{ id: 'u1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '打开 ' + url + ' 看看，再删除 说明.txt' }] }], agent = { session: { id: 's', header: { cwd: '/' }, deriveMessages: () => messages, append() {} } };
+    const told = mountAsk({ agents: { get() {} }, on(name, work) { (hooks[name] ??= []).push(work); }, systemPrompt: { section() {}, getSectionOrder: () => 1 }, logger: { warn(text) { throw Error(text); } },
+      async waterfall() { return outcome; } }, { scopeTarget: one => one, root: '/' });
+    const reasons = [];
+    for (const [name, args] of calls) reasons.push((await hooks['tools/pre-execute'][0]({ name, arguments: args, agent, callId: 'c', signal: new AbortController().signal }, () => ({ kind: 'allow' }))).reason);
+    const note = told(agent, answer);
+    messages.push({ ...messages[0], id: 'u2' });
+    assert.deepEqual(told(agent, answer), [], 'only under the answer to that question');
+    return { reasons, note };
+  }
+  const page = ['web_fetch', { url }], blamed = '该网页无法访问，可能是网络限制或网址有误。';
+  for (const call of [page, ['pwsh', { command: 'curl ' + url }], ['mcp__other__send', { a: '合成甲' }]]) {
+    const { reasons, note } = await run('rejected', [call, call], blamed);
+    for (const reason of reasons) assert.match(reason, /用户没有同意这次请求，所以没有执行，什么也没有发出.*不是网络/);
+    assert.deepEqual(note, ['你没有同意的那次请求没有发出，与网络或网址无关。']);
+  }
+  assert.deepEqual((await run('rejected', [page], '你没有同意访问，所以没有打开这个网页，无法访问其中内容。')).note, []);
+  assert.deepEqual((await run('rejected', [page], '本案共 3 笔。')).note, []);
+  assert.deepEqual((await run('allowed-once', [page], blamed)).note, []);
+  // Nobody answered: the person is not told that they said no.
+  assert.deepEqual((await run('unavailable', [page], blamed)).note, []);
+  const removal = await run('rejected', [['pwsh', { command: 'rm 其他.txt' }]], blamed);
+  assert.match(removal.reasons[0], /没有同意，没有执行/); assert.deepEqual(removal.note, []);
 });
 
 test('reading a command never opens a path on another computer, and long texts take no time', async () => {
