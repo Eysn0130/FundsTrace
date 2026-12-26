@@ -78,7 +78,7 @@ def test_money_that_came_back_counts_as_it_moved(why, row, text):
 
 
 def _long(level, count=220):
-    """Plain postings out and in again that end at ``level``, enough of them to deny a flag hours later."""
+    """Plain postings out and in again that end at ``level``, a long ledger."""
     rows = []
     for n in range(count):
         amount, paid = 1 + n // 2 % 60, n % 2 == 0
@@ -87,21 +87,19 @@ def _long(level, count=220):
     return rows
 
 
-@pytest.mark.parametrize("why,back,pads,turned", [
-    ("two minutes and a second", {"clock": "09:02:01"}, _long(100), True),
-    ("an hour", {"clock": "10:00:00"}, _long(100), True),
-    ("two days", {"clock": "2030-06-03 10:00:00"}, _long(100), False),
-    ("another party", {"clock": "10:00:00", "party": C}, _long(100), False),
-    ("the ledger is short", {"clock": "10:00:00"}, _long(100, 190), False),
-    ("one row is missing elsewhere", {"clock": "10:00:00"}, [row for n, row in enumerate(_long(100)) if n != 101], False),
+@pytest.mark.parametrize("why,back,pads", [
+    ("two minutes and a second", {"clock": "09:02:01"}, _long(100)),
+    ("an hour", {"clock": "10:00:00"}, _long(100)),
+    ("two days", {"clock": "2030-06-03 10:00:00"}, _long(100)),
+    ("another party", {"clock": "10:00:00", "party": C}, _long(100)),
+    ("the ledger is short", {"clock": "10:00:00"}, _pads(100)),
+    ("one row is missing elsewhere", {"clock": "10:00:00"}, [row for n, row in enumerate(_long(100)) if n != 101]),
 ])
-def test_money_back_later_needs_a_long_ledger_that_misses_nothing(why, back, pads, turned):
+def test_party_and_amount_alone_do_not_tie_a_later_row_to_its_payment(why, back, pads):
+    """A receipt of 40 between the two, left out of the export, reads the same however whole the ledger is."""
     pairs, flows, details = _read(100, PAID, _back(**back), after=100, pads=pads)
-    assert not pairs and flows == {1: OUT, 2: BACK if turned else (A, back.get("party", B), "20.00")}, why
-    if turned:
-        assert details[2]["direction_basis"] == "source_running_balance"
-    else:
-        assert json.loads(details[2]["amount_sign_question"])["field"] == "direction", why  # never silent
+    assert not pairs and flows == {1: OUT, 2: (A, back.get("party", B), "20.00")}, why
+    assert json.loads(details[2]["amount_sign_question"])["field"] == "direction", why  # never silent
 
 
 def test_what_came_back_in_seconds_needs_no_long_ledger_beside_one_that_came_back_later():
@@ -539,24 +537,6 @@ def _asks(details):
     return {row for row, found in details.items() if found.get("amount_sign_question")}
 
 
-@pytest.mark.parametrize("why,first,second", [
-    ("neither names a party", ("", LONG + "1"), ("", LONG + "2")),
-    ("the first names one", (C, LONG + "1"), ("", LONG + "2")),
-    ("the second names one", ("", LONG + "1"), (C, LONG + "2")),
-])
-def test_a_late_row_that_names_no_party_where_its_payment_does_is_asked_about(why, first, second):
-    rows = [_row("09:00:00", first[0], "20.00", "出", "80.00", first[1]), _back("09:30:00", second[0], number=second[1])]
-    _, flows, details = _read(100, *rows, after=100, pads=_long(100))
-    alike = first[0] == second[0]
-    assert (flows[2][0] != A) is alike, why
-    assert (2 in _asks(details)) is not alike, why
-
-
-def test_a_late_row_after_more_than_an_hour_counts_as_marked():
-    _, flows, details = _read(100, PAID, _back("10:00:01"), after=100, pads=_long(100))
-    assert flows[2] == OUT and 2 in _asks(details)
-
-
 @pytest.mark.parametrize("days", [2, 5, 20])
 def test_an_export_without_its_top_ups_turns_no_payment(days):
     """A receipt of 40 is missing between the two payments of each day: every one of them closes the other way."""
@@ -611,31 +591,40 @@ def test_days_without_a_clock_that_do_not_close_ask(a_day, amounts):
     assert sum(bool(details.get("amount_sign_question")) for *_, details in read.values()) <= table_restorations.ALONE
 
 
+@pytest.mark.parametrize("beside", [True, False])    # printed between them, or at the end of the table
 @pytest.mark.parametrize("status", ["失败", "已撤销"])
 @pytest.mark.parametrize("clock", ["09:01:30", "09:30:00"])
-def test_a_failed_row_between_the_two_may_be_what_the_ledger_misses(status, clock):
+def test_a_failed_row_between_the_two_may_be_what_the_ledger_misses(status, clock, beside):
     """The receipt of 40 stands in the file, recorded as failed, with the balance the second payment starts from."""
-    rows = [*_long(100), PAID, _row("09:01:00", C, "40.00", "进", "120.00", LONG + "5"), _back(clock), *_tail(100)]
-    at = len(_long(100)) + 1
+    failed, count = _row("09:01:00", C, "40.00", "进", "120.00", LONG + "5"), len(_long(100))
+    rows = [*_long(100), PAID, failed, _back(clock), *_tail(100)] if beside else [*_long(100), PAID, _back(clock), *_tail(100), failed]
+    at = rows.index(failed)
     read = _parse([[*row, status if n == at else "成功"] for n, row in enumerate(rows)], [*HEADERS, "交易状态"])
-    _, flow, details = read[at + 3]
+    _, flow, details = read[count + 2 + 1 + beside]
     assert flow == OUT and details.get("amount_sign_question")
 
 
-@pytest.mark.parametrize("lost", [{100}, {50, 120, 200, 280}])
-def test_an_account_that_passes_receipts_on_in_two_halves_turns_no_payment(lost):
+@pytest.mark.parametrize("apart", [":20", ":00"])
+@pytest.mark.parametrize("lost", [{100}, {50, 120, 200}])
+def test_an_account_that_passes_receipts_on_in_two_halves_turns_no_payment(lost, apart):
     level, rows = 5000, []
     for n in range(330):
         day = f"2030-{1 + n // 28:02d}-{1 + n % 28:02d}"
         level += 1000
         if n not in lost:
             rows.append(_row(f"{day} 08:00:00", D, "1000.00", "进", f"{level}.00", f"{LONG}{n}0"))
-        for minute in (3, 9):
+        for clock in ("08:03:00", "08:03:20" if apart == ":20" else "08:09:00"):
             level -= 500
-            rows.append(_row(f"{day} 08:{minute:02d}:00", B, "500.00", "出", f"{level}.00", f"{LONG}{n}{minute}"))
+            rows.append(_row(f"{day} {clock}", B, "500.00", "出", f"{level}.00", f"{LONG}{n}{clock[-4:]}"))
     read = _parse(rows)
     assert all((read[n][1][0] == A) is (row[4] == "出") for n, row in enumerate(rows, 2))
     assert sum(bool(details.get("amount_sign_question")) for *_, details in read.values()) == len(lost)
+
+
+def test_a_row_with_a_date_alone_is_held_against_the_balances_of_its_day():
+    rows = [PAID, _back("2030-06-01"), _row("11:00:00", C, "5.00", "进", "105.00", LONG + "4")]
+    _, flows, details = _read(100, *rows, pads=_long(100))
+    assert flows[2] == OUT and 2 in _asks(details)
 
 
 def test_a_ledger_without_its_receipts_asks_once():
