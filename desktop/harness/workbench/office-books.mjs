@@ -103,6 +103,17 @@ function matched(table, {head, sums}) {
 // 0 and 待补充 in place of an amount are as empty as nothing.
 const blank = value => empty(value) || decimal(value)?.units === 0n || HOLDER.test(compact(value));
 
+/** Whether the rows are the single payments of a result, each of them once and in words of its own line. */
+function listed(body, names, {rows, more, count}) {
+  if (!Array.isArray(rows) || more || body.length !== count || body.length !== rows.length || !names.some(one => headingOf(one) === '金额')) return false;
+  const left = [...rows], says = (value, one) => typeof one === 'string' && (compact(one) === compact(value) || bare(one) === bare(value) || /^\d{4}-\d\d-\d\d/.test(one) && String(value).trim().length >= 10 && compact(one).startsWith(compact(value)))
+    || !empty(value) && decimal(value) && typeof one === 'string' && decimal(one) && equal(decimal(value), decimal(one));
+  return body.every(row => {
+    const at = left.findIndex(line => row.every((value, c) => empty(value) || headingOf(names[c]) === undefined && /^序号$/.test(names[c]) || line.some(one => says(value, one))));
+    return at >= 0 && left.splice(at, 1).length > 0;
+  });
+}
+
 /**
  * The table of a section, its figures taken from the books where they are the books' to give. `asked`: conditions the
  * model has read by for this question; `last`: the question, `recent`: with the one
@@ -137,6 +148,8 @@ export async function withFigures(table, {asked, given, books, last = '', recent
         let result = await carry({conditions});
         // The side the request names, whatever the model read by.
         if (result.right) { rights.set(one, conditionsOf(result.right)); result = await carry({conditions: result.right}); }
+        // Of somebody else than the file or the section is called by.
+        if (result.misnamed) { refused.add(one); break; }
         // A request that names no direction gets both, which this one table does not hold: the program builds them, as
         // long as every name of the table is met in them.
         if (result.split) {
@@ -148,6 +161,8 @@ export async function withFigures(table, {asked, given, books, last = '', recent
         }
         if (result.refused) { refused.add(one); continue; }
         const fits = matched(table, result);
+        // The single payments copied one by one, all of them: the program writes them itself.
+        if (!fits && listed(body, names, result)) return {flows: {...one, columns: names, show: 'rows'}};
         if (!fits) continue;
         found.push({table: fits, from: result});
         break;
