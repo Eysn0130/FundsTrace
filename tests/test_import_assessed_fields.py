@@ -42,12 +42,18 @@ CASES = {"balance": ("本次账面余额", 6, "balance__chain_closed"),
          "trade_time, abbreviated": ("DONGZHANGSJ", 1, "trade_time__unfamiliar_heading_answered")}
 
 
+def _rows(field, rows=ROWS):
+    """The currency is asked about only where a row states one its unbound column cannot settle."""
+    return [*rows[:2], [*rows[2][:9], "USD"]] if field == "currency" else rows
+
+
 def _table(field):
     heading, column, _path = CASES[field]
     names, rows = HEAD, ROWS
     if field == "expense_amt":
         names, rows = [*HEAD[:3], "收入金额", "支出金额", *HEAD[5:]], SPLIT
     head = [heading if n == column else name for n, name in enumerate(names, 1)]
+    rows = _rows(field, rows)
     return "\n".join(",".join(line) for line in [head, *rows]).encode() + b"\n"
 
 
@@ -82,7 +88,7 @@ def test_an_assessed_use_reaches_the_ledger(client, make_case, models, monkeypat
     assert job["stage"] == "done" and job["result"]["ok"] == 3
     rows = client.get(f"/api/v1/cases/{case}/flows?granularity=observations").raise_for_status().json()["items"]
     assert sorted((r["trade_time"], r["amount"], r["balance"], r["summary"], r["currency"]) for r in rows) == [
-        (line[0], line[4], line[5], line[6], line[9]) for line in ROWS]
+        (line[0], line[4], line[5], line[6], line[9]) for line in _rows(field)]
     [used] = job["result"]["model_mapping"]
     assert (used["field"], used["column"], used["basis"], used["proof_kind"]) == (
         field, column, "model_verified", "assessed_column")

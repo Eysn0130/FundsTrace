@@ -7,7 +7,8 @@ region's columns are decided only where exactly one combination closes:
 
 - every row with a written balance continues the previous one, ``previous
   balance ± movement = balance``, in exact decimals with no tolerance; a row
-  whose balance is blank carries its movement to the next written balance;
+  whose balance is blank carries its movement to the next balance written
+  after it in the order the chain runs, whichever way the file lists its rows;
 - the rows close in physical order or in its reverse, not both;
 - each own account and currency segment closes on its own; without a
   decided own account or currency the region is one chain for it;
@@ -15,9 +16,14 @@ region's columns are decided only where exactly one combination closes:
   chain's order; where the chain alone would decide both an income and an
   expense column, the times must also move forward somewhere (advisor ruling
   2026-12-17: a balance before the posting read in reverse with income and
-  expense swapped is the same equation as the true reading);
+  expense swapped is the same equation as the true reading). The same holds
+  wherever the balance column is open: it may be one owed before the posting.
+  One account whose times move is enough, since all run the same way;
 - at least ``MIN_STEPS`` closing steps, ``MIN_AMOUNTS`` distinct amounts, and
   movements both ways;
+- where the balance column is open (``balance_open``), some step that moves the
+  balance stands between two different movements: a balance written before the
+  posting closes every step as well where each account repeats one movement;
 - two combinations that both close prove nothing, even with equal values;
 - where only the direction column is open (``lone_flag``), ``FLAG_STEPS`` steps
   are enough, and an account with one written balance or none is left out: no
@@ -31,9 +37,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from decimal import Decimal
 from typing import NamedTuple
 
-from . import balance_chain
-
-POLICY = "import-balance-proof-v1"
+POLICY = "import-balance-proof-v2"
 MIN_STEPS = 20
 FLAG_STEPS = 10
 MIN_AMOUNTS = 5
@@ -75,28 +79,30 @@ def _movement(row, combination, money, direction):
 
 
 def _segment(rows, combination, money, direction):
-    """(steps, order, amounts) when the segment closes one way, else None."""
-    entries, carried, amounts, signs = [], Decimal(0), set(), set()
-    for row in rows:
-        movement = _movement(row, combination, money, direction)
-        if movement is None:
-            return None
-        balance = money(row.get(combination.balance))
-        carried += movement
-        if balance is None:
+    """(steps, order, amounts, signs, whether a balance before the posting is ruled out) when the segment closes one way, else None.
+
+    Each order of the file has its own sums: a blank balance carries its movement on in time. Amounts and signs are
+    those of steps that moved the balance; the first row and a step of nothing in all show nothing."""
+    ways = []
+    for order, listed in (("forward", rows), ("reverse", rows[::-1])):
+        entries, carried = [], Decimal(0)
+        for row in listed:
+            movement = _movement(row, combination, money, direction)
+            if movement is None:
+                return None
+            balance = money(row.get(combination.balance))
+            carried += movement
+            if balance is not None:
+                entries.append((balance, carried, movement))
+                carried = Decimal(0)
+        steps = list(zip(entries, entries[1:]))
+        if not steps or any(before[0] + after[1] != after[0] for before, after in steps):
             continue
-        if movement:
-            amounts.add(abs(movement))
-            signs.add(movement > 0)
-        entries.append(balance_chain.Entry(balance, (carried,)))
-        carried = Decimal(0)
-    if len(entries) < 2:
-        return None
-    chain = balance_chain.analyse(entries)
-    orders = set(chain.order)
-    if chain.breaks or None in orders or len(orders) != 1 or len(set(chain.segment)) != 1:
-        return None
-    return len(entries) - 1, orders.pop(), amounts, signs
+        moved = [(before[2], after[2]) for before, after in steps if after[1]]
+        told = [own for _, own in moved if own]
+        ways.append((len(steps), order, {abs(own) for own in told}, {own > 0 for own in told},
+                     any(earlier != own for earlier, own in moved)))
+    return ways[0] if len(ways) == 1 else None
 
 
 def _clock(rows, order, when):
@@ -118,7 +124,7 @@ def prove(rows: Sequence[Mapping[int, str]], combinations: Iterable[Combination]
           segment: Callable[[Mapping[int, str]], object] | None = None,
           when: Callable[[Mapping[int, str]], object] | None = None,
           timed: Callable[[Combination], bool] = lambda combination: False,
-          lone_flag: bool = False) -> Proof | None:
+          lone_flag: bool = False, balance_open: bool = True) -> Proof | None:
     """The one combination the balance chain proves, or None.
 
     ``rows`` are the region's data rows in physical order, column number ->
@@ -132,7 +138,7 @@ def prove(rows: Sequence[Mapping[int, str]], combinations: Iterable[Combination]
         groups.setdefault(segment(row) if segment else None, []).append(row)
     proved = []
     for combination in combinations:
-        steps, orders, amounts, signs, clocks = 0, set(), set(), set(), set()
+        steps, orders, amounts, signs, clocks, after = 0, set(), set(), set(), set(), False
         for members in groups.values():
             if (lone_flag and all(_movement(row, combination, money, direction) is not None for row in members)
                     and sum(money(row.get(combination.balance)) is not None for row in members) < 2):
@@ -144,11 +150,12 @@ def prove(rows: Sequence[Mapping[int, str]], combinations: Iterable[Combination]
             orders.add(result[1])
             amounts |= result[2]
             signs |= result[3]
+            after |= result[4]
             clocks.add(_clock(members, result[1], when) if when else None)
         else:
             if (steps >= (FLAG_STEPS if lone_flag else MIN_STEPS) and len(amounts) >= MIN_AMOUNTS and signs == {True, False}
-                    and len(orders) == 1 and False not in clocks
-                    and (not timed(combination) or clocks == {True})):
+                    and len(orders) == 1 and False not in clocks and (after or not balance_open)
+                    and (not timed(combination) or True in clocks)):
                 proved.append(Proof(combination, steps, len(rows), len(amounts), orders.pop()))
     return proved[0] if len(proved) == 1 else None
 

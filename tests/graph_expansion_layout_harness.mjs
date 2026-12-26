@@ -589,3 +589,46 @@ test('a deep tree is not drawn as one long column of its last generation', () =>
   assertSeparated(graph, result, 4);
   assert.ok(Math.max(...boxes.map(b => b.maxY)) - Math.min(...boxes.map(b => b.minY)) < 4000);
 });
+
+test('an account that comes back to a taken place gets the nearest free one and moves nobody else', () => {
+  const at = (id, x, y, more = {}) => node(id, { x, y, ...more });
+  const settle = (nodes, more = {}) => Array.from(layout.returnPlaces({ nodes, ...more }), p => ({ ...p }));
+  // Its place is free: it stays there, though names touch.
+  assert.deepEqual(settle([at('A', 0, 0), at('B', 90, 0, { returning: true })]), []);
+  // The findings of the Windows test: one lies almost on the other.
+  const nodes = [at('A', 88, 177), at('B', 300, 177), at('C', 115, 152, { returning: true })];
+  const [moved] = settle(nodes), all = [...nodes.slice(0, 2), { ...nodes[2], ...moved }];
+  assert.equal(moved.id, 'C');
+  assertSeparated({ nodes: all }, { nodes: all }, 24);
+  // No free place is nearer.
+  const far = Math.hypot(moved.x - 115, moved.y - 152);
+  for (let x = -80; x <= 80; x++) for (let y = -80; y <= 80; y++) if (Math.hypot(2 * x, 2 * y) < far - 3) {
+    const box = bounds({ x: 115 + 2 * x, y: 152 + 2 * y }, nodes[2]);
+    assert.ok(nodes.slice(0, 2).some(n => overlaps(box, bounds(n, n), 24)), 'every nearer place is taken');
+  }
+  // Two that come back to one place: one keeps it. The order they are given in does not matter.
+  const pair = [at('X', 0, 0), at('P', 400, 0, { returning: true }), at('Q', 410, 5, { returning: true })];
+  assert.deepEqual(settle(pair).map(p => p.id), ['Q']);
+  assert.deepEqual(settle([...pair].reverse()), settle(pair));
+  // One the user fixed keeps its place, and the other gives way.
+  assert.deepEqual(settle([at('X', 0, 0), at('P', 400, 0, { returning: true }), at('Q', 410, 5, { returning: true, fixed: true })]).map(p => p.id), ['P']);
+  // It is not put on an amount either.
+  const amount = { minX: moved.x - 40, minY: moved.y - 10, maxX: moved.x + 40, maxY: moved.y + 10 }, [other] = settle(nodes, { amounts: [amount] });
+  assert.equal(overlaps(bounds(other, nodes[2]), amount), false);
+  // In a crowd wider than what is looked at first there is still a place.
+  const crowd = Array.from({ length: 900 }, (_, i) => at(`N${i}`, i % 30 * 100, Math.floor(i / 30) * 90));
+  const [out] = settle([...crowd, at('Z', 1510, 1310, { returning: true })]), box = bounds(out, node('Z'));
+  assert.equal(crowd.some(n => overlaps(box, bounds(n, n))), false);
+  // Deep inside, no place is found near by: it goes to the nearest outer side.
+  const [left] = settle([...crowd, at('Z', 910, 1310, { returning: true })]);
+  assert.ok(left.x < 0 && left.y === 1310, JSON.stringify(left));
+  // The place of a fixed account that is off the canvas is not given away.
+  const [clear] = settle([at('X', 100, 310), at('C', 100, 300, { returning: true })], { reserved: [{ x: 110, y: 206 }] });
+  assert.equal(overlaps(bounds(clear, node('C')), bounds({ x: 110, y: 206 }, node('P'))), false);
+  assert.deepEqual(settle([at('X', 900, 0), at('C', 100, 300, { returning: true })], { reserved: [{ x: 100, y: 206 }] }), []);
+  // Very many at once are not searched one by one: they are left to be put down together.
+  const many = Array.from({ length: 5000 }, (_, i) => at(`M${i}`, i % 70 * 100, Math.floor(i / 70) * 90, { returning: true }));
+  const block = settle([...many.map(n => at(`T${n.id}`, n.x + 10, n.y)), ...many]);
+  assert.equal(block.length, 5000);
+  assert.ok(block.every(p => p.x === undefined && p.y === undefined));
+});
