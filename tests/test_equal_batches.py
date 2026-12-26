@@ -1,4 +1,5 @@
 """Payrolls and fees book hundreds of equal payments in one second: comparing them must not grow with the square."""
+import cProfile
 import csv
 import datetime as dt
 import io
@@ -24,15 +25,16 @@ ROWS = 600
 SECONDS = 10
 
 
-def _batch(numbers, balances, start=10_000_000):
+def _batch(numbers, balances, start=10_000_000, log=None, summary=True):
     text = io.StringIO()
     writer = csv.writer(text)
-    writer.writerow(HEADERS)
+    writer.writerow((*(HEADERS if summary else HEADERS[:-1]), *(("日志号",) if log else ())))
     for index in range(ROWS):
         start -= 100
         writer.writerow(("6222000000000000011", "合成甲", "2024-01-05 10:00:00", "出", "100.00",
                          f"{start}.00" if balances else "", "6222000000000000022", "合成乙",
-                         f"{numbers}{index:06d}" if numbers else "", "代发"))
+                         f"{numbers}{index:06d}" if numbers else "", *(("代发",) if summary else ()),
+                         *((f"{log}{index:06d}",) if log else ())))
     return text.getvalue().encode("utf-8-sig")
 
 
@@ -60,6 +62,41 @@ def test_a_second_file_of_equal_payments_is_compared_in_linear_time(client, data
     counted = database.q_raw("select count(*) n from import_records where case_id=? and source_id=? and disposition='imported'",
                              [cid, view["import_id"]])
     assert counted[0]["n"] == kept
+
+
+@pytest.mark.parametrize("first,second", [
+    pytest.param(("", False), ("", False), id="neither"),
+    pytest.param(("", False), ("A", True), id="only the second writes both"),
+    pytest.param(("A", True), ("", False), id="only the first writes both"),
+    pytest.param(("", True), ("", True, 20_000_000), id="balances"),
+    pytest.param(("", False, 0, "9"), ("", False, 0, "8"), id="a number that no field reads"),
+    pytest.param(("", False), ("", False, 0, None, False), id="the second without summaries")])
+def test_six_times_the_rows_take_six_times_the_steps(client, database, make_case, monkeypatch, first, second):
+    """Counted in calls, not seconds: a comparison of each row with every other shows in both files."""
+    held, find = import_posting_overlap.held_rows, import_posting_overlap._find_same_ledger_repeats
+
+    def counted(*args, **kwargs):
+        profile = cProfile.Profile()
+        try:
+            return profile.runcall(held, *args, **kwargs)
+        finally:
+            steps.append(sum(entry.callcount for entry in profile.getstats()))
+
+    def one_set(*args):
+        found, content, peers = find(*args)
+        assert len({id(alike) for alike in peers.values()}) <= 1  # One for the table, not one for each of its rows.
+        return found, content, peers
+    monkeypatch.setattr(import_posting_overlap, "held_rows", counted)
+    monkeypatch.setattr(import_posting_overlap, "_find_same_ledger_repeats", one_set)
+    taken = []
+    for rows in (100, 600):
+        monkeypatch.setitem(globals(), "ROWS", rows)
+        cid = make_case(f"SYN {rows} equal payments")
+        for name, content in (("a.csv", _batch(*first)), ("b.csv", _batch(*second))):
+            steps = []
+            upload(client, cid, content, name) if name == "b.csv" else complete(client, cid, upload(client, cid, content, name), ready=True)
+            taken.append(steps[0])
+    assert taken[2] < 8 * taken[0] and taken[3] < 8 * taken[1], taken
 
 
 @pytest.mark.parametrize("seed", range(6))
@@ -176,5 +213,6 @@ def test_leaving_rows_out_by_group_changes_no_outcome(client, database, make_cas
     grouped = outcome("SYN grouped")
     assert len({row[0] for source in grouped for row in source}) > 1
     monkeypatch.setattr(import_posting_overlap._Competitors, "of", lambda self, *_row: list(self._entries))
+    monkeypatch.setattr(import_posting_overlap._Alike, "meeting", lambda self, _item: list(self._rows))
     monkeypatch.setattr(import_posting_overlap._Standing, "meeting", lambda self, _numbers: range(len(self.classes)))
     assert grouped == outcome("SYN one by one")

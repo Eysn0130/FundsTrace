@@ -734,6 +734,57 @@ class _Joinable:
         return len(self.flows) - (self.without is not None)
 
 
+class _Alike:
+    """The rows of one table that state the same facts, by what else tells them apart.
+
+    Beside most of the others a row is a payment of its own by its unmapped cells (``apart``), and only the note of
+    the last such row it meets stays. Hundreds of equal payments therefore meet the rows that may change more, the
+    last one before each of these, and the last one of all: what comes of a row is what meeting each of them gives."""
+
+    def __init__(self, rows, look, apart, numbers, table_of):
+        self._rows, self._look, self._apart, self._numbers, self._table_of = rows, look, apart, numbers, table_of
+        self._place = {id(entry[0]): index for index, entry in enumerate(rows)}
+        self._looks, self._first, self._headings, self._kept = defaultdict(list), {}, {}, {}
+        for index, entry in enumerate(rows):
+            self._looks[look(entry[0])].append(index)
+            self._first.setdefault(look(entry[0]), entry)
+
+    def _near(self, entry):
+        """The kinds of rows that do not write another number than this one under its first number's heading."""
+        numbers = self._numbers(entry)
+        heading = next((name for name in sorted(numbers) if not _unusable(numbers[name])), None) if numbers else None
+        if heading is None:
+            return self._looks
+        where = self._table_of(entry)
+        if (where, heading) not in self._headings:
+            index = self._headings[where, heading] = defaultdict(list)
+            for look, first in self._first.items():
+                reading = (self._numbers(first) or {}).get(heading) if self._table_of(first) == where else None
+                index[None if reading is None or _unusable(reading) else _merged(reading)].append(look)
+        index = self._headings[where, heading]
+        return (*index.get(None, ()), *index.get(_merged(numbers[heading]), ()))
+
+    def meeting(self, item):
+        """The rows this one meets, in their order."""
+        entry, look = self._rows[self._place[id(item)]], self._look(item)
+        if look not in self._kept:
+            kept = sorted(index for peer in self._near(entry) if not self._apart(entry, self._first[peer])
+                          for index in self._looks[peer])
+            before, last = {}, -1    # The last row before each of them that is only told apart.
+            for index in kept:
+                before[index] = last = before[index - 1] if index - 1 in before else index - 1
+            self._kept[look] = kept, before
+        kept, before = self._kept[look]
+        own = self._place[id(item)]
+
+        def told(end):
+            """The last row before ``end`` that is only told apart and not the row itself."""
+            index = before.get(end - 1, end - 1)
+            return told(own) if index == own else index
+        chosen = {*kept, *map(told, kept), told(len(self._rows))} - {-1}
+        return [self._rows[index] for index in sorted(chosen)]
+
+
 class _Standing:
     """The registered flows of one kind (key and facts) and what each states, read once for all rows of that kind.
 
@@ -925,26 +976,41 @@ class _Competitors:
     every field the row writes, whose original reads in no alternate columns and whose number tells it apart, never
     changes what becomes of the row: those are left out class by class, not one by one."""
 
-    def __init__(self, key, entries, facts, untelling, extra, original_of, needs_original):
+    def __init__(self, key, entries, facts, untelling, extra, original_of, needs_original, read_earlier, summary_read):
         self._entries, self._untelling, self._classes = entries, untelling, defaultdict(list)
-        self._same = defaultdict(list)
+        # Of the rows of the same facts: those that may still hold a row of them, and those whose original is gone.
+        self._same, self._loud, self._lost = defaultdict(list), defaultdict(list), defaultdict(list)
+        # By the digest of what the original of a posting wrote otherwise (``same_observation``).
+        self._observed = defaultdict(lambda: defaultdict(list))
         self._mine, self._registered = untelling._stated(key, extra)
         asked = any((number := stated_trade_no(row)) and number not in self._registered for row in (*untelling._groups[key], *extra))
         for index, entry in enumerate(entries):
             _, prior, src, member, _, number, alternate = entry
             seen, other = as_written(prior), original_of(entry)
+            alone = bool(alternate or needs_original(src) or _alternate(None, other))
             self._same[facts(prior)].append(index)
+            if alone or prior.get(_OWN_NUMBER):
+                self._loud[facts(prior)].append(index)
+            elif other is None:
+                self._lost[facts(prior)].append(index)
             there, told = stated_trade_no(seen), None
             if asked and there and there not in self._mine:
                 told = untelling._voucher((src, member, number), seen, other), untelling.repeated(src, there)
-            self._classes[bool(alternate or needs_original(src) or _alternate(None, other)), _filled(prior), _own_side(prior), told].append(index)
+            if (observed := prior["_observed_sha256"]) and observed != table.flow_digest(prior):
+                self._observed[observed][facts(prior)].append(index)
+            self._classes[alone, read_earlier(src), summary_read(src, prior, other), _filled(prior), _own_side(prior), told].append(index)
 
-    def of(self, row, own, original):
-        """Those a row of these facts meets, in their order."""
+    def of(self, row, own, original, unreadable):
+        """Those a row of these facts meets, in their order. ``unreadable``: its own original should be read and cannot."""
         filled, side, here, untelling = _filled(row), _own_side(row), stated_trade_no(row), self._untelling
-        chosen = set(self._same.get(own, ()))
-        for (alone, theirs, other_side, told), indices in self._classes.items():
-            if (alone or _alternate(original, None) or filled - theirs or ("summary" in theirs) != ("summary" in filled)
+        chosen = set((self._same if unreadable or _alternate(original, None) else self._loud).get(own, ()))
+        if original and original[4]:
+            chosen.update(self._lost.get(own, ()))
+        for stated, indices in self._observed.get(table.flow_digest(row), {}).items() if self._observed else ():
+            if stated != own:
+                chosen.update(indices)
+        for (alone, additions, summaries, theirs, other_side, told), indices in self._classes.items():
+            if (alone or _alternate(original, None) or additions and filled - theirs or summaries and ("summary" in theirs) != ("summary" in filled)
                     or told is not None and here and here not in self._registered
                     and not (None not in (side, other_side) and side != other_side)
                     and (None not in (mine := untelling._voucher(row["_source_row"], row, original), told[0]) and mine != told[0]
@@ -2555,13 +2621,15 @@ def _same_ledger_repeats(plan, incoming, by_position, held, copies, actual, reco
     # rewrite proved rows of this member. Byte-identical copies follow below
     # in held_rows, after the proofs of all members have been applied.
     plan[same_ledger_repeat.PLAN_KEY] = {pos: [anchor, proof] for pos, (anchor, proof) in sorted(found.items())}
-    former = plan.get("_former_fold_rows")
+    if not found.keys().isdisjoint(former := plan.get("_former_fold_rows") or ()):
+        plan["_former_fold_rows"] = [item for item in former if item not in found]
+    others = {place: alike - found.keys() for place, alike in {id(alike): alike for alike in peers.values()}.items()}
     for anchor in {anchor for anchor, _ in found.values()}:
         # The kept row stands for every fact-equal row of its table only when
         # each of them is now its repeat: D3's "kept apart" note no longer
         # holds then. A fact-equal row kept apart (a differing number, another
         # ledger) still makes the note true.
-        if peers[anchor] <= {anchor, *found}:
+        if others[id(peers[anchor])] <= {anchor}:
             _drop_apart_notes(plan["records"][anchor - 1]["details"])
     for pos, (anchor, proof) in sorted(found.items()):
         first = by_position[anchor]
@@ -2572,8 +2640,6 @@ def _same_ledger_repeats(plan, incoming, by_position, held, copies, actual, reco
             plan.setdefault("_card_existing_postings", {})[pos] = fid
         else:
             plan.get("_card_existing_postings", {}).pop(pos, None)
-        if former and pos in former:
-            plan["_former_fold_rows"] = former = [item for item in former if item != pos]
         details = plan["records"][pos - 1]["details"]
         # The D3 note that kept this row apart no longer holds.
         if (apart := plan.get("_source_reference_notes", {}).pop(pos, None)) and apart in (details.get("reason") or ""):
@@ -2618,11 +2684,13 @@ def _find_same_ledger_repeats(plan, incoming, by_position, held, copies, actual,
                 continue
             clusters[record.member, item["self_account"], item.get("currency") or "",
                      importer._posting_key(item, default_currency="CNY"), item.get("self_name") or "", cells].append(pos)
+        # One set for all the rows of a table: thousands of equal rows would each keep a copy of it.
+        alike = {member: frozenset(positions) for member, positions in tables.items()}
         for key, positions in clusters.items():
             if len(positions) > 1:
                 for pos in positions:
                     content[pos] = key
-                    peers[pos] = frozenset(tables[key[0]])
+                    peers[pos] = alike[key[0]]
                 ledgers.add(key[:3])
     if not ledgers:
         return {}, content, peers
@@ -3000,6 +3068,14 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         headers, values = unused[2]
         index = _unused_summary_column(headers, unused[10])
         return index is not None and index < len(values) and _cell_literal(values[index]) == text
+
+    def summary_read(src, prior, other):
+        """Whether a summary only one of a row and this registered one writes may mean anything (``omitted_summary``,
+        the longer export of ``structure.left_unread``)."""
+        if prior.get("summary"):
+            return bool(previous_summaries.get(src))
+        return src in former_descriptions or bool(chosen_summaries) and (
+            not other or other[2] is None or _unused_summary_column(other[2][0], other[10]) is not None)
 
     # Every issued number and row ordinal read here, of this upload (source
     # ``None``) and of registered rows: the same-side analysis reads them
@@ -3538,19 +3614,16 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         # Every scan below of the earlier rows reads only other members' rows,
         # and its answer does not depend on order: kept by member, one
         # member's rows never scan one another (a single table is linear).
-        earlier = defaultdict(list)
+        # Of them a row reads those joined back, those of its number and whether one states its facts.
+        earlier, earlier_joined, earlier_numbers, earlier_facts = [], [], defaultdict(list), defaultdict(set)
+        joined_before = [entry for entry in history.get(key, ()) if (entry[3], entry[5]) in joined_old.get(entry[2], ())]
         for item, member, number, _original in ordered:
-            foreign = [entry for path, entries in earlier.items() if path != member for entry in entries]
-            earlier[member].append((item, member, number, _original))
             mine = (member, number) in joined_here
-            if any(((entry[3], entry[5]) in joined_old.get(entry[2], ()) or mine)
-                   and _text_only_difference(item, entry[1]) for entry in history.get(key, ())) or any(
-                    peer_member != member and (mine or (peer_member, peer_number) in joined_here)
-                    and _text_only_difference(item, peer)
-                    for peer, peer_member, peer_number, _ in foreign):
-                held.add(item["_source_row"])
-                decided.add(item["_source_row"])
-                continue
+            stated = stated_trade_no(item)
+            own_facts = importer._row_key(item, default_currency="CNY")
+            waits = any(_text_only_difference(item, entry[1]) for entry in (history.get(key, ()) if mine else joined_before)) or any(
+                peer_member != member and _text_only_difference(item, peer)
+                for peer, peer_member in (earlier if mine else earlier_joined))
             # A row stating the same real transaction number as an earlier
             # member of this upload or a registered row, apart only in its
             # text (摘要, 说明), may be the same payment: held, never counted
@@ -3561,19 +3634,21 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             # the very same facts is that row again: the copy and duplicate
             # rules decide it, never this hold (review of e90e99eb: two rows of
             # one file under one number, 货款 and 退款, uploaded again).
-            stated = stated_trade_no(item)
-            own_facts = importer._row_key(item, default_currency="CNY")
-            same_row = (bool(registered_facts.of_row_key(key, own_facts))
-                        or any(peer_member != member and importer._row_key(peer, default_currency="CNY") == own_facts
-                               for peer, peer_member, _, _ in foreign))
-            if stated and not same_row and (
-                    any(peer_member != member and stated_trade_no(peer) == stated
-                        and _text_only_difference(item, peer) for peer, peer_member, _, _ in foreign)
-                    or any(_text_only_difference(item, entry[1])
-                           and not omitted_summary(item, member, _original, entry[1], entry[2], entry[3], entry[5])
-                           for entry in registered_facts.of_number(key, stated))):
+            if (not waits and stated and not registered_facts.of_row_key(key, own_facts)
+                    and not any(path != member for path in earlier_facts[own_facts])):
+                waits = any(peer_member != member and _text_only_difference(item, peer)
+                            for peer, peer_member in earlier_numbers[stated]) or any(
+                    _text_only_difference(item, entry[1])
+                    and not omitted_summary(item, member, _original, entry[1], entry[2], entry[3], entry[5])
+                    for entry in registered_facts.of_number(key, stated))
+            if waits:
                 held.add(item["_source_row"])
                 decided.add(item["_source_row"])
+            earlier.append((item, member))
+            if mine:
+                earlier_joined.append((item, member))
+            earlier_numbers[stated].append((item, member))
+            earlier_facts[own_facts].add(member)
         source_notes = {}
         for item,member,n,original in present:
             pos=item["_source_row"]
@@ -3692,16 +3767,48 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                                      if present[index][1] == path}
             return twin_rows[number]
 
+        met_by = {}
+
         def peers_of(item, original):
             """The rows a row may meet in the loop below, in their order.
 
             A peer of other facts gets no relation; unless sources compare
             their originals, the loop then leaves it at once when neither row
-            is unreadable in an archive or read in alternate columns.
+            is unreadable in an archive or read in alternate columns. So it
+            does with every peer where the rows meet as separate files' do.
             """
-            if compare_originals or _alternate(original, None) or archived and original is None:
-                return present
-            return [present[index] for index in sorted({*alike_rows[facts(item)], *loud_rows})]
+            loud = compare_originals or _alternate(original, None) or archived and original is None
+            own = None if loud else facts(item)
+            if own not in met_by:
+                rows_here = present if loud else [
+                    present[index] for index in sorted({*(alike_rows[own] if within else ()), *loud_rows})]
+                met_by[own] = _Alike(rows_here, look, told_only_apart, own_numbers_of, table_of) if within and len(rows_here) > 2 else rows_here
+            return met_by[own].meeting(item) if isinstance(met_by[own], _Alike) else met_by[own]
+
+        def table_of(entry):
+            return entry[1], entry[3] and entry[3][0]
+
+        def own_numbers_of(entry):
+            """The issued numbers in the unmapped cells of a row that may be told apart by them alone."""
+            item, member, _, original = entry
+            pos = item["_source_row"]
+            named = None if pos in membership or collision_records[pos].verified or not original else _named_cells(
+                original, region_mapped(member, original))
+            return named and _issued_numbers(named[0])
+
+        def told_only_apart(entry, other):
+            """Whether the row only counts as a payment of its own beside one that looks like ``other``: the loop below
+            then notes it and goes on."""
+            (item, member, _, original), (peer, _, _, peer_original) = entry, other
+            pos, peer_pos = item["_source_row"], peer["_source_row"]
+            if not original or not peer_original or table_of(entry) != table_of(other) or facts(item) != facts(peer):
+                return False
+            relation = unmapped(item, original, peer, peer_original, region_mapped(member, original))
+            if relation is None or relation[0] != "apart":
+                return relation is not None and relation[0] in ("distinct", "possible") and pos not in membership and not (
+                    collision_records[pos].verified)
+            cards = own_card(pos), own_card(peer_pos)
+            return None in cards or cards[0][0] == cards[1][0]
 
         located = {item["_source_row"]: (item, member, original) for item, member, _, original in present}
         looks, look_of, compared_looks, standings = {}, {}, {}, {}
@@ -4052,7 +4159,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         competitors = None if compare_originals else _Competitors(
             key, history.get(key, ()), registered_facts.facts, untelling, read_only[key],
             lambda entry: old.get(entry[2], {}).get((entry[3], entry[5])),
-            lambda src: previous[src][2] in table.CSV_DIRECT_ORIGINAL_PROFILES | table.BANK_FEEDBACK39_WORKBOOK_PROFILES)
+            lambda src: previous[src][2] in table.CSV_DIRECT_ORIGINAL_PROFILES | table.BANK_FEEDBACK39_WORKBOOK_PROFILES,
+            earlier_readings.__contains__, summary_read)
         for item, member, number, original in present:
             pos=item["_source_row"]
             if pos in held or pos in copies:
@@ -4062,11 +4170,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             scope = item.get("_occurrence_scope")
             verified = collision_records[pos].verified
             mapped = frozenset().union(*roles.get((member, original[0]), {}).values()) if original else frozenset()
-            told_apart = None
             for peer, peer_member, _, other in () if pos in bound or container and pos in replays else peers_of(item, original):
-                if told_apart is not None and peer is not item and look(peer) == told_apart:
-                    continue  # The row before it, the same in all, was a payment of its own beside this one by its cells.
-                told_apart = None
                 unreadable_member = archived and (original is None or other is None)
                 # Fact-equal rows of one standalone table: the cells no field
                 # reads say whether they are one posting or two (ruling D3).
@@ -4096,8 +4200,6 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                     # Two physical rows of one file, no number and no balance
                     # proving them one: two payments, no dot.
                     separated(pos, relation[1], relation[2], "同表", basis="apart")
-                    if by_cells is relation:
-                        told_apart = look(peer)
                     continue
                 if (peer is item or anchor is not None and membership.get(peer["_source_row"])==anchor
                         or (pos, peer["_source_row"]) in decided_here
@@ -4339,7 +4441,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             met_apart = False
             # Read by originals on either side, this very physical row decides
             # before another one stating the same money (a line printed again).
-            candidates = sorted(history.get(key, ()) if compare_originals else competitors.of(item, own, original), key=lambda entry: not (
+            candidates = sorted(history.get(key, ()) if compare_originals else competitors.of(
+                item, own, original, archived and original is None), key=lambda entry: not (
                 (entry[4], entry[5]) == (members.get(member), number)
                 and (special_here or previous[entry[2]][2] in _BY_ORIGINALS)))
             for fid, prior, src, old_member, sha, old_number, alternate in candidates:
@@ -4785,13 +4888,15 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         details["reason"] = (details.get("reason", "") + " " + (
             "本行与前行逐格相同，账簿在此中断，缺少后续余额来核实是否为重复打印，按各自原行计入并待核。")).strip()
     # The rows of a repeated member go where the first copy's rows went.
+    former_folds = set(plan.get("_former_fold_rows", ()))
     for pos, leader in sorted(all_copies.items()):
         if leader in held:
             held.add(pos)
             continue
         copied_rows.add(pos)
-        if leader in plan.get("_former_fold_rows", ()):
+        if leader in former_folds:
             plan["_former_fold_rows"].append(pos)
+            former_folds.add(pos)
         if (existing := plan.get("_card_existing_postings", {}).get(leader)) is not None:
             plan["_card_existing_postings"][pos] = existing
         first = by_position[leader]
@@ -4807,8 +4912,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         if leader in held or not import_reprints.adopt(plan, by_position, pos, by_position[leader], note):
             held.add(pos)
             continue
-        if leader in plan.get("_former_fold_rows", ()):
+        if leader in former_folds:
             plan["_former_fold_rows"].append(pos)
+            former_folds.add(pos)
         if (existing := plan.get("_card_existing_postings", {}).get(leader)) is not None:
             plan["_card_existing_postings"][pos] = existing
         first = by_position[leader]

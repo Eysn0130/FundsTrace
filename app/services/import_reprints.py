@@ -459,12 +459,17 @@ def at_one_moment(plan, incoming):
 def unproved_beside(groups, by_position, numbers, still, taken, apart):
     """``{position: [position]}``: rows of ``at_one_moment`` that nothing proves to be one posting, or two: nothing both write
     differs but texts. Rows of the very same facts are compared, and asked, by their cells. Each is asked beside one row."""
-    asked = {}
+    asked, stated = {}, {}
+
+    def facts(pos):
+        if pos not in stated:
+            stated[pos] = _facts(by_position[pos])
+        return stated[pos]
 
     def told_apart(pos, peer, row, other):
         return (bool(row["digits"] and other["digits"] and row["digits"] != other["digits"])
                 or None not in (row["balance"], other["balance"]) and row["balance"] != other["balance"]
-                or posting_prints.named_apart(row, other) or same_facts(by_position[pos], by_position[peer])
+                or posting_prints.named_apart(row, other) or facts(pos) == facts(peer)
                 or not _told("number", numbers(pos), [numbers(peer)]) or apart(pos, peer) not in (None, "partial")
                 # Rows of one number are told, and asked, by it.
                 or bool(row["digits"] and row["digits"] == other["digits"] and apart(pos, peer) is None))
