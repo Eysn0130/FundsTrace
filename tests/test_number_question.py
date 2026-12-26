@@ -7,6 +7,7 @@ import pytest
 from app import analysis_snapshot, db, mirror_pairs, number_proof
 from app.services.decisions import evidence_number, heading_meaning, number_question
 from app.services.desktop_model_trial import Choice
+from test_official_review_tools import agent_review, calls, gate
 from test_product_card_queue import calibrate, local  # noqa: F401
 from test_proven_destinations import A, B, C, D, E, NAMES, imported, trace
 
@@ -133,6 +134,46 @@ def test_a_heading_that_names_something_else_opens_nothing(client, make_case, lo
     _models(local, monkeypatch, names)
     assert _ask(client, cid) == [("undecided", reason)]
     assert _walk(client, cid, ids[A, SHOP, A]) == ([A], "pending") and _open(cid) == 1
+
+
+def _reviewer(runtime, *turns, blind="OPEN"):
+    """The review model, who answers blind and then takes these turns."""
+    runtime.host, seen = runtime, []
+    runtime.available = lambda: None
+    runtime.status = lambda: {"state": "ready", "reason": None, "review": {"state": "ready"}}
+
+    def answer(text, *args, **kwargs):
+        seen.append(text)
+        if not kwargs.get("tools"):
+            return {"choice": blind}
+        return agent_review(runtime, list(turns), text, *args, **kwargs)
+    runtime.review_counterparty = answer
+    return seen
+
+
+_LOOK = calls(evidence_number.TOOL, {"book": "B1"})
+
+
+def _says(answer, confidence=.96):
+    return gate.says({"answer": answer, "confidence": confidence})
+
+
+@pytest.mark.parametrize("names,turns,outcome", [
+    ({"主卡号码": ("OWN", "OTHER")}, None, ("undecided", number_question.OTHER)),
+    ({"主卡号码": "OWN"}, (_LOOK, _says("B1")), ("adopted", None)),
+    ({"主卡号码": "OWN"}, (_LOOK, _says("OPEN")), ("undecided", "review_abstained")),
+    ({"主卡号码": "OWN"}, (_LOOK, _says("B1", .80)), ("undecided", "confidence_below_gate")),
+    ({"主卡号码": "OWN"}, (_says("B1"),), ("undecided", "review_evidence_missing")),
+], ids=["vetoed", "yes", "open", "unsure", "without-looking"])
+def test_an_unsure_heading_is_the_reviews(client, make_case, local, monkeypatch, witness, names, turns, outcome):  # noqa: F811
+    cid, ids = _route(client, make_case, "主卡号码")
+    runtime, _ = _models(local, monkeypatch, names, sure=.99 if turns is None else .60)
+    seen = _reviewer(runtime, *(turns or ()))
+    assert _ask(client, cid) == [outcome]
+    assert len(seen) == (0 if turns is None else 2)
+    # What the review reads names no number, no book and nobody.
+    assert not any(word in text for text in seen for word in (N, A, B, NAMES[A], NAMES[B]))
+    assert (_walk(client, cid, ids[A, SHOP, A])[0] == [A, B, C, D]) == (outcome[0] == "adopted")
 
 
 def test_a_number_the_book_writes_nowhere_reaches_no_model(client, make_case, local, monkeypatch, witness):  # noqa: F811
