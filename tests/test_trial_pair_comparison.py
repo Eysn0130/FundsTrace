@@ -293,9 +293,9 @@ def test_query_workbook_comparison_returns_same_reference_competition_and_amount
                       "交易流水号": "SYN-REFERENCE1", "凭证号": voucher, "交易是否成功": "成功"})
 
     card_a, card_b = ("000000", "000000") if placeholder_cards else ("000301", "000302")
-    a = posting("000201", card_a, card_b, "借", "30.00", "SYN-VOUCHER-A")
-    b = posting("000202", card_b, card_a, "贷", "30.00", "SYN-VOUCHER-B")
-    c = posting("000202", card_b, card_a, "贷", "20.00", "SYN-VOUCHER-C")
+    a = posting("000201", card_a, card_b, "借", "30.00", "SYN-VOUCHER-A1")
+    b = posting("000202", card_b, card_a, "贷", "30.00", "SYN-VOUCHER-B1")
+    c = posting("000202", card_b, card_a, "贷", "20.00", "SYN-VOUCHER-C1")
     ready = preview(client, case, workbook([a, b, c], headers=table_source_roles._TRANSACTION_QUERY_ONLY), "pairs.xlsx")
     assert complete(client, case, ready)["stage"] == "done"
     route = f"/api/v1/cases/{case}/imports/{ready['import_id']}/review"
@@ -546,8 +546,8 @@ def test_closed28_csv_compares_same_account_opposite_observations_with_missing_p
     if variant == "masked_card":
         card_b = peer_a = "****8882"
         peer_b = card_a
-    first = posting(card_a, peer_a, "进", "2044-05-01 10:00:21", "SYN-VOUCHER-A", "101.28")
-    second = posting(card_b, peer_b, "出", "2044-05-01 10:00:29", "SYN-VOUCHER-B", "83.82")
+    first = posting(card_a, peer_a, "进", "2044-05-01 10:00:21", "SYN-VOUCHER-A1", "101.28")
+    second = posting(card_b, peer_b, "出", "2044-05-01 10:00:29", "SYN-VOUCHER-B1", "83.82")
     headings = list(feedback_import.COLUMNS)
     if variant == "changed_header":
         headings[7], headings[8] = headings[8], headings[7]
@@ -616,7 +616,7 @@ def test_closed_feedback_original_correspondence_excludes_competition_and_preser
     account_a, account_b, account_other = "000007101", "000007102", "000007103"
     card_a, card_b, card_other = "000009111", "000009112", "000009113"
 
-    def posting(account, card, peer, side, balance, reference="SYN-FEEDBACK-REF"):
+    def posting(account, card, peer, side, balance, reference="SYN-FEEDBACK-REF1"):
         return transaction(**{"交易卡号": card, "交易账号": account, "交易对手账卡号": peer,
             "收付标志": side, "交易金额": "18.73", "交易余额": balance,
             "交易时间": "2037-02-01 11:12:13", "交易流水号": reference, "凭证号": "SYN-VOUCHER1",
@@ -624,7 +624,7 @@ def test_closed_feedback_original_correspondence_excludes_competition_and_preser
 
     first = posting(account_a, card_a, card_b, "出", "60.01")
     second = posting(account_b, card_b, card_a, "入", "35.80")
-    nearby = posting(account_other, card_other, card_a, "入", "88.37", reference="SYN-NEARBY-REF")
+    nearby = posting(account_other, card_other, card_a, "入", "88.37", reference="SYN-NEARBY-REF2")
     nearby["交易时间"] = "2037-02-01 11:12:14"
     if variant in {"third_reference", "third_reference_unresolved"}:
         nearby["交易流水号"] = first["交易流水号"]
@@ -894,12 +894,12 @@ def test_registered_xlsx_feedback_local_ledger_proves_only_exact_original_types(
                 "交易流水号": reference, "传票号": slip, "查询反馈结果原因": "成功", "交易是否成功": "09"}
 
     rows = [
-        record(card_a, account_a, card_b, 40, "出", "18.73", "76.27", "SYN-XLS-MIRROR", "SYN-XLS-SLIP"),
-        record(card_b, account_b, card_a, 40, "进", "18.73", "58.73", "SYN-XLS-MIRROR", "SYN-XLS-SLIP"),
-        record(card_a, account_a, "000099", 37, "进", "18.73", "95.00", "SYN-XLS-A-PRIOR"),
-        record(card_a, account_a, "000099", 43, "出", "7.00", "69.27", "SYN-XLS-A-NEXT"),
-        record(card_b, account_b, "000098", 38, "出", "22.00", "40.00", "SYN-XLS-B-PRIOR"),
-        record(card_b, account_b, "000098", 45, "进", "16.00", "74.73", "SYN-XLS-B-NEXT"),
+        record(card_a, account_a, card_b, 40, "出", "18.73", "76.27", "SYN-XLS-MIRROR1", "SYN-XLS-SLIP1"),
+        record(card_b, account_b, card_a, 40, "进", "18.73", "58.73", "SYN-XLS-MIRROR1", "SYN-XLS-SLIP1"),
+        record(card_a, account_a, "000099", 37, "进", "18.73", "95.00", "SYN-XLS-A-PRIOR1"),
+        record(card_a, account_a, "000099", 43, "出", "7.00", "69.27", "SYN-XLS-A-NEXT1"),
+        record(card_b, account_b, "000098", 38, "出", "22.00", "40.00", "SYN-XLS-B-PRIOR1"),
+        record(card_b, account_b, "000098", 45, "进", "16.00", "74.73", "SYN-XLS-B-NEXT1"),
     ]
     if variant.endswith("_voucher"):
         rows[0]["凭证号"] = rows[1]["凭证号"] = "SYN-XLS-VOUCHER1"
@@ -912,7 +912,7 @@ def test_registered_xlsx_feedback_local_ledger_proves_only_exact_original_types(
     if variant == "numeric_identifier":
         rows[2]["交易卡号"] = int(card_a)
     if variant == "formula_reference":
-        rows[2]["传票号"] = '="SYN-EXTERNAL"'
+        rows[2]["传票号"] = '="SYN-EXTERNAL1"'
     if variant == "reordered_header":
         columns[7], columns[8] = columns[8], columns[7]
     name = "Independent worksheet identity"
@@ -1032,10 +1032,10 @@ def _native32_short_competition(client, case, variant):
         in_later["日志号"], in_earlier["日志号"] = in_earlier["日志号"], in_later["日志号"]
     elif variant in {"primary_competition", "slip_competition", "primary_competition_extra", "slip_competition_extra"}:
         column = "交易流水号" if variant.startswith("primary") else "传票号"
-        out_later[column] = in_earlier[column] = "SYN-OPPOSITE-ONE"
-        out_earlier[column] = in_later[column] = "SYN-OPPOSITE-TWO"
+        out_later[column] = in_earlier[column] = "SYN-OPPOSITE-1"
+        out_earlier[column] = in_later[column] = "SYN-OPPOSITE-2"
         if variant.endswith("_extra"):
-            for index, ref in enumerate(("SYN-OPPOSITE-ONE", "SYN-OPPOSITE-TWO"), 1):
+            for index, ref in enumerate(("SYN-OPPOSITE-1", "SYN-OPPOSITE-2"), 1):
                 rows.append({**posting("B", 29 + index, "进", "3.00", "12.00", f"999{index}", peer="00000009888"),
                     "交易卡号": f"0000000970{index}", "交易账号": f"0000000960{index}", column: ref})
     elif variant == "primary_reused":
@@ -1582,7 +1582,7 @@ def test_registered_csv32_cross_source_cards_recall_only_reciprocal_observation_
             "交易金额": "20.00", "交易余额": "100.00", "交易时间": f"2037-03-02 11:{tick // 60:02d}:{tick % 60:02d}",
             "收付标志": direction, "交易流水号": f"SYN-ID-{mark}", "传票号": "", "日志号": "", "凭证号": "", "凭证种类": ""})
 
-    [anchor], source_a, batch_a = register(case, [posting(card_a, account_a, card_b, 9, "出", "A")])
+    [anchor], source_a, batch_a = register(case, [posting(card_a, account_a, card_b, 9, "出", "A1")])
     ticks = (129, 130) if variant == "clock_boundary" else range(15, 25) if variant.endswith("competition") else (15,)
     counter = "00000000100007" if variant == "one_sided" else card_a
     others, source_b, batch_b = register(other_case, [posting(card_b, account_b, counter, tick, "进", f"B{offset}")

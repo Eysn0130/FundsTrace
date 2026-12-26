@@ -329,7 +329,7 @@ def _confirm_folder_pair(client, cid, rows, observed_total):
 def test_new_projection_uses_accepted_ledger_records_and_folds_the_two_ledger_mirror(client, make_case):
     cid = make_case("Synthetic dual ledgers")
     rows = [transaction(**{"交易账号": "SYN-A", "交易卡号": "SYN-C1", "交易金额": "100.00", "对手开户银行": "Synthetic bank B"}),
-            transaction(**{"交易账号": "SYN-B", "交易卡号": "SYN-C2", "交易流水号": "SYN-T1", "交易金额": "100.00", "收付标志": "入", "交易对手账卡号": "SYN-A", "对手开户银行": "Synthetic bank A"})]
+            transaction(**{"交易账号": "SYN-B", "交易卡号": "SYN-C2", "交易流水号": "SYN-T2", "交易金额": "100.00", "收付标志": "入", "交易对手账卡号": "SYN-A", "对手开户银行": "Synthetic bank A"})]
     accepted(client, cid, [("SYN-REQUEST/Synthetic bank A交易明细信息.csv", table("transaction", rows[:1])),
                            ("SYN-REQUEST/Synthetic bank B交易明细信息.csv", table("transaction", rows[1:])),
                            ("manifest.csv", table("task", [{"请求单号": "SYN-REQUEST", "银行名称": "Synthetic bank A"}, {"请求单号": "SYN-REQUEST", "银行名称": "Synthetic bank B"}])),
@@ -360,7 +360,8 @@ def test_new_projection_uses_accepted_ledger_records_and_folds_the_two_ledger_mi
 def test_mixed_counterparty_card_and_explicit_ledger_share_entity_without_event_dedup(client, make_case):
     cid = make_case("Synthetic typed counterparty")
     a = transaction(**{"交易账号": "SYN-A", "交易卡号": "SYN-CA", "交易对手账卡号": "SYN-CB", "对手开户银行": "Synthetic bank B"})
-    b = transaction(**{"交易账号": "SYN-B", "交易卡号": "SYN-CB", "交易对手账卡号": "SYN-CA", "对手开户银行": "Synthetic bank A", "收付标志": "入", "交易流水号": "SYN-T1"})
+    b = transaction(**{"交易账号": "SYN-B", "交易卡号": "SYN-CB", "交易对手账卡号": "SYN-CA", "对手开户银行": "Synthetic bank A", "收付标志": "入", "交易流水号": "SYN-T2",
+                       "交易时间": "2026-01-06 10:10:00"})  # past the days in which registered cards alone prove one transfer
     members = [("SYN-REQUEST/Synthetic bank A交易明细信息.csv", table("transaction", [a])),
                ("SYN-REQUEST/Synthetic bank B交易明细信息.csv", table("transaction", [b])),
                ("accounts.csv", table("account", [account(card="SYN-CA", bank="Synthetic bank A"), account(number="SYN-B", card="SYN-CB", bank="Synthetic bank B")])),
@@ -463,13 +464,13 @@ def test_new_case_policy_covers_legacy_unprojected_rows_and_export_revision(clie
     from app import importer
     cid = make_case("Synthetic mixed policy")
     first = flow_row(trade_no="SYN-L1", trade_time="2026-01-01 10:00:07", payer_account="SYN-A", payee_account="SYN-B", self_account="SYN-A", amount=Decimal("100.00"))
-    second = flow_row(trade_no="SYN-L1", trade_time="2026-01-01 10:00:07", payer_account="SYN-A", payee_account="SYN-B", self_account="SYN-B", amount=Decimal("100.00"))
+    second = flow_row(trade_no="SYN-L2", trade_time="2026-01-01 10:00:07", payer_account="SYN-A", payee_account="SYN-B", self_account="SYN-B", amount=Decimal("100.00"))
     importer.commit_rows("historical.csv", "A", [first, second], case_id=cid)
     accepted(client, cid, [("aux.csv", table("account", [account(number="SYN-UNRELATED")]))], scope_bank=None)
     ids = [row["id"] for row in database.q_raw("select id from flows where case_id=?", [cid])]
     assert client.post("/api/track", json={"case_id": cid, "flow_ids": ids}).status_code == 200
     graph = client.get("/api/graph", params={"case_id": cid}).json()
-    # An unrelated account list supplies no proof about a bare local serial.
+    # Each book numbers the transfer its own way, and an unrelated account list proves nothing about that.
     assert (graph["edges"][0]["cnt"], graph["edges"][0]["total"]) == (2, '200.00')
     [pending] = graph["mirror_pending"]
     from test_mirror_pending_groups import decide
@@ -617,7 +618,7 @@ def test_closed_native28_directory_preserves_normalized_direction_after_reopen(d
     ] + [
         ("SYN-UNKNOWN1", "10.25", "SYN-UNKNOWN1"),
         ("SYN-UNKNOWN1", "0.00", "SYN-ZERO1"),
-        ("收入", "-10.25", "SYN-NEGATIVE"),
+        ("收入", "-10.25", "SYN-NEGATIVE1"),
     ]
     members = [
         (member, table("transaction", [
@@ -864,11 +865,12 @@ def test_new_envelope_expanded_budget_is_versioned_and_checks_nested_bytes(monke
 def test_deleted_auxiliary_policy_survives_package_roundtrip(client, make_case, flow_row):
     from app import importer
     cid = make_case("Synthetic retained statistical policy")
+    # Each book numbers the transfer its own way: one number on both would prove it (same-transaction rules, v44).
     # This historical source lacks retained time cells. A nonzero second
     # fixes second precision on both sides before and after restoration.
     importer.commit_rows("historical.csv", "A", [
         flow_row(trade_no="SYN-L1", trade_time="2026-01-01 10:00:07", payer_account="SYN-A", payee_account="SYN-B", self_account="SYN-A", amount=Decimal("100.00")),
-        flow_row(trade_no="SYN-L1", trade_time="2026-01-01 10:00:07", payer_account="SYN-A", payee_account="SYN-B", self_account="SYN-B", amount=Decimal("100.00")),
+        flow_row(trade_no="SYN-L2", trade_time="2026-01-01 10:00:07", payer_account="SYN-A", payee_account="SYN-B", self_account="SYN-B", amount=Decimal("100.00")),
     ], case_id=cid)
     _, auxiliary = accepted(client, cid, [("aux.csv", table("account", [account(number="SYN-OTHER")]))], scope_bank=None)
     assert client.delete(f"/api/batches/{auxiliary['batch_id']}", params={"case_id": cid}).status_code == 200

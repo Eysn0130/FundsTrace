@@ -969,7 +969,7 @@ def _validate_format_inputs(report):
     ), "Installed formats development lock differs")
     # The installed helper forwards the digest it verified before import.
     # The same generator must account for the complete fixture list.
-    source = "4b49a82d52c082d0bfff2b8f368f1a3223bc531024c77521400b2ceb9abcebe2"
+    source = "46818e3e543fae4350f009f6de38a37a2c0d81b728a14536be3d0b1b2e42d5ea"
     require(report.get("generatorSha256") == source, "Installed formats generator differs")
     files = report.get("fixtureFiles")
     require(isinstance(files, list) and len(files) == 12
@@ -979,8 +979,8 @@ def _validate_format_inputs(report):
                "files": sorted(files, key=lambda item: item["name"])}
     digest = hashlib.sha256(json.dumps(receipt, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     require(digest in {
-        "8e3b9cefd3fca0378b91e05555261f09298dc4086c85c36280ffc99e76838454",  # Windows
-        "36ae475fa6521d0d755c6b7a4b582f2c945ab81f3cf038aa06a130c3e78f76ec",  # Unix
+        "fbe6dbc291a2ee6111db610286f8848d15255c3c1b10b30eb2bfb5af09a30919",  # Windows
+        "f68ffd4b0cede611e0c9bd3bc621f33622950df3637f92436d6ceea9a8dd2fc8",  # Unix
     }, f"Installed formats generator, fixtureVersions or fixtureFiles differ: {digest}")
 
 

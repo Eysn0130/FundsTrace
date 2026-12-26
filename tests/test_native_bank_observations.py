@@ -166,9 +166,9 @@ def test_native28_zero_identifier_and_currency_are_literal_source_fields(client,
     _, job = add_source(client, cid, raw, name)
     base = f"/api/v1/cases/{cid}"
     flows = client.get(base + "/flows", params={"granularity": "observations"}).json()["items"]
-    # The blank SYN-NO-CCY1 cell is CNY (maintainer rule 2026-12-02).
+    # The blank SYN-NO-CCY1 cell is CNY (maintainer rule 2026-12-02). A serial of zeros alone is no number (2026-12-25).
     assert {item["trade_no"]: (item["amount"], item["currency"]) for item in flows} == {
-        "0": ("10.00", "CNY"), "SYN-USD1": ("2.34", "USD"), "SYN-EUR1": ("3.45", "EUR"),
+        "": ("10.00", "CNY"), "SYN-USD1": ("2.34", "USD"), "SYN-EUR1": ("3.45", "EUR"),
         "SYN-NO-CCY1": ("6.00", "CNY"), "SYN-NO-DIR1": ("7.00", "CNY")}
     unknown = next(item for item in flows if item["trade_no"] == "SYN-NO-DIR1")
     assert unknown["raw_self_account"] == "SYN-A"
@@ -251,7 +251,7 @@ def test_native28_reciprocal_balance_witnesses_do_not_authorize_posting_pair(cli
     rows = [transaction(**{"交易账号": "SYN-A", "交易金额": "0.00", "交易余额": "100.00", "交易流水号": "SYN-BEFORE-A1"}),
             transaction(**{"交易账号": "SYN-B", "交易对手账卡号": "SYN-A", "收付标志": "进", "交易金额": "0.00", "交易余额": "0.00", "交易流水号": "SYN-BEFORE-B1"}),
             transaction(**{"交易时间": "2026-01-01 11:00:00", "交易账号": "SYN-A", "交易金额": "10.00", "交易余额": "90.00", "交易流水号": "SYN-SHARED1"}),
-            transaction(**{"交易时间": "2026-01-01 11:00:00", "交易账号": "SYN-B", "交易对手账卡号": "SYN-A", "收付标志": "进", "交易金额": "10.00", "交易余额": "10.00", "交易流水号": "SYN-SHARED1"})]
+            transaction(**{"交易时间": "2026-01-01 11:00:00", "交易账号": "SYN-B", "交易对手账卡号": "SYN-A", "收付标志": "进", "交易金额": "10.00", "交易余额": "10.00", "交易流水号": "SYN-SHARED2"})]
     raw, name = upload_bytes(rows, "zip")
     _, job = add_source(client, cid, raw, name)
     base = f"/api/v1/cases/{cid}"
