@@ -2140,22 +2140,24 @@ def _verification_receipt(revision, flow_id, status, reason, candidate=None, cit
             "anchor_id": str(anchor_id) if anchor_id else None, **({"verified_by": "automatic"} if automatic else {})}
 
 
-def flow_identities(case_id, flow_ids):
+def flow_identities(case_id, flow_ids, *, every=False):
     """Each record's original-row identity: (source digest, member path, member digest, physical row).
 
     One row per record, chosen by content (an imported row first), never by
-    source IDs, so a restored case names the same row."""
+    source IDs, so a restored case names the same row. ``every``: all of them, as a list."""
     ids = sorted({int(flow_id) for flow_id in flow_ids})
     if not ids:
         return {}
-    return {row["flow_id"]: (row["sha256"], row["member_path"], row["member_sha256"], int(row["source_row"]))
-            for row in db.q("""select fs.flow_id,s.sha256,r.member_path,m.sha256 member_sha256,r.source_row
+    found = {}
+    for row in db.q("""select fs.flow_id,s.sha256,r.member_path,m.sha256 member_sha256,r.source_row
                 from flow_sources fs join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
                 join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
                 join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
                 where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[])) and r.disposition<>'removed'
-                qualify row_number() over (partition by fs.flow_id order by (r.disposition='imported') desc,
-                    s.sha256,r.member_path,r.source_row)=1""", [case_id, ids])}
+                order by fs.flow_id,(r.disposition='imported') desc,s.sha256,r.member_path,r.source_row""", [case_id, ids]):
+        found.setdefault(row["flow_id"], []).append(
+            (row["sha256"], row["member_path"], row["member_sha256"], int(row["source_row"])))
+    return found if every else {flow: identities[0] for flow, identities in found.items()}
 
 
 def holds_identity(case_id, flow_id, identity):
