@@ -297,17 +297,22 @@ from .cases import ServiceError
 #      the same way where its own balances say so and no book of the table proves its flags right.
 #      table-structure-reading-v20: 对方账号卡号 is the counterparty's number, as 对方账卡号 is, and a table of one record
 #      that lost no more than the cell of its note is read.
+#  74  amount-sign-reading-v21: 进 with a minus in a ledger without a balance counts as a repayment only where three
+#      of these rows repay runs of earlier payments to the cent; a row without a direction right after the first row of
+#      its ledger takes the direction its balances give.
 #  75  the rows of a RAR or a 7z are compared for repeats, in the file and with the rest of the case, as those of a ZIP;
 #      before, each of them counted, however often it was printed. posting-identity-v16: one balance after two rows of
-#      one file, account, second, amount and side with one other party or one log number is one payment. 72 to
-#      74 are taken by work not merged yet.
-REREAD_GENERATION = 75
+#      one file, account, second, amount and side with one other party or one log number is one payment.
+#  76  amount-sign-reading-v22: money that came back later than two minutes, or among several returns of its amount,
+#      moves as the balances of a complete ledger show; a flag the balances contradict without that proof is asked
+#      about.
+REREAD_GENERATION = 76
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {75: "44754cc74f43d42bbb4b278c531e75a4"}
+READINGS_PINNED = {76: "9977dcce29826627956dd660d450f70e"}
 
 
 def readings_digest():
