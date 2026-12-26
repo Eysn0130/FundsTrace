@@ -30,7 +30,7 @@ import zipfile
 
 from .importer import (ENDPOINT_ACCOUNT_SYNONYMS, FIELD_SYNONYMS, LATE_SYNONYMS, LATER_SYNONYMS, NEAR_SYNONYMS, ORIGINAL_AMOUNT_SYNONYMS, OWN_IDENTITY_SYNONYMS, PLAIN_SYNONYMS, READING_SYNONYMS, SPLIT_SUFFIX_SEPARATORS,
                        SPLIT_SUFFIX_STEMS, SPLIT_SUFFIXES, _row_key)
-from . import direction_totals, import_progress, money
+from . import counterparty, direction_totals, import_progress, money
 from .table_mapping import (
     ACCOUNT_CARD_FIELDS, DEPOSIT_WITHDRAWAL, ORDINARY_ROLES, OWN_HOLDER_NAMES, QUERY_ACCOUNT_NAMES, QUERY_NAME_HEADERS,
     counter_instrument_role, document_number_header, identity_field,
@@ -8096,9 +8096,11 @@ _NO_ENTRY = frozenset(("无", "無", "暂无", "空", "null", "none", "nan", "na
 
 
 def _no_entry(text):
-    """Whether a filled cell only says that it holds nothing (无, NULL, N/A, -, --, /): no record, as a blank one."""
+    """Whether a filled cell only says that it holds nothing (无, NULL, \\N, N/A, -, --, /): no record, as a blank one."""
     if not table_structure_reading.fixed_headings():
         return False
+    if counterparty.export_null(text):
+        return table_structure_reading.exported_nulls()
     word = unicodedata.normalize("NFKC", text).strip().casefold()
     return word in _NO_ENTRY or bool(re.fullmatch(r"[-\u2010-\u2015\u2212_/\\.·\s]+", word))
 
@@ -8616,7 +8618,8 @@ def _identity_placeholder(value):
     A placeholder ("-", "/", 无, N/A, zeros ...) states no number: it never keys
     a row, and an endpoint whose account cell holds one is keyed by its card.
     """
-    from . import counterparty
+    if counterparty.export_null(value) and not table_structure_reading.exported_nulls():
+        return False
     return (table_structure_reading.own_identity_headings() or table_structure_reading.fixed_headings()) and counterparty.is_placeholder(
         unicodedata.normalize("NFKC", "" if value is None else _text(value)))
 
@@ -15382,7 +15385,7 @@ def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=Tr
     # A saved session of a closed bank layout replays by that layout's own
     # profile, which keeps F84 and F85 with the amount-sign reading.
     fixed = ordinary and table_structure_reading.fixes_headings(_structure_reading) and bool(enabled or options.get("_amount_sign"))
-    with (table_structure_reading.reading(enabled, _source_name, fixed), long_number_reading.reading(_long_numbers),
+    with (table_structure_reading.reading(enabled, _source_name, fixed and _structure_reading), long_number_reading.reading(_long_numbers),
           long_number_reading.recording() as long_numbers, unit_statement_reading.reading(_unit_statement),
           pdf_tables.headings(pdf_raw is not None)):
         plan = _parse_entry(source, **options)

@@ -300,13 +300,15 @@ from .cases import ServiceError
 #  74  amount-sign-reading-v21: 进 with a minus in a ledger without a balance counts as a repayment only where three
 #      of these rows repay runs of earlier payments to the cent; a row without a direction right after the first row of
 #      its ledger takes the direction its balances give. 72 and 73 belong to other changes.
-REREAD_GENERATION = 74
+#  75  table-structure-reading-v21: the literal \N a database export writes for an empty field is a blank cell: no own
+#      account, party, number, currency or status.
+REREAD_GENERATION = 75
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {74: "721490dd010337bddb8eb82b879f6955"}
+READINGS_PINNED = {75: "f71ed53fdc69528128fea2e8ea4b6d81"}
 
 
 def readings_digest():

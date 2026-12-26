@@ -80,8 +80,8 @@ def number_text(value):
 
 
 def _literal_missing(value):
-    """A missing marker of any identifier: null, none, nan, n/a, or no letter or digit."""
-    return value.casefold() in {"null", "none", "nan", "n/a"} or not any(character.isalnum() for character in value)
+    """A missing marker of any identifier: null, none, nan, n/a, \\N, or no letter or digit."""
+    return counterparty.export_null(value) or value.casefold() in {"null", "none", "nan", "n/a"} or not any(character.isalnum() for character in value)
 
 
 def _projection_evidence(data):
