@@ -311,13 +311,15 @@ from .cases import ServiceError
 #      amount-sign-reading-v23: a likely return in a ledger that passes receipts on in halves, or with a failed query
 #      printed before it, counts as the balances say and asks; a line that only says a query found nothing hides no
 #      payment. One payment two files print both ways counts once, by the file whose balances show how it moved.
+#      table-structure-reading-v21: the literal \N a database export writes for an empty field is a blank cell: no own
+#      account, party, number, currency or status.
 REREAD_GENERATION = 77
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {77: "0bbec2db2c6b4f024a9052f2a1258bbd"}
+READINGS_PINNED = {77: "4c4d7ebab5d6e9530ff9aa88dc5430d3"}
 
 
 def readings_digest():

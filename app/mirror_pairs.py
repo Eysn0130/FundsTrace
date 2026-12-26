@@ -109,7 +109,8 @@ from .table_import import _ISO_CURRENCIES
 # v55: one number, amount and second fold two rows of which one leaves the other end blank (mirror_blank_end).
 # v56: every two rows of one bank number, time and amount are asked about; a card one book alone prints settles whose it is.
 # v57: v55 holds every print of a payment to its proof and leaves out a move inside one account (v56 named a trial build).
-POLICY = "ledger-mirror-pairs-v57"
+# v58: the \N of a database export names nobody (counterparty.export_null).
+POLICY = "ledger-mirror-pairs-v58"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
