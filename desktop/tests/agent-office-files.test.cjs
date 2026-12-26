@@ -876,3 +876,29 @@ test('a file names once who has no part of it', async t => {
   assert.equal((await make('a.xlsx', [{ case_flows: { payer: '林合成' } }])).split('没有单独列出周测试的收付').length, 2);
   assert.doesNotMatch(await make('b.xlsx', [{ case_flows: { payer: '林合成' } }, { case_flows: { payer: '周测试' } }]), /没有单独列出/);
 });
+
+test('sums and payments always have their amount, whatever the model calls it', async t => {
+  const { createOfficeFile, root, read, deps } = await setup(t), { headingOf } = await load('office-asked');
+  const make = async (columns, last = SUMMED, section, kinds = ['CNY']) => {
+    const made = await createOfficeFile({ file: 'x.xlsx', sections: [section ?? { heading: '汇总', case_flows: { payer: '林合成', by: '对方', columns } }] }, deps(last, { last, carry: books([], { kinds }), sources: { given: last, books: '读过 184,000.00', asked: [{ payer: '林合成' }] } }));
+    return { made, sheets: read.readXlsx(await fs.readFile(path.join(root, 'x.xlsx'))).map(({ cells }) => ({ heads: [...cells.values()].filter(one => /^[A-Z]1$/.test(one.ref)).map(one => one.value), all: [...cells.values()].map(one => one.value) })) };
+  };
+  for (const name of ['合计（CNY）', '金额（CNY）', '合计金额（CNY）', '付款合计', '收款合计', '总付款金额', '付款金额合计', '金额合计', '累计金额', '付款总额(元)']) {
+    assert.ok(headingOf(name), name);
+    const { sheets: [one] } = await make(['收款方', '笔数', name]); assert.deepEqual(one.heads, ['收款方', '笔数', name]); assert.equal(Number(one.all.at(-1)), 184000);
+  }
+  // A word nobody knows costs the order of the columns, never the amount.
+  for (const columns of [['收款方', '笔数', '资金规模'], ['收款方', '笔数']]) { const { sheets: [one] } = await make(columns); assert.deepEqual(one.heads, ['收款方', '笔数', '合计']); assert.equal(Number(one.all.at(-1)), 184000); }
+  assert.deepEqual((await make(['收款方', '笔数'], '把林合成的付款按收款方汇总做成 Excel，只要收款方和笔数')).sheets[0].heads, ['收款方', '笔数']);
+  const mixed = await make(['收款方', '笔数', '合计（CNY）'], SUMMED, undefined, ['CNY', 'USD']); assert.deepEqual(mixed.sheets.slice(0, 2).map(one => one.heads.at(-1)), ['合计（CNY）', '合计（USD）']);
+  // The model's own table of numbers of payments gets the sums of the books.
+  const bare = { heading: '汇总', table: { columns: ['收款方', '笔数'], rows: [['周测试', '2'], ['丙测试商行', '2'], ['戊样例', '1']], total: ['笔数'] } };
+  const { sheets: [own] } = await make(null, SUMMED, bare); assert.deepEqual(own.heads, ['收款方', '笔数', '合计']); assert.equal(Number(own.all.at(-1)), 184000);
+  // A total of a name that is no column.
+  for (const total of [['总笔数'], [''], ['总笔数', '合计金额'], ['收款方']]) {
+    const { sheets: [one] } = await make(null, '把 128000.00 和 56000.00 做成表格', { table: { columns: ['事项', '笔数', '合计金额'], rows: [['一', '2', '128000.00'], ['二', '3', '56000.00']], total } });
+    assert.deepEqual(one.all.slice(-3).map((value, at) => at ? Number(value) : value), ['合计', 5, 184000], JSON.stringify(total));
+  }
+  // The number of payments that is asked for is said where no column has it.
+  const counted = await make(undefined, '列出林合成的每笔付款，做成 Excel，并写明一共几笔', { case_flows: { payer: '林合成', show: 'rows' } }); assert.ok(counted.sheets.some(one => one.all.some(value => /共 5 笔/.test(value))));
+});

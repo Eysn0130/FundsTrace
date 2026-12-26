@@ -10,8 +10,16 @@ const WORDS = [
 const ANY = WORDS.map(([, words]) => words).join('|'), of = word => WORDS.find(([, words]) => new RegExp(`^(?:${words})$`).test(word))?.[0];
 const LIST = new RegExp(`(?:${ANY})(?:(?:以及|[、,和及与/])(?:${ANY}))+`, 'g');
 
+// 合计（CNY）: the money beside a heading is no part of it.
+const MONEY = /[（(](?:人民币)?(?:元|人民币|[A-Za-z]{3}|美元|港[币元]|欧元|日元|英镑)[)）]$/;
+export const bareHeading = word => String(word).trim().replace(MONEY, '').trim();
+const AMOUNT = /^(?:(?:累计|合计|共计|总计|总)?(?:付款|收款|交易|转账|支付|付出|收到|往来|发生)?总?(?:金额|数额|总?额)(?:合计|总计|总和|小计)?|(?:累计|总)(?:付款|收款|交易|转账|支付|付出|收到)|(?:付款|收款|交易|转账|支付|付出|收到)(?:合计|总计|总和|小计))$/, COUNT = /^(?:累计|合计|总)?(?:付款|收款|交易|转账|支付)?(?:笔数|次数)(?:合计|总计)?$/;
 /** The program's heading for a word of the request or the model, or undefined. */
-export const headingOf = word => of(flat(word).replace(/\s+/g, '').replace(/\((?:元|人民币)\)$/, ''));
+export const headingOf = word => { const name = bareHeading(flat(word)).replace(/\s+/g, ''); return of(name) ?? (AMOUNT.test(name) ? '金额' : COUNT.test(name) ? '笔数' : undefined); };
+/** Whether the request wants the number of payments and says that it does not want their amount. */
+export const onlyCount = text => { const words = flat(text).replace(/\s+/g, ''); return /(?:只|仅)(?:需要?|要|列出?|写|放|显示|统计|看|算|有)*(?:收款方|付款方|对方|和|及|与|、|各自?|的|付款|收款|交易)*(?:笔数|次数)(?!.{0,6}金额)|(?:不要|不用|不含|不列|不写|不需要?|无需|去掉)[^，。；]{0,4}金额/.test(words); };
+/** Whether the request asks how many payments there are. */
+export const countAsked = text => /笔数|次数|[几]笔|多少[笔次]/.test(flat(text).replace(/\s+/g, ''));
 /** [[heading of the program's, as the person calls it], …] where the request lists the columns it wants, or null. */
 export function columnsAsked(text) {
   const words = flat(text).replace(/[^\S\n]+/g, ''), found = [...words.matchAll(LIST)].filter(({0: one, index}) => {

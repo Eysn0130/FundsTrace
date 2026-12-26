@@ -7,7 +7,7 @@ import path from 'node:path';
 import { listOutputs, resolveOutput } from './outputs.mjs';
 import { OfficeFileError, placeFile } from './office-paths.mjs';
 import { buildDocx, buildPptx, buildXlsx, sheetNames, slidesOf, textCell, wordBody, xml } from './office-build.mjs';
-import { columnsAsked, extrasAsked, headingOf as knownHeading, isOpen, kindAsked, looksAsked } from './office-asked.mjs';
+import { bareHeading, columnsAsked, countAsked, extrasAsked, headingOf as knownHeading, isOpen, kindAsked, looksAsked, onlyCount } from './office-asked.mjs';
 import { amountless, conditionsOf, isSum, omitted, saidOf, unfilled, withFigures } from './office-books.mjs';
 import { attribute, columnOf, decoded, readBlocks, readDocx, readPdf, readPptx, readXlsx, tagged } from './office-read.mjs';
 import { date, decimal, equal, isAmount, isCount, isDigits, isMoney, lettersOf, looksMoney, plain, readTable, shown } from './office-values.mjs';
@@ -184,7 +184,7 @@ async function flowsBlocks(section, carry, format, last, recent = last, once) {
     // `names`: the program's headings; `at`: where the currency stands; `sums`: the columns that are added up.
     const put = (label, names, types, data, at, sums, summed) => {
       const place = name => names.indexOf(names.includes(name) ? name : {金额: '合计', 合计: '金额'}[name]);
-      const wanted = (listed ?? (own.length > 1 ? own : null))?.map(([name, word]) => [place(name), word]).filter(([c]) => c >= 0);
+      const wanted = (listed ?? (own.length > 1 ? own : null))?.map(([name, word]) => [place(name), word]).filter(([c], n, all) => c >= 0 && all.findIndex(one => one[0] === c) === n);
       const tables = format === 'pptx' || kinds.length < 2 ? [null] : kinds;
       for (const money of tables) {
         const lines = money === null ? data : data.filter(row => row[at] === money), currencies = new Set(lines.map(row => row[at])), [currency] = currencies;
@@ -193,11 +193,12 @@ async function flowsBlocks(section, carry, format, last, recent = last, once) {
         // Payments of both directions in one table are told apart by nothing but their two sides.
         if (mixed) { add(names.indexOf('付款方')); add(names.indexOf('收款方')); }
         if (currencies.size > 1) add(at);
-        if (!sums.some(has)) add(sums.at(-1));
+        // The number of payments alone says nothing of their money.
+        if (!has(sums.at(-1)) && !(onlyCount(last) && sums.some(has))) add(sums.at(-1));
         const added = currencies.size === 1 && summed;
         // The word 合计 needs a column that is not added up itself.
         if (added && kept.every(([c]) => sums.includes(c))) add(names.indexOf('收款方'));
-        const title = ([c, word]) => c === sums.at(-1) && !has(at) && !YUAN.test(currency) ? `${word}（${currency}）` : word;
+        const title = ([c, word]) => c !== sums.at(-1) || YUAN.test(currency) && currencies.size === 1 ? word : has(at) ? bareHeading(word) : `${bareHeading(word)}（${currency}）`;
         const table = readTable({
           columns: kept.map(one => ({name: title(one), type: types[one[0]]})), rows: lines.map(row => kept.map(([c]) => row[c])),
           ...(added ? {total: kept.filter(([c]) => sums.includes(c)).map(title)} : {})}, {label: '本案流水'});
@@ -207,6 +208,7 @@ async function flowsBlocks(section, carry, format, last, recent = last, once) {
       }
     };
     const both = show === 'both';
+    const before = blocks.length;
     if (show !== 'rows') put(both ? '合计' : '', head.head, head.head.map(name => name === '合计' ? 'amount' : name === '笔数' ? 'integer' : 'text'), head.sums, KIND, [COUNT, SUM], [...whole.values()].every(Boolean));
     if (show !== 'sums') {
       const marked = rows.filter(row => row[10]).length, width = marked ? 11 : 10;
@@ -214,7 +216,8 @@ async function flowsBlocks(section, carry, format, last, recent = last, once) {
       if (marked && !blocks.at(-1).table.columns.some(one => one.name === '状态')) notes.push(`其中 ${marked} 笔有冲突或待核。`);
     }
     if (format === 'pptx' && kinds.length > 1) notes.push('合计：' + kinds.map(money => `${money} ${whole.get(money) ? shown({kind: 'decimal', value: whole.get(money)}, 'amount') : '有金额没有读出'}`).join('；') + '。');
-    said.push(`${way ? way + '，' : ''}数据范围：${head.title}`);
+    const counted = blocks.slice(before).some(one => one.table.columns.some(column => knownHeading(column.name) === '笔数'));
+    said.push(`${way ? way + '，' : ''}数据范围：${head.title}${countAsked(last) && !counted ? `，共 ${head.count} 笔` : ''}`);
     notes.push(...head.notes);
   }
   return {blocks, said: said.join('\n'), notes: [...new Set(notes)], others: parts[0]?.others ?? []};
@@ -245,14 +248,14 @@ async function readSections(spec, format, {carry, sources, last, recent, said, p
   let dropped = false, apart;
   const parts = spec.sections.map((one, at) => {
     offer(one?.case_flows?.columns);
-    if (carry && one?.table && (flowing || sources?.books && sources.asked?.length && !one.table.columns?.some?.(column => isSum(String(column?.name ?? column)))) && amountless(one.table, !!one.case_flows, flowing)) {
+    if (carry && one?.table && (flowing || sources?.books && sources.asked?.length && !one.table.columns?.some?.(column => isSum(String(column?.name ?? column)))) && amountless(one.table, !!one.case_flows, flowing, last)) {
       const {table, ...rest} = one;
       offer(table.columns);
       dropped = true;
       table.columns.forEach((column, c) => { const name = String(column?.name ?? column).trim(); if (isOpen(name) && table.rows.some(row => String(row[c] ?? '').trim())) unwritten.add(`“${name}”列里的内容`); });
       if (one.case_flows) return rest;
       if (flowing) { if (!rest.text) spare.add(at); return rest; }
-      return {...rest, case_flows: {...sources.asked[0], show: 'rows'}};
+      return {...rest, case_flows: table.columns.some(column => knownHeading(column?.name ?? column) === '时间') ? {...sources.asked[0], show: 'rows'} : {by: '对方', ...sources.asked[0], show: 'sums', columns: table.columns}};
     }
     if (!carry || !sources?.books && !spec.sections.some(other => other?.case_flows) || !unfilled(one?.table, last)) return one;
     const {table, ...rest} = one, next = spec.sections.findIndex((other, n) => n !== at && !spare.has(n) && other?.case_flows && !other.table);

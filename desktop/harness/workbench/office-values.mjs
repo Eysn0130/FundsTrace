@@ -153,11 +153,12 @@ export function readTable(table, {formulas = false, label = '表格'} = {}) {
     if (significant(number) > 15) throw new OfficeFileError(`${where}超过 15 位，Excel 会丢位。是号码就把这列的 type 写成 text。`);
     return {kind: 'decimal', value: number};
   }));
-  const wanted = [table.total ?? []].flat().map(String);
-  for (const name of wanted) {
-    const column = columns.find(one => one.name === name.trim());
-    if (!column) throw new OfficeFileError(`${label}没有“${name}”这一列，不能合计。total 只写要相加的列名。是本案流水就不用自己列表：把 table 换成 case_flows，明细和合计由程序写。`);
-    if (!['amount', 'integer', 'number'].includes(column.type) || UNSUMMED.test(name)) throw new OfficeFileError(`${label}“${name}”列不能相加，请从 total 去掉。`);
+  // A name that is no column, or no column to add up, does not cost the file: what can be added up is.
+  const said = [table.total ?? []].flat().map(one => String(one ?? '').trim()), adds = one => ['amount', 'integer', 'number'].includes(one.type) && !UNSUMMED.test(one.name);
+  let wanted = [...new Set(said)].filter(name => columns.some(one => one.name === name && adds(one)));
+  if (wanted.length < new Set(said.filter(Boolean)).size || said.length && !wanted.length) {
+    const money = columns.findIndex(one => /币种|货币/.test(one.name)), mixed = money >= 0 && new Set(body.map(row => String(row[money] ?? '').trim())).size > 1;
+    wanted = columns.filter(one => wanted.includes(one.name) || adds(one) && (one.type === 'amount' ? !mixed : /笔数|次数/.test(one.name))).map(one => one.name);
   }
   const read = {columns, rows: cells, totalRow: ends, parted: some(body.map(row => isPart(marked(row)) || row.some(one => typeof one === 'string' && /^小计$/.test(one.replace(/\s+/g, '')))))};
   if (wanted.length && !ends) {
