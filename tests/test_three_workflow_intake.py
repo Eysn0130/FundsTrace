@@ -6,6 +6,7 @@ import json
 import os
 import signal
 import sys
+from decimal import Decimal
 from threading import Event
 from types import SimpleNamespace
 
@@ -13,6 +14,7 @@ import pytest
 
 from app import pdf_import
 from app.services import import_ready_evidence
+from test_posting_prints import asked, counted
 
 
 @pytest.mark.parametrize("label", ["Currency Code", "币种代码"])
@@ -245,7 +247,7 @@ def trial_directory(client, case, files):
     return response.json()
 
 
-def test_trial_directory_workbook_keeps_original_positions_and_deduplicates_only_identical_leaves(client, make_case, monkeypatch):
+def test_trial_directory_workbook_keeps_original_positions_and_counts_identical_ledgers_once(client, make_case, monkeypatch):
     case = make_case("Synthetic trial directory copies")
     enable(client, monkeypatch)
     original, changed = trial_workbook(), trial_workbook(variant=True)
@@ -256,7 +258,7 @@ def test_trial_directory_workbook_keeps_original_positions_and_deduplicates_only
     assert (summary["accepted"], summary["non_monetary"], summary["auxiliary"], summary["unresolved"]) == (6, 3, 6, 0)
     result = complete(client, case, view)
     assert result["stage"] == "done", result
-    assert (result["result"]["ok"], result["result"]["rows_dup"]) == (4, 2)
+    assert (result["result"]["ok"], result["result"]["rows_dup"]) == (2, 4)
     items = material(client, case, view["import_id"])["items"]
     ledger = {item["member_path"]: item for item in items if item["role"] == "transaction"}
     records = {}
@@ -267,11 +269,15 @@ def test_trial_directory_workbook_keeps_original_positions_and_deduplicates_only
         assert [row["source_row"] for row in rows] == [2, 3, 4]
         records[name] = {row["flow_id"] for row in rows if row["disposition"] in {"imported", "duplicate"}}
     assert records["a/first.xlsx"] == records["b/copy.xlsx"]
-    assert records["a/first.xlsx"].isdisjoint(records["c/other.xlsx"])
+    # Its inquiry sheet differs, its ledger does not: rows with every cell equal, balance included, are one posting.
+    assert records["a/first.xlsx"] == records["c/other.xlsx"]
     assert all(item["status"] == "registered" and item["auxiliary"] == 2 for item in items if item["role"] == "account")
-    repeated = complete(client, case, trial_directory(client, case, [(f"again/{name}", raw) for name, raw in leaves]))
-    assert repeated["stage"] == "done", repeated
-    assert (repeated["result"]["ok"], repeated["result"]["rows_dup"]) == (0, 6)
+    before = client.get(f"/api/v1/cases/{case}/stats").json()["amount_totals"]
+    # Two different originals share the payments now, so a directory that lists them again is refused, as before for
+    # originals imported one by one (test_trial_directory_rejects_shared_history_from_different_originals).
+    repeated = client.post(f"/api/v1/cases/{case}/imports/directory/preview", files=[("files", (f"again/{name}", raw)) for name, raw in leaves])
+    assert (repeated.status_code, repeated.json()["error"]["code"]) == (409, "trial_occurrence_conflict")
+    assert client.get(f"/api/v1/cases/{case}/stats").json()["amount_totals"] == before
 
 
 @pytest.mark.parametrize("directory_first", [False, True])
@@ -340,7 +346,7 @@ def test_trial_workbook_equal_rows_conform_to_direct_fact_identity(client, make_
 
 
 @pytest.mark.parametrize("directory", [False, True], ids=["direct", "directory"])
-@pytest.mark.parametrize("variant", ["other-number", "no-number", "no-balance", "reused-number"])
+@pytest.mark.parametrize("variant", ["other-number", "no-number", "no-number-opened", "no-balance", "reused-number"])
 def test_trial_different_cards_of_one_account_are_one_posting_unless_the_number_differs(
         client, make_case, monkeypatch, directory, variant):
     from test_automatic_table_import import preview
@@ -350,9 +356,11 @@ def test_trial_different_cards_of_one_account_are_one_posting_unless_the_number_
     values = [source_row(**{"交易卡号": "000SYN-CARD-" + n}) for n in ("1", "2")]
     if variant == "other-number":
         values[1]["交易流水号"] = "SYN-SEPARATE1"
-    elif variant == "no-number":
+    elif variant.startswith("no-number"):
         for row in values:
             row["交易流水号"] = row["凭证号"] = ""
+        if variant == "no-number-opened":
+            values.append(opening_row())
     elif variant == "no-balance":
         for row in values:
             row["交易余额"] = ""
@@ -367,41 +375,68 @@ def test_trial_different_cards_of_one_account_are_one_posting_unless_the_number_
             else preview(client, case, raw, "direct.xlsx"))
     assert view["table_summary"]["profile"] == ("funds-trace-table-archive-v69" if directory else "funds-trace-table-v95")
     job = complete(client, case, view)
-    # Ruling of 2026-12-24: an account is one book whatever card a row names. Two rows of one second and amount are
-    # one posting where the balance or the number is one; only another number makes another payment.
-    expected = {"other-number": ["100.00", "100.00"], "reused-number": ["100.00", "12.00"]}.get(variant, ["100.00"])
-    assert job["stage"] == "done" and (job["result"]["ok"], job["result"]["rows_dup"]) == (len(expected), variant != "other-number")
+    # An account is one book whatever card a row names. Two rows of one second and amount are one posting where the
+    # number and the balance are one. Without a number the balance proves it where the balance right before, in the
+    # same file, leads to it with one payment; short of that both count and are asked (ruling of 2026-12-26: the
+    # expectation of one payment for "no-number" and "no-balance" had no proof in the file).
+    twice = variant in ("other-number", "no-number", "no-balance")
+    expected = {"reused-number": ["100.00", "12.00"], "no-number-opened": ["100.00", "50.00"]}.get(variant, ["100.00", "100.00"])
+    assert job["stage"] == "done" and (job["result"]["ok"], job["result"]["rows_dup"]) == (len(expected), not twice)
     base = f"/api/v1/cases/{case}"
     rows = client.get(f"{base}/imports/{view['import_id']}/records").json()["items"]
     assert sorted(row["disposition"] for row in rows[:2]) == (
-        ["imported"] * 2 if variant == "other-number" else ["duplicate", "imported"])
+        ["imported"] * 2 if twice else ["duplicate", "imported"])
     flows = client.get(base + "/flows?granularity=observations").json()["items"]
     assert sorted((flow["currency"], flow["amount"]) for flow in flows) == [("CNY", amount) for amount in expected]
+    assert asked(client, case) == (variant in ("no-number", "no-balance"))
+    again = (trial_directory(client, case, [("original/ledger.xlsx", raw)]) if directory else preview(client, case, raw, "again.xlsx"))
+    # A trial folder (a private test profile only) whose equal rows count twice refuses a second import: it cannot tell
+    # which row is which. The amounts stay as they are.
+    refused = directory and variant in ("no-number", "no-balance")
+    assert complete(client, case, again)["stage"] == ("error" if refused else "done")
+    if variant != "no-balance" or directory:    # Without a balance the card alone tells the two rows: both are asked again.
+        assert (counted(client, case)[0], asked(client, case)) == (len(expected), variant in ("no-number", "no-balance"))
+    assert asked(client, case) or not twice or variant == "other-number"
+
+
+def opening_row():
+    """The movement right before the payment of ``source_row``: its balance leads to that payment once."""
+    from test_open_table_voucher_reference import source_row
+    paid = source_row()
+    return source_row(**{"交易卡号": "000SYN-CARD-1", "交易日期": "2026-08-31", "交易时间": "2026-08-31 08:00:01", "交易流水号": "", "凭证号": "",
+                         "交易金额": "50.00", "交易净额": "-50.00", "交易余额": format(Decimal(paid["交易余额"]) + Decimal(paid["交易金额"]), "f")})
 
 
 @pytest.mark.parametrize("directory", [False, True], ids=["direct", "directory"])
-@pytest.mark.parametrize("numbered", [False, True], ids=["unnumbered", "numbered"])
-def test_an_ordinary_workbook_counts_a_posting_two_cards_list_once(client, make_case, directory, numbered):
+@pytest.mark.parametrize("proof", ["none", "opening", "number"])
+def test_an_ordinary_workbook_counts_a_posting_two_cards_list_once(client, make_case, directory, proof):
+    """A number and a balance prove one payment, and so does the balance alone where the balance right before it leads
+    there. The first row of a file has none: both count and are asked (ruling of 2026-12-26; formerly once)."""
     from test_automatic_table_import import preview
     from test_open_table_voucher_reference import COLUMNS, source_row
     from test_table_multisheet_append import encoded
 
     case = make_case("Synthetic ordinary card evidence")
     values = [source_row(**{"交易卡号": "000SYN-CARD-" + n}) for n in ("1", "2")]
-    if not numbered:
+    if proof != "number":
         for row in values:
             row["交易流水号"] = row["凭证号"] = ""
+    if proof == "opening":
+        values.append(opening_row())
     raw = encoded([("Synthetic ledger", [COLUMNS, *[[row.get(field, "") for field in COLUMNS] for row in values]])], ".xlsx")
     view = (trial_directory(client, case, [("original/ledger.xlsx", raw)]) if directory
             else preview(client, case, raw, "direct.xlsx"))
     assert view["table_summary"]["profile"] == ("funds-trace-table-archive-v67" if directory else "funds-trace-table-v69")
     job = complete(client, case, view)
-    assert job["stage"] == "done" and (job["result"]["ok"], job["result"]["rows_dup"]) == (1, 1)
+    assert job["stage"] == "done" and (job["result"]["ok"], job["result"]["rows_dup"]) == {
+        "none": (2, 0), "opening": (2, 1), "number": (1, 1)}[proof]
     base = f"/api/v1/cases/{case}"
     rows = client.get(f"{base}/imports/{view['import_id']}/records").json()["items"]
-    assert sorted(r["disposition"] for r in rows) == ["duplicate", "imported"]
+    assert sorted(r["disposition"] for r in rows[:2]) == (["imported"] * 2 if proof == "none" else ["duplicate", "imported"])
     flows = client.get(base + "/flows?granularity=observations").json()["items"]
-    assert sorted((f["amount"], f["currency"]) for f in flows) == [("100.00", "CNY")]
+    assert sorted((f["amount"], f["currency"]) for f in flows) == [
+        ("100.00", "CNY")] * (1 + (proof == "none")) + [("50.00", "CNY")] * (proof == "opening")
+    assert asked(client, case) == (proof == "none")
 
 
 def test_a_mixed_trial_directory_uses_the_registered_reading_of_each_member(client, make_case, monkeypatch):

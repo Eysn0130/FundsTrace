@@ -8,6 +8,7 @@ from decimal import Decimal
 
 import pytest
 
+from app.same_side_pairs import undecided_count
 from app.services import import_posting_overlap
 from app.services.decisions import calibration
 from test_automatic_table_import import preview
@@ -53,6 +54,12 @@ def _assert_book(database, case, count, total):
                               [case]) == [{"n": count, "total": Decimal(total) if count else None}]
 
 
+def _counted(client, case):
+    """What the case counts once the same payments are judged: payments, their total, and the open questions."""
+    stats = client.get(f"/api/v1/cases/{case}/stats").json()
+    return stats["flows"], stats["amount_totals"][0]["amount"], undecided_count(case)
+
+
 @pytest.mark.parametrize("heading,carrier,archive,unchanged", [
     (None, "csv", False, False), (None, "csv", False, True),
     (None, "table.zip", False, True), (None, "zip", False, False),
@@ -78,12 +85,19 @@ def test_unadopted_summary_cannot_book_the_same_export_twice(
     view = _preview(client, case, later, carrier)
     assert "summary" not in view["mapping"]
     second = _complete(client, case, view)
-    _assert_book(database, case, 4, "11.00")
-    assert (second["ok"], second["rows_dup"], second["table_summary"]["unresolved"]) == (0, 4, 0)
+    if archive:
+        # A restored package carries no original to compare with: the later rows are stored beside its own and joined,
+        # and every page counts them once (test_counted_alike_everywhere).
+        assert (second["ok"], second["rows_dup"], second["table_summary"]["unresolved"]) == (4, 0, 0)
+        assert (counted(client, case), asked(client, case)) == ((4, [("USD", "11.00")]), 0)
+    else:
+        _assert_book(database, case, 4, "11.00")
+        assert (second["ok"], second["rows_dup"], second["table_summary"]["unresolved"]) == (0, 4, 0)
+    # The rows stored beside a package's carry none: their summary column was not adopted.
     assert {r["summary"] for r in database.q_raw("select summary from flows where case_id=?", [case])} == {
-        "货款", "代发工资", "水电费", "交通费"}
+        "货款", "代发工资", "水电费", "交通费"} | ({""} if archive else set())
     _, restored = export_import(client, case)
-    _assert_book(database, restored, 4, "11.00")
+    assert (counted(client, restored), asked(client, restored)) == ((4, [("USD", "11.00")]), 0)
     if not archive:
         # The later export states each payment as well: they stay until it is withdrawn too.
         _withdraw(client, case, first)
@@ -127,9 +141,11 @@ def test_unadopted_first_cannot_gain_a_second_payment_when_manually_confirmed(
     assert _submit(client, case, view, suggestion).status_code == 422
     second = _submit(client, case, view, suggestion, confirmed_by_user=True).raise_for_status().json()
     result = _complete(client, case, second)
-    assert (result["ok"], result["rows_dup"], result["table_summary"]["unresolved"]) == (0, 4, 0)
-    _assert_book(database, case, 4, "11.00")
-    assert {r["summary"] for r in database.q_raw("select summary from flows where case_id=?", [case])} == {""}
+    # A restored case books the rows beside the old ones and counts each payment once.
+    assert (result["ok"], result["rows_dup"], result["table_summary"]["unresolved"]) == ((4, 0, 0) if archive else (0, 4, 0))
+    assert _counted(client, case) == (4, "11.00", 0)
+    if not archive:
+        assert {r["summary"] for r in database.q_raw("select summary from flows where case_id=?", [case])} == {""}
 
 
 @pytest.mark.parametrize("archive", [False, True])
@@ -167,10 +183,10 @@ def test_an_extra_occurrence_is_another_payment_and_a_different_summary_is_not(
         _assert_book(database, cid, 4 + more, "12.25" if more else "11.00")
 
 
-def test_an_independent_transaction_code_tells_no_posting_of_one_number_and_balance_apart(
+def test_another_code_that_differs_beside_one_number_and_balance_is_asked(
         client, database, make_case, measured):
-    """Ruling of 2026-12-24 (07:50): own account, second, amount, side, transaction number and moving balance alike
-    are one posting, whatever another code beside them says."""
+    """Two different real numbers of one kind are never joined (ruling of 2026-12-25): the row whose own code differs
+    counts beside the other and is asked; the three that repeat every number do not."""
     case = make_case("SYN two numbers")
     lines = _data("交易流水号").decode().splitlines()
     raw = ("\n".join([lines[0] + ",交易唯一编码", *[f"{line},{n:06d}" for n, line in enumerate(lines[1:], 1)]])
@@ -179,8 +195,8 @@ def test_an_independent_transaction_code_tells_no_posting_of_one_number_and_bala
     _, restored = export_import(client, case)
     for cid in (case, restored):
         result = _complete(client, cid, preview(client, cid, raw.replace(b",000001", b",000101")))
-        assert (result["ok"], result["rows_dup"], result["table_summary"]["unresolved"]) == (0, 4, 0)
-        _assert_book(database, cid, 4, "11.00")
+        assert (result["ok"], result["rows_dup"], result["table_summary"]["unresolved"]) == (1, 3, 0)
+        assert _counted(client, cid) == (5, "12.25", 1)
 
 
 @pytest.mark.parametrize("same", [False, True])
@@ -259,8 +275,9 @@ def test_missing_number_spellings_cannot_hide_an_omitted_summary(
             [decision] = _offers(client, cid, view)
             view = _submit(client, cid, view, decision, confirmed_by_user=True).raise_for_status().json()
         result = _complete(client, cid, view)
-        assert (result["ok"], result["rows_dup"], result["table_summary"]["unresolved"]) == (0, 4, 0)
-        _assert_book(database, cid, 4, "11.00")
+        # The rows are stored once more and joined by their balances; each page counts them once.
+        assert (result["ok"], result["rows_dup"], result["table_summary"]["unresolved"]) == (4, 0, 0)
+        assert (counted(client, cid), asked(client, cid)) == ((4, [("USD", "11.00")]), 0)
 
 
 def _optional_row(heading, *, number_heading=None, number="", text="交通费", tail=""):
@@ -461,7 +478,7 @@ def test_the_two_sides_of_a_transfer_count_whatever_each_writes_for_its_text(cli
 def test_a_longer_export_books_no_row_again_for_a_summary_the_earlier_reading_left_unread(
         client, database, make_case, monkeypatch, heading, version, switch, numbered):
     """Review of 0b8ab7f1: three rows recorded without their text stood beside the same three of the longer export."""
-    from app import table_structure_reading
+    from app import table_import, table_structure_reading
     from app.services import imports, upgrade_reread
 
     def export(count):

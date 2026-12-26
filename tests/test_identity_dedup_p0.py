@@ -708,7 +708,7 @@ def _former_ready(client, case_id, monkeypatch, blob, versioned=False):
     request = json.loads(stored["request_json"])
     # F47 (2026-12-04) reads issued numbers by their role: duplicate reading version 5 (was 4).
     # F77 (2026-12-09): a placeholder transaction number states no number: version 7.
-    assert request[import_posting_overlap.POSTING_IDENTITY_KEY] == import_posting_overlap.POSTING_IDENTITY_VERSION == 15
+    assert request[import_posting_overlap.POSTING_IDENTITY_KEY] == import_posting_overlap.POSTING_IDENTITY_VERSION == 17
     if not versioned:
         del request[import_posting_overlap.POSTING_IDENTITY_KEY]
         db.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request, ensure_ascii=False), view["import_id"]])
@@ -1398,6 +1398,7 @@ def test_a_restored_instruction_keeps_its_own_row_when_another_file_repeats_its_
         former.setattr(import_posting_overlap, "_unmapped_relation", lambda *args, **kwargs: None)
         # The former rule read no number at all, in one table or across files.
         former.setattr(import_posting_overlap, "vector_relation", lambda *args, **kwargs: "same")
+        former.setattr(import_posting_overlap._Standing, "meeting", lambda self, numbers: range(len(self.classes)))
         files = [("y.csv", y_blob), ("payments.csv", FOLDED_BLOB)] if y_first else [("payments.csv", FOLDED_BLOB), ("y.csv", y_blob)]
         receipts = [_import(client, case_id, name, blob) for name, blob in files]
     assert sum(receipt["ok"] for receipt in receipts) == 1
