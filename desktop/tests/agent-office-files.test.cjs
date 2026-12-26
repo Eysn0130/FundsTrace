@@ -735,3 +735,94 @@ test('the file alone is the answer only where nothing else was asked for', async
     assert.equal(alone('把林合成的付款做成 Excel' + more), false, more);
   assert.ok(kindNamed('做成 Word 报告，附一张 Excel 明细表', '.docx') && kindNamed('做成 Word 报告，附一张 Excel 明细表', '.xlsx') && !kindNamed('做成 Excel', '.docx'));
 });
+
+test('what the program wrote from the books is changed by nothing within the same request', async t => {
+  const { root, read } = await setup(t), { mountOfficeFiles } = await load('office-plugin'), { caseRows, turnFiles } = await load('office-case');
+  const tools = {}, hooks = {}, signal = new AbortController().signal, session = { id: 's13', deriveMessages: () => messages, append: () => {} }, agent = { session };
+  const on = (name, work) => { const before = hooks[name]; hooks[name] = !before ? work : (...args) => work(...args.slice(0, -1), () => before(...args)); };
+  let begun = 1, messages = [];
+  const engine = await setup(t);
+  const kit = work => async one => { const out = path.join(root, '..', 'calc' + Math.random()); await fs.writeFile(out, await work(Buffer.from((await one.source.read()).bytes), one.extension)); return { path: out }; };
+  mountOfficeFiles({ on, get: () => ({ recalculate: kit(engine.deps().recalculate) }), tools: { register: one => { tools[one.name] = one; } },
+    agents: { list: () => [agent], turnBoundaryOf: () => ({ openTurnStartSeq: begun, lastTurn: 1 }) } }, { createMcpToolDefinition: (_, one) => one, isAgentLoopRequest: () => true, root });
+  const reader = books(); caseRows.set(agent, async args => ({ content: [{ type: 'text', text: JSON.stringify(await reader(args)) }] }));
+  const ask = async said => { begun++; messages = [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: said }] }]; for await (const _ of hooks['llm/stream']({ sessionId: 's13', messages }, async function* () { yield { type: 'tool-call-delta', index: 0, name: 'x' }; yield { type: 'finish', reason: { kind: 'tool-calls' } }; })) assert.ok(_); };
+  const use = async (name, args) => { const got = await tools[name].call(args, { agent, signal }); return got.isError ? got.content[0].text : 'ok'; };
+  const script = async work => { const exec = { name: 'bash', arguments: { command: 'x' }, agent, signal }; assert.equal(await hooks['tools/pre-execute'](exec, async () => null), null); await work(); return (await hooks['tools/post-execute'](exec, { content: [], isError: false }, async () => ({ kind: 'accept' }))).content?.map(one => one.text).join('') ?? ''; };
+  const file = path.join(root, '付款.xlsx'), sections = [{ heading: '付款', case_flows: { payer: '林合成' } }], finished = () => turnFiles.get('s13').finished(messages[0].content[0].text);
+  const question = '把林合成的付款做成 Excel，保存为 付款.xlsx';
+  await ask(question); assert.equal(await finished(), null);
+  assert.equal(await use('make_office_file', { file: '付款.xlsx', sections }), 'ok');
+  const bytes = await fs.readFile(file), sheet = read.readXlsx(bytes)[0].name, change = { file: '付款.xlsx', changes: [{ sheet, cell: 'A2', value: '别人' }] };
+  // Stored and nothing else asked: the turn is over, with what the file holds.
+  assert.match((await finished()).holds, /文件已存好：付款\.xlsx[\s\S]*184,000\.00/);
+  for (const one of [change, { ...change, save_as: '付款 改.xlsx' }]) assert.match(await use('edit_office_file', one), /程序从本案流水写的/);
+  assert.match(await use('make_office_file', { file: '付款.xlsx', sections: [{ table: { columns: ['姓名'], rows: [['别人']] } }] }), /不能换成自己写的表/);
+  assert.match(await script(() => fs.writeFile(file, 'x')), /已恢复/); assert.match(await script(() => fs.rm(file)), /已恢复/);
+  assert.deepEqual(await fs.readFile(file), bytes); assert.deepEqual((await fs.readdir(root)).filter(one => !one.includes('（未采用-')), ['付款.xlsx']);
+  // Saved by the person while no tool was at work, it is theirs. So it is once they ask for the change themselves.
+  await fs.writeFile(file, 'theirs'); assert.equal(await script(async () => {}), ''); assert.equal(await fs.readFile(file, 'utf8'), 'theirs');
+  await fs.writeFile(file, bytes); await ask('把 付款.xlsx 的 A2 改成 别人'); assert.equal(await finished(), null); assert.equal(await use('edit_office_file', change), 'ok');
+  const { unzip, zip } = await load('office-zip'), restyled = data => { const files = unzip(data); files.set('xl/styles.xml', Buffer.from(files.get('xl/styles.xml').toString('utf8').replace('</styleSheet>', '<!-- x --></styleSheet>'))); return zip(files); };
+  const cells = name => fs.readFile(path.join(root, name)).then(data => read.readXlsx(data)[0].cells), fresh = async said => { for (const one of await fs.readdir(root)) await fs.rm(path.join(root, one)); await ask(said); assert.equal(await use('make_office_file', { file: '付款.xlsx', sections }), 'ok'); };
+  await fresh(question + '，表头用斜体，再加一列备注');
+  const wide = (await cells('付款.xlsx')).size, original = await fs.readFile(file);
+  // A copy is held to the same, whichever way the model goes on from it.
+  assert.equal(await script(() => fs.writeFile(path.join(root, '副本.xlsx'), original)), '');
+  for (const one of [{ file: '副本.xlsx', changes: change.changes }, { file: '副本.xlsx', save_as: '付款.xlsx', changes: change.changes }]) assert.match(await use('edit_office_file', one), /程序从本案流水写的/);
+  // Its look may change, and so may what the program did not write.
+  assert.equal(await script(async () => fs.writeFile(file, restyled(original))), ''); assert.ok(unzip(await fs.readFile(file)).get('xl/styles.xml').includes('<!-- x -->'));
+  assert.equal(await use('edit_office_file', { file: '付款.xlsx', changes: [{ sheet, cell: 'Z1', value: '备注' }, { sheet, cell: 'Z2', value: '待核实' }] }), 'ok');
+  assert.equal((await cells('付款.xlsx')).size, wide + 2); assert.match(await turnFiles.get('s13').holds(), /另外加进或改过的文字没有列在下面[\s\S]*184,000\.00/);
+  // A change that was let in is no new measure: the next one is held to what the program wrote, and may go on with its own.
+  assert.equal(await use('edit_office_file', { file: '付款.xlsx', changes: [{ sheet, cell: 'Z3', value: '待核实' }] }), 'ok');
+  const bare = data => { const files = unzip(data); files.set('xl/worksheets/sheet1.xml', Buffer.from(files.get('xl/worksheets/sheet1.xml').toString('utf8').replace(/(<\/f>)<v>[^<]*<\/v>/g, '$1'))); return zip(files); };
+  assert.match(await script(async () => fs.writeFile(file, bare(await fs.readFile(file)))), /fix:true/); assert.equal(await use('edit_office_file', { file: '付款.xlsx', fix: true, changes: [{ sheet, cell: 'Z4', value: '待核实' }] }), 'ok');
+  assert.match(await use('edit_office_file', change), /程序从本案流水写的/); assert.match(await script(() => fs.writeFile(file, original.subarray(0, 100))), /已恢复/); assert.equal((await cells('付款.xlsx')).size, wide + 4);
+  // Saved by the person while the model reads the books or a command goes on, it is not lost.
+  await fresh(question); const reads = { name: 'mcp__fundstrace__case_db_summary', arguments: {}, agent, signal };
+  await hooks['tools/pre-execute'](reads, async () => null); await fs.writeFile(file, 'theirs'); await hooks['tools/post-execute'](reads, { content: [], isError: false }, async () => ({ kind: 'accept' }));
+  assert.equal(await fs.readFile(file, 'utf8'), 'theirs');
+  await fresh(question); await hooks['tools/pre-execute']({ name: 'bash', arguments: { command: 'x', run_in_background: true }, agent, signal }, async () => null);
+  await fs.writeFile(file, 'theirs'); await turnFiles.get('s13').holds();
+  const beside = (await fs.readdir(root)).find(one => one.startsWith('付款（未采用-')); assert.equal(await fs.readFile(path.join(root, beside), 'utf8'), 'theirs');
+  // Work that goes on is not cut off, steps that only repeat themselves are.
+  await fresh(question + '，并把 8 份说明读一遍');
+  const look = n => hooks['tools/post-execute']({ name: 'read', arguments: { file_path: `说明${n}.txt` }, agent, signal }, { content: [], isError: false }, async () => ({ kind: 'accept' }));
+  for (let n = 0; n < 12; n++) { await look(n); assert.equal(await finished(), null, n); }
+  for (let n = 0; n < 5; n++) { await look(0); assert.equal(await finished(), null, n); }
+  await look(0); assert.match((await finished()).note, /请再问一次/);
+  // More was asked: some steps for that, and then an end.
+  await ask(question + '，并总结主要特点'); await fs.rm(file); assert.equal(await use('make_office_file', { file: '付款.xlsx', sections }), 'ok');
+  for (let step = 0; step < 6; step++) assert.equal(await finished(), null);
+  assert.match((await finished()).note, /请再问一次/);
+});
+
+test('a request with an exception is over once its file is there, one for two files is not', async () => {
+  const { onlyFile, allMade } = await load('office-asked'), { ordersFile } = await load('office-case');
+  assert.equal(onlyFile('把林合成的付款做成 Excel，除了付给周测试的，最后一行合计', ordersFile), true);
+  assert.equal(allMade('做成 Word 报告，附一张 Excel 明细表', ['.docx'], ordersFile), false); assert.equal(allMade('做成 Excel', ['.xlsx'], ordersFile), true);
+  for (const [text, whole] of [['把林合成的付款做成 Excel，列出每一笔，保存为 甲.xlsx', true], ['把林合成付给每个人的钱做成 Excel，每个收款方一行', true], ['给林合成、周测试各做一个 Excel，列出付款', false],
+    ['把林合成的付款和收款各做成一个 Excel', false], ['把林合成的付款做成 Excel，周测试的收款也做成 Excel', false], ['把林合成的付款做成 Excel。把周测试的付款做成 Excel。', false], ['把林合成的付款做成带柱状图的 Excel', false], ['把林合成的付款和收款做成两张 Excel 表', false], ['把林合成的付款导出 Excel 和 CSV 两种格式', false], ['把林合成的付款导出成 Excel 和 CSV', false]])
+    assert.equal(allMade(text, ['.xlsx'], ordersFile), whole, text);
+});
+
+test('a file the program wrote may be formatted and widened by a script, however long it is', async () => {
+  const { keptAs } = await load('office-files'), { buildXlsx, buildDocx } = await load('office-build'), { readXlsx } = await load('office-read'), { unzip, zip } = await load('office-zip');
+  const change = (data, part, work) => { const files = unzip(data); files.set(part, Buffer.from(work(files.get(part).toString('utf8')))); return zip(files); }, page = 'xl/worksheets/sheet1.xml';
+  const cell = (kind, text) => ({ kind, text }), columns = [{ name: '收款方', type: 'text' }, { name: '备注', type: 'text' }];
+  const bytes = buildXlsx([{ name: '付款', table: { columns, rows: Array.from({ length: 70_000 }, (_, n) => [cell('text', '甲' + n), cell('text', '乙')]), totalRow: false } }]), kept = { wrote: [{ bytes, own: ['付款'] }] };
+  assert.equal(readXlsx(bytes)[0].cells.size, 140_002);
+  assert.equal(keptAs('a.xlsx', kept, change(bytes, 'xl/styles.xml', text => text.replace('</styleSheet>', '<!-- x --></styleSheet>'))), '');
+  assert.equal(keptAs('a.xlsx', kept, change(bytes, page, text => text.replace('</row>', '<c r="Z1"><v>5</v></c></row>'))), 'amounts');
+  // openpyxl writes a time with one digit less.
+  const timed = value => change(bytes, page, text => text.replace(/<c r="A2"[\s\S]*?<\/c>/, `<c r="A2"><v>${value}</v></c>`));
+  assert.equal(keptAs('a.xlsx', { wrote: [{ bytes: timed('45717.416666666664'), own: ['付款'] }] }, timed('45717.41666666666')), '');
+  for (const [from, to, as] of [['45717.416666666664', '45717.4166666667', ''], ['45717.416666666664', '45717.4166782407', null], ['9999999999999.99', '9999999999999.98', null], ['128000', '128000.01', null]])
+    assert.equal(keptAs('a.xlsx', { wrote: [{ bytes: timed(from), own: ['付款'] }] }, timed(to)), as, to);
+  assert.equal(keptAs('a.xlsx', { wrote: [{ bytes: timed('45936.398506944446'), own: ['付款'] }] }, timed('45936.39850694445')), '');
+  assert.equal(keptAs('a.xlsx', { wrote: [{ bytes: timed('45717.416666666664'), own: ['付款'] }] }, timed('45717.4167')), null);
+  const word = rows => buildDocx([{ kind: 'table', table: { columns: rows[0].map(name => ({ name, type: 'text' })), rows: rows.slice(1).map(row => row.map(one => cell('text', one))), totalRow: false } }]), first = word([['收款方'], ['周测试']]);
+  assert.equal(keptAs('a.docx', { wrote: [{ bytes: first, own: ['收款方', '周测试'] }] }, word([['收款方', '备注'], ['周测试', '待核']])), 'more');
+  assert.equal(keptAs('a.docx', { wrote: [{ bytes: first, own: ['收款方', '周测试'] }] }, word([['收款方', '备注'], ['别人', '周测试']])), null);
+});

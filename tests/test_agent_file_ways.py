@@ -232,3 +232,30 @@ def test_what_each_of_two_moved_is_not_only_what_went_between_them(question, nam
     for conditions in ({}, {"payer": "本方"}, {"payer": names[0], "payee": names[1]}):
         found = export(desktop, register(desktop, binding(client, case)), question, conditions=conditions)
         assert [one["name"] for one in found["split"]] == [name + way for name in names for way in ("付出", "收进")], conditions
+
+
+def test_beside_the_file_an_answer_has_no_sums_that_were_read_for_it(case, client, desktop):  # noqa: F811
+    grant = register(desktop, binding(client, case))
+
+    def said(**arguments):
+        return send(desktop, {"method": "tools/call", "grant": grant, "params": {
+            "name": "case_db_answer", "arguments": arguments, "question": OUT[1]}})["content"][0]["text"]
+    export(desktop, grant, OUT[1], conditions={"payer": "林合成"})
+    told = said(text="主要付给周测试。", other=True, holds="文件里的内容")
+    assert told.startswith("文件里的内容\n\n") and "主要付给周测试" in told and "184,000.00" not in told
+    assert said(text="", late=True, holds="文件里的内容") == "文件里的内容"
+    assert "184,000.00" in said(text="", late=True)  # Without a file it is still an answer.
+    # What was read for the person, and not for the file, stands beside it, whatever the model says or leaves out.
+    both = "把林合成的付款做成 Excel，并告诉我钱样例一共付出多少"
+    export(desktop, grant, both, conditions={"payer": "林合成"})
+    for text in ("", "主要付给周测试。"):
+        for name, arguments in (("case_db_summary", {"payer": "钱样例"}), ("case_db_answer", {"text": text, "other": True, "holds": "文件里的内容"})):
+            told = send(desktop, {"method": "tools/call", "grant": grant, "params": {"name": name, "arguments": arguments, "question": both}})["content"][0]["text"]
+        assert told.startswith("文件里的内容\n\n**付款方：钱样例**") and "200,000.00" in told and text in told
+
+
+def test_of_one_own_person_named_the_answer_has_that_persons_sums(client, make_case):
+    cid = load(client, make_case, [*ROWS, (ZHOU, "2025-03-07 10:00:00", ZHOU, WU, "5000.00", "CNY"), (ZHOU, "2025-03-08 10:00:00", QIAN, ZHOU, "7000.00", "CNY")])
+    for given, name in (({"payer": "本方"}, "付款方：周测试"), ({"payee": "本方"}, "收款方：周测试")):
+        assert f"**{name}**" in asker(cid, "把周测试的付款和收款各做一张表")(**given)
+    case_database.release(cid)

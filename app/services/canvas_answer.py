@@ -127,6 +127,13 @@ def answer(facts, text, other=False):
     return text + "\n\n以上内容没有查本案流水，不能当作查账结果。"
 
 
+def beside(facts, holds, text):
+    """The contents of the files that were made, then what else was read, without what was read for a file, then the model's words."""
+    cited, text = {int(number) for number in _CITED.findall(text)}, canvas_flows.unlinked(_CITED.sub("", text)).strip()
+    results = _results(facts, cited, True) if facts.used or facts.unfinished or facts.unread else NOTHING
+    return "\n\n".join(filter(None, [holds, results != NOTHING and results, text and f"**其他部分**（不是查账结果）\n\n{text}"]))
+
+
 # People write what they like there. It says neither what was paid nor which way, nor what it was for.
 _REMARK = "摘要、备注多由办理转账的人自行填写，只作线索，不能证明钱的实际用途，也不改变流水登记的金额、币种和收付方向。"
 
@@ -137,10 +144,10 @@ def _condition(block):
     return re.sub(r"（本案本方账户.*", "", line).strip("*")[:120]
 
 
-def _results(facts, cited):
+def _results(facts, cited, held=False):
     """The results that answer. The model's choice may add to them, but leaves out nothing of a short answer:
     asked what came in and what went out, it may well name one of the two. What is left out is named."""
-    every = _whole(list(dict.fromkeys(facts.blocks)), facts)
+    every = _whole([one for one in dict.fromkeys(facts.blocks) if not (held and one in facts.carried)], facts)
     # What a longer one took in is told by it, and keeps its place.
     told = lambda block: {one for one in every if one == block or _carries(one, block, facts)}  # noqa: E731
     first = {one for one in every if facts.first and (facts.first in one or _carries(one, facts.first, facts))}

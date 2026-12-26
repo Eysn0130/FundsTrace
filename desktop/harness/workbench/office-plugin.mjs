@@ -1,19 +1,19 @@
 // Case Host only. Three tools that make, change and read Office files in the case folder, and the program's own word on files:
 // no call runs on a path that only looks like the case folder, and no answer says a file is saved when it is not.
 import {createHash, randomUUID} from 'node:crypto';
-import {readFile, realpath, stat, unlink} from 'node:fs/promises';
+import {copyFile, readFile, realpath, rename, stat, unlink, writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {atTheEnd} from './file-guard.mjs';
+import {HARMLESS, atTheEnd} from './file-guard.mjs';
 import {savedOutside} from './file-results.mjs';
 import {claims} from './office-claims.mjs';
 import {readOfficeFile} from './office-view.mjs';
 import {below, listOutputs} from './outputs.mjs';
 import {pathObjection} from './office-paths.mjs';
-import {CannotTurn, FORMATS, OfficeFileError, auditOfficeFile, createOfficeFile, editOfficeFile, holdsAmounts} from './office-files.mjs';
+import {CannotTurn, FORMATS, OfficeFileError, auditOfficeFile, createOfficeFile, editOfficeFile, holdsAmounts, keptAs} from './office-files.mjs';
 import {conditionsOf} from './office-books.mjs';
-import {kindNamed, nameAsked, plainName, severalAsked} from './office-asked.mjs';
+import {allMade, kindNamed, nameAsked, onlyFile, plainName, severalAsked} from './office-asked.mjs';
 import {asksForFile, caseRows, officeTools, OFFICE, ordersFile, ordersOffice, turnFiles} from './office-case.mjs';
 
 export const inject = ['tools', 'llm', 'agents'];
@@ -58,7 +58,7 @@ const BOOKS = /(?:金额|合计|数据)[^，。；]{0,6}(?:与|和)[^，。；]{
 const UNCHECKED = /请\s*(?:您|你)?(?:自行|再|先|对照|打开)?\s*(?:核对|核实)|自行|建议|是否|(?:没有|没|未|尚未)[^，。]{0,8}(?:核对|核实|校验|比对|一致)|不一致/;
 // Held against the file it was made from, which the program does compare.
 const ORIGINAL = /原(?:来|件|稿|表)?(?:文件|文档|\s*(?:word|excel|ppt|pdf))|(?:其他|其余)[^，。]{0,12}(?:一致|相符|无误)/i;
-const COPY = /（保存前-[0-9a-f]{6,}）/;
+const COPY = /（(?:保存前|未采用)-[0-9a-f]{6,}）/;
 // Times of files move in steps.
 const TICK = 50;
 const digest = data => createHash('sha256').update(data).digest('hex');
@@ -67,8 +67,8 @@ const own = new Set([MAKE, EDIT, 'write', 'edit', 'apply_patch', 'str_replace_ed
 
 const cell = text => String(text ?? '').replace(/[\r\n]+/g, ' ').replace(/([\\|*_`\[\]<>])/g, '\\$1');
 /** What a file holds, in the words and tables that were found in it when it was opened again after it was written. */
-function contents(name, size, {tables, said}) {
-  const parts = [`文件已存好：${name}（${size < 1024 ? size + ' 字节' : Math.round(size / 1024) + ' KB'}）。下面是从文件里读回的内容。`];
+function contents(name, size, {tables, said, added, more}) {
+  const parts = [`文件已存好：${name}（${size < 1024 ? size + ' 字节' : Math.round(size / 1024) + ' KB'}）。${added ? '下面是这次加进去的内容。' : '下面是从文件里读回的内容。'}${more ? '另外加进或改过的文字没有列在下面。' : ''}`];
   for (const {name:title, columns, rows, total} of tables) {
     const body = total ? rows.slice(0, -1) : rows, shown = body.slice(0, 20), line = row => `| ${row.map(cell).join(' | ')} |`;
     parts.push([`**${cell(title || '表格')}**，${body.length} 行${total ? '，最后一行是合计' : ''}`, '', line(columns), line(columns.map(() => '---')).replaceAll('\\', ''), ...shown.map(line), ...(total ? [line(rows.at(-1))] : [])].join('\n')
@@ -118,7 +118,7 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
   const made = new WeakMap(), saved = new WeakMap(), before = new WeakMap(), doubtful = new Map(), scripts = new Map();
   // Session -> when its turn began, the Office files that came of it, each with its content before and now, and the
   // names of those that were to be turned into another.
-  const turns = new Map(), turn = id => { if (!turns.has(id)) turns.set(id, {since:Date.now() - TICK, files:false, made:new Map(), again:new Set(), turned:new Set(), other:new Set(), removed:false}); return turns.get(id); };
+  const turns = new Map(), turn = id => { if (!turns.has(id)) turns.set(id, {since:Date.now() - TICK, files:false, made:new Map(), kept:new Map(), after:0, changes:[], calls:new Set(), again:new Set(), turned:new Set(), other:new Set(), removed:false}); return turns.get(id); };
   ctx.effect?.(() => () => turnFiles.clear());
 
   // The knowledge base's reader, reached over Main.
@@ -170,7 +170,7 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
     });
     try {
       if (work === createOfficeFile) args = await oneFile(args, agent);
-      const result = await work(args, {root, ...words(agent), carry, once:what => { const {again} = turn(agent.session.id), key = '\0' + what; return !again.has(key) && !!again.add(key); }, own:made.get(agent.session), words:one => wordsIn(one, exec.signal), ...engine(exec)});
+      const result = await work(args, {root, kept:file => keptOf(agent, file), ...words(agent), carry, once:what => { const {again} = turn(agent.session.id), key = '\0' + what; return !again.has(key) && !!again.add(key); }, own:made.get(agent.session), words:one => wordsIn(one, exec.signal), ...engine(exec)});
       if (!result.file) return {content:[{type:'text', text:result.text}]};
       const now = turn(agent.session.id), hash = digest(await readFile(result.file)), fresh = work === createOfficeFile;
       if (!fresh && /\.pdf$/i.test(result.file)) now.turned.add(stem(result.file));
@@ -179,7 +179,12 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
       if (!loose && (fresh ? result.carried : result.amounts)) checked.add(hash);
       if (!PASSING.test(stem(result.file)) || MARKED.test(words(agent).said)) saved.set(exec, result.file);
       now.files = true;
-      now.made.set(result.file, {hash, loose, fresh, renamed:!!result.renamed, holds:!loose && result.carried ? result.holds : null});
+      // Until the person asks again, what the program wrote from the books is changed by no tool, nor is it in a copy.
+      const old = fresh ? null : keptOf(agent, result.from), earlier = !fresh && now.made.get(result.from), told = earlier?.hash === result.former ? earlier.holds : null;
+      const added = result.carried ? result.holds : null, more = !!(result.changed || told?.more || !fresh && !added && !/\.pdf$/i.test(result.file));
+      const holds = fresh ? added : told ? {...told, tables:[...told.tables, ...added?.tables ?? []], said:[...told.said, ...added?.said ?? []], more} : added && {...added, added:true, more:result.changed};
+      now.made.set(result.file, {hash, loose, fresh, renamed:!!result.renamed, holds:loose ? null : holds});
+      if (result.carried || old) now.kept.set(result.file, {bytes:await readFile(result.file), hash, last:words(agent).last, loose:!!(loose || old?.loose), wrote:[...old?.wrote ?? [], ...result.carried ? [{bytes:await readFile(result.file), own:result.own}] : []]});
       if (result.id) doubtful.delete(result.id);
       return {content:[{type:'text', text:result.text}]};
     } catch (error) {
@@ -187,6 +192,34 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
       if (error instanceof CannotTurn) turn(agent.session.id).cannot = true;
       return {isError:true, content:[{type:'text', text:(work === readOfficeFile ? '没有读到。' : '文件没有保存。') + error.message}]};
     }
+  }
+  const keptOf = (agent, file) => { const one = turns.get(agent.session.id)?.kept.get(file); return one?.last === words(agent).last ? one : null; };
+  /** Takes over a file in which all that the program wrote is still as it was. */
+  function takeOver(now, file, kept, bytes, as) {
+    const hash = digest(bytes), one = now.made.get(file) ?? {}, holds = one.holds ?? [...now.made.values()].find(other => other.hash === kept.hash)?.holds ?? null;
+    now.kept.set(file, {...kept, bytes, hash, loose:kept.loose || as === 'amounts'});
+    if (as !== 'amounts' && checked.has(kept.hash)) checked.add(hash);
+    now.made.set(file, {...one, hash, loose:!!one.loose || kept.loose || as === 'amounts', holds:as === 'amounts' ? null : holds && {...holds, more:holds.more || as === 'more'}});
+  }
+  /** Puts back what a script or another tool made of the files the program wrote, and says so. What was found there may be
+   * the person's own work, so it stays beside it, and the person is told. */
+  async function putBack(agent) {
+    const notes = [], now = turns.get(agent.session.id);
+    for (const [file, kept] of now?.kept ?? []) {
+      const found = await readFile(file).catch(error => error?.code === 'ENOENT' ? null : undefined);
+      if (!keptOf(agent, file) || found && digest(found) === kept.hash) continue;
+      const as = found ? keptAs(file, kept, found) : null, name = path.basename(file), {dir, name:plain, ext} = path.parse(file), temp = path.join(dir, '.' + randomUUID() + '.tmp');
+      if (as !== null) { takeOver(now, file, kept, found, as); continue; }
+      try {
+        if (found === undefined) throw Error('It cannot be read');
+        const beside = found?.length ? `${plain.slice(0, 48)}（未采用-${digest(found).slice(0, 12)}）${ext}` : '';
+        await writeFile(temp, kept.bytes);
+        if (beside) { await copyFile(file, path.join(dir, beside)); now.changes.push(`${name} 在处理中被改动，已恢复成程序从本案流水写的内容。改动的一份没有核对，留在：${beside}`); }
+        await rename(temp, file);
+        notes.push(`${name} 由程序从本案流水写成，这一问里不能用别的办法改动或删除其中的内容，已恢复。没有别的要求就直接结束。`);
+      } catch { await unlink(temp).catch(() => {}); notes.push(`${name} 被改动了，没能恢复，请关闭正在使用它的程序。里面的内容没有和本案流水核对。`); now.changes.push(notes.at(-1)); }
+    }
+    return notes;
   }
   // One request leaves one file, under the name it gives: what is made again takes the place of what this turn has made.
   // Without a name in the request nothing is replaced on a guess: another file is asked about once.
@@ -239,6 +272,9 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
   const sums = async () => { const found = new Map(); for (const one of await listOutputs(root).catch(() => [])) if (isOffice(one) && one.size <= 50 * 1024 * 1024) found.set(one.id, digest(await readFile(path.join(root, one.id)).catch(() => ''))); return found; };
   const commands = /^(?:bash|pwsh|run_code|job_|terminal)/;
   ctx.on('tools/pre-execute', async (exec, next) => {
+    // Changed while no tool was at work, a file is as the person has saved it, and theirs.
+    const mine = exec.agent && turns.get(exec.agent.session.id);
+    if (mine && !mine.open) for (const [file, {hash}] of mine.kept) if (digest(await readFile(file).catch(() => '')) !== hash) mine.kept.delete(file);
     if (exec.name.startsWith('mcp__fundstrace__') || officeTools.includes(exec.name)) return next();
     const said = exec.agent ? words(exec.agent).said : '';
     const reason = pathObjection(exec.arguments, root, said)
@@ -253,10 +289,13 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
     return next();
   }, {prepend:true});
   ctx.on('tools/post-execute', async (exec, result, next) => {
-    const decision = await next(), known = before.get(exec);
+    // Before anything else looks at the files.
+    const back = exec.agent && !HARMLESS.test(exec.name) && !officeTools.includes(exec.name) ? await putBack(exec.agent) : [], decision = await next(), known = before.get(exec);
     before.delete(exec);
+    // Whatever is done for the first time is a step on the way.
+    if (exec.agent && !result.isError) { const now = turn(exec.agent.session.id), done = exec.name + JSON.stringify(exec.arguments ?? ''); if (!now.calls.has(done)) { now.calls.add(done); now.after = 0; } }
     if (decision.kind !== 'accept' || decision.value !== undefined) return decision;
-    const notes = [];
+    const notes = [...back];
     if (exec.name === 'skill' && exec.arguments?.name === 'office' && !result.isError) notes.push(skillNote);
     if (exec.agent && !result.isError && WRITERS.test(exec.name)) turn(exec.agent.session.id).other.add(path.basename(String(exec.arguments?.file_path ?? exec.arguments?.path ?? '')));
     if (known && exec.name === 'write' && !result.isError) {
@@ -276,8 +315,13 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
         const now = turn(exec.agent.session.id);
         now.files = true;
         const bytes = one.size <= 50 * 1024 * 1024 && await readFile(file).catch(() => null);
-        now.made.set(file, {was:now.made.get(file) ? now.made.get(file).was : known.sums.get(one.id), loose:!bytes || !checked.has(digest(bytes)) && holdsAmounts(one.name, bytes)});
+        if (!keptOf(exec.agent, file)) now.made.set(file, {was:now.made.get(file) ? now.made.get(file).was : known.sums.get(one.id), loose:!bytes || !checked.has(digest(bytes)) && holdsAmounts(one.name, bytes)});
         if (one.size > 50 * 1024 * 1024) continue;
+        // A copy of a file the program wrote is held to the same.
+        for (const [other, kept] of bytes && !keptOf(exec.agent, file) ? now.kept : []) {
+          const as = path.extname(other).toLowerCase() === path.extname(file).toLowerCase() && keptOf(exec.agent, other) ? keptAs(file, kept, bytes) : null;
+          if (as !== null) { takeOver(now, file, kept, bytes, as); break; }
+        }
         const wrong = auditOfficeFile(one.name, await readFile(file).catch(() => Buffer.alloc(0)));
         if (wrong.length) { doubtful.set(one.id, exec.agent?.session.id); notes.push(`程序核对：${one.id} ${wrong.join('')}` + (/存成了文字/.test(wrong.join('')) || /没有计算结果/.test(wrong.join('')) ? `请用 ${EDIT}，写 file 和 fix:true。` : '')); }
         else doubtful.delete(one.id);
@@ -321,7 +365,9 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
       // Where all that came of the turn are files the program filled from the books, their contents are the answer. What
       // the model or an earlier result says beside them could be told of something the file does not hold.
       holds:async () => {
-        const now = turn(id), files = await present(id), agent = agentOf(id);
+        const now = turn(id), agent = agentOf(id);
+        if (agent && now.open) await putBack(agent);
+        const files = await present(id);
         if (!files.length || !agent || now.other.size || now.open || now.removed || !ordersFile(words(agent).last)) return '';
         const said = [];
         for (const {name, size} of files) {
@@ -331,6 +377,18 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
         }
         now.told = true;
         return said.join('\n\n');
+      },
+      // The file is stored and nothing else was asked: the turn is over, whatever the model would still do. Where more was
+      // asked it has a few steps for that.
+      finished:async question => {
+        const now = turns.get(id), agent = agentOf(id);
+        let begun;
+        try { begun = ctx.agents.turnBoundaryOf(agent.session).openTurnStartSeq ?? undefined; } catch { return null; }
+        if (!now?.kept.size || now.begun !== begun || ![...now.kept.keys()].every(file => keptOf(agent, file))) return null;
+        const only = onlyFile(question, ordersFile) && allMade(words(agent).last, [...now.made.keys()].map(file => path.extname(file).toLowerCase()), ordersFile);
+        if (!only && ++now.after <= 6) return null;
+        const holds = await turnFiles.get(id).holds();
+        return holds ? {holds, note:only ? '' : '如还有没做完的，请再问一次。'} : null;
       },
       // The model goes on: these were not the last words.
       goesOn:() => { turn(id).goesOn = true; },
@@ -374,7 +432,7 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
     const files = await listOutputs(root);
     const outside = agent ? [...made.get(agent.session)?.keys() ?? []].map(file => ({name:path.basename(file)})) : [];
     const {missing, nameless} = claims(text, [...files, ...outside]);
-    const said = missing.map(({name, elsewhere}) => elsewhere ? `本案文件夹里没有“${name}”，程序也没有存到别处的记录，请到所说的位置核对。` : `本案文件里没有“${name}”，这个文件没有存成。`);
+    const said = now.changes.splice(0).concat(missing.map(({name, elsewhere}) => elsewhere ? `本案文件夹里没有“${name}”，程序也没有存到别处的记录，请到所说的位置核对。` : `本案文件里没有“${name}”，这个文件没有存成。`));
     const orders = agent && ordersFile(words(agent).last);
     if (!came.length && !told && !said.length && agent && (orders || nameless && asksForFile(words(agent).said))) said.push(...[nothing(agent, now)].filter(Boolean));
     if (came.length && loose && text.split(/[。；\n]/).some(one => CHECKED.test(one) && OF_MONEY.test(one) && (!UNCHECKED.test(one) || BOOKS.test(one)) && (!ORIGINAL.test(one) || /流水/.test(one)))) said.push('文件里的金额没有和本案流水核对，核对一致的说法不是程序核对的结果。');
