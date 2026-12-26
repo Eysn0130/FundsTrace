@@ -38,9 +38,10 @@ for (const file of kept) fs.writeFileSync(file, 'SYNTHETIC ORIGINAL of another a
 const dated = new Date('2024-01-02T03:04:05Z'); fs.utimesSync(kept[0], dated, dated);
 // Everyone may change or only read it, and no one its list: OWNER RIGHTS takes the owner's usual right away.
 const me = tool('whoami', []).stdout.trim();
-const closeList = (file, right) => {
+const closeList = (file, right, owner = ['*S-1-3-4:(RC)']) => {
   // The entries of the user, the administrators and the system go too: a grant keeps them as entries of its own.
-  for (const args of [['/inheritance:r', '/grant:r', '*S-1-1-0:F'], ['/remove:g', me, '*S-1-5-32-544', '*S-1-5-18'], ['/grant:r', '*S-1-1-0:' + right, '*S-1-3-4:(RC)']]) {
+  // Full access goes in with the same marks as the right that replaces it, or it would stay beside it.
+  for (const args of [['/inheritance:r', '/grant:r', '*S-1-1-0:' + (/^(?:\((?:OI|CI)\))*/.exec(right)[0]) + 'F'], ['/remove:g', me, '*S-1-5-32-544', '*S-1-5-18'], ['/grant:r', '*S-1-1-0:' + right, ...owner]]) {
     const done = tool('icacls', [file, ...args]); assert.equal(done.status, 0, done.stdout + done.stderr);
   }
 };
@@ -82,11 +83,13 @@ kept.push(path.join(half[0], '0.txt'), path.join(half[0], '1.txt'), path.join(st
   // start names it as well, and what the message advises works without an administrator.
   const alien = stopped('他人 文件夹'), away = at('outside', '他人 文件夹'), moved = path.join(alien, 'a.txt'), later = dataGuard(parts);
   await later.protect();
-  fs.mkdirSync(alien); fs.writeFileSync(moved, 'SYNTHETIC'); assert.equal(tool('icacls', [moved, '/inheritance:r', '/grant', '*S-1-1-0:RX']).status, 0); closeList(alien, '(OI)(CI)RX');
+  fs.mkdirSync(alien); fs.writeFileSync(moved, 'SYNTHETIC'); closeList(moved, 'RX', []); closeList(alien, '(OI)(CI)RX');
+  console.log('alien', lists(alien), lists(moved));
   await assert.rejects(later.enter(homes[1]), error => error.advice?.includes('“' + alien + '”'));
   await (await later.enter(homes[0])).leave();
   assert.equal(cmd('move "' + alien + '" "' + away + '"').status, 0); assert.equal(fs.readFileSync(path.join(away, 'a.txt'), 'utf8'), 'SYNTHETIC');
   await (await later.enter(homes[1])).leave();
+  // Its owner may still open it again, so that the test can remove it.
   assert.equal(tool('icacls', [path.join(away, 'a.txt'), '/grant', '*S-1-1-0:F']).status, 0); fs.unlinkSync(path.join(away, 'a.txt')); cmd('rd "' + away + '"'); assert.ok(!fs.existsSync(away));
   // The folder's own right to remove what is in it: Node asks the thing itself for more than that.
   cmd('rd "' + shut + '"'); assert.ok(!fs.existsSync(shut));
