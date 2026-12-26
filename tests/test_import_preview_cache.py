@@ -421,8 +421,14 @@ db.close()
     assert original_hashes
     if not abrupt:
         assert not list(data.glob('funds-trace-plan-*'))
+    foreign = data / 'funds-trace-plan-foreign'
+    foreign.mkdir()
+    (foreign / 'plan.sqlite').write_bytes(b'')
+    (foreign / 'notes.txt').write_text('synthetic')
     second = subprocess.run([sys.executable, '-c', recover], cwd=root, env=env, capture_output=True, text=True, timeout=30)
     assert second.returncode == 0, second.stderr
+    # What the first process left is gone; a directory that holds anything else stays.
+    assert list(data.glob('funds-trace-plan-*')) == [foreign] and len(list(foreign.iterdir())) == 2
     assert 'synthetic restart verified' in second.stdout
     assert {p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in (data/'uploads').glob('*') if p.is_file()} == original_hashes
 
@@ -552,18 +558,52 @@ def test_a_preview_nobody_confirms_is_given_up_in_the_end(client, make_case, mon
     assert gone(cache._slot[1][0].attrs["table_plan"]["_plan_store"], 5) and cache._slot is None
 
 
-def test_a_smaller_upload_leaves_the_larger_preview_kept(client, make_case, monkeypatch, computer):
-    first, second = make_case("SYN large"), make_case("SYN small")
-    with monkeypatch.context() as size:
-        sizes = {}
-        measure = cache.os.path.getsize
-        size.setattr(cache.os.path, "getsize", lambda path: sizes.get(str(path)) or measure(path))
-        large = view(client, first)
-        kept = cache._slot
-        sizes[str(scratch_of(kept[1]))] = 1 << 40
-        small = view(client, second)
-        assert cache._slot[1] is kept[1]
-    assert complete(client, second, small)["stage"] == "done"
-    assert cache._slot[1] is kept[1]
+def test_a_smaller_upload_is_kept_beside_the_larger_preview(client, make_case, monkeypatch, computer):
+    monkeypatch.setattr(cache, "TTL_SECONDS", 60)
+    first, second, third = make_case("SYN large"), make_case("SYN small"), make_case("SYN next")
+    sizes, measure = {}, cache.os.path.getsize
+    monkeypatch.setattr(cache.os.path, "getsize", lambda path: sizes.get(str(path)) or measure(path))
+    large = view(client, first)
+    kept = cache._slot
+    sizes[str(scratch_of(kept[1]))] = 1 << 40
+    view(client, second)
+    passed_by = cache._beside[1][0].attrs["table_plan"]["_plan_store"]
+    small = view(client, third)
+    assert passed_by._closed and cache._slot is kept and cache._beside is not None
     monkeypatch.setattr(imports, "_parse", no_parse)
+    assert complete(client, third, small)["stage"] == "done"
+    assert cache._slot is kept and cache._beside is None
     assert complete(client, first, large)["stage"] == "done"
+    assert cache._slot is None
+
+
+def test_the_smaller_preview_is_kept_for_the_short_time_only(client, make_case, monkeypatch, computer):
+    sizes, measure = {}, cache.os.path.getsize
+    monkeypatch.setattr(cache.os.path, "getsize", lambda path: sizes.get(str(path)) or measure(path))
+    view(client, make_case("SYN large"))
+    kept = cache._slot[1]
+    sizes[str(scratch_of(kept))] = 1 << 40
+    view(client, make_case("SYN small"))
+    deadline = time.monotonic() + 5
+    while cache._beside is not None and time.monotonic() < deadline:
+        time.sleep(.01)
+    assert cache._beside is None and cache._slot[1] is kept
+
+
+@pytest.mark.parametrize("room", [True, False])
+def test_reading_another_file_gives_the_preview_up_only_without_room(client, make_case, monkeypatch, computer, room):
+    monkeypatch.setattr(cache, "TTL_SECONDS", 60)
+    view(client, make_case("SYN waiting"))
+    store = cache._slot[1][0].attrs["table_plan"]["_plan_store"]
+    if not room:
+        computer["available"] = 0
+    cache.make_way()
+    assert store._closed is not room
+
+
+def test_deleting_the_case_removes_the_kept_reading(client, make_case, computer):
+    cid = make_case("SYN deleted")
+    view(client, cid)
+    path = scratch_of(cache._slot[1])
+    assert client.delete(f"/api/cases/{cid}").status_code == 200
+    assert cache._slot is None and not path.exists()

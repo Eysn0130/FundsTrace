@@ -1,4 +1,5 @@
-"""One process-owned pure parser result, kept while its preview is read; never a durable receipt.
+"""One process-owned pure parser result, kept while its preview is read, and a smaller one beside it for a short time;
+never a durable receipt.
 
 Only a byte-identical plan before and after case-bound preview is eligible.
 Taking ownership is destructive. Missing entries recompute; corrupt entries
@@ -22,7 +23,7 @@ KEPT_SECONDS = 30 * 60
 ROOMY_BYTES = 24 * 1000 ** 3  # What a computer sold with 24 GB reports, less than 24 GiB, is enough.
 SPARE_BYTES = 6 * 1024 ** 3
 _lock = threading.Lock()
-_slot = None
+_slot = _beside = None
 
 
 def close(parsed):
@@ -110,21 +111,28 @@ def key(session, profile, overrides):
             json.dumps(request.get("_row_directions_v1"), sort_keys=True))
 
 
+def _give_up(which):
+    """Close the kept results this holds for; the caller holds the lock. A slot never names a closed result."""
+    global _slot, _beside
+    for entry in (_slot, _beside):
+        if entry is not None and which(entry):
+            if entry is _slot:
+                _slot = None
+            else:
+                _beside = None
+            entry[3].cancel()
+            close(entry[1])
+
+
 def discard(import_id=None):
-    global _slot
     with _lock:
-        if _slot is None or import_id is not None and _slot[0][0] != import_id:
-            return
-        _key, parsed, _stamp, timer = _slot
-        _slot = None
-        timer.cancel()
-        close(parsed)
+        _give_up(lambda entry: import_id is None or entry[0][0] == import_id)
 
 
 def holds(cache_key):
     """Whether the sealed preview for this exact session reading is still owned here."""
     with _lock:
-        return _slot is not None and _slot[0] == cache_key
+        return any(entry is not None and entry[0] == cache_key for entry in (_slot, _beside))
 
 
 def _scratch(parsed):
@@ -141,16 +149,18 @@ def _roomy(parsed):
         return False
 
 
+def _larger(kept, parsed):
+    """Whether the kept result's file is the larger one, which takes longer to read again."""
+    try:
+        return os.path.getsize(_scratch(kept)) > os.path.getsize(_scratch(parsed))
+    except Exception:
+        return False
+
+
 def make_way():
-    """Before another file is read: a computer without room gives the kept result up first."""
-    global _slot
+    """Before another file is read: a computer without room gives up first what it kept."""
     with _lock:
-        if _slot is None or _roomy(_slot[1]):
-            return
-        _key, parsed, _stamp, timer = _slot
-        _slot = None
-        timer.cancel()
-        close(parsed)
+        _give_up(lambda entry: entry is _beside or not _roomy(entry[1]))
 
 
 def _watch(parsed, until):
@@ -162,17 +172,16 @@ def _watch(parsed, until):
 
 
 def retain(cache_key, parsed, original_stamp):
-    global _slot
+    global _slot, _beside
     if original_stamp is None or stamp(parsed) != original_stamp:
         return False
     with _lock:
-        if _slot is not None:
-            kept, previous, _stamp, timer = _slot
-            # The larger file is the one that takes long to read again.
-            if kept[0] != cache_key[0] and os.path.getsize(_scratch(previous)) > os.path.getsize(_scratch(parsed)):
-                return False
-            timer.cancel()
-            close(previous)
+        _give_up(lambda entry: entry is _beside or entry[0][0] == cache_key[0])
+        if _slot is not None and _larger(_slot[1], parsed):
+            # A smaller file read while the larger one waits is kept beside it, for the short time only.
+            _beside = cache_key, parsed, original_stamp, _watch(parsed, 0)
+            return True
+        _give_up(lambda entry: True)
         _slot = cache_key, parsed, original_stamp, _watch(parsed, time.monotonic() + KEPT_SECONDS)
     return True
 
@@ -180,22 +189,24 @@ def retain(cache_key, parsed, original_stamp):
 def _expire(parsed, until=0):
     global _slot
     with _lock:
-        if _slot is None or _slot[1] is not parsed:
-            return
-        if time.monotonic() < until and _roomy(parsed):
-            _slot = *_slot[:3], _watch(parsed, until)
-            return
-        _slot = None
-        close(parsed)
+        if _slot is not None and _slot[1] is parsed and time.monotonic() < until and _roomy(parsed):
+            try:
+                _slot = *_slot[:3], _watch(parsed, until)
+                return
+            except RuntimeError:  # No thread left to watch it.
+                pass
+        _give_up(lambda entry: entry[1] is parsed)
 
 
 def take(cache_key):
-    global _slot
+    global _slot, _beside
     with _lock:
-        if _slot is None or _slot[0] != cache_key:
+        if _slot is not None and _slot[0] == cache_key:
+            (_key, parsed, original_stamp, timer), _slot = _slot, None
+        elif _beside is not None and _beside[0] == cache_key:
+            (_key, parsed, original_stamp, timer), _beside = _beside, None
+        else:
             return None
-        _key, parsed, original_stamp, timer = _slot
-        _slot = None
         timer.cancel()
     try:
         if stamp(parsed) != original_stamp:
