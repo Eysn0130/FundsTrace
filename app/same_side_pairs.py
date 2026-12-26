@@ -826,18 +826,20 @@ def _marked_otherwise(case_id):
             row["balance"] in balances and row["basis"] != table_amount_sign.RUNNING_BASIS and not row["answer"] for row in told[flow_id])
 
     def follow(inward, outward):
-        """Whether every balance printed of the two shows that one came after the other: two prints of one payment show one."""
+        """Whether every balance printed of the two shows that one came after the other: two prints of one payment show one.
+        A zero may stand for a balance the file does not know."""
         said = [stated.get(row["id"]) or {None} for row in (inward, outward)]
-        return None not in said[0] | said[1] and all(after - before == inward["amount"] for after in said[0] for before in said[1])
+        return all(said[0] | said[1]) and all(after - before == inward["amount"] for after in said[0] for before in said[1])
 
     for sides in slots.values():
         inward, outward = ([row for row in side if rows.get(row["id"]) and row["id"] not in confirmed] for side in sides)
         if _files(rows, [row["id"] for row in inward]) & _files(rows, [row["id"] for row in outward]):
             continue
+        # Every row must follow every other: which two are compared below is chosen by their cells alone.
+        if all(follow(one, other) for one in inward for other in outward):
+            continue
         for one, other in zip(sorted(inward, key=lambda row: _stable(rows[row["id"]])), sorted(outward, key=lambda row: _stable(rows[row["id"]]))):
             pair = min(one["id"], other["id"]), max(one["id"], other["id"])
-            if follow(one, other):
-                continue
             if one["other"] and other["other"] and one["other"] != other["other"]:
                 partial.add(pair)
                 continue
