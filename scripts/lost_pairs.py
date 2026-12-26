@@ -6,7 +6,8 @@ Compares the case before and after an import, a rebuild or another version of th
 read-only and no migration runs: a database that a new version has not opened yet still holds what the old one read
 (the policies are printed). Neither may be open in a program that writes it. A record is found again by where its
 original states it (the member's SHA-256 and the row) and must state the same amount and currency there, so the case
-may have been imported anew.
+may have been imported anew. A repeated row that is not there any more is no loss while another copy of it stands: its
+file is not in the later state, which a file saved again looks like too, or its row is entered as no payment.
 
 A pair joined before may, after:
 
@@ -18,8 +19,9 @@ A pair joined before may, after:
 - ``no_file``        have a record whose file is not in that state;
 - ``no_payment``     have a record whose row is there and is entered as no payment (repeated, not a transaction, open);
 - ``not_found``      have a record that cannot be compared: no original is kept of it, or its place states another row;
-- ``split_asked``    have a record whose copies counted once before and now count apart, with a question about them;
-- ``split``          the same, without a question about the copies;
+- ``split_asked``    be any of the first four, with a record whose copies counted once before and now count apart and
+                     are asked about;
+- ``split``          have such copies that nobody is asked about;
 - ``asked_apart``    not be offered to the user as one transfer, though each waits or is joined with another record;
 - ``silent``         stand as two payments, of which at least one is neither joined nor asked about.
 
@@ -27,13 +29,14 @@ Prints counts only, by the rule that joined the pair. ``--list`` writes the plac
 compared to a file: real places stay on the computer that holds the case.
 
 Exit codes: 0 every pair was compared and none is lost; 3 a pair is lost (``split``, ``asked_apart``, ``silent``);
-4 none is lost and some were not compared (``no_file``, ``no_payment``, ``not_found``); 2 nothing could be compared
-or the call is wrong.
+4 none is lost and some were not compared (``no_file``, ``no_payment``, ``not_found``); 2 the call is wrong, or the
+first state joins no pair.
 """
 import argparse
 import sys
 import tempfile
 from collections import Counter, defaultdict
+from itertools import combinations, product
 from pathlib import Path
 
 import duckdb
@@ -47,6 +50,7 @@ _PLACES = """join import_records r on r.case_id=s.case_id and r.source_id=s.sour
 
 def _open(path, spill):
     # DuckDB would otherwise spill beside the case.
+    spill = tempfile.mkdtemp(dir=spill)
     return duckdb.connect(str(path), read_only=True, config={"memory_limit": "2GB", "threads": "2", "temp_directory": spill})
 
 
@@ -79,7 +83,9 @@ def _records(connection, case_id, places):
             found[sha, row][flow] = tuple(stated)
     # A file taken out of the case keeps its journal and none of its payments.
     files = {sha for sha, in connection.execute("""select distinct m.sha256 from import_members m where m.case_id=?
-        and exists (select 1 from flow_sources s where s.case_id=m.case_id and s.source_id=m.source_id)""", [case_id]).fetchall()}
+        and (exists (select 1 from flow_sources s where s.case_id=m.case_id and s.source_id=m.source_id)
+          or exists (select 1 from import_source_operations o where o.case_id=m.case_id and o.source_id=m.source_id and o.active))""",
+        [case_id]).fetchall()}
     return found, idle - found.keys(), files
 
 
@@ -90,21 +96,35 @@ class _State:
         def rows(sql):
             return connection.execute(sql, [case_id]).fetchall()
         self.kept = dict(rows("select flow_id,kept_id from same_side_folds where case_id=?"))
-        self.peer, self.event, self.groups, self.copies, self.answers = {}, {}, defaultdict(set), defaultdict(set), {}
+        self.peer, self.groups, self.answers = {}, defaultdict(set), {}
         for flow, peer in rows("select flow_id,peer_id from mirror_pairs where case_id=? and rule<>'pending'"):
             self.peer[self.record(flow)] = self.record(peer)
-        for flow, event in rows("select flow_id,event_id from event_members where case_id=? and status='confirmed'"):
+        # An event may hold prints of one book alone: it settles a payment only with a record of the other book.
+        self.event, held = {}, defaultdict(set)
+        for flow, event, pays in rows("""select e.flow_id,e.event_id,f.self_account=f.payer_account from event_members e
+                join flows f on f.case_id=e.case_id and f.id=e.flow_id
+                where e.case_id=? and e.status='confirmed' and e.event_id is not null"""):
             self.event[self.record(flow)] = event
-        self.shared = Counter(self.event.values())
+            held[event].add(pays)
+        self.whole = {event for event, sides in held.items() if sides >= {True, False}}
         for flow, side, group in rows("""select m.flow_id,m.side,m.group_key from mirror_group_members m
                 join mirror_groups g on g.case_id=m.case_id and g.group_key=m.group_key
                 where m.case_id=? and g.verdict is null"""):
             self.groups[self.record(flow)].add((group, side))
+        # Two copies are asked about, or told apart by the user, as a pair; a group too large for pairs as a whole.
+        self.judged = {frozenset(map(self.record, pair)): judged for *pair, judged in rows(
+            "select left_id,right_id,judged from same_side_group_pairs where case_id=?")}
+        # Copies chained by open questions are offered as one, whichever two of them each question names.
+        self.chain = {}
+        for pair, judged in self.judged.items():
+            if judged is None and len(pair) == 2:
+                one, other = map(self._link, pair)
+                self.chain[one] = other
+        self.large = defaultdict(set)
         for flow, group in rows("""select m.flow_id,m.group_key from same_side_group_members m
                 join same_side_groups g on g.case_id=m.case_id and g.group_key=m.group_key
-                where m.case_id=? and (g.oversize and not coalesce(g.settled,false) or exists (
-                    select 1 from same_side_group_pairs p where p.case_id=g.case_id and p.group_key=g.group_key and p.judged is null))"""):
-            self.copies[self.record(flow)].add(group)
+                where m.case_id=? and g.oversize and not coalesce(g.settled,false)"""):
+            self.large[self.record(flow)].add(group)
         # An answer names the row of the original: a file taken out and imported again has other record numbers.
         # Of a pair judged more than once the last answer stands.
         sides = {}
@@ -112,11 +132,11 @@ class _State:
                 join mirror_decision_members s on s.case_id=d.case_id and s.decision_id=d.decision_id
                 """ + _PLACES + " where d.case_id=? and d.actor='user' order by d.seq"):
             sides.setdefault((seq, verdict), defaultdict(set))[side].add((sha, row))
-        for (_, verdict), members in sides.items():
+        for (seq, verdict), members in sides.items():
             for side, ones in members.items():
                 for other, others in members.items():
                     if side != other:
-                        self.answers.update({(one, two): verdict for one in ones for two in others})
+                        self.answers.update({(one, two): (seq, verdict) for one in ones for two in others})
 
     def record(self, flow):
         """The record that carries the payment where the same row stands several times."""
@@ -124,28 +144,58 @@ class _State:
             flow = self.kept[flow]
         return flow
 
-    def _settled(self, one):
-        return one in self.peer or self.shared[self.event.get(one)] > 1
+    def _link(self, flow):
+        while (above := self.chain.get(flow, flow)) != flow:
+            self.chain[flow] = self.chain.get(above, above)
+            flow = above
+        return flow
 
-    def outcome(self, sides):
-        """Of two sides, each ({record}, {place}). Every record a side has become speaks, the worst last."""
-        ones, others = ({self.record(flow) for flow in records} for records, _ in sides)
-        for side in (ones, others):
-            if len(side) > 1:
-                return "split_asked" if set.intersection(*(self.copies[flow] for flow in side)) else "split"
-        [one], [other] = ones, others
-        if self.peer.get(one) == other or one in self.event and self.event[one] == self.event.get(other):
+    def payments(self, flows):
+        """[{record}]: the records each payment of these counts by: a repeated row once, and an event once."""
+        found = defaultdict(set)
+        for flow in map(self.record, flows):
+            found[self.event.get(flow, flow)].add(flow)
+        return list(found.values())
+
+    def _apart(self, side):
+        """How the copies of one record that count apart stand: "silent", "asked", "answered", or None where they do not."""
+        said = set()
+        for one, other in combinations(self.payments(side), 2):
+            pairs = [(mine, theirs) for mine in one for theirs in other]
+            said.add("asked" if any(self._link(mine) == self._link(theirs) or self.large[mine] & self.large[theirs] for mine, theirs in pairs)
+                     else "answered" if any(self.judged.get(frozenset(pair)) == "separate" for pair in pairs) else "silent")
+        return next((one for one in ("silent", "asked", "answered") if one in said), None)
+
+    def _settled(self, one):
+        return one in self.peer or self.event.get(one) in self.whole
+
+    def _transfer(self, ones, others, places):
+        """What the payment and the receipt are to each other."""
+        pairs = [(one, other) for one in ones for other in others]
+        if any(self.peer.get(one) == other or one in self.event and self.event[one] == self.event.get(other)
+               for one, other in pairs):
             return "joined"
-        if any(self.answers.get((mine, theirs)) == "separate" for mine in sides[0][1] for theirs in sides[1][1]):
+        answers = [self.answers[pair] for pair in product(*places) if pair in self.answers]
+        if answers and max(answers)[1] == "separate":
             return "answered"
-        if any(group == theirs and side != facing for group, side in self.groups[one] for theirs, facing in self.groups[other]):
+        if any(group == theirs and side != facing for one, other in pairs
+               for group, side in self.groups[one] for theirs, facing in self.groups[other]):
             return "asked"
-        if self._settled(one) and self._settled(other):
+        if all(map(self._settled, ones | others)):
             return "joined_apart"
         # One that is settled leaves the other a payment of its own: somebody must be asked about that one.
-        if all(self._settled(flow) or self.groups[flow] for flow in (one, other)):
+        if all(self._settled(flow) or self.groups[flow] for flow in ones | others):
             return "asked_apart"
         return "silent"
+
+    def outcome(self, sides, places, apart_before=(False, False)):
+        """Of a payment and a receipt: the records each has become, and the places these stand at. ``apart_before``:
+        whether the copies of either counted apart already."""
+        copies = {self._apart(side) for side, before in zip(sides, apart_before) if not before}
+        if "silent" in copies:
+            return "split"
+        found = self._transfer(*({self.record(flow) for flow in side} for side in sides), places)
+        return "split_asked" if "asked" in copies and found not in LOST else found
 
 
 def compare(before, before_case, after, after_case):
@@ -163,24 +213,29 @@ def compare(before, before_case, after, after_case):
     sides = {flow: copies.get(flow, {flow}) for _, *pair in pairs for flow in pair}
     stated = _places(before, before_case, {flow for side in sides.values() for flow in side})
     places = {flow: {place: said for copy in side for place, said in stated.get(copy, {}).items()} for flow, side in sides.items()}
-    found, idle, files = _records(after, after_case, {place for side in places.values() for place in side})
-    state, result = _State(after, after_case), []
+    wanted = {place for side in places.values() for place in side}
+    found, idle, files = _records(after, after_case, wanted)
+    state, stood, earlier = _State(after, after_case), _State(before, before_case), _records(before, before_case, wanted)[0]
+    result = []
 
     def missing(flow):
-        """Why no record stands for this one any more, or None. A copy whose file is gone is no loss while another stands."""
+        """Why this one cannot be compared, or None."""
         mine = places[flow]
-        if any(said != mine[place] for place in mine for said in found.get(place, {}).values()):
+        if any(said != mine[place] for place in mine for said in found.get(place, {}).values()) or any(
+                place not in found and place not in idle and place[0] in files for place in mine):
             return "not_found"
-        if any(found.get(place) for place in mine):
+        if any(place in found for place in mine):
             return None
-        if mine and all(sha not in files for sha, _ in mine):
-            return "no_file"
-        return "no_payment" if mine.keys() & idle else "not_found"
+        return "no_payment" if mine.keys() & idle else "no_file" if mine else "not_found"
+
+    def standing(flow, records):
+        return {record for place in places[flow] for record in records.get(place, ())}
 
     for rule, *pair in pairs:
         reasons = {missing(flow) for flow in pair} - {None}
         outcome = next((reason for reason in reversed(NOT_COMPARED) if reason in reasons), None) or state.outcome(
-            [({record for place in places[flow] for record in found.get(place, ())}, places[flow].keys()) for flow in pair])
+            [standing(flow, found) for flow in pair], [places[flow].keys() & found.keys() for flow in pair],
+            [len(stood.payments(standing(flow, earlier))) > 1 for flow in pair])
         result.append((rule, *(sorted(places[flow]) for flow in pair), outcome))
     return result
 
@@ -203,7 +258,8 @@ def main(argv=None):
             parser.error(f"no database at {path}")
     if options.list and options.list.exists():
         parser.error(f"{options.list} exists")
-    with tempfile.TemporaryDirectory() as spill, _open(options.before, spill) as before, _open(options.after, spill) as after:
+    with tempfile.TemporaryDirectory() as spill, _open(options.before, spill) as before, (
+            before.cursor() if options.before.samefile(options.after) else _open(options.after, spill)) as after:
         for name, connection, case_id in (("before", before, options.before_case), ("after", after, options.after_case)):
             if not connection.execute("select 1 from flows where case_id=? limit 1", [case_id]).fetchall():
                 parser.error(f"the case {case_id} of the state {name} holds no record")

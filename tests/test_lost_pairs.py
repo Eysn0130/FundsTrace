@@ -89,7 +89,8 @@ create table import_records(case_id int,source_id varchar,member_path varchar,re
 create table same_side_folds(case_id int,flow_id bigint,kept_id bigint);
 create table same_side_groups(case_id int,group_key varchar,oversize boolean,settled boolean);
 create table same_side_group_members(case_id int,group_key varchar,flow_id bigint);
-create table same_side_group_pairs(case_id int,group_key varchar,judged varchar);
+create table same_side_group_pairs(case_id int,group_key varchar,left_id bigint,right_id bigint,judged varchar);
+create table import_source_operations(case_id int,source_id varchar,active boolean);
 create table mirror_pairs(case_id int,flow_id bigint,peer_id bigint,rule varchar);
 create table event_members(case_id int,flow_id bigint,event_id varchar,status varchar);
 create table mirror_groups(case_id int,group_key varchar,verdict varchar);
@@ -149,6 +150,12 @@ HALF = ("mirror_pairs", *pair(11, 14))
     ([("event_members", (2, 11, "e", "confirmed"), (2, 12, "e", "confirmed"))], "joined"),
     ([("event_members", (2, 11, "e", "confirmed"), (2, 12, "f", "confirmed"))], "silent"),
     ([("event_members", (2, 11, "e", "unknown"), (2, 12, "e", "unknown"))], "silent"),
+    ([("event_members", (2, 11, None, "confirmed"))], "silent"),
+    ([("event_members", (2, 11, "e", "confirmed"), (2, 14, "e", "confirmed"), (2, 13, "f", "confirmed"), (2, 12, "f", "confirmed"))],
+     "joined_apart"),
+    # An event of two prints of the payer's book holds no receipt.
+    ([("event_members", (2, 11, "e", "confirmed"), (2, 13, "e", "confirmed")), ("mirror_pairs", *pair(12, 14))], "silent"),
+    ([("mirror_pairs", (2, 11, 12, "pending"), (2, 12, 11, "pending"))], "silent"),
 ], ids=str)
 def test_what_a_pair_joined_before_is_now(states, said, outcome):
     for one in said:
@@ -188,20 +195,119 @@ def test_a_copy_that_is_left_is_enough(states):
     assert states.outcomes() == ["joined"]
 
 
-@pytest.mark.parametrize("judged,outcome", [(None, "split_asked"), ("separate", "split")])
-def test_copies_that_count_apart_are_seen_beside_a_joined_one(states, judged, outcome):
+def copies(judged, one=11, other=13, key="s"):
+    return (("same_side_groups", (2, key, False, False)), ("same_side_group_members", (2, key, one), (2, key, other)),
+            ("same_side_group_pairs", (2, key, one, other, judged)))
+
+
+ASKED = group("g", None, (11, "payer"), (12, "payee"))
+LARGE = ("same_side_group_members", (2, "s", 11), (2, "s", 13))
+EVENT = ("event_members", *((2, flow, "e", "confirmed") for flow in (11, 12, 13)))
+
+
+@pytest.mark.parametrize("said,outcome", [
+    ([JOINED], "split"),
+    ([JOINED, *copies(None)], "split_asked"),
+    ([*ASKED, *copies(None)], "split_asked"),
+    # The user told the copies apart; a rule that did asks nobody.
+    ([JOINED, *copies("separate")], "joined"),
+    ([JOINED, *copies("excluded")], "split"),
+    # The question about the copies says nothing of the transfer.
+    (copies(None), "silent"),
+    ([*group("g", None, (11, "payer"), (13, "payer"), (12, "payer")), *copies(None)], "asked_apart"),
+    # A question about a third record is none about these two.
+    ([JOINED, *copies("excluded"), ("same_side_group_pairs", (2, "s", 11, 15, None))], "split"),
+    # Two questions about a third copy ask about these two as well.
+    ([JOINED, ("same_side_group_pairs", (2, "s", 11, 15, None), (2, "s", 13, 15, None))], "split_asked"),
+    ([JOINED, *copies(None, 11, 15), *copies(None, 13, 16, "t")], "split"),
+    ([JOINED, ("same_side_groups", (2, "s", True, False)), LARGE], "split_asked"),
+    ([JOINED, ("same_side_groups", (2, "s", True, True)), LARGE], "split"),
+    ([JOINED, ("same_side_groups", (2, "s", True, False), (2, "t", True, False)),
+      ("same_side_group_members", (2, "s", 11), (2, "t", 13))], "split"),
+    # One event counts once, however many records it holds.
+    ([EVENT], "joined"),
+], ids=str)
+def test_copies_that_count_apart_are_seen_beside_what_the_transfer_is(states, said, outcome):
+    printed_twice(states)
+    for one in said:
+        states(*one)
+    assert states.outcomes() == [outcome]
+
+
+def test_a_silent_split_of_the_receipt_shows_beside_an_asked_one_of_the_payment(states):
+    printed_twice(states)
+    states("flows", (1, 4, "b", "a", 100, "CNY"))
+    states("flow_sources", (1, "1b", 4, 4))
+    states("import_records", (1, "1b", "m", 4, 5))
+    states("same_side_folds", (1, 2, 2), (1, 4, 2))
+    states(*JOINED)
+    for one in copies(None):
+        states(*one)
+    assert states.outcomes() == ["split"]
+
+
+def test_a_third_copy_nobody_asks_about_shows_beside_two_that_are_asked(states):
+    printed_twice(states)
+    for case_id, flow in ((1, 5), (2, 15)):
+        states("flows", (case_id, flow, "a", "a", 100, "CNY"))
+        states("flow_sources", (case_id, f"{case_id}a", 5, flow))
+        states("import_records", (case_id, f"{case_id}a", "m", 5, 6))
+    states("same_side_folds", (1, 5, 1))
+    for one in (JOINED, *copies(None)):
+        states(*one)
+    assert states.outcomes() == ["split"]
+
+
+def test_a_state_compared_with_itself_loses_nothing(states):
+    # One row of the original entered twice, each a payment that is joined.
+    states("flows", (1, 5, "a", "a", 100, "CNY"), (1, 6, "b", "a", 100, "CNY"))
+    states("flow_sources", (1, "1a", 1, 5), (1, "1b", 2, 6))
+    states("mirror_pairs", (1, 5, 6, "120s"), (1, 6, 5, "120s"))
+    assert [outcome for *_, outcome in lost.compare(states.con, 1, states.con, 1)] == ["joined", "joined"]
+
+
+def answer(states, seq, verdict, row):
+    states("mirror_decisions", (2, f"d{seq}", seq, verdict, "user"))
+    states("mirror_decision_members", (2, f"d{seq}", "payer", "2a", row), (2, f"d{seq}", "payee", "2b", 2))
+
+
+def test_the_last_answer_stands_whichever_copy_it_names(states):
+    printed_twice(states)
+    states("same_side_folds", (2, 11, 11), (2, 13, 11))
+    answer(states, 1, "separate", 1)
+    assert states.outcomes() == ["answered"]
+    answer(states, 2, "same", 3)
+    assert states.outcomes() == ["silent"]
+
+
+def test_the_answer_about_a_copy_that_is_gone_says_nothing_of_the_other(states):
+    printed_twice(states)
+    answer(states, 1, "separate", 1)
+    states.con.execute("delete from flow_sources where flow_id=11")
+    assert states.outcomes() == ["silent"]
+
+
+def test_a_copy_that_cannot_be_found_is_not_compared_though_another_stands(states):
     printed_twice(states)
     states(*JOINED)
-    states("same_side_groups", (2, "s", False, False))
-    states("same_side_group_members", (2, "s", 11), (2, "s", 13))
-    states("same_side_group_pairs", (2, "s", judged))
+    states.con.execute("update import_records set source_row=99 where case_id=2 and record_no=3")
+    assert states.outcomes() == ["not_found"]
+
+
+@pytest.mark.parametrize("active,outcome", [(True, "not_found"), (False, "no_file")])
+def test_a_file_without_payments_is_there_unless_it_was_taken_out(states, active, outcome):
+    states(*JOINED)
+    states.con.execute("delete from flow_sources where source_id='2a'")
+    states.con.execute("delete from import_records where case_id=2 and record_no=1")
+    states("import_source_operations", (2, "2a", active))
     assert states.outcomes() == [outcome]
 
 
 @pytest.mark.parametrize("change,outcome", [
     ("delete from flow_sources where flow_id=11", "no_payment"),
-    ("delete from flow_sources where source_id='2a'", "no_file"),
+    ("delete from import_members where source_id='2a'", "no_file"),
     ("delete from import_records where source_id='2a'", "not_found"),
+    ("delete from flow_sources where source_id='2a'", "no_payment"),
     ("update flows set amount=101 where id=11", "not_found"),
     ("update flows set currency='USD' where id=11", "not_found"),
 ])
