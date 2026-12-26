@@ -600,8 +600,8 @@ def _candidates(case_id):
 
 
 def _candidate_ids(candidates):
-    # With its batch: a withdrawal may have written a registration again meanwhile (withdrawal_rejudge).
-    return tuple({(source["import_id"], source["batch_id"]) for source in group} for group in candidates)
+    # With its last write: a withdrawal may have written a registration again meanwhile (withdrawal_rejudge).
+    return tuple({(source["import_id"], source["updated_at"]) for source in group} for group in candidates)
 
 
 def _busy(case_id, own=()):

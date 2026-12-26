@@ -77,7 +77,7 @@ _RESUMED_AFTER_RESTART = "_resumed_after_restart"
 # session that re-reads a registered original after an upgrade (upgrade_reread, P5).
 GENERATION_KEY = "_interpretation_generation"
 UPGRADE_REREAD_KEY = "_upgrade_reread"
-JUDGED_AGAIN_KEY = "_judged_again"  # Read again because a file it was judged beside is withdrawn (withdrawal_rejudge).
+JUDGED_AGAIN_KEY = "_judged_again"  # Its batch: read again because a file it was judged beside is withdrawn (withdrawal_rejudge).
 UPGRADE_REVERTED_KEY = "_upgrade_reverted"
 # A user's own new reading of an original an upgrade re-read left for review:
 # its write withdraws that registration in the same transaction.
@@ -4152,6 +4152,8 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 if any(overlap_links.get(n, fid) != fid for n, fid in reading_links.items()):
                     raise ServiceError(409, "posting_link_stale", "同一原行的来源关联已变化，请重新预览")
                 overlap_links.update(reading_links)
+            if request.get(JUDGED_AGAIN_KEY):
+                provenance["batch_id"] = request[JUDGED_AGAIN_KEY]  # The user's list and an answer under way name it.
             phase("写入流水")
             receipt = importer.commit_rows(session["filename"], mode, rows, stats,
                                            case_id=session["case_id"], provenance=provenance,

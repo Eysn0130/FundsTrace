@@ -1506,7 +1506,7 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
                          json.dumps(source["mapping"], ensure_ascii=False, sort_keys=True), source["sheet"], source["parser_version"], source["row_kind"],
                          readings_json(source)])
 
-        batch_id = db.q("select nextval('batch_seq') id")[0]["id"]
+        batch_id = source.get("batch_id") or db.q("select nextval('batch_seq') id")[0]["id"]
         db.x("insert into batches(id, case_id, filename, mode, rows_total, rows_imported, rows_skipped, rows_dup) values (?,?,?,?,?,?,?,?)",
              [batch_id, case_id, filename, mode,
               (stats or {}).get("total", len(rows)), len(final), (stats or {}).get("skipped", 0), dup])
@@ -1685,7 +1685,7 @@ def _commit_staged_evidence(filename, mode, rows, stats, progress_cb, case_id, s
                     [source["source_id"], case_id, filename, source["sha256"], source["size_bytes"], mode,
                      json.dumps(source["mapping"], ensure_ascii=False, sort_keys=True), source["sheet"], source["parser_version"], source["row_kind"],
                      readings_json(source)])
-        batch_id = con.execute("select nextval('batch_seq')").fetchone()[0]
+        batch_id = source.get("batch_id") or con.execute("select nextval('batch_seq')").fetchone()[0]
         con.execute("insert into batches(id,case_id,filename,mode,rows_total,rows_imported,rows_skipped,rows_dup) values (?,?,?,?,?,0,?,0)",
                     [batch_id, case_id, filename, mode, (stats or {}).get("total", len(rows)), (stats or {}).get("skipped", 0)])
         columns = ["id", "case_id", "batch_id", *fields]

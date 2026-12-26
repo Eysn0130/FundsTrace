@@ -10,7 +10,7 @@ from itertools import permutations
 import pytest
 
 from app import funds_projection, source_ledger
-from app.services import imports
+from app.services import imports, withdrawal_rejudge
 from test_cross_source_support import register
 from test_mirror_pending_groups import decide
 from test_mirror_unnamed_pending import track_all
@@ -114,6 +114,34 @@ def test_a_row_held_for_an_answer_counts_once_the_answered_file_is_gone(client, 
     assert [row[1:3] for row in shown(client, database, case)[0]] == [("in", "5.00"), ("out", "33.00")]
 
 
+def test_a_file_waiting_with_one_account_is_found_though_another_account_counts(client, database, make_case):
+    """A held row keeps no account of its own: the other account of its file must not hide it."""
+    other = lambda balance: f"2030-06-03 09:00:00,{PAYER},合成丙,{SHOP},合成26,进,7.00,{balance},CNY,20300603090000000009,转账"
+    files = {"answered.csv": table(FIRST, line(5, "x", "33.00", "")), "other.csv": table(other("70.00")),
+             "both.csv": table(other(""), line(5, "出", "33.00", ""))}
+    case, fresh = int(make_case("SYN two accounts")), int(make_case("SYN two accounts, fresh"))
+    for name, content in files.items():
+        register(client, case, (name, content))
+        if name == "answered.csv":
+            settle(client, database, case, "in", member="table.csv", row=3)
+        else:
+            register(client, fresh, (name, content))
+    withdraw(client, database, case, "answered")
+    assert shown(client, database, case) == shown(client, database, fresh)
+
+
+def test_a_file_judged_again_beside_a_later_one_is_found_when_that_one_goes(client, database, make_case):
+    case = imported(client, make_case, ("wrong", "bare"))
+    register(client, case, ("repeated.csv", FILES["wrong"] + b"\n"))
+    batches = "select o.batch_id,b.imported_at from import_source_operations o join batches b on b.case_id=o.case_id and b.id=o.batch_id where o.case_id=? and o.active order by 1"
+    [_, *kept] = database.q_raw(batches, [case])
+    withdraw(client, database, case, "wrong")
+    assert database.q_raw(batches, [case]) == kept  # The list of files names the same batches, at their times.
+    withdraw(client, database, case, "repeated")
+    register(client, case, ("corrected.csv", FILES["corrected"]))
+    assert shown(client, database, case) == shown(client, database, imported(client, make_case, ("bare", "corrected")))
+
+
 def test_what_the_user_did_follows_the_rows_that_are_judged_again(client, database, make_case):
     case = imported(client, make_case, ("wrong", "bare"))
     [flow] = [row["id"] for row in database.q_raw("select id from flows where case_id=? and amount=20", [case])]
@@ -177,13 +205,15 @@ def test_an_earlier_file_and_one_that_repeats_it_word_for_word_stay_as_they_are(
     assert database.q_raw("select id,balance from flows where case_id=? order by id", [case]) == before
 
 
-@pytest.mark.parametrize("broken", ["original gone", "refused", "refused at the write", "no memory"])
+@pytest.mark.parametrize("broken", ["original gone", "refused", "refused at the write", "no memory", "no memory to choose"])
 def test_a_file_that_cannot_be_judged_again_is_named(client, database, make_case, monkeypatch, broken):
     case = imported(client, make_case, ("wrong", "bare", "back"))
     bare = sources(database, case)["bare.csv"]
     if broken == "original gone":
         [session] = database.q_raw("select suffix from import_sessions where import_id=?", [bare])
         imports._path(bare, session["suffix"]).unlink()
+    elif broken == "no memory to choose":
+        monkeypatch.setattr(withdrawal_rejudge, "_read_rows", lambda *args: (_ for _ in ()).throw(MemoryError("synthetic")))
     elif broken != "refused":
         error = MemoryError("synthetic") if broken == "no memory" else imports.ServiceError(409, "preview_changed", "合成")
         commit = imports.importer.commit_rows
@@ -194,7 +224,7 @@ def test_a_file_that_cannot_be_judged_again_is_named(client, database, make_case
         monkeypatch.setattr(imports, "_parse_committed", lambda session, request: read(session, request)
                             if session["import_id"] != bare else (_ for _ in ()).throw(imports.ServiceError(409, "preview_changed", "合成")))
     assert withdraw(client, database, case, "wrong")["import_again"] == {
-        "filenames": ["bare.csv", "back.csv"] if broken == "no memory" else ["bare.csv"]}
+        "filenames": ["bare.csv", "back.csv"] if broken.startswith("no memory") else ["bare.csv"]}
     # The withdrawal stands, and nothing else is lost.
     assert set(sources(database, case)) == {"bare.csv", "back.csv"}
     assert [row[1:3] for row in shown(client, database, case)[0]].count(("out", "20.00")) == 1

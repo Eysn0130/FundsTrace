@@ -7,8 +7,8 @@ after it that may have met one of its rows are withdrawn with it and imported ag
 the request the user confirmed, in their order. What remains is what these files alone would have given. An earlier file
 never met the withdrawn one and stays as it is, and so does a later one that only repeats its payments word for word.
 
-Each keeps its registration, its place in the order and its answers, and canvases and verdicts follow its rows as they do
-after a re-read (``upgrade_reread``).
+Each keeps its registration, its batch, its place in the order and its answers, and canvases and verdicts follow its
+rows as they do after a re-read (``upgrade_reread``).
 """
 from __future__ import annotations
 
@@ -42,6 +42,7 @@ class Refused(Exception):
 
 
 _ROWS = "withdrawal_rows"
+UNREAD = "*"  # Refused: which files were judged beside it cannot be read in this memory.
 
 
 def _read_rows(case_id, sources):
@@ -50,63 +51,94 @@ def _read_rows(case_id, sources):
     ``mark``: 2 joined a payment written otherwise, or waits because of another file; 1 counts; 0 repeats a payment
     word for word, or waits for a reason of its own."""
     key = "nullif(upper(regexp_replace(coalesce({},''),'[^0-9A-Za-z]','','g')),'')"
-    db.x(f"drop table if exists {_ROWS}")
-    db.x(f"""create temp table {_ROWS} as
-        with wanted as (select unnest(?::varchar[]) source_id),
-        booked as (
-            select s.source_id,f.id,f.self_account,f.amount,f.trade_time,case when s.disposition='imported' then 1
-                when contains(r.details_json,'duplicate_support') then 2 else 0 end mark
-            from flow_sources s join flows f on f.case_id=s.case_id and f.id=s.flow_id
-            join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
-            where s.case_id=? and s.source_id in (select source_id from wanted)),
+    # The details run to kilobytes a row: only what is asked of them reaches a join.
+    db.x(f"""create or replace temp table {_ROWS}_joined as select source_id,record_no from import_records
+        where case_id=? and source_id in (select unnest(?::varchar[])) and disposition='duplicate'
+          and contains(details_json,'duplicate_support')""", [case_id, sources])
+    db.x(f"""create or replace temp table {_ROWS} as
+        with booked as (
+            select s.source_id,f.id,f.self_account,f.amount,f.trade_time,
+                case when s.disposition='imported' then 1 when j.record_no is not null then 2 else 0 end mark
+            from flows f join (select * from flow_sources where case_id=? and source_id in (select unnest(?::varchar[]))) s on f.id=s.flow_id
+            left join {_ROWS}_joined j on j.source_id=s.source_id and j.record_no=s.source_row
+            where f.case_id=?),
         held as (
             select source_id,json(json_extract_string(details_json,'$.source_ledger_evidence')) said,
                 case when reason_code in (select unnest(?::varchar[])) and (reason_code<>'conflicting_field'
                     or json_extract_string(details_json,'$.counterparty_basis') in (select unnest(?::varchar[]))) then 2 else 0 end mark
-            from import_records where case_id=? and source_id in (select source_id from wanted) and disposition='unresolved'),
+            from import_records where case_id=? and source_id in (select unnest(?::varchar[])) and disposition='unresolved'),
         read as (
             select source_id,self_account own,amount,trade_time,mark from booked
             union all
-            select b.source_id,c.own_card,b.amount,b.trade_time,b.mark from booked b join flow_source_cards c
-                on c.case_id=? and c.flow_id=b.id and c.own_account=b.self_account
+            select b.source_id,c.own_card,b.amount,b.trade_time,b.mark from booked b
+                join (select * from flow_source_cards where case_id=?) c on c.flow_id=b.id and c.own_account=b.self_account
             union all
-            select source_id,unnest([said->>'$.row.self_account',said->>'$.own_card']),try_cast(said->>'$.row.amount' as decimal(20,2)),
-                try_cast(said->>'$.row.trade_time' as timestamp),mark from held)
+            select source_id,said->>'$.row.self_account',try_cast(said->>'$.row.amount' as decimal(20,2)),
+                try_cast(said->>'$.row.trade_time' as timestamp),mark from held
+            union all
+            select source_id,said->>'$.own_card',try_cast(said->>'$.row.amount' as decimal(20,2)),
+                try_cast(said->>'$.row.trade_time' as timestamp),mark from held where coalesce(said->>'$.own_card','')<>'')
         select distinct source_id,{key.format('own')} own,abs(amount) amount,cast(trade_time as date) as day,mark from read""",
-         [sources, case_id, list(_HELD), list(_HELD_BESIDE), case_id, case_id])
+         [case_id, sources, case_id, list(_HELD), list(_HELD_BESIDE), case_id, sources, case_id])
+    db.x(f"drop table {_ROWS}_joined")
+
+
+def _files(case_id):
+    """{registration: when it was imported, and last written}, active ones and those of the batch, in the order of import.
+
+    A file judged again keeps its place in that order, and was written beside files that came after it."""
+    return {row["source_id"]: row for row in db.q_raw("""select i.source_id,i.imported_at,o.batch_id,
+            greatest(i.imported_at,coalesce(s.updated_at,i.imported_at)) written,b.imported_at listed_at
+        from import_sources i join import_source_operations o on o.case_id=i.case_id and o.source_id=i.source_id and o.active
+        left join batches b on b.case_id=o.case_id and b.id=o.batch_id
+        left join import_sessions s on s.case_id=i.case_id and s.import_id=i.source_id
+        where i.case_id=? order by i.imported_at,o.batch_id""", [case_id])}
+
+
+def _met(files, source, other):
+    return files[source]["imported_at"] >= files[other]["imported_at"] or files[source]["written"] > files[other]["written"]
+
+
+def _later(files, batch_id):
+    """The registrations of the batch, and all that may have been judged beside one of them or beside what follows."""
+    gone = [source for source, file in files.items() if file["batch_id"] == batch_id]
+    left, asked = files.keys() - set(gone), list(gone)
+    later = set()
+    while asked and left:
+        other = asked.pop()
+        new = {source for source in left if _met(files, source, other)}
+        left -= new
+        later |= new
+        asked.extend(new)
+    return gone, later
 
 
 def beside(case_id, batch_id):
-    """The later files judged beside the batch's, or beside one of these, in the order they were imported."""
-    order = "i.imported_at,o.batch_id"
-    dropped = db.q_raw(f"""select i.source_id,i.imported_at,o.batch_id from import_source_operations o
-        join import_sources i on i.case_id=o.case_id and i.source_id=o.source_id
-        where o.case_id=? and o.batch_id=? order by {order}""", [case_id, batch_id])
-    if not dropped:
+    """The files judged beside the batch's, or beside one of these, in the order they were imported."""
+    files = _files(case_id)
+    gone, left = _later(files, batch_id)
+    if not left:
         return []
-    later = [row["source_id"] for row in db.q_raw(f"""select i.source_id from import_sources i
-        join import_source_operations o on o.case_id=i.case_id and o.source_id=i.source_id and o.active
-        where i.case_id=? and o.batch_id<>? and i.imported_at>=? order by {order}""",
-        [case_id, batch_id, dropped[0]["imported_at"]])]
-    if not later:
-        return []
-    gone, found = [row["source_id"] for row in dropped], []
-    _read_rows(case_id, [*gone, *later])
+    found, asked = set(), list(gone)
+    _read_rows(case_id, [*gone, *left])
     try:
-        for source in later:
-            # A row marked 2 may have met any row of its account: the balances around a payment are read as well. One that
-            # counts met those of its amount and day (two prints may differ by a day). Without an own account, any.
-            if db.q_raw(f"""with met as (select distinct own,amount,day from {_ROWS} where source_id in (select unnest(?::varchar[]))),
-                        mine as (select * from {_ROWS} where source_id=? and mark>0)
-                    select 1 from mine join met on mine.own=met.own and (mine.mark=2
-                        or mine.amount=met.amount and abs(date_diff('day',mine.day,met.day))<=1)
-                    union all select 1 from mine where mark=2 and own is null and not exists (
-                        select 1 from {_ROWS} r where r.source_id=mine.source_id and r.mark=2 and r.own is not null)
-                    limit 1""", [[*gone, *found], source]):
-                found.append(source)
+        while asked and left:
+            other = asked.pop()
+            # A row marked 2 may have met any row of its account: the balances around a payment are read as well. One
+            # that waits and names no account may be of any. One that counts met those of its amount and day (two prints
+            # may differ by a day).
+            near = {row["source_id"] for row in db.q_raw(f"""
+                with met as (select distinct own,amount,day from {_ROWS} where source_id=?)
+                select distinct mine.source_id from {_ROWS} mine join met on mine.own=met.own and (mine.mark=2
+                    or mine.amount=met.amount and abs(date_diff('day',mine.day,met.day))<=1) where mine.mark>0
+                union select source_id from {_ROWS} where mark=2 and own is null""", [other])}
+            new = {source for source in near & left if _met(files, source, other)}
+            left -= new
+            found |= new
+            asked.extend(new)
     finally:
         db.x(f"drop table if exists {_ROWS}")
-    return found
+    return [source for source in files if source in found]
 
 
 def _again(case_id, source_id):
@@ -125,8 +157,16 @@ def _again(case_id, source_id):
 def withdraw(case_id, batch_id, left, canvases_beside):
     """Inside the withdrawal's transaction: withdraw the batch and judge again what was judged beside it, but for the
     registrations ``left``. Returns (steps taken off the canvases, registrations judged beside it that stay as read)."""
-    found = beside(case_id, batch_id)
-    again = {source: session for source in found if source not in left and (session := _again(case_id, source))}
+    if UNREAD in left:
+        files, again = _files(case_id), {}
+        later = _later(files, batch_id)[1]
+        found = [source for source in files if source in later]
+    else:
+        try:
+            found = beside(case_id, batch_id)
+        except (MemoryError, db.duckdb.OutOfMemoryException) as error:
+            raise Refused({UNREAD}) from error
+        again = {source: session for source in found if source not in left and (session := _again(case_id, source))}
     kept = [source for source in found if source not in again]
     if not again:
         with canvases_beside():
@@ -135,13 +175,16 @@ def withdraw(case_id, batch_id, left, canvases_beside):
         raise imports.ServiceError(409, "import_in_progress", "请在当前案件的导入结算后撤回。")
     try:
         return _judged_again(case_id, batch_id, again), kept
-    except (MemoryError, db.duckdb.OutOfMemoryException) as error:
+    except (Refused, db.duckdb.InterruptException, foreground.GaveWay):
+        raise
+    except Exception as error:
+        # Too little memory, or a fault of the work around the files: the withdrawal is done as if none could be read.
+        diagnostics.record("import_failed", error=error, code="withdrawal_rejudge_failed")
         raise Refused(set(again)) from error
 
 
 def _judged_again(case_id, batch_id, again):
-    placed = {row["source_id"]: row for row in db.q_raw("""select i.source_id,i.imported_at,o.batch_id from import_sources i
-        join import_source_operations o on o.case_id=i.case_id and o.source_id=i.source_id and o.active where i.case_id=?""", [case_id])}
+    placed = _files(case_id)
     upgrade_reread._drop_temp()
     upgrade_reread._hold(case_id, {source: source for source in again}, _PAIR)
     steps = imports._withdraw_batch(case_id, batch_id)
@@ -150,20 +193,21 @@ def _judged_again(case_id, batch_id, again):
     for table in _WRITTEN:
         db.x(f"delete from {table} where case_id=? and source_id in (select unnest(?::varchar[]))", [case_id, list(again)])
     for source, (session, request) in again.items():
-        _import_again(case_id, source, request)
+        _import_again(case_id, source, request, placed[source]["batch_id"])
         # Every import of one transaction has its time: the order of the files is that of their first import.
         db.x("update import_sources set imported_at=? where case_id=? and source_id=?", [placed[source]["imported_at"], case_id, source])
+        db.x("update batches set imported_at=? where case_id=? and id=?", [placed[source]["listed_at"], case_id, placed[source]["batch_id"]])
     upgrade_reread.follow_replacement(case_id, _PAIR)
     analysis_snapshot.invalidate(case_id)
     return steps
 
 
-def _import_again(case_id, source, request):
+def _import_again(case_id, source, request, batch_id):
     # Its confirmation was of the rows as they were judged then: like an upgrade re-read it asks for no new one.
     frozen = {key: value for key, value in request.items() if key not in _FROZEN}
     db.x("""update import_sessions set stage='parsing',done=0,total=0,result_json=null,error_code=null,owner_token=?,
             request_json=?,updated_at=? where case_id=? and import_id=?""",
-         [imports.OWNER_TOKEN, imports._json({**frozen, imports.UPGRADE_REREAD_KEY: source, imports.JUDGED_AGAIN_KEY: True}),
+         [imports.OWNER_TOKEN, imports._json({**frozen, imports.UPGRADE_REREAD_KEY: source, imports.JUDGED_AGAIN_KEY: batch_id}),
           imports._now(), case_id, source])
     try:
         imports._run(source)
