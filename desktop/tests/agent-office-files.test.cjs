@@ -826,3 +826,25 @@ test('a file the program wrote may be formatted and widened by a script, however
   assert.equal(keptAs('a.docx', { wrote: [{ bytes: first, own: ['收款方', '周测试'] }] }, word([['收款方', '备注'], ['周测试', '待核']])), 'more');
   assert.equal(keptAs('a.docx', { wrote: [{ bytes: first, own: ['收款方', '周测试'] }] }, word([['收款方', '备注'], ['别人', '周测试']])), null);
 });
+
+test('an added column and italic headings are in the program\'s own table, and what is not done is told', async t => {
+  const { createOfficeFile, editOfficeFile, root, read, deps } = await setup(t), { keptAs } = await load('office-files'), { unzip } = await load('office-zip');
+  const last = '把林合成的付款做成 Excel，表头用斜体，标成红色，再加一列备注', payments = { columns: ['时间', '收款方', '备注'], rows: [['2025-03-01', '周测试', ''], ['2025-03-02', '周测试', '']] };
+  const make = async (file, sections, said = last) => createOfficeFile({ file, sections }, deps(said, { last: said, carry: books(), sources: { given: said, books: '读过 184,000.00', asked: [{ payer: '林合成' }] } }));
+  const flows = { payer: '林合成', show: 'rows', columns: ['时间', '收款方', '金额', '备注', '用途'] };
+  for (const sections of [[{ heading: '付款', case_flows: flows }], [{ heading: '付款', case_flows: { payer: '林合成', show: 'rows' }, table: payments }], [{ heading: '付款', case_flows: { payer: '林合成', show: 'rows' } }, { heading: '付款明细（含周测试）', table: payments }], [{ heading: '付款', table: payments }]]) {
+    const made = await make('x.xlsx', sections), bytes = await fs.readFile(path.join(root, 'x.xlsx')), sheets = read.readXlsx(bytes).filter(one => one.name !== '说明');
+    assert.equal(sheets.length, 1, JSON.stringify(sections)); const heads = [...sheets[0].cells.values()].filter(one => /^[A-Z]+1$/.test(one.ref)), at = heads.find(one => one.value === '备注').ref.replace('1', '');
+    assert.ok(heads.some(one => one.value === '金额') && heads.at(-1).value === '备注'); assert.ok(!sheets[0].cells.get(at + '2')); assert.equal([...sheets[0].cells.values()].filter(one => Number(one.value) === 184000).length, 1);
+    assert.match(unzip(bytes).get('xl/styles.xml').toString(), /<i\/>/); assert.ok(heads.every(one => one.style === 15));
+    assert.match(made.text, /“备注”列是空的/); assert.match(made.text, /没有做到文件里：[^\n]*红色/); assert.ok(made.holds.missing.some(one => one.includes('红')) && !made.holds.missing.includes('斜体'));
+    // The column is the person's to fill, the program's cells are not.
+    const kept = () => ({ wrote: [{ bytes, own: made.own, free: made.free }] }), edit = (cell, value) => editOfficeFile({ file: 'x.xlsx', save_as: 'y.xlsx', changes: [{ sheet: sheets[0].name, cell, value }] }, { ...deps(last), kept: file => file.endsWith('x.xlsx') ? kept() : null });
+    await edit(at + '2', '待核实'); await assert.rejects(edit(at + '1', '别的'), /程序从本案流水写的/); await assert.rejects(edit('A3', '别的'), /程序从本案流水写的/);
+    assert.equal(keptAs('x.xlsx', kept(), await fs.readFile(path.join(root, 'y.xlsx'))), 'more');
+  }
+  // Asked for as one of the columns, 备注 would be the books' to fill: it is said to be missing, and not left empty.
+  const listed = await make('z.xlsx', [{ case_flows: flows }], '把林合成的付款做成 Excel，要时间、收款方、金额、备注'); assert.deepEqual(listed.holds.missing, ['“备注”列']); assert.match(listed.text, /“用途”列/);
+  // A table of something else stays.
+  await make('z2.xlsx', [{ heading: '付款', case_flows: flows }, { heading: '待办', table: { columns: ['事项', '负责人'], rows: [['核对', '甲']] } }]); assert.ok(read.readXlsx(await fs.readFile(path.join(root, 'z2.xlsx'))).some(one => one.name === '待办'));
+});

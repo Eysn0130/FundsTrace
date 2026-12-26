@@ -7,8 +7,8 @@ import path from 'node:path';
 import { listOutputs, resolveOutput } from './outputs.mjs';
 import { OfficeFileError, placeFile } from './office-paths.mjs';
 import { buildDocx, buildPptx, buildXlsx, sheetNames, slidesOf, textCell, wordBody, xml } from './office-build.mjs';
-import { columnsAsked, headingOf as knownHeading, kindAsked } from './office-asked.mjs';
-import { conditionsOf, isSum, omitted, saidOf, unfilled, withFigures } from './office-books.mjs';
+import { columnsAsked, extrasAsked, headingOf as knownHeading, kindAsked, looksAsked } from './office-asked.mjs';
+import { amountless, conditionsOf, isSum, omitted, saidOf, unfilled, withFigures } from './office-books.mjs';
 import { attribute, columnOf, decoded, readBlocks, readDocx, readPdf, readPptx, readXlsx, tagged } from './office-read.mjs';
 import { date, decimal, equal, isAmount, isCount, isDigits, isMoney, lettersOf, looksMoney, plain, readTable, shown } from './office-values.mjs';
 import { unzip, zip } from './office-zip.mjs';
@@ -136,7 +136,7 @@ async function readBooks(conditions, carry) {
   if (found.right) found = await carry({conditions: found.right});
   if (!found.split) return [{name: '', found}];
   const parts = [];
-  for (const {name, conditions: one} of found.split) parts.push({name, conditions: one, found: await carry({conditions: one, each: true})});
+  for (const {name, conditions: one, others} of found.split) parts.push({name, others, conditions: one, found: await carry({conditions: one, each: true})});
   return parts;
 }
 /** What amounts add up to, or null where one of them is unknown. */
@@ -158,12 +158,14 @@ async function flowsBlocks(section, carry, format, last, recent = last, once) {
   // Said once. After that the file is made all the same, and says what it was not limited by.
   if (without && !conditions.trade_no && (!once || once(without))) throw new OfficeFileError(`用户说到了${without}，case_flows 里没有这个条件。请加上再做一次：时间写进 when，单笔金额写进 at_least、over、at_most 或 under，写法和 case_db_summary 一样。`);
   const own = Array.isArray(chosen) ? chosen.map(one => String(one?.name ?? one)).map(word => [knownHeading(word), word]).filter(([name]) => name) : [];
+  const extras = extrasAsked(last).map(name => ({name, type: 'text', free: true}));
   const blocks = [], said = [], notes = left && !conditions.trade_no ? [`用户说到的${left}没有作为条件，表里没有按它筛选。`] : [], parts = await readBooks(conditions, carry);
   // A question back is for the model to answer; only what is truly not there may be said in the file.
   const back = parts.find(one => one.found.refused && !one.found.empty);
   if (back) throw new OfficeFileError(back.found.refused);
   // 没有查到 of the one direction is said beside the other. Of both it is the answer.
   if (parts.every(one => one.found.refused)) throw new OfficeFileError(parts[0].found.refused);
+  if (parts[0]?.others?.length) notes.push(`这份文件没有放${parts[0].others.join('、')}的流水。`);
   for (const {name: way, found: first, conditions: one} of parts) {
     if (first.refused) { notes.push(`${way}：没有查到符合条件的流水。`); continue; }
     let show = kind ?? given ?? 'both', found = first;
@@ -197,9 +199,12 @@ async function flowsBlocks(section, carry, format, last, recent = last, once) {
         // The word 合计 needs a column that is not added up itself.
         if (added && kept.every(([c]) => sums.includes(c))) add(names.indexOf('收款方'));
         const title = ([c, word]) => c === sums.at(-1) && !has(at) && !YUAN.test(currency) ? `${word}（${currency}）` : word;
-        blocks.push({name: [way, tables.length > 1 ? money : '', label].filter(Boolean).join(' '), kind: 'table', carried: true, way: !!way, table: readTable({
+        const table = readTable({
           columns: kept.map(one => ({name: title(one), type: types[one[0]]})), rows: lines.map(row => kept.map(([c]) => row[c])),
-          ...(added ? {total: kept.filter(([c]) => sums.includes(c)).map(title)} : {})}, {label: '本案流水'})});
+          ...(added ? {total: kept.filter(([c]) => sums.includes(c)).map(title)} : {})}, {label: '本案流水'});
+        // Left for the person to write in, beside the single payments where there are any.
+        if (label !== '合计') { table.columns.push(...extras); for (const row of table.rows) row.push(...extras.map(() => ({kind: 'blank'}))); }
+        blocks.push({name: [way, tables.length > 1 ? money : '', label].filter(Boolean).join(' '), kind: 'table', carried: true, way: !!way, table});
       }
     };
     const both = show === 'both';
@@ -233,9 +238,21 @@ async function readSections(spec, format, {carry, sources, last, recent, said, p
   const blocks = [], sheets = [], remarks = [];
   const given = sources && numbersOf(sources.given), title = spec.title ? clean(spec.title) : '';
   const asked = [...spec.sections.filter(one => one?.case_flows && typeof one.case_flows === 'object').map(one => conditionsOf(one.case_flows)), ...sources?.asked ?? []];
-  const spare = new Set(), used = new Set(), written = [];
+  const spare = new Set(), used = new Set(), written = [], offered = new Set(), offer = columns => { for (const one of Array.isArray(columns) ? columns : []) { const name = String(one?.name ?? one).trim(); if (name && !knownHeading(name) && !isSum(name) && !/^序号$/.test(name)) offered.add(name); } };
   // Headings without a row say which columns are wanted. The rows are the program's, on this very sheet.
+  // Payments that a model writes down without their amounts are not written: the program's table has them.
+  const flowing = spec.sections.some(one => one?.case_flows);
+  let dropped = false;
   const parts = spec.sections.map((one, at) => {
+    offer(one?.case_flows?.columns);
+    if (carry && one?.table && (flowing || sources?.books && sources.asked?.length && !one.table.columns?.some?.(column => isSum(String(column?.name ?? column)))) && amountless(one.table, !!one.case_flows)) {
+      const {table, ...rest} = one;
+      offer(table.columns);
+      dropped = true;
+      if (one.case_flows) return rest;
+      if (flowing) { if (!rest.text) spare.add(at); return rest; }
+      return {...rest, case_flows: {...sources.asked[0], show: 'rows'}};
+    }
     if (!carry || !sources?.books && !spec.sections.some(other => other?.case_flows) || !unfilled(one?.table, last)) return one;
     const {table, ...rest} = one, next = spec.sections.findIndex((other, n) => n !== at && !spare.has(n) && other?.case_flows && !other.table);
     const flows = one.case_flows ?? (next >= 0 ? spec.sections[next].case_flows : sources?.asked?.[0] ?? {});
@@ -253,6 +270,7 @@ async function readSections(spec, format, {carry, sources, last, recent, said, p
     if (!heading && !text && !section.table && !section.case_flows) throw new OfficeFileError(`第 ${at + 1} 节没有内容。`);
     // `flows`: the table is the books' own, and more than the model has set down.
     const figures = section.table && await withFigures(section.table, {asked, given: given && (value => given.has(same(value).replace('-', ''))), books: !!sources?.books, last, recent, told: sources ? sources.given : said, carry});
+    if (figures?.flows) offer(section.table.columns);
     if (figures?.flows) section = {...section, table: undefined, case_flows: section.case_flows ?? figures.flows};
     let found;
     if (section.case_flows) {
@@ -288,7 +306,13 @@ async function readSections(spec, format, {carry, sources, last, recent, said, p
       remarks.push(...found.notes);
     }
   }
-  return {blocks, sheets, notes: remarks};
+  const {italic, others} = looksAsked(last), tables = blocks.filter(one => one.kind === 'table').map(one => one.table), free = extrasAsked(last).filter(name => tables.some(table => table.columns.some(one => one.free && one.name === name)));
+  if (italic && format !== 'pptx') for (const table of tables) table.italic = true;
+  // What the model alone wanted is told to it, and not to the person.
+  const own = new Set(tables.flatMap(table => table.columns.map(one => one.name)));
+  const missing = [...(italic && format === 'pptx' ? ['表头斜体'] : []), ...others, ...[...offered, ...extrasAsked(last)].filter((name, at, all) => !own.has(name) && all.indexOf(name) === at).map(name => `“${name}”列`)];
+  return {blocks, sheets, notes: remarks, missing: missing.filter(one => !one.startsWith('“') || compact(last).includes(compact(one.slice(1, -2)))), told: [dropped ? '另写的一张没有金额的流水表没有写入，流水由程序取数，已经在文件里。' : '', free.length ? `“${free.join('”“')}”列是空的，留给用户填；用户说了要填什么，就用 edit_office_file 填。` : '',
+    missing.length ? `这些没有做到文件里：${missing.join('、')}。回答里不能说已经有。` : ''].filter(Boolean)};
 }
 
 /** Text of an Excel file goes on a sheet of its own, so that every table begins in A1. */
@@ -454,7 +478,7 @@ export function keptAs(name, {wrote}, after) {
   const found = wrote.map(one => changedFrom(name, one, after));
   return found.includes(null) ? null : found.at(-1);
 }
-function changedFrom(name, {bytes, own}, after) {
+function changedFrom(name, {bytes, own, free = []}, after) {
   if (Buffer.compare(bytes, after) === 0) return '';
   try {
     const format = formatOf(name);
@@ -470,7 +494,9 @@ function changedFrom(name, {bytes, own}, after) {
         const last = own.includes(title) && refs.reduce(([row, column], ref) => [Math.max(row, rowOf(ref)), Math.max(column, columnOf(ref))], [0, 0]);
         for (const ref of new Set([...refs, ...cells.keys()])) {
           if (alike(old.get(ref), cells.get(ref))) continue;
-          if (last && rowOf(ref) <= last[0] && columnOf(ref) <= last[1]) return null;
+          // A column left for the person to write in is filled when they say with what.
+          const open = rowOf(ref) > 1 && free.includes(old.get(lettersOf(columnOf(ref) - 1) + '1')?.value);
+          if (last && !open && rowOf(ref) <= last[0] && columnOf(ref) <= last[1]) return null;
           other(cells.get(ref)?.value);
         }
       }
@@ -478,7 +504,7 @@ function changedFrom(name, {bytes, own}, after) {
     } else if (['docx', 'pptx'].includes(format)) {
       const read = data => format === 'docx' ? flatten(readDocx(data)) : readPptx(data).flatMap(flatten), left = read(after), key = one => bared(JSON.stringify(one)), owns = text => !bared(text) || own.includes(bared(text));
       // A table may have got more columns, and rows below it.
-      const holds = (table, former) => former.every((row, r) => row.every((cell, c) => bared(cell) === bared(table[r]?.[c] ?? '\0')));
+      const holds = (table, former) => former.every((row, r) => row.every((cell, c) => bared(cell) === bared(table[r]?.[c] ?? '\0') || r > 0 && !bared(cell) && free.includes(former[0][c])));
       for (const one of read(bytes)) {
         const mine = one.table ? one.table.flat().every(owns) : owns(one.text), at = left.findIndex(found => key(found) === key(one)), wider = at < 0 && one.table && mine ? left.findIndex(({table}) => table && holds(table, one.table)) : -1;
         if (at >= 0) left.splice(at, 1);
@@ -521,7 +547,7 @@ export async function createOfficeFile(spec, deps) {
   if (!FORMATS.includes(format)) throw new OfficeFileError('文件名要以 .docx、.xlsx、.pptx 或 .pdf 结尾。');
   const pages = format === 'pptx' ? pagesAsked(deps.last) : null, count = Array.isArray(spec.sections) ? spec.sections.length : 0;
   if (pages && count && count !== pages && !(count === pages - 1 && spec.title)) throw new OfficeFileError(`用户要 ${pages} 页，sections 要正好写 ${pages} 节，每节一页，现在是 ${count} 节。`);
-  const place = await placeFile(deps.root, spec.file, {said: deps.said}), {blocks, sheets, notes} = await readSections(spec, format, {...deps, pages});
+  const place = await placeFile(deps.root, spec.file, {said: deps.said}), {blocks, sheets, notes, missing, told} = await readSections(spec, format, {...deps, pages});
   checkSources(blocks.filter(one => !one.program), await rightly(blocks, deps));
   await checkWay(blocks, deps);
   let bytes, summary;
@@ -588,7 +614,7 @@ export async function createOfficeFile(spec, deps) {
   deps.own?.set(saved.file, hash(bytes));
   // What the file holds, for the answer: the very tables that were found in it when it was opened again.
   const holds = format === 'xlsx' ? sheets.map(one => [one.name, one.table]) : blocks.filter(one => one.kind === 'table').map(one => [one.name ?? '', one.table]);
-  return {...saved, holds: heldIn(holds, blocks), own: ownOf(format, blocks, {bytes, sheets}), loose: loose(blocks), carried: blocks.some(one => one.carried), text: `${located(saved)}\n${saved.renamed ? '同名文件已经存在，没有覆盖，新文件用了带编号的名字。告诉用户一次即可，不要去改名、改动或删除原来的文件。\n' : ''}${summary}${notes.length ? '\n文件里已写明：' + notes.join('') : ''}`};
+  return {...saved, holds: {...heldIn(holds, blocks), missing}, free: [...new Set(holds.flatMap(([, table]) => table.columns.filter(one => one.free).map(one => one.name)))], own: ownOf(format, blocks, {bytes, sheets}), loose: loose(blocks), carried: blocks.some(one => one.carried), text: `${located(saved)}\n${saved.renamed ? '同名文件已经存在，没有覆盖，新文件用了带编号的名字。告诉用户一次即可，不要去改名、改动或删除原来的文件。\n' : ''}${summary}${notes.length ? '\n文件里已写明：' + notes.join('') : ''}${told.map(one => '\n' + one).join('')}`};
 }
 
 /** Splitting over slides leaves nothing out. */

@@ -259,3 +259,29 @@ def test_of_one_own_person_named_the_answer_has_that_persons_sums(client, make_c
     for given, name in (({"payer": "本方"}, "付款方：周测试"), ({"payee": "本方"}, "收款方：周测试")):
         assert f"**{name}**" in asker(cid, "把周测试的付款和收款各做一张表")(**given)
     case_database.release(cid)
+
+
+@pytest.mark.parametrize("question,conditions,names,others", [
+    ("给林合成、周测试各做一个 Excel，列出付款", {"payer": "林合成"}, ["林合成付出", "林合成收进"], ["周测试"]),
+    ("给林合成、周测试各做一个 Excel，列出付款", {"party": "周测试"}, ["周测试付出", "周测试收进"], ["林合成"]),
+    ("把林合成付给周测试、丙测试商行的钱各做一个 Excel", {"payer": "林合成", "payee": "周测试"}, ["林合成付给周测试"], ["丙测试商行"]),
+    # Nobody in particular filled in, or sheets that may be of one file: everybody is in it.
+    ("给林合成、周测试各做一个 Excel，列出付款", {}, ["林合成付出", "林合成收进", "周测试付出", "周测试收进"], None),
+    ("把林合成和周测试的付款各做一张表", {"payer": "林合成"}, ["林合成付出", "周测试付出"], None),
+    ("林合成付给周测试、周测试付给丙测试商行的钱做成表", {"payer": "林合成"}, ["林合成付给周测试", "周测试付给丙测试商行"], None)])
+def test_each_file_holds_whom_it_is_for_and_each_payment_put_whole(question, conditions, names, others, case, client, desktop):  # noqa: F811
+    split = export(desktop, register(desktop, binding(client, case)), question, conditions=conditions)["split"]
+    assert [one["name"] for one in split] == names and all(one.get("others") == others for one in split)
+
+
+@pytest.mark.parametrize("question,whole", [
+    ("林合成付给周测试、周测试付给丙测试商行的钱做成表", True), ("林合成付给周测试和钱样例付给林合成的钱各多少", True),
+    # A time or a limit belongs to the sum, and the program does not leave it out.
+    ("3月林合成付给周测试、周测试付给丙测试商行的钱做成表", False), ("林合成付给周测试、周测试付给丙测试商行超过1万元的钱", False)])
+def test_an_answer_on_payments_put_whole_has_each_of_them(question, whole, case, client, desktop):  # noqa: F811
+    grant = register(desktop, binding(client, case))
+    for name, arguments in (("case_db_summary", {"payer": "林合成"}), ("case_db_answer", {"text": ""})):
+        told = send(desktop, {"method": "tools/call", "grant": grant, "params": {"name": name, "arguments": arguments, "question": question}})["content"][0]["text"]
+    assert ("林合成 付给 周测试 共 2 笔，合计 CNY 128,000.00" in told) == whole
+    if "丙测试商行" in question and whole:
+        assert "没有查到流水：付款方：周测试；收款方：丙测试商行" in told

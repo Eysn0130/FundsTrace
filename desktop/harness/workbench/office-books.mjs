@@ -2,6 +2,7 @@
 // its cell empty, and the sum of empty cells is 0: such a table is filled in here from the program's own sums, row by
 // row, or it is not saved.
 import { OfficeFileError } from './office-paths.mjs';
+import { headingOf } from './office-asked.mjs';
 import { decimal, equal, isMoney, isTotal, UNSUMMED } from './office-values.mjs';
 
 const compact = text => String(text ?? '').normalize('NFKC').replace(/\s+/g, '');
@@ -40,6 +41,17 @@ export const conditionsOf = ({show, order, limit, original, columns, ...rest} = 
 /** Headings of payments with nothing below them, or a total alone. Not where the person wants a form to fill in. */
 export const unfilled = (table, last) => !!table && Array.isArray(table.columns) && (!table.rows || Array.isArray(table.rows) && table.rows.every(row => Array.isArray(row) && (isTotal(label(row)) || row.every(empty))))
   && table.columns.some(one => isSum(nameOf(one))) && !(BLANK.test(last) && !NOT_BLANK.test(last));
+/**
+ * Whether the rows of a model's table are payments that have no amount beside them. `beside`: it stands in one section
+ * with the program's own table, so that a single heading of theirs tells.
+ */
+export function amountless(table, beside) {
+  if (!table || !Array.isArray(table.columns) || !Array.isArray(table.rows) || !table.rows.length || table.rows.some(row => !Array.isArray(row))) return false;
+  const names = table.columns.map(nameOf), told = new Set(names.map(headingOf).filter(Boolean)), sides = ['付款方', '收款方', '付款账号', '收款账号'].filter(one => told.has(one)).length, single = told.has('时间') || told.has('交易流水号');
+  const money = names.flatMap((name, at) => isSum(name) ? [at] : []), body = table.rows.filter(row => !isTotal(label(row)));
+  if (money.length && body.every(row => money.some(at => !blank(row[at]) && (isFormula(row[at]) || decimal(row[at]))))) return false;
+  return beside ? sides > 0 || single : sides > 0 && single;
+}
 // Words where an amount should stand.
 const worded = value => typeof value === 'string' && !isFormula(value) && !decimal(value) && !/\d/.test(value);
 

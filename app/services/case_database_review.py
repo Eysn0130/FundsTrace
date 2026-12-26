@@ -226,7 +226,8 @@ def sides(case_id, revision, facts):
 
 
 def pair(case_id, revision, facts):
-    """The two whose whole sum the question asks for, where no result has answered with it yet, or ()."""
+    """[(payer, payee)] of the two whose whole sum the question asks for, where no result has answered with it yet, or
+    of each payment it puts whole."""
     if not facts.question or facts.first or facts.unread:
         return ()
     snap = _snapshot(case_id, facts)
@@ -234,7 +235,8 @@ def pair(case_id, revision, facts):
         raise evidence.Unavailable("stale")
     try:
         with case_database.checked_read(snap, "select flow_no from ledger_rows"):
-            return canvas_pairs.plain(snap.connection, facts.question)
+            pair = canvas_pairs.plain(snap.connection, facts.question)
+            return (pair,) if pair else tuple(canvas_pairs.chain(snap.connection, facts.question, whole=True))
     except case_database.SnapshotError as error:
         raise evidence.Unavailable(error.code) from None
 

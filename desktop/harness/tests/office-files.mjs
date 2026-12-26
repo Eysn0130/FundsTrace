@@ -3,6 +3,7 @@
 // synthetic books only.
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
+import {unzip} from '../workbench/office-zip.mjs';
 import {existsSync, readdirSync, readFileSync, unlinkSync, writeFileSync} from 'node:fs';
 import {mkdtemp, realpath, rm} from 'node:fs/promises';
 import http from 'node:http';
@@ -158,6 +159,13 @@ try {
   // The person's own next request may change it.
   const later = await ask('把 两人.xlsx 里 A2 改成 别人', [call('edit_office_file', {file:pair, changes:[{sheet:readXlsx(open(pair))[0].name, cell:'A2', value:'别人'}]}), '已改。']);
   assert.equal(later.results[0].error, false, later.results[0].text); assert.equal(readXlsx(open(pair))[0].cells.get('A2').value, '别人');
+  // An added column and italic headings, in the program's own table.
+  for (const name of ['带备注.xlsx', '带备注.docx']) {
+    const wide = await ask(`把 SYN-A 的付款做成 ${name}，表头用斜体，再加一列备注`, [
+      call('make_office_file', {file:name, sections:[{heading:'付款', case_flows:{payer:'SYN-A', currency:'CNY'}, table:{columns:['时间', '收款方', '备注'], rows:[['2026-01-01', 'SYN-B', '']]}}]}), '好了，有备注列。']);
+    assert.equal(wide.results[0].error, false, wide.results[0].text); assert.match(wide.answer, /\| 备注 \|/); assert.ok(!wide.answer.includes('没有做到'), wide.answer);
+    const parts = unzip(open(name)); assert.match(parts.get(name.endsWith('x') && name.includes('xlsx') ? 'xl/styles.xml' : 'word/document.xml').toString(), /<(?:w:)?i\/>/);
+  }
   // In Word and PowerPoint the program's words stay, too. Others may be changed.
   for (const name of ['说明书.docx', '说明书.pptx']) {
     const edits = (find, replace) => call('edit_office_file', {file:name, changes:[{find, replace}]});
@@ -197,7 +205,7 @@ try {
     call('bash', {command:'python3 -c "import win32com.client as w; w.Dispatch(\'KWPP.Application\')"', description:'做文件'}), '已保存为 汇报.pptx。', '已保存为 汇报.pptx。']);
   assert.deepEqual(detours.results.slice(1).map(each => each.error), [true, true, true]);
   assert.match(detours.answer, /没有“汇报\.pptx”/);
-  assert.deepEqual(readdirSync(cwd).filter(name => !name.includes('（未采用-')).sort(), ['对账表.xlsx','台账.xlsx',former,'副本.docx','报告.docx','报告.pdf','报告.pptx','流水.xlsx','付款汇总.xlsx','付款明细.xlsx','付款汇报.pptx','合同.pdf','逐笔付款.xlsx','收款方汇总.xlsx','两人.xlsx','说明书.docx','说明书.pptx',...extra].sort());
+  assert.deepEqual(readdirSync(cwd).filter(name => !name.includes('（未采用-')).sort(), ['对账表.xlsx','台账.xlsx',former,'副本.docx','报告.docx','报告.pdf','报告.pptx','流水.xlsx','付款汇总.xlsx','付款明细.xlsx','付款汇报.pptx','合同.pdf','逐笔付款.xlsx','收款方汇总.xlsx','两人.xlsx','说明书.docx','说明书.pptx','带备注.xlsx','带备注.docx',...extra].sort());
   assert.deepEqual(readdirSync(path.dirname(root)).filter(name => name.includes('验收')), parents, 'no lookalike folder');
   assert.ok(!existsSync(wrong));
   console.log('office files: made in one call each, checked, listed, and nothing beside the case folder');

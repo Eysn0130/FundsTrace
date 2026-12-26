@@ -59,3 +59,15 @@ export const allMade = (text, endings, orders) => !severalAsked(text) && !/图|�
   && partsOf(text).filter(one => orders(one) && !OF_FILE.test(one)).length < 2 && Object.keys(KINDS).every(one => endings.includes(one) || !kindNamed(text, one));
 /** 付款明细 2.xlsx and 付款明细（2）.xlsx are 付款明细.xlsx written once more. */
 export const plainName = name => flat(name).split(/[\\/]/).at(-1).toLowerCase().replace(/(?:\s+|\s*[(_-]\s*)(?:\d{1,2}|新|修正版?|更正|正确|最终版?|v\d+)\s*\)?(?=\.\w+$)/, '').replace(/\s+/g, '');
+
+// Columns people add to write in themselves. The books hold nothing for them.
+const OPEN = '(?:备注|批注|核[实对查](?:情况|结果|意见|人)?|复核(?:情况|结果|意见|人)?|处理(?:情况|结果|意见)|签[字名]|标记)', PUT = '(?:加上?|增加|添加|新增|预留|留出?|多)[出一1]*个?(?:空白?的?)?';
+const EXTRA = new RegExp(`${PUT}(?:[列栏](?:空白?的?)?(?:叫做?|名为|是)?["“]?(${OPEN})|["“]?(${OPEN})["”]?[列栏])`, 'g');
+/** The empty columns the request adds to the program's own. */
+export const extrasAsked = text => [...new Set([...flat(text).replace(/\s+/g, '').matchAll(EXTRA)].map(one => one[1] ?? one[2]))];
+const HEAD = '(?:表头|标题行|首行|第一行|列名)', LOOKS = /斜体|下划线|删除线|加粗|粗体|字体|字号|颜色|底色|背景色|填充色|(?:标|涂|变|填)成?[红黄绿蓝橙]色?|[红黄绿蓝橙]色|高亮|居中|边框|条件格式|数据透视|下拉|(?:柱状|条形|折线|饼|曲线)图|图表/g;
+/** {italic: the headings are to be in italics, others: the looks the request wants that the program does not make}. */
+export function looksAsked(text) {
+  const words = flat(text).replace(/\s+/g, ''), italic = new RegExp(`${HEAD}[^，。；,;]{0,8}斜体|斜体[^，。；,;]{0,3}${HEAD}`).test(words), bold = new RegExp(`${HEAD}[^，。；,;]{0,8}(?:加粗|粗体)`).test(words);
+  return {italic, others: [...new Set(words.replace(/(?:不要|不用|别|无需)[^，。；,;]{0,10}/g, '').match(LOOKS) ?? [])].filter(one => !(italic && one === '斜体') && !(bold && /粗/.test(one)))};
+}
