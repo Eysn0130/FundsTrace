@@ -461,7 +461,8 @@ def _one_dating(one, other):
 def _fuller(one, other):
     """The leg that states the most of one posting written two ways."""
     clock = min((one, other), key=lambda leg: (leg.clock[2], not leg.to_second))
-    return clock._replace(serial=one.serial or other.serial, counter=one.counter.strip() or other.counter)
+    numbered = next((leg.serial for leg in (one, other) if _serial(leg)), None) or one.serial or other.serial
+    return clock._replace(serial=numbered, counter=one.counter.strip() or other.counter)
 
 
 def _pair_up(only, slot, alike):

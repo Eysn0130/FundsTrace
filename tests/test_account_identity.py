@@ -150,6 +150,12 @@ def test_one_table_that_lists_a_book_twice_is_read_with_the_cells_as_it_writes_t
     assert (account_identity._listed(legs, legs) is not None) == known
 
 
+def test_a_word_hides_no_number_of_the_other_export():
+    word, number = (leg._replace(serial=serial) for serial in ("网银转账", "B1") for leg in _export(_busy(1)))
+    assert account_identity._fuller(word, number).serial == account_identity._fuller(number, word).serial == "B1"
+    assert account_identity._fuller(word, word._replace(serial=None)).serial == "网银转账"
+
+
 def test_a_number_the_ledger_repeats_is_no_reason_against():
     """A batch number on every row, a fee under the number of its posting: such legs count as legs without one."""
     assert _twice(_busy(), serial="SYN-BATCH") == ("same", None, 60, 0, 0)
