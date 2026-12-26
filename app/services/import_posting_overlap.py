@@ -3095,9 +3095,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             return "name"
         if None not in (row.get("balance"), peer.get("balance")) and own_books(pos, peer_pos, (cards[0][0], cards[1][0])):
             return "books"
-        # Another counterparty under another card is another payment, whatever number both write (ruling of 2026-12-26).
-        whole = told_whole(row) and told_whole(peer) and not two_parties(*parties(row, peer))
-        return None if whole or by_balance(pos, peer_pos) else "partial"
+        return None if told_whole(row) and told_whole(peer) or by_balance(pos, peer_pos) else "partial"
 
     compared = {key: [row for row in group if row["_source_row"] not in barred] for key, group in incoming.items()}
     parted, unproved_rows, unproved_sheets = {}, {}, {}

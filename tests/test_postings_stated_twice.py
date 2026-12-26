@@ -133,8 +133,6 @@ def alike(balance, **cells):
 
 @pytest.mark.parametrize("kind", ["csv", "zip"])
 @pytest.mark.parametrize("first,second,count", [
-    # Two cards of one file without a number prove no one posting: both count, and are asked (ruling of 2026-12-25).
-    ([alike("1010.00")], [alike("1010.00", 摘要="往来"), alike("1010.00", 摘要="往来", 交易卡号=SECOND)], 2),
     ([alike("")], [alike(""), alike("", 摘要="往来")], 2),
     # Neither a number nor a balance, and two summaries written: nothing proves them one, and they are asked (ruling of
     # 2026-12-25).
@@ -149,6 +147,17 @@ def test_what_two_exports_print_is_what_the_fuller_prints(client, make_case, kin
             load(client, case, upload)
         assert counted(client, case)[0] == count
         assert asked(client, case) or count == max(len(first), len(second))
+
+
+@pytest.mark.parametrize("kind", ["csv", "zip"])
+def test_two_cards_of_one_file_print_one_posting_where_the_balance_proves_it(client, make_case, kind):
+    """Counted twice and asked until 2026-12-26; now one second, balance and counterparty prove one payment."""
+    files = [alike("1010.00")], [alike("1010.00", 摘要="往来"), alike("1010.00", 摘要="往来", 交易卡号=SECOND)]
+    for turn, order in enumerate((files, files[::-1])):
+        case = make_case(f"order {turn}")
+        for upload in carried(kind, [(HEAD, rows) for rows in order]):
+            load(client, case, upload)
+        assert (counted(client, case)[0], asked(client, case)) == (1, 0), turn
 
 
 @pytest.mark.parametrize("change", [{"对方账号": ""}, {"对方户名": "合*"}, {"摘要": "往来"}, {"交易流水号": ""}], ids=lambda change: next(iter(change)))

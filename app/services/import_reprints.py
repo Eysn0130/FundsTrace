@@ -645,7 +645,8 @@ def told_twice(case, plan, groups, by_position, records, numbers, taken, moved, 
             if peer is not None:
                 stands[peer].append(pos)
             if peer is None:
-                if several and any(_facts(by_position[pos]) == _facts(by_position[peer]) and several(pos, peer, kept) for peer in kept):
+                # Rows of one number only: without one the balances around a repeat are read below (``reprint``).
+                if several and overlap.stated_trade_no(by_position[pos]) and any(_facts(by_position[pos]) == _facts(by_position[peer]) and several(pos, peer, kept) for peer in kept):
                     moved |= {pos, *(peer for peer in kept if _facts(by_position[pos]) == _facts(by_position[peer]))}
                 # Rows of the very same facts are compared, and asked, by their cells.
                 if may_be := [peer for peer in kept if posting_prints.agree(wrote[pos], wrote[peer]) == "balance"

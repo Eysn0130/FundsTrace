@@ -224,12 +224,13 @@ def test_a_shared_card_never_makes_two_accounts_one(client, database, make_case,
         assert (flows, total) == (24, Decimal(156)), turn
 
 
-@pytest.mark.parametrize("numbers", [{}, {"交易流水号": "20260101000031"}, {"日志号": "L20267731"}], ids=["none", "serial", "log"])
-def test_another_written_counterparty_is_another_payment(client, database, make_case, numbers):
-    """One account, two cards, one balance and number: the counterparty each row writes still tells them apart."""
+@pytest.mark.parametrize("numbers,count", [({}, 2), ({"日志号": "L20267731"}, 2), ({"交易流水号": "20260101000031"}, 1)], ids=["none", "log", "serial"])
+def test_another_written_counterparty_is_another_payment(client, database, make_case, numbers, count):
+    """One account, two cards, one balance: the counterparty each row writes tells them apart. Only a transaction number
+    and a balance that are both one within one account number prove more than that (ruling of 2026-12-24)."""
     found = [slip(**numbers), slip(CARDS[1], 交易对手账卡号=C, 对手户名="合成丙", **numbers)]
     for turn, files in enumerate(([found], [found[::-1]], [found[:1], found[1:]], [found[1:], found[:1]])):
-        assert counted(client, database, make_case, *((".csv", rows_) for rows_ in files), name=f"SYN {turn}")[:2] == (2, Decimal(60)), turn
+        assert counted(client, database, make_case, *((".csv", rows_) for rows_ in files), name=f"SYN {turn}")[:2] == (count, Decimal(30 * count)), turn
 
 
 @pytest.mark.parametrize("cards", [1, 2])
