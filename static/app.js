@@ -10764,7 +10764,11 @@ function bindUI() {
     if (button) {
       if (button.disabled) return;
       const ids=flowObservationIds(tr),tracked=new Set([...state.tracked].map(String));
-      void (ids.some(id=>tracked.has(String(id))) ? untrackFlows : trackFlows)(ids); return;
+      const included=!ids.some(id=>tracked.has(String(id))),queue=window.FundsCanvasEditor?.membership;
+      // Rows clicked one after another wait for their turn, also while the canvas is busy.
+      if(queue)void queue.set(ids,included,{announce:true});
+      else void (included ? trackFlows : untrackFlows)(ids);
+      return;
     }
     openContext(id);
   });
