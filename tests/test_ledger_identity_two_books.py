@@ -300,6 +300,36 @@ def test_a_reprint_that_names_the_blank_party_leaves_one_payment(client, make_ca
     assert (len(_standing(case)), undecided_count(case)) == (60, 0)
 
 
+@pytest.mark.parametrize("numbers", [1, 2], ids=["one number", "two numbers"])
+@pytest.mark.parametrize("other,reprint", [("", False), ("", True), ("6217000000000888", False)],
+                         ids=["one names nobody", "one is named by a reprint", "two whole numbers"])
+def test_an_unrelated_import_changes_no_count_and_no_question(client, make_case, other, reprint, numbers):
+    """Which rows are one payment is read from what each row's own prints write, never from what that reading filled
+    in or left open the last time: every later reading of the case says the same."""
+    case, party = make_case(), "6217000000000777"
+    named, second = _write(_book(), {10}, party, "合成P"), _write(_book(), {10}, other, other and "合成Q")
+    register(client, case, _table(named, second) if numbers == 2 else _file("both", (ACCOUNT, H, named[:11] + second[10:11] + named[11:])))
+    if reprint:
+        register(client, case, _file("again", ([ACCOUNT, THIRD][numbers - 1], H, [named[10]])))
+
+    def read():
+        return (_standing(case), undecided_count(case),
+                db.q_raw("select * from same_side_folds where case_id=? order by all", [case]),
+                db.q_raw("select * from ledger_leg_folds where case_id=? order by all", [case]),
+                db.q_raw("select * from counterparty_copies where case_id=? order by all", [case]))
+
+    first = read()
+    # Under one number the balances around the two rows prove one movement. Under two, an unnamed party is asked about
+    # until a reprint names it, and another whole number is another payment.
+    assert (len(first[0]), first[1]) == ((60, 0) if numbers == 1 or reprint else (61, 0) if other else (61, 1))
+    unrelated = [(at + timedelta(days=400), f"SYN-FAR-{n}", *rest) for n, (at, _, *rest) in enumerate(_book(12))]
+    for name in ("unrelated", "unrelated once more"):
+        register(client, case, _file(name, ("6217000000000111", "吴十", unrelated)))
+        found = read()
+        assert found[1:] == first[1:]
+        assert found[0] >= first[0] and len(found[0]) == len(first[0]) + 12
+
+
 @pytest.mark.parametrize("together", [True, False], ids=["one table", "two files"])
 def test_a_reprint_leaves_a_party_written_by_its_card_the_same_party(client, make_case, together):
     """Both books name a card the case reads as an account. A reprint names somebody else for one of the two rows:

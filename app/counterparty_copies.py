@@ -21,8 +21,9 @@ from . import counterparty, db
 
 SCHEMA = """create table if not exists counterparty_copies (
     case_id integer not null, flow_id bigint not null, side varchar not null, account varchar not null, name varchar not null,
-    source_id varchar not null, record_no bigint not null, held varchar, others varchar, primary key (case_id, flow_id, side))"""
-_COLUMNS = "case_id,flow_id,side,account,name,source_id,record_no,held,others"
+    source_id varchar not null, record_no bigint not null, held varchar, others varchar,
+    own_prints_account varchar, own_prints_name varchar, primary key (case_id, flow_id, side))"""
+_COLUMNS = "case_id,flow_id,side,account,name,source_id,record_no,held,others,own_prints_account,own_prints_name"
 
 
 # The numbers that a print writes for a party drawn under another: a search for one finds the party's node.
@@ -49,9 +50,12 @@ def card_of(identity_rows):
     return {}
 
 
-def filled(rows):
-    """The records of ``rows`` (a relation holding the columns of ``flows``) with the party their prints name."""
-    ends = ",".join(f"case when named_{side}.side is not null then named_{side}.{field} else f.{side}_{field} end as {side}_{field}"
+def filled(rows, *, alone=False):
+    """The records of ``rows`` (a relation holding the columns of ``flows``) with the party their prints name.
+
+    ``alone``: the party that the prints of the record itself name, whatever those of another record counted with it do."""
+    of = "own_prints_" if alone else ""
+    ends = ",".join(f"case when named_{side}.{of}account is not null then named_{side}.{of}{field} else f.{side}_{field} end as {side}_{field}"
                     for side in ("payer", "payee") for field in ("account", "name"))
     return f"""(select f.* replace({ends}) from {rows} f
         left join counterparty_copies named_payer on named_payer.case_id=f.case_id and named_payer.flow_id=f.id and named_payer.side='payer'
@@ -164,12 +168,16 @@ def refresh(case_id, folded=False):
                 or count(distinct trim(coalesce(f.{side}_name,'')))>1)""", {"case": case_id})
     # A payment is judged once for each of those ends. Where both are, neither is the other's own account.
     con.execute("update _party_ends set own='' where root in (select root from _party_ends group by root having count(*)>1)")
+    # What the prints of each record write is judged by itself as well, as if it were counted alone: which records are one
+    # payment is read from that (``filled``). It has the root of its record, negative.
+    con.execute(f"""insert into _party_ends select -f.id,f.self_account,case when f.payer_account=f.self_account then 'payee' else 'payer' end
+        {across.format("", "f.id in (select flow_id from _party_folds)")}""", {"case": case_id})
     con.execute("alter table _party_ends add column place bigint")
     con.execute("update _party_ends set place=root*2+(side='payer')::integer")
     con.execute("""create or replace temp table _party_booked as
         select f.id flow_id,e.place,e.own,e.side,coalesce(case e.side when 'payee' then f.payee_account else f.payer_account end,'') account,
             coalesce(case e.side when 'payee' then f.payee_name else f.payer_name end,'') "name"
-        from flows f left join _party_folds d on d.flow_id=f.id join _party_ends e on e.root=coalesce(d.kept_id,f.id)
+        from flows f left join _party_folds d on d.flow_id=f.id join _party_ends e on e.root in (coalesce(d.kept_id,f.id),-f.id)
         where f.case_id=$case and (coalesce(f.self_account,'')='' or f.self_account=case e.side when 'payee' then f.payer_account else f.payee_account end)""",
         {"case": case_id})
     # Every active row of these postings with the party it writes: its own, else the one booked.
@@ -194,6 +202,10 @@ def refresh(case_id, folded=False):
     _judge(con, case_id)
     con.execute("alter table _party_found add column place bigint")
     con.execute("update _party_found set place=flow_id")
+    con.execute("""create or replace temp table _party_alone as
+        select abs(place-(side='payer')::integer)//2 flow_id,side,account,"name" from _party_found
+        where held is null and (place<0 or place//2 not in (select kept_id from _party_folds))""")
+    con.execute("delete from _party_found where place<0")
     con.execute("update _party_found set flow_id=place//2")
     # What is counted as one payment names one party, on the records that are not counted as well.
     con.execute("""insert into _party_found by name select b.flow_id,n.* exclude(flow_id) from _party_found n
@@ -207,18 +219,20 @@ def refresh(case_id, folded=False):
         and n.account=trim(b.account) and n."name"=trim(b."name")""")
     # The row that states each of them: the one with the number, then the fullest name, then the first.
     con.execute("""create or replace temp table _party_named as
-        select ?::integer case_id,n.flow_id,n.side,n.account,n."name",s.source_id,p.record_no,n.held,n.others from _party_found n
+        select ?::integer case_id,n.flow_id,n.side,n.account,n."name",s.source_id,p.record_no,n.held,n.others,
+            o.account own_prints_account,o."name" own_prints_name from _party_found n
         join (select q.flow_id,min_by(row(q.source,q.record_no),row(q.account<>f.account,-length(q."name"),q.source,q.record_no)) place
               from _party_prints q join (select distinct place,account from _party_found) f on f.place=q.flow_id group by q.flow_id) c on c.flow_id=n.place
         join _party_prints p on p.flow_id=n.place and p.source=c.place[1] and p.record_no=c.place[2]
-        join _party_sources s on s.source=p.source""", [case_id])
+        join _party_sources s on s.source=p.source
+        left join _party_alone o on o.flow_id=n.flow_id and o.side=n.side""", [case_id])
     stored = f"select {_COLUMNS} from counterparty_copies where case_id=?"
     changed = bool(db.q_raw(f"""select 1 from ((select {_COLUMNS} from _party_named except {stored})
         union all ({stored} except select {_COLUMNS} from _party_named)) limit 1""", [case_id, case_id]))
     if changed:
         con.execute("delete from counterparty_copies where case_id=?", [case_id])
         con.execute(f"insert into counterparty_copies({_COLUMNS}) select {_COLUMNS} from _party_named")
-    for table in ("told", "folds", "sources", "links", "ends", "booked", "prints", "found", "named"):
+    for table in ("told", "folds", "sources", "links", "ends", "booked", "prints", "found", "alone", "named"):
         con.execute(f"drop table _party_{table}")
     return changed
 
