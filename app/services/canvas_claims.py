@@ -51,11 +51,16 @@ def asks_papers(question):
                 or any(kind in question for kind in library._KINDS))
 
 
+# A question, and no order: 把借款合同里的日期改一下 is work on a file, whatever its words.
+_ASKED = re.compile(r"[?？]|什么|多少|谁|哪|几[^乎]|何|怎么|怎样|是否|是不是|有没有|吗|呢")
+_ORDER = re.compile(r"[把将给帮替]|改(?!了)|换成|[加补][一上个]|删|合并|整理|润色|排版|调整|更新|做[成一个]|写[成一个]|列成|发我|存")
+
+
 def nothing_there(case, question):
     """The answer to a question on the papers alone, of a case that has none. No model is needed to say so, and it takes
     one minutes to find out. "" where there is anything to read. In any doubt of what is asked, too: this ends the turn."""
     parts = [one for one in re.split(f"[{_STOP},]", question) if one.strip()]
-    if len(question) > 80 or not asks_papers(question) or asks_books(question) or _ELSEWHERE.search(question) or _ON_DISK.search(question) or not all(
+    if len(question) > 80 or not asks_papers(question) or asks_books(question) or _ELSEWHERE.search(question) or not _ASKED.search(question) or _ORDER.search(question) or _ON_DISK.search(question) or not all(
             asks_papers(one) or _DETAIL.search(one) for one in parts):
         return ""
     return library.EMPTY if library.empty(case) else ""

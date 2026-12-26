@@ -134,7 +134,8 @@ def test_a_case_without_papers_is_told_of_before_the_model(ask, filed, monkeypat
     assert canvas_claims.nothing_there(cid, question) == papers.EMPTY
     for other in ("你好", "他一共转出去多少钱？", "合同款付了多少？", "帮我起草一份借款合同", "这份收据的编号是多少？", "收据.pdf 的编号是多少？", "收据在流水里对应哪一笔？", "合成丁的余额是多少？合同里怎么写的？", "笔录里提到的合成丁取现多少？", "合同签了以后资金去向是哪里？", "合同价款结清了吗？",
                   "借款合同一般包括哪些条款？", "以下是一份协议的内容：甲方出资。请总结要点。", "合同里怎么写的？合成丁呢？",
-                  "把合同里的甲方改成合成甲", "把借款合同转成 PDF", "把合同编号导出成 Excel"):
+                  "把合同里的甲方改成合成甲", "把借款合同转成 PDF", "把合同编号导出成 Excel",
+                  "把借款合同里的日期改一下", "给借款合同加一条保密条款", "帮我改一下借款合同", "把借款合同里的甲方换成合成甲", "合并合同和协议", "能更新合同里的日期吗？"):
         assert canvas_claims.nothing_there(cid, other) == "", other
     filed(COSTS)
     assert canvas_claims.nothing_there(cid, question) == ""
