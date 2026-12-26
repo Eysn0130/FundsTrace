@@ -9,7 +9,7 @@ from datetime import datetime
 import heapq
 from urllib.parse import urlencode
 
-from . import db, event_resolution, principal_ledger
+from . import db, event_resolution, ledger_navigation, principal_ledger
 
 MAX_EVENTS = 20_000
 _TRANSFER_REVIEW_LIMIT = 12
@@ -97,6 +97,32 @@ def _calculate_conditioned(case_id, request):
     return _calculate_loaded(case_id, request, accounts, by_account, rows, opening, output, allow_order_inference=True)
 
 
+def _joined(case_id, by_account):
+    """{record: (transfer, payer, payee), or None where the two books do not carry it as one} of the records of these
+    ledgers that the case counts as one payment, one record with one (``mirror_pairs``).
+
+    Not of a group folded by count, where which receipt is whose stays unknown, nor of one still asked about. None: the other record is not read
+    here as the same amount going the other way, or a record names another of the chosen accounts."""
+    found = {row["flow_id"]: row["peer_id"] for row in db.q_raw("""select cast(flow_id as varchar) flow_id,cast(peer_id as varchar) peer_id
+        from mirror_pairs p where case_id=? and rule<>? and not exists(
+            select 1 from mirror_fold_groups g where g.case_id=p.case_id and g.flow_id=p.flow_id)
+        and not exists(select 1 from mirror_group_members m join mirror_groups q on q.case_id=m.case_id and q.group_key=m.group_key
+            where m.case_id=p.case_id and m.flow_id=p.flow_id and q.verdict is null)""",
+        [case_id, ledger_navigation.GROUPED])}
+    books = {row["id"]: (account, row) for account, ledger in by_account.items() for row in ledger if row["id"] in found}
+    joined = {}
+    for key, (account, row) in books.items():
+        other, peer = books.get(found[key], (None, None))
+        if peer is None or found[peer["id"]] != key:
+            continue
+        ends = (account, other) if row["direction"] == "out" else (other, account)
+        named = all(one[field] == end or one[field] not in by_account
+                    for one in (row, peer) for field, end in zip(("payer_account", "payee_account"), ends))
+        joined[key] = (("pair:" + min(key, peer["id"], key=int), *ends)
+                       if account != other and row["direction"] != peer["direction"] and row["amount"] == peer["amount"] and named else None)
+    return joined
+
+
 def _transfer_evidence(case_id, transfer_ids, event_rows, locations, settlements):
     """Attach original positions to a bounded readback of the solved transfers."""
     from .services import trial_delayed_pair
@@ -105,7 +131,8 @@ def _transfer_evidence(case_id, transfer_ids, event_rows, locations, settlements
     resolved = db.q_raw("""select event_id,evidence_json,json_extract_string(evidence_json,'$.policy') as event_policy
         from resolved_events where case_id=?
         and event_id in (select unnest(?::varchar[])) order by event_id""", [case_id, transfer_ids])
-    for event in resolved:
+    pairs = [{"event_id": key, "event_policy": None} for key in transfer_ids if key.startswith("pair:")]
+    for event in [*resolved, *pairs]:
         key = event["event_id"]
         observations = []
         for flow_id in event_rows[key]:
@@ -141,6 +168,7 @@ def _calculate_loaded(case_id, request, accounts, by_account, rows, opening, out
         return unknown("source_must_be_own_credit")
     metadata = event_resolution.ledger_metadata(case_id,list(rows))
     memberships = {item["flow_id"]:item for item in event_resolution.members(case_id,list(rows))}
+    joined = _joined(case_id, by_account)
     keys,events,event_rows,ordered_accounts = {},{},defaultdict(list),{}
     for account, ledger in by_account.items():
         ordered,reason = principal_ledger.ordered(ledger,opening[account],metadata,accounts[account]["balance_kind"],
@@ -153,8 +181,11 @@ def _calculate_loaded(case_id, request, accounts, by_account, rows, opening, out
             member = memberships.get(entry["id"],{})
             if member.get("status") == "conflict":
                 return unknown("conflicting_event_evidence")
-            internal = row["payer_account"] in accounts and row["payee_account"] in accounts
-            if internal and member.get("status") != "confirmed":
+            confirmed = member.get("status") == "confirmed"
+            pair = None if confirmed else joined.get(entry["id"])
+            internal = (row["payer_account"] in accounts and row["payee_account"] in accounts
+                        or not confirmed and entry["id"] in joined)
+            if internal and not confirmed and not pair:
                 pending = unknown("internal_transfer_requires_confirmed_opposite_ledgers")
                 if trial_originals:
                     other = [key for key, entry in rows.items() if row["direction"] != entry["direction"]
@@ -166,11 +197,12 @@ def _calculate_loaded(case_id, request, accounts, by_account, rows, opening, out
                         "reason": "opposite_rows_unlinked" if other else "opposite_row_not_found",
                     }
                 return pending
-            key = member.get("event_id") if member.get("status") == "confirmed" else "flow:" + entry["id"]
+            key = member.get("event_id") if confirmed else pair[0] if pair else "flow:" + entry["id"]
+            payer, payee = pair[1:] if pair else (row["payer_account"], row["payee_account"])
             keys[entry["id"]] = key
             if key not in events:
-                events[key] = {"id":key,"payer":row["payer_account"] if row["payer_account"] in accounts else None,
-                               "payee":row["payee_account"] if row["payee_account"] in accounts else None,
+                events[key] = {"id":key,"payer":payer if payer in accounts else None,
+                               "payee":payee if payee in accounts else None,
                                "amount":row["amount"],"time":row["trade_time"]}
             event_rows[key].append(entry["id"])
             field = "payee_post_balance" if entry["direction"] == "in" else "payer_post_balance"
@@ -191,7 +223,7 @@ def _calculate_loaded(case_id, request, accounts, by_account, rows, opening, out
         settlements = {}
         for key in transfers:
             first = event_rows[key][0]
-            if memberships[first]["reason"] == trial_delayed_pair.REASON:
+            if memberships.get(first, {}).get("reason") == trial_delayed_pair.REASON:
                 settlement = trial_delayed_pair.review_proof(case_id, int(first))
                 if settlement is None:
                     return unknown("network_originals_unavailable")
