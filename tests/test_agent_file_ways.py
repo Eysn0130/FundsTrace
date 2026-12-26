@@ -364,9 +364,10 @@ def test_on_the_way_to_a_file_only_the_direction_asked_for_is_read(client, make_
     cid = load(client, make_case)
     try:
         ask = asker(cid, EACH)
-        for _ in range(2):
-            assert "周测试 付出共 2 笔，合计 CNY 73,000.00" in ask(payee="周测试")
-            assert "林合成 付出共 5 笔，合计 CNY 184,000.00" in ask(party="林合成")
+        assert "周测试 付出共 2 笔，合计 CNY 73,000.00" in ask(payee="周测试")
+        assert "林合成 付出共 5 笔，合计 CNY 184,000.00" in ask(party="林合成")
+        for one in ("周测试", "林合成"):
+            assert "收进共" not in ask(payee=one)  # However often it is asked for.
         # Without a file, what the model asks after the first is its own next step.
         ask = asker(cid, "周测试的付款一共多少")
         assert "周测试 付出共 2 笔" in ask(payee="周测试") and "周测试 收进共 3 笔" in ask(payee="周测试")
