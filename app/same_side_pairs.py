@@ -61,8 +61,8 @@ from .services.import_posting_overlap import vector_relation
 # "shared" (2026-12-24) joins v10: it needs a mark only new imports write, so no registered case reads otherwise.
 # v11: the currency another original names (``_book``). v12 (the same day): an export that writes the day alone beside one that writes the time (``_dated``).
 # v13 (2026-12-25): two cards of one account in one file, asked where the import could not tell; ``_two_numbers`` goes by the
-# number each table itself writes.
-POLICY = "same-side-pending-v13"
+# number each table itself writes. v14 (2026-12-26): rows that write the day or 00:00:00 are asked as rows of any other time.
+POLICY = "same-side-pending-v14"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
 NUMBERS_VERSION = "3"
@@ -135,8 +135,8 @@ def _written_own(case_id, flow_ids):
 def _candidates(case_id, balanced=None, holders=None, texts=None, known=None):
     """Effective flows sharing time, amount, currency, both ends and own ledger with another one.
 
-    ``balanced`` receives ``{flow: balance}`` of those that move money at a written clock, state the balance after it
-    and meet no movement of their own account the other way at that clock: one of two such flows with one balance
+    ``balanced`` receives ``{flow: balance}`` of those that move money, state the balance after it
+    and meet no movement of their own account the other way at that time: one of two such flows with one balance
     is not a posting of its own. ``holders`` receives ``{flow: holder}`` as written beside the own account,
     ``texts`` ``{flow: (group, summary)}``, ``known`` the flows that state a balance.
     """
@@ -153,8 +153,8 @@ def _candidates(case_id, balanced=None, holders=None, texts=None, known=None):
         order by f.id""", [case_id, case_id, case_id])
     groups = defaultdict(lambda: defaultdict(list))
     for row in rows:
-        clock = row["trade_time_utc"] is not None or row["trade_time"].time() != time.min
-        if balanced is not None and row["balance"] is not None and row["amount"] and clock:
+        # Midnight mostly means that the time is not known (ruling of 2026-12-26): no proof, and no reason not to ask.
+        if balanced is not None and row["balance"] is not None and row["amount"]:
             balanced[row["id"]] = row["balance"]
         # The transaction number aside: it is read with the number cells (``_rows``). One account is one ledger
         # whatever holder name a row writes for it, and a summary tells no two payments apart (v11).
@@ -164,7 +164,7 @@ def _candidates(case_id, balanced=None, holders=None, texts=None, known=None):
             if row["self_name"]:
                 holders[row["id"]] = row["self_name"]
             row = {**row, "self_name": "", **{side + "_name": "" for side in sides}}
-        alike = importer._posting_key({**row, "summary": "", "balance": None}, default_currency="CNY")[1:], own, row["self_name"] or ""
+        alike = importer._posting_key({**row, "summary": "", "channel": "", "payer_bank": "", "payee_bank": "", "balance": None}, default_currency="CNY")[1:], own, row["self_name"] or ""
         groups[alike][row["balance"]].append(row["id"])
         texts[row["id"]] = alike, row["summary"] or ""
         if known is not None and row["balance"] is not None:
