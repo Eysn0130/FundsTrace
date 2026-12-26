@@ -309,3 +309,10 @@ def test_zeros_beside_a_number_that_names_nobody_are_asked(client, database, mak
     load(client, case, ("real.csv", _second(("", 100, 900))))
     load(client, case, ("zeros.csv", _second(("", 100, 0, masked), credit=False)))
     assert (len(payments(database, client, case)), asked(client, case)) == (3, 1)
+
+
+def test_zeros_beside_one_masked_number_under_two_names_are_asked(client, database, make_case):
+    masked, case = OTHER[:4] + "*" * (len(OTHER) - 8) + OTHER[-4:], make_case("SYN zeros, one masked party")
+    load(client, case, ("real.csv", _second(("", 100, 900, masked))))
+    load(client, case, ("zeros.csv", _second(("", 100, 0, masked), credit=False).replace("合成乙".encode(), "合成乙商行".encode())))
+    assert (len(payments(database, client, case)), asked(client, case)) == (3, 1)

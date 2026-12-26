@@ -1916,7 +1916,8 @@ def _numbers_apart(case_id):
                 full.add(pair)
         if pair not in full and told and (one["id"] in zeros) != (other["id"] in zeros) and (
                 one["number"] and one["number"] == other["number"]
-                or not all(posting_prints.named_apart(left, right) for left in map(_named_whole, here) for right in map(_named_whole, there))):
+                or not all(posting_prints.named_apart(left, right) and posting_prints.named_apart(_named_whole(left), _named_whole(right))
+                           for left in here for right in there)):
             # As beside a blank balance: one number is one payment, unless a file writes it beside a different payment too.
             again = any((row["source_id"], row["trade"]) in repeated for flow in pair for row in rows[flow] if row["trade"])
             (partial if again or told != {"number"} else full).add(pair)
