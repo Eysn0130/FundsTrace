@@ -545,8 +545,8 @@ def _parse_read(source, mode=None, mapping=None, *, suffix=None, feedback_profil
                           upload_notes=upload_notes, defer_unreadable=defer_unreadable,
                           amount_sign=amount_sign, structure_reading=structure_reading, source_name=source_name,
                           long_numbers=long_numbers)
-    # Never retain a previous large preview beside a newly parsed plan.
-    import_preview_cache.discard()
+    # A previous large preview stays beside a newly parsed plan only where the computer has room for both.
+    import_preview_cache.make_way()
     if amount_sign is None:
         amount_sign = AMOUNT_SIGN_READING
     status_option = {"transaction_status_policy": transaction_status_policy} if transaction_status_policy else {}

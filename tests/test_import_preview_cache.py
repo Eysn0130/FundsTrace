@@ -333,6 +333,7 @@ def test_real_timer_expires_abandoned_preview(client, database, make_case, monke
         original(parsed); closed.set()
     monkeypatch.setattr(cache, 'close', observe)
     monkeypatch.setattr(cache, 'TTL_SECONDS', .05)
+    monkeypatch.setattr(cache.write_resources, 'total_bytes', lambda: 16 * 1024 ** 3)
     cid = make_case('Synthetic abandoned preview')
     view(client, cid)
     assert closed.wait(2)
@@ -504,3 +505,65 @@ def test_a_scratch_file_cut_while_it_is_read_is_refused(client, make_case, monke
     seen.on_call = lambda call: call == 1 and os.truncate(path, path.stat().st_size - 4096)
     with pytest.raises(ValueError, match="changed while reading"):
         cache.stamp(parsed)
+
+
+@pytest.fixture
+def computer(monkeypatch):
+    """A computer with room to spare; a test takes some of it away."""
+    room = {"total": 25 * 1000 ** 3, "available": 12 * 1024 ** 3, "disk": 50 * 1024 ** 3}
+    monkeypatch.setattr(cache.write_resources, "total_bytes", lambda: room["total"])
+    monkeypatch.setattr(cache.write_resources, "available_bytes", lambda: room["available"])
+    monkeypatch.setattr(cache.shutil, "disk_usage", lambda path: SimpleNamespace(free=room["disk"]))
+    monkeypatch.setattr(cache, "TTL_SECONDS", .05)
+    return room
+
+
+def gone(store, seconds):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline and not store._closed:
+        time.sleep(.01)
+    return store._closed
+
+
+def test_a_computer_with_room_keeps_the_preview_for_the_time_it_is_read(client, database, make_case, monkeypatch, computer):
+    cid = make_case("SYN kept while it is read")
+    preview = view(client, cid)
+    store = cache._slot[1][0].attrs["table_plan"]["_plan_store"]
+    assert not gone(store, .5)
+    monkeypatch.setattr(imports, "_parse", no_parse)
+    assert complete(client, cid, preview)["stage"] == "done"
+    assert store._closed and cache._slot is None
+
+
+@pytest.mark.parametrize("short,value", [("total", 16 * 1024 ** 3), ("total", None), ("available", 5 * 1024 ** 3),
+                                         ("available", None), ("disk", 5 * 1024 ** 3)])
+def test_a_preview_is_given_up_once_the_computer_has_no_room(client, make_case, computer, short, value):
+    view(client, make_case("SYN no room"))
+    parsed = cache._slot[1]
+    store, path = parsed[0].attrs["table_plan"]["_plan_store"], scratch_of(parsed)
+    assert not gone(store, .2)
+    computer[short] = value
+    assert gone(store, 5) and cache._slot is None and not Path(path).exists()
+
+
+def test_a_preview_nobody_confirms_is_given_up_in_the_end(client, make_case, monkeypatch, computer):
+    monkeypatch.setattr(cache, "KEPT_SECONDS", .3)
+    view(client, make_case("SYN never confirmed"))
+    assert gone(cache._slot[1][0].attrs["table_plan"]["_plan_store"], 5) and cache._slot is None
+
+
+def test_a_smaller_upload_leaves_the_larger_preview_kept(client, make_case, monkeypatch, computer):
+    first, second = make_case("SYN large"), make_case("SYN small")
+    with monkeypatch.context() as size:
+        sizes = {}
+        measure = cache.os.path.getsize
+        size.setattr(cache.os.path, "getsize", lambda path: sizes.get(str(path)) or measure(path))
+        large = view(client, first)
+        kept = cache._slot
+        sizes[str(scratch_of(kept[1]))] = 1 << 40
+        small = view(client, second)
+        assert cache._slot[1] is kept[1]
+    assert complete(client, second, small)["stage"] == "done"
+    assert cache._slot[1] is kept[1]
+    monkeypatch.setattr(imports, "_parse", no_parse)
+    assert complete(client, first, large)["stage"] == "done"

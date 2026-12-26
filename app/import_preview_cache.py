@@ -1,4 +1,4 @@
-"""One short-lived, process-owned pure parser result; never a durable receipt.
+"""One process-owned pure parser result, kept while its preview is read; never a durable receipt.
 
 Only a byte-identical plan before and after case-bound preview is eligible.
 Taking ownership is destructive. Missing entries recompute; corrupt entries
@@ -8,12 +8,19 @@ import atexit
 import hashlib
 import json
 import os
+import shutil
 import stat
 import threading
+import time
 
-from . import import_staging
+from . import import_staging, write_resources
 
+# Kept this long whatever the computer has left. Reading a preview through takes longer: a computer with room keeps the
+# result on, and looks again each time whether it still has the room, for models or another program may need it.
 TTL_SECONDS = 60
+KEPT_SECONDS = 30 * 60
+ROOMY_BYTES = 24 * 1000 ** 3  # What a computer sold with 24 GB reports, less than 24 GiB, is enough.
+SPARE_BYTES = 6 * 1024 ** 3
 _lock = threading.Lock()
 _slot = None
 
@@ -120,29 +127,66 @@ def holds(cache_key):
         return _slot is not None and _slot[0] == cache_key
 
 
+def _scratch(parsed):
+    return parsed[0].attrs["table_plan"]["_plan_store"]._con.execute("pragma database_list").fetchone()[2]
+
+
+def _roomy(parsed):
+    """Whether the computer can go on keeping this result without anything else going short of memory or disk."""
+    try:
+        total, free = write_resources.total_bytes(), write_resources.available_bytes()
+        return (total is not None and total >= ROOMY_BYTES and free is not None and free >= SPARE_BYTES
+                and shutil.disk_usage(os.path.dirname(_scratch(parsed))).free >= SPARE_BYTES)
+    except Exception:  # A question that cannot be answered ends the keeping, never the program.
+        return False
+
+
+def make_way():
+    """Before another file is read: a computer without room gives the kept result up first."""
+    global _slot
+    with _lock:
+        if _slot is None or _roomy(_slot[1]):
+            return
+        _key, parsed, _stamp, timer = _slot
+        _slot = None
+        timer.cancel()
+        close(parsed)
+
+
+def _watch(parsed, until):
+    # The identity token prevents a delayed timer from evicting a replacement.
+    timer = threading.Timer(TTL_SECONDS, _expire, args=(parsed, until))
+    timer.daemon = True
+    timer.start()
+    return timer
+
+
 def retain(cache_key, parsed, original_stamp):
     global _slot
     if original_stamp is None or stamp(parsed) != original_stamp:
         return False
     with _lock:
         if _slot is not None:
-            _key, previous, _stamp, timer = _slot
+            kept, previous, _stamp, timer = _slot
+            # The larger file is the one that takes long to read again.
+            if kept[0] != cache_key[0] and os.path.getsize(_scratch(previous)) > os.path.getsize(_scratch(parsed)):
+                return False
             timer.cancel()
             close(previous)
-        # The identity token prevents a delayed timer from evicting a replacement.
-        timer = threading.Timer(TTL_SECONDS, _expire, args=(parsed,))
-        timer.daemon = True
-        _slot = cache_key, parsed, original_stamp, timer
-        timer.start()
+        _slot = cache_key, parsed, original_stamp, _watch(parsed, time.monotonic() + KEPT_SECONDS)
     return True
 
 
-def _expire(parsed):
+def _expire(parsed, until=0):
     global _slot
     with _lock:
-        if _slot is not None and _slot[1] is parsed:
-            _slot = None
-            close(parsed)
+        if _slot is None or _slot[1] is not parsed:
+            return
+        if time.monotonic() < until and _roomy(parsed):
+            _slot = *_slot[:3], _watch(parsed, until)
+            return
+        _slot = None
+        close(parsed)
 
 
 def take(cache_key):
