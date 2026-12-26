@@ -179,6 +179,96 @@ def test_a_print_booked_as_its_own_record_names_the_party_too(client, make_case,
     assert found == {expected}
 
 
+def verdict(client, case, answer):
+    from app import analysis_snapshot
+    [group] = db.q_raw("select distinct group_key from same_side_group_members where case_id=?", [case])
+    ids = [str(row["flow_id"]) for row in db.q_raw("select flow_id from same_side_group_members where case_id=? order by 1", [case])]
+    said = client.post(f"/api/v1/cases/{case}/same-side-decisions", json={"group_key": group["group_key"], "member_ids": ids, "verdict": answer,
+                       "analysis_revision": analysis_snapshot.revision(case)})
+    assert said.status_code == 200, said.text
+
+
+def shown(client, case):
+    """What the readers draw of the payment: the canvas, the counted record, the uncounted one and the Agent's case database."""
+    from app.services import case_database
+    db.x("insert into tracked_flows(case_id,canvas_id,flow_id) select case_id,0,id from flows where case_id=? on conflict do nothing", [case])
+    graph = client.get("/api/graph", params={"case_id": case}).json()
+    rows = {(row["payee_account"] or "", row["payee_name"] or "") for row in db.q_raw(
+        "select payee_account,payee_name from effective_flows where case_id=? and amount=50", [case])}
+    told = {(account or "", name or "") for account, name in case_database.snapshot(case).connection.execute(
+        "select payee_account,payee_name from ledger_rows where amount=50").fetchall()}
+    assert told == rows
+    return sorted((edge["target"], edge["total"]) for edge in graph["edges"] if edge["target"] != OWN), sorted(rows)
+
+
+def halves(first, second):
+    """Two files, one with the balance and one with the number, that name these parties: the user is asked."""
+    prints = []
+    for name, number, balance in ((first, "", "950.00"), (second, "SYN-88", "")):
+        head, rows = print_of(name)
+        prints.append((head, [[*rows[1][:7], number, balance]]))
+    return prints
+
+
+@pytest.mark.parametrize("names", [("C's name", "D's name"), ("D's name", "C's name")], ids=" ".join)
+@pytest.mark.parametrize("turned", [False, True])
+def test_two_records_judged_one_that_disagree_draw_neither_party(client, make_case, names, turned):
+    case = int(make_case("SYN judged"))
+    for upload in carried("csv", halves(*names)[::-1 if turned else 1]):
+        load(client, case, upload)
+    before = shown(client, case)
+    verdict(client, case, "same")
+    assert shown(client, case) == ([], [("", "")])
+    assert counterparty_copies.held_flows(case)
+    verdict(client, case, "open")
+    assert shown(client, case) == before and not counterparty_copies.held_flows(case)
+
+
+@pytest.mark.parametrize("own", [True, False], ids=["one names its own account", "neither does"])
+@pytest.mark.parametrize("turned", [False, True])
+def test_a_table_of_payers_and_payees_names_the_party_too(client, make_case, own, turned):
+    case = int(make_case("SYN payers"))
+    head = ["交易时间", "付款方账号", "付款方户名", "收款方账号", "收款方户名", "交易金额", "币种", "交易流水号"]
+    table = lambda *party: (head, [["2026-03-01 11:00:00", OWN, "合成甲", *party, "50.00", "CNY", "SYN-88"]])
+    blank = (HEAD, [print_of("blank")[1][1]]) if own else table("", "")
+    for upload in carried("csv", [blank, table(C, "合成丙")][::-1 if turned else 1]):
+        load(client, case, upload)
+    before = shown(client, case)
+    verdict(client, case, "same")
+    assert shown(client, case) == ([(C, "50.00")], [(C, "合成丙")])
+    verdict(client, case, "open")
+    assert shown(client, case) == before
+
+
+@pytest.mark.parametrize("unread,expected", [("blank", (C, "合成丙")), ("D", ("", ""))])
+@pytest.mark.parametrize("turned", [False, True])
+def test_a_print_in_an_unknown_currency_names_the_party_too(client, make_case, unread, expected, turned):
+    case = int(make_case("SYN currency"))
+    head, rows = print_of(unread)
+    prints = [(head, [[*row[:6], "01", *row[7:]] for row in rows]), print_of("C")]
+    receipts = [load(client, case, upload) for upload in carried("csv", prints[::-1 if turned else 1])]
+    assert party(case) == (*expected, unread == "D")
+    _withdraw(client, case, receipts[0 if turned else 1])
+    assert shown(client, case)[1] == [PARTIES[unread]]
+
+
+def test_a_start_that_finds_the_folds_again_finds_the_parties(client, make_case):
+    from app import same_side_pairs
+    case, prints = int(make_case("SYN start")), []
+    for name, number in (("blank", ""), ("C", "SYN-88")):
+        head, rows = print_of(name)
+        prints.append((head, [rows[0], [*rows[1][:7], number, rows[1][8]]]))
+    for upload in carried("csv", prints):
+        load(client, case, upload)
+    stored = db.q_raw("from counterparty_copies where case_id=? order by flow_id", [case])
+    assert stored
+    for table in ("same_side_folds", "counterparty_copies"):
+        db.x(f"delete from {table} where case_id=?", [case])
+    db.x("update same_side_state set policy='same-side-pending-v10' where case_id=?", [case])
+    same_side_pairs.ensure()
+    assert db.q_raw("from counterparty_copies where case_id=? order by flow_id", [case]) == stored
+
+
 CARD_HEAD = [*HEAD[:2], "对方账号", "对方卡号", *HEAD[3:]]
 X, LINKED = "6214000000000009", "6230000000000008"
 ACCOUNT, CARD = "110000000000303", "6217000000000303"

@@ -50,9 +50,10 @@ def filled(rows):
         left join counterparty_copies n on n.case_id=f.case_id and n.flow_id=f.id)"""
 
 
-# The cells a record is booked with for its other party.
-_OTHER = ",".join(f"trim(coalesce(case when f.payer_account=f.self_account then f.payee_{field} else f.payer_{field} end,''))"
-                  for field in ("account", "name"))
+# What a record is booked with for its other party, or for both ends where it writes no own account.
+_CELLS = ("hash(case when coalesce(f.self_account,'')='' then [f.payer_account,f.payer_name,f.payee_account,f.payee_name] else ["
+          + ",".join(f"trim(coalesce(case when f.payer_account=f.self_account then f.payee_{field} else f.payer_{field} end,''))"
+                     for field in ("account", "name")) + "] end)")
 # In a record's journal: the card its row writes for the other party, beside the account or in its place (imports).
 CARD = "counter_card"
 # No number is longer.
@@ -69,18 +70,29 @@ def _number(cell):
     return f"regexp_replace({whole},'^([0-9]{{8,}})(?i:{'|'.join(sorted(CURRENCY_CODES))})[0-9]$','\\1')"
 
 
-def _folds(told):
-    """The records judged one payment, of which some may write another party than the one counted: their booked cells
+def _classes(case_id):
+    """(flow_id, kept_id): the records counted as one payment, those judged so and the prints of one posting in a
+    currency that only one of them names (``source_ledger.open_currency_twins_sql``)."""
+    from .source_ledger import open_currency_twins_sql, settled_flows_sql
+    if settled_flows_sql(case_id) == "flows":
+        return "(select flow_id,kept_id from same_side_folds where case_id=$case)"
+    return f"""(select flow_id,kept_id from same_side_folds where case_id=$case
+        union select t.flow_id,coalesce(s.kept_id,t.kept_id) from ({open_currency_twins_sql(int(case_id))}) t
+            left join same_side_folds s on s.case_id=t.case_id and s.flow_id=t.kept_id)"""
+
+
+def _folds(case_id, told):
+    """Of ``_classes``, those in which some record may write another party than the one counted: their booked cells
     differ, or a copy of one is among ``told`` (a relation of flow_id)."""
-    return f"""select d.flow_id,d.kept_id from same_side_folds d join (
-            select s.kept_id from same_side_folds s join flows f on f.case_id=s.case_id and f.id=s.flow_id where s.case_id=$case
-            group by s.kept_id having min(hash({_OTHER}))<>max(hash({_OTHER})) or bool_or(s.flow_id in ({told}))) k on k.kept_id=d.kept_id
-        where d.case_id=$case"""
+    classes = _classes(case_id)
+    return f"""with classes as materialized (from {classes}) select d.flow_id,d.kept_id from classes d join (
+            select s.kept_id from classes s join flows f on f.case_id=$case and f.id=s.flow_id
+            group by s.kept_id having min({_CELLS})<>max({_CELLS}) or bool_or(s.flow_id in ({told}))) k on k.kept_id=d.kept_id"""
 
 
 def refresh_folded(case_id):
     """``refresh`` once more where records have just been judged one payment (``same_side_pairs``); True when it changed anything."""
-    if not db.con().execute(_folds("select flow_id from counterparty_copies where case_id=$case") + " limit 1", {"case": case_id}).fetchone():
+    if not db.con().execute(_folds(case_id, "select flow_id from counterparty_copies where case_id=$case") + " limit 1", {"case": case_id}).fetchone():
         return False
     return refresh(case_id, folded=True)
 
@@ -94,7 +106,7 @@ def follow_folds(case_id):
 
 def typed(case_id):
     """Whether a record judged one payment with another goes by a party of these in a case with typed evidence."""
-    return bool(db.q_raw("""select 1 from counterparty_copies n join same_side_folds s on s.case_id=n.case_id and s.kept_id=n.flow_id
+    return bool(db.q_raw("""select 1 from counterparty_copies n join same_side_folds s on s.case_id=n.case_id and s.flow_id=n.flow_id
         join evidence_sources e on e.case_id=n.case_id where n.case_id=? limit 1""", [case_id]))
 
 
@@ -102,7 +114,7 @@ def refresh(case_id, folded=False):
     """Store the parties the case's active prints name; True when they changed. In the caller's transaction.
 
     ``folded``: a print may also be a record of its own, judged one payment with another (``same_side_folds``, which
-    must be current). The record that is counted then goes by the prints of all of them (``refresh_folded``)."""
+    must be current), or a print in an unknown currency. All of them then go by the prints of all (``refresh_folded``)."""
     from .services.import_reprints import ALSO_STATES, PARTY
     from .table_structure_reading import DETAIL_FIELD
     con = db.con()
@@ -116,7 +128,7 @@ def refresh(case_id, folded=False):
               and r.source_id in (select source_id from import_source_operations where case_id=? and active))
         where json_extract(support,'$.{PARTY}') is not null""", [case_id, case_id])
     # The record that each row speaks for: its own, or the one counted for several whose rows may name another party.
-    con.execute(f"""create or replace temp table _party_folds as {_folds("select k.flow_id from flow_sources k join _party_told t on t.source_id=k.source_id and t.record_no=k.source_row where k.case_id=$case")}
+    con.execute(f"""create or replace temp table _party_folds as {_folds(case_id, "select k.flow_id from flow_sources k join _party_told t on t.source_id=k.source_id and t.record_no=k.source_row where k.case_id=$case")}
         {"" if folded else "limit 0"}""", {"case": case_id})
     # A file goes by its place among the active ones, not by its long name.
     con.execute("""create or replace temp table _party_sources as
@@ -125,28 +137,43 @@ def refresh(case_id, folded=False):
         select l.flow_id,s.source,l.source_row record_no from flow_sources l join _party_sources s on s.source_id=l.source_id
         where l.case_id=$case and l.flow_id in (select k.flow_id from flow_sources k join _party_told t on t.source_id=k.source_id and t.record_no=k.source_row
                             where k.case_id=$case union all select flow_id from _party_folds)""", {"case": case_id})
+    # The end each record names its party at: across from the own account, for records counted as one that of the one counted.
+    across = """from flows f {} where f.case_id=$case and {} and coalesce(f.self_account,'')<>''
+        and (f.payer_account=f.self_account)<>(coalesce(f.payee_account,'')=f.self_account)"""
+    con.execute(f"""create or replace temp table _party_ends as
+        select f.id root,f.self_account own,case when f.payer_account=f.self_account then 'payee' else 'payer' end side
+        {across.format("", "f.id in (select flow_id from _party_links) and f.id not in (select flow_id from _party_folds)")}
+        union all select kept_id,said.own,said.side from (
+            select d.kept_id,min_by(struct_pack(own:=f.self_account,side:=case when f.payer_account=f.self_account then 'payee' else 'payer' end),
+                row(f.id<>d.kept_id,f.self_account,f.payer_account=f.self_account)) said
+            {across.format("join _party_folds d on d.flow_id=f.id", "true")} group by d.kept_id)""", {"case": case_id})
+    # Tables of payers and payees name no own account: the end they write differently, across from the one they agree on.
+    differ = lambda field: f"count(distinct trim(coalesce(f.{field},'')))>1 {field}"
+    con.execute(f"""insert into _party_ends
+        select kept_id,coalesce(case when payees then payer else payee end,''),case when payees then 'payee' else 'payer' end from (
+            select kept_id,payer,payee,case when payer_account or payee_account then payer_account else payer_name end payers,
+                case when payer_account or payee_account then payee_account else payee_name end payees from (
+                select d.kept_id,max(f.payer_account) payer,max(f.payee_account) payee,{",".join(map(differ, ("payer_account", "payer_name", "payee_account", "payee_name")))}
+                from _party_folds d join flows f on f.case_id=$case and f.id=d.flow_id
+                group by d.kept_id having bool_and(coalesce(f.self_account,'')='')))
+        where payers<>payees""", {"case": case_id})
     con.execute("""create or replace temp table _party_booked as
-        select f.id flow_id,f.self_account own,case when f.payer_account=f.self_account then 'payee' else 'payer' end side,
-            coalesce(case when f.payer_account=f.self_account then f.payee_account else f.payer_account end,'') account,
-            coalesce(case when f.payer_account=f.self_account then f.payee_name else f.payer_name end,'') "name"
-        from flows f where f.case_id=$case and f.id in (select flow_id from _party_links) and coalesce(f.self_account,'')<>''
-          and (f.payer_account=f.self_account)<>(coalesce(f.payee_account,'')=f.self_account)""", {"case": case_id})
+        select f.id flow_id,e.root,e.own,e.side,coalesce(case e.side when 'payee' then f.payee_account else f.payer_account end,'') account,
+            coalesce(case e.side when 'payee' then f.payee_name else f.payer_name end,'') "name"
+        from flows f left join _party_folds d on d.flow_id=f.id join _party_ends e on e.root=coalesce(d.kept_id,f.id)
+        where f.case_id=$case and (coalesce(f.self_account,'')='' or f.self_account=case e.side when 'payee' then f.payer_account else f.payee_account end)""",
+        {"case": case_id})
     # Every active row of these postings with the party it writes: its own, else the one booked.
     given = lambda cell, **kind: f"case when {counterparty.sql_given(cell, **kind)} then trim({cell}) else '' end"
     # A cell the row writes otherwise than its posting stands beside it in the journal, a blank one does not.
     own = lambda field: (f"case when list_contains(t.other,b.side||'_{field}') then "
                          f"coalesce(json_extract_string(t.also,'$.'||b.side||'_{field}'),'') else b.\"{field}\" end")
     con.execute(f"""create or replace temp table _party_prints as
-        with said as (
-            select l.flow_id,b.side,b.own,l.source,l.record_no,{own('account')} account,{own('name')} "name"
+        select flow_id,side,own,source,record_no,{given('account')} account,{given('"name"', name=True)} "name" from (
+            select b.root flow_id,b.side,b.own,l.source,l.record_no,{own('account')} account,{own('name')} "name"
             from _party_links l join _party_booked b on b.flow_id=l.flow_id
             left join (select s.source,o.* from _party_told o join _party_sources s on s.source_id=o.source_id) t
-              on t.source=l.source and t.record_no=l.record_no
-        )
-        select flow_id,side,own,source,record_no,{given('account')} account,{given('"name"', name=True)} "name" from (
-            from said where flow_id not in (select kept_id from _party_folds)
-            union all select d.kept_id,c.side,c.own,a.source,a.record_no,a.account,a."name"
-            from said a join _party_folds d on d.flow_id=a.flow_id join _party_booked c on c.flow_id=d.kept_id and c.side=a.side)""")
+              on t.source=l.source and t.record_no=l.record_no)""")
     # One party is taken here, whatever the number of records: one number, or none, and a holder no row contradicts.
     # The longest writing of its holder names it.
     con.execute("""create or replace temp table _party_found as
@@ -156,6 +183,11 @@ def refresh(case_id, folded=False):
         having coalesce(min(nullif(account,''))=max(account),true) and not bool_or(account=own)
           and (coalesce(min(nullif("name",''))=max("name"),true) or not bool_or(account='' and "name"<>''))""")
     _judge(con, case_id)
+    con.execute("alter table _party_found add column root bigint")
+    con.execute("update _party_found set root=flow_id")
+    # What is counted as one payment names one party, on the records that are not counted as well.
+    con.execute("""insert into _party_found by name select b.flow_id,n.* exclude(flow_id) from _party_found n
+        join _party_booked b on b.root=n.root and b.flow_id<>n.flow_id""")
     # An end named by none of the prints, or by another of them, is not the one the typed evidence of the posting names.
     con.execute("""delete from resolved_endpoints e using _party_found n where e.case_id=? and e.flow_id=n.flow_id and e.role=n.side
         and (n.held is not null or e.entity_id='' and n.account<>'' or e.reason='conflicting_source_context'
@@ -167,8 +199,8 @@ def refresh(case_id, folded=False):
     con.execute("""create or replace temp table _party_named as
         select ?::integer case_id,n.flow_id,n.side,n.account,n."name",s.source_id,p.record_no,n.held,n.others from _party_found n
         join (select q.flow_id,min_by(row(q.source,q.record_no),row(q.account<>f.account,-length(q."name"),q.source,q.record_no)) place
-              from _party_prints q join _party_found f on f.flow_id=q.flow_id group by q.flow_id) c on c.flow_id=n.flow_id
-        join _party_prints p on p.flow_id=n.flow_id and p.source=c.place[1] and p.record_no=c.place[2]
+              from _party_prints q join (select distinct root,account from _party_found) f on f.root=q.flow_id group by q.flow_id) c on c.flow_id=n.root
+        join _party_prints p on p.flow_id=n.root and p.source=c.place[1] and p.record_no=c.place[2]
         join _party_sources s on s.source=p.source""", [case_id])
     stored = f"select {_COLUMNS} from counterparty_copies where case_id=?"
     changed = bool(db.q_raw(f"""select 1 from ((select {_COLUMNS} from _party_named except {stored})
@@ -176,7 +208,7 @@ def refresh(case_id, folded=False):
     if changed:
         con.execute("delete from counterparty_copies where case_id=?", [case_id])
         con.execute(f"insert into counterparty_copies({_COLUMNS}) select {_COLUMNS} from _party_named")
-    for table in ("told", "folds", "sources", "links", "booked", "prints", "found", "named"):
+    for table in ("told", "folds", "sources", "links", "ends", "booked", "prints", "found", "named"):
         con.execute(f"drop table _party_{table}")
     return changed
 

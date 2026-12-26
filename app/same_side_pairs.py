@@ -2445,7 +2445,7 @@ def backfill(case_id):
 
 def ensure():
     """Startup: read missing number cells once and compute groups for cases written before this policy."""
-    from . import analysis_snapshot, mirror_pairs
+    from . import account_keys, analysis_snapshot, counterparty_copies, mirror_pairs
     stale = db.q_raw("""select c.id case_id,coalesce(s.numbers_version,'')<>? backfill from cases c
         left join same_side_state s on s.case_id=c.id
         where (coalesce(s.policy,'')<>? or coalesce(s.numbers_version,'')<>?)
@@ -2456,7 +2456,11 @@ def ensure():
             with db.case_headroom("same_side_policy", row["case_id"]), db.case_transaction(row["case_id"]):
                 if row["backfill"]:
                     backfill(row["case_id"])
-                if rebuild(row["case_id"]):
+                changed = rebuild(row["case_id"])
+                if counterparty_copies.follow_folds(row["case_id"]):
+                    account_keys.refresh(row["case_id"])
+                    changed = True
+                if changed:
                     mirror_pairs.rebuild(row["case_id"])
                     analysis_snapshot.invalidate(row["case_id"], refresh_source_index=False)
         with db._lock:
