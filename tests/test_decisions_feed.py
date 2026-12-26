@@ -6,6 +6,7 @@ import pytest
 
 from app import db
 from app.services.decisions import calibration, gates, queue as decision_queue, registry, review
+from app.services.decisions import number_question  # noqa: F401  registers its feed now, not over a synthetic one later
 from app.services.decisions.queue import Decision, Evidence, Pending
 from app.services.desktop_model_trial import Choice, ProviderError
 
@@ -168,6 +169,16 @@ def test_a_question_that_cannot_be_built_leaves_its_reason(monkeypatch, make_que
     assert queue.wait_idle(20)
     ended = {row["position"]: row["reason"] for row in registry.ended(case_id, ("pair",))}
     assert ended == {"group:0": "decision_error", "group:1": "first_disagree"}
+
+
+def test_a_question_that_stands_for_others_is_shown_at_their_places(monkeypatch):
+    places = {"number:a": ("group:1", "group:2"), "number:b": ()}
+    monkeypatch.setattr(decision_queue, "_feeds", {})
+    assert decision_queue._shown(1, "pair", "number:a") == ("number:a",)
+    decision_queue.register_feed("pair", None, None, lambda: ("q1",), lambda _case_id, position: places[position])
+    assert [decision_queue._shown(1, "pair", position) for position in places] == [("group:1", "group:2"), ("number:b",)]
+    decision_queue.register_feed("pair", None, None, lambda: ("q1",))
+    assert decision_queue._shown(1, "pair", "number:a") == ("number:a",)
 
 
 def test_a_committed_change_feeds_the_case_and_a_transaction_does_not(monkeypatch, make_queue, make_case):  # noqa: F811
