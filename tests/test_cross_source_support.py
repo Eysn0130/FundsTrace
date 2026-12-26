@@ -659,12 +659,14 @@ def test_what_stays_after_a_withdrawal_counts_its_fee(client, make_case, fee_hea
 
 @pytest.mark.parametrize("order", [(0, 1, 2), (1, 2, 0), (2, 0, 1)])
 def test_a_fee_three_files_number_otherwise_counts_for_each_and_is_asked(client, make_case, fee_headings, order):
-    """Three real numbers (decision table, row 1). The first file lists the fee under both accounts, each of the others under one of them and a number of its own."""
+    """Three real numbers (decision table, row 1). The first file lists the fee under both accounts, each of the others
+    under one of them and a number of its own. That speaks against one book of the two accounts, so what the first file
+    lists under both counts for each, and is asked (``_two_numbers``, 2026-12-26)."""
     files = _fee_files()
     more = csv_carrier([posting("PAY-92560484", FEE_AT, amount, "支", counter=party, 交易余额=left, 本方卡号="", 本方账号="000811", 本方户名="李四")
                         for amount, party, left in (("70.00", "10005", "169.50"), ("0.50", "10009", "99.50"))])
     cid, _ = _fee_case(client, make_case, [*files, ("more.csv", more[1])], order)
-    assert _fee_counts(client, cid) == (6, "181.50", 1)
+    assert _fee_counts(client, cid) == (7, "182.00", 1)
 
 
 @pytest.mark.parametrize("order", [(0, 1, 2), (1, 0, 2), (1, 2, 0), (2, 1, 0)])
