@@ -2438,6 +2438,10 @@ def _leg_folds(case_id, joined, links=(), *, withheld=frozenset(), listed=frozen
         if len(members) > 1 and members <= listed:
             # Their counterparties are the same however written (``_by_party``).
             identifiers = names = frozenset()
+        # Two rows of one table under one own number: the ledger runs through one movement there, on both sides, and
+        # two would leave another balance. Then even two complete numbers are of one posting (ruling of 2026-12-26).
+        one_movement = (repeated_here and continues and continued and len({raw for raw, _ in records.values()}) == len(members) == 1
+                        and len(set().union(*(tables.get(flow_id, {None}) for flow_id in records))) == 1)
         if not ambiguous.isdisjoint(records):
             held = "leg_clock_competition"
         elif ledger in conflicted and len({raw for raw, _ in records.values()}) > 1:
@@ -2445,8 +2449,8 @@ def _leg_folds(case_id, joined, links=(), *, withheld=frozenset(), listed=frozen
         elif len({v for flow in records for v in vouchers.get(flow, ())}) > 1:
             held = "leg_number_conflict"
         elif len(identifiers & peer_books) > 1 or any(
-                # Two complete numbers are two parties, whatever the balances and the serial say (2026-12-26).
-                same_party((one, ""), (other, "")) == "apart" for one, other in combinations(identifiers, 2)) or any(not _may_be(one, other) for one, other in combinations(names, 2)):
+                # Two complete numbers are two parties, whatever the serial says (2026-12-26).
+                not one_movement and same_party((one, ""), (other, "")) == "apart" for one, other in combinations(identifiers, 2)) or any(not _may_be(one, other) for one, other in combinations(names, 2)):
             held = "leg_counterparty_conflict"
         elif len(identifiers) > 1 and (not all(counterparty.given(peers[flow][1], name=True) for flow in records)
                                       or not repeated_here and not records.keys() <= supported):

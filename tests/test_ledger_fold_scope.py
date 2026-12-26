@@ -39,6 +39,31 @@ def test_available_balance_cannot_prove_a_repeated_print(client, database, make_
     _check(client, cid, 3, 4, "1130.00")
 
 
+@pytest.mark.parametrize("entries,counted,questions", [
+    ([("09:00:07", "贷", 1000, 1000), ("10:00:08", "贷", 100, 1100), ("10:00:08", "贷", 100, 1100), ("11:00:11", "借", 30, 1070)], 3, 0),
+    ([("09:00:07", "贷", 1000, 1000), ("10:00:08", "贷", 100, 1100), ("10:00:08", "贷", 100, 1100)], 3, 1),
+    ([("10:00:08", "贷", 100, 1100), ("10:00:08", "贷", 100, 1100), ("11:00:11", "借", 30, 1070)], 3, 1),
+    ([("09:00:07", "贷", 1000, 1000), ("10:00:08", "贷", 100, 1100), ("10:00:08", "贷", 100, 1100), ("11:00:11", "借", 30, 1170)], 4, 1),
+    ([("09:00:07", "贷", 1000, 900), ("10:00:08", "贷", 100, 1100), ("10:00:08", "贷", 100, 1100), ("11:00:11", "借", 30, 1070)], 4, 1),
+    ([("09:00:07", "贷", 1000, 1000), ("10:00:08", "贷", 100, 1100), ("10:00:08", "借", 100, 1000), ("10:00:08", "贷", 100, 1100),
+      ("11:00:11", "借", 30, 1070)], 5, 1),
+], ids=["one movement", "nothing after", "nothing before", "another balance after", "another balance before", "a return between them"])
+def test_only_a_ledger_that_moves_once_makes_two_complete_counterparties_one_payment(client, make_case, entries, counted, questions):
+    """One table, one own number, two rows alike but for the complete number of the counterparty (ruling of 2026-12-26)."""
+    from test_balances_close import asked
+    cid = make_case()
+    rows = ["交易时间,本方账号,本方户名,对方账号,对方户名,借贷标志,交易金额,余额"]
+    rows += [f"2026-01-03 {clock},{ACCOUNT},合成甲,{COUNTERS[i]},合成乙,{side},{amount},{balance}"
+             for i, (clock, side, amount, balance) in enumerate(entries)]
+    register(client, cid, ("print.csv", "\n".join(rows).encode()))
+    total = sum(amount for _, _, amount, _ in entries) - (100 if counted < len(entries) else 0)
+    _check(client, cid, counted, len(entries), f"{total}.00")
+    assert asked(client, cid) == questions
+    # Both numbers stay in the original rows, whichever row counts.
+    assert {row["peer"] for row in db.q_raw("select case when payer_account=self_account then payee_account else payer_account end peer from flows where case_id=?",
+                                            [cid])} >= {COUNTERS[i] for i, entry in enumerate(entries) if entry[1:] == ("贷", 100, 1100)}
+
+
 def test_a_statement_withdraws_the_balance_proof_between_exports(client, make_case, monkeypatch):
     cid = make_case()
     for own in (ACCOUNT, THIRD):
