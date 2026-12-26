@@ -274,6 +274,45 @@ def test_one_answer_is_given_changed_and_taken_back_for_every_copy(client, datab
         assert ways() == counted
 
 
+def test_an_answer_that_joined_a_stated_print_can_be_taken_back_and_not_turned(client, database, make_case):
+    """b.csv prints 进 for the payment a.csv leaves open."""
+    spent = [line(1, "进", "100.00"), line(2, "出", "20.00")]
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w") as archive:
+        archive.writestr("a.csv", "\n".join((HEAD, *spent, line(3, "", "50.00"), "")))
+        archive.writestr("b.csv", "\n".join((HEAD, *spent, line(3, "进", "50.00"), line(8, "出", "9.13"), "")))
+    case = int(make_case("SYN 一处写明一处没写"))
+    complete(client, case, preview(client, case, packed.getvalue(), "a.zip"), ready=True)
+
+    def ways():
+        return [way for way, amount in state(client, database, case)[0] if amount == "50.00"]
+    at_first = _several(client, database, case, ("a.csv", 4, "out"))
+    assert at_first == {"stage": "error", "error_code": "row_direction_opposed"} and ways() == [False]
+    settle(client, database, case, "in", row=4, member="a.csv")
+    assert ways() == [False]
+    refused = _several(client, database, case, ("a.csv", 4, "out"))
+    assert refused.status_code == 409 and "row_direction_opposed" in refused.text and ways() == [False]
+    settle(client, database, case, None, row=4, member="a.csv")
+    assert ways() == [False]
+
+
+def test_a_row_waiting_for_an_answer_elsewhere_is_not_told_the_opposite(client, database, make_case):
+    case = int(make_case("SYN 待核的一份"))
+    for name, more in (("a.csv", []), ("b.csv", [line(8, "乙", "9.13")])):
+        view = preview(client, case, "\n".join((HEAD, line(2, "甲", "50.00"), line(3, "乙", "70.00"), *more, "")).encode(), name)
+        complete(client, case, reread(client, case, view, direction_values=values(
+            {"甲": "in", "乙": "out"}, column=6)).raise_for_status().json(), ready=True)
+        if name == "a.csv":
+            settle(client, database, case, "out", row=2)
+    before = state(client, database, case)[0]
+    second = database.q_raw("""select r.source_id from import_records r join import_source_operations o on o.case_id=r.case_id
+        and o.source_id=r.source_id and o.active where r.case_id=? and r.reason_code='direction_answered_elsewhere'""", [case])[0]["source_id"]
+    started = client.post(f"/api/v1/cases/{case}/imports/{second}/row-directions",
+                          json={"rows": [{"member_path": "table.csv", "source_row": 2, "direction": "in"}]})
+    assert waited(database, started.json()["import_id"]) == {"stage": "error", "error_code": "row_direction_shared"}
+    assert state(client, database, case)[0] == before
+
+
 def test_an_answer_counts_a_row_once_held_for_another_file_that_is_gone(client, database, make_case):
     def load(name, *more):
         view = preview(client, case, "\n".join((HEAD, line(2, "甲", "50.00"), line(3, "乙", "70.00"), *more, "")).encode(), name)

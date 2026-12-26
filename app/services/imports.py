@@ -139,6 +139,7 @@ _errors = {"import_interrupted": "上次导入被中断，未完成的数据已�
            "historical_evidence_overlap": "本案已有相同原件的历史资金解释，本次未写入任何资金；请在新案件导入完整目录",
            "preview_history_changed": "本案其他来源或自动映射的依据已变化，与已确认的预览不同，本次未写入任何资金。请重新预览后再确认。",
            "row_direction_shared": "另一份导入里也有这一笔。请先收回那一份里对它的指定，或撤回其中一份导入，再指定收付方向",
+           "row_direction_opposed": "同一笔在这份文件的另一处已写明或指定了相反的收付方向，原记录未改动",
            "row_direction_unread": "按所选方向仍不能入账，原记录未改动",
            "source_posting_repreview": "原件对资金成立的说明需要重新核对。请在导入记录中重新预览原件。",
            "posting_identity_repreview": "原行判重的读法已更新，旧预览中的行现在处置不同（接纳或待核）。请按同一原件重新预览后确认。",
@@ -4035,8 +4036,9 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 check_repeat_v2=_session_reading(request, same_ledger_repeat.RECEIPT_KEY) == 2)
             if request.get(import_column_decision.ANSWERING) and table_plan is not None:
                 from .import_posting_overlap import counted_otherwise
-                if counted_otherwise(session["case_id"], table_plan, rows, replaced_sources):
-                    raise ServiceError(409, "row_direction_shared", _errors["row_direction_shared"])
+                if against := counted_otherwise(session["case_id"], table_plan, rows, replaced_sources, {
+                        (path, row) for path, row, way in request[import_column_decision.ANSWERING] if way}):
+                    raise ServiceError(409, against[0], _errors[against[0]])
             # The confirmation covers the rows the case's stored sources
             # decided when it was previewed. One that is released or decided
             # differently now is written only after a new preview shows it.

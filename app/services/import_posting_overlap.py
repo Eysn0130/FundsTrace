@@ -2521,16 +2521,42 @@ def answered_otherwise(case, plan, rows, excluded=()):
             and any(not _told_apart(row, other) for other in given.get(_posting(row, _way(row)), ()))}
 
 
-def counted_otherwise(case, plan, rows, excluded=()):
-    """The name of another active import that counts a posting of this plan against the user's answer about it, or None.
-    Asked inside the write: that import may have come since the answer was given."""
+def counted_otherwise(case, plan, rows, excluded=(), given=()):
+    """(error code, file name or None) where a posting of this plan counts the other way against the user's answer about
+    it, or None. ``given``: the places ((member, source row)) answered now. Asked inside the write: another import may
+    have come since the answer was given.
+
+    Against a row a rule or a column answer directs, their facts are enough. Against a direction the original states or
+    the user gave, one number has to name both, printed in two tables or files; or this row waited for that answer."""
     from app import table_amount_sign as sign
-    given = defaultdict(list)
+    answered, counted = defaultdict(list), defaultdict(list)
+    for row in rows:
+        if way := _way(row):
+            counted[_posting(row, way)].append(row)
     for row, told in _of_plan(plan, rows, sign.ANSWER):
         if (way := sign.answered(told)) and _way(row):
-            given[_posting(row, "in" if way == "out" else "out")].append(row)
-    return next((row["filename"] for row in (_booked(case, "sign_convention", excluded) if given else ()) if _ruled(row["told"])
-                 and _way(row) and any(not _told_apart(row, other) for other in given.get(_posting(row, _way(row)), ()))), None)
+            answered[_posting(row, "in" if way == "out" else "out")].append(row)
+    if not answered:
+        return None
+    place = lambda row: (lambda record: (record["member_path"], int(record["source_row"])))(plan["records"][row["_source_row"] - 1])
+    for key, asked in answered.items():
+        for row in asked:
+            if place(row) in given and row.get("trade_no") and any(
+                    other["trade_no"] == row["trade_no"] and place(other)[0] != place(row)[0] and not _told_apart(row, other)
+                    for other in counted.get(key, ()) if other.get("trade_no")):
+                return "row_direction_opposed", None
+    for row in _booked(case, "sign_convention", excluded):
+        if _ruled(row["told"]) and _way(row) and any(not _told_apart(row, other) for other in answered.get(_posting(row, _way(row)), ())):
+            return "row_direction_shared", row["filename"]
+    waited = {(row["member_path"], int(row["source_row"])) for row in db.q_raw(
+        "select member_path,source_row from import_records where case_id=? and reason_code=? and list_contains(?::varchar[],source_id)",
+        [case, ANSWERED_REASON, list(excluded)])}
+    for row in _booked(case, sign.ANSWER, excluded):
+        if _way(row) and any(place(other) in given and not _told_apart(row, other) and (
+                place(other) in waited or row["trade_no"] and row["trade_no"] == other.get("trade_no"))
+                for other in answered.get(_posting(row, _way(row)), ())):
+            return "row_direction_shared", row["filename"]
+    return None
 
 
 def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(), check_repeat_v2=False):

@@ -94,8 +94,12 @@ def answer(case_id, source_id, answers):
                 if given.setdefault(copy, way) != way:
                     raise ServiceError(422, "row_direction_invalid", "同一笔的两行不能指定相反的收付方向")
         before = _answerable(case_id, source_id, given, {copy for copies in copied.values() for copy in copies})
-        if len(before) != len(given):
+        if any((item["member_path"], item["source_row"]) not in before for item in answers):
             raise ServiceError(409, "row_direction_settled", "所选原行的收付方向已由原件认定，或不在这份导入中，请刷新后核对")
+        # A copy whose own print states the direction takes no answer: the payment moves as it says.
+        for place in [place for place in given if place not in before]:
+            if given.pop(place):
+                raise ServiceError(409, "row_direction_opposed", imports._errors["row_direction_opposed"])
         changed = {place: way for place, way in given.items() if way != before[place]}
         if not changed:
             raise ServiceError(409, "row_direction_unchanged", "所选收付方向与现有记录相同")
