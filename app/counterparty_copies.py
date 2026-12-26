@@ -155,7 +155,8 @@ def refresh(case_id, folded=False):
             from _party_folds d join flows f on f.case_id=$case and f.id=d.flow_id group by d.kept_id
             having bool_and(coalesce(f.self_account,'')='') and (count(distinct trim(coalesce(f.{side}_account,'')))>1
                 or count(distinct trim(coalesce(f.{side}_name,'')))>1)""", {"case": case_id})
-    # A payment is judged once for each of those ends.
+    # A payment is judged once for each of those ends. Where both are, neither is the other's own account.
+    con.execute("update _party_ends set own='' where root in (select root from _party_ends group by root having count(*)>1)")
     con.execute("alter table _party_ends add column place bigint")
     con.execute("update _party_ends set place=root*2+(side='payer')::integer")
     con.execute("""create or replace temp table _party_booked as

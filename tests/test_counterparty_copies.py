@@ -258,6 +258,27 @@ def test_tables_that_each_leave_out_another_end_name_both(client, make_case, ord
         "select payer_account,payee_account from effective_flows where case_id=?", [case])} == {(OWN, C)}
 
 
+@pytest.mark.parametrize("turned", [False, True])
+def test_one_account_at_opposite_ends_of_two_tables_stays_at_both(client, make_case, turned):
+    case = int(make_case("SYN itself"))
+    head = ["交易时间", "付款方账号", "付款方户名", "收款方账号", "收款方户名", "交易金额", "币种", "交易流水号"]
+    prints = [(head, [["2026-03-01 11:00:00", *payer, *payee, "50.00", "CNY", "SYN-88"]])
+              for payer, payee in (((OWN, "合成甲"), ("", "")), (("", ""), (OWN, "合成甲")))]
+    for upload in carried("csv", prints[::-1 if turned else 1]):
+        load(client, case, upload)
+    ends = lambda: sorted((row["payer_account"] or "", row["payee_account"] or "") for row in db.q_raw(
+        "select payer_account,payee_account from effective_visible_flows where case_id=?", [case]))
+    before = ends()
+    verdict(client, case, "same")
+    assert {(row["side"], row["account"]) for row in db.q_raw("select side,account from counterparty_copies where case_id=?", [case])} == {
+        ("payer", OWN), ("payee", OWN)}
+    db.x("insert into tracked_flows(case_id,canvas_id,flow_id) select case_id,0,id from flows where case_id=?", [case])
+    graph = client.get("/api/graph", params={"case_id": case}).json()
+    assert [node["account"] for node in graph["nodes"]] == [OWN]
+    verdict(client, case, "open")
+    assert ends() == before
+
+
 @pytest.mark.parametrize("unread,expected", [("blank", (C, "合成丙")), ("D", ("", ""))])
 @pytest.mark.parametrize("turned", [False, True])
 def test_a_print_in_an_unknown_currency_names_the_party_too(client, make_case, unread, expected, turned):
