@@ -105,8 +105,8 @@ from .table_import import _ISO_CURRENCIES
 # written currency is CNY; a card only the account table ties to a holder is not read past another person's name.
 # v52: two records neither of which names an account wait together when both write one bank number.
 # v53: a serial cell without a digit, or of zeros alone, is no number: no evidence for or against a pair in any rule.
-# v55: a gap in one book does not stop a lone pair of the mutual and card rules where the other book is whole.
 # v54: one number, amount and second fold two rows of which one leaves the other end blank (mirror_blank_end).
+# v55: a gap in one book does not stop a lone pair of the mutual and card rules where the other book is whole.
 POLICY = "ledger-mirror-pairs-v55"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the

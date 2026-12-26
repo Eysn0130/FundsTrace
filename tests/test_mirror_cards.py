@@ -288,7 +288,10 @@ BACK = "2041-03-15 15:00:00"
     # The whole one writes a transfer back that the other lacks after the pair; the one with the gap writes one the whole one has not.
     ([OUT, (BACK, "进", CB, 300)], [IN, (BACK, "出", A, 300, "lost")], (["card"], 2, 0)),
     ([OUT], [MISSED, IN, (BACK, "出", A, 300)], ([], 3, 1)),
-], ids=["payee-gap", "payer-gap", "both-gaps", "lacks-a-return", "writes-more"])
+    # The same, written by the card: a return, and one more payment the next day.
+    ([MISSED, OUT, (BACK, "进", CB, 300)], [IN], ([], 3, 1)),
+    ([MISSED, OUT, ("2041-03-16 15:00:00", "出", CB, 300)], [IN], ([], 3, 1)),
+], ids=["payee-gap", "payer-gap", "both-gaps", "lacks-a-return", "writes-more", "returned-by-card", "paid-by-card"])
 def test_a_gap_in_one_book_does_not_hide_a_pair_the_other_proves(client, make_case, ours, theirs, after):
     # The table gives the card two accounts, so it stays a card.
     cid = _case(client, make_case, _chained(A, CA, *ours), _chained(B, CB, *theirs), SEVERAL)

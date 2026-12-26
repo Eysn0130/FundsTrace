@@ -30,12 +30,16 @@ def doubted(case_id, groups, classes, lacking={}):
         return set()
     books, names, joint = _books(case_id, pairs, classes)
     extents = _extents(case_id, {row["self_account"] for pair in pairs for row in pair})
+    cards = None
+    if lacking:
+        from . import mirror_cards
+        cards = mirror_cards._Links(case_id)
     found = set()
     for group in groups:
         clocks = [mirror_pairs._clock(row) for pair in group for row in pair]
         around = (_Around(*({**row, "clock": mirror_pairs._clock(row)} for row in pair), books, names, joint,
                           (min(clocks), max(clocks))) for pair in group)
-        if any(one.third_book() or one.out_of_step(lacking.get(one.payer["id"])) or one.older_return() or one.paid_again()
+        if any(one.third_book() or (one.writes_more(lacking[one.payer["id"]], cards) if one.payer["id"] in lacking else one.out_of_step()) or one.older_return() or one.paid_again()
                or one.other_card() or one.beside_ends(extents) for one in around):
             found.update(payer["id"] for payer, _ in group)
     return found
@@ -155,9 +159,32 @@ class _Around:
         return (number == account or account_keys.unusable_identifier(number) or counterparty.is_placeholder(number)
                 or name in self.names.get(account, ()))
 
-    def out_of_step(self, lacking=None):
-        """Whether the two books write what went to and fro between them in different orders or numbers. Where one is
-        known to lack a row (``lacking``), whether it writes any that the other does not, or in another order."""
+    def writes_more(self, lacking, cards):
+        """Whether the book known to lack a row (0: the payer's, 1: the payee's) writes a movement between the two that the
+        whole one does not, or in another order. Either may write the other by its account or by a card that may be its."""
+        from . import mirror_cards
+
+        def between(side, reach):
+            for row in self._own(side, reach):
+                number = _other(row)[0]
+                if number == self.ends[1 - side] or self.ends[1 - side] in cards.of(mirror_cards._whole(number)):
+                    yield row
+        few = list(between(lacking, mirror_pairs.WHOLE_REACH))
+        left = list(enumerate(between(1 - lacking, mirror_pairs.WHOLE_REACH + mirror_pairs.TOLERANCE)))
+        places = []
+        for row in few:
+            met = next((one for one in left if _paying(row) != _paying(one[1]) and _meet(row, one[1])), None)
+            if met is None:
+                return True
+            left.remove(met)
+            places.append(met)
+        # Rows of one written time, or with no time of day, may stand in either order.
+        return any(before[0] > after[0] and before[1]["clock"] != after[1]["clock"] and row["clock"] != other["clock"]
+                   and not any(one["dated"] for one in (before[1], after[1], row, other))
+                   for (row, before), (other, after) in zip(zip(few, places), zip(few[1:], places[1:])))
+
+    def out_of_step(self):
+        """Whether the two books write what went to and fro between them in different orders or numbers."""
         ours, theirs = ([row for row in self._own(side, mirror_pairs.WHOLE_REACH) if self._between(row)] for side in (0, 1))
         # A row just past the edge belongs with the other book's row just within it.
         beyond = [[row for row in self._own(side, mirror_pairs.WHOLE_REACH + mirror_pairs.TOLERANCE) if self._between(row)]
@@ -167,22 +194,12 @@ class _Around:
             row["payer_account"] == other["payer_account"] and _meet(row, other) for other in others)]
             for rows, others in ((beyond[0], theirs), (beyond[1], ours)))
         ways = [[row["payer_account"] == self.ends[0] for row in rows] for rows in (ours, theirs)]
-        if lacking is None and sorted(ways[0]) != sorted(ways[1]):
+        if sorted(ways[0]) != sorted(ways[1]):
             return True
-        if lacking is not None:
-            left = [theirs, ours][lacking][:]
-            for row in (ours, theirs)[lacking]:
-                same = next((other for other in left if row["payer_account"] == other["payer_account"] and _meet(row, other)), None)
-                if same is None:
-                    return True
-                left.remove(same)
         # Rows of one written time, or with no time of day, may stand in either order.
         loose = any(row["dated"] for row in (*ours, *theirs)) or any(
             row["clock"] == after["clock"] and _paying(row) != _paying(after)
             for rows in (ours, theirs) for row, after in zip(rows, rows[1:]))
-        if lacking is not None:
-            whole = iter(ways[1 - lacking])
-            return not loose and not all(way in whole for way in ways[lacking])
         return ways[0] != ways[1] and not loose
 
     def older_return(self):
