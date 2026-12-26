@@ -1450,6 +1450,9 @@ async function restorePresentationPreferences(snapshot) {
   stage = 'installedWorkbenchSave';
   await checkWorkbench(config, true);
   await check('installedReactWorkspaceOpened', async () => {
+    // Which of the waits ran out, and what the case page showed then; fixed words, no page text.
+    const entered=Date.now(),entryStep=name=>{report.workspaceEntryStep=name;(report.workspaceEntryTimes??={})[name]=Date.now()-entered;};
+    entryStep('redirect');
     const enteringCase=await evaluate(`document.querySelector('#caseSelect').value`);
     assert.ok(typeof enteringCase==='string'&&/^\d+$/.test(enteringCase));
     // Public direct entry must redirect into the real host. Never render a
@@ -1463,11 +1466,22 @@ async function restorePresentationPreferences(snapshot) {
           &&url.searchParams.get('embedded')==='1'&&url.searchParams.get('surface')==='cases'
           &&url.searchParams.get('case_id')===${JSON.stringify(enteringCase)};
       })()`);
+    entryStep('case-list');
     await readyCases(`!!document.querySelector('.funds-trace .case-list')
       &&[...document.querySelectorAll('.case-item')].some(item=>item.getAttribute('aria-label')===${JSON.stringify(SEED_CASE)})`);
     await clickElement(`[...document.querySelectorAll('.case-item')].find(item=>item.getAttribute('aria-label')===${JSON.stringify(SEED_CASE)})`,page,{frame:true});
-    await readyCases(`document.querySelector('.workspace-heading h1')?.textContent === ${JSON.stringify(SEED_CASE)}
-      && !!document.querySelector('.empty-state h3') && !document.querySelector('[role="alert"]')`);
+    entryStep('case-page');
+    try {
+      await readyCases(`document.querySelector('.workspace-heading h1')?.textContent === ${JSON.stringify(SEED_CASE)}
+        && !!document.querySelector('.empty-state h3') && !document.querySelector('[role="alert"]')`);
+    } catch(error) {
+      const shown=await evaluateCases(`document.querySelector('[role="alert"]')?'alert'
+        :document.querySelector('.workspace-heading h1')?.textContent!==${JSON.stringify(SEED_CASE)}?'other-case'
+        :document.querySelector('.loading-mark')?'loading':'no-empty-state'`).catch(()=>'unreadable');
+      if(['alert','other-case','loading','no-empty-state','unreadable'].includes(shown))entryStep(`case-page-${shown}`);
+      throw error;
+    }
+    entryStep('host-case');
     await readyDocument(`(() => {
       const doc=document.querySelector('#casesFrame').contentDocument,select=document.querySelector('#caseSelect');
       return select.selectedOptions[0]?.textContent===${JSON.stringify(SEED_CASE)}
@@ -1475,6 +1489,7 @@ async function restorePresentationPreferences(snapshot) {
         &&doc.querySelector('.case-item[aria-pressed="true"]')?.getAttribute('aria-label')===${JSON.stringify(SEED_CASE)};
     })()`);
     report.workspaceEntry={publicRedirectPreservedCase:true,embeddedCasesSurface:true,caseSelectionLinked:true};
+    entryStep('complete');
     await startWorkspaceGraphEventObservation();
   });
   await viewportMatrix('reactWorkspaceLayout', page, `!!document.querySelector('.main-workspace[aria-label="资金流水面板"]')
