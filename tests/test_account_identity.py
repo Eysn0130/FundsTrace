@@ -146,6 +146,15 @@ def test_a_word_in_the_number_column_is_no_number(word):
     assert [account_identity._numbered(text) for text in ("A000", " 007 ", "网银7", "")] == ["A000", "007", "网银7", ""]
 
 
+@pytest.mark.parametrize("serial", ["SN{}", "网银转账", "", None])
+def test_balances_that_move_show_one_book_listed_twice_whatever_the_number_column_holds(serial):
+    legs = [leg._replace(serial=account_identity._numbered(serial.format(number)) or None if serial else None)
+            for number, leg in enumerate(_export(_busy(14)))]
+    assert account_identity._listed(legs, legs)[:3] == ("same", None, 14)
+    still = [leg._replace(balance=Decimal(5)) for leg in legs]
+    assert (account_identity._listed(still, still) is None) == (serial != "SN{}")
+
+
 def test_a_number_the_ledger_repeats_is_no_reason_against():
     """A batch number on every row, a fee under the number of its posting: such legs count as legs without one."""
     assert _twice(_busy(), serial="SYN-BATCH") == ("same", None, 60, 0, 0)
