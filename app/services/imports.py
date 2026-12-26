@@ -138,6 +138,8 @@ _messages = {"parsing": "解析文件…", "importing": "写入流水…", "done
 _errors = {"import_interrupted": "上次导入被中断，未完成的数据已回滚，请确认后重试",
            "historical_evidence_overlap": "本案已有相同原件的历史资金解释，本次未写入任何资金；请在新案件导入完整目录",
            "preview_history_changed": "本案其他来源或自动映射的依据已变化，与已确认的预览不同，本次未写入任何资金。请重新预览后再确认。",
+           "row_direction_shared": "另一份导入里也有这一笔，收付方向相反。这一份里若另有一行才是那一笔，请先指定那一行；否则请先收回那一份里的指定，或撤回其中一份导入",
+           "row_direction_opposed": "同一笔在这份文件的另一处已写明或指定了相反的收付方向，原记录未改动",
            "row_direction_unread": "按所选方向仍不能入账，原记录未改动",
            "source_posting_repreview": "原件对资金成立的说明需要重新核对。请在导入记录中重新预览原件。",
            "posting_identity_repreview": "原行判重的读法已更新，旧预览中的行现在处置不同（接纳或待核）。请按同一原件重新预览后确认。",
@@ -545,8 +547,8 @@ def _parse_read(source, mode=None, mapping=None, *, suffix=None, feedback_profil
                           upload_notes=upload_notes, defer_unreadable=defer_unreadable,
                           amount_sign=amount_sign, structure_reading=structure_reading, source_name=source_name,
                           long_numbers=long_numbers)
-    # Never retain a previous large preview beside a newly parsed plan.
-    import_preview_cache.discard()
+    # A previous large preview stays beside a newly parsed plan only where the computer has room for both.
+    import_preview_cache.make_way()
     if amount_sign is None:
         amount_sign = AMOUNT_SIGN_READING
     status_option = {"transaction_status_policy": transaction_status_policy} if transaction_status_policy else {}
@@ -1684,6 +1686,9 @@ def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), commit=
                 preview_changes.enter_context(store.preview_holds(plan, stats))
             fresh = import_posting_overlap.held_rows(case_id, plan, rows, source, _source, commit=commit,
                                                      excluded=excluded_sources, check_repeat_v2=check_repeat_v2)
+            if answered := import_posting_overlap.answered_otherwise(case_id, plan, rows, excluded_sources) - fresh:
+                fresh = fresh | answered
+                plan.setdefault(import_posting_overlap.HOLD_REASONS, {}).update(dict.fromkeys(answered, import_posting_overlap.ANSWERED_REASON))
             if commit:
                 # What this reading holds by itself, before a frozen preview's
                 # holds join it: the re-preview gate compares the two readings
@@ -2798,11 +2803,12 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
             if pure_stamp is not None:
                 preview_changes.close()  # Keep the bound response and request, then verify the pure plan again.
                 cache_session = db.q_raw("select * from import_sessions where import_id=?", [import_id])[0]
-                if import_preview_cache.retain(
+                # A PDF not read to its end this time may be read whole at the commit.
+                if not pdf_cut_short(request) and import_preview_cache.retain(
                         import_preview_cache.key(cache_session, _table_profile(cache_session), _table_overrides(cache_session)),
                         parsed, pure_stamp):
                     parsed = None  # The finite cache now owns this one original plan.
-        result["automatic"] = not _preview_needs_confirmation(result, request, reference_basis=reference_basis,
+        result["automatic"] = not _preview_needs_confirmation(result, request, reference_basis=reference_basis, replacing=bool(replacing),
                                                              reference_choice_conflict=reference_choice_conflict)
         if result["automatic"] and not (replacing or review_of or redo_probe_of) and _words_wait(result):
             # The user's own upload waits for him. A file already imported is read again as before.
@@ -2844,11 +2850,13 @@ def _words_wait(result):
                     for value in column["values"]))
 
 
-def _preview_needs_confirmation(result, request, *, reference_basis=None, reference_choice_conflict=False):
+def _preview_needs_confirmation(result, request, *, reference_basis=None, reference_choice_conflict=False, replacing=False):
     """Whether a preview waits for the user rather than committing on its own."""
     from . import ordinary_posting_review as posting_owner
-    from .import_posting_overlap import HOLD
+    from .import_posting_overlap import ANSWERED_REASON, HOLD
     summary = result.get("table_summary") or {}
+    # Rows an import holds for the user's own answer keep no later reading of its original waiting.
+    held = HOLD in request and not (replacing and summary.get("reason_counts", {}).get(ANSWERED_REASON) == len(request[HOLD]))
     deliberate = summary.get("profile") in {
         *table_import.RETAINED_CSV_SOURCE_PROFILES, *table_import.CSV_TAIL_ORDINARY_PROFILES,
         table_import.BANK_FEEDBACK39_WORKBOOK_PROFILE,
@@ -2857,7 +2865,7 @@ def _preview_needs_confirmation(result, request, *, reference_basis=None, refere
         table_import.SCOPED_CLIENT_FEEDBACK_PROFILE}
     # Same-use text columns only offer an optional choice of summary or
     # channel wording; they never withhold an otherwise automatic upload.
-    deliberate = (deliberate or posting_owner.KEY in request or HOLD in request
+    deliberate = (deliberate or posting_owner.KEY in request or held
                   or _stored_direction_alternatives(request)
                   or bool(request.get(table_import.SOURCE_POSTING_HOLDS_KEY)))
     if (summary.get("unresolved") and not summary.get("accepted")
@@ -4027,6 +4035,11 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 session["case_id"], parsed, source=session, retained_holds=request.get(HOLD, ()),
                 commit=True, excluded_sources=replaced_sources, reviewed=REREAD_REPLACES_KEY in request,
                 check_repeat_v2=_session_reading(request, same_ledger_repeat.RECEIPT_KEY) == 2)
+            if request.get(import_column_decision.ANSWERING) and table_plan is not None:
+                from .import_posting_overlap import counted_otherwise
+                if against := counted_otherwise(session["case_id"], table_plan, rows, replaced_sources, {
+                        (path, row) for path, row, way in request[import_column_decision.ANSWERING] if way}):
+                    raise ServiceError(409, against[0], _errors[against[0]])
             # The confirmation covers the rows the case's stored sources
             # decided when it was previewed. One that is released or decided
             # differently now is written only after a new preview shows it.
@@ -4242,6 +4255,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
                         {correction["source_id"] for correction in receipt.get("source_corrections", ())})])
             if request.get(import_column_decision.ANSWERING):
                 from . import import_row_direction_answer
+                import_row_direction_answer.require_counted(session["case_id"], import_id, request)
                 import_row_direction_answer.draw(session["case_id"], import_id, request)
             if mains is not None:
                 newly_main = tracing.main_accounts(session["case_id"]) - mains
@@ -5980,6 +5994,8 @@ def recover_interrupted():
     A committed receipt only has its completion reported.
     """
     import_preview_cache.discard()
+    from app.import_staging import remove_left_scratch
+    remove_left_scratch()
     queue = []
     with db.transaction():
         now = _now()

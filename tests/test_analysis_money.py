@@ -626,8 +626,9 @@ def test_public_analysis_report_and_graph_share_event_projection_and_revoke_old_
     rows = [transaction(own) for own in ('SYN-A', 'SYN-B')]
     if not confirmed:
         rows = [{key: value for key, value in row.items() if key not in event_resolution.HEADERS.values()} for row in rows]
-        for row in rows:
-            row["交易流水号"] = "SYN-SHARED-001"
+        # Each bank's own number: one number in both books would prove the transfer (contract v44).
+        for number, row in enumerate(rows, 1):
+            row["交易流水号"] = f"SYN-LOCAL-00{number}"
     accepted(client, case, [('observed-pair.csv', csv_rows(rows))], scope_bank=None)
     original = database.q_raw('select id,amount,balance,self_account from flows where case_id=? order by id', [case])
     ids = [str(row['id']) for row in original]
@@ -664,7 +665,7 @@ def test_public_analysis_report_and_graph_share_event_projection_and_revoke_old_
     assert '1 笔' in overview and 'CNY 100.00' in overview and '待核' not in overview
     assert '200.00' not in overview
     assert database.q_raw('select id,amount,balance,self_account from flows where case_id=? order by id', [case]) == original
-    extra = transaction('SYN-A', **{'交易流水号':'SYN-NEW-REVISION1','跨账簿事件参考号':'SYN-NEW-EVENT','交易金额':'3.00'})
+    extra = transaction('SYN-A', **{'交易流水号':'SYN-NEW-REVISION1','跨账簿事件参考号':'SYN-NEW-EVENT1','交易金额':'3.00'})
     accepted(client, case, [('new-observation.csv', csv_rows([extra]))], scope_bank=None)
     for endpoint in ('run','report'):
         stale = client.post('/api/analysis/' + endpoint, json={'case_id':case,'params':params,'expected_revision':result['analysis_revision']})

@@ -187,7 +187,7 @@ jobs:
             # 5: fewer tests than machines left this one none. The first machine always has one.
             if [ "$code" -ne 0 ] && { [ "$code" -ne 5 ] || [ "$PART" -eq 1 ]; }; then exit "$code"; fi
           else
-            echo "::notice title=未选中用例::没有测试文件按名称对应本次改动，只检查了接口契约和固定 G6。"
+            echo "::notice title=No tests selected::No test file matches this change by name; only the API contract and the pinned G6 were checked."
           fi
 
   # A library made by the prior release, opened by this code: every fact must read the same.
@@ -280,7 +280,7 @@ jobs:
     # it as waiting, and the PR cannot merge. scripts/ci.py rejects a name that does not fit.
     # A PR into a train branch always reports under the other name: a check belongs to the commit,
     # and that commit holds the train's changes, which no full run has seen yet.
-    name: ${{ (github.base_ref != 'main' || needs.plan.outputs.python == 'true' && needs.plan.outputs.full == 'false') && '自身检查（全量待车次）' || 'PR required' }}
+    name: ${{ (github.base_ref != 'main' || needs.plan.outputs.python == 'true' && needs.plan.outputs.full == 'false') && 'Own checks (full run pending)' || 'PR required' }}
     if: ${{ always() }}
     needs: [plan, python, affected, upgrade, react, desktop]
     runs-on: ubuntu-latest
@@ -295,6 +295,6 @@ jobs:
       - name: Require every selected check to succeed
         env:
           CI_NEEDS: ${{ toJSON(needs) }}
-          CHECK_NAME: ${{ (github.base_ref != 'main' || needs.plan.outputs.python == 'true' && needs.plan.outputs.full == 'false') && '自身检查（全量待车次）' || 'PR required' }}
+          CHECK_NAME: ${{ (github.base_ref != 'main' || needs.plan.outputs.python == 'true' && needs.plan.outputs.full == 'false') && 'Own checks (full run pending)' || 'PR required' }}
           BASE_REF: ${{ github.base_ref }}
         run: python scripts/ci.py gate --check-name "$CHECK_NAME" --base-ref "$BASE_REF"

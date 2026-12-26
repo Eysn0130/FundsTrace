@@ -318,11 +318,22 @@ class _Book:
         way, and nothing is missing beside it."""
         if not self._held():
             return {}
+        found, ledger = self._joined_both_sides(ways)
+        # No balance stands before the first row, so nothing says how it moved; the balance after it is written all
+        # the same. The next row is read where it moved one way whichever way the first one did.
+        first = [row for row, proof in ledger.proofs.items() if proof.reason == "first"]
+        if len(first) == 1 and ways.get(first[0], "") is None:
+            one, other = (self._joined_both_sides({**ways, first[0]: way})[0] for way in ("in", "out"))
+            found.update({row: way for row, way in one.items() if other.get(row) == way and row not in found})
+        return found
+
+    def _joined_both_sides(self, ways):
+        """({row: "in" or "out"} of the open rows that join on both sides and move one way, the rebuilt ledger)"""
         ledger = sequences.rebuild([self._row(fact, (), ways) for fact in self.rows])
         if len(ledger.gaps) > len(self.rows) * BROKEN:
-            return {}
+            return {}, ledger
         return {fact["row"]: "in" if move > 0 else "out" for fact in self.rows if ways.get(fact["row"], "") is None
-                and (move := ledger.proofs[fact["row"]].move) and ledger.span(*_span(fact)).state == sequences.CLOSED}
+                and (move := ledger.proofs[fact["row"]].move) and ledger.span(*_span(fact)).state == sequences.CLOSED}, ledger
 
     def across(self, ways):
         """{row: "in" or "out"} of the rows without a balance that ``ways`` leaves open: the balances before and after

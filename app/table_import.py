@@ -568,6 +568,7 @@ REASONS = {
     "conflicting_field": "同一字段的多个候选列不一致，未计入资金统计",
     "overlap_number_unknown": "已登记的同一行缺少编号证据，无法判断是否同一笔，未计入资金统计",
     "registered_original_unreadable": "已登记原件按其读法回读失败，无法比对，未计入资金统计",
+    "direction_answered_elsewhere": "同一笔的另一行已由用户指定相反的收付方向，未计入资金统计",
     "invalid_currency": "币种不能唯一识别，未计入资金统计",
     "invalid_balance": "余额不能精确解释，未计入资金统计",
     "balance_amount_conflict": "本笔交易前后账面余额差与金额不一致，未计入资金统计",
@@ -10986,7 +10987,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         if held and held not in issues:
             issues.insert(min(sign_position, len(issues)), held)
     elif sign is not None and sign["status"] == table_amount_sign.DECIDED and not coded_native:
-        notes["sign_convention"] = {
+        notes["sign_convention"] = sign.get("told") or {
             table_amount_sign.SIGN_BASIS: table_amount_sign.SIGN_CONVENTION,
             table_amount_sign.RUNNING_BASIS: table_amount_sign.RUNNING_CONVENTION,
             table_amount_sign.CARD_BASIS: table_amount_sign.CARD_CONVENTION,

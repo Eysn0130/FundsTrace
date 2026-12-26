@@ -50,7 +50,7 @@ def test_late_expiry_never_closes_replacement_or_claimed_plan(client, monkeypatc
         callbacks = []
         if expiry_target == "replaced":
             case_id = client.post("/api/cases", json={"name": "Synthetic expiry replacement"}).json()["id"]
-            reference = "SYN-REPLACEMENT"
+            reference = "SYN-REPLACEMENT2"
             view = preview(client, case_id, reference)
             assert old_store._closed
             saved = cache._slot

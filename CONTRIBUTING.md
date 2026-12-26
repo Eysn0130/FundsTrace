@@ -208,7 +208,7 @@ Windows 将 Python 路径换为 `.venv\Scripts\python`。需要看界面时，�
 - 开始前在 Issue、PR 或团队任务中写清问题、验收行为和认领的模块／文件。多人并行时独占写入范围，保留他人修改；尤其避免同时编辑大文件 `app/main.py` 和 `static/app.js`。确需交叉修改时先协调顺序，再由后一位接续最新改动。
 - 修缺陷先给最小合成复现，说明步骤、预期和实际结果。可行时用公共行为回归覆盖原问题，确认修复前失败、修复后通过；期望值来自独立合成样例。
 - 做最小完整修改，连同必要调用方、测试和文档一起交付。新增抽象、依赖或兼容路径须有当前需求；无关重构另开任务，不用临时绕过、弱化断言或重复实现掩盖缺陷。
-- 一个提交表达一个完整意图，形成可审查进展后 push；未完成可使用 Draft PR。PR 使用仓库模板说明问题、行为变化、实际验证及兼容／数据影响。作者对完整交付负责，Eysn0130 审核后合并；合并不自动触发封装或发布。
+- 一个提交表达一个完整意图，形成可审查进展后 push；未完成可使用 Draft PR。PR 使用仓库模板说明问题、行为变化、实际验证及兼容／数据影响。PR 标题与正文、复核结论、评论、提交说明、交接和报告一律用英文，规则见 [AGENTS.md](AGENTS.md#language)。作者对完整交付负责，Eysn0130 审核后合并；合并不自动触发封装或发布。
 
 ### 候选入口与交接
 
@@ -231,7 +231,7 @@ Windows 将 Python 路径换为 `.venv\Scripts\python`。需要看界面时，�
 
 ### 不同 Agent Harness 共用同一流程
 
-- 仓库约定以 [AGENTS.md](AGENTS.md) 和本文为准。Codex 读取 AGENTS；Claude 的 [CLAUDE.md](CLAUDE.md) 以 `@AGENTS.md` 导入同一份内容，另记维护者对 Claude Code 的常设授权与接续方式；其他 Harness 在任务开始显式读取这两份文件。不要为每种工具复制一套开发规则或把机器、凭据及个人设置提交进仓库。
+- 仓库约定以 [AGENTS.md](AGENTS.md) 和本文为准。Codex 读取 AGENTS；Claude 的 [CLAUDE.md](CLAUDE.md) 以 `@AGENTS.md` 导入同一份内容，另记维护者对 Claude Code 的常设授权与接续方式；其他 Harness 在任务开始显式读取这两份文件。不要为每种工具复制一套开发规则或把机器、凭据及个人设置提交进仓库；`.claude/settings.json` 只放本项目共用的回复语言。
 - 需写入的任务使用独立分支；同机并行使用独立 clone 或 Git worktree，安装目录、临时数据和生成物也独立。不要让多个 Harness 共同切换同一个 checkout 的分支或操作同一个 Git index。换工具接续同一任务时，按[候选入口与交接](#候选入口与交接)核对指定候选和四项交接，无需再开重复 PR。
 - 团队成员使用自己的 GitHub 身份，一般贡献者先 fork 后提 PR；不共享 Eysn0130 的账号或 token。需要上游写权限时由维护者单独授予，仍遵守 main 保护。Harness、模型和自动审查都不增加成员权限。
 - Agent 默认交付到待审 PR，汇报当前 head SHA 和检查结果；没有 Eysn0130 对该版本的明确授权，不自行合并、开启自动合并、打 Tag 或发布。修改了已审版本后，新增差异需要重新审阅；历史同意不覆盖新内容。维护者在 CLAUDE.md 写明的 Claude Code 常设授权，即此处对该版本的明确授权。
@@ -240,7 +240,7 @@ Windows 将 Python 路径换为 `.venv\Scripts\python`。需要看界面时，�
 
 main 要求 PR、稳定的 `PR required` 检查、同步最新 main 和解决阻塞讨论，并禁止强推／删除；规则也覆盖管理员。先让检查产生实际成功结果，再将其设为 required，避免配置不存在的检查名。失败应修复或通过修复 PR 处理，不临时关闭保护绕过检查。
 
-[CODEOWNERS](.github/CODEOWNERS) 将审阅路由到真实维护者 `@Eysn0130`。当前仓库仅有该维护身份，而 GitHub 不允许作者批准自己的 PR；因此现在的技术门槛不强制另一账号批准。以 Eysn0130 身份创建的 Agent PR 由 Eysn0130 人工查看差异、检查结果后合并；维护者在 CLAUDE.md 中给 Claude Code 的常设授权另行适用，此时经独立复核且检查通过后由 Claude Code 合并，多个 PR 待合时的集成车次见 CLAUDE.md「并行与合并」；GitHub 无法区分同一账号背后的人工与自动操作。
+[CODEOWNERS](.github/CODEOWNERS) 将审阅路由到真实维护者 `@Eysn0130`。当前仓库仅有该维护身份，而 GitHub 不允许作者批准自己的 PR；因此现在的技术门槛不强制另一账号批准。以 Eysn0130 身份创建的 Agent PR 由 Eysn0130 人工查看差异、检查结果后合并；维护者在 CLAUDE.md 中给 Claude Code 的常设授权另行适用，此时经独立复核且检查通过后由 Claude Code 合并，多个 PR 待合时的集成车次见 CLAUDE.md 的 “Parallel work and merging” 一节；GitHub 无法区分同一账号背后的人工与自动操作。
 
 成员开始通过独立身份稳定提交后，由 Eysn0130 启用 **1 个批准＋必须由 Code Owner 批准＋新代码提交撤销旧批准**。届时其他成员的 PR 由 Eysn0130 批准；Eysn0130 自己发起的 PR 则需要另一位有写权限的真实 Code Owner，或改为由独立贡献者提交供其审核。不要制造自我批准、机器人代批或默认双审来满足门槛。审批流程、Code Owner 和凭据访问权限是不同层，AGENTS 不是权限隔离机制。
 
@@ -260,9 +260,9 @@ main 要求 PR、稳定的 `PR required` 检查、同步最新 main 和解决阻
 | React | 锁定依赖安装、包含类型检查的 build、前端测试，以及知识库界面的类型检查、构建和自带检查；共享 API／契约变更同时验证调用方 |
 | Desktop | Windows 上的桌面 Node 检查，不下载 Electron；相关 sidecar／资源变更同时验证 Python。它不是包内或安装后验收 |
 
-纯说明文档免业务测试，仍核对差异、引用、路径和必要源码事实。脚本、配置和样例数据按实际用途检查。各层的 `AGENTS.md`、`AGENTS.override.md`、`CLAUDE.md`、`.agents/skills/` 中的技能及配套文件、`resources/review-skills/` 中的产品复核规程和[三域决策与验收](docs/decision-acceptance.md)都是执行输入，先于 Markdown 豁免选中 Python、React、Desktop 三组。共享配置和未知源码路径保守扩大检查。
+纯说明文档免业务测试，仍核对差异、引用、路径和必要源码事实。脚本、配置和样例数据按实际用途检查。各层的 `AGENTS.md`、`AGENTS.override.md`、`CLAUDE.md`、`.claude/settings.json`、`.agents/skills/` 中的技能及配套文件、`resources/review-skills/` 中的产品复核规程和[三域决策与验收](docs/decision-acceptance.md)都是执行输入，先于 Markdown 豁免选中 Python、React、Desktop 三组。共享配置和未知源码路径保守扩大检查。
 
-汇总检查始终回报结果，跑过全量或无需 Python 时以 `PR required` 报告。选中的组必须成功，只有明确无关的组可跳过。计划失败、取消或意外跳过均不能通过。选中 Python 而本次不跑全量时，汇总结果改以“自身检查（全量待车次）”报告，绿色表示本 PR 自身的检查已通过，红色须修复。此时没有 `PR required` 结果，GitHub 显示它仍在等待，PR 不能合并，漏跑全量的改动进不了 main。合入 `train/` 分支的 PR 与该分支比较来选检查，不跑全量，结果一律以“自身检查（全量待车次）”报告，因为该提交还带着车次里未经全量的改动。把这种 PR 改投 main 后，须再推送一次才会开始检查。添加标签时按当前标签重跑，单独移除标签不触发。Fork PR 的作者无权加标签，由维护者加或随车次验证。Fork PR 使用 `pull_request`，不使用带发布权限的 `pull_request_target` 执行贡献者代码。
+汇总检查始终回报结果，跑过全量或无需 Python 时以 `PR required` 报告。选中的组必须成功，只有明确无关的组可跳过。计划失败、取消或意外跳过均不能通过。选中 Python 而本次不跑全量时，汇总结果改以“Own checks (full run pending)”报告，绿色表示本 PR 自身的检查已通过，红色须修复。此时没有 `PR required` 结果，GitHub 显示它仍在等待，PR 不能合并，漏跑全量的改动进不了 main。合入 `train/` 分支的 PR 与该分支比较来选检查，不跑全量，结果一律以“Own checks (full run pending)”报告，因为该提交还带着车次里未经全量的改动。把这种 PR 改投 main 后，须再推送一次才会开始检查。添加标签时按当前标签重跑，单独移除标签不触发。Fork PR 的作者无权加标签，由维护者加或随车次验证。Fork PR 使用 `pull_request`，不使用带发布权限的 `pull_request_target` 执行贡献者代码。
 
 检查选择按整个实际交付候选的变化集合判断，包含实际新增文件。`ci.py plan` 读取提交间 diff；未提交候选须另核对实际 tracked／staged／untracked 清单，不能以 `HEAD...HEAD` 空 diff 宣称无需检查。普通说明修正且选择器未变、无新 CI 疑点时，不额外要求本机重跑分类器测试；远端既有 required 门槛仍保留。
 
