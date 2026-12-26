@@ -164,6 +164,8 @@ PLAN_FLAG = "_table_structure_read"
 # (known_heading_is_no_record).
 # v22 reads a number column that only counts the rows of its table (1, 2, 3 …) as a row number, whatever it is headed,
 # and a number's cell without a digit as blank.
+# It also keeps a table without a known amount open to a choice also where the unknown heading of its amounts writes its
+# unit (款项多少(元), 款项多少(万元)). It books nothing by itself; the chosen column is read in that unit.
 # Decoding is unchanged.
 # Earlier versions a replay reads under their own number.
 _REPLAYED = tuple(range(2, 22))
@@ -283,6 +285,11 @@ def plain_headings():
 
 def counted_rows():
     """Whether a number column that only counts the rows of its table is a row number, whatever it is headed."""
+    return _since(22)
+
+
+def units_under_any_heading():
+    """Whether an unknown heading that writes a known unit may still be asked about as the amount."""
     return _since(22)
 
 
