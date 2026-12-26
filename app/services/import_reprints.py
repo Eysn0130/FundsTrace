@@ -1430,8 +1430,7 @@ def one_by_balance(case, pairs):
     """Of these pairs of flows of one own account, moment, amount and side that state one balance, those that are one
     posting as the case stands now, read as ``_reason`` reads a row beside a flow: by the balance, or where it tells
     nothing (it never follows the account, or the amount came back within the day or the minute that is all they write)
-    by what is left of them. One transaction number beside that balance needs no more than that the amount did not come
-    back. ``pairs``: ``{(flow, flow): whether they may be one without the balance}``."""
+    by what is left of them. ``pairs``: ``{(flow, flow): whether they may be one without the balance}``."""
     if not pairs:
         return set()
     flows = {row["flow_id"]: row for row in db.q_raw(f"""select id flow_id,{",".join(FIELDS)},trade_time_utc from flows
@@ -1440,7 +1439,7 @@ def one_by_balance(case, pairs):
     still = still_accounts(by_position, {row["self_account"] for row in flows.values()}, case)
     minutes = time_precision.whole_minutes(case, {flow: row["trade_time"] for flow, row in flows.items()})
     coarse = {flow for flow, row in flows.items() if same_ledger_repeat.moment(row)[1] or flow in minutes}
-    turned = _turned_back(case, {"records": [{"member_path": ""}] * len(flows)}, by_position, sorted(by_position))
+    turned = _turned_back(case, {"records": [{"member_path": ""}] * len(flows)}, by_position, [pos for pos, row in by_position.items() if row["flow_id"] in coarse])
     turned = {by_position[pos]["flow_id"] for pos in turned}
     rows = {flow: [_written(row, still) for _, row in entries] for flow, entries in _stating(case, flows, flows, ()).items()}
 
@@ -1450,8 +1449,6 @@ def one_by_balance(case, pairs):
         for here, there in ((left, right), (right, left)):
             mine, theirs = posting_prints.joined(rows[here]), rows[there]
             reason = posting_prints.agree_all(mine, theirs)
-            if reason == "posting" and not turned & {left, right}:
-                return True
             if reason == "balance" and not timed and turned & {left, right}:
                 reason = posting_prints.agree_all({**mine, "balance": None}, [{**row, "balance": None} for row in theirs])
             if (timed or met and reason != "text") and (reason == "balance" or reason in ("blank", "text") and pairs[left, right]):
