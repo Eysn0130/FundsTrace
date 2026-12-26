@@ -191,3 +191,18 @@ def test_package_rejects_unversioned_or_invalid_event_authority(client, database
     restored = client.post("/api/cases/import", files={"file": ("synthetic.fundcase", package.content)})
     assert restored.status_code == 400
     assert database.q_raw("select count(*) n from cases")[0]["n"] == before
+
+
+@pytest.mark.parametrize("zipped", [False, True], ids=["files", "zip"])
+def test_a_word_in_the_event_reference_names_no_event(client, make_case, zipped):
+    """A cell without a digit is no number (ruling of 2026-12-25): the rows are read as with an empty cell."""
+    found = []
+    for reference in ("网银转账", ""):
+        cid = make_case(f"Synthetic event word {zipped} {reference!r}")
+        # The last file prints the sender's ledger again.
+        accepted(client, cid, [(name, csv_rows([transaction(own, **{"跨账簿事件参考号": reference})] * times)) for name, own, times in (
+            ("sender.csv", "SYN-A", 2), ("recipient.csv", "SYN-B", 1), ("again.csv", "SYN-A", 1))], scope_bank=None, zipped=zipped)
+        assert event_resolution.summary(cid) is None or event_resolution.summary(cid)["confirmed_events"] == 0
+        stats = client.get(f"/api/v1/cases/{cid}/stats").json()
+        found.append((stats["flows"], stats["amount_totals"]))
+    assert found[0] == found[1]

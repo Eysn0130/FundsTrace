@@ -30,8 +30,9 @@ def _payment(client, cid, label, peer, reference, *, opening=False, holder="合�
 @pytest.mark.parametrize("scope", ["pair", "group"])
 def test_a_later_export_cannot_bridge_payments_judged_apart(client, database, make_case, scope):
     cid = make_case()
-    _payment(client, cid, "first", COUNTERS[0], "PAY-1-23", opening=True)
-    _payment(client, cid, "second", COUNTERS[0], "PAY123")
+    # Two different real numbers with one balance count twice and are asked; the signs within a number tell nothing apart.
+    _payment(client, cid, "first", COUNTERS[0], "PAY-100001", opening=True)
+    _payment(client, cid, "second", COUNTERS[0], "PAY-200002")
     before = _check(client, cid, 3, 3, "1200.00")
     graph = client.get("/api/graph", params={"case_id": cid}).json()
     [group] = graph["same_side_pending"]
@@ -74,11 +75,13 @@ def test_original_numbers_on_different_exports_stay_independent_of_the_mapped_se
     for label, own in (("first", ACCOUNT), ("second", "6230-0000-0000-0101")):
         head = "交易时间,本方账号,本方户名,对方账号,对方户名,借贷标志,交易金额,余额,交易流水号,支付唯一编号"
         opening = f"2026-01-02 09:01:01,{own},合成甲,{COUNTERS[4]},合成丁,贷,1000,1000,TX-1,IN-1\n"
-        debit = f"2026-01-02 09:02:01,{own},合成甲,{COUNTERS[0]},合成乙,借,100,900,TX-2,PAY-{label}\n"
+        number = "PAY-100001" if label == "first" else "PAY-200002"
+        debit = f"2026-01-02 09:02:01,{own},合成甲,{COUNTERS[0]},合成乙,借,100,900,TX-2,{number}\n"
         data = head + "\n" + (opening if label == "first" else "") + debit
         register(client, cid, (label + ".csv", data.encode()))
     canvas = _check(client, cid, 3, 3, "1200.00")
     assert (ACCOUNT, COUNTERS[0], 2, "200.00") in canvas["edges"]
+    assert same_side_pairs.undecided_count(int(cid)) == 1
 
 
 @pytest.mark.parametrize("scope", ["pair", "group"])
@@ -220,3 +223,19 @@ def test_a_masked_middle_export_cannot_join_incompatible_holders(client, make_ca
     assert len({ACCOUNT, CARD, THIRD} & set(canvas["nodes"])) == (3 if conflict else 1)
     assert withdraw(client, cid, middle) == 200
     assert {ACCOUNT, THIRD} <= set(_check(client, cid, 122, 122, _total(halves))["nodes"])
+
+
+@pytest.mark.parametrize("own,holders", [("30004", ("张三丰", "李四光")), ("600010XXXX003", ("张三丰", "李四光")), (ACCOUNT, ("合成甲", "合成甲"))],
+                         ids=["short", "masked", "whole"])
+def test_another_payment_number_beside_one_number_and_balance_counts_and_is_asked(client, make_case, own, holders):
+    """A second issued number that differs never makes the two one payment (table, row 2), least of all two holders of a short account."""
+    head = "交易时间,本方账号,本方户名,对方账号,对方户名,借贷标志,交易金额,余额,交易流水号,本笔支付唯一编号"
+    files = [(f"{n}.csv", f"{head}\n2026-01-02 09:02:01,{own},{holder},{COUNTERS[0]},合成乙,借,100,900,TX-20002,PAY00{n}\n".encode())
+             for n, holder in enumerate(holders, 1)]
+    for turn, order in enumerate((files, files[::-1])):
+        cid = make_case(f"another payment number {turn}")
+        for file in order:
+            register(client, cid, file)
+        stats = client.get(f"/api/v1/cases/{cid}/stats").json()
+        assert (stats["flows"], stats["amount_totals"]) == (2, [{"currency": "CNY", "amount": "200.00"}])
+        assert same_side_pairs.undecided_count(int(cid)) == 1

@@ -1,7 +1,10 @@
 """The other party a sentence names, in the column an original keeps for it: the question, and the check of its answer.
 
+NOT TO BE CONNECTED. Both models agree on a name with a remark grown together with it (development cells, 2026-12-26), in
+every wording tried: the text does not show where such a name begins. What a text does prove is a rule (`plain_party`).
+
 The balances already prove every amount of the step. Open is one thing: whether the one name a cell writes beside other
-words ("…，合同…，货款") is whom the money went to or came from. A model may judge that. It names no name, number or
+words ("货款，…，合同…") is whom the money went to or came from. A model may judge that. It names no name, number or
 amount of its own: the program cuts the name out of the cell, and the answer is only yes, no or not sure.
 
 The check rests nothing on the answer. It reads the originals again and proves by itself that every amount closes by the
@@ -20,12 +23,14 @@ from typing import NamedTuple
 
 from ... import analysis_snapshot, db
 from ..cases import ServiceError
-from . import claims, evidence, party_mentions, registry, shown_text, trace_counterparty, trace_route  # noqa: F401 (its refusal reasons are used here)
+from . import claims, counterparty_numbers, evidence, party_mentions, party_text, registry, shown_text, trace_counterparty, trace_route  # noqa: F401 (its refusal reasons are used here)
 
 
 CLAIM = "TRACE-NAMED-PARTY" + claims.ASSESSED
 # v3: the cell is announced as data, and one that says more than its payment is not asked about.
-VERSION = "trace-named-party-v3"
+# v4: a name tied to a thing, a project, an unnumbered contract or a wish is not asked about.
+# v5: nor a person only a heading calls one, a company at the edge of the cell, or its wages, rent, freight and deposits.
+VERSION = "trace-named-party-v5"
 OPTIONS = {"YES": "标出的是一个完整的名称或号码，并且就是这笔钱的实际对方", "NO": "标出的不完整、多带了字，或不是这笔钱的实际对方",
            "DEFER": "原句不足以判断，保留待核"}
 QUESTION = ("规则已按余额核定各笔金额，只差这一行的对方是谁。标出的名称或号码写在原表的对方栏里，"
@@ -39,18 +44,31 @@ registry.register_reasons({"named_party_unavailable", "named_party_not_single", 
 
 # NO is no code to look for: "NO.123" numbers a document.
 _ANSWERS = ("YES", "DEFER", *OPTIONS.values())
-# All that may stand beside the name in a cell that is asked about: what was paid, for which paper, on what terms, who
-# paid and who received. A closed list on purpose: a remark in any wording, language or spelling holds something else,
-# wherever it stands in the cell. A word that judges the name, the cell or an answer (是, 系, 对, 确认 alone) never joins it.
+# All that may stand beside the name in a cell that is asked about: what was paid, for which numbered paper, on what
+# terms, who paid and who received. A closed list on purpose: a remark in any wording, language or spelling holds something
+# else, wherever it stands in the cell. A word that judges the name, the cell or an answer (是, 系, 对, 确认 alone) never
+# joins it, and neither does one that ties somebody to a thing, a project, a contract or a wish of theirs ("项目", "货物",
+# "要求", "的"): whom that names need not be whom the money went to.
+_KIND = "安装|施工|检测|检验|设计|仓储|租赁|运输|水电|物业|保洁|培训|技术|推广|印刷|测试|监理|搬运|装卸"
 _PAYMENT_WORD = re.compile("|".join((
-    party_mentions._MONEY, "房租|工资|奖金|报酬|佣金|利息|保证金|预付款|进度款|结算款|工程款|水电费", "(?:第[一二三四五六七八九十]+[期批次笔]|首[期付]|末期|[上本下]?月|[年月日号]|季度|年度|[元角分万]|人民币|计|共计?|合计)",
-    "合同|协议|订单|单号|发票|项目|编号|票据|收据|凭证|编?号|项下", "按约|按期|按时|按|依|凭|根据|约定",
-    "本[次笔期]|该笔|此笔|这笔|全部|全额|部分|剩余|余下|统一|直接|现金|转账|汇款|电汇|支票",
+    party_mentions._MONEY, f"(?:{_KIND})(?:费用?|款)", "房租|工资|奖金|报酬|佣金|利息|保证金|预付款|进度款|结算款|工程款|水电费", "(?:第[一二三四五六七八九十]+[期批次笔]|首[期付]|末期|[上本下]?月|[年月日号]|季度|年度|[元角分万]|人民币|计|共计?|合计)",
+    "按约|按期|按时", "本[次笔期]|该笔|此笔|这笔|全部|全额|部分|剩余|余下|统一|直接|现金|转账|汇款|电汇|支票",
     "确认(?:已经?)?(?:收到|收款|收讫)|(?:已经?|均已?|现已?)?(?:收到|收讫|收取|收款|收|领走|领取|领讫|付清|付讫|结清|结讫|结给|结来|付给|付来|付至|付到|付与|付|支付给?|"
     "汇给|汇来|汇至|汇入|转给|转来|转至|转入|交来|交给|交付给?|缴纳|缴来|缴|到账|入账)", "已",
-    "应|要求|由|向|给|至|到|所|的|之|与|及|和|其|该|处", "本人|个人|本户|本账户|账户|账号|户名|本公司",
-    "(?:收款|付款|领款|交款|缴款)(?:人|方|单位)?", "(?:货物|商品|设备|材料|房屋|场地|车辆|劳务|运输|采购|销售|租赁|施工|安装|加工|维修|服务)",
+    "应|由|向|给|至|到|所", "借款|往来款", "(?:收款|付款|领款|交款|缴款)(?:人|方|单位)?",
 )))
+# A paper says nothing of the party only where its number stands with it.
+_PAPER = re.compile("(?:按照?|依据?|凭|根据)?(?:合同|协议|订单|发票|收据|票据|凭证|单)(?:编?号)?[ :]*(?=[A-Za-z0-9-]*[0-9]{4})[A-Za-z0-9-]+(?:项下)?")
+# What stands directly at a name or number may say what it is; anywhere else ("X，本人账户") it is somebody else's account.
+_LABEL_BEFORE = re.compile("(?:账号|账户|卡号|户号|户名)[ :(]*$")
+_CALLED_AFTER = re.compile(r" *\((?:个人|本人)\)")
+# What the named party did for the money: the one who sold is paid, the one who bought pays, each for its own kind of money
+# only ("所施工项目的材料款" may be the supplier's). A repair, a freight or a lease is named from either side.
+_THING = "(?:货物|商品|产品|设备|材料|项目|工程|车辆|房屋|劳务|服务|场地)?的?"
+_GOODS_MONEY = "货款|设备款|材料款|定金|订金|尾款|余款|预付款"
+_DEED = re.compile(f"所(?:(?P<sold>销售|出售|供应|提供)|(?P<built>施工|承建)|(?P<fitted>安装)|(?P<made>加工|制作)|(?P<bought>采购|购买|订购)|维修|运输|租赁){_THING}")
+_DEEDS = {"sold": ("out", _GOODS_MONEY), "built": ("out", "工程款|施工费|施工款|进度款|结算款|定金|尾款|余款|预付款"), "fitted": ("out", "安装费|安装款"),
+          "made": ("out", "加工费|加工款"), "bought": ("in", _GOODS_MONEY)}
 _WORD_CHARS = 14
 # Directly before the name these two say whose payment it is; anywhere else they say what something is.
 _IS_BEFORE_NAME = re.compile("(?:(?<=[人方位])为|系)$")
@@ -86,6 +104,15 @@ def _ways(cell, named, mentions):
             cell = cell[:item.start] + " " * (item.end - item.start) + cell[item.end:]
     before, after = (_NO_VERB.sub(" ", unicodedata.normalize("NFKC", text)) for text in (cell[:named.start], cell[named.end:]))
     found = set()
+    if deed := _DEED.match(after.lstrip(" ,:")):
+        after = after.lstrip(" ,:")[deed.end():]
+        way, own_money = _DEEDS.get(deed.lastgroup, (None, None))
+        if not way or re.search("[款费金租资酬息]", re.sub(own_money + "|(?<!往)[收付汇来转交领]款", "", before + "\n" + after)):
+            return _BOTH
+        found.add(way)
+    # "汇款：甲" and "转账：甲" name who sent it as often as whom it was sent to.
+    if _DEED.search(before) or _DEED.search(after) or re.search("(?:[汇转]款|转账|电汇) *: *$", before):
+        return _BOTH
     if role := _ROLE_BEFORE.search(before):
         found.add("out" if role["out"] else "in")
         before = before[:role.start()]
@@ -135,17 +162,59 @@ def _plain(cell, mentions):
     parts, at = [], 0
     for item in sorted(mentions, key=lambda item: item.start):
         before = unicodedata.normalize("NFKC", cell[at:item.start])
-        parts.append(_IS_BEFORE_NAME.sub("", before) if item.kind != "number" else before)
-        at = item.end
+        parts.append(_LABEL_BEFORE.sub("", _IS_BEFORE_NAME.sub("", before) if item.kind != "number" else before))
+        at = item.end + (len(called[0]) if item.kind != "number" and (called := _CALLED_AFTER.match(
+            unicodedata.normalize("NFKC", cell[item.end:]))) else 0)
     parts.append(unicodedata.normalize("NFKC", cell[at:].rstrip("。 ")))
     for part in parts:
-        part = _NUMBERED.sub("", part)
+        part = _DEED.sub(" ", _PAPER.sub(lambda paper: " " + re.sub("[^A-Za-z0-9-]", "", paper[0]) + " ", _NUMBERED.sub("", part)))
         for run in re.findall("[A-Za-z0-9-]*[A-Za-z][A-Za-z0-9-]*", part):
             if not _PAPER_NUMBER.fullmatch(run) or sum(map(str.isdigit, run)) < 4 or not shown_text.token(run):
                 return False
         if not all(map(_payment_words, _PLAIN_MARKS.split(re.sub("[A-Za-z0-9-]*[0-9][A-Za-z0-9-]*", " ", part)))):
             return False
     return True
+
+
+# Money the named company itself is paid or pays. Rent, wages, freight, a fee or a deposit may go to somebody else.
+_ITS_OWN_MONEY = re.compile("货款|设备款|材料款|工程款|往来款|定金|订金|尾款|余款|预付款|进度款|结算款|款项|[收付汇转交缴领]款")
+# All that may stand between the last mark and the party: nothing, or whose name or number it is, in one form for each way.
+# Any other word there may name the account's own side ("到账账号", "应付款单位", "支付账户", "货款由") or whoever handed the
+# money in ("交款人"), and no list of such words is complete.
+_SIDE = {"out": "收款", "in": "付款"}
+_NAMED_AS = {way: re.compile(f"(?:户名|{side}(?:人|方|单位))?") for way, side in _SIDE.items()}
+_NUMBERED_AS = {way: re.compile(f"(?:{side})?(?:账号|账户|卡号)") for way, side in _SIDE.items()}
+# Elsewhere in the cell: where the money arrived, who has yet to pay or be paid, another instalment, the holder in person,
+# and a clause that breaks off before the one it speaks of.
+_NOT_THIS = re.compile("[到入]账|应[收付]款|剩余|余下|下个?月|下期|本人|[由应向给至到]\\s*(?=[,。、;:|()]|$)")
+# The number beside these is the customer's with the supplier, no bank account.
+_METERED = re.compile("水电|物业|户号")
+
+
+def plain_party(heading, value, way):
+    """The party this cell writes beside nothing but what was paid, or None: one complete number labelled as an account
+    ("货款，收款账号：6222…"), or one name ("收款单位：甲公司，货款"). The column is headed as the other end, what stands
+    directly before the party has one of a few forms (``_NAMED_AS``), every other word is one of the closed list, and all fit
+    the row's direction. Whether a name is whole the text cannot show: the caller has to know it from the case."""
+    found = party_mentions.mentions(value) or []
+    if len(found) != 1 or not party_text.headed(heading, way):
+        return None
+    [mention] = found
+    text, before = value[mention.start:mention.end], unicodedata.normalize("NFKC", value[:mention.start])
+    if party_mentions.between(value, mention, found) or _steers(value, heading) or not _ways(value, mention, found) <= {way}:
+        return None
+    led = re.split("[,。、;|]", re.sub("[ :(]+$", "", before))[-1].strip()
+    if (not (_NUMBERED_AS if mention.kind == "number" else _NAMED_AS)[way].fullmatch(led)
+            or _NOT_THIS.search(before + "|" + unicodedata.normalize("NFKC", value[mention.end:]))):
+        return None
+    if mention.kind == "number":
+        return party_text.Party(text, None) if (
+            not _METERED.search(value) and not party_text.is_other_number(heading, before, text) and not counterparty_numbers.multiple_accounts(text)) else None
+    beside = before + "\n" + unicodedata.normalize("NFKC", value[mention.end:])
+    if (party_text.may_be_another(text) or re.search("[款费金租资酬息]", _ITS_OWN_MONEY.sub("", beside))
+            or mention.kind == "person" and not party_mentions.is_placed(value, mention)):
+        return None
+    return party_text.Party(None, text)
 
 
 def _steers(cell, *beside):
@@ -205,7 +274,7 @@ def _prepare(case_id, anchor_id, revision):
     dossier = dossier._replace(refs={f"C{named.column}": (*place, named.column)})
     scope = {"case_id": case_id, "analysis_revision": revision, "anchor_id": str(anchor_id), "record_id": str(named.row_id),
              "candidate": [named.column, named.start, named.end]}
-    return Prepared(None, named, dossier, scope, _hash([VERSION, scope, window.digest, settled, dossier.digest]),
+    return Prepared(None, named, dossier, scope, _hash([VERSION, shown_text.VERSION, scope, window.digest, settled, dossier.digest]),
                     window.cited, settled, window)
 
 

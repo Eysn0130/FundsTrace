@@ -873,8 +873,9 @@ def test_a_reversal_pair_written_as_no_transaction_breaks_the_proof(client, make
     records = _records(case_id, view["import_id"])
     assert {(number, row["disposition"]) for number, row in records.items() if number in (3, 4)} == {
         (3, "non_transaction"), (4, "non_transaction")}
-    # I7 stops there. The 1000 left before the pair and the 1050 after it leave room for one posting (v14).
-    assert receipt["rows_dup"] == 1 and _paid(client, case_id)[:2] == (3, "1150.00")
+    # I7 stops there, and the reversal states no side: balances that do not follow through every row in its place prove
+    # no repeat, so both rows count and are asked (ruling of 2026-12-26).
+    assert receipt["rows_dup"] == 0 and _paid(client, case_id) == (4, "1250.00", [1])
     assert not any(repeat.DETAIL_FIELD in json.loads(row["details_json"]) for row in records.values())
 
 
@@ -1219,9 +1220,10 @@ def test_a_third_payment_can_restore_the_balance_between_identical_edge_rows(cli
             [debit, debit, _row("10:00:30", "贷", "50.00", "950.00", "SYN-B"), credit])
     view, receipt = _upload(client, cid, "SYN-D3.csv", _file(*rows))
     assert (receipt["ok"], receipt["rows_dup"]) == (4, 0)
-    # At the very second the credit proves two debits; elsewhere it may have, and they are asked about
-    # (posting-identity-v14).
-    assert _paid(client, cid) == (4, "350.00", [] if clock == "10:00:20" else [1])
+    # The credit may have come between two debits, and as well before or after one that is printed twice: the balances
+    # close either way, because nothing states the balance before the first row (or after the last). At every clock both
+    # count and are asked (ruling of 2026-12-25: rows alike in every cell that no balance proves).
+    assert _paid(client, cid) == (4, "350.00", [1])
     assert {record["disposition"] for record in _records(cid, view["import_id"]).values()} == {"imported"}
 
 
