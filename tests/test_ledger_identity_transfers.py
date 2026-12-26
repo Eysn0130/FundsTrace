@@ -175,3 +175,32 @@ def test_rows_alike_beside_a_pass_through_do_not_hide_it(client, make_case, part
     assert len(_standing(case)) == 60 + 40 * 3
     assert not db.q("select 1 from ledger_identities where case_id=?", [case])
     assert undecided_count(case) == asked
+
+
+@pytest.mark.parametrize("one_table", [True, False], ids=["one table", "two files"])
+@pytest.mark.parametrize("plain,count", [(12, 100), (60, 40)], ids=["nearly all of it passes through", "less than half does"])
+def test_no_share_of_rows_alike_folds_money_that_passed_through(client, make_case, one_table, plain, count):
+    """More than 88 of 100 rows of the second book lie in the first but for the counterparty."""
+    case = make_case()
+    first, second = _through("钱七", (ACCOUNT, "钱七"), count=count, plain=plain)
+    second = [row for row in second if not row[5].startswith("SYN-R")]
+    for file in ([_file("both", (ACCOUNT, "钱七", first), (THIRD, "钱七", second))] if one_table
+                 else [_file("one", (ACCOUNT, "钱七", first)), _file("two", (THIRD, "钱七", second))]):
+        register(client, case, file)
+    standing = _standing(case)
+    passed = {row["id"] for row in db.q("select id from flows where case_id=? and (trade_no like 'SYN-P%' or trade_no like 'SYN-Q%')", [case])}
+    assert len(passed) == 3 * count and passed <= standing
+    assert not db.q("select 1 from ledger_identities where case_id=?", [case])
+
+
+def test_two_complete_counterparties_are_two_postings_though_the_balances_run_through_one(client, make_case):
+    """One table, no serial and no seconds: only the counterparty tells the two rows."""
+    rows = lambda *listed: [(START + timedelta(minutes=minute), counter, side, Decimal(amount), Decimal(balance), "", "王五")
+                            for minute, counter, side, amount, balance in listed]
+    case = make_case()
+    register(client, case, _file("one", (ACCOUNT, "钱七", rows(
+        (0, "6222000033334444", "贷", 100, 100), (9, "6222000055556666", "借", 20, 80), (9, "6222000055556666", "贷", 20, 100),
+        (9, "6222000077778888", "借", 20, 80), (20, "6222000033334444", "贷", 5, 105)))))
+    folded = db.q("select 1 from same_side_folds where case_id=? and flow_id<>kept_id", [case])
+    assert not folded and len({row["payee_account"] for row in db.q(
+        "select payee_account from effective_flows where case_id=? and amount=20 and payer_account=?", [case, ACCOUNT])}) == 2

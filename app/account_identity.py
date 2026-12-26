@@ -2360,7 +2360,9 @@ def _leg_folds(case_id, joined, links=(), *, withheld=frozenset(), listed=frozen
             held = "leg_holder_conflict"
         elif len({v for flow in records for v in vouchers.get(flow, ())}) > 1:
             held = "leg_number_conflict"
-        elif len(identifiers & peer_books) > 1 or any(not _may_be(one, other) for one, other in combinations(names, 2)):
+        elif len(identifiers & peer_books) > 1 or any(
+                # Two complete numbers are two parties, whatever the balances and the serial say (2026-12-26).
+                same_party((one, ""), (other, "")) == "apart" for one, other in combinations(identifiers, 2)) or any(not _may_be(one, other) for one, other in combinations(names, 2)):
             held = "leg_counterparty_conflict"
         elif len(identifiers) > 1 and (not all(counterparty.given(peers[flow][1], name=True) for flow in records)
                                       or not repeated_here and not records.keys() <= supported):
