@@ -778,3 +778,69 @@ def test_the_listed_cards_take_the_room_the_package_leaves_and_stop_no_export(cl
     kept = package_meta(content)[0]["listed_own_cards"]
     assert [B, "6222000988880000"] in kept[:2] and 1000 < len(kept) < 10000
     assert _groups(restored).keys() == _groups(cid).keys() == {500}
+
+
+# One bank number, written time and amount in two books, where a row names a number without a book here.
+
+MAIN, MAIN2 = "7000000000000505", "7000000000000606"
+
+
+def _numbered(own, card, flag, peer, name="", clock="10:00:00", number="SYNSAME1", *more):
+    """A book whose one payment of 300 bears ``number``; ``card`` stands on its every row."""
+    return _book(own, card, (clock, flag, peer, "300.00", {"交易流水号": number, "对手户名": name}), *more)
+
+
+@pytest.mark.parametrize("names,number,register", [
+    ("a card nobody explains, its check digit wrong", CB, ()),
+    ("a card registered to an account without a book", CB, ((MAIN, CB, "合成乙"),)),
+    ("a card registered to several, none with a book", CB, ((MAIN, CB, "合成乙"), (MAIN2, CB, "合成乙"))),
+    ("19 digits where the register has 16", CB + "001", ((B, CB, "合成乙"),)),
+    ("something behind the card", CB + "_0", ((B, CB, "合成乙"),)),
+    ("something behind the account", B + "-1", ()),
+])
+def test_two_rows_of_one_bank_number_are_never_counted_twice_unasked(client, make_case, names, number, register):
+    cid = _case(client, make_case, _numbered(A, CA, "出", number), _numbered(B, "", "进", A), *([_holders(*register)] if register else []))
+    assert _state(client, cid) == ([], 2, 1)
+    _answer(client, cid, "same")
+    assert _state(client, cid) == (["decided_same"], 1, 0)
+
+
+@pytest.mark.parametrize("payer,payee,after", [
+    # Each names the card the other's own rows print, registered to a main account whose book is not here.
+    ((CB, ""), (CA, ""), (["card"], 1, 0)), ((CB, "合成乙"), (CA, "合成甲"), (["card"], 1, 0)), ((CB, ""), (A, ""), (["card"], 1, 0)),
+    # Near misses: another person's name, and a card neither prints.
+    ((CB, "合成戊己"), (CA, ""), ([], 2, 1)), ((CB2, ""), (CA, ""), ([], 2, 1)),
+])
+def test_the_card_a_book_prints_settles_whose_the_number_is_beside_one_bank_number(client, make_case, payer, payee, after):
+    cid = _case(client, make_case, _numbered(A, CA, "出", *payer), _numbered(B, CB, "进", *payee),
+                _holders((MAIN, CB, "合成乙"), (MAIN2, CA, "合成甲"), (A, "", "合成甲"), (B, "", "合成乙")))
+    assert _state(client, cid) == after
+    if after[0]:
+        [kept] = db.q_raw("""select payer_account,payee_account from effective_flows f where case_id=? and amount=300
+            and id in (select kept_id from mirror_pairs where case_id=f.case_id)""", [cid])
+        assert (kept["payer_account"], kept["payee_account"]) == (A, B)
+        _, restored = export_import(client, cid)
+        assert _state(client, restored) == after
+
+
+@pytest.mark.parametrize("change", ["printed for two books", "registered to another book", "registered to another person",
+                                    "numbers whole batches", "a third row bears the number", "the minute alone"])
+def test_a_printed_card_settles_nothing_where_something_speaks_against_it(client, make_case, change):
+    clock, more, register = "10:00:00", [], [(MAIN, CB, "合成乙"), (MAIN2, CA, "合成甲"), (B, "", "合成乙")]
+    batch = []
+    if change == "printed for two books":
+        more = [_book(D, CB)]
+    elif change == "registered to another book":
+        more, register = [_book(D, "")], [(D, CB, "合成乙"), *register[1:]]
+    elif change == "registered to another person":
+        register[0] = (MAIN, CB, "合成戊己")
+    elif change == "numbers whole batches":
+        batch = [("2041-03-18 10:00:00", "出", CB, amount, {"交易流水号": "SYNBATCH1"}) for amount in ("11.00", "12.00")]
+    elif change == "a third row bears the number":
+        more = [_book(D, "", ("2041-03-19 10:00:00", "出", SHOP, "5.00", {"交易流水号": "SYNSAME1"}))]
+    elif change == "the minute alone":
+        clock = "2041-03-15 10:00"
+    cid = _case(client, make_case, _numbered(A, CA, "出", CB, "", clock, "SYNSAME1", *batch), _numbered(B, CB, "进", CA, "", clock),
+                *more, _holders(*register))
+    rules, _, waiting = _state(client, cid)
+    assert (rules, waiting) == ([], 1)

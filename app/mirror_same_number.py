@@ -144,6 +144,13 @@ def _own_counts(case_id, found, classes):
     several payments between the two, one way: it numbers batches. A clock at :00 may be all a coarser cell tells."""
     books = {(payer["self_account"], payee["self_account"]) for payer, payee in found}
     accounts = sorted({account for book in books for account in book})
+    # A row read as another end's book (mirror_cards) keeps the ends it writes: what else is written so is between the two.
+    between = defaultdict(set)
+    for payer, payee in found:
+        for row in (payer, payee):
+            for ends in row.get("written") or [(row["payer_account"], row["payee_account"])]:
+                between[ends].add((payer["self_account"], payee["self_account"]))
+                between[ends[::-1]].add((payee["self_account"], payer["self_account"]))
     written, batches = defaultdict(lambda: defaultdict(set)), defaultdict(set)
     for row in db.q_raw(f"""with n as materialized (
                 select id,self_account own,trim(trade_no) number,amount,currency,self_account=payer_account paying,
@@ -158,8 +165,8 @@ def _own_counts(case_id, found, classes):
         if mirror_pairs._plain_serial({"trade_no": row["number"]}) is None:
             continue
         written[row["number"]][row["own"]].add((row["amount"], row["currency"], row["paying"], row["clock"]))
-        if {(row["payer_account"], row["payee_account"]), (row["payee_account"], row["payer_account"])} & books:
-            batches[row["own"], row["payer_account"], row["payee_account"], row["number"]].add(classes.rep(row["id"]))
+        for ends in between.get((row["payer_account"], row["payee_account"]), ()):
+            batches[row["own"], *ends, row["number"]].add(classes.rep(row["id"]))
     counting = {ends for (_, payer, payee, _), records in batches.items() if len(records) > 1
                 for ends in ((payer, payee), (payee, payer))}
     for by_book in written.values():

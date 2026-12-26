@@ -102,7 +102,7 @@ from .table_import import _ISO_CURRENCIES
 # other's only one (mirror_cards).
 # v51: an unknown card is asked about whichever row names it; an answer a later ledger contradicts is asked again; no
 # written currency is CNY; a card only the account table ties to a holder is not read past another person's name.
-POLICY = "ledger-mirror-pairs-v52"
+POLICY = "ledger-mirror-pairs-v55"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
