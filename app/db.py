@@ -895,6 +895,15 @@ create table if not exists trace_judgments (
     primary key (case_id, anchor_id, direction, chosen_id)
 );
 
+-- That a sentence of an original names the other party was judged, and the user took it back or answered the step
+-- otherwise: the place in the cell and the original row, so that it is written on no canvas and after no new reading.
+create table if not exists trace_party_refusals (
+    case_id integer not null,
+    cell varchar not null,
+    identity varchar not null,
+    primary key (case_id, cell, identity)
+);
+
 -- The original-row check of a record's counterparty, written back to the
 -- record (F32), valid while the record keeps the original row it read (the
 -- receipt's record identity), or else for the revision it was made at.
