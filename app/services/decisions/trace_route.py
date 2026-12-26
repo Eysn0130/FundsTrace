@@ -58,6 +58,7 @@ _QUERIED_HEADING = re.compile("查询(?:账[号户]|卡号)")
 _ACCOUNT_HEADING = re.compile("账[号户]|卡号|[方款]卡|账卡|account|acct|card|iban")
 # An account in other words. Such a heading only keeps a step open, for a number as long as an account's.
 _OTHER_ACCOUNT_HEADING = re.compile("户口(?:号|$)|户头(?:号|$)|(?<![客用商])户号|(?<![mf])acc?(?:no)*(?:no|nums?|number|nbr)$")
+_SLASHED_ACCOUNT = re.compile(r"(?<![a-z0-9])a\s?/\s?c(?![a-z0-9])")
 _FEE_ACCOUNT_HEADING = re.compile("手续费(?:账[号户]|卡号|户[号口头])(?:号码?)?$|fees?(?:account|acct?|card)(?:no|nums?|number)?$")
 _MEMO_HEADING = re.compile("摘要|备注|附言|用途|说明|留言|remark|memo|note|purpose|narrat|descri|summary")
 _FIGURE_HEADING = re.compile("(?<![大小定全差])额(?!外)|手续费|利率|币种|时间|日期|日$|有效期|amount|balance|currency|date|time|fee")
@@ -427,8 +428,9 @@ def _party_digits(heading, *, others=True):
 
     Without ``others`` an account in other words counts as none: such a heading keeps a step open, no rule reads it."""
     heading = table_import._simplified(unicodedata.normalize("NFKC", heading)).translate(_TRADITIONAL).casefold()
-    if others:
-        heading = re.sub(r"\ba\s?/\s?c\b", "ac no", heading)
+    if others and (spelled := _SLASHED_ACCOUNT.sub("ac no", heading)) != heading:
+        # Read both ways: the spelling only ever adds, and never hides what the heading says as written.
+        return min((d for d in (_party_digits(heading, others=False), _party_digits(spelled)) if d is not None), default=None)
     heading = _ENGLISH_GAP.sub("", heading)
     whole = "".join(_HEADING_PARTS.split(heading))
     if "查询条件" in whole or "查询对象" in whole:
