@@ -3,7 +3,7 @@
 // synthetic books only.
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-import {existsSync, readdirSync, readFileSync, writeFileSync} from 'node:fs';
+import {existsSync, readdirSync, readFileSync, unlinkSync, writeFileSync} from 'node:fs';
 import {mkdtemp, realpath, rm} from 'node:fs/promises';
 import http from 'node:http';
 import {tmpdir} from 'node:os';
@@ -140,6 +140,14 @@ try {
   const quiet = await ask('把 报告.docx 里的“共两笔”改成“一共两笔”', [summary, call('edit_office_file', {file:'报告.docx', changes:[{find:'共两笔', replace:'一共两笔'}]}), ' ']);
   assert.equal(quiet.results[1].error, false, quiet.results[1].text);
   assert.match(quiet.answer, /文件已存好：报告\.docx/); assert.ok(!quiet.answer.includes('没有得到'), quiet.answer);
+  // The case has no papers yet: a contract in the folder is still turned into a PDF.
+  await ask('把 890.12 和 4300 做成 Word 文件', [call('make_office_file', {file:'借款合同.docx', sections:[{heading:'概况', text:'共两笔。', table}]}), '已保存。']);
+  const lent = await ask('把借款合同转成 PDF', [call('edit_office_file', {file:'借款合同.docx', save_as:'借款合同.pdf'}), '已保存 借款合同.pdf。']);
+  assert.ok(existsSync(path.join(cwd, '借款合同.pdf'))); assert.match(lent.answer, /已保存 借款合同\.pdf/);
+  for (const name of readdirSync(cwd).filter(name => name.startsWith('借款合同'))) unlinkSync(path.join(cwd, name));
+  // The books were read and the file still not made: what was read, and why not, stays in the answer.
+  const reason = await ask('把 SYN-A 付出的钱和合同编号生成 Excel 文件', [summary, '好的。', '做不了，本案没有合同。']);
+  assert.match(reason.answer, /SYN-A/); assert.match(reason.answer, /这次没有生成或改动任何文件/);
   const extra = readdirSync(cwd).filter(name => name.startsWith('报告（保存前-'));
 
   // Detours: a lookalike folder, a text file under an Office name, another program. Then a claim with nothing behind it.

@@ -55,7 +55,7 @@ def nothing_there(case, question):
     """The answer to a question on the papers alone, of a case that has none. No model is needed to say so, and it takes
     one minutes to find out. "" where there is anything to read. In any doubt of what is asked, too: this ends the turn."""
     parts = [one for one in re.split(f"[{_STOP},]", question) if one.strip()]
-    if len(question) > 80 or not asks_papers(question) or asks_books(question) or _ELSEWHERE.search(question) or not all(
+    if len(question) > 80 or not asks_papers(question) or asks_books(question) or _ELSEWHERE.search(question) or _ON_DISK.search(question) or not all(
             asks_papers(one) or _DETAIL.search(one) for one in parts):
         return ""
     return library.EMPTY if library.empty(case) else ""
