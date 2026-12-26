@@ -3,9 +3,9 @@ import importlib.util
 import shutil
 from pathlib import Path
 
-import duckdb
 import pytest
 
+from app import duckdb_engine
 from test_cross_source_support import register
 from test_mirror_second_review import A, B, Z, book, row
 
@@ -105,7 +105,7 @@ create table mirror_decision_members(case_id int,decision_id varchar,side varcha
 def states():
     """Case 1 joins record 1, a payment, with record 2, its receipt; case 2 holds the same rows as 11 and 12, and as 13
     and 14 one more of either book. ``put(table, *rows)`` says what else is so."""
-    con = duckdb.connect()
+    con = duckdb_engine.connect()
     con.execute(TABLES)
 
     def put(table, *rows):

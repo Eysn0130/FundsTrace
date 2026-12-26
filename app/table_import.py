@@ -12623,6 +12623,16 @@ def _pending_query_names(document, headers, candidates, profile, header_row, *, 
             "reason": "查询条件不能确定本方户名，请核对原列。", "cells": cells})
 
 
+def _map_transaction_number(mapping, candidates, labels):
+    """Map the column of the transaction's own number, or none: one that only counts the rows was left out of them."""
+    number = next((item["index"] for item in candidates.get("trade_no", ())
+                   if item.get("reference_role") == "source_transaction_id"), None)
+    if number is None:
+        mapping.pop("trade_no", None)
+    else:
+        mapping["trade_no"] = labels[number]
+
+
 def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_reference=False,
             profile=IDENTITY_PROFILE, tiered_proof=None, manual_mapping_evidence=False, currency_deselected=False,
             reported_bank_name_roles=False, direction_alternatives=False, model_columns=None, region_rows=None):
@@ -13020,8 +13030,7 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
                                       else "source_slip_reference" if name == _norm("传票号")
                                       else "source_log_reference" if name == _norm("日志号")
                                       else "source_transaction_id")
-        current_mapping["trade_no"] = labels[next(item["index"] for item in candidates["trade_no"]
-                                                  if item.get("reference_role") == "source_transaction_id")]
+        _map_transaction_number(current_mapping, candidates, labels)
     elif (coded_bank_csv or automatic_uniform37 or feedback39_reference_family or feedback_references or (reference_policy == TRANSACTION_REFERENCE_POLICY
             and closed_reference_family)
             or source_role in {"transaction_explicit", "transaction_query_only"} and not (mapping and "trade_no" in mapping)):
@@ -13055,8 +13064,7 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
                 item["reference_profile"] = UNIFORM_FEEDBACK_35_REFERENCE_PROFILE
                 if uniform35_padding:
                     item["reference_blank_indices"] = (35, 36)
-        current_mapping["trade_no"] = labels[next(item["index"] for item in candidates["trade_no"]
-                                                  if item["reference_role"] == "source_transaction_id")]
+        _map_transaction_number(current_mapping, candidates, labels)
         if profile in NATIVE_OBSERVATION_PROFILES and (closed_bank31 or closed_native28):
             candidates["voucher_type"] = [{"index": index, "source_name": _text(headers[index]),
                 "factor": Decimal(1), "unit": "元/默认基础单位", "signed": False,

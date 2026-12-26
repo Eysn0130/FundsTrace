@@ -106,7 +106,8 @@ SESSION_KEY = "_amount_sign_interpretation"
 # contradict can be answered.
 # A reversal that names a number no row bears takes back the payment directly before it by the clock (_reversal_pairs),
 # but none without a number where the balances do not close; a payment to the party a reversal names is asked about where
-# the balances gave the reversal to one that names nobody (_named_beside).
+# the balances gave the reversal to one that names nobody (_named_beside). Many rows of one flag that the balances of a
+# ledger deny, as fee refunds booked 出, move as the balances say (table_restorations, _Book.several).
 VERSION = 23
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).

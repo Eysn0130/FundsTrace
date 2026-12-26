@@ -8,7 +8,7 @@ import json
 from . import db, source_ledger
 from .money import money_decimal
 
-POLICY = "independent-native31-single-posting-v4"
+POLICY = "independent-native31-single-posting-v5"
 PROOF_FIELD = "current_bank_single_posting_proof"
 PENDING_FIELD = "current_bank_single_posting_pending"
 
