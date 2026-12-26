@@ -170,7 +170,7 @@ def test_a_heading_that_names_the_posting_is_read_without_a_model(client, make_c
 
 @pytest.mark.parametrize("heading", ["时间栏", "TRNSFR_TS", "钱款进出那天"])
 def test_no_rule_takes_a_heading_that_does_not_name_the_posting(heading):
-    assert "trade_time__unfamiliar_heading_answered" not in import_verified.paths("trade_time")
+    assert not [path for path in import_verified.paths("trade_time") if "heading_answered" in path]
     assert settle(book(date=heading), "trade_time") == {}
 
 
