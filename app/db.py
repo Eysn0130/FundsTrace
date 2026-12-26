@@ -1246,6 +1246,12 @@ create table if not exists same_side_folds (
     case_id integer not null, flow_id bigint not null, kept_id bigint not null,
     primary key (case_id, flow_id)
 );
+-- Of the folds above the records that stand for their payment in the ledger of their own account: its kept record is
+-- another account's (two accounts whose book one table prints twice), so a reader of one ledger goes by these.
+create table if not exists same_side_own_prints (
+    case_id integer not null, flow_id bigint not null,
+    primary key (case_id, flow_id)
+);
 -- Same-side decisions are case facts: append-only, packaged (format 9). Each
 -- side names the original rows (source digest and size, member path and
 -- digest, physical row) of one flow when the user answered.
