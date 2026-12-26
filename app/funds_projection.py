@@ -820,29 +820,40 @@ def graph_summaries(source_sql, params, *, accounts=None):
             {key: _graph_ledger(values) for key, values in groups.items()})
 
 
-def undrawn_payments(case_id, canvas_id, source_sql, params, *, records=False):
-    """The canvas's payments with no account to draw, each by the record that stands for it among those selected.
+def undrawn_records(case_id, canvas_id, source_sql, params):
+    """The canvas's records with no account to draw, and every other record there of their payments.
 
-    ``source_sql`` narrows the case's visible records to a window. A payment that several records state is one
-    here as in every other count. ``records``: every such record instead, with ``_fact`` and its ``_funds_rank``,
-    for a reader that chooses among them itself (canvas_playback)."""
-    from . import counterparty
+    ``source_sql`` narrows the case's visible records to a window. ``_fact`` names the payment and ``_funds_rank``
+    the record that stands for it (``undrawn_summary``). A canvas rarely has one: the rest of it is not ranked."""
+    from . import canvas_totals, counterparty
     chosen = f"""select f.* from ({source_sql}) f join tracked_flows t on t.case_id=f.case_id and t.flow_id=f.id
         where f.case_id=? and t.canvas_id=?"""
     params = [*params, case_id, canvas_id]
     with db.read_lock():
-        # A canvas rarely has one: only then is its selection told apart into payments.
-        if not db.q_raw(f"select 1 from ({chosen}) f where not {counterparty.SQL_DRAWABLE} limit 1", params):
+        found = [row["id"] for row in db.q_raw(f"select f.id from ({chosen}) f where not {counterparty.SQL_DRAWABLE}", params)]
+        size = 0
+        while size < len(found):
+            size, found = len(found), [row["id"] for row in db.q_raw(f"""with payments as materialized ({canvas_totals.PAYMENTS}),
+                    named as materialized (select unnest(?::bigint[]) id)
+                select id from named union select q.flow_id from payments p join payments q on q.payment=p.payment
+                    where p.flow_id in (select id from named)""", [case_id, case_id, found])]
+        if not found:
             return []
-        return db.q_raw(cte(chosen, unique=True) + f"""select f.id,f.fact_currency currency,f.fact_amount amount,f.trade_time,f.trade_time_utc,
-            f._funds_rank,coalesce(f.fact_event_id,'record '||coalesce(f.fact_rep_id,f.id)::varchar) _fact,
-            not {counterparty.SQL_DRAWABLE} _undrawn
-            from _funds_ranked f""" + ("" if records else f" where f._funds_rank=1 and not {counterparty.SQL_DRAWABLE}"), params)
+        return db.q_raw(cte(f"select f.* from ({chosen}) f where f.id in (select unnest(?::bigint[]))", unique=True) + f"""
+            select f.id,f.fact_currency currency,f.fact_amount amount,f.trade_time,f.trade_time_utc,f._funds_rank,
+                coalesce(f.fact_event_id,'record '||coalesce(f.fact_rep_id,f.id)::varchar) _fact,
+                not {counterparty.SQL_DRAWABLE} _undrawn from _funds_ranked f""", [*params, found])
 
 
-def undrawn_summary(payments):
-    """What the canvas says of ``undrawn_payments``: their number, and their money by currency."""
-    totals = {}
+def undrawn_summary(records, drawn=()):
+    """The payments of ``undrawn_records`` whose standing record has nothing to draw: their number, and their money by
+    currency. ``drawn``: records that a filtered view counts, whose payments stand there."""
+    drawn, standing, totals = set(drawn), {}, {}
+    for row in records:
+        if row["_fact"] not in standing or row["_funds_rank"] < standing[row["_fact"]]["_funds_rank"]:
+            standing[row["_fact"]] = row
+    elsewhere = {row["_fact"] for row in records if row["id"] in drawn}
+    payments = [row for fact, row in standing.items() if row["_undrawn"] and fact not in elsewhere]
     for row in payments:
         totals.setdefault(row["currency"], []).append(row["amount"])
     with localcontext() as context:

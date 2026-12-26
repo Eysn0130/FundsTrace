@@ -10,12 +10,13 @@ from itertools import permutations
 
 import pytest
 
-from app import counterparty_copies, source_ledger
+from app import counterparty_copies, db, source_ledger
 from app.same_side_pairs import undecided_count
 from test_cross_source_support import register
 from test_ledger_fold_evidence import _check
 from test_ledger_identity import ACCOUNT, COUNTERS, START, THIRD, _busy, _total
 from test_ledger_identity_copies import OTHER_CARD, _verdicts
+from test_ledger_identity_readers import _canvas
 
 HEAD = ["交易时间", "本方账号", "本方户名", "对方账号", "对方户名", "借贷标志", "交易金额", "余额", "币种", "交易流水号", "摘要", "IP地址", "商户名称"]
 NUMBERS = [ACCOUNT, THIRD, OTHER_CARD, "6000100020099"]
@@ -310,6 +311,29 @@ def test_a_listing_that_names_the_counterparty_otherwise_adds_no_row(client, mak
     _once(client, case := make_case(), books, rows, alone=apart)
     held = counterparty_copies.held_flows(int(case))
     assert len(held) == apart * numbers and source_ledger.reversal_suspects(int(case), held) == held
+    # Nor by a record that is not counted: no node, and no connection of no payments.
+    for view in ("effective_flows", "effective_visible_flows"):
+        assert {(row["number"], row["name"]) for row in db.q_raw(f"""select case when payer_account=self_account then payee_account
+                else payer_account end number,case when payer_account=self_account then payee_name else payer_name end "name"
+                from {view} where case_id=? and id in (select unnest(?::bigint[]))""", [case, sorted(map(int, held))])} <= {("", "")}
+    canvas = _canvas(client, case)
+    assert canvas["nodes"] == sorted({ACCOUNT, *COUNTERS}) or "对方账号" not in change
+    assert all(edge[2] for edge in canvas["edges"]) or "对方账号" not in change
+
+
+def test_every_record_of_a_leg_names_the_party_that_one_more_export_writes(client, make_case):
+    """Two numbers of one ledger, whose exports leave one party out; a second export of the first names it."""
+    rows = _busy(60)
+    blank = _change(_rows(rows), [7], **{"对方账号": "", "对方户名": ""})
+    exports = {"account.csv": [(ACCOUNT, blank)], "third.csv": [(THIRD, blank)], "again.csv": [(ACCOUNT, _rows(rows))]}
+    for order in (list(exports), list(exports)[::-1]):
+        case = make_case(f"SYN {order}")
+        for name in order:
+            register(client, case, _table(name, exports[name]))
+        _check(client, case, 60, 120, _total(rows))
+        ends = db.q_raw("""select payer_account,payee_account,payer_name,payee_name from effective_flows
+            where case_id=? and trade_no=?""", [case, rows[7][5]])
+        assert len(ends) == 2 and ends[0] == ends[1] and rows[7][1] in ends[0].values(), order
 
 
 @pytest.mark.parametrize("change", [{"交易流水号": ""}, {"余额": ""}, {"本方户名": ""}], ids=["no number", "no balance", "no holder"])

@@ -908,10 +908,10 @@ def _decorate_terminals(case_id, nodes, source, params, dots=None, traced=()):
     from . import funds_projection
     every = counterparty.terminal_records(source)
     elsewhere = funds_projection.terminals_counted_elsewhere(case_id, source, params)
-    terminals = every if not elsewhere else f"select * from ({every}) t where id not in ({','.join(map(str, elsewhere))})"
+    terminals = every if not elsewhere else f"select * from ({every}) t where id not in (select unnest(?::bigint[]))"
     keys = ("_terminal_own", "_terminal_direction", "_terminal_kind")
     groups = defaultdict(list)
-    for row in db.q_raw(funds_projection.source_summary_query(terminals, keys, canonical=True), params):
+    for row in db.q_raw(funds_projection.source_summary_query(terminals, keys, canonical=True), [*params, elsewhere] if elsewhere else params):
         groups[tuple(row[key] for key in keys)].append(row)
     if elsewhere:
         dotted = {(dot["account"], dot["label"]) for dot in (dots or {}).values()}
@@ -1233,8 +1233,12 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
     source_ledger.attach_questions(result, asked)
     source_ledger.attach_reversal_suspects(case_id, result)
     # Tracked payments with nothing to draw are counted, never silently lost (B1); a window counts its own.
-    result["undrawn"] = funds_projection.undrawn_summary(funds_projection.undrawn_payments(
-        case_id, canvas_id, f"select f.* from effective_visible_flows f where true{windowed_sql}", windowed_params))
+    undrawn = funds_projection.undrawn_records(
+        case_id, canvas_id, f"select f.* from effective_visible_flows f where true{windowed_sql}", windowed_params)
+    # Of a payment whose standing record a filter leaves out, another record may stand in the filtered view.
+    result["undrawn"] = funds_projection.undrawn_summary(undrawn, [] if not undrawn or view is None or view.scope != "visible" else [
+        row["id"] for row in db.q_raw(f"select f.id from ({source}) f where f.id in (select unnest(?::bigint[]))",
+                                      [*params, [row["id"] for row in undrawn]])])
     return result
 
 

@@ -203,8 +203,8 @@ class _Playback:
                 _terminal_own,_terminal_direction,_terminal_kind
             from _funds_ranked left join (select id,_terminal_own,_terminal_direction,_terminal_kind
                 from ({counterparty.terminal_records("select * from _funds_ranked")}) t) using(id) order by id""", [*bounds, *params, *bounds, sorted(possible)])
-        self.undrawn = funds_projection.undrawn_payments(
-            body.case_id, body.canvas_id, f"select f.* from effective_visible_flows f where true{condition}", bounds, records=True)
+        self.undrawn = funds_projection.undrawn_records(
+            body.case_id, body.canvas_id, f"select f.* from effective_visible_flows f where true{condition}", bounds)
         inside = {row["id"] for row in self.records if row["_in_window"]}
         observed = [row for row in rows if row["id"] in inside]
         # The clocks a point is compared with; it is refused where they are several.
@@ -308,7 +308,8 @@ class _Playback:
         funds, transactions = total.funds, total.transactions
         found = {"case_id": str(body.case_id), "canvas_id": str(body.canvas_id), "scope": "visible", **self.policy,
                  "statistics_policy": funds_projection.SELECTION_POLICY, "funds": funds, "tracked_ids": self.tracked,
-                 "transaction_count": transactions["cnt"], "undrawn": self.undrawn_at(point)}
+                 "transaction_count": transactions["cnt"],
+                 "undrawn": self.undrawn_at(point, (row["id"] for members in facts.values() for row in members))}
         edges = self._journals(body, facts, edges, funds, transactions, journal_figures, found)
         if self.postings:
             found.update(nodes=[json.loads(node) for node in nodes], edges=[json.loads(edge) for edge in edges])
@@ -325,15 +326,11 @@ class _Playback:
             found["ledger_summary"] = ledger
         return [_text({**json.loads(edges[0]), "source_observation_notice": note})] if note else edges
 
-    def undrawn_at(self, point):
-        """The tracked payments with no account to draw, reached by a point or all of the window's."""
-        standing = {}
-        for row in self.undrawn:
-            if point is None or row["_reached"] is not None and row["_reached"] <= point:
-                kept = standing.setdefault(row["_fact"], row)
-                if row["_funds_rank"] < kept["_funds_rank"]:
-                    standing[row["_fact"]] = row
-        return funds_projection.undrawn_summary([row for row in standing.values() if row["_undrawn"]])
+    def undrawn_at(self, point, drawn=()):
+        """The tracked payments with no account to draw, reached by a point or all of the window's; ``drawn`` as
+        funds_projection.undrawn_summary takes it."""
+        return funds_projection.undrawn_summary([row for row in self.undrawn if point is None
+                                                 or row["_reached"] is not None and row["_reached"] <= point], drawn)
 
     def _time_of_day_unknown(self, body, counted):
         """Payments a frame may hold only through records of unknown time: canvas_investigation._time_of_day_unknown."""

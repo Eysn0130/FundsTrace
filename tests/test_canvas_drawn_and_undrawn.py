@@ -2,7 +2,8 @@
 import pytest
 
 import canvas_money_reference as reference
-from app import analysis_snapshot, counterparty_copies, db
+import playback_frames
+from app import analysis_snapshot, canvas_playback, counterparty_copies, db
 from test_canvas_investigation import seed as insert
 from test_canvas_money_reference import assert_windows
 from test_counterparty_copies import C, D, OWN
@@ -13,17 +14,47 @@ def graph(client, case):
     return client.get("/api/graph", params={"case_id": case}).json()
 
 
+def counted(drawn):
+    """All that a canvas shows, as the total of an independent count: its connections, its subtotals and what is not drawn."""
+    number, money = 0, {}
+    for count, amounts in [*drawn["edges"].values(), *(line for node in drawn["nodes"].values() for line in node["alone"].values()), drawn["undrawn"]]:
+        number += count
+        for currency, amount in amounts.items():
+            money[currency] = money.get(currency, 0) + amount
+    return number, money
+
+
+@pytest.fixture(autouse=True)
+def counted_in_memory(monkeypatch):
+    """No frame here may fall back to the database: that would compare a reading with itself."""
+    answers = []
+    monkeypatch.setattr(canvas_playback, "frame", lambda *args, _frame=canvas_playback.frame: answers.append(_frame(*args)) or answers[-1])
+    yield
+    assert None not in answers
+
+
 def stands_once(client, database, case):
     """The canvas, its filtered view, its time window and its playback against an independent count of the records."""
     rows = reference.rows(database, case)
     want, drawn = reference.expected(rows), reference.drawn(graph(client, case))
     assert reference.differences(want, drawn) == []
-    parts = [*drawn["edges"].values(), *(line for node in drawn["nodes"].values() for line in node["alone"].values()), drawn["undrawn"]]
-    assert (sum(count for count, _ in parts), sum(sum(money.values()) for _, money in parts)) == (
-        want["total"][0], sum(want["total"][1].values()))
+    assert counted(drawn) == want["total"]
     assert_windows(client, case, rows)
     # The earlier of the two records alone, then both.
     assert_windows(client, case, rows, until="2026-01-01T10:00:10")
+    # And counted from memory, whole and with a filter that leaves everything visible.
+    body = {"case_id": case, "include_undated": True}
+    playback = client.post("/api/canvas/investigation/playback", json=body)
+    assert playback.status_code == 200, playback.text
+    whole = graph(client, case)
+    seen = {"visible_accounts": [node["account"] for node in whole["nodes"]],
+            "visible_edges": [{"source": edge["source"], "target": edge["target"]} for edge in whole["edges"]]}
+    filtered = client.post("/api/graph/view", json={**body, **seen, "scope": "visible"}).json()
+    assert counted(reference.drawn(filtered)) == want["total"]
+    for point in ("2026-01-01T10:00:10", "2026-12-31T00:00:00"):
+        playback_frames.read(client, {**body, "until": point})
+        shown = reference.drawn(playback_frames.view(client, {**body, **seen, "until": point}).json())
+        assert counted(shown) == reference.expected([row for row in rows if reference.within(row, until=point)])["total"]
     return want
 
 
