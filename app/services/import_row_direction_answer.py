@@ -7,7 +7,7 @@ again as it was, every other choice of its import unchanged, and replaces that r
 row's journal then holds the answer (``table_amount_sign.ANSWER``) in place of the question, and a new answer
 or none replaces it the same way. The answer goes before what the user said of a flag of the whole column.
 A row whose original settles its direction takes no answer, but for a minus read as the spelling of a repayment
-(``table_amount_sign.REPAID_CONVENTION``) and a flag the balances beside it contradict (``table_amount_sign.marked``), which count and may be overruled; and one the original comes to settle, as under a later reading, goes by the original.
+(``table_amount_sign.REPAID_CONVENTION``) and a flag the balances beside it contradict (``table_amount_sign.doubted_flag``), which count and may be overruled; and one the original comes to settle, as under a later reading, goes by the original.
 An answer is about the payment, not about one print of it: every row of the import that is one posting with the
 answered one takes it too, and gives it back with it, so that the copies always read alike and stay one posting.
 """
@@ -31,10 +31,16 @@ def _answerable(case_id, source_id, places, copies=()):
         details = json.loads(row["details_json"])
         # A copy, and an answered row that joined a print before it, stand as the payment they are.
         standing = "imported" if row["disposition"] == "duplicate" and (
-            place in copies or table_amount_sign.answered(details.get(table_amount_sign.ANSWER))) else row["disposition"]
+            place in copies or _for_its_table(details) or table_amount_sign.answered(details.get(table_amount_sign.ANSWER))) else row["disposition"]
         if (choice := table_amount_sign.choice(standing, details)) is not None:
             found[place] = choice["direction"] if choice["answered"] else None
     return {place: way for place, way in found.items() if place in places}
+
+
+def _for_its_table(details):
+    """Whether a row asks for all of its table that no balance reaches: there is no other row to ask, a copy or not."""
+    question = details.get(table_amount_sign.QUESTION)
+    return table_amount_sign.valid_question(question) and str(json.loads(question)["reason"]).startswith(table_amount_sign.UNREACHED_REASON)
 
 
 def _marked(case_id, source_id, places):
@@ -48,7 +54,8 @@ def _marked(case_id, source_id, places):
             where r.case_id=? and r.source_id=? and r.source_row in (select unnest(?::bigint[]))""",
                         [case_id, source_id, sorted({row for _, row in places})]):
         place = row["member_path"], int(row["source_row"])
-        if place in places and table_amount_sign.marked(row["disposition"], json.loads(row["details_json"])):
+        details = json.loads(row["details_json"])
+        if place in places and table_amount_sign.doubted_flag("imported" if _for_its_table(details) else row["disposition"], details):
             found[place] = row["way"]
     return found
 
@@ -59,7 +66,7 @@ def _asking(case_id, source_id, places):
             where case_id=? and source_id=? and source_row in (select unnest(?::bigint[]))""",
                                       [case_id, source_id, sorted({row for _, row in places})])
             if (place := (row["member_path"], int(row["source_row"]))) in places
-            and table_amount_sign.marked("imported", json.loads(row["details_json"]))} if places else set()
+            and table_amount_sign.doubted_flag("imported", json.loads(row["details_json"]))} if places else set()
 
 
 def _shared(case_id, source_id, places):
