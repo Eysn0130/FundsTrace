@@ -265,7 +265,8 @@ def test_the_number_of_a_payment_may_stand_on_either_of_its_prints(client, make_
 
 @pytest.mark.parametrize("written", ["不详", "-", ""])
 def test_a_placeholder_never_becomes_a_card_of_the_account(client, make_case, written):
-    cid = _case(client, make_case, [BEFORE, PAID, AFTER], [_blank(GOT, NAMES[A], _3=written), SPENT])
+    # A second apart: at one second the shared number would settle the pair, and nobody would be asked.
+    cid = _case(client, make_case, [BEFORE, PAID, AFTER], [_blank(GOT, NAMES[A], _3=written, **SECOND_LATER), SPENT])
     [group] = track_all(client, cid)["mirror_pending"]
     assert decide(client, cid, group, "same").status_code == 200
     assert db.q_raw("select * from mirror_card_aliases where case_id=?", [cid]) == []
