@@ -2233,6 +2233,7 @@ DORMANT = {
     "same_flow": "两侧原行现已是同一条记录",
     "other_group": "两条记录现已不在同一待核组",
     "event": "参考号已确认为事件，按事件计",
+    "proved": "账本余额已逐笔证明这是不同的付款，不能并为同一笔",
     "conflict": "与编号逐段不同的记录或“不是同一笔”的认定相冲突，须先撤回那项认定",
 }
 
@@ -2333,6 +2334,7 @@ class _Apart:
         self.pairs = {}
         self.cliques = []
         self.of = defaultdict(list)
+        self.runs = {}
 
     def add_pair(self, left, right, decision_id):
         self.pairs[frozenset((left, right))] = decision_id
@@ -2341,6 +2343,10 @@ class _Apart:
         for flow_id in roots:
             self.of[flow_id].append(len(self.cliques))
         self.cliques.append((decision_id, roots))
+
+    def proved(self, left, right):
+        """Whether the balances of one file prove these two rows of it two payments (``_proved_apart``)."""
+        return left != right and self.runs.get(left, left) == self.runs.get(right, right)
 
     def between(self, left, right):
         """The decision telling two flows apart, or None."""
@@ -2364,9 +2370,33 @@ def _trades(rows):
     return {row["trade"] for row in rows}
 
 
+def _proved_apart(case_id, flow_ids):
+    """``{flow: run}``: the rows of one file, own account, second, side and amount whose balances follow one another by
+    that amount, each one payment of its own: no answer about a row matched with one of them makes two of them one."""
+    runs = defaultdict(dict)
+    for row in db.q_raw("""select f.id,f.balance,f.amount,l.source_id,r.member_path,f.self_account,f.currency,f.trade_time,f.trade_time_utc,
+                f.payer_account=f.self_account paid
+            from flows f join flow_sources l on l.case_id=f.case_id and l.flow_id=f.id
+            join import_source_operations op on op.case_id=l.case_id and op.source_id=l.source_id and op.active
+            join import_records r on r.case_id=l.case_id and r.source_id=l.source_id and r.record_no=l.source_row and r.disposition='imported'
+            where f.case_id=? and f.id in (select unnest(?::bigint[])) and f.balance is not null and f.amount<>0
+              and f.self_account in (f.payer_account,f.payee_account) and coalesce(f.payer_account,'')<>coalesce(f.payee_account,'')""",
+                        [case_id, sorted(flow_ids)]):
+        balance, amount = row.pop("balance"), abs(row["amount"])
+        runs[tuple(value for name, value in row.items() if name != "id")][row["id"]] = balance, amount
+    found = {}
+    for number, run in enumerate(runs.values()):
+        said = sorted(balance for balance, _ in run.values())
+        amount = next(iter(run.values()))[1]
+        if len(said) > 1 and all(after - before == amount for before, after in zip(said, said[1:])):
+            found.update(dict.fromkeys(run, ("run", number)))
+    return found
+
+
 def _conflicts(rows, classes, left, right, apart):
     """``(reason, decision ids)`` why joining the classes of two flows would be wrong, or ``None``.
 
+    ``proved``: two of their flows are payments that the balances of one file prove two (``_proved_apart``);
     ``separate``: a verdict tells two of their flows apart (that verdict);
     ``distinct``: two of their flows state numbers that differ part by part
     (the "same" verdicts that formed the two classes).
@@ -2375,6 +2405,8 @@ def _conflicts(rows, classes, left, right, apart):
         for y in classes.members(right):
             if decision_id := apart.between(x, y):
                 return "separate", [decision_id]
+            if apart.proved(x, y):
+                return "proved", []
             if frozenset((x, y)) not in classes.linked and _flow_relation(rows[x], rows[y]) == "distinct":
                 roots = {classes.find(left), classes.find(right)}
                 return "distinct", [decision_id for decision_id, first, _ in classes.joined if classes.find(first) in roots]
@@ -2447,6 +2479,7 @@ def _resolve(case_id, groups, rows):
     in_group = {flow_id: group for group in groups for flow_id in group["members"]}
     confirmed = _confirmed(case_id, in_group)
     classes, apart = _Classes(), _Apart()
+    apart.runs = _proved_apart(case_id, in_group)
     # Two observations of one payment a related number links (F47 ruling
     # item 4) are one by rule, before any answer: no answer is asked of them.
     told, renewed = _told_two(case_id, rows, standing, cliques, {pair for group in groups for pair in group.get("rule", ())},
@@ -2485,7 +2518,7 @@ def _resolve(case_id, groups, rows):
             continue
         reason = ("other_group" if in_group.get(left) is None or in_group.get(left) is not in_group.get(right) else
                   "event" if left in confirmed or right in confirmed else
-                  "conflict" if _conflicts(rows, classes, left, right, apart) else None)
+                  {"proved": "proved"}.get(found[0], "conflict") if (found := _conflicts(rows, classes, left, right, apart)) else None)
         if reason:
             notes.setdefault(decision_id, (reason, verdict, [left, right]))
         else:
@@ -2501,7 +2534,8 @@ def _judged(rows, classes, left, right, apart):
 
     A pair a later file speaks against the user's "separate" for is open again, and counts as answered.
     ``excluded``: the user judged one of them the same payment as a record
-    whose number differs from the other's part by part, or a rule matched the
+    whose number differs from the other's part by part, or the balances of one
+    file prove the two payments they were matched with, or a rule matched the
     two with two payments of one file, so the pair can no longer be one
     payment and asks nothing.
     """
@@ -2514,7 +2548,7 @@ def _judged(rows, classes, left, right, apart):
             _files(rows, classes.members(left)).isdisjoint(_files(rows, classes.members(right)))):
         # One file states both payments, and each of these rows was matched with one of them by the count.
         return "excluded"
-    return None if found is None else {"separate": "separate", "distinct": "excluded"}[found[0]]
+    return None if found is None else {"separate": "separate", "distinct": "excluded", "proved": "excluded"}[found[0]]
 
 
 def _withdrawable(standing, left, right, judged):
@@ -3481,6 +3515,8 @@ def decide(case_id, group_key, member_ids, verdict, expected_revision, *, scope=
                 apart.pairs.pop(frozenset((left, right)), None)
             if verdict == "same" and (found := _conflicts(rows, classes, left, right, apart)):
                 reason, blocking = found
+                if reason == "proved":
+                    raise ServiceError(409, "same_side_conflict", DORMANT[reason])
                 raise ServiceError(409, "same_side_conflict",
                                    f"其中一条已与编号逐段不同的记录认定为同一笔{_named(case_id, blocking)}；请先撤回那项认定"
                                    if reason == "distinct" else
