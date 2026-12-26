@@ -16,10 +16,14 @@ const ASKS = /怎么|如何|怎样|为什么|哪[些个份一]|是不是|是否|
  * part: 不用做文件，直接告诉我 orders none.
  */
 export const ordersFile = question => parts(question).some(one => MADE.test(one) || CHANGED.test(one));
-/** The same for a new file that is to be Word, Excel, PowerPoint or PDF: by the name it is to have, or else by the kind. */
+/**
+ * The same for a new file that is to be Word, Excel, PowerPoint or PDF. 文档 说明.md and 表格 付款.csv are none, nor is
+ * 生成 Excel 的脚本 统计.py. In doubt one is ordered: what is then said, that none was made, is true all the same.
+ */
 export const ordersOffice = question => parts(question).some(one => {
-  const found = MADE.exec(one), name = found && /\.([a-z]\w{0,4})(?!\w)/i.exec(one.slice(found.index));
-  return Boolean(found) && (name ? /^(?:docx?|xlsx?|pptx?|pdf)$/i.test(name[1]) : OFFICE.test(found[0]));
+  const found = MADE.exec(one), rest = found ? one.slice(found.index) : '';
+  return NAMED.test(rest) || OFFICE.test(found?.[0] ?? '') && !/\.[a-z]\w{0,4}(?!\w)/i.test(rest);
 });
+const NAMED = /(?:word|excel|powerpoint|pptx?|pdf|docx?|xlsx?|工作簿|幻灯片?|演示文?稿)(?!\w|\s*的)/i;
 export const OFFICE = /word|excel|ppt|powerpoint|pdf|docx|xlsx|(?<!文本)文档|表格|报表|工作簿|幻灯|演示/i;
 const parts = question => String(question ?? '').normalize('NFKC').split(/(?<=[。？?！!；;\n，,])/).map(part => part.replace(/[。？?！!；;\n，,]+$/, '')).filter(one => !NOT.test(one) && !(ASKS.test(one) && !PLEASE.test(one)));

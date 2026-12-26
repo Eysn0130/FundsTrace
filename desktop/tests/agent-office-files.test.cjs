@@ -599,7 +599,8 @@ test('only what this answer made is told of, and no file of a person is ever rem
   for (const [text, work] of [['做一份付款 Excel 表，去掉重复的流水', async () => { await run(() => fs.writeFile(file('临时脚本.py'), '1')); await run(() => fs.rm(file('临时脚本.py'))); }],
     ['把付款整理成 Excel 表，删掉重复的', async () => { await run(() => fs.writeFile(file('临时脚本.py'), '1')); await run(() => fs.rm(file('临时脚本.py'))); }],
     ['做一份新的付款 Excel 表，把 旧.docx 删掉', async () => { await fs.writeFile(file('旧.docx'), docx('旧')); await run(() => fs.rm(file('旧.docx'))); }],
-    ['把 付款.csv 做成 Excel 表', () => run(() => fs.writeFile(file('付款.csv'), '1'))], ['把 说明.txt 改好，做成 Word', note], ['生成新文件 汇总.xlsx，把 旧.docx 删掉', async () => { await fs.writeFile(file('旧.docx'), docx('旧')); await run(() => fs.rm(file('旧.docx'))); }], ['根据 付款.csv 生成文件 汇总.xlsx', () => run(() => fs.writeFile(file('付款.csv'), '12'))]]) {
+    ['把 付款.csv 做成 Excel 表', () => run(() => fs.writeFile(file('付款.csv'), '1'))], ['把 说明.txt 改好，做成 Word', note], ['生成新文件 汇总.xlsx，把 旧.docx 删掉', async () => { await fs.writeFile(file('旧.docx'), docx('旧')); await run(() => fs.rm(file('旧.docx'))); }], ['根据 付款.csv 生成文件 汇总.xlsx', () => run(() => fs.writeFile(file('付款.csv'), '12'))],
+    ...['生成 付款.csv 和 汇总.xlsx', '做一份 Excel 表和一份 付款.csv', '生成 Excel 表并把流水存为 付款.csv', '做一份 Excel 表汇总 付款.csv 里的流水'].map((text, n) => [text, () => run(() => fs.writeFile(file('付款.csv'), '123' + 'x'.repeat(n)))])]) {
     await ask(text); await work(); assert.match(await turnFiles.get('s9').missing(), /还没有做出来/, text); assert.match(await answer('好的。'), /这次没有做成 Word/, text);
   }
   for (const [text, name] of [['把这个 Excel 的内容整理成 说明.txt 文件', '说明.txt'], ['创建一个 说明.txt 文档', '说明.txt'], ['写一份文档 说明.md', '说明.md'], ['做一个表格 付款.csv', '付款.csv'], ['写一个生成 Excel 的脚本 统计.py', '统计.py']]) {
