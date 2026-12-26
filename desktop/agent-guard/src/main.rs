@@ -633,7 +633,9 @@ mod imp {
     /// a name is not from here and no concern of this.
     fn still_apart(case: &Handle, name: &[u16], stamp: &Stamp) -> Outcome<Option<Vec<Vec<u16>>>> {
         let open = |folder: &Handle, name: &[u16]| -> Outcome<Handle> {
-            let place = open_at(folder, name, DELETE | READ_CONTROL | WRITE_DAC | FILE_READ_DATA | FILE_READ_ATTRIBUTES, NT_OPEN, 0).map_err(code_text)?;
+            let access = READ_CONTROL | WRITE_DAC | FILE_READ_DATA | FILE_READ_ATTRIBUTES;
+            // Without the right to remove it, when a program stands in it.
+            let place = open_at(folder, name, DELETE | access, NT_OPEN, 0).or_else(|_| open_at(folder, name, access, NT_OPEN, 0)).map_err(code_text)?;
             if facts(&place)?.attributes & (ATTRIBUTE_DIRECTORY | ATTRIBUTE_REPARSE_POINT) != ATTRIBUTE_DIRECTORY {
                 return Err("a link has the name of a new folder".into());
             }
@@ -642,10 +644,14 @@ mod imp {
         };
         let (all, mut left) = (open(case, name)?, None);
         for number in names(&all)? {
+            if !is_folder(&all, &number) {
+                left = Some(vec![name.to_vec(), number]);
+                continue;
+            }
             let own = open(&all, &number)?;
             match names(&own)?.into_iter().next() {
                 Some(thing) => left = Some(vec![name.to_vec(), number, thing]),
-                // An empty one that a program stands in goes another time.
+                // One that a program stands in goes another time.
                 None => drop(remove(&own)),
             }
         }

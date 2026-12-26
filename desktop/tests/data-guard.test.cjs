@@ -118,6 +118,13 @@ test('a case that holds what cannot be protected stays off alone, and names wher
   assert.equal(new Set(names).size, names.length, 'a new secret each time');
 });
 
+test('no failure carries a path in its message, which goes to the log', async () => {
+  let broken = false;
+  const { guard } = await made({ stamped: () => { if (broken) throw Error('at\tC:\\U\\cases-v2\\t-1\\K3J9X2QM.!7T\nagent-guard: Opening a protected file failed (0xC0000043)'); return ''; } });
+  const host = await guard.enter('/u/one'); broken = true;
+  for (const start of [() => guard.outside('/u/t-1'), () => host.leave(), () => guard.enter('/u/two'), () => guard.shared()]) await assert.rejects(start(), error => error.code === 'data_unprotected' && !/K3J9|cases-v2/.test(error.message));
+});
+
 test('one thing in a case that cannot be protected is named, for the user and not for the log', async () => {
   const { unprotected } = await guardModule, place = 'C:\\U\\agent-workbench\\cases-v2\\c-1\\workspace\\只读 文件夹';
   const error = unprotected(`at\t${place}\r\nagent-guard: Opening a protected file failed (0xC0000022)`);

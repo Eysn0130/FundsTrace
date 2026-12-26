@@ -50,7 +50,8 @@ export function dataGuard({exe, userData, dataDir, cases, scratch, empty = async
   // One at a time: two stamps never cross in one folder, and two cases never look for a slot together.
   const inTurn = () => { let turn = Promise.resolve(); return work => { const next = turn.then(work); turn = next.catch(() => {}); return next; }; };
   const stamping = inTurn(), entering = inTurn();
-  const stamp = lines => stamping(() => call(['stamp'], lines.map(line => line.join('\t') + '\n').join('')));
+  const stamp = lines => stamping(() => call(['stamp'], lines.map(line => line.join('\t') + '\n').join('')))
+    .catch(error => { throw refused(error); });
   const refused = error => error instanceof DataUnprotected ? error : unprotected(String(error?.message));
   const own = 'app=' + APP;
   // Windows lets nobody protect some things that another account left in a case. agent-guard sets them apart in their
