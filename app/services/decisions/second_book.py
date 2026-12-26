@@ -22,7 +22,7 @@ import unicodedata
 
 from ... import db, import_balance_proof, mirror_pairs, table_import
 
-VERSION = "second-book-v2"
+VERSION = "second-book-v3"
 # Posting numbers looked up in one statement, and the columns the previewed table must have decided.
 _BATCH = 2000
 _OWN = ("self_account", "self_card")
@@ -109,8 +109,11 @@ def count(case_id, region, column, found=None):
         else:
             against.append(index)
     kinds = {**dict.fromkeys(proved, "proved"), **dict.fromkeys(against, "against")}
-    read = sorted((int(region.rows[index]), partner.source, partner.record, kinds.get(index, "partial"))
-                  for index, partner in found.items())
+    # What was read and what each row was, with the version and the column: a change of the register that joins two
+    # parties, or of this function, gives another digest.
+    read = [VERSION, int(column), *sorted(
+        (int(region.rows[index]), partner.source, partner.record, partner.subject, kinds.get(index, "partial"))
+        for index, partner in found.items())]
     return Counted(len(proved), len({found[index].subject for index in proved}),
                    len({found[index].source for index in proved if found[index].source}), len(against), len(partial),
                    tuple(int(region.rows[index]) for index in proved),
@@ -127,9 +130,23 @@ def _register(case_id, spellings):
     return register
 
 
+def _serial(text):
+    """A posting number as evidence of one payment, by the pairing rule: no blank, placeholder, one repeated
+    character or short counter of digits (`mirror_pairs._evident_serial`)."""
+    return mirror_pairs._evident_serial(text if isinstance(text, str) else None)
+
+
 def partners(case_id, region):
     """{row index: `Partner`} of the rows whose payment stands once in another book, or None where the table's posting
-    number, amount and way, or time is not decided."""
+    number, amount and way, or time is not decided.
+
+    A partner is the only booked row with the row's posting number, amount and currency, the opposite way and within
+    the pairing tolerance. Three things keep a wrong row out. The way must be decided: an unsigned amount without a
+    direction column names no movement, and every such row would read as money in. The posting number must be one
+    the pairing rule takes as evidence, written on one row of the table only; and a booked row is the partner of one
+    row only. And a booked row of the table's own book is never a partner: its own account is compared with the
+    row's own number through the case's register, not by its spelling alone. Everything is read under one lock, so
+    that a withdrawal between the reads cannot prove a row on a payment that is gone."""
     from . import import_queue  # The import queue calls the check that calls this.
 
     roles = _roles(region)
@@ -138,19 +155,24 @@ def partners(case_id, region):
     if (number is None or roles.get("trade_time") is None
             or (amount is None) == (income is None or expense is None)):
         return None
+    if amount is not None and roles.get("direction") is None and not any(
+            str(text).strip().startswith("-") for text in region.cells[amount] if text):
+        return None
     combination = import_balance_proof.Combination(
         amount, *((income, expense) if amount is None else (None, None)), 0,
         roles.get("direction") if amount is not None else None)
-    own = {table_import._party_key(text) for field in _OWN if (at := roles.get(field)) is not None
-           for text in region.cells[at] if text and str(text).strip()}
-    asked = []  # (index, posting number, signed movement, currency, time)
+    own_columns = [at for field in _OWN if (at := roles.get(field)) is not None]
+    asked, seen = [], {}  # (index, posting number, signed movement, currency, time, the row's own numbers)
     for index in range(len(region.rows)):
-        serial = _text(region.cells, number, index)
+        serial = _serial(_text(region.cells, number, index))
         if serial is None:
             continue
-        movement = import_balance_proof._movement(
-            {at: texts[index] for at, texts in region.cells.items()}, combination,
-            import_queue._chain_money, import_queue._chain_flag)
+        seen[serial] = seen.get(serial, 0) + 1
+        row = {at: texts[index] for at, texts in region.cells.items()}
+        if amount is None and any(
+                (read := import_queue._chain_money(row.get(at))) is not None and read < 0 for at in (income, expense)):
+            continue  # A negative figure in an income or expense column turns the way round: the row does not read.
+        movement = import_balance_proof._movement(row, combination, import_queue._chain_money, import_queue._chain_flag)
         stamp = _stamp(roles, region.cells, index)
         if movement is None or not movement or stamp is None:
             continue  # A row that does not read is neither proved nor against.
@@ -159,40 +181,59 @@ def partners(case_id, region):
         codes = sorted(set(table_import._currency_codes(currency))) if currency else ["CNY"]
         if len(codes) != 1:
             continue
-        asked.append((index, serial, movement, codes[0], stamp))
+        own = tuple(text for at in own_columns if (text := _text(region.cells, at, index)) is not None)
+        asked.append((index, serial, movement, codes[0], stamp, own))
+    # A number written on several rows of the table is a batch's, not one payment's.
+    asked = [item for item in asked if seen[item[1]] == 1]
     if not asked:
         return {}
-    booked = {}
-    serials = sorted({item[1] for item in asked})
-    for start in range(0, len(serials), _BATCH):
-        for flow in db.q_raw("""select id, trade_no, trade_time, amount, coalesce(currency,'CNY') currency,
-                payer_account, payee_account, self_account, coalesce(self_name,'') self_name from flows
-                where case_id=? and trade_no in (select unnest(?::varchar[]))
-                  and coalesce(self_account,'')<>''""", [case_id, serials[start:start + _BATCH]]):
-            booked.setdefault(flow["trade_no"], []).append(flow)
     tolerance = mirror_pairs.TOLERANCE
-    chosen = {}
-    for index, serial, movement, currency, stamp in asked:
-        found = []
-        for flow in booked.get(serial, ()):
-            way = (1 if flow["self_account"] == flow["payee_account"] else
-                   -1 if flow["self_account"] == flow["payer_account"] else 0)
-            # The opposite way: money into this table's book left the other, and the reverse.
-            if (way == 0 or (movement > 0) == (way > 0) or flow["amount"] != abs(movement)
-                    or flow["currency"] != currency or flow["trade_time"] is None
-                    or abs(flow["trade_time"] - stamp) > tolerance
-                    or table_import._party_key(flow["self_account"]) in own):
-                continue
-            found.append(flow)
-        if len(found) == 1:
-            chosen[index] = found[0]
-    register = _register(case_id, {flow["self_account"] for flow in chosen.values()})
-    sources, flows = {}, sorted({flow["id"] for flow in chosen.values()})
-    for start in range(0, len(flows), _BATCH):
-        for item in db.q_raw("""select flow_id, min(source_id) source_id, min(source_row) record_no from flow_sources
-                where case_id=? and flow_id in (select unnest(?::bigint[])) and disposition='imported'
-                group by flow_id""", [case_id, flows[start:start + _BATCH]]):
-            sources[item["flow_id"]] = (item["source_id"], int(item["record_no"]))
-    return {index: Partner(flow["self_account"], register.get(flow["self_account"]) or table_import._party_key(flow["self_account"]),
-                           flow["self_name"], int(flow["id"]), *sources.get(flow["id"], ("", 0)))
+    amounts = sorted({abs(item[2]) for item in asked})
+    first, last = min(item[4] for item in asked) - tolerance, max(item[4] for item in asked) + tolerance
+    with db.read_lock():
+        booked = {}
+        for start in range(0, len(amounts), _BATCH):
+            for flow in db.q_raw("""select id, trade_no, trade_time, amount, coalesce(currency,'CNY') currency,
+                    payer_account, payee_account, self_account, coalesce(self_name,'') self_name from flows
+                    where case_id=? and amount in (select unnest(?::decimal(18,2)[])) and trade_time between ? and ?
+                      and coalesce(self_account,'')<>'' and coalesce(trade_no,'')<>''""",
+                                 [case_id, amounts[start:start + _BATCH], first, last]):
+                if (serial := _serial(flow["trade_no"])) is not None:
+                    booked.setdefault(serial, []).append(flow)
+        register = _register(case_id, {flow["self_account"] for flows in booked.values() for flow in flows}
+                             | {text for item in asked for text in item[5]})
+
+        def subject(text):
+            return register.get(text) or table_import._party_key(text)
+
+        chosen = {}
+        for index, serial, movement, currency, stamp, own in asked:
+            ours = {subject(text) for text in own} | {table_import._party_key(text) for text in own}
+            found = []
+            for flow in booked.get(serial, ()):
+                way = (1 if flow["self_account"] == flow["payee_account"] else
+                       -1 if flow["self_account"] == flow["payer_account"] else 0)
+                # The opposite way: money into this table's book left the other, and the reverse.
+                if (way == 0 or (movement > 0) == (way > 0) or flow["amount"] != abs(movement)
+                        or flow["currency"] != currency or flow["trade_time"] is None
+                        or abs(flow["trade_time"] - stamp) > tolerance
+                        or subject(flow["self_account"]) in ours
+                        or table_import._party_key(flow["self_account"]) in ours):
+                    continue
+                found.append(flow)
+            if len(found) == 1:
+                chosen[index] = found[0]
+        # One booked row is the same payment as one row of the table, never as two.
+        used = {}
+        for index, flow in chosen.items():
+            used.setdefault(flow["id"], []).append(index)
+        chosen = {index: flow for index, flow in chosen.items() if len(used[flow["id"]]) == 1}
+        sources, flows = {}, sorted({flow["id"] for flow in chosen.values()})
+        for start in range(0, len(flows), _BATCH):
+            for item in db.q_raw("""select flow_id, min(source_id) source_id, min(source_row) record_no from flow_sources
+                    where case_id=? and flow_id in (select unnest(?::bigint[])) and disposition in ('imported','duplicate')
+                    group by flow_id""", [case_id, flows[start:start + _BATCH]]):
+                sources[item["flow_id"]] = (item["source_id"], int(item["record_no"]))
+    return {index: Partner(flow["self_account"], subject(flow["self_account"]), flow["self_name"], int(flow["id"]),
+                           *sources.get(flow["id"], ("", 0)))
             for index, flow in chosen.items()}

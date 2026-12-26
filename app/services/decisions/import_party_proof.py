@@ -1,7 +1,7 @@
 """Whether an unread column holds the other party's account, told by payments that stand in a second book of the case.
 
 A payment whose number, amount, currency and second another book writes the other way round went to that book. Where the
-column holds that book's own account on such rows, for several different people whom the rows name as those books do, and
+column holds that book's own account on such rows, for several different people by the names the rows write, and
 nothing speaks against it, the count and the models' reading of the heading say the same from two sides. The count alone
 never decides: a guarantor's column agrees as well where every proved payee stands for itself. So the heading must say
 something, no other column may agree, no number of the column may belong to somebody the row does not name, and the
@@ -83,11 +83,6 @@ def surely_apart(one, other):
     return not (first.startswith(start) or start.startswith(first)) or not (last.endswith(end) or end.endswith(last))
 
 
-def _one_holder(name, holder):
-    """Whether the row and the second book both name somebody, and it may be the same one."""
-    return bool(_name(name).strip("*") and _name(holder).strip("*")) and not surely_apart(name, holder)
-
-
 def possible(region, column):
     """Whether the question can be put at all, from the table alone: what the count needs is read, no other party's
     account is, and the column writes several whole numbers that are not the rows' own."""
@@ -129,37 +124,40 @@ def _holders(case_id):
 
 
 class Support(NamedTuple):
-    """The proved rows that count: the row and the second book both name the party, and it is not the table's own holder."""
+    """The proved rows that count: the row names the party in full, as the second book does where it names its holder,
+    and the party is not the table's own holder."""
     payments: int
     parties: int
     books: int
     against: bool
+    needed: int
     digest: str
 
 
-def support(region, column, count, partners, holders):
-    """What the names say of the proved rows, or None where the table's own holder is not known by name."""
+def support(region, count, partners, holders):
+    """What the names of the proved rows say. Bank files seldom write the holder of the book itself, so an unknown name
+    on that side is no evidence either way; where the table's own holder is unknown, one party more is needed, because
+    one of them may be the holder's own."""
     from .import_assessed import _digest
 
     own = {str(name).strip() for name in _texts(region, "self_name") or () if _name(name).strip("*")}
     for use in ("self_account", "self_card"):
         own.update(*(holders.get(_full(text), ()) for text in _texts(region, use) or ()))
-    if not own:
-        return None
     names, proved, told, against = _texts(region, "counter_name"), set(count.rows), [], False
     for index, partner in sorted(partners.items()):
         if region.rows[index] not in proved:
             continue
-        if surely_apart(names[index], partner.holder):
+        name = str(names[index] or "").strip()
+        if any(surely_apart(name, holder) for holder in (partner.holder, *holders.get(table_import._party_key(partner.account), ()))):
             against = True
-        elif _one_holder(names[index], partner.holder) and all(surely_apart(partner.holder, name) for name in own):
-            told.append((partner.holder, partner.flow, partner.source))
+        elif _name(name) and "*" not in _name(name) and all(surely_apart(name, one) for one in own):
+            told.append((name, partner.flow, partner.source))
     groups = []
-    for holder in sorted({holder for holder, *_ in told}):
-        joined = [group for group in groups if not all(surely_apart(holder, one) for one in group)]
-        groups = [group for group in groups if group not in joined] + [[holder, *(one for group in joined for one in group)]]
+    for name in sorted({name for name, *_ in told}):
+        joined = [group for group in groups if not all(surely_apart(name, one) for one in group)]
+        groups = [group for group in groups if group not in joined] + [[name, *(one for group in joined for one in group)]]
     return Support(len({flow for _, flow, _ in told}), len(groups), len({source for *_, source in told}), against,
-                   _digest([sorted(own), sorted(map(list, told))]))
+                   LEAST_PARTIES + (not own), _digest([sorted(own), sorted(map(list, told))]))
 
 
 def names_against(region, column, holders, proved=()):
@@ -198,13 +196,13 @@ def verify(case_id, region, column, *, partners=None, holders=None):
     if not count or not count.proved:
         return refused("insufficient", FEW)
     holders = _holders(case_id) if holders is None else holders
-    told = support(region, column, count, partners, holders)
-    if count.against or told is not None and told.against or names_against(region, column, holders, count.rows):
+    told = support(region, count, partners, holders)
+    if count.against or told.against or names_against(region, column, holders, count.rows):
         return refused("refuted", AGAINST)
-    if told is None or told.payments < LEAST_ROWS or told.parties < LEAST_PARTIES:
+    if told.payments < LEAST_ROWS or told.parties < told.needed:
         return refused("insufficient", FEW)
     beside = _names(region, column)
-    facts = (fact(_AGREES, column, {"rows": told.payments, "parties": told.parties, "books": told.books}, [count.digest, told.digest]),
+    facts = (fact(_AGREES, column, {"rows": told.payments, "parties": told.parties, "books": told.books, "silent": count.partial}, [count.digest, told.digest]),
              fact("party_names_agree", column, {"numbers": len(beside)},
                   [[number, sorted(names)] for number, names in sorted(beside.items())]))
     exclusions = []

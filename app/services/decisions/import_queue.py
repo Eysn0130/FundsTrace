@@ -627,7 +627,7 @@ def _party_asks(case_id, import_id, preview, session, manifest, revision, member
         asks.append((f"{revision[:12]}:{members.index(member)}:{header}:c{column}", (member, header, f"C{column}"), columns, {
             **scope, "sample_rows": sample, "first": len(sample), "readings": readings, "decided": set(decided), "unread": {},
             "region_fields": (PARTY_FIELD,), "fields": (PARTY_FIELD,),
-            "second_book": {name: check.facts[0].numbers[name] for name in ("rows", "parties")}}, {item.column: item.heading or "" for item in columns}))
+            "second_book": {name: check.facts[0].numbers[name] for name in ("rows", "parties", "silent")}}, {item.column: item.heading or "" for item in columns}))
     return asks
 
 
@@ -1095,7 +1095,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                      "material_version": import_columns.COLUMN_VERSION},
         }
         if scope.get("second_book"):
-            staged["second_book"] = True
+            staged["agreement"]["second_book"] = True
         if decision.review is not None and not decision.gate.passed:
             staged["gate"]["investigation_binding"] = item.binding_sha256
         if narrowed:
@@ -1105,7 +1105,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             candidate = {**staged, "proof": {**proof, "binding_sha256": item.binding_sha256}}
             if (import_assessed.unit_entry(candidate) and _current(case_id, import_id, revision)
                     and not import_agreement.withdrawn(staged["header_sha256"], field, column)):
-                staged = {**candidate, "admission": "auto", "agreement": {"admitted": True, "reason": None}}
+                staged = {**candidate, "admission": "auto", "agreement": {**staged["agreement"], "admitted": True, "reason": None}}
         _stage(case_id, import_id, revision, position, staged)
         return None
 

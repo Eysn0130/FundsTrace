@@ -149,11 +149,16 @@ def regions(request):
         if _assessed(entry):
             # Frozen only after its check held on the original; the unit or path is asked for again at the write.
             basis = table_import.ADMITTED_COLUMN if basis == VERIFIED else table_import.ADMITTED_RULE_COLUMN
-        if entry["decision"].get("second_book"):
+        if told_by_second_book(entry):
             basis = table_import.ADMITTED_PARTY if _assessed(entry) else table_import.CONFIRMED_PARTY
         chosen.setdefault((entry["member_path"], entry["header_row"]), {})[entry["field"]] = (
             entry["column"], basis)
     return chosen or None
+
+
+def told_by_second_book(entry):
+    """Whether the column answers the question that rests on second books of the case (import_party_proof)."""
+    return bool(((entry.get("decision") or {}).get("agreement") or {}).get("second_book"))
 
 
 def _assessed(entry):
@@ -304,8 +309,9 @@ def _admit(case_id, import_id, session, request, choices, revision, original, re
     for entry in entries:
         # Reconstructing the committed reading is not a new user choice.
         # Never restore a deleted memory or overwrite a later confirmation.
+        # What second books of this case told says nothing about another file under the same headings.
         if (not replay_frozen and entry["basis"] == CONFIRMED and entry["field"] in table_import.MODEL_COLUMN_FIELDS
-                and entry["decision"].get("header_sha256")):
+                and not told_by_second_book(entry) and entry["decision"].get("header_sha256")):
             _remember(entry)
     for _receipt, staged in withdrawn:
         import_agreement.withdraw(staged.get("header_sha256"), staged["field"], staged["column"])
@@ -720,7 +726,7 @@ def party_regions(session, request):
 
     found = []
     for entry in frozen(request):
-        if not (_assessed(entry) and entry["decision"].get("second_book")):
+        if not (_assessed(entry) and told_by_second_book(entry)):
             continue
         try:
             region = evidence_import._load(session, entry["member_path"], entry["header_row"],

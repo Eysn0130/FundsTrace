@@ -952,7 +952,8 @@ def trial(case_id, import_id, revision, scope, field, column):
     try:
         before = read(earlier, base)
         choice = {"member_path": scope["member_path"], "header_row": scope["header_row"],
-                  "field": field, "column": column, "basis": decisions.CONFIRMED}
+                  "field": field, "column": column, "basis": decisions.CONFIRMED,
+                  "decision": {"agreement": {"second_book": bool(scope.get("second_book"))}}}
         kept = read([*earlier, choice], lambda plan: keeps(before._asdict(), plan, opened([choice]), party=names_party([choice])))
     except (ServiceError, table_import.TableImportError):
         return FACTS_CHANGED if import_queue._current(case_id, import_id, revision) else None
