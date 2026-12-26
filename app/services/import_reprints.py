@@ -454,8 +454,15 @@ def at_one_moment(plan, incoming):
     for key, group in incoming.items():
         for row in group:
             if key[2] and row.get("self_account") and (side := _own_side(row)):
-                found[plan["records"][row["_source_row"] - 1]["member_path"], key[:4], row["self_account"], side].append(row["_source_row"])
-    return [positions for positions in found.values() if len(positions) > 1]
+                found[key[:4], row["self_account"], side].append(row["_source_row"])
+    alike = [positions for positions in found.values() if len(positions) > 1]
+    # Only of those is the journal asked for the table, and in its own order: two rows of one key can be many pages apart.
+    member = {pos: plan["records"][pos - 1]["member_path"] for pos in sorted(chain.from_iterable(alike))}
+    tables = defaultdict(list)
+    for group, positions in enumerate(alike):
+        for pos in positions:
+            tables[group, member[pos]].append(pos)
+    return [positions for positions in tables.values() if len(positions) > 1]
 
 
 def unproved_beside(groups, by_position, numbers, still, taken, apart):

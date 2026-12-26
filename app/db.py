@@ -1754,7 +1754,9 @@ def con():
                 candidate.execute("create or replace view source_effective_flows as " + counted_sql())
                 # The rows of a ledger as it was kept: those a reversal of another file takes back stand in its
                 # balances, though they leave the totals.
-                candidate.execute("create or replace view source_ledger_flows as " + counted_sql(paired=True))
+                # Each names the other party its own row writes: which rows are one posting is read from them, and what
+                # is filled in, or left open, from the rows of one posting must not decide that again.
+                candidate.execute("create or replace view source_ledger_flows as " + source_effective_sql(paired=True))
                 candidate.execute("create or replace macro case_source_effective_flows(cid) as table "
                                   + scoped_flows.qualified(candidate, counted_sql("cid")))
                 candidate.execute("create or replace macro case_uncancelled_flows(cid) as table "

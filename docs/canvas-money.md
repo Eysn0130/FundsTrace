@@ -21,9 +21,9 @@
 | 连线金额、笔数 | `edgeLabel` | `edges[].amount_totals`、`cnt` | 代表记录在该连线上的各笔 |
 | “已计入另一连线” | `edgeLabel`、`countedElsewhereText` | `counted_elsewhere`、`counted_on`、`elsewhere_ids` | 只作说明，不带金额。`elsewhere_ids` 是其中的记录 |
 | 节点收入、支出 | 节点资料、节点提示 | `nodes[].in_*`、`out_*` | 等于该节点各连线与各行小计之和 |
-| 节点下的取现、费用、利息等小计 | `nodeLabel` | `terminal_subtotals` | 没有对手的记录，不造节点。类别只看银行登记的交易类型和渠道 |
+| 节点下的取现、费用、利息等小计 | `nodeLabel` | `terminal_subtotals` | 没有对手，或几处原件写的对手互相矛盾的交易，不造节点。同一笔已按另一条记录画在连线上的，不再计入小计。类别只看银行登记的交易类型和渠道 |
 | 节点下的“收付待定” | `nodeLabel` | `nodes[].open_rows` | 该账户收付方向未定的原行，写条数和分币种金额。不计入收入、支出、笔数和任何连线，也不随筛选和时间窗口变。小黄点打开所在的导入记录 |
-| 未绘制笔数和金额 | `updateGraphLedgerSummary` | `undrawn` | 两端都没有可显示账号的记录。随时间窗口变，不随连线筛选变，因为它们不在任何连线上 |
+| 未绘制笔数和金额 | `updateGraphLedgerSummary` | `undrawn` | 两端都没有可显示账号的交易，几条记录写的同一笔只算一笔。随时间窗口变，不随连线筛选变，因为它们不在任何连线上 |
 | 时间窗口的连线、节点、小计 | `displayGraph` | `/api/canvas/investigation/time` 的 `nodes`、`edges`、`undrawn` | 窗口内重新计，不沿用全图的数 |
 | 播放帧的连线、节点、小计 | `displayGraph`、`scopeGraph` | `/api/canvas/investigation/frame` 的同名字段 | 与同一时刻的 `/time`、`/api/graph/view` 逐项相等 |
 | 窗口和帧的合计 | `summary`、`frameFacts` | `summary.transactions` | 等于窗口内各连线、小计与未绘制之和 |

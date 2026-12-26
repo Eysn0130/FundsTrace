@@ -134,7 +134,11 @@ def test_an_undecided_party_is_a_dot_on_the_own_account(client, make_case):
     [own] = [node for node in graph["nodes"] if node["account"] == OWN]
     assert str(flow["id"]) in [str(item) for line in own["terminal_subtotals"] for item in line.get("trace_anchors", ())]
     note = source_ledger.direction_question_note(case, flow["id"])
-    assert "合成丙" in note and "合成丁" in note and "待判定" in note
+    assert "待判定" in note
+    # Each name stands with the file and the row that write it.
+    files = [row["filename"] for row in db.q_raw("select filename from import_sources where case_id=? order by imported_at", [case])]
+    for name, number, file in (("合成丙", C, files[0]), ("合成丁", D, files[1])):
+        assert f"{number} {name}，见《{file}》第 3 行" in note
 
 
 def test_the_party_named_by_a_copy_proves_no_pair_by_itself(client, make_case):

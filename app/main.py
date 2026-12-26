@@ -901,27 +901,36 @@ def _terminal_dots(source, params, anchor_ids):
             for row in rows}
 
 
-def _decorate_terminals(nodes, source, params, dots=None, traced=()):
+def _decorate_terminals(case_id, nodes, source, params, dots=None, traced=()):
     """Records with no counterparty at all: exact subtotals on their own node, no node of their own.
-    A line's dot opens its first anchor: an undecided traced step (``traced``) before a row with an open question."""
+    A line's dot opens its first anchor: an undecided traced step (``traced``) before a row with an open question.
+    A payment counted where another record of it is drawn adds nothing here: its line stands only to carry its dot."""
     from . import funds_projection
-    terminals = counterparty.terminal_records(source)
+    every = counterparty.terminal_records(source)
+    elsewhere = funds_projection.terminals_counted_elsewhere(case_id, source, params)
+    terminals = every if not elsewhere else f"select * from ({every}) t where id not in ({','.join(map(str, elsewhere))})"
     keys = ("_terminal_own", "_terminal_direction", "_terminal_kind")
     groups = defaultdict(list)
     for row in db.q_raw(funds_projection.source_summary_query(terminals, keys, canonical=True), params):
         groups[tuple(row[key] for key in keys)].append(row)
+    if elsewhere:
+        dotted = {(dot["account"], dot["label"]) for dot in (dots or {}).values()}
+        for row in db.q_raw(f"select distinct {','.join(keys)} from ({every}) t where id in (select unnest(?::bigint[]))", [*params, elsewhere]):
+            own, direction, kind = (row[key] for key in keys)
+            if direction == "unknown" or (own, counterparty.TERMINAL_LABELS[(kind, direction)]) in dotted:
+                groups.setdefault((own, direction, kind), [])
     lines = defaultdict(list)
     for (own, direction, kind), rows in groups.items():
         label = counterparty.TERMINAL_LABELS[(kind, direction)]
         lines[own].append({"kind": kind, "direction": direction, "label": label,
-                           **funds_projection.decode_source_summary(rows)})
+                           **(funds_projection.decode_source_summary(rows) if rows else funds_projection.empty_source_summary())})
         if anchors := sorted((anchor for anchor, dot in (dots or {}).items()
                               if (dot["account"], dot["label"]) == (own, label)),
                              key=lambda anchor: (anchor not in traced, int(anchor))):
             lines[own][-1]["trace_anchors"] = anchors
     order = list(counterparty.TERMINAL_LABELS)
     unsettled = defaultdict(list)
-    for row in db.q_raw(f"select id,_terminal_own own from ({terminals}) t where own_transfer='unknown' order by id", params):
+    for row in db.q_raw(f"select id,_terminal_own own from ({every}) t where own_transfer='unknown' order by id", params):
         unsettled[row["own"]].append(str(row["id"]))
     for own, asked in unsettled.items():
         # A move inside the account with no way stated: its line's dot opens the record and why.
@@ -1160,7 +1169,7 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
         for item in trace_pending:
             if item["anchor_id"] in dots:
                 item["subtotal"] = dots[item["anchor_id"]]
-        _decorate_terminals(nodes, source, params, dots, traced)
+        _decorate_terminals(case_id, nodes, source, params, dots, traced)
     _decorate_open_rows(case_id, nodes)
     mains = [r["account"] for r in db.q("select account from effective_main_accounts where case_id=?", [case_id])]
     focus = [{"account": r["account"], "scale": r.get("scale") or 1.6}
@@ -1223,16 +1232,9 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
         result["trace_stale"] = tracing.needs_refresh(case_id)
     source_ledger.attach_questions(result, asked)
     source_ledger.attach_reversal_suspects(case_id, result)
-    # Tracked records with nothing to draw are counted, never silently lost (B1); a window counts its own.
-    undrawn = db.q(f"""select f.currency,count(*) n,case when count(f.amount)=count(*) then sum(f.amount) end amount
-        from effective_visible_flows f
-        join tracked_flows t on t.case_id=f.case_id and t.flow_id=f.id
-        where f.case_id=? and t.canvas_id=? and not {_DRAWABLE}{windowed_sql} group by f.currency order by f.currency""",
-                   [case_id, canvas_id, *windowed_params])
-    result["undrawn"] = {"count": sum(row["n"] for row in undrawn),
-                         "amount_totals": [{"currency": row["currency"],
-                                            "amount": None if row["amount"] is None else money_string(row["amount"])}
-                                           for row in undrawn]}
+    # Tracked payments with nothing to draw are counted, never silently lost (B1); a window counts its own.
+    result["undrawn"] = funds_projection.undrawn_summary(funds_projection.undrawn_payments(
+        case_id, canvas_id, f"select f.* from effective_visible_flows f where true{windowed_sql}", windowed_params))
     return result
 
 

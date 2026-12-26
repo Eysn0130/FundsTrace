@@ -114,10 +114,13 @@ def test_current_support_outlives_the_old_registration_without_adding_a_payment(
         receipt = _commit(client, case, expanded)["result"]
         # A name only one of the two readings holds tells no payments apart (posting-identity-v14).
         assert (receipt["ok"], receipt["rows_dup"], receipt["table_summary"]["unresolved"]) == (1, 1, 0)
-        assert _facts(client, case) == [*before, ("2041-02-01 08:00:10", "10.01", ROW[5], ROW[6])]
+        # It writes the other party of the payment it states too, which the old reading left out (counterparty_copies);
+        # the name of the own side is no other party.
+        named = [(*before[0][:3], ROW[6])]
+        assert _facts(client, case) == [*named, ("2041-02-01 08:00:10", "10.01", ROW[5], ROW[6])]
     # The larger export states the payment too, and keeps it.
     _withdraw(client, cid, second)
-    assert _facts(client, cid) == [*before, ("2041-02-01 08:00:10", "10.01", ROW[5], ROW[6])]
+    assert _facts(client, cid) == [*named, ("2041-02-01 08:00:10", "10.01", ROW[5], ROW[6])]
 
 
 def test_imported_package_and_missing_original_do_not_authorize_history_links(client, make_case, monkeypatch):
@@ -315,7 +318,8 @@ def test_promoted_support_still_prevents_a_second_payment(client, database, make
         # The one posting is found again and the row beside it is new: none is left open (posting-identity-v14).
         job = _commit(client, case, preview(client, case, _book(2, expanded=True)))
         assert (job["result"]["ok"], job["result"]["rows_dup"], job["result"]["table_summary"]["unresolved"]) == (1, 1, 0)
-        assert _facts(client, case) == [(ROW[0], "10.01", ROW[5], ""),
+        # That row writes the other party as well (counterparty_copies).
+        assert _facts(client, case) == [(ROW[0], "10.01", ROW[5], ROW[6]),
                                         ("2041-02-01 08:00:10", "10.01", ROW[5], ROW[6])]
 
 
@@ -584,7 +588,12 @@ def test_all_orders_of_interchangeable_reuses_and_old_observations(
     result = _commit(client, cid, _preview(client, cid, expanded, carrier))["result"]
     # The old reading left the names out. The same cells are the same rows, in whatever order (posting-identity-v14).
     assert (result["ok"], result["rows_dup"], result["table_summary"]["unresolved"]) == (1, len(old_order), 0)
-    assert _facts(client, cid) == [(ROW[0], "10.01", ROW[5], "")] * len(old_order) + [
+    # Each payment goes by the other party its own row writes, never by that of another equal in all else.
+    names = {"A": ROW[6], "B": "合成丙", "_": ""}
+    booked = database.q_raw("""select v.payee_name from flow_sources f join effective_flows v on v.case_id=f.case_id and v.id=f.flow_id
+        where f.case_id=? and f.source_id=? order by f.source_row""", [cid, old["source_id"]])
+    assert [row["payee_name"] for row in booked] == [names[k] for k in old_order]
+    assert _facts(client, cid) == sorted((ROW[0], "10.01", ROW[5], names[k]) for k in old_order) + [
         (extra[0], "10.01", ROW[5], ROW[6])]
     # Each supports one of the earlier rows, and none a second one.
     linked = database.q_raw("""

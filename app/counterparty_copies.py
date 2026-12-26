@@ -10,7 +10,7 @@ exports name one party; the stored record keeps what it was booked with.
 It depends on neither the order of the imports nor on a file since withdrawn. A party named this way proves
 nothing: whether the posting is also a record of that party's own ledger is judged by the rules that judge every
 other pair. A print that was booked as a record of its own and judged one payment with another (``same_side_folds``) names
-the party of the record counted for both. Where the prints name different parties none is chosen: the end is blank, ``held`` keeps them and the
+the party of the record counted for both. Where the prints name different parties none is chosen: the end is blank, ``held`` keeps them, each with a row that writes it, and the
 record is asked about (``source_ledger.reversal_suspects``).
 """
 import json
@@ -212,6 +212,14 @@ def refresh(case_id, folded=False):
               from _party_prints q join (select distinct place,account from _party_found) f on f.place=q.flow_id group by q.flow_id) c on c.flow_id=n.place
         join _party_prints p on p.flow_id=n.place and p.source=c.place[1] and p.record_no=c.place[2]
         join _party_sources s on s.source=p.source""", [case_id])
+    # Each of the parties that contradict stands with the first row that writes it.
+    con.execute("""update _party_named n set held=t.held from (
+            select f.flow_id,f.side,to_json(list([w.account,w."name",s.source_id,w.place[2]::varchar] order by w.account,w."name"))::varchar held
+            from _party_found f join (select flow_id,account,"name",min(row(source,record_no)) place from _party_prints
+                    where account<>'' or "name"<>'' group by flow_id,account,"name") w on w.flow_id=f.place
+                join _party_sources s on s.source=w.place[1]
+            where f.held is not null group by f.flow_id,f.side) t
+        where t.flow_id=n.flow_id and t.side=n.side""")
     stored = f"select {_COLUMNS} from counterparty_copies where case_id=?"
     changed = bool(db.q_raw(f"""select 1 from ((select {_COLUMNS} from _party_named except {stored})
         union all ({stored} except select {_COLUMNS} from _party_named)) limit 1""", [case_id, case_id]))
@@ -441,13 +449,21 @@ def note(case_id, flow_id):
         left join import_records r on r.case_id=n.case_id and r.source_id=n.source_id and r.record_no=n.record_no
         left join import_identity_cells i on i.case_id=n.case_id and i.source_id=n.source_id and i.record_no=n.record_no and i.side='counter'
         where n.case_id=? and n.flow_id=? order by n.side""", [case_id, int(flow_id)])
-    return " ".join(_said(row) for row in rows if row["held"] or row["account"] or row["name"]) or None
+    return " ".join(_said(case_id, row) for row in rows if row["held"] or row["account"] or row["name"]) or None
 
 
-def _said(row):
+def _said(case_id, row):
     if row["held"]:
-        parties = "、".join(" ".join(filter(None, party)) for party in json.loads(row["held"]))
-        return f"同一笔的几份原件写的对方不是同一个（{parties}），定不出是哪一个。本行金额和方向照常计入，对方待判定。"
+        from .case_reversals import _name
+        parties = json.loads(row["held"])
+        places = {(place["source_id"], str(place["record_no"])): place for place in db.q_raw("""
+            select r.source_id,r.record_no,r.source_row,r.member_path,s.filename from (select unnest(?::varchar[]) source_id,unnest(?::bigint[]) record_no) w
+            join import_records r on r.case_id=? and r.source_id=w.source_id and r.record_no=w.record_no
+            join import_sources s on s.case_id=r.case_id and s.source_id=r.source_id""",
+            [[party[2] for party in parties], [int(party[3]) for party in parties], case_id])}
+        said = "、".join(" ".join(filter(None, party[:2])) + (
+            f"，见{_name(case_id, place)}第 {place['source_row']} 行" if (place := places.get((party[2], party[3]))) else "") for party in parties)
+        return f"同一笔的几处原件写的对方不是同一个（{said}），定不出是哪一个。本行金额和方向照常计入，对方待判定。"
     cell = f"第 {row['at_column']} 列" if row["at_column"] else ""
     party = " ".join(filter(None, (row["account"], row["name"])))
     others = f"这一笔的另一份原件写的对方号码是 {'、'.join(json.loads(row['others']))}，户名相同。" if row["others"] else ""

@@ -820,6 +820,38 @@ def graph_summaries(source_sql, params, *, accounts=None):
             {key: _graph_ledger(values) for key, values in groups.items()})
 
 
+def undrawn_payments(case_id, canvas_id, source_sql, params, *, records=False):
+    """The canvas's payments with no account to draw, each by the record that stands for it among those selected.
+
+    ``source_sql`` narrows the case's visible records to a window. A payment that several records state is one
+    here as in every other count. ``records``: every such record instead, with ``_fact`` and its ``_funds_rank``,
+    for a reader that chooses among them itself (canvas_playback)."""
+    from . import counterparty
+    chosen = f"""select f.* from ({source_sql}) f join tracked_flows t on t.case_id=f.case_id and t.flow_id=f.id
+        where f.case_id=? and t.canvas_id=?"""
+    params = [*params, case_id, canvas_id]
+    with db.read_lock():
+        # A canvas rarely has one: only then is its selection told apart into payments.
+        if not db.q_raw(f"select 1 from ({chosen}) f where not {counterparty.SQL_DRAWABLE} limit 1", params):
+            return []
+        return db.q_raw(cte(chosen, unique=True) + f"""select f.id,f.fact_currency currency,f.fact_amount amount,f.trade_time,f.trade_time_utc,
+            f._funds_rank,coalesce(f.fact_event_id,'record '||coalesce(f.fact_rep_id,f.id)::varchar) _fact,
+            not {counterparty.SQL_DRAWABLE} _undrawn
+            from _funds_ranked f""" + ("" if records else f" where f._funds_rank=1 and not {counterparty.SQL_DRAWABLE}"), params)
+
+
+def undrawn_summary(payments):
+    """What the canvas says of ``undrawn_payments``: their number, and their money by currency."""
+    totals = {}
+    for row in payments:
+        totals.setdefault(row["currency"], []).append(row["amount"])
+    with localcontext() as context:
+        context.prec = 50
+        return {"count": len(payments), "amount_totals": [
+            {"currency": currency, "amount": None if None in amounts else format(sum(amounts), ".2f")}
+            for currency, amounts in sorted(totals.items(), key=lambda item: (item[0] is None, item[0] or ""))]}
+
+
 def relation_summaries(source_sql, params, *, currency=None):
     """``{(payer, payee): {cnt, total, amount_totals}}`` of a one-case selection holding each record once.
 
@@ -975,6 +1007,25 @@ def observation_edges(case_id, source_sql, params):
         where coalesce(payer_account,'')<>'' and coalesce(payee_account,'')<>''
           and (rep_payer is distinct from payer_account or rep_payee is distinct from payee_account)
         order by fact_id,payer_account,payee_account,id""", params)
+
+
+def terminals_counted_elsewhere(case_id, source_sql, params):
+    """The selected records with no counterparty whose payment is stood for by a record that is not one of them.
+
+    That payment is counted where its representative is drawn, never on the subtotal line as well."""
+    from . import counterparty
+    if not db.q_raw("""select 1 from fact_fold_members where case_id=$1 and flow_id<>kept_id
+            union all select 1 from event_members where case_id=$1 and status='confirmed' limit 1""", [case_id]):
+        return []
+    columns = "case_id,id,payer_account,payee_account,payer_name,payee_name,self_account,own_transfer,summary,channel,amount,currency,balance"
+    shared = "select * from _funds_ranked where observation_count>1"
+    return [row["id"] for row in db.q_raw(cte(f"select {columns} from ({source_sql}) f", unique=True, totals=True) + f""", _funds_alone as (
+            select t.*,first_value(t._alone) over (partition by t.case_id,t.fact_event_id,
+                case when t.fact_event_id is null then coalesce(t.fact_rep_id,t.id) end
+                order by t._funds_rank rows between unbounded preceding and unbounded following) _stands_alone
+            from (select f.case_id,f.id,f.fact_event_id,f.fact_rep_id,f._funds_rank,a.id is not null _alone from ({shared}) f
+                left join ({counterparty.terminal_records(shared)}) a on a.id=f.id) t)
+        select id from _funds_alone where _alone and not _stands_alone order by id""", params)]
 
 
 def from_rows(case_id, rows):

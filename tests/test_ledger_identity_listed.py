@@ -10,6 +10,7 @@ from itertools import permutations
 
 import pytest
 
+from app import counterparty_copies, source_ledger
 from app.same_side_pairs import undecided_count
 from test_cross_source_support import register
 from test_ledger_fold_evidence import _check
@@ -37,11 +38,11 @@ def _table(name, books, *, turned=False):
     return name, ("\n".join(",".join(row) for row in [HEAD, *lines]) + "\n").encode()
 
 
-def _once(client, cid, books, rows, *, turned=False):
+def _once(client, cid, books, rows, *, turned=False, alone=0):
     """The table counts ``rows`` and no more, on one node."""
     register(client, cid, _table("listed.csv", books, turned=turned))
     observed = sum(len(book) for _, book in books)
-    canvas = _check(client, cid, len(rows), observed, _total(rows))
+    canvas = _check(client, cid, len(rows), observed, _total(rows), alone=alone)
     assert len({own for own, _ in books} & set(canvas["nodes"])) == 1
     assert "same" in _verdicts(cid).values() and not undecided_count(cid)
 
@@ -302,7 +303,12 @@ def test_two_accounts_one_batch_pays_alike_differ_in_a_column_nothing_reads(clie
 def test_a_listing_that_names_the_counterparty_otherwise_adds_no_row(client, make_case, change, numbers):
     rows = _busy(60)
     books = [(own, _change(_rows(rows), range(0, 60, 7), **(change if turn else {}))) for turn, own in enumerate(NUMBERS[:numbers])]
-    _once(client, make_case(), books, rows)
+    # Two rows of one payment that name another number of another holder, or of none: neither is drawn, and the payment
+    # stands on its own account with a dot (docs/import-lifecycle.md, app/counterparty_copies.py). A name alone may differ.
+    apart = len(range(0, 60, 7)) if "对方账号" in change else 0
+    _once(client, case := make_case(), books, rows, alone=apart)
+    held = counterparty_copies.held_flows(int(case))
+    assert len(held) == apart * numbers and source_ledger.reversal_suspects(int(case), held) == held
 
 
 @pytest.mark.parametrize("change", [{"交易流水号": ""}, {"余额": ""}, {"本方户名": ""}], ids=["no number", "no balance", "no holder"])

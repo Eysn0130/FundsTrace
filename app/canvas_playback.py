@@ -203,10 +203,8 @@ class _Playback:
                 _terminal_own,_terminal_direction,_terminal_kind
             from _funds_ranked left join (select id,_terminal_own,_terminal_direction,_terminal_kind
                 from ({counterparty.terminal_records("select * from _funds_ranked")}) t) using(id) order by id""", [*bounds, *params, *bounds, sorted(possible)])
-        self.undrawn = db.q_raw(f"""select f.id,f.currency,f.amount,f.trade_time,f.trade_time_utc from effective_visible_flows f
-            join tracked_flows t on t.case_id=f.case_id and t.flow_id=f.id
-            where f.case_id=? and t.canvas_id=? and not {counterparty.SQL_DRAWABLE}{condition}""",
-            [body.case_id, body.canvas_id, *bounds])
+        self.undrawn = funds_projection.undrawn_payments(
+            body.case_id, body.canvas_id, f"select f.* from effective_visible_flows f where true{condition}", bounds, records=True)
         inside = {row["id"] for row in self.records if row["_in_window"]}
         observed = [row for row in rows if row["id"] in inside]
         # The clocks a point is compared with; it is refused where they are several.
@@ -328,16 +326,14 @@ class _Playback:
         return [_text({**json.loads(edges[0]), "source_observation_notice": note})] if note else edges
 
     def undrawn_at(self, point):
-        """The tracked records with no account to draw, reached by a point or all of the window's."""
-        rows = [row for row in self.undrawn if point is None or row["_reached"] is not None and row["_reached"] <= point]
-        totals = defaultdict(list)
-        for row in rows:
-            totals[row["currency"]].append(row["amount"])
-        with localcontext() as context:
-            context.prec = 50
-            return {"count": len(rows), "amount_totals": [
-                {"currency": currency, "amount": None if None in amounts else format(sum(amounts), ".2f")}
-                for currency, amounts in sorted(totals.items(), key=lambda item: (item[0] is None, item[0] or ""))]}
+        """The tracked payments with no account to draw, reached by a point or all of the window's."""
+        standing = {}
+        for row in self.undrawn:
+            if point is None or row["_reached"] is not None and row["_reached"] <= point:
+                kept = standing.setdefault(row["_fact"], row)
+                if row["_funds_rank"] < kept["_funds_rank"]:
+                    standing[row["_fact"]] = row
+        return funds_projection.undrawn_summary([row for row in standing.values() if row["_undrawn"]])
 
     def _time_of_day_unknown(self, body, counted):
         """Payments a frame may hold only through records of unknown time: canvas_investigation._time_of_day_unknown."""
@@ -463,14 +459,17 @@ class _View:
                     incoming.add(shown, len(members), pending)
                 if shown["payer_account"] == account:
                     outgoing.add(shown, len(members), pending)
-                # The subtotals of records with no counterparty are a selection of their own.
+                # The subtotals of records with no counterparty are a selection of their own, less the payments counted
+                # where another record of them is drawn (funds_projection.terminals_counted_elsewhere).
                 single = [row for row in members if row["_terminal_kind"] is not None]
-                if single and single[0]["_terminal_own"] == account:
+                if single and shown["_terminal_kind"] is not None and shown["_terminal_own"] == account:
                     lines[line(single[0])].add(single[0], len(single), self._pending(single[0], alone))
                 for row in single:
                     # A move inside the account with no way stated always carries the dot that opens it.
                     if row["_terminal_own"] == account and (row["_terminal_direction"] == "unknown" or str(row["id"]) in playback.anchors):
                         marks[line(row)].append(str(row["id"]))
+                        if shown["_terminal_kind"] is None:
+                            lines[line(row)]  # counts nothing there, and stands to carry the dot
         if not present:
             return None
         node = {**playback.labels[account], **funds_projection.directional_fields(incoming.funds, outgoing.funds)}
