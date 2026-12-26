@@ -246,6 +246,10 @@ def test_only_two_models_that_name_the_other_party_in_both_orders_offer_the_colu
     assert questions and import_queue.settle(client.app, 10)
     decisions = staged(client, case, view).raise_for_status().json()["decisions"]
     assert [(d["field"], d["column"]) for d in decisions if d["status"] == "suggested"] == [("counter_account", 4)] * offered
+    # The receipt proves both requests of an offer. A sure other meaning is not sent to a review.
+    for decision in decisions:
+        receipt = decision["agreement"]["first_readings"]
+        assert receipt["first_formed"] == 1 and len({item["request_sha256"] for item in receipt["requests"]}) == 2
     # Each model was asked for this heading in both orders, and shown nothing else of the table.
     texts = [text for text in map(str, models[0]) if "资金去向号码" in text and "PARTY" in text]
     assert len(texts) == 4 and not any(OWN in text or "合成" in text for text in texts)

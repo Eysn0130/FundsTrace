@@ -620,8 +620,8 @@ def _party_asks(case_id, import_id, preview, session, manifest, revision, member
         if len(told) != 1:
             continue
         [(column, check)] = told
-        if heading_meaning.packet(heading_meaning.PARTY_ACCOUNT, region.headings[column]) is None:
-            continue
+        if not heading_meaning.asks(heading_meaning.PARTY_ACCOUNT, region.headings[column], "several"):
+            continue  # The column stays open for the user.
         entry, decided = regions[member, header], reserved.get((member, header), {})
         with imports._source(session, snapshot=True) as snapshot:
             cells = import_ready_evidence._cells(snapshot, session, entry, set(range(header, min(ends[member, header], header + _SCAN_ROWS) + 1)),
@@ -847,32 +847,42 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                 and _live(case_id, import_id, revision, scope["source_sha256"])
                 and not service._cancelled_now(item))
 
+    readings_receipt = {}
+
     def named(provider):
-        """The first answers of a second-book question. The two models are asked what the heading names, not which
-        use the column has (heading_meaning); their readings become this question's answers."""
-        readings = heading_meaning.ask(provider, heading_meaning.PARTY_ACCOUNT, headings[target_column], active)
-        if readings is None:
-            return "stale"
-        yes = heading_meaning.PARTY_ACCOUNT.yes
-        found = heading_meaning.outcome(heading_meaning.PARTY_ACCOUNT, readings)
-        first = heading_meaning.Formed(
-            (tag, Choice(PARTY_FIELD if reading.meaning == yes else import_columns.ABSTAIN,
-                         0. if reading.meaning is None else reading.confidence)) for tag, reading in readings.items())
-        if found.state == "agreed" and found.meaning == yes:
+        """(the first answers of a second-book question, whether they settle it without a review). The two models
+        are asked what the heading names, not which use the column has (heading_meaning); the program forms this
+        question's answers from their readings."""
+        kind = heading_meaning.PARTY_ACCOUNT
+        # `possible` counted three different whole numbers in the column.
+        found = heading_meaning.ask(provider, kind, [(headings[target_column], "several")], active)
+        if found is None:
+            return "stale", True
+        [readings] = found
+        readings_receipt.update(readings.receipt())
+        # Without a unit nothing is written: the answer is an offer at the routing gate, as a held-out run counts it.
+        measured = calibration.lookup(DOMAIN, import_assessed.CLAIM, import_party_proof.PATH, *unit[1:])
+        lines = ({"threshold": heading_meaning.GATE, "veto": heading_meaning.GATE} if measured is None
+                 else heading_meaning.product(measured.first_threshold))
+        outcome = heading_meaning.outcome(kind, readings, **lines)
+        first = heading_meaning.Formed({
+            tag: Choice(PARTY_FIELD if reading.meaning == kind.yes else import_columns.ABSTAIN,
+                        0. if reading.meaning is None else reading.confidence) for tag, reading in readings.items()})
+        if outcome.state == "agreed" and outcome.meaning == kind.yes:
             gate = gates.Gate(True, PARTY_FIELD, None)
-        elif found.state == "agreed" or found.vetoed:
-            # No review: what a first model surely names something else is never written.
+        elif outcome.state == "agreed" or outcome.vetoed:
+            # What a first model surely names something else is never written, whatever a review says.
             gate = gates.Gate(False, None, "first_abstained")
         else:
-            gate = gates.first_agreement(first, threshold=import_columns.THRESHOLD, abstain=(import_columns.ABSTAIN,))
-        return import_columns.Decision(gate, first, asked.counts, asked.sha256,
-                                       {"field": PARTY_FIELD, "column": asked.column} if gate.passed else None)
+            gate = gates.first_agreement(first, threshold=lines["threshold"], abstain=(import_columns.ABSTAIN,))
+        return (import_columns.Decision(gate, first, asked.counts, asked.sha256,
+                                        {"field": PARTY_FIELD, "column": asked.column} if gate.passed else None),
+                outcome.state == "agreed" or outcome.vetoed)
 
     def answered(provider, evidence):
-        decision = named(provider) if scope.get("second_book") else import_columns.answer(provider, asked, active=active)
-        if isinstance(decision, str) or decision.gate.reason == "first_abstained" and scope.get("second_book") and any(
-                answer.confidence is not None and answer.confidence >= import_columns.THRESHOLD
-                for answer in decision.first.values()):
+        decision, settled = (named(provider) if scope.get("second_book")
+                             else (import_columns.answer(provider, asked, active=active), False))
+        if settled or isinstance(decision, str):
             return decision
         if evidence.binding["review"] == "none":
             if gates.reviewable(decision.first, decision.gate, threshold=import_columns.THRESHOLD,
@@ -1125,7 +1135,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                      "material_version": import_columns.COLUMN_VERSION},
         }
         if scope.get("second_book"):
-            staged["agreement"]["second_book"] = True
+            staged["agreement"].update(second_book=True, first_readings=dict(readings_receipt))
         if decision.review is not None and not decision.gate.passed:
             staged["gate"]["investigation_binding"] = item.binding_sha256
         if narrowed:
