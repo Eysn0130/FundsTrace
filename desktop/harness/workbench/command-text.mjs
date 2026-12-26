@@ -441,7 +441,16 @@ export function unconfirmed(messages, said) {
     }
   }
   for (const [t] of answer.matchAll(WORDED)) if (t.length > 2 && !amount(capital(t))) missing.add(t);
-  for (const [name, labelled] of namesIn(answer)) if (!named(name, labelled, read, like)) missing.add(new RegExp(ORG + '$').test(name) ? company(name, labelled) : name);
+  // 林合成交 of a file that has 林合成, or 林合成 交易日期: the first character of what comes next was taken into the name.
+  // 林合成交来 600 元 goes on after it, and is a sentence.
+  const overrun = name => {
+    const real = name.slice(0, -1);
+    if (!new RegExp(`^${SURNAME}[\\u4e00-\\u9fff]{1,2}[^收签]$`).test(name) || new RegExp(ORG + '$').test(name) || results.some(r => r.text.includes(name)) || !read(real)) return false;
+    if (![...answer.matchAll(new RegExp(name, 'g'))].every(m => /^["”」']?[^\S\n]*(?:$|[\n|,，。.;；、)\]!?])/.test(answer.slice(m.index + name.length)))) return false;
+    // 李 建国 is one name in a form with wide letters.
+    return AFTER.test(name.at(-1)) || results.some(r => new RegExp(`${real}[^\\S\\n]+${name.at(-1)}[\\u4e00-\\u9fff]`).test(r.text));
+  };
+  for (const [name, labelled] of namesIn(answer)) if (overrun(name) || !named(name, labelled, read, like)) missing.add(new RegExp(ORG + '$').test(name) ? company(name, labelled) : name);
   return {missing:[...missing], damaged:damaged.length > 0};
 }
 // A day that is written without its year or month: 2026年3月1日至31日, or 3月5日 under a heading with the year.
