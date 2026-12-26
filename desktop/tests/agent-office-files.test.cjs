@@ -619,3 +619,74 @@ test('only what this answer made is told of, and no file of a person is ever rem
   }
   await ask('把甲方改成李四，存为 Word'); await run(() => fs.writeFile(file('无金额.docx'), docx('甲方：李四'))); assert.equal(await answer('已改好，数据核对无误。'), '');
 });
+
+// The payments of the second Windows test: 林合成 paid 184,000.00 in five payments and received 200,000.00 in one.
+const PAID = [['周测试', '100000.00'], ['周测试', '28000.00'], ['丙测试商行', '30000.00'], ['丙测试商行', '20000.00'], ['戊样例', '6000.00']];
+const LIN = '林合成（2 个账户）';
+function books(calls = [], { side = 'payer', kinds = ['CNY'] } = {}) {
+  const row = (payer, payee, money, at, kind = 'CNY') => [`2025-03-0${at} 10:00:00`, payer, '0001', payee, '0002', kind, money, '货款', 'T' + at, 'a.xlsx 第 2 行', ''];
+  const page = (title, sums, rows) => ({ title, head: ['付款方', '收款方', '币种', '笔数', '合计'], sums, notes: [], count: rows.length, rows, more: false });
+  const paid = { conditions: { payer: '林合成' } }, got = { conditions: { payee: '林合成' } };
+  const answers = {
+    payer: () => page('付款方：林合成', kinds.flatMap(kind => [[LIN, '周测试', kind, '2', '128000.00'], [LIN, '丙测试商行', kind, '2', '50000.00'], [LIN, '戊样例', kind, '1', '6000.00']]),
+      kinds.flatMap(kind => PAID.map(([payee, money], at) => row(LIN, payee, money, at + 1, kind)))),
+    payee: () => page('收款方：林合成', [['钱样例', LIN, 'CNY', '1', '200000.00']], [row('钱样例', LIN, '200000.00', 6)]) };
+  return async args => {
+    calls.push(args);
+    if (args.against) return { against: args.against.filter(one => Number(one) === (side === 'payer' ? 200000 : 184000)) };
+    const way = args.conditions.payer ? 'payer' : args.conditions.payee ? 'payee' : null;
+    if (args.each) return answers[way]();
+    if (side === null) return { refused: '方向不明。', split: [{ name: '林合成付出', ...paid }, { name: '林合成收进', ...got }] };
+    return way === side ? answers[way]() : { refused: '方向反了。', right: (side === 'payer' ? paid : got).conditions };
+  };
+}
+const SUMMED = '把林合成的付款按收款方汇总，做成 Excel 表，保存为 付款汇总.xlsx，最后一行是合计。';
+const SINGLE = '用 office 技能新建 付款明细.xlsx，列出林合成的每笔付款：时间、收款方、金额，最后一行合计，保存到本案文件夹。';
+
+test('a file holds the direction, the columns and the total of the request, whatever the model fills in', async t => {
+  const { createOfficeFile, root, read, deps } = await setup(t);
+  const make = async (last, sections, options, file = 'x.xlsx') => {
+    const made = await createOfficeFile({ file, sections }, deps(last, { last, carry: books([], options), sources: { given: last, books: '读过 200,000.00 和 184,000.00', asked: [{ payee: '林合成' }] } }));
+    return { made, sheets: read.readXlsx(await fs.readFile(path.join(root, file))).map(sheet => { const rows = []; for (const [ref, cell] of sheet.cells) { const [, column, at] = /^([A-Z]+)(\d+)$/.exec(ref); (rows[at - 1] ??= [])[column.charCodeAt(0) - 65] = cell.value; } return { name: sheet.name, rows }; }) };
+  };
+  const wrong = { payee: '林合成' }, right = { payer: '林合成' };
+  for (const flows of [wrong, right]) {
+    const { sheets: [summed] } = await make(SUMMED, [{ heading: '汇总', case_flows: flows }]);
+    assert.equal(summed.rows.length, 5); assert.deepEqual(summed.rows.at(-1).slice(-2), ['5', '184000.00']);
+    assert.ok(!JSON.stringify(summed.rows).includes('200000'));
+    // Headings alone, a total of nothing, the payments on another sheet: all of it comes to stand on the one sheet.
+    for (const sections of [[{ heading: '付款', case_flows: flows }], [{ heading: '付款', table: { columns: ['时间', '收款方', '金额'], rows: [] } }, { heading: '明细', case_flows: flows }],
+      [{ heading: '付款', table: { columns: ['时间', '收款方', '金额'], rows: [['合计', '', '=SUM(C2:C2)']] } }], [{ heading: '付款', case_flows: { ...flows, show: 'sums' } }, { heading: '再来', case_flows: flows }]]) {
+      const { made, sheets } = await make(SINGLE, sections), [{ rows }] = sheets, tables = sheets.filter(one => JSON.stringify(one.rows).includes('周测试'));
+      assert.equal(tables.length, 1, JSON.stringify(sheets));
+      assert.deepEqual(rows[0], ['时间', '收款方', '金额']); assert.equal(rows.length, 7);
+      assert.deepEqual(rows.slice(1, 6).map(row => row.slice(1)), PAID); assert.deepEqual([rows[6][0], rows[6][2]], ['合计', '184000.00']);
+      // What is told of the file is what was read back from it.
+      assert.deepEqual(made.holds.tables.map(one => [one.columns, one.rows.length, one.total]), [[['时间', '收款方', '金额'], 6, true]]);
+      assert.match(JSON.stringify(made.holds.tables[0].rows.at(-1)), /184,?000\.00/);
+    }
+  }
+  const { sheets: [got] } = await make('把林合成的收款按付款方汇总成 Excel 表', [{ case_flows: right }], { side: 'payee' });
+  assert.deepEqual([got.rows.length, got.rows.at(-1).at(-1)], [3, '200000.00']);
+  // No direction in the request: both, each under its name.
+  const { sheets: both } = await make('把林合成的流水按对方汇总做成 Excel', [{ heading: '流水', case_flows: wrong }], { side: null });
+  assert.deepEqual(both.slice(0, 2).map(one => [one.name, one.rows.at(-1).at(-1)]), [['林合成付出', '184000.00'], ['林合成收进', '200000.00']]);
+  // Two currencies are never added up together.
+  const { sheets: two } = await make(SUMMED, [{ case_flows: right }], { kinds: ['CNY', 'USD'] });
+  assert.deepEqual(two.slice(0, 2).map(one => one.rows.at(-1).at(-1)), ['184000.00', '184000.00']); assert.ok(two[0].name.includes('CNY') && two[1].name.includes('USD'));
+  // Text of the other direction does not get into a report on payments.
+  const report = '把林合成的付款情况写成一份 Word 报告，保存为 付款报告.docx';
+  await assert.rejects(make(report, [{ heading: '付款', text: '另收到 200,000.00 元。', case_flows: right }], {}, '付款报告.docx'), /200,000\.00”是相反方向/);
+  // The amounts asked for pass this check, and the stand-in for the converter is reached.
+  await assert.rejects(make(report, [{ heading: '付款', text: '共付出 184,000.00 元。', case_flows: wrong }], {}, '付款报告.docx'), /^Error: stub$/);
+});
+
+test('columns, kind, name and number of files are read from the request', async () => {
+  const { columnsAsked, kindAsked, nameAsked, severalAsked, plainName } = await load('office-asked'), names = text => columnsAsked(text)?.map(([name]) => name) ?? null;
+  assert.deepEqual(names(SINGLE), ['时间', '收款方', '金额']); assert.equal(names(SUMMED), null);
+  assert.equal(names('列出时间、收款方、金额、备注'), null); assert.equal(names('不要时间、摘要'), null);
+  assert.deepEqual([SUMMED, SINGLE, '林合成的付款做成表'].map(kindAsked), ['sums', 'rows', null]);
+  assert.deepEqual([SUMMED, SINGLE, '把 a.xlsx 里的付款做成表'].map(nameAsked), ['付款汇总.xlsx', '付款明细.xlsx', null]);
+  assert.deepEqual([SUMMED, SINGLE, '做一份 Word 和一份 Excel', '每个人一份 Excel'].map(severalAsked), [false, false, true, true]);
+  assert.deepEqual(['付款明细 2.xlsx', '付款明细（2）.xlsx', '付款明细.xlsx'].map(plainName), Array(3).fill('付款明细.xlsx'));
+});

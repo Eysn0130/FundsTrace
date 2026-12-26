@@ -17,6 +17,8 @@ const attemptHeader = 'x-ft-canvas-attempt';
 const names = ['case_db_summary', 'case_db_drill', 'case_library_search', 'case_db_query', 'case_db_schema'];
 const local = selection => selection?.provider === localProvider && selection.model === 'qwen35-9b';
 const late = Symbol('late');
+// More than the file is asked for.
+const ASKED = /[?？]|多少|几[笔次个]|告诉我|是谁|谁最|解释|分析|说说|讲讲|建议|为什么|怎么/;
 const unavailable = () => Error('本次查证已失效，请核对案件、画布和本机模型后重新提问。');
 const notReady = '后台正在核对流水，或者画布还没有读出，这一问还没有查账。请稍后再问一次。';
 const guidance = '问题提到合同、协议、笔录，用 case_library_search 查原文。'
@@ -524,9 +526,12 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
           // Without a word of the model's, the files themselves are the answer, and not that nothing was found.
           const present = !said.trim() && await files?.words();
           if (present) { said = present; task.other = true; }
+          // Files filled from the books speak for themselves. Asked something beside the file, the answer has both.
+          const holds = await files?.holds?.(), alone = holds && !ASKED.test(task.question);
+          if (holds) { said = alone ? holds : [holds, said.includes('文件已存好：') ? '' : said].filter(Boolean).join('\n\n'); task.other = true; }
           const check = async () => {
             const result = await exchange(task, 'ftdb.call',
-              {name:'case_db_answer', arguments:{text:said, other:!!task.other}, question:task.question}, request.signal);
+              {name:'case_db_answer', arguments:{text:said, other:!!task.other, ...(alone ? {file:true} : {})}, question:task.question}, request.signal);
             if (!current(task) || result?.isError) throw unavailable();
             return result;
           };
