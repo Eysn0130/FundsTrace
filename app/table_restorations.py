@@ -12,7 +12,7 @@ A flag gives way to the balances only where all of this holds:
 * the row joins the rows on both sides of it the other way round, and none beside it as written;
 * the amount was paid before, a day at most: a row of the same direction, amount and party, that the second row's minus
   or own balance before it, one long number no other row of that day bears, or 120 seconds at most tie to it. The
-  seconds alone tie nothing in a ledger that ever receives twice the amount between two such payments (``_halved``);
+  seconds alone tie nothing in a ledger that ever passes twice the amount on in two equal halves;
 * the file prints nothing else that explains the balance: a row between the two that failed or was not read, or one of
   the account in another table.
 
@@ -60,6 +60,8 @@ ROUNDS = 6
 # Rows a ledger must join as written, how many of them each way, and the share of its rows, the first aside, that may
 # join nothing.
 LEAST, EITHER, BROKEN = 20, 5, Decimal("0.01")
+# How soon two equal halves of a movement follow it in a ledger that passes money on (``_halved``).
+HALVES = timedelta(hours=1)
 # The same share where the only rows in question bear a minus that the ledger's own payments go without.
 TORN = Decimal("0.2")
 # Prints of one row that are compared: a row a table repeats more often is left as it is.
@@ -283,15 +285,14 @@ class _Book:
             or not paid.get("midnight") and not back.get("midnight") and _span(back)[0] - _span(paid)[0] <= WITHIN and not self._halved(back))
 
     def _halved(self, back):
-        """Whether twice the amount ever moves the other way between two such payments ``WITHIN`` of each other, as in an
-        account that passes its receipts on in equal halves: that movement left out, the second looks like the return."""
+        """Whether the ledger ever moves twice the amount the other way and passes it on in two equal halves: one such
+        movement left out of the export looks like money that came back."""
         key = back["flag"], Decimal(back["amount"])
         if key not in self.halves:
             halves = [_span(fact)[0] for fact in self.alike.get(key, ())]
             self.halves[key] = any(
-                0 < (at := bisect_right(halves, moment)) < len(halves) and halves[at] - halves[at - 1] <= WITHIN
-                or at and halves[at - 1] == moment and at > 1 and moment - halves[at - 2] <= WITHIN
-                for fact in self.alike.get((signs._turned(key[0]), 2 * key[1]), ()) for moment in (_span(fact)[0],))
+                bisect_right(halves, start + HALVES) - bisect_left(halves, start) >= 2
+                for fact in self.alike.get((signs._turned(key[0]), 2 * key[1]), ()) for start in (_span(fact)[0],))
         return self.halves[key]
 
     def _explained(self, paid, back):
