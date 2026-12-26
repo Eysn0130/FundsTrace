@@ -167,11 +167,13 @@ test('a character of the next word taken into a name is pointed out', async () =
   const {unconfirmed} = await load();
   const missing = (said, text) => unconfirmed([user('读一下 收据.pdf'), ...used('pwsh', {command:'python read.py'}, text)], said).missing;
   const apart = '收款人：林合成\n交易时间 10:00', beside = '收款人：林合成 交易时间 10:00', dated = '收款人 林合成  日期 2026-03-19';
-  for (const text of [apart, beside]) for (const said of ['收款人：林合成交', '收款人是林合成交。', '| 收款人 | 备注 |\n|---|---|\n| 林合成交 | 无 |'])
+  for (const text of [apart, beside]) for (const said of ['收款人：林合成交', '收款人是林合成交。', '收款人：林合成交（本人）', '收款人是林合成交，由林合成交来过', '| 收款人 | 备注 |\n|---|---|\n| 林合成交 | 无 |'])
     assert.deepEqual(missing(said, text), ['林合成交'], said);
   assert.deepEqual(missing('收款人：林合成日', dated), ['林合成日']);
   for (const [said, text] of [['收款人：林合成', apart], ['收款人：林合成', beside], ['付款人：林合成交来现金', apart], ['付款人：林合成于 2026 年付清', apart], ['收款人：林合成交', '收款人：林合成交'],
-    ['收款人：李明收', '收款人 李明'], ['收款人：李建国', '收款人 李建 国'], ['收款人：李建国', '收款人 李 建 国'], ['由林合成交 600.00 元', beside + ' 600.00']]) assert.deepEqual(missing(said, text), [], said);
+    ['收款人：李明收', '收款人 李明'], ['收款人：李建国', '收款人 李建 国'], ['收款人：李建国', '收款人 李 建 国'], ['由林合成交 600.00 元', beside + ' 600.00'],
+    ['运费由李明付。', '收款人 李明'], ['付款方式：由李明交，王芳收。', '收款人 李明\n经办人 王芳'], ['收款人：李明等', '收款人 李明'], ['已付给李明等。', '收款人 李明'],
+    ['付给王永和。', '收款人 王 永 和 金额'], ['| 收款人 |\n|---|\n| 王永和 |', '收款人 王 永 和 金额'], ['收款人：孙玉领', '收款人 孙玉 领']]) assert.deepEqual(missing(said, text), [], said);
 });
 
 test('the ways an invention is put, the ways a correct answer is put', async () => {

@@ -442,12 +442,13 @@ export function unconfirmed(messages, said) {
   }
   for (const [t] of answer.matchAll(WORDED)) if (t.length > 2 && !amount(capital(t))) missing.add(t);
   // 林合成交 of a file that has 林合成, or 林合成 交易日期: the first character of what comes next was taken into the name.
-  // 林合成交来 600 元 goes on after it, and is a sentence.
+  // Only where a bare name stands, beside its label or in a cell of a table: 由李明付。 is a sentence.
   const overrun = name => {
-    const real = name.slice(0, -1);
-    if (!new RegExp(`^${SURNAME}[\\u4e00-\\u9fff]{1,2}[^收签]$`).test(name) || new RegExp(ORG + '$').test(name) || results.some(r => r.text.includes(name)) || !read(real)) return false;
-    if (![...answer.matchAll(new RegExp(name, 'g'))].every(m => /^["”」']?[^\S\n]*(?:$|[\n|,，。.;；、)\]!?])/.test(answer.slice(m.index + name.length)))) return false;
-    // 李 建国 is one name in a form with wide letters.
+    const real = name.slice(0, -1), gaps = [...name].join('[^\\S\\n]*');
+    if (!new RegExp(`^${SURNAME}[\\u4e00-\\u9fff]{1,2}[^收签等]$`).test(name) || new RegExp(ORG + '$').test(name) || !read(real)) return false;
+    // The file has it, also as 王 永 和.
+    if (results.some(r => r.text.includes(name) || new RegExp(gaps + '(?![\\u4e00-\\u9fff])').test(r.text))) return false;
+    if (!new RegExp(`(?:(?:${LABEL})(?:\\([^)]{0,20}\\))?\\s*(?:[:=]|是|为)[\\s"“「]*|\\|[^\\S\\n]*)${name}["”」]?[^\\S\\n]*(?:$|[\\n|,，。.;；、()\\]:/!?])`).test(answer)) return false;
     return AFTER.test(name.at(-1)) || results.some(r => new RegExp(`${real}[^\\S\\n]+${name.at(-1)}[\\u4e00-\\u9fff]`).test(r.text));
   };
   for (const [name, labelled] of namesIn(answer)) if (overrun(name) || !named(name, labelled, read, like)) missing.add(new RegExp(ORG + '$').test(name) ? company(name, labelled) : name);
