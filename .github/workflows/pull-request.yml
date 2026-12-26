@@ -51,7 +51,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.python == 'true' && needs.plan.outputs.full == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 100
+    timeout-minutes: 170
     strategy:
       fail-fast: false
       matrix:
@@ -141,13 +141,13 @@ jobs:
     needs: plan
     if: needs.plan.outputs.python == 'true' && needs.plan.outputs.full == 'false'
     # Changes to widely tested modules select over ten hours of tests in all:
-    # six machines were cut off after 100 minutes with up to a quarter left (2026-12-26).
+    # six of ten machines were cut off after 98 minutes (2026-12-26). A part cut off counts as not run.
     strategy:
       fail-fast: false
       matrix:
         part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     runs-on: ubuntu-latest
-    timeout-minutes: 100
+    timeout-minutes: 170
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
