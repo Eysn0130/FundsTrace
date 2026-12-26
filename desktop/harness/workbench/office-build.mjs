@@ -122,16 +122,28 @@ function slideTable({columns, rows, totalRow}, y) {
 }
 
 const LINE = 62; // Half-width letters of one line at 18 pt.
-/** What fits on one slide each: long text and long tables go on to the next with the same heading. */
+const TOP = 1250000, ROOM = 12;
+const lines = text => text.split('\n').reduce((n, line) => n + Math.max(1, Math.ceil(wide(line) / LINE)), 0);
+/** Where a table begins below so many lines of text. */
+const below = text => text ? TOP + 200000 + lines(text) * 330000 : 1300000;
+/**
+ * What fits on one slide each: long text and long tables go on to the next with the same heading. Text and table under
+ * one heading share a slide where there is room. `over`: a title that has no slide of its own.
+ */
 export function slidesOf(blocks) {
   const slides = [];
-  let heading = '';
-  const add = one => slides.push({heading, ...one});
+  let heading = '', fresh = true, waiting = false, over;
+  const add = one => { slides.push({heading, ...one, ...(over ? {over} : {})}); fresh = waiting = false; over = undefined; };
+  // The slide this heading has already begun, as long as no table closes it.
+  const begun = () => { const last = slides.at(-1); return !fresh && last && last.title === undefined && !last.table ? last : null; };
   for (const one of blocks) {
-    if (one.kind === 'title') add({title: one.text});
-    else if (one.kind === 'heading') { heading = one.text; slides.pending = one.text; }
+    if (one.kind === 'over') over = one.text;
+    else if (one.kind === 'title') { add({title: one.text}); fresh = true; }
+    else if (one.kind === 'heading') { if (waiting) add({text: ''}); heading = one.text; fresh = waiting = true; }
     else if (one.kind === 'text') {
       let page = [], used = 0;
+      const last = begun();
+      if (last && lines(last.text) + lines(one.text) <= 11) { last.text += '\n' + one.text; continue; }
       for (const line of one.text.split('\n')) {
         const chunks = [''];
         for (const char of line) { if (wide(chunks.at(-1)) >= LINE * 9) chunks.push(''); chunks[chunks.length - 1] += char; }
@@ -142,39 +154,34 @@ export function slidesOf(blocks) {
         }
       }
       add({text: page.join('\n')});
-      slides.pending = null;
     } else {
       const {table} = one, room = table.columns.map(column => Math.min(36, Math.max(6, wide(column.name))));
       if (table.columns.length > 12) throw new OfficeFileError('幻灯片里的表格最多 12 列，请减少列。');
-      // Text next to a small table shares its slide.
-      const last = slides.at(-1), joins = last && last.heading === heading && last.text && !last.table && table.rows.length <= 6 && last.text.split('\n').reduce((n, line) => n + Math.max(1, Math.ceil(wide(line) / LINE)), 0) <= 3 && !slides.pending;
       const high = row => Math.max(1, ...row.map((cell, c) => Math.ceil(wide(shown(cell, table.columns[c].type)) / Math.max(room[c], 24))));
+      const last = begun();
+      if (last && lines(last.text) + table.rows.reduce((n, row) => n + high(row), 0) <= ROOM - 1) { last.table = table; continue; }
       let page = [], used = 0;
       const pages = [page];
       for (const row of table.rows) {
         const tall = high(row);
-        if (used + tall > 12 && page.length) { pages.push(page = []); used = 0; }
+        if (used + tall > ROOM && page.length) { pages.push(page = []); used = 0; }
         page.push(row); used += tall;
       }
       // 合计 never stands on a slide of its own.
       if (table.totalRow && pages.length > 1 && pages.at(-1).length === 1 && pages.at(-2).length > 1) pages.at(-1).unshift(pages.at(-2).pop());
-      pages.forEach((rows, at) => {
-        const part = {columns: table.columns, rows, totalRow: table.totalRow && at === pages.length - 1};
-        if (joins && at === 0 && pages.length === 1) last.table = part; else add({table: part});
-      });
-      slides.pending = null;
+      pages.forEach((rows, at) => add({table: {columns: table.columns, rows, totalRow: table.totalRow && at === pages.length - 1}}));
     }
   }
-  if (slides.pending) add({text: ''});
-  return [...slides];
+  if (waiting || over) add({text: ''});
+  return slides;
 }
 
 export function buildPptx(blocks) {
   const slides = slidesOf(blocks), group = '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>';
   const spaces = `xmlns:a="${A}" xmlns:r="${REL}" xmlns:p="${P}"`, fill = tag => `<a:${tag}><a:srgbClr val="${{dk1: '1F2933', lt1: 'FFFFFF', dk2: '33475B', lt2: 'E8EDF3', hlink: '1D5FA8', folHlink: '6B4E9B'}[tag] ?? '3E6B99'}"/></a:${tag}>`;
   const slide = one => HEAD + `<p:sld ${spaces}><p:cSld><p:spTree>${group}` + (one.title !== undefined ? box(2, '标题', [LEFT, 2300000, INNER, 1700000], words(one.title, {size: 3600, bold: true, align: 'ctr'}), 'ctr')
-    : (one.heading ? box(2, '标题', [LEFT, 330000, INNER, 800000], words(one.heading, {size: 2600, bold: true}), 'ctr') : '')
-      + (one.text ? box(3, '正文', [LEFT, 1250000, INNER, one.table ? 1200000 : 5000000], words(one.text, {size: 1800})) : '') + (one.table ? slideTable(one.table, one.text ? 2550000 : 1300000) : ''))
+    : (one.over ? box(4, '总标题', [LEFT, 90000, INNER, 300000], words(one.over, {size: 1200, color: '5B6875'}), 'ctr') : '') + (one.heading ? box(2, '标题', [LEFT, 330000, INNER, 800000], words(one.heading, {size: 2600, bold: true}), 'ctr') : '')
+      + (one.text ? box(3, '正文', [LEFT, TOP, INNER, one.table ? below(one.text) - TOP - 50000 : 5000000], words(one.text, {size: 1800})) : '') + (one.table ? slideTable(one.table, below(one.text)) : ''))
     + '</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>';
   const lines = '<a:ln w="6350"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln>', solid = '<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>', effect = '<a:effectStyle><a:effectLst/></a:effectStyle>', font = tag => `<a:${tag}><a:latin typeface="${FONT}"/><a:ea typeface="${FONT}"/><a:cs typeface=""/></a:${tag}>`;
   return zip([['[Content_Types].xml', types([['ppt/presentation.xml', 'presentationml.presentation.main'], ['ppt/slideMasters/slideMaster1.xml', 'presentationml.slideMaster'], ['ppt/slideLayouts/slideLayout1.xml', 'presentationml.slideLayout'], ['ppt/theme/theme1.xml', 'theme'], ...slides.map((_, at) => [`ppt/slides/slide${at + 1}.xml`, 'presentationml.slide'])])],
