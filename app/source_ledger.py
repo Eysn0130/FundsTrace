@@ -1282,9 +1282,11 @@ def nonpositive_count(case_id):
 
 
 def excluded_count(case_id):
-    """How many financial rows of the case the effective view leaves out."""
+    """How many financial rows of the case the effective view leaves out.
+
+    Counted before that view looks up accounts and cards, which adds and drops no row, but holds them for the whole case."""
     return db.q_raw(f"""select (select count(*) from flows where case_id=?)
-        -(select count(*) from effective_flows where case_id=?)-({_NONPOSITIVE}) n""", [case_id] * 3)[0]["n"]
+        -(select count(*) from source_effective_flows where case_id=?)-({_NONPOSITIVE}) n""", [case_id] * 3)[0]["n"]
 
 
 def label(info):
