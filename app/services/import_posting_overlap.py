@@ -5038,8 +5038,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         facts = importer._row_key(row, default_currency="CNY"), row.get("self_account") or ""
         same = {entry[0] for entry in history.get(_key(row), ()) if entry[0] not in taken
                 and (importer._row_key(entry[1], default_currency="CNY"), entry[1].get("self_account") or "") == facts
-                and "distinct" != (_shared_relation(own, stored) if own is not None and (
-                    stored := (registered_numbers(entry) or (None, None))[1]) is not None else None)}
+                and "distinct" != (_shared_relation(own, stated_there) if own is not None and (
+                    stated_there := (registered_numbers(entry) or (None, None))[1]) is not None else None)}
         if same:
             linked[pos] = next(iter(in_stable_order(same)))
             details = plan["records"][pos - 1]["details"]

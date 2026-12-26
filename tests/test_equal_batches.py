@@ -183,6 +183,19 @@ def test_cells_that_python_calls_equal_are_read_as_they_are_written(client, make
     assert job["stage"] == "done" and job["result"]["ok"] == kept
 
 
+def test_rows_of_two_books_meet_a_file_whose_original_is_gone(client, database, make_case):
+    """What one registered row states does not take the place of the numbers stored for all of them."""
+    rows = [_paid(own, number, "代发") for own, number in ((True, 9002), (True, 9001), (False, 9001), (False, 9002), (True, 9003))]
+    cid = make_case("SYN original gone")
+    view = upload(client, cid, _two_texts([(*row[:-1], "") for row in rows]), "a.csv")
+    assert complete(client, cid, view, ready=True)["stage"] == "done"
+    with database._lock:
+        database.con().execute("update import_sessions set source_state='cleaned' where case_id=? and import_id=?", [cid, view["import_id"]])
+    view = upload(client, cid, _two_texts([(*row[:-1], "") for row in rows[::-1]]), "b.csv")
+    assert complete(client, cid, view, ready=True)["stage"] == "done"
+    assert database.q_raw("select count(*) n from flows where case_id=?", [cid])[0]["n"] == 5
+
+
 def _mixed(seed, rows=60):
     """One second and amount; numbers, balances, names and summaries differ, are blank or cannot be read."""
     draw, text = random.Random(seed), io.StringIO()
