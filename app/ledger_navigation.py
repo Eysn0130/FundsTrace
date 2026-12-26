@@ -1043,7 +1043,8 @@ def waiting_rows(case_id, *, batch_id=None):
                 where r.case_id=? and r.disposition in ('unresolved','review')
                   and {'o.active is distinct from false' if batch_id is None else 'o.batch_id=?'}),
             cells as (select i.source_id,i.record_no,count(distinct i.side)=2 told,
-                    list_concat(list(i.account_value),list(i.card_value),list(i.joined_value)) written
+                    list_concat(list(i.account_value),list(i.card_value),list(i.joined_value),
+                        flatten(list(coalesce(json_extract_string(i.others_json,'$[*].value'),[])))) written
                 from import_identity_cells i join waiting w on w.source_id=i.source_id and w.record_no=i.record_no
                 where i.case_id=? group by all)
             select r.source_id,r.member_path,r.reason_code,c.told,c.written,
@@ -1164,25 +1165,44 @@ def written_books(case_id, batch_id=None):
     return {balance_chain.account_key(row["self_account"]): account_keys.spelling_key(row["self_account"]) or row["self_account"]
             for row in db.q_raw(f"""select distinct self_account from flows where case_id=? and coalesce(self_account,'')<>''
                 {'' if batch_id is None else 'and batch_id=?'}""", [case_id, *([] if batch_id is None else [batch_id])])
-            if not account_keys.partial_number(row["self_account"]) and not account_keys.unusable_identifier(row["self_account"])}
+            if _whole(row["self_account"])}
+
+
+def _whole(number):
+    """Whether a cell writes one account number whole, no digit of it hidden in whatever way."""
+    return account_keys.whole_number(number) and account_keys.spelling_key(number) is not None and not account_keys.masked(number)
 
 
 def _may_name(row, numbers):
-    """Whether an end of a waiting row writes one of these numbers, or a part of a number that may be one."""
-    parts = [part for end in row.ends if (part := account_keys.partial_number(end)) is not None]
-    return bool(row.ends & numbers) or any(any(map(part[2], numbers)) for part in parts)
+    """Whether an end of a waiting row writes one of these numbers, or anything but a whole number that may be one."""
+    for end in row.ends:
+        if (part := account_keys.partial_number(end)) is not None:
+            if any(map(part[2], numbers)):
+                return True
+        elif end in numbers or not _whole(end):
+            return True
+    return False
 
 
 def _silent_tables(case_id, tables):
-    """Those of the tables nobody could read whose originals list no postings."""
+    """Those of the tables nobody could read whose originals list no postings, dated or not. One that cannot be read
+    now, for whatever reason, may list some; it is asked again the next time."""
+    from .services.cases import ServiceError
     from .services.decisions import unread_postings
-    return {table for table in sorted(tables) if not _once(
-        ("postings", case_id, table), lambda table=table: unread_postings.may_list_postings(case_id, *table))}
+
+    def may_list(table):
+        try:
+            return unread_postings.may_list_postings(case_id, *table, undated=True)
+        except (ServiceError, OSError):
+            return True
+    return {table for table in sorted(tables) if not _once(("postings", case_id, table), lambda table=table: may_list(table))}
 
 
 def read_unread_tables(case_id):
     """Read the originals of the tables nobody could read, which are then remembered: call it outside the
     connection lock before steps are decided, so that a large file is not read within it."""
+    if not db.q_raw("select 1 from trace_requests where case_id=? limit 1", [case_id]):
+        return
     _silent_tables(case_id, {row.table for row in waiting_rows(case_id) if row.table})
 
 

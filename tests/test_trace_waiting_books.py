@@ -1,14 +1,18 @@
 """Rows the import keeps waiting hold a traced step open only where they may stand in the traced account's own book."""
+from datetime import datetime
 import io
+import json
 
 import pytest
 
-from app import db
+from app import db, ledger_navigation
 from test_proven_destinations import A, C, D, E, NAMES, graph, imported, statement, trace
 from test_trace_ledger_end import _load
 from test_trace_retained_balance import _UNTIL, _carded, _start, _step
 
-CARD, UNKNOWN, MASKED, PART_OF_A = "6217000010000009", "6222000099990009", "6222********0009", "6222********0001"
+CARD, UNKNOWN, MASKED = "6217000010000009", "6222000099990009", "6222********0009"
+# What may be A, whatever hides the rest of it.
+PARTS_OF_A = ("6222********0001", "6222*0001", "6222xxxxxxxx0001", "6222…0001", "尾号0001")
 _POSTED = statement(D, ("2025-01-02 09:00:00", E, "出", "9.00"))
 
 
@@ -40,7 +44,7 @@ def _open(client, cid, anchor):
 
 @pytest.fixture(autouse=True)
 def names(monkeypatch):
-    for number, name in ((CARD, NAMES[A]), (UNKNOWN, "合成未知户"), (MASKED, "合成未知户"), (PART_OF_A, ""), ("", "")):
+    for number, name in ((CARD, NAMES[A]), (UNKNOWN, "合成未知户"), (MASKED, "合成未知户"), *((part, "") for part in PARTS_OF_A), ("", "")):
         monkeypatch.setitem(NAMES, number, name)
 
 
@@ -51,8 +55,8 @@ def test_rows_of_another_booked_account_hold_nothing_open(client, make_case, pee
     assert not _open(client, cid, anchor)
 
 
-@pytest.mark.parametrize("own,peer", [(A, E), (D, A), (D, PART_OF_A), ("", E), (UNKNOWN, E), (MASKED, E)],
-                         ids=["own book", "names the account", "may name the account", "no own number", "a number no ledger is booked under", "masked"])
+@pytest.mark.parametrize("own,peer", [(A, E), (D, A), *((D, part) for part in PARTS_OF_A), ("", E), (UNKNOWN, E), (MASKED, E)],
+                         ids=["own book", "names the account", *(f"may name it as {part}" for part in PARTS_OF_A), "no own number", "a number no ledger is booked under", "masked"])
 def test_rows_that_may_be_of_the_account_hold_it_open(client, make_case, own, peer):
     cid, anchor, batch = _step_beside(client, make_case, _waiting(own, peer, "3.00", "3.00"))
     assert _open(client, cid, anchor)
@@ -97,8 +101,9 @@ def test_rows_stop_counting_once_the_book_they_name_arrives(client, make_case, f
 @pytest.mark.parametrize("sheet,opens", [
     ([["登录时间", "登录账号", "IP地址", "端口"], ["2026-05-19 10:30:00", D, "192.0.2.1", "8080"]], False),
     ([["本次查询结果仅供参考"], ["第 1 页"]], False),
+    ([["编号", "对方", "本次数额"], ["1", C, "90.00"], ["2", C, "80.00"]], True),
     ([["办理时点", "备用一", "本次数额"], ["2026-05-19 10:30:00", C, "90.00"]], True)],
-    ids=["log-ins", "a note", "may be postings"])
+    ids=["log-ins", "a note", "amounts without a day", "may be postings"])
 def test_an_unread_table_holds_open_only_if_it_may_list_postings(client, make_case, sheet, opens):
     from openpyxl import Workbook
     book, stream, cid = Workbook(), io.BytesIO(), make_case("SYN enclosed table")
@@ -113,3 +118,44 @@ def test_an_unread_table_holds_open_only_if_it_may_list_postings(client, make_ca
     _load(client, cid, stream.getvalue(), "b.xlsx")
     assert db.q_raw("select count(*) n from import_records where case_id=? and disposition='unresolved'", [cid])[0]["n"]
     assert _open(client, cid, anchor) is opens
+
+
+@pytest.mark.parametrize("side", ["self", "counter"])
+def test_a_further_identity_column_that_names_the_account_counts(client, make_case, side):
+    """A table may give one side several columns; the first is blank or names another."""
+    cid, _, _ = _step_beside(client, make_case, _waiting(D, "", "3.00", "3.00"))
+    [own] = db.q_raw("select distinct self_account from effective_flows where case_id=? and raw_self_account=?", [cid, A])
+    asked = cid, own["self_account"], "CNY", datetime(2026, 5, 19, 9), datetime(2026, 5, 19, 11)
+    assert not ledger_navigation.unposted_may_cancel(*asked)
+    db.x("""update import_identity_cells set others_json=? where case_id=? and side=?""",
+         [json.dumps([{"column": 11, "value": A, "kind": "account"}]), cid, side])
+    assert ledger_navigation.unposted_may_cancel(*asked)
+
+
+def test_an_original_that_cannot_be_read_for_now_only_holds_the_step_open(client, make_case, monkeypatch):
+    from app.services import imports, tracing
+    from app.services.cases import ServiceError
+    from app.services.decisions import unread_postings
+    unreadable = True
+
+    def source(*args, real=imports.get_source_file):
+        if unreadable:
+            raise ServiceError(503, "source_unreadable", "")
+        return real(*args)
+    monkeypatch.setattr(unread_postings.imports, "get_source_file", source)
+    cid = make_case("SYN unreadable for now")
+    anchor = _start(client, cid)
+    trace(client, cid, anchor)
+    from openpyxl import Workbook
+    book, stream = Workbook(), io.BytesIO()
+    for line in _POSTED.decode().splitlines():
+        book.active.append(line.split(","))
+    book.create_sheet("附表").append(["本次查询结果仅供参考"])
+    book.save(stream)
+    _load(client, cid, stream.getvalue(), "b.xlsx")
+    ledger_navigation.read_unread_tables(cid)
+    assert _open(client, cid, anchor)
+    unreadable = False
+    db.x("update trace_status set stale=true where case_id=?", [cid])
+    assert tracing.refresh(cid)
+    assert not _open(client, cid, anchor)
