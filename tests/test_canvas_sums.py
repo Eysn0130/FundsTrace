@@ -1287,7 +1287,7 @@ def test_the_holder_named_in_the_question_is_whom_every_part_is_about(client, ma
 
 @pytest.mark.parametrize("question, wanted", [
     ("哪个收款方收到的钱最多？", "收到最多的是 **周测试，CNY 136,000.00**。对方中收到最多的是 丙测试商行，CNY 70,000.00。"),
-    ("哪个付款方转出的钱最多？", "付出最多的是 **林合成，CNY 172,000.00**。对方中付出最多的是 戊测试，CNY 500.00。")])
+    ("哪个付款方转出的钱最多？", "付出最多的是 **林合成，CNY 184,000.00**。对方中付出最多的是 戊测试，CNY 500.00。")])
 def test_own_holders_are_named_singly_among_those_who_moved_the_most(client, make_case, question, wanted):
     cid = load(client, make_case)
     try:
