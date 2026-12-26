@@ -362,12 +362,14 @@ def settle(case, facts, run, sides, stands):
             facts.documents.append(block)
     notes = [f"资料《{'》《'.join(map(plain, dict.fromkeys(docs)))}》里{why}，没有和流水比对，请看原文。" for docs, why in (
         (unclear, "有金额看不出是谁付给谁，或答话没有认定"), (unread, "有金额的写法没有读出")) if docs]
+    lost = library._gone(doc for doc, _ in known.all)
+    if lost and (lines or notes) and (told := library._unread(lost)) not in "\n".join(facts.documents):
+        notes.append(told)  # What is compared is then not all the papers say.
     if not lines:
         names = "、".join(asked[:3])
         if notes:
             facts.against = "".join(notes)
         elif asked and not facts.agreed:
-            lost = library._gone(doc for doc, _ in known.all)
             facts.against = f"{'读得到的' * bool(lost)}资料里没有找到写明 {names} 这笔钱金额的原文，没有和流水比对。" + (
                 "有资料的原件已损坏或缺失，不能说明本案没有。" if lost else "")
         return

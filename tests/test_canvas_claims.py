@@ -75,6 +75,16 @@ def test_two_papers_that_differ_are_both_given(ask, filed):  # noqa: F811
     assert said.count("**数字不同**") == 1 and said.count("数字相同") == 1
 
 
+@pytest.mark.parametrize("readable, wanted", [
+    (RECORD, "资料1.docx》写的是 CNY 600.00"), (["情况说明\n合成戊咨询给合成甲的钱有 600.00 元。"], "没有和流水比对"), (COSTS, "没有找到写明 合成戊咨询")])
+def test_a_comparison_says_which_paper_could_not_be_read(ask, filed, monkeypatch, readable, wanted):  # noqa: F811
+    filed(readable, ["情况说明\n合成戊咨询付给合成甲 8,000.00 元。"])
+    monkeypatch.setattr(papers.materials, "lost", lambda folder, documents: {"2"})
+    said = looked(ask, "合成戊咨询说付给合成甲多少钱？流水里实际是多少？", {"payer": "合成戊咨询"})[1]
+    assert wanted in said and "已损坏或缺失" in said and "资料2.docx》写的是" not in said
+    assert said.count("资料《资料2.docx》的原件已损坏或缺失") <= 1
+
+
 def test_the_sides_of_a_contract_are_read_by_their_names(ask, filed):  # noqa: F811
     filed(["借款合同\n出借人（甲方）：合成甲　　借款人（乙方）：合成丁\n第一条 甲方向乙方出借人民币 9,000.00 元。\n逾期的，每日支付违约金 20.00 元。"])
     said = looked(ask, "借款合同写的借款是多少，合成甲实际付给合成丁多少钱？")[1]
