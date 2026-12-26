@@ -874,30 +874,44 @@ def test_an_answer_of_the_background_never_waits_for_an_import_with_the_lock_in_
 
 
 @pytest.mark.parametrize("then", ["import", "restart"])
-def test_an_answer_beside_an_import_still_draws_the_first_step_of_a_case(client, database, make_case, then):
-    """The answer ties an unknown card to a main account and so makes the first step possible. It is drawn after the import
-    beside it, also where that import writes this case, or where the program ended meanwhile."""
+def test_answers_beside_an_import_still_draw_the_first_steps_of_a_case(client, database, make_case, then):
+    """Each answer ties an unknown card to a main account and so makes a step possible, the first of the case. Both are
+    drawn after the import beside them, also where between the two that import writes this case, or the program ended."""
     import threading
+    from app import analysis_snapshot, mirror_pairs
     from test_folder_evidence import accepted
-    from test_mirror_cards import A as PAYER, B as PAYEE, D as THIRD, GOT, SHOP, TO_UNKNOWN, _answer, _book, _case
-    cid = _case(client, make_case, _book(PAYER, "", ("09:00:00", "进", SHOP, "300.00"), TO_UNKNOWN), _book(PAYEE, "", GOT))
-    for account in (PAYER, PAYEE):
+    from test_mirror_cards import A as PAYER, B as PAYEE, D as THIRD, E as PAYER_2, SHOP, _book
+    PAYEE_2 = "7000000000000505"
+    cid = make_case("SYN answers beside an import")
+    accepted(client, cid, [member for payer, payee, card, amount in (
+        (PAYER, PAYEE, "6222000077770005", "300.00"), (PAYER_2, PAYEE_2, "6222000077770112", "500.00")) for member in (
+        _book(payer, "", ("09:00:00", "进", SHOP, amount), ("10:00:00", "出", card, amount)),
+        _book(payee, "", ("10:00:02", "进", payer, amount)))], scope_bank=None)
+    for account in (PAYER, PAYEE, PAYER_2, PAYEE_2):
         client.post("/api/main-accounts", json={"case_id": cid, "account": account}).raise_for_status()
     assert not tracing._traced(cid) and not tracing.needs_refresh(cid)
+
+    def answer(amount):
+        [key] = {row["group_key"] for row in database.q_raw("""select m.group_key from mirror_group_members m
+            join flows f on f.case_id=m.case_id and f.id=m.flow_id where m.case_id=? and f.amount=?""", [cid, amount])}
+        members = [row["flow_id"] for row in database.q_raw(
+            "select flow_id from mirror_group_members where case_id=? and group_key=?", [cid, key])]
+        mirror_pairs.decide(cid, key, members, "same", analysis_snapshot.revision(cid))
     written = threading.Event()
-    writer = threading.Thread(target=written.wait, args=(60,), name="import-0123abcd", daemon=True)
+    writer = threading.Thread(target=written.wait, args=(90,), name="import-0123abcd", daemon=True)
     writer.start()
     try:
-        _answer(client, cid, "same")
+        answer(300)
         assert graph(client, cid)["trace_stale"] is True
         if then == "import":
             accepted(client, cid, [_book(THIRD, "")], scope_bank=None)
         else:
             assert tracing.stop(5)
             tracing._reach.clear()
+            tracing.begin()
+        answer(500)
     finally:
         written.set()
         writer.join()
-        tracing.begin()
     assert tracing.refresh(cid, wait=60) is True
-    assert len(canvas(client, database, cid)[0]) == 2 and graph(client, cid)["trace_stale"] is False
+    assert len(canvas(client, database, cid)[0]) == 4 and graph(client, cid)["trace_stale"] is False

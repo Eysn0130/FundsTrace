@@ -914,23 +914,25 @@ def following(case_id):
         try:
             if _generation(case_id) == former:
                 return
-            if reach is not None:
-                changed, moved = _differ(case_id, watched)
-                reach["changed"] += changed
-                reach["moved"] |= moved
-                reach["after"] = _generation(case_id)
-                _reach[case_id] = reach
-                from . import upgrade_reread
-                # The user does not wait for the steps of a large case.
-                if not upgrade_reread.large_write(case_id):
-                    with contextlib.suppress(_Ending):  # an import is being written, or the program ends
-                        if _catch_up(case_id, report=False):
-                            return
-                # A case without a step says nowhere that it waits, and what is known here ends with the program.
-                if reach["moved"] and not _traced(case_id) and len(main_accounts(case_id)) > 1:
-                    with db.transaction():
-                        _owe(case_id, ACCOUNTS_ONLY, None, reach["moved"])
-            refresh_later(case_id)
+            moved = None
+            try:
+                if reach is not None:
+                    changed, ends = _differ(case_id, watched)
+                    reach["changed"] += changed
+                    reach["moved"] |= ends
+                    reach["after"] = _generation(case_id)
+                    _reach[case_id] = reach
+                    moved = reach["moved"]
+                    from . import upgrade_reread
+                    # The user does not wait for the steps of a large case.
+                    if not upgrade_reread.large_write(case_id) and _catch_up(case_id, report=False):
+                        return
+            except _Ending:  # an import is being written, or the program ends
+                pass
+            except Exception as error:
+                moved = None
+                _follow_failed(case_id, error)
+            _leave(case_id, moved)
         except Exception as error:
             _follow_failed(case_id, error)
         finally:
@@ -1071,6 +1073,18 @@ def _follow(case_id, changed, moved):
     if moved and between_mains(case_id, ACCOUNTS_ONLY, sorted(moved), owe=True)["skipped"] is not None:
         refresh_later(case_id)
     return withdrawn
+
+
+def _leave(case_id, moved):
+    """The background decides what an answer reaches. A case without a traced step says nowhere that it waits, and what
+    is known here (``_reach``) ends with the next import or the program: the steps that may start are written down as
+    owed, those of the accounts ``moved``, or of every main account where these are not known."""
+    if (moved is None or moved) and not _traced(case_id):
+        mains = main_accounts(case_id)
+        if len(mains) > 1:
+            with db.transaction():
+                _owe(case_id, ACCOUNTS_ONLY, None, mains if moved is None else moved)
+    refresh_later(case_id)
 
 
 def _follow_failed(case_id, error):
