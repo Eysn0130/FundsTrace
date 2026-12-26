@@ -446,22 +446,18 @@ def restated(plan, incoming, by_position, paid_back=None):
     return [positions for positions in files.values() if len(positions) > 1]
 
 
-def on_two_cards(plan, incoming):
-    """``[[position]]``: rows of one table that write one own account, moment, amount and side under different own cards."""
+def at_one_moment(plan, incoming):
+    """``[[position]]``: rows of one table that write one own account, moment, amount and side."""
     found = defaultdict(list)
     for key, group in incoming.items():
         for row in group:
             if key[2] and row.get("self_account") and (side := _own_side(row)):
                 found[plan["records"][row["_source_row"] - 1]["member_path"], key[:4], row["self_account"], side].append(row["_source_row"])
-
-    def card(pos):
-        noted = plan["records"][pos - 1]["details"].get("source_ledger_evidence")
-        return (json.loads(noted).get("own_card") or "").strip() if noted else ""
-    return [positions for positions in found.values() if len(positions) > 1 and len(set(map(card, positions))) > 1]
+    return [positions for positions in found.values() if len(positions) > 1]
 
 
-def unproved_cards(groups, by_position, numbers, still, taken, apart):
-    """``{position: [position]}``: rows of ``on_two_cards`` that nothing proves to be one posting, or two: nothing both write
+def unproved_beside(groups, by_position, numbers, still, taken, apart):
+    """``{position: [position]}``: rows of ``at_one_moment`` that nothing proves to be one posting, or two: nothing both write
     differs but texts. Rows of the very same facts are compared, and asked, by their cells. Each is asked beside one row."""
     asked = {}
 
@@ -469,7 +465,9 @@ def unproved_cards(groups, by_position, numbers, still, taken, apart):
         return (bool(row["digits"] and other["digits"] and row["digits"] != other["digits"])
                 or None not in (row["balance"], other["balance"]) and row["balance"] != other["balance"]
                 or posting_prints.named_apart(row, other) or same_facts(by_position[pos], by_position[peer])
-                or not _told("number", numbers(pos), [numbers(peer)]) or apart(pos, peer) != "partial")
+                or not _told("number", numbers(pos), [numbers(peer)]) or apart(pos, peer) not in (None, "partial")
+                # Rows of one number are told, and asked, by it.
+                or bool(row["digits"] and row["digits"] == other["digits"] and apart(pos, peer) is None))
 
     for positions in groups:
         wrote = {pos: _written(by_position[pos], still) for pos in sorted(positions) if pos not in taken}

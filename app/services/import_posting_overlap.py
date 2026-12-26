@@ -2697,14 +2697,14 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     moved = set()
     restated = import_reprints.restated(plan, incoming, by_position, moved)
     sheets = import_reprints.sheets(plan, incoming, file_of)
-    carded_groups = import_reprints.on_two_cards(plan, incoming)
-    if not twice and not collisions and not similar and not shared and not restated and not carded_groups and not sheets and not import_reprints.read_otherwise(case, plan, excluded):
+    moment_groups = import_reprints.at_one_moment(plan, incoming)
+    if not twice and not collisions and not similar and not shared and not restated and not moment_groups and not sheets and not import_reprints.read_otherwise(case, plan, excluded):
         return set()
     members = {m["member_path"]:m["sha256"] for m in plan["members"]}
     docs = {d["member_path"]:d for d in plan["documents"]}
     positions = {item["_source_row"] for key in collisions for group in (incoming[key], read_only[key]) for item in group}
     positions |= similar.keys() | {pos for files in (*shared, *sheets) for found in files.values() for pos in found}
-    positions |= {pos for found in (*restated, *carded_groups) for pos in found}
+    positions |= {pos for found in (*restated, *moment_groups) for pos in found}
     collision_records, wanted = _collision_records(plan, positions, by_position)
     unreadable_here, unreadable_old, joined_old, joined_here = set(), defaultdict(set), defaultdict(set), set()
     actual = _original_rows(session, members, docs, wanted, plan["profile"], snapshot, exclusivity=True, decoded=decoded,
@@ -2977,11 +2977,12 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         amount = Decimal(str(row["amount"] or 0))
         return amount if _own_side(row) else -amount
 
-    def once_by_balances(pos):
-        """Whether the balances let the rows that write the second, amount, side and balance of this one be one payment:
-        the balance before leads to theirs with it once. A bank may print the closing balance of a second beside each
-        of its rows: then all of them, this one once, have to lead there. Money that came back within the second, or a
-        balance before that leads there with each row counted, leaves two possible."""
+    def by_the_balances(pos):
+        """How often the balances around it say that the rows which write the second, amount, side and balance of this one
+        were paid: "once", "each" (each row a payment), or None. A bank may print the closing balance of a second beside
+        each of its rows, so all of them are read together. "once" needs the balance right before in the same file: no
+        other file, nor a movement without a balance, may then have come in between. As much moved the other way within
+        the second, or at a time of the day that is not written, leaves both possible."""
         row, (times, moments) = by_position[pos], page_of(pos)
         when, left, change = same_ledger_repeat.moment(row), same_ledger_repeat.decimal(row.get("balance")), moves(row)
         here = [(moves(entry), same_ledger_repeat.decimal(entry.get("balance")), entry.get("payer_account") or "", entry.get("payee_account") or "")
@@ -2989,20 +2990,25 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         # A row without its balance is one movement each; of those that write one alike, one.
         single = [entry[0] for entry in here if entry[1] is None] + [entry[0] for entry in {entry for entry in here if entry[1] is not None}
                                                                      if entry[:2] != (change, left)]
-        if sum(abs(moved) for moved in single if (moved > 0) != (change > 0)) >= abs(change):
-            return False
+        (basis, clock), _ = when
+        day, minute = clock.replace(hour=0, minute=0, second=0, microsecond=0), clock.replace(second=0, microsecond=0)
+        unwritten = [entry for at in {((basis, day), True), ((basis, day), False), ((basis, minute), False)} - {when} for entry in moments.get(at, ())
+                     if at[0][1] == day or import_reprints.second(entry, plan["records"][entry["_source_row"] - 1]["details"]) is None]
+        returned = sum(abs(moved) for moved in (*single, *map(moves, unwritten)) if (moved > 0) != (change > 0))
         before, place = set(), bisect_left(times, when)
         while place:
             place -= 1
-            before |= {balance for entry in moments[times[place]] if (balance := same_ledger_repeat.decimal(entry.get("balance"))) is not None}
+            if any(same_ledger_repeat.decimal(entry.get("balance")) is None and moves(entry) for entry in moments[times[place]]):
+                return None
+            before |= {same_ledger_repeat.decimal(entry.get("balance")) for entry in moments[times[place]]} - {None}
             if before and not times[place][1]:
                 break    # A row that writes the day alone stands anywhere in it: the time before it tells as well.
         beside = {entry[1] for entry in here if entry[:2] != (change, left) and entry[1] is not None}
-        if not before:
-            return left not in beside
-        if left - sum(entry[0] for entry in here) in before:
-            return False
-        return left - change in before | beside or left - change - sum(single) in before
+        each = left - sum(entry[0] for entry in here) in before
+        once = left - change in before | beside or left - change - sum(single) in before
+        if each:
+            return None if once else "each"
+        return "once" if once and returned < abs(change) else None
 
     def readings_at(pos):
         """The numbers a row writes under any heading, whatever column the import reads as a number; None if unread."""
@@ -3051,7 +3057,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         """Whether the balance after two rows of one own account, second, amount and side proves them one payment
         (rulings of 2026-12-26): both write the second and one balance that is not zero and follows the account, no
         number of theirs differs, they name no two counterparties, the balances around them allow it
-        (``once_by_balances``), and both name one counterparty or write another number of their own alike (the bank's log
+        (``by_the_balances``), and both name one counterparty or write another number of their own alike (the bank's log
         or voucher number)."""
         row, peer = by_position[pos], by_position[peer_pos]
         balance = same_ledger_repeat.decimal(row.get("balance"))
@@ -3072,7 +3078,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         party = accounts if all(accounts) else names
         logged = any(mine[name] == theirs[name] and len(written_in.get((name, mine[name]), ())) < 2
                      for name in own_readings(mine).keys() & own_readings(theirs).keys())
-        return bool(all(party) and party[0] == party[1] or logged) and once_by_balances(pos)
+        return bool(all(party) and party[0] == party[1] or logged) and by_the_balances(pos) == "once"
 
     still_known = None
 
@@ -3095,7 +3101,12 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             return "name"
         if None not in (row.get("balance"), peer.get("balance")) and own_books(pos, peer_pos, (cards[0][0], cards[1][0])):
             return "books"
-        return None if told_whole(row) and told_whole(peer) or by_balance(pos, peer_pos) else "partial"
+        return None if one_number(pos, peer_pos) or by_balance(pos, peer_pos) else "partial"
+
+    def one_number(pos, peer_pos):
+        """Whether two rows of one posting's facts state its number and balance, and the balances around them do not count
+        each of them."""
+        return told_whole(by_position[pos]) and told_whole(by_position[peer_pos]) and by_the_balances(pos) != "each"
 
     compared = {key: [row for row in group if row["_source_row"] not in barred] for key, group in incoming.items()}
     parted, unproved_rows, unproved_sheets = {}, {}, {}
@@ -3108,7 +3119,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     prints.update(twice)
     prints.update(import_reprints.told_twice(
         case, plan, restated, by_position, collision_records, numbers_of, prints.keys() | barred, moved, booked_apart, by_balance, unproved_rows, excluded))
-    for pos, peers in import_reprints.unproved_cards(carded_groups, by_position, numbers_of, still_here() if carded_groups else (),
+    for pos, peers in import_reprints.unproved_beside(moment_groups, by_position, numbers_of, still_here() if moment_groups else (),
                                                      prints.keys() | barred, booked_apart).items():
         unproved_rows.setdefault(pos, peers)
     prints.update(import_reprints.between_sheets(
@@ -3179,7 +3190,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         later = max(pos, peer_pos)
         cells = "、".join(f"R{collision_records[number].number}C{card[1]}" for number, card in
                          sorted(((pos, cards[0]), (peer_pos, cards[1]))))
-        whole = numbered and told_whole(by_position[pos]) and told_whole(by_position[peer_pos])
+        whole = numbered and one_number(pos, peer_pos)
         if whole or by_balance(pos, peer_pos):
             if own_books(pos, peer_pos, (cards[0][0], cards[1][0])):
                 card_notes[pos] = f"独立卡栏{cells}不同，两张卡各自的余额都连续，合在一起不连续，是两笔，分别计入。"

@@ -97,7 +97,6 @@ RELATIONS = {"possible": "编号写法可能相同", "shared": "流水号还写�
 # when the times are at most this many seconds apart (and the rest equal).
 LINK_SECONDS = 120
 
-NO_BALANCE = ""
 _FACT_FIELDS = ("trade_no", "trade_time", "payer_name", "payer_account", "payer_bank", "payee_name", "payee_account",
                 "payee_bank", "amount", "balance", "currency", "summary", "channel", "trade_time_utc",
                 "trade_time_original", "trade_time_offset", "self_account", "self_name")
@@ -152,13 +151,11 @@ def _candidates(case_id, balanced=None, holders=None, texts=None, known=None):
         select f.id,{fields} from {book} f join dup d on d.id=f.id
         where f.case_id=? and f.id in (select id from {_standing_flows(case_id)} where case_id=? and id in (select id from dup))
         order by f.id""", [case_id, case_id, case_id])
-    groups, untold = defaultdict(lambda: defaultdict(list)), {}
+    groups = defaultdict(lambda: defaultdict(list))
     for row in rows:
         # Midnight mostly means that the time is not known (ruling of 2026-12-26): no proof, and no reason not to ask.
         if balanced is not None and row["balance"] is not None and row["amount"]:
             balanced[row["id"]] = row["balance"]
-        elif row["balance"] is None and row["amount"] and (row["trade_time_utc"] is not None or row["trade_time"].time() != time.min):
-            untold[row["id"]] = NO_BALANCE
         # The transaction number aside: it is read with the number cells (``_rows``). One account is one ledger
         # whatever holder name a row writes for it, and a summary tells no two payments apart (v11).
         own = row["self_account"] or ""
@@ -184,9 +181,6 @@ def _candidates(case_id, balanced=None, holders=None, texts=None, known=None):
               and o.amount<>0 and (o.payer_account=o.self_account)<>(f.payer_account=f.self_account)
             where f.case_id=? and f.id in (select unnest(?::bigint[]))""", [case_id, sorted(balanced)]) if balanced else ():
         del balanced[row["id"]]
-    # Without a balance two rows of one written second are asked as those of one balance are.
-    if balanced is not None:
-        balanced.update(untold)
     # A source read through its originals, or a trial table, meets another
     # file's rows by time, amount, currency and both ends, its own reading of
     # the other columns aside (``import_posting_overlap.held_rows``): a row it

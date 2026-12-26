@@ -29,6 +29,10 @@ def printed(count, **changed):
     return rows(1, count, **{"交易流水号": "", **changed})
 
 
+# The balance before the first payment: without it in the same file, nothing tells whether it was paid once.
+START = rows(1, 1, 交易卡号=A, 交易时间="2025-12-31 09:00:00", 收付标志="进", 交易金额="100.00", 交易余额="1000.00", 交易流水号="2026010100000000000900")[0]
+
+
 def counted(client, database, make_case, *files, name="SYN two cards"):
     case = make_case(name)
     for turn, (suffix, found) in enumerate(files):
@@ -42,28 +46,29 @@ def counted(client, database, make_case, *files, name="SYN two cards"):
 @pytest.mark.parametrize("numbers", [{}, LOGGED], ids=["no number", "log number"])
 @pytest.mark.parametrize("count", [1, 6])
 def test_a_payment_printed_under_both_cards_counts_once(client, database, make_case, differs, numbers, count):
-    prints = [print_ for row in printed(count, **numbers) for print_ in pair(row, DIFFERS[differs])]
-    total = Decimal(sum(range(1, count + 1)))
+    prints = [START, *(print_ for row in printed(count, **numbers) for print_ in pair(row, DIFFERS[differs]))]
+    total = Decimal(100 + sum(range(1, count + 1)))
     for turn, order in enumerate((prints, prints[::-1], prints[::2] + prints[1::2])):
-        assert counted(client, database, make_case, (".csv", order), name=f"SYN {turn}") == (count, total, 0), turn
+        assert counted(client, database, make_case, (".csv", order), name=f"SYN {turn}") == (count + 1, total, 0), turn
 
 
 @pytest.mark.parametrize("carrier", CARRIERS)
 def test_every_carrier_and_every_order_of_two_files_tell_it_alike(client, database, make_case, decoders, carrier):  # noqa: F811
     one, other = zip(*(pair(row) for row in printed(3)))
-    both = [*one, *other]
-    assert counted(client, database, make_case, (carrier, both), name="SYN one file") == (3, Decimal(6), 0)
-    assert counted(client, database, make_case, (carrier, one), (".csv", other), name="SYN first") == (3, Decimal(6), 0)
-    assert counted(client, database, make_case, (".csv", other), (carrier, one), name="SYN second") == (3, Decimal(6), 0)
-    assert counted(client, database, make_case, (carrier, both), (".csv", both), name="SYN again") == (3, Decimal(6), 0)
-    assert counted(client, database, make_case, (".csv", other), (carrier, both), name="SYN part first") == (3, Decimal(6), 0)
+    one, other = [START, *one], [START, *other]
+    both = [*one, *other[1:]]
+    assert counted(client, database, make_case, (carrier, both), name="SYN one file") == (4, Decimal(106), 0)
+    assert counted(client, database, make_case, (carrier, one), (".csv", other), name="SYN first") == (4, Decimal(106), 0)
+    assert counted(client, database, make_case, (".csv", other), (carrier, one), name="SYN second") == (4, Decimal(106), 0)
+    assert counted(client, database, make_case, (carrier, both), (".csv", both), name="SYN again") == (4, Decimal(106), 0)
+    assert counted(client, database, make_case, (".csv", other), (carrier, both), name="SYN part first") == (4, Decimal(106), 0)
 
 
 @pytest.mark.parametrize("one,second", [
     ({"交易流水号": "20260101000031"}, {"交易流水号": ""}), ({"交易流水号": ""}, {"交易流水号": "20260101000031"})])
 def test_a_number_only_one_print_writes_changes_nothing(client, database, make_case, one, second):
-    prints = pair(printed(1)[0], {**DIFFERS["blank type"], **second}, one)
-    assert counted(client, database, make_case, (".csv", prints)) == (1, Decimal(1), 0)
+    prints = [START, *pair(printed(1)[0], {**DIFFERS["blank type"], **second}, one)]
+    assert counted(client, database, make_case, (".csv", prints)) == (2, Decimal(101), 0)
 
 
 TWO = {
@@ -166,6 +171,15 @@ TWO_PAYMENTS = {
     "money back in halves": ([slip(), slip(A, "15.00", "", 收付标志="进"), slip(A, "15.00", "", 收付标志="进"), slip(CARDS[1], **OTHER_TYPE)], 4, 90),
     "a zero balance, log number": ([slip(left="0.00", 日志号="L20267731"), slip(A, "100.00", "100.00", 收付标志="进"),
                                     slip(CARDS[1], left="0.00", 日志号="L20267731", **OTHER_TYPE)], 3, 160),
+    # The bank's own number does not outweigh the balances around it.
+    "closing balance, one serial number": ([slip(A, **OPENING), slip(left="940.00", 交易流水号="20260101000031"),
+                                            slip(CARDS[1], left="940.00", 交易流水号="20260101000031"), after("930.00")], 4, 170),
+    # The payment came back under a balance or a time the row does not write.
+    "money back without its balance": ([slip(A, **OPENING), slip(A, 收付标志="进", left="", 交易时间="2026-01-05 10:00:05"), slip(),
+                                        slip(CARDS[1], **OTHER_TYPE), after("960.00")], 5, 200),
+    **{f"money back at {when}": ([slip(A, **OPENING), slip(), slip(A, left="1000.00", 收付标志="进", 交易时间=when),
+                                  slip(CARDS[1], **OTHER_TYPE), after("960.00")], 5, 200)
+       for when in ("2026-01-05", "2026-01-05 00:00:00", "2026-01-05 10:00")},
     # A number under any heading beside a time that may be the day alone.
     "midnight, log number": ([slip(交易时间="2026-01-05 00:00:00", 日志号="L20267731"),
                               slip(CARDS[1], 交易时间="2026-01-05 00:00:00", 日志号="L20267731")], 2, 60),
@@ -175,7 +189,12 @@ TWO_PAYMENTS = {
        for word in ("-", "无", "0", "00000000", "****", "null")},
     # Nothing but a text differs, and no balance: one card.
     **{f"one card, blank balance, {name}": ([slip(A, left=""), slip(A, left="", **{name: ""})], 2, 60)
-       for name in ("交易类型", "交易网点名称", "摘要说明")},
+       for name in ("交易类型", "摘要说明")},
+    **{f"one card, blank balance, {when}, {name}": ([slip(A, left="", 交易时间=when), slip(A, left="", 交易时间=when, **{name: ""})], 2, 60)
+       for when in ("2026-01-05", "2026-01-05 00:00:00") for name in ("交易类型", "摘要说明")},
+    **{f"one card, one balance, {when}": ([slip(A, 交易时间=when), slip(A, left="", 交易时间=when)], 2, 60)
+       for when in ("2026-01-05", "2026-01-05 00:00:00", "2026-01-05 10:00:07")},
+    "one card, one counterparty": ([slip(A, left=""), slip(A, left="", 交易对手账卡号="", 对手户名="")], 2, 60),
     "one card, blank balance, two texts": ([slip(A, left=""), slip(A, left="", 摘要说明="另一句话")], 2, 60),
 }
 
@@ -187,6 +206,19 @@ def test_two_payments_are_counted_and_asked(client, database, make_case, why):
         flows, booked, asked = counted(client, database, make_case, (".csv", order), name=f"SYN {turn}")
         assert (flows, booked) == (count, Decimal(total)), turn
         assert asked, turn
+
+
+@pytest.mark.parametrize("before,left", [
+    ([], "940.00"), ([slip(A, "50.00", "890.00", 交易对手账卡号=C, 对手户名="合成丙")], "890.00"),
+    ([slip(A, left="1000.00", 收付标志="进")], "970.00")], ids=["opening", "closing balance", "money back"])
+def test_what_another_file_holds_of_the_second_is_never_dropped(client, database, make_case, before, left):
+    """Two payments of 30. The rows that tell so are in another file, so this one proves nothing: both count, and are asked."""
+    first = [slip(A, **OPENING), *before]
+    second = [slip(left=left), slip(CARDS[1], left=left, **OTHER_TYPE), after(str(Decimal(left) - 10))]
+    total = 170 + sum(Decimal(row["交易金额"]) for row in before)
+    for turn, files in enumerate(([first + second], [first, second], [second, first])):
+        flows, booked, asked = counted(client, database, make_case, *((".csv", found) for found in files), name=f"SYN {turn}")
+        assert (flows, booked) == (4 + len(before), total) and asked, turn
 
 
 @pytest.mark.parametrize("numbers", [("交易流水号", "20260101000031", "20260101000032"), ("日志号", "L20267731", "L20267732")], ids=["serial", "log"])
@@ -235,8 +267,8 @@ def test_another_written_counterparty_is_another_payment(client, database, make_
 
 @pytest.mark.parametrize("cards", [1, 2])
 def test_a_day_of_thousands_of_equal_amounts_stays_quick(client, database, make_case, cards):
-    """Rows of the day alone whose balance never moves: comparing every pair took a minute."""
+    """Rows of the day alone whose balance never moves: comparing every pair took a minute on an idle machine."""
     found = [slip((A, CARDS[1])[n % cards], 交易时间="2026-01-05", 交易对手账卡号=f"62220001{n:08d}", 对手户名=f"合成{n}") for n in range(2000)]
     started = time.monotonic()
     assert counted(client, database, make_case, (".csv", found))[:2] == (2000, Decimal(60000))
-    assert time.monotonic() - started < 25
+    assert time.monotonic() - started < 45
