@@ -546,6 +546,8 @@ def plan(case_id, import_id, preview, *, layout=None):
             position, key, column = prefix + f"c{n}", (member, header, f"C{n}"), (read or seen)[n]
             choices = tuple(field for field in uses if column.allows(field, whole=read is not None)
                             and (field in named or column.speaks_for(field)))
+            if "direction" in choices and column.only_words and set(_open_uses(headings[n], profile)) - {"direction"}:
+                choices = tuple(field for field in choices if field != "direction")
             if read is not None and column.blank:
                 # An empty column tells nothing of its use.
                 skipped.append((position, key, SHAPE_UNTOLD))
@@ -887,6 +889,11 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                     # A further look is not a newly grounded first answer.
                     reason = ("review_disagree" if decision.review_gate.reason == "review_disagree"
                               and result.answer == decision.review else "review_vote_unmeasured")
+            if reason and not result.reason and result.unread:
+                # Not adopted, and a call could not be answered while the answer was given: unfinished, asked
+                # again, never settled as if the column had been read and could not tell.
+                result = investigate.left_unread(result)
+                reason = result.reason
             checked = gates.Gate(False, None, reason) if reason else gates.Gate(True, result.answer, None)
             decision = replace(decision, review=result.answer, review_gate=checked,
                                counts={**decision.counts, **result.counts,

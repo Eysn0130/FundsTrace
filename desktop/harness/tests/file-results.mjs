@@ -74,6 +74,11 @@ try {
   assert.match(denied.answer, /没有写入。文件写在本案文件里：新建\.txt/);
   await assert.rejects(stat(there)); assert.ok(await stat(path.join(first.work, '新建.txt')));
 
+  // A file that was to go is gone, and nothing says that nothing was changed.
+  await writeFile(path.join(first.work, '旧.docx'), 'SYNTHETIC');
+  const gone = await ask('把 旧.docx 删掉', [[shell, {command: windows ? "Remove-Item -LiteralPath '旧.docx'" : "rm '旧.docx'", description: 'x'}], '已删除。']);
+  await assert.rejects(stat(path.join(first.work, '旧.docx'))); assert.doesNotMatch(gone.answer, /没有生成或改动|没有做成/);
+
   // The user's own folder: written where it was asked for, and said so.
   const target = path.join(desk, '结果.txt'), done = await ask(`把结果写到 ${desk} 文件夹里`, [['write', {file_path: target, content: 'x'}], '已保存到指定文件夹。']);
   assert.match(done.results[0], /结果\.txt 已新建/); assert.equal(await readFile(target, 'utf8'), 'x'); assert.doesNotMatch(done.answer, /程序核对/);
