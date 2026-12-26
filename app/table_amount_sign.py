@@ -1465,7 +1465,20 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None):
         return bool(named and (_another_number(named, original["number"])
                                or placeholder_number(original["number"]) and (unproven or ledgers.unclosed(original, back))
                                and not lone(original, back))
-                    and not (back.get("strange") and proven(original, back)))
+                    and not (back.get("strange") and (proven(original, back) or both_say(original, back))))
+
+    def both_say(original, back):
+        """Whether the table marks this payment as reversed and it and the 冲正 fit nothing else (2026-12-26): both state
+        it in words, so a number no row of the case bears speaks against neither. The balances may still deny it."""
+        def fits(fact, other):
+            return _days(fact, other) <= ADJACENT_DAYS and ledgers.moment(fact) <= ledgers.moment(other) and _may_be_one(fact, other)
+        if not (original.get("reversed") and fits(original, back)) or ledgers.unclosed(original, back):
+            return False
+        alike = books[_book(back), back["amount"]]
+        return not any(fact.get("reversed") and fact is not original and fits(fact, back)
+                       or fact.get("reversal") and fact is not back and (fact["path"], fact["row"]) not in taken and fits(original, fact)
+                       for fact in alike) and not any(
+            fact.get("reversed") and fact["amount"] in (None, "", back["amount"]) and _may_be_one(fact, back) for fact in vague)
 
     def lone(original, back):
         """Whether the balances do not run at the payment either, and of all payments of the week it alone fits the

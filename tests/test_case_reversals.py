@@ -207,14 +207,67 @@ def test_two_exports_of_one_ledger_hold_one_pair(client, make_case, order):
 @pytest.mark.parametrize("twice", ["payment", "reversal", "both"])
 def test_a_row_listed_under_a_second_number_leaves_with_the_pair(client, make_case, twice, order, turned):
     """One table repeats a row under another number of the same holder: one posting, so a pair takes both prints back,
-    and neither print answers a reversal of its own."""
+    and neither print answers a reversal of its own. The numbers are of a bank's form: a short one proves no posting
+    under two accounts (money-contract.md), so both prints would count and be asked about."""
+    issued = dict(zip(("N1", "N2", "N3", "N4", "N5"), (
+        "8317264059182736", "5920417736250918", "7743901826450137", "3168825094471206", "9402651738820453")))
     def listed(row, wanted):
         again = [_row("01-10 " + row[0][11:], *row[5:8], B, row[9], row[10], own="0000SYND")] if twice in (wanted, "both") else []
         return [*again, row] if turned else [row, *again]
     cid = make_case("两个号码 冲正")
     files = {"a": [*BEFORE, *listed(PAID, "payment")], "b": [*listed(BACK, "reversal"), *AFTER]}
+    _load(client, cid, **{name: [[*row[:-1], issued[row[-1]]] for row in files[name]] for name in order})
+    assert _money_flows(client, cid) == LEFT and _dots(client, cid) == 0
+
+
+def _copied(time="10:00:08", word="冲正", number="310020260103100008123", other=B):
+    """A row of a bank that repeats flag, balance and number of the payment on its 冲正."""
+    return _row(f"01-10 {time}", "出", "100.00", "0.00", other, word, number)
+
+
+EQUAL = _copied("09:30:00", "", "310020260103093000777")
+
+
+@pytest.mark.parametrize("order", ["ab", "ba", "abc", "cba", "one file"])
+@pytest.mark.parametrize("word", ["冲正", "冲销"])
+@pytest.mark.parametrize("before,back,left", [
+    ([], _copied(), 0), ([EQUAL], _copied(), 1), ([], _copied(other=""), 0), ([EQUAL], _copied("10:05:09"), 1)],
+    ids=["same second", "an equal payment before", "the reversal names nobody", "five minutes later"])
+def test_a_reversal_that_copies_its_payment_is_no_second_print_of_it(client, make_case, before, back, left, word, order):
+    """Alike but for the word, in two files: the pair leaves, and the equal payment beside it stays."""
+    cid, first = make_case("照抄的冲正"), _row("01-02 09:00:00", "进", "1000.00", "1000.00", C, "", "310020260102090000321")
+    last = _row("01-12 11:00:00", "进", "30.00", "1030.00", C, "", "310020260104110000456")
+    back = [*back[:9], word, back[10]]
+    files = {"a": [first, *before, _copied(word="")], "b": [back, last], "c": [back]}
+    _load(client, cid, **({"w": [*files["a"], *files["b"]]} if order == "one file" else {name: files[name] for name in order}))
+    flows = _money_flows(client, cid)
+    assert (len([flow for flow in flows if flow[2] == "100.00"]), len(flows), _dots(client, cid)) == (left, left + 2, 0)
+
+
+@pytest.mark.parametrize("order", ["".join(order) for order in itertools.permutations("abc")])
+def test_a_file_without_the_word_prints_the_reversal_whose_payment_moved_the_other_way(client, make_case, order):
+    """The row it prints alike is the reversal itself: the payment has another direction."""
+    cid = make_case("没写冲正的一份")
+    files = {"a": [*BEFORE, PAID], "b": [BACK, *AFTER], "c": [[*BACK[:9], "转账", BACK[10]], *AFTER]}
     _load(client, cid, **{name: files[name] for name in order})
     assert _money_flows(client, cid) == LEFT and _dots(client, cid) == 0
+
+
+@pytest.mark.parametrize("split", [False, True])
+@pytest.mark.parametrize("balance,other,left,dots", [
+    ("", None, 0, 0), ("", "", 1, 0), ("", "已冲正", 3, 3), ("99.00", None, 2, 2)],
+    ids=["alone", "beside an unmarked one", "beside a marked one", "the balance denies it"])
+def test_a_payment_marked_reversed_and_a_reversal_of_an_unknown_number_are_a_pair(client, make_case, balance, other, left, dots, split):
+    """Both rows say it in words; the number no row of the case bears speaks against neither."""
+    pay = lambda time: _row(time, "出", "20.00", "85.00" if balance else "", B, "转账", "")
+    back = _row("01-10 10:06:00", "进", "20.00", balance, B, "冲正，原流水号2030060199998888777766665555", "")
+    rows = [([*_row("01-05 10:00:00", "进", "5.00", "105.00", C, "转账", "")], ""), (pay("01-10 10:00:00"), "已冲正"), (back, "")]
+    if other is not None:
+        rows.insert(1, (pay("01-09 10:00:00"), other))
+    cid = make_case("已冲正与冲正")
+    for number, part in enumerate([rows[:-1], rows[-1:]] if split else [rows]):
+        _import(client, cid, f"{number}.csv", _csv([*HEAD, "冲正状态"], [[*row, mark] for row, mark in part]))
+    assert (len([flow for flow in _money_flows(client, cid) if flow[2] == "20.00"]), _dots(client, cid)) == (left, dots)
 
 
 @pytest.mark.parametrize("part", ([*BEFORE, PAID], [BACK, *AFTER]))
