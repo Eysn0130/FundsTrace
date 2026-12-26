@@ -66,7 +66,7 @@ def test_a_place_makes_up_for_too_few_payments(opened, heading):
 
 
 @pytest.mark.parametrize("heading", [
-    "", "商户代码", "凭证号", "交易发生地", "摘要说明", "原卡号", "已销户卡号", "对方账号", "担保人账号", "代办人卡号", "收款账号", "Former card"])
+    "", "商户代码", "凭证号", "交易发生地", "摘要说明", "原卡号", "已销户卡号", "对方账号", "担保人账号", "代办人卡号", "收款账号", "停用卡号", "受益人卡号", "Former card"])
 def test_a_heading_that_speaks_of_something_else_lifts_nothing(opened, heading):
     cid, found = opened()
     assert number_proof.prove(cid, N, B, witness=found.add(heading=heading)) == (False, "witness_heading", ())
@@ -86,6 +86,15 @@ def test_a_column_that_names_the_number_as_the_other_party_speaks_against_every_
     witness = found.add()
     found.add(heading="对方卡号", role="other", column=5)
     assert number_proof.prove(cid, N, B, witness=witness).reason == "witness_other_party"
+
+
+@pytest.mark.parametrize("heading,alone,reason", [
+    ("原销户卡号", 1, "witness_contradicted"), ("原销户卡号", 0, number_proof.STATED), ("主卡号码", 1, number_proof.STATED)])
+def test_another_column_that_says_otherwise_of_the_number_is_heard(opened, heading, alone, reason):
+    cid, found = opened()
+    witness = found.add()
+    found.add(heading=heading, column=11, alone=alone)
+    assert number_proof.prove(cid, N, B, witness=witness).reason == reason
 
 
 def test_a_place_must_stand_there_when_it_is_asked_again(opened):
