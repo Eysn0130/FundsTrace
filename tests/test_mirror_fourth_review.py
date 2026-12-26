@@ -45,7 +45,8 @@ SAME_PAIR = {
     # M1: two instructions, one row of each ledger: no number pairs them, no balance closes around them.
     "M1-cut": (2, "200.00", 1), "M1-full": (2, "200.00", 0),
     # M2: other-currency records give no coverage of the CNY ledger.
-    "M2-boundary": (2, "200.00", 1), "M2-usd": (6, "200.00", 1), "M2-full": (6, "200.00", 0),
+    # The two USD records of each day write one bank number at one second: they are asked about besides.
+    "M2-boundary": (2, "200.00", 1), "M2-usd": (6, "200.00", 2), "M2-full": (6, "200.00", 1),
     # M3: batch, channel and template words name no transfer.
     "M3-batch": (2, "200.00", 1), "M3-batch-full": (2, "200.00", 0), "M3-batch-text": (2, "200.00", 1),
     "M3-generic": (2, "200.00", 1), "M3-cross-generic": (6, "204.00", 1), "M3-cross-channel": (6, "204.00", 1),
@@ -77,7 +78,7 @@ SAME_PAIR = {
 
 
 EXCERPTS = {
-    "M1-full": (4, "400.00", 1), "M2-full": (8, "400.00", 1), "M3-batch-full": (4, "400.00", 1),
+    "M1-full": (4, "400.00", 1), "M2-full": (8, "400.00", 2), "M3-batch-full": (4, "400.00", 1),
     "S1-offset": (4, "400.00", 1), "S1-control": (4, "400.00", 1),
 }
 
