@@ -1131,7 +1131,7 @@ create table if not exists mirror_card_doubts (
     alone boolean not null, primary key (case_id, flow_id, peer_id)
 );
 -- Identifiers the originals prove to be one ledger (account_identity,
--- ledger-identity-v4). Each member is read as the ledger key of its class and
+-- ledger-identity-v5). Each member is read as the ledger key of its class and
 -- basis states the evidence in a sentence. Derived, never packaged.
 create table if not exists ledger_identities (
     case_id integer not null, member varchar not null, ledger varchar not null, basis varchar not null,
@@ -1257,6 +1257,12 @@ create table if not exists case_reversals (
 );
 create table if not exists same_side_folds (
     case_id integer not null, flow_id bigint not null, kept_id bigint not null,
+    primary key (case_id, flow_id)
+);
+-- Of the folds above the records that stand for their payment in the ledger of their own account: its kept record is
+-- another account's (two accounts whose book one table prints twice), so a reader of one ledger goes by these.
+create table if not exists same_side_own_prints (
+    case_id integer not null, flow_id bigint not null,
     primary key (case_id, flow_id)
 );
 -- Same-side decisions are case facts: append-only, packaged (format 9). Each
@@ -1754,7 +1760,15 @@ def con():
                 candidate.execute("create or replace view source_effective_flows as " + counted_sql())
                 # The rows of a ledger as it was kept: those a reversal of another file takes back stand in its
                 # balances, though they leave the totals.
-                candidate.execute("create or replace view source_ledger_flows as " + counted_sql(paired=True))
+                # Where the prints of a posting name different parties, a reader is shown none. Here that end keeps the
+                # party the row was booked with: two blank ends would make two payments look alike.
+                book = counted_sql(paired=True)
+                for side in ("payer", "payee"):
+                    named = f"named_{side}.side='{side}'"
+                    if book.count(named) != 1:
+                        raise RuntimeError("source_ledger_flows: the parties of the prints are no longer read once per side")
+                    book = book.replace(named, f"{named} and named_{side}.held is null")
+                candidate.execute("create or replace view source_ledger_flows as " + book)
                 candidate.execute("create or replace macro case_source_effective_flows(cid) as table "
                                   + scoped_flows.qualified(candidate, counted_sql("cid")))
                 candidate.execute("create or replace macro case_uncancelled_flows(cid) as table "
@@ -1848,13 +1862,16 @@ def con():
                     left join mirror_card_ends pm on pm.case_id=f.case_id and pm.flow_id=f.id and pm.role='payer'
                     left join mirror_card_ends qm on qm.case_id=f.case_id and qm.flow_id=f.id and qm.role='payee'), stated as (
                     -- The way of a record between two numbers of one ledger is read from its own ends.
-                    select k.* replace(coalesce(lf.payer,k.payer_account) as payer_account,
-                      coalesce(lf.payee,k.payee_account) as payee_account),
-                      lf.payer is not null restated_,
+                    -- An end its prints disagree on stays open, whichever record states the leg.
+                    select k.* replace(case when op.side is null then coalesce(lf.payer,k.payer_account) else k.payer_account end as payer_account,
+                      case when oq.side is null then coalesce(lf.payee,k.payee_account) else k.payee_account end as payee_account),
+                      lf.payer is not null restated_,op.side is not null or oq.side is not null open_,
                       k.payer_account is not distinct from k.self_account payer_is_self_,
                       k.payee_account is not distinct from k.self_account payee_is_self_
                     from keyed k left join standing_ledger_leg_folds lf on lf.case_id=k.case_id and lf.flow_id=k.id
-                      and lf.held is null and lf.payer is not null), joined as (
+                      and lf.held is null and lf.payer is not null
+                    left join counterparty_copies op on op.case_id=k.case_id and op.flow_id=k.id and op.side='payer' and op.held is not null
+                    left join counterparty_copies oq on oq.case_id=k.case_id and oq.flow_id=k.id and oq.side='payee' and oq.held is not null), joined as (
                     -- Whether the two ends are one ledger is settled once, and only where a ledger joins
                     -- either end: written into each end's expression, the optimizer took seconds to plan a
                     -- query of a case none of whose keys is joined (test_closed_side_adversarial).
@@ -1866,11 +1883,11 @@ def con():
                     left join standing_ledger_identities lp on lp.case_id=k.case_id and lp.member=k.payer_account
                     left join standing_ledger_identities lq on lq.case_id=k.case_id and lq.member=k.payee_account
                     left join standing_ledger_identities ls on ls.case_id=k.case_id and ls.member=k.self_account)
-                    select j.* exclude(ledger_payer_,ledger_payee_,ledger_self_,one_ledger_,payer_is_self_,payee_is_self_,restated_) replace(
+                    select j.* exclude(ledger_payer_,ledger_payee_,ledger_self_,one_ledger_,payer_is_self_,payee_is_self_,restated_,open_) replace(
                       ledger_payer_ as payer_account,ledger_payee_ as payee_account,ledger_self_ as self_account,
                       -- A leg whose other print names another party is no move inside the account (own_transfers).
-                      case when one_ledger_ is not true then case when restated_ and coalesce(ledger_payer_,'')<>''
-                          and coalesce(ledger_payee_,'')<>'' and ledger_payer_<>ledger_payee_ then null else _moved end
+                      case when one_ledger_ is not true then case when restated_ and (open_ or coalesce(ledger_payer_,'')<>''
+                          and coalesce(ledger_payee_,'')<>'' and ledger_payer_<>ledger_payee_) then null else _moved end
                         when payer_is_self_ and not payee_is_self_ then 'out'
                         when payee_is_self_ and not payer_is_self_ then 'in' else 'unknown' end as _moved,
                       _own or one_ledger_ as _own)
@@ -2102,10 +2119,19 @@ def q_raw(sql, params=None):
             statements = reader.extract_statements(sql)
             if len(statements) != 1 or str(statements[0].type) != "StatementType.SELECT":
                 raise RuntimeError("Only one SELECT is allowed in a read snapshot")
-        cur = (reader if reader is not None else con()).execute(sql, params or [])
+        connection = reader if reader is not None else con()
+        cur = connection.execute(sql, params or [])
+        _stated(connection)
         cols = [d[0] for d in cur.description] if cur.description else []
         rows = cur.fetchall()
     return [dict(zip(cols, row)) for row in rows]
+
+
+def _stated(connection):
+    """Count a statement of this thread on the connection: it replaces the result an open ``raw_rows`` still reads."""
+    counts = _read_state.__dict__.setdefault("statements", {})
+    counts[id(connection)] = counts.get(id(connection), 0) + 1
+    return counts
 
 
 @contextmanager
@@ -2116,6 +2142,7 @@ def raw_rows(sql, params=None, *, frames=False):
 
     Consume rows only inside this context, without other database operations;
     its borrowed connection owns the active result until the context exits.
+    Another statement would end the rows early, as if all were read: reading on raises instead.
     """
     with read_lock():
         reader = getattr(_read_state, "connection", None)
@@ -2125,12 +2152,16 @@ def raw_rows(sql, params=None, *, frames=False):
                 raise RuntimeError("Only one SELECT is allowed in a read snapshot")
         connection = reader if reader is not None else con()
         cur = connection.execute(sql, params or [])
+        counts = _stated(connection)
+        turn = counts[id(connection)]
         cols = [d[0] for d in cur.description] if cur.description else []
         exhausted = False
 
         def iterate():
             nonlocal exhausted
             while True:
+                if counts[id(connection)] != turn:
+                    raise RuntimeError("another statement ended an open read of rows")
                 batch = cur.fetch_df_chunk(32) if frames else cur.fetchmany(1024)
                 if not len(batch):
                     exhausted = True
@@ -2167,6 +2198,7 @@ def x(sql, params=None):
     _require_writable()
     with _lock:
         con().execute(sql, params or [])
+        _stated(con())
 
 
 def executemany(sql, seq):

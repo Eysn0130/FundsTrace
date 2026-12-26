@@ -1,4 +1,4 @@
-"""Which identifiers name one ledger: the pure evidence functions (E line, ledger-identity-v4).
+"""Which identifiers name one ledger: the pure evidence functions (E line, ledger-identity-v5).
 
 Every case is synthetic. X and Y are two ledger keys (an account and a card, two cards); a row is
 ``(key, movement, balance after)`` in the physical order of one table region.
