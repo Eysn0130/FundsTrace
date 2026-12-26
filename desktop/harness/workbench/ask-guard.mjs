@@ -55,7 +55,8 @@ const FILE = /[^\s"'“”‘’《》「」、]+\.[a-z]\w{1,4}(?![\w.])/i;
  */
 export function leaves({words, about = ''}, kind, files) {
   const near = new RegExp(`(?:${VERB[kind]})[^\\n]{0,6}(?:${THINGS[kind]})|(?:${THINGS[kind]})[^\\n]{0,8}(?:${VERB[kind]})`, 'i');
-  const wishes = words.split('\n').filter(part => !ASKS.test(part)), parts = wishes.filter(part => WANTS[kind].test(part));
+  // Only a change is about amounts: to remove or move a file, every comma parts what is meant.
+  const wishes = words.split(kind === 'change' ? '\n' : /\n|(?<=\d),(?=\d)/).filter(part => !ASKS.test(part)), parts = wishes.filter(part => WANTS[kind].test(part));
   const spoken = kind === 'change' ? wishes.filter(part => WANTS.change.test(part) || EDITS.test(part)) : parts, text = spoken.join('\n');
   const named = file => { const base = path.win32.basename(file), stem = base.replace(/\.\w+$/, ''); return base !== '' && (names(text, base) || stem.length > 1 && names(text, stem) || kind === 'change' && spoken.length > 0 && names(about, base)); };
   return parts.some(part => near.test(part) && !FILE.test(part)) || files.length > 0 && files.every(named);
