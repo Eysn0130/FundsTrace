@@ -1520,8 +1520,8 @@ def test_a_word_repeated_after_a_number_never_takes_the_balance_for_the_amount(c
     case = make_case()
     view = preview(client, case, tsv(list(record), [cell for name, cell in record.items() if name != (missing or "备注")]))
     counted = (view.get("table_summary") or {}).get("accepted")
-    if missing is None and branch and status:  # Only the note is missing, and the branch stands before the status.
-        assert counted == 1
+    if missing is None:  # Only the note is missing: a word of success beside a number shows it, no other value does.
+        assert bool(counted) == (status in {"是", "交易成功"})
     if counted:
         [flow] = booked(client, case, view).values()
         assert (str(flow["amount"]), flow["payee_account"], flow["payer_account"]) == ("50.00", "SYN-OWN-1", "SYN-B-1")
