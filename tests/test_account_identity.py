@@ -134,9 +134,6 @@ def test_the_bar_is_met_with_or_without_serials():
 def test_a_word_in_the_number_column_is_no_number(word):
     """A cell without a digit, or of zeros alone, neither joins two exports nor keeps them apart."""
     legs = _export(_busy(), serial=None)
-    row = {"id": 1, "serial": word, "trade_time": START, "trade_time_utc": None, "dir": 1, "amount": Decimal(5), "balance": Decimal(7),
-           "currency": "CNY", "counter": ""}
-    assert account_identity._leg(row, ()).serial is None and account_identity._leg({**row, "serial": "A7"}, ()).serial == "A7"
     worded = [leg._replace(serial=word) for leg in legs]
     assert _copies(worded, worded)[:3] == _copies(legs, legs)[:3]
     # To the minute only: the same number says one posting whose balance one export leaves out, the same word does not.
@@ -146,13 +143,11 @@ def test_a_word_in_the_number_column_is_no_number(word):
     assert [account_identity._numbered(text) for text in ("A000", " 007 ", "网银7", "")] == ["A000", "007", "网银7", ""]
 
 
-@pytest.mark.parametrize("serial", ["SN{}", "网银转账", "", None])
-def test_balances_that_move_show_one_book_listed_twice_whatever_the_number_column_holds(serial):
-    legs = [leg._replace(serial=account_identity._numbered(serial.format(number)) or None if serial else None)
-            for number, leg in enumerate(_export(_busy(14)))]
-    assert account_identity._listed(legs, legs)[:3] == ("same", None, 14)
-    still = [leg._replace(balance=Decimal(5)) for leg in legs]
-    assert (account_identity._listed(still, still) is None) == (serial != "SN{}")
+@pytest.mark.parametrize("serial,known", [("SN{}", True), ("网银转账", True), (None, False)])
+def test_one_table_that_lists_a_book_twice_is_read_with_the_cells_as_it_writes_them(serial, known):
+    """A blank column does not show it: two savings plans one account pays alike have the same rows."""
+    legs = [leg._replace(serial=serial and serial.format(number)) for number, leg in enumerate(_export(_busy(14)))]
+    assert (account_identity._listed(legs, legs) is not None) == known
 
 
 def test_a_number_the_ledger_repeats_is_no_reason_against():

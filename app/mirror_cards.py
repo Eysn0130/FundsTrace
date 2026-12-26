@@ -49,15 +49,16 @@ def listed_cards(case_id, *, unnamed=False):
     """[(account, card)]: the card a row lists beside its own account under a heading that does not say whose card it is
     (卡号, 查询卡号, identity_complement B1), where a record names that card as an end. It folds nothing and names nobody: it is
     only reason to ask. ``unnamed``: also those no record names yet, after the others."""
-    listed = """(select distinct account_value account,card_value raw from import_identity_cells where case_id=? and side='self'
+    listed = """(select account_value account,card_value raw from import_identity_cells where case_id=? and side='self'
             and coalesce(account_value,'')<>'' and coalesce(card_value,'')<>'' and account_value<>card_value
             and source_id in (select distinct source_id from flow_sources where case_id=?)
-        union select account,card from restored_own_cards where case_id=?)"""
+        union all select account,card from restored_own_cards where case_id=?)"""
     if not db.q_raw(f"select 1 from {listed} limit 1", [case_id] * 3):
         return []
     key = evidence_resolution.sql_key
-    rows = db.q_raw(f"""with listed as (select account,raw,{key("raw")} card from {listed}),
-            named as (select distinct {key("number")} card from (select unnest([payer_account,payee_account]) number from flows where case_id=?))
+    rows = db.q_raw(f"""with listed as (select account,raw,{key("raw")} card from (select distinct account,raw from {listed})),
+            named as (select distinct {key("number")} card from (
+                select distinct unnest([payer_account,payee_account]) number from flows where case_id=?))
         select account,raw,card in (select card from named) named from listed
         where regexp_full_match(card,'[0-9]{{8,30}}') {"" if unnamed else "and card in (select card from named)"}""", [case_id] * 4)
     found = {(row["account"], card): not row["named"] for row in rows if (card := _whole(row["raw"])) and card != row["account"]}
@@ -225,11 +226,11 @@ def _naming(rows, book, silent="false", nameless="nameless"):
 
 # Three joins, each on the book: one that takes any name of it compares every row of an amount. The last is of rows that name
 # nobody at all, in a book that lists the very card.
-_UNKNOWN = f"""nameless as materialized (select * from moves where regexp_full_match(number,'[0-9]{{16,19}}') and {_KEY.format("other")}=number
+_UNKNOWN = f"""nameless as materialized (select id,own,paying,amount,currency,clock,number from moves where regexp_full_match(number,'[0-9]{{16,19}}') and {_KEY.format("other")}=number
                 and number not in (select unnest(?::varchar[])) and other not in (select distinct own from moves)),
             listed as (select unnest(?::varchar[]) card,unnest(?::varchar[]) account),
             bearing as (select card,account from tied union select card,account from listed),
-            mute as (select * from moves where not regexp_matches(coalesce(number,''),'[0-9]')
+            mute as (select id,own,paying,amount,currency,clock from moves where not regexp_matches(coalesce(number,''),'[0-9]')
                 and coalesce(other,'') not in (select distinct own from moves)),
             unknown as ({_naming("moves", "r.other=p.own")}
                 union {_naming("(select m.*,t.account from moves m join bearing t on t.card=m.number)", "r.account=p.own")}

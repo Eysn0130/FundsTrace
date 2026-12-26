@@ -692,8 +692,12 @@ def _listed(left, right, same_cells=None):
     move, or so few are left, nothing but the own number may differ in any row (``same_cells``: whether the original
     rows of the shorter stand in the other cell for cell).
     """
+    # The cell as the table writes it, a word too: here it is one table's, and ``posted_apart`` reads it so.
+    def written(leg):
+        return (leg.serial or "").strip()
+
     def slot(leg):
-        return leg.currency, leg.clock, leg.direction, leg.amount, leg.balance, _serial(leg)
+        return leg.currency, leg.clock, leg.direction, leg.amount, leg.balance, written(leg)
 
     only = [list(left), list(right)]
     pairs = _pair_up(only, lambda leg: (slot(leg), leg.counter), lambda one, other: True)
@@ -701,15 +705,14 @@ def _listed(left, right, same_cells=None):
     shorter = min(len(left), len(right))
     if len(pairs) < LISTED_SHARE * shorter:
         return None
-    numbered = [one for one, _ in pairs if _serial(one) and one.amount]
-    # Balances that move tell the rows apart by themselves, numbered or not.
-    balances = len({one.balance for one, _ in pairs if one.amount} - {None, 0})
-    rows = len({(one.clock, _serial(one)) for one in numbered})
+    numbered = [one for one, _ in pairs if written(one) and one.amount]
+    balances = len({one.balance for one in numbered} - {None, 0})
+    rows = len({(one.clock, written(one)) for one in numbered})
     matched, bar = [_fuller(*pair) for pair in pairs], None
     if balances >= CONTAINED_BALANCES:
         # One posting read with either direction is written alike and speaks for no second book.
         apart = [list(side) for side in only]
-        _pair_up(apart, lambda leg: slot(leg)[:2] + slot(leg)[3:], lambda one, other: bool(_serial(one)))
+        _pair_up(apart, lambda leg: slot(leg)[:2] + slot(leg)[3:], lambda one, other: bool(written(one)))
         if not all(apart) or not (_passed_through(matched, apart) or _parted(
                 [leg for leg in matched if leg.balance is not None], apart)):
             bar = "listed"
@@ -718,8 +721,8 @@ def _listed(left, right, same_cells=None):
         bar = "row_for_row"
     if bar is None:
         return None
-    written = [Counter(map(_serial, side)) for side in (left, right)]
-    alone = [{leg for leg in side if _serial(leg) and count[_serial(leg)] == 1} for side, count in zip((left, right), written)]
+    texts = [Counter(map(written, side)) for side in (left, right)]
+    alone = [{leg for leg in side if written(leg) and count[written(leg)] == 1} for side, count in zip((left, right), texts)]
     shifted = _pair_up(only, _undated, lambda one, other: one.balance is not None and _one_dating(one, other))
     found = (*((one, other, None) for one, other in pairs if one != other or one.balance is None or not one.amount),
              *(_one_date(matched, shifted, alone) if shifted else ()))
@@ -1248,7 +1251,7 @@ def posted_apart(posted, left, right):
 
 def _leg(row, minutes):
     stamp = row["trade_time_utc"] or row["trade_time"]
-    return Leg(_numbered(row["serial"]) or None, balance_chain.clock(stamp, row["trade_time_utc"] is not None),
+    return Leg(row["serial"] or None, balance_chain.clock(stamp, row["trade_time_utc"] is not None),
                row["dir"], row["amount"], row["balance"], row["currency"],
                row["counter"] if counterparty.given(row["counter"]) else "", row["id"] not in minutes)
 
@@ -1523,7 +1526,7 @@ def _taken_back(case_id):
             continue
         # Without a flag the way a sign reads is the table's, which the row does not say.
         way = 0 if posting["flag"] is None else 1 if sign._read({**posting, "column": None}, {}) == "in" else -1
-        leg = Leg(_numbered(posting["number"]) or None, balance_chain.clock(datetime.fromisoformat(posting["time"])), way,
+        leg = Leg(posting["number"].strip() or None, balance_chain.clock(datetime.fromisoformat(posting["time"])), way,
                   Decimal(posting["amount"]), None if posting["balance"] is None else Decimal(posting["balance"]),
                   posting["currency"] or "CNY", posting["counter"] if counterparty.given(posting["counter"]) else "")
         printed.setdefault(posting["own"], {}).setdefault((row["source_id"], row["member_path"]), Counter())[leg] += 1
