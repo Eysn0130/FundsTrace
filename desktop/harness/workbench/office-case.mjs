@@ -16,7 +16,10 @@ const ASKS = /怎么|如何|怎样|为什么|哪[些个份一]|是不是|是否|
  * part: 不用做文件，直接告诉我 orders none.
  */
 export const ordersFile = question => parts(question).some(one => MADE.test(one) || CHANGED.test(one));
-/** The same for a new file that is to be Word, Excel, PowerPoint or PDF; the kind stands in the order, not beside it. */
-export const ordersOffice = question => parts(question).some(one => OFFICE.test(MADE.exec(one)?.[0] ?? ''));
+/** The same for a new file that is to be Word, Excel, PowerPoint or PDF: by the name it is to have, or else by the kind. */
+export const ordersOffice = question => parts(question).some(one => {
+  const found = MADE.exec(one), name = found && /\.([a-z]\w{0,4})(?!\w)/i.exec(one.slice(found.index));
+  return Boolean(found) && (name ? /^(?:docx?|xlsx?|pptx?|pdf)$/i.test(name[1]) : OFFICE.test(found[0]));
+});
 export const OFFICE = /word|excel|ppt|powerpoint|pdf|docx|xlsx|(?<!文本)文档|表格|报表|工作簿|幻灯|演示/i;
 const parts = question => String(question ?? '').normalize('NFKC').split(/(?<=[。？?！!；;\n，,])/).map(part => part.replace(/[。？?！!；;\n，,]+$/, '')).filter(one => !NOT.test(one) && !(ASKS.test(one) && !PLEASE.test(one)));
