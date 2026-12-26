@@ -17,7 +17,9 @@ from . import counterparty, db, transaction_time
 from .table_import import TRIAL_MEMBER_ARCHIVE_PROFILE
 
 POLICY = "scoped-event-reference-v1"
-BANK_SUMMARY_POLICY = "scoped-source-postings-v7"  # v7: a word or zeros in the number cell join no two postings.
+# v7: a word or zeros in the number cell join no two postings.
+# v8: a single posting whose other end is any number nothing explains is judged again beside its receipt.
+BANK_SUMMARY_POLICY = "scoped-source-postings-v8"
 LEDGER_POLICY = "explicit-ledger-fields-v1"
 DETAIL_FIELD = "event_reference_evidence"
 LEDGER_FIELD = "analysis_evidence"

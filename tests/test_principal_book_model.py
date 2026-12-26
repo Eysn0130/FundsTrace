@@ -63,10 +63,10 @@ def test_public_imported_book_model_includes_untracked_competitor(client, databa
 def test_public_multihop_joint_witness_does_not_sum_independent_maxima(client, make_case, monkeypatch):
     cid = make_case("Synthetic public joint first-exit model")
     rows = [book_row("A", "EXT", "A", "100.00", "200.00", 0, 1, "SOURCE"),
-            book_row("A", "A", "B", "100.00", "100.00", 1, 2, "AB"),
-            book_row("B", "A", "B", "100.00", "100.00", 1, 1, "AB"),
-            book_row("A", "A", "C", "100.00", "0.00", 2, 3, "AC"),
-            book_row("C", "A", "C", "100.00", "100.00", 2, 1, "AC"),
+            book_row("A", "A", "B", "100.00", "100.00", 1, 2, "REF20260101000471"),
+            book_row("B", "A", "B", "100.00", "100.00", 1, 1, "REF20260101000471"),
+            book_row("A", "A", "C", "100.00", "0.00", 2, 3, "REF20260101000582"),
+            book_row("C", "A", "C", "100.00", "100.00", 2, 1, "REF20260101000582"),
             book_row("B", "B", "XB", "100.00", "0.00", 3, 2, "BEXIT"),
             book_row("C", "C", "XC", "100.00", "0.00", 4, 2, "CEXIT")]
     imported = import_books(client, cid, rows)

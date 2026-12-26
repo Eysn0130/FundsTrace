@@ -186,29 +186,42 @@ TO_UNKNOWN = ("10:00:00", "出", UNKNOWN, "300.00")
     ([TO_UNKNOWN, ("10:00:30", *TO_UNKNOWN[1:])], [_book(B, "", GOT)], [], 3, 1),
     # The account table gives the card to another account, whose book is not here.
     ([TO_UNKNOWN], [_book(B, "", GOT)], [_holders((SHOP, UNKNOWN, "合成丁"))], 2, 0),
+    # Or it registers the number as an account of its own, with a card or without.
+    ([("10:00:00", "出", SHOP, "300.00")], [_book(B, "", GOT)], [_holders((SHOP, "", "合成丁"))], 2, 0),
+    ([("10:00:00", "出", SHOP, "300.00")], [_book(B, "", GOT)], [_holders((SHOP, UNKNOWN, "合成丁"))], 2, 0),
+    # A card registered as its own account: that does not say whose it is.
+    ([TO_UNKNOWN], [_book(B, "", GOT)], [_holders((UNKNOWN, "", "合成丁"))], 2, 1),
+    ([TO_UNKNOWN], [_book(B, "", GOT)], [_holders((UNKNOWN, UNKNOWN, "合成丁"))], 2, 1),
+    # The receipt names a number nobody explains, the payment the receipt's account.
+    ([("10:00:00", "出", B, "300.00")], [_book(B, "", ("10:00:02", "进", "7000000000000", "300.00"))], [], 2, 1),
     # The receipt names another payer; the amounts differ; both are payments; the receipt is too late.
     ([TO_UNKNOWN], [_book(B, "", ("10:00:02", "进", D, "300.00"))], [], 2, 0),
     ([TO_UNKNOWN], [_book(B, "", (*GOT[:3], "300.01"))], [], 2, 0),
     ([TO_UNKNOWN], [_book(B, "", ("10:00:02", "出", A, "300.00"))], [], 2, 0),
     ([TO_UNKNOWN], [_book(B, "", ("10:02:01", *GOT[1:]))], [], 2, 0),
-    # The number fails its check digit, or is no card's length.
-    ([("10:00:00", "出", UNKNOWN[:-1] + str((int(UNKNOWN[-1]) + 1) % 10), "300.00")], [_book(B, "", GOT)], [], 2, 0),
-    ([("10:00:00", "出", "7000000000000", "300.00")], [_book(B, "", GOT)], [], 2, 0),
+    # The number is no card's, by its check digit or its length: an account's, and as likely another number of the book's.
+    ([("10:00:00", "出", UNKNOWN[:-1] + str((int(UNKNOWN[-1]) + 1) % 10), "300.00")], [_book(B, "", GOT)], [], 2, 1),
+    ([("10:00:00", "出", "7000000000000", "300.00")], [_book(B, "", GOT)], [], 2, 1),
+    ([("10:00:00", "出", "7000000000000", "300.00")], [_book(B, "", ("10:02:01", *GOT[1:]))], [], 2, 0),
+    # A number too short for an account, or one that shows its end alone, names nobody.
+    ([("10:00:00", "出", "7000000", "300.00")], [_book(B, "", GOT)], [], 2, 0),
+    ([("10:00:00", "出", "7000********0005", "300.00")], [_book(B, "", GOT)], [], 2, 0),
     # Only the day is written.
     ([("2041-03-15", *TO_UNKNOWN[1:])], [_book(B, "", ("2041-03-15", *GOT[1:]))], [], 2, 0),
     # The payment names a person who is not the receipt's.
     ([(*TO_UNKNOWN, {"对手户名": "合成戊己"})], [_book(B, "", GOT)], [_holders((B, "", "张三丰"))], 2, 0),
-], ids=["one", "two-minutes", "two-receipts", "two-payments", "registered", "other-payer", "amount", "direction", "late", "check-digit",
-        "length", "dates", "two-names"])
+], ids=["one", "two-minutes", "two-receipts", "two-payments", "registered", "account-registered", "account-and-card-registered", "card-as-account", "card-as-both", "receipt-names-it", "other-payer", "amount", "direction", "late", "check-digit",
+        "length", "account-late", "short", "masked", "dates", "two-names"])
 def test_a_payment_to_a_card_nobody_explains_waits_with_a_receipt_from_its_account(
         client, make_case, payments, receipts, more, count, waiting):
     cid = _case(client, make_case, _book(A, "", *payments), *receipts, *more)
     assert _state(client, cid) == ([], count, waiting)
 
 
+@pytest.mark.parametrize("number", [UNKNOWN, "7000000000000"], ids=["card", "account"])
 @pytest.mark.parametrize("verdict,after", [("same", (["decided_same"], 1, 0)), ("separate", ([], 2, 0))])
-def test_the_user_answers_whose_the_unknown_card_is_for_that_payment_alone(client, make_case, verdict, after):
-    cid = _case(client, make_case, _book(A, "", TO_UNKNOWN, ("2041-03-25 10:00:00", "出", UNKNOWN, "70.00")), _book(B, "", GOT))
+def test_the_user_answers_whose_the_unknown_number_is_for_that_payment_alone(client, make_case, number, verdict, after):
+    cid = _case(client, make_case, _book(A, "", ("10:00:00", "出", number, "300.00"), ("2041-03-25 10:00:00", "出", number, "70.00")), _book(B, "", GOT))
     _answer(client, cid, verdict)
     after = after[0], after[1] + 1, after[2]
     assert _state(client, cid) == after
