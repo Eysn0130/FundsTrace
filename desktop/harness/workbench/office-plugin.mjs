@@ -10,7 +10,7 @@ import {claims} from './office-claims.mjs';
 import {readOfficeFile} from './office-view.mjs';
 import {below, listOutputs} from './outputs.mjs';
 import {pathObjection} from './office-paths.mjs';
-import {CannotTurn, FORMATS, OfficeFileError, auditOfficeFile, createOfficeFile, editOfficeFile} from './office-files.mjs';
+import {CannotTurn, FORMATS, OfficeFileError, auditOfficeFile, createOfficeFile, editOfficeFile, holdsAmounts} from './office-files.mjs';
 import {conditionsOf} from './office-books.mjs';
 import {asksForFile, caseRows, officeTools, ordersFile, turnFiles} from './office-case.mjs';
 
@@ -45,10 +45,11 @@ const skillNote = '在循迹里，新建 Word、Excel、PowerPoint、PDF 直接�
 // Driving another program's window writes whatever that program likes, on computers that have it.
 const DRIVES = /(?:New-Object\s+-Com|CreateObject|GetActiveObject|Dispatch(?:Ex)?|ActiveXObject|EnsureDispatch)[^\n]{0,40}?(?:Word|Excel|PowerPoint|KWPS|KWPP|KET|WPS|WPP|ET)\.Application/i;
 const SCRIPT = /\.(?:py|ps1|js|mjs|cjs|vbs|bat|cmd|sh)$/i, ABOUT = /docx|pptx|xlsx|openpyxl|reportlab|\.pdf\b/i;
-// A file named as one on the way to another: 合同临时.docx. The name alone says nothing: 临时用电合同.docx is a contract.
-const isPassing = file => /临时|中间|过渡|(?:^|[^a-z])te?mp(?:[^a-z]|$)/i.test(path.basename(file, path.extname(file)));
+// 合同临时.docx, made on the way to 合同.pdf: the same name with a mark behind it. 临时用电合同.docx is a contract.
+const stem = file => path.basename(file, path.extname(file)), PASSING = /[-_ （(]*(?:临时|中间|过渡|te?mp)(?:版本?|文件|稿)?[)）]?$/i;
 // 与流水核对一致, 核对无误, 经核对数据准确: said to be checked. Asked to check it themselves, the person is told nothing wrong.
-const CHECKED = /(?:核对|核实|校验|比对)(?!后请)[^。；\n]{0,14}(?:一致|无误|准确|相符|吻合)|与[^。；\n]{0,12}流水[^。；\n]{0,8}(?:一致|相符|吻合)/, UNCHECKED = /请\s*(?:您|你)?(?:自行|再|先|对照|打开)?\s*(?:核对|核实)|自行|建议|是否|没有|未|不一致/;
+const CHECKED = /(?:核对|核实|校验|比对)[^。；\n]{0,14}(?:一致|无误|准确|相符|吻合)|与[^。；\n]{0,12}流水[^。；\n]{0,8}(?:一致|相符|吻合)/, OF_MONEY = /金额|合计|总额|数额|笔数|数据|流水|账/;
+const UNCHECKED = /请\s*(?:您|你)?(?:自行|再|先|对照|打开)?\s*(?:核对|核实)|自行|建议|是否|(?:没有|没|未|尚未)[^，。]{0,8}(?:核对|核实|校验|比对|一致)|不一致/;
 const COPY = /（保存前-[0-9a-f]{6,}）/;
 // Times of files move in steps.
 const TICK = 50;
@@ -92,10 +93,12 @@ export async function apply(ctx) {
 }
 
 export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopRequest, root, channel}) {
+  // Contents whose amounts all came from the books by the program.
+  const checked = new Set();
   const made = new WeakMap(), saved = new WeakMap(), before = new WeakMap(), doubtful = new Map(), scripts = new Map();
   // Session -> when its turn began, the Office files that came of it, each with its content before and now, and the
   // names of those that were to be turned into another.
-  const turns = new Map(), turn = id => { if (!turns.has(id)) turns.set(id, {since:Date.now() - TICK, files:false, made:new Map(), from:new Set()}); return turns.get(id); };
+  const turns = new Map(), turn = id => { if (!turns.has(id)) turns.set(id, {since:Date.now() - TICK, files:false, made:new Map(), turned:new Set()}); return turns.get(id); };
   ctx.effect?.(() => () => turnFiles.clear());
 
   // The knowledge base's reader, reached over Main.
@@ -145,14 +148,17 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
       if (result?.isError) throw new OfficeFileError('case_flows 的条件写法不对，请照 case_db_summary 的写法。');
       return JSON.parse(result.content[0].text);
     });
-    if (work === editOfficeFile && args?.save_as && path.extname(String(args.save_as)).toLowerCase() === '.pdf') turn(agent.session.id).from.add(path.basename(String(args.file).replaceAll('\\', '/')));
     try {
       const result = await work(args, {root, ...words(agent), carry, own:made.get(agent.session), words:one => wordsIn(one, exec.signal), ...engine(exec)});
       if (!result.file) return {content:[{type:'text', text:result.text}]};
-      saved.set(exec, result.file);
-      const now = turn(agent.session.id);
+      const now = turn(agent.session.id), hash = digest(await readFile(result.file)), fresh = work === createOfficeFile;
+      if (!fresh && /\.pdf$/i.test(result.file)) now.turned.add(stem(result.file));
+      // What the program took from the books stays so in a PDF, and through a change to other words.
+      const loose = fresh ? result.loose : result.amounts && (result.touched || !checked.has(result.former));
+      if (!loose) checked.add(hash);
+      if (!PASSING.test(stem(result.file)) || words(agent).said.includes(stem(result.file))) saved.set(exec, result.file);
       now.files = true;
-      now.made.set(result.file, {hash:digest(await readFile(result.file)), loose:!!result.loose, fresh:work === createOfficeFile});
+      now.made.set(result.file, {hash, loose, fresh});
       if (result.id) doubtful.delete(result.id);
       return {content:[{type:'text', text:result.text}]};
     } catch (error) {
@@ -179,11 +185,13 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
     scripts.delete(id);
     if (turns.get(id)?.files) for (const [file, {hash, ran}] of kept ?? [])
       if (ran && !answer.includes(path.basename(file)) && digest(await readFile(file).catch(() => '')) === hash) await unlink(file).catch(() => {});
-    // Made here for nothing but to be turned into another file, under a name that says so and that nobody asked for.
-    const agent = agentOf(id), {made:mine = new Map(), from} = turns.get(id) ?? {};
-    if (!agent || agent.session.header?.origin === 'subagent') return;
-    for (const [file, {hash, fresh}] of mine)
-      if (fresh && isPassing(file) && from.has(path.basename(file)) && !words(agent).said.includes(path.basename(file, path.extname(file))) && digest(await readFile(file).catch(() => '')) === hash) { await unlink(file).catch(() => {}); mine.delete(file); }
+    // Made here for nothing but the PDF of the same name, under a mark that says so, and spoken of by nobody.
+    const agent = agentOf(id), {made:mine = new Map(), turned} = turns.get(id) ?? {};
+    if (!agent) return;
+    for (const [file, {hash, fresh}] of mine) {
+      const name = stem(file);
+      if (fresh && PASSING.test(name) && turned.has(name.replace(PASSING, '')) && !(answer + words(agent).said).includes(name) && digest(await readFile(file).catch(() => '')) === hash) { await unlink(file).catch(() => {}); mine.delete(file); }
+    }
   }
   const agentOf = id => ctx.agents.list?.().find(one => one.session.id === id);
   const isOffice = one => FORMATS.includes(path.extname(one.name).slice(1).toLowerCase()), marks = async () => new Map((await listOutputs(root).catch(() => [])).map(one => [one.id, one.mtime + ':' + one.size]));
@@ -220,7 +228,8 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
       if (COPY.test(one.name)) continue;
       const now = turn(exec.agent.session.id);
       now.files = true;
-      if (!now.made.has(file)) now.made.set(file, {was:known.sums.get(one.id), loose:true});
+      const bytes = one.size <= 50 * 1024 * 1024 && await readFile(file).catch(() => null);
+      now.made.set(file, {was:now.made.get(file) ? now.made.get(file).was : known.sums.get(one.id), loose:!bytes || !checked.has(digest(bytes)) && holdsAmounts(one.name, bytes)});
       if (one.size > 50 * 1024 * 1024) continue;
       const wrong = auditOfficeFile(one.name, await readFile(file).catch(() => Buffer.alloc(0)));
       if (wrong.length) { doubtful.set(one.id, exec.agent?.session.id); notes.push(`程序核对：${one.id} ${wrong.join('')}` + (/存成了文字/.test(wrong.join('')) || /没有计算结果/.test(wrong.join('')) ? `请用 ${EDIT}，写 file 和 fix:true。` : '')); }
@@ -246,8 +255,8 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
     // What a turn that was cut off left behind belongs to no other. A word the person adds meanwhile begins none.
     let begun;
     try { begun = ctx.agents.turnBoundaryOf(agentOf(id).session).openTurnStartSeq; } catch { /* The one that is open goes on. */ }
-    if (begun != null && turns.get(id)?.begun !== undefined && turns.get(id).begun !== begun) turns.delete(id);
-    turn(id).begun ??= begun ?? undefined;
+    if (![undefined, begun].includes(turns.get(id)?.begun)) turns.delete(id);
+    turn(id).begun = begun ?? undefined;
     turnFiles.set(id, {
       // Asked for a file and none is there: what the model is told, once, before the person is answered.
       missing:async () => {
@@ -285,15 +294,17 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
     if (now.goesOn) { now.goesOn = false; return ''; }
     await tidy(sessionId, text);
     const agent = agentOf(sessionId), came = await present(sessionId), loose = [...now.made.values()].some(one => one.loose);
-    turns.delete(sessionId);
-    turnFiles.delete(sessionId);
+    const {told} = now;
+    now.told = false;
+    // A word the person adds now goes on in the same turn, with the same files.
+    if (now.begun === undefined) turns.delete(sessionId);
     const files = await listOutputs(root);
     const outside = agent ? [...made.get(agent.session)?.keys() ?? []].map(file => ({name:path.basename(file)})) : [];
     const {missing, nameless} = claims(text, [...files, ...outside]);
     const said = missing.map(({name, elsewhere}) => elsewhere ? `本案文件夹里没有“${name}”，程序也没有存到别处的记录，请到所说的位置核对。` : `本案文件里没有“${name}”，这个文件没有存成。`);
     const orders = agent && ordersFile(words(agent).last);
-    if (!came.length && !now.told && !said.length && (orders || nameless && agent && asksForFile(words(agent).said))) said.push(NONE);
-    if (came.length && loose && text.split(/[。；\n]/).some(one => CHECKED.test(one) && !UNCHECKED.test(one))) said.push('文件里的金额没有和本案流水核对，核对一致的说法不是程序核对的结果。');
+    if (!came.length && !told && !said.length && (orders || nameless && agent && asksForFile(words(agent).said))) said.push(NONE);
+    if (came.length && loose && text.split(/[。；\n]/).some(one => CHECKED.test(one) && OF_MONEY.test(one) && !UNCHECKED.test(one))) said.push('文件里的金额没有和本案流水核对，核对一致的说法不是程序核对的结果。');
     for (const [id, owner] of doubtful) {
       if (owner !== sessionId) continue;
       doubtful.delete(id);

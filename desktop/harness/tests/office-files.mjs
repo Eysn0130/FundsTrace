@@ -110,7 +110,7 @@ try {
 
   // ---- what the Windows test found, in its own words ----
   // The model leaves the amounts it may not copy empty. The program fills them in, or nothing is saved.
-  const summary = call('mcp__fundstrace__case_db_summary', {currency:'CNY'}), names = lines.map(line => line[1]);
+  const summary = call('mcp__fundstrace__case_db_summary', {currency:'CNY', payer:'SYN-A'}), names = lines.map(line => line[1]);
   const listed = {columns:['收款方','笔数','金额'], rows:names.map(name => [name, '', '']), total:['笔数','金额']};
   const paid = await ask('把 SYN-A 的付款按收款方汇总，做成 Excel 表，保存为 付款汇总.xlsx', [summary, call('make_office_file', {file:'付款汇总.xlsx', sections:[{heading:'付款汇总', table:listed}]}), '已保存 付款汇总.xlsx。']);
   assert.equal(paid.results[1].error, false, paid.results[1].text);

@@ -23,7 +23,7 @@ def test_files_in_the_case_host(books, client, desktop, tmp_path):  # noqa: F811
     owner = binding(client, scope)
     grant = register(desktop, owner)
     sums = [line[-1] for line in export(desktop, grant, conditions={})["sums"]]
-    lines = export(desktop, grant, conditions={"currency": "CNY"})["sums"]
+    lines = export(desktop, grant, conditions={"currency": "CNY", "payer": "SYN-A"})["sums"]
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
