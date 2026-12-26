@@ -194,6 +194,26 @@ def test_a_number_the_import_did_not_trust_is_no_blank(client, make_case, writte
     assert (_groups(cid) == [_flows(cid)]) is bool(written)
 
 
+@pytest.mark.parametrize("ours,theirs,note,rules", [
+    ("", None, "", ["serial"]), ((B, NAMES[B]), None, "", ["serial"]),
+    ((OTHER, ""), None, "", []), ((OTHER, ""), None, "对手账号待核", []), (("", ANOTHER), None, "", []), (("6222****0002", ""), None, "", []),
+    (None, (OTHER, ""), "", []), (None, ("", ANOTHER), "", [])])
+def test_what_a_print_without_the_number_writes_counts_too(client, make_case, ours, theirs, note, rules):
+    """One book is in the case twice: one file has the number and a blank end, the other no number and what is given here."""
+    cid = make_case("Synthetic two prints")
+    bare = lambda row: [value for index, value in enumerate(row) if index != 9]
+    register(client, cid, book("a.csv", [BEFORE, _blank(PAID), AFTER], head=HEAD))
+    register(client, cid, book("b.csv", [_blank(GOT), SPENT], head=HEAD))
+    if ours is not None:
+        account, name = ours or ("", "")
+        rows = [[*bare(row), note if row[0] == PAID[0] else ""] for row in (BEFORE, _blank(PAID, name, _3=account), AFTER)]
+        register(client, cid, book("a2.csv", rows, head=[*bare(HEAD), "端点说明"]))
+    else:
+        register(client, cid, book("b2.csv", [bare(row) for row in (_blank(GOT, theirs[1], _3=theirs[0]), SPENT)], head=bare(HEAD)))
+    assert [rule for rule in _rules(cid) if rule == "serial"] == rules
+    assert bool(_groups(cid)) is not bool(rules)
+
+
 def test_a_row_between_two_numbers_of_one_ledger_is_nobodys_other_end(client, make_case):
     """The account's export numbers the row and leaves its other end blank; the card's export has no numbers and writes the account."""
     cid = make_case("Synthetic joined ledger")
@@ -214,6 +234,6 @@ def test_a_row_between_two_numbers_of_one_ledger_is_nobodys_other_end(client, ma
         (at - timedelta(days=5), peer, "贷", Decimal(100), Decimal(100), "SYN-B-0001"),
         (at, "", "贷", Decimal(12), Decimal(112), "SYN-L-9001"),
         (at + timedelta(days=5), peer, "借", Decimal(3), Decimal(109), "SYN-B-0002")]))
-    assert "serial" not in _rules(cid)
+    assert "serial" not in _rules(cid) and len(_groups(cid)) == 1
     # The receipt still counts by itself.
     assert len(db.q_raw("select id from effective_flows where case_id=? and self_account=? and amount=12", [cid, far])) == 1

@@ -48,7 +48,7 @@ def folds(case_id, classes, settled, apart, withheld=frozenset()):
              and not mirror_pairs._numbers_contradict(references, *(row["id"] for row in pair))
              and not any(mirror_same_number._only_time(row, dated) for row in pair)
              and not mirror_same_number.sent_back(*pair, classes.owed)
-             and _names(*pair, links) and _names(*pair[::-1], links)]
+             and all(_names(print_, other, links) for row, other in (pair, pair[::-1]) for print_ in row["prints"])]
     if not pairs:
         return []
     alone = mirror_same_number._written_once(case_id, pairs, classes)
@@ -91,18 +91,25 @@ def _rows(case_id, classes):
             select number from numbered group by number having count(distinct posting)=2 and count(distinct own)=2
                 and count(distinct paying)=2 and count(distinct (amount,currency,clock,utc))=1 and bool_or(bare)
         ) select id from numbered join sole using(number)""", [list(classes.kept), list(classes.kept.values()), *params, case_id])
-    ids = [row["id"] for row in found]
-    if not ids:
+    numbered = {row["id"] for row in found}
+    if not numbered:
         return []
+    # Every print of these payments is read: one without the number may write whom the numbered one leaves blank.
+    ids = sorted(numbered.union(*(classes.members.get(classes.rep(flow_id), ()) for flow_id in numbered)))
     from . import scoped_flows
     rows = db.q_raw(f"""select {mirror_cards._COLUMNS},f.payer_bank,f.payee_bank,case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis,
             exists(select 1 from event_members m where m.case_id=f.case_id and m.flow_id=f.id
                    and m.status in ('confirmed','conflict')) event
         from {scoped_flows.among(case_id, ids)} f where f.case_id=? order by f.id""", [case_id])
-    # A payment judged one of several prints is read by the print that names the other end most fully.
-    chosen = {}
+    # A payment judged one of several prints is read by the numbered print that names the other end most fully; what any
+    # of its prints writes there must hold (``prints``).
+    chosen, prints = {}, defaultdict(list)
     for row in rows:
         row["cls"] = classes.rep(row["id"])
+        row["prints"] = prints[row["cls"]]
+        row["prints"].append(row)
+        if row["id"] not in numbered:
+            continue
         rank = not _other(row)[0], classes.rank(row["id"])
         if row["cls"] not in chosen or rank < chosen[row["cls"]][0]:
             chosen[row["cls"]] = rank, row
