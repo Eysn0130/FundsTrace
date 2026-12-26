@@ -140,12 +140,12 @@ jobs:
   affected:
     needs: plan
     if: needs.plan.outputs.python == 'true' && needs.plan.outputs.full == 'false'
-    # Changes to widely tested modules select over five hours of tests in all:
-    # four machines were cut off after 75 minutes with up to a third left (2026-12-26).
+    # Changes to widely tested modules select over ten hours of tests in all:
+    # six machines were cut off after 100 minutes with up to a quarter left (2026-12-26).
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6]
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     runs-on: ubuntu-latest
     timeout-minutes: 100
     steps:

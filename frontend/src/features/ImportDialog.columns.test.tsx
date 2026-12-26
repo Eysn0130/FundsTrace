@@ -139,6 +139,19 @@ describe('columns the background models suggest', () => {
     expect(screen.queryByText(/^未识别到交易金额列/)).toBeNull();
   });
 
+  it('shows the headings of a table that names no money, and says so', async () => {
+    const client = clientFor([{}]);
+    const heading_without_money = { row: 1, columns: ['交易时间', '本方账号', '', '收付标志'] };
+    client.preview = vi.fn(async () => ({ ...preview, columns: [], mapping: {}, table_summary: { ...preview.table_summary!, accepted: 0,
+      reason_counts: { unknown_table: 3 }, mapping_evidence: [],
+      documents: [{ member_path: 'table.csv', header_row: null, columns: [], heading_without_money }] } }) as ImportPreview);
+    show(client);
+    expect(await screen.findByText('未识别到交易金额列，整表未计入，这类表暂不能手工指定列。')).toBeTruthy();
+    expect(screen.getByText('表头第 1 行')).toBeTruthy();
+    for (const name of ['交易时间', '本方账号', '收付标志']) expect(screen.getAllByText(name).some(cell => /未映射$/.test(cell.closest('tr')?.textContent ?? ''))).toBe(true);
+    expect(screen.queryByText(/未能唯一识别|未能识别表头|来源未提供|调整字段映射/)).toBeNull();
+  });
+
   it('shows nothing new when the models name no column', async () => {
     const client = clientFor([{ pending: 0 }]);
     show(client);

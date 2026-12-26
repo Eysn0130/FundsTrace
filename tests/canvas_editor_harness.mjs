@@ -727,6 +727,114 @@ test('membership waits behind another history command rather than dropping a cli
   assert.equal((await pending).status, 'confirmed'); assert.deepEqual(f.tracked.get('1:0'), [1, 2]);
 });
 
+test('row clicks during a layout wait for it and go out as one write, one history step and one message', async () => {
+  const f = editor(), gate = deferred();
+  const previous = f.history.run('合成布局', () => gate.promise);
+  const clicks = [2, 3, 4].map(id => f.membership.set([id], true, { announce: true })), again = f.membership.set([3], true, { announce: true });
+  await flush();
+  assert.equal(f.membership.snapshot().available, true); assert.deepEqual([...f.membership.snapshot().pendingIds], ['2', '3', '4']);
+  gate.resolve(); await previous;
+  for (const click of [...clicks, again]) assert.equal((await click).status, 'confirmed');
+  const writes = f.h.requests.filter(item => item.path === '/api/track/state');
+  assert.equal(writes.length, 1); assert.deepEqual(f.tracked.get('1:0'), [1, 2, 3, 4]);
+  assert.equal(f.history.status().count, 1);
+  assert.deepEqual(f.messages.map(item => item.message), ['已上图 3 条记录']);
+});
+
+test('a row the server leaves out ends its wait instead of staying in progress', async () => {
+  const f = editor();
+  f.intercept(path => path !== '/api/track/state' ? null
+    : (f.tracked.set('1:0', [1, 3]), response({ ok: true, tracked_ids: [1, 3], undrawable: { count: 1, reason: 'no_displayable_account' } })));
+  const left = f.membership.set([2], true, { announce: true }), drawn = f.membership.set([3], true, { announce: true });
+  assert.equal((await left).status, 'omitted'); assert.equal((await drawn).status, 'confirmed');
+  assert.deepEqual([...f.membership.snapshot().pendingIds], []);
+  assert.deepEqual(f.messages.map(item => item.message), ['已上图 1 条记录；1 条两端都没有可显示的账号，未上图（原始流水仍在明细中）']);
+});
+
+test('row clicks still waiting when the canvas is left are not written anywhere and are named', async () => {
+  const f = editor(), started = deferred(), gate = deferred();
+  f.intercept(path => { if (path !== '/api/track/state') return null; started.resolve(); return gate.promise; });
+  const sent = f.membership.set([2], true, { announce: true }); await started.promise;
+  const waiting = [3, 4].map(id => f.membership.set([id], true, { announce: true }));
+  f.env.activateCanvas(7);
+  for (const click of [sent, ...waiting]) assert.equal((await click).status, 'stale');
+  assert.deepEqual(f.messages.map(item => item.message), ['2 条流水的上图操作未执行']);
+  gate.resolve(response({ ok: true, tracked_ids: [1, 2] })); await flush();
+  assert.equal(f.h.requests.filter(item => item.path === '/api/track/state').length, 1);
+});
+
+test('row clicks wait for a view being read, and are final only when the view shows them', async () => {
+  const f = editor(); let ready = false, pending = true;
+  f.env.window.FundsInvestigation = { projectionReady: () => ready, projectionPending: () => pending };
+  const waits = () => new Promise(resolve => setTimeout(resolve, 120)), writes = () => f.h.requests.filter(item => item.path === '/api/track/state').length;
+  f.intercept(path => { if (path === '/api/track/state') ready = false; return null; });
+  const click = f.membership.set([2], true, { announce: true }); await waits();
+  assert.equal(writes(), 0); assert.equal(f.membership.snapshot().available, true);
+  ready = true; await waits();
+  assert.equal(writes(), 1); assert.equal(ready, false); assert.deepEqual(f.tracked.get('1:0'), [1, 2]);
+  assert.deepEqual([...f.membership.snapshot().pendingIds], ['2']); assert.deepEqual(f.messages, []); assert.equal(f.history.status().busy, false);
+  ready = true; assert.equal((await click).status, 'confirmed');
+  assert.deepEqual(f.messages.map(item => item.message), ['已上图 1 条记录']);
+  ready = false; pending = false; assert.equal(f.membership.snapshot().available, false, 'a view that failed to load is not waited for');
+  ready = true; f.state.screenRefreshRequired = true; assert.equal(f.membership.snapshot().available, false);
+});
+
+test('a row click refused because the canvas changed elsewhere says so after the canvas is read again', async () => {
+  const f = editor();
+  f.intercept(path => {
+    if (path !== '/api/track/state') return null;
+    f.membership.withdraw(); return Promise.resolve(response({ detail: '画布追踪已变更，请刷新后重试' }, 409));
+  });
+  assert.equal((await f.membership.set([2], true, { announce: true })).status, 'stale');
+  await flush(); assert.deepEqual(f.messages.map(item => item.message), ['画布追踪已变更，请刷新后重试']);
+});
+
+test('a failure ends once another command has put the row on the canvas', async () => {
+  const f = editor(); let reject = true;
+  f.intercept(path => path === '/api/track/state' && reject ? Promise.resolve(response({ detail: 'synthetic row rejection' }, 500)) : null);
+  await f.membership.set([2], true, { announce: true }); assert.ok(f.membership.snapshot().failures['2']);
+  reject = false; await f.env.trackFlows([2]);
+  assert.deepEqual(f.tracked.get('1:0'), [1, 2]); assert.equal(f.membership.snapshot().failures['2'], undefined);
+  await f.h.element('#btnUndo').onclick();
+  assert.deepEqual(f.tracked.get('1:0'), [1]); assert.equal(f.membership.snapshot().failures['2'], undefined, 'an undo does not bring it back');
+});
+
+for (const [name, then, expected] of [
+  ['undone', async f => { await f.h.element('#btnUndo').onclick(); f.view.ready = true; }, []],
+  ['kept while the view fails', async f => { f.view.pending = false; }, ['已上图 1 条记录']],
+  ['its canvas is left', async f => { f.env.activateCanvas(7); }, []],
+  ['undone, then its canvas is left', async f => { await f.h.element('#btnUndo').onclick(); f.env.activateCanvas(7); }, []]]) {
+  test('a written row click is reported as it stands: ' + name, async () => {
+    const f = editor(), pause = () => new Promise(resolve => setTimeout(resolve, 120)); f.view = { ready: true, pending: true };
+    f.env.window.FundsInvestigation = { projectionReady: () => f.view.ready, projectionPending: () => f.view.pending };
+    f.intercept(path => { if (path === '/api/track/state') f.view.ready = false; return null; });
+    const click = f.membership.set([2], true, { announce: true }); await pause();
+    assert.deepEqual(f.tracked.get('1:0'), [1, 2]); assert.deepEqual(f.messages, []);
+    await then(f); await pause(); await click;
+    assert.deepEqual(f.messages.map(item => item.message).filter(text => /上图/.test(text)), expected);
+  });
+}
+
+test('a write shared with the overview counts only the clicked rows in its message', async () => {
+  const f = editor(), gate = deferred();
+  f.intercept(path => path !== '/api/track/state' ? null
+    : (f.tracked.set('1:0', [1, 4]), response({ ok: true, tracked_ids: [1, 4], undrawable: { count: 2, reason: 'no_displayable_account' } })));
+  const previous = f.history.run('合成布局', () => gate.promise);
+  const ticks = f.membership.set([2, 3], true), click = f.membership.set([4], true, { announce: true });
+  gate.resolve(); await previous; await Promise.all([ticks, click]);
+  assert.deepEqual(f.messages.map(item => item.message), ['已上图 1 条记录']);
+});
+
+test('a failed row click says so and the next click sends it again', async () => {
+  const f = editor(); let reject = true;
+  f.intercept(path => path === '/api/track/state' && reject ? Promise.resolve(response({ detail: 'synthetic row rejection' }, 500)) : null);
+  assert.equal((await f.membership.set([2], true, { announce: true })).status, 'failed');
+  assert.deepEqual(f.messages.map(item => item.type), ['err']); assert.match(f.membership.snapshot().failures['2'], /synthetic row rejection/);
+  reject = false;
+  assert.equal((await f.membership.set([2], true, { announce: true })).status, 'confirmed');
+  assert.deepEqual(f.tracked.get('1:0'), [1, 2]); assert.equal(f.membership.snapshot().failures['2'], undefined);
+});
+
 test('membership explicit failure rolls back that row, reports failure, and continues unrelated intent', async () => {
   const f = editor(), started = deferred(), gate = deferred(); let first = true;
   f.intercept(path => {
