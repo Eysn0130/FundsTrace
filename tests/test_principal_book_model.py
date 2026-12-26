@@ -4,7 +4,7 @@ from decimal import Decimal
 
 import pytest
 
-from test_event_import import csv_rows, transaction
+from test_event_import import csv_rows, transaction, event_number
 from test_folder_evidence import accepted
 
 
@@ -12,7 +12,7 @@ def book_row(own, payer, payee, amount, balance, minute, order, ref):
     return transaction(own, **{
         "付款账号": payer, "收款账号": payee, "交易金额": amount,
         "本笔交易后账面余额": balance, "交易时间": f"2026-01-01 10:{minute:02d}:00",
-        "记账顺序号": str(order), "交易流水号": f"SYN-{own}-{ref}", "跨账簿事件参考号": ref})
+        "记账顺序号": str(order), "交易流水号": f"SYN-{own}-{ref}", "跨账簿事件参考号": event_number(ref)})
 
 
 def import_books(client, cid, rows):

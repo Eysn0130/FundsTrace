@@ -120,6 +120,19 @@ def test_a_subtotal_keeps_the_mark_of_the_undecided_step_that_stands_on_it(clien
     assert lines("2026-01-01 10:00:00") == [("无对手方支出", 1, None)]
 
 
+def test_a_subtotal_names_the_open_pair_records_a_frame_has_reached(client, make_case):
+    from test_mirror_recheck_fixes import track_all
+    from test_mirror_same_number import AFTER, BEFORE, GOT, PAID, SPENT, _case
+    from test_mirror_unnamed_pending import _blank, _waiting
+    case_id = _case(client, make_case, [BEFORE, _blank(PAID), AFTER], [_blank(GOT, **{"_0": GOT[0][:-2] + "50"}), SPENT])
+    track_all(client, case_id)
+    opened(client, case_id)
+    # playback_frames compares the frame with the window read from the database.
+    counts = [len(_waiting(playback_frames.read(client, {"case_id": case_id, "include_undated": False, "until": until}).json()["nodes"]))
+              for until in (BEFORE[0], PAID[0], GOT[0][:-2] + "50")]
+    assert counts == [0, 1, 2]
+
+
 def test_a_relation_waits_for_a_comparable_clock_once_both_records_are_reached(client, database, make_case):
     """Two records of one reference on two relations: the second changes what the first relation says of its own."""
     case_id = make_case("SYN playback reference")
