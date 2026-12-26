@@ -561,6 +561,10 @@ def plan(case_id, import_id, preview, *, layout=None):
                 skipped.append((position, key, SHAPE_VETO if named else COLUMN_ROLE_CONFLICT))
             elif all_status_held and set(choices) <= {"summary", "channel"}:
                 skipped.append((position, key, STATUS_UNRESOLVED))
+            elif choices == ("trade_no",):
+                # Nothing the program checks tells a serial number (import_assessed.FIELDS), so no answer could be taken.
+                # The column stays with the original row and the user may choose it.
+                skipped.append((position, key, RULE_ONLY))
             elif len(asks) >= MAX_ITEMS:
                 skipped.append((position, key, QUESTION_LIMIT))
             else:
