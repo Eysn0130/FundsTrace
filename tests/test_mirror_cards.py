@@ -760,6 +760,19 @@ def test_a_card_only_listed_beside_the_account_is_reason_to_ask_and_never_to_fol
     assert _groups(again).keys() == groups.keys()
 
 
+@pytest.mark.parametrize("name", ["", "合成乙"])
+def test_a_listed_card_that_the_account_table_holds_as_an_account_is_still_asked_about(client, make_case, name):
+    """The table says that the number is an account, and the book of B lists it beside its own: one of the two is meant."""
+    card = lambda at: f"62220009{at:04d}0000"
+    cid = make_case("SYN listed card, account of the table")
+    accepted(client, cid, [_holders(*((card(at), "", name) for at in (501, 502)))], scope_bank=None)
+    register(client, cid, _sheet(A, CA, *(("10:00:00", "出", card(at), "", at) for at in (501, 502))))
+    for at, peer in ((501, A), (502, "")):  # the receipt names A, or nobody
+        register(client, cid, _sheet(f"70000002{at:04d}0001", card(at), ("10:00:05", "进", peer, "", at)))
+    assert {at: [verdict for _, verdict, *_ in groups] for at, groups in _groups(cid).items()} == {501: [None], 502: [None]}
+    assert db.q_raw("select count(*) n from mirror_pairs where case_id=?", [cid])[0]["n"] == 0
+
+
 def test_a_name_with_another_mark_is_the_same_name(client, make_case):
     """A pays 阿里木·买买提 and writes no account; B's book writes the name with another mark. Another name is another person."""
     cid = make_case("SYN middle dot")

@@ -83,10 +83,13 @@ class _Links:
         listed = listed_cards(case_id)
         self.listed = defaultdict(set)
         # Every number something here says whose it is, with a book here or without: a card of an account, an account of
-        # the account table. A card listed as its own account is not among them: that does not say whose it is.
+        # the account table. A card listed as its own account is not among them: that does not say whose it is. Nor is an
+        # account of the table that a book lists beside its own: the two say different things of it.
+        beside_own = {card for _, card in listed}
         self.known = {key for key in map(_whole, [row["own_card"] for row in printed]
                                          + [row["card"] for row in stated if _whole(row["card"]) != _whole(row["account"])]
-                                         + [row["account"] for row in stated if account_keys.identifier_shape(row["account"]) != "card"]) if key}
+                                         + [row["account"] for row in stated if account_keys.identifier_shape(row["account"]) != "card"
+                                            and _whole(row["account"]) not in beside_own]) if key}
         if not printed and not stated and not listed:
             return
         self.books = _books(case_id)
