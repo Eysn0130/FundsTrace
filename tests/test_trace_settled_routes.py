@@ -176,6 +176,8 @@ def test_other_rows_and_books_which_name_no_one(client, make_case, which):
     ({"extra": ("他行账号", "6222****0003")}, "peer_in_unread_column"),
     ({"extra": ("对方标识", C)}, "peer_in_unread_column"),
     ({"extra": ("对方户名/备注", "丙" + C)}, "peer_in_unread_column"),
+    ({"extra": ("交易伙伴户口号", C)}, "peer_in_unread_column"),
+    ({"extra": ("手续费账号", C)}, "peer_in_unread_column"),
 ])
 def test_a_party_written_anywhere_else_stays_open(client, make_case, local, written, reason):
     cid, ids, _ = _case(client, make_case, _unnamed(**written))
@@ -203,7 +205,8 @@ def test_a_party_written_anywhere_else_stays_open(client, make_case, local, writ
     {"extra": ("收款备注", "转账给 " + C)},
     {"extra": ("账号标识", A)},
     {"extra": ("证件号码(查询条件)", "110101199001010011")},
-], ids=["name", "serial", "method", "memo", "own", "asked"])
+    {"extra": ("交易伙伴户口号", "")},
+], ids=["name", "serial", "method", "memo", "own", "asked", "blank"])
 def test_other_columns_that_name_no_account_leave_it_unnamed(client, make_case, written):
     cid, ids, _ = _case(client, make_case, _unnamed(**written))
     anchor = ids[B, A, "100.03"]
@@ -254,6 +257,27 @@ def test_a_heading_that_may_mean_the_party_keeps_it_open_and_no_rule_takes_it():
         assert _reads(C, heading=heading) == "peer_in_unread_column", heading
         assert not table_import.party_account_heading(heading), heading
         assert party_text.read(heading, C, "out") is party_text.read(heading, C, "in") is None, heading
+
+
+@pytest.mark.parametrize("heading", [
+    "户口号", "户口号码", "户头号", "户头", "交易伙伴户口号", "彼方户头号", "保证人户号", "过渡户号", "ACNO", "A/C No.", "OPP_ACNO",
+    "XPTY_ACC_NUM", "FAR_SIDE_AC_NUMBER", "手续费账号", "手续费账户", "手续费户口号", "Fee Account"])
+def test_an_account_heading_in_other_words_keeps_the_step_open_and_no_rule_takes_it(heading):
+    from app import table_import
+    from app.services.decisions import party_text, trace_named_party
+    for value in (C, "6222 0000 3000 0003", "6222****0003"):
+        assert _reads(value, heading=heading) == "peer_in_unread_column", value
+        for way in ("in", "out"):
+            assert party_text.read(heading, value, way) is trace_named_party.plain_party(heading, value, way) is None
+    for value in ("", "转账", "无", A):  # Nothing, words, or our own number.
+        assert _reads(value, heading=heading) is None, value
+    assert not table_import.party_account_heading(heading)
+
+
+@pytest.mark.parametrize("heading", ["手续费", "手续费金额", "Fee", "客户号", "用户号", "户口所在地", "户口簿号", "户头余额", "本方户口号",
+                                     "我行户头", "户口号（查询条件）", "MAC No", "Transaction No"])
+def test_a_heading_near_an_account_in_other_words_still_names_none(heading):
+    assert _reads(C, heading=heading) is None
 
 
 def test_every_heading_the_import_knows_the_other_end_by_is_read_in_a_second_column_too():

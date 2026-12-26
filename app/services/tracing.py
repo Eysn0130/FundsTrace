@@ -58,7 +58,8 @@ BATCH_STEP_LIMIT = 10
 # v31: and only a company name that a name column of the case writes too, or that fills a cell headed as a name.
 # v32: nor one that begins with a word of the sentence such as 误 or 冲正. A labelled account number, or a
 # name the case knows, counts beside what was paid too. A column headed 查询账号 holds the holder's own number.
-TRACE_POLICY = "trace-window-v32"
+# v33: a number under an account heading in other words (户口号, 户头号, ACNO, 手续费账号) keeps the step open too.
+TRACE_POLICY = "trace-window-v33"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 

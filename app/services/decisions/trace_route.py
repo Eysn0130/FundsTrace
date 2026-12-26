@@ -56,8 +56,10 @@ _OWN_HEADING = re.compile("本[方人端]|主端|[我己]方|我行|调单|^(?:o
 # The number the data were asked by is the holder's own, by its heading alone (F85). Any word more may name another account.
 _QUERIED_HEADING = re.compile("查询(?:账[号户]|卡号)")
 _ACCOUNT_HEADING = re.compile("账[号户]|卡号|[方款]卡|账卡|account|acct|card|iban")
+# An account in other words. Such a heading only keeps a step open, for a number as long as an account's.
+_OTHER_ACCOUNT_HEADING = re.compile("户口(?:号|$)|户头|(?<![客用商])户号|(?<!m)acc?(?:no|nums?|number|nbr)$")
 _MEMO_HEADING = re.compile("摘要|备注|附言|用途|说明|留言|remark|memo|note|purpose|narrat|descri|summary")
-_FIGURE_HEADING = re.compile("(?<![大小定全差])额(?!外)|手续费|利率|币种|时间|日期|日$|有效期|amount|balance|currency|date|time|fee")
+_FIGURE_HEADING = re.compile("(?<![大小定全差])额(?!外)|手续费(?!账[号户]|卡号|户[号口头])|利率|币种|时间|日期|日$|有效期|amount|balance|currency|date|time|fee(?!s?(?:acc|acno|card))")
 _KIND_HEADING = re.compile("方式|方向|渠道|种类|标志|标识|类型|类别|状态|结果|原因|type|kind|status|channel|flag|category|city|result|reason|code")
 _SERIAL_HEADING = re.compile("流水|凭证|传票|日志|批次|订单|单号|序号|编号|行号|代码|网点|机构")
 # The number of a paper, whoever it is addressed to.
@@ -440,6 +442,7 @@ def _party_digits(heading):
     found = []
     for part in parts:
         party, account = _PARTY_HEADING.search(part), _ACCOUNT_HEADING.search(part)
+        other = not party and not account and _OTHER_ACCOUNT_HEADING.search(part)
         if (_FIGURE_HEADING.search(part) or not party and (_OWN_HEADING.search(part) or _QUERIED_HEADING.fullmatch(part)) or _PAPER_HEADING.search(part) and not account
                 or _MEMO_HEADING.search(part) and not (account or re.search("户名|名称|全称|姓名|信息|name", part))):
             continue
@@ -449,6 +452,8 @@ def _party_digits(heading):
         elif account:
             numbered = _SERIAL_HEADING.search(part) or coded and not re.search("账号|卡号", part)
             found.append(8 if numbered else 4)
+        elif other:
+            found.append(8)
     return min(found, default=None)
 
 
