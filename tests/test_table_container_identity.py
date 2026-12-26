@@ -502,7 +502,8 @@ def test_standalone_fallback_compares_every_stored_fact_and_both_self_identity_f
     comparable = field not in {"trade_time", "payer_account", "amount", "currency"}
     proves = field in {"trade_no", "balance", "self_account"}
     # A known limit of the frozen v3 reader, not a ruling: it counts the row again where the stored number was altered.
-    # 0.2.1 commits nothing by it: a session pinned to it must be previewed again, which takes the current profile.
+    # No session a released version left is committed by it: without the current currency key it must be previewed
+    # again, which takes the current profile.
     if archive_profile == "funds-trace-table-archive-v3" and (not comparable or field == "trade_no"):
         assert (second["result"]["ok"], second["result"]["rows_dup"]) == (1, 0)
         assert len(after) == 2 and after[0] == before[0]
