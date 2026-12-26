@@ -17,7 +17,10 @@ def _canvas(client, cid):
     graph = client.get("/api/graph", params={"case_id": cid}).json()
     return {"nodes": sorted(node["account"] for node in graph["nodes"]),
             "edges": sorted((edge["source"], edge["target"], edge["cnt"], edge["total"]) for edge in graph["edges"]),
-            "unread": graph["ledgers_unread"],
+            # Payments whose other party nobody names, or whose prints contradict: subtotals of the own account.
+            "alone": sorted((node["account"], line["direction"], line["cnt"], line["total"])
+                            for node in graph["nodes"] for line in node.get("terminal_subtotals") or ()),
+            "undrawn": graph["undrawn"]["count"], "unread": graph["ledgers_unread"],
             "marks": {node["account"]: node["possible_repeats"] for node in graph["nodes"]
                       if node["possible_repeats"] != {"accounts": [], "legs": 0}}}
 
