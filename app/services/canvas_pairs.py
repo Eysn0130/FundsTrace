@@ -222,9 +222,10 @@ _MORE = re.compile(rf"[和与跟及][他她]们|(?:流水|明细|记录)(?:和|�
                    r"(?:包括|包含|[（(]).*(?:流水|明细|记录)|(?:流水|明细|记录).*(?:包括|包含|[（(])|"
                    r"(?:以及|[和及与]|加上?|包括|包含)(?:全部|所有)|(?:全部|所有)的?[也都]?要?$")
 # Where and as what the files are kept, 林合成付款 和 周测试付款 or 本案文件夹, and nothing else: 付款和进项两张表 is a second wish.
-_WAY_NAME = rf"(?:{'|'.join(_SAID_ALONE.values())})(?:明细|汇总|记录|情况|报告|表)*"
-_FILE_NAME = rf"{_UNIT}(?:的)?(?:{_WAY_NAME}|[付收]款?)?(?:{_FILE_WORD})?"
-_KEPT = re.compile(rf"(?:[和、及与]?{_FILE_NAME}(?:[和、及与]{_FILE_NAME})*|{_WAY_NAME}(?:{_FILE_WORD})?|(?:本案|案件|这个|桌面|电脑|文件夹|目录|里面?|中|上|下|到|各自的?|[一1]?[张份个]|姓名|名字|{_FILE_WORD})*)", re.I)
+_WAY_NAME = rf"(?:{'|'.join(_SAID_ALONE.values())})(?:明细|汇总|记录|情况|报告|表)*+"
+_FILE_NAME = rf"(?>{_UNIT}(?:的)?(?:{_WAY_NAME})?(?:{_FILE_WORD})?)"
+_KEPT = re.compile(rf"(?:[和、及与]?{_FILE_NAME}(?:[和、及与]{_FILE_NAME})*+|{_WAY_NAME}(?:{_FILE_WORD})?|(?:本案|案件|这个|桌面|电脑|文件夹|目录|里面?|中|上|下|到|各自的?|[一1]?[张份个]|姓名|名字|{_FILE_WORD})*+)", re.I)
+_ENDING = re.compile("(?:xlsx?|docx?|pptx?|pdf)", re.I)
 
 
 def _for_whom(text):
@@ -240,8 +241,8 @@ def _for_whom(text):
         if rest is not None and not re.search(_UNIT, rest):
             files.append((at, one[1]))
             part = rest
-        elif _SAVED_AS.match(part):
-            if not _KEPT.fullmatch(part, _SAVED_AS.match(part).end()):
+        elif kept := _SAVED_AS.match(part) or at and at - 2 in names and parts[at - 1] == "." and _ENDING.match(part):
+            if not _KEPT.fullmatch(part, kept.end()):
                 return ""
             names.append(at)  # 分别保存为 甲付款.xlsx 和 乙付款.xlsx: what the files are called, with or without their endings.
             continue
@@ -352,10 +353,19 @@ def own_files(db, question):
     return ([name for name, start, _ in found if said.start() <= start < said.end()] or names) if said else []
 
 
-def ways(db, question, before=None):
+def ways(db, question, before=None, words=None):
+    """`_ways`, with the person's whole `words`, from which `question` has lost the names of files: 保存为 往来明细.xlsx may
+    ask for more than the 付款 beside it, and only the whole words say so."""
+    if not words or words == question:
+        return _ways(db, question, before)
+    return _ways(db, words, before, True) or _ways(db, question, before, False)
+
+
+def _ways(db, question, before=None, made=None):
     """{"payer": [names], "payee": [names]} of those the question names, None among them the case's own side, or None
     where it does not say it plainly of each. Sure are one clause, one verb, and at most a list on one of its sides. All
-    else is left open, chains, exceptions and doubtful pronouns, and shown both ways. `before`: the same of the question before, which 他 and 上面的 speak of."""
+    else is left open, chains, exceptions and doubtful pronouns, and shown both ways. `before`: the same of the question before, which 他 and 上面的 speak of.
+    `made`: whether to read only a file made for those named, or all but that."""
     question, found, _ = _said(db, question)
     units, text, at = [], "", 0
     for (name, start, end), (_, further, _) in zip(found, [*found[1:], ("", len(question), 0)]):
@@ -390,8 +400,10 @@ def ways(db, question, before=None):
         spoken = nearer and known
     if any(_EXCEPT.search(part) and re.search(_UNIT, part) for part in re.split(f"[{_STOP}]", text)) or any(len(set(names)) < len(names) for names in units):
         return None
-    made = not _EITHER.search(_SIDE.sub("", text)) and _for_whom(_OTHERS.sub("别人", text))
-    text = made or _LEFT_OUT.sub("", _OTHERS.sub("别人", text))
+    theirs = made is not False and not _EITHER.search(_SIDE.sub("", text)) and _for_whom(_OTHERS.sub("别人", text))
+    if made and not theirs:
+        return None
+    text = theirs or _LEFT_OUT.sub("", _OTHERS.sub("别人", text))
     text = _NAMED_SIDE.sub(lambda one: (one[2] or one[3]) + (one[1] or one[4]) + "了", text)
     if any(re.match(rf"的?(?:{_SIDE.pattern})", text[one.end():]) for one in re.finditer(_UNIT, text)):
         return None  # 林合成的付款方 are those who paid 林合成, or 林合成 as one of them.

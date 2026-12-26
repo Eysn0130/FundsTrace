@@ -1,5 +1,6 @@
 """Which way the money in a file went is read from the request by the program, never left to the model."""
 import json
+from time import monotonic
 from decimal import Decimal
 
 import pytest
@@ -17,6 +18,7 @@ ROWS = [(LIN, f"2025-03-0{day} 10:00:00", payer, payee, amount, "CNY") for day, 
     (QIAN, LIN, "200000.00")], 1)]
 PAID, GOT = Decimal(184000), Decimal(200000)
 
+EACH = "给林合成、周测试各做一个 Excel，列出付款"
 OUT = [
     "把林合成的付款按收款方汇总，做成 Excel 表，保存为 付款汇总.xlsx，最后一行是合计。",
     "用 office 技能新建 付款明细.xlsx，列出林合成的每笔付款：时间、收款方、金额，最后一行合计，保存到本案文件夹。",
@@ -68,7 +70,7 @@ LISTED = [("把林合成转给周测试的每一笔做成表格", {"payer": ["�
               "给林合成、周测试各做一个 Excel，列出付款，分别保存为 林合成付款.xlsx 和 周测试付款.xlsx", "请给林合成、周测试各导出一个 Excel：列出2025年3月5万元以上的付款",
               "给林合成、周测试各做一个 Excel，只要付款不要收款", "给林合成、周测试各做一个 Excel，列出付款，不要收款", "给林合成、周测试各做一个 Excel，列出付款，按对方汇总，写明时间、收款方、金额，另存一份到桌面",
               "给林合成、周测试各做一个 Excel，列出付款，按收款方分组，每组小计，保存到本案文件夹",
-              *("给林合成、周测试各做一个 Excel，列出付款，" + rest for rest in ("分别命名为 林合成付款明细 和 周测试付款明细", "另存一份到桌面", "放在一张表里", "按月汇总", "单笔5万元以上", "金额保留两位小数", "按时间排序，最后3行加粗")), "给林合成、周测试各做一个 Excel，列出付款明细和合计，按时间从早到晚排序，表头加粗，不要公式，保存到本案文件夹")),
+              *("给林合成、周测试各做一个 Excel，列出付款，" + rest for rest in ("分别命名为 林合成付款明细 和 周测试付款明细", "另存一份到桌面", "保存为 付款.xlsx", "分别保存为 林合成.xlsx 和 周测试.xlsx", "放在一张表里", "按月汇总", "单笔5万元以上", "金额保留两位小数", "按时间排序，最后3行加粗")), "给林合成、周测试各做一个 Excel，列出付款明细和合计，按时间从早到晚排序，表头加粗，不要公式，保存到本案文件夹")),
           *((one, {"payee": ["林合成", "周测试"]}) for one in ("给林合成、周测试各做一个 Excel，列出收款", "给林合成、周测试各做一份 Word，写明收到的钱和付款方")),
           ("给林合成做一个 Excel，列出他的收款", {"payee": ["林合成"]}),
           # Both, neither, another's, or no more than doubtful: as before.
@@ -84,7 +86,7 @@ LISTED = [("把林合成转给周测试的每一笔做成表格", {"payer": ["�
                   "列出付款，再加一张全部流水明细", "列出所有流水，按收款方汇总付款", "列出付款和全部流水", "列出流水和付款", "列出和他们的付款", "列出付款，保存为 Excel 并附全部流水",
                   "列出付款，不要去掉收款", "列出付款，不要剔除收款", "列出收款，不要去掉付款", "列出付款，保存为 Excel 并列出全部交易", "列出付款，保存到本案文件夹并列出进来的钱", "列出付款，保存为 Excel 并把打进来的钱也写上",
                   "列出付款（包括全部流水）", "列出流水明细（付款合计）", "列出付款，别人的也要",
-                  "列出付款，分别存为付款和进项两张表", "列出付款，存成付款和对方打来的两张表", "列出付款，保存为付款和其他两张表", "列出付款，保存为付款、贷方两张表", "列出付款，全部也要", "列出付款以及全部", "列出付款（包括全部内容）")),
+                  "列出付款，分别存为付款和进项两张表", "列出付款，存成付款和对方打来的两张表", "列出付款，保存为付款和其他两张表", "列出付款，保存为付款、贷方两张表", "列出付款，全部也要", "列出付款，保存为 林合成收付款.xlsx", "列出付款，保存为 往来明细.xlsx", "列出付款，保存为 进项.xlsx", "列出付款，保存为 收款.xlsx", "列出付款，保存为 进项.xlsx 和 付款.xlsx", "列出付款以及全部", "列出付款（包括全部内容）")),
               "给林合成、周测试各做一个 Excel，列出付款，不要周测试的", "给林合成、周测试各做一个 Excel，列出付款往来")),
           *((one, None) for one in ("林合成和周测试的往来做成表", "把全部流水做成 Excel", "把付款做成表", "把林合成的付款和周测试的收款做成 Excel",
                                     "替林合成付款的记录做成表", "把林合成的付款跟周测试的收款做成 Excel",
@@ -99,12 +101,15 @@ def test_the_request_is_read_or_left_open(case):
     wanted = [*((one, own(one, "payer")) for one in OUT), *((one, own(one, "payee")) for one in IN), *((one, None) for one in OPEN), *LISTED]
     snap = case_database.snapshot(case["case_id"])
     with case_database.checked_read(snap, "select flow_no from ledger_rows"):
-        read = {one: canvas_pairs.ways(snap.connection, canvas_paths.split(one)[0]) for one, _ in wanted}
+        read = {one: canvas_pairs.ways(snap.connection, canvas_paths.split(one)[0], None, one) for one, _ in wanted}
         assert read == dict(wanted)
         before = {"payer": ["林合成"]}
-        # As the files' names stand before they are taken out of the question.
-        assert canvas_pairs.ways(snap.connection, "给林合成、周测试各做一个 Excel，列出付款，保存为 进项.xlsx 和 付款.xlsx") is None
-        assert canvas_pairs.ways(snap.connection, canvas_paths.split("给林合成、周测试各做一个 Excel，列出付款，保存为 进项.xlsx 和 付款.xlsx")[0]) is None
+        # Many names, and a last word that is not known: read at once all the same.
+        many = "、".join(["林合成付款表", "周测试付款表"] * 40)
+        begun = monotonic()
+        for end in ("", "这几个文件"):
+            canvas_pairs.ways(snap.connection, EACH + "，分别保存为 " + many + end)
+        assert monotonic() - begun < 2
         after = lambda question: canvas_pairs.ways(snap.connection, question, before)  # noqa: E731
         assert after("把上面的付款做成 Excel") == after("把他的付款列成表") == before and after("把他的收款做成表") == {"payee": ["林合成"]}
         assert after("周测试付给他的钱做成表") is None
@@ -357,9 +362,6 @@ def test_a_file_named_after_two_says_whom_a_section_leaves_out(case, client, des
     grant = register(desktop, binding(client, case))
     found = export(desktop, grant, "林合成付给周测试的钱做成 Excel", conditions={"payer": "林合成", "payee": "周测试"}, named={"file": "林合成和丙测试商行"})
     assert found["absent"] == ["丙测试商行"] and "misnamed" not in found and found["stated"] is True
-
-
-EACH = "给林合成、周测试各做一个 Excel，列出付款"
 
 
 @pytest.mark.parametrize("question,named,turned", [

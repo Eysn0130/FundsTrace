@@ -191,10 +191,12 @@ class Facts:
     first: str = ""  # The result that answers the question's own pair. It is shown before all others.
     # What was read for the last question of the same session that read anything.
     earlier: object = None
+    words: str = ""  # All that the person said, with the names of files.
     carry: object = None  # Reads a result for a file the Agent makes (case_database_review.for_canvas).
 
     def ask(self, question):
         """Takes the person's words. Where a file lies is no word to look up in the case."""
+        self.words = question
         self.question, self.files, self.pieces, self.apart, self.worded = canvas_paths.split(question)
 
     def kept(self):
@@ -679,7 +681,7 @@ class Flows:
             facts.pair, facts.alone = canvas_pairs.read(db, facts.question)
             facts.clear = bool(facts.pair) and canvas_pairs.clear(db, facts.question)
             facts.plain = facts.clear and canvas_pairs.plain(db, facts.question) == facts.pair
-            facts.ways = canvas_pairs.ways(db, facts.question, getattr(facts.earlier, "ways", None))
+            facts.ways = canvas_pairs.ways(db, facts.question, getattr(facts.earlier, "ways", None), facts.words)
             facts.chain = canvas_pairs.chain(db, facts.question)
 
     def _fits(self, db, value, name):
