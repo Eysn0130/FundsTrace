@@ -96,10 +96,11 @@ def test_a_date_alone_tells_no_order_beside_a_clock(client, make_case, files):
     assert (len(_gone(client, case)), _dots(client, case)) == (4, 1)  # Both to C, the one to B and the reversal.
 
 
+@pytest.mark.parametrize("word", [WORD, "", "0000"], ids=["a word", "blank", "zeros"])
 @pytest.mark.parametrize("why", UNPROVEN)
-def test_what_the_balances_do_not_prove_counts_and_is_asked(client, make_case, why):
+def test_what_the_balances_do_not_prove_counts_and_is_asked(client, make_case, why, word):
     """A number named beside rows that state none is no proof, nor is it nothing: another row may bear it."""
-    files = UNPROVEN[why]
+    files = {name: [[*row[:-1], word if row[-1] == WORD else row[-1]] for row in rows] for name, rows in UNPROVEN[why].items()}
     whole = {"all": [row for rows in files.values() for row in rows]}
     payments = sum(row[6] in ("20.00", "-20.00") for row in whole["all"])
     for number, held in enumerate([whole, files, dict(reversed(files.items()))] if len(files) > 1 else [whole]):
@@ -129,3 +130,13 @@ def test_a_damaged_stored_fact_says_nothing_and_stops_nothing(client, make_case,
     db.x("update import_records set details_json=? where source_id=? and record_no=?", [json.dumps(details), row["source_id"], row["record_no"]])
     case_reversals.rebuild(int(case))
     assert _dots(client, case) >= 1
+
+
+@pytest.mark.parametrize("split", [False, True], ids=["one file", "two files"])
+@pytest.mark.parametrize("word", [WORD, "", "0000"], ids=["a word", "blank", "zeros"])
+def test_a_booking_back_that_names_a_number_and_returns_the_balance_takes_the_payment_back(client, make_case, word, split):
+    """冲账 needs the balance to return; where it does, a named number beside rows that state none changes nothing."""
+    rows = [[*row[:-1], word] for row in (OPEN, PAID, _back("10:06:00", "105.00", text="冲账" + NAMED), LATER)]
+    case = make_case("booked back")
+    _load(client, case, **({"a": rows[:2], "b": rows[2:]} if split else {"a": rows}))
+    assert (len(_gone(client, case)), _dots(client, case)) == (0, 0)

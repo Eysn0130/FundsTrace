@@ -264,7 +264,9 @@ def same_tables(plan, by_position, sheets_of):
             # What closes the table before stands above the next one's title.
             if start and tail and above[:len(tail)] == tail:
                 above = above[len(tail):]
-            ordinals = {index for index, cell in enumerate(rows[header - 1]) if table._norm(table._text(cell)) in overlap._ROW_ORDINAL}
+            ordinals = {index for index, name in enumerate(overlap._row_numbers_named(
+                tuple(map(table._text, rows[header - 1])),
+                rows, header, (), [*map(row_of, tables.get((member, header), ()))])) if table._norm(name) in overlap._ROW_ORDINAL}
             while above and not above[0]:
                 above.pop(0)
             said[member, header] = above, written(rows[header:end], ordinals)

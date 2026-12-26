@@ -320,6 +320,9 @@ from .cases import ServiceError
 #      the balances do not close; a payment to the party it names is asked about where it took back one that names nobody.
 #      posting-identity-v17: one transaction number and one balance of one complete own account are one payment under
 #      two cards with two holder names of one file as well; formerly each row counted without a question.
+#      table-structure-reading-v22: a number column that only counts the rows of its table (1, 2, 3 …) is a row number,
+#      whatever it is headed: two exports that number their own rows print one posting under two such numbers.
+#      A number's cell without a digit is blank in every comparison.
 #      What one table lists under two numbers is counted by its counterparties (ledger-identity-v5,
 #      same-side-pending-v17): no original is read otherwise, and cases kept from before are counted again.
 REREAD_GENERATION = 77
@@ -328,7 +331,7 @@ REREAD_GENERATION = 77
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {77: "8c54bcda4419124e4f9192befcb36034"}
+READINGS_PINNED = {77: "c08df03682089048b87fb2e91f22d59a"}
 
 
 def readings_digest():
