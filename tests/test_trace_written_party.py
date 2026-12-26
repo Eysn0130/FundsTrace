@@ -2,6 +2,7 @@
 import pytest
 
 from app import db
+from app.services import tracing
 from app.services.decisions import party_text
 from test_proven_destinations import A, B, C, D, E, graph, imported, statement, trace
 from test_trace_route import _reopen
@@ -151,6 +152,7 @@ def test_a_companys_name_in_a_text_counts_while_a_name_column_of_the_case_writes
     assert step["status"] == "proven" and f"列写明对方：{value}。" in step["proof"]["sentence"] and not graph(client, cid)["trace_pending"]
     again = _elsewhere(client, cid, NAME.replace("甲子", " 甲子 "), "again.csv")
     _withdraw(client, cid, known)
+    tracing.refresh(int(cid))  # The other file is judged again without it, and the case's steps after that.
     assert _step(client, cid, anchor)["status"] == "proven"  # Spaces aside, the other file writes the same name.
     _withdraw(client, cid, again)
     assert is_open()

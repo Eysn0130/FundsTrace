@@ -76,7 +76,7 @@ def test_a_few_records_are_read_in_a_small_budget(database, wide_case, name):
 
 
 @pytest.mark.parametrize("name,budget", [("rows to review", 48), ("every row, all marked", 160), ("why a row is reviewed", 48), ("a reversal", 64),
-                                         ("a party a copy names", 16)])
+                                         ("a party a copy names", 16), ("parties the copies name apart", 48)])
 def test_a_page_reads_a_few_records_in_a_small_budget(database, wide_case, name, budget):
     """A page is read while an import runs, in the import's own budget: it must not make the import fail.
     The journal's own columns are wide here (a long path), as those of a million records are."""
@@ -95,12 +95,17 @@ def test_a_page_reads_a_few_records_in_a_small_budget(database, wide_case, name,
     x("""insert into counterparty_copies by name select ? case_id,? flow_id,'payee' side,'62' account,'合成' "name",'SYN-wide' source_id,5 record_no""", [case, flow])
     x("""insert into import_identity_cells by name select ? case_id,'SYN-wide' source_id,i record_no,'counter' side,
         case when i=5 then '62' else repeat(md5(i::varchar),20) end account_value,3 account_column from range(1,?) t(i)""", [case, RECORDS + 1])
+    if name == "parties the copies name apart":
+        x("update import_records set member_path='table.csv'")
+        x("update flows set payee_account='62',payee_name='合成' where id=?", [flow])
+        x("""update counterparty_copies set account='',name='',held='[["62","合成"],["63","合成"]]'""")
     ask, said = {
         "rows to review": (lambda: source_ledger.reversal_suspects(case, [flow + i for i in range(4)]), {"1000006", "1000007"}),
         "every row, all marked": (lambda: len(source_ledger.reversal_suspects(case, range(1_000_001, 1_000_001 + RECORDS))), RECORDS - 1),
         "why a row is reviewed": (lambda: "第 13 行" in source_ledger.reversal_suspect_note(case, flow + 1), True),
         "a reversal": (lambda: "第 16 行是同一对冲正" in case_reversals.note(case, flow), True),
         "a party a copy names": (lambda: counterparty_copies.note(case, flow), "对方「62 合成」取自这一笔的原件 SYN-wide.csv 第 12 行第 3 列。"),
+        "parties the copies name apart": (lambda: "62 合成，见《SYN-wide.csv》第 12 行、63 合成）" in counterparty_copies.note(case, flow), True),
     }[name]
     database.con().execute("checkpoint")
     database.con().execute(f"set memory_limit='{budget}MiB'")

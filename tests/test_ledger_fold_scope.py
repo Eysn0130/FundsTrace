@@ -93,7 +93,8 @@ def test_balance_does_not_erase_visible_counterparty_names(client, make_case, na
     for i, (clock, side, amount, balance, name) in enumerate(entries):
         rows.append(f"2026-01-03 {clock},{ACCOUNT},合成甲,{COUNTERS[i]},{name},{side},{amount},{balance}")
     register(client, cid, ("names.csv", "\n".join(rows).encode()))
-    _check(client, cid, 3 if once else 4, 4, "1130.00" if once else "1230.00")
+    # One payment whose rows name two numbers under names not written in full: neither number is drawn for it.
+    _check(client, cid, 3 if once else 4, 4, "1130.00" if once else "1230.00", alone=int(once))
 
 
 def test_the_rest_of_the_minute_can_still_contain_a_return(client, make_case):

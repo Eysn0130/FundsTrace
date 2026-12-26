@@ -39,6 +39,12 @@ def write_message(session):
         return _writing.get(_key(session))
 
 
+def message_of(import_id):
+    """The step the write of this import is in now, whichever of its attempts."""
+    with _write_lock:
+        return next((message for key, message in _writing.items() if str(key[1]) == str(import_id)), None)
+
+
 class Rows:
     """Rows read so far: finished members plus the furthest row of the current one.
 

@@ -134,7 +134,41 @@ def test_an_undecided_party_is_a_dot_on_the_own_account(client, make_case):
     [own] = [node for node in graph["nodes"] if node["account"] == OWN]
     assert str(flow["id"]) in [str(item) for line in own["terminal_subtotals"] for item in line.get("trace_anchors", ())]
     note = source_ledger.direction_question_note(case, flow["id"])
-    assert "合成丙" in note and "合成丁" in note and "待判定" in note
+    assert "待判定" in note
+    # Each name stands with the file and the row that write it.
+    files = [row["filename"] for row in db.q_raw("select filename from import_sources where case_id=? order by imported_at", [case])]
+    for name, number, file in (("合成丙", C, files[0]), ("合成丁", D, files[1])):
+        assert f"{number} {name}，见《{file}》第 3 行" in note
+
+
+def test_two_parties_beside_the_own_number_are_no_move_inside_the_account(client, make_case):
+    """One file writes the own number for the other party, two more name C and D: the question stands, and no label hides it."""
+    for order in permutations(("own", "C", "D")):
+        case = int(make_case(f"SYN {order}"))
+        for name in order:
+            head, rows = print_of("blank" if name == "own" else name)
+            if name == "own":
+                rows = [rows[0], [OWN if at == 2 else "" if at == 3 else cell for at, cell in enumerate(rows[1])]]
+            [upload] = carried("csv", [(head, rows)])
+            load(client, case, upload)
+        [flow] = db.q_raw("select id,own_transfer,payee_account from effective_flows where case_id=? and amount=50", [case])
+        assert (flow["own_transfer"], flow["payee_account"] or "") == (None, ""), order
+        assert source_ledger.reversal_suspects(case, [flow["id"]]) == {str(flow["id"])}
+
+
+@pytest.mark.parametrize("names", [("合成甲", "合成甲公司"), ("定期一本通", "整存整取"), ("定期一本通", "合成甲")], ids=str)
+def test_two_wordings_beside_the_own_number_stay_a_move_inside_the_account(client, make_case, names):
+    # The one file writes the holder as the other does not, or neither writes whose account it is.
+    holder = lambda name: "" if "定期一本通" in names else name
+    head = [*HEAD, "本方户名", "交易类型"]
+    for order in permutations(names):
+        case = int(make_case(f"SYN {order}"))
+        for name in order:
+            rows = [["2026-03-01 10:00:00", OWN, B, "合成乙", "100.00", "收", "CNY", "SYN-87", "1000.00", holder(name), "转账"],
+                    ["2026-03-01 11:00:00", OWN, OWN, name, "50.00", "支", "CNY", "SYN-88", "950.00", holder(name), "定期存款"]]
+            [upload] = carried("csv", [(head, rows)])
+            load(client, case, upload)
+        assert db.q_raw("select own_transfer from effective_flows where case_id=? and amount=50", [case]) == [{"own_transfer": "out"}], order
 
 
 def test_the_party_named_by_a_copy_proves_no_pair_by_itself(client, make_case):

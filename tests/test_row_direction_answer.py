@@ -424,7 +424,8 @@ def test_an_answer_counts_a_row_once_held_for_another_file_that_is_gone(client, 
     assert ways() == [True]
     batch = database.q_raw("select batch_id from import_source_operations where case_id=? and source_id=?", [case, first])[0]["batch_id"]
     assert client.delete(f"/api/batches/{batch}", params={"case_id": case}).status_code == 200
-    assert ways() == []
+    # The answer went with its file: the row counts as its own direction words read.
+    assert ways() == [False]
     settle(client, database, case, "out", row=2)
     assert ways() == [True]
 

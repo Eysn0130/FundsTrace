@@ -266,7 +266,7 @@ def test_page_totals_wire_funds_and_revision_hold_one_view(client, database, mak
     cid, huge = page_case(database, make_case)
     if not private:
         @contextmanager
-        def locked(_):
+        def locked(_, *, book=False):
             with database.read_lock():
                 yield
         monkeypatch.setattr(analysis_snapshot, 'case_read_snapshot', locked)
