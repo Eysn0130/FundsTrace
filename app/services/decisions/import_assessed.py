@@ -53,7 +53,9 @@ ANSWERED_IN_NUMBERS = "heading_answered_day_in_numbers"
 # chance in one table of 32.
 _DIRECTION_STEPS = 10
 # Open columns of sums among which a balance, an income and an expense are looked for to order the rows.
-_OPEN_SUMS = 6
+_OPEN_SUMS = 10
+# Rows of a long table on which a choice of them is tried before the whole of it is read.
+_FIRST_ROWS = 200
 UNREADABLE = "assessed_region_unreadable"
 SHAPE = "assessed_shape_refused"
 RIVAL = "assessed_rival_open"
@@ -102,15 +104,15 @@ _OTHER_EVENT = re.compile(
     r"|prev|pre_|pretran|prior|next|orig|refund|revers|cancel|scan", re.I)
 # The same words where a heading spells them in full (FUHE_SHIJIAN), at the start of a word of it.
 _OTHER_EVENT_SPELLED = re.compile(
-    r"(?<![a-z])(?:tijiao|daoru|daochu|ruku|luoku|caiji|shangchuan|xiazai|tongbu|zhuaqu|tuisong|jieshou|shouli|fuhe|hezhun|jihe|jiaoshou"
+    r"(?<![a-z])(?:tijiao|daoru|daochu|ruku(?!an)|luoku|caiji|shangchuan|xiazai|tongbu|zhuaqu|tuisong|jieshou|shouli|fuhe|hezhun|jihe|jiaoshou"
     r"|jiaoge|qingsuan|jiesuan|duizhang|luru|zhidan|shengcheng|huidan|qianshou|shangci|shangbi|xiaci|xiabi|tuikuan|tuihui|chexiao|chongzheng"
     r"|saomiao|hexiao|guashi|chuli|guidang|queren|dengji|shouquan|fangkuan|jiexi|fuxi|jixi|chengdui|chupiao|shengxiao|shixiao|tongzhi|songda"
-    r"|paopi|piliang|duifu|dongjie|jiedong|qishi|jiezhi|yuyue|jihua|kaihu|xiaohu|daoqi|qixi|youxiao|chaxun|dayin|shenqing|shenpi|shenhe"
-    r"|xiadan|chuangjian|gengxin|xiugai|kaishi|jieshu|fankui)", re.I)
+    r"|paopi|piliang|duifu|dongjie|jiedong|qishi|jiezhi|yuyue|jihua|kaihu|xiaohu|daoqi(?!an)|qixi|youxiao|chaxun|dayin|shenqing|shenpi|shenhe"
+    r"|xiadan|chuangjian|gengxin|xiugai|kaishi|jieshu|fankui|yuanjiaoyi|yuanyewu|qianbi|denglu|duifang|duishou|qianyue|zhuanhuan|diaoqu)", re.I)
 # The English ones, whole: a heading may leave their vowels out (STLMNT, CNFRMTN).
 _OTHER_EVENT_WORDS = ("submit", "submitted", "import", "export", "upload", "download", "clear", "clearing", "settle", "settled", "settlement",
                       "review", "reviewed", "audit", "audited", "approve", "approved", "approval", "accept", "accepted", "acceptance", "maturity",
-                      "effective", "expire", "expiry", "expired", "receive", "received", "receipt", "process", "processed", "archive", "archived",
+                      "effective", "expire", "expiry", "expired", "receive", "received", "process", "processed", "archive", "archived",
                       "confirm", "confirmed", "confirmation", "notify", "notified", "register", "registered", "batch", "create", "created", "update",
                       "updated", "modify", "modified", "previous", "original", "refund", "refunded", "reverse", "reversed", "reversal", "cancel",
                       "cancelled", "print", "printed", "query", "opened", "login")
@@ -149,7 +151,7 @@ def _bare(word):
     return re.sub(r"(.)\1+", r"\1", word[0] + re.sub(r"[aeiouy]", "", word[1:]))
 
 
-_OTHER_EVENT_BARE = frozenset(bare for word in _OTHER_EVENT_WORDS if len(bare := _bare(word)) >= 4)
+_OTHER_EVENT_BARE = frozenset(bare for word in _OTHER_EVENT_WORDS if len(bare := _bare(word)) >= 4) | {"stlm"}  # Sttlm, ISO 20022
 _CLOCK_WORD = re.compile(r"(?:datetime|timestamp|date|time|dte|tim|dtm|day|dt|tm|ts|at|on)$")
 
 
@@ -157,8 +159,12 @@ def _abbreviates_event(heading):
     """Whether a word of a heading is one of those English ones with its vowels left out, a word for day or clock
     written on to it or not. Four letters at least: PRNT and CNCL tell, CLR and STL are too short to."""
     for word in re.findall(r"[a-z]+", re.sub(r"(?<=[a-z])(?=[A-Z])", "_", heading).lower()):
-        if {bare for part in (word, _CLOCK_WORD.sub("", word)) if part and part == (bare := _bare(part))} & _OTHER_EVENT_BARE:
-            return True
+        while word:
+            if not re.search("[aeiouy]", word[1:]) and _bare(word) in _OTHER_EVENT_BARE:
+                return True
+            if (rest := _CLOCK_WORD.sub("", word)) == word:
+                break
+            word = rest
     return False
 
 
@@ -171,9 +177,15 @@ def _names_no_event(heading):
     return all(_NEUTRAL_TIME.fullmatch(word) for word in re.split(r"[\W_]+", _plain(heading).lower()) if word)
 
 
-def names_other(field, heading, profile):
+def _other_event(heading):
+    """Whether a plain heading names another event, spelled out in pinyin or without its vowels included."""
+    return bool(_OTHER_EVENT.search(heading) or _OTHER_EVENT_SPELLED.search(heading) or _abbreviates_event(heading))
+
+
+def names_other(field, heading, profile, spelled=False):
     """Whether a heading says outright that its column is not `field`: 起息日 or 提交时间 for the time of a posting,
-    单日限额 for its amount. What a heading states no content changes."""
+    单日限额 for its amount. What a heading states no content changes. `spelled`: an event read from pinyin or from
+    consonants counts as well. That is a guess at a spelling: it may refuse a column, never rule out a competitor."""
     from . import import_queue
 
     item = "trade_time" if field == "trade_time" else "amount" if field in _POSTED else None
@@ -183,7 +195,7 @@ def names_other(field, heading, profile):
         return False  # 发生日 is no 生日
     name = table_import._norm(_plain(heading)).replace("发生日", "")  # no 生日 in it
     return bool(table_import._OTHER_ITEM[item].search(name) or item == "trade_time" and (
-        _OTHER_EVENT.search(_plain(heading)) or _OTHER_EVENT_SPELLED.search(_plain(heading)) or _abbreviates_event(_plain(heading))))
+        _other_event(_plain(heading)) if spelled else _OTHER_EVENT.search(_plain(heading))))
 
 
 def _names_posting(heading, profile):
@@ -511,7 +523,7 @@ def _numbers_postings(region, column, profile):
     from . import import_queue
 
     heading = _plain(region.headings.get(column, ""))
-    if _OTHER_NUMBER.search(heading) or _OTHER_EVENT.search(heading):
+    if _OTHER_NUMBER.search(heading) or _other_event(heading):
         return False, False
     sure = (region.decided.get(column) == "trade_no" or "trade_no" in import_queue._open_uses(heading, profile)
             or bool(_OWN_NUMBER.fullmatch(heading.strip())))
@@ -566,16 +578,20 @@ def _against_order(region, column):
 def _readings(region, column):
     """The uses under which the balance tells the order of the rows: as the rules gave them, or, where they left the
     balance, the income or the expense open, every choice among the open columns that closes ten steps or more and
-    breaks none. This names no use of those columns; it only orders the rows."""
+    breaks none. This names no use of those columns; it only orders the rows. Income and expense both open are left
+    alone: the two swapped close as well, the other way round."""
     roles = {name: n for name, n in _roles(region).items() if name != "trade_time"}
     if _combination(region, roles) is not None:
         return [roles]
     lacking = [name for name in (("balance",) if "amount" in roles else ("balance", "income_amt", "expense_amt")) if name not in roles]
     money = [n for n in sorted(region.cells) if n != column and n not in region.decided and _carries("balance", n, region, None)]
-    if not lacking or not len(lacking) <= len(money) <= _OPEN_SUMS or not set(region.decided.values()).isdisjoint(lacking):
+    if not lacking or {"income_amt", "expense_amt"} <= set(lacking) or not len(lacking) <= len(money) <= _OPEN_SUMS or not set(region.decided.values()).isdisjoint(lacking):
         return []
-    found = []
+    found, first = [], region._replace(cells={n: cells[:_FIRST_ROWS] for n, cells in region.cells.items()},
+                                       rows=region.rows[:_FIRST_ROWS])
     for chosen in permutations(money, len(lacking)):
+        if _chain(first, {**roles, **dict(zip(lacking, chosen))})[1] is False:
+            continue
         steps, closes = _chain(region, reading := {**roles, **dict(zip(lacking, chosen))})
         if closes and steps >= _DIRECTION_STEPS:
             found.append(reading)
@@ -719,7 +735,7 @@ def verify(region, field, column, profile):
             or field in _POSTED and "currency" in region.decided.values() and not one_sum(
                 region, {column, *(n for n, use in region.decided.items() if use in _POSTED)})):
         return refused("refuted", SHAPE)
-    if names_other(field, region.headings.get(column, ""), profile):
+    if names_other(field, region.headings.get(column, ""), profile, spelled=True):
         return refused("refuted", SHAPE)
     facts = [_fact("column_fits", region, column, {"rows": len(cells), "written": len(_written(cells))},
                    [column, region.headings.get(column, ""), list(cells)])]

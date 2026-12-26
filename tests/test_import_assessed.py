@@ -526,6 +526,8 @@ def test_a_heading_of_another_event_is_open_to_no_answer(heading):
 
 @pytest.mark.parametrize("heading, supported", [
     ("FUHE_SHIJIAN", False), ("QINGSUANRQ", False), ("STLMNT_DT", False), ("CNFRMTNTIME", False), ("CrtdDt", False), ("PRNTD_AT", False),
+    ("PRCSSD_DT", False), ("STTLMNT_DT", False), ("IntrBkSttlmDt", False), ("APPRVD_DT", False), ("STLMNTDTTM", False), ("YUANJIAOYI_RQ", False),
+    ("RUKU_SJ", False), ("DAOQI_RQ", False), ("RUKUAN_RIQI", True), ("DAOQIAN_SJ", True), ("RCPT_DT", True),
     ("TRNSFR_TS", True), ("JIAOYI_RIQI", True), ("HUAKUANSJ", True), ("PMT_TM", True), ("XFER_DAY", True), ("DONGZHANGSJ", True), ("SPEND_ON", True)])
 def test_another_event_spelled_out_or_without_its_vowels_is_told(heading, supported):
     assert time_of(heading, clocked).supported is supported
@@ -546,6 +548,32 @@ def test_a_balance_under_a_strange_heading_still_orders_the_rows(turned, support
     assert result.path == ANSWER_ONLY if supported else (result.status, result.reason) == ("refuted", assessed.TIME_AGAINST_ORDER)
     # Too few steps, or one that does not close, and the column orders nothing.
     assert table(range(8)).path == table(range(12), broken=(5,)).path == ANSWER_ONLY
+
+
+@pytest.mark.parametrize("rival", ["RUKUAN_RIQI", "DAOQIAN_SJ", "RCPT_DT", "入款日期", "FUHE_SHIJIAN", "STLMNT_DT"])
+def test_a_guess_at_a_spelling_rules_out_no_competitor(rival):
+    # The day after the posting is asked about; the column beside it may hold the posting's own.
+    assert time_of("经办日", lambda i: day(i, 1), (rival, clocked)).reason == assessed.RIVAL
+
+
+@pytest.mark.parametrize("extra, refused", [(0, True), (5, True), (12, False)])
+def test_an_expense_under_a_strange_heading_orders_the_rows_among_other_figures(extra, refused, monkeypatch):
+    monkeypatch.setattr(assessed, "_DIRECTION_STEPS", 10)
+    head = ["TRNSFR_TS", "本方账号", "收入", "ZC", "YE", *(f"F{n}" for n in range(extra))]
+    times, balance, lines = [0, 3, 1, 2, 5, 4, 7, 6, 9, 8, 11, 10, 12, 13], 1000, []
+    for i, at in enumerate(times):
+        came, went = (10 + i, 0) if i % 3 else (0, 7 + i)
+        balance += came - went
+        lines.append([day(at), "SYN-A", f"{came}.00", f"{went}.00", f"{balance}.00", *(f"{(i * 7 + n) % 11 + 1}.00" for n in range(extra))])
+
+    def table(decided):
+        found = Region("table.csv", 1, dict(enumerate(head, 1)), tuple(range(2, len(lines) + 2)),
+                       {n: tuple(line[n - 1] for line in lines) for n in range(1, len(head) + 1)}, decided=decided,
+                       accepted_rows=frozenset(range(2, len(lines) + 2)))
+        return assessed.verify(found, "trade_time", 1, PROFILE).reason == assessed.TIME_AGAINST_ORDER
+    assert table({2: "self_account", 3: "income_amt"}) is refused
+    # With the income open as well the two swapped close upwards: they order nothing.
+    assert not table({2: "self_account"})
 
 
 def test_a_long_heading_is_told_at_once():
