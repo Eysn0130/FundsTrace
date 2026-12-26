@@ -142,8 +142,8 @@ _OWN_NUMBER = re.compile(r"(?:本笔|银行|业务)?交易(?:流水)?(?:号|单�
                          r"(?:trans?|txn|trx|transaction|trade)_?(?:serial_?|seq_?)?(?:no|id|number|num|seq)", re.I)
 
 
-_TRADITIONAL = str.maketrans("欄創處轉進還審錄沖銷掛筆導請傳載製簽歸檔確認預約凍結發單授權調個業",
-                             "栏创处转进还审录冲销挂笔导请传载制签归档确认预约冻结发单授权调个业")
+_TRADITIONAL = str.maketrans("欄創處轉進還審錄沖銷掛筆導請傳載製簽歸檔確認預約凍結發單授權調個業軋遞",
+                             "栏创处转进还审录冲销挂笔导请传载制签归档确认预约冻结发单授权调个业轧递")
 
 
 def _bare(word):
@@ -182,8 +182,9 @@ def _other_event(heading):
     return bool(_OTHER_EVENT.search(heading) or _OTHER_EVENT_SPELLED.search(heading) or _abbreviates_event(heading))
 
 
-# A heading that ends in a sum (对手金额) holds one: 金额方向 and 收支标志 do not.
-_SUM = re.compile(r"(?:金额|余额|发生额|数额)$")
+# A heading that ends in a sum (对手金额) holds one: 金额方向 does not, nor one that names both sides (借贷发生额).
+_SUM = re.compile(r"(?:金额|余额|发生额|数额)[/\s]*元?$")
+_BOTH_SIDES = re.compile(r"借\W?贷|收\W?[付支]|[进出]\W?[进出]")
 
 
 def names_other(field, heading, profile, spelled=False):
@@ -193,7 +194,8 @@ def names_other(field, heading, profile, spelled=False):
     from . import import_queue
 
     if field == "direction":
-        return bool(_SUM.search(table_import._norm(re.sub(r"\([^()]*\)|（[^（）]*）", "", _plain(heading)))))
+        plain = _plain(heading)
+        return not _BOTH_SIDES.search(plain) and bool(_SUM.search(re.sub(r"\([^()]*\)|\[[^\[\]]*\]", "", plain).strip()))
     item = "trade_time" if field == "trade_time" else "amount" if field in _POSTED else None
     if item is None or field in import_queue._open_uses(heading, profile):
         return False

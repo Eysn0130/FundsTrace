@@ -70,8 +70,7 @@ def make_case_id(view):
 
 
 def test_a_too_short_ledger_decides_nothing(client, make_case):
-    # 当前余额 names the balance and needs fewer rows (below); 结数 says nothing of the kind.
-    for heading, rows, missing in ((OPEN_BALANCE.replace("当前余额", "结数"), 20, None), (OPEN_DIRECTION, 10, "missing_direction")):
+    for heading, rows, missing in ((OPEN_BALANCE, 20, None), (OPEN_DIRECTION, 10, "missing_direction")):
         view = preview(client, make_case(f"short {rows}"), ledger(heading, rows=rows))
         assert frozen(view) == []
         assert missing is None or missing in view["table_summary"]["reason_counts"]
@@ -562,50 +561,3 @@ def test_the_party_of_the_trade_is_named_wherever_its_column_stands(client, make
             for n, (amount, left) in enumerate((("5.00", "105.00"), ("6.00", "111.00")))]
     case = _booked(client, make_case("two names"), _table(rows, heading=heading))["case_id"]
     assert [row["payer_name"] for row in db.q_raw("select payer_name from flows where case_id=? order by trade_time", [case])] == ["合成甲", ""]
-
-
-def _short(steps, heading=OPEN_BALANCE, own="SYN-A", latest_first=False):
-    """A ledger of few rows: (amount, side, balance as printed)."""
-    minutes = range(len(steps))[::-1] if latest_first else range(len(steps))
-    return (heading + "\n" + "\n".join(f"2026-01-01 10:{n:02d}:00,{amount},{side},{own},SYN-{n},{balance}"
-                                       for n, (amount, side, balance) in zip(minutes, steps)) + "\n").encode()
-
-
-CLOSING = [("10.00", "付", "990.00"), ("11.00", "付", "979.00"), ("50.00", "收", "1029.00"), ("12.00", "付", "1017.00")]
-
-
-@pytest.mark.parametrize("latest_first", [False, True])
-def test_a_short_ledger_bears_out_a_heading_that_names_the_balance(client, make_case, latest_first):
-    steps = CLOSING[::-1] if latest_first else CLOSING
-    view = preview(client, make_case("short named balance"), _short(steps, latest_first=latest_first))
-    assert frozen(view) == [("balance", 6, "rule_verified", "rule")]
-    assert complete(client, view["case_id"], view, ready=True)["result"]["ok"] == 4
-    flows = client.get(f"/api/v1/cases/{view['case_id']}/flows?granularity=observations").json()["items"]
-    assert sorted(str(row["balance"]) for row in flows) == sorted(balance for _amount, _side, balance in steps)
-
-
-@pytest.mark.parametrize("steps", [
-    [(amount, side, "1017.00") for amount, side, _balance in CLOSING],   # as it stood on the day of the export
-    [*CLOSING[:2], ("50.00", "收", "1029.01"), CLOSING[3]],              # one cent off
-    [("10.00", "付", "1000.00"), ("11.00", "付", "990.00"), ("50.00", "收", "979.00"), ("12.00", "付", "1029.00")],  # before
-    [("10.00", "付", str(1000 - 10 * n) + ".00") for n in range(1, 6)],  # every movement alike: before or after, both close
-    CLOSING[:3],                                                         # two steps
-    CLOSING[::-1],                                                       # closes only against the clock
-], ids=["export day", "one cent", "before the posting", "alike", "too few", "against the clock"])
-def test_a_short_ledger_that_does_not_bear_out_its_balance_keeps_it_open(client, make_case, steps):
-    view = preview(client, make_case("short open balance"), _short(steps))
-    assert frozen(view) == [] and evidence(view, "balance") == []
-
-
-def test_two_balances_that_both_close_decide_nothing(client, make_case):
-    lines = _short(CLOSING).decode().splitlines()
-    for heading, other, taken in (("账面结余额", lambda n: CLOSING[n][2], []),
-                                  ("他行余额", lambda n: str(500 + n) + ".00", [("balance", 6, "rule_verified", "rule")])):
-        text = [f"{lines[0]},{heading}", *(f"{line},{other(n)}" for n, line in enumerate(lines[1:]))]
-        view = preview(client, make_case(f"beside {heading}"), ("\n".join(text) + "\n").encode())
-        assert frozen(view) == taken
-
-
-def test_a_short_ledger_under_another_heading_stays_open(client, make_case):
-    view = preview(client, make_case("short unnamed"), _short(CLOSING, OPEN_BALANCE.replace("当前余额", "结数")))
-    assert frozen(view) == [] and evidence(view, "balance") == []

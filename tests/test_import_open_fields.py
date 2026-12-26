@@ -87,6 +87,19 @@ def test_unmapped_fields_are_individually_confirmed_in_the_same_region(client, d
     assert client.get(base + "/flows").raise_for_status().json()["total"] == 0
 
 
+def test_a_serial_number_no_model_is_asked_about_is_taken_on_the_users_choice(client, make_case, models):
+    seen, _ = models
+    case = make_case()
+    view = preview(client, case, _ledger("交易流水标识", ["70000017", "70000005"]))
+    assert not _decisions(client, case, view) and not [text for _, text in seen if asked_column(text) == "C7"]
+    revised = client.post(f"/api/v1/cases/{case}/imports/{view['import_id']}/preview", json={
+        "mode": view["mode"], "mapping": {**view["mapping"], "trade_no": "交易流水标识"},
+        "ready_revision": view["ready_evidence"]["revision"]}).raise_for_status().json()
+    complete(client, case, revised, ready=True)
+    assert db.q_raw("select trade_no from flows where case_id=? order by trade_time", [case]) == [
+        {"trade_no": "70000017"}, {"trade_no": "70000005"}]
+
+
 def test_notes_about_other_subjects_stay_open_and_preserve_competing_originals(client, make_case, models):
     seen, rule = models
     _replies(rule, {f"C{n}": "summary" for n in range(7, 14)})
