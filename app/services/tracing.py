@@ -922,10 +922,14 @@ def following(case_id):
                 _reach[case_id] = reach
                 from . import upgrade_reread
                 # The user does not wait for the steps of a large case.
-                if not upgrade_reread.large_write(case_id) and _catch_up(case_id, report=False):
-                    return
-            refresh_later(case_id)
-        except _Ending:  # an import is being written, or the program ends
+                if not upgrade_reread.large_write(case_id):
+                    with contextlib.suppress(_Ending):  # an import is being written, or the program ends
+                        if _catch_up(case_id, report=False):
+                            return
+                # A case without a step says nowhere that it waits, and what is known here ends with the program.
+                if reach["moved"] and not _traced(case_id) and len(main_accounts(case_id)) > 1:
+                    with db.transaction():
+                        _owe(case_id, ACCOUNTS_ONLY, None, reach["moved"])
             refresh_later(case_id)
         except Exception as error:
             _follow_failed(case_id, error)
@@ -1248,7 +1252,8 @@ _running = 0  # refreshes under way or waiting for another one of their case; gu
 
 
 class _Ending(Exception):
-    """The program ends: the case keeps waiting, and the next start decides it again."""
+    """The program ends, or an import is written that this may not wait for: the case keeps waiting, and is decided
+    after the next start or the import."""
 
 
 def begin():
@@ -1333,6 +1338,9 @@ def refresh(case_id, wait=None, *, end=None):
 
     With ``wait`` (seconds), a caller gives up waiting after that and finds the case still waiting (Low 2).
     ``end``: what stops it (``begin``), by default the present one."""
+    from app import foreground
+    if foreground.answering() and foreground.importing():
+        return False  # the one under way may hold the case for the whole import (``_redrawing``)
     end, lock = end or _ending, _case_lock(case_id)
     with _refreshing():
         if not lock.acquire(timeout=-1 if wait is None else wait):

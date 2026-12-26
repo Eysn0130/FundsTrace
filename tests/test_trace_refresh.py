@@ -871,3 +871,33 @@ def test_an_answer_of_the_background_never_waits_for_an_import_with_the_lock_in_
         tracing.begin()
     assert tracing.refresh(cid, wait=60) is True
     assert "trace_refresh_failed" not in failed and graph(client, cid)["trace_stale"] is False
+
+
+@pytest.mark.parametrize("then", ["import", "restart"])
+def test_an_answer_beside_an_import_still_draws_the_first_step_of_a_case(client, database, make_case, then):
+    """The answer ties an unknown card to a main account and so makes the first step possible. It is drawn after the import
+    beside it, also where that import writes this case, or where the program ended meanwhile."""
+    import threading
+    from test_folder_evidence import accepted
+    from test_mirror_cards import A as PAYER, B as PAYEE, D as THIRD, GOT, SHOP, TO_UNKNOWN, _answer, _book, _case
+    cid = _case(client, make_case, _book(PAYER, "", ("09:00:00", "进", SHOP, "300.00"), TO_UNKNOWN), _book(PAYEE, "", GOT))
+    for account in (PAYER, PAYEE):
+        client.post("/api/main-accounts", json={"case_id": cid, "account": account}).raise_for_status()
+    assert not tracing._traced(cid) and not tracing.needs_refresh(cid)
+    written = threading.Event()
+    writer = threading.Thread(target=written.wait, args=(60,), name="import-0123abcd", daemon=True)
+    writer.start()
+    try:
+        _answer(client, cid, "same")
+        assert graph(client, cid)["trace_stale"] is True
+        if then == "import":
+            accepted(client, cid, [_book(THIRD, "")], scope_bank=None)
+        else:
+            assert tracing.stop(5)
+            tracing._reach.clear()
+    finally:
+        written.set()
+        writer.join()
+        tracing.begin()
+    assert tracing.refresh(cid, wait=60) is True
+    assert len(canvas(client, database, cid)[0]) == 2 and graph(client, cid)["trace_stale"] is False
