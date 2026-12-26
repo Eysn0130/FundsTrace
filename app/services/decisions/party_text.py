@@ -123,6 +123,24 @@ def _plain(heading):
     return re.sub(r"[\W_]+", "", _narrow(heading)).casefold().replace("帐", "账")
 
 
+def name_key(name):
+    """A name as it is compared: width and spaces set aside, nothing else."""
+    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", name or ""))
+
+
+def is_company(name):
+    """Whether the name ends in a company's legal form."""
+    return bool(re.search(_SUFFIX + "$", name))
+
+
+def is_whole_cell(heading, value, name):
+    """Whether the heading asks for a name ("收款单位", "对方名称") and the cell holds this name and nothing else: then the
+    heading says what the cell is. "对方信息" may head anything written about the other end."""
+    asked = _plain(heading)
+    return bool(re.search("(?:户名|名称|全称|姓名|单位|公司|人|name)$", asked)) and not re.search("信息|资料|说明|info|details", asked) and (
+        name_key(value) == name_key(name))
+
+
 def may_be_another(name):
     """Whether a name says that it may be somebody other than the party."""
     return bool(_ANOTHER.search(_narrow(name)))
