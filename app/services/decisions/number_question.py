@@ -19,9 +19,9 @@ import threading
 from typing import NamedTuple
 
 from ... import analysis_snapshot, db, mirror_pairs, number_proof
-from .. import model_runtime
+from .. import model_runtime, trace_review
 from ..desktop_model_trial import Choice
-from . import calibration, claims, evidence_number, gates, heading_meaning, investigate, procedures, queue, registry, review, review_trace
+from . import calibration, claims, evidence_import, evidence_number, gates, heading_meaning, investigate, procedures, queue, registry, review, review_trace
 from .card_queue import _delivered, question_version
 from .evidence import Unavailable
 
@@ -33,14 +33,13 @@ OPEN = "OPEN"
 _FEW = frozenset({"few_books", "few_days", "few_amounts"})
 # The most different headings one question asks about.
 HEADINGS = 4
-NO_PLACE, NO_PAIR, UNREADABLE, OTHER, DENIED = (
-    "number_unwitnessed", "number_pair_not_offered", "number_heading_unreadable", "number_heading_other", "number_heading_disputed")
+NO_PLACE, NO_PAIR, OTHER, DENIED = (
+    "number_unwitnessed", "number_pair_not_offered", "number_heading_other", "number_heading_disputed")
 PROCEDURE = "number-link"
 QUESTION = "号码 N 是不是所列候选账本之一的另一个号码（同一个账户的卡号或账号）？只按原件写明的选；定不了选 OPEN。"
 BOOK = "B1"
 OPTIONS = {BOOK: "N 是候选账本 B1 的另一个号码，它自己的原件写明了", OPEN: "现有事实定不了，待核"}
-registry.register_reasons({NO_PLACE, NO_PAIR, OTHER, DENIED}, kind="improvable")
-registry.register_reasons({UNREADABLE})
+registry.register_reasons({NO_PLACE, NO_PAIR, OTHER, DENIED, heading_meaning.NOT_ASKED}, kind="improvable")
 claims.register_kinds({"number_place"})
 
 
@@ -120,14 +119,35 @@ def _own_numbers(case_id, book):
                                              [case_id, book]) for value in row.values() if value})
 
 
+def _fact(case_id, place):
+    """What the column holds, read on every ledger row of its table (``heading_meaning.OWN_NUMBER``): a code, or None
+    where neither sentence would be true. The rows are those the search counts."""
+    document, _ = trace_review._original_layout(case_id, {"source_id": place.source_id, "member_path": place.member_path,
+                                                          "parser_version": None})
+    later = [row for row in (document.get("header_row"), *document.get("header_rows", ())) if type(row) is int and row > place.header_row]
+    [table] = db.q_raw("""select count(distinct source_row) n from import_records where case_id=? and source_id=? and member_path=?
+            and disposition<>'removed' and not coalesce(reason_code,'')=any(?) and source_row>? and (? is null or source_row<?)""",
+                       [case_id, place.source_id, place.member_path, list(evidence_import._NOT_LEDGER), place.header_row,
+                        *[min(later, default=None)] * 2])
+    if place.alone != place.rows or place.rows > table["n"]:
+        return None
+    return "every_row" if place.rows == table["n"] else "some_rows"
+
+
 def _places(case_id, item, check):
-    """What the search found, and [(heading, [place, ...])] of the places the proof takes as a witness, one entry a heading."""
+    """What the search found, {(heading, fact): [place, ...]} of the places the proof takes as a witness and a model can be
+    asked about, and how many of the proof's places are left out because their heading is not asked about."""
     found = evidence_number.search(case_id, item.number, _own_numbers(case_id, item.book), check=check)
-    headings = OrderedDict()
+    headings, unasked = OrderedDict(), 0
     for place in found.places:
-        if place.role != "outside" and number_proof.prove(case_id, item.number, item.book, witness=_witness(place)).proved:
-            headings.setdefault(" ".join(place.heading.split()), []).append(place)
-    return found, list(headings.items())
+        if place.role == "outside" or not number_proof.prove(case_id, item.number, item.book, witness=_witness(place)).proved:
+            continue
+        asked = " ".join(place.heading.split()), _fact(case_id, place)
+        if asked[1] is not None and heading_meaning.asks(KIND, *asked):
+            headings.setdefault(asked, []).append(place)
+        else:
+            unasked += 1
+    return found, headings, unasked
 
 
 def _facts(case_id, item, found):
@@ -211,7 +231,7 @@ def _write(case_id, item, grant, revision):
             proof = {"policy": VERSION, "revision": source, "group_key": group, "records": 2,
                      "basis": check.path, "level": "proved", "claim": check.claim, "path": check.path,
                      "scope_digest": check.scope_digest, "unit": calibration.unit_code(grant.entry),
-                     "witnesses": sorted(map(list, check.facts[0].places))}
+                     "witnesses": sorted(map(list, check.facts[0].places)), "first_requests": list(grant.requests)}
             mirror_pairs.decide(case_id, group, (payment, receipt), "same", analysis_snapshot.revision(case_id),
                                 scope="pair", actor="model", model_proof=proof)
         standing, _ = mirror_pairs._standing_facts(case_id)
@@ -225,10 +245,11 @@ class _Unwritten(Exception):
 
 
 class _Given(NamedTuple):
-    """`card_queue.Grant`, with the places that carry it."""
+    """`card_queue.Grant`, with the places that carry it and the digests of the requests the first models answered."""
     entry: calibration.Entry
     check: claims.Verified
     places: tuple
+    requests: tuple
 
 
 def ask(app, case_id, position):
@@ -267,14 +288,13 @@ def ask(app, case_id, position):
             if stop() or evidence() == "stale":
                 raise Unavailable("stale")
         try:
-            found, headings[:] = _places(case_id, item, check)
+            found, held, unasked = _places(case_id, item, check)
+            headings[:] = held.items()
             material[:] = [_facts(case_id, item, found)]
         except Unavailable as gone:
             return gone.args[0] if gone.args and gone.args[0] in registry.reasons() else "stale"
-        if any(heading_meaning.packet(KIND, heading) is None for heading, _ in headings):
-            return UNREADABLE
         if not headings:
-            return NO_PLACE
+            return heading_meaning.NOT_ASKED if unasked else NO_PLACE
         # What could not be written is not asked.
         _, answer = _verified(case_id, item, [place for _, places in headings for place in places])
         return None if answer and _groups(case_id, answer.payments).keys() == set(answer.payments) else NO_PAIR
@@ -289,45 +309,46 @@ def ask(app, case_id, position):
                                            for tag, one in readings.items()})
 
         def ended(reason, first, **counts):
-            return queue.Decision(gates.Gate(False, None, reason), first, {"headings": len(headings), **counts}, digest)
+            return queue.Decision(gates.Gate(False, None, reason), first, {"headings": len(headings), "first_formed": 1, **counts}, digest)
 
         if len(headings) > HEADINGS:
             return queue.OVER_BUDGET
-        read = []
-        for heading, places in headings:
-            readings = heading_meaning.ask(provider, KIND, heading, active)
-            if readings is None or not active():
-                return "stale"
-            read.append((heading_meaning.outcome(KIND, readings), readings, places))
-        agreed = [entry for entry in read if entry[0].state == "agreed" and entry[0].meaning == KIND.yes]
+        asked = heading_meaning.ask(provider, KIND, [heading for heading, _ in headings], active)
+        if asked is None or not active():
+            return "stale"
+        # The gates of this computer. An entry's first threshold comes carried to it already (calibration.lookup).
+        check, _ = _verified(case_id, item, [place for _, places in headings for place in places])
+        entry = calibration.checked_unit(DOMAIN, claims.checked(check), version, unit[2]) if check.supported else None
+        gate = heading_meaning.product()
+        if entry is not None:
+            gate["threshold"] = max(gate["threshold"], entry.first_threshold)
+        read = [(heading_meaning.outcome(KIND, readings, **gate), readings, places) for readings, (_, places) in zip(asked, headings)]
+        agreed = [one for one in read if one[0].state == "agreed" and one[0].meaning == KIND.yes]
         first = formed((agreed or read)[0][1])
         # One place that says something else speaks against every other, and no review overrules it.
         if any(outcome.vetoed for outcome, _, _ in read):
-            return ended(DENIED if agreed else OTHER, first)
+            return ended(DENIED if any(one.meaning == KIND.yes for _, readings, _ in read for one in readings.values()) else OTHER, first)
 
         def granted(entries, *, reviewed):
             """(the grant of these places, why there is none)."""
             places = tuple(place for _, _, held in entries for place in held)
             check, _ = _verified(case_id, item, places)
             check = claims.checked(check)
+            requests = tuple(digest for _, readings, _ in entries for digest in readings.digests)
             if not all(heading_meaning.may_write(KIND, outcome, review_yes=reviewed, proved=check.supported)[0]
                        for outcome, _, _ in entries):
                 return None, "proof_failed"
             entry = calibration.checked_unit(DOMAIN, check, version, unit[2])
-            return (None, None) if entry is None else (_Given(entry, check, places), None)
+            return (None, None) if entry is None else (_Given(entry, check, places, requests), None)
 
         if agreed:
             grant, refused = granted(agreed, reviewed=False)
             if grant is None:
                 return ended(refused or "first_vote_unmeasured", first)
-            least = max(heading_meaning.GATE, grant.entry.first_threshold)
-            sure = [entry for entry in agreed if min(one.confidence for one in entry[1].values()) >= least]
-            if sure:
-                grant, refused = granted(sure, reviewed=False)
-                return ended(refused, first) if grant is None else replace(
-                    ended(None, formed(sure[0][1]), **claims.counts(grant.check)), gate=gates.Gate(True, BOOK, None), payload=grant)
+            return replace(ended(None, first, **claims.counts(grant.check)), gate=gates.Gate(True, BOOK, None), payload=grant)
+        unsure = all(one.meaning == KIND.yes for _, readings, _ in read for one in readings.values())
         decision, result, cited = _reviewed(
-            provider, ended("confidence_below_gate" if agreed else "first_disagree", first), case_id, item, material[0], active)
+            provider, ended("confidence_below_gate" if unsure else "first_disagree", first), case_id, item, material[0], active)
         if not active():
             return "stale"
         if result is None:
