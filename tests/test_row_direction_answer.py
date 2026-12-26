@@ -1036,6 +1036,10 @@ def test_a_print_without_balances_never_counts_a_return_both_ways(client, databa
         assert complete(client, case, preview(client, case, pack.getvalue(), "a.zip"), ready=True)["stage"] == "done"
     for file in {"whole first": files, "short first": files[::-1]}.get(shape, ()):
         register(client, case, file)
+    if numbers and shape != "one archive":
+        # Ruling of 2026-12-26: one number, and the balances of one file prove the direction: one payment, either file first.
+        assert _counted_ways(client, database, case, "09:01:14") == ["in"]
+        return
     assert set(_ways(database, case, "09:01:14")) == ({"out"} if shape == "short first" else {"in"})
     assert "direction_balanced_elsewhere" in {reason for *_, reason in _waiting(database, case)}
 
@@ -1073,8 +1077,9 @@ def test_a_re_read_counts_a_payment_of_two_files_once_and_as_its_balances_say(cl
     for _ in range(3):
         monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", upgrade_reread.REREAD_GENERATION + 1)
         assert upgrade_reread.reread_case(case) in ("current", "unchanged")
-        assert _ways(database, case, "09:01:14") == ["in"]
-        assert _waiting(database, case) == [("table.csv", "b.csv", 4, "direction_balanced_elsewhere")]
+        # Ruling of 2026-12-26: one number, and balances that prove the direction, make the two rows one payment.
+        assert _counted_ways(client, database, case, "09:01:14") == ["in"]
+        assert _waiting(database, case) == []
         assert not upgrade_reread._eligible(case)
 
 

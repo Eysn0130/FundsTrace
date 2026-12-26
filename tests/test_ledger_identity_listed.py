@@ -344,7 +344,7 @@ def test_a_number_another_file_writes_tells_the_rows_whatever_the_order(client, 
              _table("blank.csv", [(ACCOUNT, _change(cells, range(14), 交易流水号=""))])]
     case = make_case()
     batches = [register(client, case, file)["batch_id"] for file in (files if numbers_first else files[::-1])]
-    _check(client, case, 14, 17, _total(rows))
+    _check(client, case, 14, 31, _total(rows))  # Every row of both files is an observation.
     assert not undecided_count(case)
     assert client.delete(f"/api/batches/{batches[numbers_first]}", params={"case_id": case}).status_code == 200
     _check(client, case, 14, 17, _total(rows))
