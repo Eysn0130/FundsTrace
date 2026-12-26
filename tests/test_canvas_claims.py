@@ -344,3 +344,12 @@ def test_the_most_of_a_contract_is_no_matter_of_the_books(ask, filed):  # noqa: 
     for question, left_out in (("合同里设备押金是多少？", True), ("合同里设备押金是多少？合成丁最早哪一天？", False), ("合同里设备押金是多少？最大的对家是谁？", False), ("合同里设备押金最大是多少？", True)):
         asked.facts.question = question
         assert bool(canvas_claims.unasked(asked.facts, "**查到的流水**")) is left_out, question
+
+
+def test_work_done_without_a_closing_word_is_not_called_a_failed_look_at_the_books(ask):  # noqa: F811
+    asked = ask()
+    asked.facts.question = "把说明.docx 里的日期改成 2026-03-19"
+    for text in ("", "[[R1]]"):
+        said = canvas_answer.answer(asked.facts, text, True)
+        assert said == canvas_answer.WORDLESS and "换个说法" not in said
+    assert canvas_answer.answer(asked.facts, "") == canvas_answer.NOTHING

@@ -21,6 +21,7 @@ _NOISE = re.compile(r"\d{4}\s*年(?:\s*\d{1,2}\s*月(?:份)?)?|\d{1,2}\s*月份?
 _CHAT = re.compile(r"(?:你好|您好|嗨|hi|hello|早上好|下午好|晚上好|谢谢|多谢|感谢|辛苦|好的?|嗯+|行|知道了|明白|再见|没事|没有了|不用|不必|可以|对|我|的|ok|你|您|了|啊|呀|哈|吧|[\s，,。.！!～~])+", re.I)
 SHOWN, LARGEST = 3, 100_000
 NOTHING = "这次没有得到能与流水核对的结果，请换个说法再问。"
+WORDLESS = "这次没有写文字说明，做过的操作和结果见上面的步骤。以上不是查账结果。"
 _CITED = re.compile(r"\[{1,2}\s*R(\d{1,3})\s*\]{1,2}")
 
 
@@ -108,7 +109,8 @@ def answer(facts, text, other=False):
     if facts.used or facts.unfinished or facts.unread:
         return _results(facts, cited) + (f"\n\n**其他部分**（不是查账结果）\n\n{text}" if other and text else "")
     if not text:
-        return NOTHING
+        # A file was worked on or a tool used, and the model closed without a word. What came of it stands in its steps.
+        return WORDLESS if other else NOTHING
     if _CHAT.fullmatch(facts.question):
         return text
     if facts.earlier and not other:
