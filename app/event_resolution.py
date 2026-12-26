@@ -58,7 +58,8 @@ def parse_fields(headers, cells, *, accepted, posting_scope=None):
     result = {}
     if all(headers.count(header) == 1 for header in HEADERS.values()):
         values = {key: cells[headers.index(header)] for key, header in HEADERS.items()}
-        if all(_text(value) for value in values.values()):
+        # A word without a digit names no event, as in every other number's cell (ruling of 2026-12-25).
+        if all(_text(value) for value in values.values()) and any(map(str.isdigit, values["reference"])):
             result[DETAIL_FIELD] = _json({"policy": POLICY, **values})
     if not accepted:
         return result

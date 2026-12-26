@@ -36,6 +36,38 @@ def test_two_exports_that_number_their_own_rows_are_one_ledger(client, make_case
     assert counted(client, case) == (20, [("CNY", "210.00")]) and asked(client, case) == 0
 
 
+TOTAL = "合计,,,,,,"
+NOTES = ["说明：,,,,,,", "本表由系统生成,,,,,,", "共一页,,,,,,", "请核对,,,,,,"]
+ADDRESSES = ["编号,网点,地址,电话,联系人,备注,", *(f"{turn},网点{turn},合成路{turn}号,0571888{turn},合成{turn},无," for turn in range(1, 7))]
+
+
+def numbered(first, last, *after, remark=None, title=None):
+    """Postings numbered from 1 in the first column, and what a table prints below them."""
+    lines = [] if title is None else [title]
+    lines.append("交易流水号,交易时间,本方账号,对方账号,收付标志,交易金额,摘要")
+    for turn in range(first, last):
+        lines.append(f"{turn - first + 1},2026-01-{turn + 1:02d} 10:00:0{turn % 10},6222000011112222,6222000033334444,出,{turn + 1}.00,"
+                     + (remark if remark and turn == 9 else "转账"))
+    return "\n".join([*lines, *after]).encode()
+
+
+@pytest.mark.parametrize("after,remark,parts", [
+    ([TOTAL.replace("合计", "总笔数：3")], None, ((0, 3), (2, 5))), ([TOTAL], None, ((0, 3), (2, 5))),
+    (NOTES, None, ((0, 12), (4, 16))), (ADDRESSES, None, ((0, 12), (4, 16))),
+    ([], "原流水号：20260101887766", ((0, 13), (6, 19))), ([], "退货 原流水号：3", ((0, 13), (6, 19)))],
+    ids=["count of rows", "total", "notes", "a table of addresses", "names an original", "names a row"])
+def test_what_else_a_table_prints_leaves_its_row_numbers_row_numbers(client, make_case, after, remark, parts):
+    case = load(client, make_case, *(numbered(*part, *after, remark=remark) for part in parts))
+    assert (counted(client, case)[0], asked(client, case)) == (parts[1][1], 0)
+
+
+def test_pages_that_go_on_numbering_and_the_next_accounts_table():
+    head, page = ["交易流水号", "交易时间"], lambda first, last: [[str(turn), "2026-01-02"] for turn in range(first, last)]
+    rows = [head, *page(1, 4), ["第1页", ""], head, *page(4, 8), ["户名：合成乙", ""], head, *page(1, 3), head, *page(501, 504), head, *page(504, 507)]
+    heads = [at + 1 for at, row in enumerate(rows) if row is head]
+    assert [table_import.counts_rows(rows, first, 0, [1]) for first in heads] == [True, True, True, False, False]
+
+
 def test_issued_numbers_are_kept(client, make_case):
     files = [export(*part, "交易流水号", False, lambda turn, row: f"8800{turn * 7 + 13}") for part in ((0, 13), (6, 20))]
     case = load(client, make_case, *files)
@@ -82,12 +114,14 @@ def test_a_return_in_a_later_file_parts_two_payment_numbers_again(client, make_c
     assert counted(client, case) == (3, [("CNY", "300.00")]) and asked(client, case) == 1
 
 
-@pytest.mark.parametrize("order", permutations(("named", "nameless", "stranger")), ids="-".join)
-def test_a_counterparty_that_only_a_withdrawn_file_wrote_tells_nothing(client, make_case, order):
-    rows = {"named": BARE, "nameless": but(BARE, **NAMELESS), "stranger": but(BARE, **STRANGER)}
+@pytest.mark.parametrize("balance", ["", "0.00"], ids=["blank", "zero"])
+@pytest.mark.parametrize("order", permutations(("named", "nameless", "stranger")), ids=lambda value: value if isinstance(value, str) else "-".join(value))
+def test_a_counterparty_that_only_a_withdrawn_file_wrote_tells_nothing(client, make_case, order, balance):
+    bare, following = but(BARE, balance=balance), but(NEXT, balance=balance)
+    rows = {"named": bare, "nameless": but(bare, **NAMELESS), "stranger": but(bare, **STRANGER)}
     case, uploads = make_case("SYN withdrawn name"), {}
     for name in order:
-        uploads[name] = _upload(client, case, f"SYN-{name}.csv", _csv(HEAD, [_cells(rows[name], 0, False), _cells(NEXT, 1, False)]))
+        uploads[name] = _upload(client, case, f"SYN-{name}.csv", _csv(HEAD, [_cells(rows[name], 0, False), _cells(following, 1, False)]))
     assert counted(client, case)[0] == 3
     _withdraw(client, case, uploads["named"])
     # Joined to the other's payment, or counted beside it and asked: never two in silence.

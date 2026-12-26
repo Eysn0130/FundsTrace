@@ -419,7 +419,7 @@ def _region_header(document, rows, first):
     return structure.party_header(upper, head, 0, (), table._text) or head
 
 
-def _row_numbers_named(headings, rows, first):
+def _row_numbers_named(headings, rows, first, times=()):
     """The headings of a region, each number column that only counts its rows under the name of a row number."""
     if not table.table_structure_reading.counted_rows():
         return headings
@@ -427,7 +427,7 @@ def _row_numbers_named(headings, rows, first):
     free = [name for name in _ROW_ORDINAL_NAMES if name not in names]
     named = list(headings)
     for index, name in enumerate(names):
-        if free and name not in names[:index] and _issued(name) and table.counts_rows(rows, first, index):
+        if free and name not in names[:index] and _issued(name) and table.counts_rows(rows, first, index, times):
             named[index] = free.pop(0)
     return tuple(named)
 
@@ -525,7 +525,7 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
                                         counts[value.strip(),_book_scope(source_row,card)]+=1
                             recognized = frozenset(item["index"] for items in columns.values() for item in items
                                                    if isinstance(item.get("index"), int))
-                            headings = _row_numbers_named(headings, rows, first)
+                            headings = _row_numbers_named(headings, rows, first, [item["index"] for item in columns.get("trade_time", ())])
                             layouts[first] = headings, alternatives, ref, any(widths), card, counts, recognized, columns
                         headings, alternatives, ref, has_text, card, counts, recognized, columns = layouts[first]
                         # A formula the row adopts reads by the result the workbook

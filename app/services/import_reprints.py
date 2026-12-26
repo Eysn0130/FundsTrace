@@ -262,7 +262,8 @@ def same_tables(plan, by_position, sheets_of):
             if start and tail and above[:len(tail)] == tail:
                 above = above[len(tail):]
             ordinals = {index for index, name in enumerate(overlap._row_numbers_named(
-                tuple(map(table._text, rows[header - 1])), rows, header)) if table._norm(name) in overlap._ROW_ORDINAL}
+                tuple(map(table._text, rows[header - 1])),
+                [rows[at - 1] for at in (header, *(map(row_of, tables.get((member, header), ()))))], 1)) if table._norm(name) in overlap._ROW_ORDINAL}
             while above and not above[0]:
                 above.pop(0)
             said[member, header] = above, written(rows[header:end], ordinals)

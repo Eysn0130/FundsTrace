@@ -3212,19 +3212,29 @@ class RowNumbers:
 _ROW_COUNT = re.compile(r"(?:no\.?|第)?(\d{1,15})[笔行条]?", re.IGNORECASE)
 
 
-def counts_rows(rows, first, index):
+def _region_rows(rows, first):
+    """The rows of the table headed by row ``first``: up to the next line of headings, a line of words without a digit."""
+    heading = [_text(cell) for cell in rows[first - 1]] if first else []
+    for start in range(first, len(rows), 1024):
+        for row in rows[start:start + 1024]:
+            written = [text for cell in row or () if (text := _text(cell))]
+            if len(written) > 2 and (not any(map(str.isdigit, "".join(written))) or written == [text for text in heading if text]):
+                return
+            yield row
+
+
+def counts_rows(rows, first, index, times=()):
     """Whether the numbers of a column below the heading row ``first`` only count the rows of the table: from 1 on (or
     down to 1), each one more (or less) than the one before; a few blank, broken or left out change nothing. Such a
-    number says nothing of the same row in another table. One that starts higher may be the bank's own and stays one."""
-    heading = _text(rows[first - 1][index]) if first and index < len(rows[first - 1]) else None
+    number says nothing of the same row in another table. One that starts higher may be the bank's own and stays one,
+    unless it goes on where the page above ended. ``times``: the columns that write a posting's time; a line without
+    one (a total, a note) is no posting."""
     numbers = others = up = down = 0
-    least = last = None
-    for row in islice(rows, first, None):
+    least = last = start = None
+    for row in _region_rows(rows, first):
         text = _bare_number(row[index]) if row and index < len(row) else None
-        if text is None:
+        if text is None or times and not any(at < len(row) and sum(map(str.isdigit, _text(row[at]))) > 3 for at in times):
             continue
-        if text == heading:
-            break
         if not (found := _ROW_COUNT.fullmatch(text)):
             others += 1
         else:
@@ -3233,20 +3243,39 @@ def counts_rows(rows, first, index):
             up += last is not None and number - last == 1
             down += last is not None and last - number == 1
             least, last = number if least is None else min(least, number), number
+            start = number if start is None else start
         if numbers + others >= 50 and (max(up, down) + 1) * 2 < numbers + others:
             return False
-    return bool(numbers and least <= 1 and others * 5 <= numbers + others and max(up, down) * 5 >= (numbers - 1) * 4)
+    if not numbers or others * 5 > numbers + others or max(up, down) * 5 < (numbers - 1) * 4:
+        return False
+    return least <= 1 or least == start <= first and _page_above(rows, first, index) == start - 1
+
+
+def _page_above(rows, first, index):
+    """The last number of this column on the page above, under the same headings, within the lines between two pages."""
+    heading, last = [_text(cell) for cell in rows[first - 1]], None
+    for at in range(first - 2, -1, -1):
+        row = rows[at]
+        if last is None:
+            if first - at > 50:
+                return None
+            if found := _ROW_COUNT.fullmatch(_bare_number(row[index]) or "") if row and index < len(row) else None:
+                last = int(found[1])
+        if row and [_text(cell) for cell in row] == heading:
+            return last
+        if last is not None and first - at > last + 200:
+            return None
+    return None
 
 
 def _row_counters(found, region_rows):
-    """No transaction number is read from a column that only counts the rows of its table, unless a row names the
-    original it takes back by that number (原流水号：3): inside the table it then tells which."""
+    """No transaction number is read from a column that only counts the rows of its table."""
     if items := found.get("trade_no"):
         rows, first = region_rows[:2]
-        if kept := [item for item in items if not counts_rows(rows, first, item["index"])]:
+        times = [item["index"] for item in found.get("trade_time", ())]
+        if kept := [item for item in items if not counts_rows(rows, first, item["index"], times)]:
             found["trade_no"] = kept
-        elif not any("原" in text and table_amount_sign.original_number(text) for row in islice(rows, first, None)
-                     for cell in row or () if (text := _text(cell))):
+        else:
             del found["trade_no"]
 
 

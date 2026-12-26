@@ -1273,10 +1273,10 @@ def _numbers_apart(case_id):
 
     def meet(one, other):
         """Whether the two may be asked, as far as number and balance tell."""
-        if None not in (one["balance"], other["balance"]):
-            return one["balance"] == other["balance"] != 0
         if not (one["number"] or other["number"] or one["balance"] or other["balance"]):
             return True
+        if None not in (one["balance"], other["balance"]):
+            return one["balance"] == other["balance"] != 0
         return bool(one["number"] and other["number"]) and (one["number"] != other["number"] or one["copied"] or other["copied"])
 
     near = {}
