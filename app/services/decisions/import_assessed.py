@@ -18,6 +18,7 @@ from collections.abc import Mapping
 import datetime as dt
 from decimal import Decimal
 from hashlib import sha256
+from itertools import permutations
 import json
 import re
 from typing import NamedTuple
@@ -28,7 +29,7 @@ from . import calibration, claims, import_columns, registry
 
 
 CLAIM = "IMPORT-COLUMN-ASSESSED"
-VERSION = "import-assessed-v8"
+VERSION = "import-assessed-v9"
 KIND = "assessed_column"
 # How a supported use may enter: "assessed" under the unit two agreeing models were measured in, "rule" on a path
 # the check may take by itself (`import_verified`, `calibration.RULE_PATHS`).
@@ -45,9 +46,14 @@ ONLY_DATE = "only_date"
 # A heading outside those (TRNSFR_TS, 钱款进出那天) says something the program cannot read: an answer about it may enter
 # by this path alone, never a rule.
 ANSWERED = "heading_answered"
+# The same where the postings' own numbers carry the day of the column: a bank that builds them from the day of a run
+# writes that day in both, so the numbers prove nothing and these columns are measured apart.
+ANSWERED_IN_NUMBERS = "heading_answered_day_in_numbers"
 # The fewest closing balance steps that bear a direction column out: a flag of another meaning fits five of them by
 # chance in one table of 32.
 _DIRECTION_STEPS = 10
+# Open columns of sums among which a balance, an income and an expense are looked for to order the rows.
+_OPEN_SUMS = 6
 UNREADABLE = "assessed_region_unreadable"
 SHAPE = "assessed_shape_refused"
 RIVAL = "assessed_rival_open"
@@ -94,6 +100,20 @@ _OTHER_EVENT = re.compile(
     r"|submit|import|export|upload|download|clear|clr_|settl|stl_|review|audit|approv|accept|acpt|val(?:ue)?_?d(?:a?t|ay)|val_|matur|due_?d"
     r"|effect|expir|recei?v|rcv|process|proc_|etl|load|sync|sys_?(?:time|date|dt)|archiv|confirm|notif|regist|batch|creat|updat|modif"
     r"|prev|pre_|pretran|prior|next|orig|refund|revers|cancel|scan", re.I)
+# The same words where a heading spells them in full (FUHE_SHIJIAN), at the start of a word of it.
+_OTHER_EVENT_SPELLED = re.compile(
+    r"(?<![a-z])(?:tijiao|daoru|daochu|ruku|luoku|caiji|shangchuan|xiazai|tongbu|zhuaqu|tuisong|jieshou|shouli|fuhe|hezhun|jihe|jiaoshou"
+    r"|jiaoge|qingsuan|jiesuan|duizhang|luru|zhidan|shengcheng|huidan|qianshou|shangci|shangbi|xiaci|xiabi|tuikuan|tuihui|chexiao|chongzheng"
+    r"|saomiao|hexiao|guashi|chuli|guidang|queren|dengji|shouquan|fangkuan|jiexi|fuxi|jixi|chengdui|chupiao|shengxiao|shixiao|tongzhi|songda"
+    r"|paopi|piliang|duifu|dongjie|jiedong|qishi|jiezhi|yuyue|jihua|kaihu|xiaohu|daoqi|qixi|youxiao|chaxun|dayin|shenqing|shenpi|shenhe"
+    r"|xiadan|chuangjian|gengxin|xiugai|kaishi|jieshu|fankui)", re.I)
+# The English ones, whole: a heading may leave their vowels out (STLMNT, CNFRMTN).
+_OTHER_EVENT_WORDS = ("submit", "submitted", "import", "export", "upload", "download", "clear", "clearing", "settle", "settled", "settlement",
+                      "review", "reviewed", "audit", "audited", "approve", "approved", "approval", "accept", "accepted", "acceptance", "maturity",
+                      "effective", "expire", "expiry", "expired", "receive", "received", "receipt", "process", "processed", "archive", "archived",
+                      "confirm", "confirmed", "confirmation", "notify", "notified", "register", "registered", "batch", "create", "created", "update",
+                      "updated", "modify", "modified", "previous", "original", "refund", "refunded", "reverse", "reversed", "reversal", "cancel",
+                      "cancelled", "print", "printed", "query", "opened", "login")
 # A heading made of nothing but the posting itself and a word for its day or clock.
 _NAMES_POSTING = re.compile(
     r"(?:本笔|该笔|每笔|实际|流水|业务|[账帐]务|款项|资金|银行)*(?:交易|发生|动[账帐]|走[账帐]|[划转汇]款|划付|转[账帐]|收付款?|收支|进出[账帐])+"
@@ -124,6 +144,24 @@ _TRADITIONAL = str.maketrans("欄創處轉進還審錄沖銷掛筆導請傳載�
                              "栏创处转进还审录冲销挂笔导请传载制签归档确认预约冻结发单授权调个业")
 
 
+def _bare(word):
+    """An English word without its vowels, the first letter kept, and without doubled letters."""
+    return re.sub(r"(.)\1+", r"\1", word[0] + re.sub(r"[aeiouy]", "", word[1:]))
+
+
+_OTHER_EVENT_BARE = frozenset(bare for word in _OTHER_EVENT_WORDS if len(bare := _bare(word)) >= 4)
+_CLOCK_WORD = re.compile(r"(?:datetime|timestamp|date|time|dte|tim|dtm|day|dt|tm|ts|at|on)$")
+
+
+def _abbreviates_event(heading):
+    """Whether a word of a heading is one of those English ones with its vowels left out, a word for day or clock
+    written on to it or not. Four letters at least: PRNT and CNCL tell, CLR and STL are too short to."""
+    for word in re.findall(r"[a-z]+", re.sub(r"(?<=[a-z])(?=[A-Z])", "_", heading).lower()):
+        if {bare for part in (word, _CLOCK_WORD.sub("", word)) if part and part == (bare := _bare(part))} & _OTHER_EVENT_BARE:
+            return True
+    return False
+
+
 def _plain(heading):
     return table_import._simplified(unicodedata.normalize("NFKC", heading or "")).translate(_TRADITIONAL)
 
@@ -144,7 +182,8 @@ def names_other(field, heading, profile):
     if item == "trade_time" and _names_posting(heading, profile):
         return False  # 发生日 is no 生日
     name = table_import._norm(_plain(heading)).replace("发生日", "")  # no 生日 in it
-    return bool(table_import._OTHER_ITEM[item].search(name) or item == "trade_time" and _OTHER_EVENT.search(_plain(heading)))
+    return bool(table_import._OTHER_ITEM[item].search(name) or item == "trade_time" and (
+        _OTHER_EVENT.search(_plain(heading)) or _OTHER_EVENT_SPELLED.search(_plain(heading)) or _abbreviates_event(_plain(heading))))
 
 
 def _names_posting(heading, profile):
@@ -521,11 +560,32 @@ def _other_days(region, column, other):
 def _against_order(region, column):
     """Whether the times of a column run back somewhere against the order the balance tells there: in every stretch of
     three postings or more that closes one way, whatever is missing elsewhere. A day without a clock is a whole day."""
+    return any(_runs_back(region, column, roles) for roles in _readings(region, column))
+
+
+def _readings(region, column):
+    """The uses under which the balance tells the order of the rows: as the rules gave them, or, where they left the
+    balance, the income or the expense open, every choice among the open columns that closes ten steps or more and
+    breaks none. This names no use of those columns; it only orders the rows."""
+    roles = {name: n for name, n in _roles(region).items() if name != "trade_time"}
+    if _combination(region, roles) is not None:
+        return [roles]
+    lacking = [name for name in (("balance",) if "amount" in roles else ("balance", "income_amt", "expense_amt")) if name not in roles]
+    money = [n for n in sorted(region.cells) if n != column and n not in region.decided and _carries("balance", n, region, None)]
+    if not lacking or not len(lacking) <= len(money) <= _OPEN_SUMS or not set(region.decided.values()).isdisjoint(lacking):
+        return []
+    found = []
+    for chosen in permutations(money, len(lacking)):
+        steps, closes = _chain(region, reading := {**roles, **dict(zip(lacking, chosen))})
+        if closes and steps >= _DIRECTION_STEPS:
+            found.append(reading)
+    return found
+
+
+def _runs_back(region, column, roles):
     from . import import_queue
 
-    roles = {name: n for name, n in _roles(region).items() if name != "trade_time"}
-    if (combination := _combination(region, roles)) is None:
-        return False
+    combination = _combination(region, roles)
     texts = region.cells[column]
     for indexes in _ledgers(region, roles):
         entries, places, carried = [], [], Decimal(0)
@@ -696,7 +756,7 @@ def verify(region, field, column, profile):
             return refused("insufficient" if names else "refuted", TIME_AGAINST_ORDER, facts=tuple(facts))
         if not names and _names_no_event(region.headings.get(column, "")):
             return refused("insufficient", DAY_UNWITNESSED, facts=tuple(facts))
-        path = ONLY_DATE if names else ANSWERED
+        path = ONLY_DATE if names else ANSWERED if number is None else ANSWERED_IN_NUMBERS
         if names and number is not None:
             facts.append(_fact("days_in_numbers", region, number, {"rows": len(cells)}, [number, list(region.cells[number])]))
             path = WHOLE
