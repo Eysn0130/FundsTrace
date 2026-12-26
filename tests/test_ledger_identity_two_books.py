@@ -55,7 +55,25 @@ def _through(count, start=30):
 
 
 def _alike(count, party="", name=""):
-    return [(START + timedelta(days=60, hours=n), party, "贷", Decimal(1000 + n), Decimal(20000 + 7 * n), f"SYN-T-{n}", name) for n in range(count)]
+    return [(START + timedelta(days=60, hours=n), party, "贷", Decimal(1000 + n), Decimal(20000 + 7 * n), f"SYN-T-{n + 1:04d}", name) for n in range(count)]
+
+
+def _parties(plain, count=100):
+    """Rows blank on both, then receipts the two lists name two parties of."""
+    first, second = _blank(_book(plain), range(plain)), _blank(_book(plain), range(plain))
+    for n in range(count):
+        at, amount = START + timedelta(days=100, hours=7 * n), Decimal(1000 + 7 * n)
+        first.append((at, "6222999900001111", "贷", amount, amount, f"SYN-P-{n}", "支付公司"))
+        second.append((at, ACCOUNT, "贷", amount, amount, f"SYN-P-{n}", H))
+    return first, second
+
+
+def _unnumbered(rows):
+    return [(*row[:5], "", row[6]) for row in rows]
+
+
+def _renumbered(rows, form):
+    return [(*row[:5], form.format(n + 1), row[6]) for n, row in enumerate(rows)]
 
 
 def _minutes(file):
@@ -90,6 +108,17 @@ CASES = {
     "two books, nine rows of stars": (lambda: [_table(_own("a") + _alike(9, "****"), _own("b") + _alike(9, "****"))], 78, 9, False),
     "two books, nine rows that name one party": (
         lambda: [_table(_own("a") + _alike(9, COUNTERS[0], "王五"), _own("b") + _alike(9, COUNTERS[0], "王五"))], 69, 0, False),
+    "rows of two parties beside twelve that name nobody": (lambda: [_table(*_parties(12))], 224, 12, False),
+    "rows of two parties beside forty": (lambda: [_table(*_parties(40))], 280, 40, False),
+    "the same without numbers": (lambda: [_table(*map(_unnumbered, _parties(40)))], 280, 40, False),
+    "no transaction numbers": (lambda: [_table(_unnumbered(_book()), _unnumbered(_book()))], 60, 0, True),
+    "no transaction numbers, a row fewer": (lambda: [_table(_unnumbered(_book()), _unnumbered(_book()[:-1]))], 60, 0, True),
+    "two books, five rows under a counter": (lambda: [_table(
+        *(_own(tag) + _renumbered(_alike(5, COUNTERS[0], "王五"), "{}") for tag in "ab"))], 70, 5, False),
+    "two books, five rows under a counter with a letter": (lambda: [_table(
+        *(_own(tag) + _renumbered(_alike(5, COUNTERS[0], "王五"), "N{}") for tag in "ab"))], 70, 5, False),
+    "two books, five rows under long numbers": (lambda: [_table(
+        *(_own(tag) + _renumbered(_alike(5, COUNTERS[0], "王五"), "2030010112{:04d}") for tag in "ab"))], 65, 0, False),
     "a later file names another holder": (lambda: [_table(_book(), _book()), _file("later", (THIRD, "李四", _own("b", 20, 90)))], 140, 60, False),
     "minutes alone": (lambda: [_minutes(_table(_book(), _book()))], 60, 0, True),
     "minutes alone, and a transfer after the days both cover": (lambda: [_minutes(_table([*_book(), _paid()], _book()))], 61, 0, False),
@@ -153,8 +182,10 @@ def _still(count, serial="SYN-S-{:04d}", seconds=True):
     (_still(120, "", seconds=False), _still(120, "", seconds=False), 240, 120, False),
 ], ids=["twenty numbers", "one row more in one list", "nine numbers", "a counter", "no number, 120 seconds", "no number, 99 rows",
         "no number, one row more", "no number, whole minutes"])
-def test_two_lists_whose_balance_never_moves(client, make_case, first, second, counted, asked, one):
+@pytest.mark.parametrize("balance", [0, 500])
+def test_two_lists_whose_balance_never_moves(client, make_case, first, second, counted, asked, one, balance):
     case = make_case()
+    first, second = ([(*row[:4], Decimal(balance), *row[5:]) for row in rows] for rows in (first, second))
     file = _table(first, second)
     register(client, case, file if any(at.second for at, *_ in first) else _minutes(file))
     assert (len(_standing(case)), undecided_count(case)) == (counted, asked)
@@ -202,3 +233,25 @@ def test_a_step_through_a_number_whose_rows_count_under_another_reads_its_whole_
     edges, pending, _ = _settled(client, case)
     assert not pending
     assert {(source, target) for source, target, *_ in edges} == {(payer, THIRD), *([] if onward else [(THIRD, to_both)])}
+
+
+@pytest.mark.parametrize("before", [False, True], ids=["the table first", "the other holder first"])
+def test_a_withdrawn_contradiction_leaves_no_trace(client, make_case, before):
+    """The rows two books share count once, are asked once a file names another holder, and count once when it has left."""
+    from test_cross_source_support import withdraw
+    case, sources = make_case(), {}
+    files = {"table": _table(*(_own(tag) + _alike(5, COUNTERS[0], "王五") for tag in "ab")),
+             "other": _file("later", (THIRD, "李四", _own("b", 20, 90)))}
+    for name in ("other", "table") if before else ("table", "other"):
+        sources[name] = register(client, case, files[name])
+    assert (len(_standing(case)), undecided_count(case)) == (90, 5)
+    assert withdraw(client, case, sources["other"]) == 200
+    assert (len(_standing(case)), undecided_count(case)) == (65, 0)
+    # Imported again it speaks as before, and so it does with the table withdrawn and imported after it.
+    sources["other"] = register(client, case, files["other"])
+    assert (len(_standing(case)), undecided_count(case)) == (90, 5)
+    assert withdraw(client, case, sources["table"]) == 200
+    register(client, case, files["table"])
+    assert (len(_standing(case)), undecided_count(case)) == (90, 5)
+    assert withdraw(client, case, sources["other"]) == 200
+    assert (len(_standing(case)), undecided_count(case)) == (65, 0)

@@ -611,10 +611,10 @@ def _instant(client, cid, before, at, after):
     ("two ins one out", [(PAYER, "贷", 1000, 1000)],
      [(COUNTERS[1], "贷", 100, 1100), (THIRD, "借", 100, 1000), (COUNTERS[2], "贷", 100, 1100)],
      [(COUNTERS[3], "借", 10, 1090)], {"records": 2, "legs": 1, "held": 2}),
-    # One in printed twice and an unrelated payment: one way to take 1000 to 1070, the in once.
+    # One in printed twice, once without its counterparty, and an unrelated payment: not certain to be one.
     ("printed twice beside another", [(PAYER, "贷", 1000, 1000)],
      [(COUNTERS[1], "贷", 100, 1100), ("", "贷", 100, 1100), (THIRD, "借", 30, 1070)],
-     [(COUNTERS[3], "借", 10, 1060)], {"records": 2, "legs": 1, "held": 0}),
+     [(COUNTERS[3], "借", 10, 1060)], {"records": 2, "legs": 1, "held": 2}),
     # The same with two complete counterparties: two payments, whatever the balances say (2026-12-26).
     ("two counterparties beside another", [(PAYER, "贷", 1000, 1000)],
      [(COUNTERS[1], "贷", 100, 1100), (COUNTERS[2], "贷", 100, 1100), (THIRD, "借", 30, 1070)],

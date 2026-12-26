@@ -873,6 +873,14 @@ def _two_numbers(case_id):
     if not slots:
         return set(), set(), {}
     order = {flow_id: (_stable(rows[flow_id]), flow_id) for flow_id in set().union(*slots.values())}
+    # A balance that never moves proves no posting, zero or not.
+    still = {row["own"] for row in db.q_raw("""select self_account own from ledger_book_flows where case_id=?
+        and self_account in (select unnest(?::varchar[])) group by self_account
+        having count(balance)>1 and min(balance)=max(balance)""", [case_id, sorted({row["own"] for row in legs.values()})])}
+    for lines in lines_of.values():
+        for row in lines.values():
+            if row["own"] in still:
+                row["left"] = None
     slots = sorted(((flows, lines_of[slot]) for slot, flows in slots.items()), key=lambda entry: sorted(map(order.get, entry[0])))
     joined, parties = _Classes(), {}
 
@@ -886,7 +894,7 @@ def _two_numbers(case_id):
         sure = defaultdict(lambda: defaultdict(list))
         for flow_id in sorted(flows, key=order.get):
             row = lines[flow_id]
-            if flows[flow_id] and row["clocked"] and row["reading"] and row["left"] is not None:
+            if flows[flow_id] and row["clocked"] and row["reading"] and account_identity._issued(row["number"]) and row["left"] is not None:
                 sure[flows[flow_id], row["reading"], row["left"]][row["book"]].append(flow_id)
         of_one = []
         for books in sure.values():
@@ -983,7 +991,7 @@ def _two_numbers(case_id):
     for index, group in enumerate(groups):
         first, *others = sorted(group.values(), key=order.get)
         for other in others:
-            (partial if index in twice or open_pair(first, other) else full).add((min(first, other), max(first, other)))
+            (partial if index in twice or any(open_pair(one, other) for one in group.values() if one != other) else full).add((min(first, other), max(first, other)))
     # Two accounts whose book this table prints twice (``account_identity.ONCE``): such a row is one already.
     legs = {row["flow_id"]: row["leg"] for row in db.q_raw(
         "select flow_id,leg from standing_ledger_leg_folds where case_id=? and held is null", [case_id])} if partial else {}

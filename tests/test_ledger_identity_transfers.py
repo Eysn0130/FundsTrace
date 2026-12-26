@@ -174,15 +174,16 @@ def test_money_that_passes_through_two_accounts_in_one_second_counts_on_both(cli
     assert not db.q("select 1 from ledger_identities where case_id=?", [case])
 
 
-@pytest.mark.parametrize("party,asked", [("names the first", 0), ("blank", 40)])
-def test_rows_alike_beside_a_pass_through_do_not_hide_it(client, make_case, party, asked):
+@pytest.mark.parametrize("party,twice,asked", [("names the first", 60, 60), ("blank", 0, 40)])
+def test_rows_alike_beside_a_pass_through_do_not_hide_it(client, make_case, party, twice, asked):
     """Nine of ten rows of the shorter book lie in the other, the money that passes through among them."""
     case = make_case()
     first, second = _through("钱七", (ACCOUNT, "钱七") if party == "names the first" else ("", ""), plain=60)
     second = [row for row in second if not row[5].startswith("SYN-R")]
     register(client, case, _file("both", (ACCOUNT, "钱七", first), (THIRD, "钱七", second)))
-    # Sixty rows are the same print; of the money passed on, each receipt and each payment stands.
-    assert len(_standing(case)) == 60 + 40 * 3
+    # Of the money passed on, each receipt and each payment stands. The sixty rows alike count once unless forty others
+    # name two parties: two accounts that pay each other do not prove one book, so each counts and is asked about.
+    assert len(_standing(case)) == 60 + twice + 40 * 3
     assert not db.q("select 1 from ledger_identities where case_id=?", [case])
     assert undecided_count(case) == asked
 
