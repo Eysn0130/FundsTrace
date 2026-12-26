@@ -2019,10 +2019,15 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
                         and bank_posting_pairs.independent_reference(item.get("raw")) for item in source_fields):
                     _invalid("独立凭证与银行双侧过账契约不一致")
                 voucher = None
-                if details.get("trade_no_basis") == "legacy_voucher_fallback":
+                if ledger_entry and details.get("trade_no_basis") == "legacy_voucher_fallback":
                     voucher = next((item["raw"].strip() for item in source_fields if item["role"] == "independent_voucher_reference"), None)
-                    if voucher is None and ledger_entry and details.get("source_field_evidence_limited") == "true":
-                        voucher = ledger_entry["row"]["trade_no"]  # The bounded journal can omit the original cell.
+                    booked = ledger_entry["row"]["trade_no"]
+                    if voucher is None and details.get("source_field_evidence_limited") == "true":
+                        voucher = booked  # The bounded journal can omit the original cell.
+                    elif "trade_no" in _not_adopted({"disposition": disposition, "details": details}):
+                        # A repeated row is booked under its posting's number and keeps its own beside it.
+                        own = json.loads(details["table_structure_basis"])["duplicate_support"].get("own_number", voucher)
+                        voucher = booked if own == voucher else None
                 if ledger_entry and ledger_entry["kind"] == "financial" and (
                         not bank_posting_pairs.states_booked_reference(pair_contract, ledger_entry["row"]["trade_no"], voucher)
                         or pair_contract["source_counterparty_bank"] != bank_posting_pairs._identifier(ledger_entry["row"][

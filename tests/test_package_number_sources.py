@@ -104,6 +104,21 @@ def test_every_number_source_survives_export_and_restore(client, make_case, layo
     _assert_restores(client, case)
 
 
+@pytest.mark.parametrize("first,second", [
+    ({VOUCHER: "SYN-V0001"}, {VOUCHER: "SYN V0001"}), ({VOUCHER: "SYN-V0001"}, {VOUCHER: "ＳＹＮ－Ｖ０００１"}),
+    ({VOUCHER: "SYN-V0001"}, {VOUCHER: "syn-v0001", SERIAL: "0000"}), ({SERIAL: "SYN-V0001"}, {VOUCHER: "SYN-V0001"}),
+    ({VOUCHER: "SYN-V0001"}, {})])
+def test_a_row_repeated_with_its_number_written_another_way_survives_export_and_restore(client, make_case, first, second):
+    """The repeated row is booked under the number of the posting it prints, not under its own spelling."""
+    case = make_case("Synthetic repeated voucher")
+    for name, changes in (("first.csv", first), ("second.csv", second)):
+        line = {**next(_rows()), SERIAL: "", VOUCHER: "", **changes}
+        view = preview(client, case, payload([line], BANK31, "csv"), name)
+        assert complete(client, case, view)["stage"] == "done"
+    assert client.get(f"/api/v1/cases/{case}/stats").json()["flows"] == 1
+    _assert_restores(client, case)
+
+
 @pytest.mark.parametrize("headings", ["uniform35", "columns named apart"])
 @pytest.mark.parametrize("number", ["", *PLACEHOLDERS])
 def test_a_workbook_of_another_heading_survives_export_and_restore(client, make_case, monkeypatch, headings, number):
