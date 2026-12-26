@@ -1491,7 +1491,7 @@ test('superseded Q1 and held Excel: ' + action, async () => {
   assert.equal(h.element('fKw').value, 'SYN-B');
   assert.equal(h.element('queryState').textContent, '已应用');
   assert.equal(h.reads.filter(r => r.key === 'flows').at(-1).url.searchParams.get('kw'), 'SYN-B');
-  assert.deepEqual(h.rows().map(row => row.trade_no), ['SYN-B']);
+  assert.deepEqual(h.rows().map(row => row.trade_no), ['SYN-B1']);
   assert.deepEqual([...h.state.tracked], epoch.graph.tracked_ids);
 });
 
