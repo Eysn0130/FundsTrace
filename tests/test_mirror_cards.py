@@ -276,7 +276,7 @@ def _chained(own, card, *moves):
 
 OUT, IN = ("10:00:00", "出", CB, 300), ("10:00:02", "进", A, 300)
 MISSED = "10:00:01", "出", SHOP, 7, "lost"
-BACK = "2041-03-15 15:00:00"
+BACK, LATER = "2041-03-15 15:00:00", "2041-03-19 15:00:00"
 
 
 @pytest.mark.parametrize("ours,theirs,after", [
@@ -299,13 +299,22 @@ BACK = "2041-03-15 15:00:00"
     ([OUT], [MISSED, IN, (BACK, "出", "7000****0101", 300)], ([], 3, 1)),
     ([MISSED, OUT, (BACK, "进", "", 300, {"对手户名": "合成乙"})], [IN], ([], 3, 1)),
     ([OUT, (BACK, "进", "", 300)], [MISSED, IN], ([], 3, 1)),
-    # Certainly somebody else's, or more than three days off.
+    # A few digits, or a code, say nothing of whose it is.
+    ([OUT], [MISSED, IN, (BACK, "出", "0101", 300)], ([], 3, 1)),
+    ([OUT], [MISSED, IN, (BACK, "出", "SYN-KJ01", 300, {"对手户名": "合成甲"})], ([], 3, 1)),
+    # Days later, with no row of the whole book between; with one, its balance shows that nothing is missing around it.
+    ([OUT], [MISSED, IN, (LATER, "出", "", 300, {"对手户名": "合成甲"})], ([], 3, 1)),
+    ([OUT, ("2041-03-17 12:00:00", "出", SHOP, 9)], [MISSED, IN, (LATER, "出", "", 300)], (["card"], 3, 0)),
+    ([MISSED, OUT, (LATER, "进", "", 300)], [IN], ([], 3, 1)),
+    # One more payment, by the holder's name.
+    ([MISSED, OUT, ("2041-03-16 15:00:00", "出", "", 300, {"对手户名": "合成乙"})], [IN], ([], 3, 1)),
+    # Certainly somebody else's.
     ([MISSED, OUT, (BACK, "进", "", 300, {"对手户名": "张三丰"})], [IN], (["card"], 2, 0)),
     ([MISSED, OUT, (BACK, "进", UNKNOWN, 300, {"对手户名": "张三丰"})], [IN], (["card"], 2, 0)),
     ([MISSED, OUT, (BACK, "进", UNKNOWN, 300)], [IN], ([], 3, 1)),
-    ([OUT], [MISSED, IN, ("2041-03-19 15:00:00", "出", "", 300)], (["card"], 2, 0)),
 ], ids=["payee-gap", "payer-gap", "both-gaps", "lacks-a-return", "writes-more", "both-write-the-return", "returned-by-card", "paid-by-card",
-        "returned-by-name", "returned-to-nobody", "returned-masked", "mirrored-by-name", "whole-one-by-nobody", "a-stranger", "a-strangers-card", "returned-by-unknown-card", "later"])
+        "returned-by-name", "returned-to-nobody", "returned-masked", "mirrored-by-name", "whole-one-by-nobody", "last-digits", "a-code",
+        "days-later", "days-later-past-a-row", "days-later-mirrored", "paid-again-by-name", "a-stranger", "a-strangers-card", "returned-by-unknown-card"])
 def test_a_gap_in_one_book_does_not_hide_a_pair_the_other_proves(client, make_case, ours, theirs, after):
     # The table gives the card two accounts, so it stays a card.
     cid = _case(client, make_case, _chained(A, CA, *ours), _chained(B, CB, *theirs), SEVERAL)
