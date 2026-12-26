@@ -475,11 +475,38 @@ def test_a_voucher_in_another_column_too_is_no_transaction_number(client, make_c
     register(client, cid, csv_carrier([posting("PAY-9", "2032-06-07 09:00:00", "50.00", "支", 凭证号="777")]))
     second = register(client, cid, workbook_carrier([
         posting("", "2032-06-07 09:00:00", "50.00", "支", 凭证号="777", 传票号="777", 日志号="777")]))
-    # The import maps 777, a voucher number, for want of a transaction number, so nothing proves one payment nor two: both
-    # count and are asked. Counting once where the balances prove one is a known improvement, not a silent error.
+    # The import maps 777, a voucher number, for want of a transaction number: it is of another kind and contradicts
+    # nothing, and the moving balance after both proves one payment.
     stats = client.get(f"/api/v1/cases/{cid}/stats").json()
     assert (stats["amount_totals"], [group["count"] for group in stats["undecided_groups"]]) == (
-        [{"currency": "CNY", "amount": "100.00"}], [1]), second["rows"]
+        [{"currency": "CNY", "amount": "50.00"}], []), second["rows"]
+
+
+def test_two_voucher_numbers_that_differ_are_asked(client, make_case):
+    cid = make_case("Synthetic two vouchers")
+    for carrier, voucher in ((csv_carrier, "777"), (workbook_carrier, "888")):
+        register(client, cid, carrier([posting("", "2032-06-07 09:00:00", "50.00", "支", 凭证号=voucher)]))
+    stats = client.get(f"/api/v1/cases/{cid}/stats").json()
+    assert (stats["amount_totals"], sum(group["count"] for group in stats["undecided_groups"])) == (
+        [{"currency": "CNY", "amount": "100.00"}], 1)
+
+
+@pytest.mark.parametrize("turned", [False, True], ids=["number first", "voucher first"])
+@pytest.mark.parametrize("change,total,questions", [
+    ({}, "50.00", 0),
+    ({"交易余额": ""}, "100.00", 1),                         # nothing but two numbers of two kinds
+    ({"交易余额": "150.00"}, "100.00", 0),                   # another balance
+    ({"交易流水号": "PAY-8"}, "100.00", 1),                  # a transaction number of its own
+], ids=["one balance", "no balance", "another balance", "another number"])
+def test_a_voucher_booked_as_the_number_leaves_the_balance_to_tell(client, make_case, change, total, questions, turned):
+    cid = make_case("Synthetic voucher and number")
+    numbered = csv_carrier([posting("PAY-9", "2032-06-07 09:00:00", "50.00", "支", 凭证号="777")])
+    vouched = workbook_carrier([{**posting("", "2032-06-07 09:00:00", "50.00", "支", 凭证号="777"), **change}])
+    for file in (vouched, numbered) if turned else (numbered, vouched):
+        register(client, cid, file)
+    stats = client.get(f"/api/v1/cases/{cid}/stats").json()
+    assert (stats["amount_totals"], sum(group["count"] for group in stats["undecided_groups"])) == (
+        [{"currency": "CNY", "amount": total}], questions)
 
 
 def test_a_fee_named_by_its_own_file_is_asked_about_with_the_other_file_only(client, make_case):

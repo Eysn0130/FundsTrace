@@ -64,7 +64,9 @@ from .services.import_posting_overlap import vector_relation
 # number each table itself writes. v14 (2026-12-26): rows that write the day or 00:00:00 are asked as rows of any other time.
 # v16 (the same day): one posting two files mark in opposite directions (``_marked_otherwise``); a row that writes the day or the minute alone beside one of the same day or minute that writes more
 # (``_half_timed``); a balance of zero that no row of a table changes states nothing (``_zeros_alone``).
-POLICY = "same-side-pending-v16"
+# v17 (the same day): the balances of one file prove its rows payments of their own, whatever is answered of rows matched with them
+# (``_proved_apart``); a voucher booked as the number, and the zeros of a table without balances, tell nothing (``_numbers_apart``).
+POLICY = "same-side-pending-v17"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
 NUMBERS_VERSION = "3"
@@ -1706,6 +1708,22 @@ def _zeros_alone(case_id, flow_ids):
             group by flow_id having count(m.own)=0""", [case_id, sorted(flow_ids), case_id, case_id])}
 
 
+def _vouched(case_id, flow_ids):
+    """Those of the flows whose number every row of theirs reads from a voucher column, for want of a transaction number."""
+    if not flow_ids:
+        return set()
+    found = defaultdict(list)
+    for row in db.q_raw("""select l.flow_id,json_extract_string(r.details_json,'$.source_field_evidence') cells from flow_sources l
+            join import_source_operations op on op.case_id=l.case_id and op.source_id=l.source_id and op.active
+            join import_records r on r.case_id=l.case_id and r.source_id=l.source_id and r.record_no=l.source_row
+            where l.case_id=? and l.flow_id in (select unnest(?::bigint[])) and r.disposition in ('imported','duplicate')""",
+                        [case_id, sorted(flow_ids)]):
+        read = {table_import._norm(cell.get("column") or "") for cell in json.loads(row["cells"] or "[]")
+                if cell.get("field") == "trade_no" and import_posting_overlap.stated_trade_no({"trade_no": cell.get("raw")})}
+        found[row["flow_id"]].append(bool(read) and read <= import_posting_overlap._VOUCHER_HEADINGS)
+    return {flow_id for flow_id, told in found.items() if all(told)}
+
+
 def _numbers_apart(case_id):
     """``(full, partial, rows)`` of flows of one own account, moment, amount and side that no file states both of.
 
@@ -1740,10 +1758,10 @@ def _numbers_apart(case_id):
     for row in lacking:
         row["number"] = row["trade_no"] or ""
     _filled(case_id, lacking)
-    silent = _zeros_alone(case_id, {row["id"] for found in slots.values() for row in found if row["balance"] == 0})
+    zeros = _zeros_alone(case_id, {row["id"] for found in slots.values() for row in found if row["balance"] == 0})
     for found in slots.values():
         for row in found:
-            if row["id"] in silent:
+            if row["id"] in zeros:
                 row["balance"] = None
             row["number"] = import_posting_overlap.stated_trade_no({"trade_no": row.get("number") or row["trade_no"]})
 
@@ -1751,7 +1769,9 @@ def _numbers_apart(case_id):
         """Whether the two may be asked, as far as number and balance tell."""
         if None not in (one["balance"], other["balance"]):
             return one["balance"] == other["balance"] != 0
-        return bool(one["number"] and other["number"]) and (one["number"] != other["number"] or one["copied"] or other["copied"])
+        # The import read the zeros of a table that knows no balance as another balance.
+        return bool(one["number"] and other["number"]) and (
+            one["number"] != other["number"] or one["copied"] or other["copied"] or (one["id"] in zeros) != (other["id"] in zeros))
 
     near = {}
     for slot, found in slots.items():
@@ -1778,14 +1798,27 @@ def _numbers_apart(case_id):
     repeated = import_posting_overlap.repeated_numbers(case_id, silent)
     stating = import_reprints.stating(case_id, sorted({row["id"] for pair in pairs for row in pair}))
     minutes = time_precision.whole_minutes(case_id, {row["id"]: row["trade_time"] for pair in pairs for row in pair})
+    # A voucher number booked for want of a transaction number is of another kind: it contradicts none and proves nothing.
+    vouched = _vouched(case_id, {row["id"] for one, other in pairs if one["number"] and other["number"] and one["number"] != other["number"]
+                                 for row in (one, other)})
+    for flow_id, prints in stating.items():
+        for said in prints:
+            if flow_id in zeros and said["balance"] == 0:
+                said["balance"] = None
 
-    full, partial, open_pairs = set(), set(), {}
+    full, partial, open_pairs, two_kinds = set(), set(), {}, set()
     for one, other in pairs:
         pair = (min(one["id"], other["id"]), max(one["id"], other["id"]))
         here, there = stating.get(one["id"], ()), stating.get(other["id"], ())
         if any(left["scope"] and right["scope"] and left["scope"] != right["scope"] for left in rows[one["id"]] for right in rows[other["id"]]):
             continue
-        if _numbers_differ(rows[one["id"]], rows[other["id"]]):
+        listed = rows[one["id"]], rows[other["id"]]
+        if (one["id"] in vouched) != (other["id"] in vouched):
+            two_kinds.add(pair)
+            listed = [[{**row, "trade": ()} for row in some] if flow["id"] in vouched else some for flow, some in zip((one, other), listed)]
+            here, there = ([posting_prints.numberless(said) for said in some] if flow["id"] in vouched else some
+                           for flow, some in ((one, here), (other, there)))
+        if _numbers_differ(*listed):
             if None not in (one["balance"], other["balance"]):
                 partial.add(pair)
             elif any((row["source_id"], reading) in repeated for flow in pair for row in rows[flow] if (reading := row["trade"])) and not any(
@@ -1803,11 +1836,18 @@ def _numbers_apart(case_id):
         elif any(posting_prints.named_apart(left, right) for listed in (here, there) for turn, left in enumerate(listed) for right in listed[turn + 1:]):
             if "number" in told or "balance" in told and one["trade_time"].time() != time.min and one["id"] not in minutes:
                 full.add(pair)
+        if pair not in full and told and (one["id"] in zeros) != (other["id"] in zeros):
+            # As beside a blank balance: one number is one payment, unless a file writes it beside a different payment too.
+            again = any((row["source_id"], row["trade"]) in repeated for flow in pair for row in rows[flow] if row["trade"])
+            (partial if again or told != {"number"} else full).add(pair)
         if pair not in full and one["balance"] == other["balance"] != 0 and None not in (one["balance"], other["balance"]) and "balance" in told:
             open_pairs[pair] = all(None not in (left["issued"], right["issued"]) and vector_relation(left["issued"], right["issued"]) == "same"
                                    and (_workbook(left) is None or _workbook(left) != _workbook(right))
                                    for left in rows[one["id"]] for right in rows[other["id"]])
-    full |= import_reprints.one_by_balance(case_id, open_pairs)
+        if pair in two_kinds and None in (one["balance"], other["balance"]) and not any(
+                posting_prints.named_apart(left, right) for left in here for right in there):
+            partial.add(pair)
+    full |= import_reprints.one_by_balance(case_id, open_pairs, vouched)
     # Flows that are one posting each with each are one. One that may be either of two that are not is one of them: it
     # joins the first, those that write most coming first, in an order no import decides.
     near, group_of, groups = defaultdict(set), {}, []

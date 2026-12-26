@@ -1424,11 +1424,12 @@ def _turned_back(case, plan, by_position, positions, excluded=()):
         amount * times for (_, amount), times in totals[span].items()) >= Decimal(str(by_position[pos]["amount"]))}
 
 
-def one_by_balance(case, pairs):
+def one_by_balance(case, pairs, vouched=()):
     """Of these pairs of flows of one own account, moment, amount and side that state one balance, those that are one
     posting as the case stands now, read as ``_reason`` reads a row beside a flow: by the balance, or where it tells
     nothing (it never follows the account, or the amount came back within the day or the minute that is all they write)
-    by what is left of them. ``pairs``: ``{(flow, flow): whether they may be one without the balance}``."""
+    by what is left of them. ``pairs``: ``{(flow, flow): whether they may be one without the balance}``; ``vouched``: the
+    flows whose number is a voucher's, which tells nothing beside a transaction number."""
     if not pairs:
         return set()
     flows = {row["flow_id"]: row for row in db.q_raw(f"""select id flow_id,{",".join(FIELDS)},trade_time_utc from flows
@@ -1439,9 +1440,11 @@ def one_by_balance(case, pairs):
     coarse = {flow for flow, row in flows.items() if same_ledger_repeat.moment(row)[1] or flow in minutes}
     turned = _turned_back(case, {"records": [{"member_path": ""}] * len(flows)}, by_position, [pos for pos, row in by_position.items() if row["flow_id"] in coarse])
     turned = {by_position[pos]["flow_id"] for pos in turned}
-    rows = {flow: [_written(row, still) for _, row in entries] for flow, entries in _stating(case, flows, flows, ()).items()}
+    written = {flow: [_written(row, still) for _, row in entries] for flow, entries in _stating(case, flows, flows, ()).items()}
 
     def one(left, right):
+        two_kinds = (left in vouched) != (right in vouched)
+        rows = {flow: list(map(posting_prints.numberless, written[flow])) if two_kinds and flow in vouched else written[flow] for flow in (left, right)}
         timed = not coarse & {left, right}
         met = {row["account"] for row in rows[left]} & {row["account"] for row in rows[right]}
         for here, there in ((left, right), (right, left)):
@@ -1452,7 +1455,7 @@ def one_by_balance(case, pairs):
             if (timed or met and reason != "text") and (reason == "balance" or reason in ("blank", "text") and pairs[left, right]):
                 return True
         return False
-    return {pair for pair in pairs if rows.keys() >= set(pair) and one(*pair)}
+    return {pair for pair in pairs if written.keys() >= set(pair) and one(*pair)}
 
 
 def balance_tells_nothing(case, by_position, positions, excluded=()):

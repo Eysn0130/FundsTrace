@@ -172,3 +172,21 @@ def test_opposite_marks_of_single_rows(client, database, make_case, cells, count
         for upload in order:
             load(client, case, upload)
         assert (len(payments(database, client, case)), asked(client, case)) == (count, questions)
+
+
+@pytest.mark.parametrize("cells,total,questions", [
+    ([("SYNPAID0004", 700, 700)], [700], 0),
+    ([("SYNPAID0004", 700, 700), ("SYNPAID0005", 50, 750)], [700, 50], 0),
+    # A file that writes the number beside another payment too does not prove by it.
+    ([("SYNPAID0004", 700, 700), ("SYNPAID0004", 50, 750)], [700, 700, 50, 50], 2),
+], ids=["one row", "two rows", "a repeated number"])
+def test_a_file_of_zero_balances_repeats_no_payment(client, database, make_case, cells, total, questions):
+    """A table that writes 0.00 in every row states no balance: its numbers tell, as beside a blank one."""
+    files = [(f"{name}.csv", table([row(f"2030-06-01 1{n}:00:00", "进", amount, balance if name == "real" else 0, number=number)
+                                    for n, (number, amount, balance) in enumerate(cells)])) for name in ("real", "zeros")]
+    for turn, order in enumerate((files, files[::-1])):
+        case = make_case(f"SYN zeros {turn}")
+        for upload in order:
+            load(client, case, upload)
+        assert sorted(amount for *_, amount in payments(database, client, case)) == sorted(total)
+        assert asked(client, case) == questions
