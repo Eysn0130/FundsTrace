@@ -379,15 +379,15 @@ _COMPACT_DAY = re.compile(r"(?:19|20)\d{6}(?:\d{6})?")
 _TABLES = OrderedDict()
 
 
-def may_list_postings(case_id, source_id, member_path):
+def may_list_postings(case_id, source_id, member_path, *, undated=False):
     """Whether a table the import could not read may list postings: it writes a day or a clock somewhere and
     somewhere a figure that may be money. Only what is known for none is left out, so a note, or a list of
-    accounts, people or log-ins, does not. True where its original cannot be read. The first call reads the
-    original: make it outside db._lock."""
+    accounts, people or log-ins, does not. ``undated``: one that writes such a figure and no day at all may
+    too. True where its original cannot be read. The first call reads the original: make it outside db._lock."""
     found = db.q_raw("""select m.member_path,m.encoding,m.role,m.sha256 member_sha256,m.size_bytes,s.parser_version,t.suffix,
             (select max(source_row) from import_records r where r.case_id=m.case_id and r.source_id=m.source_id and r.member_path=m.member_path) as last_row
         from import_members m join import_sources s on s.case_id=m.case_id and s.source_id=m.source_id
-        left join import_sessions t on t.case_id=m.case_id and t.import_id=m.source_id and t.stage='done'
+        left join import_sessions t on t.case_id=m.case_id and t.import_id=m.source_id and (t.stage='done' or t.result_json is not null)
         where m.case_id=? and m.source_id=? and m.member_path=?""", [case_id, source_id, member_path])
     if len(found) != 1 or not found[0]["suffix"] or found[0]["size_bytes"] > MAX_BYTES or not 0 < (found[0]["last_row"] or 0) <= MAX_ROWS:
         return True
@@ -400,11 +400,13 @@ def may_list_postings(case_id, source_id, member_path):
         _TABLES[key] = answer
         while len(_TABLES) > MAX_MEMBERS:
             _TABLES.popitem(last=False)
-    return _TABLES[key]
+    lists, money = _TABLES[key]
+    return lists or undated and money
 
 
 def _lists_postings(case_id, source_id, member):
-    """``may_list_postings`` of the original, or None when it cannot be read as registered."""
+    """(whether the original may list postings, whether it writes a figure that may be money), or None when it
+    cannot be read as registered."""
     document, _ = trace_review._original_layout(case_id, {**member, "source_id": source_id})
     headings, dated, money, left, other_days = {}, False, False, False, False
     try:
@@ -434,7 +436,7 @@ def _lists_postings(case_id, source_id, member):
                     else:
                         money |= figure
                 if dated and (money or left and other_days):
-                    return True
+                    return True, money
     except ServiceError as error:
         if error.status in (404, 409):
             return None
@@ -442,7 +444,7 @@ def _lists_postings(case_id, source_id, member):
     except (OSError, ValueError, KeyError, IndexError, StopIteration, csv.Error,
             zipfile.BadZipFile, import_originals.ET.ParseError):
         return None
-    return False
+    return False, money
 
 
 def _reads(kind, text, called):

@@ -4361,6 +4361,9 @@ def _run(import_id, prepared=None, *, defer_events=False):
             try:
                 # Said to wait before its own steps are decided: all of the case is decided again after this.
                 waits = watched is None or tracing.marked_stale(session["case_id"])
+                # Read before the transaction, whose lock a large original would hold.
+                from .. import ledger_navigation
+                ledger_navigation.read_unread_tables(session["case_id"])
                 with db.transaction():
                     # Steps traced on the ledgers this batch changed are decided again (M1), then its new steps are registered.
                     phase("更新追踪")
