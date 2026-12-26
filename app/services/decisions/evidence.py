@@ -24,7 +24,9 @@ class Finding(NamedTuple):
     numbers: Mapping[str, int | str]
     # The original places cited, by domain: import ((member_path, physical_row,
     # column), ...), columns from 1; same-pair and trace ((source_id, record_no), ...),
-    # the registered record numbers. Checking a citation against the original
+    # the registered record numbers; a search of a book's originals for a number
+    # (`evidence_number`) ((member digest, heading row, column, "ledger" | "outside"), ...),
+    # never a member's path. Checking a citation against the original
     # follows its domain's form. Each place is a flat tuple of strings and integers.
     cited: tuple
     truncated: bool
