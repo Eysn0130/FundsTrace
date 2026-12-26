@@ -904,7 +904,7 @@ def test_withdrawing_the_older_batch_keeps_only_agreeing_description_support(
     client.delete(base + f"/sources/{original['source_id']}/operation",
                   params={"expected_batch_id": original["batch_id"]}).raise_for_status()
     cold_reopen(database)
-    assert observations(cid) == observations(restored()) == ([] if description else [("", "10.01")])
+    assert observations(cid) == observations(restored()) == [(description, "10.01")]  # It waited because of the older file alone.
     expanded = lines(head, first, ["2041-02-01 08:00:10", *ROW[1:], "合成说明乙"])
     later = _commit(client, cid, preview(client, cid, expanded, "later.csv"))
     assert later["stage"] == "done"
