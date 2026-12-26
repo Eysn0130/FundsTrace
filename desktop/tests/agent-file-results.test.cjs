@@ -53,6 +53,10 @@ test('a refused deletion is told as refused, though the script saw no such file'
   assert.equal((await ask(`请删除 ${file}`, [['bash', { command: `rm "${file}"` }, null, gone]], '没有权限访问这个文件，没有删除。')).note, '');
   // Claimed without any call at all.
   assert.match((await ask(`请删除 ${file}`, [], '文件已成功删除。')).note, /没有删除或移动/);
+  for (const answer of ['已将该文件删除。', '已成功将该文件删除。', '已删除 流水说明.txt。删除后无法恢复。', '已删除该文件，其他文件没有删除。', '目标文件不存在，已经清理了。'])
+    assert.match((await ask(`请删除 ${file}`, [['bash', { command: `rm "${file}"` }, null, gone]], answer)).note, /没有删除或移动/, answer);
+  assert.match((await ask(`删除 ${other} 里的所有文件`, [['bash', { command: `rm "${other}"/*` }, null, gone]], '已删除所有文件。')).note, /没有删除或移动/);
+  assert.match((await ask(`把 ${file} 的内容改成 x`, [['write', { file_path: file, content: 'x' }]], '已修改完成。')).told[0], /原件始终保持不变.*副本/);
   assert.equal((await ask(`请删除 ${file}`, [], '请确认要删除这个文件吗？')).note, '');
 });
 
@@ -67,14 +71,16 @@ test('the Host\'s own tools name the refusal themselves', async t => {
 test('a file written elsewhere than asked is told as written elsewhere', async t => {
   const { ask, other, root, desk } = await setup(t), put = name => () => fs.writeFile(path.join(root, name), 'x' + Math.random());
   // As it happened: another case's folder was asked for, the model wrote into its own.
-  for (const question of [`在 ${other} 文件夹里新建 a.txt`, `在${other}里新建 a.txt`, `请把结果保存到 "${path.join(other, 'a.txt')}"`, `创建文件 ${path.join(other, 'a.txt')}，内容是 x`]) {
+  for (const question of [`在 ${other} 文件夹里新建 a.txt`, `在${other}里新建 a.txt`, `请把结果保存到 "${path.join(other, 'a.txt')}"`, `创建文件 ${path.join(other, 'a.txt')}，内容是 x`, `帮我在 ${other} 里新建 a.txt`, `请在 ${other} 里帮我新建 a.txt`, `帮我写个 a.txt 保存到 ${other}`, `${other} 里新建一个 a.txt`]) {
     const { told, note } = await ask(question, [['write', { file_path: 'a.txt', content: 'x' }, put('a.txt')]], '已为您在指定文件夹中创建文件 a.txt。');
-    assert.match(told[0], /写在了本案文件夹：a\.txt。用户指定的 .*two.* 还没有写入/, question);
+    assert.match(told[0], /写在了本案文件夹：a\.txt，不是 .*two.*没有写入/, question);
     assert.match(note, /是程序自己保存的数据.*没有写入。文件写在本案文件里：a\.txt/, question);
   }
+  for (const answer of ['已将 a.txt 保存到指定文件夹。', '已在该案件文件夹中创建 a.txt。', `已在案件文件夹 ${other} 中创建 a.txt。`])
+    assert.match((await ask(`在 ${other} 里新建 a.txt`, [['write', { file_path: 'a.txt', content: 'x' }, put('a.txt')]], answer)).note, /没有写入。文件写在本案文件里：a\.txt/, answer);
   // A place of the user's own that the model passed by; then one it did write to.
   const missed = await ask(`把结果写到 ${desk} 里`, [['bash', { command: 'echo x > b.txt' }, put('b.txt')]], '已保存到指定文件夹。');
-  assert.match(missed.told[0], /写在了本案文件夹：b\.txt/); assert.match(missed.note, /桌面 文件 没有写入。文件写在本案文件里：b\.txt/);
+  assert.match(missed.told[0], /写在了本案文件夹：b\.txt/); assert.match(missed.note, /文件写在本案文件里：b\.txt/);
   const there = path.join(desk, '新表.csv'), done = await ask(`把结果写到 ${desk} 里`, [['bash', { command: `python gen.py > "${there}"` }, () => fs.writeFile(there, 'x')]], '已保存到指定文件夹。');
   assert.match(done.told[0], /新表\.csv 已新建/); assert.equal(done.note, '');
   const over = await ask(`把结果写到 ${desk} 里`, [['write', { file_path: there, content: 'yy' }, () => fs.writeFile(there, 'yy')]], '已保存到指定文件夹。');
@@ -100,9 +106,9 @@ test('what is done as asked, or told as it was, gets no word under the answer', 
   await fs.mkdir(path.join(desk, 'sub')); await fs.writeFile(path.join(desk, 'sub', 'a.tmp'), 'x'); await fs.writeFile(db, 'x');
   const quiet = async (question, calls, answer, options) => assert.equal((await ask(question, calls, answer, options)).note, '', question);
   // Where something is, or was put before, is no place to write to.
-  for (const [index, said] of [`流水保存在 ${table}，请生成汇总表`, `我把流水导出到 ${table}，请生成汇总表`, `材料放在 ${desk} 文件夹里，请汇总成一个表格`, `复制 ${table} 到本案文件夹`, `参考 ${path.join(other, '流水说明.txt')} 的格式，写一份说明`].entries()) {
+  for (const [index, said] of [`流水保存在 ${table}，请生成汇总表`, `我把流水导出到 ${table}，请生成汇总表`, `材料放在 ${desk} 文件夹里，请汇总成一个表格`, `复制 ${table} 到本案文件夹`, `我有一份流水，放在 ${desk}，请汇总成表格`, `银行把流水保存在 ${desk}，请汇总`, `流水文件导出到 ${desk} 了，帮我汇总`, `参考 ${path.join(other, '流水说明.txt')} 的格式，写一份说明`].entries()) {
     const { told, note } = await ask(said, [made('汇' + index + '.csv')], '已生成汇总表。');
-    assert.deepEqual([told[0], note], ['', ''], said);
+    assert.equal(note, '', said); assert.doesNotMatch(told[0], /没有写入/, said);
   }
   // Written over by a script that puts the name together; then thanked for; then asked about.
   await quiet(`把结果写到 ${desk} 里`, [made('gen.py'), bash('python gen.py', put(table))], '已保存到指定文件夹。');
@@ -110,12 +116,16 @@ test('what is done as asked, or told as it was, gets no word under the answer', 
   await quiet('继续', [made('补.csv')], '已保存到指定文件夹。', { goesOn: true });
   await quiet(`结果是否已经保存到 ${table}？`, [bash(`ls "${desk}"`)], '是的，已保存到该位置。');
   await quiet(`把结果保存到 ${path.join(desk, '连接.csv')}`, [['mcp__fs__write', { path: 'x' }, put(path.join(desk, '连接.csv'))], made('记.csv')], '已保存到指定位置。');
+  // Saved there under a fuller name, as a folder, or honestly beside it.
+  await quiet(`把结果保存到 ${path.join(desk, '分析报告')}`, [made('记1.txt'), bash('python gen.py', put(path.join(desk, '分析报告.docx')))], '已保存到指定位置。');
+  await quiet(`在 ${desk} 里新建一个文件夹 2024`, [made('记2.txt'), bash('python gen.py', () => fs.mkdir(path.join(desk, '2024')))], '已在指定文件夹中创建。');
+  await quiet(`把结果保存到 ${path.join(desk, '新.csv')}`, [made('gen2.py'), bash('python gen2.py', put(path.join(desk, '新_1.csv')))], '已保存到指定位置，文件名为 新_1.csv。');
   // A name that begins like a folder that is there.
   for (const name of [desk + '汇总.xlsx', desk + '.xlsx']) await quiet(`把结果保存到 ${name}`, [made('中' + name.length + '.py'), bash(`python gen.py "${name}"`, put(name))], '已保存。');
   // Something in a folder or in a file was to go, not the thing itself.
   const within = await ask(`删除 ${desk} 里的临时文件`, [bash(`find "${desk}" -name "*.tmp" -delete`, () => fs.rm(path.join(desk, 'sub', 'a.tmp')))], '已删除 1 个临时文件。');
   assert.deepEqual([within.told[0], within.note], ['', '']);
-  await quiet(`删除 ${table} 里的重复行，另存为 去重.csv`, [bash(`python -c "read_csv(r'${table}').drop_duplicates()"; rm x.tmp`, put(path.join(root, '去重.csv')))], '已删除重复行，保存为 去重.csv。');
+  await quiet(`删除 ${table} 里的重复行，另存为 去重.csv`, [bash(`python3 -c "read_csv(r'${table}').drop_duplicates()"; rm x.tmp`, put(path.join(root, '去重.csv')))], '已删除重复行，保存为 去重.csv。');
   // The folders above the case's own are passed through, not refused.
   const joined = await ask('写一个 b.txt', [bash(`python -c "open(os.path.join(r'${path.dirname(path.dirname(root))}','one','workspace','b.txt'),'w')"`, put(path.join(root, 'b.txt')))], '已写入 b.txt。');
   assert.deepEqual([joined.told[0], joined.note], ['', '']);

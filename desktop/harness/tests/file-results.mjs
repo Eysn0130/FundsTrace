@@ -70,7 +70,7 @@ try {
   // Another case's folder was asked for: the file tool names the refusal; written into the own folder, it is told as that.
   const there = path.join(second.work, '新建.txt');
   const denied = await ask(`在 ${second.work} 文件夹里新建 新建.txt`, [['write', {file_path: there, content: 'x'}], ['write', {file_path: path.join(first.work, '新建.txt'), content: 'x'}], '已为您在指定文件夹中创建文件。']);
-  assert.match(denied.results[0], /新建\.txt 是程序自己保存的数据.*没有执行/); assert.match(denied.results[1], /写在了本案文件夹：新建\.txt。用户指定的 .* 还没有写入/);
+  assert.match(denied.results[0], /新建\.txt 是程序自己保存的数据.*没有执行/); assert.match(denied.results[1], /写在了本案文件夹：新建\.txt，不是 .*没有写入/);
   assert.match(denied.answer, /没有写入。文件写在本案文件里：新建\.txt/);
   await assert.rejects(stat(there)); assert.ok(await stat(path.join(first.work, '新建.txt')));
 

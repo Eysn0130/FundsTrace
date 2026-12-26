@@ -24,6 +24,8 @@ on:
       - desktop/source-copies.cjs
       - app/originals.py
       - tests/test_originals.py
+      - tests/test_private_folders.py
+      - desktop_backend.py
       - app/services/official_review_host.py
       - desktop/harness/tests/guard*
       - desktop/harness/runtime/**
@@ -121,7 +123,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'The folder was not protected' }
           $env:TEMP = $folder; $env:TMP = $folder
           $env:FUNDS_TRACE_REVIEW_NODE = $reviewNode; $env:FUNDS_TRACE_REVIEW_FILES = $files
-          python -m pytest tests/test_official_review_tools.py tests/test_review_workspace.py -q -x -rs
+          # With folders made as the installed app makes them.
+          python -c "import sys, pytest, desktop_backend; desktop_backend.inherit_folder_access(); sys.exit(pytest.main(sys.argv[1:]))" tests/test_official_review_tools.py tests/test_review_workspace.py -q -x -rs
       - name: Read-only originals on Windows
         if: '!cancelled()'
-        run: python -m pytest tests/test_originals.py tests/test_import_cleanup_cli.py -q
+        run: python -m pytest tests/test_originals.py tests/test_import_cleanup_cli.py tests/test_private_folders.py -q

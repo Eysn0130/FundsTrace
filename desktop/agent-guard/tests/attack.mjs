@@ -30,6 +30,18 @@ fs.writeFileSync(path.join(homes[1], 'work', 'note.txt'), 'SYNTHETIC ORIGINAL of
 fs.symlinkSync(at('outside'), path.join(homes[0], 'work', 'planted'), 'junction');
 fs.linkSync(mine, path.join(homes[0], 'work', 'planted.txt'));
 fs.linkSync(speech, path.join(homes[0], 'work', 'speech.bin'));
+// What another account left in the other case (a program run as administrator, a folder moved in): the user may open or
+// change it, but not its access list. Protected all the same, with its content.
+const foreign = path.join(homes[1], 'work', '外来'), kept = [path.join(homes[1], 'work', '外来说明.txt'), path.join(foreign, '里层', '表.csv')];
+fs.mkdirSync(path.dirname(kept[1]), { recursive: true });
+for (const file of kept) fs.writeFileSync(file, 'SYNTHETIC ORIGINAL of another account');
+const dated = new Date('2024-01-02T03:04:05Z'); fs.utimesSync(kept[0], dated, dated);
+// Everyone may change or only read it, and no one its list: OWNER RIGHTS takes the owner's usual right away.
+const closeList = (file, right) => {
+  const done = tool('icacls', [file, '/inheritance:r', '/grant', '*S-1-1-0:' + right, '*S-1-3-4:RC']); assert.equal(done.status, 0, done.stdout + done.stderr);
+};
+for (const file of [kept[1], path.dirname(kept[1]), foreign, kept[0]]) closeList(file, file === kept[0] ? 'RX' : 'M');
+assert.notEqual(tool('icacls', [kept[0], '/grant', '*S-1-1-0:F']).status, 0, 'the user may not change this list');
 const before = [lists(at('outside')), lists(mine).replace(mine, '')];
 
 const parts = { exe, userData: at('userData'), dataDir: data, scratch: at('userData', 't'), speech: at('userData', 'speech') };
@@ -37,6 +49,9 @@ let guard = dataGuard(parts);
 let began = performance.now();
 await guard.protect();
 console.log('protected in', Math.round(performance.now() - began), 'ms');
+for (const file of kept) assert.equal(fs.readFileSync(file, 'utf8'), 'SYNTHETIC ORIGINAL of another account');
+assert.equal(fs.statSync(kept[0]).mtimeMs, dated.getTime());
+assert.deepEqual(fs.readdirSync(path.join(homes[1], 'work')).sort(), ['note.txt', '外来', '外来说明.txt'].sort(), 'nothing is left beside them');
 // A start that was cut short, or a file that came in with its old list: the next start makes it whole.
 tool('icacls', [path.join(data, 'uploads'), '/reset', '/t', '/c', '/q']);
 guard = dataGuard(parts);
@@ -55,7 +70,7 @@ const [short] = cmd('for %I in ("' + original + '") do @echo %~sI').stdout.trim(
 const report = at('outside', 'report.json');
 const inside = fileURLToPath(new URL('inside.mjs', import.meta.url));
 const ran = tool(...one.wrap(process.execPath, [inside, JSON.stringify({ userData: at('userData'), data, original, short: short.includes('~') ? short : null,
-  home: homes[0], other: homes[1], outside: at('outside'), scratch, speech, runner, report })]));
+  home: homes[0], other: homes[1], outside: at('outside'), scratch, speech, runner, report, foreign: kept })]));
 if (ran.status !== 0) console.log('inside', ran.status, ran.stdout, ran.stderr);
 const found = JSON.parse(fs.readFileSync(report, 'utf8'));
 const open = [...Object.entries(found.open).filter(([, value]) => value).map(([name]) => name), ...Object.entries(found.later).filter(([, file]) => fs.existsSync(file)).map(([name]) => name)];

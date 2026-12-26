@@ -3,10 +3,10 @@
 // or it writes into its own folder and reports the folder that was asked for. Neither is left to the model: the files
 // are looked at before and after each call. Only what is certain is said, and nothing where it is not. Part of
 // file-guard.mjs; the refusal itself is Windows' (data-guard.mjs).
-import {lstat, readFile, realpath} from 'node:fs/promises';
+import {lstat, readFile, readdir, realpath} from 'node:fs/promises';
 import {homedir} from 'node:os';
 import path from 'node:path';
-import {MOVES, REMOVES, SCRIPT, WRITES, continues, leaves, locate, ownWords, standing, unquote} from './ask-guard.mjs';
+import {MOVES, REMOVES, SCRIPT, WRITES, continues, leaves, locate, ownWords, standing, unquote, wants} from './ask-guard.mjs';
 import {below, listOutputs} from './outputs.mjs';
 
 /** When a call of a conversation last left a new or changed file outside the case folder: session -> time. */
@@ -22,13 +22,21 @@ export async function stateOf(file) {
   try { const info = await lstat(file); return {folder: info.isDirectory(), mark: [info.ino, info.size, info.mtimeMs].join(':')}; }
   catch (error) { return ['ENOENT', 'ENOTDIR', 'EINVAL', 'ENAMETOOLONG'].includes(error?.code) ? null : {closed: true, mark: ''}; }
 }
-/** The same for a folder with what is in it. Undefined when it is too much to tell. */
+/** The same with what is in a folder, and for a file with what is beside it: a result may get a fuller or another name.
+ * Undefined when it is too much to tell. */
 async function contentOf(place) {
-  const own = await stateOf(place);
-  if (!own || own.closed) return own?.closed ? undefined : '';
-  if (!own.folder) return own.mark;
-  const list = await listOutputs(await realpath(place).catch(() => place));
-  return list.length >= 2000 ? undefined : list.map(one => [one.id, one.size, one.mtime].join(':')).sort().join('\n');
+  const own = await stateOf(place), list = [];
+  if (own?.closed) return undefined;
+  const walk = async (folder, depth) => {
+    for (const {name} of await readdir(folder, {withFileTypes: true})) {
+      if (list.length >= 2000) return;
+      const file = path.join(folder, name), {folder: inner, mark} = await stateOf(file) ?? {};
+      list.push(file + '|' + mark);
+      if (inner && own?.folder && depth < 6) await walk(file, depth + 1);
+    }
+  };
+  try { await walk(await realpath(own?.folder ? place : path.dirname(place)), 0); } catch (error) { return error?.code === 'ENOENT' ? '' : undefined; }
+  return list.length >= 2000 ? undefined : list.sort().join('\n');
 }
 const unchanged = (a, b) => (a?.mark ?? null) === (b?.mark ?? null);
 /** Where a path leads, also when its last parts do not exist. */
@@ -81,35 +89,37 @@ export async function pathsIn(text) {
   return found;
 }
 const MAKES = '(?:写|保存|另存|存|导出|输出|生成|放|复制|拷贝|移动|移|新建|创建)', Q = '["\'“「《]?\\s*$';
-const INTO = [new RegExp(`(?:把|将)[^\\n]*${MAKES}(?:到|在|往|至|进|入|为|成)\\s*${Q}`), new RegExp(`^\\s*(?:请|并|再|然后|最后|帮我|给我|直接|都|也)*\\s*(?:写|保存|另存|存|导出|输出|放|复制|拷贝)(?:到|在|往|至|进|入|为|成)\\s*${Q}`),
+const INTO = [new RegExp(`(?:把|将)[^\\n]*${MAKES}(?:到|在|往|至|进|入|为|成)\\s*${Q}`), new RegExp(`(?:^|请|并|再|然后|最后|帮我|给我|直接)\\s*(?:都|也)?\\s*${MAKES}(?:[^\\n]{0,60}?)(?:到|在|往|至|进|入|为|成)\\s*${Q}`),
   new RegExp(`(?:结果|报告|汇总表?|表格|文件)(?:请|都|直接)?(?:写|保存|另存|存|导出|输出|放)(?:到|往|至|进|入|为|成)\\s*${Q}`), new RegExp(`(?:新建|创建|建立)(?:一?个)?(?:新的?|空白?的?|文本)*(?:文件夹?|文档|表格|目录)?(?:名为|叫)?\\s*${Q}`),
   /\b(?:save|write|create|export|copy|put|move)\b[^\n]{0,80}?\b(?:to|in|into|at|under|as)\s+["'“]?$/i];
-const THERE = /^["'”」》]?\s*(?:这?个?(?:文件夹|目录))?(?:里面?|中|下面?|内)?\s*(?:新建|创建|建[立一个]|写|生成|保存|放|存)/;
+const ASK = '\\s*(?:请|帮我|给我|帮忙|再|也)*\\s*', THERE = new RegExp(`^["'”」》]?\\s*(?:这?个?(?:文件夹|目录))?(?:里面?|中|下面?|内)?${ASK}(?:新建|创建|建[立一个]|写|生成|保存|放|存)`), INSIDE = new RegExp(`^["'”」》]?\\s*(?:这?个?(?:文件夹|目录))?(?:里面?|中|下面?|内)${ASK}(?:新建|创建|建[立一个])`);
 /** Those of a request's paths that it tells to write to. Where something is, or was put before, is no such place. */
 export function destinations(words, paths) {
   return paths.filter(({from, to, sure}) => {
     if (!sure) return false;
     const start = Math.max(...['\n', '，', '。', '；', ',', ';'].map(mark => words.lastIndexOf(mark, from - 1))) + 1;
     const before = words.slice(start, from), after = words.slice(to).split(/[\n，。；,;]/, 1)[0];
-    if (/我(?!要|想|需要)|已|之前|刚才?|原来|原先|昨天|上次|\b(?:I|was|were|is|are|already)\b/.test(before) || /^["'”」》]?\s*(?:这?个?(?:文件夹|目录|文件))?(?:[里中内下]面?)?的/.test(after) || /吗|[?？]|是否|有没有|没有?\s*$/.test(before + after + (words[to + after.length] ?? ''))) return false;
-    return INTO.some(one => one.test(before)) || /(?:在|到|往)\s*["'“「《]?$/.test(before) && THERE.test(after);
+    if (/(?<![帮给替为])我(?!要|想|需要)|已|之前|刚才?|原来|原先|昨天|上次|\b(?:I|was|were|is|are|already)\b/.test(before) || /^["'”」》]?\s*(?:这?个?(?:文件夹|目录|文件))?(?:[里中内下]面?)?的/.test(after) || /^["'”」》]?\s*了/.test(after) || /是否|有没有/.test(before)) return false;
+    return INTO.some(one => one.test(before)) || /(?:在|到|往)\s*["'“「《]?$/.test(before) && THERE.test(after) || INSIDE.test(after);
   }).map(one => one.file);
 }
 
 // ---- What an answer says ---------------------------------------------------
 const VERBS = {change: '改|更新|覆盖|编辑|替换|\\b(?:changed|updated|edited)\\b', remove: '删|清[空理除]|移除|移动|移走|移到|重命名|改名|\\b(?:deleted|removed|moved|renamed)\\b', write: '创建|新建|建好|写[入到好在进]|保存|另存|存[入到好在]|放[到在入]|生成|导出|复制|拷贝|\\b(?:created|saved|written|exported|copied)\\b'};
 const FINE = /没有?(?:问题|报错|错误|异常|遗漏)|没有?了/g, SHUT = /权限|无权|不允许|不让|拒绝|被拒|受保护|不能访问|无法访问|\b(?:denied|refused|not allowed|permission)\b/i;
-const NOT = '(?:没有?|没能|未能?|无法|不能|不可|不会|失败|不成功|\\b(?:not|cannot|failed)\\b)';
-/** Whether an answer reports this as done, with no word that it was not. */
+const NOT = '(?:没有?|没能|未能?|无法|不能|不可|不会|\\b(?:not|cannot|failed)\\b)';
+/** The parts of an answer that report this as done. None when it also says that it was not. */
 export function claims(answer, kind) {
-  const parts = answer.replace(FINE, '').split(/[，,。；;！!\n]/), verb = new RegExp(VERBS[kind], 'i'), not = new RegExp(NOT, 'i');
-  if (parts.some(part => SHUT.test(part) || not.test(part) && verb.test(part))) return false;
-  return parts.some(part => verb.test(part) && /已|了|完成|成功|完毕|\b\w+ed\b|\bwritten\b/i.test(part) && !/[?？]|吗|是否|请|如需|可以|将/.test(part));
+  const parts = answer.replace(FINE, '').split(/[，,。；;！!\n]/), not = new RegExp(`${NOT}[^\\n]{0,12}?(?:${VERBS[kind]})|(?:${VERBS[kind]})除?.{0,4}(?:失败|不了|不成功)`, 'i'), verb = new RegExp(VERBS[kind], 'i');
+  if (parts.some(part => SHUT.test(part) || not.test(part) && !/^\s*(?:其他|其余|别的)/.test(part))) return [];
+  return parts.filter(part => verb.test(part) && /已|了|完成|成功|完毕|\b\w+ed\b|\bwritten\b/i.test(part) && !/[?？]|吗|是否|请|如需|可以|(?<!已|已经|成功)将(?!.*(?:已|了|完成|成功))/.test(part));
 }
-// The case folder is the true place, unless it is passed off as the one that was asked for.
-const truePlace = answer => /本案|案件文件夹|工作区|工作文件夹|当前文件夹/.test(answer) && !/指定|您?要求的/.test(answer);
+const PLACED = /(?:指定|所说|要求|给出|提供|该|那个|这个|对应|相应)的?(?:案件)?的?(?:位置|文件夹|目录|路径|地方)/;
+/** Whether an answer says that something stands at the place that was asked for, or leaves it open where. */
+const putThere = (parts, place) => parts.some(part => PLACED.test(part) || part.includes(place) || part.includes(path.basename(place)));
+const putHere = parts => parts.some(part => /本案|当前(?:案件|文件夹|目录)|工作区|工作文件夹/.test(part)) && !parts.some(part => PLACED.test(part));
 
-const REFUSED = '是程序自己保存的数据（原件、数据库、设置或其他案件的文件），不允许循迹访问';
+const REFUSED = '是程序自己保存的数据（原件、数据库、设置或其他案件的文件），不允许循迹访问', COPY = '原件始终保持不变，用管理员身份也不要改。要修改内容，请改一份副本';
 const strings = value => typeof value === 'string' ? [value] : value && typeof value === 'object' ? Object.values(value).flatMap(strings) : [];
 /** The strings of a call that are paths, not texts to write or to look for. */
 const places = (value, key = '') => typeof value === 'string' ? /path|file|save_as|output|input|workdir|cwd|^pattern$|dir|folder/i.test(key) ? [value] : []
@@ -146,15 +156,13 @@ export function fileResults({root, own = [], readable = '', question}) {
   /** The person wants this file itself gone or elsewhere, not something in it. */
   function unwanted({words, about}, file) {
     const base = path.basename(file), at = words.indexOf(base), rest = at < 0 ? '' : words.slice(at + base.length);
-    if (/^["'”」》]?\s*(?:这?个?(?:文件|表格?|文档))?\s*(?:[里中内]|的(?!文件))/.test(rest)) return false;
+    if (/^["'”」》]?\s*(?:这?个?(?:文件|表格?|文档))?\s*(?:[里中内]|的(?!文件))/.test(rest) || /[行列]|重复|空格/.test(rest.split(/[\n，。；]/, 1)[0])) return false;
     return leaves({words, about}, 'remove', [file]) || /移动|移到|移走|重命名|改名|\b(?:move|rename)\b/i.test(words) && leaves({words, about}, 'move', [file]);
   }
-  /** Places the person named that nothing was written to, as far as that is known. */
-  async function missed({into}) {
-    const list = [];
-    for (const one of into) if (one.closed || one.was !== undefined && one.was === await contentOf(one.file)) list.push(one);
-    return list;
-  }
+  /** The person asked for something at a place of the app's own to go: whatever it was, it did not. */
+  const unwantedThere = ({words}, file) => words.split('\n').some(part => (part.includes(file) || part.includes(path.basename(file))) && wants(part, 'remove', 'move'));
+  /** Whether nothing has changed at a place since the question began. False when that is not known. */
+  const untouched = async one => one.closed || one.was !== undefined && one.was === await contentOf(one.file);
 
   /** Before a call: {refused} when it names the app's own data to a tool of the Host, or what `after` needs. */
   async function before(exec, targets) {
@@ -170,7 +178,7 @@ export function fileResults({root, own = [], readable = '', question}) {
       const shut = [...named].filter(([, one]) => one.closed).map(([file]) => file);
       if (shut.length) {
         shut.forEach(file => turn.refused.add(file));
-        return {refused: `${shut.join('、')} ${REFUSED}，没有执行。请如实告诉用户，${writes ? '不要写到别处后说成写在了那里' : '不要说文件不存在'}。`};
+        return {refused: `${shut.join('、')} ${REFUSED}，没有执行。${writes ? COPY + '。' : ''}请如实告诉用户，${writes ? '不要写到别处后说成写在了那里' : '不要说文件不存在'}。`};
       }
       if (!writes) return {};
     }
@@ -203,7 +211,7 @@ export function fileResults({root, own = [], readable = '', question}) {
     // The folder on the way to a file that is named says nothing more.
     const refused = shut.filter(file => !shut.some(other => below(file, other)));
     refused.forEach(file => turn.refused.add(file));
-    if (refused.length) lines.push(refused.slice(0, 5).map(file => file + (states.get(file) && !states.get(file).closed ? '（仍在原处）' : '')).join('、') + ` ${REFUSED}，这个命令没有新建、改动或删除它。命令输出里的“不存在”“已删除”之类不是事实，不得告诉用户已经完成。`);
+    if (refused.length) lines.push(refused.slice(0, 5).map(file => file + (states.get(file) && !states.get(file).closed ? '（仍在原处）' : '')).join('、') + ` ${REFUSED}，这个命令没有新建、改动或删除它。命令输出里的“不存在”“已删除”之类不是事实，不得告诉用户已经完成。${COPY}。`);
     for (const [file, one] of going || !changes ? [] : named) {
       const now = states.get(file), kept = unchanged(one.was, now);
       if (one.closed || now?.closed) continue;
@@ -215,30 +223,36 @@ export function fileResults({root, own = [], readable = '', question}) {
     if (!going) {
       const made = [...await seen()].filter(([id, mark]) => plan.seen.get(id) !== mark).map(([id]) => id);
       made.forEach(id => turn.made.add(id));
-      const left = made.length ? await missed(turn) : [];
-      if (left.length) lines.push(`这次写在了本案文件夹：${made.slice(0, 5).join('、')}。用户指定的 ${left.map(one => one.file + (one.closed ? '（程序自己保存的数据，不允许访问）' : '')).join('、')} 还没有写入，不得说已经写在那里。`);
+      const left = [];
+      // True of any place the person named, also of one they did not mean to be written to.
+      if (made.length) for (const one of turn.into) if (await untouched(one)) left.push(one.file + (one.closed ? '（程序自己保存的数据，不允许访问，没有写入）' : ''));
+      if (left.length) lines.push(`这次写在了本案文件夹：${made.slice(0, 5).join('、')}，不是 ${left.join('、')}。`);
     }
     return lines.slice(0, 12);
   }
 
   /** For the person, under an answer that says otherwise. */
   async function closing(agent, answer) {
-    const removed = claims(answer, 'remove'), changed = claims(answer, 'change'), wrote = claims(answer, 'write') && !truePlace(answer);
-    if (!removed && !changed && !wrote) return [];
+    const removed = claims(answer, 'remove'), changed = claims(answer, 'change'), wrote = claims(answer, 'write');
+    if (!removed.length && !changed.length && !wrote.length) return [];
     const turn = await turnOf(agent), lines = new Map();
     const about = file => turn.said.some(one => same(one.file, file)) || answer.includes(path.basename(file)) || turn.words.includes(path.basename(file));
-    if (removed) for (const file of new Set([...turn.refused, ...turn.said.map(one => one.file)])) {
-      const shut = await closed(file);
-      if (!about(file) || !unwanted(turn, file) || !shut && !turn.said.some(one => one.file === file && one.was && !one.was.folder)) continue;
-      const now = await stateOf(file), was = turn.said.find(one => one.file === file)?.was;
+    if (removed.length) for (const file of new Set([...turn.refused, ...turn.said.map(one => one.file)])) {
+      const shut = await closed(file), was = turn.said.find(one => one.file === file)?.was;
+      if (!about(file) || !(shut ? unwantedThere(turn, file) : was && !was.folder && unwanted(turn, file))) continue;
+      const now = await stateOf(file);
       if (shut) lines.set(file, `${file} ${REFUSED}，没有删除或移动${now && !now.closed ? '，仍在原处' : ''}。`);
       else if (now && unchanged(was, now)) lines.set(file, `${label(file)} 仍在原处，没有变化。`);
     }
-    if (changed) for (const file of turn.refused) if (!lines.has(file) && about(file) && leaves(turn, 'change', [file])) lines.set(file, `${file} ${REFUSED}，没有改动。`);
-    if (wrote) for (const {file, closed: shut} of await missed(turn)) {
-      const made = turn.made.size ? `文件写在本案文件里：${[...turn.made].slice(0, 5).join('、')}。` : '';
-      if (shut) lines.set(file, `${file} ${REFUSED}，没有写入。${made}`);
-      else if (made) lines.set(file, `${file} 没有写入。${made}`);
+    if (changed.length) for (const file of turn.refused) if (!lines.has(file) && about(file) && leaves(turn, 'change', [file])) lines.set(file, `${file} ${REFUSED}，没有改动。`);
+    if (wrote.length && !putHere(wrote)) {
+      // A script on the way is no result.
+      const made = [...turn.made].filter(id => !/\.(?:py|ps1|m?js|cjs|bat|cmd|sh|vbs)$/i.test(id)), here = made.length ? `文件写在本案文件里：${made.slice(0, 5).join('、')}。` : '';
+      const places = [...turn.into, ...turn.said.filter(one => one.closed && !turn.into.some(place => place.file === one.file) && putThere(wrote, one.file))];
+      for (const one of places) {
+        if (one.closed) lines.set(one.file, `${one.file} ${REFUSED}，没有写入。${here}`);
+        else if (here && putThere(wrote, one.file) && await untouched(one)) lines.set('', here);
+      }
     }
     return [...lines.values()];
   }

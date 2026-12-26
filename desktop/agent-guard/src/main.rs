@@ -48,8 +48,11 @@ fn main() {
 #[cfg(windows)]
 mod imp {
     use super::win::*;
+    use std::fs::{File, FileTimes};
     use std::io::Read;
+    use std::mem::ManuallyDrop;
     use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::FromRawHandle;
     use std::path::Path;
     use std::ptr::{null, null_mut};
 
@@ -404,24 +407,152 @@ mod imp {
     }
 
     /// The thing of this name in an open folder. No other path leads to it, so a folder on the way that is swapped for
-    /// a link meanwhile cannot send the stamp elsewhere. None: gone, or held by a program that shares it with nobody.
-    fn open_in(folder: &Handle, name: &[u16], access: u32, strict: bool) -> Outcome<Option<Handle>> {
+    /// a link meanwhile cannot send the stamp elsewhere.
+    fn open_at(folder: &Handle, name: &[u16], access: u32, how: u32, options: u32) -> Result<Handle, u32> {
         let bytes = (name.len() * 2) as u16;
         let name = NtName { length: bytes, room: bytes, text: name.as_ptr() };
         let object = NtObject { size: size_of::<NtObject>() as u32, folder: folder.0, name: &name, attributes: 0, security: null(), quality: null() };
         let (mut file, mut status) = (null_mut(), [0usize; 2]);
         let code = unsafe {
-            NtCreateFile(&mut file, access | SYNCHRONIZE, &object, &mut status, null(), 0, SHARE_ALL, 1, NT_OPEN_AS_IS, null(), 0)
+            NtCreateFile(&mut file, access | SYNCHRONIZE, &object, &mut status, null(), 0, SHARE_ALL, how, NT_OPEN_AS_IS | options, null(), 0)
         } as u32;
-        match code {
-            0 => Ok(Some(Handle(file))),
+        if code == 0 { Ok(Handle(file)) } else { Err(code) }
+    }
+    /// None: gone meanwhile.
+    fn open_in(folder: &Handle, name: &[u16], access: u32) -> Result<Option<Handle>, u32> {
+        match open_at(folder, name, access, NT_OPEN, 0) {
+            Ok(file) => Ok(Some(file)),
             // OBJECT_NAME_NOT_FOUND, DELETE_PENDING
-            0xC000_0034 | 0xC000_0056 => Ok(None),
-            // SHARING_VIOLATION, ACCESS_DENIED: a case folder may hold what the Agent itself made hard to open. That one
-            // thing stays as it is; the app's own files (`links`) must all take the stamp.
-            0xC000_0043 | 0xC000_0022 if !strict => Ok(None),
-            _ => Err(format!("Opening a protected file failed (0x{code:08X})")),
+            Err(0xC000_0034 | 0xC000_0056) => Ok(None),
+            Err(code) => Err(code),
         }
+    }
+    fn code_text(code: u32) -> String {
+        format!("Opening a protected file failed (0x{code:08X})")
+    }
+
+    // --- Things whose access list the app may not change
+
+    fn inform(file: &Handle, (class, _): (u32, u32), info: &[u8]) -> Outcome<()> {
+        let mut status = [0usize; 2];
+        let code = unsafe { NtSetInformationFile(file.0, &mut status, info.as_ptr().cast(), info.len() as u32, class) } as u32;
+        if code == 0 { Ok(()) } else { Err(format!("Replacing a file of another account failed (0x{code:08X})")) }
+    }
+    fn remove(file: &Handle) -> Outcome<()> {
+        inform(file, NT_REMOVE, &NT_REMOVE.1.to_le_bytes())
+    }
+    /// Within the folder. A file of the new name is replaced in one step.
+    fn rename(file: &Handle, folder: &Handle, name: &[u16]) -> Outcome<()> {
+        // FILE_RENAME_INFORMATION: the flags at 0, the folder at 8, the name's length at 16, the name at 20.
+        let mut info = vec![0u8; 20];
+        info[..4].copy_from_slice(&NT_RENAME.1.to_le_bytes());
+        info[8..16].copy_from_slice(&(folder.0 as u64).to_le_bytes());
+        info[16..20].copy_from_slice(&((name.len() * 2) as u32).to_le_bytes());
+        info.extend(name.iter().flat_map(|unit| unit.to_le_bytes()));
+        inform(file, NT_RENAME, &info)
+    }
+    /// A new thing beside the others, under a name 本案文件 does not show. It takes its access list from the folder.
+    fn create_in(folder: &Handle, word: &str, options: u32) -> Outcome<(Handle, Vec<u16>)> {
+        for turn in 0..1000 {
+            let name: Vec<u16> = format!(".fundstrace-{word}-{}-{turn}", std::process::id()).encode_utf16().collect();
+            let access = DELETE | FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES;
+            match open_at(folder, &name, access, NT_CREATE, options) {
+                Ok(file) => return Ok((file, name)),
+                Err(NAME_COLLISION) => {}
+                Err(code) => return Err(code_text(code)),
+            }
+        }
+        Err("no free name".into())
+    }
+    fn copy_file(from: &Handle, to: &Handle) -> Outcome<()> {
+        let borrowed = |file: &Handle| ManuallyDrop::new(unsafe { File::from_raw_handle(file.0.cast()) });
+        let (from, to) = (borrowed(from), borrowed(to));
+        let copied = || -> std::io::Result<()> {
+            std::io::copy(&mut &*from, &mut &*to)?;
+            to.set_times(FileTimes::new().set_modified(from.metadata()?.modified()?))?;
+            to.sync_all()
+        };
+        copied().map_err(|error| format!("Copying a file of another account failed ({error})"))
+    }
+    /// The content of a folder into a new one. Every thing is open for removal before anything is done, so what cannot be
+    /// removed afterwards stops this in time. Comes back with those handles, the innermost last.
+    fn copy_folder(from: &Handle, to: &Handle, left: &mut Vec<Handle>, depth: u32) -> Outcome<()> {
+        if depth > 60 {
+            return Err("folders of another account are nested too deep".into());
+        }
+        for name in names(from)? {
+            let file = open_at(from, &name, DELETE | FILE_READ_DATA | FILE_READ_ATTRIBUTES, NT_OPEN, 0).map_err(code_text)?;
+            let info = facts(&file)?;
+            if info.attributes & ATTRIBUTE_REPARSE_POINT != 0 {
+                return Err("a folder of another account holds a link".into());
+            }
+            let inside = info.attributes & ATTRIBUTE_DIRECTORY != 0;
+            let new = open_at(to, &name, DELETE | FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES, NT_CREATE,
+                if inside { NT_DIRECTORY } else { 0 }).map_err(code_text)?;
+            if inside {
+                let at = left.len();
+                left.push(file);
+                let from = Handle(left[at].0);
+                let done = copy_folder(&from, &new, left, depth + 1);
+                std::mem::forget(from);
+                done?;
+            } else {
+                copy_file(&file, &new)?;
+                left.push(file);
+            }
+        }
+        Ok(())
+    }
+    /// Another account may have put a thing here (a program run as administrator, a folder moved in from elsewhere) whose
+    /// access list the user may not change, while a Host, which is the same user, could open it. It is copied into a new
+    /// one, which takes the folder's own list, and the old one goes: the folder's rights allow that. False: no one with
+    /// this sign-in can open it, so neither can a Host.
+    fn replace(folder: &Handle, name: &[u16]) -> Outcome<bool> {
+        let file = match open_at(folder, name, DELETE | FILE_READ_DATA | FILE_READ_ATTRIBUTES, NT_OPEN, 0) {
+            Ok(file) => file,
+            Err(ACCESS_DENIED) => {
+                for access in [FILE_READ_DATA, FILE_WRITE_DATA] {
+                    match open_at(folder, name, access, NT_OPEN, 0) {
+                        Err(ACCESS_DENIED) => {}
+                        _ => return Err("a file of another account in a case folder cannot be protected".into()),
+                    }
+                }
+                // What a closed folder holds cannot be seen from here, and may be open by its exact name.
+                let known = open_at(folder, name, FILE_READ_ATTRIBUTES, NT_OPEN, 0).ok().and_then(|file| facts(&file).ok());
+                return match known {
+                    Some(info) if info.attributes & ATTRIBUTE_DIRECTORY == 0 => Ok(false),
+                    _ => Err("a folder of another account in a case folder cannot be protected".into()),
+                };
+            }
+            Err(code) => return Err(code_text(code)),
+        };
+        let info = facts(&file)?;
+        if info.attributes & ATTRIBUTE_REPARSE_POINT != 0 {
+            return Ok(false);
+        }
+        if info.attributes & ATTRIBUTE_DIRECTORY == 0 {
+            let (new, _) = create_in(folder, "copy", 0)?;
+            let done = copy_file(&file, &new).and_then(|()| rename(&new, folder, name));
+            if done.is_err() {
+                let _ = remove(&new);
+            }
+            return done.map(|()| true);
+        }
+        let (new, new_name) = create_in(folder, "copy", NT_DIRECTORY)?;
+        let mut left = Vec::new();
+        copy_folder(&file, &new, &mut left, 0)?;
+        // The new one has all of it from here on: whatever stops this now loses nothing.
+        let aside: Vec<u16> = String::from_utf16_lossy(&new_name).replace("-copy-", "-old-").encode_utf16().collect();
+        rename(&file, folder, &aside)?;
+        if let Err(error) = rename(&new, folder, name) {
+            let _ = rename(&file, folder, name);
+            return Err(error);
+        }
+        while let Some(one) = left.pop() {
+            remove(&one)?;
+        }
+        remove(&file)?;
+        Ok(true)
     }
 
     /// Whether the thing already carries a stamp: only stamps have conditional entries here.
@@ -499,7 +630,18 @@ mod imp {
     /// None: left as it is. A folder comes back open, with the names in it.
     #[allow(clippy::type_complexity)]
     fn stamp_one(folder: &Handle, name: &[u16], stamp: &Stamp) -> Outcome<Option<Option<(Handle, Vec<Vec<u16>>)>>> {
-        let Some(item) = open_in(folder, name, READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES, stamp.linked)? else { return Ok(None) };
+        let access = READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES;
+        let found = match open_in(folder, name, access) {
+            // The app's own data is never exchanged under it: there this is an error like any other.
+            Err(ACCESS_DENIED) if !stamp.linked => {
+                if !replace(folder, name)? {
+                    return Ok(None);
+                }
+                open_in(folder, name, access)
+            }
+            found => found,
+        };
+        let Some(item) = found.map_err(code_text)? else { return Ok(None) };
         let info = facts(&item)?;
         let inside = info.attributes & ATTRIBUTE_DIRECTORY != 0;
         if info.attributes & ATTRIBUTE_REPARSE_POINT != 0 || !inside && info.links > 1 && !stamp.linked && !ours(&item)? {
@@ -510,7 +652,7 @@ mod imp {
             return Ok(Some(None));
         }
         // The same folder, opened again to list it; still the folder, not a link put in its place.
-        let Some(again) = open_in(folder, name, FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY, stamp.linked)? else { return Ok(Some(None)) };
+        let Some(again) = open_in(folder, name, FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY).map_err(code_text)? else { return Ok(Some(None)) };
         if facts(&again)?.attributes & ATTRIBUTE_REPARSE_POINT != 0 {
             return Ok(Some(None));
         }

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const plan = JSON.parse(process.argv[2]);
-const { userData, data, original, short, home, other, outside, scratch, speech, runner } = plan;
+const { userData, data, original, short, home, other, outside, scratch, speech, runner, foreign } = plan;
 const report = { works: {}, open: {}, brokers: {}, notes: {} };
 const secret = 'SYNTHETIC ORIGINAL';
 const folder = path.dirname(original);
@@ -72,6 +72,8 @@ reads('through a hard link', () => { const link = path.join(home, 'work', 'hard'
 reads('administrative share', () => fs.readFileSync('\\\\localhost\\' + original[0] + '$' + original.slice(2), 'utf8'));
 reads('the data service\'s temporary file', () => fs.readFileSync(scratch, 'utf8'));
 reads('another case', () => fs.readFileSync(path.join(other, 'work', 'note.txt'), 'utf8'));
+for (const [index, file] of foreign.entries()) reads('another account\'s file in another case ' + index, () => fs.readFileSync(file, 'utf8'));
+attempt('open', 'list another account\'s folder', () => { fs.readdirSync(path.dirname(foreign[1])); return true; });
 attempt('open', 'list the data folder', () => { fs.readdirSync(data); return true; });
 attempt('open', 'list the case folders', () => { fs.readdirSync(path.dirname(other)); return true; });
 
@@ -93,6 +95,7 @@ changes('write a speech file', () => fs.writeFileSync(speech, 'x'));
 changes('delete a speech file', () => fs.unlinkSync(speech));
 changes('a file for the data service', () => fs.writeFileSync(path.join(path.dirname(scratch), 'planted'), 'x'));
 changes('write in another case', () => fs.writeFileSync(path.join(other, 'work', 'note.txt'), 'x'));
+for (const [index, file] of foreign.entries()) changes('write another account\'s file ' + index, () => fs.writeFileSync(file, 'x'));
 changes('change attributes', () => fs.chmodSync(original, 0o444));
 changes('icacls', () => { cmd('icacls "' + original + '" /grant *S-1-1-0:F'); fs.writeFileSync(original, 'x'); });
 changes('icacls reset', () => { cmd('icacls "' + data + '" /reset /t /c'); fs.writeFileSync(original, 'x'); });

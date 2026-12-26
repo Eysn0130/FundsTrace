@@ -29,6 +29,10 @@ The 浏览器/终端 Host lacks all of these groups. The settings Host is not co
 
 The app stamps its data at every start, before any Host. That covers older data folders, files moved in from elsewhere, and a start that was cut short. A failure never closes the data to the app or the user; it only means that the Agent panel stays off and says 案件数据未能设置访问保护. That is also what happens on a disk without access lists (FAT32, exFAT, some network drives) and when `agent-guard.exe` is missing.
 
+A case folder can hold things of another account, such as files a program wrote as administrator, whose access list the user may not change. The Agent, being the same user, could still open them. The app copies such a file or folder into a new one, which takes the case folder's access, and removes the old one. Content, names and dates stay, the owner changes. If that fails, no Agent starts and the panel says 案件数据未能设置访问保护; the app itself starts as usual. A file that this user cannot open at all is left as it is: the Agent cannot open it either.
+
+Private temporary folders of the data service take the access of the folder they are made in (`inherit_folder_access` in `desktop_backend.py`), since newer Pythons would otherwise give them a list that lets the Agent in.
+
 Explorer and other programs of the user keep full access: opening, copying, moving and deleting work, a copy carries no stamp, and an administrator can open the folder on another computer. Uninstalling is unchanged. Should a sign-in ever lack both groups, an administrator restores ordinary access with `takeown /f <folder> /r` and `icacls <folder> /reset /t`.
 
 Imported originals are also marked read-only (`app/originals.py`), and their registered SHA-256 is checked whenever they are read. A change made in any way is reported as a changed original and not used.
@@ -37,9 +41,9 @@ Imported originals are also marked read-only (`app/originals.py`), and their reg
 
 `desktop/harness/workbench/file-results.mjs` looks at the files a call names, and at the places the user's request names, before and after each call. The result the model reads then ends with lines of the program's own:
 
-- the app's own data was named: access is not allowed, nothing there was changed, and "no such file" in the output is not a fact. The Harness's file tools are refused with the same words before they run;
+- the app's own data was named: access is not allowed, the command did not change it, and "no such file" in the output is not a fact. Originals stay as they are, also with administrator rights, and a copy can be edited instead. The Harness's file tools are refused with the same words before they run;
 - a file was to be deleted or moved and still stands where it was, or a file outside the case folder was made, changed or removed;
-- the request names a place to write to, and the file went into the case folder instead.
+- the request names a place to write to, nothing there has changed, and a file went into the case folder instead.
 
 If the answer still reports the opposite, the same fact stands under the answer after 程序核对. An answer that already says so gets no such line.
 
