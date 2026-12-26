@@ -32,6 +32,8 @@ from . import account_identity, account_keys, counterparty, db, mirror_doubts, m
 
 RULE, GROUP_RULE = "mutual", "mutual_group"
 REACH = timedelta(days=15)
+# On so many days, and in so many amounts, two books must meet for a name to part them no more. Not tuned to a case.
+DAYS, AMOUNTS = 3, 3
 
 
 def folds(case_id, classes, settled, apart, serials, withheld=frozenset()):
@@ -77,7 +79,15 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset()):
     found = mirror_pairs._one_whole(case_id, found, dated, classes.unposted, beside=beside, **claims)
     # Under a name that is somebody else's, only a number both write, or both books whole, tells one transfer; where the
     # receipt comes to what the payment left from, as money sent back does, both books whole alone (v49).
-    strange = _strange(case_id, found, references, dated, classes) | {
+    # A name the one book writes for a number it writes in full parts nothing where the two meet again and again (v53).
+    met = defaultdict(lambda: (set(), set()))
+    for group in found:
+        for payer, payee in group:
+            for seen, one in zip(met[_ends(payer)], (payer["clock"].date(), payer["amount"])):
+                seen.add(one)
+    often = {ends for ends, (days, amounts) in met.items() if len(days) >= DAYS and len(amounts) >= AMOUNTS}
+    named = [group for group in found if _ends(group[0][0]) not in often]
+    strange = _strange(case_id, named, references, dated, classes) | {
         group[0][0]["id"] for group in found if any(mirror_same_number.sent_back(*pair, classes.owed) for pair in group)}
     sure = {group[0][0]["id"] for group in mirror_pairs._one_whole(
         case_id, [group for group in found if group[0][0]["id"] in strange], dated, classes.unposted, beside=beside, both=True, **claims)}
@@ -147,6 +157,10 @@ def _written_apart(name, other):
     shorter = min(len(name), len(other))
     differ = shorter - sum((Counter(name) & Counter(other)).values())
     return differ > 2 or 2 * differ > shorter
+
+
+def _ends(row):
+    return frozenset((row["payer_account"], row["payee_account"]))
 
 
 def _delivered(payment, receipt):
