@@ -18,6 +18,11 @@ from .inference_slot import Scope
 EXPORT_BYTES = 160_000  # Of one reply, well within what Main takes.
 
 
+def _names(given):
+    """Whether these are the words a file and its section are called by."""
+    return isinstance(given, dict) and not given.keys() - {"file", "heading"} and all(isinstance(one, str) and len(one) <= 2000 for one in given.values())
+
+
 class _Task:
     def __init__(self, owner, earlier=None):
         case_key = owner["caseKey"]
@@ -104,10 +109,15 @@ class _Task:
             if params["name"] == canvas_answer.ANSWER_TOOL:
                 # Never offered to the model: the host hands in the answer before it is shown.
                 said = params["arguments"].get("text")
+                holds = params["arguments"].get("holds", "")
                 late, other, file = (params["arguments"].get(name, False) for name in ("late", "other", "file"))
-                if (set(params["arguments"]) - {"late", "other", "file"} != {"text"} or type(said) is not str
+                if (set(params["arguments"]) - {"late", "other", "file", "holds"} != {"text"} or type(holds) is not str or type(said) is not str
                         or type(late) is not bool or type(other) is not bool or type(file) is not bool):
                     raise HTTPException(400)
+                if holds:
+                    # More than the file was asked: its contents, and after them whatever else there is to say.
+                    self._still_current()
+                    return {"content": [{"type": "text", "text": canvas_answer.beside(self.facts, holds, said)}]}
                 if file:
                     # What the program filled into a file and read back from it answers a request for nothing but the file.
                     self._still_current()
@@ -139,7 +149,8 @@ class _Task:
 
     def _export(self, arguments):
         """Records and sums for a file, part by part: {"conditions": …} reads them, {"next": true} goes on. "each" with
-        the conditions: one of the two directions told apart in `split`. {"against": [amounts]}: those of the wrong way."""
+        the conditions: one of the two directions told apart in `split`. "named" with them: the words the file and the
+        section are called by, whose people must be those of the conditions. {"against": [amounts]}: those of the wrong way."""
         if arguments == {"next": True} and self.carried:
             self._still_current()
             return self.carried.pop(0)
@@ -148,19 +159,19 @@ class _Task:
             if not isinstance(against, list) or len(against) > 1000 or not all(
                     isinstance(one, str) and re.fullmatch(r"\d{1,15}(?:\.\d{1,4})?", one) for one in against):
                 raise HTTPException(400)
-        elif set(arguments) - {"each"} != {"conditions"} or not isinstance(arguments["conditions"], dict) or arguments.get("each", True) is not True \
-                or {"each", "against"} & arguments["conditions"].keys():
+        elif set(arguments) - {"each", "named"} != {"conditions"} or not _names(arguments.get("named", {})) or not isinstance(arguments["conditions"], dict) or arguments.get("each", True) is not True \
+                or {"each", "against", "named"} & arguments["conditions"].keys():
             raise HTTPException(400)
         self.carried = []
-        self.facts.right, self.facts.split, self.facts.none = None, [], False
+        self.facts.right, self.facts.split, self.facts.none, self.facts.called = None, [], False, {}
         try:
-            found, refused = self.facts.carry({"against": against} if against is not None else {**arguments["conditions"], **({"each": True} if "each" in arguments else {})})
+            found, refused = self.facts.carry({"against": against} if against is not None else {**arguments["conditions"], **{key: arguments[key] for key in ("each", "named") if key in arguments}})
         except ReviewToolFailure:
             self.closed.set()
             raise HTTPException(409) from None
         if not found:
             return {"refused": refused or "没有读到流水。", **({"empty": True} if self.facts.none else {}), **({"right": self.facts.right} if self.facts.right else {}),
-                    **({"split": self.facts.split} if self.facts.split else {})}
+                    **({"split": self.facts.split} if self.facts.split else {}), **self.facts.called}
         if "against" in found:
             return found
         # A payment both ledgers state is one row, with where it stands in each.
@@ -182,7 +193,7 @@ class _Task:
             size += length
         self._still_current()
         self.carried = [{"rows": part, "more": at < len(parts) - 1} for at, part in enumerate(parts)]
-        return {**{key: found[key] for key in ("title", "head", "sums", "notes")}, "count": len(rows), **self.carried.pop(0)}
+        return {**{key: found[key] for key in ("title", "head", "sums", "notes")}, "count": len(rows), **self.facts.called, **self.carried.pop(0)}
 
     def _still_current(self):
         try:
@@ -218,7 +229,7 @@ class _Task:
     def _pair(self):
         """What the one paid the other, asked outright and not read by the model: the program reads it itself."""
         try:
-            pair = case_database_review.pair(self.case_id, self.revision, self.facts)
+            pairs = case_database_review.pair(self.case_id, self.revision, self.facts)
         except evidence.Unavailable:
             self.closed.set()
             raise HTTPException(409) from None
@@ -230,7 +241,7 @@ class _Task:
                 self.facts.unfinished.add(canvas_flows.PAIR)
             return
         self.facts.unfinished.discard(canvas_flows.PAIR)
-        if pair:
+        for pair in pairs:
             self._run("case_db_summary", {"payer": pair[0], "payee": pair[1]})
 
     def _run(self, name, arguments):

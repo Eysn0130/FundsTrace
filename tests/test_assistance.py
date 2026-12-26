@@ -104,7 +104,7 @@ def test_trace_advice_cites_untracked_rows_and_preserves_product_interval(client
             book_row("B", "B", "D", "50.00", "90.00", 1, 2, "COMPETITOR"),
             book_row("B", "B", "C", "90.00", "0.00", 2, 3, "TARGET")]
     found = import_books(client, case, rows)
-    source, competitor, target = (found[f"SYN-B-{ref}"] for ref in ("SOURCE", "COMPETITOR", "TARGET"))
+    source, competitor, target = (found[f"SYN-B1-{ref}"] for ref in ("SOURCE", "COMPETITOR", "TARGET"))
     context = review(client, case, target["id"], x=3)
     path, body, packet = ask_flow(client, case, target["id"], context, "trace_source", source["id"])
     assert packet["facts"]["conditional_group_share"] == {"min": "50.00", "max": "90.00"}

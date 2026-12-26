@@ -51,7 +51,8 @@ def test_a_repeated_record_of_the_anchor_itself_never_competes(client, make_case
     for flow in got[1:]:
         db.x("insert into same_side_folds(case_id,flow_id,kept_id) values (?,?,?)", [cid, flow["id"], got[1]["id"]])
     assert _competing(cid, got[2]) & _ids(got) == _ids(got[:1])
-    assert _competing(cid, got[0]) & _ids(got) == _ids(got[1:])
+    # Its two rows are one payment, which competes once.
+    assert _competing(cid, got[0]) & _ids(got) == _ids(got[1:2])
 
 
 @pytest.mark.parametrize("written", [A, f"{A[:4]}-{A[4:8]}-{A[8:12]}-{A[12:]}"], ids=["one spelling", "two spellings"])
