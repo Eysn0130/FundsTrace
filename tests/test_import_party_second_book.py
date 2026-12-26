@@ -12,6 +12,7 @@ from test_decisions_import_queue import asked_column, models, staged  # noqa: F4
 from test_folder_evidence import complete
 from test_import_assessed_fields import _adopt, _calibrate
 from test_import_column_decision import repreview
+from test_row_direction_answer import waited
 
 HEAD = "交易时间,本方账号,本方户名,{},对方户名,收付标志,交易金额,币种,交易流水号,摘要{}\n"
 OWN, ASKED = "6222000000000018", "资金去向号码"
@@ -335,3 +336,90 @@ def test_a_few_numbers_beside_two_names_refuse_the_column_only_where_a_proved_on
     assert asked(client, make_case(), made, (0, 1, 2), named=lambda n, party: name if n == at else f"合成{party}")[1]
     books = asked(client, make_case("proved"), made, (0, 1, 2), named=lambda n, party: name.replace("3", "0") if n == 0 else f"合成{party}")[1]
     assert (books == {}) is refused
+
+
+@pytest.mark.parametrize("kind", ["the party", "the channel"])
+def test_a_waiting_row_is_given_its_direction_after_a_column_was_adopted(client, make_case, answers, kind):
+    """The answer counts one more row, which is the user's doing and no change by the column."""
+    answers({"C4": "channel"}, "channel__whole_column")
+    case = make_case()
+    for party in (0, 1, 2):
+        book(client, case, MADE, party)
+    raw = table(MADE, **({} if kind == "the party" else {"heading": "柜台通道信息", "cell": lambda at, party: ("柜面", "网银")[at % 2]}))
+    lines = raw.decode().splitlines()
+    lines[-1] = lines[-1].replace(",出,", ",,")
+    view = ready(client, case, preview(client, case, ("\n".join(lines) + "\n").encode(), filename="own.csv")).raise_for_status().json()
+    complete(client, case, view, ready=True)
+    mine = lambda: db.q_raw("select count(*) n from flows where case_id=? and self_account=?", [case, OWN])[0]["n"]
+    assert mine() == len(MADE) - 1
+    [row] = db.q_raw("select source_row,member_path from import_records where case_id=? and source_id=? and disposition='unresolved'",
+                     [case, view["import_id"]])
+    answered = client.post(f"/api/v1/cases/{case}/imports/{view['import_id']}/row-directions",
+                           json={"rows": [{**row, "direction": "out"}]}).raise_for_status().json()
+    assert not waited(db, answered["import_id"])["error_code"]
+    assert mine() == len(MADE)
+
+
+def test_a_confirmed_column_stays_the_users_when_a_later_column_is_taken(client, make_case, models):
+    """The import is replaced by the same reading and one column more; the second books may be gone by then."""
+    from test_import_column_apply import apply, finished
+    models[1]["answer"] = lambda _role, text: ("PARTY" if meaning(text) else {"C11": "channel"}.get(asked_column(text), "NONE"), 0.95)
+    case = make_case()
+    batches = [book(client, case, MADE, party) for party in (0, 1, 2)]
+    raw = table(MADE, more=lambda at, party: ("柜面", "网银")[at % 2]).decode().replace("备查号码", "柜台通道信息").encode()
+    view = preview(client, case, raw, filename="own.csv")
+    for field in ("counter_account", "channel"):
+        assert import_queue.settle(client.app, 10)
+        [decision] = [d for d in staged(client, case, view).raise_for_status().json()["decisions"]
+                      if d["status"] == "suggested" and d["field"] == field]
+        if field == "counter_account":
+            view = repreview(client, case, view, column_decisions=[
+                {"receipt_id": decision["position"], "confirmed_by_user": True}]).raise_for_status().json()
+    complete(client, case, view, ready=True)
+    client.delete(f"/api/batches/{batches[0]}", params={"case_id": case}).raise_for_status()
+    taken = apply(client, case, view, {"receipt_id": decision["position"], "confirmed_by_user": True}).raise_for_status().json()
+    assert finished(client, case, taken["import_id"])["stage"] == "done"
+    [booked] = db.q_raw("""select count(*) filter (coalesce(payee_account,'')<>'') named,count(*) filter (coalesce(channel,'')<>'') channels
+        from flows where case_id=? and self_account=?""", [case, OWN])
+    assert (booked["named"], booked["channels"]) == (len(MADE), len(MADE))
+
+
+@pytest.mark.parametrize("shape", ["a minus read as a repayment", "a flag the balances contradict"])
+def test_a_row_that_counts_is_turned_after_a_column_was_adopted_and_back(client, make_case, answers, shape):
+    """The answer turns a row the column's proof already held: the rest is judged as it was read then."""
+    import test_row_direction_answer as rows
+    if shape == "a minus read as a repayment":
+        text = "\n".join((rows.HEAD, *(rows.line(day, "出", amount) for day, amount in ((1, "101.37"), (2, "233.58"), (3, "412.91"))),
+                          *(rows.line(day, "进", amount) for day, amount in ((4, "-334.95"), (5, "-646.49"), (6, "-747.86")))))
+        row, way = 5, "out"
+    else:
+        text, row, way = rows._marked_ledger().decode().strip(), 223, "in"
+    lines = text.split("\n")
+    column = len(lines[0].split(",")) + 1
+    answers({f"C{column}": "channel"}, "channel__whole_column")
+    case = make_case()
+    data = "\n".join([lines[0] + ",柜台通道信息", *(f"{line},{('柜面', '网银')[n % 2]}" for n, line in enumerate(lines[1:]))]) + "\n"
+    view = ready(client, case, preview(client, case, data.encode(), filename="own.csv")).raise_for_status().json()
+    complete(client, case, view, ready=True)
+    ways = lambda: {item["source_row"]: (item["way"], item["channel"]) for item in db.q_raw("""select l.source_row,f.channel,
+        case when f.payer_account=f.self_account then 'out' else 'in' end way from flows f join flow_sources l
+          on l.case_id=f.case_id and l.flow_id=f.id join import_source_operations o
+          on o.case_id=l.case_id and o.source_id=l.source_id and o.active where f.case_id=?""", [case])}
+    before = ways()
+    member = view["table_summary"]["documents"][0]["member_path"]
+    for direction in (way, None):
+        asked = rows.ask(client, db, case, direction, row=row, member=member).raise_for_status().json()
+        assert not waited(db, asked["import_id"])["error_code"]
+        after = ways()
+        assert [after[at][0] != before[at][0] for at in before].count(True) == (1 if direction else 0)
+        assert {at: told[1] for at, told in after.items()} == {at: told[1] for at, told in before.items()}
+
+
+def test_a_runtime_that_names_no_model_revision_still_gets_its_offer(client, make_case, models, monkeypatch):
+    monkeypatch.setattr(calibration, "model_revision", lambda *_a, **_k: None)
+    models[1]["answer"] = lambda _role, text: ("PARTY" if meaning(text) else "NONE", 0.95)
+    case = make_case()
+    view, _ = asked(client, case, MADE, (0, 1, 2))
+    assert import_queue.settle(client.app, 30)
+    assert [(item["field"], item["admission"]) for item in staged(client, case, view).raise_for_status().json()["decisions"]] == [
+        ("counter_account", "confirm_required")]
