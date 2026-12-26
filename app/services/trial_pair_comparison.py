@@ -254,6 +254,13 @@ def _feedback_clock(value):
     return None if table_import._date_only(value) else table_import._time(value)
 
 
+def _booked_number(cell):
+    """The transaction number a posting books for this cell: a placeholder, such as zeros or a word, is none."""
+    from . import import_posting_overlap
+    number = cell.strip()
+    return "" if import_posting_overlap.is_placeholder(number) else number
+
+
 def _feedback_posting(record, cells, *, allow_missing_card=False):
     try:
         book = source_ledger.validate(record["ledger_evidence"] or "")
@@ -278,7 +285,8 @@ def _feedback_posting(record, cells, *, allow_missing_card=False):
             or clock.isoformat(sep=" ") != snapshot["trade_time"]
             or amount is None or amount <= 0 or amount != Decimal(book["signed_amount"])
             or not currency or currency != book["source_currency"]
-            or cells[20].strip() != snapshot["trade_no"]):
+            # A posting booked before placeholders were left out still holds the text of its cell.
+            or snapshot["trade_no"] not in (cells[20].strip(), _booked_number(cells[20]))):
         return None
     return book
 
