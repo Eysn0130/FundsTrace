@@ -50,6 +50,8 @@ def test_one_number_and_second_fold_the_pair(client, make_case, ours, theirs):
     # Somebody else is named; or somebody, beside a book whose holder nothing says.
     ([BEFORE, _blank(PAID, ANOTHER), AFTER], [_blank(GOT), SPENT], True),
     ([BEFORE, _blank(PAID, NAMES[B]), AFTER], [_unheld(_blank(GOT)), _unheld(SPENT)], True),
+    # B's account in full beside another's name; B's book calls its holder by an account's name too.
+    ([BEFORE, [*PAID[:4], ANOTHER, *PAID[5:]], AFTER], [_blank(GOT), [*SPENT[:2], NAMES[B] + "往来户", *SPENT[3:]]], True),
     # A payment house or a bank is not the other book's holder either.
     *(([BEFORE, _blank(PAID, name), AFTER], [_blank(GOT), SPENT], True)
       for name in ("合成跨行科技公司", "合成财付通支付科技有限公司", "合成乙银行股份有限公司", "合成某某")),
@@ -58,6 +60,8 @@ def test_one_number_and_second_fold_the_pair(client, make_case, ours, theirs):
      [_blank(GOT), SPENT], True),
     ([BEFORE, _blank(PAID), _blank(_row(A, OTHER, -1, "2041-03-16 09:00:00", "7.00", number="SYN-M100")),
       _row(A, B, -1, "2041-03-17 09:00:00", "8.00", number="SYN-M100")], [_blank(GOT), SPENT], True),
+    ([BEFORE, _blank(PAID), *(_blank(_row(A, OTHER, -1, f"2041-03-1{day} 09:00:00", "7.00", number="SYN-M100"), _3="6222****0002") for day in (6, 7))],
+     [_blank(GOT), SPENT], True),
     # A number of the other end that cannot be read whole.
     ([BEFORE, _blank(PAID, _3="6222****0002"), AFTER], [_blank(GOT), SPENT], None),
     # A short code, a word, zeros.
@@ -91,7 +95,8 @@ def test_a_third_row_of_the_number_takes_the_fold_back(client, make_case):
 
 @pytest.mark.parametrize("one,other,two", [
     ("合成丙银行", "合成乙银行", True), ("中国银行", "中国工商银行", True), ("中国工商银行合成支行", "工商银行", False),
-    ("邮储银行", "中国邮政储蓄银行股份有限公司", False), ("合成乙银行 合成支行", "合成乙银行", False), ("", "合成乙银行", False), ("建行", "合成乙银行", False)])
+    ("邮储银行", "中国邮政储蓄银行股份有限公司", False), ("合成乙银行 合成支行", "合成乙银行", False), ("", "合成乙银行", False), ("建行", "合成乙银行", False),
+    ("中国农业银行", "中国农业发展银行", True), ("浦发银行", "上海浦东发展银行", False), ("合成乙银行", "合成乙村镇银行", True)])
 def test_two_banks_are_told_apart_only_for_certain(one, other, two):
     assert mirror_blank_end._two_banks(one, other) is mirror_blank_end._two_banks(other, one) is two
 
@@ -143,3 +148,27 @@ def test_an_answer_of_the_user_keeps_what_it_read_when_cards_come_later(client, 
     accepted(client, cid, [_book(ONE, CA, ("10:00:00", "出", CB, "300.00"))], scope_bank=None)
     accepted(client, cid, [_book(TWO, CB, ("09:00:00", "进", ONE, "300.00"))], scope_bank=None)
     assert _rules(cid) == ["decided_same"] and ends() == before
+
+
+def test_a_pair_put_back_as_disputed_reads_blank_again(client, make_case):
+    """Four transfers of 43 from A to B: T1 is two days late in B's book, T2 and T3 cross it by the clock, T4 stands apart."""
+    def ours(own, opened, *moves):
+        rows = []
+        for clock, amount, number, bare in moves:
+            peer = OTHER if amount != 43 else B if own == A else A
+            sign = 1 if own == B and amount == 43 else -1
+            opened += sign * amount
+            row = _row(own, peer, sign, clock, f"{amount}.00", f"{opened}.00", number)
+            rows.append(_blank(row) if bare else row)
+        return rows
+    cid = _case(client, make_case, ours(A, 1000, ("2041-03-05 09:00:00", 5, "SYN-A001", 0), ("2041-03-14 10:00:00", 43, "SYN-N0002", 0),
+                                        ("2041-03-15 10:00:00", 43, NUMBER, 0), ("2041-03-15 10:00:30", 43, "SYN-N0003", 1),
+                                        ("2041-03-15 15:00:00", 43, "SYN-N0004", 0), ("2041-03-25 09:00:00", 6, "SYN-A009", 0)),
+                ours(B, 1000, ("2041-03-05 09:30:00", 7, "SYN-B001", 0), ("2041-03-15 10:00:00", 43, NUMBER, 1),
+                     ("2041-03-15 10:00:30", 43, "SYN-N0003", 0), ("2041-03-15 15:00:00", 43, "SYN-N0004", 1),
+                     ("2041-03-16 10:00:00", 43, "SYN-N0002", 0), ("2041-03-25 09:30:00", 8, "SYN-B009", 0)))
+    assert _rules(cid) == ["serial"] and [len(group) for group in _groups(cid)] == [6]
+    ends = db.q_raw("select f.trade_no number from mirror_card_ends e join flows f on f.id=e.flow_id where e.case_id=?", [cid])
+    assert [end["number"] for end in ends] == ["SYN-N0004"]
+    assert db.q_raw("""select count(*) n from effective_flows where case_id=? and trade_no in (?,'SYN-N0003')
+        and (coalesce(payer_account,'')='' or coalesce(payee_account,'')='')""", [cid, NUMBER])[0]["n"] == 2
