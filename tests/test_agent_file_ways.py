@@ -189,12 +189,37 @@ def test_what_is_not_there_and_what_was_not_left_out_is_said(case, client, deskt
 
 @pytest.mark.parametrize("question", ["把林合成的付款和周测试的收款做成 Excel", "把林合成的付款做成 Excel，除了付给周测试的", "林合成付给周测试、周测试付给丙测试商行的钱做成表"])
 def test_what_is_not_surely_read_shows_everyone_named_both_ways(question, case, client, desktop):  # noqa: F811
-    for conditions in ({"payer": "林合成"}, {"payee": "周测试"}, {"payer": "本方"}, {}):
+    for conditions in ({"payer": "林合成"}, {"payee": "周测试"}, {"payer": "本方"}, {}, {"payer": "林合成", "payee": "周测试"}, {"payer": "林合成", "party": "周测试"}):
         found = export(desktop, register(desktop, binding(client, case)), question, conditions=conditions)
-        assert {"林合成付出", "林合成收进", "周测试付出", "周测试收进"} <= {one["name"] for one in found["split"]}, (conditions, found)
+        assert {"林合成付出", "林合成收进"} <= {one["name"] for one in found["split"]}, (conditions, found)
+        assert "除了" in question or {"周测试付出", "周测试收进"} <= {one["name"] for one in found["split"]}, (conditions, found)
+        assert "周测试付给丙" not in question or "丙测试商行收进" in {one["name"] for one in found["split"]}
+
+
+@pytest.mark.parametrize("question", ["把全部流水做成 Excel，不要周测试的", "把所有付款做成 Excel，除了付给周测试的", "把本方的付款做成 Excel，不含付给周测试的", "把他的付款做成 Excel，除了付给周测试的",
+                                      "林合成除了周测试以外的付款做成表"])
+def test_whom_the_request_leaves_out_is_never_all_that_is_shown(question, case, client, desktop):  # noqa: F811
+    for conditions in ({}, {"payer": "林合成"}, {"payer": "林合成", "payee": "周测试"}, {"payer": "林合成", "party": "周测试"}):
+        assert parts(desktop, register(desktop, binding(client, case)), question, conditions) == {"本方付出": (5, PAID), "本方收进": (1, GOT)}, conditions
+
+
+def test_what_went_between_two_is_shown_both_ways(case, client, desktop):  # noqa: F811
+    for conditions in ({}, {"payer": "林合成"}, {"party": "周测试"}):
+        found = export(desktop, register(desktop, binding(client, case)), "林合成和周测试的往来做成表", conditions=conditions)
+        assert [one["name"] for one in found["split"]] == ["林合成付给周测试", "周测试付给林合成"], conditions
 
 
 def test_a_direction_that_is_empty_stays_empty_when_it_was_looked_up_before(case, client, desktop):  # noqa: F811
     grant = register(desktop, binding(client, case))
     for _ in range(3):
         assert export(desktop, grant, "把周测试的流水做成 Excel", conditions={"payer": "周测试"}, each=True).get("empty") is True
+
+
+def test_an_own_holder_who_is_left_out_is_not_all_that_is_shown(client, make_case, desktop):  # noqa: F811
+    cid = load(client, make_case)
+    try:
+        grant = register(desktop, binding(client, {"case_id": cid, "analysis_revision": analysis_snapshot.revision(cid)}))
+        found = parts(desktop, grant, "把全部流水做成 Excel，不要周测试的", {"payer": "本方"})
+        assert found == {"本方付出": (7, Decimal(257000)), "本方收进": (5, Decimal(139500))}
+    finally:
+        case_database.release(cid)

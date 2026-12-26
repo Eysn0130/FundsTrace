@@ -588,6 +588,7 @@ class Flows:
         self.facts, self.opened, self.canvas = facts, opened, canvas
         self.called = {}  # Each account asked for by name, and what it is called for that.
         self.carried = None  # What `rows` read last.
+        self.each = False  # The program has chosen the sides itself: nothing of them is put right or asked back.
         self.export = None  # Set by `rows` while a file asks for the records of a result as well.
         self.others = set()  # What was told of others on a shared number, which leaves the asked person's sum as sure.
 
@@ -660,7 +661,7 @@ class Flows:
                 raise Refused(told.split("\n\n以上结果由程序")[0].replace("**", ""))
             return self.export
         finally:
-            self.export = None
+            self.export, self.each = None, False
 
     def _read_ways(self, db):
         """What the question itself says of who pays whom. Read once."""
@@ -733,14 +734,16 @@ class Flows:
             raise Refused(f"条件和用户的要求相反或不全：用户要的流水里，{said}。“按收款方汇总”是分组，要列出的收款方、付款方是列名，都不是条件。")
         if self.each:
             return
-        people, sides = canvas_pairs.named(db, facts.question), {name: given[name] for name in ("payer", "payee", "party") if given.get(name, OWN) not in OWN_WORDS}
-        fit = [name for name, value in sides.items() if any(self._fits(db, value, one) for one in people)]
-        if people and not (len(sides) > 1 and fit and (len(people) > 1 or canvas_pairs.beside(facts.question))):
-            # Those the question names, each both ways, whomever the model has filled in.
-            for one in people:
-                for side in swapped:
-                    facts.split.append({"name": _way_named({side: one}), "conditions": {**rest, side: one}})
+        # Those the question names, whomever the model has filled in: each both ways, or what went between the two.
+        people, between = canvas_pairs.named(db, facts.question)
+        for one, other in [people, people[::-1]] if between else ():
+            facts.split.append({"name": _way_named({"payer": one, "payee": other}), "conditions": {**rest, "payer": one, "payee": other}})
+        for one in people if not between else ():
+            for side in swapped:
+                facts.split.append({"name": _way_named({side: one or OWN}), "conditions": {**rest, side: one or OWN}})
+        if people:
             raise Refused("用户没有说清是付还是收。")
+        sides = {name: given[name] for name in ("payer", "payee", "party") if given.get(name, OWN) not in OWN_WORDS}
         if len(sides) > 1:
             given = sides
         elif _ours(given.get("party", OWN), facts.own, facts.parties) and given.get("party", OWN) not in OWN_WORDS:
@@ -1018,7 +1021,7 @@ class Flows:
             way = told[0] if len(told) == 1 else None
         side = next((name for name in ("payer", "payee") if name in given and (
             given[name] in OWN_WORDS or given[name] in facts.own)), None)
-        if way and side and side != way and "side" not in facts.objected:
+        if way and side and side != way and not self.each and "side" not in facts.objected:
             facts.objected.add("side")
             doubts.append("用户像是问" + ("本方付出、别人收的钱" if way == "payer" else "本方收进、别人付的钱") + "，这次 money 填的相反")
         if not {"payer", "payee", "party", "trade_no"} & {
@@ -1029,7 +1032,7 @@ class Flows:
                 rest = rest.replace(word, " ")
             named = [name for name in facts.parties if any(name[at:] in rest for at in range(len(name) - 1))]
             # A tail shared by several names names none of them.
-            if len(named) == 1 and "party" not in facts.objected:
+            if len(named) == 1 and not self.each and "party" not in facts.objected:
                 facts.objected.add("party")
                 doubts.append(f"用户提到的“{named[0]}”是本案的对方，不是日期或别的词，这次没有填进 payer、payee 或 party")
         if not {"summary", "trade_no", "file", "original"} & given.keys() and given.get("by") not in ("摘要", RETURNED) and "party" not in facts.objected and not repaid:
@@ -1057,7 +1060,7 @@ class Flows:
             if name and _ours(person, {name}, facts.parties) and canvas_pairs.leads(facts.question, name):
                 return {**{key: value for key, value in given.items() if key != "party"}, ways[0]: name}
             raise Refused(f"“{person}”是本方的人，填在 party 又填 money，会把付出和收进混在一起。问“{person}”付出的就只填 payer，问“{person}”收进的就只填 payee，不填 money 和 party，再查一次。")
-        if not name or "trade_no" in given or given.get("by") == "本方账户":
+        if not name or self.each or "trade_no" in given or given.get("by") == "本方账户":
             return given
         if any(given.get(side, OWN) not in OWN_WORDS and _ours(given[side], facts.own, facts.parties) for side in ("payer", "payee", "party")):
             return given  # The model has said whom it means, and 本方 beside it is somebody else.
@@ -1511,7 +1514,7 @@ class Flows:
     def _asked(self, db, given):
         """The two the question names outright, or the one of several own people, put where the model left them out."""
         facts = self.facts
-        if {"trade_no", "original", "file"} & given.keys() or given.get("by") == RETURNED:
+        if self.each or {"trade_no", "original", "file"} & given.keys() or given.get("by") == RETURNED:
             return given
         people = {name: given[name] for name in ("payer", "payee", "party") if given.get(name, OWN) not in OWN_WORDS}
         held = frozenset(given) - {"payer", "payee", "party", "money", "by", "order", "limit"}

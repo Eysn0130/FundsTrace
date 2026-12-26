@@ -196,14 +196,16 @@ _ANY_IN = re.compile(r"收款|收到|收入|收进|收取|进账|入账|转入|�
 _AGAIN = re.compile(r"这些|这个|这[份张]|上面|以上|上述|刚才|前面|同样")
 
 
-def beside(question):
-    """Whether somebody is spoken of without a name."""
-    return bool(_HIM.search(question) or _AGAIN.search(question))
-
-
 def named(db, question):
-    """Everyone the question names, in its order."""
-    return list(dict.fromkeys(name for name, _, _ in _said(db, question)[1]))
+    """(everyone the question names, in its order, whether it is about what went between two of them). Whom it wants
+    left out is not counted. None among them is the case's own side, where nobody else is left to be shown."""
+    question, found, _ = _said(db, question)
+    left = [part.span() for part in re.finditer(f"[^{_STOP}]+", question) if _EXCEPT.search(part[0])]
+    out = [any(start <= at < end for start, end in left) for _, at, _ in found]
+    people = list(dict.fromkeys(name for (name, _, _), gone in zip(found, out) if not gone))
+    between = not any(out) and len(found) == len(people) == 2 and re.fullmatch(r"[和及与跟同、]|以及", question[found[0][2]:found[1][1]]) \
+        and re.match(rf"(?:之间|相互|互相|彼此)?(?:的)?(?:{_EITHER.pattern})", question[found[1][2]:])
+    return people or [None] * any(out), bool(between)
 
 
 def left_out(db, question):
