@@ -574,6 +574,9 @@ test('only what this answer made is told of, and no file of a person is ever rem
   const former = await fs.readFile(file('临时用电合同.docx'));
   await run(async () => { await fs.writeFile(file('临时用电合同.docx'), former); await fs.writeFile(file('报告（保存前-a0ab4e37cf4c）.docx'), former); });
   assert.match(await turnFiles.get('s9').missing(), /还没有做出来/); assert.match(await answer('好的。'), /这次没有生成或改动任何文件/);
+  // Another tool left the file elsewhere: that is a file, too.
+  await ask('把付款做成 Excel 表，保存为 付款.xlsx'); (await load('file-results')).savedOutside.set(session, Date.now());
+  assert.equal(await turnFiles.get('s9').missing(), null); assert.equal(await turnFiles.get('s9').words(), ''); assert.equal(await answer('好的。'), '');
   // A word added while the turn runs takes nothing back.
   await ask('做一份 Excel 表'); await sheet('表一.xlsx'); messages = [...messages, { ...messages[0], id: 'later', content: [{ type: 'text', text: '保存为 Excel 就好' }] }]; await answer(null);
   assert.equal(await answer('已保存 表一.xlsx。'), '');

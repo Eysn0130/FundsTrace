@@ -6,6 +6,7 @@ import {createRequire} from 'node:module';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {atTheEnd} from './file-guard.mjs';
+import {savedOutside} from './file-results.mjs';
 import {claims} from './office-claims.mjs';
 import {readOfficeFile} from './office-view.mjs';
 import {below, listOutputs} from './outputs.mjs';
@@ -265,12 +266,12 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
       // Asked for a file and none is there: what the model is told, once, before the person is answered.
       missing:async () => {
         const now = turn(id), agent = agentOf(id);
-        return !now.cannot && agent && ordersFile(words(agent).last) && !(await present(id)).length ? NOT_YET : null;
+        return !now.cannot && agent && ordersFile(words(agent).last) && !elsewhere(agent, now.since) && !(await present(id)).length ? NOT_YET : null;
       },
       // The model said nothing: what is on the disk is still an answer.
       words:async () => {
         const files = await present(id), agent = agentOf(id);
-        if (!files.length && !(agent && ordersFile(words(agent).last))) return '';
+        if (!files.length && !(agent && ordersFile(words(agent).last) && !elsewhere(agent, turn(id).since))) return '';
         turn(id).told = true;
         return files.length ? files.map(({name, size}) => `文件已存好：${name}（${size < 1024 ? size + ' 字节' : Math.round(size / 1024) + ' KB'}）。`).join('\n') : NONE;
       },
@@ -280,6 +281,8 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
     return next();
   });
   const NONE = '这次没有生成或改动任何文件。', NOT_YET = `用户要的文件还没有做出来。现在就调用 ${MAKE} 做，一次写全内容，本案流水用 case_flows 由程序取数。修改已有文件或转成 PDF 用 ${EDIT}。做不了就用一句话说明原因。`;
+  /** Whether another tool left a file outside the case folder in this turn, as file-results.mjs saw it. */
+  const elsewhere = (agent, since) => savedOutside.get(agent.session) >= since;
   /** The files of this turn, as they are on the disk now. */
   async function present(id) {
     const {since, made:mine, open} = turn(id), found = [];
@@ -307,7 +310,7 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
     const {missing, nameless} = claims(text, [...files, ...outside]);
     const said = missing.map(({name, elsewhere}) => elsewhere ? `本案文件夹里没有“${name}”，程序也没有存到别处的记录，请到所说的位置核对。` : `本案文件里没有“${name}”，这个文件没有存成。`);
     const orders = agent && ordersFile(words(agent).last);
-    if (!came.length && !told && !said.length && (orders || nameless && agent && asksForFile(words(agent).said))) said.push(NONE);
+    if (!came.length && !told && !said.length && !(agent && elsewhere(agent, now.since)) && (orders || nameless && agent && asksForFile(words(agent).said))) said.push(NONE);
     if (came.length && loose && text.split(/[。；\n]/).some(one => CHECKED.test(one) && OF_MONEY.test(one) && (!UNCHECKED.test(one) || BOOKS.test(one)) && (!ORIGINAL.test(one) || /流水/.test(one)))) said.push('文件里的金额没有和本案流水核对，核对一致的说法不是程序核对的结果。');
     for (const [id, owner] of doubtful) {
       if (owner !== sessionId) continue;
