@@ -254,6 +254,13 @@ def _feedback_clock(value):
     return None if table_import._date_only(value) else table_import._time(value)
 
 
+def _booked_number(cell):
+    """The transaction number a posting books for this cell: a placeholder, such as zeros or a word, is none."""
+    from . import import_posting_overlap
+    number = cell.strip()
+    return "" if import_posting_overlap.is_placeholder(number) else number
+
+
 def _feedback_posting(record, cells, *, allow_missing_card=False):
     try:
         book = source_ledger.validate(record["ledger_evidence"] or "")
@@ -278,7 +285,8 @@ def _feedback_posting(record, cells, *, allow_missing_card=False):
             or clock.isoformat(sep=" ") != snapshot["trade_time"]
             or amount is None or amount <= 0 or amount != Decimal(book["signed_amount"])
             or not currency or currency != book["source_currency"]
-            or cells[20].strip() != snapshot["trade_no"]):
+            # A posting booked before placeholders were left out still holds the text of its cell.
+            or snapshot["trade_no"] not in (cells[20].strip(), _booked_number(cells[20]))):
         return None
     return book
 
@@ -391,6 +399,8 @@ def _feedback_matching_books(material, selected, *, books=None):
             or [row[6].strip() for row in rows] != cards[::-1]
             or not first[15].strip() or first[15].strip() != second[15].strip()
             or any(books[0]["row"][key] != books[1]["row"][key] for key in ("trade_time", "amount", "currency"))
+            # A word both rows carry in place of a number, such as 跨行转账, names no transfer.
+            or not _booked_number(reference)
             or not _matching_reference(reference, second[20]) or sorted(positions) != references[20, reference]
             or any(card in account_numbers or owners.get(card) != {account}
                    for card, account in zip(cards, accounts, strict=True))):
@@ -421,8 +431,9 @@ def _feedback_observations(case_id, locator, document, selected, *, source_sessi
                    "same_recorded_clock": first_book["row"]["trade_time"] == second_book["row"]["trade_time"],
                    "same_currency": first_book["source_currency"] == second_book["source_currency"],
                    "same_amount": first_book["signed_amount"] == second_book["signed_amount"],
-                   "same_reference": competition is not None,
-                   "reference_occurrences": [len(references[20, row[20].strip()]) if _matching_reference(row[20], row[20]) else None
+                   "same_reference": competition is not None and bool(_booked_number(records[0][20])),
+                   "reference_occurrences": [len(references[20, row[20].strip()])
+                                             if _booked_number(row[20]) and _matching_reference(row[20], row[20]) else None
                                              for row in records],
                    "columns": {"own_card": 1, "clock": 3, "amount": 4, "direction": 6,
                                "peer": 7, "currency": 13, "reference": 21}}
@@ -1650,7 +1661,8 @@ def _bank32_compare(case_id, original, locator, document, evidence, selected, re
     # Report original occurrence counts, including placeholders, with no
     # authority to match this source's ledger logs.
     primary_counts = [len(journal.references.get((20, row[20]), ())) or None for row in (first, second)]
-    same_reference = _matching_reference(first[20], second[20]) and primary_counts[0] == 2
+    same_reference = (bool(_booked_number(first[20])) and _matching_reference(first[20], second[20])
+                      and primary_counts[0] == 2)
     result["posting_comparison"] = {
         "opposite_directions": result["rows"][0]["direction"] != result["rows"][1]["direction"],
         "reciprocal_card_text": first[0] != second[0] and (first[6], second[6]) == (second[0], first[0]),

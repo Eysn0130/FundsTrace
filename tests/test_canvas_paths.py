@@ -1,7 +1,7 @@
 """Paths and file names in a question are nothing to look up in the case; all else in it still is. Synthetic."""
 import pytest
 
-from app.services import canvas_ahead, canvas_answer, canvas_paths, case_database_review as review
+from app.services import canvas_ahead, canvas_answer, canvas_claims, canvas_paths, case_database_review as review
 from app.services.knowledge import lookup
 from tests.test_canvas_flows import ask  # noqa: F401  the synthetic books
 from tests.test_canvas_library import HEAD, PRICE, filed  # noqa: F401
@@ -27,7 +27,7 @@ def asking(ask, question):  # noqa: F811
 @pytest.mark.parametrize("path", PATHS)
 @pytest.mark.parametrize("before, after", [("读一下 ", " 里的收款人是谁？"), ("读一下", "，再查合成丁付了多少钱？"), ("合成丁付了多少钱？对照 ", "")])
 def test_a_path_is_taken_out_and_the_rest_is_kept(path, before, after):
-    question, files, pieces, _ = canvas_paths.split(before + path + after)
+    question, files, pieces, *_ = canvas_paths.split(before + path + after)
     assert "".join(question.split()) == "".join((before + after).split())
     assert "LINED-4D54CA" in pieces and files[-1:] == ([] if path.endswith('"') else ["LINED-4D54CA" if path.startswith("LINED") else "中国银行 LINED-4D54CA 收据" if "银行" in path else "收据"])
 
@@ -36,7 +36,7 @@ def test_a_path_is_taken_out_and_the_rest_is_kept(path, before, after):
     "合成甲/合成丁之间转入/转出多少？", "HT/2026/001 合同约定多少？", "QH-RX-739 退款到账了吗？", "2026/03/19 收了多少，占 1/2 还是 3/4？", "A/B 两方 3.5 元", "http://example.com/a/b-1",
     "6200000000000101.csv 里付了多少？", r"合成甲\合成丁之间付了多少", r"收入\支出各多少", "（合成甲）/合成丁/合成丙物流之间付了多少", "他说：付了 10:30 那一笔？"])
 def test_what_is_no_path_stays(question):
-    assert canvas_paths.split(question) == (question, [], set(), question)
+    assert canvas_paths.split(question) == (question, [], set(), question, question)
 
 
 @pytest.mark.parametrize("question, kept", [
@@ -138,9 +138,108 @@ def test_what_the_case_has_under_the_name_of_a_file_or_folder_is_found(ask, file
     assert "合成丙物流" in asked.tools["library_search"].run({"query": "合成丙物流"})[0] and asked.facts.documents
 
 
+@pytest.mark.parametrize("question, only", [
+    (r"把 C:\DATA-V2\收据.docx 转成 PDF", True), ("把收据.docx 转成 PDF", True), (r"把 D:\a\1.pdf 和 D:\a\2.pdf 合并成一个 PDF", True), (r"把付给合成丙物流的流水导出成 D:\a\b.xlsx", False)])
+def test_work_on_a_file_is_still_known_as_such(ask, question, only):  # noqa: F811
+    asked = asking(ask, question)
+    assert canvas_claims.file_work(asked.facts) is only
+
+
+def test_a_file_on_the_disk_is_not_compared_as_one_of_the_case_s_papers(ask, filed):  # noqa: F811
+    for documents in ([], [[HEAD, PRICE]]):
+        filed(*documents)
+        asked = asking(ask, r"C:\DATA-V2\收据.pdf 写合成丁付给合成甲多少钱？流水里一致吗？")
+        revision = review.analysis_snapshot.revision(asked.case)
+        canvas_ahead.settle(asked.case, asked.facts, lambda name, given: asked(**given), lambda: review.sides(asked.case, revision, asked.facts),
+                            lambda *one: review.stands(asked.case, revision, asked.facts, *one))
+        assert not asked.facts.against
+
+
+HIDDEN = ["隐藏工作表：保底数 12345。", *(f"第 {n} 项，数量 {n}0。" for n in range(1, 9)), "说明：仅供测试。"]
+
+
+@pytest.mark.parametrize("question, held", [
+    ("《资料2》里有哪些数字？", True), ("《资料2.docx》里有哪些数字？", True), ("《资料 2》里有哪些数字？", True), ("《资料2.xlsx》里有哪些数字？", False), ("资料2.xlsx 里有哪些数字？", False), ("资料2.docx 里有哪些数字？", True), ("《资料9》里有哪些数字？", False), ("合成丁付了多少钱？", False),
+    (r"D:\a\资料2.docx 里有哪些数字？", False), ("桌面上的资料2.docx 里有哪些数字？", False), ("把资料2.docx 转成 PDF", False), ("本案文件夹里的 资料2.docx 有哪些数字？", False)])
+def test_a_document_of_the_library_is_known_by_its_name_before_the_model(ask, filed, question, held):  # noqa: F811
+    filed([HEAD, PRICE], HIDDEN)
+    asked = ask()
+    asked.facts.ask(question)
+    assert canvas_claims.in_library(asked.case, asked.facts, question) is held
+
+
+def test_a_document_named_in_full_is_quoted_with_its_numbers_and_what_is_left_out_is_said(ask, filed):  # noqa: F811
+    filed([HEAD, PRICE], HIDDEN)
+    said = asking(ask, "《资料2》里有哪些数字？").answer("当前工作目录中似乎没有文件，这个文件是否应该被创建？")
+    assert "保底数 12345" in said and "这份资料共 10 段，这里只列出 6 段" in said and "50,000.00" not in said
+    assert "是否应该被创建" not in said
+
+
+@pytest.mark.parametrize("name, question, held", [
+    ("附件1.docx", "附件1.docx 里有哪些数字？", True), ("附件1.docx", "《附件1》里有哪些数字？", True), ("上传说明.docx", "《上传说明》里有哪些数字？", True), ("开户目录.pdf", "《开户目录》里有哪些数字？", True),
+    ("1.借款合同.docx", "1.借款合同.docx 里有哪些数字？", True), ("1.借款合同.docx", "《1.借款合同》里有哪些数字？", True), ("2026.03.01催款函.docx", "《2026.03.01催款函》里有哪些数字？", True),
+    ("借款合同.docx", "《借款合同》里约定借款转为投资款吗？", True), ("借款合同.docx", "把《借款合同》转成 PDF", False),
+    ("借款合同.docx", "把 借款合同.docx 里的甲方改成合成甲", False), ("借款合同.docx", "修改 借款合同.docx，加上违约条款", False), ("收据.pdf", "打开 收据.pdf", False), ("收据.pdf", "工作区里的 收据.pdf 写了什么？", False)])
+def test_words_in_a_name_are_no_work_on_the_computer_and_a_dot_in_it_is_no_ending(ask, filed, name, question, held):  # noqa: F811
+    filed([HEAD, PRICE], names=[name])
+    asked = asking(ask, question)
+    assert canvas_claims.in_library(asked.case, asked.facts, question) is held
+    assert "50,000.00" in asked.answer("")
+
+
+def test_numbers_in_chinese_count_and_a_long_document_says_how_much_is_shown(ask, filed):  # noqa: F811
+    lines = ["租赁合同", "租期二十四个月。", "租金每月叁仟元整。", "押金为两个月租金。", "违约金为百分之五。", "第 1 条 地址甲路 8 号。", "双方友好协商。", "争议由法院处理。", "另行约定。"]
+    filed(lines, names=["租赁合同.docx"])
+    said = asking(ask, "《租赁合同》里有哪些数字？").answer("")
+    assert all(one in said for one in lines[1:6]) and "这份资料共 9 段，这里只列出 5 段" in said
+    said = asking(ask, "《租赁合同》讲了什么？").answer("")
+    assert "租期二十四个月" in said and "这份资料共 9 段，这里只列出 6 段" in said
+
+
+def test_documents_of_one_name_are_called_so_and_the_named_one_comes_first(ask, filed):  # noqa: F811
+    filed(*[[f"收到第 {n} 笔。"] for n in range(5)], names=["收据.pdf"] * 5)
+    said = asking(ask, "《收据》里有哪些数字？").answer("")
+    assert "另有 2 份同名资料" in said and "编号" not in said
+    filed(*[["函件，合同编号：QH-HT-21。"]] * 5, [HEAD, PRICE], names=[f"函{n}.docx" for n in range(5)] + ["补充协议.docx"])
+    assert "50,000.00" in asking(ask, "《补充协议》里 QH-HT-21 的价款是多少？").answer("")
+
+
+@pytest.mark.parametrize("name, query", [("W1页眉文本框.docx", "W1 页眉文本框"), ("W1页眉文本框.docx", "《w1页眉文本框》 数字"), ("资料.docx", "没有这样的词")])
+def test_a_space_in_the_name_does_not_make_a_document_missing(ask, filed, name, query):  # noqa: F811
+    filed(["页眉 YM-7788", "正文：合成说明。", "文本框 9,876.00"], names=[name])
+    asked = asking(ask, f"《{name[:-5]}》里有哪些数字？")
+    asked.tools["library_search"].run({"query": query})
+    said = asked.answer("")
+    assert said.count("页眉 YM-7788") == 1 and "9,876.00" in said
+    assert ("没有查到" in said) is (name == "资料.docx")
+
+
+@pytest.mark.parametrize("documents, question, query, wanted", [
+    ({"房屋租约.docx": ["违约方应支付相当于两个月租金的违约金。"], "合同.docx": ["钢材采购，数量 5 吨。"]}, "租赁合同的违约责任怎么约定？", "租赁合同违约责任", "两个月租金"),
+    ({"补充协议.docx": ["年利息按百分之六计付。"], "借款合同.docx": ["借款金额 50,000.00 元。"]}, "借款合同利率后来改成多少了？", "借款合同利率变更", "百分之六"),
+    ({"补充协议.docx": ["年利息按百分之六计付。"], "借款合同.docx": ["借款金额 50,000.00 元。"]}, "《借款合同》的利率后来改成多少了？", "借款合同利率变更", "百分之六")])
+def test_a_name_in_the_models_words_alone_hides_no_other_document(ask, filed, monkeypatch, documents, question, query, wanted):  # noqa: F811
+    filed(*documents.values(), names=[*documents])
+    # The index finds pairs of characters, no whole words.
+    monkeypatch.setattr(lookup, "search", lambda case, query, limit, binding: [
+        {"document": str(n), "text": text} for n, (text,) in enumerate(documents.values(), 1)])
+    asked = ask()
+    asked.facts.ask(question)
+    asked.tools["library_search"].run({"query": query})
+    assert wanted in asked.answer("")
+
+
+def test_a_name_without_marks_is_found_with_a_space_too(ask, filed):  # noqa: F811
+    filed(["页眉 YM-7788", "文本框 9,876.00"], names=["W1页眉文本框.docx"])
+    asked = asking(ask, "W1页眉文本框写了什么？")
+    asked.tools["library_search"].run({"query": "W1 页眉文本框"})
+    said = asked.answer("")
+    assert said.count("页眉 YM-7788") == 1 and "没有查到" not in said
+
+
 def test_long_text_takes_no_time():
     from time import perf_counter
     began = perf_counter()
     for text in ("a\\" * 1000, "/a" * 1000, "合成丁 " * 660, "C:\\" + "案件 资料" * 390, "a/" * 1000, "a.b-" * 500, "收据" * 1000, "\\" * 2000, "/" * 2000, "看的" * 990 + ".pdf", "\"C:\\a" * 400):
         canvas_paths.split(text)
-    assert perf_counter() - began < 2
+    assert perf_counter() - began < 10  # A runner under load took 2.2 seconds. What grows with the square or worse takes minutes.

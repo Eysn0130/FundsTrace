@@ -1,4 +1,4 @@
-"""Which identifiers name one ledger (``ledger-identity-v4``).
+"""Which identifiers name one ledger (``ledger-identity-v5``).
 
 A node of the canvas is one ledger: one running balance. An account number
 and a card number are identifiers of it. A ledger may carry several (a
@@ -43,10 +43,11 @@ from . import balance_chain, counterparty
 
 # v2: the identities are read by effective_flows and the repeated legs counted once in
 # same_side_folds; a case read under v1 (stored only) is read again.
-# v4: every coinciding pair is compared. Under v3 a look at the original rows ended the reading of the case early.
+# v4: the other party every copy writes itself is kept (counterparty_copies).
+# v5: every coinciding pair is compared. Under v3 a look at the original rows ended the reading of the case early.
 #     A row a table prints under two numbers counts once by its counterparty as well (``same_party``), and the two
 #     numbers are one account only where neither pays the other nor has a row of its own (``_joined``).
-POLICY = "ledger-identity-v4"
+POLICY = "ledger-identity-v5"
 
 
 class Bar(NamedTuple):

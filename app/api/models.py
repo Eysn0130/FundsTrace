@@ -1905,7 +1905,7 @@ class ModelTrialResult(ContractModel):
 
 
 class RowDirectionChoice(ContractModel):
-    """How a row whose direction its original leaves open stands; ``answered``: by an answer about this very row."""
+    """How a row stands whose direction its original leaves open, or gives by a rule the user may overrule; ``answered``: by an answer about this very row."""
     direction: Literal["in", "out"] | None
     answered: bool
 

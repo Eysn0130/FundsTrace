@@ -126,11 +126,14 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
   }
   // A view has the case binding (its conversations and files) and, once asked for, a tools binding (浏览器, 终端) on a
   // workspace of no case, which stays when the case changes.
+  // A terminal of the tools page starts in the folder of the case that is open, however it is started; with none, in
+  // the tools' own. Told at every change, so that no terminal starts in the case that was open before.
+  const place = view => view.tools?.host?.openIn?.(view.binding?.host?.work ?? null).catch(() => false);
   function closeBinding(view, slot = 'binding') {
     const old = view?.[slot];
     if (!old) return;
     view[slot] = null;
-    if (slot === 'tools') view.toolsSlot = null;
+    if (slot === 'tools') view.toolsSlot = null; else void place(view);
     retire(old);
   }
   // Each binding releases its Host reference exactly once, whichever way it ends.
@@ -162,6 +165,12 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
   // 成果: the bound case's working folder only; nothing outside it is named or served.
   async function outputsRoute(req,res,view,target) {
     const binding = view.binding, host = binding?.host;
+    // Which case the next terminal belongs to; `null` where that is not certain, and then none is opened.
+    if (target === prefix+'outputs/terminal-folder' && req.method === 'POST') {
+      const set = await place(view) === true && view.binding === binding;
+      res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'}).end(JSON.stringify({folder:set ? host ? binding.entry.key : '' : null}));
+      return;
+    }
     if (!host?.work) { res.writeHead(410).end(); return; }
     // The board names its file as the Host does (absolute inside this case's folder) or relative to it.
     const caseRelative = id => listedId(host.work, id);
@@ -386,6 +395,7 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
         if (view.opening!==binding || binding.retired || owners.get(id)!==view) throw Error('Superseded');
         const old=view.binding;
         view.binding=binding; view.opening=null;
+        void place(view);
         if (old) retire(old);
         return binding.path;
       } catch(error) {
@@ -440,6 +450,7 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
           binding.host=await binding.entry.opening;
           if (binding.entry.stopping) throw Error('Tools ended');
           if (view.tools!==binding || binding.retired || owners.get(id)!==view) throw Error('Superseded');
+          void place(view);
           return binding.path;
         } catch(error) { if(view.tools===binding) closeBinding(view,'tools'); else retire(binding); throw error; }
       })();

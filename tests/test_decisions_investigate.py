@@ -296,14 +296,15 @@ def test_looks_that_run_out_still_answer_and_a_short_summary_lists_every_place(t
     assert "cited_total" not in summary and summary["cited"]
 
 
-def test_a_summary_too_large_without_places_fails_the_tool():
+def test_a_summary_too_large_without_places_counts_the_figures_it_drops():
+    # It used to fail the tool, and with it the review (tests/test_review_failed_call.py has the import case).
     big = evidence.Finding("x", {f"n{i}": i for i in range(200)}, (), False)
     tool = evidence.Tool(300, lambda binding, target: big, "大", {"type": "object", "additionalProperties": False,
                                                                  "required": [], "properties": {}})
     [offered] = as_review_tools({"big": tool}, {"big": tool.target_schema}, {})
-    with pytest.raises(ReviewToolFailure) as failed:
-        offered.run({})
-    assert failed.value.args == ("summary_too_large",)
+    text, summary = offered.run({})
+    assert text == "x" and summary["numbers_total"] == 200 and 0 < len(summary["numbers"]) < 200
+    assert len(json.dumps(summary, ensure_ascii=True).encode()) <= investigate.SUMMARY_BYTES
 
 
 def test_without_the_programs_word_the_answer_stays_with_a_first_answer_or_abstains(tools):

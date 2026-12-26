@@ -167,7 +167,9 @@ export async function mountFileGuard(ctx, {isAgentLoopRequest, root, store, own 
   });
   // A call that was cut off has no second hook.
   ctx.on('tools/result', exec => { running.delete(exec); });
-  atTheEnd(ctx, isAgentLoopRequest, async (id, answer) => {
+  atTheEnd(ctx, isAgentLoopRequest, async (id, text) => {
+    // Lines the program has already added are not the model's words.
+    const answer = text.split('\n\n**程序核对**')[0];
     const agent = ctx.agents.list().find(one => one.session.id === id);
     await look(agent).catch(() => {});
     if (key(agent) === '') return '';

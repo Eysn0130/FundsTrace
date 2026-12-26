@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 import re
 
+from . import canvas_paths
 from .canvas_flows import plain
 from .knowledge import library, lookup, materials
 
@@ -19,6 +20,7 @@ SCHEMA = {"type": "object", "additionalProperties": False, "required": ["query"]
 NUMBER = re.compile(r"(?<![A-Za-z0-9])(?=[A-Za-z0-9_/-]*\d)[A-Za-z]{1,8}[A-Za-z0-9]*(?:[-_/][A-Za-z0-9]+)+(?![A-Za-z0-9])")
 ABOUT = re.compile(r"合同(?!款)|协议|笔录|知识库|资料里|约定")
 _PRICE = re.compile(r"(?:合同|协议)?(?:总?价款|总价|总金额|总额)|合同金额|协议金额")
+_NUMERAL = re.compile(r"[\d０-９〇零二两三四五六七八九十百千万亿壹贰叁肆伍陆柒捌玖拾佰仟%％]|一[个年月日天期次份笔元成半倍]")
 _FIGURE = re.compile(r"\d|[壹贰叁肆伍陆柒捌玖拾佰仟]")
 # A price that is still open, partial or of another agreement settles nothing.
 _OPEN = re.compile(r"暂定|暂估|预计|不超过|不低于|以上|以下|约为|变更|调整|原定|原价|修订|补充|另行|若|如果|违约|赔偿|已付|未付|支付至|尾款|首付|预付|定金|%|％|不含|除外")
@@ -26,6 +28,9 @@ _OPEN = re.compile(r"暂定|暂估|预计|不超过|不低于|以上|以下|约�
 _CHANGED = re.compile(r"第[一二三四五六七八九十\d]+[期次笔批]|分期|每[年季月周日天吨台件个次套米]|单价|改为|更改|变更|调整|作废|取消|无效|失效|草稿|解除|终止"
                       r"|折|优惠|减免|减价|下调|上调|扣减|抵扣|抵销|另付|另计|增加|追加|修订|补充协议|协商|结算")
 CLAUSES, WIDTH, DOCUMENTS = 6, 220, 3
+EXCHANGE = 660  # An answer on record may run to several sentences.
+_ASKED, _TOLD = (re.compile(rf"(?:\S{{0,8}}?{word}|{letter})\s*[：:]") for word, letter in ("问Q", "答A"))
+EMPTY = "**本案知识库里还没有资料**，合同、笔录等文字内容无从查起。"
 
 
 @dataclass(frozen=True)
@@ -53,7 +58,30 @@ def contracts(question):
 
 
 def _clauses(text):
-    return [one.strip() for one in re.split(r"(?<=[。；;])|\n+", text) if one.strip()]
+    """The sentences of a text. A question put on record and the answer to it are one: neither says anything alone."""
+    split = [one.strip() for one in re.split(r"(?<=[。；;])|\n+|(?<![\w一-鿿])(?=[问答QA]\s*[：:])", text) if one.strip()]
+    found, at = [], 0
+    while at < len(split):
+        end = at + 1
+        if _ASKED.match(split[at]):
+            told = next((n for n in range(end, min(end + 5, len(split))) if _TOLD.match(split[n])), None)
+            if told and not any(_ASKED.match(one) for one in split[end:told]):
+                end = told + 1
+                while end < len(split) and not _ASKED.match(split[end]) and sum(map(len, split[at:end + 1])) <= EXCHANGE:
+                    end += 1
+        found.append("\n".join(split[at:end]))
+        at = end
+    return found
+
+
+def _passages(doc):
+    """All of a document's sentences, read across the pieces it was cut into, which may overlap."""
+    text = ""
+    for chunk in doc["chunks"]:
+        more = chunk["content"]
+        shared = next((n for n in range(min(len(text), len(more), 2000), 9, -1) if text.endswith(more[:n])), 0)
+        text += more[shared:] if shared else "\n" + more
+    return list(dict.fromkeys(_clauses(text)))
 
 
 def _agreed(number, documents, gone=()):
@@ -121,6 +149,12 @@ def named(text, name, known):
     return False
 
 
+def shown(clause):
+    """The lines a passage is quoted in."""
+    clause, width = plain(clause), EXCHANGE if _ASKED.match(clause) and "\n" in clause else WIDTH
+    return (clause if len(clause) <= width else clause[:width] + "……").split("\n")
+
+
 def _registered(grant):
     """The documents of the edition. One whose original is missing or damaged keeps its name only."""
     documents = library.snapshot(grant.root, grant.head)["documents"]
@@ -143,20 +177,19 @@ def _absent(what, gone):
 
 
 def _quoted(doc, clauses):
-    clauses = [plain(one) for one in clauses]
-    cut = [one if len(one) <= WIDTH else one[:WIDTH] + "……" for one in clauses[:CLAUSES]]
     name = re.sub(r"[\r\n*`\[\]<>|]", " ", doc["name"])
     return "\n".join([f"**资料《{name}》**" + ("（图像识别稿，数字以原图为准）" if doc.get("scans") else ""), "",
-                      *("> " + one.replace("\n", " ") + "\n>" for one in cut)]).removesuffix("\n>")
+                      *("> " + "\n>\n> ".join(shown(one)) + "\n>" for one in clauses[:CLAUSES])]).removesuffix("\n>")
 
 
 def look(case, query, facts):
     """The quoted passages, as one block of the answer."""
+    from .canvas_claims import asks_books
     facts.used = True
     grant = lookup.bind(case)
     facts.absent = {*contracts(facts.question)}
     if grant is None or not grant.head:
-        return "**本案知识库里还没有资料**，合同、笔录等文字内容无从查起。"
+        return EMPTY
     documents = _registered(grant)
     gone = _gone(documents)
     # The person's own words decide which contract is meant, over a number the model may have mistyped.
@@ -167,12 +200,13 @@ def look(case, query, facts):
         for doc in documents:
             if doc in gone:
                 continue
-            clauses = list(dict.fromkeys(one for chunk in doc["chunks"] for one in _clauses(chunk["content"])))
+            clauses = _passages(doc)
             if set(asked) & set(numbers("\n".join([doc["name"], *clauses]))):
                 found.append((doc, clauses))
         blocks = [_quoted(doc, [one for one in clauses if set(asked) & set(numbers(one)) or _PRICE.search(one)
                                 or any(word in one for word in words)])
                   for doc, clauses in found[:DOCUMENTS]]
+        facts.read |= {doc["id"] for doc, _ in found}
         if len(asked) == 1:
             facts.agreed = _agreed(asked[0], found, gone)
         missing = [one for one in asked if not any(one in numbers("\n".join([doc["name"], *clauses])) for doc, clauses in found)]
@@ -183,13 +217,27 @@ def look(case, query, facts):
             blocks.append(f"另有 {len(found) - DOCUMENTS} 份资料也写有这个编号，未列。")
     else:
         by_id = {doc["id"]: doc for doc in documents}
-        hits = {}
+        hits, loose = {}, {}
         for hit in lookup.search(case, query, 4, binding=grant):
             if hit.get("unavailable"):
                 continue
-            hits.setdefault(hit["document"], []).extend(
-                [one for one in _clauses(hit["text"]) if any(word in one for word in words)] or _clauses(hit["text"])[:2])
-        blocks = [_quoted(by_id[key], list(dict.fromkeys(clauses))) for key, clauses in hits.items()]
+            here = _clauses(hit["text"])
+            told = [one for one in here if any(word in one for word in words)]
+            # The answer may stand in the next piece of the document.
+            both = lambda part: lambda one: len({*part.split("\n")} & {*one.split("\n")})  # noqa: E731
+            whole = [one for one in _passages(by_id[hit["document"]]) if "\n" in one]
+            told = [max(whole, key=both(part)) if any(map(both(part), whole)) else part for part in told]
+            (hits if told else loose).setdefault(hit["document"], []).extend(told or here[:2])
+        # Half of 押金多少，合计多少 may be all the model looked for. The other figures are found by the question's own words.
+        for doc in documents if hits and not asks_books(facts.question) else ():
+            if more := [one for one in _passages(doc) if re.search(r"\d", one) and _shared(facts.question, one, 3)]:
+                hits.setdefault(doc["id"], []).extend(more)
+        # The model may write a space into the name the person gave. That document is quoted as `ahead` does.
+        by_name = [doc for doc in documents if doc not in gone and doc["id"] not in hits and stem(doc["name"]) in stem(query)
+                   and (stem(doc["name"]) in called(facts) or doc["id"] in facts.read)]
+        hits = hits or {key: clauses for key, clauses in loose.items() if key not in {doc["id"] for doc in by_name}}  # What has none of the words is no answer beside one that has.
+        blocks = [_told((doc, _passages(doc)), facts, [], True) for doc in by_name[:DOCUMENTS]]
+        blocks += [_quoted(by_id[key], list(dict.fromkeys(clauses))) for key, clauses in hits.items()]
         blocks = blocks or [f"**{'读得到的资料' if gone else '本案知识库'}里没有查到“{' '.join(words) or query}”**。"]
         facts.absent = set() if gone else facts.absent
     blocks += [_unread(gone)] * bool(gone)
@@ -198,10 +246,10 @@ def look(case, query, facts):
     return "\n\n".join(blocks)
 
 
-def _shared(question, text):
-    """Whether a text has two characters running of the question's own words."""
+def _shared(question, text, run=2):
+    """Whether a text has two characters running of the question's own words, or as many as `run`."""
     words = re.sub(r"人民币|多少|什么|怎么|哪里|[^\w]", " ", question)
-    return any(" " not in words[at:at + 2] and words[at:at + 2] in text for at in range(len(words) - 1))
+    return any(" " not in words[at:at + run] and words[at:at + run] in text for at in range(len(words) - run + 1))
 
 
 def _segment(text, short):
@@ -217,7 +265,7 @@ _KINDS = ("合同", "协议", "笔录", "借条", "欠条", "收条", "收据") 
 def _title(question, doc, clauses):
     """The part of the document's title, up to its end, that the question says: 笔录 of 询问笔录, 催告函."""
     best = ""
-    for title in (re.sub(r"\.\w{1,5}$", "", doc["name"]), clauses[0] if clauses and len(clauses[0]) <= 30 else ""):
+    for title in (canvas_paths.bare(doc["name"]), clauses[0] if clauses and len(clauses[0]) <= 30 else ""):
         title = re.sub(r"[^一-鿿]+$", "", title)
         best = max(best, next((title[-n:] for n in range(len(title), 1, -1) if title[-n:] in question and (n > 2 or title[-2:] in _KINDS)), ""), key=len)
     return best
@@ -255,10 +303,19 @@ def _someone_else(question, text, others, own):
     return bool(best) and not any(named(text, name, known) for name, size in tails.items() if size == best)
 
 
-def filed(known, files):
-    """The documents that are called like these files."""
-    called = {one.casefold() for one in files}
-    return [one for one in known.all if re.sub(r"\.\w{1,8}$", "", one[0]["name"]).casefold() in called] if known and called else []
+def stem(name):
+    """What two spellings of a name have in common. W1 页眉文本框 is W1页眉文本框."""
+    return canvas_paths.bare(re.sub(r"\s", "", name)).casefold()
+
+
+def called(facts):
+    """What the documents or files are called that the question names, as 收据.pdf or 《借款合同》."""
+    return {stem(one) for one in [*facts.files, *re.findall("《([^《》\n]{1,80})》", facts.question)] if one.strip()}
+
+
+def filed(known, names):
+    """The documents that are called so."""
+    return [one for one in known.all if stem(one[0]["name"]) in names] if known and names else []
 
 
 def also(known, files):
@@ -281,7 +338,16 @@ def documents(case):
         known = _registered(grant) if grant and grant.head else []
     except (lookup.Unavailable, ValueError, OSError):
         return None
-    return Known(grant, [(doc, list(dict.fromkeys(one for chunk in doc["chunks"] for one in _clauses(chunk["content"])))) for doc in known])
+    return Known(grant, [(doc, _passages(doc)) for doc in known])
+
+
+def empty(case):
+    """Whether the case has no document at all, without reading any."""
+    try:
+        grant = lookup.bind(case)
+        return not (grant and grant.head and library.snapshot(grant.root, grant.head)["documents"])
+    except (lookup.Unavailable, ValueError, OSError):
+        return False
 
 
 @dataclass(frozen=True)
@@ -291,6 +357,24 @@ class Known:
 
     def __bool__(self):
         return bool(self.all)
+
+
+def _told(one, facts, whole, by_name):
+    """A document, quoted as the question asks for it. Asked for `by_name`, what is left out is said."""
+    doc, clauses = one
+    told = clauses if len(clauses) <= CLAUSES else telling([one], facts.question, whole) or clauses[:2]
+    if by_name and len(clauses) > CLAUSES:
+        if re.search("数字|数值|数额|号码|数据", facts.question):
+            told = [clause for clause in clauses if _NUMERAL.search(clause)] or told
+        elif re.search("什么|哪些内容|内容是|大意|主要", facts.question) and len(told) < CLAUSES:
+            more = [clause for clause in clauses if clause not in told][:CLAUSES - len(told)]
+            told = [clause for clause in clauses if clause in told or clause in more]
+    told, notes = told[:CLAUSES], []
+    if by_name and len(told) < len(clauses):
+        notes.append(f"这份资料共 {len(clauses)} 段，这里只列出 {len(told)} 段，其余请看原文。")
+    if by_name and any(shown(clause)[-1].endswith("……") for clause in told):
+        notes.append("较长的段落只列出开头。")
+    return _quoted(doc, told) + ("\n\n" + "".join(notes) if notes else "")
 
 
 def ahead(case, known, facts, whole, short, loose, others):
@@ -306,21 +390,20 @@ def ahead(case, known, facts, whole, short, loose, others):
             say("**本案知识库现在读不了**，合同、笔录等文字内容没有查到。")
         return [], whole
     texts = ["\n".join([doc["name"], *clauses]) for doc, clauses in known.all]
-    called = filed(known, facts.files)
+    named_so = filed(known, called(facts))
     gone = _gone(doc for doc, _ in known.all)
     if asked:
         stands = {one: list(dict.fromkeys(full for text in texts for full in ([one] * (one in numbers(text)) if one in whole else _segment(text, one))))
                   for one in asked}
         full = list(dict.fromkeys(number for one in asked for number in stands[one]))
-        found = [one for one, text in zip(known.all, texts) if any(
+        found = named_so + [one for one, text in zip(known.all, texts) if one not in named_so and any(
             number in numbers(text) or number in short and _segment(text, number) == [number] for number in full)]
-        found += [one for one in called if one not in found]
         missing = [one for one in asked if not stands[one] and one not in loose]
         if not found and not missing:
             return [], whole
         whole = list(dict.fromkeys([*whole, *(number for number in full if number not in short)]))
-    elif called:
-        found, missing = called, []
+    elif named_so:
+        found, missing = named_so, []
     else:
         rest = facts.question
         for name in sorted({*others, *facts.own}, key=len, reverse=True):
@@ -332,14 +415,20 @@ def ahead(case, known, facts, whole, short, loose, others):
             return [], whole  # 采购合同 is not the only contract there is.
     if lookup.bind(case) != known.grant:
         raise lookup.Unavailable("Knowledge binding changed during lookup")
+    facts.read |= {doc["id"] for doc, _ in found}
     if len(whole) == 1 and any(re.search("合同|协议", "\n".join([doc["name"], *clauses])) for doc, clauses in found):
         facts.agreed = _agreed(whole[0], [one for one in found if one[0] not in gone], gone)
     facts.absent = {one for one in missing if one in whole} if not found and not gone else set()
-    said = [_quoted(doc, clauses if len(clauses) <= CLAUSES else telling([(doc, clauses)], facts.question, whole) or clauses[:2]) for doc, clauses in found[:DOCUMENTS] if doc not in gone]
+    said = []
+    for one in found[:DOCUMENTS]:
+        doc, clauses = one
+        if doc in gone:
+            continue
+        said.append(_told(one, facts, whole, one in named_so))
     if missing:
         said.append(_absent("、".join(missing), gone) if known else f"**本案知识库里还没有资料**，{'、'.join(missing)} 的内容无从查起。")
     if len(found) > DOCUMENTS:
-        said.append(f"另有 {len(found) - DOCUMENTS} 份资料也写有这个编号，未列。")
+        said.append(f"另有 {len(found) - DOCUMENTS} 份" + ("资料也写有这个编号" if asked else "同名资料") + "，未列。")
     said += [_unread(gone)] * bool(gone)
     say("\n\n".join(said))
     return found[:DOCUMENTS], whole

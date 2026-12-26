@@ -1,5 +1,5 @@
 """An isolated version is an entire WeKnora data folder. Publish with one atomic pointer."""
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import hashlib
 import os
 from pathlib import Path
@@ -142,7 +142,6 @@ def pending(store):
     # durable wiki:finalize job that can change pages long after the document
     # completes. One read-only, fail-closed dependency on this pinned schema.
     path = store.root / "data/weknora.db"
-    from contextlib import closing
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
         return dict(db.execute("SELECT task_type,count(*) FROM task_pending_ops "
                                "WHERE scope_id=? AND task_type LIKE 'wiki:%' GROUP BY task_type",
@@ -156,7 +155,7 @@ def wait_document(store, did, provider, progress, timeout=2700):
     looked = time.monotonic()
     while time.monotonic() < deadline:
         if getattr(provider, "model_failed", False):
-            raise RuntimeError("Local model failed repeatedly")
+            raise RuntimeError(MODEL_FAILED)
         row = store.api("/knowledge/" + did)
         phase = row["parse_status"]
         calls = provider.summarize()
@@ -195,8 +194,11 @@ def staging_bytes(root, old, incoming=0):
     return prior_size + incoming * 4 + 512 * 1024**2
 
 
-def require_capacity(root, old, incoming=0):
+def require_capacity(root, old, incoming=0, copies=1):
+    """`copies`: 2 when a batch also keeps the database as it was before the file in hand (_checkpoint)."""
     needed = staging_bytes(root, old, incoming)
+    if copies > 1:
+        needed += incoming * 4 + ((root / old / "data/weknora.db").stat().st_size if old else 0)
     if shutil.disk_usage(root).free < needed:
         raise ValueError("Insufficient space for staging")
     return needed
@@ -282,8 +284,113 @@ def set_wiki_mode(store, automatic):
         raise ValueError("Wiki configuration was not preserved")
 
 
+# The library as it was before the file being added, kept only while a batch of several is staged.
+CHECKPOINT = "checkpoint.db"
+MODEL_FAILED = "Local model failed repeatedly"
+
+
+def _checkpoint(folder):
+    """Copy the engine's database between two files, while no document is being processed.
+
+    Returns the engine's own files at that moment. A file that cannot be added is taken out by going back to this copy:
+    deleting it through the engine would leave its traces in the Wiki pages it had already touched."""
+    source, target = folder / "data/weknora.db", folder / CHECKPOINT
+    target.unlink(missing_ok=True)
+    if shutil.disk_usage(folder).free < source.stat().st_size + 512 * 1024**2:
+        raise ValueError("Insufficient space for staging")
+    with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as live, closing(sqlite3.connect(target)) as copy:
+        live.backup(copy)
+    return {path for path in (folder / "data").rglob("*") if path.is_file()}
+
+
+def _roll_back(store, folder, files, keys, provider):
+    try:
+        store.close()
+    except RuntimeError:
+        store.proc = None  # it had to be killed; its database is replaced below in any case
+    provider.abandon()
+    for attempt in range(20):
+        try:
+            for path in list((folder / "data").rglob("*")):
+                if path.is_file() and path not in files:
+                    path.unlink()
+            for tail in ("-wal", "-shm"):
+                (folder / ("data/weknora.db" + tail)).unlink(missing_ok=True)
+            os.replace(folder / CHECKPOINT, folder / "data/weknora.db")
+            break
+        except PermissionError:
+            # On Windows a virus scanner can hold a file for a moment.
+            if attempt == 19:
+                raise
+            time.sleep(.5)
+    store.start(keys)
+
+
+def _answered(calls):
+    lacking = unanswered([c for c in calls if c["role"] in ("wiki", "embedding")])
+    if lacking:
+        raise RuntimeError("Incomplete model request in this batch" if lacking == "length" else
+                           "Unanswered model request in this batch")
+
+
+def _grounded(view):
+    grounded = {r.partition("|")[0] for p in view["pages"] for r in p.get("source_refs") or []}
+    if any(part["id"] not in grounded for d in view["documents"] if not d.get("index_only")
+           for part in d.get("parts") or [d]):
+        raise RuntimeError("No generated Wiki page with this document as a source")
+
+
+def _settled(store, previous, docs, calls, index_only):
+    """What the finished edition is checked for, asked after each file of a batch, while its cause is still one file."""
+    _answered(calls)
+    if not index_only:
+        view = {"pages": store.pages(), "documents": docs}
+        preserve_notes(previous, view)
+        check_citations(view)
+        _grounded(view)
+
+
+def _admit(store, entry, recompile, provider, progress, index_only):
+    """Give one file to the engine part by part and describe it as a document of this edition."""
+    name, data, digest, plan, blocks, scans, reading = entry
+    pieces, collected = [], []
+    for index, (engine_name, engine_data, positions) in enumerate(plan, 1):
+        if recompile:
+            prior = recompile["parts"][index-1]
+            did = prior["id"]
+            if original_copy(store, prior) != engine_data or prior["positions"] != positions:
+                raise ValueError("Changed source projection")
+            result = store.api(f"/knowledge/{did}/reparse", {})
+            if result["id"] != did:
+                raise ValueError("Changed deferred source")
+        else:
+            result = store.upload(engine_name, engine_data, f"{digest[:16]}-{index}")
+            did = result["id"]
+        progress("uploaded", bytes=len(engine_data), sha256=digest, part=index, parts=len(plan))
+        wait_document(store, did, provider, progress)
+        chunks = store.api(f"/chunks/{did}?page=1&page_size=100")
+        if not chunks or len(chunks) >= 100:
+            raise RuntimeError("Unexpected chunk count for one physical section")
+        if any(c["knowledge_id"] != did or c["knowledge_base_id"] != store.kb for c in chunks):
+            raise RuntimeError("Cross-library chunk")
+        pieces.append({"id": did, "engine_name": engine_name, "positions": positions,
+                       "engine_sha256": hashlib.sha256(engine_data).hexdigest()})
+        collected.extend({k:c[k] for k in ("id", "knowledge_id", "chunk_index", "content")} for c in chunks)
+    return {"id": pieces[0]["id"], "name": name, "sha256": digest, "bytes": len(data),
+            "engine_name": pieces[0]["engine_name"], "engine_sha256": pieces[0]["engine_sha256"],
+            "locations": blocks, "parts": pieces, "chunks": collected, "scans": scans, "index_only":index_only,
+            **reading}
+
+
 def add(root, inputs, provider, progress, base=None, publish=True, *, engine, embedding, transcripts=None,
-        index_only=False, compile_id=None, operation=None):
+        index_only=False, compile_id=None, operation=None, rejected=None):
+    """Stage one edition with these files, or with one deferred document compiled, and publish it unless told not to.
+
+    A file of a batch that cannot be added is left out and listed in `rejected` as (name, error), and the others go on.
+    An edition is refused as a whole only for a cause that no single file has, or when no file is left."""
+    rejected = [] if rejected is None else rejected
+    inputs = list(inputs)
+    several = len(inputs) > 1
     before = state(root)
     if base is not None and before != base:
         raise RuntimeError("Library changed")
@@ -304,9 +411,17 @@ def add(root, inputs, provider, progress, base=None, publish=True, *, engine, em
         # Finish parsing the entire batch before the first call to a model.
         scans = dict((transcripts or {}).get(digest, {}))
         unread = []
-        plan, blocks = carriers(name, data, scans=scans, unread=unread)
-        if transcripts is not None and scans != transcripts.get(digest, {}):
-            raise ValueError("Scan was not previewed")
+        try:
+            plan, blocks = carriers(name, data, scans=scans, unread=unread)
+            if transcripts is not None and scans != transcripts.get(digest, {}):
+                raise ValueError("Changed source: the scan was not previewed")
+        except Exception as error:
+            error.unreadable = True  # for a cause that has no code of its own
+            if not several:
+                raise
+            rejected.append((name, error))
+            progress("skipped")
+            continue
         batch.append((name, data, digest, plan, blocks, scans, {"reader": READER, "unread": unread}))
     recompile = None
     if compile_id:
@@ -321,8 +436,8 @@ def add(root, inputs, provider, progress, base=None, publish=True, *, engine, em
         batch.append((recompile["name"], data, recompile["sha256"], plan, blocks, scans,
                       {k: recompile[k] for k in ("reader", "unread") if k in recompile}))
     if not batch:
-        raise ValueError("Missing sources")
-    require_capacity(root, old, sum(len(item[1]) for item in batch))
+        raise rejected[0][1] if rejected else ValueError("Missing sources")
+    require_capacity(root, old, sum(len(item[1]) for item in batch), copies=2 if several else 1)
     head, folder = stage(root, old, operation)
     progress("stage", edition=head, count=len(batch))
     with serve(root, head, create=not old, engine=engine) as store:
@@ -334,40 +449,44 @@ def add(root, inputs, provider, progress, base=None, publish=True, *, engine, em
         if index_only:
             set_wiki_mode(store, False)
         progress("ready", prior=len(docs))
-        for name, data, digest, plan, blocks, scans, reading in batch:
-            save_original(folder, digest, data)
-            pieces, collected = [], []
-            for index, (engine_name, engine_data, positions) in enumerate(plan, 1):
-                if recompile:
-                    prior = recompile["parts"][index-1]
-                    did = prior["id"]
-                    if original_copy(store, prior) != engine_data or prior["positions"] != positions:
-                        raise ValueError("Changed source projection")
-                    result = store.api(f"/knowledge/{did}/reparse", {})
-                    if result["id"] != did:
-                        raise ValueError("Changed deferred source")
-                else:
-                    result = store.upload(engine_name, engine_data)
-                    did = result["id"]
-                progress("uploaded", bytes=len(engine_data), sha256=digest, part=index, parts=len(plan))
-                wait_document(store, did, provider, progress)
-                chunks = store.api(f"/chunks/{did}?page=1&page_size=100")
-                if not chunks or len(chunks) >= 100:
-                    raise RuntimeError("Unexpected chunk count for one physical section")
-                if any(c["knowledge_id"] != did or c["knowledge_base_id"] != store.kb for c in chunks):
-                    raise RuntimeError("Cross-library chunk")
-                pieces.append({"id": did, "engine_name": engine_name, "positions": positions,
-                               "engine_sha256": hashlib.sha256(engine_data).hexdigest()})
-                collected.extend({k:c[k] for k in ("id", "knowledge_id", "chunk_index", "content")} for c in chunks)
-            progress("chunks", count=len(collected))
-            item = {"id": pieces[0]["id"], "name": name, "sha256": digest, "bytes": len(data),
-                    "engine_name": pieces[0]["engine_name"], "engine_sha256": pieces[0]["engine_sha256"],
-                    "locations": blocks, "parts": pieces, "chunks": collected, "scans": scans, "index_only":index_only,
-                    **reading}
-            if recompile:
-                docs[docs.index(recompile)] = item
+        # Only the model requests of documents that stay count for this edition.
+        counted, mark = [], len(provider.calls)
+        stuck = 0  # files in a row on which the model kept failing or did not finish in time
+        for entry in batch:
+            if stuck == 2:
+                # Two different files: it is the model, not the file. The rest would only wait for it again and again.
+                rejected.append((entry[0], RuntimeError("Not tried after two failures in a row")))
+                progress("skipped")
+                continue
+            files = _checkpoint(folder) if several else None
+            try:
+                item = _admit(store, entry, recompile, provider, progress, index_only)
+                asked = provider.calls[mark:]
+                if several:
+                    _settled(store, view, [*docs, item], asked, index_only)
+                mark += len(asked)
+            except Exception as error:
+                if not several or isinstance(error, sqlite3.Error) or (
+                        isinstance(error, OSError) and not isinstance(error, (TimeoutError, ConnectionError))):
+                    raise  # nothing else to keep, or the disk, where no other file would fare better
+                failed = bool(getattr(provider, "model_failed", False))
+                stuck = stuck + 1 if failed or isinstance(error, TimeoutError) else 0
+                rejected.append((entry[0], RuntimeError(MODEL_FAILED) if failed else error))
+                _roll_back(store, folder, files, read(root / "private.json"), provider)
+                mark = len(provider.calls)
+                progress("skipped")
             else:
-                docs.append(item)
+                stuck = 0
+                save_original(folder, entry[2], entry[1])
+                progress("chunks", count=len(item["chunks"]))
+                counted.extend(asked)
+                if recompile:
+                    docs[docs.index(recompile)] = item
+                else:
+                    docs.append(item)
+        (folder / CHECKPOINT).unlink(missing_ok=True)
+        if several and len(rejected) == len(inputs):
+            raise rejected[0][1]
         if index_only:
             if any(c.get("role")=="wiki" for c in provider.calls[call_start:]):
                 raise ValueError("Unexpected generation request")
@@ -394,14 +513,9 @@ def add(root, inputs, provider, progress, base=None, publish=True, *, engine, em
                               "target": recompile["id"] if recompile else None}
         write(folder / "view.json", view)
         check_citations(view)
-        grounded = {r.partition("|")[0] for p in view["pages"] for r in p.get("source_refs") or []}
-        if any(part["id"] not in grounded for d in docs if not d.get("index_only") for part in d.get("parts") or [d]):
-            raise RuntimeError("No generated Wiki page with this document as a source")
+        _grounded(view)
     verify_candidate(root, head, view, engine=engine, missing=missing)
-    lacking = unanswered([c for c in provider.calls[call_start:] if c["role"] in ("wiki", "embedding")])
-    if lacking:
-        raise RuntimeError("Incomplete model request in this batch" if lacking == "length" else
-                           "Unanswered model request in this batch")
+    _answered([*counted, *provider.calls[mark:]])
     progress("cold_verified", **counts)
     if before != state(root):
         raise RuntimeError("Library changed before publication")

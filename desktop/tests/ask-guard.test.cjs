@@ -199,3 +199,36 @@ test('reading a command never opens a path on another computer, and long texts t
   for (const text of ['\n'.repeat(100_000), 'cmd '.repeat(50_000), '"' + 'a\\'.repeat(50_000), 'git ' + '--a '.repeat(20_000), 'x'.repeat(500_000), '- '.repeat(50_000)]) await reaches(text, os.tmpdir());
   assert.ok(Date.now() - from < 10_000, String(Date.now() - from));
 });
+
+test('a document that the case\'s library holds is looked for there first, and no card is shown for other tools', async () => {
+  const { mountAsk } = await guard(), { libraryFirst } = await import('../harness/workbench/office-case.mjs');
+  const hooks = {}, shown = [], messages = [{ id: 'u', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '《X1隐藏》里有哪些数字？' }] }];
+  mountAsk({ agents: { get() {} }, on(name, run) { (hooks[name] ??= []).push(run); }, systemPrompt: { section() {}, getSectionOrder: () => 1 }, logger: { warn(text) { throw Error(text); } },
+    async waterfall(_scope, _name, request) { shown.push(request.reason); return 'rejected'; } }, { scopeTarget: one => one, root: os.tmpdir() });
+  const agent = { session: { id: 's', header: { cwd: os.tmpdir() }, deriveMessages: () => messages, append() {} } }, OPEN = 'mcp__fundstrace__open_other_tools';
+  const call = (name, args = {}) => hooks['tools/pre-execute'][0]({ name, arguments: args, agent, callId: 'c', signal: new AbortController().signal }, () => ({ kind: 'allow' }));
+  libraryFirst.set(agent, { searched: false });
+  for (const name of [OPEN, 'glob']) { const { kind, reason } = await call(name); assert.equal(kind, 'deny'); assert.match(reason, /case_library_search/); }
+  assert.deepEqual(shown, []);
+  assert.equal((await call('mcp__fundstrace__case_library_search', { query: 'X1' })).kind, 'allow');
+  const after = (name, isError) => hooks['tools/post-execute'][0]({ name, agent }, { isError, content: [] }, () => ({ kind: 'accept' }));
+  for (const [name, isError, read] of [['read', true, undefined], ['glob', false, undefined], ['read_office_file', false, true]]) { await after(name, isError); assert.equal(libraryFirst.get(agent).read, read, name); }
+  // Once it was searched, or without such a document, everything is as before.
+  libraryFirst.set(agent, { searched: true });
+  assert.equal((await call('glob')).kind, 'allow');
+  // Asked for once more after the search, it is not put to the person at once. Asked for again, it is.
+  const answered = await call(OPEN);
+  assert.equal(answered.kind, 'deny'); assert.match(answered.reason, /再调用一次/);
+  assert.deepEqual(shown, []);
+  await call(OPEN);
+  assert.equal(shown.length, 1);
+  // Words that call for a file need no card and no second call.
+  libraryFirst.set(agent, { searched: true });
+  messages.push({ id: 'w', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '《X1隐藏》里有哪些数字？再读一下 notes.txt' }] });
+  assert.equal((await call(OPEN)).kind, 'allow');
+  assert.equal(shown.length, 1);
+  libraryFirst.delete(agent);
+  messages.push({ id: 'v', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '最大一笔是多少？' }] });
+  await call(OPEN);
+  assert.equal(shown.length, 2);
+});
