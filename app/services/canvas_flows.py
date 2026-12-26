@@ -908,6 +908,10 @@ class Flows:
         facts, name = self.facts, self.facts.alone  # Empty where the question asks of more than one (`canvas_pairs`).
         if not name or "trade_no" in given or given.get("by") == "本方账户":
             return given
+        ways = [side for side in ("payer", "payee") if given.get(side) in OWN_WORDS]
+        if given.get("party") == name and len(ways) == 1 and not {"payer", "payee"} - {*ways} & given.keys() and canvas_pairs.leads(facts.question, name):
+            # 周测试付出多少, asked as what 本方 paid with 周测试 on either side, would add what the others paid them.
+            return {**{key: value for key, value in given.items() if key != "party"}, ways[0]: name}
         if any(given.get(side, OWN) not in OWN_WORDS and _ours(given[side], facts.own, facts.parties) for side in ("payer", "payee", "party")):
             return given  # The model has said whom it means, and 本方 beside it is somebody else.
         sides = [side for side in ("payer", "payee", "party") if given.get(side) in OWN_WORDS]

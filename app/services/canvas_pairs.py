@@ -115,6 +115,12 @@ def apart(question, own):
     return not (beside and all(name in beside[0] for name in said) and all(question.count(name) == 1 for name in said))
 
 
+def leads(question, name):
+    """Whether the question opens with this name as the one who does what it asks about."""
+    before, found, _ = re.sub(r"[\s“”\"'「」]", "", question).partition(name)
+    return bool(found) and not before.endswith("从") and bool(_BEFORE.fullmatch(before))
+
+
 def read(db, question):
     """((payer, payee) or (), the one own person named where the case has several or "")."""
     question, found, own = _said(db, question)
