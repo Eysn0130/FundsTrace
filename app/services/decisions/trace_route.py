@@ -548,7 +548,7 @@ def _named_party(case_id, row, header, line, own, *, source_row, incoming):
     if len(names) > 1 or len(numbers) > 1 or not found or any(party_mentions.between(value, mention, found) for mention in found):
         return None
     [asked] = names or numbers
-    if asked.kind == "person" and not party_mentions.is_called_person(heading, value, asked):
+    if not party_mentions.is_placed(value, asked):
         return None
     number = value[numbers[0].start:numbers[0].end] if numbers else None
     if party_text.may_be_another(value[asked.start:asked.end]) or number and party_text.is_other_number(heading, value[:numbers[0].start], number):

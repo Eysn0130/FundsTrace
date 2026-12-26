@@ -66,11 +66,20 @@ class Mention(NamedTuple):
     end: int
 
 
-def is_called_person(heading, value, mention):
-    """Whether the heading or the cell calls this a person or a name. "水泥，货款" reads like a surname and a given name."""
+# Money of a company that somebody else receives as often as the company: its people's wages, the rent of its rooms, the
+# freight of its goods, a deposit it owes.
+_NOT_ITS_OWN = re.compile("工资|薪|奖金|报酬|佣金|提成|补贴|利息|租|运费|运输|物流|水费|电费|水电|燃气|押金|保证金|劳务|搬运|装卸|仓储|物业|保洁")
+
+
+def is_placed(value, mention):
+    """Whether the cell itself shows that what is marked is one party's whole name. A person is called one in the cell: a
+    heading does not make "水泥，货款" or "温州，货款" a person. Before a company something ends at a mark: at the edge of the
+    cell a remark may have grown together with the name. A number is what it is."""
     text = unicodedata.normalize("NFKC", value)
-    return bool(re.search("人|户名|姓名", heading) or re.search("(?:人|户名|姓名) *: *$", text[:mention.start])
-                or re.match(r" *\((?:个人|本人)\)", text[mention.end:]))
+    before, after = text[:mention.start].rstrip(" ("), text[mention.end:]
+    if mention.kind == "person":
+        return bool(re.search("(?:人|户名|姓名) *: *$", before) or re.match(r" *\((?:个人|本人)\)", after))
+    return mention.kind == "number" or bool(before) and not _NOT_ITS_OWN.search(before + "\n" + after)
 
 
 def mentions(value):

@@ -25,8 +25,9 @@ from . import claims, evidence, party_mentions, registry, shown_text, trace_coun
 
 CLAIM = "TRACE-NAMED-PARTY" + claims.ASSESSED
 # v3: the cell is announced as data, and one that says more than its payment is not asked about.
-# v4: a name tied to a thing, a project, an unnumbered contract or a wish is not asked about, nor a word nothing calls a person.
-VERSION = "trace-named-party-v4"
+# v4: a name tied to a thing, a project, an unnumbered contract or a wish is not asked about.
+# v5: nor a person only a heading calls one, a company at the edge of the cell, or its wages, rent, freight and deposits.
+VERSION = "trace-named-party-v5"
 OPTIONS = {"YES": "标出的是一个完整的名称或号码，并且就是这笔钱的实际对方", "NO": "标出的不完整、多带了字，或不是这笔钱的实际对方",
            "DEFER": "原句不足以判断，保留待核"}
 QUESTION = ("规则已按余额核定各笔金额，只差这一行的对方是谁。标出的名称或号码写在原表的对方栏里，"
