@@ -272,15 +272,19 @@ test('a choice sent before the page heard of its own switch counts, one from any
   assert.equal(h.sent.find(item => item.requestId === 'old').ok, false);
 });
 
-test('several choices sent before the page heard of its own switch: still the last one opens', async () => {
-  const h = await threeCases(), slow = h.hold(2), list = Promise.withResolvers(), read = h.c.caseRequest;
-  const first = h.choose('b', '2'); await flush();
-  h.c.caseRequest = async path => { await list.promise; return read(path); };
-  const all = [h.choose('c', '3', h.from), h.choose('back', '1', h.from), h.choose('last', '2', h.from)];
-  await flush(); list.resolve(); slow.resolve(); await Promise.all([first, ...all]);
-  assert.equal(h.c.caseContext().caseId, 2);
-  assert.equal(h.sent.find(item => item.requestId === 'last').ok, true);
-  assert.equal(h.sent.find(item => item.requestId === 'c').superseded, true);
+test('several choices sent before the page heard of its own switch: always the last one opens', async () => {
+  const cases = ['1', '2', '3'];
+  for (const x of cases) for (const y of cases) for (const z of cases) {
+    const h = await threeCases(), slow = h.hold(2), list = Promise.withResolvers(), read = h.c.caseRequest;
+    const first = h.choose('b', '2'); await flush();
+    h.c.caseRequest = async path => { await list.promise; return read(path); };
+    const all = [h.choose('x', x, h.from), h.choose('y', y, h.from), h.choose('z', z, h.from)];
+    await flush(); list.resolve(); slow.resolve(); await Promise.all([first, ...all]);
+    assert.equal(String(h.c.caseContext().caseId), z, [x, y, z].join());
+    assert.equal(h.sent.find(item => item.requestId === 'z').ok, true);
+    assert.equal(h.sent.filter(item => ['x', 'y'].includes(item.requestId)).every(item => item.superseded), true);
+    assert.equal(h.pending.at(-1), false);
+  }
 });
 
 test('a case chosen while the earlier one settles on its last canvas still opens', async () => {

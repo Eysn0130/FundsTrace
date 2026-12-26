@@ -395,8 +395,8 @@
     // A choice made just before the page heard of the switch it had itself asked for still names the case before it.
     // No other old binding is accepted.
     const prior = choosing && busyOwner?.source === source ? busyOwner : null;
-    const from = prior?.target === String(state.caseId) ? prior.from
-      : prior?.landed?.generation === state.caseGeneration ? prior.landed.from : null;
+    const from = prior?.landed?.generation === state.caseGeneration ? prior.landed.from
+      : prior?.target === String(state.caseId) ? prior.from : null;
     const bound = message.caseId === String(state.caseId) && message.generation === state.caseGeneration
       || !!from && message.caseId === String(from.caseId) && message.generation === from.generation
         && state.caseGeneration === from.generation + 1;
