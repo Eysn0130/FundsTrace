@@ -16,13 +16,13 @@ so within that one closed segment IN posted before OUT, as a stated order 1, 2,
 import pytest
 
 from test_principal_book_model import import_books
-from test_event_import import transaction
+from test_event_import import transaction, event_number
 
 
 def row(payer, payee, amount, balance, stamp, ref, order=""):
     return transaction("B", **{
         "付款账号": payer, "收款账号": payee, "交易金额": amount, "本笔交易后账面余额": balance,
-        "交易时间": stamp, "记账顺序号": order, "交易流水号": f"SYN-B-{ref}", "跨账簿事件参考号": ref})
+        "交易时间": stamp, "记账顺序号": order, "交易流水号": f"SYN-B-{ref}", "跨账簿事件参考号": event_number(ref)})
 
 
 def ledger(client, make_case, orders=("", "", ""), chained=False):

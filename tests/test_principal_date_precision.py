@@ -4,14 +4,14 @@ import re
 
 import pytest
 
-from test_event_import import csv_rows, transaction
+from test_event_import import csv_rows, transaction, event_number
 from test_principal_book_model import import_books
 
 
 def entry(payer, payee, balance, stamp, ref):
     row = transaction("B", **{
         "付款账号": payer, "收款账号": payee, "交易金额": "100.00", "本笔交易后账面余额": balance,
-        "交易时间": stamp, "交易流水号": f"SYN-B-{ref}", "跨账簿事件参考号": ref})
+        "交易时间": stamp, "交易流水号": f"SYN-B-{ref}", "跨账簿事件参考号": event_number(ref)})
     del row["记账顺序号"]
     return row
 

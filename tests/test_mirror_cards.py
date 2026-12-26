@@ -264,6 +264,89 @@ def test_an_answer_stands_when_what_tied_the_card_is_withdrawn(client, make_case
     assert _state(client, cid) == (["decided_same"], 1, 0)
 
 
+def _chained(own, card, *moves):
+    """A book that writes its balances; an amount of ``lost`` moves them and has no row."""
+    balance, rows = 1000, []
+    for clock, flag, peer, amount, *more in (("2041-03-05 09:00:00", "进", SHOP, 1), *moves, ("2041-03-25 09:00:00", "进", SHOP, 1)):
+        balance += amount if flag == "进" else -amount
+        if more != ["lost"]:
+            rows.append((clock, flag, peer, f"{amount}.00", {"交易余额": f"{balance}.00", **(more[0] if more else {})}))
+    return _book(own, card, *rows)
+
+
+OUT, IN = ("10:00:00", "出", CB, 300), ("10:00:02", "进", A, 300)
+MISSED = "10:00:01", "出", SHOP, 7, "lost"
+BACK, LATER, LAST = "2041-03-15 15:00:00", "2041-03-19 15:00:00", "2041-03-23 15:00:00"
+
+
+@pytest.mark.parametrize("ours,theirs,after", [
+    # One book lacks a row beside the pair and the other is whole.
+    ([OUT], [MISSED, IN], (["card"], 1, 0)),
+    ([MISSED, OUT], [IN], (["card"], 1, 0)),
+    # Both lack one.
+    ([MISSED, OUT], [MISSED, IN], ([], 2, 1)),
+    # The whole one writes a transfer back that the other lacks after the pair: a payment and its return may be missing together,
+    # without a trace. The one with the gap writes one the whole one has not; both write it.
+    ([OUT, (BACK, "进", CB, 300)], [IN, (BACK, "出", A, 300, "lost")], ([], 3, 1)),
+    ([OUT, (BACK, "进", CB, 300)], [MISSED, IN, (BACK, "出", A, 300)], ([], 4, 2)),
+    ([OUT], [MISSED, IN, (BACK, "出", A, 300)], ([], 3, 1)),
+    # The same, written by the card: a return, and one more payment the next day.
+    ([MISSED, OUT, (BACK, "进", CB, 300)], [IN], ([], 3, 1)),
+    ([MISSED, OUT, ("2041-03-16 15:00:00", "出", CB, 300)], [IN], ([], 3, 1)),
+    # A row back that gives only the name, a masked number or nothing, in the book with the gap or in the whole one.
+    ([OUT], [MISSED, IN, (BACK, "出", "", 300, {"对手户名": "合成甲"})], ([], 3, 1)),
+    ([OUT], [MISSED, IN, (BACK, "出", "", 300)], ([], 3, 1)),
+    ([OUT], [MISSED, IN, (BACK, "出", "7000****0101", 300)], ([], 3, 1)),
+    ([MISSED, OUT, (BACK, "进", "", 300, {"对手户名": "合成乙"})], [IN], ([], 3, 1)),
+    ([OUT, (BACK, "进", "", 300)], [MISSED, IN], ([], 3, 1)),
+    # A few digits, or a code, say nothing of whose it is.
+    ([OUT], [MISSED, IN, (BACK, "出", "0101", 300)], ([], 3, 1)),
+    ([OUT], [MISSED, IN, (BACK, "出", "SYN-KJ01", 300, {"对手户名": "合成甲"})], ([], 3, 1)),
+    # Days later, with no row of the whole book between; with one, its balance shows that nothing is missing around it.
+    ([OUT], [MISSED, IN, (LATER, "出", "", 300, {"对手户名": "合成甲"})], ([], 3, 1)),
+    ([OUT, ("2041-03-17", "进", SHOP, 300), ("2041-03-17 12:00:00", "出", SHOP, 300)], [MISSED, IN, (LAST, "出", "", 300)], ([], 5, 1)),
+    ([MISSED, OUT, (LAST, "进", "", 300)], [IN, ("2041-03-19", "进", SHOP, 200), ("2041-03-19 12:00:00", "出", SHOP, 200)], ([], 5, 1)),
+    ([OUT, ("2041-03-17 12:00:00", "出", SHOP, 9)], [MISSED, IN, (LATER, "出", "", 300)], (["card"], 3, 0)),
+    ([MISSED, OUT, (LATER, "进", "", 300)], [IN], ([], 3, 1)),
+    # Rows of one second that cancel out fix no balance; one that does not balance out does.
+    ([OUT, ("2041-03-17 12:00:00", "进", SHOP, 100), ("2041-03-17 12:00:00", "进", SHOP, 200), ("2041-03-17 12:00:00", "出", SHOP, 300)],
+     [MISSED, IN, (LATER, "出", "", 300)], ([], 6, 1)),
+    ([MISSED, OUT, (LAST, "进", "", 300)], [IN, ("2041-03-19 12:00:00", "进", SHOP, 200), ("2041-03-19 12:00:00", "出", SHOP, 200)], ([], 5, 1)),
+    ([MISSED, OUT, (LAST, "进", "", 300)], [IN, ("2041-03-19 12:00:00", "进", SHOP, 200), ("2041-03-19 12:00:00", "出", SHOP, 100)], (["card"], 4, 0)),
+    # One more payment, by the holder's name.
+    ([MISSED, OUT, ("2041-03-16 15:00:00", "出", "", 300, {"对手户名": "合成乙"})], [IN], ([], 3, 1)),
+    # Certainly somebody else's.
+    ([MISSED, OUT, (BACK, "进", "", 300, {"对手户名": "张三丰"})], [IN], (["card"], 2, 0)),
+    ([MISSED, OUT, (BACK, "进", UNKNOWN, 300, {"对手户名": "张三丰"})], [IN], (["card"], 2, 0)),
+    ([MISSED, OUT, (BACK, "进", UNKNOWN, 300)], [IN], ([], 3, 1)),
+], ids=["payee-gap", "payer-gap", "both-gaps", "lacks-a-return", "writes-more", "both-write-the-return", "returned-by-card", "paid-by-card",
+        "returned-by-name", "returned-to-nobody", "returned-masked", "mirrored-by-name", "whole-one-by-nobody", "last-digits", "a-code",
+        "days-later", "a-day-only-row", "a-day-only-row-mirrored", "days-later-past-a-row", "days-later-mirrored", "cancelled-out", "cancelled-out-mirrored", "past-two-rows", "paid-again-by-name", "a-stranger", "a-strangers-card", "returned-by-unknown-card"])
+def test_a_gap_in_one_book_does_not_hide_a_pair_the_other_proves(client, make_case, ours, theirs, after):
+    # The table gives the card two accounts, so it stays a card.
+    cid = _case(client, make_case, _chained(A, CA, *ours), _chained(B, CB, *theirs), SEVERAL)
+    assert _state(client, cid) == after
+
+
+def test_a_day_with_a_payment_written_twice_fixes_no_balance(client, make_case):
+    from app import mirror_doubts
+    moves = OUT, ("2041-03-17 12:00:00", "进", SHOP, 200), ("2041-03-17 12:00:00", "出", SHOP, 300)
+    cid = _case(client, make_case, _chained(A, CA, *moves), _chained(B, CB, MISSED, IN), SEVERAL)
+    [paid] = db.q_raw("select *,'unqualified' basis from flows where case_id=? and self_account=? and amount=300 and day(trade_time)=15", [cid, A])
+    [got] = db.q_raw("select *,'unqualified' basis from flows where case_id=? and self_account=? and amount=300", [cid, B])
+    ends = lambda: mirror_doubts._silences(cid, [[(paid, got)]], {paid["id"]: 1})[paid["id"]][1].day
+    assert ends() == 18
+    db.x("""insert into same_side_folds select case_id,min(id),max(id) from flows where case_id=? and day(trade_time)=17
+        and self_account=? group by case_id""", [cid, A])
+    assert ends() == 26
+
+
+def test_a_row_in_another_currency_fixes_no_balance(client, make_case):
+    dollars = ("2041-03-17 12:00:00", "出", SHOP, 0, {"交易币种": "USD", "交易金额": "9.00", "交易余额": "50.00"})
+    cid = _case(client, make_case, _chained(A, CA, OUT, dollars), _chained(B, CB, MISSED, IN, (LATER, "出", "", 300)), SEVERAL)
+    assert _state(client, cid) == ([], 4, 1)
+
+
 # One card of two accounts: either book writes, as the other end, the card it prints itself.
 
 def _own_card(own, flag, *, balances=True, first=False, name="合成戊", then=0, kind=""):

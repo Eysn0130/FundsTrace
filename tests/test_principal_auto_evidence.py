@@ -30,7 +30,7 @@ def test_client_conditions_cannot_replace_source_evidence(client, database, make
 
 def test_explicit_after_book_balance_supports_only_its_own_derived_condition(client, make_case):
     cid = make_case("Synthetic source basis")
-    rows = imported(client, cid, pair("SYN-BOOK"))
+    rows = imported(client, cid, pair("SYN-BOOK1"))
     own = next(row for row in rows if row["self_display_account"] == "SYN-B")
     request = body(cid, [own["id"]], account=own["self_account"], conditions={})
     result = run(client, request)

@@ -149,8 +149,9 @@ def _accepted_postings(header, physical, selected, document, evidence):
 
 
 def _matching_reference(first, second):
+    from .import_posting_overlap import is_placeholder
     value = bank_posting_pairs._identifier(first)
-    return (bool(value) and value == second.strip()
+    return (bool(value) and value == second.strip() and not is_placeholder(value)
             and value not in {"未提供", "未取得", "未详", "缺失", "待核", "无流水号"}
             and not any(char in value for char in "*＊?？…•")
             and not re.fullmatch(r"(?:[xX]{3,}[0-9]+|[0-9]+[xX]{3,}|[+-]?0+(?:\.0+)?)", value))

@@ -61,8 +61,8 @@ def test_append_replay_conflict_and_batch_delete_recompute_only_affected_groups(
     initial = accepted(client, cid, [(f"SYN-E{i}.csv", csv_rows(pair(f"SYN-E{i}"))) for i in range(4)], scope_bank=None)[1]
     identity_before = database.q_raw("select revision from resolution_state where case_id=?", [cid])[0]["revision"]
     calls = Calls(monkeypatch)
-    ingest(client, cid, "SYN-NEW")
-    calls.only({"SYN-NEW"})
+    ingest(client, cid, "SYN-NEW1")
+    calls.only({"SYN-NEW1"})
     assert len(calls.groups[0]) == 2
     assert database.q_raw("select revision from resolution_state where case_id=?", [cid])[0]["revision"] != identity_before
     assert events.summary(cid)["confirmed_events"] == 5
@@ -225,7 +225,7 @@ def test_incremental_failure_rolls_back_cache_projection_and_analysis_generation
     tables = ("flows", "import_sources", "import_records", "flow_sources", "evidence_sources", "resolved_events", "event_members", "event_state",
               "event_observation_cache", "event_projection_cache_state", "analysis_state")
     before = {name: database.q_raw(f"select * from {name} where case_id=? order by all", [cid]) for name in tables}
-    view = preview(client, cid, [("new.csv", csv_rows(pair("SYN-NEW")))], scope_bank=None)
+    view = preview(client, cid, [("new.csv", csv_rows(pair("SYN-NEW1")))], scope_bank=None)
     write = database.insert_dataframe
 
     def fail_after_write(table, frame, columns):
@@ -241,7 +241,7 @@ def test_incremental_failure_rolls_back_cache_projection_and_analysis_generation
 
 def test_streamed_revision_is_identical_to_original_canonical_protocol(client, database, make_case):
     cid = make_case("Synthetic canonical event revision")
-    for reference in ("SYN-Z", "SYN-A", "SYN-中文"):
+    for reference in ("SYN-Z1", "SYN-A1", "SYN-中文1"):
         ingest(client, cid, reference)
     result = events.summary(cid)
     revision = result.pop("revision")
