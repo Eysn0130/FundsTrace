@@ -304,6 +304,8 @@ BACK, LATER, LAST = "2041-03-15 15:00:00", "2041-03-19 15:00:00", "2041-03-23 15
     ([OUT], [MISSED, IN, (BACK, "出", "SYN-KJ01", 300, {"对手户名": "合成甲"})], ([], 3, 1)),
     # Days later, with no row of the whole book between; with one, its balance shows that nothing is missing around it.
     ([OUT], [MISSED, IN, (LATER, "出", "", 300, {"对手户名": "合成甲"})], ([], 3, 1)),
+    ([OUT, ("2041-03-17", "进", SHOP, 300), ("2041-03-17 12:00:00", "出", SHOP, 300)], [MISSED, IN, (LAST, "出", "", 300)], ([], 5, 1)),
+    ([MISSED, OUT, (LAST, "进", "", 300)], [IN, ("2041-03-19", "进", SHOP, 200), ("2041-03-19 12:00:00", "出", SHOP, 200)], ([], 5, 1)),
     ([OUT, ("2041-03-17 12:00:00", "出", SHOP, 9)], [MISSED, IN, (LATER, "出", "", 300)], (["card"], 3, 0)),
     ([MISSED, OUT, (LATER, "进", "", 300)], [IN], ([], 3, 1)),
     # Rows of one second that cancel out fix no balance; one that does not balance out does.
@@ -319,11 +321,24 @@ BACK, LATER, LAST = "2041-03-15 15:00:00", "2041-03-19 15:00:00", "2041-03-23 15
     ([MISSED, OUT, (BACK, "进", UNKNOWN, 300)], [IN], ([], 3, 1)),
 ], ids=["payee-gap", "payer-gap", "both-gaps", "lacks-a-return", "writes-more", "both-write-the-return", "returned-by-card", "paid-by-card",
         "returned-by-name", "returned-to-nobody", "returned-masked", "mirrored-by-name", "whole-one-by-nobody", "last-digits", "a-code",
-        "days-later", "days-later-past-a-row", "days-later-mirrored", "cancelled-out", "cancelled-out-mirrored", "past-two-rows", "paid-again-by-name", "a-stranger", "a-strangers-card", "returned-by-unknown-card"])
+        "days-later", "a-day-only-row", "a-day-only-row-mirrored", "days-later-past-a-row", "days-later-mirrored", "cancelled-out", "cancelled-out-mirrored", "past-two-rows", "paid-again-by-name", "a-stranger", "a-strangers-card", "returned-by-unknown-card"])
 def test_a_gap_in_one_book_does_not_hide_a_pair_the_other_proves(client, make_case, ours, theirs, after):
     # The table gives the card two accounts, so it stays a card.
     cid = _case(client, make_case, _chained(A, CA, *ours), _chained(B, CB, *theirs), SEVERAL)
     assert _state(client, cid) == after
+
+
+def test_a_day_with_a_payment_written_twice_fixes_no_balance(client, make_case):
+    from app import mirror_doubts
+    moves = OUT, ("2041-03-17 12:00:00", "进", SHOP, 200), ("2041-03-17 12:00:00", "出", SHOP, 300)
+    cid = _case(client, make_case, _chained(A, CA, *moves), _chained(B, CB, MISSED, IN), SEVERAL)
+    [paid] = db.q_raw("select *,'unqualified' basis from flows where case_id=? and self_account=? and amount=300 and day(trade_time)=15", [cid, A])
+    [got] = db.q_raw("select *,'unqualified' basis from flows where case_id=? and self_account=? and amount=300", [cid, B])
+    ends = lambda: mirror_doubts._silences(cid, [[(paid, got)]], {paid["id"]: 1})[paid["id"]][1].day
+    assert ends() == 18
+    db.x("""insert into same_side_folds select case_id,min(id),max(id) from flows where case_id=? and day(trade_time)=17
+        and self_account=? group by case_id""", [cid, A])
+    assert ends() == 26
 
 
 def test_a_row_in_another_currency_fixes_no_balance(client, make_case):

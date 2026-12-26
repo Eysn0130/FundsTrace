@@ -57,28 +57,29 @@ def _silences(case_id, groups, lacking):
                 whole = payer if lacking[payer["id"]] else payee
                 later, earlier = ((mirror_pairs.TOLERANCE, mirror_pairs.WHOLE_REACH) if lacking[payer["id"]] else
                                   (mirror_pairs.WHOLE_REACH, mirror_pairs.TOLERANCE))
-                # A little further, for a time written to the minute.
+                # A little further, for clocks that differ.
                 earlier, later = earlier + mirror_pairs.TOLERANCE, later + mirror_pairs.TOLERANCE
                 spans.append((payer["id"], whole["self_account"], whole["currency"], payer["basis"],
                               mirror_pairs._clamped(min(clocks), -earlier), mirror_pairs._clamped(max(clocks), later), earlier, later))
     if not spans:
         return {}
     ids, accounts, currencies, bases, lows, highs, *_ = map(list, zip(*spans))
-    # The rows of a minute whose movements cancel out, or one with no balance, fix nothing: what is missing may stand on
-    # either side of them. Nor has a row that gives only its day a known place.
+    # A day of the whole book is taken as one: its rows may stand in any order (one may give only its day), and whatever
+    # the order, movements that do not cancel out fix the balance before and after them. A day that cancels out, has a row
+    # without a balance, or a payment written twice, fixes nothing: what is missing may stand on either side of it.
     found = {row["id"]: row for row in db.q_raw(f"""with pair as (select unnest(?::bigint[]) id,unnest(?::varchar[]) account,
                 unnest(?::varchar[]) currency,unnest(?::varchar[]) basis,unnest(?::timestamp[]) low,unnest(?::timestamp[]) high),
-            written as (select self_account account,currency,case when trade_time_utc is not null then 'utc' else 'unqualified' end basis,
-                coalesce(trade_time_utc,trade_time) clock,balance,case when payer_account is not distinct from payee_account then null
+            written as (select id,self_account account,currency,case when trade_time_utc is not null then 'utc' else 'unqualified' end basis,
+                date_trunc('day',trade_time)::timestamp as day,coalesce(trade_time_utc,trade_time)-trade_time shift,balance,
+                case when payer_account is not distinct from payee_account then null
                     when self_account=payer_account then -amount when self_account=payee_account then amount end moved
-                from {db.case_flows(case_id)} where case_id=? and self_account in (select account from pair)
-                    and trade_time is not null and strftime(trade_time,'%H:%M:%S')<>'00:00:00'),
-            fixing as (select account,currency,basis,min(clock) as "first",max(clock) as "last" from written
-                group by account,currency,basis,date_trunc('minute',clock)
-                having sum(moved)<>0 and count(moved)=count(*) and count(balance)=count(*))
+                from {db.case_flows(case_id)} where case_id=? and self_account in (select account from pair) and trade_time is not null),
+            fixing as (select account,currency,min(basis) basis,min(day+shift) as "first",max(day+shift)+interval 1 day as "last" from written
+                group by account,currency,day having sum(moved)<>0 and count(moved)=count(*) and count(balance)=count(*)
+                    and count(distinct basis)=1 and not bool_or(id in (select flow_id from same_side_folds where case_id=?)))
         select p.id,max(f."first") filter (where f."last"<p.low) as "first",min(f."last") filter (where f."first">p.high) as "last"
         from pair p left join fixing f using(account,currency,basis) group by p.id""",
-                                                   [ids, accounts, currencies, bases, lows, highs, case_id])}
+                                                   [ids, accounts, currencies, bases, lows, highs, case_id, case_id])}
     return {one: (found[one]["first"] and mirror_pairs._clamped(found[one]["first"], -earlier),
                   found[one]["last"] and mirror_pairs._clamped(found[one]["last"], later))
             for one, *_, earlier, later in spans}
