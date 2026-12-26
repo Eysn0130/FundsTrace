@@ -9,6 +9,7 @@ import re
 from typing import NamedTuple
 import unicodedata
 
+from ... import account_keys
 from . import counterparty_numbers
 
 # A heading counts only where it is made of nothing but these: whose the column is, and what of them it holds. Any
@@ -58,31 +59,37 @@ SURNAME = ("欧阳|上官|司马|诸葛|东方|皇甫|尉迟|公孙|令狐|慕�
            "庄晏柴瞿阎充慕连茹习宦艾鱼容向古易慎戈廖庾终暨居衡步都耿满弘匡国文寇广禄阙东欧利蔚越师巩聂晁勾敖融冷辛阚那简饶空曾沙养丰巢关查红游权"
            "肖覃涂付代麦仝苟岳商佟闫隋冼尧鄢卿佘初]")
 # Places whose first character is a surname too: "安徽某某建材有限公司" is no 安徽 and a company.
-_PLACE = re.compile("安徽|安阳|安庆|安康|江苏|江西|江门|江阴|云南|云浮|宁夏|宁波|宁德|武汉|武威|成都|常州|常德|常熟|广东|广西|广州|广元|广安|温州|温岭|徐州|苏州|郑州|杭州|柳州|"
+_PLACE = re.compile("山东|山西|吉林|甘肃|东北|华东|华北|华南|华中|沈阳|唐山|秦皇岛|邢台|鄂州|鄂尔多斯|马鞍山|宣城|吉安|焦作|许昌|周口|商丘|衡阳|衡水|岳阳|张家界|张家港|张家口|怀化|娄底|韶关|贺州|巴中|咸阳|商洛|"
+                    "金昌|白银|平凉|石嘴山|吴忠|乌海|通化|白山|白城|诸暨|诸城|邹城|邹平|高邮|高密|江都|江津|金坛|金湖|安吉|安溪|龙泉|寿光|武进|常宁|平阳|"
+                    "安徽|安阳|安庆|安康|江苏|江西|江门|江阴|云南|云浮|宁夏|宁波|宁德|武汉|武威|成都|常州|常德|常熟|广东|广西|广州|广元|广安|温州|温岭|徐州|苏州|郑州|杭州|柳州|"
                     "桂林|梅州|黄山|黄石|黄冈|石家庄|石狮|金华|平顶山|平湖|连云港|乌鲁木齐|乐山|乐清|余姚|萧山|昌吉|昌平|毕节|包头|曲靖|池州|湛江|滕州|万州|通州|通辽|荣成|宿迁|宿州|"
                     "东莞|东营|东阳|邵阳|邵东|孝感|景德镇|项城|应城|昆明|郴州|沙市|沧州|管城|蓝田|利川|都江堰|满洲里|双流|龙岩|龙口|姜堰|汤阴|舒城|祁阳|於潜")
 
 
 # Lines of business that `_TRADE` leaves in a name: what follows a person has to be a name of its own, no line alone.
 _LINE = re.compile("房地产|建材|食品|酒业|农业|农资|医药|药业|化工|服饰|服装|鞋业|家具|家居|五金|机械|汽车|汽配|电器|电气|机电|纺织|包装|塑料|塑胶|橡胶|钢铁|钢材|钢构|金属|石材|木业|"
-                   "矿业|能源|石油|燃气|电力|水务|环保|装饰|装修|装潢|园林|绿化|置业|地产|物业|旅游|酒店|宾馆|教育|医疗|器械|生物|广告|印刷|玩具|珠宝|商业|百货|供应链|软件|通信|通讯|安装|水产|粮油|茶业|"
-                   "建设|市政|路桥|水利|水电|销售|经营|开发|租赁|加工|综合|国际|控制|智能|新|高|大|和|与")
+                   "矿业|能源|石油|燃气|电力|水务|环保|装饰|装修|装潢|园林|绿化|置业|地产|物业|旅游|酒店|宾馆|教育|医疗|器械|生物|广告|印刷|玩具|珠宝|商业|百货|供应链|软件|通信|通讯|安装|水产|高新|新型|新材|粮油|茶业|"
+                   "建设|市政|路桥|水利|水电|销售|经营|开发|租赁|加工|综合|国际|控制|智能")
 
 
 def _person_before(name):
     """Whether the text may be a person's name and a company's after it: "张三" and "虚构甲子商贸有限公司"."""
-    surname = None if _PLACE.match(name) else re.match(SURNAME, name)
-    return bool(surname) and any(is_name(rest) and len(_LINE.sub("", _TRADE.sub("", re.sub(_SUFFIX, "", rest)))) >= 2
-                                 for rest in (name[surname.end() + size:] for size in (1, 2)))
+    surname = None if _PLACE.match(name) else re.match(f"[老小阿](?:{SURNAME})|(?:{SURNAME})[一-鿿]", name)
+    # A given name has one or two characters; what is left after the shorter one has to be long enough for a name.
+    core = _LINE.sub("", _TRADE.sub("", re.sub(_SUFFIX, "", name[surname.end():]))) if surname else ""
+    return bool(surname) and len(core) >= 2
 
 
-# One number as people write it: in one piece, or in fours. "6222021234567890 5000" is a number and an amount beside it.
-_ONE_NUMBER = re.compile("[0-9]+|(?:[0-9]{4}[ -]){1,4}[0-9]{1,4}")
+# One number as people write it: in one piece, in full fours, or as nineteen digits in fours with three at the end. Any
+# other group is a figure beside it ("6222 0212 3456 7890 50"), and so are three digits that do not complete a card number.
+_ONE_NUMBER = re.compile("[0-9]+|[0-9]{4}(?: [0-9]{4}){1,3}|[0-9]{4}(?:-[0-9]{4}){1,3}|[0-9]{4}(?: [0-9]{4}){3} [0-9]{3}|[0-9]{4}(?:-[0-9]{4}){3}-[0-9]{3}")
 
 
 def is_one_number(number):
     """Whether the digits are written as one number, not two side by side."""
-    return bool(_ONE_NUMBER.fullmatch(number)) and (number.isdigit() or sum(map(str.isdigit, number)) <= 19)
+    digits = re.sub("[ -]", "", number)
+    return bool(_ONE_NUMBER.fullmatch(number)) and (
+        number.isdigit() or len(digits) != 19 or account_keys.luhn(digits) and not account_keys.luhn(digits[:16]))
 
 
 def whole(text, start, end):
