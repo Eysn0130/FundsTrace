@@ -3321,7 +3321,7 @@ def _joint_counterparty(headers):
     at = [index for index, name in enumerate(names) if name in _JOINT_COUNTERPARTY]
 
     def numbers_a_party(name):
-        return _PARTY_HEADING.fullmatch(name) or (_OTHER_PARTY_WORD.search(name) or "交易方" in name) and re.search(
+        return _PARTY_HEADING.fullmatch(name) or re.search("counter.*(?:account|card)", name, re.I) or (_OTHER_PARTY_WORD.search(name) or "交易方" in name) and re.search(
             "[账帐卡]", name) and not re.search("名|开户行|开户银行|行号|网点|余额|证件|身份", name)
     if len(at) != 1 or any(index != at[0] and numbers_a_party(name) for index, name in enumerate(names)):
         return None
@@ -6153,6 +6153,10 @@ def _shifted(row, candidates):
                 and any(_cell_kind(cell(item, 1)) in numbers for item in amounts) and told())
 
 
+# What a currency or status cell may hold, a code of up to three characters included.
+_LIKE_A_TELLING_WORD = re.compile(r"^[0-9A-Za-z]{1,3}$|[是否]|成功|失败|完成|完毕|正常|异常|有效|无效|入账|记账|处理|撤|冲|交易|[币元圆钞汇]")
+
+
 def _single_record_lost_its_note(rows, start, last, candidates):
     """Whether the only record of a table lacks one cell, that of a note in the last column, and no cell further left.
 
@@ -6173,6 +6177,9 @@ def _single_record_lost_its_note(rows, start, last, candidates):
     statuses = columns("status") | {column for column, _ in _status_columns(headings)[0]}
     words = {column for column in columns("currency") if column < end and not re.search("[0-9]", row[column]) and _source_currency(row[column].strip()) in _ISO_CURRENCIES}
     words |= {column for column in statuses if column < end and _enum(row[column]) in {"是", "成功", "交易成功"}}
+    # Were a cell missing before the word, the cell to its left would be this column's own: blank, or a like value.
+    words = {column for column in words if column and (left := row[column - 1].strip()) and not _LIKE_A_TELLING_WORD.search(left)
+             and _source_currency(left) not in _ISO_CURRENCIES}
     told = max((column for column in words if not re.search(
         f"{_TELLS_HOW_TO_TAKE.pattern}|{_NOTE_HEADING.pattern}|{_CURRENCY_HEADING_LIKE.pattern}", headings[column + 1], re.I)), default=0)
     # A code or a 是 may stand under two headings: were a cell missing before it, this one would stand under a sum.

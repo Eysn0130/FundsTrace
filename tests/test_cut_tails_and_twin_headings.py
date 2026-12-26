@@ -1510,6 +1510,24 @@ def test_a_word_two_columns_may_hold_does_not_show_the_cells_before_it_in_place(
         assert (str(flow["amount"]), flow["payee_account"], flow["payer_account"]) == ("50.00", "SYN-OWN-1", "SYN-B-1")
 
 
+@pytest.mark.parametrize("status", ["是", "", "交易成功"])
+@pytest.mark.parametrize("branch", ["8001", None])
+@pytest.mark.parametrize("missing", ["对方账号", "交易金额", "余额", "网点号", "交易是否成功", None])
+def test_a_word_repeated_after_a_number_never_takes_the_balance_for_the_amount(client, make_case, status, branch, missing):
+    record = {"交易时间": "2030-01-01 10:11:12", "本方账号": "SYN-OWN-1", "对方账号": "SYN-B-1", "收付标志": "进", "交易金额": "50.00",
+              "余额": "70.00", "网点号": branch, "交易是否成功": status, "本行交易": "是", "柜员号": "1234567", "备注": "12345678"}
+    record = {name: cell for name, cell in record.items() if cell is not None}
+    case = make_case()
+    view = preview(client, case, tsv(list(record), [cell for name, cell in record.items() if name != (missing or "备注")]))
+    counted = (view.get("table_summary") or {}).get("accepted")
+    if missing is None and branch and status:  # Only the note is missing, and the branch stands before the status.
+        assert counted == 1
+    if counted:
+        [flow] = booked(client, case, view).values()
+        assert (str(flow["amount"]), flow["payee_account"], flow["payer_account"]) == ("50.00", "SYN-OWN-1", "SYN-B-1")
+        assert missing not in {"对方账号", "交易金额", "余额"}
+
+
 @pytest.mark.parametrize("head,change", [
     (ONE_HEAD, {"交易是否成功": "", "交易币种": ""}),   # Nothing shows the number of the last cell in its own column.
     (ONE_HEAD, {"交易流水号": "SYN-7"}),               # A serial after the last telling word may be another column's.
