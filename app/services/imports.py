@@ -1690,9 +1690,9 @@ def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), retaine
                 fresh = fresh | answered
                 plan.setdefault(import_posting_overlap.HOLD_REASONS, {}).update(dict.fromkeys(answered, import_posting_overlap.ANSWERED_REASON))
             plan.pop(import_posting_overlap.BALANCED_HERE, None)
-            if balanced := import_posting_overlap.balanced_otherwise(case_id, plan, rows, excluded_sources, fresh):
-                fresh = fresh | balanced
-                plan.setdefault(import_posting_overlap.HOLD_REASONS, {}).update(dict.fromkeys(balanced, import_posting_overlap.BALANCED_REASON))
+            if balanced := import_posting_overlap.balanced_otherwise(case_id, plan, rows, excluded_sources, fresh | set(retained_holds)):
+                fresh = fresh | set(balanced)
+                plan.setdefault(import_posting_overlap.HOLD_REASONS, {}).update(balanced)
             if commit:
                 # What this reading holds by itself, before a frozen preview's
                 # holds join it: the re-preview gate compares the two readings
