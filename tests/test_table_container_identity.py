@@ -495,16 +495,14 @@ def test_standalone_fallback_compares_every_stored_fact_and_both_self_identity_f
     after = case_flows(database, cid)
     records = source_records(client, cid, view["import_id"])
     assert len(records) == 1 and records[0]["source_row"] == 2
-    # The changed value stands in this test's storage alone, never in the stored original, so no question can show it here;
-    # frozen v3 only replays older archives and takes no new import.
-    # The clock, amount, currency and the account's own side say which money moved, another real number is another payment
-    # (decision table row 1), and two holder names on an own account that is no complete number are two books
-    # (`two_holders`): a stored fact changed there leaves nothing for frozen v3 to compare with, and v4 waits. The balance
-    # and the own account are what proves one payment, so a conflict there waits too. Every other fact is what one bank
-    # prints and another leaves out: the row, with the number, second and balance of the registered payment, is that
+    # The clock, amount, currency and the account's own side say which money moved: a stored fact changed there leaves
+    # nothing for frozen v3 to compare with. The number, the balance and the own account are what proves one payment, and
+    # two holder names on an own account that is no complete number are two books (`two_holders`), so a conflict there
+    # waits: one physical row adds no second payment (docs/automatic-import.md, archive-v3). Every other fact is what one
+    # bank prints and another leaves out: the row, with the number, second and balance of the registered payment, is that
     # payment again (ruling of 2026-12-24).
-    comparable = field not in {"trade_no", "trade_time", "payer_account", "amount", "currency", "self_name"}
-    proves = field in {"balance", "self_account"}
+    comparable = field not in {"trade_time", "payer_account", "amount", "currency"}
+    proves = field in {"trade_no", "balance", "self_account", "self_name"}
     if archive_profile == "funds-trace-table-archive-v3" and not comparable:
         assert (second["result"]["ok"], second["result"]["rows_dup"]) == (1, 0)
         assert len(after) == 2 and after[0] == before[0]
@@ -520,7 +518,7 @@ def test_standalone_fallback_compares_every_stored_fact_and_both_self_identity_f
         assert (records[0]["disposition"], records[0]["reason_code"], records[0]["flow_id"]) == (
             "unresolved", "conflicting_field", None)
         assert records[0]["details"]["counterparty_basis"] == (
-            import_posting_overlap.BASIS if archive_profile == "funds-trace-table-archive-v3" or field == "balance"
+            import_posting_overlap.BASIS if field == "balance" or archive_profile == "funds-trace-table-archive-v3" and field == "self_account"
             else table_import.ARCHIVE_HISTORY_CONFLICT_BASIS)
         assert records[0]["details"]["financial_effect"] == "undetermined"
         assert "conflicting_field" in records[0]["details"]["validation_issues"].split(",")
@@ -792,7 +790,7 @@ def test_container_identity_survives_format4_restore_in_new_process_and_clean_da
                "basis": import_posting_overlap.BASIS}
     child = subprocess.run([sys.executable, "-c", RESTORE_CHILD], input=json.dumps(control),
                            cwd=Path(__file__).resolve().parents[1], env=env, capture_output=True,
-                           text=True, encoding="utf-8", timeout=60)
+                           text=True, encoding="utf-8", timeout=180)  # Two restores and four imports take about a minute.
     assert child.returncode == 0, child.stdout + child.stderr
     result = json.loads(next(line.removeprefix("D01_RESULT=") for line in child.stdout.splitlines()
                              if line.startswith("D01_RESULT=")))
