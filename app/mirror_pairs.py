@@ -3217,7 +3217,7 @@ def _all_read(case_id, windows, closed, overlaps=None):
     return result
 
 
-def _swap_windows(case_id, pairs, dated, account_claims):
+def _swap_windows(case_id, pairs, dated, account_claims, numbers=None):
     """(windows, index): where a row must be missing from each pair's payer ledger and from its payee ledger for the
     two records to be of two different transfers (v39).
 
@@ -3231,7 +3231,7 @@ def _swap_windows(case_id, pairs, dated, account_claims):
         windows.append((row, (low, _clamped(high, WHOLE_REACH)) if number % 2 else (_clamped(low, -WHOLE_REACH), high)))
     return windows, balance_chain._movement_index(
         case_id, {(row["self_account"], row["currency"]) for row, _ in windows},
-        account_claims=account_claims, same_side=same_side_representatives(case_id))
+        account_claims=account_claims, same_side=same_side_representatives(case_id), numbers=numbers)
 
 
 def _stretches(pairs, dated):
@@ -3312,11 +3312,12 @@ def _regular(pairs, dated):
     return len(gaps) > 1 and all(abs(gap - (times := round(gap / least)) * least) <= (times + 1) * off for gap in gaps)
 
 
-def _one_whole(case_id, groups, dated, unposted, *, owed, beside=(), account_claims=None, both=False):
+def _one_whole(case_id, groups, dated, unposted, *, owed, beside=(), account_claims=None, both=False, numbers=None):
     """The groups of pairs one of whose ledgers (``both``: each of them) is proved by its balances to lack no row that would make any
     of them other transfers. What a third ledger shows it lacks counts as far as the records its balances were carried from.
     A record the balances themselves gave its direction proves nothing (balance_chain.read_from_balances).
-    ``owed``: the ledgers whose balances are a debt (balance_chain.owed_ledgers), here and in ``_broken``.
+    ``owed``: the ledgers whose balances are a debt (balance_chain.owed_ledgers), here and in ``_broken``; ``numbers``:
+    those read as one book (mirror_relations.one_book).
 
     The one ledger is whole around every pair of a stretch, those not to be folded here (``beside``) among them: where the
     payer's book starts after the first of several transfers and the payee's ends before the last, each payment
@@ -3330,7 +3331,7 @@ def _one_whole(case_id, groups, dated, unposted, *, owed, beside=(), account_cla
     firsts = [stretches[at] for at in accumulate(map(len, groups[:-1]), initial=0)]
     held = set(firsts)
     pairs, stretches = zip(*((pair, stretch) for pair, stretch in zip(pairs, stretches) if stretch in held))
-    windows, (*index, withheld, reach) = _swap_windows(case_id, pairs, dated, account_claims)
+    windows, (*index, withheld, reach) = _swap_windows(case_id, pairs, dated, account_claims, numbers)
     index = *index, withheld | balance_chain.read_from_balances(case_id), reach
     spans, whole, first = defaultdict(list), set(), set()
     for _, scope, period, _ in unposted:
@@ -3349,7 +3350,7 @@ def _one_whole(case_id, groups, dated, unposted, *, owed, beside=(), account_cla
     return [group for group, stretch in zip(groups, firsts) if stretch in whole]
 
 
-def _broken(case_id, pairs, dated, unposted, *, owed, account_claims=None, strict=False):
+def _broken(case_id, pairs, dated, unposted, *, owed, account_claims=None, strict=False, numbers=None):
     """For each pair, whether each of its two ledgers lacks a row that could make the two records two transfers:
     [(payer's, payee's)]. Its balances prove it, or a row that was not entered there bears the amount, or none that
     can be read. One of another amount may be what its balances miss, and then they prove nothing; but ``strict`` takes
@@ -3358,7 +3359,7 @@ def _broken(case_id, pairs, dated, unposted, *, owed, account_claims=None, stric
     from . import balance_chain
     if not pairs:
         return []
-    windows, index = _swap_windows(case_id, pairs, dated, account_claims)
+    windows, index = _swap_windows(case_id, pairs, dated, account_claims, numbers)
     spans = defaultdict(lambda: defaultdict(list))
     for amount, scope, period, named in unposted:
         if amount is None and not named:
@@ -4302,6 +4303,10 @@ class _Classes:
     @cached_property
     def ledger_claims(self):
         return mirror_relations.ledger_claims(self.case_id)
+
+    @cached_property
+    def one_book(self):
+        return mirror_relations.one_book(self.case_id)
 
     @cached_property
     def owed(self):

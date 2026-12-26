@@ -19,14 +19,15 @@ from . import account_identity, account_keys, counterparty, db, mirror_pairs, mi
 BACK_REACH = timedelta(days=31)
 
 
-def doubted(case_id, groups, classes):
+def doubted(case_id, groups, classes, numbers=None):
     """The payer record IDs of the groups [(payer row, payee row)] these rows speak against. A group is one pair, or
-    pairs whose receipts could be exchanged: what speaks against one of them speaks against all."""
+    pairs whose receipts could be exchanged: what speaks against one of them speaks against all. ``numbers``: those read
+    as one book (``mirror_relations.one_book``), as the rows given here are."""
     pairs = [pair for group in groups for pair in group]
     if not pairs:
         return set()
-    books, names, joint = _books(case_id, pairs, classes)
-    extents = _extents(case_id, {row["self_account"] for pair in pairs for row in pair})
+    books, names, joint = _books(case_id, pairs, classes, numbers)
+    extents = _extents(case_id, numbers, {row["self_account"] for pair in pairs for row in pair})
     found = set()
     for group in groups:
         clocks = [mirror_pairs._clock(row) for pair in group for row in pair]
@@ -38,19 +39,20 @@ def doubted(case_id, groups, classes):
     return found
 
 
-def _extents(case_id, accounts):
+def _extents(case_id, numbers, accounts):
     """{own account: (first, last) time its book writes}."""
+    source, params = mirror_relations.one_book_source(db.case_flows(case_id), [], numbers)
     return {row["account"]: (row["first"], row["last"]) for row in db.q_raw(
         f"""select self_account account,min(coalesce(trade_time_utc,trade_time)) as "first",
-                max(coalesce(trade_time_utc,trade_time)) as "last" from {db.case_flows(case_id)}
-            where case_id=? and self_account in (select unnest(?::varchar[])) group by 1""", [case_id, sorted(accounts)])}
+                max(coalesce(trade_time_utc,trade_time)) as "last" from {source}
+            where case_id=? and self_account in (select unnest(?::varchar[])) group by 1""", [*params, case_id, sorted(accounts)])}
 
 
-def _books(case_id, pairs, classes):
+def _books(case_id, pairs, classes, numbers):
     """({(account, amount, currency, basis): [row]} of every row written in or naming an account of the pairs,
     {own account: the names its book bears}, the keys under which stands a record of a payment judged one of several).
     ``dated``: the row writes no time of day."""
-    source, params = mirror_relations.comparison_source(classes.books, case_id)
+    source, params = mirror_relations.one_book_source(*mirror_relations.comparison_source(classes.books, case_id), numbers)
     wanted = sorted({(row["self_account"], str(row["amount"]), row["currency"]) for pair in pairs for row in pair})
     accounts, amounts, currencies = map(list, zip(*wanted))
     rows = db.q_raw(f"""with w as (select unnest(?::varchar[]) account,unnest(?::varchar[])::decimal(38,6) amount,
