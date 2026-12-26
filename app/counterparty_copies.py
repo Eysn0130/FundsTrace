@@ -434,13 +434,17 @@ def held_flows(case_id, flow_ids=None):
 
 def note(case_id, flow_id):
     """Where the other party of this record is read from, or which ones its prints name."""
-    rows = db.q_raw("""select n.account,n.name,n.held,n.others,s.filename,coalesce(r.source_row,n.record_no) source_row,
+    # The few rows asked for are found first: an import holds what is joined to them.
+    places = "select (source_id,record_no) from counterparty_copies where case_id=$case and flow_id=$flow"
+    rows = db.q_raw(f"""select n.account,n.name,n.held,n.others,s.filename,coalesce(r.source_row,n.record_no) source_row,
             case when i.account_value=n.account then i.account_column when i.card_value=n.account then i.card_column
                 when i.joined_value<>'' and n.account<>'' then i.joined_column end at_column
         from counterparty_copies n join import_sources s on s.case_id=n.case_id and s.source_id=n.source_id
-        left join import_records r on r.case_id=n.case_id and r.source_id=n.source_id and r.record_no=n.record_no
-        left join import_identity_cells i on i.case_id=n.case_id and i.source_id=n.source_id and i.record_no=n.record_no and i.side='counter'
-        where n.case_id=? and n.flow_id=? order by n.side""", [case_id, int(flow_id)])
+        left join (select source_id,record_no,source_row from import_records where case_id=$case and (source_id,record_no) in ({places})) r
+            on r.source_id=n.source_id and r.record_no=n.record_no
+        left join (select * from import_identity_cells where case_id=$case and side='counter' and (source_id,record_no) in ({places})) i
+            on i.source_id=n.source_id and i.record_no=n.record_no
+        where n.case_id=$case and n.flow_id=$flow order by n.side""", {"case": case_id, "flow": int(flow_id)})
     return " ".join(_said(row) for row in rows if row["held"] or row["account"] or row["name"]) or None
 
 

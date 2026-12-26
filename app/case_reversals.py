@@ -770,15 +770,23 @@ def _name(case_id, row):
 
 def note(case_id, flow_id):
     """What the detail of a flow found here says: its own row, the row it pairs with and the file that holds it."""
-    rows = db.q_raw("""select x.paired,x.role,r.source_row,r.reason_code,r.source_id,r.member_path,p.filename,
-            exists(select 1 from import_records o where o.case_id=x.case_id and o.source_id=x.source_id and o.record_no=x.record_no
-                and o.source_id=r.source_id and o.member_path=r.member_path) beside
-        from case_reversals x join import_records r on r.case_id=x.case_id and r.source_id=x.partner_source and r.record_no=x.partner_record
-        join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
-        where x.case_id=? and x.flow_id=? order by x.source_id,x.record_no limit 1""", [case_id, int(flow_id)])
-    if not rows:
+    # Two rows of the journal, sought by their places: joined, all of it would be held while an import runs.
+    row = None
+    for found in db.q_raw("""select x.paired,x.role,x.source_id own_source,x.record_no own_record,x.partner_source source_id,
+                x.partner_record,p.filename from case_reversals x
+            join import_sources p on p.case_id=x.case_id and p.source_id=x.partner_source
+            where x.case_id=? and x.flow_id=? order by x.source_id,x.record_no""", [case_id, int(flow_id)]):
+        places = {(record["source_id"], record["record_no"]): record for record in db.q_raw("""
+            select source_id,record_no,member_path,source_row,reason_code from import_records
+            where case_id=? and (source_id=? and record_no=? or source_id=? and record_no=?)""",
+            [case_id, found["own_source"], found["own_record"], found["source_id"], found["partner_record"]])}
+        if partner := places.get((found["source_id"], found["partner_record"])):
+            own = places.get((found["own_source"], found["own_record"]))
+            row = {**found, **partner, "beside": own is not None and own["source_id"] == partner["source_id"]
+                   and own["member_path"] == partner["member_path"]}
+            break
+    if row is None:
         return None
-    row = rows[0]
     file = _name(case_id, row)
     if row["paired"] and row["reason_code"] == "failed_transaction":
         return (f"本行冲正的是{file}第 {row['source_row']} 行，那一行写明没有成功或已冲正，钱没有动（跨文件核对）；"

@@ -1480,7 +1480,7 @@ _UNPAIRED = """not exists(select 1 from case_reversals x
 
 # Nor on the row beside a reversal, once that reversal pairs with one of another file.
 _STILL_SUSPECT = f"""{_UNPAIRED} and not (coalesce(json_extract_string(r.details_json,'$.reversal_role'),'')='possibly_reversed'
-    and exists(select 1 from case_reversals x join import_records v
+    and exists(select 1 from import_records v join case_reversals x  -- the journal on the left: an import holds the right side
         on v.case_id=x.case_id and v.source_id=x.source_id and v.record_no=x.record_no
         where x.paired and x.role='reversal' and x.case_id=r.case_id and x.source_id=r.source_id and v.member_path=r.member_path
           and v.source_row=try_cast(json_extract_string(r.details_json,'$.possible_reversal_pair') as bigint)))"""
@@ -1718,6 +1718,23 @@ def attach_questions(result, asked):
     return result
 
 
+def _suspects_sql():
+    """``suspects``: the active rows of some records that bear a mark still to be reviewed. Parameters: case, records, case.
+
+    The few marked rows are found first, the journal streaming past what a running import holds in memory: a page read
+    beside it takes from the same budget, and must not make it fail (tests/test_import_query_memory.py)."""
+    from .table_amount_sign import PARTY_FIELD, SUSPECT_FIELD
+    from .table_cancellation_links import active_support_sql
+    suspect, party = (f"""contains(r.details_json,'"{field}"')""" for field in (SUSPECT_FIELD, PARTY_FIELD))
+    return f"""with marked as materialized (
+            select fs.flow_id,r.case_id,r.source_id,r.record_no,r.member_path,r.source_row,r.details_json from import_records r
+            join (select * from flow_sources where case_id=? and flow_id in (select unnest(?::bigint[]))) fs
+              on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+            semi join (select p.source_id from import_sources p where p.case_id=? and {active_support_sql('p')}) p on p.source_id=r.source_id
+            where {suspect} or {party}),
+        suspects as (select * from marked r where {suspect} and {_STILL_SUSPECT} or {party})"""
+
+
 def reversal_suspects(case_id, flow_ids):
     """Counted money observations marked for review: rows the strict reversal pairing refused to pair
     (review H1), rows whose columns write different numbers for the other party, and those between an account
@@ -1727,17 +1744,9 @@ def reversal_suspects(case_id, flow_ids):
     ids = sorted({int(value) for value in flow_ids})
     if not ids:
         return set()
-    from .table_amount_sign import PARTY_FIELD, SUSPECT_FIELD
-    from .table_cancellation_links import active_support_sql
-    return {str(row["flow_id"]) for row in db.q_raw(f"""
-        select distinct fs.flow_id from flow_sources fs
-        join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
-        join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
-        where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[]))
-          and {active_support_sql('p')}
-          and (contains(r.details_json,'"{SUSPECT_FIELD}"') and {_STILL_SUSPECT} or contains(r.details_json,'"{PARTY_FIELD}"'))
+    return {str(row["flow_id"]) for row in db.q_raw(f"""{_suspects_sql()} select flow_id from suspects
         union select flow_id from case_reversals where case_id=? and not paired and flow_id in (select unnest(?::bigint[]))""",
-        [case_id, ids, case_id, ids])} | {str(flow_id) for flow_id in doubtful_cards(case_id, ids)} | counterparty_copies.held_flows(case_id, ids)
+        [case_id, ids, case_id, case_id, ids])} | {str(flow_id) for flow_id in doubtful_cards(case_id, ids)} | counterparty_copies.held_flows(case_id, ids)
 
 
 def doubtful_cards(case_id, flow_ids):
@@ -1902,14 +1911,8 @@ def own_transfer_note(case_id, flow_id):
 def reversal_suspect_note(case_id, flow_id):
     """The note the dot of a counted row opens: the row and why."""
     from .table_amount_sign import PARTY_FIELD, SUSPECT_FIELD, SUSPECT_REASON_FIELD, TAKEN_BACK, valid_question
-    from .table_cancellation_links import active_support_sql
-    rows = db.q_raw(f"""
-        select r.source_row,r.details_json from flow_sources fs
-        join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
-        join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
-        where fs.case_id=? and fs.flow_id=? and {active_support_sql('p')}
-          and (contains(r.details_json,'"{SUSPECT_FIELD}"') and {_STILL_SUSPECT} or contains(r.details_json,'"{PARTY_FIELD}"'))
-        order by r.source_id,r.record_no limit 1""", [case_id, int(flow_id)])
+    rows = db.q_raw(f"""{_suspects_sql()} select source_row,details_json from suspects order by source_id,record_no limit 1""",
+                    [case_id, [int(flow_id)], case_id])
     if not rows:
         return None
     details = json.loads(rows[0]["details_json"])
