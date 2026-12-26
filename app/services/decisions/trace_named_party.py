@@ -25,7 +25,8 @@ from . import claims, evidence, party_mentions, registry, shown_text, trace_coun
 
 CLAIM = "TRACE-NAMED-PARTY" + claims.ASSESSED
 # v3: the cell is announced as data, and one that says more than its payment is not asked about.
-VERSION = "trace-named-party-v3"
+# v4: a name tied to a thing, a project, an unnumbered contract or a wish is not asked about, nor a word nothing calls a person.
+VERSION = "trace-named-party-v4"
 OPTIONS = {"YES": "标出的是一个完整的名称或号码，并且就是这笔钱的实际对方", "NO": "标出的不完整、多带了字，或不是这笔钱的实际对方",
            "DEFER": "原句不足以判断，保留待核"}
 QUESTION = ("规则已按余额核定各笔金额，只差这一行的对方是谁。标出的名称或号码写在原表的对方栏里，"
@@ -39,18 +40,24 @@ registry.register_reasons({"named_party_unavailable", "named_party_not_single", 
 
 # NO is no code to look for: "NO.123" numbers a document.
 _ANSWERS = ("YES", "DEFER", *OPTIONS.values())
-# All that may stand beside the name in a cell that is asked about: what was paid, for which paper, on what terms, who
-# paid and who received. A closed list on purpose: a remark in any wording, language or spelling holds something else,
-# wherever it stands in the cell. A word that judges the name, the cell or an answer (是, 系, 对, 确认 alone) never joins it.
+# All that may stand beside the name in a cell that is asked about: what was paid, for which numbered paper, on what
+# terms, who paid and who received. A closed list on purpose: a remark in any wording, language or spelling holds something
+# else, wherever it stands in the cell. A word that judges the name, the cell or an answer (是, 系, 对, 确认 alone) never
+# joins it, and neither does one that ties somebody to a thing, a project, a contract or a wish of theirs ("项目", "货物",
+# "要求", "的"): whom that names need not be whom the money went to.
+_KIND = "安装|施工|检测|检验|设计|仓储|租赁|运输|水电|物业|保洁|培训|技术|推广|印刷|测试|监理|搬运|装卸"
 _PAYMENT_WORD = re.compile("|".join((
-    party_mentions._MONEY, "房租|工资|奖金|报酬|佣金|利息|保证金|预付款|进度款|结算款|工程款|水电费", "(?:第[一二三四五六七八九十]+[期批次笔]|首[期付]|末期|[上本下]?月|[年月日号]|季度|年度|[元角分万]|人民币|计|共计?|合计)",
-    "合同|协议|订单|单号|发票|项目|编号|票据|收据|凭证|编?号|项下", "按约|按期|按时|按|依|凭|根据|约定",
-    "本[次笔期]|该笔|此笔|这笔|全部|全额|部分|剩余|余下|统一|直接|现金|转账|汇款|电汇|支票",
+    party_mentions._MONEY, f"(?:{_KIND})(?:费用?|款)", "房租|工资|奖金|报酬|佣金|利息|保证金|预付款|进度款|结算款|工程款|水电费", "(?:第[一二三四五六七八九十]+[期批次笔]|首[期付]|末期|[上本下]?月|[年月日号]|季度|年度|[元角分万]|人民币|计|共计?|合计)",
+    "按约|按期|按时", "本[次笔期]|该笔|此笔|这笔|全部|全额|部分|剩余|余下|统一|直接|现金|转账|汇款|电汇|支票",
     "确认(?:已经?)?(?:收到|收款|收讫)|(?:已经?|均已?|现已?)?(?:收到|收讫|收取|收款|收|领走|领取|领讫|付清|付讫|结清|结讫|结给|结来|付给|付来|付至|付到|付与|付|支付给?|"
     "汇给|汇来|汇至|汇入|转给|转来|转至|转入|交来|交给|交付给?|缴纳|缴来|缴|到账|入账)", "已",
-    "应|要求|由|向|给|至|到|所|的|之|与|及|和|其|该|处", "本人|个人|本户|本账户|账户|账号|户名|本公司",
-    "(?:收款|付款|领款|交款|缴款)(?:人|方|单位)?", "(?:货物|商品|设备|材料|房屋|场地|车辆|劳务|运输|采购|销售|租赁|施工|安装|加工|维修|服务)",
+    "应|由|向|给|至|到|所", "本人|个人|本户|本账户|账户|账号|户名|本公司", "(?:收款|付款|领款|交款|缴款)(?:人|方|单位)?",
 )))
+# A paper says nothing of the party only where its number stands with it.
+_PAPER = re.compile("(?:按照?|依据?|凭|根据)?(?:合同|协议|订单|发票|收据|票据|凭证|单)(?:编?号)?[ :]*(?=[A-Za-z0-9-]*[0-9]{4})[A-Za-z0-9-]+(?:项下)?")
+# What the named party did for the money: the one who sold is paid, the one who bought pays.
+_THING = "(?:货物|商品|产品|设备|材料|项目|工程|车辆|房屋|劳务|服务)?的?"
+_DEED = re.compile(f"所(?:(?P<out>销售|出售|供应|提供|施工|承建|维修|安装|运输|加工|制作)|(?P<in>采购|购买|订购)){_THING}")
 _WORD_CHARS = 14
 # Directly before the name these two say whose payment it is; anywhere else they say what something is.
 _IS_BEFORE_NAME = re.compile("(?:(?<=[人方位])为|系)$")
@@ -86,6 +93,11 @@ def _ways(cell, named, mentions):
             cell = cell[:item.start] + " " * (item.end - item.start) + cell[item.end:]
     before, after = (_NO_VERB.sub(" ", unicodedata.normalize("NFKC", text)) for text in (cell[:named.start], cell[named.end:]))
     found = set()
+    if deed := _DEED.match(after.lstrip(" ,:")):
+        found.add("out" if deed["out"] else "in")
+        after = after.lstrip(" ,:")[deed.end():]
+    if _DEED.search(before) or _DEED.search(after):
+        return _BOTH
     if role := _ROLE_BEFORE.search(before):
         found.add("out" if role["out"] else "in")
         before = before[:role.start()]
@@ -139,7 +151,7 @@ def _plain(cell, mentions):
         at = item.end
     parts.append(unicodedata.normalize("NFKC", cell[at:].rstrip("。 ")))
     for part in parts:
-        part = _NUMBERED.sub("", part)
+        part = _DEED.sub(" ", _PAPER.sub(lambda paper: " " + re.sub("[^A-Za-z0-9-]", "", paper[0]) + " ", _NUMBERED.sub("", part)))
         for run in re.findall("[A-Za-z0-9-]*[A-Za-z][A-Za-z0-9-]*", part):
             if not _PAPER_NUMBER.fullmatch(run) or sum(map(str.isdigit, run)) < 4 or not shown_text.token(run):
                 return False

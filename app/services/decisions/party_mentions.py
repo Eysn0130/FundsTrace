@@ -66,6 +66,13 @@ class Mention(NamedTuple):
     end: int
 
 
+def is_called_person(heading, value, mention):
+    """Whether the heading or the cell calls this a person or a name. "水泥，货款" reads like a surname and a given name."""
+    text = unicodedata.normalize("NFKC", value)
+    return bool(re.search("人|户名|姓名", heading) or re.search("(?:人|户名|姓名) *: *$", text[:mention.start])
+                or re.match(r" *\((?:个人|本人)\)", text[mention.end:]))
+
+
 def mentions(value):
     """Every complete number, company name and person's name the cell writes, in its order; None where the text
     cannot be cut by position (a sign that stands for several)."""
@@ -89,18 +96,24 @@ def mentions(value):
     for low, high in _between(text, taken):
         found += [Mention("person", low + start, low + end) for start, end in _people(text[low:high], text[high:high + 1])]
     # One name whose ends the text does not show, and nothing is certain about the others beside it either.
-    if any(item.kind != "number" and not party_text.whole(text, item.start, item.end) for item in found):
+    if any(not (party_text.is_one_number(text[item.start:item.end]) if item.kind == "number"
+                else party_text.whole(text, item.start, item.end, item.kind == "company")) for item in found):
         return []
     return sorted(found, key=lambda item: (item.start, item.end))
 
 
 # Not a part of a masked number, an amount or the number of a paper.
-_WHOLE_NUMBER = r"(?<![0-9A-Za-z*×•_#])(?<![A-Za-z]-)(?<![0-9][.,/])[0-9](?:[0-9 -]{6,30}[0-9])(?![0-9A-Za-z*×•_]|[.,/-][0-9A-Za-z]| *[*×•])"
+_WHOLE_NUMBER = r"(?<![0-9A-Za-z*×•_#])(?<![0-9][ -])(?<![A-Za-z]-)(?<![0-9][.,/])[0-9](?:[0-9 -]{6,30}[0-9])(?![0-9A-Za-z*×•_]|[.,/-][0-9A-Za-z]| *[*×•]|[ -]*[0-9])"
+
+
+# What stands beside a number that is none of an account: a paper's, or an amount.
+_NO_ACCOUNT_BEFORE = re.compile(f"(?:合同|协议|订单|单|票据?|凭证|收据|项目|(?<![账帐卡户])编?号|第|共|计|人民币|[¥$￥]|{_MONEY})[编号码为 :(]*$")
+_NO_ACCOUNT_AFTER = re.compile(" *(?:[元万亿角分号笔份个件吨]|圆|块|%|人民币)")
 
 
 def _numbers(text):
-    return [match.span() for match in re.finditer(_WHOLE_NUMBER, text)
-            if len(counterparty_numbers.runs(match[0])) == 1]
+    return [match.span() for match in re.finditer(_WHOLE_NUMBER, text) if len(counterparty_numbers.runs(match[0])) == 1
+            and not _NO_ACCOUNT_BEFORE.search(text[:match.start()]) and not _NO_ACCOUNT_AFTER.match(text, match.end())]
 
 
 def _between(text, taken):
