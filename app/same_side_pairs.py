@@ -1839,7 +1839,9 @@ def _numbers_apart(case_id):
         elif any(posting_prints.named_apart(left, right) for listed in (here, there) for turn, left in enumerate(listed) for right in listed[turn + 1:]):
             if "number" in told or "balance" in told and one["trade_time"].time() != time.min and one["id"] not in minutes:
                 full.add(pair)
-        if pair not in full and told and (one["id"] in zeros) != (other["id"] in zeros):
+        if pair not in full and told and (one["id"] in zeros) != (other["id"] in zeros) and (
+                one["number"] and one["number"] == other["number"]
+                or not all(posting_prints.named_apart(left, right) for left in here for right in there)):
             # As beside a blank balance: one number is one payment, unless a file writes it beside a different payment too.
             again = any((row["source_id"], row["trade"]) in repeated for flow in pair for row in rows[flow] if row["trade"])
             (partial if again or told != {"number"} else full).add(pair)
@@ -2457,7 +2459,8 @@ def _proved_apart(case_id, flow_ids):
         if len(said) > 1 and all(after - before == run[2] for before, after in zip(said, said[1:])):
             for _, flow in listed:
                 found[flow].add(run)
-        elif len(said) > 1:
+        elif len(set(said)) == len(said) > 1:
+            # Two rows that leave one balance may be one, however the rows between them came back to it.
             rest.add(run)
     if rest:
         sources, accounts, times = (sorted({place[at] for place, *_ in rest}) for at in (0, 2, 4))

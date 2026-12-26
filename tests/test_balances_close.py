@@ -244,3 +244,22 @@ def test_a_payroll_beside_zeros_counts_once(client, database, make_case):
     load(client, case, ("real.csv", _second(*cells)))
     load(client, case, ("zeros.csv", _second(*((number, amount, 0, other) for number, amount, _, other in cells), credit=False)))
     assert len(payments(database, client, case)) == 41 and asked(client, case) == 0
+
+
+@pytest.mark.parametrize("clock", [" 09:00:00", ""], ids=["second", "day"])
+@pytest.mark.parametrize("texts,questions", [(("转账", "转账", "费用"), 1), (("转账",) * 3, 1), (("转账", "转账", "费用", "费用"), 2)],
+                         ids=["again", "alike in every cell", "both again"])
+def test_a_return_between_two_rows_of_one_balance_proves_neither(client, database, make_case, clock, texts, questions):
+    """Paid, returned and paid again, or one of them printed twice: the balances close either way, so it is asked."""
+    rows = [row("2030-05-31 08:00:00", "进", 1000, 1000, number="SYNCREDIT001")]
+    rows += [row(f"2030-06-01{clock}", "进" if n % 2 else "出", 100, 1000 if n % 2 else 900, text=text) for n, text in enumerate(texts)]
+    case = make_case("SYN paid, returned, paid")
+    load(client, case, ("one.csv", table(rows)))
+    assert (len(payments(database, client, case)), asked(client, case)) == (len(texts), questions)
+
+
+def test_zeros_beside_another_party_ask_nothing(client, database, make_case):
+    case = make_case("SYN zeros, another party")
+    load(client, case, ("real.csv", _second(("", 100, 900))))
+    load(client, case, ("zeros.csv", _second(("", 100, 0, "6222000000000042"), credit=False)))
+    assert (len(payments(database, client, case)), asked(client, case)) == (3, 0)
