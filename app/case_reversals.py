@@ -17,6 +17,9 @@ One posting printed in two exports is one posting here: the records judged one p
 read once, and a row that repeats a posting another file already holds with its counterpart (``reversal_posting``)
 goes with that posting, where the balance or the number says that it is the same.
 
+Two rows of one file pair here only where the 冲正 names a number no row of the case can bear (``_tell_strange``): the
+file alone cannot know that, and asks.
+
 A row recorded as not successful moved nothing, so a reversal of it takes nothing back: it is asked before any
 payment that went through, as in one file (``table_amount_sign._never_moved``), and the reversal leaves the totals.
 """
@@ -77,10 +80,13 @@ def rebuild(case_id):
         return False
     idle = [row for row in told if _failed(row)] if alone else []
     keys = _keys(case_id)
+    for row in alone:
+        row["cites"] = row["role"] == "reversal" and not row["offset"] and bool(sign._serial(row["original_number"]))
     accounts = _accounts(case_id, keys, alone, kept, idle)
     if not accounts:
         return False
     found, facts = {}, _facts(case_id, keys, accounts, kept, alone, idle)
+    _tell_strange(case_id, facts)
     taken = {}
     books = [_pairs(facts[book]) for book in sorted(facts)]
     for certain in (True, False):
@@ -109,6 +115,8 @@ def _accounts(case_id, keys, alone, kept, idle):
               if row["own"] and row["amount"] and row["time"]}
     if not wanted:
         return set()
+    # A number the text names is weighed against every number of the case, which one file does not show (_tell_strange).
+    citing = {keys.get(row["own"], row["own"]) for row in alone if row["cites"] and row["own"] and row["amount"] and row["time"]}
     raws = defaultdict(set)
     for raw, key in keys.items():
         raws[key].add(raw)
@@ -128,8 +136,74 @@ def _accounts(case_id, keys, alone, kept, idle):
     failed = defaultdict(set)
     for row in idle:
         failed[keys.get(row["own"], row["own"]), row["amount"]].add(_file(row))
-    return {keys.get(row["own"], row["own"]) for row in met} | {
+    return citing | {keys.get(row["own"], row["own"]) for row in met} | {
         key for key, amount, *file in wanted if failed.get((key, amount), set()) - {tuple(file)}}
+
+
+def _tell_strange(case_id, books):
+    """Mark each 冲正 whose text names a long number no row of the case can bear (``strange``): longer by two digits or
+    more than every serial its own book writes, and in no other row of the case, whole, in part,
+    masked or as a spreadsheet shortens it. A bank may name its own trace number there, not the serial it prints: that
+    speaks neither for a payment nor against one (2026-12-26). A row nobody could read bears its number all the same."""
+    citing = {}
+    for facts in books.values():
+        backs = [fact for fact in facts if fact["reversal"] and sign._serial(fact["original_number"])]
+        if not backs:
+            continue
+        written = [bare for fact in facts if not sign.placeholder_number(fact["number"]) and not _SHORTENED.search(fact["number"])
+                   and (bare := sign._bare_number(fact["number"]))]
+        if not written:
+            continue
+        longest = max(map(len, written))
+        for fact in backs:
+            # A label before the digits (NO.) is none of the number.
+            bare = re.sub(r"^(?:no|sn)(?=[0-9])0*", "", sign._bare_number(fact["original_number"]))
+            if not _SHORTENED.search(fact["original_number"]) and len(bare) > longest + 1:
+                citing.setdefault(bare, []).append(fact)
+    if not citing:
+        return
+    # A number cut short keeps its first or its last digits. A few digits from the middle may be a branch that every
+    # number of a bank names, so there more of them have to be alike.
+    parts = [(bare, bare[start:end]) for bare in citing for start in range(len(bare)) for end in range(start + 7, len(bare) + 1)
+             if start == 0 or end == len(bare) or end - start >= 10]
+    borne = set()
+    numbers = """with written as materialized (select distinct number from (
+            select trade_no number from flows where case_id=?
+            union all select json_extract_string(cell,'$.raw') from (
+                select unnest(json_extract(json_extract_string(details_json,'$.source_field_evidence'),'$[*]')) cell
+                from import_records where case_id=? and disposition not in ('imported','removed')
+                  and json_valid(json_extract_string(details_json,'$.source_field_evidence')))
+                where json_extract_string(cell,'$.field')='trade_no'
+            union all select json_extract_string(json_extract_string(details_json,'$.source_ledger_evidence'),'$.row.trade_no')
+                from import_records where case_id=? and disposition not in ('imported','removed')
+                  and json_valid(json_extract_string(details_json,'$.source_ledger_evidence'))) where coalesce(number,'')<>''),
+        plain as (select number,ltrim(regexp_replace(lower(number),'[^0-9a-z]','','g'),'0') bare from written)"""
+    for row in db.q_raw(f"""{numbers}
+            select distinct c.bare from plain p join (select unnest(?::varchar[]) bare,unnest(?::varchar[]) part) c on c.part=p.bare
+            union select c.bare from plain p join (select unnest(?::varchar[]) bare) c on length(p.bare)>length(c.bare) and contains(p.bare,c.bare)""",
+                        [case_id] * 3 + [*map(list, zip(*parts)), sorted(citing)]):
+        borne.add(row["bare"])
+    shortened = [row["number"] for row in db.q_raw(f"{numbers} select number from written where regexp_matches(number,?)",
+                                                   [case_id] * 3 + [_SHORTENED.pattern])]
+    shown = {tuple(piece for part in _SHORTENED.split(number) if (piece := sign._bare_number(part))) for number in shortened} - {()}
+    for bare, facts in citing.items():
+        if bare not in borne and not any(_shows(pieces, bare) for pieces in shown):
+            for fact in facts:
+                fact["strange"] = True
+
+
+# A number masked (6222****4444), cut (6222...4444) or shortened by a spreadsheet (2.03E+27).
+_SHORTENED = re.compile(r"[*＊×●○□?？某…]|\.\.|[0-9][eE][+][0-9]+")
+
+
+def _shows(pieces, number):
+    """Whether what a shortened number still shows stands in a number, piece after piece."""
+    at = 0
+    for piece in pieces:
+        if (at := number.find(piece, at)) < 0:
+            return False
+        at += len(piece)
+    return True
 
 
 def _keys(case_id):
@@ -304,7 +378,7 @@ def _position(row):
 
 def _fact(**known):
     return {"path": "", "header": 0, "status": sign.DECIDED, "reason": None, "refund": False, "doubt": None,
-            "held": False, "column": None, "witness": None, "original_number": "", "owed": False, "kept": None, "idle": False, "offset": False, "reversed": False, **known}
+            "held": False, "column": None, "witness": None, "original_number": "", "strange": False, "owed": False, "kept": None, "idle": False, "offset": False, "reversed": False, **known}
 
 
 def _of_flow(flow, link, keys):
@@ -412,6 +486,9 @@ def _pairs(facts):
 def _answered(fact, other):
     """Whether one file holds both rows and writes what either says of a reversal. A longer file that prints both and
     leaves the word out has answered nothing."""
+    if fact.get("strange") or other.get("strange"):
+        # One file asks about a number it does not hold; the numbers of the whole case tell more.
+        return False
     together, told = fact["sources"] & other["sources"], fact["told"] | other["told"]
     return bool(together & told if told else together)
 
@@ -519,7 +596,9 @@ def _name(case_id, row):
 
 def note(case_id, flow_id):
     """What the detail of a flow found here says: its own row, the row it pairs with and the file that holds it."""
-    rows = db.q_raw("""select x.paired,r.source_row,r.reason_code,r.source_id,r.member_path,p.filename
+    rows = db.q_raw("""select x.paired,r.source_row,r.reason_code,r.source_id,r.member_path,p.filename,
+            exists(select 1 from import_records o where o.source_id=x.source_id and o.record_no=x.record_no
+                and o.source_id=r.source_id and o.member_path=r.member_path) beside
         from case_reversals x join import_records r on r.case_id=x.case_id and r.source_id=x.partner_source and r.record_no=x.partner_record
         join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
         where x.case_id=? and x.flow_id=? order by x.source_id,x.record_no limit 1""", [case_id, int(flow_id)])
@@ -530,6 +609,9 @@ def note(case_id, flow_id):
     if row["paired"] and row["reason_code"] == "failed_transaction":
         return (f"本行冲正的是{file}第 {row['source_row']} 行，那一行写明没有成功或已冲正，钱没有动（跨文件核对）；"
                 "本行保留原行，不计入统计和画布。")
+    if row["paired"] and row["beside"]:
+        return (f"本行与同一份文件第 {row['source_row']} 行是同一对冲正：摘要写明的编号在本案流水里都对不上，"
+                "按余额只有那一行对得上；两条都保留原行，不计入统计和画布。")
     if row["paired"]:
         return (f"本行与{file}第 {row['source_row']} 行是同一对冲正（跨文件配对），"
                 "两条都保留原行，不计入统计和画布。")

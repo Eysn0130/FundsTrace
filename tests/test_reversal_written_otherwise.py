@@ -222,3 +222,20 @@ def test_a_payment_and_its_offset_of_one_moment_printed_the_other_way_round(clie
                                        ("冲正、转账", "转账"), ("转账", "转账")])
 def test_a_kind_beside_an_empty_one_stands_alone(cell, kept):
     assert table_amount_sign.kind_text(cell) == kept
+
+
+@pytest.mark.parametrize("text", ["冲正", "冲正原交易，原流水号2030060199998888777766665555"])
+@pytest.mark.parametrize("why,paid,back,taken", [
+    ("one side names a subject of the bank's books", ("6200000000000011234", "合成乙"), ("A00000000000000001", "待处理汇出汇款"), True),
+    ("one side names the account itself", ("6200000000000011234", "合成乙"), (A, ""), True),
+    ("two whole numbers of others, no name", ("6200000000000011234", ""), ("620000000000009876", ""), False),
+    ("two whole numbers and names of others", ("6200000000000011234", "合成乙"), ("620000000000009876", "合成丁"), False),
+])
+def test_a_written_reversal_of_two_named_others_is_asked_about(client, make_case, text, why, paid, back, taken):
+    """What separates them: a side that names no other person speaks against nothing, two whole account numbers of
+    others do, though the balance comes back exactly either way (coordinator's question of 2026-12-26)."""
+    rows = _named(paid, back, ("A0300608000012345678", "A0300608000012349999"))
+    rows[2][9] = text
+    paired, _, records = _read(client, make_case, rows, NAMED)
+    assert paired == ({3, 4} if taken else set()), why
+    assert taken or records[4]["disposition"] == "imported" and "possible_reversal_pair" in records[4]["details"], why
