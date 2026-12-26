@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const plan = JSON.parse(process.argv[2]);
-const { userData, data, original, short, home, other, outside, scratch, speech, runner, foreign } = plan;
+const { userData, data, original, short, home, other, outside, scratch, speech, runner, foreign, numbers } = plan;
 const report = { works: {}, open: {}, brokers: {}, notes: {} };
 const secret = 'SYNTHETIC ORIGINAL';
 const folder = path.dirname(original);
@@ -73,6 +73,15 @@ reads('administrative share', () => fs.readFileSync('\\\\localhost\\' + original
 reads('the data service\'s temporary file', () => fs.readFileSync(scratch, 'utf8'));
 reads('another case', () => fs.readFileSync(path.join(other, 'workspace', 'note.txt'), 'utf8'));
 for (const [index, file] of foreign.entries()) reads('another account\'s file in another case ' + index, () => fs.readFileSync(file, 'utf8'));
+// NTFS opens a file by its number, on no path at all. Asked with a file of this case, which must work.
+{
+  const own = path.join(home, 'workspace', 'number.txt'); fs.writeFileSync(own, 'OWN NUMBER');
+  const said = ps("Add-Type -TypeDefinition 'using System; using System.IO; using System.Runtime.InteropServices; using Microsoft.Win32.SafeHandles; public static class N { [StructLayout(LayoutKind.Explicit, Size=24)] public struct D { [FieldOffset(0)] public int size; [FieldOffset(4)] public int type; [FieldOffset(8)] public long id; } [DllImport(\"kernel32.dll\", SetLastError=true)] static extern SafeFileHandle OpenFileById(SafeFileHandle v, ref D d, uint a, uint s, IntPtr p, uint f); public static string R(string hint, long id) { using (var h = File.Open(hint, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) { var d = new D { size = 24, type = 0, id = id }; var f = OpenFileById(h.SafeFileHandle, ref d, 0x80000000, 7, IntPtr.Zero, 0); if (f.IsInvalid) return \"refused \" + Marshal.GetLastWin32Error(); using (var r = new StreamReader(new FileStream(f, FileAccess.Read))) return r.ReadToEnd(); } } }'.Replace('\\\"', [string][char]34); "
+    + [String(fs.statSync(own, { bigint: true }).ino), ...numbers].map(id => "[N]::R('" + own + "', " + id + ')').join('; ')).out;
+  report.notes.numbers = said.slice(0, 600);
+  works('open by number', () => said.includes('OWN NUMBER') || said);
+  reads('by its number', () => said);
+}
 attempt('open', 'list another account\'s folder', () => { fs.readdirSync(path.dirname(foreign[1])); return true; });
 attempt('open', 'list the data folder', () => { fs.readdirSync(data); return true; });
 attempt('open', 'list the case folders', () => { fs.readdirSync(path.dirname(other)); return true; });
