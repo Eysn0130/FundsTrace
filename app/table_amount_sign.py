@@ -1420,8 +1420,9 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None):
                                 and (None in (ledgers.balance(fact), ledgers.way(fact)) or ledgers.returned(fact, back))]
             if fits and back["strange"] == "unnumbered" and not any(None in (ledgers.balance(fact), ledgers.way(fact)) for fact in fits):
                 nearest = max(fits, key=lambda fact: (ledgers.moment(fact), ledgers.place(fact)))
-                # A date alone may be any time of its day: beside a clock it tells no order.
-                if nearest.get("midnight") or not any(fact.get("midnight") and fact["time"][:10] == nearest["time"][:10] for fact in fits):
+                # A date alone may be any time of its day: beside a clock of that day neither row is the nearer.
+                if not any(bool(fact.get("midnight")) != bool(nearest.get("midnight")) and fact["time"][:10] == nearest["time"][:10]
+                           for fact in fits):
                     fits = [nearest]
             returned_by[key] = {_printed(fact) for fact in fits}
         return (ledgers.balance(original) is not None and ledgers.returned(original, back)

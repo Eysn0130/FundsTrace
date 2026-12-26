@@ -155,8 +155,8 @@ def _tell_strange(case_id, books, keys):
             continue
         written = [bare for fact in facts if not sign.placeholder_number(fact["number"]) and not _SHORTENED.search(fact["number"])
                    and (bare := sign._bare_number(fact["number"]))]
-        if not written and any(not sign.placeholder_number(fact["number"]) for fact in facts):
-            # Its numbers are all masked or cut: how long they are is not known, nor whether the named one is of them.
+        if any(_SHORTENED.search(fact["number"] or "") for fact in facts):
+            # A number of it is masked or cut: how long its numbers are is not known, nor whether the named one is of them.
             continue
         # A book that states no number for any row (one word, zeros or nothing in every cell) has no form of its own.
         longest = max(map(len, written), default=0)

@@ -80,6 +80,9 @@ UNPROVEN = {
         [*OPEN[:-1], S(1)], PAID, [*_back("10:06:00", "105.00", text="冲正原交易流水号" + S(7777))[:-1], S(3)], [*LATER[:-1], S(4)]]},
     "every serial is masked, and it names one of that form": {"a": [
         [*row[:-1], f"A03006****888{n}"] for n, row in enumerate((OPEN, PAID, [*_back("10:06:00", "105.00", text="冲正原交易流水号" + S(7777))], LATER))]},
+    "one serial is whole, the others are masked": {"a": [
+        [*row[:-1], "12345678" if row is OPEN else f"A03006****888{n}"]
+        for n, row in enumerate((OPEN, PAID, [*_back("10:06:00", "105.00", text="冲正原交易流水号" + S(7777))], LATER))]},
     "every serial is masked, and two payments fit": {"a": [[*row[:-1], f"A03006****888{n}"] for n, row in enumerate((
         OPEN, PAID, _row("01-10 10:02:00", "进", "20.00", "105.00", C, WORD), _row("01-10 10:04:00", "出", "20.00", "85.00", C, WORD),
         _row("01-10 10:06:00", "进", "20.00", "105.00", "", WORD, "冲正" + NAMED), LATER))]},
@@ -88,7 +91,9 @@ DATED = [_row("01-10", "进", "20.00", "105.00", C, WORD), _row("01-10", "出", 
 CLOCKED = [_row("01-05 10:00:00", "进", "5.00", "105.00", C, WORD), PAID, _row("01-10 10:06:00", "进", "20.00", "105.00", "", WORD, "冲正" + NAMED), LATER]
 
 
-@pytest.mark.parametrize("files", [{"a": DATED + CLOCKED}, {"a": CLOCKED + DATED}, {"a": DATED, "b": CLOCKED}], ids=["dates first", "dates last", "two files"])
+@pytest.mark.parametrize("files", [{"a": DATED + CLOCKED}, {"a": CLOCKED + DATED}, {"a": DATED, "b": CLOCKED},
+                                   {"a": [*CLOCKED[:2], CLOCKED[3]], "b": [*DATED, CLOCKED[2]]}],
+                         ids=["dates first", "dates last", "two files", "the reversal among the dates"])
 def test_a_date_alone_tells_no_order_beside_a_clock(client, make_case, files):
     case = make_case("dated")
     _load(client, case, **files)
