@@ -311,6 +311,8 @@ from .cases import ServiceError
 #      amount-sign-reading-v23: a likely return in a ledger that passes receipts on in halves, or with a failed query
 #      printed before it, counts as the balances say and asks; a line that only says a query found nothing hides no
 #      payment. One payment two files print both ways counts once, by the file whose balances show how it moved.
+#      table-structure-reading-v21: the literal \N a database export writes for an empty field is a blank cell: no own
+#      account, party, number, currency or status.
 #  77  posting-identity-v17: one transaction number and one balance of one complete own account are one payment under
 #      two cards with two holder names of one file as well; formerly each row counted without a question.
 REREAD_GENERATION = 77
@@ -319,7 +321,7 @@ REREAD_GENERATION = 77
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {77: "8a275c6cdcab913606381a92dac76e6f"}
+READINGS_PINNED = {77: "8c54bcda4419124e4f9192befcb36034"}
 
 
 def readings_digest():

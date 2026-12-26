@@ -62,9 +62,9 @@ from .services.import_posting_overlap import vector_relation
 # v11: the currency another original names (``_book``). v12 (the same day): an export that writes the day alone beside one that writes the time (``_dated``).
 # v13 (2026-12-25): two cards of one account in one file, asked where the import could not tell; ``_two_numbers`` goes by the
 # number each table itself writes. v14 (2026-12-26): rows that write the day or 00:00:00 are asked as rows of any other time.
-# v15 (the same day): one posting two files mark in opposite directions (``_marked_otherwise``); a row that writes the day or the minute alone beside one of the same day or minute that writes more
+# v16 (the same day): one posting two files mark in opposite directions (``_marked_otherwise``); a row that writes the day or the minute alone beside one of the same day or minute that writes more
 # (``_half_timed``); a balance of zero that no row of a table changes states nothing (``_zeros_alone``).
-POLICY = "same-side-pending-v15"
+POLICY = "same-side-pending-v16"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
 NUMBERS_VERSION = "3"

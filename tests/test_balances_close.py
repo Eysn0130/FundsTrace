@@ -7,7 +7,7 @@ import itertools
 import pytest
 
 from test_posting_prints import asked, load
-from test_ledger_mirror_pairs import withdraw
+from test_cross_source_support import withdraw
 
 HEAD = "交易时间,本方账号,本方户名,本方卡号,对方账号,对方户名,收付标志,交易金额,余额,币种,交易流水号,摘要,交易是否成功".split(",")
 OWN, OTHER, FIRST, SECOND = "6222000000000018", "6222000000000026", "6217000000000107", "6217000000000115"
@@ -125,8 +125,9 @@ def test_withdrawing_either_file_leaves_the_payment_counted(client, database, ma
     case, sources = make_case("SYN withdrawn"), []
     for name, rows in (("p.csv", proof), ("n.csv", bare)):
         load(client, case, (name, table(rows)))
-        sources.append(database.q_raw("select source_id from import_sources where case_id=? and filename=?", [case, name])[0]["source_id"])
-    assert withdraw(client, case, {"import_id": sources[last]}) == 200
+        sources.append(database.q_raw("""select o.batch_id from import_sources p join import_source_operations o using(case_id,source_id)
+            where p.case_id=? and p.filename=?""", [case, name])[0])
+    assert withdraw(client, case, sources[last]) == 200
     found = payments(database, client, case)
     assert len(found) == 4 and found.count(("09:00:21", "in", 20.0)) == last
 
