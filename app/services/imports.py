@@ -3172,7 +3172,9 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
                                    and bool(json.loads(session["mapping_json"] or "{}").keys() & _MONEY_MAPPING_FIELDS))
         # These historical readers did not understand transaction unit columns.
         # Refresh on the original upload with today's reader before any write.
-        previous_generic_archive = (profile == table_archive.HEADER_PROFILE
+        # The two before the header reader also count a posting again whose stored number was altered.
+        previous_generic_archive = (profile in {table_archive.HEADER_PROFILE, table_archive.CANCELLATION_PROFILE,
+                                                table_archive.REFERENCE_PROFILE}
                                     and request.get(SOURCE_CURRENCY_INTERPRETATION_KEY) in (None, 1))
         if previous_ordinary_money and profile in _PRE_FINANCIAL_TABLE_PROFILES:
             profile = table_import.VOUCHER_REFERENCE_PROFILE
