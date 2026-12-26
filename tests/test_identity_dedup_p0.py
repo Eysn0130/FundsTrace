@@ -365,8 +365,8 @@ def _withdraw(client, case_id, view, receipt, monkeypatch):
         withdrawn = client.delete(f"/api/v1/cases/{case_id}/sources/{view['import_id']}/operation",
                                   params={"expected_batch_id": str(receipt["batch_id"])})
     assert withdrawn.status_code == 200, withdrawn.text
-    [made] = decisions
-    return sorted(made.values())
+    # The withdrawn batch comes first; the files judged beside it are then withdrawn and imported again.
+    return sorted(decisions[0].values())
 
 
 def test_a_formerly_shared_flow_follows_the_remaining_ledger_when_its_writer_is_withdrawn(client, make_case, monkeypatch):
