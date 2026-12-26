@@ -2601,12 +2601,14 @@ def answered_otherwise(case, plan, rows, excluded=()):
 
 
 def _or_unwritten(row, other):
-    return _same_print(row, other, unwritten=True)
+    """As ``_same_print``; where one of the two writes no balance, one second of the clock or one number will do."""
+    return _same_print(row, other, unwritten=True) or (
+        None in (row.get("balance"), other.get("balance")) and _one_number(row, other) and not _told_apart(row, other))
 
 
 def balanced_otherwise(case, plan, rows, excluded=(), held=()):
     """{row: reason} of the rows another import, or another table of this one, prints as well, with the same balance after
-    them, and counts the other way, where either of the two goes by its balances and not by its flag: a shorter export of
+    them or without one, and counts the other way, where either of the two goes by its balances and not by its flag: a shorter export of
     the same ledger may not bear that out. Counted as well, the one payment would be money in and out. Of two tables of
     one import the row that goes by its balances counts, or by the user's answer that it does. ``held``: rows that wait
     already, and count nothing."""
@@ -2622,7 +2624,7 @@ def balanced_otherwise(case, plan, rows, excluded=(), held=()):
         for key, others in elsewhere.items():
             for row in counted.get(_opposite(others[0]), ()):
                 if (among is None or row["_source_row"] in among) and _opposed(
-                        row, _beside(plan, row, counted), others, False, printed=_same_print):
+                        row, _beside(plan, row, counted), others, False, printed=_or_unwritten):
                     found.add(row["_source_row"])
     if found:
         # A table that prints the row's own payment too, besides the one that goes the other way, says nothing against it.
@@ -2630,9 +2632,9 @@ def balanced_otherwise(case, plan, rows, excluded=(), held=()):
         alike = _by_posting(_booked(case, excluded, beside=doubted))
         for row in doubted:
             def prints(others):
-                return Counter((other.get("source_id"), other["member_path"]) for other in others if _same_print(row, other))
+                return Counter((other.get("source_id"), other["member_path"]) for other in others if _or_unwritten(row, other))
             same, against = (prints(alike.get(key, ())) for key in (_posting(row, _way(row)), _opposite(row)))
-            own = sum(_same_print(row, other) for other in counted[_posting(row, _way(row))]
+            own = sum(_or_unwritten(row, other) for other in counted[_posting(row, _way(row))]
                       if _place(plan, other)[0] == _place(plan, row)[0])
             if against and all(same[table] >= own for table in against):
                 found.discard(row["_source_row"])
@@ -2653,7 +2655,7 @@ def balanced_otherwise(case, plan, rows, excluded=(), held=()):
                         and _opposed(other, _beside(plan, other, counted), [
                             {**one, "member_path": member} for one in counted[_posting(row, _way(row))]
                             if _place(plan, one)[0] == member and one["_source_row"] in leads and one["_source_row"] not in found],
-                            False, printed=_same_print)):
+                            False, printed=_or_unwritten)):
                     found[number] = reason
     return found
 

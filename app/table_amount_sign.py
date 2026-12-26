@@ -4412,9 +4412,9 @@ def decide(facts, unlocated, failed=(), answers=None):
     marked = {key for outcomes in (final, fallback) for key, outcome in outcomes.items() if any(map(_doubted, outcome[4:]))}
     for key, way in (answers or {}).items():
         for outcomes in (final, fallback):
-            if (outcome := outcomes.get(key, ("",)))[0] == "question" or outcome[5:] or (
-                    outcome[0] == "direction" and {key, (key[0], folded.get(key, key[1]))} & marked):
-                against = by_key[key]["flag"] in ("in", "out") and way != by_key[key]["flag"]
+            denied = bool({key, (key[0], folded.get(key, key[1]))} & marked)
+            if (outcome := outcomes.get(key, ("",)))[0] == "question" or outcome[5:] or outcome[0] == "direction" and denied:
+                against = denied and by_key[key]["flag"] in ("in", "out") and way != by_key[key]["flag"]
                 outcomes[key] = "direction", way, ANSWER_BASIS, *((False, None, TURNED_ANSWER_CONVENTION) if against else ())
     # 出 beside a minus, alike in every cell of the original, moves one way: that of the one its balances show, else of
     # the first, and one turned so asks. Where the balances show both ways, a payment stands beside its return: each
