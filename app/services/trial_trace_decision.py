@@ -11,7 +11,7 @@ import unicodedata
 from urllib.parse import urlencode
 from zipfile import BadZipFile
 
-from .. import analysis_snapshot, db, event_resolution, import_originals, principal_ledger, table_import, time_precision, transaction_time
+from .. import analysis_snapshot, counterparty, db, event_resolution, import_originals, principal_ledger, table_import, time_precision, transaction_time
 from . import cases, imports, trace_group_evidence
 
 
@@ -484,7 +484,7 @@ def _straddles_start(case_id, account, currency, start):
         where f.case_id=? and f.trade_time_utc is null and f.trade_time=?
           and (f.self_account=? or s.entity_id=?)
           and (f.currency=? or upper(trim(coalesce(f.currency,''))) not in (select unnest(?::varchar[])))
-          and not exists(select 1 from same_side_folds ss where ss.case_id=f.case_id and ss.flow_id=f.id and ss.kept_id<>f.id)
+          and not {counterparty.SQL_REPEATED_IN_LEDGER.format('f')}
         limit ?""", [case_id, minute, account, account, currency, list(principal_ledger.KNOWN_CURRENCIES),
                      principal_ledger.MAX_LEDGER_ROWS + 1])
     return len(rows) > principal_ledger.MAX_LEDGER_ROWS or bool(

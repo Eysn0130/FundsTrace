@@ -7,7 +7,7 @@ from itertools import groupby
 import operator
 from typing import NamedTuple
 
-from . import account_keys, db, event_resolution, principal_ledger, scoped_flows, time_precision, transaction_time
+from . import account_keys, counterparty, db, event_resolution, principal_ledger, scoped_flows, time_precision, transaction_time
 import json
 import re
 import threading
@@ -225,7 +225,7 @@ def own_record(case_id, account, anchor):
                        where a.case_id=? and a.flow_id=?
                        union all select m.flow_id from event_members m join event_members a on a.case_id=m.case_id
                            and a.event_id=m.event_id where a.case_id=? and a.flow_id=? and a.status='confirmed' and m.status='confirmed')
-          and not exists(select 1 from same_side_folds s where s.case_id=f.case_id and s.flow_id=f.id and s.kept_id<>f.id)
+          and not {counterparty.SQL_REPEATED_IN_LEDGER.format('f')}
         order by f.id limit 2""", [case_id, account, *key, *key])
     if len(rows) == 1:
         [own] = rows
@@ -1447,9 +1447,9 @@ _NOT_THE_ANCHOR = f"""f.id<>? and f.id not in (select m.flow_id from {SAME_PAYME
         and a.event_id=m.event_id where a.case_id=? and a.flow_id=? and a.status='confirmed' and m.status='confirmed')"""
 
 
-# What a step may go on by: a payment stands once, by the record it is counted under, however often it is printed.
+# What a step may go on by: a payment stands once in a ledger, however often it is printed there.
 _CANDIDATE = f"""{_NOT_THE_ANCHOR}
-    and not exists(select 1 from same_side_folds s where s.case_id=f.case_id and s.flow_id=f.id and s.kept_id<>f.id)"""
+    and not {counterparty.SQL_REPEATED_IN_LEDGER.format('f')}"""
 
 
 _COMPARISONS = {"<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge}

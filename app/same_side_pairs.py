@@ -967,9 +967,22 @@ def _two_numbers(case_id):
               for members in sorted(joined.sets.values(), key=min) if len(members) > 1]
     twice = _moved_in_both(case_id, groups, {flow_id for pair in partial for flow_id in pair}) if groups else set()
     full = set()
+    verdicts = {(row["left_key"], row["right_key"]): row["verdict"] for row in db.q_raw(
+        "select left_key,right_key,verdict from standing_ledger_identity_pairs where case_id=?", [case_id])} if groups else {}
+
+    def open_pair(one, other):
+        """Whether what the case holds of the two accounts leaves a row they both list open: something speaks against one
+        book, or neither the row names a counterparty nor the books are known for one."""
+        verdict = verdicts.get(tuple(sorted((legs[one]["own"], legs[other]["own"]))))
+        if verdict in ("same", account_identity.ONCE):
+            return False
+        return account_identity.speaks_against(verdict) or not any(
+            counterparty.given(legs[one][field], name=field == "other_name") for field in ("other", "other_name"))
+
     for index, group in enumerate(groups):
         first, *others = sorted(group.values(), key=order.get)
-        (partial if index in twice else full).update((min(first, other), max(first, other)) for other in others)
+        for other in others:
+            (partial if index in twice or open_pair(first, other) else full).add((min(first, other), max(first, other)))
     # Two accounts whose book this table prints twice (``account_identity.ONCE``): such a row is one already.
     legs = {row["flow_id"]: row["leg"] for row in db.q_raw(
         "select flow_id,leg from standing_ledger_leg_folds where case_id=? and held is null", [case_id])} if partial else {}
@@ -2605,6 +2618,24 @@ def _with_ledger_legs(case_id, folds, apart=None):
             + [(flow, kept[find(flow)]) for flow in sorted(parent) if find(flow) not in blocked])
 
 
+def _own_prints(case_id, folds):
+    """Of ``folds`` the records that state their payment first in the ledger of an account that is not the kept record's."""
+    apart = [flow_id for flow_id, kept in folds if flow_id != kept]
+    if not apart:
+        return []
+    account = {row["id"]: row["account"] for row in db.q_raw("""
+        select f.id,coalesce(l.ledger,r.entity_id,f.self_account,'') account from flows f
+        left join resolved_endpoints r on r.case_id=f.case_id and r.flow_id=f.id and r.role='self'
+        left join standing_ledger_identities l on l.case_id=f.case_id and l.member=coalesce(r.entity_id,f.self_account)
+        where f.case_id=? and f.id in (select unnest(?::bigint[]))""", [case_id, sorted({*apart, *(kept for _, kept in folds)})])}
+    first = {}
+    for flow_id, kept in sorted(folds):
+        # A record of no account of its own is in no other ledger.
+        if account.get(flow_id) and account.get(kept) and account[flow_id] != account[kept]:
+            first.setdefault((kept, account[flow_id]), flow_id)
+    return sorted(first.values())
+
+
 def rebuild(case_id):
     """Recompute groups, pair states and folds from the active rows; True when counts or groups changed."""
     printed = []
@@ -2666,6 +2697,9 @@ def rebuild(case_id):
     if folds:
         db.x("insert into same_side_folds(case_id,flow_id,kept_id) select ?,unnest(?::bigint[]),unnest(?::bigint[])",
              [case_id, *map(list, zip(*folds))])
+    db.x("delete from same_side_own_prints where case_id=?", [case_id])
+    if own_prints := _own_prints(case_id, folds):
+        db.x("insert into same_side_own_prints(case_id,flow_id) select ?,unnest(?::bigint[])", [case_id, own_prints])
     # Only ``backfill`` marks the cells of older rows read: a case first
     # rebuilt by another startup step still gets that read (review item 4).
     db.x("""insert into same_side_state(case_id,policy,numbers_version) values (?,?,'')

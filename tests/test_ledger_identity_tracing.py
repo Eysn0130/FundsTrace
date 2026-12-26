@@ -76,7 +76,7 @@ def test_a_step_stays_with_its_payment_when_a_table_prints_the_book_under_a_seco
     after = _settled(client, cid)
     verdicts = {row["verdict"] for row in db.q_raw("select verdict from standing_ledger_identity_pairs where case_id=?", [cid])}
     assert ("counted_once" if short else "same") in verdicts
-    print("STEPS", before, "AFTER", after)
+
     assert (payer, ACCOUNT, 1) in before[0] and (ACCOUNT, on, 1) in before[0]
     assert after == before
     assert withdraw(client, cid, listed) == 200

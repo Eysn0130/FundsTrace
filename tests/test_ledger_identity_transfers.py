@@ -71,8 +71,9 @@ def test_a_transfer_is_matched_once_whichever_file_comes_first(client, make_case
         # The book under either number alone holds the same payment, matched with the same receipt.
         for gone in ("one", "two"):
             assert withdraw(client, cid, sources[gone]) == 200
-            left = _reads(client, cid)
-            assert left[1:] == (0, 61, 1) or left[2] == 62, left
+            # Without the file of the number the receipt names only the serial ties it to the book that stays: that is asked.
+            told = named == (THIRD if gone == "one" else ACCOUNT)
+            assert _reads(client, cid)[1:3] == ((0, 61) if told else (1, 62)), gone
             sources[gone] = register(client, cid, files[gone])
             assert _reads(client, cid) == (1, 0, 61, 1)
 
@@ -106,9 +107,10 @@ def test_the_users_answer_goes_with_a_row_two_accounts_print(client, make_case, 
 
 @pytest.mark.parametrize("verdict,after", [("same", (1, 0, 61, 1)), ("separate", (2, 0, 62, 1))])
 @pytest.mark.parametrize("order,answered", [
-    (("one", "payee", "two"), 2), (("two", "payee", "one"), 2), (("payee", "one", "two"), 2), (("one", "two", "payee"), 3), (("payee", "two", "one"), 3)], ids=str)
+    (("one", "payee", "two"), 2), (("two", "payee", "one"), 3), (("payee", "one", "two"), 2), (("one", "two", "payee"), 3), (("payee", "two", "one"), 3)], ids=str)
 def test_the_users_answer_stands_when_the_second_number_arrives(client, make_case, verdict, after, order, answered):
-    """And when either file leaves again: the answer goes with the payment, not with one print of it."""
+    """And once either file has left and come back. While the file of the number the receipt names is out, nothing ties
+    that number to the book that stays: the answer rests, and holds again with the file."""
     cid, files, sources = make_case(), _files(ACCOUNT, False, False), {}
     for number, name in enumerate(order, 1):
         sources[name] = register(client, cid, files[name])
@@ -121,7 +123,15 @@ def test_the_users_answer_stands_when_the_second_number_arrives(client, make_cas
     assert _reads(client, cid) == after
     for gone in ("one", "two"):
         assert withdraw(client, cid, sources[gone]) == 200
-        assert _reads(client, cid)[1:3] == after[1:3], gone
+        left = _reads(client, cid)
+        assert left[1:3] == ((0, 62) if gone == "one" else after[1:3]), gone
+        if gone == "one":
+            # The case reads as if the file had never been in it.
+            never = make_case("never")
+            for name in order:
+                if name != gone:
+                    register(client, never, files[name])
+            assert left == _reads(client, never)
         sources[gone] = register(client, cid, files[gone])
         assert _reads(client, cid) == after, gone
 
