@@ -72,10 +72,12 @@
       // every later file of the case waits to be chosen too.
       // With a lock between windows the import itself finds out whether another window is at these files.
       const locks = !!window.navigator?.locks?.request;
-      let held = false;
+      let held = false, read = 0;
       const chosenAgain = unfinished.filter(entry => {
         if (entry.state === 'missing' && entry.staged && (locks || entry.interrupted) && !held) return false;
         if (!(entry.state === 'missing' && entry.import_ids.length)) held = true;
+        // One that was read already opens on its preview again and waits to be confirmed.
+        if (entry.state === 'missing' && entry.import_ids.length === 1 && !entry.unreadable) { read++; return false; }
         return !entry.unreadable;
       }).length;
       if (chosenAgain) toast('上次有 ' + chosenAgain + ' 项没有导完，请重新选择。', 'warn');
@@ -85,7 +87,7 @@
         for (let turn = 0; turn < 300 && loading() && !state.screenFailed && current(context) && !view; turn++) await new Promise(resolve => setTimeout(resolve, 200));
         // Whatever kept it from opening, the case is looked at again when it is entered or the import in front closes.
         if (!current(context) || view || loading() || state.screenFailed) { owedShown.delete(key); owedWaiting.add(key); return; }
-        toast('上次没有导完的 ' + owed + ' 项正在接着导入。');
+        toast(read ? '上次有 ' + read + ' 项已读取，尚未确认导入。' : '上次没有导完的 ' + owed + ' 项正在接着导入。');
       }
       await display(context);
     } catch (failure) {

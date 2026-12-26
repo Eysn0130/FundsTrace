@@ -34,6 +34,7 @@ export interface ImportItem {
 export interface ImportState { items: ImportItem[]; selectedId: string | null; reading: boolean; running: boolean; stopped: boolean; error: string; withdrawing: boolean; dataVersion: number }
 export function adoptedColumn(row: { basis?: string | null }): boolean;
 export function canWithdrawColumn(row: ColumnUseDecisions['decisions'][number]): boolean;
+export function amountUnread(summary: ImportPreview['table_summary']): boolean;
 export function hasFixedPdfLayout(preview: ImportPreview | null | undefined): boolean;
 /** Folder requests to send, or null when the folder is over one request's limits (ask for a ZIP). */
 export function folderBatches<T extends { size: number }>(files: T[]): T[][] | null;

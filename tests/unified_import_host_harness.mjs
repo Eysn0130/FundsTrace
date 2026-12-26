@@ -291,6 +291,13 @@ test('behind a file that must be chosen again the kept ones of its selection are
   assert.deepEqual(h.warnings, ['上次有 3 项没有导完，请重新选择。']);
 });
 
+test('a file that was read before the import was closed is not asked for again: it waits to be confirmed', async () => {
+  const h = harness(undefined, undefined, owedPorts([], () => [{ ...entry('b.csv'), import_ids: ['1'.repeat(32)] }]));
+  await h.api.restore(); await turns();
+  assert.deepEqual(h.warnings, ['上次有 1 项已读取，尚未确认导入。']);
+  assert.equal(h.mounted.length, 1);
+});
+
 test('files another window of this process listed are not gone on with from here', async () => {
   const h = harness(undefined, undefined, owedPorts([], () => [{ ...entry('b.csv'), staged: true, interrupted: false }]));
   await h.api.restore(); await turns();

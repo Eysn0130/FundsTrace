@@ -37,6 +37,10 @@ export function hasFixedPdfLayout(preview) {
   return profile === 'pdf-review-v1' || profile === 'pdf-text-ledger-v1' || profile === 'pdf-text-observation-v1';
 }
 
+// A table of which only the direction marks were kept, because no column is known to hold the amount.
+// The service takes no column choice for it.
+export const amountUnread = summary => summary?.profile === 'funds-trace-table-v175' && summary.accepted === 0
+  && !!summary.reason_counts?.csv_physical_source_only;
 // A column the server checked whole and holds adoptable without the user. The
 // server proves it again before anything is read with it.
 function assessedColumn(row) {
@@ -63,6 +67,7 @@ export function createImportWorkflow(options) {
   const unconfirmed = '原任务未确认完成，后续文件未上传';
   const STOPPED_MESSAGE = '已停止后续文件；已提交任务继续处理';
   const OWED_MESSAGE = '上次没有导完，请重新选择这个文件。';
+  const EXPIRED_MESSAGE = '尚未入账，上次的预览已失效，请重新选择这个文件。';
   const UNREADABLE_MESSAGE = '这个文件上次未能读取，请重新选择。';
   const PARTIAL_MESSAGE = '上次没有导完，其余批次请从导入记录继续。';
   const UNLISTED_MESSAGE = '导入清单未能更新，请重新开始导入。';
@@ -547,20 +552,48 @@ export function createImportWorkflow(options) {
         const unfinished = owed.items.filter(entry => ['missing', 'partial'].includes(entry.state) && !items.some(item => item.entry?.entry_id === entry.entry_id));
         const mine = !!client.preview && !!client.forget && unfinished.some(entry => entry.staged) ? await goingOn() : false;
         if (!alive()) return;
+        const goesOnFrom = entry => (mine ?? entry.interrupted) && entry.state === 'missing' && entry.staged;
+        const waiting = await previewsLeft(unfinished.filter(entry => entry.state === 'missing' && !entry.unreadable
+          && entry.import_ids.length === 1 && !goesOnFrom(entry)));
+        if (!alive()) return;
         let held = false;
         const lines = unfinished.map(entry => {
-          const goesOn = (mine ?? entry.interrupted) && entry.state === 'missing' && entry.staged && !held;
+          const goesOn = goesOnFrom(entry) && !held, left = waiting.get(entry.entry_id);
           if (!goesOn && !(entry.state === 'missing' && entry.import_ids.length)) held = true;
-          return Object.assign(makeItem(entry.name), goesOn ? { kept: true } : { phase: 'failed', owed: true,
-            error: entry.state === 'partial' ? PARTIAL_MESSAGE : entry.unreadable ? UNREADABLE_MESSAGE : OWED_MESSAGE }, { entry, directory: entry.directory,
+          return Object.assign(makeItem(entry.name), left ? restored(left) : goesOn ? { kept: true } : { phase: 'failed', owed: true,
+            error: entry.state === 'partial' ? PARTIAL_MESSAGE : entry.unreadable ? UNREADABLE_MESSAGE : waiting.has(entry.entry_id) ? EXPIRED_MESSAGE : OWED_MESSAGE }, { entry, directory: entry.directory,
             materialGroupId: entry.group_id, sizeBytes: entry.files.reduce((total, file) => total + file.size_bytes, 0) });
         });
         if (!lines.length) return;
         items = [...lines, ...items];
         if (selectedId === null) selectedId = lines[0].id;
         publish();
+        // Read again from its retained original, as from the import records. Nothing is submitted by it.
+        for (const item of lines) if (item.resume && alive() && items.includes(item) && item.phase === 'ready') await refreshPreview(item, undefined, true);
       } catch (failure) { if (alive()) { error = failure.message; publish(); } }
     })();
+  }
+  // What an import record says about a preview that was not submitted.
+  function restored(source) {
+    const saved = source.request || source;
+    return { resume: source, importId: source.import_id, mode: saved.mode, mapping: saved.mapping, marked: saved.mark_accounts ?? [],
+      selfAccounts: saved.self_accounts ?? [], selfAccountsText: (saved.self_accounts ?? []).join(','), selectionInitialized: saved.mark_accounts != null,
+      referencePolicy: saved.reference_policy === 'transaction-reference-v1', phase: 'ready' };
+  }
+  // The previews still waiting for the user, by entry; null where the original is no longer kept. A window that
+  // is at the files of this case keeps its own: none is taken over from it.
+  async function previewsLeft(entries) {
+    const found = new Map();
+    if (!entries.length || !options.client.imports || await goingOn() === false) return found;
+    for (const entry of entries) {
+      try {
+        const history = await options.client.imports(lifetime.signal, entry.import_ids[0]);
+        const row = history.items.find(item => item.import_id === entry.import_ids[0]);
+        if (history.case_id !== options.target.caseId || !row || row.case_id !== history.case_id || row.surface !== 'v1') continue;
+        found.set(entry.entry_id, row.stage === 'ready' && row.source_available && !row.replaces_source_id ? row : null);
+      } catch { if (!alive()) return found; /* It is listed to be chosen again. */ }
+    }
+    return found;
   }
   async function listSelection(accepted, materialGroupId) {
     const client = selections();
@@ -704,7 +737,7 @@ export function createImportWorkflow(options) {
     await refreshPreview(item, choices);
     await drain();
   }
-  async function refreshPreview(item, choices) {
+  async function refreshPreview(item, choices, opening = false) {
     const token = ++item.request;
     const revision = item.preview ? (item.phase === 'ready' ? readyRevision(item.preview) : undefined)
       : item.resume?.stage === 'ready' ? item.resume.request?.ready_revision : undefined;
@@ -725,7 +758,9 @@ export function createImportWorkflow(options) {
         ...(referenceChanged ? { reference_policy: item.referencePolicy ? 'transaction-reference-v1' : null } : {}) };
       let value;
       try {
-        value = await options.client.repreview(item.importId, body, lifetime.signal, ...(previewId ? [previewId] : []));
+        const read = () => options.client.repreview(item.importId, body, lifetime.signal, ...(previewId ? [previewId] : []));
+        // On opening, the case screen itself may still be loading.
+        value = await (opening ? whenEditable(item, token, read) : read());
       } finally { unwatch(); }
       if (current(item, token)) accept(item, value);
     } catch (failure) {
@@ -834,11 +869,7 @@ export function createImportWorkflow(options) {
     const source = options.resume;
     if (!source) { await loadOwed(); await drain(); return; }
     if (source.case_id !== options.target.caseId || source.surface !== (options.surface || 'v1')) { error = '导入记录与当前案件工作区不一致。'; publish(); return; }
-    const item = makeItem(source.filename); item.resume = source; item.importId = source.import_id;
-    const saved = source.request || source;
-    Object.assign(item, { mode: saved.mode, mapping: saved.mapping, marked: saved.mark_accounts ?? [],
-      selfAccounts: saved.self_accounts ?? [], selfAccountsText: (saved.self_accounts ?? []).join(','), selectionInitialized: saved.mark_accounts != null,
-      referencePolicy: saved.reference_policy === 'transaction-reference-v1', phase: 'ready' });
+    const item = Object.assign(makeItem(source.filename), restored(source));
     items = [item]; selectedId = item.id; publish();
     if (source.stage === 'done') {
       if (!source.result || source.result.ok == null) { update(item, { phase: 'unknown', error: '历史导入回执不完整，请查询原任务。' }); return; }

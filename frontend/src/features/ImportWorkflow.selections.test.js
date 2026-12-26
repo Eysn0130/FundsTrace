@@ -623,3 +623,37 @@ test('a stop that comes while a preview is being listed keeps it from being comm
     expect(lines(flow)).toEqual([['a.csv', 'ready'], ['b.csv', 'skipped']]);
   } finally { flow.dispose(); }
 });
+
+test.each([['kept', true], ['no longer kept', false]])('a preview the user closed before confirming it is there again on the next opening, and nothing is booked by it (original %s)', async (_, available) => {
+  const { client, calls, entries } = service();
+  const preview = client.preview, waiting = new Map();
+  client.preview = async chosen => { const value = { ...await preview(chosen), automatic: false }; waiting.set(value.import_id, value); return value; };
+  client.imports = async (_signal, importId) => ({ case_id: '1', items: [...waiting.values()].filter(value => value.import_id === importId).map(value => ({
+    case_id: '1', import_id: value.import_id, surface: 'v1', filename: value.filename, mode: value.mode, mapping: value.mapping, stage: 'ready',
+    source_available: available, request: { mode: value.mode, mapping: value.mapping } })) });
+  let loading = true; // the case screen refuses the first call
+  client.repreview = async importId => {
+    if (loading) { loading = false; throw Object.assign(new Error('当前案件不可编辑'), { code: 'case_not_editable' }); }
+    calls.push(['repreview', importId]); return waiting.get(importId); };
+  const first = open(client);
+  await first.start();
+  await first.upload(() => [file('a.csv', 1)]);
+  expect(lines(first)).toEqual([['a.csv', 'ready']]);
+  first.stop(); first.dispose();
+  calls.length = 0;
+
+  const again = createImportWorkflow({ target: { caseId: '1', name: 'Synthetic selection' }, signal: new AbortController().signal, client, editableWaitMs: 1 });
+  try {
+    await again.start();
+    const [item] = again.snapshot().items;
+    expect(calls.filter(call => call[0] !== 'repreview')).toEqual([]);
+    if (!available) {
+      expect([item.phase, item.error]).toEqual(['failed', '尚未入账，上次的预览已失效，请重新选择这个文件。']);
+      return;
+    }
+    expect([item.phase, item.importId, item.preview.mapping]).toEqual(['ready', entries[0].import_ids[0], { amount: '交易金额' }]);
+    expect(calls).toEqual([['repreview', entries[0].import_ids[0]]]);
+    expect(again.remove(item.id)).toBe(true);
+    expect(entries[0].removed).toBe(true);
+  } finally { again.dispose(); }
+});

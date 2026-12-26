@@ -91,6 +91,8 @@
 
 条目是否办结不另存，由所绑定会话的阶段推算：没有会话或全部停在就绪的为 `missing`；分批压缩包已有批次提交过（含正在重做）、其余批次仍停在就绪的为 `partial`，其余批次在导入记录里继续，重选整包时按新选择登记，原条目由用户移除；没有就绪批次而有会话正在提交的为 `working`；其余交给启动恢复或导入记录。`GET .../imports/selections` 返回本案未导完的条目。页面每进入一个案件检查一次（含同一窗口内换案）：有 `missing`／`partial` 条目就用现有 Toast 提示并自动打开导入面板，逐条列为失败项；若此时有别的导入面板开着（例如正在重开一个被中断的导入），则记为待提示，等该面板关闭、或它被换案撤掉后再次进入该案时提示并打开（面板打开期间的 Toast 会被挂起，画布绑定时还会被清掉）；清单读取失败同样记为待提示。只有真正提示过或确认没有未导完项的案件才不再检查。重新选择相对路径和大小相同的文件即沿用原条目、原检材分组和原顺序继续（修改时间相同者优先）；本窗口内被拒读或被跳过的文件重选时同样沿用原条目；移除则不再提示。未绑定到清单的预览不提交，提交前会先补绑。一次选择超过 1000 项时分段登记。清单不含文件字节和磁盘位置，随删案一并删除，不参与升级重读的快照与退回。
 
+A file that was read but not confirmed when the import was closed is not asked for again. Its session is still `ready` with the retained original, so the import opens on it under the same ready revision, with its suggestions and answers, and the notice says 已读取，尚未确认导入. Reopening reads it again and submits nothing. Only when the original or the preview is gone does the line say that nothing was booked and ask for the file. An archive read as several batches continues in the import records as before.
+
 ### 暂存原文件与自动接着导
 
 清单登记后，界面按选择顺序把每个文件的原始字节经 `PUT .../imports/selections/{entry_id}/files/{ordinal}` 交服务端另存一份（`FUND_DATA_DIR/import-queue/{entry_id}/`），不等全部存完就开始导第一个。条目的文件全部存好且尚未提交时 `staged` 为真，预览改走 `POST .../selections/{entry_id}/preview`：服务端用暂存的那份走与上传相同的预览，并当场把会话绑到条目上，界面不再上传第二遍。
