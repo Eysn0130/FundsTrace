@@ -150,7 +150,7 @@ class _Task:
     def _export(self, arguments):
         """Records and sums for a file, part by part: {"conditions": …} reads them, {"next": true} goes on. "each" with
         the conditions: one of the two directions told apart in `split`. "named" with them: the words the file and the
-        section are called by, whose people must be those of the conditions. {"against": [amounts]}: those of the wrong way."""
+        section are called by, whose people and direction must be those of the conditions. {"against": [amounts]}: those of the wrong way."""
         if arguments == {"next": True} and self.carried:
             self._still_current()
             return self.carried.pop(0)

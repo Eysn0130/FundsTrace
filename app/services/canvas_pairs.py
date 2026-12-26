@@ -171,7 +171,7 @@ _ME = re.compile(r"本方(?:账户)?|我方|我们")
 _HIM = re.compile(r"(?<!其)[他她](?!们|人)")
 _OTHERS = re.compile(r"其他人|其它人|别人|他人|对方|大家")
 # A side of the table or of a group, no way the money went: 按收款方汇总, 收款账号.
-_SIDE = re.compile(r"[付收]款(?:方|人|户名?|账[号户]|卡号|单位|银行|行)(?:的)?(?:名称|姓名|户名|账[号户])?")
+_SIDE = re.compile(r"(?:[付收]款(?:方|人|户名?|账[号户]|卡号|单位|银行|行)|(?:[流转汇][入出]|支付)方(?!式))(?:的)?(?:名称|姓名|户名|账[号户])?|支付(?:方式|平台)")
 _UNIT = "[\ue000-\uf8ff]"
 _NAMED_SIDE = re.compile(rf"([付收])款(?:方|人|单位)(?:是|为|[:：=])({_UNIT})|({_UNIT})(?:作为|是|为)([付收])款(?:方|人|单位)(?!是?谁)")  # 付款方：林合成
 _LEFT_OUT = re.compile(rf"(?:不要|不用|不含|不算|不包括|不列|(?<!分)别[列算]|去掉|除去|排除|剔除)[^{_STOP}]{{0,8}}")
@@ -191,10 +191,99 @@ _FOR = re.compile(r"[替帮代为]$")
 _APART = re.compile(r"[和及与跟、]|以及|还有")
 _EXCEPT = re.compile(r"除|以外|之外|剔|去掉|扣掉|(?:不|(?<!分)别|勿)(?:要|用|含|算|包括|包含|列|计)(?:入|进)?(?!漏|忘|少|错)")
 _THEN_GETS = re.compile(rf"(?!的)(?:那里?|那儿|处|手里)?{_GAP}(?:收|拿|得)")
-_EITHER = re.compile(r"往来|来往|收支|双向|进出|互转|互相|相互|彼此|之间|被退|退回|收回")
+_EITHER = re.compile(r"收付|付收|往来|来往|收支|双向|进出|互转|互相|相互|彼此|之间|被退|退回|收回")
 _ANY_OUT = re.compile(r"付款|付出|支付(?!宝)|支出|转出|汇出|流出|出账|花了|花掉|[付转汇打](?:了|的|给)|借给|还给|退给")
 _ANY_IN = re.compile(r"收款|收到|收入|收进|收取|进账|入账|转入|汇入|流入|收(?:了|的)|得到|拿到")
 _AGAIN = re.compile(r"这些|这个|这[份张]|上面|以上|上述|刚才|前面|同样")
+
+
+# 给林合成、周测试各做一个 Excel，列出付款: a file for those named, and one direction said by itself, as a table heading
+# would say it. The payments are theirs. Any other word beside it, 谁付款 or 付给丙的钱, says more than that.
+_FILE_WORD = r"(?:excel|word|ppt|powerpoint|pdf|xlsx|docx|文件|文档|报告|表格?)"
+_SAID_ALONE = {"payer": r"付款|付出|支付(?!宝)|支出|转出|汇出|流出|出账|花了", "payee": r"收款|收到|收入|收进|收取|进账|入账|转入|汇入|流入"}
+_BESIDE = (rf"(?:{_DATE}|的|各自?|分别|逐笔|逐一|每一?笔|所有|全部|他们|她们|两人|二人|每个?人|自己|名下|对外|按照?|月|日|并且?|再|也|都|只|仅|请|把|将|要|需要|列出来?|列明|列|写明|写上|写|放|做成?|整理成?|导出|统计|汇总|显示|包括|包含|"
+           rf"内容是?|里面?|其中|表格?里?|文件里?|明细|流水|记录|情况|清单|报告|合计|总额|总数|金额|数额|笔数|时间|日期|币种|摘要|备注|账号|钱|款项?|了|过|是|有|和|及|以及|与|多少|几|一共|总共|共|大额|单笔|超过|大于|小于|"
+           rf"[\d.]+万?元?|以[上下]|人民币|美元|港[币元]|欧元|一?[张份个页行]|(?:excel|word|ppt|powerpoint|pdf|xlsx|docx)|[、（）()“”\"])*+")
+_ALONE_WAY = {side: re.compile(rf"{_BESIDE}(?:{words}){_BESIDE}", re.I) for side, words in _SAID_ALONE.items()}
+_FILE_FOR = re.compile(rf"(?:请|麻烦|帮我|再|也|现在)*(?:给|为|替|把|将|按)?({_UNIT})(?:两人|二人|两个人|俩)?(?:各自?|分别|每人|都|单独|再)*(?:(?:做|制作|生成|导出|出|写|建|整理|列|弄)[成为出个]?)?"
+                       rf"(?:(?:[一1]?[个份张]|[一1])(?=[^{_STOP}]))?(?:的|{_FILE_WORD})*", re.I)
+
+
+# What else may stand beside it, said of the look, the order or the limits of the table. Any other clause may be a second
+# wish, 回款也要 or 另附全部流水, and then nothing is settled.
+_LAYOUT = re.compile(rf"(?:按照?别人|每组|写明|列明|注明|标明|表头|标题|首行|字体|字号|斜体|加粗|粗体|黑体|宋体|红色|蓝色|灰色|底色|颜色|居中|对齐|列宽|边框|横向|纵向|公式|格式|文字|数字|千分位|小数|保留|打印|谢谢|一下|设[为成]|不要|不用|只要|需要|分别|所有|全部|并且|"
+                     rf"最后|末尾|最下面|按照|对方|时间|日期|月份|金额|数额|笔数|币种|摘要|备注|账号|卡号|序号|流水号|合计|总计|小计|总额|汇总|统计|分组|排序|排列|倒序|升序|降序|以及|大额|单笔|超过|大于|小于|不到|不足|以[上下]|人民币|美元|港[币元]|欧元|"
+                     rf"{_FILE_WORD}|{_DATE}|[\d.]+(?:[张份个页行笔列位]|万?元?)|每一?[张份个页行笔列]?|第?[一二两三][张份个页行列位]?|各自?|要有?|加上?|写上?|[的请把将标用是为成有都也再并按分月日排从由到大小早晚高低多少新旧先后和及与、（）()“”\"])*+", re.I)
+_SAVED_AS = re.compile("(?:并且?|再|都|分别|各自|文件)*(?:另?保?存(?:[一1]?份)?[为成到在入]?|放[到在]|[命取]名[为成叫]?|叫做?|文件名为?)")
+# At the head of its clause or right behind what is wanted: 不要去掉收款 wants it.
+_REFUSED = re.compile(rf"(?:^|(?<=[{_STOP}款出账进到入]))(?:不要|不用|不含|不算|不包括|不列|(?<!分)别列|去掉|剔除)(?:列出?|写|放|包括)?(?:(?P<payer>{_SAID_ALONE['payer']})|(?P<payee>{_SAID_ALONE['payee']}))(?:的?(?:钱|明细|流水|记录))?(?=$|[{_STOP}])")
+# 付款和全部流水, 付款（包括全部流水）, 与他们的付款: more than the payments of those named, or perhaps another's.
+_MORE = re.compile(rf"[和与跟及][他她]们|(?:流水|明细|记录)(?:和|及|与|以及|、).*(?:{'|'.join(_SAID_ALONE.values())})|(?:和|及|与|以及|、|再|也|并).{{0,4}}(?:流水|明细|记录)|"
+                   r"(?:包括|包含|[（(]).*(?:流水|明细|记录)|(?:流水|明细|记录).*(?:包括|包含|[（(])|"
+                   r"(?:以及|[和及与]|加上?|包括|包含)(?:全部|所有)|(?:全部|所有)的?[也都]?要?$")
+# Where and as what the files are kept, 林合成付款 和 周测试付款 or 本案文件夹, and nothing else: 付款和进项两张表 is a second wish.
+_WAY_NAME = rf"(?:{'|'.join(_SAID_ALONE.values())})(?:明细|汇总|记录|情况|报告|表)*+"
+_FILE_NAME = rf"(?>{_UNIT}(?:的)?(?:{_WAY_NAME})?(?:{_FILE_WORD})?)"
+_KEPT = re.compile(rf"(?:[和、及与]?{_FILE_NAME}(?:[和、及与]{_FILE_NAME})*+|{_WAY_NAME}(?:{_FILE_WORD})?|(?:本案|案件|这个|桌面|电脑|文件夹|目录|里面?|中|上|下|到|各自的?|[一1]?[张份个]|姓名|名字|{_FILE_WORD})*+)", re.I)
+_ENDING = re.compile("(?:xlsx?|docx?|pptx?|pdf)", re.I)
+
+
+def _for_whom(text):
+    """The words with 林合成付款 in place of the file that is made for 林合成, where all the rest says but one direction,
+    else "". Read before anything is taken out of them: 收款不要 and 不要漏掉收款 are no plain wish."""
+    refused = {side for one in _REFUSED.finditer(text) for side in ("payer", "payee") if one[side]}
+    parts, sides, files, names = re.split(f"([{_STOP}])", _SIDE.sub("", _REFUSED.sub("", text))), set(), [], []
+    for at in range(0, len(parts), 2):
+        part = parts[at]
+        one = _FILE_FOR.match(part)
+        # A list, a file or a verb of making: 林合成付款 alone is read below.
+        rest = part[one.end():] if one and re.search(rf"各|分别|每人|做|制作|生成|导出|整理|{_FILE_WORD}", one[0]) else None
+        if rest is not None and not re.search(_UNIT, rest):
+            files.append((at, one[1]))
+            part = rest
+        elif kept := _SAVED_AS.match(part) or at and at - 2 in names and parts[at - 1] == "." and _ENDING.match(part):
+            if not _KEPT.fullmatch(part, kept.end()):
+                return ""
+            names.append(at)  # 分别保存为 甲付款.xlsx 和 乙付款.xlsx: what the files are called, with or without their endings.
+            continue
+        elif re.search(_UNIT, part):
+            continue  # Whoever is named there is read with the words beside them.
+        told = [side for side, way in _ALONE_WAY.items() if way.fullmatch(part)]
+        # 给林合成做一张付款表 may be a table of what was paid to them.
+        if _MORE.search(part) or told and (part is rest and not re.match("并|列|写|只|内容|里|包", part)) or not told and not _LAYOUT.fullmatch(part):
+            return ""
+        sides.update(told)
+    if not files or len(sides) != 1 or sides & refused or any((_ANY_IN if sides == {"payer"} else _ANY_OUT).search(parts[at]) for at in names):
+        return ""
+    for at in names:
+        parts[at] = ""
+    for at, unit in files:
+        parts[at] = unit + ("付款" if sides == {"payer"} else "收款")
+    return "".join(parts)
+
+
+def turned(db, text, asked_ways, question):
+    """Whether words that call a file or a section say the direction that the question, read as `asked_ways`, does not ask about:
+    周测试收款表 for the payments of 周测试. Said as 付款 or 收款, the one asked for, or ""."""
+    text = re.sub(r"[_\s]|(?<![A-Za-z0-9])[-—–·]|[-—–·](?![A-Za-z0-9])", "", text)  # A dash may be within a name.
+    says, other = (bool(pattern.search(_SIDE.sub("", re.sub("按[付收]款|[付收]款(?=对象|商|公司|来源|客)", "", text)))) for pattern in (_ANY_OUT, _ANY_IN))
+    if says == other or not asked_ways or _EITHER.search(text):
+        return ""
+    side = "payer" if says else "payee"
+    against = "payee" if says else "payer"
+    asked = "付款" if other else "收款"
+    joined, found, _ = _said(db, text)
+    # Without the names, which may have such words in them, and with no word more than a heading has.
+    bare = "".join(joined[left:right] for left, right in zip([0, *(end for _, _, end in found)], [*(start for _, start, _ in found), len(joined)]))
+    says_so = bool(_ALONE_WAY[side].fullmatch(_SIDE.sub("", _ME.sub("", bare))))
+    # 付款明细 is a fair name for what was paid to somebody, where the question says 付给.
+    plainly = len(asked_ways) == 1 and against in asked_ways and not (_ANY_OUT if says else _ANY_IN).search(_SIDE.sub("", question))
+    if found or _ME.search(text):
+        read, wanted = ways(db, text), set(asked_ways.get(against, ()))
+        if read:  # 林合成付给周测试 is what 周测试 received, too.
+            return asked if wanted & set(read.get(side, ())) and not wanted & set(read.get(against, ())) else ""
+        return asked if plainly and says_so and found and wanted >= {name for name, _, _ in found} else ""
+    return asked if plainly and says_so else ""
 
 
 def named(db, question):
@@ -264,10 +353,19 @@ def own_files(db, question):
     return ([name for name, start, _ in found if said.start() <= start < said.end()] or names) if said else []
 
 
-def ways(db, question, before=None):
+def ways(db, question, before=None, words=None):
+    """`_ways`, with the person's whole `words`, from which `question` has lost the names of files: 保存为 往来明细.xlsx may
+    ask for more than the 付款 beside it, and only the whole words say so."""
+    if not words or words == question:
+        return _ways(db, question, before)
+    return _ways(db, words, before, True) or _ways(db, question, before, False)
+
+
+def _ways(db, question, before=None, made=None):
     """{"payer": [names], "payee": [names]} of those the question names, None among them the case's own side, or None
     where it does not say it plainly of each. Sure are one clause, one verb, and at most a list on one of its sides. All
-    else is left open, chains, exceptions and doubtful pronouns, and shown both ways. `before`: the same of the question before, which 他 and 上面的 speak of."""
+    else is left open, chains, exceptions and doubtful pronouns, and shown both ways. `before`: the same of the question before, which 他 and 上面的 speak of.
+    `made`: whether to read only a file made for those named, or all but that."""
     question, found, _ = _said(db, question)
     units, text, at = [], "", 0
     for (name, start, end), (_, further, _) in zip(found, [*found[1:], ("", len(question), 0)]):
@@ -302,7 +400,10 @@ def ways(db, question, before=None):
         spoken = nearer and known
     if any(_EXCEPT.search(part) and re.search(_UNIT, part) for part in re.split(f"[{_STOP}]", text)) or any(len(set(names)) < len(names) for names in units):
         return None
-    text = _LEFT_OUT.sub("", _OTHERS.sub("别人", text))
+    theirs = made is not False and not _EITHER.search(_SIDE.sub("", text)) and _for_whom(_OTHERS.sub("别人", text))
+    if made and not theirs:
+        return None
+    text = theirs or _LEFT_OUT.sub("", _OTHERS.sub("别人", text))
     text = _NAMED_SIDE.sub(lambda one: (one[2] or one[3]) + (one[1] or one[4]) + "了", text)
     if any(re.match(rf"的?(?:{_SIDE.pattern})", text[one.end():]) for one in re.finditer(_UNIT, text)):
         return None  # 林合成的付款方 are those who paid 林合成, or 林合成 as one of them.
