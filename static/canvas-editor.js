@@ -822,8 +822,8 @@
     membershipFailures = new Map(); membershipWaiters = []; membershipDraining = false;
   }
 
-  // `holds` leaves out what was taken back before the message, `left` names a canvas no longer shown.
-  function announceMembership(added, removed, result, holds = () => true, left = false) {
+  // `holds` leaves out what was taken back before the message.
+  function announceMembership(added, removed, result, holds = () => true) {
     // Left out: records with no account at either end are counted, not drawn (L6); those
     // taken back by a reversal of another file count nowhere. The write may hold other rows too.
     const tracked = new Set(result.tracked_ids.map(String)), written = added.filter(id => tracked.has(String(id)));
@@ -831,7 +831,7 @@
     const drawn = written.filter(id => holds(id, true)).length, gone = removed.filter(id => holds(id, false)).length;
     const text = [drawn || written.length < added.length ? `已上图 ${drawn} 条记录` : '', gone ? `已移除 ${gone} 条记录` : '',
       undrawable ? `${undrawable} 条两端都没有可显示的账号，未上图（原始流水仍在明细中）` : ''].filter(Boolean).join('；');
-    if (text) toast((left ? '原画布' : '') + text, undrawable ? 'warn' : 'ok');
+    if (text) toast(text, undrawable ? 'warn' : 'ok');
   }
 
   async function drainMembership() {
@@ -890,12 +890,13 @@
             const removed = announced.filter(([, intent]) => !intent.included).map(([id]) => id);
             if (removed.length) closeDrawer();
             if (announced.length) announce = () => announceMembership([...added], removed, result,
-              (id, included) => !current() || state.tracked.has(Number(id)) === included, !isCurrentCase(context));
+              (id, included) => state.tracked.has(Number(id)) === included);
           });
           // Outside the lock: the rows stay waiting, other commands go on.
-          // The write stands even if that view fails or the canvas is left, so it is always said.
+          // The write stands even if that view fails. A canvas that was left shows its rows when it is
+          // opened again; nothing is claimed about it here, where they can no longer be checked.
           await waitMembershipDrawn(current);
-          announce?.();
+          if (current()) announce?.();
         } catch (error) {
           if (token !== membershipToken || !isCurrentCase(context)) {
             // Refused because this canvas changed elsewhere: it was read again, which ended the queue.

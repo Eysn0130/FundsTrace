@@ -802,7 +802,8 @@ test('a failure ends once another command has put the row on the canvas', async 
 for (const [name, then, expected] of [
   ['undone', async f => { await f.h.element('#btnUndo').onclick(); f.view.ready = true; }, []],
   ['kept while the view fails', async f => { f.view.pending = false; }, ['已上图 1 条记录']],
-  ['kept on a canvas that is left', async f => { f.env.activateCanvas(7); }, ['原画布已上图 1 条记录']]]) {
+  ['its canvas is left', async f => { f.env.activateCanvas(7); }, []],
+  ['undone, then its canvas is left', async f => { await f.h.element('#btnUndo').onclick(); f.env.activateCanvas(7); }, []]]) {
   test('a written row click is reported as it stands: ' + name, async () => {
     const f = editor(), pause = () => new Promise(resolve => setTimeout(resolve, 120)); f.view = { ready: true, pending: true };
     f.env.window.FundsInvestigation = { projectionReady: () => f.view.ready, projectionPending: () => f.view.pending };
