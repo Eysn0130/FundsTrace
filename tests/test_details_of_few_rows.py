@@ -1,5 +1,8 @@
 """The details of a few rows are read without holding those of a whole case in memory (release blocker of 2026-12-26: a
 case of 1.56 million rows, 4.6 GB of details, did not open at a limit of 4 GB)."""
+from contextlib import nullcontext
+
+import duckdb
 import pytest
 
 from app import db, same_side_pairs
@@ -58,14 +61,16 @@ def long_case(client, make_case):
 
 @pytest.mark.parametrize("declared", [True, False], ids=["joins as written", "joins as planned"])
 def test_a_few_rows_of_a_large_case_are_read_within_a_small_memory(long_case, declared):
-    limit = db.q_raw("select current_setting('memory_limit') m")[0]["m"]
+    """At a limit where the plain question runs out of memory, whichever way the joins run."""
+    [before] = db.q_raw("select current_setting('memory_limit') m,current_setting('threads') t")
     db.x("set memory_limit='250MB'")
+    db.x("set threads=2")
     try:
-        if declared:
-            with db.import_transaction():
-                found = _read(long_case, [7, ROWS])
-        else:
+        with db.import_transaction() if declared else nullcontext():
             found = _read(long_case, [7, ROWS])
+        with pytest.raises(duckdb.OutOfMemoryException), db.import_transaction() if declared else nullcontext():
+            _plain(long_case, [7, ROWS], PATHS)
     finally:
-        db.x(f"set memory_limit='{limit}'")
+        db.x(f"set memory_limit='{before['m']}'")
+        db.x(f"set threads={before['t']}")
     assert sorted(found) == [(7, 7, ["SYN-7", None]), (ROWS, ROWS, [f"SYN-{ROWS}", None])]
