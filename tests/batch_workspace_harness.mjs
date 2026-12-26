@@ -387,7 +387,7 @@ test('a list started during deletion cannot restore its deleted row after a refr
   await menuFor(h); const remove = h.click('batchDelete'); await flush();
   assert.equal(writes(h).length, 1);
   h.switchTab('search'); h.switchTab('batches'); await flush();
-  assert.equal(h.requests.filter(request => !request.options?.method).length, 2, 'returning to batches has started a read while deletion is pending');
+  assert.equal(h.requests.filter(request => !request.options?.method && request.path.startsWith('/api/batches?')).length, 2, 'returning to batches has started a read while deletion is pending');
   deletion.resolve({ ok: true }); await remove; await flush();
   assert.equal(h.rows().length, 0);
   const receipt = h.element('batchMessage').textContent;
