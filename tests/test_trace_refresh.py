@@ -834,8 +834,8 @@ def test_a_refresh_leaves_the_memory_to_an_import(client, database, make_case, m
 
 
 def test_an_answer_of_the_background_never_waits_for_an_import_with_the_lock_in_hand(client, database, make_case, monkeypatch):
-    """An import wants the writers' lock while the decision queue writes an answer: the answer stands, the import goes on,
-    and the steps are decided once it is through."""
+    """An import wants the writers' lock while the decision queue writes an answer: the steps are decided with the answer,
+    and the import goes on."""
     import threading
     from app import analysis_snapshot, diagnostics, mirror_pairs
     from test_trace_follows_ledger import B as OWN, C as OTHER, flow, trace_all, two_books
@@ -874,10 +874,12 @@ def test_an_answer_of_the_background_never_waits_for_an_import_with_the_lock_in_
 
 
 @pytest.mark.parametrize("then", ["import", "restart"])
-def test_answers_beside_an_import_still_draw_the_first_steps_of_a_case(client, database, make_case, then):
-    """Each answer ties an unknown card to a main account and so makes a step possible, the first of the case. Both are
-    drawn after the import beside them, also where between the two that import writes this case, or the program ended."""
+def test_answers_beside_an_import_still_draw_the_first_steps_of_a_large_case(client, database, make_case, monkeypatch, then):
+    """Each answer ties an unknown card to a main account and so makes a step possible, the first of the case. A large
+    case leaves both to the background, which draws them after the import beside them, also where between the two that
+    import writes this case, or the program ended."""
     import threading
+    from app.services import upgrade_reread
     from app import analysis_snapshot, mirror_pairs
     from test_folder_evidence import accepted
     from test_mirror_cards import A as PAYER, B as PAYEE, D as THIRD, E as PAYER_2, SHOP, _book
@@ -900,6 +902,7 @@ def test_answers_beside_an_import_still_draw_the_first_steps_of_a_case(client, d
     written = threading.Event()
     writer = threading.Thread(target=written.wait, args=(90,), name="import-0123abcd", daemon=True)
     writer.start()
+    monkeypatch.setattr(upgrade_reread, "large_write", lambda _case_id, **_: True)
     try:
         answer(300)
         assert graph(client, cid)["trace_stale"] is True
