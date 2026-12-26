@@ -331,6 +331,9 @@ mod imp {
             if read {
                 list += &format!("(A;{flags};0x1200a9;;;{user})");
             }
+            // That a thing is there may be asked by its exact name, with its size and time. A program that was refused is
+            // then told so, and not "no such file", which reads as if a deletion had worked.
+            list += &format!("(A;{flags};0x100080;;;{user})");
             if folder {
                 // A path through the folder resolves (attributes, traverse); its content is not listed.
                 let own = flags.replace("OI", "");

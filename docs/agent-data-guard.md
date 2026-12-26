@@ -10,6 +10,8 @@ The Agent panel runs upstream's Harness with upstream's permissions: with 完全
 | The data service's temporary files and opened copies of originals (`userData\t`) | the same |
 | The shared speech files | reads only |
 
+By its exact name a protected file is still seen to exist, with its size and time. Without that, a script that was refused reads "no such file" and the model reports a deletion that never happened.
+
 The current case is still read through the tools the app provides, which ask the data service. Permission modes are unchanged. What the Agent asks about before it goes online or changes files is a separate rule: [Asking before anything leaves a case](agent-asks-first.md).
 
 ## How
@@ -31,6 +33,18 @@ Explorer and other programs of the user keep full access: opening, copying, movi
 
 Imported originals are also marked read-only (`app/originals.py`), and their registered SHA-256 is checked whenever they are read. A change made in any way is reported as a changed original and not used.
 
+## What the model and the user are told
+
+`desktop/harness/workbench/file-results.mjs` looks at the files a call names, and at the places the user's request names, before and after each call. The result the model reads then ends with lines of the program's own:
+
+- the app's own data was named: access is not allowed, nothing there was changed, and "no such file" in the output is not a fact. The Harness's file tools are refused with the same words before they run;
+- a file was to be deleted or moved and still stands where it was, or a file outside the case folder was made, changed or removed;
+- the request names a place to write to, and the file went into the case folder instead.
+
+If the answer still reports the opposite, or leaves it out, the same fact stands under the answer after 程序核对. An answer that already says so gets no such line.
+
+Limits: a path that a script puts together from pieces is not seen, unless the user's request names it, and a claim is recognised by its words.
+
 ## What it cannot stop
 
 Everything on the computer that runs as the same user, but was not started by the Host, has the user's whole sign-in. A program determined to get out can ask Windows to act for it that way:
@@ -50,4 +64,5 @@ Also open: files that the Agent of one case leaves in the user's temporary folde
 - `desktop/agent-guard/tests/attack.mjs` tries every way above, as an administrator and as a standard user, and checks that the app and the user can still work.
 - `desktop/harness/tests/guarded-host.mjs` starts the real Harness behind the guard.
 - `.github/workflows/agent-guard.yml` runs both on Windows, and the background review inside a stamped folder.
-- `desktop/tests/data-guard.test.cjs`, `desktop/tests/profile-sync.test.cjs`, `tests/test_originals.py`.
+- `desktop/harness/tests/file-results.mjs` lets a model report success after a refusal, in the real Harness.
+- `desktop/tests/agent-file-results.test.cjs`, `desktop/tests/data-guard.test.cjs`, `desktop/tests/profile-sync.test.cjs`, `tests/test_originals.py`.

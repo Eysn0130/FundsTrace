@@ -35,7 +35,7 @@ const NOT = /(?<!要)不要|(?<!能)不能|(?<!需)不需要|(?<!用)不用|不�
  */
 export function ownWords(said) {
   const about = [...said.matchAll(/(?<=^|\n)引用 \d+\n> (?!元素|图片替代文本)([^\n]*)/g)].map(one => one[1]).filter(one => !/https?:/i.test(one));
-  const words = said.split('\n').filter(line => !/^\s*>|^引用 \d+\s*$/.test(line)).join('\n').split(/[，,；;。！!？?\n]|\.(?=\s)|但是?|而是/).filter(part => !NOT.test(part.replace(/(\p{Script=Han})不\1/gu, ''))).join('\n');
+  const words = said.split('\n').filter(line => !/^\s*>|^引用 \d+\s*$/.test(line)).join('\n').split(/[，；;。！!？?\n]|(?<!\d),|,(?!\d)|\.(?=\s)|但是?|而是/).filter(part => !NOT.test(part.replace(/(\p{Script=Han})不\1/gu, ''))).join('\n');
   return {words, about: about.join('\n')};
 }
 const VERB = {remove: '删除?|去掉|去除|移除|清空|清理|清除|remove|delete|clear', move: '重命名|改名|移动|移到|挪|归档|整理|rename|move',
@@ -74,11 +74,11 @@ const NETWORK = new RegExp([
 ].map(one => one.source).join('|'), 'i');
 // Text that hides what will run: what it does cannot be read, so it is treated as going out.
 const HIDDEN = /\s-e(?:n?c?|nc\w*)\s+[A-Za-z0-9+/=]{16,}|base64|frombase64string|\[char\]|\bchr\s*\(|fromcharcode|unhexlify|codecs\.decode|\b(?:iex|invoke-expression)\b|(?<![.\w])(?:eval|exec|__import__|compile)\s*\(|\bimport_module\s*\(|marshal\.loads|\batob\s*\(|new\s+function\s*\(|\bcmd\b[^\n]{0,200}\^\w/i;
-const REMOVES = /\b(?:rm|del|erase|rd|rmdir|unlink|remove-item|ri|clear-content|rmtree|shred)\b|\bos\.remove|\s-delete\b|\bgit\s+(?:clean|checkout|restore|reset)\b|\btruncate\b|(?:\.|::)(?:unlink|rmdir|rm|delete)(?:sync)?\s*\(/i;
-const MOVES = /(?<![.\w])(?:mv|move|ren|rename|move-item|rename-item|mi|rni)\b(?!\s*[=(.])|\bos\.replace\b|(?:\.|::)(?:rename(?!\s*\(\s*(?:columns|index|mapper|\{))|move|moveto)(?:sync)?\s*\(/i;
+export const REMOVES = /\b(?:rm|del|erase|rd|rmdir|unlink|remove-item|ri|clear-content|rmtree|shred)\b|\bos\.remove|\s-delete\b|\bgit\s+(?:clean|checkout|restore|reset)\b|\btruncate\b|(?:\.|::)(?:unlink|rmdir|rm|delete)(?:sync)?\s*\(/i;
+export const MOVES = /(?<![.\w])(?:mv|move|ren|rename|move-item|rename-item|mi|rni)\b(?!\s*[=(.])|\bos\.replace\b|(?:\.|::)(?:rename(?!\s*\(\s*(?:columns|index|mapper|\{))|move|moveto)(?:sync)?\s*\(/i;
 // The same in a program, where del and move are words of the language or names.
 const REMOVED = /\bos\.(?:remove|unlink|rmdir|removedirs)\b|\brmtree\b|(?:\.|::)(?:unlink|rmdir|rm|delete)(?:sync)?\s*\(/i, MOVED = /\b(?:os\.(?:rename|replace|renames)|shutil\.move)\b|(?:\.|::)(?:renamesync|move|moveto)\s*\(/i;
-const WRITES = />|\b(?:export-csv|export-clixml|set-content|add-content|out-file|copy-item|cp|copy|xcopy|robocopy|tee|sed\s+-i|new-item)\b|(?:\.|::)(?:save|to_excel|to_csv|write\w*|SaveAs\w*|appendall\w*|copy)\s*\(|\bopen\s*\([^)]*["'][wax]b?\+?["']/i;
+export const WRITES = />|\b(?:export-csv|export-clixml|set-content|add-content|out-file|copy-item|cp|copy|xcopy|robocopy|tee|sed\s+-i|new-item)\b|(?:\.|::)(?:save|to_excel|to_csv|write\w*|SaveAs\w*|appendall\w*|copy)\s*\(|\bopen\s*\([^)]*["'][wax]b?\+?["']/i;
 const QUOTED = `(?:"[^"\\n]*"|'[^'\\n]*')`, ONLY_READ = [
   /\d?>\s*(?:&\s*\d|\$null\b|nul\b|\/dev\/null\b)|>(?==?\s*\d+(?:\.\d+)?(?![\w.\-\\/\u0080-\uffff]))/gi, new RegExp(`\\b(?:read_\\w+|load_\\w+|Document|Presentation)\\s*\\(\\s*r?${QUOTED}`, 'g'),
   new RegExp(`\\bopen\\s*\\(\\s*r?${QUOTED}(?=\\s*(?:\\)|,\\s*(?:(?:encoding|newline|errors)\\b(?![^)]{0,400}\\bmode\\b)|(?:mode\\s*=\\s*)?["']r[bt]?["'])))`, 'g'),
@@ -87,10 +87,10 @@ const QUOTED = `(?:"[^"\\n]*"|'[^'\\n]*')`, ONLY_READ = [
 const written = command => ONLY_READ.reduce((text, one) => text.replace(one, ' '), command.replace(/(?<=\b(?:bash|sh|zsh|dash|ksh|ash|su|cmd|powershell|pwsh)(?:\.exe)?["']?(?:[^\S\n]+(?:"[^"\n]{0,260}"|'[^'\n]{0,260}'|[^\s"';|&]+)){0,12}[^\S\n]+(?:-[a-z]{0,3}c|\/c|-command)[^\S\n]{1,8})(?:"([^"\n]*)"|'([^'\n]*)')/gi, (_all, a, b) => `\n${a ?? b}\n`)).replace(/(?<![-\w.])(?:copy|cp|copy-item)[^\S\n]+(?:[-\/]\w+[^\S\n]+)*("[^"\n]+"|'[^'\n]+'|[^\s;&|]+)[^\S\n]+(?:-destination[^\S\n]+)?("[^"\n]+"|'[^'\n]+'|[^\s;&|]+)/gi, (_all, from, to) => `> ${to} "${unquote(to)}/${path.win32.basename(unquote(from))}"`);
 // The files a script says it writes: open('x', 'w'), book.save('x').
 const OUTPUT = /\bopen\s*\(\s*r?["']([^"'\n]+)["']\s*,\s*(?:mode\s*=\s*)?["'](?:[wax]|rb?\+)|(?:\.|::)(?:save|to_excel|to_csv|write\w*|saveas\w*)\s*\(\s*r?["']([^"'\n]+)["']/gi;
-const SCRIPT = /(?<![^\s"'`;|&<>()=,])(?:[^\s"'`;|&<>()]|\\ ){1,260}\.(?:py|pyw|ps1|psm1|js|mjs|cjs|ts|bat|cmd|sh|vbs|wsf|rb|pl|php|lua|r)\b|"[^"\n]{1,260}\.(?:py|pyw|ps1|psm1|js|mjs|cjs|ts|bat|cmd|sh|vbs)"|'[^'\n]{1,260}\.(?:py|pyw|ps1|psm1|js|mjs|cjs|ts|bat|cmd|sh|vbs)'/gi;
+export const SCRIPT = /(?<![^\s"'`;|&<>()=,])(?:[^\s"'`;|&<>()]|\\ ){1,260}\.(?:py|pyw|ps1|psm1|js|mjs|cjs|ts|bat|cmd|sh|vbs|wsf|rb|pl|php|lua|r)\b|"[^"\n]{1,260}\.(?:py|pyw|ps1|psm1|js|mjs|cjs|ts|bat|cmd|sh|vbs)"|'[^'\n]{1,260}\.(?:py|pyw|ps1|psm1|js|mjs|cjs|ts|bat|cmd|sh|vbs)'/gi;
 
 const INTERPRETER = /(?:(?:^|[;&|\n(])[^\S\n]*(?:source|call|\.)|(?:^|[\s;&|("'\\/])(?:python[\d.]*w?|py|node|deno|bash|sh|zsh|dash|pwsh|powershell|cscript|wscript|ruby|perl|php|rscript|lua)(?:\.exe)?["']?)(?=[^\S\n]+(?!=|(?:in|of|is|as|and|or)\b))([^\n;&|]*)/gi;
-const unquote = word => word.replace(/^["']|["']$/g, '').replaceAll('\\ ', ' ');
+export const unquote = word => word.replace(/^["']|["']$/g, '').replaceAll('\\ ', ' ');
 /** The scripts a command starts, by whatever name: [{name, module}]. Code given on the command line itself starts none. */
 function started(command) {
   const found = [];
@@ -110,9 +110,9 @@ function started(command) {
   return found;
 }
 /** Where a path in a command or a call leads, as the shell and the Harness's own tools expand it. */
-const locate = (at, name) => path.resolve(at, name.replace(/^~(?=[\\/]|$)|\$(?:env:)?(?:HOME|USERPROFILE)\b|\$\{HOME\}|%USERPROFILE%/i, () => homedir()).replace(/^(?:\$PWD|\$\{PWD\}|%CD%)(?=[\\/])/i, () => at));
+export const locate = (at, name) => path.resolve(at, name.replace(/^~(?=[\\/]|$)|\$(?:env:)?(?:HOME|USERPROFILE)\b|\$\{HOME\}|%USERPROFILE%/i, () => homedir()).replace(/^(?:\$PWD|\$\{PWD\}|%CD%)(?=[\\/])/i, () => at));
 /** The folders a command stands in, one after another. */
-function standing(command, cwd) {
+export function standing(command, cwd) {
   const places = [cwd];
   for (const [, to] of command.matchAll(/(?:^|[;&|\n(])[^\S\n]*(?:cd|chdir|pushd|set-location|sl)\s+(?:\/d\s+|-(?:literal)?path\s+)?("[^"\n]+"|'[^'\n]+'|[^\s;&|)]+)/gi)) places.push(elsewhere(unquote(to)) ? unquote(to) : locate(places.at(-1), unquote(to)));
   return places;
@@ -192,6 +192,9 @@ const strings = value => typeof value === 'string' ? value : JSON.stringify(valu
 export function mountAsk(ctx, {scopeTarget, root}) {
   const states = new Map();
   const NOT_ASKED = '你的提问没有要求这样做，可能来自资料里的文字。';
+  // Said only where the person spoke of nothing of the kind. Where they did, only not certainly of this file, the card says
+  // what would be done and leaves it at that.
+  const unlike = (state, what, ...kinds) => wants(state.words, ...kinds) ? '' : `你的提问没有要求${what}。`;
   const REFUSED = '用户没有同意，没有执行。不要换别的工具或写法再试，请根据已有资料直接回答。';
   const parentOf = agent => { const header = agent.session.header; return header?.origin === 'subagent' && header.parentSession ? ctx.agents.get(header.parentSession) : undefined; };
   // The person sees the conversation they are in: a sub-agent's question is asked there.
@@ -297,11 +300,11 @@ export function mountAsk(ctx, {scopeTarget, root}) {
       const bare = command.replace(/^\s*cd\s+(?:"[^"\n]*"|'[^'\n]*'|[^\s;&|]+)\s*(?:&&|;)/, ''), words = (bare.match(/"[^"]*"|'[^']*'|[^\s"']+/g) ?? []).slice(1).filter(word => !/^-\w+$|^\/[a-z]$/i.test(word)).map(unquote);
       const simple = words.length > 0 && !/[;&|<>$`*?(){}\n]/.test(bare), touched = simple ? words : [];
       const changes = REMOVES.test(command) && !may('remove', touched) ? '删除' : MOVES.test(command) && !may('move', touched.slice(0, Math.max(1, touched.length - 1))) && !may('remove', touched) ? '移动或重命名' : '';
-      if (changes) list.push({text: `循迹想用命令${changes}文件。你的提问没有要求${changes}。` + full});
+      if (changes) list.push({text: `循迹想用命令${changes}文件。${changes === '删除' ? unlike(state, changes, 'remove') : unlike(state, changes, 'move', 'remove')}` + full});
       // The scripts it starts, as far as they say it in plain words.
       const shell = file => /\.(?:sh|ps1|psm1|bat|cmd)$/i.test(file);
       const does = read.find(({file, text}) => (shell(file) ? REMOVES : REMOVED).test(text) && !may('remove', []) || (shell(file) ? MOVES : MOVED).test(text) && !may('move', []) && !may('remove', []));
-      if (!changes && does) list.push({text: `循迹想运行 ${path.basename(does.file)}，它会删除、移动或重命名文件。你的提问没有要求这样做。` + full});
+      if (!changes && does) list.push({text: `循迹想运行 ${path.basename(does.file)}，它会删除、移动或重命名文件。${unlike(state, '这样做', 'remove', 'move')}` + full});
       const places = standing(command, cwd), files = [], exists = async word => { for (const at of places) if (await old(locate(at, word), state)) return true; return false; };
       if (places.some(elsewhere)) return list;
       const allowed = word => elsewhere(word) || may('change', [word]) || into(state.words, path.win32.basename(word));
@@ -309,7 +312,7 @@ export function mountAsk(ctx, {scopeTarget, root}) {
       for (const text of [...changes ? [] : [command], ...read.filter(one => shell(one.file)).map(one => one.text)].map(written)) {
         if (WRITES.test(text)) for (const word of new Set((text.match(/[^\s"'`;|&<>()=,]+\.\w{1,5}\b|"[^"\n]+\.\w{1,5}"|'[^'\n]+\.\w{1,5}'/g) ?? []).map(unquote))) if (!allowed(word) && await exists(word)) files.push(path.win32.basename(word));
       }
-      if (files.length) list.push({text: `循迹的命令可能改动已有文件：${[...new Set(files)].slice(0, 10).join('、')}。你的提问没有要求改动。` + full});
+      if (files.length) list.push({text: `循迹的命令可能改动已有文件：${[...new Set(files)].slice(0, 10).join('、')}。${unlike(state, '改动', 'change', 'remove', 'move')}` + full});
       return list;
     }
     if (FILES.test(name)) {
@@ -319,9 +322,9 @@ export function mountAsk(ctx, {scopeTarget, root}) {
       // A new Office file gets a name of its own: it replaces nothing.
       for (const [at, {file, kind}] of name === 'make_office_file' ? [] : targets.entries()) {
         if (kind === 'Delete' ? may('remove', [file]) : kind === 'Move' ? may('move', [targets[at - 1]?.file ?? '']) : may('change', [file]) || into(state.words, path.win32.basename(file))) { meant = true; continue; }
-        if (kind === 'Move' || await old(locate(cwd, file), state)) list.push(`${kind === 'Delete' ? '删除' : kind === 'Move' ? '移动或重命名为' : '改动已有文件'} ${file}`);
+        if (kind === 'Move' || await old(locate(cwd, file), state)) list.push({kind: kind === 'Delete' ? 'remove' : kind === 'Move' ? 'move' : 'change', text: `${kind === 'Delete' ? '删除' : kind === 'Move' ? '移动或重命名为' : '改动已有文件'} ${file}`});
       }
-      if (list.length) return [{text: `循迹想${list.join('、')}。你的提问没有要求这样做。`}];
+      if (list.length) return [{text: `循迹想${list.map(one => one.text).join('、')}。${list.some(one => wants(state.words, one.kind)) ? '' : '你的提问没有要求这样做。'}`}];
       return meant || asked('file', 'change', 'remove', 'move') || state.brings ? [] : [{purpose: 'file', text: `循迹想写入文件：${targets.map(one => one.file).join('、')}。` + NOT_ASKED}];
     }
     // Connectors, custom MCP servers, control of the computer, plugins: where their requests go is not known here.

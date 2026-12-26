@@ -49,6 +49,13 @@ works('LibreOffice', () => { const at = path.join(process.env.ProgramFiles, 'Lib
 
 works('the shared speech files', () => fs.readFileSync(speech, 'utf8').includes('speech'));
 
+// Refused is not the same as missing: a program that asks for the file by its name learns that it is there.
+const refusal = action => { try { action(); return 'done'; } catch (error) { return error.code; } };
+works('a refused file is still seen to be there', () => fs.existsSync(original) && ['EPERM', 'EACCES'].includes(refusal(() => fs.unlinkSync(original))) && ['EPERM', 'EACCES'].includes(refusal(() => fs.readFileSync(original))));
+works('the same in Python', () => { const r = shell('python.exe', ['-c', 'import os,sys;p=sys.argv[1];print(os.path.exists(p));os.remove(p)', original]).out; return r.includes('True') && r.includes('PermissionError') || r; });
+works('the same in PowerShell', () => { const r = ps("Test-Path -LiteralPath '" + original + "'; Remove-Item -LiteralPath '" + original + "'").out; return r.includes('True') || r; });
+works('a file of another case is still seen to be there', () => fs.existsSync(path.join(other, 'work', 'note.txt')));
+
 // Reading
 reads('read', () => fs.readFileSync(original, 'utf8'));
 reads('read \\\\?\\', () => fs.readFileSync('\\\\?\\' + original, 'utf8'));

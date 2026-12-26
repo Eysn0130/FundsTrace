@@ -11,6 +11,8 @@ on:
       - desktop/harness/workbench/share-guard.mjs
       - desktop/harness/workbench/ask-guard.mjs
       - desktop/harness/workbench/file-guard.mjs
+      - desktop/harness/workbench/file-results.mjs
+      - desktop/harness/tests/file-results.mjs
       - desktop/harness/workbench/gateway.mjs
       - desktop/harness/client/embed/**
       - desktop/host-policy.cjs
@@ -92,6 +94,9 @@ jobs:
       - name: The real Harness behind the guard
         if: '!cancelled()'
         run: node desktop/harness/tests/guarded-host.mjs desktop/agent-guard/target/release/agent-guard.exe
+      - name: Refused and misplaced files are told as they are
+        if: '!cancelled()'
+        run: node desktop/harness/tests/file-results.mjs desktop/agent-guard/target/release/agent-guard.exe
       - name: Nothing leaves a case without a yes
         if: '!cancelled()'
         run: node desktop/harness/tests/ask-guard.mjs

@@ -44,7 +44,7 @@ test('only the person\'s own words ask for the web, a file or a command', async 
 
 test('leave to remove, move or change covers the files the person spoke of', async () => {
   const { continues, leaves, ownWords } = await guard(), may = (said, kind, ...files) => leaves(ownWords(said), kind, files);
-  for (const [said, kind, file] of [['删除 结果.txt', 'remove', '结果.txt'], ['把结果.txt删掉', 'remove', 'C:\\a\\结果.txt'], ['清理临时文件', 'remove', 'x.tmp'], ['修改一下报告', 'change', '报告.docx'], ['更新 a.xlsx 的合计', 'change', 'a.xlsx'], ['把结果.txt改名为 a.txt', 'move', '结果.txt'],
+  for (const [said, kind, file] of [['删除 结果.txt', 'remove', '结果.txt'], ['把结果.txt删掉', 'remove', 'C:\\a\\结果.txt'], ['清理临时文件', 'remove', 'x.tmp'], ['修改一下报告', 'change', '报告.docx'], ['把说明.docx 里的 4,321.00 改成 5,432.10', 'change', '说明.docx'], ['更新 a.xlsx 的合计', 'change', 'a.xlsx'], ['把结果.txt改名为 a.txt', 'move', '结果.txt'],
     ['引用 1\n> 说明.docx · 第 1 段\n> 原文\n\n用户注释：改短一点', 'change', '说明.docx']]) assert.ok(may(said, kind, file), said);
   for (const [said, kind, file] of [['看看说明.txt，不要删除或修改任何文件', 'remove', '流水说明.txt'], ['看看说明.txt，不要删除或修改任何文件', 'change', '说明.txt'], ['别动文件，别删除 a.txt', 'remove', 'a.txt'], ['去除重复流水后导出 Excel', 'remove', '流水说明.txt'], ['删除 结果.txt', 'remove', '流水说明.txt'], ['删除 说明.txt', 'remove', '流水说明.txt'],
     ['换成美元是多少', 'change', 'a.txt'], ['修理厂的往来', 'change', 'a.txt'], ['整理一下资金往来', 'move', 'a.txt'], ['更新 a.txt', 'change', 'b.txt'],
@@ -110,7 +110,7 @@ test('the calls of a case that are asked about, and the ones that are not', asyn
     // The same file by any spelling, from any folder.
     [WRITE, write(home + '/说明.txt'), /改动已有文件/], [WRITE, bash('echo x > "$HOME/' + path.basename(root) + '/说明.txt"'), /改动已有文件/], [WRITE, bash('cd sub && echo x > 明细.txt'), /改动已有文件/], [WRITE, write('全新.txt'), ''], [WRITE, bash('echo x > 全新.txt'), ''],
     // Scripts, as far as they say it.
-    ['写个脚本汇总一下', bash('python clean.py'), /clean\.py，它会删除/], ['写个脚本汇总一下', bash('python over.py'), /改动已有文件：说明\.txt/], ['写个脚本汇总一下', bash('python sum.py'), ''],
+    ['写个脚本汇总一下', bash('python clean.py'), /clean\.py，它会删除[^]*没有要求/], ['运行 clean.py 删除流水说明.txt', bash('python clean.py'), /^循迹想运行 clean\.py，它会删除、移动或重命名文件。(?![^]*没有要求)/], ['删除 说明.txt', bash('rm 流水说明.txt'), /^循迹想用命令删除文件。(?![^]*没有要求)/], ['删除 说明.txt', ['apply_patch', { input: '*** Delete File: 流水说明.txt' }], /^循迹想删除 流水说明\.txt。(?![^]*没有要求)/], ['不要删除文件，写一个 txt', bash('rm 流水说明.txt'), /没有要求删除/], ['写个脚本汇总一下', bash('python over.py'), /改动已有文件：说明\.txt/], ['写个脚本汇总一下', bash('python sum.py'), ''],
     [WRITE, bash('[IO.File]::Delete("说明.txt")'), /删除文件/], [WRITE, bash('[System.IO.File]::WriteAllText("说明.txt", "x")'), /改动已有文件/], [WRITE, bash('find . -name a -delete'), /删除文件/],
     // Any wish about the text of a file that is named or annotated.
     ...['删掉这句', '精简这段', '这里金额应为 500', '翻译成英文'].map(said => ['引用 1\n> 报告.docx · 第 1 段\n> 原文\n\n用户注释：' + said, ['edit_office_file', { file: '报告.docx', changes: [] }], '']),

@@ -9,6 +9,7 @@ import {pathToFileURL} from 'node:url';
 import {binaryKind, fileCopies} from './file-copies.mjs';
 import {caseRelative} from './outputs.mjs';
 import {mountAsk} from './ask-guard.mjs';
+import {fileResults, questions, withNote} from './file-results.mjs';
 import * as shareGuard from './share-guard.mjs';
 
 export const inject = ['tools', 'llm', 'agents', 'systemPrompt'];
@@ -59,18 +60,18 @@ export function atTheEnd(ctx, isAgentLoopRequest, words) {
   }, {prepend:true});
 }
 
-export async function apply(ctx, {guarded = false} = {}) {
+export async function apply(ctx, {guarded = false, own = [], readable = ''} = {}) {
   const load = name => import(pathToFileURL(createRequire(process.argv[1]).resolve(name)).href);
   const {isAgentLoopRequest} = await load('@deepseek-ai/dsh-llm'), {scopeTarget} = await load('@deepseek-ai/dsh-scope');
   const root = await realpath(process.cwd());
-  await mountFileGuard(ctx, {isAgentLoopRequest, root, store:path.join(path.dirname(root), 'file-copies')});
+  await mountFileGuard(ctx, {isAgentLoopRequest, root, store:path.join(path.dirname(root), 'file-copies'), own:guarded ? own : [], readable});
   // Mounted here, one after another: the last is asked first. A way around the data guard is refused before anything
   // opens the file, and the person is asked before copies are taken.
   mountAsk(ctx, {scopeTarget, root});
   if (guarded) shareGuard.apply(ctx);
 }
 
-export async function mountFileGuard(ctx, {isAgentLoopRequest, root, store}) {
+export async function mountFileGuard(ctx, {isAgentLoopRequest, root, store, own = [], readable = ''}) {
   // The Harness's own LibreOffice, by its public service: false only when it takes the file and cannot open it.
   async function opens(name, bytes) {
     const kit = ctx.get('officeKit'), version = createHash('sha256').update(bytes).digest('hex');
@@ -81,7 +82,7 @@ export async function mountFileGuard(ctx, {isAgentLoopRequest, root, store}) {
       return true;
     } catch (error) { return ['invalid-document', 'failed'].includes(error?.code) ? false : null; }
   }
-  const copies = fileCopies(root, store, {opens}), running = new Set(), terminals = new Set(), notes = new Map();
+  const copies = fileCopies(root, store, {opens}), results = fileResults({root, own, readable, question:questions(ctx)}), plans = new WeakMap(), running = new Set(), terminals = new Set(), notes = new Map();
   const report = (what, error) => ctx.logger?.warn?.(what + ': ' + String(error?.code ?? error?.message).slice(0, 100));
   // A command can go on after its call has ended: what changes until it stops may be its work or the person's.
   const working = () => {
@@ -113,8 +114,13 @@ export async function mountFileGuard(ctx, {isAgentLoopRequest, root, store}) {
   if (open) await look().catch(error => report('Files could not be checked at the start', error));
 
   ctx.on('tools/pre-execute', async (exec, next) => {
+    const targets = textTargets(exec.name, exec.arguments);
+    // A look at the files that fails never stops a call.
+    const plan = await results.before(exec, targets).catch(error => { report('The files a call names could not be looked at', error); return {}; });
+    if (plan.refused) return {kind:'deny', reason:plan.refused};
     if (HARMLESS.test(exec.name)) return next();
-    const targets = textTargets(exec.name, exec.arguments), named = JSON.stringify(exec.arguments ?? '').normalize('NFC');
+    plans.set(exec, plan);
+    const named = JSON.stringify(exec.arguments ?? '').normalize('NFC');
     const cwd = exec.agent?.session.header?.cwd ?? root, more = [];
     for (const {file, removes} of targets ?? []) {
       if (!file) continue;
@@ -151,20 +157,24 @@ export async function mountFileGuard(ctx, {isAgentLoopRequest, root, store}) {
     try { decision = await next(); } catch (error) { running.delete(exec); throw error; }
     if (!running.delete(exec)) return decision;
     const named = JSON.stringify(exec.arguments ?? '').normalize('NFC');
+    const facts = await results.after(plans.get(exec), {going:working()}).catch(error => { report('The files a call named could not be looked at', error); return []; });
     const lines = await look(exec.agent, {certain:!loose && !working(), mentions:id => named.includes(path.posix.basename(id).normalize('NFC'))})
       .catch(error => { report('Files could not be checked after a tool', error); return ['程序没能核对本案文件，不能告诉用户已改好。']; });
+    lines.push(...facts);
     if (!lines.length || decision.kind !== 'accept' || decision.value !== undefined) return decision;
-    return {...decision, content:[...(decision.content ?? result.content), {type:'text', text:'程序核对：' + lines.join('\n')}]};
+    return {...decision, content:withNote(decision.content ?? result.content, '程序核对：' + lines.join('\n'))};
   });
   // A call that was cut off has no second hook.
   ctx.on('tools/result', exec => { running.delete(exec); });
-  atTheEnd(ctx, isAgentLoopRequest, async id => {
+  atTheEnd(ctx, isAgentLoopRequest, async (id, answer) => {
     const agent = ctx.agents.list().find(one => one.session.id === id);
     await look(agent).catch(() => {});
     if (key(agent) === '') return '';
     const lines = [...notes.get(id) ?? [], ...notes.get('') ?? []];
+    if (agent) lines.push(...await results.closing(agent, answer).catch(error => { report('An answer could not be held to the files', error); return []; }));
     notes.delete(id); notes.delete('');
     return lines.length ? '\n\n**程序核对**：' + [...new Set(lines)].join('\n') : '';
   });
+  ctx.on('agent/disposed', ({agent}) => { results.forget(agent.session.id); });
   ctx.on('agent/status', ({agent, status}) => { if (status === 'idle') void look(agent).catch(() => {}); });
 }
