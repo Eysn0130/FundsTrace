@@ -152,16 +152,17 @@ def test_padded_workbook_independently_supports_the_csv_observation(client, make
     cid = make_case("Synthetic two carriers with vouchers")
     first = imported(client, cid, csv_carrier(variants()))
     second = imported(client, cid, xlsx(table(variants())))
-    # The differing row is proved by its own transaction number; a voucher alone is not that number.
+    # Three rows are proved by a transaction number of their own. The one that states a voucher alone is alike in every
+    # cell, its second and the balance after it included: that posting again (ruling of 2026-12-24).
     assert {n: row["disposition"] for n, row in second["rows"].items()} == {
-        2: "duplicate", 3: "duplicate", 4: "unresolved", 5: "duplicate"}
+        2: "duplicate", 3: "duplicate", 4: "duplicate", 5: "duplicate"}
     assert [second["rows"][n]["flow_id"] for n in (2, 3, 4, 5)] == [
-        first["rows"][2]["flow_id"], first["rows"][3]["flow_id"], None, first["rows"][5]["flow_id"]]
-    assert [supports(client, cid, first["rows"][n]["flow_id"]) for n in (2, 3, 4, 5)] == [2, 2, 1, 2]
+        first["rows"][n]["flow_id"] for n in (2, 3, 4, 5)]
+    assert [supports(client, cid, first["rows"][n]["flow_id"]) for n in (2, 3, 4, 5)] == [2, 2, 2, 2]
     assert funds(client, cid)[0] == 4
     assert withdraw(client, cid, first) == 200
-    assert [supports(client, cid, first["rows"][n]["flow_id"]) for n in (2, 3, 5)] == [1, 1, 1]
-    assert funds(client, cid)[0] == 3
+    assert [supports(client, cid, first["rows"][n]["flow_id"]) for n in (2, 3, 4, 5)] == [1, 1, 1, 1]
+    assert funds(client, cid)[0] == 4
 
 
 @pytest.mark.parametrize("tail", [("附注", ""), ("", "Unnamed: 36"), ("备用", "备用2"), (" ", ""), (0, ""), ("",), ("", "", "")])
@@ -351,7 +352,7 @@ def test_native_postings_beside_the_workbook_form_keep_their_pair_proof(client, 
     assert statistics(client, right) == statistics(client, left)
     for cid in (left, right):
         paired = [item for item in client.get(f"/api/v1/cases/{cid}/flows", params={
-            "granularity": "observations", "page_size": 100}).json()["items"] if item["trade_no"] == "SYN-PAIR"]
+            "granularity": "observations", "page_size": 100}).json()["items"] if item["trade_no"] == "SYN-PAIR1"]
         graph = tracked_graph(client, cid, paired)
         assert (graph["transaction_count"], graph["edges"][0]["total"]) == (1, "37.41")
         assert graph["funds"]["status"] == "exact" and graph["funds"]["observation_count"] == 2

@@ -5,6 +5,7 @@ from the ledger, never by the model: `canvas_answer` puts the answer together fr
 """
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
+from datetime import time
 from decimal import Decimal, InvalidOperation
 import json
 import re
@@ -23,6 +24,8 @@ ORDERS = {"不列明细": None, "金额从大到小": "amount desc nulls last", 
 MONEY = {"本方付出，别人收了本方的钱": "payer", "本方收入，别人给了本方钱": "payee"}
 _MOST = {"金额从大到小": "金额最大", "金额从小到大": "金额最小", "时间从早到晚": "最早", "时间从晚到早": "最晚"}
 GROUP_ROWS, LIST_ROWS, ORIGINALS = 40, 20, 3
+EXPORT_ROWS = 20_000  # Of one file.
+MIDNIGHT = time()
 
 _TEXTS = {
     "payer": "付钱的人，姓名或账号。问某人给本方多少钱，填这个人",
@@ -172,6 +175,7 @@ class Facts:
     first: str = ""  # The result that answers the question's own pair. It is shown before all others.
     # What was read for the last question of the same session that read anything.
     earlier: object = None
+    carry: object = None  # Reads a result for a file the Agent makes (case_database_review.for_canvas).
 
     def found(self):
         return [one for one in self.blocks if one not in self.documents and not one.startswith(NONE)]
@@ -484,6 +488,8 @@ class Flows:
     def __init__(self, facts, opened, canvas=None):
         self.facts, self.opened, self.canvas = facts, opened, canvas
         self.called = {}  # Each account asked for by name, and what it is called for that.
+        self.carried = None  # What `rows` read last.
+        self.export = None  # Set by `rows` while a file asks for the records of a result as well.
         self.others = set()  # What was told of others on a shared number, which leaves the asked person's sum as sure.
 
     def read(self, snap, target):
@@ -533,6 +539,59 @@ class Flows:
                 + ("先看条件是否填错，填错就改条件再查。" + (
                     self._parties()) if empty else ""))
         return unlinked(block) + note
+
+    def rows(self, snap, target):
+        """A result as a file of the Agent takes it: the same conditions, objections and sums as `read`, and every record
+        behind them, each payment once. The program carries them into the file, so that the model copies no amount."""
+        given = _arguments(target)
+        if given.get("by") == RETURNED:
+            raise Refused("同额往返不能直接写入文件。请换成按对方、月份或不分组。")
+        target = {key: value for key, value in target.items() if key not in ("order", "limit", "original")}
+        self.export = {}
+        try:
+            told = self.read(snap, target)
+            if not self.export:
+                raise Refused(told.split("\n\n以上结果由程序")[0].replace("**", ""))
+            return self.export
+        finally:
+            self.export = None
+
+    def _exported(self, db, given, where, params, title, notes):
+        by = given.get("by", "不分组")
+        rows = db.execute(_BASE + f""", chosen as (select *, row_number() over (partition by coalesce(fact_key,'flow:'||flow_no)
+                order by flow_no) rn, list(struct_pack(source_id,record_no,sheet,src_row)) over (partition by coalesce(fact_key,'flow:'||flow_no)
+                order by flow_no rows between unbounded preceding and unbounded following) places from base where {where})
+            select flow_no,"time",payer_label,payer_account,payee_label,payee_account,currency,amount,summary,trade_no,places,
+                fact_key is null conflicted,pending from chosen where rn=1
+            order by "time" nulls last, flow_no limit ?""", [*params, EXPORT_ROWS + 1]).fetchall()
+        if len(rows) > EXPORT_ROWS:
+            raise Refused(f"符合条件的流水超过 {EXPORT_ROWS} 笔，一个文件放不下。请按时间、对方或金额缩小范围。")
+        midnight = [row[0] for row in rows if row[1] and row[1].time() == MIDNIGHT]
+        if midnight:
+            # A day without an hour is kept as its midnight. The file says the day only.
+            if self.snap.unread:
+                self.snap.clocks(midnight)
+            midnight = set(midnight) - {row[0] for row in db.execute("""select distinct flow_no from source_records
+                where flow_no in (select unnest(?::bigint[])) and time_precision in ('minute','second','fraction')""", [midnight]).fetchall()}
+        midnight = set(midnight)
+        grouped, sums = self._grouped(db, by, where, params), {}
+        alike, lines = _alike(grouped), []
+        for one in grouped:
+            sides = self._shown(one, alike, by) if one.kind else ("方向未定", "方向未定")
+            lines.append([*([one.label] if by in ("月份", "摘要") else []), *sides, one.currency or "未写", str(one.count),
+                          None if one.amount is None else format(one.amount, "f")])
+            count, amount = sums.get(one.currency or "未写", (0, Decimal(0)))
+            sums[one.currency or "未写"] = count + one.count, None if None in (amount, one.amount) else amount + one.amount
+        listed = {}
+        for row in rows:
+            count, amount = listed.get(row[6] or "未写", (0, Decimal(0)))
+            listed[row[6] or "未写"] = count + 1, None if None in (amount, row[7]) else amount + row[7]
+        if listed != sums:
+            notes = [*notes, "明细逐笔相加与分组合计不同，因为其中有冲突或待核的流水。合计按画布口径计。"]
+        if undecided := self._undecided(db, where, params, bool({"payer", "payee"} & given.keys()))[0]:
+            notes = [*notes, undecided]
+        self.export.update(title=title, head=[*([by] if by in ("月份", "摘要") else []), "付款方", "收款方", "币种", "笔数", "合计"], sums=lines,
+                           notes=[plain(re.sub(r"\*\*", "", unlinked(one))) for one in notes], midnight=midnight, rows=rows)
 
     def _block(self, db, given):
         facts = self.facts
@@ -598,6 +657,8 @@ class Flows:
             return "\n\n".join([title, self._returned(db, where, params, word, {"when", "clock_from", "clock_to"} & given.keys(),
                 None if given.get("party", OWN) in OWN_WORDS else given["party"]), *notes]), []
         parts = [title, self._totals(db, given, where, params, notes)]
+        if self.export is not None:
+            self._exported(db, given, where, params, title.replace("**", ""), notes)
         # Only an unfiltered sum can be set against a contract's price, and only one nothing was left out of.
         named = [given[name] for name in ("payer", "payee", "party") if name in given]
         if not given.keys() - {"payer", "payee", "party", "by", "order", "limit", "original"} and not db.execute(

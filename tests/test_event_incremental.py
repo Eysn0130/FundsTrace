@@ -75,7 +75,7 @@ def test_append_replay_conflict_and_batch_delete_recompute_only_affected_groups(
     assert_full_equal(database, cid)
 
     calls.clear()
-    contradiction = ingest(client, cid, "SYN-CONFLICT", [pair("SYN-E2", "101.00")[0]])
+    contradiction = ingest(client, cid, "SYN-CONFLICT1", [pair("SYN-E2", "101.00")[0]])
     calls.only({"SYN-E2"})
     assert events.summary(cid)["confirmed_events"] == 4
     assert_full_equal(database, cid)

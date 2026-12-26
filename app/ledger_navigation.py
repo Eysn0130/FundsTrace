@@ -372,16 +372,19 @@ _reading = threading.local()
 
 
 @contextmanager
-def one_reading():
+def one_reading(*, copies_in_snapshot=False):
     """Steps decided within it read once what does not depend on the step: an account's own ledger and numbers,
     the other ledgers' records of it, the waiting rows. The connection lock is held throughout and the
     decisions write to no table these come from, so none of it can go out of date before it is let go. Nor do
-    they roll a transaction of their own back and go on: the copies made in it (``_flows``) would be gone."""
+    they roll a transaction of their own back and go on: the copies made in it (``_flows``) would be gone.
+
+    A read snapshot keeps copies to its end, so in one they are made only for a reader of many questions."""
     with db.read_lock():
         if getattr(_reading, "kept", None) is not None:
             yield
             return
         _reading.kept, _reading.tables, _reading.made = {}, {}, 0
+        _reading.copies = copies_in_snapshot or not db.in_read_snapshot()
         try:
             yield
         finally:
@@ -408,12 +411,14 @@ _COPY_BYTES = 1024
 def _copy_room():
     """How many more records may be copied: the engine holds temporary tables in memory, a dropped one until its
     transaction ends, so what they hold now is measured and all of them together may take an eighth of its limit."""
-    con = db.con()
-    held = con.execute("select coalesce(sum(memory_usage_bytes),0) from duckdb_memory() where tag='IN_MEMORY_TABLE'").fetchone()[0]
-    return max(0, int((db.memory_bytes(db._limit_text(con)) // 8 - held) // _COPY_BYTES))
+    [now] = db.q_raw("""select current_setting('memory_limit') most,(select coalesce(sum(memory_usage_bytes),0)
+        from duckdb_memory() where tag='IN_MEMORY_TABLE') held""")
+    return max(0, int((db.memory_bytes(now["most"]) // 8 - now["held"]) // _COPY_BYTES))
 
 
 def _drop(name):
+    if db.in_read_snapshot():
+        return  # It goes with the snapshot's connection.
     # One made in a transaction that failed has gone with it.
     with suppress(duckdb.Error):
         db.con().execute(f"drop table if exists {name}")
@@ -428,7 +433,7 @@ def _flows(case_id, account, view="effective_flows", ids=()):
     if not account:
         return view
     ids = sorted(set(map(int, ids)))
-    if getattr(_reading, "kept", None) is None or db.in_read_snapshot() or not (table := _kept_copy(case_id, account, view)):
+    if getattr(_reading, "kept", None) is None or not _reading.copies or scoped_flows.laid_out() or not (table := _kept_copy(case_id, account, view)):
         return scoped_flows.of(case_id, [account], view, ids)
     if ids:
         held = {row["id"] for row in db.q_raw(f"select id from {table} where id in (select unnest(?::bigint[]))", [ids])}
@@ -455,8 +460,13 @@ def _kept_copy(case_id, account, view):
                 "select count(*) n from account_flow_ids(?,?)", [case_id, [account]])[0]["n"] > room:
             return None
         _reading.made += 1
-        name = f"temp.trace_read_{_reading.made}"
-        db.con().execute(f"create or replace temp table {name} as select * from {scoped_flows.of(case_id, [account], view)}")
+        # A snapshot keeps the copies of an earlier reading in it, names included.
+        name = f"temp.trace_read_{1 + len(db.snapshot_tables()) if db.in_read_snapshot() else _reading.made}"
+        rows = f"select * from {scoped_flows.of(case_id, [account], view)}"
+        if db.in_read_snapshot():
+            db.snapshot_table(name.removeprefix("temp."), rows)
+        else:
+            db.con().execute(f"create or replace temp table {name} as {rows}")
         _reading.tables[key] = name
         return name
     return _once(key, copy)
@@ -736,7 +746,9 @@ def group_competition(case_id, account, observations):
             *_unsettled_moves(case_id, account, anchor.get("currency") or "")]
     unknown = any(row["stamp"] is None for row in rows) or _untimed(case_id, account, anchor["currency"])
     timed = [row for row in rows if row["stamp"] is not None]
-    return spans, list(_opposing_spans(case_id, timed, anchor.get("trade_time_utc") is not None)), unknown
+    # The first of them are cited: in order of time, not as the engine happens to find them.
+    return spans, sorted(_opposing_spans(case_id, timed, anchor.get("trade_time_utc") is not None),
+                         key=lambda found: (found[1], int(found[0]))), unknown
 
 
 def _other_ledger_rows(case_id, account, anchor, low, high, shown, amount, *, bare=False):
@@ -830,6 +842,30 @@ def _movements(case_id, key):
     return _once(("movements", case_id, *key), read)
 
 
+def closed_from(case_id, key, credit_id, start, end, index, rebuilt):
+    """Where the account's ledger closes by time (``balance_chain.closed_by_time``) over [start, end]: "before", from
+    the record before the credit written at ``start``; "credit", from that credit on, the ledger's first record; None
+    where it does not.
+
+    What the account held before its first record is that record's written balance less its amount, and what is not in
+    the ledger left before it. So the credit is its own near end, where its original states the way: one the balances
+    told, or a flag turned by them, states none, and a reversal's flag may be that of the payment it takes back
+    (``balance_chain.off_chain``). No balance before it confirms its way or amount: both rest on its own cells. Where a
+    record stands before the credit and does not join it, one of their balances or amounts says otherwise, and nothing
+    is closed."""
+    from . import balance_chain
+    if balance_chain.closed_by_time(case_id, [(*key, start, end)], index=index, rebuilt=rebuilt)[0]:
+        return "before"
+    records, reach = index[0].get(key, ([], []))[1], index[4]
+    if (not records or records[0]["id"] != credit_id or len(records) > 1 and _overlap(reach(records[0]), reach(records[1]))
+            or credit_id not in balance_chain._written_ways(case_id, [credit_id])[0]
+            or balance_chain.off_chain(case_id, [credit_id])):
+        return None
+    after = reach(records[0])[1] + timedelta(microseconds=1)
+    return "credit" if after <= end and balance_chain.closed_by_time(
+        case_id, [(*key, after, end)], index=index, rebuilt=rebuilt)[0] else None
+
+
 def _retained_until(ledger, anchor_span):
     """The written time of the next debit when the account's own closed ledger shows the whole anchor still
     there, or None.
@@ -837,8 +873,8 @@ def _retained_until(ledger, anchor_span):
     It claims nothing about that debit or any later one. Every own record the ledger posted after the
     anchor and before that debit is a credit, a transfer between two numbers of the account included, and
     leaves at least the anchor's amount. The ledger chains by its balances from the record before the
-    anchor to the one after the debit, in posting order (balance_chain.closed_rows) or in the order of its
-    times (closed_by_time)."""
+    anchor, or the anchor itself (closed_from), to the one after the debit, in posting order
+    (balance_chain.closed_rows) or in the order of its times (closed_by_time)."""
     from . import balance_chain
     anchor, case_id, account = ledger.anchor, ledger.case_id, ledger.account
     amount = Decimal(anchor["amount"])
@@ -879,7 +915,7 @@ def _retained_until(ledger, anchor_span):
     index = _movements(case_id, (account, ledger.currency))
     # Either order will do; the times are the quicker one to read.
     rebuilt = _once("rebuilt", dict)
-    if not (balance_chain.closed_by_time(case_id, [(account, ledger.currency, *span)], index=index, rebuilt=rebuilt)[0]
+    if not (closed_from(case_id, (account, ledger.currency), anchor["id"], *span, index, rebuilt)
             or (rows := balance_chain.closed_rows(case_id, account, ledger.currency, *span)) and not told_by_balances(case_id, account, rows)):
         return None
     return debit["trade_time_original"] or transaction_time.text(debit["trade_time"])

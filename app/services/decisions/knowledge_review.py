@@ -28,6 +28,9 @@ class ReviewLibrary:
         self.grant = None
         self.case = None
         self.active = None
+        # The case has a library and it could not be read when this review began: the review goes on without
+        # it, and says so (`investigate.agent`).
+        self.unread = False
 
     def register(self, tools, schemas):
         # Cards wrap all tools to reconcile the host transcript. Register before
@@ -54,8 +57,11 @@ class ReviewLibrary:
         self.case = binding["case_id"]
         try:
             grant = lookup.bind(self.case)
-        except (ValueError, lookup.Unavailable):
+        except ValueError:
             raise Unavailable from None
+        except lookup.Unavailable:
+            self.unread = True
+            return without_library()
         if grant is None or not grant.head:
             return without_library()
         self.grant = grant

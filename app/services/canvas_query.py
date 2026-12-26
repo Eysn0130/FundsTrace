@@ -15,6 +15,9 @@ from .decisions.investigate import ReviewToolFailure
 from .inference_slot import Scope
 
 
+EXPORT_BYTES = 160_000  # Of one reply, well within what Main takes.
+
+
 class _Task:
     def __init__(self, owner, earlier=None):
         case_key = owner["caseKey"]
@@ -25,6 +28,7 @@ class _Task:
         self.described = self.retried = False
         self.looked = False
         self.more = 2  # Looks left to the model for a number that is nowhere to be found.
+        self.carried = []  # The parts of a file's records the host has still to fetch.
         self.rounds = {}  # How often each tool was asked for what it had given.
         self.canvas = canvas
         self.expiry = monotonic() + 1800
@@ -85,10 +89,12 @@ class _Task:
                 raise HTTPException(409)
             if (not isinstance(params, dict) or set(params) - {"question"} != {"name", "arguments"}
                     or type(params.get("question", "")) is not str
-                    or not isinstance(params["name"], str) or params["name"] not in (*self.tools, canvas_answer.ANSWER_TOOL)
+                    or not isinstance(params["name"], str) or params["name"] not in (*self.tools, canvas_answer.ANSWER_TOOL, case_database_review.EXPORT_TOOL)
                     or not isinstance(params["arguments"], dict)):
                 raise HTTPException(400)
             self.facts.question = params.get("question", self.facts.question)[:2000]
+            if params["name"] == case_database_review.EXPORT_TOOL:
+                return {"content": [{"type": "text", "text": json.dumps(self._export(params["arguments"]), ensure_ascii=False)}]}
             if params["name"] == canvas_answer.ANSWER_TOOL and params["arguments"] == {"text": "", "first": True}:
                 # Before the model is asked at all: what the program can tell without it.
                 return {"content": [{"type": "text", "text": canvas_claims.nothing_there(self.case_id, self.facts.question)}]}
@@ -104,11 +110,7 @@ class _Task:
                     return {"content": [{"type": "text", "text": ""}]}
                 if self.facts.used or self.facts.earlier:
                     # The model may write for minutes. What it read is shown only while the books are still the same.
-                    try:
-                        self._current()
-                    except Exception:
-                        self.closed.set()
-                        raise HTTPException(409) from None
+                    self._still_current()
                 if not late and not other:
                     self._pair()
                 if not late and not other and not self.retried and (again := canvas_answer.again(self.facts, said, self.described)):
@@ -128,6 +130,49 @@ class _Task:
                 return {"content": [{"type": "text", "text": "已经查够了，不要再调用工具，直接结束答复。"}]}
             self.described = self.described or params["name"] == "case_db_schema"
             return {"content": [{"type": "text", "text": first + self._run(params["name"], params["arguments"])}]}
+
+    def _export(self, arguments):
+        """Records and sums for a file, part by part: {"conditions": …} reads them, {"next": true} goes on."""
+        if arguments == {"next": True} and self.carried:
+            self._still_current()
+            return self.carried.pop(0)
+        if set(arguments) != {"conditions"} or not isinstance(arguments["conditions"], dict):
+            raise HTTPException(400)
+        self.carried = []
+        try:
+            found, refused = self.facts.carry(arguments["conditions"])
+        except ReviewToolFailure:
+            self.closed.set()
+            raise HTTPException(409) from None
+        if not found:
+            return {"refused": refused or "没有读到流水。"}
+        # A payment both ledgers state is one row, with where it stands in each.
+        places = canvas_flows.located(self.case_id, [(one["source_id"], one["record_no"]) for row in found["rows"] for one in row[10]])
+        rows = []
+        for flow, when, payer, payer_account, payee, payee_account, currency, amount, summary, trade, stands, conflicted, pending in found["rows"]:
+            stamp = "" if when is None else str(when.date() if flow in found["midnight"] else when.replace(microsecond=0))
+            rows.append([stamp, payer or "方向未定", payer_account or "", payee or "方向未定", payee_account or "", currency or "未写",
+                         None if amount is None else format(amount, "f"), summary or "", trade or "",
+                         "；".join(places.get((one["source_id"], one["record_no"])) or f"{one['sheet'] or ''} 第 {one['src_row']} 行" for one in stands),
+                         "、".join(word for word, on in (("冲突", conflicted), ("待核", pending)) if on)])
+        parts, size = [[]], 0
+        for row in rows:
+            length = len(json.dumps(row).encode())  # As sent at the worst, every letter escaped.
+            if size + length > EXPORT_BYTES and parts[-1]:
+                parts.append([])
+                size = 0
+            parts[-1].append(row)
+            size += length
+        self._still_current()
+        self.carried = [{"rows": part, "more": at < len(parts) - 1} for at, part in enumerate(parts)]
+        return {**{key: found[key] for key in ("title", "head", "sums", "notes")}, "count": len(rows), **self.carried.pop(0)}
+
+    def _still_current(self):
+        try:
+            self._current()
+        except Exception:
+            self.closed.set()
+            raise HTTPException(409) from None
 
     def _ahead(self):
         """A question that speaks of the case's papers has them and the books read once by the program."""

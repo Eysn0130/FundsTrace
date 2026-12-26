@@ -74,7 +74,7 @@ def test_another_ledgers_equal_amount_after_the_last_record_leaves_the_step_unpr
     甲 two days on: the destination is not unique."""
     cid = make_case("SYN third open window")
     register(client, cid, book("a.csv", [row("09:00:00", A, C, "贷", 100, "", "SYN-IN"),
-                                         row("11:00:00", A, C, "借", 100, "", "SYN-OUT")]))
+                                         row("11:00:00", A, C, "借", 100, "", "SYN-OUT1")]))
     register(client, cid, book("b.csv", [row("2041-03-04 14:00:00", B, A, "贷", 100, "", "SYN-OTHER")]))
     found = trace_step(client, cid, "SYN-IN", "target")
     assert found["status"] == "pending" and not found.get("proof")

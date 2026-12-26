@@ -367,7 +367,9 @@ def settle(case, facts, run, sides, stands):
         if notes:
             facts.against = "".join(notes)
         elif asked and not facts.agreed:
-            facts.against = f"资料里没有找到写明 {names} 这笔钱金额的原文，没有和流水比对。"
+            lost = library._gone(doc for doc, _ in known.all)
+            facts.against = f"{'读得到的' * bool(lost)}资料里没有找到写明 {names} 这笔钱金额的原文，没有和流水比对。" + (
+                "有资料的原件已损坏或缺失，不能说明本案没有。" if lost else "")
         return
     said = [_line(one, own, facts, run, stands) for one in list(lines.values())[:SHOWN]]
     if len(lines) > SHOWN:

@@ -349,7 +349,7 @@ def test_trial_different_cards_of_one_account_are_one_posting_unless_the_number_
 
     values = [source_row(**{"交易卡号": "000SYN-CARD-" + n}) for n in ("1", "2")]
     if variant == "other-number":
-        values[1]["交易流水号"] = "SYN-SEPARATE"
+        values[1]["交易流水号"] = "SYN-SEPARATE1"
     elif variant == "no-number":
         for row in values:
             row["交易流水号"] = row["凭证号"] = ""

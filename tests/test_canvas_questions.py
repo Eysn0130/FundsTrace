@@ -302,13 +302,15 @@ def book(name):
 def _file(monkeypatch, documents):
     """The published documents as the reader hands them over. Publishing them is the library's own tests' matter."""
     from types import SimpleNamespace
-    from app.services.knowledge import library, lookup
+    from pathlib import Path
+    from app.services.knowledge import library, lookup, materials
 
     view = {"pages": [], "documents": [{"id": name, "name": name, "scans": {}, "chunks": [
         {"id": f"{name}{n}", "chunk_index": n, "content": text} for n, text in enumerate(texts)]} for name, texts in documents.items()]}
-    grant = SimpleNamespace(root="synthetic", head="edition")
+    grant = SimpleNamespace(root=Path("synthetic"), head="edition")
     monkeypatch.setattr(lookup, "bind", lambda case: grant)
     monkeypatch.setattr(library, "snapshot", lambda root, head: view)
+    monkeypatch.setattr(materials, "lost", lambda folder, documents: set())
     monkeypatch.setattr(lookup, "search", lambda case, query, limit, binding: [
         {"document": doc["id"], "text": chunk["content"]} for doc in view["documents"] for chunk in doc["chunks"]
         if any(word in chunk["content"] for word in query.split())][:limit])

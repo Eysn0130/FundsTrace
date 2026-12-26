@@ -57,11 +57,13 @@ def test_current_negative_ledger_can_witness_a_proved_chain_without_hiding_chang
     from test_table_cancellations import source
     cid = make_case("SYN current source ledger cancellation chain")
     original, package = source(chain_rows(), path="table.csv")
+    # The rows of SYN-INDEPENDENT write the first account's holder, second, amount, balance and number: one ledger under
+    # two numbers, counted once (1.00 + 10.00 + 20.00).
     add_source(client, cid, original, "source.csv")
-    assert client.get(f"/api/v1/cases/{cid}/stats").json()["amount_total"] == "42.00"
+    assert client.get(f"/api/v1/cases/{cid}/stats").json()["amount_total"] == "31.00"
     _, proof = add_source(client, cid, package, "proof.zip")
     assert proof["result"]["table_summary"]["cancelled"] == 6
-    assert client.get(f"/api/v1/cases/{cid}/stats").json()["amount_total"] == "2.00"
+    assert client.get(f"/api/v1/cases/{cid}/stats").json()["amount_total"] == "1.00"
     _, repeated = add_source(client, cid, package, "proof.zip")
     assert repeated["result"]["table_summary"]["cancelled"] == 6
     page = client.get(f"/api/v1/cases/{cid}/flows").json()
@@ -78,13 +80,13 @@ def test_current_negative_ledger_can_witness_a_proved_chain_without_hiding_chang
 def payload(*, archive=False, reverse=False, zero_status="01"):
     rows = []
     for number, stamp, value, balance, counter, label, status in [
-        ("SYN-WITNESS", "2037-02-03 09:00:00", "10.00", "100.00", "000B", "转账", "成功"),
+        ("SYN-WITNESS1", "2037-02-03 09:00:00", "10.00", "100.00", "000B", "转账", "成功"),
         ("SYN-NEGATIVE", "2037-02-03 09:00:01", "-5.00", "105.00", "000B", "退费", "成功"),
         ("", "2037-02-03 09:00:02", "0.00", "105.00", "", "柜台", zero_status),
     ]:
         values = {"交易账号": "000A", "交易方户名": "SYN owner", "交易时间": stamp,
                   "交易金额": value, "交易余额": balance, "收付标志": "出", "交易对手账卡号": counter,
-                  "交易流水号": number, "凭证号": "SYN independent voucher" if number else "",
+                  "交易流水号": number, "凭证号": "SYN independent voucher1" if number else "",
                   "交易币种": "CNY", "交易是否成功": status, "交易类型": label,
                   "摘要说明": "SYN original " + label, "备注": "SYN independent remark"}
         rows.append([values.get(header, "") for header in HEADERS])
@@ -182,7 +184,7 @@ def test_account_source_read_keeps_its_balance_context_without_unrelated_members
     from app import source_ledger
     cid = make_case("SYN selected source context")
     add_source(client, cid, payload())
-    other = changed_payload([(0, {"交易账号": "SYN-UNRELATED", "交易流水号": "SYN-OTHER"})], selected=[0])
+    other = changed_payload([(0, {"交易账号": "SYN-UNRELATED", "交易流水号": "SYN-OTHER1"})], selected=[0])
     add_source(client, cid, other, "other.csv")
     validated = []
     validate = source_ledger.validate
@@ -391,13 +393,63 @@ def test_real_semantic_conflicts_do_not_gain_normal_ledger_admission(client, mak
     assert records[0]["disposition"] == "unresolved"
 
 
-def test_unknown_currency_is_not_defaulted_and_duplicate_voucher_does_not_pair(client, make_case):
+def test_a_blank_currency_stays_blank_on_the_row_and_duplicate_voucher_does_not_pair(client, make_case):
     cid = make_case("SYN source currency and voucher")
-    add_source(client, cid, changed_payload([(1, {"交易币种": "", "交易流水号": "SYN-WITNESS", "摘要说明": "冲正"})]))
+    add_source(client, cid, changed_payload([(1, {"交易币种": "", "交易流水号": "SYN-WITNESS1", "摘要说明": "冲正"})]))
     rows = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
     negative = next(row for row in rows if row["amount"] == "-5.00")
     assert negative["currency"] == "" and negative["source_ledger"]["economic_effect"] == "unknown"
-    assert negative["source_ledger"]["balance_change"]["reason"] == "currency_unknown"
+    # A blank currency is RMB (the maintainer's rule), so its balance is compared with that of the row before it.
+    change = negative["source_ledger"]["balance_change"]
+    assert (change["status"], change["before"], change["difference"]) == ("observed", "100.00", "5.00")
+
+
+@pytest.mark.parametrize("written,found", [
+    ("CNY", ("observed", "105.00", "0.00", None)), ("", ("observed", "105.00", "0.00", None)),
+    ("USD", ("unknown", None, None, "no_preceding_source_balance"))])
+def test_a_blank_currency_joins_the_rmb_balances_and_a_stated_foreign_one_never_does(client, make_case, written, found):
+    """CNY, blank, then the currency given: a blank row continues the book in RMB, USD is a book of its own."""
+    cid = make_case(f"SYN balances beside {written}")
+    add_source(client, cid, changed_payload([(1, {"交易币种": ""}), (2, {"交易币种": written})]))
+    rows = {row["amount"]: row["source_ledger"]["balance_change"] for row in
+            client.get(f"/api/v1/cases/{cid}/flows").json()["items"] if row["source_ledger"]}
+    assert tuple(rows["0.00"][key] for key in ("status", "before", "difference", "reason")) == found
+    assert (rows["-5.00"]["before"], rows["-5.00"]["difference"]) == ("100.00", "5.00")
+
+
+def test_a_zero_row_without_a_currency_leaves_its_account_readable_as_one_in_rmb(client, make_case):
+    from datetime import datetime
+    from app import principal_ledger
+    answers = []
+    for written in ("CNY", ""):
+        cid = make_case(f"SYN zero row currency {written}")
+        add_source(client, cid, changed_payload([(2, {"交易币种": written})], selected=[0, 2]))
+        read = principal_ledger.read(cid, "000A", "CNY", datetime(2037, 2, 3), datetime(2037, 2, 4))
+        answers.append((read["status"], read["reasons"], [(str(row["amount"]), str(row["balance"])) for row in read["rows"]]))
+    assert answers[0] == answers[1] and "currency_evidence_unknown" not in answers[1][1]
+    assert [amount for amount, _ in answers[1][2]] == ["1000", "0"]
+
+
+@pytest.mark.parametrize("above", ["", "币种：美元"])
+def test_a_table_that_states_a_foreign_currency_leaves_the_balances_of_its_zero_rows_unanswered(client, make_case, above):
+    """The import asks the currency of the rows that move money; a zero row beside them is no more in RMB than they are."""
+    cid = make_case(f"SYN zero rows of a table {above}")
+    zero = {"收付标志": "出", "交易对手账卡号": "", "交易流水号": "", "凭证号": "", "交易类型": "柜台"}
+    table = list(csv.reader(io.StringIO(changed_payload([
+        (0, {**zero, "交易金额": "0.00", "交易余额": "100.00"}), (1, {"交易金额": "40.00", "交易余额": "60.00", "交易类型": "转账"}),
+        (2, {"交易余额": "60.00"})]).decode("utf-8-sig"))))
+    at = table[0].index("交易币种")
+    table = [row[:at] + row[at + 1:] for row in table]
+    out = io.StringIO()
+    csv.writer(out).writerows(([[above, *[""] * (len(table[0]) - 1)]] if above else []) + table)
+    add_source(client, cid, out.getvalue().encode("utf-8-sig"))
+    rows = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
+    changes = [row["source_ledger"]["balance_change"] for row in rows if row["amount"] == "0.00"]
+    assert len(changes) == 2
+    if above:
+        assert {change["reason"] for change in changes} == {"currency_unknown"}
+    else:
+        assert "currency_unknown" not in {change["reason"] for change in changes}
 
 
 def test_withdrawn_nonpositive_journal_stays_portable_and_does_not_restore_money(client, make_case):

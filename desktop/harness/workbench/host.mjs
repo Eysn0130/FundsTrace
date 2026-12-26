@@ -1,9 +1,9 @@
+import {commandEnv} from './command-text.mjs';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { once } from 'node:events';
 import { createHash, randomBytes } from 'node:crypto';
-import { constants } from 'node:fs';
-import { cp, lstat, mkdir, open, readFile, readdir, readlink, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, readFile, readdir, readlink, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { createRequire } from 'node:module';
 import net from 'node:net';
@@ -13,7 +13,7 @@ import { createHarnessPolicy, verifyHarnessPolicy, localProvider } from '../poli
 import { verifyStage, verifyNode } from '../runtime/verify.cjs';
 import { caseHomeName, loadRegistry, purgePlan, saveRegistry } from './registry.mjs';
 import { unarchiveLive, unarchiveStored } from './case-archive.mjs';
-import { carryBack, collectSpeech, goodSettings, keepGood, layKept, markSynced, readKept, restoreGood, seedSpeech, speechAssets } from './profile-sync.mjs';
+import { carryBack, clear, collectSpeech, goodSettings, keepGood, layKept, markSynced, readKept, restoreGood, seedSpeech, speechAssets } from './profile-sync.mjs';
 import { disabledRows } from '../policy/policy.mjs';
 
 const run = promisify(execFile);
@@ -26,8 +26,14 @@ export function killTree(pid, run = execFile) {
   return new Promise(resolve => run(taskkill, ['/PID', String(pid), '/T', '/F'], {windowsHide: true, timeout: 10000}, () => resolve()));
 }
 
+// A case home is the Agent's to write: a link it left under this name is replaced, never followed.
+async function writeFresh(file, content) {
+  await clear(file);
+  await writeFile(file, content, {mode: 0o600, flag: 'wx'});
+}
+
 async function dropKeys(home) {
-  for (const name of ['.credentials.yaml','.env']) await rm(path.join(home,'dsh',name),{force:true});
+  for (const name of ['.credentials.yaml','.env']) await clear(path.join(home,'dsh',name));
 }
 
 export function homeFor(root, identity) {
@@ -103,7 +109,9 @@ async function compositionKey({manifestSha256,policyDigest,node,args,role,home,e
 }
 
 export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,localModel,settingsProfile,settingsRoot,verify='quick',
-  caseRoot,dataDir,trash,settingsQuiet=work=>work(),speechRoot=settingsRoot && path.join(settingsRoot,'speech-to-text')}) {
+  caseRoot,dataDir,trash,guard,settingsQuiet=work=>work(),speechRoot=settingsRoot && path.join(settingsRoot,'speech-to-text')}) {
+  // Installed on Windows (data-guard.mjs): no Host before the app's data opens to the app alone.
+  await guard?.protect();
   runtimeDir=await realpath(runtimeDir);
   const node=await verifyNode(nodePath);
   // Every start checks the inventory, presence and native files (about 2 s); the full read is for packaging.
@@ -185,7 +193,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     for (const name of names) if (await official(name)) own.push(name);
     if (own.length===names.length) return;
     manifest.dsh.profile.bundles=own;
-    await writeFile(file+'.incoming',JSON.stringify(manifest,undefined,2)+'\n',{mode:0o600});
+    await writeFresh(file+'.incoming',JSON.stringify(manifest,undefined,2)+'\n');
     await rename(file+'.incoming',file);
     console.warn('[agent-workbench] bundles that are not part of this runtime were left out:',names.length-own.length);
   };
@@ -208,7 +216,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     }
     return carryBack({home,settings,keptOff:disabledRows,valid:readable,quiet:settingsQuiet,shipped:name=>bundles.get(name)===true});
   }));
-  const keepSpeech=home=>speech.length ? inTurn(()=>quietly('speech files',()=>collectSpeech({home,shared:speechRoot,assets:speech}))) : false;
+  const keepSpeech=home=>speech.length ? inTurn(()=>quietly('speech files',async()=>{await collectSpeech({home,shared:speechRoot,assets:speech});await guard?.shared();})) : false;
   // Registry changes run one at a time.
   const registryFile=caseRoot && path.join(caseRoot,'registry.json');
   let registryTurn=Promise.resolve();
@@ -243,8 +251,10 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       config:{...(local ? {model:local.model} : {waiting:true}), httpTimeoutMs:LOCAL_MODEL_TIMEOUT_MS}});
     if (role==='case' && kb) entries.push(kb.entry,kb.preset);
     const queries = role==='case' && canvasBridge;
-    if (role==='case') entries.push({id:'fundstrace-file-guard',name:path.join(adapterRoot,'workbench/file-guard.mjs')});
+    if (role==='case') entries.push({id:'fundstrace-office-files',name:path.join(adapterRoot,'workbench/office-plugin.mjs')});
+    if (role==='case') entries.push({id:'fundstrace-file-guard',name:path.join(adapterRoot,'workbench/file-guard.mjs'),config:{guarded:Boolean(guard)}});
     if (role==='case') entries.push({id:'fundstrace-case-archive',name:path.join(adapterRoot,'workbench/case-archive.mjs')});
+    if (role==='case') entries.push({id:'fundstrace-command-text',name:path.join(adapterRoot,'workbench/command-text.mjs')});
     if (queries) entries.push({id:'fundstrace-case-query',name:path.join(adapterRoot,'workbench/canvas-plugin.mjs')});
     if (role==='tools') entries.push({id:'fundstrace-tools-folder',name:path.join(adapterRoot,'workbench/tools-folder.mjs')});
     const overlay=fixture?.overlay || local?.overlay || '';
@@ -271,7 +281,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     const record=homes.get(home) ?? {caseKey,running:0,keep:role==='settings'};
     homes.set(home,record); record.caseKey??=caseKey;
     if (record.reserved) record.reserved--; else record.running++;
-    let released=false, copiedKeys=false, serving, settingsUsed, startedWith, composing=false;
+    let released=false, copiedKeys=false, confined, serving, settingsUsed, startedWith, composing=false;
     record.role??=role;
     const release=()=>{ if(!released){released=true;record.running--;record.hosts?.delete(serving);} };
     // Any refusal before the Host is running releases the case home too (so a later purge can still remove it).
@@ -282,21 +292,17 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     await mkdir(path.join(home,'dsh'),{mode:0o700,recursive:true});
     // The Host writes inside these folders: before trusting them again, each must still be a real folder at its own
     // place, and Main never follows a link planted inside them.
-    for (const folder of [work,path.join(home,'dsh'),agents]) {
+    for (const folder of [work,path.join(home,'dsh'),path.join(home,'dsh','profiles'),agents]) {
+      await mkdir(folder,{mode:0o700,recursive:true});
       const info=await lstat(folder);
       if (info.isSymbolicLink() || !info.isDirectory() || await realpath(folder)!==folder) throw Error('Case working folder was replaced');
     }
-    // Non-blocking: a pipe planted under this name cannot stall the start; only a regular file is written.
-    const rules=await open(path.join(home,'dsh','AGENTS.md'),constants.O_WRONLY|constants.O_CREAT|constants.O_NOFOLLOW|constants.O_NONBLOCK,0o600);
-    try {
-      if (!(await rules.stat()).isFile()) throw Error('Case working folder was replaced');
-      await rules.truncate(0); await rules.writeFile(workspaceRules(work));
-    } finally { await rules.close(); }
+    await writeFresh(path.join(home,'dsh','AGENTS.md'),workspaceRules());
     // Upstream's own environment, with the case's Harness home (sessions and workspaces stay per case). Main's tokens
     // are never in it: the peer secret goes over stdin only.
     const inherited=Object.fromEntries(Object.entries(process.env).filter(([key])=>!/^(FT_|FUNDS_TRACE|ELECTRON|NODE_OPTIONS$|DSH_)/.test(key)));
     const env={...inherited,HOME:homedir(),DSH_HOME:path.join(home,'dsh'),DSH_AGENTS_HOME:path.join(home,'agents'),
-      PATH:path.dirname(node)+path.delimiter+(process.env.PATH||'/usr/bin:/bin'),DSH_TELEMETRY_DISABLED:'1',FT_WORKBENCH:'1'};
+      PATH:path.dirname(node)+path.delimiter+(process.env.PATH||'/usr/bin:/bin'),DSH_TELEMETRY_DISABLED:'1',FT_WORKBENCH:'1',...commandEnv};
     // Every case starts from the user's settings: the settings Host's profile (plugins, providers, permission…), the
     // credentials and .env saved beside it, and the user's agents. No settings, no start (never upstream's defaults).
     if (role!=='settings' && settingsProfile) {
@@ -325,7 +331,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       const absent=error=>{ if(error?.code!=='ENOENT') throw error; };
       // 浏览器 and 终端 call no model: the tools Host gets the settings, not the keys or the agents.
       for (const name of role==='tools' ? [] : ['.credentials.yaml','.env']) {
-        await rm(path.join(home,'dsh',name),{force:true});
+        await clear(path.join(home,'dsh',name));
         copiedKeys=true;
         await cp(path.join(sourceDsh,name),path.join(home,'dsh',name)).catch(absent);
       }
@@ -334,7 +340,10 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     }
     if (fixture) { env.FT_HARNESS_TEST_MODEL=fixture.model; env.FT_HARNESS_TEST_GATE=fixture.gateDir; }
     if (local) { env.FT_HARNESS_LOCAL_MODEL=local.model; env.FT_LOCAL_MODEL_KEY=local.key; }
-    const command=node, args=[cliPath,'--profile','web'];
+    // The settings Host runs no Agent and no commands, and lists the archived conversations of every case.
+    if (guard && role!=='settings') confined=await (role==='tools' ? guard.outside(home) : guard.enter(home));
+    const launch=list=>confined ? confined.wrap(node,list) : [node,list];
+    const args=[cliPath,'--profile','web'];
     const options={cwd:work,env,signal,timeout:START_TIMEOUT_MS,maxBuffer:1024*1024};
     // Phase timings (ms) for start-up measurements: default dump, settings read, merged dump + policy check, Host ready.
     const timings={}, mark=(name,since)=>{timings[name]=Math.round(performance.now()-since);try{onPhase?.(name);}catch{}return performance.now();};
@@ -361,22 +370,22 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     const address=localAddress(entries);
     const reused=cached?.key===checkKey && typeof cached.patch==='string' ? patchFromTemplate(cached.patch,address) : null;
     if (reused!==null) {
-      await writeFile(patch,reused,{mode:0o600});
+      await writeFresh(patch,reused);
       args.push('--patch',patch);
       timings.reused=1;
       phase=mark('compositionReused',phase);
     } else {
-    await rm(checked,{force:true});
-    const base=await run(command,[...args,'--dump-default-config'],options);
+    await clear(checked);
+    const base=await run(...launch([...args,'--dump-default-config']),options);
     phase=mark('defaultDump',phase);
     const localProfile=role==='case' && (waiting || local?.model==='qwen35-9b')
-      ? (await run(command,[...args,'--dump-config'],options)).stdout : undefined;
+      ? (await run(...launch([...args,'--dump-config']),options)).stdout : undefined;
     // The same release on an untouched profile, asked for only when the user's own bundles changed the default dump.
     // They are upstream's optional ones from this runtime (ownBundles).
     const pristine=async()=>{
       const fresh=path.join(home,'composition-pristine'), gone={recursive:true,force:true,maxRetries:5,retryDelay:100};
       await rm(fresh,gone);
-      try { return (await run(command,[cliPath,'--profile','web','--dump-default-config'],{...options,env:{...env,DSH_HOME:fresh}})).stdout; }
+      try { return (await run(...launch([cliPath,'--profile','web','--dump-default-config']),{...options,env:{...env,DSH_HOME:fresh}})).stdout; }
       finally { await rm(fresh,gone); }
     };
     const yaml=await createHarnessPolicy({runtimeDir,dump:base.stdout,localProfile,pristine});
@@ -384,19 +393,19 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     // Respect saved defaults (including quoted IDs). A CLI override would also block future user changes.
     const defaultModel=local && !await useLocalDefault() ? '' : overlay;
     const content=yaml.trimEnd()+'\n'+defaultModel+'\n- insert:\n'+insert+'\n';
-    await writeFile(patch,content,{mode:0o600});
+    await writeFresh(patch,content);
     args.push('--patch',patch);
     phase=performance.now();
-    const merged=await run(command,[...args,'--dump-config'],options);
+    const merged=await run(...launch([...args,'--dump-config']),options);
     phase=mark('mergedDump',phase);
     await verifyHarnessPolicy({runtimeDir,dump:merged.stdout,extraEntries:entries});
     phase=mark('policyCheck',phase);
     const template=patchTemplate(content,address);
-    if (template!==null) await writeFile(checked,JSON.stringify({key:checkKey,patch:template}),{mode:0o600});
+    if (template!==null) await writeFresh(checked,JSON.stringify({key:checkKey,patch:template}));
     }
     const port=await availablePort(), peer=randomBytes(32).toString('hex');
     signal.throwIfAborted();
-    const child=spawn(command,[...args,'--host','127.0.0.1','--port',String(port),'--no-open'],
+    const child=spawn(...launch([...args,'--host','127.0.0.1','--port',String(port),'--no-open']),
       {cwd:work,env,stdio:['pipe','ignore','ignore','ipc']});
     child.stdin.on('error',()=>{});child.stdin.end(peer);
     if (role==='case') kb?.attach(child);
@@ -410,9 +419,11 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       const timeout=setTimeout(()=>child.kill('SIGKILL'),2000);
       try{await exited;}finally{clearTimeout(timeout);}
       // A case or tools home keeps no copy of the model keys once its Host is gone (each start copies them again).
-      if (role!=='settings') await dropKeys(home);
-      // What the panel changed in this case, and the speech files it downloaded, outlive its Host.
-      if (role==='case' && settingsUsed) { await carry(home,settingsUsed); await keepSpeech(home); }
+      try {
+        if (role!=='settings') await dropKeys(home);
+        // What the panel changed in this case, and the speech files it downloaded, outlive its Host.
+        if (role==='case' && settingsUsed) { await carry(home,settingsUsed); await keepSpeech(home); }
+      } finally { await confined?.leave(); } // Its folder closes again to every Host.
     };
     try {
       const deadline=AbortSignal.any([signal,AbortSignal.timeout(START_TIMEOUT_MS)]);
@@ -462,7 +473,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     } catch(error) {
       // A cancelled initialization or a rejected policy can fail after
       // copying the case credentials but before spawning a child.
-      try { if (copiedKeys) await dropKeys(home); } finally { release(); }
+      try { try { if (copiedKeys) await dropKeys(home); } finally { await confined?.leave(); } } finally { release(); }
       // Refused while composing or starting on these settings, and not cancelled or out of time: the settings may be why.
       if (composing && !signal?.aborted && !['TimeoutError','AbortError'].includes(error?.name) && !error?.killed && error?.code!=='ETIMEDOUT') {
         try { error.settingsStage=true; Object.defineProperty(error,'startedWith',{value:startedWith}); } catch {}
@@ -544,7 +555,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
           await rm(path.join(home,'workbench.yml'),{force:true});
           await rm(path.join(home,'composition-check.json'),{force:true});
           // The record of the copied settings, and the case's names for the shared speech files.
-          await rm(path.join(home,'profile-synced.json'),{force:true});
+          await rm(path.join(home,'profile-synced.json'),{recursive:true,force:true});
           await rm(path.join(home,'dsh','speech-to-text','sensevoice','models'),{recursive:true,force:true});
           await trash(home);
           delete registry.homes[name];
@@ -560,9 +571,11 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
   return startHost;
 }
 
-/** File rules for the embedded Agent: small local models otherwise invent roots such as /workspace. */
-export function workspaceRules(work){
+/** File rules for the embedded Agent: small local models otherwise invent roots such as /workspace, and copy a full
+ *  path out with blanks of their own, so none is given to them here. */
+export function workspaceRules(){
   return ['# 循迹 FundsTrace 工作目录规则','',
-    '- 本案的工作目录是：`'+work+'`。本案文件放在这里，使用相对于工作目录的路径，例如 `notes.md`、`报告/分析.md`；不要使用 `/workspace` 等自拟的根目录。',
+    '- 当前目录就是本案文件夹。只写文件名或相对路径，例如 `notes.md`、`报告/分析.md`；不要写完整路径，也不要使用 `/workspace` 等自拟的根目录。',
+    '- 新建 Word、Excel、PowerPoint、PDF 用 `make_office_file`，修改用 `edit_office_file`，不要自己写脚本。工具说已存入本案文件夹，才能告诉用户文件已保存。',
     '- 用中文回复用户。',''].join('\n');
 }

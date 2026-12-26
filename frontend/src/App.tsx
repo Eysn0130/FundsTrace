@@ -244,6 +244,11 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
           throw reason;
         }
       },
+      answerRowDirections: api.answerRowDirections && (async (caseId, sourceId, body, signal) => {
+        const started = await api.answerRowDirections!(caseId, sourceId, body, signal);
+        pendingJobs.add(started.import_id);
+        return started;
+      }),
       job: async (caseId, importId, signal) => {
         const job = await api.job(caseId, importId, signal);
         if (job.case_id !== caseId || job.import_id !== importId) throw new Error('导入进度与当前案件不一致。');

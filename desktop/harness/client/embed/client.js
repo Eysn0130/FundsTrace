@@ -98,6 +98,10 @@ window.__ModuleLoader__.load({
           ctx.slots.inject(name, () => ctx.slots.register({name, priority: -100}, Empty));
         }
         const previewing = location.hash.startsWith('#ft-preview=');
+        // Saved web pages are shown, never run: upstream runs their scripts while its developer tools are on.
+        if (createElement) ctx.inject(['remote.workspaceFiles'], scope => scope.slots.inject('sidebar.right.tab.document', () => scope.slots.register({
+          name: 'sidebar.right.tab.document', key: '@deepseek-ai/dsh-client-ui-sidebar-documentpreview/html', priority: -100,
+        }, savedPage(scope, require('react')))));
         // Render the recorded cancellation on its own turn, including after
         // reopening. A user stop or a different withdrawal is not a timeout.
         if (!previewing) ctx.slots.inject('conversation.chat.turnTail', () => ctx.slots.register({
@@ -109,6 +113,7 @@ window.__ModuleLoader__.load({
           return createElement('div', {role:'status'}, '已超时停止，未查完。');
         }));
         document.documentElement.dataset.ftEmbed = previewing ? 'preview' : '';
+        ctx.effect(() => outsidePictures(), 'fundstrace: outside pictures');
         if (!previewing) ctx.effect(() => {
           let disposed = false, stop;
           workIcons.then(renderer => {
@@ -145,6 +150,10 @@ window.__ModuleLoader__.load({
           'html[data-ft-embed] [data-conversation-scroll]{padding-top:var(--agent-chrome-inset,0px)}',
           // Messages scrolled under the panel header show through its translucent veil (the confirmed #164 look); no mask here.
           'html[data-ft-embed] [data-content-phase]:not([data-content-phase=hero]) [data-composer-seat]{padding-bottom:var(--agent-composer-inset,0px)}',
+          'html[data-ft-embed] [data-ft-picture]{cursor:pointer}',
+          'html[data-ft-embed] [data-ft-picture]::after{content:" " attr(data-ft-picture);overflow-wrap:anywhere;text-decoration:underline}',
+          // What a confirmation is about to send shows whole: its lines, and a long address wrapped.
+          'html[data-ft-embed] [data-approval-key] [class*="_headline"]{white-space:pre-wrap;overflow-wrap:anywhere}',
         ].join('\n');
         if (previewing) style.textContent += [
           '',
@@ -502,7 +511,8 @@ window.__ModuleLoader__.load({
             right.openTab = (kind, options) => {
               if (kind !== 'browser') return openTab.call(right, kind, options);
               const dock = window.parent?.parent?.agentPreviewDock, url = options?.params?.url;
-              if (dock?.preview && current) dock.preview(window, {tab: 'browser', sessionId: current, ...(typeof url === 'string' ? {url} : {})});
+              const session = current ?? document.querySelector('[data-conversation-variant=main][data-conversation-session]')?.dataset.conversationSession;
+              if (dock?.preview && session) dock.preview(window, {tab: 'browser', sessionId: session, ...(typeof url === 'string' ? {url} : {})});
             };
           } catch { /* A sealed service: the sandbox guard below still applies here. */ }
         }
@@ -773,6 +783,16 @@ window.__ModuleLoader__.load({
           ctx.effect(() => () => window.removeEventListener('hashchange', openCurrent), 'fundstrace: preview target');
           openCurrent();
         }
+
+        // Main reports a page that was refused or not found. Upstream already has the words and the button to the system
+        // browser for a failed frame; Chromium never raises that event by itself.
+        window.FundsWebPageFailed = index => {
+          const web = [...document.querySelectorAll('iframe[data-sidebar-browser-frame]')].find(el => el.contentWindow === window[index]);
+          // A frame that was just opened still has its own empty document; the report was about the one before it.
+          if (!web || web.contentDocument) return;
+          web.style.visibility = 'hidden';
+          web.dispatchEvent(new Event('error'));
+        };
 
         window.FundsHarnessEmbed = Object.freeze({
           annotationDraft(id) {
@@ -1513,6 +1533,135 @@ function runningOrb(getActivity) {
       watch.disconnect();
       for (const [host, entry] of [...mounted]) teardownOne(host, entry);
     },
+  };
+}
+
+// A saved web page (.html) with the pictures and styles that lie beside it: no scripts, no frames, and nothing from
+// outside. An outside picture shows its address instead.
+const PAGE_POLICY = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; form-action 'none'; base-uri 'none'";
+const PAGE_LEFT_OUT = 'script,base,meta,link,iframe,frame,object,embed,portal,fencedframe,template';
+const PAGE_FILES = 64, PAGE_BYTES = 32 * 1024 * 1024;
+async function stillPage(bytes, read) {
+  const decode = data => { try { return new TextDecoder('utf-8', {fatal: true}).decode(data); } catch { return new TextDecoder('gb18030').decode(data); } };
+  const parse = text => new DOMParser().parseFromString(text, 'text/html');
+  const doc = parse(decode(bytes));
+  let files = 0, total = bytes.byteLength;
+  // A file beside the page, or null: another scheme, an absolute path, one too many, or not there.
+  const beside = async (reference, folder = '') => {
+    const name = String(reference ?? '').trim().replace(/[?#].*$/s, '');
+    if (!name || /^(?:[a-z][a-z\d+.-]*:|[/\\])/i.test(name) || files >= PAGE_FILES) return null;
+    files++;
+    try {
+      const data = await read(folder + decodeURIComponent(name));
+      total += data.byteLength;
+      return total > PAGE_BYTES ? null : data;
+    } catch { return null; }
+  };
+  const inline = async (reference, folder) => {
+    if (/^\s*data:/i.test(reference ?? '')) return reference;
+    const data = await beside(reference, folder);
+    if (!data) return null;
+    const ending = /\.([a-z\d]+)(?:[?#]|$)/i.exec(reference)?.[1].toLowerCase();
+    const type = {svg: 'image/svg+xml', jpg: 'image/jpeg', mp4: 'video/mp4', mp3: 'audio/mpeg', woff: 'font/woff', woff2: 'font/woff2'}[ending] ?? 'image/' + ending;
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result); reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(new Blob([data], {type}));
+    });
+  };
+  const styled = async (css, folder = '') => {
+    let out = '', at = 0;
+    for (const found of css.matchAll(/url\(\s*(["']?)([^"')]+)\1\s*\)/gi)) {
+      out += css.slice(at, found.index) + 'url("' + (await inline(found[2], folder) ?? 'data:,') + '")';
+      at = found.index + found[0].length;
+    }
+    return out + css.slice(at);
+  };
+  for (const node of doc.querySelectorAll('style')) node.textContent = await styled(node.textContent);
+  for (const node of doc.querySelectorAll('[style]')) node.setAttribute('style', await styled(node.getAttribute('style')));
+  for (const link of doc.querySelectorAll('link[rel~=stylesheet i][href]')) {
+    const href = link.getAttribute('href'), data = await beside(href);
+    if (!data) continue;
+    const style = doc.createElement('style');
+    style.textContent = await styled(decode(data), href.replace(/[?#].*$/s, '').replace(/[^/]*$/, ''));
+    link.replaceWith(style);
+  }
+  for (const node of doc.querySelectorAll('img,source,video,audio,track,input[src]')) {
+    node.removeAttribute('srcset');
+    if (node.hasAttribute('poster')) node.setAttribute('poster', await inline(node.getAttribute('poster')) ?? 'data:,');
+    if (!node.hasAttribute('src')) continue;
+    const src = node.getAttribute('src'), shown = await inline(src);
+    if (shown) node.setAttribute('src', shown);
+    else if (node.localName === 'img') { const text = doc.createElement('span'); text.textContent = src; node.replaceWith(text); }
+    else node.removeAttribute('src');
+  }
+  for (const node of doc.querySelectorAll('*')) for (const name of ['href', 'xlink:href', 'ping', 'background', 'action', 'formaction', 'http-equiv']) {
+    const value = node.getAttribute(name);
+    if (value === null || value.startsWith('#')) continue;
+    if (name === 'href' && node.localName === 'a' && !node.title) node.title = value;
+    const picture = /href$/.test(name) && node.localName === 'image' ? await inline(value) : null;
+    if (picture) node.setAttribute(name, picture); else node.removeAttribute(name);
+  }
+  // Written out and read again until nothing left out comes back from the way it was written.
+  let clean = doc;
+  for (let i = 0; ; i++) {
+    const out = clean.querySelectorAll(PAGE_LEFT_OUT);
+    if (i && !out.length) break;
+    if (i > 5) throw Error('This page keeps bringing back what was left out');
+    for (const node of out) node.remove();
+    clean = parse('<!doctype html>' + clean.documentElement.outerHTML);
+  }
+  return '<!doctype html><meta http-equiv="Content-Security-Policy" content="' + PAGE_POLICY + '">' + clean.documentElement.outerHTML;
+}
+// The page may not load an outside picture (gateway.mjs, contentPolicy) and upstream then shows its caption alone. Its
+// address goes beside the caption, and opens like any outside link: after the user has agreed.
+function outsidePictures() {
+  const missing = event => {
+    const picture = event.target, src = picture?.localName === 'img' && picture.src;
+    if (!src || !/^https?:/i.test(src) || new URL(src).origin === location.origin) return;
+    // The caption takes the place of the picture and whatever upstream had wrapped around it.
+    const places = [];
+    for (let node = picture; node.parentElement && places.length < 6; node = node.parentElement) places.push([node.parentElement, [...node.parentElement.children].indexOf(node)]);
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      const [seat, at] = places.find(([parent]) => parent.isConnected) ?? [], caption = seat?.children[at];
+      if (caption?.localName !== 'span' || !/_imageAlt/.test(caption.className)) return;
+      caption.dataset.ftPicture = src; caption.setAttribute('role', 'link'); caption.tabIndex = 0;
+    }));
+  };
+  const open = event => {
+    const src = event.target.closest?.('[data-ft-picture]')?.dataset.ftPicture;
+    if (src && (event.type === 'click' || event.key === 'Enter')) window.open(src, '_blank', 'noopener,noreferrer');
+  };
+  document.addEventListener('error', missing, true);
+  for (const type of ['click', 'keydown']) document.addEventListener(type, open);
+  return () => {
+    document.removeEventListener('error', missing, true);
+    for (const type of ['click', 'keydown']) document.removeEventListener(type, open);
+  };
+}
+function savedPage(ctx, {createElement, useEffect, useState}) {
+  return function SavedPage({content, resourceAddress, useTabInfo, addResource, setResources}) {
+    const {tab} = useTabInfo();
+    const [shown, setShown] = useState(null);
+    const data = content.kind === 'bytes' ? content.data : null;
+    useEffect(() => {
+      if (!data) return;
+      const over = new AbortController(), stop = AbortSignal.any([over.signal, tab.signal]);
+      const [, session, path] = /^dsh-resource:\/\/file\/session\/([^/]+)\/(.+)$/.exec(resourceAddress) ?? [];
+      const base = path?.split('/').map(decodeURIComponent).join('/');
+      setResources([]);
+      stillPage(data, async name => {
+        const result = await ctx.remote.workspaceFiles.readBytes(decodeURIComponent(session), name, {baseFile: base}, stop);
+        if (!result.ok) throw Error(result.error.message);
+        addResource('dsh-resource://file/session/' + session + '/' + result.value.absolutePath.replace(/\\/g, '/').split('/').map(part => encodeURIComponent(part).replace(/%3A/gi, ':')).join('/'));
+        return result.value.data;
+      }).then(html => { if (!stop.aborted) setShown({data, html}); }, () => { if (!stop.aborted) setShown({data}); });
+      return () => over.abort();
+    }, [data, resourceAddress]);
+    if (!data || shown?.data !== data) return null;
+    if (shown.html === undefined) return createElement('p', {role: 'alert', style: {margin: 0, padding: 10}}, '暂时无法打开这个网页文件。');
+    return createElement('iframe', {title: 'HTML 预览', sandbox: '', srcDoc: shown.html, 'data-html-preview': '',
+      style: {display: 'block', width: '100%', height: '100%', minHeight: 240, border: 'none', background: 'var(--dsw-alias-bg-base)'}});
   };
 }
 

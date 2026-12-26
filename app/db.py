@@ -237,6 +237,11 @@ def snapshot_table(name, sql, params=None):
     _read_state.tables[name] = (sql, list(params or []))
 
 
+def snapshot_macro(signature, sql):
+    """A table macro of this private read snapshot, found before the database's macro of the same name (``case_book``)."""
+    _read_state.connection.execute(f"create temp macro {signature} as table " + sql)
+
+
 def snapshot_tables():
     """What this thread's read snapshot keeps: ``{name: (sql, params)}``."""
     return _read_state.tables if in_read_snapshot() else {}
@@ -877,6 +882,7 @@ alter table trace_requests add column if not exists review_nonce varchar;
 -- review opened at the anchor, both bound to their original rows (or their
 -- content, without one). It precedes the rule. When a chosen record is gone
 -- or no longer that row, the judgment sleeps, visibly, until judged again.
+-- One that names its own anchor says that no record of the case shows it.
 create table if not exists trace_judgments (
     case_id integer not null,
     anchor_id bigint not null,
@@ -887,6 +893,15 @@ create table if not exists trace_judgments (
     judged_at timestamp not null,
     state varchar not null default 'active',
     primary key (case_id, anchor_id, direction, chosen_id)
+);
+
+-- That a sentence of an original names the other party was judged, and the user took it back or answered the step
+-- otherwise: the place in the cell and the original row, so that it is written on no canvas and after no new reading.
+create table if not exists trace_party_refusals (
+    case_id integer not null,
+    cell varchar not null,
+    identity varchar not null,
+    primary key (case_id, cell, identity)
 );
 
 -- The original-row check of a record's counterparty, written back to the

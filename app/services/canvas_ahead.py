@@ -78,7 +78,7 @@ def read(case, facts, run, sides):
         late = facts.late = monotonic() >= until
         if known is not None and not (found or seen or parties or late) and sum(
                 bool(_MONEY.search(one)) for one in re.split("[？?。；;！!]|另外|顺便|还有|同时|以及|，再", facts.question)) < 2:
-            facts.nowhere = ("知识库里没有这个编号，" + ("流水的流水号和摘要里也没有，" if whole else "") + "换写法再找也没有。"
+            facts.nowhere = (("知识库里有原件损坏的资料，能读的资料里没有这个编号，" if library._gone(doc for doc, _ in known.all) else "知识库里没有这个编号，") + ("流水的流水号和摘要里也没有，" if whole else "") + "换写法再找也没有。"
                              "用户另外点名了对方，就按这个对方查一次流水。没点名就现在结束，不要去查全案。")
     finally:
         facts.objected = asked
