@@ -421,7 +421,7 @@ def test_link_multiplicity_and_source_order_keep_full_dto(client, database, make
 
 
 def test_small_visible_selection_does_not_materialize_the_full_wide_book():
-    from app import duckdb_engine
+    from app import counterparty_copies, duckdb_engine
 
     with duckdb_engine.connect(config={"memory_limit": "32MiB", "threads": 1, "temp_directory": ""}) as conn:
         conn.execute("set enable_external_access=false")
@@ -437,6 +437,7 @@ def test_small_visible_selection_does_not_materialize_the_full_wide_book():
         conn.execute("create table flow_source_card_projection(case_id integer, flow_id bigint, self_card varchar)")
         conn.execute("create table resolved_endpoints(case_id integer, flow_id bigint, role varchar, entity_id varchar)")
         conn.execute("create table case_reversals(case_id integer, flow_id bigint, paired boolean)")
+        conn.execute(counterparty_copies.SCHEMA)
         conn.execute("create table account_spellings(case_id integer, raw varchar, account varchar)")
         conn.execute("create table flow_sources(case_id integer, flow_id bigint, source_id varchar, source_row bigint)")
         conn.execute("create table import_records(case_id integer, source_id varchar, record_no bigint, member_path varchar)")
