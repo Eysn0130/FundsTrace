@@ -453,6 +453,7 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
     const task = sessions.get(request.sessionId);
     if (!task || request.purpose || !local(request) || !isAgentLoopRequest(request)) return next();
     return (async function* () {
+      if (task.library?.read) task.other = true;
       // A file handed over earlier in the conversation may be what is asked about.
       const files = request.messages.some(m => m.role === 'user' && m.content.some(b => b.type !== 'text'));
       const known = files ? '' : await before(task, request.signal);

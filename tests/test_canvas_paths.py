@@ -159,20 +159,49 @@ HIDDEN = ["隐藏工作表：保底数 12345。", *(f"第 {n} 项，数量 {n}0�
 
 
 @pytest.mark.parametrize("question, held", [
-    ("《资料2》里有哪些数字？", True), ("《资料2.xlsx》里有哪些数字？", True), ("资料2.docx 里有哪些数字？", True), ("《资料9》里有哪些数字？", False), ("合成丁付了多少钱？", False),
+    ("《资料2》里有哪些数字？", True), ("《资料2.docx》里有哪些数字？", True), ("《资料2.xlsx》里有哪些数字？", False), ("资料2.xlsx 里有哪些数字？", False), ("资料2.docx 里有哪些数字？", True), ("《资料9》里有哪些数字？", False), ("合成丁付了多少钱？", False),
     (r"D:\a\资料2.docx 里有哪些数字？", False), ("桌面上的资料2.docx 里有哪些数字？", False), ("把资料2.docx 转成 PDF", False), ("本案文件夹里的 资料2.docx 有哪些数字？", False)])
 def test_a_document_of_the_library_is_known_by_its_name_before_the_model(ask, filed, question, held):  # noqa: F811
     filed([HEAD, PRICE], HIDDEN)
     asked = ask()
     asked.facts.ask(question)
-    assert canvas_claims.in_library(asked.case, asked.facts) is held
+    assert canvas_claims.in_library(asked.case, asked.facts, question) is held
 
 
 def test_a_document_named_in_full_is_quoted_with_its_numbers_and_what_is_left_out_is_said(ask, filed):  # noqa: F811
     filed([HEAD, PRICE], HIDDEN)
     said = asking(ask, "《资料2》里有哪些数字？").answer("当前工作目录中似乎没有文件，这个文件是否应该被创建？")
-    assert "保底数 12345" in said and "另有 3 处可能相关，没有列出" in said and "50,000.00" not in said
+    assert "保底数 12345" in said and "这份资料共 10 段，这里只列出 6 段" in said and "50,000.00" not in said
     assert "是否应该被创建" not in said
+
+
+@pytest.mark.parametrize("name, question, held", [
+    ("附件1.docx", "附件1.docx 里有哪些数字？", True), ("附件1.docx", "《附件1》里有哪些数字？", True), ("上传说明.docx", "《上传说明》里有哪些数字？", True), ("开户目录.pdf", "《开户目录》里有哪些数字？", True),
+    ("1.借款合同.docx", "1.借款合同.docx 里有哪些数字？", True), ("1.借款合同.docx", "《1.借款合同》里有哪些数字？", True), ("2026.03.01催款函.docx", "《2026.03.01催款函》里有哪些数字？", True),
+    ("借款合同.docx", "《借款合同》里约定借款转为投资款吗？", True), ("借款合同.docx", "把《借款合同》转成 PDF", False),
+    ("借款合同.docx", "把 借款合同.docx 里的甲方改成合成甲", False), ("借款合同.docx", "修改 借款合同.docx，加上违约条款", False), ("收据.pdf", "打开 收据.pdf", False), ("收据.pdf", "工作区里的 收据.pdf 写了什么？", False)])
+def test_words_in_a_name_are_no_work_on_the_computer_and_a_dot_in_it_is_no_ending(ask, filed, name, question, held):  # noqa: F811
+    filed([HEAD, PRICE], names=[name])
+    asked = asking(ask, question)
+    assert canvas_claims.in_library(asked.case, asked.facts, question) is held
+    assert "50,000.00" in asked.answer("")
+
+
+def test_numbers_in_chinese_count_and_a_long_document_says_how_much_is_shown(ask, filed):  # noqa: F811
+    lines = ["租赁合同", "租期二十四个月。", "租金每月叁仟元整。", "押金为两个月租金。", "违约金为百分之五。", "第 1 条 地址甲路 8 号。", "双方友好协商。", "争议由法院处理。", "另行约定。"]
+    filed(lines, names=["租赁合同.docx"])
+    said = asking(ask, "《租赁合同》里有哪些数字？").answer("")
+    assert all(one in said for one in lines[1:6]) and "这份资料共 9 段，这里只列出 5 段" in said
+    said = asking(ask, "《租赁合同》讲了什么？").answer("")
+    assert "租期二十四个月" in said and "这份资料共 9 段，这里只列出 6 段" in said
+
+
+def test_documents_of_one_name_are_called_so_and_the_named_one_comes_first(ask, filed):  # noqa: F811
+    filed(*[[f"收到第 {n} 笔。"] for n in range(5)], names=["收据.pdf"] * 5)
+    said = asking(ask, "《收据》里有哪些数字？").answer("")
+    assert "另有 2 份同名资料" in said and "编号" not in said
+    filed(*[["函件，合同编号：QH-HT-21。"]] * 5, [HEAD, PRICE], names=[f"函{n}.docx" for n in range(5)] + ["补充协议.docx"])
+    assert "50,000.00" in asking(ask, "《补充协议》里 QH-HT-21 的价款是多少？").answer("")
 
 
 def test_long_text_takes_no_time():

@@ -99,7 +99,7 @@ class _Task:
             if params["name"] == canvas_answer.ANSWER_TOOL and params["arguments"] == {"text": "", "first": True}:
                 # Before the model is asked at all: what the program can tell without it.
                 text = canvas_claims.nothing_there(self.case_id, self.facts.worded)
-                return {"content": [{"type": "text", "text": text}], "library": not text and canvas_claims.in_library(self.case_id, self.facts)}
+                return {"content": [{"type": "text", "text": text}], "library": not text and canvas_claims.in_library(self.case_id, self.facts, params.get("question", ""))}
             first = "" if params["arguments"].get("late") is True else self._ahead()
             if params["name"] == canvas_answer.ANSWER_TOOL:
                 # Never offered to the model: the host hands in the answer before it is shown.

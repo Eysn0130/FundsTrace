@@ -211,6 +211,8 @@ test('a document that the case\'s library holds is looked for there first, and n
   for (const name of [OPEN, 'glob']) { const { kind, reason } = await call(name); assert.equal(kind, 'deny'); assert.match(reason, /case_library_search/); }
   assert.deepEqual(shown, []);
   assert.equal((await call('mcp__fundstrace__case_library_search', { query: 'X1' })).kind, 'allow');
+  const after = (name, isError) => hooks['tools/post-execute'][0]({ name, agent }, { isError, content: [] }, () => ({ kind: 'accept' }));
+  for (const [name, isError, read] of [['read', true, undefined], ['glob', false, undefined], ['read_office_file', false, true]]) { await after(name, isError); assert.equal(libraryFirst.get(agent).read, read, name); }
   // Once it was searched, or without such a document, everything is as before.
   libraryFirst.set(agent, { searched: true });
   assert.equal((await call('glob')).kind, 'allow');

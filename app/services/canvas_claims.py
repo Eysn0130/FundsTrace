@@ -9,7 +9,7 @@ the program cannot tell who paid whom it compares nothing and says so.
 from decimal import Decimal
 import re
 
-from . import canvas_library as library, canvas_pairs
+from . import canvas_library as library, canvas_pairs, canvas_paths
 
 # Words for a paper, as 借款合同 or 还款期限, which ask of no payment.
 _PAPER = re.compile(r"(?:借|还|付|退|收|汇|欠|贷|租|货)款(?:合同|协议|金额|期限|日期|方式|条件|时间|安排|计划|比例|编号|人|方|登记表|单|凭证|说明|条款|申请|到期)"
@@ -61,22 +61,27 @@ def nothing_there(case, question):
     return library.EMPTY if library.empty(case) else ""
 
 
-_ON_DISK = re.compile("文件夹|目录|桌面|附件|电脑|盘里|盘上|上传|下载|打印|转[成换为]|改名|重命名|删除")
+# Something on the computer, or done to the file itself.
+_ON_DISK = re.compile(r"文件夹|目录|桌面|工作区|电脑|本机|这台|[A-Za-z]盘|盘里|盘上|刚放|放进来|上传|下载|打印|打开|复制|删除|改名|重命名|修改|改[成为]|编辑|填写|替换|导出|另存|生成|制作|起草|翻译"
+                      r"|转[成换为]{1,2}\s*(?:一[份个])?\s*(?:PDF|Word|Excel|PPT|文本|图片|表格)", re.I)
 
 
-def in_library(case, facts):
-    """Whether the question is about a document by its name, 《借款合同》 or 收据.pdf, and the case's library holds it. Then no
-    file is to be looked for on the computer. A path, or work on the file itself, is meant for the computer."""
+def in_library(case, facts, said):
+    """Whether the question `said` is about a document by its name, 《借款合同》 or 收据.pdf, and the case's library holds it.
+    Then no file is to be looked for on the computer. A path, or work on the file itself, is meant for the computer."""
     names = library.called(facts)
-    if not names or _ON_DISK.search(facts.worded) or file_work(facts) or facts.pieces - {
+    if not names or _ON_DISK.search(re.sub("《[^《》\n]*》", " ", facts.worded)) or file_work(facts) or facts.pieces - {
             piece.upper() for name in facts.files for piece in (name, *name.split())} - {one for one in facts.pieces if "." in one}:
         return False
     try:
         grant = library.lookup.bind(case)
-        held = library.library.snapshot(grant.root, grant.head)["documents"] if grant and grant.head else []
+        held = library._registered(grant) if grant and grant.head else []
     except (library.lookup.Unavailable, ValueError, OSError):
         return False
-    return any(library.stem(doc["name"]) in names for doc in held)
+    held, said = [doc["name"].strip().casefold() for doc in held if not doc.get("unavailable")], said.casefold()
+    # Asked for as 收据.xlsx, a 收据.pdf is another file.
+    return any(library.stem(name) in names and (not canvas_paths.ending(name) or name in said
+               or not re.search(re.escape(library.stem(name)) + canvas_paths._KIND, said, re.I)) for name in held)
 
 
 _FILE = r"PDF|Word|Excel|PPT|docx?|xlsx?|pptx?|csv|txt|文件|附件|图片"

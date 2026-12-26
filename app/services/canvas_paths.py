@@ -99,8 +99,18 @@ def _chain(text):
     return None
 
 
+def bare(name):
+    """The name without its ending. 1.借款合同 has none."""
+    return re.sub(rf"{_KIND}$", "", name, flags=re.I)
+
+
+def ending(name):
+    found = re.search(rf"{_KIND}$", name, re.I)
+    return found[0].casefold() if found else ""
+
+
 def _base(path):
-    return re.sub(rf"{_KIND}$", "", re.split(r"[\\/]+", path.rstrip("\\/ "))[-1], flags=re.I)
+    return bare(re.split(r"[\\/]+", path.rstrip("\\/ "))[-1])
 
 
 def split(text):

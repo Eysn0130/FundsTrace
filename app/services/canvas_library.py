@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 import re
 
+from . import canvas_paths
 from .canvas_flows import plain
 from .knowledge import library, lookup, materials
 
@@ -19,6 +20,7 @@ SCHEMA = {"type": "object", "additionalProperties": False, "required": ["query"]
 NUMBER = re.compile(r"(?<![A-Za-z0-9])(?=[A-Za-z0-9_/-]*\d)[A-Za-z]{1,8}[A-Za-z0-9]*(?:[-_/][A-Za-z0-9]+)+(?![A-Za-z0-9])")
 ABOUT = re.compile(r"合同(?!款)|协议|笔录|知识库|资料里|约定")
 _PRICE = re.compile(r"(?:合同|协议)?(?:总?价款|总价|总金额|总额)|合同金额|协议金额")
+_NUMERAL = re.compile(r"[\d０-９〇零二两三四五六七八九十百千万亿壹贰叁肆伍陆柒捌玖拾佰仟%％]|一[个年月日天期次份笔元成半倍]")
 _FIGURE = re.compile(r"\d|[壹贰叁肆伍陆柒捌玖拾佰仟]")
 # A price that is still open, partial or of another agreement settles nothing.
 _OPEN = re.compile(r"暂定|暂估|预计|不超过|不低于|以上|以下|约为|变更|调整|原定|原价|修订|补充|另行|若|如果|违约|赔偿|已付|未付|支付至|尾款|首付|预付|定金|%|％|不含|除外")
@@ -259,7 +261,7 @@ _KINDS = ("合同", "协议", "笔录", "借条", "欠条", "收条", "收据") 
 def _title(question, doc, clauses):
     """The part of the document's title, up to its end, that the question says: 笔录 of 询问笔录, 催告函."""
     best = ""
-    for title in (re.sub(r"\.\w{1,5}$", "", doc["name"]), clauses[0] if clauses and len(clauses[0]) <= 30 else ""):
+    for title in (canvas_paths.bare(doc["name"]), clauses[0] if clauses and len(clauses[0]) <= 30 else ""):
         title = re.sub(r"[^一-鿿]+$", "", title)
         best = max(best, next((title[-n:] for n in range(len(title), 1, -1) if title[-n:] in question and (n > 2 or title[-2:] in _KINDS)), ""), key=len)
     return best
@@ -298,7 +300,7 @@ def _someone_else(question, text, others, own):
 
 
 def stem(name):
-    return re.sub(r"\.\w{1,8}$", "", name).strip().casefold()
+    return canvas_paths.bare(name.strip()).strip().casefold()
 
 
 def called(facts):
@@ -371,9 +373,8 @@ def ahead(case, known, facts, whole, short, loose, others):
         stands = {one: list(dict.fromkeys(full for text in texts for full in ([one] * (one in numbers(text)) if one in whole else _segment(text, one))))
                   for one in asked}
         full = list(dict.fromkeys(number for one in asked for number in stands[one]))
-        found = [one for one, text in zip(known.all, texts) if any(
+        found = named_so + [one for one, text in zip(known.all, texts) if one not in named_so and any(
             number in numbers(text) or number in short and _segment(text, number) == [number] for number in full)]
-        found += [one for one in named_so if one not in found]
         missing = [one for one in asked if not stands[one] and one not in loose]
         if not found and not missing:
             return [], whole
@@ -401,14 +402,22 @@ def ahead(case, known, facts, whole, short, loose, others):
         if doc in gone:
             continue
         told = clauses if len(clauses) <= CLAUSES else telling([one], facts.question, whole) or clauses[:2]
-        if one in named_so and len(clauses) > CLAUSES and re.search("数字|数值|数额|号码|数据", facts.question):
-            told = [clause for clause in clauses if re.search(r"\d", clause)] or told
-        more = len(told) - CLAUSES if one in named_so else 0
-        said.append(_quoted(doc, told) + (f"\n\n这份资料另有 {more} 处可能相关，没有列出，请看原文。" if more > 0 else ""))
+        if one in named_so and len(clauses) > CLAUSES:
+            if re.search("数字|数值|数额|号码|数据", facts.question):
+                told = [clause for clause in clauses if _NUMERAL.search(clause)] or told
+            elif re.search("什么|哪些内容|内容是|大意|主要", facts.question) and len(told) < CLAUSES:
+                more = [clause for clause in clauses if clause not in told][:CLAUSES - len(told)]
+                told = [clause for clause in clauses if clause in told or clause in more]
+        told, notes = told[:CLAUSES], []
+        if one in named_so and len(told) < len(clauses):
+            notes.append(f"这份资料共 {len(clauses)} 段，这里只列出 {len(told)} 段，其余请看原文。")
+        if one in named_so and any(shown(clause)[-1].endswith("……") for clause in told):
+            notes.append("较长的段落只列出开头。")
+        said.append(_quoted(doc, told) + ("\n\n" + "".join(notes) if notes else ""))
     if missing:
         said.append(_absent("、".join(missing), gone) if known else f"**本案知识库里还没有资料**，{'、'.join(missing)} 的内容无从查起。")
     if len(found) > DOCUMENTS:
-        said.append(f"另有 {len(found) - DOCUMENTS} 份资料也写有这个编号，未列。")
+        said.append(f"另有 {len(found) - DOCUMENTS} 份" + ("资料也写有这个编号" if asked else "同名资料") + "，未列。")
     said += [_unread(gone)] * bool(gone)
     say("\n\n".join(said))
     return found[:DOCUMENTS], whole

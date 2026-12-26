@@ -19,8 +19,8 @@ def filed(monkeypatch):
     """The published edition's documents, as the reader hands them over."""
     grant = SimpleNamespace(root=Path("root"), head="edition")
 
-    def put(*documents, scans=False):
-        view = {"documents": [{"id": str(n), "name": f"资料{n}.docx", "scans": {"0": "x"} if scans else {}, "chunks": [
+    def put(*documents, scans=False, names=()):
+        view = {"documents": [{"id": str(n), "name": names[n - 1] if names else f"资料{n}.docx", "scans": {"0": "x"} if scans else {}, "chunks": [
             {"id": f"{n}-{at}", "content": text, "chunk_index": at} for at, text in enumerate(chunks)]}
             for n, chunks in enumerate(documents, 1)], "pages": []}
         monkeypatch.setattr(lookup, "bind", lambda case: grant)
