@@ -1495,7 +1495,7 @@ def _currency_twins(case_id):
 
 def _asking_rows(case_id, flow_ids=None):
     """The active rows holding a registered question, answered or not. ``flow_ids``: only these records."""
-    from .table_amount_sign import CURRENCY_FIELD, QUESTION
+    from .table_amount_sign import CURRENCY_FIELD, OPEN_ROW, QUESTION
     from .table_cancellation_links import active_support_sql
     # What one print of a posting asks is asked of the print that is kept, whichever was read first.
     if flow_ids is not None and not flow_ids:
@@ -1510,7 +1510,9 @@ def _asking_rows(case_id, flow_ids=None):
     return db.q_raw(f"""with asked as materialized (
             select source_id,record_no,member_path,source_row,disposition,
                 json_extract_string(json_extract_string(details_json,'$.{QUESTION}'),'$.field') field,
-                json_extract_string(details_json,'$.{CURRENCY_FIELD}') currency
+                json_extract_string(details_json,'$.{CURRENCY_FIELD}') currency,
+                case when disposition='unresolved' then
+                    try_cast(json_extract_string(json_extract_string(details_json,'$.{OPEN_ROW}'),'$.again') as bigint) end again
             from import_records r where case_id=? and contains(details_json,'"{QUESTION}"')
                 and disposition in ('unresolved','imported','duplicate','non_transaction')
                 and {_UNPAIRED} {scope}
@@ -1527,7 +1529,7 @@ def _asking_rows(case_id, flow_ids=None):
             select id from case_source_effective_flows(?)
             where id in (select flow_id from standing where disposition in ('imported','duplicate'))
         )
-        select s.source_id,s.record_no,s.member_path,s.source_row,s.sha256,s.field,s.flow_id,
+        select s.source_id,s.record_no,s.member_path,s.source_row,s.sha256,s.field,s.flow_id,s.again,
             coalesce(s.named,nullif(f.currency,''),s.currency,'') currency,
             case s.disposition when 'unresolved' then 'pending' when 'non_transaction' then 'left_out' else 'counted' end state
         from standing s left join flows f on f.case_id=? and f.id=s.flow_id
@@ -1579,7 +1581,10 @@ def open_questions(case_id, flow_ids=None):
     of the counterparty's own ledger that asks nothing itself states the same
     payment (a two-ledger pair, a confirmed event). The counted records of one
     payment share their ``fact`` and are one question. A row that does not count
-    is matched with nothing, so every original row of it is its own question.
+    is matched with nothing, so every original row of it is its own question; only
+    where the table prints a waiting row twice (table_restorations.copies) is it
+    the question of its first print while that waits: the answer given there
+    settles both.
     ``flow_ids``: only these records.
     """
     rows = _asking_rows(case_id, None if flow_ids is None else {int(value) for value in flow_ids})
@@ -1587,9 +1592,12 @@ def open_questions(case_id, flow_ids=None):
     # The counterpart is asked about whether or not it is among ``flow_ids``.
     others = frozenset().union(*(others for _, others in payments.values()))
     asking = {row["flow_id"] for row in (rows if flow_ids is None else _asking_rows(case_id, others))}
+    waiting = {(row["source_id"], row["member_path"], row["source_row"]) for row in rows
+               if row["state"] == "pending" and row["field"] == "direction"}
     found = []
     for row in rows:
-        fact = row["sha256"], row["member_path"], row["source_row"]
+        first = row["again"] if (row["source_id"], row["member_path"], row["again"]) in waiting else row["source_row"]
+        fact = row["sha256"], row["member_path"], first
         if row["state"] == "counted":
             fact, others = payments[row["flow_id"]]
             if others - asking:
@@ -1645,7 +1653,9 @@ def _answered_rows(case_id):
 
 def _open_rows(case_id):
     from .table_amount_sign import OPEN_ROW, QUESTION, open_facts
-    asked = [item for item in open_questions(case_id) if item["field"] == "direction" and item["state"] == "pending"]
+    # A payment the table prints twice waits once, at its first print.
+    asked = list({(item["source_id"], item["fact"]): item for item in reversed(open_questions(case_id))
+                  if item["field"] == "direction" and item["state"] == "pending"}.values())
     if not asked:
         return []
     found = db.q_raw(f"""with asked as (select unnest(?::varchar[]) source_id,unnest(?::bigint[]) record_no,unnest(?::varchar[]) currency),
