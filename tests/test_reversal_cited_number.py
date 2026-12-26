@@ -318,3 +318,27 @@ def test_a_reversal_first_in_its_second_is_no_reversal_of_the_payment_after_it(c
     cid = make_case("先冲正后付款")
     _load(client, cid, a=[OPEN, _came("10:00:44", 14, balance="125.00"), _paid("10:00:44", 13, "105.00"), _row("01-10 10:00:44", "出", "7.00", "98.00", C, S(16))])
     assert len([flow for flow in _gone(client, cid) if flow[2] == "20.00"]) == 2 and _dots(client, cid)
+
+
+def test_of_two_payments_alike_directly_before_either_came_back(client, make_case):
+    cid = make_case("两笔一样")
+    _load(client, cid, a=[OPEN, _paid("10:00:44", 13), _paid("10:00:44", 15, "65.00"), _came("10:00:45", 14, balance="85.00")])
+    assert len([flow for flow in _gone(client, cid) if flow[2] == "20.00"]) == 1 and _dots(client, cid) == 0
+
+
+@pytest.mark.parametrize("numbered", [True, False], ids=["numbers", "no numbers"])
+@pytest.mark.parametrize("backwards", [False, True], ids=["", "second print first"])
+@pytest.mark.parametrize("second", ["whole", "without the payment", "without the reversal"])
+def test_a_second_print_of_a_reversal_follows_the_first(client, make_case, second, backwards, numbered):
+    """However much of the pair the second file prints, and whichever file comes first, the pair counts nowhere."""
+    rows = [OPEN, _paid("10:00:00", 11), _row("01-10 10:00:20", "进", "20.00", "105.00", C, S(15)), _paid("10:00:44", 13), _came("10:00:45", 14), UNDATED]
+    first = rows if numbered else [[*row[:-1], ""] for row in rows]
+    copy = [row for n, row in enumerate(first) if n != {"whole": None, "without the payment": 3, "without the reversal": 4}[second]][::-1]
+    files = {"a": first, "b": copy}
+    cid = make_case("第二份")
+    _load(client, cid, **dict(sorted(files.items(), reverse=backwards)))
+    taken = db.q_raw("select flow_id from case_reversals where case_id=? and paired and flow_id is not null union "
+                     "select flow_id from same_side_folds where case_id=? and flow_id<>kept_id", [cid, cid])
+    standing = db.q_raw("select id,trade_time from flows where case_id=? and amount=20", [cid])
+    left = [row["trade_time"].strftime("%H:%M:%S") for row in standing if row["id"] not in {flow["flow_id"] for flow in taken}]
+    assert (sorted(left), _dots(client, cid)) == (["10:00:00", "10:00:20"], 0)

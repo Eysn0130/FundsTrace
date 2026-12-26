@@ -1480,30 +1480,32 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None):
         first = bisect_left(times, original["time"])
         run = rows[first:last]
         if len(run) == 2 and original["time"] < back["time"]:
-            proved = ledgers.returned(original, back)
+            original = original if ledgers.returned(original, back) else None
         else:
             earlier = rows[bisect_left(times, rows[first - 1]["time"]):first] if first else []
-            proved = len(run) <= RUN_ROWS and sum(map(like, run)) == 1 and runs(earlier, run, original, back)
-        if not proved:
+            original = runs(earlier, run, like, back) if len(run) <= RUN_ROWS else None
+        if original is None:
             return None
         return None if any(
             fact.get("midnight") and original["time"][:10] <= fact["time"][:10] <= back["time"][:10] and (fact["path"], fact["row"]) not in taken
             and _may_be_one(fact, back) and (ledgers.balance(fact) is None or ledgers.returned(fact, back))
             for fact in books[book, back["amount"]]) else original
 
-    def runs(earlier, run, original, back):
-        """Whether the balances follow from a row ``earlier`` through the whole run, in an order its clocks allow, and
-        the payment stands before the reversal in every such order."""
+    def runs(earlier, run, like, back):
+        """The payment nearest before the reversal where the balances follow from a row ``earlier`` through the whole
+        run, or None: in every order the clocks allow one stands before it and is what it returns. Of several alike
+        any is taken, the money is the same."""
         if any(ledgers.balance(fact) is None for fact in run):
-            return False
-        found, paid = False, ledgers.change(original, ledgers.way(original))
+            return None
+        found = None
         for order in permutations(run):
             if all(one["time"] <= two["time"] for one, two in zip(order, order[1:])) and any(
                     ledgers.follows([before, *order]) == len(order) for before in earlier):
                 at = next(index for index, fact in enumerate(order) if fact is back)
-                if not any(fact is original for fact in order[:at]) or ledgers.balance(back) - ledgers.balance(order[at - 1]) != -paid:
-                    return False
-                found = True
+                paid = next(filter(like, reversed(order[:at])), None)
+                if paid is None or ledgers.balance(back) - ledgers.balance(order[at - 1]) != -ledgers.change(paid, ledgers.way(paid)):
+                    return None
+                found = found or paid
         return found
 
     def tied(original, back):
