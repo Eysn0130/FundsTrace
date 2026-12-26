@@ -801,3 +801,33 @@ def test_the_service_ends_its_refreshes_before_it_releases_what_they_read(client
             pass
     asyncio.run(served())
     assert ended == [3, "released"]
+
+
+def test_a_refresh_leaves_the_memory_to_an_import(client, database, make_case, monkeypatch):
+    """Beside an import nothing is decided: the background waits for its end, and a request says that the case waits."""
+    import threading
+    cid = traced_case(client, make_case, "SYN beside an import")
+    database.x("update trace_status set policy='trace-window-v1' where case_id=?", [cid])
+    passes, written = [], threading.Event()
+    catch_up = tracing._catch_up
+    monkeypatch.setattr(tracing, "_catch_up", lambda *args, **kwargs: passes.append(threading.current_thread().name) or catch_up(*args, **kwargs))
+    owed = tracing._owed_drawing
+    decided = []
+    monkeypatch.setattr(tracing, "_owed_drawing", lambda case_id: decided.append(case_id) or owed(case_id))
+    writer = threading.Thread(target=written.wait, args=(60,), name="import-0123abcd")
+    writer.start()
+    try:
+        assert client.post("/api/track/refresh", json={"case_id": cid}).json()["trace_stale"] is True
+        tracing.refresh_later(cid)
+        for _ in range(200):
+            if f"trace-refresh-{cid}" in passes:
+                break
+            written.wait(.05)
+        assert f"trace-refresh-{cid}" in passes
+        written.wait(.5)
+        assert decided == [] and graph(client, cid)["trace_stale"] is True
+    finally:
+        written.set()
+        writer.join()
+    assert tracing.refresh(cid, wait=60) is True
+    assert decided and graph(client, cid)["trace_stale"] is False

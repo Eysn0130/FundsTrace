@@ -1172,6 +1172,8 @@ def mark_stale(case_id, batch_id=None, import_id=None, accounts=()):
 
 # A refresh commits this many steps at a time and lets other writers in between (Mid 1 of the review of 2a9c0a7).
 REFRESH_CHUNK = 5
+# Seconds between two looks whether an import is still being written.
+GIVE_WAY_EVERY = 0.2
 # A refresh whose case changes under it starts over at most this often; then it waits for the next opening.
 REFRESH_ATTEMPTS = 3
 # How long an asked-for refresh waits for one under way before it answers that the case still waits.
@@ -1280,8 +1282,15 @@ def _refreshing():
 
 @contextlib.contextmanager
 def _redrawing(case_id, end=None):
-    """One transaction of a refresh, or none once ``end`` is set."""
+    """One transaction of a refresh, or none once ``end`` is set.
+
+    It begins once no import is being written: the two would share the memory, and an import that runs out of
+    it is rolled back. A request does not wait for that: its case keeps waiting, and the page asks again."""
+    from app import foreground
     from . import upgrade_reread
+    while foreground.importing():
+        if foreground.answering() or (end or _ending).wait(GIVE_WAY_EVERY):
+            raise _Ending
     # Asked with the writers' lock in hand: the program may have ended while another writer was waited for.
     with db._lock:
         if end is not None and end.is_set():
@@ -1332,7 +1341,7 @@ def refresh(case_id, wait=None, *, end=None):
 
 
 def _refresh(case_id, end):
-    """``_pass``, or False where the program ends before it is through."""
+    """``_pass``, or False where the program ends, or an import begins during a request, before it is through."""
     try:
         return _pass(case_id, end)
     except _Ending:

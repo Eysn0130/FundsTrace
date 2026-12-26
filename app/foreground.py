@@ -74,6 +74,17 @@ def busy():
         return writing or _open > 0 or time.monotonic() < _quiet_from
 
 
+def importing():
+    """Another thread writes an import or a restore: what the user waits for, and what needs the memory."""
+    this = threading.current_thread()
+    return any(thread is not this and _WRITERS.fullmatch(thread.name) for thread in threading.enumerate())
+
+
+def answering():
+    """This code answers a write of the user's."""
+    return _writing.get()
+
+
 def idle_for():
     """Seconds since the user's last write was answered."""
     return time.monotonic() - _written_at
