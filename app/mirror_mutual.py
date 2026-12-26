@@ -16,6 +16,11 @@ whole around them all. No remark is read, and a pair a user told apart is never 
 Where the clocks let several payments exchange their receipts (v41), each is still one transfer with one of them:
 as many of each stand there, and the one book is whole around them all. They fold together under a code of their
 own (``mutual_group``). How many they are is then known, never which receipt is whose.
+
+One ledger delivered under several numbers is counted once, through the row kept for each posting, though nothing may
+say that the numbers are one account (``account_identity.ONCE``). The other book still names whichever number it
+knows, so each copy is read in its own book, with all that is settled or known of the row kept for it. A row that names
+another of those numbers may mean the same posting: it counts as one that could be the counterpart.
 """
 from __future__ import annotations
 
@@ -47,6 +52,7 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset()):
     for place, row in enumerate(rows):
         row["place"] = place
         books[row["self_account"], row["amount"]].add(row)
+    twins = _twins(rows)
     names = defaultdict(set)
     for row in rows:
         names[row["self_account"]].add(row["payer_name"] if _paying(row) else row["payee_name"])
@@ -54,11 +60,14 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset()):
     for own in list(books.values()):
         for row in own.rows:
             key = row["payer_account"], row["payee_account"], row["amount"], row["currency"]
-            if (row["id"] in settled or key in seen or not _paying(row) or row["payee_account"] == row["self_account"]
+            if (row["cls"] in settled or key in seen or not _paying(row) or row["payee_account"] == row["self_account"]
                     or (row["payee_account"], row["amount"]) not in books):
                 continue
             seen.add(key)
-            found += _Relation(key, books, names, dated, reach).pairs(settled, apart, marked, references, serials, around)
+            found += _Relation(key, books, names, dated, reach, twins).pairs(settled, apart, marked, references, serials, around)
+    # One posting is one transfer, under whichever of its ledger's numbers it was met.
+    met = Counter(row["cls"] for group in found for pair in group for row in pair)
+    found = [group for group in found if all(met[row["cls"]] == 1 for pair in group for row in pair)]
     claims = {"account_claims": classes.ledger_claims[1], "owed": classes.owed}
     doubted = mirror_doubts.doubted(case_id, found, classes)
     found = [group for group in found if group[0][0]["id"] not in doubted]
@@ -141,6 +150,17 @@ def _written_apart(name, other):
     return differ > 2 or 2 * differ > shorter
 
 
+def _twins(rows):
+    """{book: the other books that hold a copy of one of its postings}."""
+    held, twins = defaultdict(set), defaultdict(set)
+    for row in rows:
+        held[row["cls"]].add(row["self_account"])
+    for books in held.values():
+        for book in books if len(books) > 1 else ():
+            twins[book] |= books - {book}
+    return twins
+
+
 def _paying(row):
     return row["self_account"] == row["payer_account"]
 
@@ -174,12 +194,18 @@ def _rows(case_id, classes, settled):
     ends = {row["id"]: (row["payer_account"], row["payee_account"]) for row in rows}
     joint = {classes.kept.get(row["id"], row["id"]) for row in rows
              if ends[row["id"]] != ends.get(classes.kept.get(row["id"], row["id"]))}
-    rows = [row for row in rows if row["id"] not in classes.kept or classes.kept[row["id"]] == row["id"]]
-    keys = classes.stable({row["id"] for row in rows})
     for row in rows:
         row["cls"] = classes.rep(row["id"])
         row["stated"] = row["stated"] or row["id"] in joint
-    return sorted(rows, key=lambda row: (row["clock"] or datetime.min, keys.get(row["id"], ()), row["id"]))
+    keys = classes.stable({row["id"] for row in rows})
+    rows.sort(key=lambda row: (row["clock"] or datetime.min, keys.get(row["id"], ()), row["id"]))
+    # One row of each posting in each book: the one kept for it, else the first by content.
+    read = {}
+    for row in rows:
+        held = read.setdefault((row["cls"], row["self_account"]), row)
+        if row["id"] == row["cls"] != held["id"]:
+            read[row["cls"], row["self_account"]] = row
+    return [row for row in rows if read[row["cls"], row["self_account"]] is row]
 
 
 class _Book:
@@ -198,21 +224,21 @@ class _Book:
                or account_keys.partial_number(number) for number in (account, raw)):
             self.nobody.append(row)
 
-    def may_name(self, peer, names):
-        """The rows whose other end may be the peer: its account, no usable account, or a name its book bears."""
-        found = {row["id"]: row for rows in (self.numbers.get(peer, ()), self.nobody, *(
-            self.names.get(name, ()) for name in names[peer] if name)) for row in rows}
+    def may_name(self, peers, names):
+        """The rows whose other end may be one of the peers: its account, no usable account, or a name its book bears."""
+        found = {row["id"]: row for rows in (self.nobody, *(self.numbers.get(peer, ()) for peer in peers), *(
+            self.names.get(name, ()) for peer in peers for name in names[peer] if name)) for row in rows}
         return sorted(found.values(), key=lambda row: row["place"])
 
 
 class _Relation:
     """One amount and currency from one book to another, with all that either book writes of that amount."""
 
-    def __init__(self, key, books, names, dated, reach):
+    def __init__(self, key, books, names, dated, reach, twins):
         payer, payee, amount, currency = key
         self.dated, self.reach = dated, reach
-        near = [[row for row in books[own, amount].may_name(peer, names) if row["currency"] in (None, "", currency)]
-                for own, peer in ((payer, payee), (payee, payer))]
+        near = [[row for row in books[own, amount].may_name((peer, *sorted(twins.get(peer, ()))), names)
+                 if row["currency"] in (None, "", currency)] for own, peer in ((payer, payee), (payee, payer))]
         ours = lambda row: (row["payer_account"], row["payee_account"], row["currency"]) == (payer, payee, currency)  # noqa: E731
         self.sides = tuple([row for row in rows if ours(row)] for rows in near)
         self.back = [row for row in near[1] if _paying(row)], [row for row in near[0] if not _paying(row)]
@@ -226,7 +252,7 @@ class _Relation:
         clocks = [[row["clock"] for row in rows] for rows in self.sides]
         found = {}
         for payment in self.sides[0]:
-            if payment["id"] in settled:
+            if payment["cls"] in settled:
                 continue
             low, high = (mirror_pairs._clamped(payment["clock"], delta) for delta in (-REACH, REACH))
             near = lambda rows: [row for row in rows if low <= row["clock"] <= high]
@@ -238,7 +264,7 @@ class _Relation:
             if (len(back[0]) != len(back[1]) or not all(map(self._meet, *back)) or not all(
                         self._stands(*pair, settled, apart, marked, references) for pair in pairs)):
                 continue
-            known = [n for n, pair in enumerate(pairs) if settled.keys() & {row["id"] for row in pair}]
+            known = [n for n, pair in enumerate(pairs) if settled.keys() & {row["cls"] for row in pair}]
             group = [pairs[n] for n in mirror_pairs._exchangeable(pairs, self.reach, apart, known, paid.index(payment))]
             around.update((row["id"], (row, other)) for row, other in pairs)
             if all(serials.against(*pair, "120s") is None for pair in group):
@@ -252,9 +278,9 @@ class _Relation:
 
     def _stands(self, payment, receipt, settled, apart, marked, references):
         """Whether nothing known of these two speaks against their being one transfer."""
-        ids = payment["id"], receipt["id"]
-        return (self._meet(payment, receipt) and marked.isdisjoint(ids) and frozenset(ids) not in apart
-                and settled.get(ids[0], ids[1]) == ids[1] and settled.get(ids[1], ids[0]) == ids[0]
+        ids, kept = (payment["id"], receipt["id"]), (payment["cls"], receipt["cls"])
+        return (self._meet(payment, receipt) and marked.isdisjoint({*ids, *kept}) and apart.isdisjoint(map(frozenset, (ids, kept)))
+                and settled.get(kept[0], kept[1]) == kept[1] and settled.get(kept[1], kept[0]) == kept[0]
                 and not (payment["stated"] or receipt["stated"])
                 and mirror_pairs.posting_order(payment, receipt, self.dated) != mirror_pairs.VIOLATES
                 and not mirror_pairs._numbers_contradict(references, *ids))
