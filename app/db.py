@@ -165,6 +165,42 @@ def _lock_between_readers():
             yield con()
 
 
+_resting_policy = None  # (connection, disabled optimizers, threads) to put back, while an import's are in force
+
+
+def _rest():
+    """Put the settings back that an import changed. Called under the writers' lock, between the readers."""
+    global _resting_policy
+    if _resting_policy is not None and _resting_policy[0] is _con:
+        c, optimizers, threads = _resting_policy
+        c.execute("set disabled_optimizers=?", [optimizers])
+        if c.execute("select current_setting('threads')").fetchone()[0] != threads:
+            c.execute("set threads=?", [threads])
+    _resting_policy = None
+
+
+def _rest_now():
+    """``_rest`` where no page is open: the holder of the writers' lock does not wait for one."""
+    if _read_admission.acquire(blocking=False):
+        try:
+            with _brief_admission:
+                _rest()
+        finally:
+            _read_admission.release()
+
+
+def _rest_later():
+    """``_rest`` once the open page has ended, where ``_rest_now`` could not. Writers go on meanwhile; an import among
+    them runs under its own settings and puts back the same ones."""
+    if _resting_policy is not None:
+        try:
+            with _lock_between_readers():
+                _rest()
+        except RuntimeError:
+            if not _closed:  # The settings ended with the database.
+                raise
+
+
 def _connect(path):
     # This must be set at open, before DuckDB creates a 2.0-only file.
     # Readers sharing the same instance must use an identical configuration.
@@ -568,7 +604,8 @@ def import_transaction(*, single_thread=False):
         with transaction() as c:
             yield c
         return
-    with ExitStack() as held:
+    global _resting_policy
+    with ExitStack() as after, ExitStack() as held:
         # Both settings are global to the instance. Mutate them only between
         # complete private-reader lifetimes, not during optimization.
         with _lock_between_readers() as c:
@@ -578,19 +615,17 @@ def import_transaction(*, single_thread=False):
                 workers = min(workers, _active_headroom[1])
                 if workers > 1:
                     workers = min(workers, write_resources.idle_cpus())
-            previous, threads = c.execute(
+            current = c.execute(
                 "select current_setting('disabled_optimizers'),current_setting('threads')").fetchone()
-
-            def restore():
-                with _between_readers():
-                    c.execute("set disabled_optimizers=?", [previous])
-                    if threads > workers:
-                        c.execute("set threads=?", [threads])
-
-            held.callback(restore)
-            c.execute("set disabled_optimizers=?", [duckdb_engine.policy(previous, "join_order", "build_side_probe_side")])
-            if threads > workers:
-                c.execute("set threads=?", [workers])
+            # Those of an import that still waits for a page to put them back are not the ones to go back to.
+            if _resting_policy is None or _resting_policy[0] is not c:
+                _resting_policy = (c, *current)
+            _, optimizers, threads = _resting_policy
+            after.callback(_rest_later)
+            held.callback(_rest_now)
+            c.execute("set disabled_optimizers=?", [duckdb_engine.policy(optimizers, "join_order", "build_side_probe_side")])
+            if min(threads, workers) != current[1]:
+                c.execute("set threads=?", [min(threads, workers)])
         with transaction() as c:
             yield c
 
