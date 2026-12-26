@@ -16,12 +16,13 @@ region's columns are decided only where exactly one combination closes:
   chain's order; where the chain alone would decide both an income and an
   expense column, the times must also move forward somewhere (advisor ruling
   2026-12-17: a balance before the posting read in reverse with income and
-  expense swapped is the same equation as the true reading);
+  expense swapped is the same equation as the true reading). So is one whose
+  direction column is open too, or whose amounts carry their own signs;
 - at least ``MIN_STEPS`` closing steps, ``MIN_AMOUNTS`` distinct amounts, and
   movements both ways;
-- some step of one account stands between two different movements: a balance
-  written before the posting closes every step as well where each account
-  repeats one movement, and only there;
+- where the balance column is open (``balance_open``), some step that moves the
+  balance stands between two different movements: a balance written before the
+  posting closes every step as well where each account repeats one movement;
 - two combinations that both close prove nothing, even with equal values;
 - where only the direction column is open (``lone_flag``), ``FLAG_STEPS`` steps
   are enough, and an account with one written balance or none is left out: no
@@ -35,9 +36,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from decimal import Decimal
 from typing import NamedTuple
 
-from . import balance_chain
-
-POLICY = "import-balance-proof-v1"
+POLICY = "import-balance-proof-v2"
 MIN_STEPS = 20
 FLAG_STEPS = 10
 MIN_AMOUNTS = 5
@@ -79,40 +78,30 @@ def _movement(row, combination, money, direction):
 
 
 def _segment(rows, combination, money, direction):
-    """(steps, order, amounts, signs, whether a balance before the posting is ruled out) when the segment closes one way, else None."""
-    read = _closes(rows, combination, money, direction)
-    if all(money(row.get(combination.balance)) is not None for row in rows):
-        return read
-    # A blank balance carries its movement on in time: each order of the file has its own sums.
-    turned = _closes(rows[::-1], combination, money, direction)
-    ways = [(steps, order, *more) for order, found in (("forward", read), ("reverse", turned)) if found
-            for steps, way, *more in [found] if way == "forward"]
-    return ways[0] if len(ways) == 1 else None
+    """(steps, order, amounts, signs, whether a balance before the posting is ruled out) when the segment closes one way, else None.
 
-
-def _closes(rows, combination, money, direction):
-    entries, carried, amounts, signs, ends = [], Decimal(0), set(), set(), set()
-    for row in rows:
-        movement = _movement(row, combination, money, direction)
-        if movement is None:
-            return None
-        balance = money(row.get(combination.balance))
-        carried += movement
-        if balance is None:
+    Each order of the file has its own sums: a blank balance carries its movement on in time. Amounts and signs are
+    those of steps that moved the balance; the first row and a step of nothing in all show nothing."""
+    ways = []
+    for order, listed in (("forward", rows), ("reverse", rows[::-1])):
+        entries, carried = [], Decimal(0)
+        for row in listed:
+            movement = _movement(row, combination, money, direction)
+            if movement is None:
+                return None
+            balance = money(row.get(combination.balance))
+            carried += movement
+            if balance is not None:
+                entries.append((balance, carried, movement))
+                carried = Decimal(0)
+        steps = list(zip(entries, entries[1:]))
+        if not steps or any(before[0] + after[1] != after[0] for before, after in steps):
             continue
-        if movement:
-            amounts.add(abs(movement))
-            signs.add(movement > 0)
-        ends.add(movement)
-        entries.append(balance_chain.Entry(balance, (carried,)))
-        carried = Decimal(0)
-    if len(entries) < 2:
-        return None
-    chain = balance_chain.analyse(entries)
-    orders = set(chain.order)
-    if chain.breaks or None in orders or len(orders) != 1 or len(set(chain.segment)) != 1:
-        return None
-    return len(entries) - 1, orders.pop(), amounts, signs, len(ends) > 1
+        moved = [(before[2], after[2]) for before, after in steps if after[1]]
+        told = [own for _, own in moved if own]
+        ways.append((len(steps), order, {abs(own) for own in told}, {own > 0 for own in told},
+                     any(earlier != own for earlier, own in moved)))
+    return ways[0] if len(ways) == 1 else None
 
 
 def _clock(rows, order, when):
@@ -134,7 +123,7 @@ def prove(rows: Sequence[Mapping[int, str]], combinations: Iterable[Combination]
           segment: Callable[[Mapping[int, str]], object] | None = None,
           when: Callable[[Mapping[int, str]], object] | None = None,
           timed: Callable[[Combination], bool] = lambda combination: False,
-          lone_flag: bool = False) -> Proof | None:
+          lone_flag: bool = False, balance_open: bool = True) -> Proof | None:
     """The one combination the balance chain proves, or None.
 
     ``rows`` are the region's data rows in physical order, column number ->
@@ -164,7 +153,7 @@ def prove(rows: Sequence[Mapping[int, str]], combinations: Iterable[Combination]
             clocks.add(_clock(members, result[1], when) if when else None)
         else:
             if (steps >= (FLAG_STEPS if lone_flag else MIN_STEPS) and len(amounts) >= MIN_AMOUNTS and signs == {True, False}
-                    and len(orders) == 1 and False not in clocks and (after or lone_flag)
+                    and len(orders) == 1 and False not in clocks and (after or not balance_open)
                     and (not timed(combination) or clocks == {True})):
                 proved.append(Proof(combination, steps, len(rows), len(amounts), orders.pop()))
     return proved[0] if len(proved) == 1 else None
