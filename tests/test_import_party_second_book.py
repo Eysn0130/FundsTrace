@@ -139,3 +139,13 @@ def test_a_column_that_would_change_what_a_row_already_states_keeps_out():
     assert not import_assessed.keeps(before, plan("SYN-1", name="合成9"), set(), party=True)
     assert not import_assessed.keeps(before, plan("SYN-1", amount="2.00"), set(), party=True)
     assert not import_assessed.keeps(import_assessed.base(plan("SYN-0"))._asdict(), plan("SYN-1"), set(), party=True)
+
+
+@pytest.mark.parametrize("name,refused", [("某某公司", True), ("合成3有限公司", False), ("合*", False)])
+def test_a_few_numbers_beside_two_names_refuse_the_column_only_where_a_proved_one_is_among_them(client, make_case, name, refused):
+    """Parties 0 to 2 are proved; of the others, whose books are not in the case, one in 21 may stand beside two names."""
+    made = payments(2, 2, 2, 2, *[1] * 18)
+    at = next(n for n, (_, party, _, _) in enumerate(made) if party == 3)
+    assert asked(client, make_case(), made, (0, 1, 2), named=lambda n, party: name if n == at else f"合成{party}")[1]
+    books = asked(client, make_case("proved"), made, (0, 1, 2), named=lambda n, party: name.replace("3", "0") if n == 0 else f"合成{party}")[1]
+    assert (books == {}) is refused

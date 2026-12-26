@@ -608,7 +608,7 @@ def _party_asks(case_id, import_id, preview, session, manifest, revision, member
         # Two columns that both agree tell nobody which of them is the party's.
         agree = [n for n, count in counts.items() if count is not None and count.proved and not count.against]
         if len(agree) != 1 or not import_party_proof.enough(count := counts[agree[0]]) or import_party_proof.names_against(
-                case_id, region, agree[0]):
+                case_id, region, agree[0], count.rows):
             continue
         entry, decided = regions[member, header], reserved.get((member, header), {})
         with imports._source(session, snapshot=True) as snapshot:

@@ -112,9 +112,9 @@ def _holders(case_id, numbers):
     return found
 
 
-def names_against(case_id, region, column):
+def names_against(case_id, region, column, proved=()):
     """Whether the names of the rows speak against the column: a number that belongs in this case to somebody the row
-    does not name, or too many numbers beside two names."""
+    does not name, too many numbers beside two names, or one of the ``proved`` rows' numbers among those."""
     beside = _names(region, column)
     if not beside:
         return True
@@ -122,8 +122,9 @@ def names_against(case_id, region, column):
     if any(all(surely_apart(name, holder) for holder in holders[number])
            for number, names in beside.items() if holders.get(number) for name in names):
         return True
-    split = sum(any(surely_apart(one, other) for one in names for other in names) for names in beside.values())
-    return split * TWO_NAMES > len(beside)
+    split = {number for number, names in beside.items() if any(surely_apart(one, other) for one in names for other in names)}
+    told = {_full(text) for row, text in zip(region.rows, region.cells[column]) if row in set(proved)}
+    return bool(split & told) or len(split) * TWO_NAMES > len(beside)
 
 
 def verify(case_id, region, column):
@@ -144,7 +145,7 @@ def verify(case_id, region, column):
     if not possible(region, column):
         return refused("refuted", SHAPE)
     count = second_book.count(case_id, region, column)
-    if count is not None and count.against or names_against(case_id, region, column):
+    if count is not None and (count.against or names_against(case_id, region, column, count.rows)):
         return refused("refuted", AGAINST)
     if not enough(count):
         return refused("insufficient", FEW)
