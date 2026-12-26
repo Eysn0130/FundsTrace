@@ -326,6 +326,8 @@ class ReviewTool(NamedTuple):
 
 # Measured with every non-ASCII character escaped and default separators, the longest way the host may write it.
 SUMMARY_BYTES = 1024
+# Figures a receipt keeps before any other when not all fit: what says that nothing was read.
+_KEPT_FIGURES = ("refused",)
 
 
 class ReviewToolFailure(Exception):
@@ -388,11 +390,26 @@ def as_review_tools(tools, schemas, binding, *, errors=None, observe=None, optio
             if (isinstance(finding, OriginalCells) and places and not finding.truncated
                     and not finding.numbers.get("refused") and finding.text.strip()):
                 summary["original_cells"] = min(len(places), finding.numbers.get("present_cells", len(places)))
-            # The host keeps a summary of at most 1 KiB: places past it are counted, not listed.
-            while len(json.dumps(summary, ensure_ascii=True).encode()) > SUMMARY_BYTES and summary["cited"]:
+            # The host keeps a summary of at most 1 KiB: places past it are counted, not listed, and then figures
+            # past it. The size of its receipt never fails a read whose text is whole (a column with a different
+            # value in every row gave `direction_balance` more counts than fit, and ended the review).
+            def over():
+                return len(json.dumps(summary, ensure_ascii=True).encode()) > SUMMARY_BYTES
+
+            while over() and summary["cited"]:
                 summary["cited"] = summary["cited"][:-1]
                 summary["cited_total"] = len(places)
-            if len(json.dumps(summary, ensure_ascii=True).encode()) > SUMMARY_BYTES:
+            if over():
+                # The marks the gate and the domains read first, then the figures in the tool's own order.
+                figures = sorted(summary["numbers"].items(), key=lambda item: item[0] not in _KEPT_FIGURES)
+                summary["numbers_total"] = len(figures)
+                fits, beyond = 0, len(figures)  # The most of them that fit, by halving.
+                while fits < beyond:
+                    middle = (fits + beyond + 1) // 2
+                    summary["numbers"] = dict(figures[:middle])
+                    fits, beyond = (fits, middle - 1) if over() else (middle, beyond)
+                summary["numbers"] = dict(figures[:fits])
+            if over():
                 raise ReviewToolFailure("summary_too_large")
             if observe is not None:
                 observe(finding, summary)
@@ -736,7 +753,22 @@ def _paths(receipt):
             "review_repeat_withdrawn": int("repeat" in because),
             "review_early_answer": int("early_answer" in because),
             "review_final_constrained": int(receipt.get("final_round_constrained") is True
-                                            and "early_answer" not in because)}
+                                            and "early_answer" not in because),
+            **_failed_tools(receipt.get("tool_failures"))}
+
+
+def _failed_tools(failures):
+    """Which lent tools could not answer in this review and with which fixed code, as counts a receipt can name
+    (`review_failed_tool_<tool>`, `review_tool_failure_<code>`): enough to tell on a user's computer what stopped
+    or thinned a review. Names and codes only, never an argument, a result or a message."""
+    counts = {}
+    for failure in failures if isinstance(failures, (list, tuple)) else ():
+        if (isinstance(failure, (list, tuple)) and len(failure) == 2
+                and all(type(part) is str and _STAGE.fullmatch(part) for part in failure)):
+            for key in ("review_failed_tool_" + failure[0], "review_tool_failure_" + failure[1]):
+                key = key[:64]  # The longest name a count may have (registry._CODE).
+                counts[key] = counts.get(key, 0) + 1
+    return counts
 
 
 # --- the structured final answer ---------------------------------------------
