@@ -10,16 +10,19 @@ def observe_connection(database, monkeypatch, connection, sql, *, cleanup_fails=
     state = {"executions": [], "sizes": [], "lengths": [], "closed": False}
 
     class Cursor:
+        def __init__(self, result):
+            self.result = result
+
         @property
         def description(self):
-            return connection.description
+            return self.result.description
 
         def fetchall(self):
             raise AssertionError("raw_rows must never fetchall")
 
         def fetchmany(self, size):
             state["sizes"].append(size)
-            rows = connection.fetchmany(size)
+            rows = self.result.fetchmany(size)
             state["lengths"].append(len(rows))
             return rows
 
@@ -29,7 +32,7 @@ def observe_connection(database, monkeypatch, connection, sql, *, cleanup_fails=
             if cleanup_fails and query == "select 1":
                 raise OSError("synthetic cleanup failure")
             result = connection.execute(query, params or [])
-            return Cursor() if query == sql else result
+            return Cursor(result) if query == sql else result
 
         def cursor(self):
             raise AssertionError("raw_rows must use the current transaction connection")
