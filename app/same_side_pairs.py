@@ -640,13 +640,17 @@ def _dated(case_id):
                       count(balance) weighed from pairs group by all) p
               join books a on a.own=p.own and a.currency=p.currency and a.file=p.dated_file
               join books b on b.own=p.own and b.currency=p.currency and b.file=p.timed_file
+            ), sides as (
+              select *,dated_file file,true dated from spans union all select *,timed_file,false from spans
             ), shares as (
+              -- The file is a key of the join: of a book in hundreds of files each pair of them meets its own rows alone.
+              -- A flow stands once in a file (``flow_files``).
               select s.own,s.currency,s.dated_file,s.timed_file,any_value(s.balances) balances,any_value(s.held) held,
                      any_value(s.weighed) weighed,
-                     least(count(distinct f.id) filter(where f.file=s.dated_file),count(distinct f.id) filter(where f.file=s.timed_file))
-                       - count(distinct f.id) filter(where f.file=s.dated_file and exists(select 1 from flow_files o where o.id=f.id and o.file=s.timed_file)) needed
-              from spans s join filed f on f.own=s.own and f.currency=s.currency and f.file in (s.dated_file,s.timed_file)
+                     least(count(*) filter(where s.dated),count(*) filter(where not s.dated)) - count(o.id) needed
+              from filed f join sides s on f.own=s.own and f.currency=s.currency and f.file=s.file
                 and f.day between s.first_day and s.last_day
+              left join flow_files o on s.dated and o.id=f.id and o.file=s.timed_file
               group by s.own,s.currency,s.dated_file,s.timed_file
             )
             select p.dated_id,p.timed_id,p.dated_other,p.timed_other,p.dated_number,p.timed_number,p.timed_at,p.balance,s.balances,s.held,s.weighed,s.needed from pairs p

@@ -69,3 +69,44 @@ def test_a_few_rows_of_a_large_case_are_read_within_a_small_memory(long_case, de
     finally:
         db.x(f"set memory_limit='{limit}'")
     assert sorted(found) == [(7, 7, ["SYN-7", None]), (ROWS, ROWS, [f"SYN-{ROWS}", None])]
+
+
+def test_a_book_in_many_files_that_write_the_day_alone_is_read_within_a_small_memory(client, make_case, monkeypatch):
+    """156 exports of one book of 32 rows without a time, and 60,000 timed rows of the account (reported 2026-12-26: out
+    of memory at 4 GB). Each pair of files meets its own rows, not every row of the account; the earlier join needed
+    more than 400 MB here."""
+    case, files, rows, timed = int(make_case("SYN many files of days")), 156, 32, 60000
+    db.x("insert into import_source_operations select ?,'SYN-'||f,f,true from range(?) t(f)", [case, files + 1])
+    db.x("""insert into import_members(case_id,source_id,member_path,role,encoding,row_count,sha256,size_bytes)
+            select ?,'SYN-'||f,'a.csv','transactions','utf-8',1,md5(f::varchar),1 from range(?) t(f)""", [case, files + 1])
+    # The last file holds the timed rows.
+    db.x("""create temp table syn_rows as select n+1 id,least(n//?,?) file,n-least(n//?,?)*? line from range(?) t(n)""",
+         [rows, files, rows, files, rows, files * rows + timed])
+    try:
+        db.x("insert into import_records select ?,'SYN-'||file,line+1,'a.csv',line+2,'k'||id,'imported','transaction_valid','{}' from syn_rows", [case])
+        db.x("insert into flow_sources select ?,'SYN-'||file,line+1,id,'imported' from syn_rows", [case])
+        db.x("""insert into flows(id,case_id,self_account,payer_account,payee_account,currency,amount,trade_time,balance)
+                select id,?,'6222000000000018','6222000000000018','6222000000000026','CNY',if(file<?,100,900)+line,
+                  if(file<?,timestamp '2026-01-01'+to_days((line%28)::int),timestamp '2026-01-01 00:00:01'+to_seconds((line*24)%2000000)),
+                  if(file<?,null,line) from syn_rows""", [case, files, files, files])
+    finally:
+        db.x("drop table syn_rows")
+    met, read = [], db.q_raw
+
+    def reading(sql, params=None):
+        found = read(sql, params)
+        if found and "needed" in found[0]:
+            met.extend(found)
+        return found
+
+    limit = db.q_raw("select current_setting('memory_limit') m")[0]["m"]
+    monkeypatch.setattr(db, "q_raw", reading)
+    db.x("set memory_limit='250MB'")
+    try:
+        with db.import_transaction():
+            same_side_pairs._dated(case)
+    finally:
+        db.x(f"set memory_limit='{limit}'")
+    # Every row beside the same row of every other file, each pair of files holding 32 of the 32 rows it needs.
+    assert len(met) == rows * files * (files - 1) // 2
+    assert {(row["held"], row["weighed"], row["needed"]) for row in met} == {(rows, 0, rows)}
