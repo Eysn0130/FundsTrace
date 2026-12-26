@@ -184,6 +184,15 @@ def test_a_row_no_balance_reaches_that_asks_how_it_ended_waits_for_its_direction
     assert (row, way, given) == (2, "in", "in") and "表头没有写明" not in reason
 
 
+def test_a_status_word_nobody_knows_on_every_row_leaves_one_question_each_for_status_and_direction(client, make_case):
+    data = _table(_lines(), *(line + ",Z9" for line in LONE), heading=OPEN_DIRECTION + ",交易状态", mark=",Z9")
+    case = _booked(client, make_case("one unknown status"), data)["case_id"]
+    asked = _asked(case)
+    assert len(_ways(case)) == 20 and len(asked) == 2
+    [(row, _, reason, _)] = [item for item in asked if "表头没有写明" in item[2]]
+    assert row == 2 and "有 5 行" in reason and _turns(client, case, row=2) == {2, 18, 19, 20, 21}
+
+
 @pytest.mark.parametrize("last", ["卡号", "账号"])
 def test_two_cards_of_one_account_are_one_ledger_whichever_column_comes_first(client, make_case, last):
     """The balances close over the account; the cards take turns row by row."""

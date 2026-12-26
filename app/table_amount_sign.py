@@ -4426,7 +4426,9 @@ def decide(facts, unlocated, failed=(), answers=None):
                      for outcomes in (final, fallback))]
         if not plain:
             continue
-        speaks = next((fact for fact in plain if fact["countable"] and not fact["reason"] and not fact["standing"]), None)
+        free = [fact for fact in plain if fact["countable"] and not fact["reason"] and not fact["standing"]]
+        # A status nobody can read is asked once for the table, at whatever row asks nothing else.
+        speaks = next(iter(free or (fact for fact in plain if fact["state"] and fact["doubt"] == "status")), None)
         if speaks is None:
             for fact in plain:
                 (fallback if watched(fact) else final)[path, fact["row"]] = "question", UNREACHED

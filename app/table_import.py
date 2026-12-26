@@ -11325,6 +11325,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     doubt = None if doubt == "unexplained" else doubt
     asked = sign and (sign.get("doubt") or sign["basis"] == table_amount_sign.SIGN_BASIS
                       and (sign.get("asked") or reading.get("asked")))
+    if doubt == "status" and state and str(asked).startswith(table_amount_sign.UNREACHED_REASON):
+        doubt = None    # Another row of the table asks what that writing means; no other can ask this.
     of_code = asked == table_amount_sign.OTHER_CODE_REASON and not doubt
     if doubt or asked:
         # The row counts; what its source leaves open is asked of 2+1.
@@ -17812,7 +17814,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     and json.loads(asked)["field"] == "direction"):
                 details[table_amount_sign.OPEN_ROW] = _open_row_facts(
                     money_row, row_candidates, headers, precision_candidates.get((sheet["path"], index)))
-            if disposition == "accepted" and one_code and table_amount_sign.QUESTION in details:
+            if disposition == "accepted" and one_code and (asked := details.get(table_amount_sign.QUESTION)) and not json.loads(asked)["reason"].startswith(
+                    table_amount_sign.UNREACHED_REASON):
                 asked_codes[one_code] = None
             if disposition == "accepted" and identity_complement.CONFLICT_FIELD in details:
                 counted = plan.setdefault(identity_complement.QUESTION_COUNTS, {})
