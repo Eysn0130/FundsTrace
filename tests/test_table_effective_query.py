@@ -11,19 +11,19 @@ from test_feedback_import_api import complete
 def _source():
     rows = [
         transaction("SYN-WITNESS1", "SYN-WITNESS1", "1.00", **{"交易余额": "100.00"}),
-        transaction("SYN-PROTECTED", "SYN-PROTECTED", "10.00", **{
+        transaction("SYN-PROTECTED1", "SYN-PROTECTED1", "10.00", **{
             "交易时间": "2026-01-01 10:01:00", "交易余额": "90.00"}),
-        transaction("SYN-PROTECTED", "SYN-PROTECTED", "-10.00", **{
+        transaction("SYN-PROTECTED1", "SYN-PROTECTED1", "-10.00", **{
             "交易时间": "2026-01-01 10:02:00", "交易余额": "100.00", "摘要说明": "冲正"}),
     ]
     rows.extend(transaction(f"SYN-ACTIVE-{index}", f"SYN-ACTIVE-{index}", "2.00", **{
         "交易时间": f"2026-01-01 10:{index:02d}:00", "交易余额": "100.00"}) for index in range(3, 21))
     rows.extend([
-        transaction("SYN-SECOND-WITNESS", "SYN-SECOND-WITNESS", "1.00", **{
+        transaction("SYN-SECOND-WITNESS1", "SYN-SECOND-WITNESS1", "1.00", **{
             "交易时间": "2026-01-01 11:00:00", "交易余额": "200.00", "交易账号": "SYN-SECOND"}),
-        transaction("SYN-EXCLUDED", "SYN-EXCLUDED", "7.00", **{
+        transaction("SYN-EXCLUDED1", "SYN-EXCLUDED1", "7.00", **{
             "交易时间": "2026-01-01 11:01:00", "交易余额": "193.00", "交易账号": "SYN-SECOND"}),
-        transaction("SYN-EXCLUDED", "SYN-EXCLUDED", "-7.00", **{
+        transaction("SYN-EXCLUDED1", "SYN-EXCLUDED1", "-7.00", **{
             "交易时间": "2026-01-01 11:02:00", "交易余额": "200.00", "交易账号": "SYN-SECOND", "摘要说明": "冲正"}),
     ])
     return rows, source(rows)[1]
@@ -70,7 +70,7 @@ def test_repeated_table_proofs_keep_public_totals_and_bound_json_join_work(clien
     assert sorted(row["amount"] for row in public_rows["items"] if row["source_ledger"]) == [
         "-10.00", "-7.00", "10.00", "7.00"]
     numbers = {row["trade_no"] for row in public_rows["items"] if not row["source_ledger"]}
-    assert "SYN-ACTIVE-3" in numbers and not {"SYN-PROTECTED", "SYN-EXCLUDED"} & numbers
+    assert "SYN-ACTIVE-3" in numbers and not {"SYN-PROTECTED1", "SYN-EXCLUDED1"} & numbers
     assert database.q_raw("select count(*) n,sum(amount) amount from flows where case_id=?", [cid]) == [
         {"n": 24, "amount": Decimal("38.00")}]
 

@@ -108,8 +108,8 @@ def test_reciprocal_missing_movements_need_the_original_voucher(
 
 
 @pytest.mark.parametrize("later,expected", [
-    (row("2041-06-02 14:00:00", A, B, "借", 43, 872, "SYN-JUNE"), "133.00"),
-    (row("2041-06-03T14:00:00+08:00", A, Z, "借", 93, 822, "SYN-OTHER-JUNE"), "183.00"),
+    (row("2041-06-02 14:00:00", A, B, "借", 43, 872, "SYN-JUNE1"), "133.00"),
+    (row("2041-06-03T14:00:00+08:00", A, Z, "借", 93, 822, "SYN-OTHER-JUNE1"), "183.00"),
 ])
 def test_later_payments_do_not_clear_an_earlier_pair_of_gaps(client, make_case, later, expected):
     cid = make_case("SYN unchanged conflicting books with a later transfer")
@@ -126,28 +126,24 @@ def test_later_payments_do_not_clear_an_earlier_pair_of_gaps(client, make_case, 
     assert group["facts"]["reciprocal_balance_gaps"]
 
 
-def test_closed_when_judged_copies_count_once(client, make_case):
+def test_closed_when_copies_count_once(client, make_case):
+    """The copies need no answer: one number and one balance after the payment (posting-identity-v15, row 2)."""
     from test_mirror_second_review import HEAD
-    from test_same_side_pending import _decide
 
-    cid = make_case("SYN matched unique TX with closed balances and confirmed copies")
+    cid = make_case("SYN matched unique TX with closed balances and copies")
     header = [*HEAD, "支付唯一编号"]
     for name, own, peer, direction, before, target, offset, after, code in [
         ("a", A, B, "借", 1000, 957, 1000, 1001, "PAY"),
         ("b", B, A, "贷", 500, 543, 500, 501, "GET"),
     ]:
         reverse = "贷" if direction == "借" else "借"
-        opposite = row("10:00:00", own, Z, reverse, 43, offset, "SYN-OFFSET-" + code)
+        opposite = row("10:00:00", own, Z, reverse, 43, offset, "SYN-OFFSET1-" + code)
         entries = [row("09:00:00", own, Z, "贷", 1, before) + [""],
                    row("10:00:00", own, peer, direction, 43, target, "TX-209") + [""],
                    opposite + [code + "-1-23"],
                    row("11:00:00", own, Z, "贷", 1, after) + [""]]
         register(client, cid, book(name + ".csv", entries, header))
         register(client, cid, book(name + "_extra.csv", [opposite + [code + "123"]], header))
-    state(client, cid)
-    for name in ("a", "b"):
-        response = _decide(client, cid, [(name + ".csv", 4), (name + "_extra.csv", 2)], "same")
-        assert response.status_code == 200, response.text
     assert state(client, cid) == (7, "133.00", 0)
 
 

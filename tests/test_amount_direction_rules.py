@@ -319,7 +319,7 @@ def test_ruling8_graph_exports_state_the_rows_whose_direction_is_undecided(clien
                                            params={"granularity": "observations"}).json()["items"]]
     png, pdf = descriptions(client, case_id, ids)
     note = ("另有 1 条记录收付方向未能认定，本案 1 条两端式记录付收方向未能认定，"
-            "均待判定，未计入资金统计")
+            "其中收付方向未定的原行金额 100.00 CNY（1 条），均待判定，未计入资金统计")
     assert note in png and note in pdf
 
 

@@ -21,12 +21,12 @@ def test_canvas_counts_only_selected_ledger_actions_and_keeps_originals(client, 
 
     # Deliberately use a different file order from the two account clocks.
     rows = [
-        posting(a, card_a, card_third, 58, "入", "0.02", "24.02", "SYN-NEXT-P"),
+        posting(a, card_a, card_third, 58, "入", "0.02", "24.02", "SYN-NEXT-P1"),
         posting(b, card_b, card_a, 56, "入", "18.73", "27.00", "SYN-PAIR1", "SYN-VOUCHER1"),
         posting(a, card_a, card_third, 55, "出", "18.73", "42.73", "SYN-NEAR1"),
-        posting(b, card_b, card_third, 53, "入", "1.01", "8.27", "SYN-PREV-R"),
+        posting(b, card_b, card_third, 53, "入", "1.01", "8.27", "SYN-PREV-R1"),
         posting(a, card_a, card_b, 56, "出", "18.73", "24.00", "SYN-PAIR1", "SYN-VOUCHER1"),
-        posting(b, card_b, card_third, 57, "出", "0.51", "26.49", "SYN-NEXT-R"),
+        posting(b, card_b, card_third, 57, "出", "0.51", "26.49", "SYN-NEXT-R1"),
     ]
     # Older unrelated occurrences of the voucher occupy the bounded list.
     noise = [posting(third, card_third, card_a, minute, "入", "1.00", str(minute + 1),
@@ -90,7 +90,7 @@ def test_canvas_counts_only_selected_ledger_actions_and_keeps_originals(client, 
         assert answer["receipt"]["status"] == "pending"
         packet = answer["packet"]
         rule = packet["facts"]["two_ledger_rule"]
-        assert rule["same_serial"] is True and "流水号相同" in rule["statement"]
+        assert rule["same_serial"] is True and "流水号、时刻、金额都相同" in rule["statement"]
         assert rule["peer_id"] == peer
         assert len(packet["candidates"]) == 8 and packet["candidates"][0]["id"] == "F" + peer
         assert packet["facts"]["candidate_total"] == len(noise) + 1
