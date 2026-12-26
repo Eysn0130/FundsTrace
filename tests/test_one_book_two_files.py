@@ -49,7 +49,8 @@ def _sum(rows):
 
 
 def _asked(case):
-    return db.q_raw("select count(*) n from same_side_group_pairs where case_id=? and relation='unproved'", [case])[0]["n"]
+    """The questions left open: a pair that balances prove two payments is stored, and asks nothing."""
+    return db.q_raw("select count(*) n from same_side_group_pairs where case_id=? and relation='unproved' and judged is null", [case])[0]["n"]
 
 
 @pytest.mark.parametrize("turned", [False, True], ids=["first then second", "second then first"])
