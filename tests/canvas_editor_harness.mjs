@@ -1156,6 +1156,15 @@ test('late compensation completion cannot restore old facts or geometry into a n
   assert.deepEqual([...f.state.tracked], [90]); assert.equal(f.history.status().count, 0);
 });
 
+test('the first graph of the default canvas is drawn as it was left, and a later read is an ordinary one', async () => {
+  const f = editor(), drawn = [], draw = f.env.renderGraph; let kept = true, fits = 0;
+  f.env.window.FundsDefaultCanvasLayout = { apply: graph => { assert.ok(graph.nodes.length); const was = kept; kept = false; return was; } };
+  f.env.renderGraph = (...args) => { drawn.push(!!args[2]?.restoringCanvas); return draw(...args); };
+  f.env.scheduleCanvasOpeningFit = () => { fits++; };
+  await f.h.run('loadGraph(false)'); await f.h.run('loadGraph(false)');
+  assert.deepEqual([drawn, fits], [[true, false], 1]);
+});
+
 test('a concurrent tracked-set change observed by graph refresh is never admitted as this command', async () => {
   const f = editor();
   f.intercept(path => {

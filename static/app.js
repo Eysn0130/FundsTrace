@@ -4867,6 +4867,11 @@ async function loadGraph(retry = true, context = caseContext()) {
       opening.error = error;
       renderGraph();
     }
+  } else if (window.FundsDefaultCanvasLayout?.apply(g)) {
+    // Reopening the default canvas shows the picture it was left with.
+    state.forceRebuild = true; state.forceFit = false;
+    renderGraph(null, false, { restoringCanvas: true });
+    scheduleCanvasOpeningFit();
   } else if (rebinding?.overview) applyGraphOverview();
   else renderGraph(rebinding, sameRelations);
   updateHeader();

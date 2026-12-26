@@ -416,7 +416,7 @@ UPDATED_AGAIN = "程序在重读之后又更新过，上一修订不能一键退
 NOTHING_TO_REVERT = "当前没有可以退回的升级重读"
 # User data that is not part of a revision: canvases keep their layout, main
 # marks and identity notes stay as the user left them, receipts are history.
-_KEPT = {"account_ids", "account_photos", "analysis_state", "canvases", "focus_nodes", "import_sessions",
+_KEPT = {"account_ids", "account_photos", "analysis_state", "canvases", "default_canvas_layouts", "focus_nodes", "import_sessions",
          "import_intake_entries", "import_intake_files", "import_intake_sessions",
          "main_accounts", "tracked_flows", "case_rereads"}
 _SAMPLES = 100
