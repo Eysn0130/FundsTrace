@@ -122,7 +122,8 @@ def test_otherwise_the_payment_is_taken_back(client, make_case, why, rows):
     ("the number named is in no row", "SYN-LONG-8", "冲正 原交易流水号：SYN-LONG-3", False),
     ("the reversal's own number, the text names another", "SYN-LONG-9", "冲正 原交易流水号：SYN-LONG-3", False),
     ("the number named", "SYN-LONG-8", "冲正 原交易流水号：SYN-LONG-8", True),
-    ("the payment bears no number to speak against it", "", "冲正 原交易流水号：SYN-LONG-3", True),
+    # The number named is of the form of the table's own: it is of a row not at hand (PR 706), so both count, asked.
+    ("the payment bears no number, the one named may be of another row", "", "冲正 原交易流水号：SYN-LONG-3", False),
     *((f"the number written {how}", "20300608000012345678", f"冲正 原交易流水号：{named}", True) for how, named in [
         ("with hyphens", "20300608-0000-12345678"), ("with spaces", "20300608 0000 12345678"),
         ("masked", "20300608****5678"), ("by its last eight", "12345678"), ("by its first sixteen", "2030060800001234"),

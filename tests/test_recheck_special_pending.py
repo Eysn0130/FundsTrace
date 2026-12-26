@@ -128,12 +128,11 @@ def test_the_same_bytes_of_a_pending_pair_again_add_nothing_through_any_carrier(
     for name, blob in files:
         _import(client, case_id, name, blob)
     assert _outcome(database, case_id) == outcome
-    held = 0
     for name, blob in files:
         _again(client, case_id, carrier, name, blob)
         # An archive reads the bank workbook's own name otherwise than the file alone (F62): its row waits, no money added.
-        # So does the other file's where the workbook holds the payment both write; where the table holds it, neither.
-        held += kind == "bank39" and carrier in ("zip", "directory") and special_first
+        # The other file's row is a copy of its own and waits for nothing.
+        held = int(kind == "bank39" and carrier in ("zip", "directory") and special_first)
         assert _outcome(database, case_id) == (*outcome[:2], held), (carrier, name)
 
 
