@@ -507,6 +507,24 @@ describe('the common import workspace', () => {
     expect(client.preview).toHaveBeenLastCalledWith(second, expect.any(AbortSignal));
     expect(screen.getByRole('tree')).toBe(tree);
   });
+  it('shows which file is read again while a withdrawal runs', async () => {
+    const client = clientFor(), baseline = await client.job(preview.import_id);
+    client.importSourceMetadata = vi.fn(async sourceId => ({ case_id: '1', source_id: sourceId, filename: 'synthetic.zip', size_bytes: 9,
+      sha256: 'f'.repeat(64), registered_at: '2026-11-13T10:01:01Z', material_name: '合成检材', source_available: true, active_batch_id: '1', withdrawn: false }));
+    let finish!: () => void;
+    client.withdrawImportSource = vi.fn((sourceId, batchId) => new Promise<{ case_id: string; source_id: string; batch_id: string }>(resolve => {
+      finish = () => resolve({ case_id: '1', source_id: sourceId, batch_id: batchId }); }));
+    client.withdrawalStep = vi.fn(async () => '正在重新读取“synthetic.csv”（1/2），37%');
+    client.job = vi.fn().mockResolvedValue(baseline);
+    mount(client); await screen.findByRole('status', { name: '导入完成' });
+    fireEvent.contextMenu(screen.getByRole('treeitem', { name: /synthetic.zip/ }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: '删除压缩包…' }));
+    fireEvent.click(screen.getByRole('button', { name: '删除导入' }));
+    expect(await screen.findByText('正在重新读取“synthetic.csv”（1/2），37%', {}, { timeout: 4000 })).toBeTruthy();
+    expect(client.withdrawalStep).toHaveBeenCalledWith(preview.import_id, expect.any(AbortSignal));
+    await act(async () => finish());
+    await waitFor(() => expect(screen.queryByRole('treeitem', { name: /synthetic.zip/ })).toBeNull());
+  });
   it('keeps context scope on the clicked member and confirms deleting only the named registered archive', async () => {
     const client = clientFor(), copy = vi.fn(async () => {}), baseline = await client.job(preview.import_id);
     const sha = 'f'.repeat(64);

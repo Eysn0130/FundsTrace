@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 
-from .. import analysis_snapshot, db, diagnostics, foreground, table_import
+from .. import analysis_snapshot, db, diagnostics, foreground, import_progress, table_import
 from . import import_column_decision, import_posting_overlap, imports, upgrade_reread
 
 # Held because of another file; ``conflicting_field`` may also be a conflict within the file itself.
@@ -39,6 +39,75 @@ class Refused(Exception):
     def __init__(self, sources):
         super().__init__(sources)
         self.sources = sources
+
+
+class Unread(Exception):
+    """Files that are to be imported again and whose originals are not read yet: nothing is written meanwhile."""
+
+    def __init__(self, sources):
+        super().__init__(sources)
+        self.sources = sources
+
+
+class Originals:
+    """The originals a withdrawal reads again, read before it holds the write lock, and what it is doing now."""
+
+    def __init__(self):
+        self._read, self._at = {}, None
+
+    def read(self, again):
+        """Read these files ({source: (session, request)}); returns those that cannot be read."""
+        refused, held = set(), 0
+        for source in self._read.keys() - again.keys():
+            self._drop(source)
+        for number, (source, (session, request)) in enumerate(again.items(), 1):
+            rows = int(session["total"] or 0)
+            stamp = session["updated_at"]
+            if source in self._read and self._read[source][0] == stamp:
+                held += rows
+                continue
+            self._drop(source)
+            # One plan is always held; more only within the budget of a re-read. The others are read at their write.
+            if held and held + rows > upgrade_reread._PARSED_RECORDS:
+                self._read[source] = stamp, None
+                continue
+            sink = import_progress.Rows()
+            self._at = lambda number=number, name=session["filename"], sink=sink: (
+                f"正在重新读取“{name}”（{number}/{len(again)}）" + (f"，{sink.percent}%" if sink.percent else ""))
+            try:
+                with import_progress.reporting(sink):
+                    import_progress.expect(session["size_bytes"])
+                    self._read[source] = stamp, imports._parse_committed(session, _frozen(source, True, request))
+                held += rows
+            except (db.duckdb.InterruptException, foreground.GaveWay):
+                raise
+            except Exception as error:
+                diagnostics.record("import_failed", error=error, import_id=source, code="withdrawal_rejudge_failed")
+                refused.add(source)
+        self._at = None
+        return refused
+
+    def missing(self, again):
+        return any(source not in self._read or self._read[source][0] != session["updated_at"]
+                   for source, (session, _) in again.items())
+
+    def take(self, source, number, count, name):
+        """What was read of a file; its write owns and releases it."""
+        self._at = lambda: (f"正在重新核对“{name}”（{number}/{count}）"
+                            + (f"，{step}" if (step := import_progress.message_of(source)) else ""))
+        return self._read.pop(source, (None, None))[1]
+
+    def step(self):
+        at = self._at
+        return at() if at else None
+
+    def _drop(self, source):
+        imports._close_staging(self._read.pop(source, (None, None))[1])
+
+    def close(self):
+        for source in list(self._read):
+            self._drop(source)
+        self._at = None
 
 
 _ROWS = "withdrawal_rows"
@@ -87,11 +156,13 @@ def _files(case_id):
     """{registration: its times}, active ones and those of the batch, in the order of import.
 
     A file judged again keeps its place in that order, and was written beside files that came after it. ``first`` is when
-    its original first came: an answer or a new reading registers it anew, and others met it before that. ``written`` is
-    unknown for a file of a case package."""
+    its original first came, if that registration is gone: an answer or a new reading registers it anew, and others met
+    it before that. (What another took from a copy that remains stays.)
+    ``written`` is unknown for a file of a case package."""
     return {row["source_id"]: row for row in db.q_raw("""select i.source_id,i.imported_at,o.batch_id,
             case when s.updated_at is not null then greatest(i.imported_at,s.updated_at) end written,b.imported_at listed_at,
             (select min(e.imported_at) from import_sources e
+                join import_source_operations g on g.case_id=e.case_id and g.source_id=e.source_id and not g.active
                 where e.case_id=i.case_id and e.sha256=i.sha256 and e.size_bytes=i.size_bytes) first
         from import_sources i join import_source_operations o on o.case_id=i.case_id and o.source_id=i.source_id and o.active
         left join batches b on b.case_id=o.case_id and b.id=o.batch_id
@@ -102,7 +173,7 @@ def _files(case_id):
 def _met(files, source, other):
     """Whether a file may have been judged beside another. Where nobody knows, it may."""
     one, another = files[source], files[other]
-    first = another["first"] or another["imported_at"]
+    first = min(another["first"] or another["imported_at"], another["imported_at"])
     return one["written"] is None or one["imported_at"] >= another["imported_at"] or one["written"] > first
 
 
@@ -161,9 +232,9 @@ def _again(case_id, source_id):
     return rows[0], request
 
 
-def withdraw(case_id, batch_id, left, canvases_beside):
+def withdraw(case_id, batch_id, left, canvases_beside, originals=None):
     """Inside the withdrawal's transaction: withdraw the batch and judge again what was judged beside it, but for the
-    registrations ``left``. Returns (steps taken off the canvases, registrations judged beside it that stay as read)."""
+    registrations ``left``. ``originals``: what is read of these files already, or ``Unread``. Returns (steps taken off the canvases, registrations judged beside it that stay as read)."""
     if UNREAD in left:
         files, again = _files(case_id), {}
         later = _later(files, batch_id)[1]
@@ -183,8 +254,10 @@ def withdraw(case_id, batch_id, left, canvases_beside):
             return imports._withdraw_batch(case_id, batch_id), kept
     if db.q_raw("select 1 from import_sessions where case_id=? and stage in ('parsing','importing') limit 1", [case_id]):
         raise imports.ServiceError(409, "import_in_progress", "请在当前案件的导入结算后撤回。")
+    if originals and originals.missing(again):
+        raise Unread(again)
     try:
-        return _judged_again(case_id, batch_id, again), kept
+        return _judged_again(case_id, batch_id, again, originals), kept
     except (Refused, db.duckdb.InterruptException, foreground.GaveWay):
         raise
     except Exception as error:
@@ -193,7 +266,7 @@ def withdraw(case_id, batch_id, left, canvases_beside):
         raise Refused(set(again)) from error
 
 
-def _judged_again(case_id, batch_id, again):
+def _judged_again(case_id, batch_id, again, originals):
     placed = _files(case_id)
     upgrade_reread._drop_temp()
     upgrade_reread._hold(case_id, {source: source for source in again}, _PAIR)
@@ -202,8 +275,9 @@ def _judged_again(case_id, batch_id, again):
     upgrade_reread.own_retained_flows(case_id)
     for table in _WRITTEN:
         db.x(f"delete from {table} where case_id=? and source_id in (select unnest(?::varchar[]))", [case_id, list(again)])
-    for source, (session, request) in again.items():
-        _import_again(case_id, source, request, placed[source]["batch_id"])
+    for number, (source, (session, request)) in enumerate(again.items(), 1):
+        parsed = originals.take(source, number, len(again), session["filename"]) if originals else None
+        _import_again(case_id, source, request, placed[source]["batch_id"], parsed)
         # Every import of one transaction has its time: the order of the files is that of their first import.
         db.x("update import_sources set imported_at=? where case_id=? and source_id=?", [placed[source]["imported_at"], case_id, source])
         db.x("update batches set imported_at=? where case_id=? and id=?", [placed[source]["listed_at"], case_id, placed[source]["batch_id"]])
@@ -212,15 +286,19 @@ def _judged_again(case_id, batch_id, again):
     return steps
 
 
-def _import_again(case_id, source, request, batch_id):
+def _frozen(source, batch_id, request):
     # Its confirmation was of the rows as they were judged then: like an upgrade re-read it asks for no new one.
-    frozen = {key: value for key, value in request.items() if key not in _FROZEN}
+    return {**{key: value for key, value in request.items() if key not in _FROZEN},
+            imports.UPGRADE_REREAD_KEY: source, imports.JUDGED_AGAIN_KEY: batch_id}
+
+
+def _import_again(case_id, source, request, batch_id, parsed):
     db.x("""update import_sessions set stage='parsing',done=0,total=0,result_json=null,error_code=null,owner_token=?,
             request_json=?,updated_at=? where case_id=? and import_id=?""",
-         [imports.OWNER_TOKEN, imports._json({**frozen, imports.UPGRADE_REREAD_KEY: source, imports.JUDGED_AGAIN_KEY: batch_id}),
+         [imports.OWNER_TOKEN, imports._json(_frozen(source, batch_id, request)),
           imports._now(), case_id, source])
     try:
-        imports._run(source)
+        imports._run(source, parsed)
     except (MemoryError, db.duckdb.OutOfMemoryException, db.duckdb.InterruptException, foreground.GaveWay):
         raise
     except Exception as error:

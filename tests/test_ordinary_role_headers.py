@@ -984,9 +984,12 @@ def test_v4_record_and_changed_v5_manual_mapping_cannot_support_one_flow(
     client.delete(base + f"/sources/{original['source_id']}/operation",
                   params={"expected_batch_id": original["batch_id"]}).raise_for_status()
     cold_reopen(database)
-    assert client.get(base + "/flows").json()["total"] == 0
+    # It waited because of the withdrawn file alone: now it counts, as it is mapped.
     _, restored = export_import(client, cid)
-    assert client.get(f"/api/v1/cases/{restored}/flows").json()["total"] == 0
+    for case in (cid, restored):
+        [entry] = client.get(f"/api/v1/cases/{case}/flows").json()["items"]
+        assert entry["amount"] == "10.01"
+        assert field == "primary" or str(entry[{"counter_name": "payee_name"}.get(field, field)]) == (value or "合成乙项")
 
 
 @pytest.mark.parametrize("carrier", ["alone", "zip", "directory"])

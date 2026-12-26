@@ -10072,10 +10072,18 @@ async function deleteBatch(batch, context) {
     const caseId = encodeURIComponent(context.caseId);
     const operation = crypto.randomUUID();
     let answer;
+    // Files judged beside it are read again: that can take as long as their import, so its step is shown.
+    let asking = true;
+    const steps = setInterval(async () => {
+      const step = await batchRequest(`/api/batches/${encodeURIComponent(task.id)}/withdrawal?case_id=${caseId}&operation_id=${operation}`).catch(() => null);
+      if (step?.message && asking && current()) showBatchFeedback(step.message);
+    }, 2000);
     try {
       answer = await batchRequest(`/api/batches/${encodeURIComponent(task.id)}?case_id=${caseId}`,
         { method: 'DELETE', headers: { 'X-FundsTrace-Withdrawal': operation } });
+      asking = false; clearInterval(steps);
     } catch (error) {
+      asking = false; clearInterval(steps);
       if (error.status >= 400 && error.status < 500) throw error;
       task.check = { id: operation, batchId: String(task.id) };
       window.FundsUnifiedImport?.notifyWithdrawal?.(context, true, task.check);

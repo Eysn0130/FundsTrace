@@ -5262,6 +5262,7 @@ def _withdrawal(case_id):
 # Eviction and service restart give "unknown", never permission to replay.
 _withdrawal_lock = threading.Lock()
 _withdrawal_results = {}
+_withdrawal_steps = {}  # the one that runs now -> what gives its present step (withdrawal_rejudge.Originals)
 
 
 def _withdraw(operation_id, case_id, batch_id, source_id, chosen):
@@ -5278,14 +5279,19 @@ def _withdraw(operation_id, case_id, batch_id, source_id, chosen):
             _withdrawal_results[key] = None
     from . import tracing, upgrade_reread, withdrawal_rejudge
     outcome, left = "not_applied", set()
+    # Read before the write lock is taken: an original takes as long to read as at its import.
+    originals = None if getattr(db._transaction_state, "depth", 0) else withdrawal_rejudge.Originals()
     try:
+        if operation_id and originals:
+            with _withdrawal_lock:
+                _withdrawal_steps[key] = originals.step
         _report_committed()
         while True:
             try:
                 with upgrade_reread._rolled_back_cleanly(), _withdrawal(case_id) as (cid, canvases_beside):
                     batch = chosen(cid)
                     upgrade_reread.preserve_pending_copies(cid, batch)
-                    steps, kept = withdrawal_rejudge.withdraw(cid, batch, left, canvases_beside)
+                    steps, kept = withdrawal_rejudge.withdraw(cid, batch, left, canvases_beside, originals)
                     names = [row["filename"] for row in db.q_raw("""select filename from import_sources
                         where case_id=? and source_id in (select unnest(?::varchar[])) order by imported_at,source_id""", [cid, kept])] if kept else []
                     # A failure while leaving the transaction is not proof of
@@ -5296,9 +5302,15 @@ def _withdraw(operation_id, case_id, batch_id, source_id, chosen):
             except withdrawal_rejudge.Refused as refused:
                 left.update(refused.sources)
                 outcome = "not_applied"
+            except withdrawal_rejudge.Unread as unread:
+                outcome = "not_applied"
+                left.update(originals.read(unread.sources))
     finally:
+        if originals:
+            originals.close()
         if operation_id:
             with _withdrawal_lock:
+                _withdrawal_steps.pop(key, None)
                 _withdrawal_results[key] = outcome
                 if len(_withdrawal_results) > 1024:
                     oldest = next(k for k, value in _withdrawal_results.items() if value is not None)
@@ -5315,9 +5327,10 @@ def withdrawal_status(operation_id, case_id, batch_id, source_id):
     from .. import analysis_snapshot
     key = (operation_id, str(case_id), str(batch_id), source_id)
     with _withdrawal_lock:
-        outcome = _withdrawal_results.get(key)
+        outcome, step = _withdrawal_results.get(key), _withdrawal_steps.get(key)
     if outcome is None:
-        return {"state": "unknown"}
+        message = step() if step else None
+        return {"state": "unknown", **({"message": message} if message else {})}
     with db.read_snapshot():
         cid = _cid(case_id)
         active = bool(db.q_raw("select 1 from batches where case_id=? and id=?", [cid, batch_id]))

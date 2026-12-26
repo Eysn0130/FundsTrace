@@ -214,6 +214,42 @@ def test_a_file_answered_after_another_met_it_is_withdrawn_from_that_one_too(cli
     assert shown(client, database, case) == shown(client, database, imported(client, make_case, ("bare", "corrected")))
 
 
+def test_originals_are_read_before_the_write_and_the_step_is_told(client, database, make_case, monkeypatch):
+    """Reading takes as long as at the import: meanwhile the user goes on writing, and sees what is being read."""
+    case, seen = imported(client, make_case, ("wrong", "bare")), []
+    [source] = database.q_raw("""select o.source_id,o.batch_id from import_source_operations o join import_sources i using(case_id,source_id)
+        where o.case_id=? and i.filename='wrong.csv'""", [case])
+    operation = "00000000-0000-4000-8000-000000000001"
+
+    def told(real, inside):
+        def step(*args, **kw):
+            assert bool(getattr(database._transaction_state, "depth", 0)) is inside
+            seen.append(imports.withdrawal_status(operation, case, source["batch_id"], source["source_id"]))
+            return real(*args, **kw)
+        return step
+    monkeypatch.setattr(imports, "_parse_committed", told(imports._parse_committed, False))
+    monkeypatch.setattr(imports, "_run", told(imports._run, True))
+    done = client.delete(f"/api/v1/cases/{case}/sources/{source['source_id']}/operation",
+                         params={"expected_batch_id": str(source["batch_id"])}, headers={"X-FundsTrace-Withdrawal": operation})
+    assert done.status_code == 200, done.text
+    assert seen == [{"state": "unknown", "message": message} for message in ("正在重新读取“bare.csv”（1/1）", "正在重新核对“bare.csv”（1/1）")]
+    status = imports.withdrawal_status(operation, case, source["batch_id"], source["source_id"])
+    assert status["state"] == "withdrawn" and "message" not in status
+
+
+def test_a_file_imported_while_the_originals_are_read_counts_too(client, database, make_case, monkeypatch):
+    case, read, added = imported(client, make_case, ("wrong", "bare")), imports._parse_committed, []
+
+    def meanwhile(session, request):
+        if imports.JUDGED_AGAIN_KEY in request and not added:
+            added.append(1)
+            register(client, case, ("corrected.csv", FILES["corrected"]))
+        return read(session, request)
+    monkeypatch.setattr(imports, "_parse_committed", meanwhile)
+    assert "import_again" not in withdraw(client, database, case, "wrong")
+    assert added and shown(client, database, case) == shown(client, database, imported(client, make_case, ("bare", "corrected")))
+
+
 def test_a_canvas_saved_meanwhile_waits_for_the_withdrawal(client, database, make_case, monkeypatch):
     case, seen = imported(client, make_case, ("wrong", "bare")), []
     run = imports._run

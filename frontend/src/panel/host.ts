@@ -43,6 +43,8 @@ export interface FundsCaseClientV1 {
   job(importId: string, signal?: AbortSignal): Promise<ImportJob>;
   importSourceMetadata?(sourceId: string, signal?: AbortSignal): Promise<ImportSourceMetadata>;
   withdrawImportSource?(sourceId: string, batchId: string, signal?: AbortSignal): Promise<WithdrawnImport>;
+  /** What the withdrawal of this registration is doing now, if it runs from this window. */
+  withdrawalStep?(sourceId: string, signal?: AbortSignal): Promise<string | undefined>;
   imports(signal?: AbortSignal, importId?: string): Promise<ImportSessionList>;
   importRecords?(sourceId: string, page?: number, signal?: AbortSignal, memberPath?: string, sourceRow?: number, pdfPage?: number): Promise<ImportRecordPage>;
   importReview?(sourceId: string, memberPath: string, query: {view: ImportReviewPage['view']; page: number; issueIndex?: number}, signal?: AbortSignal): Promise<ImportReviewPage>;

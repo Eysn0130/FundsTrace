@@ -113,6 +113,7 @@ export function ImportFileMenu({ id, anchor, node, original, physicalFile, item,
   const [metadataProblem, setMetadataProblem] = useState('');
   const [failure, setFailure] = useState('');
   const [deleting, setDeleting] = useState(false);
+  const [step, setStep] = useState('');
   const result = item.phase === 'done' ? item.job?.result : undefined, sourceId = result?.source_id;
   const isOriginal = node.id === original.id;
   const isArchive = item.directory || original.kind === 'archive';
@@ -145,6 +146,15 @@ export function ImportFileMenu({ id, anchor, node, original, physicalFile, item,
     }
     return () => { scopeSignal.removeEventListener('abort', abort); controller.abort(); };
   }, [client, scopeSignal, sourceId, watchMenu]);
+
+  // Files judged beside it are read again, which can take as long as their import.
+  useEffect(() => {
+    if (!deleting || !sourceId || !client.withdrawalStep) return;
+    const controller = new AbortController();
+    const timer = setInterval(() => void client.withdrawalStep!(sourceId, controller.signal)
+      .then(value => { if (value && !controller.signal.aborted) setStep(value); }).catch(() => undefined), 2000);
+    return () => { clearInterval(timer); controller.abort(); setStep(''); };
+  }, [client, deleting, sourceId]);
 
   const copy = (value: string, label: string) => {
     void (async () => {
@@ -259,6 +269,7 @@ export function ImportFileMenu({ id, anchor, node, original, physicalFile, item,
       <p id={impactId} className="ft-withdraw-impact">
         {!isOriginal && isArchive && '包含全部成员。'}原件、历史回执和有其他来源支持的流水会保留。
       </p>
+      {step && <p className="ft-withdraw-impact" role="status">{step}</p>}
       {failure && <p role="alert">{failure}</p>}
       <div className="ft-withdraw-actions">
         <button type="button" onClick={() => onClose()} disabled={deleting}>取消</button>
