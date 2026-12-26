@@ -4,10 +4,11 @@ before proves nothing of 出 with a minus, which counts as paid and is asked abo
 
 import pytest
 
-from app import source_ledger
+from app import source_ledger, table_amount_sign
 from test_amount_direction_rules import A, B, C, _csv, _import, _money_flows, _question, _records
 from test_review_direction_fixes import _raw_flows, _strict_carriers
 from test_table_cancellations import transaction
+from test_table_restorations import _facts
 
 HEADERS = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "余额", "交易币种", "交易流水号", "摘要"]
 
@@ -31,8 +32,9 @@ def _ways(rows):
     return [read[n][1] for n in range(1, len(rows) + 1)]
 
 
-SPENT = [_row(day, C, f"{day}.00", "出", text="消费") for day in (1, 2, 3)]
-REPAID = [_row(day, "", f"-{day}.00", "进", text="还款") for day in (4, 8, 12)]
+SPENT = [_row(day, C, amount, "出", text="消费") for day, amount in ((1, "101.37"), (2, "233.58"), (3, "412.91"))]
+# Each repays payments that stand one after the other: the first two, the last two, all three.
+REPAID = [_row(day, "", f"-{amount}", "进", text="还款") for day, amount in ((4, "334.95"), (8, "646.49"), (12, "747.86"))]
 
 
 def test_a_card_that_prints_its_repayments_with_a_minus_was_repaid():
@@ -48,8 +50,22 @@ def test_a_repayment_printed_both_ways_when_the_notation_turns_counts_once():
     assert [read[n][1] for n in (7, 8)] == ["in", None] and "amount_sign_question" in read[8][2]
 
 
+def _repaid(*amounts):
+    return [_row(4 + day, "", f"-{amount}", "进", text="还款") for day, amount in enumerate(amounts)]
+
+
+# Many small round payments: a sum of them meets any whole amount.
+ROUND = [_row(f"2030-05-{1 + n // 20:02d} {n % 20:02d}:00:00", C, f"{1 + n % 3}.00", "出", text="消费") for n in range(60)]
+
+
 @pytest.mark.parametrize("why,rows", [
     ("two rows show no notation", [*SPENT, *REPAID[:2]]),
+    ("nothing shows what they paid for", [*SPENT, *_repaid("50.00", "60.00", "70.00")]),
+    ("only two repay what was spent", [*SPENT, *REPAID[:2], *_repaid("50.00", "60.00", "70.00")]),
+    ("one amount three times is one", [*SPENT, *_repaid("334.95", "334.95", "334.95", "646.49")]),
+    ("each is one earlier payment, which it may take back", [*SPENT, *_repaid("101.37", "233.58", "412.91")]),
+    ("they stand before what they would repay", [_row(20 + n, C, row[3], "出") for n, row in enumerate(SPENT)] + REPAID),
+    ("sums of round payments meet any amount", [*ROUND, *_repaid("20.00", "35.00", "51.00")]),
     ("money came in without one before", [_row(1, "", "50.00", "进"), *SPENT, *REPAID]),
     ("出 bears a minus too", [*SPENT, _row(3, C, "-7.00", "出"), *REPAID]),
     ("nothing was paid out", REPAID),
@@ -60,6 +76,45 @@ def test_a_minus_beside_money_in_waits_where_it_is_no_notation(why, rows):
     minus = [n for n, row in enumerate(rows, 1) if row[4] == "进" and row[3].startswith("-")]
     assert [read[n][1] for n in minus] == [None] * len(minus), why
     assert all("amount_sign_question" in read[n][2] for n in minus), why
+
+
+@pytest.mark.parametrize("order", [lambda rows: rows, lambda rows: rows[::-1], lambda rows: rows[1::2] + rows[::2]])
+def test_a_repayment_names_the_payments_it_repays_however_the_table_is_printed(order):
+    # Two payments of one moment: which of them stands first is nowhere written.
+    spent = [*SPENT, _row(3, C, "55.12", "出", text="消费")]
+    rows = order([*spent, *_repaid("334.95", "701.61", "802.98"), _row(20, "", "20.00", "进")])
+    place = {row[3]: n for n, row in enumerate(rows, 2)}
+    read = _read(rows)
+    a, b, c, d = (place[row[3]] for row in spent)
+    covered = {"-334.95": {a, b}, "-701.61": {b, c, d}, "-802.98": {a, b, c, d}}
+    for amount, payments in covered.items():
+        _, way, details = read[place[amount] - 1]
+        note = details.get("sign_convention", "")
+        assert way == "in" and note.startswith(table_amount_sign.REPAID_CONVENTION)
+        own = f"第 {place[amount]} 行等于第 {'、'.join(map(str, sorted(payments)))} 行付款的合计"
+        assert note.split("：", 1)[1].split("；")[0] == own and note.count("行等于第") == 3
+
+
+def test_a_row_read_as_a_repayment_moves_otherwise_where_the_user_says_so():
+    rows = [*SPENT, *REPAID]
+    details = _read(rows)[4][2]
+    assert table_amount_sign.choice("imported", details, "in") == {"direction": "in", "answered": False}
+    assert table_amount_sign.choice("imported", _read(rows)[1][2], "out") is None
+    facts = _facts(rows)
+    for way in ("in", "out"):
+        read = table_amount_sign.decide(facts, set(), answers={("table.csv", 5): way, ("table.csv", 2): "in"})["direction"]
+        assert read["table.csv", 5][:3] == ("direction", way, table_amount_sign.ANSWER_BASIS)
+        assert read["table.csv", 6][1] == "in" and ("table.csv", 2) not in read
+
+
+def test_a_second_print_is_not_the_row_before_a_minus():
+    """20.00 came back twice in one moment, and the table prints every row twice. From the 120.00 of a second print down
+    to 100.00 the first would have been paid."""
+    back = [_row("2030-06-04 09:00:00", B, "-20.00", "出", balance, number) for balance, number in (("100.00", "SYN-1"), ("120.00", "SYN-2"))]
+    rows = [_row(1, B, "20.00", "出", "100.00"), _row(2, B, "20.00", "出", "80.00"), *back, _row(5, C, "3.00", "出", "117.00"),
+            _row(6, C, "4.00", "进", "121.00"), _row(7, C, "5.00", "出", "116.00"), _row(8, C, "6.00", "出", "110.00")]
+    ways = _ways([row for row in rows for _ in range(2)])
+    assert ways == [way for way in ("out", "out", "in", "in", "out", "in", "out", "out") for _ in range(2)]
 
 
 PAID = [_row(1, B, "20.00", "出"), _row(2, C, "7.00", "出")]

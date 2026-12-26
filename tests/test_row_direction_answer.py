@@ -118,6 +118,29 @@ def test_a_row_its_original_settles_takes_no_answer(client, database, opened):
     assert state(client, database, case) == before
 
 
+def test_a_minus_read_as_a_repayment_moves_as_the_user_says_and_back(client, database, opened):
+    """The payments prove the spelling, so nothing is asked: the row names them, and the user may still say otherwise."""
+    spent = [(1, "101.37"), (2, "233.58"), (3, "412.91")]
+    repaid = [(4, "334.95"), (5, "646.49"), (6, "747.86")]
+    case = opened("\n".join((HEAD, *(line(day, "出", amount) for day, amount in spent),
+                             *(line(day, "进", f"-{amount}") for day, amount in repaid), "")).encode())
+    ruled = sorted([*((True, amount) for _, amount in spent), *((False, amount) for _, amount in repaid)])
+    assert state(client, database, case) == (ruled, 0)
+
+    def shown():
+        page = client.get(f"/api/v1/cases/{case}/imports/{source(database, case)}/review",
+                          params={"member_path": "table.csv", "view": "all"}).json()
+        return {item["source_row"]: (item.get("row_direction"), item["details"].get("sign_convention")) for item in page["items"]}
+    way, note = shown()[5]
+    assert way == {"direction": "in", "answered": False} and "第 5 行等于第 2、3 行付款的合计" in note
+    assert shown()[2][0] is None and ask(client, database, case, "in", row=2).status_code == 409
+    settle(client, database, case, "out", row=5)
+    assert state(client, database, case) == (sorted([(True, "334.95") if row == (False, "334.95") else row for row in ruled]), 0)
+    assert shown()[5][0] == {"direction": "out", "answered": True} and shown()[6][0] == {"direction": "in", "answered": False}
+    settle(client, database, case, None, row=5)
+    assert state(client, database, case) == (ruled, 0) and shown()[5] == (way, note)
+
+
 def test_one_answer_leaves_the_other_rows_open(client, database, opened):
     case = opened(table(line(2, "", "50.00"), line(3, "", "70.00")))
     assert state(client, database, case) == (BASE, 2)

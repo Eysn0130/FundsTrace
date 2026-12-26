@@ -10986,7 +10986,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         if held and held not in issues:
             issues.insert(min(sign_position, len(issues)), held)
     elif sign is not None and sign["status"] == table_amount_sign.DECIDED and not coded_native:
-        notes["sign_convention"] = {
+        notes["sign_convention"] = sign.get("told") or {
             table_amount_sign.SIGN_BASIS: table_amount_sign.SIGN_CONVENTION,
             table_amount_sign.RUNNING_BASIS: table_amount_sign.RUNNING_CONVENTION,
             table_amount_sign.CARD_BASIS: table_amount_sign.CARD_CONVENTION,
