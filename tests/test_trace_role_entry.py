@@ -166,6 +166,34 @@ def test_a_role_answer_handed_in_after_the_role_read_failed_is_unfinished_not_se
     assert not tracing.route_receipt(cid, 0, anchor) and graph(client, cid)["tracked_ids"] == [int(anchor)]
 
 
+@pytest.mark.parametrize("cut", [True, False])
+def test_a_role_answer_handed_in_after_its_reasoning_was_cut_off_is_not_adopted(client, make_case, local, monkeypatch, cut):
+    # The hand-in comes on a turn that still offers tools. Its reasoning used the whole allowance: the model server
+    # cut it there, so the answer rests on half a thought and is not taken, whatever it says.
+    from app.services.decisions import investigate, review
+
+    monkeypatch.setattr(review, "TOOL_TURN_REASONING", 128)
+    cid, anchor, _ = _book(client, make_case)
+    runtime = _reviewer(local)
+    # The stand-in model server counts half a token a character.
+    short, long = (gate._stream(gate._chunk({"reasoning_content": "合" * size})) for size in (40, 400))
+    read, handed = _role_replies()
+
+    def review_step(prompt, *a, **kwargs):
+        if "tools" not in kwargs:
+            return {"choice": "DEFER"}
+        return agent_review(runtime, [short + read, (long if cut else short) + handed], prompt, *a, **kwargs)
+
+    runtime.review_counterparty = review_step
+    assert not trace(client, cid, anchor, x=1)["picked_ids"]
+    record, counts = _attempt(client, cid, anchor)
+    assert record["outcome"] == "undecided" and not record["gate_passed"]
+    assert record["reason"] == (investigate.REASONING_SPENT if cut else "review_vote_unmeasured")
+    assert counts["review_reasoning_turns"] == 2 and counts["review_reasoning_spent"] == int(cut)
+    assert counts["review_terminal_matched"] == 1 and counts["review_tools_executed"] == 1
+    assert not tracing.route_receipt(cid, 0, anchor) and graph(client, cid)["tracked_ids"] == [int(anchor)]
+
+
 def _reviewer(local):
     runtime = local()
     runtime.host = runtime

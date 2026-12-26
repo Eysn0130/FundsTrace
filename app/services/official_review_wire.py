@@ -42,6 +42,9 @@ REPEATS = 2
 # The most reasoning one turn may be granted. The review's text and answer keep the window they have
 # without reasoning; the reasoning comes on top, inside the 32768 the review server is started with.
 REASONING_LIMIT = 16384
+# Reasoning that came this close to its allowance counts as cut off: the model server ends the reasoning at the
+# allowance and the count of its text can fall a few tokens short of it (the marks that open and close it).
+REASONING_MARGIN = 16
 DIRECTION_REPEAT_PENALTY = 1.015
 CHAT = "openai-completions"
 RESPONSES = "openai-responses"
@@ -631,9 +634,12 @@ def without_reasoning(raw):
 
 
 def split_reasoning(raw):
-    """The stream without its private deltas (`without_reasoning`), and how many deltas carried reasoning.
-    The count is all that is kept of them: the model server streams about one token a delta."""
-    frames, private = [], 0
+    """The stream without its private deltas (`without_reasoning`), how many deltas carried reasoning, and
+    their text. The count is all the receipt keeps of them. The text never reaches the host, a later turn or
+    the receipt: the gate has the model server count its tokens, to see whether the reasoning used its whole
+    allowance (a delta may hold more than one token), and hands it to a tester's trace where one is on
+    (`decisions.review_trace`)."""
+    frames, private, text = [], 0, []
     for line in raw.splitlines():
         # llama-server sends an empty SSE comment while a long turn runs.
         # It carries no response, tool argument, model identity or completion.
@@ -649,9 +655,10 @@ def split_reasoning(raw):
                 if reasoning is not None and type(reasoning) is not str:
                     raise ValueError("Invalid reasoning delta")
                 private += bool(reasoning)
+                text.append(reasoning or "")
             data = _json(frame).encode()
         frames.append(b"data: " + data + b"\n\n")
-    return b"".join(frames), private
+    return b"".join(frames), private, "".join(text)
 
 
 def _chat_terminal(raw):

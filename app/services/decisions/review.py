@@ -11,22 +11,44 @@ machine nothing is asked, and the item's binding says so (`binding`), so that
 the same question is asked again once it is.
 """
 from dataclasses import replace
+import os
+import sys
 from time import monotonic
 
 from .. import case_database_review
 from ..desktop_model_trial import ProviderError, _first_packet, first_review
 from ..model_runtime import Unavailable
-from ..official_review_wire import ANSWER_LIMIT, CONTEXT, Reasoning
+from ..official_review_wire import ANSWER_LIMIT, CONTEXT, REASONING_LIMIT, Reasoning
 from . import gates
+
+
+# For a development run that measures an allowance before it is shipped: three numbers, "blind,tool,final".
+# Read once, when the program starts, so that the reviewer's name below and every binding made from it carry the
+# allowances the answers were reasoned with: an answer made under it can never pass for the shipped reviewer's.
+# Never in a distributed build (the desktop passes no `FUNDS_TRACE_*` setting on, and a frozen program ignores it).
+DEVELOPMENT_REASONING = "FUNDS_TRACE_REVIEW_REASONING"
+
+
+def _allowances(shipped, environ=None, frozen=None):
+    value = (os.environ if environ is None else environ).get(DEVELOPMENT_REASONING)
+    if not value or (getattr(sys, "frozen", False) if frozen is None else frozen):
+        return shipped
+    parts = value.split(",")
+    if len(parts) != 3 or not all(part.isascii() and part.isdigit() and len(part) <= 5 for part in parts):
+        raise ValueError(f"{DEVELOPMENT_REASONING} takes three numbers of tokens: blind,tool,final")
+    found = tuple(map(int, parts))
+    if any(tokens > REASONING_LIMIT for tokens in found):
+        raise ValueError(f"{DEVELOPMENT_REASONING}: at most {REASONING_LIMIT} tokens a turn")
+    return found
 
 
 # Reasoning tokens the review model is given, by turn: for its blind answer; for a turn of an
 # investigation that may still call a tool; for the turn of an investigation that can only answer.
 # 0 is no reasoning. A value changes only on measured evidence (the tier is chosen on the development
 # questions and confirmed on unseen ones before anything is calibrated with it), one value at a time.
-BLIND_REASONING = 0
-TOOL_TURN_REASONING = 0
-FINAL_REASONING = 0
+# A turn whose reasoning uses its whole allowance is marked by the gate, and an answer given on such a turn is
+# not adopted (`investigate.REASONING_SPENT`): reasoning is never cut off unnoticed.
+BLIND_REASONING, TOOL_TURN_REASONING, FINAL_REASONING = _allowances((0, 0, 0))
 # A different reviewer must get a fresh attempt, even when the host
 # reports no weight metadata. Earlier decisions keep the recorded model.
 # The three allowances, the window with its answer limit and the lent case tools are part of the name: an answer
@@ -140,7 +162,20 @@ def choice(provider, text, question, options, *, active=None):
     except (ProviderError, TimeoutError, InterruptedError) as error:
         raise _Unserved(failure_reason(provider, error)) from None
     value = answer["choice"] if type(answer) is dict and set(answer) == {"choice"} else None
+    if reasoning_cut(getattr(provider, "official_review_receipt", None)):
+        # Answered on reasoning the model server cut at its allowance: it names no option.
+        return None
     return value if value in codes else None
+
+
+def reasoning_cut(receipt):
+    """Whether the turn that gave a review's answer reasoned up to its allowance (the gate marks such a turn):
+    the model server ended the reasoning there and the answer rests on what was thought so far. That turn is the
+    last one the model itself answered: the turn of an accepted hand-in, which offers tools, or the tool-free
+    last turn; the gate's own closing turn after a hand-in is not one."""
+    turns = receipt.get("native_turns", ()) if isinstance(receipt, dict) else ()
+    turns = [turn for turn in turns if isinstance(turn, dict) and not turn.get("synthetic")]
+    return bool(turns) and turns[-1].get("reasoning_spent") is True
 
 
 def with_review(provider, decision, asked_text, question, options, *, threshold, abstain, measured=False,
