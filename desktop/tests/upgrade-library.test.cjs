@@ -401,7 +401,7 @@ test('public source readback follows the new IDs but requires each original reco
     const rows = amounts.map((amount, i) => {
       const from = 'ABC'[i % 3], to = 'BCA'[i % 3];
       return { id:String(7+i), case_id:caseId, batch_id:batchId,
-        trade_no:isolated ? 'SYN-UP-OTHER' : 'SYN-UP-' + (i+1), trade_time:`2026-01-01 10:0${i}:00`,
+        trade_no:isolated ? 'SYN-UP-OTHER1' : 'SYN-UP-' + (i+1), trade_time:`2026-01-01 10:0${i}:00`,
         payer_name:'合成兼容' + '甲乙丙'[i % 3], payer_account:'SYN-UP-' + from,
         payee_name:'合成兼容' + '乙丙甲'[i % 3], payee_account:'SYN-UP-' + to,
         summary:isolated ? 'SYN isolated only' : 'SYN prior compatibility leg ' + (i+1),
@@ -447,7 +447,7 @@ test('public source readback follows the new IDs but requires each original reco
     };
     assert.deepEqual(await run(), { caseId, sourceId, batchId, sha256 });
     for (const [key, changes] of [
-      ['source_field_evidence', [{raw:isolated ? 'SYN-UP-1' : 'SYN-UP-OTHER'}, {field:'summary'}, {role:'summary'},
+      ['source_field_evidence', [{raw:isolated ? 'SYN-UP-1' : 'SYN-UP-OTHER1'}, {field:'summary'}, {role:'summary'},
         {column_index:2}, {column:'交易时间'}]],
       ['source_time_evidence', [{raw:'2026-01-01 09:00:00'}, {wall_clock:'2026-01-01 09:00:00'},
         {column_index:1}, {role:'posting'}, {column:'交易流水号'}]],

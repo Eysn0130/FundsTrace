@@ -1842,6 +1842,8 @@ def _numbers_apart(case_id):
 
     def meet(one, other):
         """Whether the two may be asked, as far as number and balance tell."""
+        if not (one["number"] or other["number"] or one["balance"] or other["balance"]):
+            return True
         if None not in (one["balance"], other["balance"]):
             return one["balance"] == other["balance"] != 0
         # The import read the zeros of a table that knows no balance as another balance.
@@ -1908,6 +1910,10 @@ def _numbers_apart(case_id):
             # Two holders and no whole account number of both: nothing proves one posting, and nothing is silent.
             if told - {None}:
                 partial.add(pair)
+            continue
+        if told and told <= {"blank", "text"}:
+            # Nothing tells them apart any more: the file that did, by a counterparty say, is withdrawn.
+            partial.add(pair)
             continue
         if "posting" in told:
             full.add(pair)
