@@ -1852,7 +1852,7 @@ def con():
                     -- An end its prints disagree on stays open, whichever record states the leg.
                     select k.* replace(case when op.side is null then coalesce(lf.payer,k.payer_account) else k.payer_account end as payer_account,
                       case when oq.side is null then coalesce(lf.payee,k.payee_account) else k.payee_account end as payee_account),
-                      lf.payer is not null restated_,
+                      lf.payer is not null restated_,op.side is not null or oq.side is not null open_,
                       k.payer_account is not distinct from k.self_account payer_is_self_,
                       k.payee_account is not distinct from k.self_account payee_is_self_
                     from keyed k left join standing_ledger_leg_folds lf on lf.case_id=k.case_id and lf.flow_id=k.id
@@ -1870,11 +1870,11 @@ def con():
                     left join standing_ledger_identities lp on lp.case_id=k.case_id and lp.member=k.payer_account
                     left join standing_ledger_identities lq on lq.case_id=k.case_id and lq.member=k.payee_account
                     left join standing_ledger_identities ls on ls.case_id=k.case_id and ls.member=k.self_account)
-                    select j.* exclude(ledger_payer_,ledger_payee_,ledger_self_,one_ledger_,payer_is_self_,payee_is_self_,restated_) replace(
+                    select j.* exclude(ledger_payer_,ledger_payee_,ledger_self_,one_ledger_,payer_is_self_,payee_is_self_,restated_,open_) replace(
                       ledger_payer_ as payer_account,ledger_payee_ as payee_account,ledger_self_ as self_account,
                       -- A leg whose other print names another party is no move inside the account (own_transfers).
-                      case when one_ledger_ is not true then case when restated_ and coalesce(ledger_payer_,'')<>''
-                          and coalesce(ledger_payee_,'')<>'' and ledger_payer_<>ledger_payee_ then null else _moved end
+                      case when one_ledger_ is not true then case when restated_ and (open_ or coalesce(ledger_payer_,'')<>''
+                          and coalesce(ledger_payee_,'')<>'' and ledger_payer_<>ledger_payee_) then null else _moved end
                         when payer_is_self_ and not payee_is_self_ then 'out'
                         when payee_is_self_ and not payer_is_self_ then 'in' else 'unknown' end as _moved,
                       _own or one_ledger_ as _own)

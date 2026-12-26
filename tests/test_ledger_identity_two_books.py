@@ -321,14 +321,17 @@ def test_a_reprint_leaves_a_party_written_by_its_card_the_same_party(client, mak
     assert db.q("select member,ledger from standing_ledger_identities where case_id=?", [case]) == links
 
 
+@pytest.mark.parametrize("own", [False, True], ids=["a blank", "the own number"])
 @pytest.mark.parametrize("blank_first", [True, False], ids=["the first names nobody", "the second names nobody"])
 @pytest.mark.parametrize("before", [False, True], ids=["the reprint last", "the reprint first"])
-def test_a_party_the_prints_disagree_on_stays_open_on_the_record_counted_for_both(client, make_case, blank_first, before):
+def test_a_party_the_prints_disagree_on_stays_open_on_the_record_counted_for_both(client, make_case, blank_first, before, own):
     """One book in two files under two numbers: one names nobody for a row, the other SYN-P, and a reprint SYN-P2. The payment counts
-    once and names neither, though the row it is counted with was booked with one; it names SYN-P without the reprint."""
+    once and names neither, though the row it is counted with was booked with one; it names SYN-P without the reprint.
+    ``own``: where the one writes its own number instead of nobody, the payment is still no move inside the account."""
     from test_cross_source_support import withdraw
     case, sources = make_case(), {}
-    named, blank = _write(_book(), {10}, "SYN-P", "合成P"), _blank(_book(), {10})
+    named = _write(_book(), {10}, "SYN-P", "合成P")
+    blank = _write(_book(), {10}, (ACCOUNT if blank_first else THIRD) if own else "", "")
     at, _, side, amount, *_ = named[10]
     one, two = (blank, named) if blank_first else (named, blank)
     files = {"one": _file("one", (ACCOUNT, H, one)), "two": _file("two", (THIRD, H, two)),
@@ -340,6 +343,8 @@ def test_a_party_the_prints_disagree_on_stays_open_on_the_record_counted_for_bot
         found = [{row["party"] or "" for row in db.q(f"select {end} party from {rows} where case_id=? and trade_time=? and amount=?",
                                                      [case, at, amount])} for rows in ("effective_flows", db.case_flows(case))]
         assert found[0] == found[1]
+        kept = ",".join(str(number) for number in _standing(case))
+        assert db.q(f"select own_transfer from effective_flows where id in ({kept}) and trade_time=? and amount=?", [at, amount]) == [{"own_transfer": None}]
         return found[0]
     for name in ("reprint", "one", "two") if before else ("one", "two", "reprint"):
         sources[name] = register(client, case, files[name])
