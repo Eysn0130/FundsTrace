@@ -5344,8 +5344,8 @@ def _withdraw(operation_id, case_id, batch_id, source_id, chosen):
     # Committed: the case's running background decision is cut and asked again.
     from .decisions import queue as decision_queue
     decision_queue.source_changed(cid)
-    if tracing.needs_refresh(cid):
-        tracing.refresh_later(cid)
+    # It looks in the background whether steps wait: read here, the answer would wait behind a page that is open.
+    tracing.refresh_later(cid)
     return cid, batch, steps, names
 
 
