@@ -142,27 +142,25 @@ def _between_readers():
 def _lock_between_readers():
     """The writers' lock and no private reader open: gives the connection, for settings of the shared instance.
 
-    A read may last minutes. It is waited for without the writers' lock, so that whoever changes no such setting reads
-    and writes meanwhile; a caller that holds the lock already waits with it."""
-    waiting = not _lock._is_owned()
-    held = ExitStack()
-    while waiting:
-        with ExitStack() as first:
-            first.enter_context(_lock)
-            con()  # Opened before the admission, which its own rebuilds take.
-            if _read_admission.acquire(blocking=False):
-                first.callback(_read_admission.release)
-                held = first.pop_all()
-                break
-        with _read_admission:
-            # The reader has ended. The lock comes before the admission: here it is only tried, never waited for.
-            if _lock._take(False, -1):
-                held.callback(_lock.release)
-                held.enter_context(_read_admission)
-                break
-    with held:
-        if not waiting:
-            con()
+    A read may last minutes. The one open now is waited for without the writers' lock, so that whoever changes no such
+    setting reads and writes meanwhile. Only once: if another writer has the lock then, this one waits for its turn and
+    for the readers with the lock in hand, or a steady run of pages and writes would keep it away. A caller that holds
+    the lock already waits with it."""
+    waits = not _lock._is_owned()
+    with ExitStack() as held:
+        held.enter_context(_lock)
+        con()  # Opened before the admission, which its own rebuilds take.
+        if waits and _read_admission.acquire(blocking=False):
+            held.callback(_read_admission.release)
+        elif waits:
+            held.pop_all().close()
+            with _read_admission:
+                # The lock comes before the admission: here it is only tried, never waited for.
+                if _lock._take(False, -1):
+                    held.callback(_lock.release)
+                    held.enter_context(_read_admission)
+            if not _lock._is_owned():
+                held.enter_context(_lock)
         with _between_readers():
             yield con()
 
@@ -570,30 +568,31 @@ def import_transaction(*, single_thread=False):
         with transaction() as c:
             yield c
         return
-    workers = 1 if single_thread else 4
-    if _active_headroom is not None and _headroom_thread == threading.get_ident() and workers > 1:
-        workers = min(workers, _active_headroom[1])
-        if workers > 1:
-            workers = min(workers, write_resources.idle_cpus())
     with ExitStack() as held:
         # Both settings are global to the instance. Mutate them only between
         # complete private-reader lifetimes, not during optimization.
         with _lock_between_readers() as c:
             held.enter_context(_lock)
+            workers = 1 if single_thread else 4
+            if _active_headroom is not None and _headroom_thread == threading.get_ident() and workers > 1:
+                workers = min(workers, _active_headroom[1])
+                if workers > 1:
+                    workers = min(workers, write_resources.idle_cpus())
             previous, threads = c.execute(
                 "select current_setting('disabled_optimizers'),current_setting('threads')").fetchone()
-            c.execute("set disabled_optimizers=?", [duckdb_engine.policy(previous, "join_order", "build_side_probe_side")])
-        try:
-            if threads > workers:
+
+            def restore():
                 with _between_readers():
-                    c.execute("set threads=?", [workers])
-            with transaction() as c:
-                yield c
-        finally:
-            with _between_readers():
-                c.execute("set disabled_optimizers=?", [previous])
-                if threads > workers:
-                    c.execute("set threads=?", [threads])
+                    c.execute("set disabled_optimizers=?", [previous])
+                    if threads > workers:
+                        c.execute("set threads=?", [threads])
+
+            held.callback(restore)
+            c.execute("set disabled_optimizers=?", [duckdb_engine.policy(previous, "join_order", "build_side_probe_side")])
+            if threads > workers:
+                c.execute("set threads=?", [workers])
+        with transaction() as c:
+            yield c
 
 
 def case_transaction(case_id):

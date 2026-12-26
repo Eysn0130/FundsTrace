@@ -5,6 +5,7 @@ a reset the engine refuses is tried again by the next loan, which raises nothing
 engine still refuses. Locks are taken in one order: loans, writers, read admission.
 """
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -188,3 +189,63 @@ def test_a_writer_that_waits_for_a_page_keeps_no_other_waiting(machine, name):
             assert not entered.is_set()
         waiting.result(10)
     assert entered.is_set() and not db._lock._is_owned() and db._lock.owner is None
+
+
+def test_a_writer_that_lost_its_turn_once_waits_with_the_lock(machine, monkeypatch):
+    """Page after page and write after write must not keep a writer away that needs a moment between the pages."""
+    first, second, writes = (threading.Event() for _ in range(3))
+    opened, writing = [threading.Event(), threading.Event()], threading.Event()
+
+    def page(number, ends):
+        with db.read_snapshot():
+            opened[number].set()
+            assert ends.wait(20)
+
+    def write():
+        with db._lock:
+            writing.set()
+            assert writes.wait(20)
+
+    lets_go, admission, patient = threading.Event(), db._read_admission, []
+
+    class Admission:
+        def __enter__(self):
+            if threading.get_ident() in patient:
+                lets_go.set()
+            return admission.__enter__()
+
+        def __exit__(self, *ended):
+            return admission.__exit__(*ended)
+
+        def __getattr__(self, name):
+            return getattr(admission, name)
+
+    monkeypatch.setattr(db, "_read_admission", Admission())
+
+    def settings():
+        patient.append(threading.get_ident())
+        with db.import_transaction():
+            return True
+
+    with ThreadPoolExecutor(4) as pool:
+        try:
+            pool.submit(page, 0, first)
+            assert opened[0].wait(5)
+            waiting = pool.submit(settings)
+            assert lets_go.wait(5) and db._lock.owner is None
+            pool.submit(write)
+            assert writing.wait(5)
+            until = time.monotonic() + 10
+            first.set()  # The writer has the lock as the page ends: the one that waits is second.
+            pool.submit(page, 1, second)
+            assert opened[1].wait(5)
+            writer = db._lock.owner
+            writes.set()
+            while db._lock.owner in (writer, None) and time.monotonic() < until:
+                time.sleep(.01)
+            assert db._lock.owner not in (writer, None) and not waiting.done()  # In line, whatever comes after.
+            second.set()
+            assert waiting.result(10)
+        finally:
+            for event in (first, second, writes):
+                event.set()
