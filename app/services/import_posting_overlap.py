@@ -2607,10 +2607,11 @@ def _or_unwritten(row, other):
 
 
 def balanced_otherwise(case, plan, rows, excluded=(), held=()):
-    """The rows another import, or another table of this one, prints as well, with the same balance after them, and
-    counts the other way, where either of the two goes by its balances and not by its flag: a shorter export of the same
-    ledger may not bear that out. Counted as well, the one payment would be money in and out. Of two tables of one
-    import the row that goes by its balances counts. ``held``: rows that wait already, and count nothing."""
+    """{row: reason} of the rows another import, or another table of this one, prints as well, with the same balance after
+    them, and counts the other way, where either of the two goes by its balances and not by its flag: a shorter export of
+    the same ledger may not bear that out. Counted as well, the one payment would be money in and out. Of two tables of
+    one import the row that goes by its balances counts, or by the user's answer that it does. ``held``: rows that wait
+    already, and count nothing."""
     from app import table_amount_sign as sign
     rows = [row for row in rows if row["_source_row"] not in held]
     counted, found = _by_posting(rows), set()
@@ -2625,19 +2626,37 @@ def balanced_otherwise(case, plan, rows, excluded=(), held=()):
                 if (among is None or row["_source_row"] in among) and _opposed(
                         row, _beside(plan, row, counted), others, False, printed=_same_print):
                     found.add(row["_source_row"])
+    if found:
+        # A table that prints the row's own payment too, besides the one that goes the other way, says nothing against it.
+        doubted = [row for row in rows if row["_source_row"] in found]
+        alike = _by_posting(_booked(case, excluded, beside=doubted))
+        for row in doubted:
+            def prints(others):
+                return Counter((other.get("source_id"), other["member_path"]) for other in others if _same_print(row, other))
+            same, against = (prints(alike.get(key, ())) for key in (_posting(row, _way(row)), _opposite(row)))
+            own = sum(_same_print(row, other) for other in counted[_posting(row, _way(row))]
+                      if _place(plan, other)[0] == _place(plan, row)[0])
+            if against and all(same[table] >= own for table in against):
+                found.discard(row["_source_row"])
     if found & mine:
         plan[BALANCED_HERE] = True
-    for row in turned:
-        if row["_source_row"] in found:
-            continue
-        for other in counted.get(_opposite(row), ()):
-            number, member = other["_source_row"], _place(plan, row)[0]
-            if (_place(plan, other)[0] != member and number not in found and (number not in mine or number > row["_source_row"])
-                    and _opposed(other, _beside(plan, other, counted), [
-                        {**one, "member_path": member} for one in counted[_posting(row, _way(row))]
-                        if _place(plan, one)[0] == member and one["_source_row"] in mine and one["_source_row"] not in found],
-                        False, printed=_same_print)):
-                found.add(number)
+    found = dict.fromkeys(found, BALANCED_REASON)
+    answered = {row["_source_row"] for row, told in _of_plan(plan, rows, sign.ANSWER) if sign.answered(told)}
+    said = {row["_source_row"] for row, told in _of_plan(plan, rows, "sign_convention") if told == sign.TURNED_ANSWER_CONVENTION}
+    for leads, reason in ((said, ANSWERED_REASON), (mine, BALANCED_REASON)):
+        for row in rows if leads else ():
+            if row["_source_row"] not in leads or row["_source_row"] in found or not _way(row):
+                continue
+            member = _place(plan, row)[0]
+            for other in counted.get(_opposite(row), ()):
+                number = other["_source_row"]
+                if (_place(plan, other)[0] != member and number not in found and number not in answered
+                        and (number not in leads or number > row["_source_row"])
+                        and _opposed(other, _beside(plan, other, counted), [
+                            {**one, "member_path": member} for one in counted[_posting(row, _way(row))]
+                            if _place(plan, one)[0] == member and one["_source_row"] in leads and one["_source_row"] not in found],
+                            False, printed=_same_print)):
+                    found[number] = reason
     return found
 
 
@@ -2669,8 +2688,9 @@ def counted_otherwise(case, plan, rows, excluded=(), given=()):
         asked += [row for row in followed if _place(plan, row)[0] in tables and row["_source_row"] not in there]
     for row in asked:
         member = _place(plan, row)[0]
-        if _opposed(row, _beside(plan, row, counted), [{**other, "member_path": path} for other in counted.get(_opposite(row), ())
-                                                       if (path := _place(plan, other)[0]) != member], True):
+        beside, others = _beside(plan, row, counted), [{**other, "member_path": path} for other in counted.get(_opposite(row), ())
+                                                       if (path := _place(plan, other)[0]) != member]
+        if _opposed(row, beside, others, True) or _opposed(row, beside, others, False, printed=_or_unwritten):
             return "row_direction_opposed", None
     waited = {(row["member_path"], int(row["source_row"])) for row in db.q_raw(
         "select member_path,source_row from import_records where case_id=? and reason_code=? and list_contains(?::varchar[],source_id)",

@@ -141,6 +141,7 @@ ANSWER_BASIS = "user_row_direction"
 FOLLOWED_BASIS = "user_table_direction"    # a row an answer about another one of its table speaks for (``unreached``)
 FOLLOWED_CONVENTION = "余额核对不到本行，收付方向随用户对同表另一行的指定"
 ANSWER_CONVENTION = "原件不能认定本行收付方向，由用户指定"
+TURNED_ANSWER_CONVENTION = "余额变动与原表写明的收付相反，由用户按余额指定"
 QUESTION_POLICY = "amount-sign-question-v1"
 BREAKPOINT = "balance_chain_breakpoint"
 CONFLICT_REASON = "金额符号与收付标志矛盾"
@@ -4456,7 +4457,8 @@ def decide(facts, unlocated, failed=(), answers=None):
         for outcomes in (final, fallback):
             if (outcome := outcomes.get(key, ("",)))[0] == "question" or outcome[5:] or (
                     outcome[0] == "direction" and {key, (key[0], folded.get(key, key[1]))} & marked):
-                outcomes[key] = "direction", way, ANSWER_BASIS
+                against = by_key[key]["flag"] in ("in", "out") and way != by_key[key]["flag"]
+                outcomes[key] = "direction", way, ANSWER_BASIS, *((False, None, TURNED_ANSWER_CONVENTION) if against else ())
     # 出 beside a minus, alike in every cell of the original, moves one way: that of the one its balances show, else of
     # the first, and one turned so asks. Where the balances show both ways, a payment stands beside its return: each
     # keeps its own, as does a row paired with its reversal and one that waits.

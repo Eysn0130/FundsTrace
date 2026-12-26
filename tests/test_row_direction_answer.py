@@ -945,6 +945,54 @@ def test_two_tables_of_one_archive_never_count_a_return_both_ways(client, databa
 
 
 @pytest.mark.parametrize("numbers", [True, False])
+@pytest.mark.parametrize("sheets", [True, False])
+def test_an_answer_in_one_of_two_tables_never_counts_the_payment_both_ways(client, database, make_case, monkeypatch, sheets, numbers):
+    whole = _likely_ledger() if numbers else _numberless(_likely_ledger())
+    case, file = int(make_case("SYN 两张表")), io.BytesIO()
+    if sheets:
+        book = openpyxl.Workbook()
+        for sheet, data in ((book.active, whole), (book.create_sheet("末几行"), _last_rows(whole))):
+            for line in data.decode().split("\n"):
+                sheet.append(line.split(","))
+        book.save(file)
+    else:
+        with zipfile.ZipFile(file, "w") as pack:
+            pack.writestr("a.csv", whole)
+            pack.writestr("b.csv", _last_rows(whole))
+    view = preview(client, case, file.getvalue(), "a.xlsx" if sheets else "a.zip")
+    assert complete(client, case, view, ready=True)["stage"] == "done"
+    [(member, _, row, reason)] = _waiting(database, case)
+    assert (row, reason) == (4, "direction_balanced_elsewhere") and _ways(database, case, "09:01:14") == ["in"]
+    [(place, asked)] = [(item["member_path"], item["source_row"]) for item in database.q_raw(
+        "select member_path,source_row from import_records where case_id=? and disposition='imported' and contains(details_json,'像是退回')", [case])]
+    for said, waits in (("in", "direction_answered_elsewhere"), (None, "direction_balanced_elsewhere")):
+        settle(client, database, case, said, row=asked, member=place)
+        assert _ways(database, case, "09:01:14") == ["in"]
+        assert [(line, why) for _, _, line, why in _waiting(database, case)] == [(4, waits)]
+    settle(client, database, case, "out", row=asked, member=place)
+    assert set(_ways(database, case, "09:01:14")) == {"out"} and not _waiting(database, case)
+    for said in (None, "in"):
+        settle(client, database, case, said, row=asked, member=place)
+    monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", upgrade_reread.REREAD_GENERATION + 1)
+    upgrade_reread.reread_case(case)
+    assert _ways(database, case, "09:01:14") == ["in"]
+
+
+def test_a_payment_the_other_table_prints_as_well_does_not_wait(client, database, make_case):
+    """One day without a clock: 20 paid, 20 paid, 20 received. The payments alone, in another file, are the same two."""
+    head = "交易日期,本方账号,对方账号,金额,余额"
+    rows = [f"2026-01-0{n},SYN-OWN,SYN-P{n},{5 + n}.00,{total}.00" for n, total in ((1, 6), (2, 13), (3, 21), (4, 30), (5, 40), (6, 51), (7, 63), (8, 76), (9, 90))]
+    rows += ["2026-01-10,SYN-OWN,SYN-Q,10.00,100.00", "2026-01-11,SYN-OWN,SYN-B,20.00,80.00", "2026-01-11,SYN-OWN,SYN-B,20.00,60.00",
+             "2026-01-11,SYN-OWN,SYN-B,20.00,80.00"]
+    flagged = "\n".join(["交易日期,本方账号,对方账号,收付标志,金额,余额", "2026-01-11,SYN-OWN,SYN-B,付,20.00,80.00",
+                         "2026-01-11,SYN-OWN,SYN-B,付,20.00,60.00", ""])
+    case = int(make_case("SYN 一天三笔"))
+    register(client, case, ("a.csv", "\n".join([head, *rows, ""]).encode()))
+    register(client, case, ("b.csv", flagged.encode()))
+    assert not [row for row in _waiting(database, case) if row[1] == "b.csv"]
+
+
+@pytest.mark.parametrize("numbers", [True, False])
 def test_a_second_file_of_rows_with_a_date_alone_waits_for_the_answer(client, database, opened, numbers):
     import test_table_restorations as ledger
     rows = [*ledger._long(100), ledger._row("2030-06-01", ledger.B, "20.00", "出", "80.00", f"{ledger.LONG}81"),
