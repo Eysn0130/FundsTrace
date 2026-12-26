@@ -444,30 +444,31 @@ def _unknown(case_id, links, classes, settled, asked, groups):
 
 def _one_number(case_id, links, classes, settled, apart, withheld):
     """([(payment, receipt)] proved one transfer, [(payment, receipt)] that wait) of one bank number, written time and
-    amount in two books, where nothing else in the case bears that number and one row at least names as its other end a
+    amount in two books, where nothing else in the case has all three and one row at least names as its other end a
     number that is no book here: a card or account registered to somebody without one, or to several, a number cut or with
     something behind it. Two books hardly write that by chance, so nobody counts both unasked. It is proved where each end
     is the other's book, or a card that book alone prints on its own rows (_printed), and the number may prove a transfer
     (mirror_same_number). A row that names a third book is that book's."""
     from . import event_resolution, mirror_same_number
     copies = sorted(flow_id for flow_id, kept in classes.kept.items() if flow_id != kept)
-    # Of every record its number's hash and nothing longer: a large case numbers a million.
+    # Of every record a hash and nothing longer: a large case numbers a million. A fee may bear its payment's number.
     met = [pair for row in db.q_raw("""with numbered as (
-                select id,hash(trim(trade_no)) number,self_account=payer_account paying,self_account own,amount,currency,
-                    epoch_us(coalesce(trade_time_utc,trade_time)) clock
+                select id,hash(trim(trade_no),amount,epoch_us(coalesce(trade_time_utc,trade_time))) met,
+                    self_account=payer_account paying,self_account own,amount,epoch_us(coalesce(trade_time_utc,trade_time)) clock
                 from ledger_key_flows where case_id=? and coalesce(trim(trade_no),'')<>'' and id not in (select unnest(?::bigint[])))
-            select min(id) filter (where paying) payer,min(id) filter (where not paying) payee from numbered group by number
+            select min(id) filter (where paying) payer,min(id) filter (where not paying) payee from numbered group by met
             having count(*)=2 and count(*) filter (where paying)=1 and count(*) filter (where not paying)=1 and count(clock)=2
                 and min(clock)=max(clock) and min(amount)=max(amount) and min(amount)>0 and min(own)<>max(own)""", [case_id, copies])
            for pair in [(row["payer"], row["payee"])] if settled.isdisjoint(pair) and frozenset(pair) not in apart]
     if not met:
         return [], []
     ids = sorted({flow_id for pair in met for flow_id in pair})
-    own = {row["flow_id"] for row in db.q_raw("""select flow_id from own_transfers where case_id=? and (own or direction='unknown')
-        and flow_id in (select unnest(?::bigint[]))""", [case_id, ids])}
+    # A payment within its own account names nobody else: it may ask, and proves nothing.
+    own = {row["flow_id"]: row["direction"] for row in db.q_raw("""select flow_id,direction from own_transfers where case_id=?
+        and (own or direction='unknown') and flow_id in (select unnest(?::bigint[]))""", [case_id, ids])}
     reversals, paired = classes.reversals
     rows = {row["id"]: row for row in _read_open(case_id, {flow_id: (None, None, False) for flow_id in ids})
-            if row["id"] not in own and row["id"] not in paired and row["event"] != "confirmed"}
+            if own.get(row["id"]) != "unknown" and row["id"] not in paired and row["event"] != "confirmed"}
     dated = _dated(case_id, list(rows.values()))
     references = event_resolution.declared_references(case_id, list(rows))
     books, names, open_pairs, sure = links.own or set().union(*_books(case_id).values()), _Names(links), [], []
@@ -475,15 +476,14 @@ def _one_number(case_id, links, classes, settled, apart, withheld):
         if not (payer and payee) or not (one := mirror_same_number._number(payer, dated)) or one != mirror_same_number._number(payee, dated):
             continue
         for row in (payer, payee):
-            row["other"], row["number"] = ((row["payee_account"], row["raw_payee_account"]) if _paying(row) else
-                                           (row["payer_account"], row["raw_payer_account"]))
+            row["other"], row["number"] = ("", None) if row["id"] in own else (
+                (row["payee_account"], row["raw_payee_account"]) if _paying(row) else (row["payer_account"], row["raw_payer_account"]))
             row["card"], row["cls"] = _whole(row["number"]), row["id"]
         ends = (payer, payee), (payee, payer)
         if (all(row["other"] == other["self_account"] for row, other in ends)
                 or payer["currency"] != payee["currency"] or payer["basis"] != payee["basis"]
                 or mirror_pairs._numbers_contradict(references, payer["id"], payee["id"])
-                or any(mirror_same_number._only_time(row, dated) for row in (payer, payee))
-                or mirror_same_number.sent_back(payer, payee, classes.owed)):
+                or any(mirror_same_number._only_time(row, dated) for row in (payer, payee))):
             continue
         printed = [_printed(links, names, row, other) for row, other in ends]
         if any(row["other"] != other["self_account"] and row["other"] in books and not shown for (row, other), shown in zip(ends, printed)):
@@ -502,7 +502,7 @@ def _one_number(case_id, links, classes, settled, apart, withheld):
 
 def _printed(links, names, row, other):
     """Whether the row's other end is the other row's book: its account, or a card that this book prints on its own rows and
-    no other book does, where neither another book is registered with the card, nor the other row prints another one, nor
+    no other book prints or lists, where neither another book is registered with the card, nor the other row prints another one, nor
     a name speaks against it: the row's, or one the account table gives the card."""
     account, card = other["self_account"], row["card"]
     if names(name := row["payee_name" if _paying(row) else "payer_name"], other) or names.another(name, other):
@@ -511,7 +511,8 @@ def _printed(links, names, row, other):
         return True
     shown = {one for one in map(_whole, other["own_cards"] or ()) if one and one != _whole(other["raw_self_account"])}
     stated = links.declared.get(card, set()) - {account}
-    return (card is not None and links.printed.get(card) == {account} and not (shown and card not in shown)
+    return (card is not None and links.printed.get(card) == {account} and links.listed.get(card, set()) <= {account}
+            and not (shown and card not in shown)
             and stated.isdisjoint(links.own)
             and not any(names(holder, other) or names.another(holder, other) for one in stated for holder in links.names[one]))
 
@@ -527,8 +528,8 @@ def _relation(row):
 class _Step:
     """The open rows of one case's cards, and which payment may be which receipt."""
 
-    def __init__(self, case_id, links, classes, settled, apart, serials, withheld):
-        self.case_id, self.classes, self.apart, self.serials, self.links = case_id, classes, apart, serials, links
+    def __init__(self, case_id, links, classes, settled, apart, serials, withheld, numbered=()):
+        self.numbered, self.case_id, self.classes, self.apart, self.serials, self.links = numbered, case_id, classes, apart, serials, links
         reversals, paired = classes.reversals
         self.marked = set(reversals) | set(withheld)
         rows = _rows(case_id, self.links, settled)
@@ -732,7 +733,7 @@ class _Step:
                  and frozenset((payer["id"], payee["id"])) not in self.apart and self._stands(payer, payee)]
         found = self._less_lone(found)
         # The rows around are read with the pairs on their own relation, as those of any other pair are.
-        _write(self.case_id, self._ends(found))
+        _write(self.case_id, {**self._ends(self.numbered), **self._ends(found)})
         read = [self._read(*pair) for pair in found]
         against = mirror_doubts.doubted(self.case_id, [[pair] for pair in read], self.classes)
         broken = mirror_pairs._broken(self.case_id, read, self.dated, self.classes.unposted,
@@ -869,7 +870,7 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked
     links = _Links(case_id)
     numbered, unsure = _one_number(case_id, links, classes, settled, apart, withheld)
     settled = settled | {row["id"] for pair in numbered for row in pair}
-    step = _Step(case_id, links, classes, settled, apart, serials, withheld)
+    step = _Step(case_id, links, classes, settled, apart, serials, withheld, numbered)
     found, waiting = step.pairs() if step.rows else ([], [])
     taken = {row["id"] for pair in found for row in pair} | settled
     # With what waits here already, so that a record several may belong to is asked about with all of them.

@@ -824,23 +824,56 @@ def test_the_card_a_book_prints_settles_whose_the_number_is_beside_one_bank_numb
 
 
 @pytest.mark.parametrize("change", ["printed for two books", "registered to another book", "registered to another person",
-                                    "numbers whole batches", "a third row bears the number", "the minute alone"])
+                                    "numbers whole batches", "numbers whole batches to the account",
+                                    "listed for another book", "a third row bears the number", "the minute alone"])
 def test_a_printed_card_settles_nothing_where_something_speaks_against_it(client, make_case, change):
-    clock, more, register = "10:00:00", [], [(MAIN, CB, "合成乙"), (MAIN2, CA, "合成甲"), (B, "", "合成乙")]
+    clock, more, accounts = "10:00:00", [], [(MAIN, CB, "合成乙"), (MAIN2, CA, "合成甲"), (B, "", "合成乙")]
     batch = []
     if change == "printed for two books":
         more = [_book(D, CB)]
     elif change == "registered to another book":
-        more, register = [_book(D, "")], [(D, CB, "合成乙"), *register[1:]]
+        more, accounts = [_book(D, "")], [(D, CB, "合成乙"), *accounts[1:]]
     elif change == "registered to another person":
-        register[0] = (MAIN, CB, "合成戊己")
-    elif change == "numbers whole batches":
-        batch = [("2041-03-18 10:00:00", "出", CB, amount, {"交易流水号": "SYNBATCH1"}) for amount in ("11.00", "12.00")]
+        accounts[0] = (MAIN, CB, "合成戊己")
+    elif change.startswith("numbers whole batches"):
+        batch = [("2041-03-18 10:00:00", "出", B if "account" in change else CB, amount, {"交易流水号": "SYNBATCH1"}) for amount in ("11.00", "12.00")]
     elif change == "a third row bears the number":
         more = [_book(D, "", ("2041-03-19 10:00:00", "出", SHOP, "5.00", {"交易流水号": "SYNSAME1"}))]
     elif change == "the minute alone":
         clock = "2041-03-15 10:00"
     cid = _case(client, make_case, _numbered(A, CA, "出", CB, "", clock, "SYNSAME1", *batch), _numbered(B, CB, "进", CA, "", clock),
-                *more, _holders(*register))
+                *more, _holders(*accounts))
+    if change == "listed for another book":
+        assert _state(client, cid) == (["card"], 1, 0)
+        register(client, cid, _sheet(D, CB))
     rules, _, waiting = _state(client, cid)
     assert (rules, waiting) == ([], 1)
+
+
+@pytest.mark.parametrize("change", ["a fee bears the number", "sent back by the balances", "the receipt names its own account"])
+def test_what_keeps_one_bank_number_from_proving_keeps_no_question_away(client, make_case, change):
+    """The payment names a number nothing explains; each book's rows are counted, and somebody is asked."""
+    peer, paid, got, fee = A, "", "", ()
+    if change == "a fee bears the number":
+        fee = [("10:00:00", "出", SHOP, "0.50", {"交易流水号": "SYNSAME1"})]
+    elif change == "sent back by the balances":
+        paid, got = "700.00", "1000.00"
+    else:
+        peer = B
+    same = {"交易流水号": "SYNSAME1"}
+    cid = _case(client, make_case, _book(A, CA, ("10:00:00", "出", CB2, "300.00", {**same, "交易余额": paid}), *fee),
+                _book(B, "", ("10:00:00", "进", peer, "300.00", {**same, "交易余额": got})))
+    assert _state(client, cid) == ([], 2 + len(fee), 1)
+    _answer(client, cid, "same")
+    assert _state(client, cid) == (["decided_same"], 1 + len(fee), 0)
+
+
+def test_a_fold_by_the_printed_card_leaves_the_next_payment_to_the_card_rule(client, make_case):
+    """Two payments of one amount; the books tell the second by the card, with the first read as the transfer it is."""
+    paid = [(clock, flag, peer, amount, {"交易余额": left, "交易流水号": number}) for clock, flag, peer, amount, left, number in (
+        ("2041-03-10 09:00:00", "进", SHOP, "1.00", "1001.00", "SYNOWN1"), ("10:00:00", "出", CB, "300.00", "701.00", "SYNSAME1"),
+        ("10:05:00", "出", CB, "300.00", "401.00", "SYNOWN2"), ("2041-03-20 09:00:00", "进", SHOP, "1.00", "402.00", "SYNOWN3"))]
+    cid = _case(client, make_case, _book(A, CA, *paid),
+                _book(B, CB, ("10:00:00", "进", A, "300.00", {"交易流水号": "SYNSAME1"}), ("10:05:00", "进", A, "300.00")),
+                _holders((B, CB, "合成乙"), (MAIN, CB, "合成乙"), (A, CA, "合成甲")))
+    assert _state(client, cid) == (["card", "card"], 2, 0)

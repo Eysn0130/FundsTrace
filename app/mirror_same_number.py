@@ -148,7 +148,7 @@ def _own_counts(case_id, found, classes):
     between = defaultdict(set)
     for payer, payee in found:
         for row in (payer, payee):
-            for ends in row.get("written") or [(row["payer_account"], row["payee_account"])]:
+            for ends in [*row.get("written", ()), (row["payer_account"], row["payee_account"])]:
                 between[ends].add((payer["self_account"], payee["self_account"]))
                 between[ends[::-1]].add((payee["self_account"], payer["self_account"]))
     written, batches = defaultdict(lambda: defaultdict(set)), defaultdict(set)
