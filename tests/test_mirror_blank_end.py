@@ -2,10 +2,14 @@
 
 A pays B 43 at 10:00:00 under one number that nothing else bears; at least one of the two rows writes no other account.
 """
+from datetime import timedelta
+from decimal import Decimal
+
 import pytest
 
 from app import db, mirror_blank_end, mirror_pairs
 from test_cross_source_support import register
+from test_ledger_identity import ACCOUNT, CARD, _busy
 from test_mirror_mutual import A, B, NAMES, OTHER, _rules
 from test_mirror_pending_groups import decide
 from test_mirror_recheck_fixes import track_all
@@ -177,3 +181,39 @@ def test_a_pair_put_back_as_disputed_reads_blank_again(client, make_case):
     assert [end["number"] for end in ends] == ["SYN-N0004"]
     assert db.q_raw("""select count(*) n from effective_flows where case_id=? and trade_no in (?,'SYN-N0003')
         and (coalesce(payer_account,'')='' or coalesce(payee_account,'')='')""", [cid, NUMBER])[0]["n"] == 2
+
+
+@pytest.mark.parametrize("written", [OTHER, "6222****0002", ""])
+def test_a_number_the_import_did_not_trust_is_no_blank(client, make_case, written):
+    """A note on the other end makes the import leave out its number: the original still writes somebody there."""
+    cid = make_case("Synthetic note on the other end")
+    rows = [[*row, "对手账号待核" if written and row[0] == PAID[0] else ""] for row in (BEFORE, _blank(PAID, _3=written), AFTER)]
+    register(client, cid, book("a.csv", rows, head=[*HEAD, "端点说明"]))
+    register(client, cid, book("b.csv", [_blank(GOT), SPENT], head=HEAD))
+    assert _rules(cid) == ([] if written else ["serial"])
+    assert (_groups(cid) == [_flows(cid)]) is bool(written)
+
+
+def test_a_row_between_two_numbers_of_one_ledger_is_nobodys_other_end(client, make_case):
+    """The account's export numbers the row and leaves its other end blank; the card's export has no numbers and writes the account."""
+    cid = make_case("Synthetic joined ledger")
+    rows = _busy()
+    at, balance = rows[-1][0] + timedelta(hours=1), rows[-1][4]
+
+    def export(name, column, own, holder, moves, numbered=True):
+        head = f"交易时间,{column},本方户名,对方账号,对方户名,借贷标志,交易金额,余额" + ",交易流水号" * numbered
+        lines = [f"{when:%Y-%m-%d %H:%M:%S},{own},{holder},{peer},,{way},{amount:.2f},{left:.2f}" + f",{number}" * numbered
+                 for when, peer, way, amount, left, number in moves]
+        return name, "\n".join([head, *lines, ""]).encode()
+
+    moved = lambda peer: [*rows, (at, peer, "借", Decimal(12), balance - 12, "SYN-L-9001")]
+    far, peer = "6230000000000317", "6217000000000082"
+    register(client, cid, export("account.csv", "本方账号", ACCOUNT, "合成李四", moved("")))
+    register(client, cid, export("card.csv", "本方卡号", CARD, "合成李四", moved(ACCOUNT), numbered=False))
+    register(client, cid, export("far.csv", "本方账号", far, "合成王五", [
+        (at - timedelta(days=5), peer, "贷", Decimal(100), Decimal(100), "SYN-B-0001"),
+        (at, "", "贷", Decimal(12), Decimal(112), "SYN-L-9001"),
+        (at + timedelta(days=5), peer, "借", Decimal(3), Decimal(109), "SYN-B-0002")]))
+    assert "serial" not in _rules(cid)
+    # The receipt still counts by itself.
+    assert len(db.q_raw("select id from effective_flows where case_id=? and self_account=? and amount=12", [cid, far])) == 1

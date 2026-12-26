@@ -4,8 +4,8 @@
 number, the amount and the second then tell: a payment and a receipt of two books, of one amount and currency, written
 at one instant to the second, under a serial that nothing else in the case bears. What a row does write of the other
 end must be the other book's: its account in full, or the name of its known holder, and no other bank's name. A name
-beside a holder the case does not know, a masked or unknown number, a row that names its own account, a book that
-numbers batches, and anything the balances or another row say against the pair leave it waiting. Where neither row writes anything of the other end, two transfers
+beside a holder the case does not know, a masked or unknown number, one the import did not trust and left out, a row that
+writes its own number there, a book that numbers batches, and anything the balances or another row say against the pair leave it waiting. Where neither row writes anything of the other end, two transfers
 with outsiders under one number, amount and second look the same; nothing in the records tells them apart.
 Measured on real books of 2026-12-26: 601 such pairs name each other, and none of the two that name a third book folds.
 
@@ -20,6 +20,9 @@ from collections import defaultdict
 from . import account_identity, account_keys, counterparty, db, mirror_cards, mirror_doubts, mirror_pairs, mirror_relations, mirror_same_number
 
 RULE = "serial"
+# The import's own words (table_import) for a row whose table gives no account of the other end. Any other reason it
+# records for the blank left out something the original writes there.
+_NOT_GIVEN = "来源未提供对手账号；保留为空，不以姓名代造账号"
 # Shorter ones are codes and row counts that repeat.
 SHORTEST = 6
 
@@ -104,8 +107,14 @@ def _rows(case_id, classes):
         if row["cls"] not in chosen or rank < chosen[row["cls"]][0]:
             chosen[row["cls"]] = rank, row
     closed = {row["cls"] for row in rows if row["event"]}
-    # A row that names its own account is a move inside it (own_transfers) and the other end of nothing, though it bears the number.
+    # A row that writes its own account's number as the other end may be a move inside it (own_transfers): it is nobody's
+    # other end here, though it bears the number.
     closed |= {classes.rep(row["flow_id"]) for row in db.q_raw("select flow_id from own_transfers where case_id=?", [case_id])}
+    # A blank the import made is none: the original writes a number there that the import did not trust, or its own account.
+    closed |= {classes.rep(row["flow_id"]) for row in db.q_raw("""select s.flow_id from flow_sources s
+        join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
+        where s.case_id=? and s.flow_id in (select unnest(?::bigint[])) and contains(r.details_json,'"counterparty_basis"')
+          and coalesce(json_extract_string(r.details_json,'$.counterparty_basis'),?)<>?""", [case_id, ids, _NOT_GIVEN, _NOT_GIVEN])}
     reused = classes.reused_numbers
     return [row for _, row in chosen.values() if row["cls"] not in closed and row["id"] not in reused]
 
