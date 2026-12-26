@@ -136,11 +136,19 @@ def _bears(number, amount="3.00", other=C, **changed):
     ("a short serial in the middle", _bears("12345678", "20.00", 交易时间="2026-01-09 10:00:00"), "20300601123456780001999"),
     ("its last digits in another account", _bears(CITED[-12:], "20.00", 本方账号=NEW, 交易时间="2026-01-09 10:00:00"), CITED),
     ("masked in another account", _bears("203006****5555", "20.00", 本方账号=NEW, 交易时间="2026-01-09 10:00:00"), CITED),
+    ("seven days before, in another account", _bears("12345678", "20.00", 本方账号=NEW, 交易时间="2026-01-03 10:00:00"), "20300601123456780001999"),
+    ("an old payment of the account", _bears(CITED[-8:], "20.00", 交易时间="2025-12-01 10:00:00"), CITED),
+    ("an old payment of the account, masked", _bears("****66665555", "20.00", 本方账号="", 交易时间="2025-12-01 10:00:00"), CITED),
+    ("its last digits in a row nobody could read", _bears(CITED[-12:], 收付标志="", 余额=""), CITED),
 ], ids=lambda value: value if isinstance(value, str) and " " in value else "")
 def test_a_number_some_row_of_the_case_may_bear_speaks_against_the_payment(client, make_case, why, bearer, cited):
     """Wherever that row stands, and though nobody could read it."""
     _reads(client, make_case, {"a": [bearer], "b": [OPEN, PAID, _back(cited=cited), LATER]}, False,
-           left=int(bearer[HEAD.index("交易金额")] == "20.00"))
+           left=_counted(bearer))
+
+
+def _counted(row):
+    return int(row[HEAD.index("交易金额")] == "20.00" and bool(row[HEAD.index("本方账号")]))
 
 
 @pytest.mark.parametrize("bearer", [_bears(CITED), _bears(CITED, 交易时间=""), _bears(CITED, 交易金额="abc"), _bears(CITED, 本方账号="")],
@@ -175,6 +183,10 @@ DAY = "9001202601100000777766665555"  # a day stands inside the number the text 
     ("a short serial, after the reversal", _bears("12345678", "20.00", 本方账号=NEW, 交易时间="2026-01-12 10:00:00"), "20300601123456780001999"),
     ("its last digits, another account and amount", _bears(CITED[-12:], 本方账号=NEW), CITED),
     ("masked, another account and amount", _bears("203006****5555", 本方账号=NEW), CITED),
+    ("a day, the rest masked", _bears("20300601****", "20.00", 本方账号=NEW, 交易时间="2026-01-09 10:00:00"), CITED),
+    ("its last eight digits, another amount", _bears(CITED[-8:]), CITED),
+    ("a short serial, eight days before", _bears("12345678", "20.00", 本方账号=NEW, 交易时间="2026-01-02 10:00:00"), "20300601123456780001999"),
+    ("a short serial, a row nobody could read", _bears("12345678", 本方账号=NEW, 收付标志="", 余额=""), "20300601123456780001999"),
 ], ids=lambda value: value if isinstance(value, str) and " " in value else "")
 @pytest.mark.parametrize("files", ["one file", "two files"])
 def test_an_unrelated_file_takes_no_proven_pair_apart(client, make_case, why, row, cited, files):
@@ -185,10 +197,22 @@ def test_an_unrelated_file_takes_no_proven_pair_apart(client, make_case, why, ro
         if first:
             _load(client, cid, a=[row])
         _load(client, cid, **pair)
-        assert (_gone(client, cid)[1 if row[HEAD.index("交易金额")] == "20.00" and first else 0:], _dots(client, cid)) == ([], 0)
+        assert (len(_gone(client, cid)), _dots(client, cid)) == (_counted(row) if first else 0, 0)
         if not first:
             _load(client, cid, a=[row])
-        assert (len(_gone(client, cid)), _dots(client, cid)) == (row[HEAD.index("交易金额")] == "20.00", 0)
+        assert (len(_gone(client, cid)), _dots(client, cid)) == (_counted(row), 0)
+
+
+def test_a_repeat_of_an_unrelated_row_takes_no_proven_pair_apart(client, make_case):
+    """The second print of a row has no posting of its own: what it was is read from the posting it repeats."""
+    cid = make_case("无关的文件，重复导出")
+    listed = [_row(f"01-0{day} 10:00:00", "出", "3.00", f"{100 - 3 * day}.00", C, f"{12345678 + 7919 * day}", own=NEW) for day in range(6)][1:]
+    listed[1][HEAD.index("交易流水号")] = "12345678"
+    _load(client, cid, b=[OPEN, PAID, _back(cited="20300601123456780001999"), LATER])
+    _load(client, cid, a=listed)
+    _load(client, cid, c=[*listed, _row("01-08 10:00:00", "出", "4.00", "81.00", C, "12999999", own=NEW)])
+    assert db.q_raw("select count(*) n from import_records where case_id=? and disposition='duplicate'", [int(cid)])[0]["n"] >= 5
+    assert (_gone(client, cid), _dots(client, cid)) == ([], 0)
 
 
 def _dated(form, rows, *, two=False):
