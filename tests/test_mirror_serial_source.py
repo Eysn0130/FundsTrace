@@ -102,7 +102,7 @@ def test_coarse_clock_counterexamples_stay_independent_of_other_accounts(client,
     assert not violations and not stats["folds"]
 
 
-@pytest.mark.parametrize("number", ["", "SYN-UNIQUE-IN-RANGE"])
+@pytest.mark.parametrize("number", ["", "SYN-UNIQUE-IN-RANGE1"])
 def test_short_balance_proof_still_works_across_midnight(client, make_case, number):
     cid = make_case("SYN ten seconds across midnight")
     register(client, cid, book("SYN-a.csv", [

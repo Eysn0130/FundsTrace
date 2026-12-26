@@ -17,7 +17,7 @@ def test_context_window_members_follow_posting_order(client, make_case, permutat
                 book_row("B", "C", "B", "50.00", "100.00", 0, 2, "NEAREST"),
                 book_row("B", "D", "B", "50.00", "50.00", 0, 1, "FARTHER")]
     imported = import_books(client, cid, [rows[i] for i in permutation])
-    anchor, nearest = imported["SYN-B-ANCHOR"], imported["SYN-B-NEAREST"]
+    anchor, nearest = imported["SYN-B1-ANCHOR"], imported["SYN-B1-NEAREST"]
     client.post("/api/main-accounts", json={"case_id": cid, "account": anchor["self_account"]})
     response = client.get(f"/api/context/{anchor['id']}", params={"case_id": cid, "side": side, "x": 1})
     assert response.status_code == 200
@@ -38,7 +38,7 @@ def test_context_window_members_follow_posting_order(client, make_case, permutat
     # (F31 review, Mid 1), where 50.00 + 50.00 in posting order make the 100.00.
     assert tracked["detail"][0]["candidate_ids"] == [nearest["id"]]
     assert tracked["detail"][0]["decision"] == {"status": "proven", "rule": "exact_sum"}
-    assert {str(i) for i in tracked["tracked_ids"]} == {anchor["id"], nearest["id"], imported["SYN-B-FARTHER"]["id"]}
+    assert {str(i) for i in tracked["tracked_ids"]} == {anchor["id"], nearest["id"], imported["SYN-B1-FARTHER"]["id"]}
 
 
 @pytest.mark.parametrize("closed", [False, True])
@@ -52,7 +52,7 @@ def test_unknown_context_boundary_never_selects_an_import_id(client, make_case, 
             book_row("B", "B", "C", "50.00", one, 1, "", "ONE"),
             book_row("B", "B", "D", "50.00", two, 1, "", "TWO")]
     imported = import_books(client, cid, rows[::-1] if reverse else rows)
-    anchor, first = imported["SYN-B-ANCHOR"], imported["SYN-B-ONE"]
+    anchor, first = imported["SYN-B1-ANCHOR"], imported["SYN-B1-ONE"]
     for count, size in [(1, 2 if closed else 1), (2, 3)]:
         body = client.get(f"/api/context/{anchor['id']}", params={"case_id": cid, "x": count}).json()
         assert len(body["rows"]) == size
@@ -71,7 +71,7 @@ def test_anchor_time_peers_are_bounded_and_not_called_before_or_after(client, ma
     rows = [book_row("B", "EXT", "B", "100.00", "100.00", 0, "", "ANCHOR")]
     rows += [book_row("B", "B", f"C{i}", "10.00", "", 0, "", f"OUT{i}") for i in range(3)]
     imported = import_books(client, cid, rows)
-    anchor = imported["SYN-B-ANCHOR"]
+    anchor = imported["SYN-B1-ANCHOR"]
     small = client.get(f"/api/context/{anchor['id']}", params={"case_id": cid, "x": 1}).json()
     assert [str(r["id"]) for r in small["rows"]] == [anchor["id"]]
     assert "anchor_tie_window_limit" in small["ordering"]["reasons"]
@@ -89,12 +89,12 @@ def test_context_opposite_anchor_and_currency_do_not_borrow_posting_order(client
             book_row("B", "B", "C", "50.00", "50.00", 0, 2, "OUT"),
             {**book_row("B", "B", "D", "50.00", "0.00", 0, 3, "USD"), "交易币种": "USD"}]
     imported = import_books(client, cid, rows[::-1])
-    anchor = imported["SYN-A-IN"]
+    anchor = imported["SYN-A1-IN"]
     body = client.get(f"/api/context/{anchor['id']}", params={"case_id": cid, "x": 1}).json()
     relations = {r["trade_no"]: r["context_relation"] for r in body["rows"]}
-    assert relations == {"SYN-A-IN": "anchor", "SYN-B-IN": "same_transaction", "SYN-B-OUT": "after", "SYN-B-USD": "same_time"}
-    assert {str(t["id"]) for t in body["principal"]["targets"]} == {imported["SYN-B-OUT"]["id"]}
-    assert {str(i) for t in body["suggestions"]["targets"] for i in t["ids"]} == {imported["SYN-B-OUT"]["id"]}
+    assert relations == {"SYN-A1-IN": "anchor", "SYN-B1-IN": "same_transaction", "SYN-B1-OUT": "after", "SYN-B1-USD": "same_time"}
+    assert {str(t["id"]) for t in body["principal"]["targets"]} == {imported["SYN-B1-OUT"]["id"]}
+    assert {str(i) for t in body["suggestions"]["targets"] for i in t["ids"]} == {imported["SYN-B1-OUT"]["id"]}
 
 
 def test_grouped_amount_clue_does_not_claim_a_posting_prefix(client, make_case):
@@ -104,7 +104,7 @@ def test_grouped_amount_clue_does_not_claim_a_posting_prefix(client, make_case):
         book_row("B", "EXT", "B", "100.00", "150.00", 0, 2, "ANCHOR"),
         book_row("B", "B", "C", "50.00", "100.00", 0, 3, "NEAREST"),
         book_row("B", "B", "D", "100.00", "0.00", 0, 4, "LATER")])
-    anchor = imported["SYN-B-ANCHOR"]
+    anchor = imported["SYN-B1-ANCHOR"]
     body = client.get(f"/api/context/{anchor['id']}", params={"case_id": cid, "x": 5}).json()
     tags = [tag for item in body["suggestions"]["targets"] for tag in item["tags"]]
     assert any("金额组合线索" in tag for tag in tags)

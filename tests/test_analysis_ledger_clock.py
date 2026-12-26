@@ -107,7 +107,7 @@ def day_ledger(credit_time, debit_time="2026-01-02 00:05:00", orders=None, split
     def row(payer, payee, balance, stamp, ref, order):
         value = transaction("SYN-B", **{
             "付款账号": payer, "收款账号": payee, "交易金额": "100.00", "本笔交易后账面余额": balance,
-            "交易时间": stamp, "交易流水号": f"SYN-B-{ref}", "跨账簿事件参考号": event_number(ref), "记账顺序号": order})
+            "交易时间": stamp, "交易流水号": f"SYN-B1-{ref}", "跨账簿事件参考号": event_number(ref), "记账顺序号": order})
         if order is None:
             del value["记账顺序号"]
         return value
@@ -158,7 +158,7 @@ def test_report_lists_every_outgoing_leg_of_a_split(client, make_case):
     def row(payer, payee, amount, balance, minute, order):
         return transaction("SYN-B", **{
             "付款账号": payer, "收款账号": payee, "交易金额": amount, "本笔交易后账面余额": balance,
-            "交易时间": f"2026-01-01 10:{minute:02d}:00", "交易流水号": f"SYN-B-{order}",
+            "交易时间": f"2026-01-01 10:{minute:02d}:00", "交易流水号": f"SYN-B1-{order}",
             "记账顺序号": str(order), "跨账簿事件参考号": f"SYN-S{order}"})
     rows = [row("SYN-X", "SYN-B", "60.00", "60.00", 0, 1)]
     rows += [row("SYN-B", f"SYN-T{index}", "10.00", f"{60 - 10 * index}.00", index, index + 1) for index in range(1, 7)]
