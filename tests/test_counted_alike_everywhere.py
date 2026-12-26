@@ -75,3 +75,25 @@ def test_a_table_beside_an_evidence_table_counts_once(client, make_case, evidenc
         _import(client, case, name, blob)
     found = everywhere(client, case, "SYN-A")
     assert found == {place: (None if place == "account" else 1, "100.00") for place in found} and asked(client, case) == 0
+
+
+def _second_of(rows):
+    """A book of ``(time, side, amount, balance)`` without numbers."""
+    return ["2026-01-05 " + when + f",9990001000200030004,9990002000300040005,合成乙,{side},{amount},{balance},CNY" for when, side, amount, balance in rows]
+
+
+@pytest.mark.parametrize("rows,payments,asks", [
+    # Printed 90 twice: from 90 no debit of 10 leads to 90, so the balances refute the second and it is asked about.
+    ([("09:00:01", "贷", 1, 100), ("10:00:07", "借", 10, 90), ("10:00:07", "借", 10, 90), ("10:00:07", "贷", 3, 93), ("11:00:01", "借", 5, 78)], 5, True),
+    # There and back and there again: each row leads to the next.
+    ([("09:00:01", "贷", 1, 100), ("10:00:07", "借", 10, 90), ("10:00:07", "贷", 10, 100), ("10:00:07", "借", 10, 90), ("11:00:01", "借", 5, 85)], 5, False),
+    # Every row of the second states the balance after all of them.
+    ([("09:00:01", "贷", 1, 100), ("10:00:07", "借", 10, 83), ("10:00:07", "借", 10, 83), ("10:00:07", "贷", 3, 83), ("11:00:01", "借", 5, 78)], 5, False),
+], ids=["refuted", "back and forth", "closing balance"])
+@pytest.mark.parametrize("turned", [False, True], ids=["as written", "newest first"])
+def test_balances_silence_the_question_only_where_the_printed_ones_fit(client, make_case, rows, payments, asks, turned):
+    case = make_case("SYN second")
+    text = "\n".join(["交易时间,本方账号,对方账号,对方户名,借贷标志,交易金额,余额,币种", *(_second_of(rows)[::-1] if turned else _second_of(rows)), ""])
+    _complete(client, case, preview(client, case, text.encode()))
+    assert counted(client, case)[0] == payments
+    assert bool(asked(client, case)) == asks

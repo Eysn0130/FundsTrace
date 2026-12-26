@@ -93,19 +93,28 @@ def asked(client, case):
     [{"交易卡号": CARD}, {"交易卡号": SECOND}], [{"户名": "合成甲"}, {"户名": "合成丙"}, {"户名": "合成丁"}],
     [{"交易卡号": CARD}, {"交易卡号": SECOND, "户名": "合成丙"}, {"交易卡号": THIRD}]], ids=["cards", "holders", "both"])
 @pytest.mark.parametrize("turned", [False, True], ids=["one after the other", "row by row"])
-def test_one_account_listed_for_every_card_and_holder_counts_once(client, make_case, carrier, missing, cells, turned):
+def test_one_account_listed_for_every_card_and_holder_counts_once_where_proved(client, make_case, carrier, missing, cells, turned):
     case = make_case()
     blank = dict.fromkeys(missing, "")
     listings = [ledger(**{**blank, **change}) for change in cells]
     rows = [row for turn in zip(*listings) for row in turn] if turned else [row for listing in listings for row in listing]
     [upload] = carried(carrier, [(HEAD, rows)])
     result = load(client, case, upload)
-    assert (result["ok"], result["rows_dup"], result["table_summary"]["unresolved"]) == (6, 6 * (len(cells) - 1), 0)
-    assert counted(client, case) == (6, [("CNY", money(6))])
-    assert sum("同表第" in reason for reason in reasons(case)) == 6 * (len(cells) - 1)
-    assert sum("户名不一致" in reason for reason in reasons(case)) == 6 * sum("户名" in change for change in cells[1:])
+    # Rows of two cards need a balance to be one payment, and of two holders a number as well: short of that each counts
+    # and its second is asked about (ruling of 2026-12-26). The balance before the first
+    # row of a file is not written, so its number is needed too.
+    cards, holders = sum("交易卡号" in change for change in cells) - 1, sum("户名" in change for change in cells[1:])
+    again = [0] * 6
+    if missing and cards > 0:
+        again = [cards] * 6 if "交易后余额" in missing else [cards, *[holders] * 5]
+    kept, paid = 6 + sum(again), sum((10 + number) * (1 + more) for number, more in enumerate(again))
+    assert (result["ok"], result["rows_dup"], result["table_summary"]["unresolved"]) == (kept, len(rows) - kept, 0)
+    assert counted(client, case) == (kept, [("CNY", f"{paid}.00")]) and asked(client, case) == sum(map(bool, again))
+    assert sum("同表第" in reason for reason in reasons(case)) == len(rows) - kept
+    if not any(again):
+        assert sum("户名不一致" in reason for reason in reasons(case)) == 6 * holders
     _, restored = export_import(client, case)
-    assert counted(client, restored) == (6, [("CNY", money(6))])
+    assert counted(client, restored) == (kept, [("CNY", f"{paid}.00")]) and asked(client, restored) == sum(map(bool, again))
 
 
 def test_the_holder_the_case_names_is_the_one_kept(client, make_case):
@@ -161,11 +170,12 @@ def test_a_stretch_listed_again_counts_once(client, make_case, times, cells):
     assert counted(client, restored) == (30, [("CNY", money(30))])
 
 
-@pytest.mark.parametrize("cells,count,asks", [({}, 30, 0), ({"交易后余额": ""}, 31, 0), ({"交易后余额": "0.00"}, 31, 1)],
+@pytest.mark.parametrize("cells,count,asks", [({}, 30, 0), ({"交易后余额": ""}, 31, 1), ({"交易后余额": "0.00"}, 31, 1)],
                          ids=["balance", "no balance", "still balance"])
 def test_two_rows_alike_within_a_stretch(client, make_case, cells, count, asks):
     """Row three is written twice in every copy of the stretch, to the second and without a number. Where the
-    balance shows that it moved once it counts once; else once for each of its places in the stretch, never ten times."""
+    balance shows that it moved once it counts once; else once for each of its places in the stretch, never ten times,
+    and it is asked about (decision table, row 6)."""
     case = make_case()
     rows = ledger(30, **{**BLANK_ENDS, **cells})
     rows.insert(3, list(rows[2]))
@@ -307,15 +317,14 @@ def test_a_blank_or_another_text_is_no_second_posting(client, make_case, carrier
 
 @pytest.mark.parametrize("carrier", ["csv", "zip"])
 @pytest.mark.parametrize("texts,clock,counts,asks", [
-    ((["货款"], ["往来"]), "2025-01-03 10:02:07", 1, 0),
-    # As many as the fuller file lists.
-    ((["货款"], ["往来", "还款"]), "2025-01-03 10:02:07", 2, 0),
-    ((["往来", "还款"], ["货款", "货款", "借款"]), "2025-01-03 10:02:07", 3, 0),
-    # Written to the day, another summary may be another payment of the day: both count, and are asked.
+    ((["货款"], ["往来"]), "2025-01-03 10:02:07", 2, 1),
+    ((["货款"], ["往来", "还款"]), "2025-01-03 10:02:07", 3, 1),
+    ((["往来", "还款"], ["货款", "货款", "借款"]), "2025-01-03 10:02:07", 5, 1),
     ((["货款"], ["往来"]), "2025-01-03", 2, 1),
 ])
-def test_rows_that_only_their_summary_tells_apart_count_as_often_as_the_fuller_file_lists_them(
+def test_rows_without_number_and_balance_that_their_summary_tells_apart_count_and_are_asked(
         client, make_case, carrier, texts, clock, counts, asks):
+    """A summary proves neither one payment nor two, and nothing else is written that does (decision table, row 9)."""
     case = make_case()
     files = [(HEAD, [ledger(1, 交易时间=clock, 交易流水号="", 交易后余额="", 摘要=text)[0] for text in listed]) for listed in texts]
     for upload in carried(carrier, files):

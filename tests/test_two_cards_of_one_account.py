@@ -121,7 +121,9 @@ def test_two_holder_names_without_a_number_count_and_are_asked(client, database,
 
 
 @pytest.mark.parametrize("accounts,cards", [(("99900010****30004",) * 2, CARDS), (("9990001000200030004", "9990001000200030077"), CARDS[:1] * 2),
-                                            (("30004", "9990001000200030004"), CARDS[:1] * 2)], ids=["masked", "one card", "short"])
+                                            (("30004", "9990001000200030004"), CARDS[:1] * 2), (("30004",) * 2, CARDS),
+                                            (("600010XXXX003",) * 2, CARDS), (("60001000###003",) * 2, CARDS)],
+                         ids=["masked", "one card", "short", "short twice", "letters for digits", "signs for digits"])
 def test_books_that_share_a_card_or_a_masked_account_are_never_joined_under_two_holders(client, database, make_case, accounts, cards):
     """The other side of that rule: the two rows do not write one complete account number, and two holders. Neither a
     shared card nor a masked or short account joins them, though number and balance are one."""

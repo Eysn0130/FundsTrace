@@ -127,8 +127,9 @@ def test_a_repeated_bank_number_in_two_spellings_is_not_two_unique_debits(client
 
 @pytest.mark.parametrize("reverse", [False, True])
 def test_a_spelling_alias_must_not_fold_conflicting_holders(client, database, make_case, reverse):
-    """One whole number is one account however it is split (2026-12-03). Its two books name two holders: every row
-    counts, and the account asks about them."""
+    """One whole number is one account however it is split (2026-12-03). Its two books name two holders on five rows:
+    those count in both, and the account asks about them. The sixth names one holder, one number and one balance: it is
+    one payment (ruling of 2026-12-26), so 11 rows of 12 count."""
     cid = make_case()
     alias = "6230-0000-0000-0101"
     first = _book("a.csv", "本方账号", ACCOUNT, _busy(6), holder="合成甲")
@@ -140,7 +141,7 @@ def test_a_spelling_alias_must_not_fold_conflicting_holders(client, database, ma
         if reopen:
             cold_reopen(database)
             account_identity.ensure_all()
-        canvas = _check(client, cid, 12, 12, "854.00")
+        canvas = _check(client, cid, 11, 12, "752.00")
         assert ACCOUNT in canvas["nodes"] and alias not in canvas["nodes"]
         assert {number: mark["legs"] for number, mark in canvas["marks"].items()} == {ACCOUNT: 6}
         assert db.q_raw("select raw,account from account_spellings where case_id=?", [cid]) == [{"raw": alias, "account": ACCOUNT}]

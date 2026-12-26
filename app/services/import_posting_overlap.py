@@ -3567,7 +3567,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     def all_paid(pos):
         """Whether the balances before and after the second of a row count every row of its account that the file lists
         in it, and would not if any of those alike were listed again: then each is a payment, and nothing is asked. Both
-        neighbours in time have to state one balance, and every time between them the second."""
+        neighbours in time have to state one balance, and every time between them the second. The balances printed in that
+        second have to agree: they lead from the one through every row to the other, or each row states the last one."""
         row = by_position[pos]
         if not row.get("self_account") or not row.get("trade_time") or _own_side(row) is None:
             return False
@@ -3586,7 +3587,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         exit_balances = {same_ledger_repeat.decimal(entry["balance"]) - moves(entry) for entry in later}
         if len(entry_balances) != 1 or len(exit_balances) != 1:
             return False
-        change = exit_balances.pop() - entry_balances.pop()
+        entry_balance = entry_balances.pop()
+        change = exit_balances.pop() - entry_balance
         # What the second may have moved: each kind of row once, or as often again as it is listed.
         kinds = Counter((moves(entry), same_ledger_repeat.decimal(entry["balance"])) for entry in here)
         sums = Counter({Decimal(0): 1})
@@ -3595,7 +3597,20 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             for total, ways in former.items():
                 for times_paid in range(1, often + 1):
                     sums[total + moved * times_paid] += ways
-        return sums[change] == 1 and change == sum(map(moves, here))
+        if sums[change] != 1 or change != sum(map(moves, here)):
+            return False
+        # Each row leads from the balance before it to the one it states: a walk over all of them needs one start, one
+        # end and no part of its own. Rows that move back and forth alone (100, -10, +10) belong to it by a balance.
+        steps = [(same_ledger_repeat.decimal(entry["balance"]) - moves(entry), same_ledger_repeat.decimal(entry["balance"])) for entry in here]
+        if {after for _, after in steps} == {entry_balance + change}:
+            return True
+        surplus = Counter([entry_balance + change, *(before for before, _ in steps)])
+        surplus.subtract([entry_balance, *(after for _, after in steps)])
+        reached, met = {entry_balance}, set()
+        while met != reached:
+            met = set(reached)
+            reached |= {after for before, after in steps if before in met}
+        return not any(surplus.values()) and all(before in reached for before, _ in steps)
 
     def balances_around(pos):
         """``read_balances`` of a row, once for all that write its second, amount, side and balance."""
@@ -3745,7 +3760,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         if None not in (row.get("balance"), peer.get("balance")) and own_books(pos, peer_pos, (cards[0][0], cards[1][0])):
             return "books"
         if row.get("self_name") and peer.get("self_name") and row["self_name"] != peer["self_name"]:
-            return None if ("*" not in (row.get("self_account") or "*") and stated_trade_no(row) == stated_trade_no(peer)
+            return None if (evidence_resolution._whole_number(row.get("self_account")) and row["self_account"] == peer.get("self_account")
+                            and stated_trade_no(row) == stated_trade_no(peer)
                             and slot_of(row) == slot_of(peer) and one_number(pos, peer_pos)) else "holder"
         return None if one_number(pos, peer_pos) or by_balance(pos, peer_pos) else "partial"
 
