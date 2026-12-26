@@ -614,8 +614,9 @@ def test_a_record_answers_for_no_movement_the_other_way_or_of_another_holder(led
 @pytest.mark.parametrize("cell,named,printed,facts", [
     # The payee's name cell filled with "-": the ledger's holder 甲 is not 戊, whom B paid.
     ("-", "戊", "", (8, "7610.00")),
-    # B names nobody: only A's own row, printing the card, says the card is A's here.
-    (None, "", "", (8, "7610.00")), (None, "", CARD, (7, "7110.00"))])
+    # B names nobody, but A's receipt names B's account, and no other book of the card has it: one transfer (money
+    # contract, v50), whether or not A's row prints the card.
+    (None, "", "", (7, "7310.00")), (None, "", CARD, (6, "6810.00"))])
 def test_a_card_of_two_accounts_stands_for_one_only_where_the_records_say_so(client, database, make_case, cell, named, printed, facts):
     """B pays 500 to A and 300 to a card registered to A and to another account; A's ledger receives both sums."""
     cid = make_case(f"SYN card of two accounts {cell} {named} {printed}")

@@ -51,14 +51,15 @@ def _metadata(case_id, ids):
 
 
 def source_currency_gaps(case_id, account, ids=(), *, start=None, end=None):
-    """Read currency gaps from active source links, including historical tables."""
-    from .table_import import BLANK_CURRENCY_CNY_BASIS, DEFAULT_CNY_BASIS, UNBOUND_CURRENCY_BASIS
+    """Records whose original writes a currency nobody could read, from active source links.
+
+    A table without a currency column and a blank currency cell say CNY (the maintainer's rule): no gap. A version that
+    recorded no readings gave the default without looking for a column that names another currency: not known yet."""
+    from .table_import import DEFAULT_CNY_BASIS, UNBOUND_CURRENCY_BASIS
     has_window = start is not None
     zoned = has_window and start.tzinfo is not None
     if zoned:
         start, end = (transaction_time.utc_bound(value) for value in (start, end))
-    # Historical ordinary tables may retain a CNY default without registering
-    # identity evidence. The operation and journal determine live support.
     # An unqualified midnight can represent a date-only posting after start.
     scan_start = start.replace(second=0, microsecond=0) if has_window else None
     # The account's records first, then their own links and journal rows: joining the case's
@@ -88,14 +89,15 @@ def source_currency_gaps(case_id, account, ids=(), *, start=None, end=None):
         join records r on r.source_id=fs.source_id and r.record_no=fs.source_row
         left join import_source_operations op on op.case_id=? and op.source_id=r.source_id
         where op.active is distinct from false and r.disposition in ('imported','duplicate')
-          and json_extract_string(r.details_json,'$.currency_basis') in (?,?,?,?)""",
+          and (json_extract_string(r.details_json,'$.currency_basis') in (?,?)
+            or json_extract_string(r.details_json,'$.currency_basis')=? and exists(select 1 from import_sources s
+              where s.case_id=? and s.source_id=r.source_id and s.readings_json is null))""",
         [case_id, account, case_id, account,
          case_id, list(ids), has_window, zoned, scan_start, end, has_window and not zoned, start, case_id, case_id, case_id,
-         "来源币种未明确，按原始记录保留", DEFAULT_CNY_BASIS, BLANK_CURRENCY_CNY_BASIS,
-         UNBOUND_CURRENCY_BASIS])
+         "来源币种未明确，按原始记录保留", UNBOUND_CURRENCY_BASIS, DEFAULT_CNY_BASIS, case_id])
     if not has_window or not gaps:
         return gaps
-    # A stored CNY fallback can also compete with a non-CNY ledger. Read
+    # Such a record can also compete with another currency's ledger. Read
     # precision from its own original, before filtering to the requested book.
     minutes = time_precision.whole_minutes(case_id, {int(g["id"]): g["stamp"] for g in gaps})
     selected = set(map(str, ids))
@@ -119,6 +121,23 @@ def unknown_currency(text):
     return (text or "").strip().upper() not in _ISO_CURRENCIES
 
 
+def _with_blanks(case_id, book):
+    """``book`` with the zero rows whose original writes no currency in CNY, as the same rows that write 人民币."""
+    from .source_ledger import BLANK_CURRENCY, unread_currency_members
+    found = db.q_raw("""with zero as materialized (
+            select f.id,fs.source_id,fs.source_row from flows f join flow_sources fs on fs.case_id=f.case_id and fs.flow_id=f.id
+            where f.case_id=? and trim(coalesce(f.currency,''))='' and f.amount=0)
+        select z.id flow_id,list(distinct struct_pack(s:=r.source_id,m:=r.member_path)) tables from zero z join source_ledger_records r
+          on r.case_id=? and r.source_id=z.source_id and r.record_no=z.source_row
+        group by z.id having bool_and(json_extract_string(r.ledger_evidence,'$.kind')='ledger'
+          and json_extract_string(r.details_json,'$.currency_basis') in (select unnest(?::varchar[])))""",
+        [case_id, case_id, list(BLANK_CURRENCY)])
+    unread = unread_currency_members(case_id, {table["s"] for row in found for table in row["tables"]})
+    blank = [row["flow_id"] for row in found if not any((table["s"], table["m"]) in unread for table in row["tables"])]
+    return (f"(select b.* replace(case when b.id in ({','.join(map(str, blank))}) then 'CNY' else b.currency end as currency)"
+            f" from {book} b)") if blank else book
+
+
 def read(case_id, account, currency, start, end):
     """Require a resolved accounting identity whenever typed evidence exists.
 
@@ -133,7 +152,7 @@ def read(case_id, account, currency, start, end):
         return {"status": "unknown", "reasons": ["currency_evidence_unknown"], "rows": []}
     # A posting two originals print is one entry, in the currency one of them names.
     from .source_ledger import settled_flows_sql
-    book = settled_flows_sql(case_id)
+    book = _with_blanks(case_id, settled_flows_sql(case_id))
     kinds = db.q_raw(f"""select bool_or(f.trade_time_utc is not null) zoned,
         bool_or(f.trade_time_utc is null and f.trade_time is not null) bare from {book} f
         left join resolved_endpoints s on s.case_id=f.case_id and s.flow_id=f.id and s.role='self'
