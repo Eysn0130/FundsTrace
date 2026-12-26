@@ -105,7 +105,8 @@ ipcRenderer.on('funds-trace:runtime-state', (_event, state) => {
   if (!state || typeof state.state !== 'string') return;
   const copy = Object.freeze({ state: state.state, done: Number(state.done) || 0, total: Number(state.total) || 0,
     ...(Number(state.checkTotal) > 0 ? { checked: Number(state.checked) || 0, checkTotal: Number(state.checkTotal) } : {}),
-    ...(typeof state.reason === 'string' ? { reason: state.reason } : {}) });
+    ...(typeof state.reason === 'string' ? { reason: state.reason } : {}),
+    ...(typeof state.advice === 'string' ? { advice: state.advice } : {}) });
   for (const callback of runtimeListeners) { try { callback(copy); } catch { /* One subscriber cannot stop the others. */ } }
 });
 // The first window's conversation tells the startup page once it is bound and its own input shows (Main keeps only

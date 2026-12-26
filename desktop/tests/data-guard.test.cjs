@@ -100,6 +100,16 @@ test('without the protection no Host starts; a later try may succeed', async () 
   await assert.rejects((await made({ groups: ['S-1-1-0'] })).guard.protect(), { code: 'data_unprotected' });
 });
 
+test('one thing in a case that cannot be protected is named, for the user and not for the log', async () => {
+  const { unprotected } = await guardModule, place = 'C:\\U\\agent-workbench\\cases-v2\\c-1\\workspace\\只读 文件夹';
+  const error = unprotected(`at\t${place}\r\nagent-guard: Opening a protected file failed (0xC0000022)`);
+  assert.equal(error.code, 'data_unprotected'); assert.match(error.advice, /只读 文件夹”不能设置访问保护，请把它移到/); assert.doesNotMatch(error.message, /只读|workspace/); assert.match(error.message, /0xC0000022/);
+  assert.match(unprotected(`at\t${place}\nagent-guard: failed (0xC0000043)`).advice, /正在被其他程序使用/);
+  // The app's own files are nothing the user should move.
+  const own = unprotected('at\tC:\\U\\Local State\nagent-guard: failed (0xC0000022)');
+  assert.equal(own.advice, undefined); assert.doesNotMatch(own.message, /Local State/);
+});
+
 test('file tools may not come back to this computer over the network', async () => {
   const { outsideObjection } = await guardModule;
   const names = new Set(['localhost', '.', 'this-pc', '192.168.1.5', 'fe80::1', 'fe80--1.ipv6-literal.net']);
