@@ -102,10 +102,12 @@ SESSION_KEY = "_amount_sign_interpretation"
 # 22: money that came back later than two minutes, or among several returns of its amount, moves as the balances of a
 # complete ledger show, and a flag they contradict without that proof is asked about (table_restorations).
 # 23: a reversal that names a number no row bears takes back the payment directly before it by the clock (_reversal_pairs).
-VERSION = 23
+# 24: nor a row without a number where the balances do not close; a payment to the party a reversal names is asked about
+# where the balances gave the reversal to one that names nobody (_named_beside).
+VERSION = 24
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
-READING = "amount-sign-reading-v23"
+READING = "amount-sign-reading-v24"
 # The name a committed source and a session's readings dictionary give it.
 RECEIPT_KEY = "amount_sign"
 # The readings that run the strict cancellation pairing on every complete
@@ -118,7 +120,7 @@ STRICT_READINGS = frozenset(("amount-sign-reading-v2", "amount-sign-reading-v3",
                              "amount-sign-reading-v16", "amount-sign-reading-v17", "amount-sign-reading-v18",
                              "amount-sign-reading-v19", "amount-sign-reading-v20",
                              "amount-sign-reading-v21", "amount-sign-reading-v22",
-                             "amount-sign-reading-v23"))
+                             "amount-sign-reading-v23", "amount-sign-reading-v24"))
 
 
 def session_read(request):
@@ -228,6 +230,7 @@ MARK_UNMOVED = "冲正标志列写明已冲正，余额也没有变动，不计�
 MARK_NOTE = "写明已冲正，冲正行未找到"
 MARK_ALONE = "冲正标志列写明已冲正，但没有找到冲正行，余额也没有显示未动账"
 OFFSET_PARTY = "写明冲账，余额退回原数或流水号相同，但两行写的对方不同"
+NAMED_BESIDE = "{}冲正写的对方与本行相同，按余额却与一笔没写对方的付款配对，被冲正的可能是本行"
 MINUS_REASON = "标志写“出”而金额带负号，没有余额可证，本账也有不带负号的付款，可能是退回的款项"
 FAILED_NOTE = "冲正行，原交易在原表中写明没有办成"
 FAILED_REASON = "原交易在原表中写明没有办成，没有动账；这条冲正保留原行，不计入统计和画布"
@@ -1421,8 +1424,10 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None):
     def another(original, back):
         """Whether the text of the reversal names the number of another row, in the table or not (2026-12-24). A number
         no row of the case can bear (``strange``, case_reversals) speaks neither way, so there the balances must prove
-        the row, and that row alone (2026-12-26)."""
-        return bool(back.get("original_number") and _another_number(back["original_number"], original["number"])
+        the row, and that row alone (2026-12-26). A row that bears no number is another one where the balances do
+        not close: the reversal's neither returns to before it nor follows from the row above (2026-12-26)."""
+        return bool(back.get("original_number") and (_another_number(back["original_number"], original["number"])
+                                                     or placeholder_number(original["number"]) and ledgers.unclosed(original, back))
                     and not (back.get("strange") and proven(original, back)))
 
     def proven(original, back):
@@ -2348,6 +2353,12 @@ class _Ledgers:
         return left is not None and (left in self.beside(original, back) if paid is None else
                                      paid - self.change(original, self.way(original)) == left)
 
+    def unclosed(self, original, back):
+        """Whether both rows write a balance and the reversal's neither returns to before the original nor moves by the
+        amount from the row above it."""
+        return (None not in (self.balance(original), self.balance(back)) and not self.returned(original, back)
+                and self.step(back) is None)
+
     def refuted(self, original, back):
         """Whether the balances say the original moved the other way, or both rows moved the money one way."""
         if original.get("sub") and back.get("sub") and original["sub"] != back["sub"]:
@@ -2471,6 +2482,28 @@ def _days(first, second):
 
 def _party(fact):
     return fact["counter"] or fact["counter_name"] or None
+
+
+def _named_beside(facts, paired, ledgers):
+    """{(path, row) of a payment that counts: the row of the reversal it may belong to}: the reversal names a party and
+    took back a payment that names none, and no number ties the two. The nearest payment to that party, of its day or
+    the day before, may be the one; the money is the same, the party is not (2026-12-26)."""
+    by_key, found = {(fact["path"], fact["row"]): fact for fact in facts}, {}
+    taken = [(by_key[key], by_key.get((key[0], partner))) for key, partner in paired.items() if key in by_key]
+    taken = [(back, original) for back, original in taken if back.get("reversal") and _party(back) and original is not None
+             and not _says(original) and not _party(original)
+             and (placeholder_number(original["number"]) or original["number"] not in (back["number"], back.get("original_number")))]
+    books, wanted = defaultdict(list), {(_book(back), back["amount"]) for back, _ in taken}
+    for fact in facts if taken else ():
+        if (_book(fact), fact["amount"]) in wanted and (fact["path"], fact["row"]) not in paired and not _says(fact) and _pairable(fact):
+            books[_book(fact), fact["amount"]].append(fact)
+    for back, original in taken:
+        near = [fact for fact in books[_book(back), back["amount"]] if ledgers.moment(fact) <= ledgers.moment(back) and _days(fact, back) <= 1
+                and _same_party(fact, back) and ledgers.way(fact) == ledgers.way(original)]
+        if near:
+            fact = max(near, key=lambda fact: (ledgers.moment(fact), ledgers.place(fact)))
+            found.setdefault((fact["path"], fact["row"]), back["row"])
+    return found
 
 
 def _roles(facts, paired, posting=None):
@@ -4599,6 +4632,8 @@ def decide(facts, unlocated, failed=(), answers=None):
             continue
         mark = (held_marks if watched_rows[key] else marks).setdefault(key, {"role": None})
         mark.setdefault("suspect", (row, TAKEN_BACK))
+    for key, row in _named_beside(facts, paired, ledgers).items() if PAIRS else ():
+        (held_marks if watched_rows[key] else marks).setdefault(key, {"why": NAMED_BESIDE.format(f"第 {row} 行")})
     rescue = {key: partner for key, partner in rescue.items() if watched_rows[key] or watched_rows[key[0], partner]}
     for key in minuses:
         if (key not in taken and outcomes.get(key, ("",))[0] == "direction"

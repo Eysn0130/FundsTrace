@@ -369,8 +369,8 @@ def test_two_payments_of_one_second_one_marked_are_read(client, make_case, backw
 def test_the_named_payment_is_not_taken_where_an_unnamed_one_may_have_come_back(client, make_case, rows):
     cid = make_case("没写对方的一笔更近")
     _load(client, cid, a=[OPEN, *rows])
-    # In the first case the balances return to before the unnamed one, which goes with the reversal.
-    assert (A, B, "20.00") in _gone(client, cid) and bool(_dots(client, cid)) == (rows[-1][5] == "出")
+    # The balances give the reversal to the unnamed one, or to none: either way the party is asked about once.
+    assert (A, B, "20.00") in _gone(client, cid) and _dots(client, cid) == 1
 
 
 @pytest.mark.parametrize("rows", [
@@ -409,3 +409,35 @@ def test_a_pair_marked_on_both_rows_is_read(client, make_case, numbered):
     # The cited number is on no row and a marked row is no reversal of its own: with numbers both count and are asked.
     left = [flow for flow in _gone(client, cid) if flow[2] == "20.00"]
     assert (len(left), bool(_dots(client, cid))) == ((2, True) if numbered else (0, False))
+
+
+NEARER = [OPEN, _paid("10:00:40", 13), _unnamed(_paid("10:00:43", 15, "65.00")), _came("10:00:45", 14, balance="85.00")]
+
+
+@pytest.mark.parametrize("numbered", [True, False], ids=["numbers", "no numbers"])
+@pytest.mark.parametrize("files", [[NEARER], [NEARER[:3], NEARER[3:]], [NEARER[:2], NEARER[2:]]], ids=["one table", "reversal apart", "named one apart"])
+def test_the_payment_to_the_named_party_is_asked_about(client, make_case, files, numbered):
+    """The balances give the reversal to the payment that names nobody: the money is right, the party may not be."""
+    for at, order in enumerate((files, files[::-1])):
+        cid = make_case(f"配走没写对方的一笔 {at}")
+        _load(client, cid, **{f"f{n}": rows if numbered else [[*row[:-1], ""] for row in rows] for n, rows in enumerate(order)})
+        # Known limit: a pair settled inside one file is not asked about beside a payment of another file.
+        settled = not numbered and files[0] == NEARER[:2]
+        assert _gone(client, cid) == [(A, B, "20.00")] and _dots(client, cid) == int(not settled)
+
+
+@pytest.mark.parametrize("proof", ["its number", "the number it names"])
+def test_a_payment_without_a_party_that_a_number_ties_to_the_reversal_asks_nothing(client, make_case, proof):
+    cid = make_case("编号证明")
+    came = _came("10:00:45", 15, balance="85.00") if proof == "its number" else _came("10:00:45", 14, balance="85.00", cited=S(15))
+    _load(client, cid, a=[*NEARER[:3], came])
+    assert _gone(client, cid) == [(A, B, "20.00")] and _dots(client, cid) == 0
+
+
+@pytest.mark.parametrize("numbered", [True, False], ids=["numbers", "no numbers"])
+@pytest.mark.parametrize("balance,left", [("99.00", 2), ("98.00", 0)], ids=["does not close", "closes"])
+def test_a_reversal_whose_balance_does_not_close_counts_with_and_without_numbers(client, make_case, balance, left, numbered):
+    cid = make_case("余额接不上")
+    rows = [OPEN, _paid("10:00:40", 13), BETWEEN, _came("10:00:46", 14, balance=balance)]
+    _load(client, cid, a=rows if numbered else [[*row[:-1], ""] for row in rows])
+    assert (len(_gone(client, cid)), _dots(client, cid)) == (left, int(bool(left)))

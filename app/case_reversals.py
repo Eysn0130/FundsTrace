@@ -554,6 +554,12 @@ def _pairs(facts):
             if not _answered(fact, other):
                 for row in fact["rows"]:
                     found[row] = (value["role"], True, *other["record"], _flows(fact) | _flows(other))
+        for mark, row in sign._named_beside(printed, paired, ledgers).items():
+            # Counted, and asked about beside a reversal that took back a payment naming nobody.
+            fact, other = printed[mark[1]], printed[row]
+            if not fact["kept"] and not (_answered(fact, other) and _answered(printed[paired["", row]], other)):
+                for record in fact["rows"]:
+                    found.setdefault(record, ("possibly_reversed", False, *other["record"], _flows(fact)))
         for mark, row in doubts.items():
             # A 冲账 that only the party speaks against counts, and is asked about with the row it may take back.
             fact, other = printed[mark[1]], printed[row]
@@ -676,7 +682,7 @@ def _name(case_id, row):
 
 def note(case_id, flow_id):
     """What the detail of a flow found here says: its own row, the row it pairs with and the file that holds it."""
-    rows = db.q_raw("""select x.paired,r.source_row,r.reason_code,r.source_id,r.member_path,p.filename,
+    rows = db.q_raw("""select x.paired,x.role,r.source_row,r.reason_code,r.source_id,r.member_path,p.filename,
             exists(select 1 from import_records o where o.case_id=x.case_id and o.source_id=x.source_id and o.record_no=x.record_no
                 and o.source_id=r.source_id and o.member_path=r.member_path) beside
         from case_reversals x join import_records r on r.case_id=x.case_id and r.source_id=x.partner_source and r.record_no=x.partner_record
@@ -695,6 +701,8 @@ def note(case_id, flow_id):
     if row["paired"]:
         return (f"本行与{file}第 {row['source_row']} 行是同一对冲正（跨文件配对），"
                 "两条都保留原行，不计入统计和画布。")
+    if row["role"] == "possibly_reversed":
+        return sign.NAMED_BESIDE.format(f"{file}第 {row['source_row']} 行") + "；本行照常计入，待判定。"
     if not row["reason_code"] or row["reason_code"] not in (sign.PAIRED, "matched_cancellation"):
         return f"本行可能冲正{file}第 {row['source_row']} 行：{sign.OFFSET_PARTY}；本行照常计入，待判定。"
     return (f"{file}第 {row['source_row']} 行与本行时间对得上、金额相同，在那份文件里已配成一对冲正；"

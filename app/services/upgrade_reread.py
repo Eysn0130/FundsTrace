@@ -310,13 +310,15 @@ from .cases import ServiceError
 #      the party can be named from any copy that stands; no direction, amount or count changes.
 #  78  amount-sign-reading-v23: a written reversal that names a number no row bears takes back the payment directly
 #      before it by the clock, of the same party and with the balance returned exactly, not the one nearest on the page.
-REREAD_GENERATION = 78
+#  79  amount-sign-reading-v24: a written reversal that names a number takes back no row without one where the balances
+#      do not close; a payment to the party it names is asked about where it took back a payment that names nobody.
+REREAD_GENERATION = 79
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {78: "0bbec2db2c6b4f024a9052f2a1258bbd"}
+READINGS_PINNED = {79: "969405f27d8a2f28389f19566de6a89c"}
 
 
 def readings_digest():
