@@ -171,6 +171,15 @@ archive-v64／v65 及其后继 archive-v67／v68 的完整原生 28 列身份证
 
 写了冲正、退款字样的正数，标志同样照读：漏了一笔就能解释它与余额的矛盾。同一账号、同一套表头下另有一张表已整本反读，而这张表自己的余额什么也证明不了时，这张表照标志计入，整本出一题。
 
+**Many rows of one flag against the balances (2026-12-26).** Some books print one kind of posting with the wrong flag throughout, for example fee refunds as 出 while the balance rises. Such rows count as the balances say, whichever row of the table above their book falls under, where all of this holds (`_Book.several` in `app/table_restorations.py`):
+
+- The step from the balance before the row to its own balance is exactly its amount the other way, and no balance beside it fits the flag. A printed zero on either side shows nothing.
+- At least 8 different amounts of the same flag do this. Equal amounts, rows printed again, written reversals and rows with a minus add nothing. Only rows that stand between rows as written, in one stretch without a gap, are counted; so a second series of balances under the same number, such as a debt, proves nothing.
+- With these rows turned, the book keeps at most one gap for every 5 of those amounts, at least two rows as written stand for each turned row, and 5 of them at least move each way.
+- Nothing printed suggests receipts that were left out and passed on in halves: an equal row of the same flag within an hour is not counted, and payments of exactly half the receipt before them may be no more than a fifth of the amounts.
+
+No wording is read, not even to group the rows. The same holds for 进 with a falling balance; each flag needs its own proof. Below these limits, and for a row whose balance is missing or fits nothing, the flag stands and the question stays. A book that leaves out, by rule and without a single gap, receipts that are each exactly twice the next payment reads the same; balances cannot tell the two apart.
+
 #### 同向冲回
 
 付款失败又退回时，有的银行把退回那一行仍写成“出”：先“出 20”，再写一次“出 20”或“出 -20”，余额却回到原数。照字面读是两笔付款，实际钱已经退回。收款被收回同理。
