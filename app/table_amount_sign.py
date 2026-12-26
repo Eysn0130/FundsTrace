@@ -41,7 +41,7 @@ retrievable and neither counts. No number, minus or balance makes a reversal
 of a row that does not say so. The registered archives' strict pairing keeps
 its own rule for the rows it proves.
 """
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from datetime import date, datetime
 from decimal import Decimal
@@ -104,6 +104,7 @@ SESSION_KEY = "_amount_sign_interpretation"
 # 23: a likely return in a ledger that passes receipts on in halves, or past a failed query, counts as the balances say
 # and asks; a line that only says a query found nothing hides no payment (feedback_limits.answer); a flag the balances
 # contradict can be answered.
+# A reversal that names a number no row bears takes back the payment directly before it by the clock (_reversal_pairs).
 VERSION = 23
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
@@ -336,6 +337,8 @@ _REVOKE = ("撤销", "撤銷")
 REACH = 512
 # The days a 冲正 may stand after the row just before it, whose balance it returns.
 ADJACENT_DAYS = 7
+# The rows from a payment to its reversal whose balances are followed one by one where others stand between.
+RUN_ROWS = 6
 _REVERSAL = re.compile("|".join(word for word in REVERSAL_WORDS if word not in _REVOKE))
 NON_TRANSACTION_REVOCATIONS = ("预约", "委托", "账户", "帐户", "挂失", "授权", "止付", "圈存", "冻结", "签约", "绑定",
                                "申请", "登记", "协议", "合同", "额度", "限额", "授信")
@@ -1465,6 +1468,107 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None):
         return (ledgers.balance(original) is not None and ledgers.returned(original, back)
                 and returned_by[key] == {_printed(original)})
 
+    def clocks(book):
+        """The rows of a book by the clock alone, their times, and the rows that bear each number. Kept with the
+        ledgers: a table with a mark column pairs its rows in many small calls."""
+        if book not in ledgers.clocked:
+            rows, bearing = sorted((fact for fact in ledgers.rows[book] if not fact.get("midnight")), key=lambda fact: fact["time"]), defaultdict(list)
+            for fact in ledgers.rows[book]:
+                if not fact.get("reversal") and not placeholder_number(fact["number"]):
+                    bearing[fact["number"]].append(fact)
+            ledgers.clocked[book] = rows, [fact["time"] for fact in rows], bearing
+        return ledgers.clocked[book]
+
+    def just_before(back):
+        """The payment whose clock stands directly before that of a reversal naming a number no row bears, where it
+        states no other number itself (or the case shows that the named one tells nothing: ``strange``), names the
+        same party and the balance returns exactly to what it was: that one came back, however many like it stand
+        further away (2026-12-26). Read by the clock alone: on a day that has a row without one the page orders the
+        rows, and a page need not run by the clock. A few other rows may stand between or share a moment where the
+        balances run on without a gap from the row before the payment to the reversal (``runs``). Not where another
+        row bears the reversal's own number, nor where a like payment without a clock may stand between."""
+        book = _book(back)
+        rows, times, bearing = clocks(book)
+        last = bisect_right(times, back["time"])
+        # A marked row stands in as a reversal by a copy, which is no row of the ledger.
+        if back.get("midnight") or not any(fact is back for fact in rows[bisect_left(times, back["time"]):last]):
+            return None
+
+        def like(fact):
+            return (fact is not back and (fact["path"], fact["row"]) not in taken and fact["amount"] == back["amount"] and not _says(fact)
+                    and _pairable(fact) and _same_party(fact, back) and ledgers.balance(fact) is not None and not ledgers.refuted(fact, back))
+        original = next(filter(like, reversed(rows[max(last - RUN_ROWS, 0):last])), None)
+        if original is None:
+            return None
+        first = bisect_left(times, original["time"])
+        run = rows[first:last]
+        if len(run) == 2 and original["time"] < back["time"]:
+            original = original if ledgers.returned(original, back) else None
+        else:
+            earlier = rows[bisect_left(times, rows[first - 1]["time"]):first] if first else []
+            original = runs(earlier, run, like, back) if len(run) <= RUN_ROWS and not any(
+                rival(fact, back) and not like(fact) for fact in run) else None
+        if (original is None or _days(original, back) > 1 or not any(fact is original for fact in books[book, back["amount"]])
+                or not back.get("strange") and another(original, back) or any(fact is not original for fact in bearing.get(back["number"], ()))):
+            return None
+        return None if any(
+            fact.get("midnight") and original["time"][:10] <= fact["time"][:10] <= back["time"][:10] and (fact["path"], fact["row"]) not in taken
+            and _may_be_one(fact, back) and (ledgers.balance(fact) is None or ledgers.returned(fact, back))
+            for fact in books[book, back["amount"]]) else original
+
+    def rival(fact, back):
+        """A free row of the amount, not moved as the reversal, whose party may be the one it names."""
+        return (fact is not back and (fact["path"], fact["row"]) not in taken and fact["amount"] == back["amount"] and not _says(fact)
+                and ledgers.way(fact) != ledgers.went(back) and _may_be_one(fact, back))
+
+    def stated(fact):
+        return bool(fact["amount"]) and ledgers.balance(fact) is not None
+
+    def orders(earlier, run):
+        """Every order of the run that its clocks allow and in which the balances follow from a row earlier."""
+        starts = {ledgers.balance(fact) for fact in earlier}
+
+        def go(done, rest):
+            if not rest:
+                yield done
+                return
+            first = min(fact["time"] for fact in rest)
+            for at, fact in enumerate(rest):
+                if fact["time"] == first and (ledgers.follows([done[-1], fact]) if done else any(
+                        ledgers.balance(fact) - ledgers.change(fact, way) in starts
+                        for way in (("in", "out") if _says(fact) else (_read(fact, ledgers.majorities),)) if way)):
+                    yield from go([*done, fact], rest[:at] + rest[at + 1:])
+        return go([], list(run))
+
+    def after(original, back):
+        """Whether the balances of one moment put the payment after its reversal in every order they allow."""
+        rows, times, _ = clocks(_book(back))
+        first, last = bisect_left(times, back["time"]), bisect_right(times, back["time"])
+        run = rows[first:last]
+        if not first or len(run) > RUN_ROWS or not all(map(stated, run)):
+            return False
+        found = False
+        for order in orders(rows[bisect_left(times, times[first - 1]):first], run):
+            if next(fact is original for fact in order if fact is original or fact is back):
+                return False
+            found = True
+        return found
+
+    def runs(earlier, run, like, back):
+        """The payment nearest before the reversal where the balances follow from a row ``earlier`` through the whole
+        run, or None: in every order the clocks allow one stands before it and is what it returns. Of several alike
+        any is taken, the money is the same."""
+        if not all(map(stated, run)) or any(ledgers.balance(fact) is None for fact in earlier):
+            return None
+        found = None
+        for order in orders(earlier, run):
+            at = next(index for index, fact in enumerate(order) if fact is back)
+            paid = next(filter(like, reversed(order[:at])), None)
+            if paid is None or ledgers.balance(back) - ledgers.balance(order[at - 1]) != -ledgers.change(paid, ledgers.way(paid)):
+                return None
+            found = found or paid
+        return found
+
     def tied(original, back):
         return (original["number"] and original["number"] == named(back)
                 or numbered(original) and numbered(original) == numbered(back))
@@ -1473,6 +1577,8 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None):
         """A row with a later clock than its reversal; and of rows that share no number, where the page puts the
         original last or the balance says that what was taken back is not in the table (2026-12-24)."""
         if original["time"] > back["time"] and not original.get("midnight") and not back.get("midnight"):
+            return True
+        if original["time"] == back["time"] and not original.get("midnight") and not tied(original, back) and after(original, back):
             return True
         return not tied(original, back) and (ledgers.behind(original, back) or ledgers.unmoved(original, back))
 
@@ -1598,6 +1704,10 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None):
         rows.sort(key=lambda fact: (ledgers.moment(fact), fact["row"]))
         for fact in rows:
             copies[_book(fact), _says(fact), _printed(fact)].append(fact)
+        cites = [fact for fact in rows if fact.get("reversal") and fact.get("original_number") and not named(fact)]
+        for back in sorted(cites, key=lambda fact: fact["time"]):
+            if (back["path"], back["row"]) not in taken and (original := just_before(back)):
+                pair(back, original)
         sweep(rows, lambda fact: (fact["number"],), lambda back: (named(back),) if named(back) else ())
         for worded in (False, True):
             sweep(rows, lambda fact: (numbered(fact),), lambda back: (numbered(back),) if numbered(back) and not named(back) else (),
@@ -1973,7 +2083,7 @@ class _Ledgers:
         for fact in facts:
             if not fact["time"] or not fact["own"]:
                 self.loose[fact["path"]].append(fact["row"])
-        self.rows, self.read, self.codes = defaultdict(list), {}, {}
+        self.rows, self.read, self.codes, self.clocked = defaultdict(list), {}, {}, {}
         for fact in facts:
             if fact["time"]:
                 self.rows[_book(fact)].append(fact)
