@@ -50,3 +50,18 @@ def test_a_second_pair_by_number_never_competes_with_a_fold(client, make_case):
     register(client, cid, _book("b.csv", B, "贷", [("2026-01-02 12:00:20", Z, 10000), ("2026-01-03 11:00:00", A, 10000)],
                                 ["SYN-X002", "SYN-X001"]))
     assert _settled(cid) == ([("three_day", (A, "2026-01-02"), (B, "2026-01-03"))], [[(A, "2026-01-02"), (B, "2026-01-02")]])
+
+
+def test_two_payments_and_two_receipts_of_one_second_get_no_crossed_suggestion(client, make_case):
+    """Paired by their order in the books, 0001 would stand with 0002: their numbers say otherwise."""
+    from test_mirror_unnamed_pending import track_all
+    at = "2026-01-04 10:00:07"
+    cid = make_case("SYN two by two")
+    register(client, cid, _book("a.csv", A, "借", [(at, B, 10000), (at, B, 10000)], ["SYN-PAY-0001", "SYN-PAY-0002"]))
+    register(client, cid, _book("b.csv", B, "贷", [(at, Z, 10000), (at, Z, 10000)], ["SYN-PAY-0002", "SYN-PAY-0001"]))
+    graph = track_all(client, cid)
+    [group] = [item for item in graph["mirror_pending"] if len(item["member_ids"]) == 4]
+    assert group["facts"]["pairs"] == []
+    answer = client.post(f"/api/v1/cases/{cid}/mirror-decisions", json={"group_key": group["group_key"],
+        "member_ids": group["member_ids"], "verdict": "same", "analysis_revision": graph["analysis_revision"]})
+    assert answer.status_code == 409, answer.text
