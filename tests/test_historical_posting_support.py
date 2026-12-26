@@ -142,23 +142,26 @@ def test_new_support_does_not_authorize_tampered_ledger_or_flow(client, make_cas
     raw = _book(3)
     first = _earlier(client, cid, monkeypatch, 3, raw)
     assert _commit(client, cid, preview(client, cid, raw))["result"]["rows_dup"] == 1
+    beside, _ = export_import(client, cid)
     _withdraw(client, cid, first)
-    exported, _ = export_import(client, cid)
-    for table, sql in [
-        ("flows", "update entries set amount=11.11"),
-        ("flows", "update entries set payer_name='合成修改'"),
-        ("flows", "update entries set self_account='SYN-OTHER'"),
-        ("import_records", """update entries set details_json=json_merge_patch(details_json,
-          '{"flow_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}')
-          where disposition='duplicate'"""),
-        ("import_records", """update entries set details_json=json_merge_patch(details_json, json_object(
-          'source_ledger_evidence', cast(json_merge_patch(json_extract_string(details_json,'$.source_ledger_evidence'),
-          '{"row":{"payee_name":"合成篡改"}}') as varchar))) where disposition='duplicate'"""),
-    ]:
-        members = _members(exported)
-        _mutate(members, table, sql, tmp_path)
-        rejected = client.post("/api/cases/import", files={"file": ("changed.fundcase", _archive(members))})
-        assert rejected.status_code == 400, table
+    alone, _ = export_import(client, cid)
+    # The file supports the payment beside the first one, and books it itself once that has left (withdrawal_rejudge).
+    for exported, disposition in ((beside, "duplicate"), (alone, "imported")):
+        for table, sql in [
+            ("flows", "update entries set amount=11.11"),
+            ("flows", "update entries set payer_name='合成修改'"),
+            ("flows", "update entries set self_account='SYN-OTHER'"),
+            ("import_records", f"""update entries set details_json=json_merge_patch(details_json,
+              '{{"flow_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}')
+              where disposition='{disposition}'"""),
+            ("import_records", f"""update entries set details_json=json_merge_patch(details_json, json_object(
+              'source_ledger_evidence', cast(json_merge_patch(json_extract_string(details_json,'$.source_ledger_evidence'),
+              '{{"row":{{"payee_name":"合成篡改"}}}}') as varchar))) where disposition='{disposition}'"""),
+        ]:
+            members = _members(exported)
+            _mutate(members, table, sql, tmp_path)
+            rejected = client.post("/api/cases/import", files={"file": ("changed.fundcase", _archive(members))})
+            assert rejected.status_code == 400, (table, disposition)
 
 
 def _legacy_journal(client, database, make_case, second, raw, carrier="csv", *, relabelled=False):
