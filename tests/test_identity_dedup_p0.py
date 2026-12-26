@@ -1398,6 +1398,7 @@ def test_a_restored_instruction_keeps_its_own_row_when_another_file_repeats_its_
         former.setattr(import_posting_overlap, "_unmapped_relation", lambda *args, **kwargs: None)
         # The former rule read no number at all, in one table or across files.
         former.setattr(import_posting_overlap, "vector_relation", lambda *args, **kwargs: "same")
+        former.setattr(import_posting_overlap._Standing, "meeting", lambda self, numbers: range(len(self.classes)))
         files = [("y.csv", y_blob), ("payments.csv", FOLDED_BLOB)] if y_first else [("payments.csv", FOLDED_BLOB), ("y.csv", y_blob)]
         receipts = [_import(client, case_id, name, blob) for name, blob in files]
     assert sum(receipt["ok"] for receipt in receipts) == 1
