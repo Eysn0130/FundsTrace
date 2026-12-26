@@ -818,6 +818,8 @@ test('a file the program wrote may be formatted and widened by a script, however
   // openpyxl writes a time with one digit less.
   const timed = value => change(bytes, page, text => text.replace(/<c r="A2"[\s\S]*?<\/c>/, `<c r="A2"><v>${value}</v></c>`));
   assert.equal(keptAs('a.xlsx', { wrote: [{ bytes: timed('45717.416666666664'), own: ['付款'] }] }, timed('45717.41666666666')), '');
+  for (const [from, to, as] of [['45717.416666666664', '45717.4166666667', ''], ['45717.416666666664', '45717.4166782407', null], ['9999999999999.99', '9999999999999.98', null], ['128000', '128000.01', null]])
+    assert.equal(keptAs('a.xlsx', { wrote: [{ bytes: timed(from), own: ['付款'] }] }, timed(to)), as, to);
   assert.equal(keptAs('a.xlsx', { wrote: [{ bytes: timed('45936.398506944446'), own: ['付款'] }] }, timed('45936.39850694445')), '');
   assert.equal(keptAs('a.xlsx', { wrote: [{ bytes: timed('45717.416666666664'), own: ['付款'] }] }, timed('45717.4167')), null);
   const word = rows => buildDocx([{ kind: 'table', table: { columns: rows[0].map(name => ({ name, type: 'text' })), rows: rows.slice(1).map(row => row.map(one => cell('text', one))), totalRow: false } }]), first = word([['收款方'], ['周测试']]);

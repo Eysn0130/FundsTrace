@@ -461,7 +461,7 @@ function changedFrom(name, {bytes, own}, after) {
     let more = false, amounts = false;
     const other = text => { more = true; if (amountsOf(String(text ?? '')).length || decimal(text)) amounts = true; };
     if (format === 'xlsx') {
-      const alike = (a, b) => (a?.formula ?? null) === (b?.formula ?? null) && (a?.formula != null && b.value === null || (a?.value ?? '') === (b?.value ?? '') || !a?.text && !b?.text && !!decimal(a?.value) && !!decimal(b?.value) && Math.abs(a.value - b.value) <= 2 * Number.EPSILON * Math.abs(a.value));  // Another program writes the last digit its own way.
+      const alike = (a, b) => (a?.formula ?? null) === (b?.formula ?? null) && (a?.formula != null && b.value === null || (a?.value ?? '') === (b?.value ?? '') || !a?.text && !b?.text && !!decimal(a?.value) && !!decimal(b?.value) && Math.abs(a.value - b.value) <= Math.min(1e-14 * Math.abs(a.value), 0.0001));  // Other programs keep 15 digits.
       const former = readXlsx(bytes), now = readXlsx(after);
       if (own.some(one => !now.some(sheet => sheet.name === one))) return null;
       for (const {name: title, cells} of now) {
