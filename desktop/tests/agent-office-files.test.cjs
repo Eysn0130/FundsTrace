@@ -474,7 +474,7 @@ test('a table on the case has its amounts from the program, also where the model
   for (const last of ['2025-01-01 至 2025-03-31 的付款', '2025.3 的付款', '20250101 到 20250331', '过去三个月的付款', 'Q1 的付款', '春节前后的付款']) await assert.rejects(make(PAYEES, { last }), /when/, last);
   for (const last of ['表里的金额都是 0，重新做一份 Excel 表', '金额不要写 0，把林合成的付款做成 Excel 表', '把林合成未结清的借款做成 Excel 表', '看看还清了没有，把还款做成 Excel 表', '没有付款的月份写 0', '林合成不欠钱了吗，做成 Excel 表'])
     for (const more of [{ carry: undefined, sources: { given: '', books: '', asked: [] } }, { carry: undefined }]) await assert.rejects(make(zeros, { last, ...more }), /没有写数/, last);
-  for (const last of ['把林合成单笔 5 万元以上的付款做成 Excel 表', '超过三千元的付款', '10,000 元（含）以上的付款', '单笔 5 万元及以上', '5 万块以上的付款', '1 万元至 5 万元之间的付款', '金额 >50000 的付款', '一共有几笔 5 万元以上的付款', '合计超过 10 万元的收款方里单笔 5 万元以上的', '单笔超过三千的付款', '超过 500 的付款', '大于等于 5000 的付款', '5000 到 8000 的付款', '不到 1000 的付款']) {
+  for (const last of ['把林合成单笔 5 万元以上的付款做成 Excel 表', '超过三千元的付款', '10,000 元（含）以上的付款', '单笔 5 万元及以上', '5 万块以上的付款', '1 万元至 5 万元之间的付款', '金额 >50000 的付款', '一共有几笔 5 万元以上的付款', '总共 5 万元以上的付款有哪些', '一共付了多少 5 万元以上的', '合计超过 10 万元的收款方里单笔 5 万元以上的', '单笔超过三千的付款', '超过 500 的付款', '大于等于 5000 的付款', '5000 到 8000 的付款', '不到 1000 的付款']) {
     await assert.rejects(make(PAYEES, { last }), /at_least/, last);
     await make(PAYEES, { last, sources: { ...flows().sources, asked: [{ party: '林合成', at_least: '50000' }] } });
   }
@@ -483,8 +483,10 @@ test('a table on the case has its amounts from the program, also where the model
   // A nought is the person's where they said so of the name beside it, whatever was read for an earlier question.
   const own = { columns: ['姓名', '欠款金额'], rows: [['张三', 0], ['李四', 0]] }, unread = { given: '', books: '周样本 120000.00', asked: [] };
   for (const last of ['去掉 0 元的记录，把林合成的付款做成 Excel 表', '把没有欠条的付款做成 Excel 表', '金额怎么都成了 0 元，再做一份',
-    '把周样本、吴样本和郑样本未结清的借款做成 Excel 表', '看看周样本、吴样本、郑样本还清了没有，做成 Excel 表', '周样本、吴样本和郑样本都没有结清', '周样本、吴样本、郑样本的金额都是 0，不对，再做一份']) await assert.rejects(make(zeros, { last, carry: undefined, sources: unread }), /没有写数/, last);
+    '把周样本、吴样本和郑样本未结清的借款做成 Excel 表', '看看周样本、吴样本、郑样本还清了没有，做成 Excel 表', '周样本、吴样本和郑样本都没有结清', '周样本、吴样本、郑样本的金额都是 0，不对，再做一份',
+    ...['还清了没', '是不是还清了', '结清情况', '没有按时还清', '结清日期', '金额都是 0，有误', '都是 0，请核实', '付款，缺的补 0', '付款，保留小数点后 0 位'].map(one => `周样本、吴样本、郑样本${one}，做成 Excel 表`)]) await assert.rejects(make(zeros, { last, carry: undefined, sources: unread }), /没有写数/, last);
   for (const last of ['张三和李四的欠款都是 0 元，做成 Excel 表', '张三李四都结清了，欠款写 0', '张三李四都不欠钱了，分别列出']) assert.match((await make(own, { last, carry: undefined, sources: unread })).text, /付款汇总\.xlsx/, last);
+  await assert.rejects(make({ columns: ['月份', '收款方', '金额'], rows: [['2025年1月', '周样本', 0], ['2025年2月', '周样本', 0]] }, { last: '周样本每月的付款都是 0 元', carry: undefined, sources: unread }), /没有写数/);
   await assert.rejects(make(PAYEES, { last: '做成 Excel 表', recent: '三月份付了谁\n做成 Excel 表' }), /when/);
   // The person's own tables: words under a heading of money, noughts said in words, a form to fill in.
   const mineOwn = (last, columns, rows) => createOfficeFile({ file: '自己的.xlsx', sections: [{ table: { columns, rows } }] }, deps(last, { last }));
