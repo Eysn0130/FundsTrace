@@ -51,13 +51,20 @@ _PAYMENT_WORD = re.compile("|".join((
     "按约|按期|按时", "本[次笔期]|该笔|此笔|这笔|全部|全额|部分|剩余|余下|统一|直接|现金|转账|汇款|电汇|支票",
     "确认(?:已经?)?(?:收到|收款|收讫)|(?:已经?|均已?|现已?)?(?:收到|收讫|收取|收款|收|领走|领取|领讫|付清|付讫|结清|结讫|结给|结来|付给|付来|付至|付到|付与|付|支付给?|"
     "汇给|汇来|汇至|汇入|转给|转来|转至|转入|交来|交给|交付给?|缴纳|缴来|缴|到账|入账)", "已",
-    "应|由|向|给|至|到|所", "本人|个人|本户|本账户|账户|账号|户名|本公司", "(?:收款|付款|领款|交款|缴款)(?:人|方|单位)?",
+    "应|由|向|给|至|到|所", "借款|往来款", "(?:收款|付款|领款|交款|缴款)(?:人|方|单位)?",
 )))
 # A paper says nothing of the party only where its number stands with it.
 _PAPER = re.compile("(?:按照?|依据?|凭|根据)?(?:合同|协议|订单|发票|收据|票据|凭证|单)(?:编?号)?[ :]*(?=[A-Za-z0-9-]*[0-9]{4})[A-Za-z0-9-]+(?:项下)?")
-# What the named party did for the money: the one who sold is paid, the one who bought pays.
-_THING = "(?:货物|商品|产品|设备|材料|项目|工程|车辆|房屋|劳务|服务)?的?"
-_DEED = re.compile(f"所(?:(?P<out>销售|出售|供应|提供|施工|承建|维修|安装|运输|加工|制作)|(?P<in>采购|购买|订购)){_THING}")
+# What stands directly at a name or number may say what it is; anywhere else ("X，本人账户") it is somebody else's account.
+_LABEL_BEFORE = re.compile("(?:账号|账户|卡号|户号|户名)[ :(]*$")
+_CALLED_AFTER = re.compile(r" *\((?:个人|本人)\)")
+# What the named party did for the money: the one who sold is paid, the one who bought pays, each for its own kind of money
+# only ("所施工项目的材料款" may be the supplier's). A repair, a freight or a lease is named from either side.
+_THING = "(?:货物|商品|产品|设备|材料|项目|工程|车辆|房屋|劳务|服务|场地)?的?"
+_GOODS_MONEY = "货款|设备款|材料款|定金|订金|尾款|余款|预付款"
+_DEED = re.compile(f"所(?:(?P<sold>销售|出售|供应|提供)|(?P<built>施工|承建)|(?P<fitted>安装)|(?P<made>加工|制作)|(?P<bought>采购|购买|订购)|维修|运输|租赁){_THING}")
+_DEEDS = {"sold": ("out", _GOODS_MONEY), "built": ("out", "工程款|施工费|施工款|进度款|结算款|定金|尾款|余款|预付款"), "fitted": ("out", "安装费|安装款"),
+          "made": ("out", "加工费|加工款"), "bought": ("in", _GOODS_MONEY)}
 _WORD_CHARS = 14
 # Directly before the name these two say whose payment it is; anywhere else they say what something is.
 _IS_BEFORE_NAME = re.compile("(?:(?<=[人方位])为|系)$")
@@ -94,9 +101,13 @@ def _ways(cell, named, mentions):
     before, after = (_NO_VERB.sub(" ", unicodedata.normalize("NFKC", text)) for text in (cell[:named.start], cell[named.end:]))
     found = set()
     if deed := _DEED.match(after.lstrip(" ,:")):
-        found.add("out" if deed["out"] else "in")
         after = after.lstrip(" ,:")[deed.end():]
-    if _DEED.search(before) or _DEED.search(after):
+        way, own_money = _DEEDS.get(deed.lastgroup, (None, None))
+        if not way or re.search("[款费金租资酬息]", re.sub(own_money + "|[收付汇来转交领]款", "", before + "\n" + after)):
+            return _BOTH
+        found.add(way)
+    # "汇款：甲" names who sent it as often as whom it was sent to.
+    if _DEED.search(before) or _DEED.search(after) or re.search("[汇转]款 *: *$", before):
         return _BOTH
     if role := _ROLE_BEFORE.search(before):
         found.add("out" if role["out"] else "in")
@@ -147,8 +158,9 @@ def _plain(cell, mentions):
     parts, at = [], 0
     for item in sorted(mentions, key=lambda item: item.start):
         before = unicodedata.normalize("NFKC", cell[at:item.start])
-        parts.append(_IS_BEFORE_NAME.sub("", before) if item.kind != "number" else before)
-        at = item.end
+        parts.append(_LABEL_BEFORE.sub("", _IS_BEFORE_NAME.sub("", before) if item.kind != "number" else before))
+        at = item.end + (len(called[0]) if item.kind != "number" and (called := _CALLED_AFTER.match(
+            unicodedata.normalize("NFKC", cell[item.end:]))) else 0)
     parts.append(unicodedata.normalize("NFKC", cell[at:].rstrip("。 ")))
     for part in parts:
         part = _DEED.sub(" ", _PAPER.sub(lambda paper: " " + re.sub("[^A-Za-z0-9-]", "", paper[0]) + " ", _NUMBERED.sub("", part)))
@@ -217,7 +229,7 @@ def _prepare(case_id, anchor_id, revision):
     dossier = dossier._replace(refs={f"C{named.column}": (*place, named.column)})
     scope = {"case_id": case_id, "analysis_revision": revision, "anchor_id": str(anchor_id), "record_id": str(named.row_id),
              "candidate": [named.column, named.start, named.end]}
-    return Prepared(None, named, dossier, scope, _hash([VERSION, scope, window.digest, settled, dossier.digest]),
+    return Prepared(None, named, dossier, scope, _hash([VERSION, shown_text.VERSION, scope, window.digest, settled, dossier.digest]),
                     window.cited, settled, window)
 
 

@@ -76,11 +76,17 @@ def test_a_plain_sentence_about_one_party_is_asked_about(value):
 
 @pytest.mark.parametrize("value,number", [
     ("货款12345678元", None), ("12345678元，货款", None), ("人民币12345678，货款", None), ("合同12345678，货款", None), ("订单号：12345678", None), ("发票12345678", None),
-    ("货款¥12345678", None), ("6222021234567890 5000元，货款", None), ("6222021234567890 5000，货款", None), ("6222 0212 3456 7890 5000，货款", None),
+    ("货款¥12345678", None), *((text, None) for text in """付12345678货款 结清12345678 全部12345678 余款，12345678 首期12345678 12345678日 12345678/人民币
+    12345678，元 12345678901，货款""".split()), ("账号：12345678，货款", "12345678"), ("6222021234567890 5000元，货款", None), ("6222021234567890 5000，货款", None), ("6222 0212 3456 7890 5000，货款", None),
     ("6222 0212 3456 78**，货款", None), ("6222021234567890，货款", "6222021234567890"), ("账号6222021234567890，货款", "6222021234567890"),
     ("6222 0212 3456 7890，货款", "6222 0212 3456 7890"), (f"{NAME}，合同12345678，货款", None)])
 def test_a_figure_beside_an_account_or_of_a_paper_is_no_number_of_the_party(value, number):
     assert [text for kind, text in _cut(value) if kind == "number"] == ([number] if number else [])
+
+
+@pytest.mark.parametrize("paid", ["水电费", "劳务费", "安装费", "施工费", "利息"])
+def test_what_was_paid_is_no_person(paid):
+    assert _cut(f"{NAME}，{paid}") == [("company", NAME)] and not named._steers(f"{NAME}，{paid}")
 
 
 @pytest.mark.parametrize("heading,value,called", [
@@ -91,20 +97,28 @@ def test_a_word_that_reads_like_a_person_has_to_be_called_one(heading, value, ca
     assert item.kind == "person" and party_mentions.is_called_person(heading, value, item) == called
 
 
-@pytest.mark.parametrize("value", [f"{NAME}{paid}" for paid in ("货款", "工程款，合同D69912528", "往来款")] + [f"{NAME}{rest}" for rest in ("支行货款", "分公司货款", "项目部货款", "货款部", "运费组")])
+@pytest.mark.parametrize("value", [f"{NAME}{paid}" for paid in ("货款", "工程款，合同D69912528", "往来款", "借款")] + [f"{NAME}{rest}" for rest in ("支行货款", "分公司货款", "项目部货款", "货款部", "运费组")])
 def test_a_company_may_end_before_what_was_paid_but_not_before_a_part_of_it(value):
-    assert _cut(value) == ([("company", NAME)] if value[len(NAME):] in ("货款", "工程款，合同D69912528", "往来款") else [])
-    assert not party_text.read("对方信息", value, "out")
+    named_whole = value[len(NAME):] in ("货款", "工程款，合同D69912528", "往来款", "借款")
+    assert _cut(value) == ([("company", NAME)] if named_whole else [])
+    assert not party_text.read("对方信息", value, "out") and (not named_whole or not named._steers(value))
 
 
 # The name is tied to a thing, a project, a contract or a wish: that is not yet whom the money went to.
 @pytest.mark.parametrize("cell", [text.replace("{}", NAME) for text in """{}，要求付货款 货款，按要求：{} {}：项目，货款 货款、{}、项目 货物：{}，运费 商品：{}，安装费 {}：房屋水电费
-水电费，{}，房屋 合同：{}，运费 货款，根据合同：{} {}，所租赁场地的租金 {}（买方），货款 {}，的货款 {}、本人及其他，货款 {}，设备""".split()])
+水电费，{}，房屋 合同：{}，运费 货款，根据合同：{} {}（买方），货款 {}，的货款 {}、本人及其他，货款 {}，设备 {}，个人账户，货款 收款人：{}，个人账户 {}，本人账户 {}，本户，货款 本人，{}，货款""".split()])
 def test_a_name_tied_to_something_else_is_not_asked_about(cell):
     assert named._steers(cell) or len(party_mentions.mentions(cell)) != 1
 
 
-@pytest.mark.parametrize("text,way", [("{}，所销售货物的货款", "out"), ("货款，{}：所销售货物", "out"), ("{}，所施工项目的工程款", "out"), ("{}，所维修车辆的维修费", "out"),
+@pytest.mark.parametrize("text", """{}，所施工项目的材料款 {}，所销售货物的运费 {}，所供应材料的租金 {}，所采购设备的水电费 {}，所维修车辆的维修费 {}，所运输货物的运费
+{}，所租赁场地的租金 工资，{}：所施工项目 汇款：{}，货款""".split())
+def test_a_deed_and_another_kind_of_money_tell_no_way(text):
+    cell = text.replace("{}", NAME)
+    assert named._ways(cell, _party(cell), [_party(cell)]) == {"in", "out"}
+
+
+@pytest.mark.parametrize("text,way", [("{}，所销售货物的货款", "out"), ("货款，{}：所销售货物", "out"), ("{}，所施工项目的工程款", "out"), ("{}，所安装设备的安装费", "out"), ("加工费，{}：所加工材料", "out"),
                                       ("{}，所采购设备的设备款", "in"), ("定金，{}：所采购货物", "in")])
 def test_who_sold_is_paid_and_who_bought_pays(text, way):
     cell = text.replace("{}", NAME)
