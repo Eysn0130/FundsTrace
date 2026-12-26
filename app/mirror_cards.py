@@ -57,7 +57,7 @@ class _Links:
                   join evidence_sources b on b.case_id=f.case_id and b.source_id=f.source_id and b.active
                   where f.case_id=? and f.disposition='auxiliary' and contains(f.details_json,'"resolution_evidence"'))
             where said->>'$.role'='account' and coalesce(said->>'$.account','')<>''""", [case_id])
-        self.case_id, self._held = case_id, None
+        self.case_id, self._held, self._written = case_id, None, None
         self.books, self.keyed, self.own = {}, {}, set()
         self.printed, self.declared = defaultdict(set), defaultdict(set)
         self.names = defaultdict(set)
@@ -97,6 +97,12 @@ class _Links:
                 for one in books.get(row["self_account"], ()):
                     self._held[one].add(row["name"])
         return self.names[account] | self._held[account]
+
+    def accounts(self):
+        """The numbers the books of the case write as their own."""
+        if self._written is None:
+            self._written = (self.books or _books(self.case_id)).keys()
+        return self._written
 
     def pairs(self):
         """[(card, account)] of every card tied to a book."""
@@ -611,13 +617,20 @@ class _Step:
                  and frozenset((payer["id"], payee["id"])) not in self.apart and self._stands(payer, payee)]
         found = self._less_lone(found)
         # The rows around are read with the pairs on their own relation, as those of any other pair are.
-        _write(self.case_id, self._ends(found))
+        _write(self.case_id, {**self._ends(found), **self.held})
         read = [self._read(*pair) for pair in found]
-        against = mirror_doubts.doubted(self.case_id, [[pair] for pair in read], self.classes)
-        broken = mirror_pairs._broken(self.case_id, read, self.dated, self.classes.unposted,
-                                      account_claims=self.classes.ledger_claims[1], owed=self.classes.owed)
-        # A card says less than an account: either book known to lack such a row speaks against the pair.
-        against |= {payer["id"] for (payer, _), lacking in zip(found, broken) if any(lacking)}
+        proof = {"account_claims": self.classes.ledger_claims[1], "owed": self.classes.owed}
+        broken = mirror_pairs._broken(self.case_id, read, self.dated, self.classes.unposted, **proof)
+        # A card says less than an account: either book known to lack such a row speaks against the pair, unless each
+        # row surely names the other's book and the other book is whole (v55): two transfers leave a row out of each.
+        gaps = {pair[0]["id"]: lacking.index(True) for pair, lacking in zip(found, broken)
+                if any(lacking) and not all(lacking) and not self._one_card(*pair) and self._tied(*pair) and self._tied(*pair[::-1])}
+        whole = {payer["id"] for ((payer, _),) in mirror_pairs._one_whole(
+            self.case_id, [[pair] for pair in read if pair[0]["id"] in gaps], self.dated, self.classes.unposted,
+            beside=[pair for pair in read if pair[0]["id"] not in gaps], **proof)}
+        gaps = {payer: side for payer, side in gaps.items() if payer in whole}
+        against = {payer["id"] for (payer, _), lacking in zip(found, broken) if any(lacking) and payer["id"] not in gaps}
+        against |= mirror_doubts.doubted(self.case_id, [[pair] for pair in read], self.classes, gaps)
         against |= self._booked(found, read)
         # A run of one amount at regular intervals may stand one off throughout, as in any rule of two minutes.
         against |= mirror_pairs._shifted(self.case_id, read, self._relations(read), _relation,
@@ -746,13 +759,15 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked
     asked = asked or {}
     answered = _held(case_id)
     step = _Step(case_id, classes, settled, apart, serials, withheld)
+    step.held = answered
     found, waiting = step.pairs() if step.rows else ([], [])
     taken = {row["id"] for pair in found for row in pair} | settled
     # With what waits here already, so that a record several may belong to is asked about with all of them.
     waiting += _unknown(case_id, step.links, classes, taken, asked.keys() | step.asked(waiting), asked)
+    # What the user's answers and the rules before this one read stays, whatever is found here.
+    _write(case_id, {**step._ends(found), **answered})
     if not found and not waiting:
         return [], False
-    _write(case_id, {**step._ends(found), **answered})
     # A pair told apart may be listed twice: at once, and as what is left to either (_late).
     partners = defaultdict(set)
     for payer, payee in waiting:

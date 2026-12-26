@@ -3,12 +3,12 @@ import pytest
 
 from app import principal_multihop
 from app.principal_routes import NetworkIn
-from test_event_import import csv_rows, transaction
+from test_event_import import csv_rows, transaction, event_number
 from test_folder_evidence import accepted
 
 
 def own(own_account,payer,payee,ref,minute,balance,amount="100.00"):
-    return transaction(own_account,**{"付款账号":payer,"收款账号":payee,"跨账簿事件参考号":ref,
+    return transaction(own_account,**{"付款账号":payer,"收款账号":payee,"跨账簿事件参考号":event_number(ref),
         "交易时间":f"2026-01-01 10:{minute:02d}:00","本笔交易后账面余额":balance,"交易金额":amount})
 
 
