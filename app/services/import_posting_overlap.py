@@ -2509,18 +2509,26 @@ def _of_plan(plan, rows, detail):
     return [(row, told) for row in rows if (told := plan["records"][row["_source_row"] - 1]["details"].get(detail))]
 
 
-def answered_otherwise(case, plan, rows, excluded=()):
-    """The rows a rule or a column answer gives a direction, where the user gave this posting the other one, in this
-    import (another member, sheet or table of it) or in a registered one. Counted as well, it would be money in and out."""
+def answered_otherwise(case, plan, rows, excluded=(), answers=()):
+    """The rows whose posting the user gave the other direction. Counted as well, they would be money in and out.
+
+    In another import: those a rule or a column answer gives a direction. In this one, read again with its ``answers``
+    (``import_column_decision.ROWS``): those that were one posting with the answered row then, and no other row like it."""
     from app import table_amount_sign as sign
+    found = set()
+    if ways := {tuple(place): item["direction"] for item in answers or () for place in item.get("same", ())}:
+        own = {(item["member_path"], item["source_row"]) for item in answers}
+        for row in rows:
+            record = plan["records"][row["_source_row"] - 1]
+            place = record["member_path"], int(record["source_row"])
+            if place in ways and place not in own and _way(row) not in (None, ways[place]):
+                found.add(row["_source_row"])
     given = defaultdict(list)
-    for row, told in [*_of_plan(plan, rows, sign.ANSWER), *((row, row["told"]) for row in _booked(case, sign.ANSWER, excluded))]:
-        if (way := sign.answered(told)) and _way(row):
+    for row in _booked(case, sign.ANSWER, excluded):
+        if (way := sign.answered(row["told"])) and _way(row):
             given[_posting(row, "in" if way == "out" else "out")].append(row)
-    if not given:
-        return set()
-    return {row["_source_row"] for row, told in _of_plan(plan, rows, "sign_convention") if _ruled(told) and _way(row)
-            and any(not _told_apart(row, other) for other in given.get(_posting(row, _way(row)), ()))}
+    return found | {row["_source_row"] for row, told in (_of_plan(plan, rows, "sign_convention") if given else ()) if _ruled(told) and _way(row)
+                    and any(not _told_apart(row, other) for other in given.get(_posting(row, _way(row)), ()))}
 
 
 def counted_otherwise(case, plan, rows, excluded=()):

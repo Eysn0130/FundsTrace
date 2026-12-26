@@ -138,7 +138,7 @@ _messages = {"parsing": "解析文件…", "importing": "写入流水…", "done
 _errors = {"import_interrupted": "上次导入被中断，未完成的数据已回滚，请确认后重试",
            "historical_evidence_overlap": "本案已有相同原件的历史资金解释，本次未写入任何资金；请在新案件导入完整目录",
            "preview_history_changed": "本案其他来源或自动映射的依据已变化，与已确认的预览不同，本次未写入任何资金。请重新预览后再确认。",
-           "row_direction_shared": "另一份导入里也有这一笔。请先撤回其中一份导入，再指定收付方向",
+           "row_direction_shared": "另一份导入里也有这一笔。请先收回那一份里对它的指定，或撤回其中一份导入，再指定收付方向",
            "row_direction_unread": "按所选方向仍不能入账，原记录未改动",
            "source_posting_repreview": "原件对资金成立的说明需要重新核对。请在导入记录中重新预览原件。",
            "posting_identity_repreview": "原行判重的读法已更新，旧预览中的行现在处置不同（接纳或待核）。请按同一原件重新预览后确认。",
@@ -1670,7 +1670,7 @@ def _bind_shared_cancellation_plan_history(case_id, plan, stats, excluded=()):
 
 
 def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), commit=False, excluded_sources=(),
-                     preview_changes=None, check_repeat_v2=False, reviewed=False):
+                     preview_changes=None, check_repeat_v2=False, reviewed=False, row_answers=()):
     plan = parsed[0].attrs.get("table_plan")
     if plan is not None and plan["profile"] in _PDF_PROFILES:
         return
@@ -1685,7 +1685,7 @@ def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), commit=
                 preview_changes.enter_context(store.preview_holds(plan, stats))
             fresh = import_posting_overlap.held_rows(case_id, plan, rows, source, _source, commit=commit,
                                                      excluded=excluded_sources, check_repeat_v2=check_repeat_v2)
-            if answered := import_posting_overlap.answered_otherwise(case_id, plan, rows, excluded_sources) - fresh:
+            if answered := import_posting_overlap.answered_otherwise(case_id, plan, rows, excluded_sources, row_answers) - fresh:
                 fresh = fresh | answered
                 plan.setdefault(import_posting_overlap.HOLD_REASONS, {}).update(dict.fromkeys(answered, import_posting_overlap.ANSWERED_REASON))
             if commit:
@@ -2764,7 +2764,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                 _bind_feedback_plan(cid, parsed, replacing)
                 # An upgrade re-read previews as a fresh upload into the case without the sources it replaces.
                 ordinary = surface == "v1" and not (books or financial_scope or replacing or review_of or redo_probe_of)
-                _bind_table_plan(cid, parsed, source=session, excluded_sources=replacing, reviewed=review_of is not None,
+                _bind_table_plan(cid, parsed, source=session, excluded_sources=replacing, reviewed=review_of is not None, row_answers=row_directions,
                                  preview_changes=preview_changes if ordinary and pure_stamp is not None else None)
                 _remember_posting_overlap(request, parsed[0].attrs.get("table_plan"))
                 if bound_plan := parsed[0].attrs.get("table_plan") or parsed[0].attrs.get("feedback_plan"):
@@ -2806,7 +2806,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                         import_preview_cache.key(cache_session, _table_profile(cache_session), _table_overrides(cache_session)),
                         parsed, pure_stamp):
                     parsed = None  # The finite cache now owns this one original plan.
-        result["automatic"] = not _preview_needs_confirmation(result, request, reference_basis=reference_basis,
+        result["automatic"] = not _preview_needs_confirmation(result, request, reference_basis=reference_basis, replacing=bool(replacing),
                                                              reference_choice_conflict=reference_choice_conflict)
         if result["automatic"] and not (replacing or review_of or redo_probe_of) and _words_wait(result):
             # The user's own upload waits for him. A file already imported is read again as before.
@@ -2848,11 +2848,13 @@ def _words_wait(result):
                     for value in column["values"]))
 
 
-def _preview_needs_confirmation(result, request, *, reference_basis=None, reference_choice_conflict=False):
+def _preview_needs_confirmation(result, request, *, reference_basis=None, reference_choice_conflict=False, replacing=False):
     """Whether a preview waits for the user rather than committing on its own."""
     from . import ordinary_posting_review as posting_owner
-    from .import_posting_overlap import HOLD
+    from .import_posting_overlap import ANSWERED_REASON, HOLD
     summary = result.get("table_summary") or {}
+    # Rows an import holds for the user's own answer keep no later reading of its original waiting.
+    held = HOLD in request and not (replacing and summary.get("reason_counts", {}).get(ANSWERED_REASON) == len(request[HOLD]))
     deliberate = summary.get("profile") in {
         *table_import.RETAINED_CSV_SOURCE_PROFILES, *table_import.CSV_TAIL_ORDINARY_PROFILES,
         table_import.BANK_FEEDBACK39_WORKBOOK_PROFILE,
@@ -2861,7 +2863,7 @@ def _preview_needs_confirmation(result, request, *, reference_basis=None, refere
         table_import.SCOPED_CLIENT_FEEDBACK_PROFILE}
     # Same-use text columns only offer an optional choice of summary or
     # channel wording; they never withhold an otherwise automatic upload.
-    deliberate = (deliberate or posting_owner.KEY in request or HOLD in request
+    deliberate = (deliberate or posting_owner.KEY in request or held
                   or _stored_direction_alternatives(request)
                   or bool(request.get(table_import.SOURCE_POSTING_HOLDS_KEY)))
     if (summary.get("unresolved") and not summary.get("accepted")
@@ -3349,7 +3351,8 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
             # A reviewed re-read previews again as a fresh upload without the registration it replaces.
             replacing = frozenset({request[REREAD_REPLACES_KEY]}) if request.get(REREAD_REPLACES_KEY) else frozenset()
             _bind_feedback_plan(session["case_id"], parsed, replacing)
-            _bind_table_plan(session["case_id"], parsed, source=session, excluded_sources=replacing, reviewed=True)
+            _bind_table_plan(session["case_id"], parsed, source=session, excluded_sources=replacing, reviewed=True,
+                             row_answers=request.get(import_column_decision.ROWS))
             if reference_trial is not None:
                 selected_facts = _reference_non_number_facts(parsed[4])
                 additions = selected_facts.keys() - prior_facts.keys()
@@ -4030,6 +4033,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
             table_digests = _bind_table_plan(
                 session["case_id"], parsed, source=session, retained_holds=request.get(HOLD, ()),
                 commit=True, excluded_sources=replaced_sources, reviewed=REREAD_REPLACES_KEY in request,
+                row_answers=request.get(import_column_decision.ROWS),
                 check_repeat_v2=_session_reading(request, same_ledger_repeat.RECEIPT_KEY) == 2)
             if request.get(import_column_decision.ANSWERING) and table_plan is not None:
                 from .import_posting_overlap import counted_otherwise

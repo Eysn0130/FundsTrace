@@ -44,6 +44,20 @@ def _shared(case_id, source_id, places):
     return None
 
 
+def _same(case_id, source_id, places):
+    """{place: the other rows of this import that are one posting with it}: what the answer is about as well."""
+    found = {}
+    for row in db.q_raw("""select r.member_path,r.source_row,s.member_path other_path,s.source_row other_row from import_records r
+            join flow_sources l on l.case_id=r.case_id and l.source_id=r.source_id and l.source_row=r.record_no
+            join flow_sources k on k.case_id=l.case_id and k.source_id=l.source_id and k.flow_id=l.flow_id and k.source_row<>l.source_row
+            join import_records s on s.case_id=k.case_id and s.source_id=k.source_id and s.record_no=k.source_row
+            where r.case_id=? and r.source_id=? and r.source_row in (select unnest(?::bigint[])) order by s.record_no""",
+                        [case_id, source_id, sorted({row for _, row in places})]):
+        if (place := (row["member_path"], int(row["source_row"]))) in places:
+            found.setdefault(place, []).append([row["other_path"], int(row["other_row"])])
+    return found
+
+
 def _original(case_id, source_id):
     rows = db.q_raw("""select s.* from import_sessions s join import_source_operations o
         on o.case_id=s.case_id and o.source_id=s.import_id and o.active
@@ -79,13 +93,17 @@ def answer(case_id, source_id, answers):
             raise ServiceError(409, "row_direction_shared", f"“{shared}”里也有这一笔。请先收回那一份里对它的指定，或撤回其中一份导入，再指定收付方向")
         kept = {(item["member_path"], item["source_row"]): item["direction"]
                 for item in request.get(import_column_decision.ROWS, ())}
+        # Kept with the answer: once it moves otherwise, its copies are joined to it no more.
+        same = {**{(item["member_path"], item["source_row"]): item["same"] for item in request.get(import_column_decision.ROWS, ())
+                   if item.get("same")}, **_same(case_id, source_id, {place for place, way in changed.items() if way})}
         kept = {place: way for place, way in {**kept, **changed}.items() if way}
         for key in (imports.UPGRADE_REREAD_KEY, imports._REPLACEMENT_BINDING, imports._RESUMED_AFTER_RESTART,
                     imports._RESUMED_UPDATED, import_column_decision.ROWS):
             request.pop(key, None)
         if kept:
             request[import_column_decision.ROWS] = [
-                {"member_path": path, "source_row": row, "direction": way} for (path, row), way in sorted(kept.items())]
+                {"member_path": path, "source_row": row, "direction": way, **({"same": same[path, row]} if (path, row) in same else {})}
+                for (path, row), way in sorted(kept.items())]
         now = imports._now()
         # The first reading of the original: one that no answer replaced yet.
         request[import_column_decision.FIRST_READING] = (request.get(import_column_decision.FIRST_READING, source_id)

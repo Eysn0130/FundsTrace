@@ -209,6 +209,38 @@ def test_a_repayment_one_workbook_holds_twice_counts_as_answered(client, databas
     assert ways() == [False] * len(counted)
 
 
+def test_an_answer_leaves_another_payment_of_its_day_and_amount_counted(client, database, make_case):
+    rows = [line(day, "出", amount) for day, amount in ((1, "101.37"), (2, "233.58"), (3, "412.91"))]
+    rows += [line(day, "进", f"-{amount}") for day, amount in ((4, "334.95"), (4, "334.95"), (5, "646.49"), (6, "747.86"))]
+    # Days alone and no numbers: two repayments of one amount on one day, told apart by their text only.
+    rows = [row.replace(" 10:00:00", "").replace("SYN" + row[9], "").replace("转账", f"第{at}笔") for at, row in enumerate(rows)]
+    case = int(make_case("SYN 同日两笔同额"))
+    register(client, case, ("a.csv", "\n".join((HEAD, *rows, "")).encode()))
+
+    def ways():
+        return sorted(way for way, amount in state(client, database, case)[0] if amount == "334.95")
+    assert ways() == [False, False]
+    settle(client, database, case, "out", row=5)
+    assert ways() == [False, True]
+
+
+def test_a_file_with_a_copy_held_for_an_answer_is_read_again_after_an_update(client, database, make_case, monkeypatch):
+    rows = [*(line(day, "出", amount) for day, amount in ((1, "101.37"), (2, "233.58"), (3, "412.91"))),
+            *(line(day, "进", f"-{amount}") for day, amount in ((4, "334.95"), (5, "646.49"), (6, "747.86")))]
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w") as archive:
+        archive.writestr("a.csv", "\n".join((HEAD, *rows, "")))
+        archive.writestr("b.csv", "\n".join((HEAD, *rows, line(8, "出", "9.13"), "")))
+    case = int(make_case("SYN 改判后升级重读"))
+    complete(client, case, preview(client, case, packed.getvalue(), "a.zip"), ready=True)
+    settle(client, database, case, "out", row=5, member="a.csv")
+    before = state(client, database, case)[0]
+    assert (True, "334.95") in before and (False, "334.95") not in before
+    upgrade_amounts(monkeypatch, {("amount", Decimal("9.13")): Decimal("9.14")})
+    upgrade_reread.reread_case(case)
+    assert state(client, database, case)[0] == sorted([*(flow for flow in before if flow[1] != "9.13"), (True, "9.14")])
+
+
 def test_one_answer_leaves_the_other_rows_open(client, database, opened):
     case = opened(table(line(2, "", "50.00"), line(3, "", "70.00")))
     assert state(client, database, case) == (BASE, 2)
