@@ -3801,7 +3801,7 @@ def _open_header(rows, profile, *, wordless=False):
 
 
 HEADING_WITHOUT_MONEY = "heading_without_money"
-_MONEY_WORD = re.compile(r"钱|款项|金|额|元|借|贷|收入|支出|付出|转入|转出|存入|支取|^[收付支入出]$")
+_MONEY_IN_SOME_WORD = re.compile(r"钱|款项|金|额|元|借|贷|收入|支出|付出|转入|转出|存入|支取|^[收付支入出]$")
 
 
 def _heading_without_money(rows, profile):
@@ -3822,7 +3822,7 @@ def _heading_without_money(rows, profile):
                     if line and any(_time(_value(line, item)) is not None for item in timed)]
         # Money no rule reads is still money: in a level of the heading above, or under a heading in words of its own.
         named = {item["index"] for items in candidates.values() for item in items}
-        worded = [column for column, label in enumerate(labels) if column not in named and _MONEY_WORD.search(label)]
+        worded = [column for column, label in enumerate(labels) if column not in named and _MONEY_IN_SOME_WORD.search(label)]
         if (any(_candidates(line, profile).get(field) for line in rows[:index] if line for field in _POSTED_MONEY)
                 or any(column < len(line) and line[column] not in (None, "") and _money_cell(line[column])
                        for line in postings for column in worded)):
