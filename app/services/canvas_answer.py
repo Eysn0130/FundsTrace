@@ -184,4 +184,4 @@ def _results(facts, cited):
     if facts.nothing:
         said.append("另有一次查询没有查到流水，那次的条件可能与问题不符。" if shown else
                     "这次查询没有查到流水，但查询的条件可能与问题不符，不能说明没有这样的流水。请换个说法再问。")
-    return "\n\n".join(filter(None, [*blocks, canvas_library.compared(facts), *said])) or NOTHING
+    return "\n\n".join(filter(None, [facts.most if blocks else "", *blocks, canvas_library.compared(facts), *said])) or NOTHING

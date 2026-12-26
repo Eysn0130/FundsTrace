@@ -1182,3 +1182,56 @@ def test_a_query_of_the_models_own_that_ran_out_of_time_is_told_of(two, client, 
     assert "本案全部往来" in shown and "没有算出来，以上不含那次的结果" in shown
     asked("case_db_query", sql=sql)
     assert "没有算出来" not in asked("case_db_answer", text="[[R1]]")
+
+
+A, B = ("6200000000000201", "合成甲"), ("6200000000000202", "合成乙")
+D1, D2, NONAME, LIKE_A = ("6200000000000203", "合成丁"), ("6200000000000204", "合成丁"), ("", ""), ("", "合成甲")
+
+
+@pytest.mark.parametrize("paid, wanted, open_", [
+    ([(A, B, "100"), (B, A, "300"), (D1, A, "200")], "付出最多的是 **合成乙，CNY 300.00**。本方中付出最多的是 合成甲，CNY 100.00。", ""),
+    # One name on two accounts may be one person or two.
+    ([(A, B, "100000"), (D1, A, "60000"), (D2, A, "70000")], "", "付出最多"),
+    ([(A, B, "200000"), (D1, A, "60000"), (D2, A, "70000")], "付出最多的是 **合成甲，CNY 200,000.00**。", "对方中"),
+    # Whoever has no name may be any of them.
+    ([(A, B, "100000"), (NONAME, A, "50000"), (B, A, "10000")], "付出最多的是 **合成甲，CNY 100,000.00**。", "对方中"),
+    ([(A, B, "100000"), (NONAME, A, "95000"), (B, A, "10000")], "", "付出最多"),
+    # The own name without an account may be the own side or somebody else.
+    ([(A, B, "30000"), (LIKE_A, A, "50000"), (B, A, "20000")], "", "付出最多")])
+def test_who_paid_the_most_is_named_only_where_nothing_open_could_change_it(client, make_case, paid, wanted, open_):
+    cid = load(client, make_case, [(A, f"2026-03-{day:02} 09:00:00", payer, payee, amount + ".00", "CNY") for day, (payer, payee, amount) in enumerate(paid, 1)])
+    try:
+        asked = asker(cid, "谁付出的钱最多？")
+        asked(payer="本方", by="对方")
+        said = canvas_answer.answer(asked.facts, "")
+        assert wanted in said
+        assert not open_ or open_ + ("最多的是" if open_ == "付出最多" else "") not in said.split("\n\n")[0], said[:300]
+    finally:
+        case_database.release(cid)
+
+
+def test_a_payment_that_may_be_recorded_twice_makes_nobody_the_largest(client, make_case):
+    twice = [(LIN, "2026-03-05 10:00:00", LIN, ZHOU, "8000.00", "CNY"), (ZHOU, "2026-03-05 10:00:09", LIN, ZHOU, "8000.00", "CNY")]
+    for other, named in (("12000.00", False), ("3000.00", True)):
+        cid = load(client, make_case, [*twice, (LIN, "2026-03-06 11:00:00", DING, LIN, other, "CNY")])
+        try:
+            asked = asker(cid, "谁付出的钱最多？")
+            asked()
+            said = canvas_answer.answer(asked.facts, "")
+            assert "1 组待核" in said and ("付出最多的是 **林合成" in said) is named, said[:400]
+        finally:
+            case_database.release(cid)
+
+
+def test_who_paid_the_most_on_the_canvas_is_told_of_the_canvas(client, make_case):
+    cid = load(client, make_case, [(A, "2026-03-01 09:00:00", A, B, "100.00", "CNY"), (A, "2026-03-02 09:00:00", D1, A, "60000.00", "CNY"), (A, "2026-03-03 09:00:00", B, A, "30.00", "CNY")])
+    try:
+        shown = [row["id"] for row in db.q_raw("select id from effective_flows where case_id=? and amount<1000", [cid])]
+        assert len(shown) == 2
+        track(db, cid, shown)
+        for question, wanted in (("画布上谁付出的钱最多？", "当前画布上付出最多的是 **合成甲，CNY 100.00**"), ("谁付出的钱最多？", "本案全部流水里付出最多的是 **合成丁，CNY 60,000.00**")):
+            asked = asker(cid, question)
+            asked(payer="本方", by="对方")
+            assert wanted in canvas_answer.answer(asked.facts, "")
+    finally:
+        case_database.release(cid)
