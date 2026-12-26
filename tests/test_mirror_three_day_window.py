@@ -224,7 +224,12 @@ def test_a_three_day_pair_without_a_balance_chain_waits(client, make_case):
                                             ("payee.csv", "SYN-B-0002", "SYN-A-0001", "贷", "2026-01-03 10:00:00")):
         rows = [f"{COVER[0]},{own},SYN-Z-0009,{flag},1.00,", f"{stamp},{own},{counter},{flag},100.00,",
                 f"{COVER[1]},{own},SYN-Z-0009,{flag},1.00,"]
-        register(client, cid, ledger(name, rows, numbered=True))
+        file, data = ledger(name, rows, numbered=True)
+        # Only the two records of the day between bear one number; what each book moves with Z is its own.
+        for number in (b"0001", b"0003"):
+            assert data.count(b"SYN-TRANSFER-" + number) == 1
+            data = data.replace(b"SYN-TRANSFER-" + number, f"SYN-{name[:5].upper()}-".encode() + number)
+        register(client, cid, (file, data))
     track_all(client, cid)
     assert _state(client, cid) == (2, 0, [(1, 1)])
 
