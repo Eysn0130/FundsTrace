@@ -570,6 +570,7 @@ REASONS = {
     "registered_original_unreadable": "已登记原件按其读法回读失败，无法比对，未计入资金统计",
     "direction_answered_elsewhere": "同一笔的另一行已由用户指定相反的收付方向，未计入资金统计",
     "repeat_check_unavailable": "本格式的原件尚不能核对是否重复计入，未计入资金统计",
+    "direction_balanced_elsewhere": "另一份文件里的同一笔按余额变动计入了相反的收付方向，未计入资金统计",
     "invalid_currency": "币种不能唯一识别，未计入资金统计",
     "invalid_balance": "余额不能精确解释，未计入资金统计",
     "balance_amount_conflict": "本笔交易前后账面余额差与金额不一致，未计入资金统计",
@@ -16285,7 +16286,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     code_rows = []  # each row read against the other flag code: its record, what it could ask, the currency it asks about
     currency_again = {}  # (member, such a currency): the next record that writes it, and its question
     asked_codes = {}  # (member, "same", codes on every row): the record that asks about them
-    failed_facts, two_ended, idle_numbers, row_ends = [], [], set(), {}
+    failed_facts, two_ended, idle_numbers, row_ends, no_payment = [], [], set(), {}, {}
     # The closed members of a frozen archive reading: their adapter decides their money.
     adapted = set()
     # A workbook's summary-named sheets beside its details (ruling 5).
@@ -17762,6 +17763,15 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         [_text(_value(row, item)) for item in candidates["feedback_reason"]],
                         *(next(filter(None, (_text(_value(row, item)) for item in items)), "") for items in (accounts, cards))):
                     details[feedback_limits.DETAIL_FIELD] = limit
+                elif reason == "feedback_only":
+                    # A line that writes nothing but the answer, and at most whose it is.
+                    named = {item["index"] for field in ("self_account", "self_card", "self_name", "feedback_reason")
+                             for item in candidates.get(field, ()) if "index" in item}
+                    told = {feedback_limits.answer(text) for item in candidates["feedback_reason"]
+                            if (text := _text(_value(row, item))).strip()}
+                    if len(told) == 1 and None not in told and all(
+                            at in named or not _text(cell).strip() for at, cell in enumerate(row)):
+                        no_payment[sheet["path"], index] = told.pop()
             if result is not None and _ranked(candidates):
                 # The row's own account and every card it writes, for the balance alert (H2, H-4).
                 accounts, cards = _identity_columns(candidates, "self_account")
@@ -17992,7 +18002,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         overrides = amount_sign_overrides
         sign_unlocated |= table_amount_sign.one_currency(sign_facts)
         if overrides is None:
-            overrides = table_amount_sign.decide(sign_facts, sign_unlocated, failed_facts, _row_answers(sign_facts))
+            overrides = table_amount_sign.decide(sign_facts, sign_unlocated, failed_facts, _row_answers(sign_facts), no_payment)
             if ended := table_amount_sign.two_ended(two_ended, idle_numbers):
                 overrides = overrides or {"direction": {}, "status": {}, "marks": {}}
                 for name, found in ended.items():
