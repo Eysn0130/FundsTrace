@@ -57,6 +57,7 @@ _CASES_WITHOUT_REVISION = """select c.id from cases c where not exists
 
 @asynccontextmanager
 async def application_lifespan(application):
+    foreground.take_quick_turns()
     from .services import tracing
     ending = tracing.begin()  # before the interrupted imports below, which may ask for a refresh
     try:
