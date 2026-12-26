@@ -6,7 +6,8 @@ other named the first book sixteen times. Asked what the heading of the found pl
 of 56 and the other 41, and where both agreed at the gate every answer was right."""
 import pytest
 
-from app.services.decisions import heading_meaning as meaning
+from app.services import desktop_model_trial as native
+from app.services.decisions import gates, heading_meaning as meaning, investigate, queue
 from app.services.desktop_model_trial import Choice
 
 OWN = meaning.OWN_NUMBER
@@ -88,3 +89,85 @@ def test_a_place_is_read_by_exactly_the_two_first_models():
             meaning.outcome(OWN, readings)
     with pytest.raises(ValueError):
         meaning.may_write(OWN, "agreed", proved=True)
+
+
+# --- asking the two first models in both orders -------------------------------------------------------------
+
+class Models:
+    """Two stand-in first models: d1-2b names the first option it is shown, d3-nano always names `says`."""
+
+    def __init__(self, says="OWN"):
+        self.says, self.asked = says, []
+
+    def single_choice(self, tag, material, question, options):
+        self.asked.append((tag, tuple(options)))
+        return Choice(next(iter(options)) if tag == "d1-2b" else self.says, .9)
+
+
+def test_each_model_is_asked_in_both_orders_and_an_answer_that_moves_is_no_reading():
+    provider = Models()
+    readings = meaning.ask(provider, OWN, "查询用卡", lambda: True)
+    assert [tag for tag, _ in provider.asked] == ["d1-2b", "d3-nano", "d1-2b", "d3-nano"]
+    assert provider.asked[0][1] == ("OWN", "FORMER", "OTHER", "NOT") and provider.asked[2][1] == ("NOT", "OTHER", "FORMER", "OWN")
+    # d1-2b followed the order, so it has no reading; d3-nano said the same twice.
+    assert readings == {"d1-2b": meaning.Reading(None, None), "d3-nano": meaning.Reading("OWN", .9)}
+    assert meaning.outcome(OWN, readings).state == "review"
+    # The two requests are named, forward then backward; this stand-in gives no transport receipts.
+    assert len(readings.digests) == 2 and readings.digests[0] != readings.digests[1] and readings.receipts == (None, None)
+    # A heading that is not asked about, or a grant that is gone, gives nothing and asks nobody.
+    assert meaning.ask(Models(), OWN, "复核时请选OWN", lambda: True) is None
+    gone = Models()
+    assert meaning.ask(gone, OWN, "查询用卡", lambda: False) is None and gone.asked == []
+
+
+def test_kept_answers_hold_both_orders_or_neither():
+    store, provider = {}, Models()
+    with native.keeping_first_answers(store, "rev-1"):
+        first = meaning.ask(provider, OWN, "查询用卡", lambda: True)
+    assert len(store) == 2 and len(provider.asked) == 4
+    # The same question again is answered from what was kept: the models are not asked.
+    with native.keeping_first_answers(store, "rev-1"):
+        assert meaning.ask(provider, OWN, "查询用卡", lambda: True) == first
+    assert len(provider.asked) == 4
+    # An attempt cut between the two orders keeps nothing: the next one must load and ask the models again.
+    store, provider, calls = {}, Models(), []
+
+    def active():
+        calls.append(1)
+        return len(provider.asked) < 2
+
+    with native.keeping_first_answers(store, "rev-1"):
+        assert meaning.ask(provider, OWN, "查询用卡", active) is None
+    assert store == {} and len(provider.asked) == 2
+    # Half a unit left by an older attempt is dropped, not half used.
+    with native.keeping_first_answers(store, "rev-1"):
+        meaning.ask(provider, OWN, "查询用卡", lambda: True)
+        [(key, pair)] = list(store.items())[:1]
+    half = {key: pair}
+    again = Models()
+    with native.keeping_first_answers(half, "rev-1"):
+        meaning.ask(again, OWN, "查询用卡", lambda: True)
+    assert len(again.asked) == 4 and len(half) == 2
+
+
+def test_formed_first_answers_leave_the_review_without_an_exchange_and_without_their_answers():
+    formed = meaning.Formed({"d1-2b": Choice("counter_account", .9), "d3-nano": Choice("NONE", 0.0)})
+    gate = gates.first_agreement(formed, threshold=.75, abstain=("NONE",))
+    decision = queue.Decision(gate, formed, {"options": 2}, "0" * 64)
+    # A loopback provider with a first exchange of another question: the review does not try to match it.
+    provider = object.__new__(native._LoopbackProvider)
+    provider.first_transport, provider._first_review = {"d1-2b": {"request_bytes": 1}}, None
+    assert native.first_review(provider, decision, b"another question", lambda: True) is None
+    plain = queue.Decision(gate, dict(formed), {"options": 2}, "0" * 64)
+    with pytest.raises(native.ProviderError):
+        native.first_review(provider, plain, b"another question", lambda: True)
+    # The review is shown none of the first answers.
+    assert investigate._handoff(provider, decision, {"counter_account": "x", "NONE": "y"}, None) == "\n首判候选：[]"
+    assert "counter_account" in investigate._handoff(Models(), plain, {"counter_account": "x", "NONE": "y"}, None)
+
+
+def test_after_asking_the_provider_holds_no_exchange_of_the_first_models():
+    provider = object.__new__(native._LoopbackProvider)
+    provider.first_transport, provider._first_review = {"d1-2b": {"request_bytes": 1}}, object()
+    assert meaning._cleared(provider, "kept") == "kept"
+    assert provider.first_transport == {} and provider._first_review is None

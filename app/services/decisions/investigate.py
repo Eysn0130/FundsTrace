@@ -489,7 +489,9 @@ def _summary(provider, decision, options):
 
 
 def _handoff(provider, decision, options, pair):
-    if not decision.first:
+    if not decision.first or getattr(decision.first, "formed", False):
+        # No first answer to this question: none was asked, or the two models were asked what a place's heading
+        # names and the program formed the answers (`heading_meaning`). The review then reads the heading itself.
         return "\n首判候选：[]"
     blind = decision.review if decision.review in options else None
     candidates = _summary(provider, decision, options) if pair is None else (
