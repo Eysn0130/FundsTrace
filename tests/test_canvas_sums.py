@@ -1265,3 +1265,35 @@ def test_who_paid_the_most_on_the_canvas_is_told_of_the_canvas(client, make_case
             assert wanted in canvas_answer.answer(asked.facts, "")
     finally:
         case_database.release(cid)
+
+
+@pytest.mark.parametrize("question, given, title", [
+    ("周测试一共付出多少笔？收进多少笔、合计多少？", {"payee": "本方"}, "收款方：周测试"), ("周测试一共付出多少笔？收进多少笔、合计多少？", {"money": "本方收入，别人给了本方钱"}, "收款方：周测试"),
+    ("周测试付出多少？", {"payer": "他"}, "付款方：周测试"), ("周测试付给丙测试商行多少钱？", {"payee": "丙测试商行"}, "付款方：周测试；收款方：丙测试商行"),
+    ("周测试一共多少笔？", {}, "往来涉及：周测试"),
+    # More than the one holder is asked about, or the model has said whom it means.
+    ("除了周测试，本方收进多少？", {"payee": "本方"}, "收款方：本方"), ("周测试和林合成一共收进多少？", {"payee": "本方"}, "收款方：本方"),
+    ("一共收进多少？", {"payee": "本方"}, "收款方：本方"), ("周测试收进多少？", {"payee": "林合成"}, "收款方：林合成")])
+def test_the_holder_named_in_the_question_is_whom_every_part_is_about(client, make_case, question, given, title):
+    cid = load(client, make_case)
+    try:
+        said = asker(cid, question)(**given)
+        assert said.startswith(f"**{title}**"), said[:200]
+        if title == "收款方：周测试":
+            assert "周测试 收进共 3 笔，合计 CNY 136,000.00" in said, said[:300]
+    finally:
+        case_database.release(cid)
+
+
+@pytest.mark.parametrize("question, wanted", [
+    ("哪个收款方收到的钱最多？", "收到最多的是 **周测试，CNY 136,000.00**。对方中收到最多的是 丙测试商行，CNY 70,000.00。"),
+    ("哪个付款方转出的钱最多？", "付出最多的是 **林合成，CNY 172,000.00**。对方中付出最多的是 戊测试，CNY 500.00。")])
+def test_own_holders_are_named_singly_among_those_who_moved_the_most(client, make_case, question, wanted):
+    cid = load(client, make_case)
+    try:
+        asked = asker(cid, question)
+        asked(payee="本方", by="对方")
+        said = canvas_answer.answer(asked.facts, "")
+        assert said.startswith("不分本方对方，本案全部流水里" + wanted), said[:300]
+    finally:
+        case_database.release(cid)

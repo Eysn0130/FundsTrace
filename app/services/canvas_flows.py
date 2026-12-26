@@ -875,7 +875,7 @@ class Flows:
             facts.objected.add("amount")
             doubts.append("用户像是问这个数" + ("以下的，这次填的是以上" if side == "under" else "以上的，这次填的是以下"))
         repaid = "借" in asked and _REPAID.search(asked)  # Of a loan and its return, either way may be the one looked at.
-        way = None if repaid or self._both(given) else _asked_way(asked, facts.own, facts.parties)
+        way = None if repaid or self._both(given) or _asks_most(asked, {*facts.own, *facts.parties}) else _asked_way(asked, facts.own, facts.parties)
         side = next((name for name in ("payer", "payee") if name in given and (
             given[name] in OWN_WORDS or given[name] in facts.own)), None)
         if way and side and side != way and "side" not in facts.objected:

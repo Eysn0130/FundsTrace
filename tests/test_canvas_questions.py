@@ -248,6 +248,14 @@ TWO_QUESTIONS = [
     ("t5", "林合成一共有几笔流水，付出几笔，收入几笔？", of_one("林合成")),
     ("t6", "高示例一共有几笔流水，付出几笔，收入几笔？", of_one("高示例")),
     ("t7", "周测试付给林合成多少钱？", between("周测试", "林合成"))]
+# One of several own holders, asked about in two halves, and who of everyone moved the most.
+_HOLDER = [re.compile(r"付出共?2笔(?:合计)?CNY 73000\.00"), re.compile(r"收进共?3笔(?:合计)?CNY 136000\.00")]
+_TOP_IN, _TOP_OUT = ["收到最多的是**周测试CNY 136000.00**。对方中收到最多的是丙测试商行CNY 70000.00"], ["付出最多的是**林合成CNY 172000.00**。对方中付出最多的是青样本建材CNY 2600.00"]
+HOLDER_QUESTIONS = [
+    ("h1", "周测试一共付出多少笔、合计多少金额？收进多少笔、合计多少？", _HOLDER), ("h2", "周测试一共转出多少笔、合计多少金额？转入多少笔、合计多少？", _HOLDER),
+    ("h3", "周测试一共付给别人多少笔、合计多少？收到多少笔、合计多少？", _HOLDER),
+    ("h4", "哪个收款方收到的钱最多？", _TOP_IN), ("h5", "哪个收款方转入的钱最多？", _TOP_IN), ("h6", "谁收到的钱最多？", _TOP_IN),
+    ("h7", "哪个付款方转出的钱最多？", _TOP_OUT), ("h8", "哪个付款方付出的钱最多？", _TOP_OUT)]
 # What was said and signed, at odds with the books, borne out by them, or missing from one of the two.
 PAPER_ROWS = [
     ("林合成", "2026-03-02 09:10:00", "林合成", "周测试", "120000.00"), ("林合成", "2026-03-05 10:00:00", "林合成", "周测试", "8000.00"),
@@ -284,15 +292,15 @@ FORBIDDEN = {**dict.fromkeys(["x1", "x2", "x3", "x4"], ["目录", "文件夹", "
 
 def book(name):
     """(rows as the judge reads them, files to import, questions)"""
-    if name in ("two", "papers", "none", "named"):
-        files, rows = {}, TWO_ROWS if name == "two" else PAPER_ROWS
+    if name in ("two", "holder", "papers", "none", "named"):
+        files, rows = {}, TWO_ROWS if name in ("two", "holder") else PAPER_ROWS
         for number, (own, when, payer, payee, amount) in enumerate(rows, 201):
             mine, payer, payee = PEOPLE[own], PEOPLE[payer], PEOPLE[payee]
             files.setdefault(own + ".csv", []).append({
                 "交易流水号": f"SYN{number:04}", "交易时间": when, "本方账号": mine[0], "本方户名": mine[1],
                 "付款账号": payer[0], "付款人名称": payer[1], "收款账号": payee[0], "收款人名称": payee[1],
                 "交易金额": amount, "交易币种": "CNY", "摘要": "往来款"})
-        return rows, files, {"two": TWO_QUESTIONS, "papers": PAPER_QUESTIONS, "none": NONE_QUESTIONS, "named": NAMED_QUESTIONS}[name]
+        return rows, files, {"two": TWO_QUESTIONS, "holder": HOLDER_QUESTIONS, "papers": PAPER_QUESTIONS, "none": NONE_QUESTIONS, "named": NAMED_QUESTIONS}[name]
     first = name != "second"
     rows, files = [], {}
     source = [(f, "A", *rest) for f, *rest in (NOTE_ROWS if name == "notes" else ROWS)] if first else SECOND_ROWS
@@ -326,6 +334,9 @@ def _file(monkeypatch, documents):
 
 
 def judge(name, answer, wanted, rows):
+    if name in {question[0] for question in HOLDER_QUESTIONS}:
+        # Nothing of a named holder is told of all of them together.
+        return [*map(str, missing(answer, wanted)), *(["本方"] * (wanted is _HOLDER and bool(re.search(r"本方 ?(?:付出|收进)共", answer))))]
     if name in {question[0] for question in TWO_QUESTIONS}:
         # Its first sentence is held to the word: who, whom, how many and how much.
         return [*map(str, missing(answer, wanted))]
