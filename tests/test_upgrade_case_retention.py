@@ -153,7 +153,7 @@ def test_retained_cases_resolve_to_the_same_uploads_and_package_records(client, 
 
     for cid in (original, restored):
         for old, new, label in [
-            ("SYN-UP-1", "SYN-UP-OTHER", "source-fields"),
+            ("SYN-UP-1", "SYN-UP-OTHER1", "source-fields"),
             ('column_index\\":1', 'column_index\\":2', "source-fields"),
             ('field\\":\\"trade_no', 'field\\":\\"summary', "source-fields"),
             ("10:00:00", "10:01:00", "source-time"),
@@ -168,7 +168,7 @@ def test_retained_cases_resolve_to_the_same_uploads_and_package_records(client, 
     other = json.loads((tmp_path / "snapshot.json").read_bytes())["sources"][1]
     content = (database.DATA_DIR / other["relative"]).read_bytes()
     complete(client, "1", upload(client, "1", content, "synthetic-prior-compatibility.csv"))
-    assert [(r["trade_no"], r["amount"]) for r in flows(client, "1")] == [("SYN-UP-OTHER", "777.77")]
+    assert [(r["trade_no"], r["amount"]) for r in flows(client, "1")] == [("SYN-UP-OTHER1", "777.77")]
     result = check()
     assert result.returncode == 1 and result.stderr.strip() == "Retention check failed at empty-case."
 
@@ -228,7 +228,7 @@ def workbench_readback(client, database, tmp_path, cid, canvas, original, active
           [receipt, page => { page.items[0].result.table_summary.mapping_evidence[6].unit = '分'; }],
           [receipt, page => { page.items[0].result.table_summary.mapping_evidence[6].unit_factor = '0.01'; }],
           [report, page => { page.items[0].details.source_field_evidence =
-            page.items[0].details.source_field_evidence.replace('SYN-INST-1', 'SYN-UP-OTHER'); }],
+            page.items[0].details.source_field_evidence.replace('SYN-INST-1', 'SYN-UP-OTHER1'); }],
           [report, page => { page.items[0].details.source_time_evidence =
             page.items[0].details.source_time_evidence.replace('10:00:00', '10:01:00'); }],
           [report, page => { page.items[0].details.flow_sha256 = '0'.repeat(64); }],
@@ -311,7 +311,7 @@ def test_workbench_import_follows_its_source_tracking_and_saved_canvas_through_r
             '{{"table_summary":{{"currency_totals":{{"CNY":"12345678902479.70"}}}}}}') where import_id='{source}'""")
         assert result.returncode == 1 and result.stderr.strip() == "Retention check failed at receipt-amounts."
         for old, new, label in [
-            ("SYN-INST-1", "SYN-UP-OTHER", "source-fields"),
+            ("SYN-INST-1", "SYN-UP-OTHER1", "source-fields"),
             ("10:00:00", "10:01:00", "source-time"),
             ('column_index\\":2', 'column_index\\":1', "source-time"),
         ]:
