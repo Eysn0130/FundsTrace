@@ -619,3 +619,119 @@ test('only what this answer made is told of, and no file of a person is ever rem
   }
   await ask('把甲方改成李四，存为 Word'); await run(() => fs.writeFile(file('无金额.docx'), docx('甲方：李四'))); assert.equal(await answer('已改好，数据核对无误。'), '');
 });
+
+// The payments of the second Windows test: 林合成 paid 184,000.00 in five payments and received 200,000.00 in one.
+const PAID = [['周测试', '100000.00'], ['周测试', '28000.00'], ['丙测试商行', '30000.00'], ['丙测试商行', '20000.00'], ['戊样例', '6000.00']];
+const LIN = '林合成（2 个账户）';
+function books(calls = [], { side = 'payer', kinds = ['CNY'] } = {}) {
+  const row = (payer, payee, money, at, kind = 'CNY') => [`2025-03-0${at} 10:00:00`, payer, '0001', payee, '0002', kind, money, '货款', 'T' + at, 'a.xlsx 第 2 行', ''];
+  const page = (title, sums, rows) => ({ title, head: ['付款方', '收款方', '币种', '笔数', '合计'], sums, notes: [], count: rows.length, rows, more: false });
+  const paid = { conditions: { payer: '林合成' } }, got = { conditions: { payee: '林合成' } };
+  const answers = {
+    payer: () => page('付款方：林合成', kinds.flatMap(kind => [[LIN, '周测试', kind, '2', '128000.00'], [LIN, '丙测试商行', kind, '2', '50000.00'], [LIN, '戊样例', kind, '1', '6000.00']]),
+      kinds.flatMap(kind => PAID.map(([payee, money], at) => row(LIN, payee, money, at + 1, kind)))),
+    payee: () => page('收款方：林合成', [['钱样例', LIN, 'CNY', '1', '200000.00']], [row('钱样例', LIN, '200000.00', 6)]) };
+  return async args => {
+    calls.push(args);
+    if (args.against) return { against: args.against.filter(one => Number(one) === (side === 'payer' ? 200000 : 184000)) };
+    const way = args.conditions.payer ? 'payer' : args.conditions.payee ? 'payee' : null;
+    if (args.each) return answers[way]();
+    if (side === null) return { refused: '方向不明。', split: [{ name: '林合成付出', ...paid }, { name: '林合成收进', ...got }] };
+    return way === side ? answers[way]() : { refused: '方向反了。', right: (side === 'payer' ? paid : got).conditions };
+  };
+}
+const SUMMED = '把林合成的付款按收款方汇总，做成 Excel 表，保存为 付款汇总.xlsx，最后一行是合计。';
+const SINGLE = '用 office 技能新建 付款明细.xlsx，列出林合成的每笔付款：时间、收款方、金额，最后一行合计，保存到本案文件夹。';
+
+test('a file holds the direction, the columns and the total of the request, whatever the model fills in', async t => {
+  const { createOfficeFile, root, read, deps } = await setup(t);
+  const make = async (last, sections, options, file = 'x.xlsx') => {
+    const made = await createOfficeFile({ file, sections }, deps(last, { last, carry: books([], options), sources: { given: last, books: '读过 200,000.00 和 184,000.00', asked: [{ payee: '林合成' }] } }));
+    return { made, sheets: read.readXlsx(await fs.readFile(path.join(root, file))).map(sheet => { const rows = []; for (const [ref, cell] of sheet.cells) { const [, column, at] = /^([A-Z]+)(\d+)$/.exec(ref); (rows[at - 1] ??= [])[column.charCodeAt(0) - 65] = cell.value; } return { name: sheet.name, rows }; }) };
+  };
+  const wrong = { payee: '林合成' }, right = { payer: '林合成' };
+  for (const flows of [wrong, right]) {
+    const { sheets: [summed] } = await make(SUMMED, [{ heading: '汇总', case_flows: flows }]);
+    assert.equal(summed.rows.length, 5); assert.deepEqual(summed.rows.at(-1).slice(-2), ['5', '184000.00']);
+    assert.ok(!JSON.stringify(summed.rows).includes('200000'));
+    // Headings alone, a total of nothing, the payments on another sheet: all of it comes to stand on the one sheet.
+    for (const sections of [[{ heading: '付款', case_flows: flows }], [{ heading: '付款', table: { columns: ['时间', '收款方', '金额'], rows: [] } }, { heading: '明细', case_flows: flows }],
+      [{ heading: '付款', table: { columns: ['时间', '收款方', '金额'], rows: [['合计', '', '=SUM(C2:C2)']] } }], [{ heading: '付款', case_flows: { ...flows, show: 'sums' } }, { heading: '再来', case_flows: flows }]]) {
+      const { made, sheets } = await make(SINGLE, sections), [{ rows }] = sheets, tables = sheets.filter(one => JSON.stringify(one.rows).includes('周测试'));
+      assert.equal(tables.length, 1, JSON.stringify(sheets));
+      assert.deepEqual(rows[0], ['时间', '收款方', '金额']); assert.equal(rows.length, 7);
+      assert.deepEqual(rows.slice(1, 6).map(row => row.slice(1)), PAID); assert.deepEqual([rows[6][0], rows[6][2]], ['合计', '184000.00']);
+      // What is told of the file is what was read back from it.
+      assert.deepEqual(made.holds.tables.map(one => [one.columns, one.rows.length, one.total]), [[['时间', '收款方', '金额'], 6, true]]);
+      assert.match(JSON.stringify(made.holds.tables[0].rows.at(-1)), /184,?000\.00/);
+    }
+  }
+  const { sheets: [got] } = await make('把林合成的收款按付款方汇总成 Excel 表', [{ case_flows: right }], { side: 'payee' });
+  assert.deepEqual([got.rows.length, got.rows.at(-1).at(-1)], [3, '200000.00']);
+  // No direction in the request: both, each under its name.
+  const { sheets: both } = await make('把林合成的流水按对方汇总做成 Excel', [{ heading: '流水', case_flows: wrong }], { side: null });
+  assert.deepEqual(both.slice(0, 2).map(one => [one.name, one.rows.at(-1).at(-1)]), [['林合成付出', '184000.00'], ['林合成收进', '200000.00']]);
+  // Two currencies are never added up together.
+  const { sheets: two } = await make(SUMMED, [{ case_flows: right }], { kinds: ['CNY', 'USD'] });
+  assert.deepEqual(two.slice(0, 2).map(one => one.rows.at(-1).at(-1)), ['184000.00', '184000.00']); assert.ok(two[0].name.includes('CNY') && two[1].name.includes('USD'));
+  // Text of the other direction does not get into a report on payments.
+  const report = '把林合成的付款情况写成一份 Word 报告，保存为 付款报告.docx';
+  await assert.rejects(make(report, [{ heading: '付款', text: '另收到 200,000.00 元。', case_flows: right }], {}, '付款报告.docx'), /200,000\.00 元”是相反方向/);
+  // The amounts asked for pass this check, and the stand-in for the converter is reached.
+  await assert.rejects(make(report, [{ heading: '付款', text: '共付出 184,000.00 元。', case_flows: wrong }], {}, '付款报告.docx'), /^Error: stub$/);
+});
+
+test('columns, kind, name and number of files are read from the request', async () => {
+  const { columnsAsked, kindAsked, nameAsked, severalAsked, plainName } = await load('office-asked'), names = text => columnsAsked(text)?.map(([name]) => name) ?? null;
+  assert.deepEqual(names(SINGLE), ['时间', '收款方', '金额']); assert.equal(names(SUMMED), null);
+  assert.equal(names('列出时间、收款方、金额、备注'), null); assert.equal(names('不要时间、摘要'), null);
+  assert.deepEqual([SUMMED, SINGLE, '林合成的付款做成表'].map(kindAsked), ['sums', 'rows', null]);
+  assert.deepEqual([SUMMED, SINGLE, '把 a.xlsx 里的付款做成表'].map(nameAsked), ['付款汇总.xlsx', '付款明细.xlsx', null]);
+  assert.deepEqual([SUMMED, SINGLE, '做一份 Word 和一份 Excel', '每个人一份 Excel'].map(severalAsked), [false, false, true, true]);
+  assert.deepEqual(['付款明细 2.xlsx', '付款明细（2）.xlsx', '付款明细.xlsx'].map(plainName), Array(3).fill('付款明细.xlsx'));
+});
+
+test('a question back, a time or a limit left out is never written down as an answer', async t => {
+  const { createOfficeFile, root, deps } = await setup(t), once = new Set();
+  const make = (last, flows, carry, more) => createOfficeFile({ file: 'x.xlsx', sections: [{ case_flows: flows }] }, deps(last, { last, carry, ...more }));
+  const both = books([], { side: null });
+  const half = refusal => async args => args.each && args.conditions.payer ? refusal : both(args);
+  await assert.rejects(make('把林合成的往来款做成 Excel', {}, half({ refused: '核对条件：往来款。' })), /核对条件/);
+  assert.deepEqual(await fs.readdir(root), []);
+  assert.match(JSON.stringify((await make('把林合成的往来款做成 Excel', {}, half({ refused: '没有查到。', empty: true }))).holds), /林合成付出：没有查到/);
+  for (const [last, word] of [['把林合成2025年3月3日以后的付款做成 Excel', '时间'], ['林合成单笔3万元以上的付款做成 Excel', '单笔金额']]) {
+    const more = { once: what => !once.has(what) && !!once.add(what) };
+    await assert.rejects(make(last, { payer: '林合成' }, books(), more), new RegExp(`用户说到了${word}`));
+    // Left out again, the file says so itself.
+    assert.match(JSON.stringify((await make(last, { payer: '林合成' }, books(), more)).holds.said), new RegExp(`${word}没有作为条件`));
+    const given = await make(last, { payer: '林合成', ...(word === '时间' ? { when: '2025-03-03 以后' } : { at_least: '30000' }) }, books());
+    assert.doesNotMatch(JSON.stringify(given.holds.said), /没有作为条件/);
+  }
+});
+
+test('files of two kinds and one for each person are made, and a second try takes the place of the first', async t => {
+  const { root } = await setup(t), { mountOfficeFiles } = await load('office-plugin');
+  const tools = {}, signal = new AbortController().signal, session = { id: 's12', deriveMessages: () => messages, append: () => {} }, agent = { session };
+  let begun = 1, messages = [];
+  const copy = async ({ source }) => { const out = path.join(root, '..', 'calc'); await fs.writeFile(out, (await source.read()).bytes); return { path: out }; };
+  mountOfficeFiles({ on: () => {}, get: () => ({ recalculate: copy, convertTo: copy }), tools: { register: one => { tools[one.name] = one; } },
+    agents: { list: () => [agent], turnBoundaryOf: () => ({ openTurnStartSeq: begun, lastTurn: 1 }) } }, { createMcpToolDefinition: (_, one) => one, isAgentLoopRequest: () => true, root });
+  const ask = async text => { begun++; for (const name of await fs.readdir(root)) await fs.rm(path.join(root, name)); messages = [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }] }]; };
+  const make = async (file, who) => { const made = await tools.make_office_file.call({ file, sections: [{ table: { columns: ['姓名'], rows: [[who]] } }] }, { agent, signal }); return made.isError ? made.content[0].text : 'ok'; };
+  const kept = async () => (await fs.readdir(root)).sort();
+  await ask('把付款做成 Excel，一人一份');
+  assert.equal(await make('付款_1.xlsx', '甲'), 'ok'); assert.match(await make('付款_2.xlsx', '乙'), /确实要几个文件/); assert.equal(await make('付款_2.xlsx', '乙'), 'ok');
+  assert.deepEqual(await kept(), ['付款_1.xlsx', '付款_2.xlsx']);
+  await ask('把付款保存为 付款明细.xlsx');
+  assert.equal(await make('付款明细.xlsx', '甲'), 'ok'); assert.equal(await make('付款明细 2.xlsx', '乙'), 'ok');
+  for (let n = 0; n < 2; n++) assert.match(await make('别的.xlsx', '乙'), /用户只要一个文件/);
+  assert.deepEqual(await kept(), ['付款明细.xlsx']);
+});
+
+test('the file alone is the answer only where nothing else was asked for', async () => {
+  const { onlyFile, kindNamed } = await load('office-asked'), { ordersFile } = await load('office-case'), alone = text => onlyFile(text, ordersFile);
+  for (const text of [SUMMED, SINGLE, '把林合成的付款做成 Excel', '请生成一个 Excel 文件 付款汇总.xlsx，内容是林合成付给每个收款方的合计，最后一行合计。']) assert.equal(alone(text), true, text);
+  for (const more of ['，并总结主要特点', '，并简要说明资金去向', '，并核对和合同金额是否一致', '，顺便查一下合同约定的付款日期', '，有异常的指出来', '，看看哪个月最多', '。一共多少？', '，把可疑的交易挑出来', '，把主要去向概括一下', '，把结论写给我', '，列出三个最大的疑点'])
+    assert.equal(alone('把林合成的付款做成 Excel' + more), false, more);
+  assert.ok(kindNamed('做成 Word 报告，附一张 Excel 明细表', '.docx') && kindNamed('做成 Word 报告，附一张 Excel 明细表', '.xlsx') && !kindNamed('做成 Excel', '.docx'));
+});
