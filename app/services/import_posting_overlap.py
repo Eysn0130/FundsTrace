@@ -3752,11 +3752,14 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         own: ``partial`` (no number or no balance to prove it; a whole listing may), ``books``, ``holder``. Else None.
         One complete own account number is one ledger whatever holder each row writes, but under two holders only one
         transaction number and one balance prove one payment (ruling of 2026-12-26)."""
-        cards = own_card(pos), own_card(peer_pos)
-        if None in cards or cards[0][0] == cards[1][0] or file_of(collision_records[pos].member) != file_of(
-                collision_records[peer_pos].member):
+        if file_of(collision_records[pos].member) != file_of(collision_records[peer_pos].member):
             return None
         row, peer = by_position[pos], by_position[peer_pos]
+        if import_reprints.two_holders(*((entry.get("self_account") or "", entry.get("self_name") or "") for entry in (row, peer))):
+            return "holder"
+        cards = own_card(pos), own_card(peer_pos)
+        if None in cards or cards[0][0] == cards[1][0]:
+            return None
         if None not in (row.get("balance"), peer.get("balance")) and own_books(pos, peer_pos, (cards[0][0], cards[1][0])):
             return "books"
         if row.get("self_name") and peer.get("self_name") and row["self_name"] != peer["self_name"]:

@@ -13,12 +13,13 @@ from __future__ import annotations
 from bisect import bisect_left
 from collections import Counter, defaultdict
 from decimal import Decimal
+from functools import lru_cache
 from itertools import chain, islice, product
 from math import prod
 import datetime as dt
 import json
 
-from app import balance_chain, db, import_validation, importer, posting_prints, same_ledger_repeat, source_ledger, table_amount_sign as sign, table_import as table
+from app import balance_chain, db, evidence_resolution, import_validation, importer, posting_prints, same_ledger_repeat, source_ledger, table_amount_sign as sign, table_import as table
 from app import time_precision
 from . import import_posting_overlap as overlap
 
@@ -866,7 +867,8 @@ def _written(row, still=frozenset()):
     """What a row writes beside its own account, moment, amount and side (``posting_prints.agree``)."""
     other = "payee" if _own_side(row) == "payer" else "payer"
     balance, number = row.get("balance"), overlap._number_reading(overlap.stated_trade_no(row))
-    return {"number": number, "digits": overlap._merged(number), "account": row.get(other + "_account") or "", "name": row.get(other + "_name") or "",
+    return {"own": (row.get("self_account") or "", row.get("self_name") or ""),
+            "number": number, "digits": overlap._merged(number), "account": row.get(other + "_account") or "", "name": row.get(other + "_name") or "",
             "balance": None if balance is None or balance == "" or row.get("self_account") in still else Decimal(str(balance)), "moves": bool(Decimal(str(row["amount"]))),
             "texts": (row.get("summary") or "", row.get("channel") or "", row.get(other + "_bank") or "")}
 
@@ -877,6 +879,29 @@ PAIR_LIMIT = 10_000
 # Rows of one moment looked at to find one that a row under another card may print.
 PEERS_TRIED = 64
 ANY = object()
+
+
+@lru_cache(4096)
+def two_holders(own, other):
+    """Whether two rows, each ``(own account, holder)``, name plainly two holders and do not write one whole account
+    number: a card they share, a masked or a short number makes them no one ledger (ruling of 2026-12-26)."""
+    return bool(own[1] and other[1] and own[1] != other[1] and not (own[0] == other[0] and evidence_resolution._whole_number(own[0]))
+                and evidence_resolution._two_people({own[1], other[1]}))
+
+
+def _by_holder(positions, by_position):
+    """The positions in lists of which none holds ``two_holders``."""
+    lists = []
+    for pos in sorted(positions):
+        own = by_position[pos].get("self_account") or "", by_position[pos].get("self_name") or ""
+        for one, owners in lists:
+            if not any(two_holders(own, other) for other in owners):
+                one.append(pos)
+                owners.add(own)
+                break
+        else:
+            lists.append(([pos], {own}))
+    return [one for one, _ in lists]
 
 
 def _partly(mine, theirs, reason):
@@ -1263,14 +1288,17 @@ def _by_facts(case, plan, found, settled, by_position, incoming, numbers, file_o
 
 
 def _renumbered(mine, rows, told, others):
-    """Whether one of ``rows`` writes another transaction number than ``mine``, or another issued number of one kind."""
-    return any(mine["digits"] and row["digits"] and mine["digits"] != row["digits"] for row in rows) or not _told("number", told, others)
+    """Whether one of ``rows`` writes another transaction number than ``mine``, or another issued number of one kind, or
+    is of another holder (``two_holders``)."""
+    return any(two_holders(mine["own"], row["own"]) or mine["digits"] and row["digits"] and mine["digits"] != row["digits"] for row in rows) or not _told("number", told, others)
 
 
 def _reason(mine, rows, told, others, timed, turned, sheets=False):
     """Why a row is the posting that ``rows`` state, or None (``posting_prints.agree_all``). ``told``, ``others``: the
     issued numbers no field reads. ``timed``: both write the second. ``turned()``: whether the account may have come
     back to the balance within the day or the minute. ``sheets``: see ``between_sheets``."""
+    if any(two_holders(mine["own"], row["own"]) for row in rows):
+        return None
     account, accounts = mine["account"], posting_prints.joined(rows)["account"]
     reason = posting_prints.agree_all(mine, rows)
     if reason == "balance" and not timed and turned():
@@ -1664,8 +1692,7 @@ def relisted(plan, incoming, by_position, actual, records, roles, prints, moved,
             if (pos := row["_source_row"]) in moved and _sure(row) and (member := plan["records"][pos - 1]["member_path"]) not in unread:
                 again[member, overlap._key(row)[:4], row["self_account"], _own_side(row),
                       overlap._number_reading(overlap.stated_trade_no(row)), Decimal(str(row["balance"]))].append(pos)
-    for positions in again.values():
-        first, *others = sorted(positions)
+    for first, *others in (one for positions in again.values() for one in _by_holder(positions, by_position)):
         if same := [pos for pos in others if _told("number", numbers(pos), [numbers(first)])]:
             alike.update(dict.fromkeys((first, *same), first))
     for group in incoming.values():
@@ -1677,7 +1704,7 @@ def relisted(plan, incoming, by_position, actual, records, roles, prints, moved,
                 aside = _described(original, roles.get((records[pos].member, original[0]), {}),
                                    row.get("payer_account") and row.get("payee_account"))
                 found[records[pos].member, original_cells(original, aside), row["self_account"], _own_side(row)].append(pos)
-        for positions in found.values():
+        for positions in (one for listed in found.values() for one in _by_holder(listed, by_position)):
             if len(positions) > 1:
                 alike.update(dict.fromkeys(positions, positions[0]))
     if not alike:

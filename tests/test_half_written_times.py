@@ -52,3 +52,12 @@ def test_each_row_is_asked_beside_one_other(client, make_case):
     rows = without(ledger(1), NUMBER, BALANCE)
     later = [[cell.replace("10:00:07", "15:30:09") for cell in rows[0]]]
     assert book(client, make_case(), [[*rows, *later, *cut(rows, 10)]]) == (3, 1)
+
+
+@pytest.mark.parametrize("blank", [(BALANCE,), (NUMBER, BALANCE), (NUMBER, BALANCE, "对方账号")], ids=["one number", "neither", "a name alone"])
+def test_a_day_beside_the_time_of_another_file_is_asked(client, make_case, blank):
+    """Without a balance nothing between two files says that the day and the time are one payment, nor that they are two."""
+    rows = without(ledger(3), *blank)
+    found = [book(client, make_case(f"SYN {turn}"), files) for turn, files in enumerate((
+        [rows, cut(rows, 10)], [cut(rows, 10), rows]))]
+    assert found == [(6, 3)] * 2

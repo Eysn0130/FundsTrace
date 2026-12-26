@@ -12,6 +12,7 @@ import pytest
 from app import same_side_pairs
 from test_automatic_table_import import preview
 from test_folder_evidence import complete
+from test_posting_prints import asked, counted
 
 HEAD = ("交易卡号,交易账号,交易时间,交易金额,交易余额,收付标志,交易对手账卡号,现金标志,对手户名,对手身份证号,对手开户银行,摘要说明,交易币种,"
         "交易网点名称,交易发生地,交易是否成功,传票号,IP地址,MAC地址,对手交易余额,交易流水号,日志号,凭证种类,凭证号,交易柜员号,备注,交易类型,查询反馈结果原因").split(",")
@@ -129,6 +130,33 @@ def test_books_that_share_a_card_or_a_masked_account_are_never_joined_under_two_
     shared card nor a masked or short account joins them, though number and balance are one."""
     case = _two_holders(client, make_case, accounts=accounts, cards=cards)
     assert _found(database, case)[:2] == (["100.00", "100.00", "30.00", "30.00", "5.00", "5.00"], 0)
+
+
+@pytest.mark.parametrize("turned", [False, True], ids=["first holder first", "second holder first"])
+@pytest.mark.parametrize("account,cards", [("30004", CARDS), ("600010XXXX003", CARDS), ("30004", CARDS[:1] * 2)], ids=["short", "letters for digits", "one card"])
+@pytest.mark.parametrize("files", [1, 2])
+def test_two_holders_of_a_short_or_masked_account_count_and_are_asked(client, database, make_case, account, cards, turned, files):
+    """The same in one file and in two: nothing whole says that the books are one, whatever number and balance agree."""
+    case = make_case("Synthetic two holders of a short account")
+    listed = [[_row(card, when, flag, amount, balance, number, 日志号="", 交易账号=account) + f",{name}" for when, flag, amount, balance, number in LEDGER]
+              for card, name in zip(cards, ("拟甲", "拟丙"))][::-1 if turned else 1]
+    for number, rows in enumerate([sum(listed, [])] if files == 1 else listed):
+        data = "\n".join([",".join([*HEAD, "本方户名"]), *rows, ""]).encode()
+        view = preview(client, case, data, f"ledger{number}.csv")
+        job = complete(client, case, view, ready=bool(view.get("ready_evidence") or view.get("layout_review")))
+        assert job["stage"] == "done", job
+    assert _found(database, case) == (["100.00", "100.00", "30.00", "30.00", "5.00", "5.00"], 0, 3)
+
+
+@pytest.mark.parametrize("carrier", ["csv", "zip"])
+def test_two_holders_of_one_whole_account_without_a_number_in_two_files(client, database, make_case, carrier):
+    case = make_case("Synthetic two holders two files")
+    for turn, (card, name) in enumerate(zip(CARDS, ("拟甲", "拟丙"))):
+        rows = [_row(card, *line[:4], "", 日志号="") + f",{name}" for line in LEDGER]
+        data = "\n".join([",".join([*HEAD, "本方户名"]), *rows, ""]).encode()
+        view = preview(client, case, data, f"ledger{turn}.csv")
+        assert complete(client, case, view, ready=bool(view.get("ready_evidence") or view.get("layout_review")))["stage"] == "done"
+    assert counted(client, case) == (3, [("CNY", "135.00")]) and asked(client, case) == 0
 
 
 def test_the_question_can_be_answered(client, database, make_case):

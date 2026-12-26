@@ -773,11 +773,11 @@ def _moved_in_both(case_id, groups, asked):
 
 
 def _half_timed(case_id):
-    """``(pairs, rows)``: rows of one own account, side and amount of which one writes the day alone and another of the same
-    file a time of that day, or one the minute alone and another, of any file, a second of that minute. They may be one
+    """``(pairs, rows)``: rows of one own account, side and amount of which one writes the day alone and another a time of
+    that day, or one the minute alone and another a second of that minute, in one file or two. They may be one
     payment printed twice or two: where they write one transaction number or one balance that is not zero, or one of
-    them neither and both the same counterparty, each counts and is asked (ruling of 2026-12-26). ``_dated`` compares
-    the day alone between files. Each row is asked beside one other, in an order no import decides."""
+    them neither and both the same counterparty, each counts and is asked (ruling of 2026-12-26), unless
+    ``_dated`` settles or asks about the row that writes the day in another file (``_groups``). Each row is asked beside one other, in an order no import decides."""
     from . import time_precision
     book = _book(case_id)
     found = db.q_raw(f"""
@@ -788,7 +788,8 @@ def _half_timed(case_id):
             )
             select f.id,f.self_account own,f.currency,f.payer_account=f.self_account paid,f.amount,f.trade_time as at,f.balance,
                    coalesce(trim(f.trade_no),'') number,
-                   coalesce(case when f.payer_account=f.self_account then f.payee_account else f.payer_account end,'') other
+                   coalesce(case when f.payer_account=f.self_account then f.payee_account else f.payer_account end,'') other,
+                   coalesce(trim(case when f.payer_account=f.self_account then f.payee_name else f.payer_name end),'') called
             from {book} f semi join keys k on k.own=f.self_account and k.currency is not distinct from f.currency
               and k.day=f.trade_time::date and k.paid=(f.payer_account=f.self_account) and k.amount=f.amount
             where f.case_id=? and f.trade_time_utc is null and (f.payer_account=f.self_account)<>coalesce(f.payee_account=f.self_account,false)
@@ -816,8 +817,9 @@ def _half_timed(case_id):
             yield "number", row["number"].lstrip("0")
         if row["left"]:
             yield "balance", row["left"]
-        if row["other"]:
-            yield "other", row["other"]
+        for field in ("other", "called"):
+            if row[field]:
+                yield field, row[field]
 
     near = set()
     for vague, timed in slots.values():
@@ -854,9 +856,6 @@ def _half_timed(case_id):
         one, other = pair
         if taken & set(pair) or confirmed & set(pair) or one in clocked and one not in minutes or any(
                 not row["kind"] or row["verified"] for flow_id in pair for row in rows[flow_id]):
-            continue
-        # Files are compared by ``_dated`` where the day alone is written.
-        if one not in clocked and not _files(rows, [one]) & _files(rows, [other]):
             continue
         if not (by_id[one]["number"] and by_id[other]["number"]) and _numbers_differ(rows[one], rows[other]):
             continue
@@ -1713,6 +1712,11 @@ def _numbers_apart(case_id):
                 partial.add(pair)
             continue
         told = {posting_prints.agree(left, right) for left in here for right in there}
+        if any(import_reprints.two_holders(left["own"], right["own"]) for left in here for right in there):
+            # Two holders and no whole account number of both: nothing proves one posting, and nothing is silent.
+            if told - {None}:
+                partial.add(pair)
+            continue
         if "posting" in told:
             full.add(pair)
         elif any(posting_prints.named_apart(left, right) for listed in (here, there) for turn, left in enumerate(listed) for right in listed[turn + 1:]):
@@ -1991,6 +1995,8 @@ def _groups(case_id, printed=None):
     carded, open_cards, carded_rows = _two_numbers(case_id)
     copies, loose, account_rows = _one_account(case_id, named)
     vague, vague_rows = _half_timed(case_id)
+    met = {flow_id for pair in dates | undecided for flow_id in pair}
+    vague = {pair for pair in vague if met.isdisjoint(pair) or _files(vague_rows, pair[:1]) & _files(vague_rows, pair[1:])}
     if printed is not None:
         printed += copies
     unproved = (unproved | near | open_cards | loose - listed - carded | vague - full - halves - dates - listed - carded) - named
@@ -2502,11 +2508,22 @@ def _one_account(case_id, named=()):
         names = [re.sub(r"\s", "", row["holder"]) for row in (one, other)]
         return all(counterparty.given(name, name=True) for name in names) and names[0] != names[1] and not posting_prints._masked(*names)
 
+    def renumbered(one, other):
+        """Whether two files write two numbers of one kind on it."""
+        return not one["files"] & other["files"] and (
+            _number_text(one["number"], other["number"]) == "distinct" or _numbers_differ(rows[one["id"]], rows[other["id"]]))
+
+    def open_beside(one, other):
+        """Whether nothing proves the two one record, nor two. Two numbers are two, and asked about beside one balance."""
+        if renumbered(one, other):
+            return bool(one["balance"]) and one["balance"] == other["balance"]
+        return not one["files"] & other["files"] and not differ(one, other)
+
     def proof(one, other):
         """0 for one number and balance, 1 for one balance, 2 for one number; None where neither proves one record."""
         number = _number_text(one["number"], other["number"]) == "same"
         if number and one["balance"] is not None and one["balance"] == other["balance"]:
-            return 0
+            return None if renumbered(one, other) else 0
         if one["files"] & other["files"] or _numbers_differ(rows[one["id"]], rows[other["id"]]):
             return None
         if number:
@@ -2552,9 +2569,8 @@ def _one_account(case_id, named=()):
         free = dict.fromkeys(range(len(records)))
         for place, record in enumerate(records):
             for at in free if place in free else ():
-                if at < place and {row["spelled"] for row in record}.isdisjoint(row["spelled"] for row in records[at]) and not any(
-                        differ(row, peer) or row["files"] & peer["files"] or _numbers_differ(rows[row["id"]], rows[peer["id"]])
-                        for row in record for peer in records[at]):
+                if at < place and {row["spelled"] for row in record}.isdisjoint(row["spelled"] for row in records[at]) and all(
+                        open_beside(row, peer) for row in record for peer in records[at]):
                     left, right = record[0]["id"], records[at][0]["id"]
                     partial.add((min(left, right), max(left, right)))
                     del free[at], free[place]
