@@ -15,7 +15,7 @@ from fastapi import HTTPException
 
 from .. import account_keys, analysis_snapshot, bank_posting_pairs, canvas_totals, counterparty, db, event_resolution, feedback_import, funds_projection
 from .. import import_originals, ledger_navigation, principal_evidence, source_ledger, source_transaction_status
-from .. import table_amount_sign, table_import, time_precision, transaction_time
+from .. import table_amount_sign, table_contracts, table_import, time_precision, transaction_time
 from ..table_mapping import ACCOUNT_CARD_FIELDS, identity_field
 from . import import_layout_trial, import_report, imports, trace_group_evidence
 from .cases import ServiceError
@@ -153,6 +153,8 @@ def _locators(case_id, flow_ids, *, include_ledger=False, unique=False, every_so
               "json_extract_string(r.details_json,'$.source_time_evidence_limited') time_evidence_limited,"
               "json_extract_string(r.details_json,'$.direction_basis') direction_basis,"
               "json_extract_string(r.details_json,'$.reported_status') reported_status,"
+              "json_extract_string(r.details_json,'$.sign_convention') sign_convention,"
+              f"json_extract_string(r.details_json,'$.{table_amount_sign.QUESTION}') sign_question,"
               "m.sha256 member_sha256,"
               f"json_extract_string(r.details_json,'$.{table_import.TRIAL_MEMBER_PROFILE_FIELD}') trial_member_profile,"
               if include_ledger else "")
@@ -265,6 +267,31 @@ def _review_book_direction(row, identity, locator, marker, excerpts):
         if meaning != direction:
             return None, None
     return direction, "source_marker"
+
+
+# What says a direction where the balances of the ledger gave it.
+_TOLD_BY_BALANCES = frozenset((table_amount_sign.BOOK_BASIS, table_amount_sign.RUNNING_BASIS, table_amount_sign.WITNESS_BASIS,
+                               table_amount_sign.CODE_BASIS, table_amount_sign.PEER_BASIS, table_contracts.CHAIN_DIRECTION_BASIS))
+
+
+def _booked_direction(row, locator):
+    """The direction of a posting whose import keeps no snapshot of the original: the user said what its word means
+    ("user_word"), the balances of its ledger did ("balances"), or the original writes it in a way the import read
+    ("source_words"). It proves nothing; it only says what was booked, and by whom."""
+    basis = locator.get("direction_basis")
+    if locator.get("ledger_evidence") or locator.get("identity_evidence") or locator.get("disposition") != "imported" or not basis:
+        return None, None
+    direction = trace_group_evidence._direction(row, row["self_account"]) if row.get("self_account") else None
+    written = {field: row.get("raw_" + field) for field in ("self_account", "payer_account", "payee_account")}
+    if direction is None or trace_group_evidence._direction(written, written["self_account"]) != direction:
+        return None, None
+    if locator.get("sign_convention") == table_amount_sign.STATED_CONVENTION:
+        return direction, "user_word"
+    if basis in _TOLD_BY_BALANCES:
+        # A row counted while its direction is still asked is not settled by them.
+        asked = json.loads(locator.get("sign_question") or "{}").get("field") == "direction"
+        return (None, None) if asked else (direction, "balances")
+    return (direction, "source_words") if basis == "explicit_direction" else (None, None)
 
 
 def _review_time_precision(row, locator):
@@ -457,6 +484,8 @@ def _outline(row, locator):
     remarks = {cell["raw"] for cell in excerpts if cell.get("role") == "remark" and cell.get("raw")}
     direction = locator.get("direction") or ledger.get("source_direction")
     book_direction, basis = _review_book_direction(row, identity, locator, direction, excerpts)
+    if book_direction is None:
+        book_direction, basis = _booked_direction(row, locator)
     precision, source_date = _review_time_precision(row, locator)
     return {
         "card": card,
