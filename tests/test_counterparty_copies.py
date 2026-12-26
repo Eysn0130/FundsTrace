@@ -439,9 +439,9 @@ def test_a_case_a_file_was_withdrawn_from_restores(client, make_case):
 
 
 @pytest.mark.parametrize("written", [C, C + "CNY1", C + "ＣＮＹ１", "6222 0000 0000 0303", "6222\u00a00000\u30000000\u200b0303", "６２２２００００００００0303",
-                                     "6222.0000.0000.0303", '="' + C + '"', "'" + C, "SYN-A1"])
+                                     "6222.0000.0000.0303", '="' + C + '"', "'" + C, "SYN-A1", "00" + C, "00" + C + "CNY1", "0000", "00A1"])
 def test_a_number_is_compared_alike_in_both_languages(written):
-    [row] = db.q_raw(f"select {counterparty_copies._number('n')} n from (select ?::varchar n)", [written])
+    [row] = db.q_raw(f"select {counterparty_copies.number_sql('n')} n from (select ?::varchar n)", [written])
     assert row["n"] == counterparty_copies._written(written)
 
 
@@ -481,6 +481,9 @@ def test_the_flow_list_finds_the_payment_by_either_number(client, make_case):
     ([(C, "合成丙"), (X, "合成丙")], {X: LINKED}, {LINKED: {None}, C: {None}}, None),
     ([(C, "合成丙"), (X, "合成丙")], {X: LINKED}, {LINKED: {None}}, X),
     ([(C, "合成丙"), (C, "合成＊")], None, {}, C),
+    # Zeros before a number are one of its writings.
+    ([("00" + C, ""), (C, "合成丙")], None, {}, C),
+    ([("00622200******0303", ""), ("00" + C, "合成丙")], None, {}, "00" + C),
 ])
 def test_what_makes_two_numbers_one_payee(prints, linked, named, expected):
     account, name, held, _, _ = counterparty_copies._party([[OWN]], prints, [], linked or {}, named)
@@ -535,6 +538,30 @@ def test_a_long_own_holder_loses_no_disagreeing_number(client, make_case):
               for key, holder, account, name in (("C", "", C, "合成丙"), ("D", "合成有限责任公司" * 14, D, "合成丁"))}
     for case, _ in orders(client, make_case, prints):
         assert len(counterparty_copies.held_flows(case)) == 1
+
+
+@pytest.mark.parametrize("kept", [0, 1], ids=["the first kept", "the second kept"])
+def test_an_undone_fold_leaves_the_party_of_the_records_own_prints(client, make_case, kept):
+    """A payment whose only standing print is blank, counted with one that names its party, and then by itself again."""
+    case = int(make_case("SYN undone"))
+    for upload in carried("csv", [print_of("C"), print_of("blank")]):
+        load(client, case, upload)
+    db.x("update import_source_operations set active=false where source_id=(select min_by(source_id,flow_id) from flow_sources where case_id=? and disposition='imported')", [case])
+    [other] = carried("csv", [(HEAD, [["2026-03-01 11:00:00", B, C, "合成丙", "50.00", "支", "CNY", "SYN-88", "950.00"]])])
+    load(client, case, other)
+    pair = [row["id"] for row in db.q_raw("select id from flows where case_id=? and amount=50 order by id", [case])]
+    drawn = lambda: db.q_raw("select id,payee_account,payee_name from effective_flows where case_id=? and amount=50 order by id", [case])
+    apart = drawn()
+    assert [row["payee_account"] or "" for row in apart] == ["", C]
+    for flow_id in pair:
+        db.x("insert into same_side_folds(case_id,flow_id,kept_id) values (?,?,?)", [case, flow_id, pair[kept]])
+    with db.import_transaction(single_thread=True):
+        counterparty_copies.follow_folds(case)
+    assert {row["payee_account"] for row in drawn()} == {C}
+    db.x("delete from same_side_folds where case_id=?", [case])
+    with db.import_transaction(single_thread=True):
+        counterparty_copies.follow_folds(case)
+    assert drawn() == apart
 
 
 TYPED = {"blank": ("", ""), "C": (C, "合成丙"), "D": (D, "合成丁"), "masked": ("622200******0303", "合成丙"), "one name": ("6214000000000009", "合成丙")}
