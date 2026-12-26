@@ -44,6 +44,9 @@ REPEATS = 2
 REASONING_LIMIT = 16384
 # Reasoning that came this close to its allowance counts as cut off: the model server ends the reasoning at the
 # allowance and the count of its text can fall a few tokens short of it (the marks that open and close it).
+# Measured on b12548 with the review model at allowances of 64 to 4096: the count was the allowance minus 1 every
+# time, on invented questions. Text read back and counted again can come out shorter than what was generated, so
+# the margin is to be measured on case-like text before any allowance is shipped (`decisions.review`).
 REASONING_MARGIN = 16
 DIRECTION_REPEAT_PENALTY = 1.015
 CHAT = "openai-completions"

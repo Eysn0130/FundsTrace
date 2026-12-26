@@ -18,7 +18,7 @@ from time import monotonic
 from .. import case_database_review
 from ..desktop_model_trial import ProviderError, _first_packet, first_review
 from ..model_runtime import Unavailable
-from ..official_review_wire import ANSWER_LIMIT, CONTEXT, REASONING_LIMIT, Reasoning
+from ..official_review_wire import ANSWER_LIMIT, CONTEXT, REASONING_LIMIT, REASONING_MARGIN, Reasoning
 from . import gates
 
 
@@ -37,8 +37,10 @@ def _allowances(shipped, environ=None, frozen=None):
     if len(parts) != 3 or not all(part.isascii() and part.isdigit() and len(part) <= 5 for part in parts):
         raise ValueError(f"{DEVELOPMENT_REASONING} takes three numbers of tokens: blind,tool,final")
     found = tuple(map(int, parts))
-    if any(tokens > REASONING_LIMIT for tokens in found):
-        raise ValueError(f"{DEVELOPMENT_REASONING}: at most {REASONING_LIMIT} tokens a turn")
+    # An allowance within the margin would mark every turn as cut off (`official_review_wire.REASONING_MARGIN`).
+    if any(tokens > REASONING_LIMIT or 0 < tokens <= REASONING_MARGIN for tokens in found):
+        raise ValueError(f"{DEVELOPMENT_REASONING}: 0, or more than {REASONING_MARGIN} and at most "
+                         f"{REASONING_LIMIT} tokens a turn")
     return found
 
 
@@ -162,7 +164,7 @@ def choice(provider, text, question, options, *, active=None):
     except (ProviderError, TimeoutError, InterruptedError) as error:
         raise _Unserved(failure_reason(provider, error)) from None
     value = answer["choice"] if type(answer) is dict and set(answer) == {"choice"} else None
-    if reasoning_cut(getattr(provider, "official_review_receipt", None)):
+    if BLIND_REASONING and reasoning_cut(getattr(provider, "official_review_receipt", None)):
         # Answered on reasoning the model server cut at its allowance: it names no option.
         return None
     return value if value in codes else None

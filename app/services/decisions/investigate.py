@@ -512,17 +512,26 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
     `trace` is a tester's `review_trace` function, or None: it is told each turn, each call with its result and
     how the review ended. It changes nothing of the review.
     """
-    result = _agent(provider, decision, text, question, options, tools, schemas, binding, active,
-                    require_confidence=require_confidence, verdict=verdict, supplement=supplement, witness=witness,
-                    abstain=abstain, trace=trace)
+    try:
+        result = _agent(provider, decision, text, question, options, tools, schemas, binding, active,
+                        require_confidence=require_confidence, verdict=verdict, supplement=supplement,
+                        witness=witness, abstain=abstain, trace=trace)
+    except BaseException as error:
+        # The queue takes it from here; the trace says that the review ended so, by the error's kind alone.
+        _traced(trace, "end", raised=type(error).__name__)
+        raise
+    _traced(trace, "end", answer=result.answer, reason=result.reason, stage=result.stage,
+            confidence=result.confidence, terminal_matched=result.terminal_matched, unread=result.unread,
+            counts=result.counts)
+    return result
+
+
+def _traced(trace, event, **fields):
     if trace is not None:
         try:
-            trace("end", answer=result.answer, reason=result.reason, stage=result.stage,
-                  confidence=result.confidence, terminal_matched=result.terminal_matched, unread=result.unread,
-                  counts=result.counts)
+            trace(event, **fields)
         except Exception:  # noqa: BLE001 - a trace never fails a review
             pass
-    return result
 
 
 def _agent(provider, decision, text, question, options, tools, schemas, binding, active, *, require_confidence,
@@ -700,6 +709,14 @@ def _agent(provider, decision, text, question, options, tools, schemas, binding,
     unread = library_unread or int(receipt.get("tool_unavailable") or 0) > 0
     matched = matched._replace(unread=unread)
     silent = (*abstain, *(verdict.abstain if verdict is not None else ()))
+
+    def cut_off():
+        # The answer rests on reasoning the model server cut at its allowance: it is not taken. Given while a call
+        # could not be answered, it is unfinished like any other answer that is not adopted then (`left_unread`,
+        # with the counts of this review's own receipt), and is asked again; otherwise the question is settled for
+        # this reviewer as unfinished reasoning.
+        return left_unread(matched) if unread else matched._replace(reason=REASONING_SPENT)
+
     if verdict is not None:
         # Only the final, tool-free turn may answer in text. Read it by the same rules as a hand-in.
         handed = receipt.get("terminal_tool") is True
@@ -714,7 +731,7 @@ def _agent(provider, decision, text, question, options, tools, schemas, binding,
         if unread and reply["answer"] in silent:
             return incomplete(*UNREAD)
         if review.reasoning_cut(receipt):
-            return matched._replace(reason=REASONING_SPENT)
+            return cut_off()
         read = read_verdict(reply, verdict)._replace(deduped=receipt.get("verdict_deduped", 0),
                                                      comment_dropped=receipt.get("comment_dropped") is True)
         confidence = normalized_confidence(reply["confidence"]) if require_confidence else None
@@ -727,7 +744,7 @@ def _agent(provider, decision, text, question, options, tools, schemas, binding,
     if unread and reply["answer"] in silent:
         return incomplete(*UNREAD)
     if review.reasoning_cut(receipt):
-        return matched._replace(reason=REASONING_SPENT)
+        return cut_off()
     return matched._replace(answer=reply["answer"], reason=None, confidence=confidence)
 
 

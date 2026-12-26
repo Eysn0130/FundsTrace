@@ -13,7 +13,7 @@ import sys
 import pytest
 
 from app import db, paths
-from app.services import official_review_wire as wire
+from app.services import desktop_model_trial as models, official_review_wire as wire
 from app.services.decisions import evidence_import, import_queue, investigate, registry, review, review_trace
 from app.services.official_review_gateway import OfficialReviewProvider
 from test_automatic_table_import import preview
@@ -148,18 +148,76 @@ def test_reasoning_cut_off_on_an_earlier_turn_is_counted_and_does_not_void_a_lat
     assert (outcome, recorded) == ("undecided", "review_abstained") and counts["review_reasoning_spent"] == 1
 
 
-def test_a_read_that_did_not_come_outweighs_reasoning_that_was_cut_off(client, make_case, runtime, monkeypatch):  # noqa: F811
-    # "Cannot tell" after a failed read is unfinished and asked again; that the reasoning was cut off as well
-    # changes nothing of it.
+@pytest.mark.parametrize("answer", ["NONE", "amount"])
+def test_a_read_that_did_not_come_outweighs_reasoning_that_was_cut_off(client, make_case, runtime, monkeypatch, answer):  # noqa: F811
+    # An answer given while a call could not be answered is unfinished and asked again, whether it says "cannot
+    # tell" or names a use the program then does not adopt. That its reasoning was cut off as well changes nothing
+    # of it: the question must not be filed as settled.
     def fail(*args, **kwargs):
         raise RuntimeError("合成")
 
     monkeypatch.setattr(evidence_import, "direction_balance", fail)
     monkeypatch.setattr(review, "TOOL_TURN_REASONING", ALLOWANCE)
     _, (outcome, recorded, counts) = _settle(client, make_case, runtime, [
-        SHORT + calls("direction_balance", {"column": 5}), LONG + gate.says({"answer": "NONE"})])
+        SHORT + calls("direction_balance", {"column": 5}), LONG + gate.says({"answer": answer})])
     assert (outcome, recorded) == ("failed", "investigation_tool_failed")
     assert counts["review_stage_locating_tool_unread"] == 1 and counts["review_reasoning_spent"] == 1
+
+
+@pytest.mark.parametrize("thought", [LONG, SHORT])
+def test_an_answer_that_names_a_use_is_withheld_only_when_its_reasoning_was_cut_off(
+        client, make_case, runtime, monkeypatch, thought):  # noqa: F811
+    # Every read came. With whole reasoning the named use goes on to the domain, which settles it by its own
+    # rules; with cut-off reasoning the investigation hands no answer on at all.
+    monkeypatch.setattr(review, "TOOL_TURN_REASONING", ALLOWANCE)
+    handed = []
+    agent = investigate.agent
+
+    def seen(*args, **kwargs):
+        handed.append(agent(*args, **kwargs))
+        return handed[-1]
+
+    monkeypatch.setattr(import_queue.investigate, "agent", seen)
+    _, (outcome, recorded, counts) = _settle(client, make_case, runtime, [
+        SHORT + calls("direction_balance", {"column": 5}), thought + gate.says({"answer": "amount"})])
+    [result] = handed
+    if thought is LONG:
+        assert (result.answer, result.reason) == (None, investigate.REASONING_SPENT)
+        assert (outcome, recorded) == ("undecided", investigate.REASONING_SPENT)
+    else:
+        assert (result.answer, result.reason) == ("amount", None)
+        assert (outcome, recorded) == ("undecided", "review_vote_unmeasured")
+    assert counts["review_reasoning_spent"] == int(thought is LONG) and "review_stage_locating_tool_unread" not in counts
+
+
+def test_a_review_withdrawn_while_its_reasoning_is_counted_ends_as_withdrawn_not_as_cut_off():
+    # The count is one more request to the model server. A review that was withdrawn meanwhile must end as such.
+    active = True
+    request = OfficialReviewProvider._request
+
+    def fresh():
+        if not active:
+            raise models.ProviderError("review source revoked")
+
+    def counted(self, tag, route, payload, **options):
+        nonlocal active
+        if route == "/tokenize" and PRIVATE in payload["content"]:
+            active = False
+        return request(self, tag, route, payload, **options)
+
+    tool, ran = _tool()
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(OfficialReviewProvider, "_request", counted)
+        with gate._model([SHORT + calls(GROUP, "G1"), gate.says(gate.ANSWER)]) as (port, seen):
+            provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)},
+                                              gate.Host(gate.Session.review, context_window=16384), wire.CHAT)
+            provider.begin_decision()
+            with pytest.raises(models.ProviderError):
+                provider.review_counterparty(gate.PROMPT, {}, None, fresh, None, tools=(tool,), tool_budget=2,
+                                             reasoning=wire.Reasoning(ALLOWANCE, ALLOWANCE))
+    # The tool was never run for a withdrawn review, and no turn is marked as cut off.
+    assert ran == [] and len(seen) == 1
+    assert not any(turn.get("reasoning_spent") for turn in (provider.last_review_paths or {}).get("native_turns", ()))
 
 
 def test_a_blind_answer_given_after_its_reasoning_was_cut_off_names_no_option(monkeypatch):
@@ -175,6 +233,16 @@ def test_a_blind_answer_given_after_its_reasoning_was_cut_off_names_no_option(mo
             return review.choice(provider, "合成材料", "选哪一项？", {"A": "甲", "B": "乙"})
 
     assert blind(SHORT) == "A" and blind(LONG) is None
+    # Without an allowance the blind answer does not look at a receipt at all.
+    monkeypatch.setattr(review, "BLIND_REASONING", 0)
+
+    class Stale:
+        official_review_receipt = {"native_turns": [{"reasoning_spent": True}]}
+
+        def review_counterparty(self, *args, **kwargs):
+            return {"choice": "B"}
+
+    assert review.choice(Stale(), "合成材料", "选哪一项？", {"A": "甲", "B": "乙"}) == "B"
 
 
 def test_the_reason_is_registered_as_unfinished():
@@ -191,14 +259,14 @@ def test_the_shipped_reviewer_reasons_on_no_turn():
 
 
 @pytest.mark.parametrize("value,found", [(None, (0, 0, 0)), ("", (0, 0, 0)), ("0,512,2048", (0, 512, 2048)),
-                                         ("0,0,16384", (0, 0, 16384))])
+                                         ("0,0,16384", (0, 0, 16384)), ("17,0,0", (17, 0, 0))])
 def test_a_development_run_names_three_allowances(value, found):
     environ = {} if value is None else {review.DEVELOPMENT_REASONING: value}
     assert review._allowances((0, 0, 0), environ, False) == found
 
 
 @pytest.mark.parametrize("value", ["512", "0,512", "0,512,2048,1", "0,-1,2", "a,b,c", "0, 512,2048", "0,512,16385",
-                                   "0,512,999999"])
+                                   "0,512,999999", "0,1,2048", "0,512,16", "16,0,0"])
 def test_a_malformed_development_allowance_stops_the_program_and_is_never_guessed(value):
     with pytest.raises(ValueError):
         review._allowances((0, 0, 0), {review.DEVELOPMENT_REASONING: value}, False)
@@ -298,6 +366,11 @@ def test_only_a_folder_outside_the_case_data_and_the_program_is_taken(tmp_path, 
     (data / "review-traces").mkdir(parents=True)
     monkeypatch.setattr(paths, "DATA_DIR", data)
     assert named(str(data)) is None and named(str(data / "review-traces")) is None
+    # The folder the database really uses counts as well, where a test or a setting moved it.
+    other = tmp_path / "other-data"
+    other.mkdir()
+    monkeypatch.setattr(db, "DATA_DIR", other)
+    assert named(str(other)) is None
     assert named(str(tmp_path)) is None  # holds the data folder
     inside = paths.ROOT / "tests"
     assert named(str(inside)) is None and named(str(paths.ROOT)) is None and named(str(paths.ROOT.parent)) is None
@@ -346,6 +419,63 @@ def test_a_trace_stops_at_its_limit_and_one_that_cannot_be_written_changes_nothi
         raise RuntimeError("合成")
 
     review_trace.sink("trace", broken, environ={review_trace.ENV: str(tmp_path)})("tool", result="合成")
+
+
+def test_a_full_trace_still_says_how_the_review_ended(tmp_path, monkeypatch):
+    monkeypatch.setattr(review_trace, "REVIEW_BYTES", 6000)
+    trace = review_trace.sink("import", lambda: True, environ={review_trace.ENV: str(tmp_path)})
+    for step in range(40):
+        trace("tool", result="合成" * 60, n=step)
+    trace("tool", result="合成")  # After it is full nothing more of the review is kept.
+    trace("end", answer=None, reason="review_abstained", counts={"k": "合成" * 4000})
+    [events] = _lines(tmp_path)
+    assert [event["event"] for event in events[-2:]] == ["trace_full", "end"]
+    assert events[-1]["reason"] == "review_abstained" and events[-1]["shortened"] is True and "counts" not in events[-1]
+    assert sum(file.stat().st_size for file in tmp_path.iterdir()) <= 6000
+
+
+@pytest.mark.skipif(os.name == "nt", reason="file modes and links of this kind are POSIX")
+def test_a_trace_file_is_the_testers_alone_and_is_not_written_through_a_link(tmp_path):
+    trace = review_trace.sink("import", lambda: True, environ={review_trace.ENV: str(tmp_path)})
+    trace("tool", result="合成")
+    [file] = tmp_path.iterdir()
+    assert file.stat().st_mode & 0o777 == 0o600
+    # A link planted under the file's name is not followed: nothing reaches its target.
+    elsewhere = tmp_path.parent / "elsewhere.txt"
+    elsewhere.write_text("")
+    file.unlink()
+    file.symlink_to(elsewhere)
+    trace("tool", result="合成二")
+    assert elsewhere.read_text() == ""
+
+
+def test_an_investigation_that_raises_is_traced_by_the_kind_of_its_error(tmp_path):
+    seen = []
+
+    class Broken:
+        first_transport = {}
+
+    def boom(*args, **kwargs):
+        raise models.ProviderError("合成原格内容 SYN-CELL-88")
+
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(investigate, "_agent", boom)
+        with pytest.raises(models.ProviderError):
+            investigate.agent(Broken(), None, "t", "q", {}, {}, {}, {}, lambda: True,
+                              trace=lambda event, **fields: seen.append((event, fields)))
+    assert seen == [("end", {"raised": "ProviderError"})]
+
+
+def test_nothing_is_traced_once_the_exchange_is_closed():
+    from app.services import official_review_gateway as gateway
+
+    seen = []
+    exchange = gateway._ReviewExchange.__new__(gateway._ReviewExchange)
+    exchange.trace, exchange.closed = (lambda event, **fields: seen.append(event)), False
+    exchange._trace("turn")
+    exchange.closed = True
+    exchange._trace("turn")
+    assert seen == ["turn"]
 
 
 def test_a_trace_names_its_domain():

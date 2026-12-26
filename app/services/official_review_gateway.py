@@ -533,7 +533,7 @@ class _ReviewExchange:
 
     def _trace(self, event, **fields):
         """Tell the tester's trace, where one is on. A trace that fails changes nothing."""
-        if self.trace is not None:
+        if self.trace is not None and not self.closed:
             try:
                 self.trace(event, **fields)
             except Exception:  # noqa: BLE001
@@ -549,6 +549,8 @@ class _ReviewExchange:
                 "content": thought, "add_special": False, "parse_special": False},
                 sending=self._sending).get("tokens") if thought else []
         except (models.ProviderError, OSError, ValueError, TypeError, AttributeError):
+            # A review that was withdrawn, closed or out of time meanwhile ends as such, not as cut-off reasoning.
+            self._check_active()
             tokens = None
         if type(tokens) is list:
             entry["reasoning_tokens"] = len(tokens)

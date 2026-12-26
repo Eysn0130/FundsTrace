@@ -194,6 +194,39 @@ def test_a_role_answer_handed_in_after_its_reasoning_was_cut_off_is_not_adopted(
     assert not tracing.route_receipt(cid, 0, anchor) and graph(client, cid)["tracked_ids"] == [int(anchor)]
 
 
+@pytest.mark.parametrize("answer", ["YES", "DEFER"])
+def test_a_failed_role_read_outweighs_cut_off_reasoning_on_the_hand_in(client, make_case, local, monkeypatch, answer):
+    # The read of the role cells fails and the hand-in turn's reasoning is cut off as well. The answer, whatever
+    # it says, is unfinished and asked again within the limit: it is never filed as settled for cut-off reasoning.
+    from app.services.decisions import review
+
+    monkeypatch.setattr(review, "TOOL_TURN_REASONING", 128)
+    cid, anchor, _ = _book(client, make_case)
+    runtime = _reviewer(local)
+    long = gate._stream(gate._chunk({"reasoning_content": "合" * 400}))
+    read, _ = _role_replies()
+    proposal = ({"answer": "YES", "basis": ["C10"], "confidence": .98,
+                 "excluded": [{"rival": "own:self", "why": "account_differs", "refs": ["C2", "C10"]}]}
+                if answer == "YES" else {"answer": "DEFER", "basis": ["C10"], "confidence": .5, "excluded": []})
+
+    def review_step(prompt, *a, **kwargs):
+        if "tools" not in kwargs:
+            return {"choice": "DEFER"}
+        monkeypatch.setattr(evidence_trace, "LIST", 1)  # No list of cells fits: the read fails with its fixed code.
+        return agent_review(runtime, [read, long + calls(wire.SUBMIT, proposal, "done")], prompt, *a, **kwargs)
+
+    runtime.review_counterparty = review_step
+    assert not trace(client, cid, anchor, x=1)["picked_ids"]
+    record, counts = _attempt(client, cid, anchor)
+    assert (record["outcome"], record["reason"], record["gate_passed"]) == ("failed", "investigation_tool_failed", False)
+    assert counts["review_stage_locating_tool_unread"] == 1
+    if answer == "YES":
+        # The counts of the review's own receipt. ("Cannot tell" takes its counts from the gate's provider, which
+        # this stand-in runtime does not keep.)
+        assert counts["review_tool_unavailable"] == 1 and counts["review_reasoning_spent"] == 1
+    assert not tracing.route_receipt(cid, 0, anchor) and graph(client, cid)["tracked_ids"] == [int(anchor)]
+
+
 def _reviewer(local):
     runtime = local()
     runtime.host = runtime
