@@ -4915,7 +4915,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             note = None if pos in card_notes or pos in card_asked else plan.get("_source_reference_notes", {}).get(pos)
             if note and note not in details.get("reason", ""):
                 details["reason"] = (details.get("reason", "") + " " + note).strip()
-        for pos,(item,original,key,number,by_numbers,unread,registered_member) in contested.items():
+        for pos,(item,original,key,number,by_numbers,cells_unread,registered_member) in contested.items():
             fid,reason=support_decision(item,original,history.get(key,()),old,incoming[key],read_only[key],
                                         by_numbers=by_numbers)
             if fid is not None:
@@ -4926,13 +4926,13 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                     (pos, fid, number, history.get(key,())))
             elif reason == "short_reference":
                 plan.setdefault("_card_conflict_notes",{})[pos]=SHORT_REFERENCE_NOTE
-            if fid is None and unread and pos not in hold_reasons and not _member_has_cells(case, *registered_member):
+            if fid is None and cells_unread and pos not in hold_reasons and not _member_has_cells(case, *registered_member):
                 # The registered member was read whole but kept no number
                 # cell at all (a family table whose number columns are all
                 # mapped, F74): nothing tells, the numbers are unknown
                 # (coordinator ruling 2026-12-09 on the T3 merge, item 2).
                 hold_reasons[pos] = NUMBER_UNKNOWN_REASON
-            if fid is None and unread and pos not in hold_reasons:
+            if fid is None and cells_unread and pos not in hold_reasons:
                 # A row held beside a registered row whose numbers were never
                 # recorded keeps overlap_number_unknown (#162, F74) above.
                 # A row B1 would join beside a registered row whose original
@@ -4954,9 +4954,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                 if archived and len(eligible)>1:
                     plan.setdefault("_card_posting_keys",{})[item["_source_row"]]=(
                         leader["_record_key"],leader.get("_occurrence_key"),leader.get("_occurrence_scope"),leader["_source_row"])
-    for region, column, literal, members in groups.values():
-        if _group_bijection(region, column, literal, members, old):
-            for pos, fid, _, _ in members:
+    for region, column, literal, rows_of_group in groups.values():
+        if _group_bijection(region, column, literal, rows_of_group, old):
+            for pos, fid, _, _ in rows_of_group:
                 _support(plan, held, pos, fid)
     # Item 1 (coordinator ruling 2026-12-04): a row the originals did not prove
     # a copy of under the same numbers is not held in silence. It is a payment
