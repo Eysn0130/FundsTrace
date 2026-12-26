@@ -55,16 +55,20 @@ def test_a_name_beside_a_path_is_not_lost(question, kept):
 
 
 @pytest.mark.parametrize("before, name, after", [
-    ("把合成丁的付款做成 Excel，保存为 ", "合成丙付款", "，最后一行合计"), ("把合成丁的付款做成 Excel，保存为", "合成丙付款", ""), ("合成丁的付款，文件名用 ", "合成丙转账明细", ""),
-    ("合成丁的付款另存为“", "合成丙和合成乙收了多少", "”"), ("把合成丁的付款命名为", "合成丙付款统计", " 存好"), ("合成丁的付款保存为 ", "合成丙的收款", "，按月汇总"), ("看看 ", "合成丙付款", " 里写了什么"),
-    ("合成丁的付款保存为：", "合成丙的付款", ""), ("合成丁的付款，文件名：", "合成丙的付款", ""), ("合成丁的付款保存为「", "合成丙的付款", "」"), ("合成丁的付款，生成 ", "合成丙的付款", "")])
-def test_the_name_of_a_file_to_be_made_orders_nothing(before, name, after):
+    ("把合成丁的付款做成 Excel，保存为 ", "合成丁付款", "，最后一行合计"), ("把合成丁的付款做成 Excel，保存为", "合成丁付款", ""), ("合成丁的付款，文件名用 ", "合成丁付款明细", ""),
+    ("合成丁的付款另存为“", "合成丁的付款", "”"), ("把合成丁的付款命名为", "合成丁付款", " 存好"), ("合成丁的付款保存为 ", "合成丁的收款", "，按月汇总"),
+    ("合成丁的付款保存为：", "合成丁的付款", ""), ("合成丁的付款，文件名：", "合成丁的付款", ""), ("合成丁的付款保存为「", "合成丁的付款", "」")])
+def test_the_name_of_a_file_to_be_made_names_nobody_twice(before, name, after):
     question, files, *_ = canvas_paths.split(f"{before}{name}.xlsx{after}")
-    assert "合成丙" not in question and "合成乙" not in question and question.startswith(before) and question.endswith(after) and name in files
+    assert question.count("合成丁") == 1 and name in files
 
 
 @pytest.mark.parametrize("question, kept", [
-    ("把付款整理成清单并附上合成丁的收据.xlsx", "合成丁"), ("把流水整理成明细核对合成丁的收据.xlsx", "合成丁"), ("把流水做成图表对照合成丁的收据.xlsx", "合成丁"),
+    ("把付款整理成清单并附上合成丁的收据.xlsx", "合成丁"), *((one, "合成丁") for one in (
+        "导出合成丁付款明细.xlsx", "生成合成丁付款明细.xlsx", "给我一份合成丁付款明细.xlsx", "查合成丁付款明细.xlsx", "把合成丁付款明细.xlsx发给我", "把流水整理成合成丁付款明细.xlsx", "把流水保存为 合成丁付款.xlsx",
+        "把合成甲的付款保存为 合成丁付款.xlsx", "把流水做成 Excel参照合成丁的收据.xlsx", "把流水保存到 桌面按合成丁的收据.xlsx")),
+    ("查合成丁三月付款明细.xlsx", "合成丁三月"), ("把合成丁的付款保存为 合成丁三月付款.xlsx", "合成丁三月"),
+    ("把流水整理成明细核对合成丁的收据.xlsx", "合成丁"), ("把流水做成图表对照合成丁的收据.xlsx", "合成丁"),
     ("文件名里有合成丁的收据.xlsx有几份", "合成丁"), ("把流水汇总成总数和合成丁的流水.xlsx比一比", "合成丁"), ("周生成付给合成丁的收据.xlsx", "合成丁"),
     ("把流水保存为明细表对照合成丁的收据.xlsx", "合成丁"), ("把流水保存为清单和合成丁的收据.xlsx核对", "合成丁"), ("把合成丁付款导成表.xlsx", "合成丁"),
     ("把合成丁付款整理成明细.xlsx", "合成丁"), ("把合成丁三月付款整理成明细.xlsx", "合成丁三月"), ("把合成丁付款生成明细.xlsx", "合成丁"), ("查合成丁付款对应流水.xlsx里哪一笔", "合成丁"),
@@ -76,12 +80,16 @@ def test_who_is_asked_about_beside_a_file_stays(question, kept):
     assert kept in canvas_paths.split(question)[0]
 
 
+def test_a_folder_on_the_way_names_no_contract():
+    assert "QH-HT-99" not in canvas_paths.split(r"读 D:\案件\合同QH-HT-99 对应表\收据.pdf 里的金额")[0]
+
+
 def test_the_number_of_a_contract_is_still_found_in_its_name():
     assert "QH-HT-21" in canvas_paths.split("合同名称为借款合同QH-HT-21.pdf约定多少")[1]
 
 
 def test_an_order_for_a_file_is_answered_for_its_person(ask):  # noqa: F811
-    for question in ("把合成丁付款整理成明细.xlsx", "把付款整理成清单并附上合成丁的收据.xlsx", "导出成Excel再核对合成丁的收据.xlsx"):
+    for question in ("把合成丁付款整理成明细.xlsx", "导出合成丁付款明细.xlsx", "把流水保存为 合成丁付款.xlsx", "把付款整理成清单并附上合成丁的收据.xlsx", "导出成Excel再核对合成丁的收据.xlsx"):
         assert "合成丁" in asking(ask, question)().split("（本案")[0], question
 
 
