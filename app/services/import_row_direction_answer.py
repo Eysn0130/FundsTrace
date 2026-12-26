@@ -29,6 +29,21 @@ def _answerable(case_id, source_id, places):
     return {place: way for place, way in found.items() if place in places}
 
 
+def _shared(case_id, source_id, places):
+    """The name of another import that holds one of these rows as well, whose copy would count on its own once this one
+    moves otherwise, or None."""
+    for row in db.q_raw("""select r.member_path,r.source_row,s.filename from import_records r
+            join flow_sources l on l.case_id=r.case_id and l.source_id=r.source_id and l.source_row=r.record_no
+            join flow_sources other on other.case_id=l.case_id and other.flow_id=l.flow_id and other.source_id<>l.source_id
+            join import_source_operations o on o.case_id=other.case_id and o.source_id=other.source_id and o.active
+            join import_sources s on s.case_id=other.case_id and s.source_id=other.source_id
+            where r.case_id=? and r.source_id=? and r.source_row in (select unnest(?::bigint[])) order by s.filename""",
+                        [case_id, source_id, sorted({row for _, row in places})]):
+        if (row["member_path"], int(row["source_row"])) in places:
+            return row["filename"]
+    return None
+
+
 def _original(case_id, source_id):
     rows = db.q_raw("""select s.* from import_sessions s join import_source_operations o
         on o.case_id=s.case_id and o.source_id=s.import_id and o.active
@@ -60,6 +75,8 @@ def answer(case_id, source_id, answers):
         changed = {place: way for place, way in given.items() if way != before[place]}
         if not changed:
             raise ServiceError(409, "row_direction_unchanged", "所选收付方向与现有记录相同")
+        if shared := _shared(case_id, source_id, {place for place, way in changed.items() if way}):
+            raise ServiceError(409, "row_direction_shared", f"“{shared}”里也有这一笔。请先撤回其中一份导入，再指定收付方向")
         kept = {(item["member_path"], item["source_row"]): item["direction"]
                 for item in request.get(import_column_decision.ROWS, ())}
         kept = {place: way for place, way in {**kept, **changed}.items() if way}

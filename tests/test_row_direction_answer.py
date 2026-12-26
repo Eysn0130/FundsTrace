@@ -141,6 +141,32 @@ def test_a_minus_read_as_a_repayment_moves_as_the_user_says_and_back(client, dat
     assert state(client, database, case) == (ruled, 0) and shown()[5] == (way, note)
 
 
+@pytest.mark.parametrize("second_first", [False, True])
+def test_a_repayment_two_files_hold_never_counts_both_ways(client, database, make_case, second_first):
+    rows = [*(line(day, "出", amount) for day, amount in ((1, "101.37"), (2, "233.58"), (3, "412.91"))),
+            *(line(day, "进", f"-{amount}") for day, amount in ((4, "334.95"), (5, "646.49"), (6, "747.86")))]
+    case = int(make_case("SYN 两份文件同一笔"))
+    register(client, case, ("a.csv", "\n".join((HEAD, *rows, "")).encode()))
+    first, other = source(database, case), ("b.csv", "\n".join((HEAD, *rows, line(8, "出", "9.13"), "")).encode())
+
+    def counted():
+        return [way for way, amount in state(client, database, case)[0] if amount == "334.95"]
+    if second_first:
+        # The other file is there already: its copy would count on its own.
+        register(client, case, other)
+        refused = client.post(f"/api/v1/cases/{case}/imports/{first}/row-directions",
+                              json={"rows": [{"member_path": "table.csv", "source_row": 5, "direction": "out"}]})
+        assert refused.status_code == 409 and "row_direction_shared" in refused.text and "b.csv" in refused.text
+        assert counted() == [False]
+        return
+    settle(client, database, case, "out", row=5)
+    assert counted() == [True]
+    register(client, case, other)
+    assert counted() == [True]
+    assert database.q_raw("select source_row from import_records where case_id=? and reason_code='direction_answered_elsewhere'",
+                          [case]) == [{"source_row": 5}]
+
+
 def test_one_answer_leaves_the_other_rows_open(client, database, opened):
     case = opened(table(line(2, "", "50.00"), line(3, "", "70.00")))
     assert state(client, database, case) == (BASE, 2)

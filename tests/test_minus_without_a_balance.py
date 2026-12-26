@@ -74,6 +74,8 @@ ROUND = [_row(f"2030-05-{1 + n // 20:02d} {n % 20:02d}:00:00", C, f"{1 + n % 3}.
     ("sums of hundreds do beside an odd payment", [*_paid("300.00", "500.00", "12.34", "200.00", "900.00", "400.00"),
                                                    *_repaid("800.00", "1100.00", "1300.00")]),
     ("sums of one price meet its multiples", [*_paid(*["12.35"] * 9), *_repaid("24.70", "49.40", "61.75")]),
+    ("thousands with a fee each meet others", [*_paid(*["1000.00", "5.50", "3000.00", "5.50", "2000.00", "5.50", "4000.00", "5.50"]),
+                                               *_repaid("3005.50", "5011.00", "6005.50")]),
     ("one payment was taken back", [*SPENT[:2], _row("2030-06-02 10:00:00", C, "-233.58", "出", text="冲正"), SPENT[2], *REPAID]),
     ("a minus took money back before", [*SPENT, _row("2030-06-03 10:00:00", C, "-9.00", "进", text="冲正"), *REPAID]),
     ("money came in without one before", [_row(1, "", "50.00", "进"), *SPENT, *REPAID]),
@@ -119,6 +121,7 @@ def test_only_a_payment_that_was_made_shows_what_was_repaid(status, way):
     ("money came in there before without a minus", _row("2030-05-01 09:00:00", C, "50.00", "进"), [None] * 3),
     ("money came in there afterwards", _row(28, C, "50.00", "进"), ["in"] * 3),
     ("a balance stands there", _row("2030-05-01 09:00:00", C, "50.00", "出", balance="90.00"), [None] * 3),
+    ("one of them is printed there without its minus", _row(12, C, "747.86", "进"), ["in", "in", None]),
     ("another account's money", [*_row("2030-05-01 09:00:00", A, "50.00", "进", balance="90.00")[:1], C, A, "50.00", "进", "90.00", "CNY", "", "转账"], ["in"] * 3),
 ])
 def test_what_another_table_of_the_file_says_of_the_account_counts(why, first, ways):

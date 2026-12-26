@@ -42,10 +42,12 @@ NUMBERS_UNKNOWN = object()
 # on the plan: row -> code). Neither adds money nor joins a flow.
 NUMBER_UNKNOWN_REASON = "overlap_number_unknown"
 UNREADABLE_REASON = "registered_original_unreadable"
+ANSWERED_REASON = "direction_answered_elsewhere"
 HOLD_REASONS = "_overlap_hold_reasons"
 HOLD_TEXTS = {
     NUMBER_UNKNOWN_REASON: "已登记的同一行缺少编号证据，无法判断是否同一笔。本行待核，不新增资金。",
     UNREADABLE_REASON: "已登记原件按其读法回读失败，无法与本行比对。本行待核，不新增资金。",
+    ANSWERED_REASON: "同案另一份导入的同一笔已由用户指定相反的收付方向。本行待核，不新增资金。",
 }
 
 
@@ -2465,6 +2467,33 @@ def _count_one_of_each(incoming, history, held, copies, plan, untold, reread):
             continue
         held.discard(positions[0])
         plan.get(_REFERENCE_HOLDS, {}).pop(positions[0], None)
+
+
+def answered_otherwise(case, plan, rows, excluded=()):
+    """The rows a rule or a column answer gives a direction, where the user gave this posting of a registered import the
+    other one: same own account, currency, amount and moment. Counted as well, it would be money in and out."""
+    from app import table_amount_sign as sign
+    from app.table_cancellation_links import active_support_sql
+    ruled = {}
+    for row in rows:
+        told = plan["records"][row["_source_row"] - 1]["details"].get("sign_convention") or ""
+        own = row.get("self_account")
+        if own and row["trade_time"] is not None and (told == sign.STATED_CONVENTION or told.startswith(sign.REPAID_CONVENTION)):
+            way = "in" if row.get("payee_account") == own else "out"
+            ruled.setdefault((own, row["currency"], Decimal(row["amount"]), importer._tkey(row["trade_time"]), way), []).append(row["_source_row"])
+    if not ruled:
+        return set()
+    found = set()
+    for row in db.q_raw(f"""select f.self_account,f.currency,f.amount,f.trade_time,json_extract_string(r.details_json,'$.{sign.ANSWER}') answer
+            from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
+            join flow_sources l on l.case_id=r.case_id and l.source_id=r.source_id and l.source_row=r.record_no
+            join flows f on f.case_id=l.case_id and f.id=l.flow_id
+            where r.case_id=? and contains(r.details_json,'"{sign.ANSWER}"') and r.disposition in ('imported','duplicate')
+              and {active_support_sql('p')} and not list_contains(?::varchar[],r.source_id)""", [case, list(excluded)]):
+        given = sign.answered(row["answer"])
+        found.update(ruled.get((row["self_account"], row["currency"], Decimal(row["amount"]), importer._tkey(row["trade_time"]),
+                                "in" if given == "out" else "out"), ()) if given else ())
+    return found
 
 
 def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(), check_repeat_v2=False):
