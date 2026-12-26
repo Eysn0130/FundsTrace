@@ -90,6 +90,17 @@ for (const direction of ['LR', 'TB']) for (const straight of [false, true])
     assert.deepEqual(canonical(layout.placeIncremental(shuffled)), canonical(result));
   });
 
+test('a traced party keeps clear of a line the user led round its payer', () => {
+  const path = [{ x: 0, y: 0 }, { x: 256, y: -170 }, { x: 547, y: -110 }, { x: 547, y: 130 }, { x: 256, y: 20 }];
+  const graph = { ...input([party('A', { x: 0, y: 0, fixed: true }), party('B', { x: 256, y: 0, fixed: true }), party('C'), party('D')],
+    [paid('A', 'B'), paid('B', 'C'), paid('B', 'D')], 'incremental'), direction: 'LR', straight: true };
+  const through = result => ['C', 'D'].some(id => { const box = bounds(points(result).get(id), party(id));
+    return path.slice(1).some((q, k) => Array.from({ length: 101 }, (_, t) => ({ x: path[k].x + (q.x - path[k].x) * t / 100, y: path[k].y + (q.y - path[k].y) * t / 100 }))
+      .some(p => p.x > box.minX && p.x < box.maxX && p.y > box.minY && p.y < box.maxY)); });
+  assert.equal(through(layout.placeIncremental(graph)), true, 'the line runs where the parties would go');
+  assert.equal(through(layout.placeIncremental({ ...graph, obstacles: [{ source: 'A', target: 'B', points: path }] })), false);
+});
+
 test('new boxes stay outside the old crossing core and explicit old label/curve obstacles', () => {
   const graph = oldCore(); graph.obstacles = [
     { bounds: { minX: 300, maxX: 540, minY: -150, maxY: 430 } },

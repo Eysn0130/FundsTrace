@@ -29,7 +29,8 @@ export function openField(mode: 'A' | 'B', mapping: Record<string, string>, reas
   if ((reasons.missing_direction || reasons.invalid_direction || reasons.direction_balance_conflict)
     && mode === 'B' && free('income_amt') && free('expense_amt')) return 'direction';
   const fields = mode === 'A' ? fieldsA : fieldsB;
-  return fields.find(field => free(field) && importFieldRequirement(field, mode, mapping).required) ?? fields[0];
+  const open = fields.filter(field => free(field) && !(field === 'self_account' && mapping.self_card));
+  return open.find(field => importFieldRequirement(field, mode, mapping).required) ?? open[0] ?? fields[0];
 }
 export function importFieldRequirement(field: string, mode: 'A' | 'B', mapping: Record<string, string>) {
   const amounts = mapping.income_amt && mapping.expense_amt;

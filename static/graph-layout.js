@@ -1360,8 +1360,25 @@
     };
     const routes = [], bodies = geometryIndex(), near = (box, point) => point.x > box.minX && point.x < box.maxX && point.y > box.minY && point.y < box.maxY;
     const crossed = (one, other) => { for (let a = 1; a < one.length; a++) for (let b = 1; b < other.length; b++) if (segmentCrosses(one[a - 1], one[a], other[b - 1], other[b])) return true; return false; };
+    // A line that is on the canvas runs as it is drawn, also where the user bent it.
+    const real = new Map();
+    for (const { source, target, points } of input.obstacles || []) {
+      const a = graph.index.get(source), b = graph.index.get(target);
+      if (a === undefined || b === undefined || !(points?.length > 1) || !points.every(p => Number.isFinite(p?.x) && Number.isFinite(p?.y))) continue;
+      const path = [points[0]];
+      for (let k = 1; k < points.length; k++) {
+        const p = points[k - 1], q = points[k], parts = min(64, Math.ceil(sqrt((q.x - p.x) ** 2 + (q.y - p.y) ** 2) / 32) || 1);
+        for (let t = 1; t <= parts; t++) path.push({ x: p.x + (q.x - p.x) * t / parts, y: p.y + (q.y - p.y) * t / parts });
+      }
+      real.set(`${a}|${b}`, path);
+    }
+    const existing = line => {
+      const route = trace(line, positions.get(line.a), positions.get(line.b)), points = real.get(`${line.a}|${line.b}`); if (!points) return route;
+      const p = points[Math.floor((points.length - 1) / 2)], q = points[Math.ceil((points.length - 1) / 2)], was = route.points[6], dx = (p.x + q.x) / 2 - was.x, dy = (p.y + q.y) / 2 - was.y;
+      return { points, box: route.box && { minX: route.box.minX + dx, maxX: route.box.maxX + dx, minY: route.box.minY + dy, maxY: route.box.maxY + dy } };
+    };
     const keep = (line, route) => { routes.push({ line, points: route.points }); if (route.box) occupied.add(route.box); };
-    for (const line of lines) if (positions.has(line.a) && positions.has(line.b)) keep(line, trace(line, positions.get(line.a), positions.get(line.b)));
+    for (const line of lines) if (positions.has(line.a) && positions.has(line.b)) keep(line, existing(line));
     for (const i of positions.keys()) bodies.add(nodeBounds(positions.get(i), graph.dim[i], 2), { i });
     // New accounts that hang on one and the same account share its height.
     const place = i => { const from = graph.adj[i].filter(j => positions.has(j)), payer = from.filter(j => pays.has(`${j}|${i}`)); return { from: payer.length ? payer : from, sign: payer.length ? 1 : -1 }; };
@@ -1451,7 +1468,7 @@
     }
     // A small picture is read by its amounts: an added account goes on in the
     // direction of its payments, clear of every amount that is or will be drawn.
-    const beside = new Set(graph.edges.map(e => `${e.a}|${e.b}`)).size <= SMALL_RELATIONS && graph.edges.some(e => e.labelWidth > 0)
+    const beside = graph.source.length <= 120 && new Set(graph.edges.map(e => `${e.a}|${e.b}`)).size <= SMALL_RELATIONS && graph.edges.some(e => e.labelWidth > 0)
       ? amountPlacement(graph, input, positions, occupied, order, gap) : null;
     let outsideCount = 0, disconnectedCount = 0;
     for (const i of order) {

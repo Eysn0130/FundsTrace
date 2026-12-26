@@ -125,8 +125,12 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
   const editable = !disabled && !item.dirty && item.phase === 'ready';
   const multiple = documents.length > 1 || documents.some(d => Array.isArray(d.header_rows) && d.header_rows.length > 1);
   const canEditFile = editable && !multiple && !item.directory;
-  // The meanings said for the words of a column start the review again; a column chosen by hand is not taken over.
-  const byHand = mappingRows.some(row => row.basis === 'manual_override');
+  // Meanings said for words and confirmed suggestions start the review again; a column chosen by hand is not taken over.
+  const confirmed = [...item.job?.result?.model_mapping ?? [],
+    ...(item.columnDecisions ?? []).filter(row => row.status === 'frozen').map(row => ({ ...row.scope, field: row.field, column: row.column }))];
+  const chosen = mappingRows.filter(row => row.basis === 'manual_override');
+  const byHand = chosen.some(row => !confirmed.some(own => own.field === row.field && String(own.column) === row.column_index
+    && (!row.member_path || own.member_path === row.member_path) && (!row.header_row || String(own.header_row) === row.header_row)));
   const worded = documents.some(document => openFlags(document).some(flags => flags.values.some(row => row.direction)));
   const retained = complete && canApply && !item.loadingMembers && item.job?.source_available && !item.directory && !multiple && !item.job?.withdrawn
     && item.job?.result?.batch_id && item.job.result.source_id === item.importId
@@ -134,7 +138,7 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
     && documents.length === 1 && documents[0].header_row != null;
   const canReopen = retained && !byHand
     && (item.preview?.automatic === true || !item.preview && item.resume?.source_available
-      || worded || fields.some(field => field.agreed));
+      || worded || chosen.length > 0 || fields.some(field => field.agreed));
   // One table of which nothing counts: say which item no column gives, never only that it was not recognised.
   // An account written above the heading row waits in a row of its own.
   const summary = item.preview?.table_summary;

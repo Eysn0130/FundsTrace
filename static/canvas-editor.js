@@ -999,6 +999,7 @@
     let confirmed = false, revealedIds = [], review;
     return command(`追踪${dirLabel}`, async context => {
       if (!current()) return;
+      const drawn = new Set(state.graph?.getNodes().map(item => item.getModel().id));
       const result = await mutateTracked(context, before => trackedWrite(context, () => api('/api/track/bulk', {
         method: 'POST', ...jsonOpts({ case_id: context.caseId, canvas_id: context.canvasId || 0,
           flow_ids: ids, direction, x: count, expected_ids: before }) })), result => {
@@ -1010,7 +1011,7 @@
       if (result && isCurrentCase(context)) {
         confirmed = true;
         // What was traced is what the user wants to see next, before the outcome is reported.
-        await window.revealGraphAdditions?.();
+        try { await window.revealGraphAdditions?.(drawn); } catch (_) { /* The trace is written; only the view stays. */ }
         if (!isCurrentCase(context)) return;
         if (result.trace_reviews?.length) review = () => reviewTraceRoutes(context, result.trace_reviews);
         window.requestMirrorJudgment?.('track', revealedIds);
