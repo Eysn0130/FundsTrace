@@ -438,11 +438,52 @@ const loose = blocks => blocks.some(one => one.kind === 'table' ? !one.carried &
 const cellsOf = sheets => sheets.flatMap(one => one.table.rows.flat());
 /** What a file holds, as it is shown in it. */
 const heldIn = (tables, blocks) => ({tables: tables.map(([name, table]) => ({name, columns: table.columns.map(one => one.name), rows: table.rows.map(row => row.map((cell, c) => shown(cell, table.columns[c].type))), total: table.totalRow})), said: blocks.filter(one => one.program).map(one => one.text)});
-/** The words of a file that the program wrote. */
-export const textsOf = ({tables, said}) => [...new Set([...tables.flatMap(one => [...one.columns, ...one.rows.flat()]), ...said].map(bared).filter(Boolean))];
 const bared = text => compact(String(text ?? '')).replace(/,/g, '');
-/** Whether words to be replaced are, or are part of, those of the program, or have them in them. */
-const touches = (texts, find) => { const words = bared(find); return texts.some(one => one.includes(words) || one.length > 1 && words.includes(one)); };
+/** What of a finished file the program took from the books: the names of its sheets, or the cells and lines of its text. */
+const ownOf = (format, blocks, {bytes, sheets} = {}) => format === 'xlsx'
+  ? readXlsx(bytes).flatMap(({name}, n) => { const from = blocks.find(one => one.table && one.table === sheets[n]?.table); return !from || from.carried ? [name] : []; })
+  : [...new Set(blocks.flatMap(one => one.kind === 'table' && one.carried ? [one.name ?? '', ...one.table.columns.map(column => column.name), ...one.table.rows.flatMap(row => row.map((cell, c) => shown(cell, one.table.columns[c].type)))]
+    : one.program ? one.text.split('\n') : []).map(bared).filter(Boolean))];
+const rowOf = ref => +/\d+$/.exec(ref)[0];
+/**
+ * Holds a file to the version the program wrote. '' where nothing the program took from the books is any different, 'more'
+ * where something else was added or changed, 'amounts' where that has amounts, and null where the program's part is changed.
+ */
+export function keptAs(name, {bytes, own}, after) {
+  if (Buffer.compare(bytes, after) === 0) return '';
+  try {
+    const format = formatOf(name);
+    let more = false, amounts = false;
+    const other = text => { more = true; if (amountsOf(String(text ?? '')).length || decimal(text)) amounts = true; };
+    if (format === 'xlsx') {
+      const alike = (a, b) => (a?.formula ?? null) === (b?.formula ?? null) && (a?.formula != null && b.value === null || (a?.value ?? '') === (b?.value ?? '') || !a?.text && !b?.text && !!decimal(a?.value) && !!decimal(b?.value) && same(decimal(a.value)) === same(decimal(b.value)));
+      const former = readXlsx(bytes), now = readXlsx(after);
+      if (own.some(one => !now.some(sheet => sheet.name === one))) return null;
+      for (const {name: title, cells} of now) {
+        const old = former.find(one => one.name === title)?.cells ?? new Map(), refs = [...old.keys()];
+        // An empty cell within the program's table says that the books have nothing there.
+        const last = own.includes(title) && [Math.max(0, ...refs.map(rowOf)), Math.max(0, ...refs.map(columnOf))];
+        for (const ref of new Set([...refs, ...cells.keys()])) {
+          if (alike(old.get(ref), cells.get(ref))) continue;
+          if (last && rowOf(ref) <= last[0] && columnOf(ref) <= last[1]) return null;
+          other(cells.get(ref)?.value);
+        }
+      }
+      if (now.length !== former.length) more = true;
+    } else if (['docx', 'pptx'].includes(format)) {
+      const read = data => format === 'docx' ? flatten(readDocx(data)) : readPptx(data).flatMap(flatten), left = read(after).map(one => bared(JSON.stringify(one))), owns = text => !bared(text) || own.includes(bared(text));
+      for (const one of read(bytes)) {
+        const at = left.indexOf(bared(JSON.stringify(one)));
+        if (at >= 0) left.splice(at, 1);
+        else if (one.table ? one.table.flat().every(owns) : owns(one.text)) return null;
+        else more = true;
+      }
+      left.forEach(other);
+      if (left.some(one => /\d/.test(one) && one.includes('"table"'))) amounts = true;
+    } else return null;
+    return amounts ? 'amounts' : more ? 'more' : '';
+  } catch { return null; }
+}
 const located = saved => saved.id ? `已存入本案文件夹，本案文件里可以看到：${saved.id}` : `已存到用户点名的位置：${saved.file}`;
 
 /** How many slides the person asks for, or null. */
@@ -540,7 +581,7 @@ export async function createOfficeFile(spec, deps) {
   deps.own?.set(saved.file, hash(bytes));
   // What the file holds, for the answer: the very tables that were found in it when it was opened again.
   const holds = format === 'xlsx' ? sheets.map(one => [one.name, one.table]) : blocks.filter(one => one.kind === 'table').map(one => [one.name ?? '', one.table]);
-  return {...saved, holds: heldIn(holds, blocks), loose: loose(blocks), carried: blocks.some(one => one.carried), text: `${located(saved)}\n${saved.renamed ? '同名文件已经存在，没有覆盖，新文件用了带编号的名字。告诉用户一次即可，不要去改名、改动或删除原来的文件。\n' : ''}${summary}${notes.length ? '\n文件里已写明：' + notes.join('') : ''}`};
+  return {...saved, holds: heldIn(holds, blocks), own: ownOf(format, blocks, {bytes, sheets}), loose: loose(blocks), carried: blocks.some(one => one.carried), text: `${located(saved)}\n${saved.renamed ? '同名文件已经存在，没有覆盖，新文件用了带编号的名字。告诉用户一次即可，不要去改名、改动或删除原来的文件。\n' : ''}${summary}${notes.length ? '\n文件里已写明：' + notes.join('') : ''}`};
 }
 
 /** Splitting over slides leaves nothing out. */
@@ -810,7 +851,7 @@ async function toPdf(spec, format, place, target, deps) {
   catch (error) { if (!(error instanceof OfficeFileError)) throw error; checked = allThere(text, want) ? '，原文件的文字都在 PDF 里' : '，有的文字在 PDF 里没有对上，请用户打开看一下'; }
   const saved = await save(target, bytes, {root: deps.root, former: deps.own?.get(target.file)});
   deps.own?.set(saved.file, hash(bytes));
-  return {...saved, former: hash(original), touched: false, amounts: holdsAmounts(place.file, original), text: `${located(saved)}\n${saved.renamed ? '同名文件已经存在，没有覆盖，新文件用了带编号的名字。告诉用户一次即可，不要去改名、改动或删除原来的文件。\n' : ''}已由 ${path.basename(place.file)} 转成 PDF，共 ${pages} 页${checked}。原文件没有变。`};
+  return {...saved, former: hash(original), from: place.file, touched: false, amounts: holdsAmounts(place.file, original), text: `${located(saved)}\n${saved.renamed ? '同名文件已经存在，没有覆盖，新文件用了带编号的名字。告诉用户一次即可，不要去改名、改动或删除原来的文件。\n' : ''}已由 ${path.basename(place.file)} 转成 PDF，共 ${pages} 页${checked}。原文件没有变。`};
 }
 
 /** changes: [{find, replace}] in Word and PowerPoint, [{sheet, cell, value}] in Excel; add: sections at the end of Word. */
@@ -834,11 +875,8 @@ export async function editOfficeFile(spec, deps) {
   if (!Array.isArray(changes) || !changes.length && !spec.fix && !spec.add?.length) throw new OfficeFileError('缺少 changes。');
   let files;
   try { files = unzip(original); } catch { throw new OfficeFileError('这个文件打不开，可能已损坏或有密码。'); }
-  const kept = deps.kept?.(place.file);
-  for (const change of kept ? changes : [])
-    if (!kept.texts || touches(kept.texts, change?.find)) throw new OfficeFileError(`${path.basename(place.file)} 里的这些内容是程序从本案流水写的，这一问里不能改。文件已经存好，没有别的要求就直接结束。`);
   const before = new Map(files);
-  let summary, bytes, addedLoose = false, addedCarried = false, addedHolds = null;
+  let summary, bytes, addedLoose = false, addedCarried = false, addedHolds = null, addedOwn = [];
   if (format === 'xlsx') {
     if (spec.add?.length) throw new OfficeFileError('add 只用于 Word。Excel 用 changes 写到空白单元格。');
     const sheets = readXlsx(original), checks = new Map(), touched = new Set(), wanted = new Map(sheets.map(one => [one, new Map()])), now = new Map(sheets.map(one => [one, new Map(one.cells)]));
@@ -905,7 +943,7 @@ export async function editOfficeFile(spec, deps) {
     if (spec.add?.length) {
       if (format !== 'docx') throw new OfficeFileError('add 只用于 Word。');
       const {blocks} = await readSections({sections: spec.add}, 'docx', deps);
-      addedLoose = loose(blocks); addedCarried = blocks.some(one => one.carried); addedHolds = heldIn(blocks.filter(one => one.kind === 'table').map(one => [one.name ?? '', one.table]), blocks);
+      addedLoose = loose(blocks); addedCarried = blocks.some(one => one.carried); addedOwn = ownOf(format, blocks); addedHolds = heldIn(blocks.filter(one => one.kind === 'table').map(one => [one.name ?? '', one.table]), blocks);
       checkSources(blocks.filter(one => !one.program), await rightly(blocks, deps));
       await checkWay(blocks, deps);
       const source = files.get('word/document.xml').toString('utf8'), last = lastSection(source), end = source.lastIndexOf('</w:body>');
@@ -922,10 +960,14 @@ export async function editOfficeFile(spec, deps) {
     readPdf(await deps.convert(bytes, format, 'pdf'));
     summary = `改了 ${times} 处${added}，已重新打开核对，其他文字没有变。`;
   }
+  for (const file of new Set([place.file, target.file])) {
+    const kept = deps.kept?.(file);
+    if (kept && keptAs(file, kept, bytes) === null) throw new OfficeFileError(`${path.basename(file)} 里的这些内容是程序从本案流水写的，这一问里不能改。文件已经存好，没有别的要求就直接结束。`);
+  }
   const edited = target.file === place.file, mine = deps.own?.get(target.file), saved = await save(target, bytes, {root: deps.root, former: edited ? hash(original) : mine, edited});
   // The person's own file stays theirs after a change to it. What was made here, or saved under a new name, may be made again.
   if (!edited || mine === hash(original)) deps.own?.set(saved.file, hash(bytes));
-  return {...saved, former: hash(original), amounts: holdsAmounts(place.file, bytes), touched: addedLoose || changes.some(one => [one?.find, one?.replace, one?.value].some(speaksOfAmount)), carried: addedCarried, holds: addedHolds, text: `${located(saved)}\n${saved.renamed ? '同名文件已经存在，没有覆盖，新文件用了带编号的名字。告诉用户一次即可，不要去改名、改动或删除原来的文件。\n' : ''}${summary}`};
+  return {...saved, former: hash(original), amounts: holdsAmounts(place.file, bytes), touched: addedLoose || changes.some(one => [one?.find, one?.replace, one?.value].some(speaksOfAmount)), carried: addedCarried, holds: addedHolds, own: addedOwn, from: place.file, changed: changes.length > 0 || !!spec.fix, text: `${located(saved)}\n${saved.renamed ? '同名文件已经存在，没有覆盖，新文件用了带编号的名字。告诉用户一次即可，不要去改名、改动或删除原来的文件。\n' : ''}${summary}`};
 }
 
 // ---- a look at files made another way ---------------------------------------

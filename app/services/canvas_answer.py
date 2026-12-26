@@ -106,14 +106,14 @@ def _carries(other, one, facts):
     return one != other and (one in other or lines < more)
 
 
-def answer(facts, text, other=False, held=False):
-    """`held`: what was read for a file is told by its contents already. `other`: the person asked for more than the books, or the model did more, such as a file or a reminder."""
+def answer(facts, text, other=False):
+    """`other`: the person asked for more than the books, or the model did more, such as a file or a reminder."""
     cited, text = {int(number) for number in _CITED.findall(text)}, canvas_flows.unlinked(_CITED.sub("", text)).strip()
     if other and text and canvas_claims.file_work(facts):
         # The books were looked at on the way, for nothing the person asked.
         return text + "\n\n以上不是查账结果。" + ("另外查到的流水和资料没有列出，可以单独再问。" if facts.used else "")
     if facts.used or facts.unfinished or facts.unread:
-        results = _results(facts, cited, held)
+        results = _results(facts, cited)
         if other and text and results == NOTHING:
             return text + "\n\n以上内容没有和本案流水核对，不能当作查账结果。"  # What was done to a file stands without a word on the books.
         return results + (f"\n\n**其他部分**（不是查账结果）\n\n{text}" if other and text else "")
@@ -125,6 +125,13 @@ def answer(facts, text, other=False, held=False):
     if facts.earlier and not other:
         return "这一问没有重新查账，没有得到新的答复。下面是上一次查到的结果。\n\n" + _results(facts.earlier, set())
     return text + "\n\n以上内容没有查本案流水，不能当作查账结果。"
+
+
+def beside(facts, holds, text):
+    """The contents of the files that were made, then what else was read, without what was read for a file, then the model's words."""
+    cited, text = {int(number) for number in _CITED.findall(text)}, canvas_flows.unlinked(_CITED.sub("", text)).strip()
+    results = _results(facts, cited, True) if facts.used or facts.unfinished or facts.unread else NOTHING
+    return "\n\n".join(filter(None, [holds, results != NOTHING and results, text and f"**其他部分**（不是查账结果）\n\n{text}"]))
 
 
 # People write what they like there. It says neither what was paid nor which way, nor what it was for.
@@ -173,6 +180,11 @@ def _results(facts, cited, held=False):
     if by_word or listed and (any("摘要含“" in one or "| 摘要 | 付款方" in one for one in blocks) or re.search(
             "摘要|备注|附言|借|退", facts.question) or canvas_flows._REPAID.search(facts.question)):
         said.append(_REMARK + ("按摘要查的，摘要没有写这些字的流水不在内。" if by_word else ""))
+    # Of three or more that the question names, the one nothing was read of must not seem to be in the sums.
+    people = {name for name in {*facts.parties, *facts.own} if len(name) > 1 and name in facts.question}
+    people = sorted((one for one in people if not any(one != other and one in other for other in people)), key=facts.question.index)
+    if len(people) > 2 and found and (unread := [one for one in people if not any(one in block for block in facts.blocks)]):
+        said.append(f"问话里还提到{'、'.join(unread)}，以上结果里没有单独列出，{'、'.join(unread)}的付款或收款这次没有查，可以单独再问。")
     if facts.late:
         said.append("资料里写到的编号、对方和金额没有在流水里全部查完。")
     if left:

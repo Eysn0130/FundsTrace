@@ -112,7 +112,7 @@ class _Task:
                 if holds:
                     # More than the file was asked: its contents, and after them whatever else there is to say.
                     self._still_current()
-                    return {"content": [{"type": "text", "text": "\n\n".join(filter(None, [holds, said.strip() and canvas_answer.answer(self.facts, said, True, held=True)]))}]}
+                    return {"content": [{"type": "text", "text": canvas_answer.beside(self.facts, holds, said)}]}
                 if file:
                     # What the program filled into a file and read back from it answers a request for nothing but the file.
                     self._still_current()

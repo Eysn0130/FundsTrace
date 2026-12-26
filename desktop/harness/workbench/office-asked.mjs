@@ -47,12 +47,14 @@ const KINDS = {'.docx':/word|docx|文档|报告/i, '.xlsx':/excel|xlsx|表/i, '.
 export const kindNamed = (text, ending) => !!KINDS[ending]?.test(flat(text));
 // The words a request has for the file itself: its rows, columns, name and place.
 const OF_FILE = new RegExp(`^(?:${ANY}|[按以依]|列出|列名?|包括|包含|内容|最后|末尾?|[一1]行|各?行|各|每一?笔|每一?个|要有|要|有|加上?|写上?|写|是|为|放|在|到|和|及|与|、|:|的|并|请|都|保存|存|另存|本案|文件夹|文件名?|命名|叫做?|名|里|中|下|导出|排序|升序|降序|从大到小|从小到大|先后|付款|收款|明细|汇总|分组|月份?|${FILE.source})+$`, 'i');
+const partsOf = text => flat(text).replace(/^\s*用\s*office\s*技能/i, '').split(/[，,；;。！!？?\n]|(?<!合)并(?!列|排)|同时|顺便|然后|另外|再(?!次)/).map(one => one.replace(/[\s“”"'《》]+/g, '')).filter(Boolean);
 /** Whether every part of the request orders the file or describes it. `orders`: whether a part orders one. */
 export function onlyFile(text, orders) {
-  const parts = flat(text).replace(/^\s*用\s*office\s*技能/i, '').split(/[，,；;。！!？?\n]|(?<!合)并(?!列|排)|同时|顺便|然后|另外|再(?!次)/).map(one => one.replace(/[\s“”"'《》]+/g, '')).filter(Boolean);
+  const parts = partsOf(text);
   return parts.length > 0 && parts.every(one => OF_FILE.test(one) || (orders(one) || columnsAsked(one) || /^(?:除|不含|不包括|不包含|不要|不算|去掉|剔除|排除)/.test(one) || /^内容[是为]/.test(one) || /^把.*按.*(?:汇总|分组|统计|合计)(?:一下)?$/.test(one)) && !/[总归]结|分析|解释|说明(?!书)|告诉|核对|检查|指出|看看|比较|对比|判断|回答|建议|多少|几[笔次个]|是谁|谁最|为什么|怎么/.test(one));
 }
-/** Whether files with these endings are all that the request can mean. */
-export const allMade = (text, endings) => !severalAsked(text) && Object.keys(KINDS).every(one => endings.includes(one) || !kindNamed(text, one));
+/** Whether one file with these endings is all that the request can mean. In doubt it is not. */
+export const allMade = (text, endings, orders) => !severalAsked(text) && !/图|也|分别|单独|[各每](?!一?[笔行列])[^，。；\n的]{0,10}(?:做|生成|导出|写成|存|单独|[一1]\s*[个份张])/.test(flat(text))
+  && partsOf(text).filter(one => orders(one) && !OF_FILE.test(one)).length < 2 && Object.keys(KINDS).every(one => endings.includes(one) || !kindNamed(text, one));
 /** 付款明细 2.xlsx and 付款明细（2）.xlsx are 付款明细.xlsx written once more. */
 export const plainName = name => flat(name).split(/[\\/]/).at(-1).toLowerCase().replace(/(?:\s+|\s*[(_-]\s*)(?:\d{1,2}|新|修正版?|更正|正确|最终版?|v\d+)\s*\)?(?=\.\w+$)/, '').replace(/\s+/g, '');

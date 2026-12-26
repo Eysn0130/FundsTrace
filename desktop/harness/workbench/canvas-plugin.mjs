@@ -471,9 +471,9 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
       // The file that was asked for is stored: no further step of the model's.
       const done = !request.signal?.aborted && current(task) && await turnFiles.get(task.sessionId)?.finished?.(task.question);
       if (done) {
-        const result = await exchange(task, 'ftdb.call', {name:'case_db_answer', arguments:{text:done, other:true, file:true}, question:task.question}, request.signal);
+        const result = await exchange(task, 'ftdb.call', {name:'case_db_answer', arguments:done.note ? {text:'', other:true, holds:done.holds} : {text:done.holds, other:true, file:true}, question:task.question}, request.signal);
         if (!current(task) || result?.isError) throw unavailable();
-        const {text} = result.content[0];
+        const text = [result.content[0].text, done.note].filter(Boolean).join('\n\n');
         yield {type:'block-start', index:0, blockType:'text'};
         yield {type:'text-delta', index:0, text};
         yield {type:'block-end', index:0, block:{type:'text', text}};

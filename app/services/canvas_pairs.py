@@ -39,7 +39,7 @@ _ONWARD = re.compile(rf"后来|然后|接着|随后|之后(?:又|再|他|她|它
 _PLAIN = re.compile(rf"(?>请问?|帮我|麻烦|我想知道|想知道|查一?下|看一?下|{_PAY}|借给|给|过|了|到|入|向|往|从|由|钱|款项?|收|取|进|那里?|的|一共|总共|合计|累计|共|都|是|有|没|多少|几|笔|次|总额|金额|吗|呢|啊|元|[{_STOP}和项数])*+")
 # Beside the one own person named, words that make the question another's, everyone's, or everyone else's.
 _WIDER = re.compile("除|大家|不算|不含|不包括|不计|不要|以外|之外|其他|其它|其余|别的|别人|占|本方|本案|全案|案里|案件|整个|所有|全部人|各|分别|双方|两人|比")
-_THEIRS = rf"(?:{_MONEY}|账户|卡|流水|支出|收入|付出|转账|汇款|开支|往来|进账|出账|钱|总|合计|一共|总共|$|[{_STOP}])"
+_THEIRS = rf"(?:{_MONEY}|账户|卡|流水|支出|收入|付出|[付收]款(?!方|人|账|户|卡|单位|行|银)|转账|汇款|开支|往来|进账|出账|钱|总|合计|一共|总共|$|[{_STOP}])"
 
 
 # After the one name nothing else either: 周测试公司 and 周测试的妻子 are others.
@@ -129,6 +129,7 @@ def read(db, question):
     rest = question
     if found and not re.search("[给向往到]$", question[:found[0][1]]):  # Whom the one named paid are others than they, and no wider question.
         rest = question[:found[0][2]] + re.sub("给(?:别人|他人|其他人)", "", question[found[0][2]:])
+    rest = re.sub("各(?=(?:做|列|写|出|生成|导出|整理)?成?(?:一?[张份个]|一))", "", rest)  # 付款和收款各做一张表 is still one person's.
     if len(people) != 1 or not people <= own or _WIDER.search(rest):
         return _pair(question, found), ""
     if any(_LONGER.match(question[end:]) or not _ALONE.match(question[end:]) or re.search("(?:[和及与或跟同、替帮代让叫]|通过|经由?|去掉|抛开|其中)$", question[:start]) for _, start, end in found):

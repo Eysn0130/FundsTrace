@@ -245,3 +245,21 @@ def test_beside_the_file_an_answer_has_no_sums_that_were_read_for_it(case, clien
     assert told.startswith("文件里的内容\n\n") and "主要付给周测试" in told and "184,000.00" not in told
     assert said(text="", late=True, holds="文件里的内容") == "文件里的内容"
     assert "184,000.00" in said(text="", late=True)  # Without a file it is still an answer.
+    # What was read for the person, and not for the file, stands beside it, whatever the model says or leaves out.
+    both = "把林合成的付款做成 Excel，并告诉我钱样例一共付出多少"
+    export(desktop, grant, both, conditions={"payer": "林合成"})
+    for text in ("", "主要付给周测试。"):
+        for name, arguments in (("case_db_summary", {"payer": "钱样例"}), ("case_db_answer", {"text": text, "other": True, "holds": "文件里的内容"})):
+            told = send(desktop, {"method": "tools/call", "grant": grant, "params": {"name": name, "arguments": arguments, "question": both}})["content"][0]["text"]
+        assert told.startswith("文件里的内容\n\n**付款方：钱样例**") and "200,000.00" in told and text in told
+
+
+def test_of_one_own_person_named_the_answer_has_that_persons_sums_and_one_not_read_is_named(client, make_case, desktop):  # noqa: F811
+    cid = load(client, make_case, [*ROWS, (ZHOU, "2025-03-07 10:00:00", ZHOU, WU, "5000.00", "CNY"), (ZHOU, "2025-03-08 10:00:00", QIAN, ZHOU, "7000.00", "CNY")])
+    for given, name in (({"payer": "本方"}, "付款方：周测试"), ({"payee": "本方"}, "收款方：周测试")):
+        assert f"**{name}**" in asker(cid, "把周测试的付款和收款各做一张表")(**given)
+    question, grant = "林合成付给周测试、周测试付给丙测试商行的钱做成表", register(desktop, binding(client, {"case_id": cid, "analysis_revision": analysis_snapshot.revision(cid)}))
+    for name, arguments in (("case_db_summary", {"payer": "林合成", "payee": "周测试"}), ("case_db_answer", {"text": "", "late": True})):
+        told = send(desktop, {"method": "tools/call", "grant": grant, "params": {"name": name, "arguments": arguments, "question": question}})["content"][0]["text"]
+    assert "128,000.00" in told and "丙测试商行的付款或收款这次没有查" in told
+    case_database.release(cid)
