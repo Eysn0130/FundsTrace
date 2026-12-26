@@ -39,12 +39,12 @@ def test_dated_card_lookup_binds_raw_registration_and_then_existing_trace(client
     value = result.json()
     assert value["status"] == "found" and value["coverage_complete"]
     [choice] = value["choices"]
-    assert choice["ledger_id"] == flows["SYN-B-SOURCE"]["self_account"] and len(choice["rows"]) == 4
+    assert choice["ledger_id"] == flows["SYN-B1-SOURCE"]["self_account"] and len(choice["rows"]) == 4
     [original] = choice["proofs"]
     assert original["source_row"] == 2
-    ledger = flows["SYN-B-TARGET"]["id"]
+    ledger = flows["SYN-B1-TARGET"]["id"]
     opened = client.get(f"/api/context/{ledger}", params={"case_id": case, "review": "true", "x": 10}).json()
-    body = {"kind": "trace_source", "anchor_id": ledger, "canvas_id": "0", "group_flow_id": flows["SYN-B-SOURCE"]["id"],
+    body = {"kind": "trace_source", "anchor_id": ledger, "canvas_id": "0", "group_flow_id": flows["SYN-B1-SOURCE"]["id"],
             "ledger_binding": {"lookup": QUERY, "scope_id": choice["scope_id"]}, "review_token": opened["review"]["token"]}
     answer = client.post(base + "/review-model-trial", json=body)
     assert answer.status_code == 200, answer.text

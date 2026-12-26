@@ -394,7 +394,7 @@ def test_import_conflicting_book_direction_retains_original_without_rolling_back
     headers = ["交易流水号", "交易时间", "付款账号", "收款账号", "本方账号", "收付标志", "交易金额", "交易币种"]
     rows = [("SYN-CONFLICT1", "2026-07-05 12:00:00", "SYN-PEER", "SYN-BOOK", "SYN-BOOK", "出", "4.20", "CNY")]
     if include_valid_row:
-        rows.append(("SYN-VALID", "2026-07-05 13:00:00", "SYN-PEER", "SYN-BOOK", "SYN-BOOK", "入", "0.85", "CNY"))
+        rows.append(("SYN-VALID1", "2026-07-05 13:00:00", "SYN-PEER", "SYN-BOOK", "SYN-BOOK", "入", "0.85", "CNY"))
     payload = csv_bytes(headers, *rows)
     imported = preview(client, case, payload)
     job = complete(client, case, imported)
@@ -407,7 +407,7 @@ def test_import_conflicting_book_direction_retains_original_without_rolling_back
     assert "source_ledger_evidence" not in first["details"]
     effective = client.get(f"/api/v1/cases/{case}/flows", params={"granularity": "events"})
     assert effective.status_code == 200
-    assert [item["trade_no"] for item in effective.json()["items"]] == (["SYN-VALID"] if include_valid_row else [])
+    assert [item["trade_no"] for item in effective.json()["items"]] == (["SYN-VALID1"] if include_valid_row else [])
     assert client.get(f"/api/v1/cases/{case}/sources/{imported['import_id']}/file").content == payload
 
 
