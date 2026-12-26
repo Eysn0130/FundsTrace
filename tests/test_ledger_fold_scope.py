@@ -50,18 +50,22 @@ def test_available_balance_cannot_prove_a_repeated_print(client, database, make_
 ], ids=["one movement", "nothing after", "nothing before", "another balance after", "another balance before", "a return between them"])
 def test_only_a_ledger_that_moves_once_makes_two_complete_counterparties_one_payment(client, make_case, entries, counted, questions):
     """One table, one own number, two rows alike but for the complete number of the counterparty (ruling of 2026-12-26)."""
-    from test_balances_close import asked
     cid = make_case()
     rows = ["交易时间,本方账号,本方户名,对方账号,对方户名,借贷标志,交易金额,余额"]
     rows += [f"2026-01-03 {clock},{ACCOUNT},合成甲,{COUNTERS[i]},合成乙,{side},{amount},{balance}"
              for i, (clock, side, amount, balance) in enumerate(entries)]
     register(client, cid, ("print.csv", "\n".join(rows).encode()))
     total = sum(amount for _, _, amount, _ in entries) - (100 if counted < len(entries) else 0)
-    _check(client, cid, counted, len(entries), f"{total}.00")
-    assert asked(client, cid) == questions
+    canvas = _check(client, cid, counted, len(entries), f"{total}.00")
+    assert sum(mark["legs"] for mark in canvas["marks"].values()) == questions, canvas["marks"]
     # Both numbers stay in the original rows, whichever row counts.
     assert {row["peer"] for row in db.q_raw("select case when payer_account=self_account then payee_account else payer_account end peer from flows where case_id=?",
                                             [cid])} >= {COUNTERS[i] for i, entry in enumerate(entries) if entry[1:] == ("贷", 100, 1100)}
+    # Another file, and another reading, change nothing.
+    for more in (1, 2):
+        register(client, cid, _book(f"other{more}.csv", "本方账号", THIRD, _busy(more)[-1:]))
+        assert account_identity.wait_idle(30)
+        assert client.get(f"/api/v1/cases/{cid}/stats").json()["flows"] == counted + more
 
 
 def test_a_statement_withdraws_the_balance_proof_between_exports(client, make_case, monkeypatch):
@@ -120,6 +124,14 @@ def test_balance_does_not_erase_visible_counterparty_names(client, make_case, na
     register(client, cid, ("names.csv", "\n".join(rows).encode()))
     # One payment whose rows name two numbers under names not written in full: neither number is drawn for it.
     _check(client, cid, 3 if once else 4, 4, "1130.00" if once else "1230.00", alone=int(once))
+    if once:
+        # It is not lost: the account's records hold it once, open, with both numbers as each row writes them.
+        from app import counterparty_copies
+        [kept] = db.q_raw("select id from source_effective_flows where case_id=? and amount=100", [cid])
+        assert str(kept["id"]) in counterparty_copies.held_flows(cid)
+        assert all(number in counterparty_copies.note(cid, kept["id"]) for number in COUNTERS[1:3])
+        listed = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
+        assert [float(row["amount"]) for row in listed].count(100.0) == 1
 
 
 def test_the_rest_of_the_minute_can_still_contain_a_return(client, make_case):
