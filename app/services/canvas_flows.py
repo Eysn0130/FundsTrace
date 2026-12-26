@@ -35,6 +35,7 @@ _TEXTS = {
     "currency": "币种代码，如 CNY、USD。没指明就不填，结果会分币种列",
     "summary": "用户点名的摘要或备注原字，如 运费。支出、收入不填这里", "trade_no": "用户说的交易流水号，如带字母的号码", "file": "材料名或文件名里含有的字",
 }
+_TO_FILE = re.compile(r"excel|word|ppt|powerpoint|pdf|xlsx|docx|文件|文档|报告|(?:做|列|汇总|整理|导出)成?.{0,6}表", re.I)
 _BY = {"对方": r"(?:按照?|分|每一?个?|各个?)(?:收款|付款|对)(?:方|人|户|单位)(?!的?每)", "月份": r"按照?月|(?:每个?|各个?|分)月"}  # What a file is to be summed by.
 _CLOCK = r"([01]\d|2[0-3]):[0-5]\d"
 _AMOUNTS = {"over": (">", "超过，不含本数"), "at_least": (">=", "不低于"), "under": ("<", "不到，不含本数"),
@@ -692,11 +693,14 @@ class Flows:
 
     def _way(self, db, given, people):
         """In an answer, 林合成的付款 with 林合成 filled in as the receiver, or as either, is a slip: put right once, before
-        anything is shown. What the model asks after that is its own next step."""
+        anything is shown. What the model asks after that is its own next step. On the way to a file there is no such
+        step: what is read of the wrong side would go into it, or beside it."""
         ways = self.facts.ways or {}
-        if "way" in self.facts.objected or len(ways) != 1:
+        if len(ways) != 1 or "way" in self.facts.objected and not (people and _TO_FILE.search(self.facts.question)):
             return None
         (side, names), = ways.items()
+        if len(names) > 1:  # Of several, the one that is filled in.
+            names = [name for name in names if people and all(self._fits(db, value, name) for value in people.values())]
         if len(names) != 1 or not all(self._fits(db, value, names[0]) for value in people.values()):
             return None
         settled = _settled(dict(given), self.facts.own, self.facts.parties)
@@ -740,10 +744,7 @@ class Flows:
                     "party" not in given or not fits(given["party"], named)):
                 return
             right = {side: given[side] if side in given and fits(given[side], names) else names[0] or OWN for side, names in ways.items()}
-            others = [given[name] for name in ("payer", "payee", "party") if name in given and given[name] not in OWN_WORDS and not fits(given[name], named)]
-            for side in swapped:
-                if side not in right and others:
-                    right[side] = others[0]
+            # Somebody whom only the model has filled in is no limit of the request, and would hide the payments to all others.
             facts.right = {**rest, **right}
             said = "，".join(f"{'、'.join(name or '本方账户' for name in names)}是{'付款方' if side == 'payer' else '收款方'}" for side, names in ways.items())
             raise Refused(f"条件和用户的要求相反或不全：用户要的流水里，{said}。“按收款方汇总”是分组，要列出的收款方、付款方是列名，都不是条件。")
@@ -782,10 +783,17 @@ class Flows:
     def _called(self, db, given):
         """Holds the people a file and its section are called by to those of the conditions that are read in the end.
         `misnamed`: who is named there and has no part in them, so that nobody's payments stand under another's name;
-        `absent`: whom the file alone names and this section is not about, which another section may be; `stated`:
-        whether the conditions name one of them by themselves."""
+        `turned`: words that say the direction nobody asked for, and the one that was; `absent`: whom the file alone names
+        and this section is not about, which another section may be; `stated`: whether the conditions name one of them by
+        themselves."""
         facts = self.facts
-        if not self.named or "trade_no" in given or facts.right:
+        if not self.named or "trade_no" in given:
+            return
+        if wrong := next(((one, way) for words in self.named.values() for one in words.split()
+                          if (way := canvas_pairs.turned(db, one, facts.ways, facts.question))), None):
+            facts.called = {"turned": list(wrong)}
+            return
+        if facts.right:
             return
         # 林合成付款（含周测试） is about 林合成. An account stands for its holder.
         heading, file = (canvas_pairs.people(db, re.sub(r"[（(](?:含|包括|包含)[^（）()]*[）)]", "", self.named.get(one, ""))) for one in ("heading", "file"))

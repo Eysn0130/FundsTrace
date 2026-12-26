@@ -164,7 +164,13 @@ try {
   const each = await ask('给 SYN-A、SYN-B 各做一个 Excel，列出付款', [read('SYN-A'), read('SYN-B'),
     call('make_office_file', {file:'SYN-A付款表.xlsx', sections:[{heading:'SYN-A付款记录', table:empty}]}), '好了。']);
   const own = each.results.at(-1); assert.equal(own.error, false, own.text);
-  const titles = JSON.stringify(readXlsx(open('SYN-A付款表.xlsx')).map(one => one.name)); assert.ok(titles.includes('SYN-A') && !titles.includes('SYN-B'), titles);
+  const titles = JSON.stringify(readXlsx(open('SYN-A付款表.xlsx')).map(one => one.name)); assert.ok(titles.includes('SYN-A') && !titles.includes('SYN-B') && !titles.includes('收进'), titles);
+  // Only payments were asked for: neither the name of the file nor what was filled in turns them round.
+  const sided = await ask('给 SYN-A、SYN-B 各做一个 Excel，列出付款', [call('mcp__fundstrace__case_db_summary', {payee:'SYN-A'}),
+    call('make_office_file', {file:'SYN-A收款表.xlsx', sections:[{case_flows:{payee:'SYN-A'}}]}), call('make_office_file', {file:'SYN-A 付款.xlsx', sections:[{case_flows:{payee:'SYN-A'}}]}), '好了。']);
+  assert.match(sided.results[0].text, /SYN-A 付出共/); assert.equal(sided.results[1].error, true); assert.match(sided.results[1].text, /用户要的是付款/); assert.equal(sided.results[2].error, false, sided.results[2].text);
+  assert.ok(!existsSync(path.join(cwd, 'SYN-A收款表.xlsx')) && readXlsx(open('SYN-A 付款.xlsx')).every(one => !one.name.includes('收进')));
+  unlinkSync(path.join(cwd, 'SYN-A 付款.xlsx'));
   // An added column and italic headings, in the program's own table.
   for (const name of ['带备注.xlsx', '带备注.docx']) {
     const wide = await ask(`把 SYN-A 的付款做成 ${name}，表头用斜体，再加一列备注`, [
