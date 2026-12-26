@@ -156,16 +156,18 @@ def test_two_parties_beside_the_own_number_are_no_move_inside_the_account(client
         assert source_ledger.reversal_suspects(case, [flow["id"]]) == {str(flow["id"])}
 
 
-@pytest.mark.parametrize("names", [("合成甲", "合成甲公司"), ("定期一本通", "整存整取"), ("定期一本通", "合成甲")], ids=str)
+@pytest.mark.parametrize("names", [("合成甲", "合成甲公司"), ("定期一本通", "整存整取"), ("定期一本通", "合成甲"), ("合成甲", "合成甲公司CNY1")], ids=str)
 def test_two_wordings_beside_the_own_number_stay_a_move_inside_the_account(client, make_case, names):
     # The one file writes the holder as the other does not, or neither writes whose account it is.
     holder = lambda name: "" if "定期一本通" in names else name
     head = [*HEAD, "本方户名", "交易类型"]
     for order in permutations(names):
         case = int(make_case(f"SYN {order}"))
-        for name in order:
+        for written in order:
+            # A number with a currency's suffix is the own one too.
+            name, number = written.removesuffix("CNY1"), OWN + ("CNY1" if written.endswith("CNY1") else "")
             rows = [["2026-03-01 10:00:00", OWN, B, "合成乙", "100.00", "收", "CNY", "SYN-87", "1000.00", holder(name), "转账"],
-                    ["2026-03-01 11:00:00", OWN, OWN, name, "50.00", "支", "CNY", "SYN-88", "950.00", holder(name), "定期存款"]]
+                    ["2026-03-01 11:00:00", OWN, number, name, "50.00", "支", "CNY", "SYN-88", "950.00", holder(name), "定期存款"]]
             [upload] = carried("csv", [(head, rows)])
             load(client, case, upload)
         assert db.q_raw("select own_transfer from effective_flows where case_id=? and amount=50", [case]) == [{"own_transfer": "out"}], order

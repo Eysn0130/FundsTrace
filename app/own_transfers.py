@@ -22,7 +22,7 @@ case's journals take about a minute to read again.
 """
 from collections import defaultdict
 
-from . import counterparty
+from . import counterparty, counterparty_copies
 
 # What one row's journal states: the way the import read it (table_import.OWN_ACCOUNT_DIRECTION_FIELD), a typed
 # posting's direction, or the flag of a fixed bank format.
