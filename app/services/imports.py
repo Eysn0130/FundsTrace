@@ -5320,6 +5320,10 @@ def _withdraw(operation_id, case_id, batch_id, source_id, chosen):
             except withdrawal_rejudge.Refused as refused:
                 left.update(refused.sources)
                 outcome = "not_applied"
+            except ServiceError as error:
+                # Another import began while the originals were read: they are kept until it is done.
+                if error.code != "import_in_progress" or not (originals and originals.wait()):
+                    raise
             except withdrawal_rejudge.Unread as unread:
                 outcome = "not_applied"
                 left.update(originals.read(unread.sources))

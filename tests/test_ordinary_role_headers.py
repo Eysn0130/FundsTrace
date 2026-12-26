@@ -989,7 +989,7 @@ def test_v4_record_and_changed_v5_manual_mapping_cannot_support_one_flow(
     for case in (cid, restored):
         [entry] = client.get(f"/api/v1/cases/{case}/flows").json()["items"]
         assert entry["amount"] == "10.01"
-        assert field == "primary" or str(entry[{"counter_name": "payee_name"}.get(field, field)]) == (value or "合成乙项")
+        assert str(entry[{"counter_name": "payee_name", "primary": "summary"}.get(field, field)]) == (value or "合成乙项")
 
 
 @pytest.mark.parametrize("carrier", ["alone", "zip", "directory"])

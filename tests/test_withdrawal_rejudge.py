@@ -6,6 +6,7 @@ values are synthetic.
 import json
 import time
 from itertools import permutations
+from types import SimpleNamespace
 
 import pytest
 
@@ -248,6 +249,24 @@ def test_a_file_imported_while_the_originals_are_read_counts_too(client, databas
     monkeypatch.setattr(imports, "_parse_committed", meanwhile)
     assert "import_again" not in withdraw(client, database, case, "wrong")
     assert added and shown(client, database, case) == shown(client, database, imported(client, make_case, ("bare", "corrected")))
+
+
+def test_an_import_under_way_when_the_originals_are_read_is_waited_for(client, database, make_case, monkeypatch):
+    """What was read may have taken as long as an import: it is not thrown away."""
+    case, read, waited = imported(client, make_case, ("wrong", "bare", "back")), imports._parse_committed, []
+    [back] = [source for name, source in sources(database, case).items() if name == "back.csv"]
+    stage = lambda value: database.x("update import_sessions set stage=? where import_id=?", [value, back])
+
+    def meanwhile(session, request):
+        if not waited:
+            stage("importing")
+            waited.append(session["import_id"])
+        return read(session, request)
+    monkeypatch.setattr(imports, "_parse_committed", meanwhile)
+    monkeypatch.setattr(withdrawal_rejudge, "time", SimpleNamespace(sleep=lambda seconds: (stage("done"), waited.append(seconds))))
+    assert "import_again" not in withdraw(client, database, case, "wrong")
+    assert waited[1:] == [1]
+    assert shown(client, database, case) == shown(client, database, imported(client, make_case, ("bare", "back")))
 
 
 def test_a_canvas_saved_meanwhile_waits_for_the_withdrawal(client, database, make_case, monkeypatch):

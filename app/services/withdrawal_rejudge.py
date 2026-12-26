@@ -13,6 +13,7 @@ rows as they do after a re-read (``upgrade_reread``).
 from __future__ import annotations
 
 import json
+import time
 
 from .. import analysis_snapshot, db, diagnostics, foreground, import_progress, table_import
 from . import import_column_decision, import_posting_overlap, imports, upgrade_reread
@@ -57,16 +58,16 @@ class Originals:
 
     def read(self, again):
         """Read these files ({source: (session, request)}); returns those that cannot be read."""
-        refused, held = set(), 0
-        for source in self._read.keys() - again.keys():
-            self._drop(source)
+        refused = set()
+        for source, (stamp, _) in list(self._read.items()):
+            if source not in again or stamp != again[source][0]["updated_at"]:
+                self._drop(source)
+        held = sum(int(again[source][0]["total"] or 0) for source, (_, parsed) in self._read.items() if parsed is not None)
         for number, (source, (session, request)) in enumerate(again.items(), 1):
             rows = int(session["total"] or 0)
             stamp = session["updated_at"]
-            if source in self._read and self._read[source][0] == stamp:
-                held += rows
+            if source in self._read:
                 continue
-            self._drop(source)
             # One plan is always held; more only within the budget of a re-read. The others are read at their write.
             if held and held + rows > upgrade_reread._PARSED_RECORDS:
                 self._read[source] = stamp, None
@@ -86,6 +87,14 @@ class Originals:
                 refused.add(source)
         self._at = None
         return refused
+
+    def wait(self):
+        """Wait a moment for another import of the case, if anything was read that would be lost."""
+        if not self._read:
+            return False
+        self._at = lambda: "等待当前案件的导入结算"
+        time.sleep(1)
+        return True
 
     def missing(self, again):
         return any(source not in self._read or self._read[source][0] != session["updated_at"]
