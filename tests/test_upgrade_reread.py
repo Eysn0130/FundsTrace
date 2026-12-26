@@ -2194,7 +2194,7 @@ def test_replacement_withdrawals_share_one_rebuild_only_without_canvas_state(
 
     cid = make_case("SYN replacement projections")
     load(client, cid, HEADER + ROWS, mark_accounts=[])
-    load(client, cid, HEADER + ROWS.replace("000101", "000505"), "SYN-second.csv", mark_accounts=[])
+    load(client, cid, HEADER + ROWS.replace("000101", "000505"), "SYN-second1.csv", mark_accounts=[])
     if marked:
         client.post("/api/main-accounts", json={"case_id": cid, "account": "000101"}).raise_for_status()
     before = facts(database, cid)
@@ -2223,7 +2223,7 @@ def test_coalesced_withdrawals_preserve_shared_rows_of_a_retained_third_batch(
     monkeypatch.setattr(upgrade_reread, "serial_write", lambda *a, **kw: serial)
     cid = make_case("SYN partial replacement")
     load(client, cid, HEADER + ROWS, mark_accounts=[])
-    load(client, cid, HEADER + ROWS.replace("000101", "000505"), "SYN-second.csv", mark_accounts=[])
+    load(client, cid, HEADER + ROWS.replace("000101", "000505"), "SYN-second1.csv", mark_accounts=[])
     load(client, cid, other_carrier(HEADER + ROWS), "SYN-carrier.csv", mark_accounts=[])
     left_for_review(database, cid, "SYN-carrier.csv")
     before = facts(database, cid)
@@ -2271,7 +2271,7 @@ def test_serial_replacement_projects_final_events_inside_transaction(
 
     cid = make_case("SYN atomic final projection")
     load(client, cid, HEADER + ROWS, mark_accounts=[])
-    load(client, cid, HEADER + ROWS.replace("000101", "000505"), "SYN-second.csv", mark_accounts=[])
+    load(client, cid, HEADER + ROWS.replace("000101", "000505"), "SYN-second1.csv", mark_accounts=[])
     before = facts(database, cid)
     old_count = counted(client, cid)
     upgrade(monkeypatch)
@@ -2326,7 +2326,7 @@ def test_serial_replacement_keeps_unreplaced_reciprocal_bank_evidence(
     load(client, cid, scoped_pair(numeric_bank_entries()), "SYN-role.zip", mark_accounts=[])
     left_for_review(database, cid, "SYN-role.zip")
     load(client, cid, HEADER + ROWS, mark_accounts=[])
-    load(client, cid, HEADER + ROWS.replace("000101", "000505"), "SYN-second.csv", mark_accounts=[])
+    load(client, cid, HEADER + ROWS.replace("000101", "000505"), "SYN-second1.csv", mark_accounts=[])
     old = facts(database, cid)
     assert counted(client, cid) == (7, "299.41")
     pair, = bank_posting_pairs.source_role_pairs(cid)

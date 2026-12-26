@@ -39,8 +39,8 @@ def test_unmapped_fields_are_individually_confirmed_in_the_same_region(client, d
                "C11": "currency", "C12": "balance"}
     _replies(rule, choices)
     case = make_case()
-    data = _ledger("业务附言,办理渠道,交易流水标识,交易时点,记账币别,账面余额（分）,无关附项",
-                   ["合成说明一,网银,00001,10:01:02,USD,21035,测试", "合成说明二,分行,00002,10:02:03,USD,11010,测试"])
+    data = _ledger("业务附言,办理渠道,交易流水标识,交易时点,记账币别,本次账面余额（分）,无关附项",
+                   ["合成说明一,网银,70000017,10:01:02,USD,21035,测试", "合成说明二,分行,70000005,10:02:03,USD,11010,测试"])
     view = preview(client, case, data)
     decisions = _decisions(client, case, view)
     assert {f"C{d['column']}": d["field"] for d in decisions} == choices
@@ -48,9 +48,10 @@ def test_unmapped_fields_are_individually_confirmed_in_the_same_region(client, d
     assert sorted(asked_column(text) for _, text in seen) == sorted(list(choices) * 2)
     for _, text in seen:
         assert set(json.loads(text)["questions"]["choice"]["criteria"]) == {choices[asked_column(text)], "NEW", "NONE"}
-        assert "无关附项" in text and "合成说明一" in text
+        # Every heading is in every question; a column's own text only in the question about that column.
+        assert "无关附项" in text and ("合成说明一" in text) == (asked_column(text) == "C7")
     assert all(d["admission"] == "confirm_required" and d["proof"] == {"kind": "none"}
-               and d["gate"]["material_version"] == "import-column-use-v14" for d in decisions)
+               and d["gate"]["material_version"] == "import-column-use-v16" for d in decisions)
     assert client.get(f"/api/v1/cases/{case}/flows").json()["total"] == 0
     refused = repreview(client, case, view, column_decisions=[{"receipt_id": decisions[0]["position"]}])
     assert refused.status_code == 422 and refused.json()["error"]["code"] == "column_decision_unproven"
@@ -73,8 +74,8 @@ def test_unmapped_fields_are_individually_confirmed_in_the_same_region(client, d
     rows = client.get(base + "/flows?granularity=observations").raise_for_status().json()["items"]
     assert sorted((r["trade_no"], r["summary"], r["channel"], r["trade_time"], r["balance"], r["currency"],
                    r["amount"]) for r in rows) == [
-        ("00001", "合成说明一", "网银", "2026-01-01 10:01:02", "210.35", "USD", "100.25"),
-        ("00002", "合成说明二", "分行", "2026-01-02 10:02:03", "110.10", "USD", "100.25")]
+        ("70000005", "合成说明二", "分行", "2026-01-02 10:02:03", "110.10", "USD", "100.25"),
+        ("70000017", "合成说明一", "网银", "2026-01-01 10:01:02", "210.35", "USD", "100.25")]
     readback = client.get(base + f"/imports/{view['import_id']}/review",
                           params={"member_path": "table.csv", "view": "all"}).raise_for_status().json()["items"]
     assert [[cell["value"] for cell in record["original"]] for record in readback] == [
@@ -97,7 +98,8 @@ def test_notes_about_other_subjects_stay_open_and_preserve_competing_originals(c
     assert {(d["column"], d["field"], d["admission"]) for d in decisions} == {
         (12, "summary", "confirm_required"), (13, "summary", "confirm_required")}
     assert sorted(asked_column(text) for _, text in seen) == ["C12", "C12", "C13", "C13"]
-    assert all("上一笔交易摘要" in text and "货款" in text and "客户附言" in text for _, text in seen)
+    # The competing columns are there with their headings; their remarks are named, not shown.
+    assert all("上一笔交易摘要" in text and "客户附言" in text and "货款" not in text for _, text in seen)
     state = staged(client, case, view).raise_for_status().json()
     assert state["pending"] == 0 and view["column_questions"] == len(state["questions"]) == 7
     assert {q["column"] for q in state["questions"] if q["state"] == "undecided"
@@ -245,7 +247,7 @@ def test_unrelated_columns_and_covered_roles_do_not_open_optional_questions(clie
 def test_unsampled_values_cannot_supply_a_financial_choice_or_an_account_as_money(client, make_case, models):
     seen, rule = models
     _replies(rule, {"C7": "balance", "C8": "currency", "C9": "time_part", "C10": "balance"})
-    data = _ledger("账面余额,记账币别,交易时点,客方卡号", [
+    data = _ledger("本次账面余额,记账币别,交易时点,客方卡号", [
         *[f"101.21,CNY,10:30:00,622200001234000{n}" for n in range(3)],
         "6222000012345678,???,25:61:00,6222000012340004"])
     # A missing direction never makes an unrecognized card an eligible
@@ -306,7 +308,7 @@ def test_new_fields_cannot_enter_through_auto_or_memory_or_a_rule_only_exception
     monkeypatch.setattr(import_queue, "RULE_ONLY_FIELDS", frozenset({"summary"}))
     _replies(rule, {"C7": "summary", "C8": "balance"})
     case = make_case()
-    view = preview(client, case, _ledger("业务附言,账面余额", ["合成一,12.34", "合成二,19.01"]))
+    view = preview(client, case, _ledger("业务附言,本次账面余额", ["合成一,12.34", "合成二,19.01"]))
     [d] = _decisions(client, case, view)
     assert (d["field"], d["column"]) == ("balance", 8)
     assert seen and all(asked_column(text) == "C8" and "summary" not in
@@ -314,7 +316,7 @@ def test_new_fields_cannot_enter_through_auto_or_memory_or_a_rule_only_exception
     assert attempts(case)["summary"] == ("undecided", "field_rule_only")
     for basis in ("model_agreed", "model_verified"):
         with pytest.raises(table_import.ModelColumnError):
-            table_import._inject_model_columns({}, ["账面余额"], ["账面余额"], {"balance": (1, basis)},
+            table_import._inject_model_columns({}, ["本次账面余额"], ["本次账面余额"], {"balance": (1, basis)},
                                                table_import.VOUCHER_REFERENCE_PROFILE, False)
     [stored] = db.q_raw("select decision_json from import_column_decisions where position=?", [d["position"]])
     for hostile in ({"basis": "remembered_confirmation"}, {"admission": "auto", "proof": {"kind": "legacy"}}):
@@ -328,7 +330,7 @@ def test_new_fields_cannot_enter_through_auto_or_memory_or_a_rule_only_exception
 def test_unknown_or_conflicting_scales_and_currencies_are_not_confirmable(client, make_case, models):
     _, rule = models
     _replies(rule, {"C7": "balance", "C9": "currency", "C10": "currency"})
-    data = _ledger("账面余额（分）,余额单位,记账币别,交易金额币种", [
+    data = _ledger("本次账面余额（分）,余额单位,记账币别,交易金额币种", [
         "12000,分,CNY,CNY", "11000,分,CNY,CNY", "10000,分,CNY,CNY", "9000,元,USD,EUR"])
     case = make_case()
     view = preview(client, case, data)
@@ -417,7 +419,7 @@ def test_two_date_columns_do_not_close_the_rest_of_the_table(client, make_case, 
     seen, rule = models
     _replies(rule, {"C8": "summary", "C9": "balance"})
     case = make_case()
-    data = (f"交易日期,{second},交易金额,借贷标志,本方账号,对方账号,对方户名,业务附言,账面余额（分）\n" + "".join(
+    data = (f"交易日期,{second},交易金额,借贷标志,本方账号,对方账号,对方户名,业务附言,本次账面余额（分）\n" + "".join(
         f"2026-01-{i:02d},2026-01-{i + 1:02d},100.25,借,SYN-A,SYN-B,合成乙,说明{i},{90000 - i * 10025}\n"
         for i in range(1, 4))).encode()
     view = preview(client, case, data)

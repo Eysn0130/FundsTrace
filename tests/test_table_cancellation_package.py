@@ -154,7 +154,7 @@ def test_tampered_v3_pair_fails_before_creating_a_case(database, make_case, tmp_
 
 
 @pytest.mark.parametrize("field,value", [
-    ("self_account", "SYN-DIFFERENT"), ("self_name", "Synthetic different owner"),
+    ("self_account", "SYN-DIFFERENT1"), ("self_name", "Synthetic different owner"),
     ("amount", "2.00"), ("balance", "99.00"), ("currency", "USD"),
     ("trade_time", "2026-01-01 09:59:00"),
 ])
@@ -169,9 +169,9 @@ def test_witness_actual_facts_are_bound_even_when_digest_is_forged_to_match(data
 
 
 @pytest.mark.parametrize("field,value", [("trade_time", "2026-01-01 10:01:00"),
-                                         ("trade_no", "SYN-PAIR"), ("self_account", "SYN-OTHER-SCOPE")])
+                                         ("trade_no", "SYN-PAIR1"), ("self_account", "SYN-OTHER-SCOPE")])
 def test_nonselected_accepted_observations_are_bound_to_actual_facts(database, make_case, field, value):
-    rows = round_trip() + [transaction(**{"交易时间": "2026-01-01 10:03:00", "交易流水号": "SYN-OTHER", "交易余额": "99.00"})]
+    rows = round_trip() + [transaction(**{"交易时间": "2026-01-01 10:03:00", "交易流水号": "SYN-OTHER1", "交易余额": "99.00"})]
     cid = make_case("Synthetic complete actual index binding")
     source_id, links = _seed_plan(database, cid, _plan(rows))
     database.x(f"update flows set {field}=? where id=?", [value, links[4]])
@@ -183,7 +183,7 @@ def test_nonselected_accepted_observations_are_bound_to_actual_facts(database, m
 
 def test_valid_witness_with_voucher_fallback_keeps_empty_primary_reference(database, make_case):
     rows = round_trip()
-    rows[0].update({"交易流水号": "", "凭证号": "SYN-WITNESS-VOUCHER"})
+    rows[0].update({"交易流水号": "", "凭证号": "SYN-WITNESS-VOUCHER1"})
     cid = make_case("Synthetic fallback witness")
     plan = _plan(rows)
     assert len(plan["cancellations"]) == 1
@@ -221,8 +221,8 @@ def test_forward_cancellation_chain_keeps_its_trusted_root(database, make_case, 
     rows = round_trip()
     if root_kind == "zero":
         rows[0]["交易金额"] = "0.00"
-    rows += [transaction(**{"交易时间": "2026-01-01 10:03:00", "交易金额": "20.00", "交易余额": "80.00", "交易流水号": "SYN-NEXT"}),
-             transaction(**{"交易时间": "2026-01-01 10:04:00", "交易金额": "-20.00", "摘要说明": "撤销", "交易流水号": "SYN-NEXT"})]
+    rows += [transaction(**{"交易时间": "2026-01-01 10:03:00", "交易金额": "20.00", "交易余额": "80.00", "交易流水号": "SYN-NEXT1"}),
+             transaction(**{"交易时间": "2026-01-01 10:04:00", "交易金额": "-20.00", "摘要说明": "撤销", "交易流水号": "SYN-NEXT1"})]
     cid = make_case("Synthetic rooted cancellation chain")
     plan = _plan(rows)
     assert len(plan["cancellations"]) == 2
@@ -233,7 +233,7 @@ def test_forward_cancellation_chain_keeps_its_trusted_root(database, make_case, 
 
 @pytest.mark.parametrize("mutation", ["missing_observations", "third_reference", "tied_time", "missing_time", "unknown_movement"])
 def test_full_member_index_prevents_hidden_ambiguity(database, make_case, tmp_path, mutation):
-    rows = round_trip() + [transaction(**{"交易时间": "2026-01-01 10:03:00", "交易流水号": "SYN-OTHER", "交易余额": "99.00"})]
+    rows = round_trip() + [transaction(**{"交易时间": "2026-01-01 10:03:00", "交易流水号": "SYN-OTHER1", "交易余额": "99.00"})]
     cid = make_case("Synthetic member observation completeness")
     _seed_plan(database, cid, _plan(rows))
     members = _members(case_packages.export_package(cid)[0])
@@ -319,7 +319,7 @@ def test_public_lifecycle_round_trip_keeps_other_source_interpretations(client, 
         field, column, changed_number = "summary", "商户名称", 1
     else:
         rows.append(transaction(**{"交易时间": "2026-01-01 10:03:00", "交易金额": "2.00",
-                                   "交易余额": "98.00", "交易流水号": "SYN-OBSERVER", "凭证号": "SYN-OBSERVER"}))
+                                   "交易余额": "98.00", "交易流水号": "SYN-OBSERVER1", "凭证号": "SYN-OBSERVER1"}))
         for row in rows:
             row["商户名称"] = row["交易流水号"]
         rows[3]["商户名称"] = "SYN-HISTORICAL-OBSERVER"
@@ -380,7 +380,7 @@ def test_public_unresolved_v3_records_remain_portable_without_claiming_a_pair(
         rows = [rows[2]]
     elif kind == "partial_pair":
         rows.append(transaction(**{"交易时间": "2026-01-01 10:03:00", "交易金额": "-2.00",
-                                   "交易流水号": "SYN-UNPAIRED", "交易余额": "102.00", "摘要说明": "冲正"}))
+                                   "交易流水号": "SYN-UNPAIRED1", "交易余额": "102.00", "摘要说明": "冲正"}))
     elif kind == "original_empty_status":
         rows[1]["交易是否成功"] = ""
     else:
@@ -531,7 +531,7 @@ def test_matching_later_original_still_binds_all_critical_facts(database, make_c
 
 def test_public_failed_negative_retains_non_transaction_disposition_in_package(client, database, make_case):
     rows = round_trip() + [transaction(**{"交易时间": "2026-01-01 10:03:00", "交易金额": "-2.00",
-                                         "交易是否成功": "失败", "交易流水号": "SYN-FAILED", "交易余额": "102.00"})]
+                                         "交易是否成功": "失败", "交易流水号": "SYN-FAILED1", "交易余额": "102.00"})]
     for row in rows:
         row["凭证号"] = row["交易流水号"]
     cid = make_case("Synthetic failed negative is not a cancellation candidate")

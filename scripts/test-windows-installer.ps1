@@ -1163,12 +1163,20 @@ public static class FundsTraceUpdateWindowState {
     # Check this exact installation, never other Node processes. A query
     # failure, or a run that never saw a Host, is not evidence of cleanup.
     $AgentNodePath = (Join-Path $InstallRoot 'resources/harness-node/bin/node.exe').Replace('\','\\').Replace("'","\'")
-    function Get-InstalledAgentNodes {
-        Get-CimInstance Win32_Process -Filter "ExecutablePath='$AgentNodePath'" -Property ProcessId,ParentProcessId -ErrorAction Stop
+    # agent-guard.exe starts each Host and stays as its parent (desktop/agent-guard).
+    $AgentGuardPath = (Join-Path $InstallRoot 'resources/agent-guard.exe').Replace('/','\').Replace('\','\\').Replace("'","\'")
+    function Get-InstalledAgentProcesses {
+        Get-CimInstance Win32_Process -Filter "ExecutablePath='$AgentNodePath' OR ExecutablePath='$AgentGuardPath'" -Property ProcessId,ParentProcessId,Name -ErrorAction Stop
+    }
+    # The Hosts of this app: Node processes it started itself or through a guard of its own.
+    function Get-LiveAgentHosts([int]$AppId) {
+        $Processes = @(Get-InstalledAgentProcesses)
+        $Starters = @($AppId) + @($Processes | Where-Object { $_.Name -eq 'agent-guard.exe' -and $_.ParentProcessId -eq $AppId } | ForEach-Object { [int]$_.ProcessId })
+        $Processes | Where-Object { $_.Name -eq 'node.exe' -and [int]$_.ParentProcessId -in $Starters }
     }
     $Report.agentProcessChecks = [ordered]@{}
     function Start-AgentApp([string]$Label, [scriptblock]$Until, [int]$Seconds, [string]$Start) {
-        if (@(Get-InstalledAgentNodes).Count) { throw 'Agent process present before isolated start.' }
+        if (@(Get-InstalledAgentProcesses).Count) { throw 'Agent process present before isolated start.' }
         $ObservedHosts = 0
         $Watch = [Diagnostics.Stopwatch]::StartNew()
         $App = [Diagnostics.Process]::Start([Diagnostics.ProcessStartInfo]@{ FileName = (Join-Path $InstallRoot 'FundsTrace.exe'); WorkingDirectory = $InstallRoot; UseShellExecute = $false; RedirectStandardOutput = $true })
@@ -1180,7 +1188,7 @@ public static class FundsTraceUpdateWindowState {
             }
             Write-Host ("{0}: {1:N1} s" -f $Label, $Watch.Elapsed.TotalSeconds)
             if ($App.HasExited -and -not (& $Until)) { throw 'The installed app ended before its Agent panel start was checked.' }
-            $ObservedHosts = @(Get-InstalledAgentNodes | Where-Object { $_.ParentProcessId -eq $App.Id }).Count
+            $ObservedHosts = @(Get-LiveAgentHosts $App.Id).Count
         } finally {
             $Deadline = [DateTime]::UtcNow.AddSeconds(60)
             while (-not $App.HasExited -and [DateTime]::UtcNow -lt $Deadline) {
@@ -1196,7 +1204,7 @@ public static class FundsTraceUpdateWindowState {
             if (-not $App.HasExited) { $script:TimedOutProcesses.Add($App); throw 'The installed app did not close after its Agent panel start.' }
             $ReleaseLimit = [DateTime]::UtcNow.AddSeconds(15)
             do {
-                $RemainingHosts = @(Get-InstalledAgentNodes).Count
+                $RemainingHosts = @(Get-InstalledAgentProcesses).Count
                 if ($RemainingHosts -eq 0) { break }
                 Start-Sleep -Milliseconds 500
             } while ([DateTime]::UtcNow -lt $ReleaseLimit)
@@ -1634,6 +1642,7 @@ except Exception:
             $Value = & $HelperField $Helper @('failedCheck')
             if ($Value -cmatch '\A[A-Za-z0-9_]{1,80}\z') { $Report.helperFailedCheck = $Value }
             $Value = & $HelperField $Helper @('failureDetail', 'step')
+            if (-not $Value -and $Report.helperFailedCheck -ceq 'installedReactWorkspaceOpened') { $Value = & $HelperField $Helper @('workspaceEntryStep') }
             if ($Value -cmatch '\A[a-z0-9-]{1,40}\z') { $Report.helperFailedStep = $Value }
             $Value = & $HelperField $Helper @('failure', 'kind')
             if ($Value -cmatch '\A[A-Za-z0-9_]{1,40}\z') { $Report.helperFailureKind = $Value }

@@ -1,0 +1,99 @@
+import { useEffect, useRef, useState } from 'react';
+import type { ImportJob, RowDirectionPage } from '../../../contracts/api-v1';
+import type { FundsCaseClientV1 } from '../panel/host';
+import { linkAbortSignal } from '../panel/cancellation';
+import { Modal } from '../components/Modal';
+import { displayTime, formatMoney } from '../lib/format';
+
+export type RowWay = 'in' | 'out' | null;
+type Place = Readonly<{ member_path: string; source_row: number }>;
+
+/** Say in or out for one original row, or take it back; resolves with the finished import that replaced its source. */
+export async function settleRowDirection(client: FundsCaseClientV1, sourceId: string, { member_path, source_row }: Place, direction: RowWay, signal: AbortSignal): Promise<ImportJob> {
+  if (!client.answerRowDirections) throw new Error('当前案件不可编辑，请等待读取完成或重新打开。');
+  const started = await client.answerRowDirections(sourceId, { rows: [{ member_path, source_row, direction }] }, signal);
+  for (let delay = 150; ; delay = Math.min(delay * 1.5, 2000)) {
+    const job = await client.job(started.import_id, signal);
+    if (job.case_id !== client.binding.caseId || job.import_id !== started.import_id) throw new Error('导入进度与当前案件不一致。');
+    if (job.stage === 'done') return job;
+    if (job.stage === 'error') throw new Error(job.error || '收付方向未能写入，原记录未改动。');
+    await new Promise(resolve => setTimeout(resolve, delay));
+    if (signal.aborted) throw new DOMException('操作已中止。', 'AbortError');
+  }
+}
+
+/** ``settled``: the direction shown comes from the whole column, so that there is no answer of the row to take back. */
+export function RowDirectionSelect({ value, place, disabled, settled = false, onChange }: { value: RowWay; place: string; disabled: boolean; settled?: boolean; onChange: (value: RowWay) => void }) {
+  // The control that was used is disabled while its answer is written, and takes the focus back after it.
+  const control = useRef<HTMLSelectElement>(null), used = useRef(false);
+  useEffect(() => {
+    if (disabled || !used.current) return;
+    used.current = false;
+    const now = document.activeElement;
+    if (!now || now === document.body || now.contains(control.current)) control.current?.focus({ preventScroll: true });
+  }, [disabled]);
+  return <select ref={control} className="ft-row-direction" aria-label={`${place}收付方向`} value={value ?? ''} disabled={disabled}
+    onChange={event => { used.current = true; onChange((event.target.value || null) as RowWay); }}>
+    {!(settled && value) && <option value="">待定</option>}<option value="in">收入</option><option value="out">支出</option>
+  </select>;
+}
+
+/** Every row of the case whose direction its original leaves open, the answered ones included. */
+export function RowDirectionsDialog({ client, scopeSignal, onSettled, onClose }: {
+  client: FundsCaseClientV1; scopeSignal: AbortSignal; onSettled: () => void; onClose: () => void;
+}) {
+  const [page, setPage] = useState(1), [reload, setReload] = useState(0);
+  const [data, setData] = useState<RowDirectionPage>(), [error, setError] = useState(''), [busy, setBusy] = useState('');
+  const writing = useRef<AbortController | undefined>(undefined);
+  useEffect(() => () => writing.current?.abort(), []);
+  useEffect(() => {
+    const controller = new AbortController(), unlink = linkAbortSignal(scopeSignal, controller);
+    client.rowDirections!(page, controller.signal).then(value => {
+      if (controller.signal.aborted) return;
+      if (value.case_id !== client.binding.caseId || value.page !== page) throw new Error('来源记录与当前案件不一致');
+      setData(value); setError('');
+    }).catch(reason => { if (!controller.signal.aborted) setError((reason as Error).message); });
+    return () => { unlink(); controller.abort(); };
+  }, [client, scopeSignal, page, reload]);
+  // Answered rows move behind those that wait: what follows them is then this same page, read again.
+  const answered = useRef(false);
+  const next = () => { if (answered.current) setReload(value => value + 1); else setPage(page + 1); answered.current = false; };
+  async function choose(row: RowDirectionPage['items'][number], direction: RowWay) {
+    const controller = writing.current = new AbortController(), unlink = linkAbortSignal(scopeSignal, controller);
+    setBusy(`${row.source_id}:${row.record_no}`); setError('');
+    try {
+      const job = await settleRowDirection(client, row.source_id, row, direction, controller.signal);
+      // The other rows of that file now belong to the import that replaced it; every row keeps its place in the list.
+      setData(current => current && { ...current, items: current.items.map(item => item.source_id !== row.source_id ? item
+        : { ...item, source_id: job.import_id, direction: item.record_no === row.record_no ? direction : item.direction }) });
+      if (row.direction === null) answered.current = true;
+      onSettled();
+    } catch (reason) {
+      if (!controller.signal.aborted) { setError((reason as Error).message); setReload(value => value + 1); }
+    } finally { unlink(); if (!controller.signal.aborted) setBusy(''); }
+  }
+  const pages = data ? Math.max(1, Math.ceil(data.total / data.page_size)) : 1;
+  return <Modal title="收付待定" className="modal row-directions-dialog" onClose={onClose} busy={!!busy}>
+    {error && <div role="alert" className="error-banner">{error}{!data && <button onClick={() => setReload(value => value + 1)}>重新加载</button>}</div>}
+    <div className="table-scroll" role="region" tabIndex={0} aria-label="收付方向待定的原行" aria-busy={!data || !!busy}>
+      <table className="flow-table"><thead><tr>
+        <th scope="col">来源</th><th scope="col">交易时间</th><th scope="col">摘要</th><th scope="col">原因</th>
+        <th scope="col" className="align-right">金额</th><th scope="col">收付方向</th>
+      </tr></thead><tbody>
+        {data?.items.map(row => <tr key={`${row.filename}:${row.member_path}:${row.record_no}`}>
+          <td title={row.filename}>{row.filename} · 原始第 {row.source_row} 行</td>
+          <td className="mono time-cell">{displayTime(row.trade_time)}</td>
+          <td className="summary-cell"><span title={row.summary}>{row.summary}</span></td>
+          <td>{row.note}</td>
+          <td className="align-right money-cell mono"><span className="ledger-amount">{row.amount == null ? '金额待定' : formatMoney(row.amount)}</span><small>{row.currency || '未标注币种'}</small></td>
+          <td><RowDirectionSelect value={row.direction} place={`${row.filename}原始第 ${row.source_row} 行`} disabled={!!busy || !client.answerRowDirections}
+            onChange={direction => void choose(row, direction)} /></td>
+        </tr>)}
+      </tbody></table>
+      {!data && !error && <div role="status" className="empty-state"><span className="loading-mark" />正在读取来源记录…</div>}
+      {data && !data.items.length && <div className="empty-state"><h3>没有收付待定的原行</h3></div>}
+    </div>
+    {pages > 1 && <div className="source-pagination"><button className="ft-text-button" disabled={page <= 1 || !!busy} onClick={() => { answered.current = false; setPage(page - 1); }}>上一页</button><span>{page} / {pages}</span>
+      <button className="ft-text-button" disabled={page >= pages || !!busy} onClick={next}>下一页</button></div>}
+  </Modal>;
+}

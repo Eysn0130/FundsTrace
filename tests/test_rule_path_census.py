@@ -6,6 +6,8 @@ import random
 
 import pytest
 
+from app import table_import
+
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 
 
@@ -19,14 +21,14 @@ def _script(name):
 census, probe = _script("rule_path_census"), _script("model_portability_probe")
 
 
-def _book(path, clock="时刻", currency="资金币别", extra=""):
+def _book(path, clock="业务时刻", currency="资金币别", extra=""):
     rng, balance = random.Random(5), 900000
     rows = [f"交易日期,{clock},本方账号,本方户名,对方账号,对方户名,收付标志,交易金额,账户余额,{currency},柜员号{extra and ',' + extra}"]
     for n in range(24):
         cents, out = rng.randint(100, 9000), n % 3 == 0
         balance += -cents if out else cents
-        rows.append(f"2026-01-{n + 1:02d},{8 + n % 9:02d}:{n + 10}:05,6222000011112222333,合成甲,62{rng.randint(10**16, 10**17 - 1)},"
-                    f"合成乙,{'出' if out else '进'},{cents / 100:.2f},{balance / 100:.2f},人民币,A202601{n + 1:02d}{n % 3}{extra and ',往来款'}")
+        rows.append(f"2026-01-{n // 2 + 1:02d},{8 + n % 2:02d}:{n + 10}:05,6222000011112222333,合成甲,62{rng.randint(10**16, 10**17 - 1)},"
+                    f"合成乙,{'出' if out else '进'},{cents / 100:.2f},{balance / 100:.2f},人民币,A202601{n // 2 + 1:02d}{n % 3}{extra and ',往来款'}")
     path.write_text("\n".join(rows) + "\n", encoding="utf-8")
     return path
 
@@ -56,7 +58,7 @@ def test_a_wrong_column_that_passes_is_counted_with_its_place_only(client, tmp_p
     census.look(found, client, 3, _book(tmp_path / "合成二.csv", currency="币种"))
     assert found.report()["paths"]["currency"]["wrong_supported"] == 1
     assert found.passed == [{"file": 3, "member": 1, "header_row": 1, "field": "currency", "column": 6}]
-    # 没有一条核证成立时，时刻列留给模型，题面含原格，只写进本机文件。
+    # 没有一条核证成立时，业务时刻列留给模型，题面含原格，只写进本机文件。
     [question] = found.remaining
     assert found.natural["remaining"] == 1 and set(question["packet"]["questions"]["choice"]["criteria"]) >= {"time_part", "NONE"}
 
@@ -141,3 +143,19 @@ def test_the_lead_is_read_on_the_tokens_that_spell_the_option(closing, lead):
              _step("rency", -.0, ("sor", -9.0)), _step(closing, -.1, ('"\n', -.3), ("_x", -4.0)), _step(rest, -.1, ("}", -.1))]
     assert probe._lead("".join(step["token"] for step in steps), steps) == pytest.approx(lead)
     assert probe._lead('{"choice": "currency"}', steps) is None
+
+
+def test_a_column_only_an_answer_may_enter_is_no_failure_of_a_rule():
+    from app.services.decisions import import_assessed, import_queue
+    from test_import_assessed import HEAD, PROFILE, clocked, day, region, serial
+
+    # The posting's time is decided; its numbers carry the day of a second column whose heading nobody can read.
+    rows = [[clocked(i), "SYN-A", "贷", "10.00", f"{110 + i * 10}.00", "货款", serial()(i), f"{day(i)} 23:{i:02d}:00"] for i in range(12)]
+    table = region(rows, [*HEAD, "流水号", "经办时间"], asked=set())
+    table = table._replace(decided={**table.decided, 7: "trade_no"})
+    found = census.Census()
+    found.region("合成", table, lambda reg, field, column: import_assessed.verify(reg, field, column, PROFILE), table_import._MODEL_COVERS,
+                 lambda heading: import_queue._open_uses(heading, PROFILE), {"file": 1},
+                 lambda reg, field, column: import_assessed._carries(field, column, reg, PROFILE))
+    counted = found.report()["paths"]["trade_time"]
+    assert counted["by_given_heading"] and not counted.get("wrong_supported") and not found.passed

@@ -2571,8 +2571,10 @@ function initGraph() {
     // A subtotal line's dot opens the trace review at its anchor (Mid 4).
     if(!TRACE_NODE_DOT_SHAPES.includes(ev.target?.get?.('name')))return;
     if(layoutJob||state.graphLoading||window.FundsCanvasEditor?.history.status().busy)return;
-    const model=ev.item.getModel(), line=(model.data?.terminal_subtotals||[])[traceNodeDotLine(model)];
-    if(line)void openContext(String(line.trace_anchors[0])).catch(() => {});
+    const model=ev.item.getModel(), line=nodeSubtotalLines(model.data)[traceNodeDotLine(model)];
+    // Rows whose direction is open are settled in their own import.
+    if(line?.source_id)void window.FundsUnifiedImport?.restore(line.source_id);
+    else if(line)void openContext(String(line.trace_anchors[0])).catch(() => {});
   });
   // The circled "!" after a number names the account's other cards on hover.
   let cardTitle=false;
@@ -4981,8 +4983,12 @@ function labelMarked(id) {
   const view=state.graphView;
   return !!(view.traceDotNodes?.has(id) || view.cardMarkNodes?.has(id));
 }
+// The lines under an account's number: its records with no counterparty, then its rows whose direction is open.
+function nodeSubtotalLines(data) {
+  return [...data?.terminal_subtotals||[],...data?.open_rows?[data.open_rows]:[]];
+}
 function traceNodeDotLine(model) {
-  return (model?.data?.terminal_subtotals||[]).findIndex(line=>line.trace_anchors?.length);
+  return nodeSubtotalLines(model?.data).findIndex(line=>line.trace_anchors?.length||line.source_id);
 }
 // Marks sit after the right end of one label line, in order; each takes the next free x.
 function labelLineMarks(item) {
@@ -5025,7 +5031,7 @@ function syncTraceNodeDot(item) {
     {x:card.x,y:card.y,r:5.5,fill:'rgba(0,0,0,0)',stroke:ink,lineWidth:1,cursor:'help'},
     {x:card.x,y:card.y+.5,text:'!',fontSize:8,fontWeight:700,fontFamily:'Arial',fill:ink,textAlign:'center',textBaseline:'middle',cursor:'help'}],
     ['circle','circle','text']);
-  const subtotals=model.data?.terminal_subtotals||[], row=traceNodeDotLine(model);
+  const subtotals=nodeSubtotalLines(model.data), row=traceNodeDotLine(model);
   const dot=marks&&row>=0&&view.traceDotNodes?.has(model.id)?marks.place(marks.lines.length-subtotals.length+row,5):null;
   const asking=!!dot&&!view.exportDepth&&graphNodeAsking(model);
   syncLabelMark(item,TRACE_NODE_DOT_SHAPES,'node-dot:',dot,dot&&[
@@ -5147,6 +5153,7 @@ function nodeLabel(n) {
   if (state.showIds && n.id_no) t += `\n证件 ${n.id_no}`;   // 身份证号（可在工具栏开关）
   // Records with no counterparty: exact subtotals of this account, one line each (F37).
   for (const line of n.terminal_subtotals || []) t += `\n${line.label} ${FundsMoney.count(line.cnt)}笔·${totalLabel(line.amount_totals, line.total)}`;
+  if (n.open_rows) t += `\n收付待定 ${FundsMoney.count(n.open_rows.cnt)}条·${totalLabel(n.open_rows.amount_totals)}`;
   return t;
 }
 
@@ -5297,7 +5304,7 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
   view.mirrorDotEdges = mergeDotHits(mirrorDotEdgeHits(g.edges, full.mirror_pending),
     sameSideDotEdgeHits(g.edges, full.same_side_pending), traceDotEdgeHits(g.edges, full.trace_pending),
     directionQuestionDotHits(g.edges));
-  view.traceDotNodes = new Set(g.nodes.filter(n => (n.terminal_subtotals || []).some(line => line.trace_anchors?.length)).map(n => n.account));
+  view.traceDotNodes = new Set(g.nodes.filter(n => nodeSubtotalLines(n).some(line => line.trace_anchors?.length || line.source_id)).map(n => n.account));
   view.cardMarkNodes = new Set(g.nodes.filter(n => otherCards(n).length).map(n => n.account));
   updateGraphLedgerSummary(g.ledger_summary, g.edges.some(edge => edge.source_observation_notice), projected.undrawn, full.trace_stale);
   view.index = projected!==full || view.visibleIds || graphViewIsFiltered() ? FundsGraphView.createIndex(g)
@@ -7656,6 +7663,7 @@ function mirrorGroupBasis(group) {
     facts.order_conflict && (multi ? '含摘要单号不同的记录' : '两侧摘要单号不同'),
     facts.ambiguous_accounts && '号码可能对应多个本方账户，不折叠也不配对',
     facts.serial_conflict && `时间最近的是第 ${esc(facts.serial_conflict.nearest_row ?? '—')} 行，流水号相同的是第 ${esc(facts.serial_conflict.same_serial_row ?? '—')} 行`,
+    facts.answer_contradicted && '此前答过“同一笔”，后来导入的另一本账也有对应的一笔，请重新认定',
     facts.same_serial && '流水号相同'].filter(Boolean).map(text => ` · ${text}`).join('');
   if (multi) return `付款方 ${fmtCount(facts.payer_count)} 条 · 收款方 ${fmtCount(facts.payee_count)} 条 · 每条 ${money}${conflicts}`;
   // A pair a rule folded, or one the user answered, names its two records'
@@ -8119,7 +8127,7 @@ function syncContextSelection() {
       || !group?.member_ids.every(id => visible.has(String(id)))
       || button.dataset.mirrorVerdict === 'same' && mirrorSameUnavailable(group);
   });
-  $$('#ctxSuggest [data-mirror-pair], #ctxSuggest [data-mirror-page], #ctxSuggest [data-same-side], '
+  $$('#ctxSuggest [data-trace-answer], #ctxSuggest [data-mirror-pair], #ctxSuggest [data-mirror-page], #ctxSuggest [data-same-side], '
     + '#ctxSuggest [data-same-side-page], #ctxSuggest [data-same-side-group-verdict]').forEach(button => {
     button.disabled = !ready || !!selection?.mirrorSubmitting || !!selection?.mirrorPaging || button.dataset.locked === 'true';
   });
@@ -8492,6 +8500,47 @@ function reportedDestinationMarkup(value, visible) {
   </section>`;
 }
 
+/* The user's answer to an open step of a trace. With ``ids``, the button of one candidate, which joins those already
+ * chosen, as one sum may go out in several payments; without, what the step itself takes: none of the records shows it, or the answer given is taken back. */
+function traceAnswerMarkup(answer, role, ids = null) {
+  if (!answer) return '';
+  const word = role === 'source' ? '来源' : '去向', chosen = answer.row_ids;
+  if (answer.party && ids) return ''; // Whom the original names was judged, not which record: that is taken back first.
+  const button = (verdict, label) => `<button type="button" class="btn small" data-trace-answer="${verdict}"
+    data-trace-role="${role}" data-trace-mark="${esc(answer.mark || '')}"${ids ? ` data-ids="${esc([...new Set([...(chosen || []), ...ids])].join(','))}"` : ''}>${label}</button>`;
+  if (ids) {
+    const kept = chosen && ids.every(id => chosen.includes(id));
+    return `<span class="sg-pair-actions sg-trace-actions">${kept ? `<span>已认定为${word}</span>` : button('chosen', `认定为${word}`)}</span>`;
+  }
+  return `<span class="sg-pair-actions sg-trace-actions">${answer.open ? button('unknown', `认定${word}不明`) + (answer.mark ? button('open', '撤回认定') : '')
+    : `<span role="status">${answer.party ? '对方按原句判断' : chosen.length ? `已认定 ${fmtCount(chosen.length)} 笔${word}` : `已认定${word}不明`}</span>${button('open', '撤回认定')}`}</span>`;
+}
+
+async function submitTraceAnswer(selection, { traceRole: role, traceAnswer: verdict, traceMark: mark, ids }) {
+  const context = selection.context, operation = beginMirrorSubmission(selection, context);
+  if (!operation) return;
+  try {
+    await api('/api/track/answer', { method: 'POST', ...jsonOpts({ case_id: context.caseId, canvas_id: context.canvasId || 0,
+      anchor_id: String(selection.flowId), direction: role, verdict, mark, flow_ids: verdict === 'chosen' ? ids.split(',') : [],
+      review_token: selection.data.review.token }) });
+    if (!operation.canRefresh()) return;
+    const picks = $$('#ctxTbody .ctx-ck:checked').map(box => box.dataset.id), scroll = $('#ctxTableScroll').scrollTop;
+    if (operation.current()) selection.reloadingDecision = true;
+    await loadGraph();
+    if (!operation.current()) return;
+    selection.keepPicks = picks;
+    await loadContext();
+    if (operation.reloaded()) {
+      $('#ctxTableScroll').scrollTop = scroll;
+      $(`#ctxSuggest [data-trace-role="${role}"]`)?.focus({ preventScroll: true });
+    }
+  } catch (error) {
+    if (operation.current()) toast(error.message || '认定未完成', 'err');
+  } finally {
+    operation.release();
+  }
+}
+
 function renderSuggestions(rows) {
   const wrap = $('#ctxSuggest'), selection = state.ctx, context = selection.context;
   stopContextExplanations(selection);
@@ -8511,6 +8560,8 @@ function renderSuggestions(rows) {
   const checkNames = { ledger_roles: '收付角色', currency_amount: '同币金额', order: '时序',
     own_balance: '本方余额', adjacent_balances: '对侧余额', interval_records: '区间流水' };
   const group = (role, title) => {
+    // A traced step with nothing to decide shows no dot; its basis is named here so it never reads as decided.
+    const step = completeWindow && !selection.edge && (review.trace_steps || []).find(entry => entry.direction === role);
     const list = (suggestions[role + 's'] || []).map((item, index) => {
       const ids = (item.ids || []).map(String).filter(id => visible.has(id));
       const complete = completeWindow && ids.length === item.ids.length
@@ -8536,10 +8587,9 @@ function renderSuggestions(rows) {
         ${allocation ? `<span class="sg-allocation">${esc(allocation)}</span>` : ''}
         <span class="sg-evidence" hidden>${esc((basis || '可回查高亮的原始记录。') + scoreNote)}${locations.length ? `<br>${esc(locations.join('；'))}` : ''}
         ${fieldCheck}</span></button>
-        <p id="${description}" class="sg-judgment" role="status">${esc(scopeNotice)}</p></div>`;
+        <p id="${description}" class="sg-judgment" role="status">${esc(scopeNotice)}</p>${
+          complete ? traceAnswerMarkup(step?.answer, role, ids) : ''}</div>`;
     }).join('');
-    // A traced step with nothing to decide shows no dot; its basis is named here so it never reads as decided.
-    const step = completeWindow && !selection.edge && (review.trace_steps || []).find(entry => entry.direction === role);
     const settled = step?.status === 'none';
     const reviewedRange = step?.status === 'pending' && (step.route_result === 'range' || step.conditional_range === true);
     const proof = (step?.status === 'proven' || reviewedRange) && !step.withdrawn && visible.has(String(selection.flowId))
@@ -8569,10 +8619,17 @@ function renderSuggestions(rows) {
     </section>` : '';
     const observed = role === 'target' ? sourceDestination + (recorded || scoped) : '';
     return `<section class="sgroup"><h3 class="sg-title">${title}</h3>
-      <div class="sg-items" tabindex="0" role="region" aria-label="${title}列表">${refusal}${withdrawn}${grade}${allocations}${observed}${list || (refusal || withdrawn || observed || grade ? '' : `<p class="sg-empty">${empty}</p>`)}</div></section>`;
+      <div class="sg-items" tabindex="0" role="region" aria-label="${title}列表">${step?.answer?.open ? '' : traceAnswerMarkup(step?.answer, role)}${refusal}${withdrawn}${grade}${allocations}${observed}${list || (refusal || withdrawn || observed || grade ? '' : `<p class="sg-empty">${empty}</p>`)}${
+        step?.answer?.open ? traceAnswerMarkup(step.answer, role) : ''}</div></section>`;
   };
   wrap.innerHTML = mirrorGroupMarkup(selection, visible) + sameSideGroupMarkup(selection, visible)
     + group('source', '来源') + group('target', '去向');
+  wrap.querySelectorAll('[data-trace-answer]').forEach(button => {
+    button.onclick = () => {
+      if (!contextIsCurrent(selection, context) || selection.phase !== 'ready' || !button.isConnected || button.disabled) return;
+      void submitTraceAnswer(selection, button.dataset);
+    };
+  });
   wrap.querySelectorAll('[data-same-side]').forEach(button => {
     button.onclick = () => {
       if (!contextIsCurrent(selection, context) || selection.phase !== 'ready' || !button.isConnected || button.disabled) return;
@@ -9506,8 +9563,9 @@ function renderCtxRows(rows, picked) {
     const datetime = stamp ? `<span>${esc(stamp[1])}</span><span class="context-time-second">${esc(stamp[2])}</span>` : text(date || row.trade_time);
     const uncertainTime = fields.trade_time_precision === 'date_or_midnight' ? '<span class="context-ownership">时刻未证</span>' : '';
     const direction = { in: '入账', out: '出账' }[fields.book_direction];
-    const directionBasis = direction && fields.book_direction_basis === 'source_own_endpoint'
-      ? `<span class="context-ownership">${fields.book_direction === 'in' ? '据收款方' : '据付款方'}</span>` : '';
+    const basis = { source_own_endpoint: fields.book_direction === 'in' ? '据收款方' : '据付款方',
+      user_word: '据您指定', balances: '据余额' }[fields.book_direction_basis];
+    const directionBasis = direction && basis ? `<span class="context-ownership">${basis}</span>` : '';
     const accountPair = (card, account) => `<span class="context-account-pair"><span>${text(card)}</span>
       <span class="context-overview-only"><span class="sr-only">账号 </span>${text(account)}</span></span>`;
     const counterRole = fields.counter_kind === 'account_or_card' && fields.counter_account ?
@@ -10242,13 +10300,19 @@ async function refreshManagedCases(canSwitch) {
 }
 
 async function openManagedCase(id, context, options = {}) {
-  const current = () => isCurrentCase(context) && (!options.canSwitch || options.canSwitch());
+  // The last case chosen is the one that opens. An earlier choice still waiting here gives way to it.
+  const choice = options.choice ?? (state.caseChoice = (state.caseChoice || 0) + 1);
+  // The case may still be opening, and that opening settles on a canvas of its own. The choice is for the case
+  // and holds through it, but not through a canvas the user picks.
+  const opening = state.firstScreen;
+  const current = () => choice === state.caseChoice && (!options.canSwitch || options.canSwitch())
+    && (isCurrentCase(context) || !!opening && isCurrentCase(context, false) && isCurrentCase(opening.context));
   if (!current()) return false;
   const startup = state.firstScreen?.startup;
   if (startup) {
     // The opening settles on a canvas of its own (the one the case last showed, a link's) after the case was
     // chosen. The choice is for the case: it holds while the case does, and goes on from that canvas.
-    if (!await startup || !isCurrentCase(context, false) || options.canSwitch && !options.canSwitch()) return false;
+    if (!await startup || choice !== state.caseChoice || !isCurrentCase(context, false) || options.canSwitch && !options.canSwitch()) return false;
     context = caseContext();
   }
   if (window.FundsImportWorkflow) {

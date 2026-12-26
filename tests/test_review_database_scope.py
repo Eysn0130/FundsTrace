@@ -5,7 +5,7 @@ import pytest
 
 from app import analysis_snapshot
 from app.services import case_database, case_database_review as review
-from app.services.decisions import evidence, investigate
+from app.services.decisions import evidence, investigate, shown_text
 from app.services.desktop_model_trial import Choice
 from test_case_database import cases  # noqa: F401
 from test_official_review_tools import agent_review, calls, gate
@@ -26,11 +26,10 @@ def test_ledger_keys_and_a_calculation_never_prove_an_original_value(cases):
     schemas = {name: t.target_schema for name, t in tools.items()}
     lent = {t.name: t for t in investigate.as_review_tools(tools, schemas, scope)}
     query = lent[review.QUERY_TOOL].run
-    _, missed = query({"sql": SQL})
-    assert missed["numbers"] == {"refused": 1} and not missed["cited"]
+    # The task names the tables (`review.BRIEF`): the first query is answered without a schema call before it.
+    text, report = query({"sql": SQL})
     schema, _ = lent[review.SCHEMA_TOOL].run({})
     assert "ledger_rows" in schema and "pairs_known" in schema
-    text, report = query({"sql": SQL})
     assert "999000.01" in text and not report["cited"]
     assert report["numbers"]["listed"] == 3 and report["numbers"]["rows"] == 3
     assert SQL not in json.dumps(report) and '999000' not in json.dumps(report)
@@ -83,6 +82,58 @@ def test_no_finding_leaves_after_revocation_or_snapshot_replacement(cases, monke
         monkeypatch.setattr(case_database, "query", changing)
     with pytest.raises(evidence.Unavailable, match="stale"):
         tools[review.QUERY_TOOL].run(scope, {"sql": SQL})
+
+
+def test_a_review_result_names_a_remark_and_never_shows_it(cases):
+    first, _ = cases
+    scope = _scope(first)
+    tools = review.for_question(scope, lambda: True)
+
+    def ask(sql):
+        return tools[review.QUERY_TOOL].run(scope, {"sql": sql})
+
+    listed = ask("select flow_no, amount, way, own_account, summary, file from ledger_rows order by flow_no")
+    rows = [line.split(" | ") for line in listed.text.splitlines()[1:4]]
+    assert len(rows) == 3 and all(row[-2:] == [shown_text.MARK, shown_text.MARK] for row in rows)
+    assert all(word not in listed.text for word in ("货款", "退款", "工资", "6222000011112222", "syn-first"))
+    # What is registered as an amount, a way or an account is read as before.
+    assert " | 123.45 | 出 | SYN-A | " in listed.text
+    # A filter may still test the text; the result does not show it.
+    assert ask("select count(*) n from ledger_rows where summary like '%退款%'").text.splitlines()[1] == "1"
+    # Renamed or cut by the statement, a remark is no number of a number column and stays out.
+    renamed = ask("select summary as trade_no, substr(summary, 1, 2) part from ledger_rows where summary like '货%'")
+    assert renamed.text.splitlines()[1] == f"{shown_text.MARK} | {shown_text.MARK}"
+    # Gathered into a list, or quoted by the engine about a cast that failed, it is shown no more.
+    listed = ask("select list(summary) texts from ledger_rows")
+    assert not listed.numbers.get("refused") and shown_text.MARK in listed.text
+    for statement in ("select cast(summary as integer) from ledger_rows", "select strptime(own_account, '%Y') from ledger_rows"):
+        failed = ask(statement)
+        assert failed.numbers == {"refused": 1} and failed.text.startswith("查询未能执行：") and "不展示" in failed.text
+        assert all(word not in failed.text for word in ("货款", "退款", "工资", "6222000011112222", "SYN-A"))
+    assert all(word not in listed.text for word in ("货款", "退款", "工资", "6222000011112222"))
+    # A mistake in the statement itself is still answered in words about the statement, not with that line.
+    wrong = ask("select balanse from ledger_rows")
+    assert wrong.numbers == {"refused": 1} and "不展示" not in wrong.text
+
+
+def test_a_passing_database_failure_leaves_the_grant_so_a_retry_reads(cases, monkeypatch):
+    first, _ = cases
+    scope = _scope(first)
+    tools = review.for_question(scope, lambda: True)
+    query, failed = case_database.query, []
+
+    def once(*a, **kw):
+        if not failed:
+            failed.append(1)
+            raise case_database.QueryError("io", "临时空间读写失败")
+        return query(*a, **kw)
+
+    monkeypatch.setattr(case_database, "query", once)
+    with pytest.raises(evidence.Unavailable, match="io"):
+        tools[review.QUERY_TOOL].run(scope, {"sql": SQL})
+    # Only a question that is no longer the one asked is closed for good: the gate's retry reads on this grant.
+    again = tools[review.QUERY_TOOL].run(scope, {"sql": SQL})
+    assert failed == [1] and again.numbers["rows"] >= 1 and not again.numbers.get("refused")
 
 
 @pytest.mark.parametrize("original", [True, False])

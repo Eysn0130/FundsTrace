@@ -121,8 +121,9 @@ def _read(snap, page, limit):
         return [d[0] for d in cursor.description], cursor.fetchall()
 
 
-def _original(snap, place, limit):
-    """Only exact financial/time fields of the selected physical record, never an arbitrary source or column."""
+def _original(snap, place, limit, seen=None):
+    """Only exact financial/time fields of the selected physical record, never an arbitrary source or column.
+    `seen` turns a text into what the reader may see of it."""
     with analysis_snapshot.case_read_snapshot(snap.case_id):
         if analysis_snapshot.revision(snap.case_id) != snap.revision:
             raise evidence.Unavailable("stale")
@@ -152,31 +153,45 @@ def _original(snap, place, limit):
         raise database.QueryError("cells", "本条原件物理行无法回读，未查完。")
     required = {(str(item["column_index"]), item["field"]) for item in roles
                 if str(item.get("header_row")) == header and item.get("column_index") and item.get("field") in _FIELDS}
-    shown = []
+    listed = []
     for label, cell in zip(head, cells):
         if (len(cell["fields"]) == 1 and cell["fields"][0] in _FIELDS
                 and cell.get("header_row") == int(header) and label["present"]
                 and not import_identity.private(label["value"], cell["fields"])):
             required.discard((str(cell["column"]), cell["fields"][0]))
-            shown.append([cell["column"], label["value"], cell["value"] if cell["present"] else None])
+            listed.append([cell["column"], label["value"], cell["value"] if cell["present"] else None,
+                           cell["fields"][0]])
     if required:
         raise database.QueryError("incomplete", "登记的时钟、金额、余额、单位或币种原格未能全部核回，未查完。")
-    if not shown:
+    if not listed:
         raise database.QueryError("fields", "未核定可回送的交易时间、金额或币种列，未查完。")
+    member = place.member
+    if seen is not None:
+        # A heading is the statement's own text: quoted without a sentence that talks about the review. A
+        # value or a member name that is not a number, a time or a currency is named, not shown.
+        from .decisions import shown_text
+
+        listed = [[column, shown_text.kept(label)[0] if isinstance(label, str) else label,
+                   seen(field, value) if isinstance(value, str) else value, field]
+                  for column, label, value, field in listed]
+        member = seen("sheet", member) if isinstance(member, str) else member
+    listed = [cell[:3] for cell in listed]
     payload = {"flow_no": str(place.flow), "source_id": place.source, "record_no": str(place.record),
-               "成员": place.member, "表头行": int(header), "物理行": place.row, "列号、原表头、原值": shown}
+               "成员": member, "表头行": int(header), "物理行": place.row, "列号、原表头、原值": listed}
     text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     if len(text) > limit:
         raise database.QueryError("wide", "原件位置或原格过长，未列，未查完。")
     # This lookup must never grant a review citation or satisfy a domain verifier.
-    return evidence.Finding(text, {"original_rows": 1, "cells": len(shown)}, (), False)
+    return evidence.Finding(text, {"original_rows": 1, "cells": len(listed)}, (), False)
 
 
 class Drill:
     """Short-lived handles live with one tool registration, never with the shared case snapshot."""
 
-    def __init__(self, permitted, rows, chars, *, log=False, by_number=False):
+    def __init__(self, permitted, rows, chars, *, log=False, by_number=False, shown=None):
         self.log, self.by_number = log, by_number
+        # What the reader may see of a text value (`case_database.query`); None shows it as registered.
+        self.shown = shown
         self.permitted = permitted
         self.rows, self.chars = rows, chars
         self.links = OrderedDict()
@@ -199,7 +214,7 @@ class Drill:
             if page is None:
                 raise database.QueryError("handle", "本次授权没有此下钻位置或已过期，请重新汇总。")
             if isinstance(page, Place):
-                return _original(snap, page, self.chars)
+                return _original(snap, page, self.chars, self.shown)
         else:
             page = Page(target["sql"], target["by"])
         columns, rows = _read(snap, page, self.rows)
@@ -208,7 +223,8 @@ class Drill:
         used = len(lines[0])
         clipped = False
         for row in rows[:self.rows]:
-            cells = [database._cell(v, database.CELL_LIMIT) for v in row]
+            cells = [database._cell(database.seen(self.shown, name, v), database.CELL_LIMIT)
+                     for name, v in zip(columns, row)]
             line = " | ".join(cells)
             if used + len(line) + 17 > self.chars - 105:
                 break

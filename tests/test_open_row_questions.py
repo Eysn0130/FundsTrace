@@ -281,7 +281,7 @@ def test_every_export_states_what_waits_and_what_counts(client, make_case):
     _import(client, case_id, "own.csv", _csv(STATED, [
         ASKING, ["2030-04-02 09:00:00", OWN, PEER, "-7.00", "收", "CNY", "成功"]]))
     graph = _graph(client, case_id)
-    note = "另有 1 条记录收付方向未能认定，均待判定，未计入资金统计；1 条记录是否动账待判定，已照常计入"
+    note = "另有 1 条记录收付方向未能认定，其中收付方向未定的原行金额 7.00 CNY（1 条），均待判定，未计入资金统计；1 条记录是否动账待判定，已照常计入"
     for text in descriptions(client, case_id, [flow_id for edge in graph["edges"] for flow_id in edge["ids"]]):
         assert note in text
     book = load_workbook(io.BytesIO(client.get("/api/export/tracked.xlsx", params={"case_id": case_id}).content))

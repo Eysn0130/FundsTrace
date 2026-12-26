@@ -19,6 +19,13 @@ PROFILE = table_import.VOUCHER_REFERENCE_PROFILE
 AMOUNTS = ("100.25", "22.50", "3.00", "48.10", "7.77")
 
 
+@pytest.fixture(autouse=True)
+def short_tables(monkeypatch):
+    # Six postings stand for a ledger here; test_import_assessed holds how many an amount really needs.
+    monkeypatch.setattr(import_assessed, "_MOVE_STEPS", 5)
+
+
+
 @pytest.fixture
 def opened(monkeypatch):
     def install(*fields, least_rows=3):
@@ -42,7 +49,7 @@ def book(rows=6, *, currency="币种", values=("人民币",), amount="交易金�
         money, out = Decimal(AMOUNTS[n % 5]), n % 3 == 2
         balance += -money if out else money
         moved = (["", str(money)] if out else [str(money), ""]) if split else ["付" if out else "收", str(money)]
-        lines.append(",".join([f"2026-01-{n + 1:02d} 10:00:{n:02d}", account, f"SYN-{n % 4}", *moved, str(balance),
+        lines.append(",".join([f"2026-01-{n // 2 + 1:02d} 10:00:{n:02d}", account, f"SYN-{n % 4}", *moved, str(balance),
                                values[n % len(values)], *(str(value(n)) for _, value in extra)]))
     return "\n".join(lines) + "\n"
 
@@ -150,6 +157,21 @@ def test_a_heading_no_rule_knows_is_asked_about_and_never_read_by_its_content(cl
     assert settle(text, "amount", "trade_time") == {}
     view = preview(client, make_case(), text.encode())
     assert evidence(view) == set() and view["table_summary"]["reason_counts"] == {lacking: 6}
+
+
+@pytest.mark.parametrize("heading", ["款项发生日", "走账日期", "TXN_WHEN"])
+def test_a_heading_that_names_the_posting_is_read_without_a_model(client, make_case, opened, heading):
+    text = book(date=heading)
+    assert settle(text, "trade_time") == {"trade_time": 1}
+    view = preview(client, make_case(), text.encode())
+    assert evidence(view) == {("trade_time", 1)}
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 6}
+
+
+@pytest.mark.parametrize("heading", ["时间栏", "TRNSFR_TS", "钱款进出那天"])
+def test_no_rule_takes_a_heading_that_does_not_name_the_posting(heading):
+    assert not [path for path in import_verified.paths("trade_time") if "heading_answered" in path]
+    assert settle(book(date=heading), "trade_time") == {}
 
 
 def test_a_table_smaller_than_any_counted_one_is_not_decided(client, make_case, opened):

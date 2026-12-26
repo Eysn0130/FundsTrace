@@ -15,13 +15,16 @@ def _row(line, cells):
 _HEAD = ["交易时间", "对方账号", "交易金额", "余额"]
 
 
-def _cells(*values):
-    return [[index, heading, value] for index, (heading, value) in enumerate(zip(_HEAD, values), 1)]
+def _cells(*values, extra=0):
+    """`extra` more columns of figures: a dossier grows by what it shows, and a long text is not shown."""
+    head = [*_HEAD, *(f"附列{number}" for number in range(extra))]
+    return [[index, heading, value]
+            for index, (heading, value) in enumerate(zip(head, [*values, *["1234567890.12"] * extra]), 1)]
 
 
-def _window(outflows=2, filler=""):
-    rows = [_row(2, _cells("2026-01-01 10:00:00", "SYN-A", "100.00", "600.00"))] + [
-        _row(3 + n, _cells("2026-01-01 11:00:00", f"SYN-C-{n}{filler}", "100.00", None if n else ""))
+def _window(outflows=2, extra=0):
+    rows = [_row(2, _cells("2026-01-01 10:00:00", "SYN-A", "100.00", "600.00", extra=extra))] + [
+        _row(3 + n, _cells("2026-01-01 11:00:00", f"SYN-C-{n}", "100.00", None if n else "", extra=extra))
         for n in range(outflows)]
     material = {"成员": "synthetic.csv", "表头行": 1, "本笔入账": rows[0], "全部候选出账": rows[1:]}
     return _Window([], material, "0" * 64, {}, tuple(("S", n) for n in range(1, outflows + 2)), {})
@@ -33,22 +36,22 @@ _OPTIONS = {"R1": "仅R1", "R2": "仅R2", "ALL": "全部", "RANGE": "区间", "D
 def test_the_trace_dossier_numbers_records_like_the_options_and_lists_the_competition():
     found = evidence_trace.dossier(_window(), _OPTIONS)
 
-    assert found.version == "trace-dossier-v1" and found.over is None
+    assert found.version == "trace-dossier-v3" and found.over is None
     assert found.refs == {"R0": ("S", 1), "R1": ("S", 2), "R2": ("S", 3)}
     assert found.rivals == ("row:R1", "row:R2", "opening:balance")
     # Values are as the original writes them: a missing cell stays null, an empty one stays "".
     assert '[4,"余额",null]' in found.text and '[4,"余额",""]' in found.text
-    assert '"版本":"trace-dossier-v1"' in found.text
+    assert '"版本":"trace-dossier-v3"' in found.text
     assert found == evidence_trace.dossier(_window(), _OPTIONS)
 
 
 def test_a_long_dossier_gives_headings_once_and_a_longer_one_is_refused_never_cut():
-    packed = evidence_trace.dossier(_window(outflows=20, filler="X" * 150), _OPTIONS)
+    packed = evidence_trace.dossier(_window(outflows=20, extra=5), _OPTIONS)
     assert packed.over is None and '"列号、表头":[[1,"交易时间"]' in packed.text and '"列号、原值"' in packed.text
     assert len(packed.text) + len(evidence._dump(_OPTIONS)) <= evidence.DOSSIER_CHARS
     assert packed.rivals[-2] == "row:R20"
 
-    chars = evidence_trace.dossier(_window(outflows=20, filler="X" * 260), _OPTIONS)
+    chars = evidence_trace.dossier(_window(outflows=20, extra=8), _OPTIONS)
     rows = evidence_trace.dossier(_window(outflows=24), _OPTIONS)
     assert (chars.over, chars.text, rows.over, rows.text) == ("chars", None, "rows", None)
     assert chars.rivals[-2] == "row:R20"
@@ -192,10 +195,20 @@ def test_the_last_turns_text_answer_is_read_by_the_final_answers_rules():
 def test_an_answer_written_early_is_counted_apart_from_one_handed_in_at_once():
     early = {"final_round_constrained": True, "tool_refused": 1, "verdict_refused": 0,
              "native_turns": [{}, {"tools_withdrawn": True, "withdrawn_because": "early_answer"}]}
-    assert investigate._paths(early) == {"review_tool_refused": 1, "review_verdict_refused": 0,
+    quiet = {"review_tool_withheld": 0, "review_tool_unavailable": 0, "review_tool_repeated": 0,
+             "review_window_withdrawn": 0, "review_repeat_withdrawn": 0}
+    assert investigate._paths(early) == {"review_tool_refused": 1, "review_verdict_refused": 0, **quiet,
                                          "review_early_answer": 1, "review_final_constrained": 0}
     assert investigate._paths({"terminal_tool": True, "native_turns": [{}, {"synthetic": True}]}) == {
-        "review_tool_refused": 0, "review_verdict_refused": 0, "review_early_answer": 0, "review_final_constrained": 0}
+        "review_tool_refused": 0, "review_verdict_refused": 0, **quiet, "review_early_answer": 0,
+        "review_final_constrained": 0}
+    # The tools withdrawn for the window or for a call asked again and again: the answer came under the schema.
+    full = {"final_round_constrained": True, "tool_withheld": 1, "tool_unavailable": 2, "tool_repeated": 2,
+            "native_turns": [{}, {"withdrawn_because": "window"}, {"withdrawn_because": "repeat"}]}
+    assert investigate._paths(full) == {
+        "review_tool_refused": 0, "review_verdict_refused": 0, "review_tool_withheld": 1,
+        "review_tool_unavailable": 2, "review_tool_repeated": 2, "review_window_withdrawn": 1,
+        "review_repeat_withdrawn": 1, "review_early_answer": 0, "review_final_constrained": 1}
 
 
 def test_a_text_answer_is_not_read_when_the_final_answer_tool_is_lent():
@@ -324,16 +337,16 @@ def test_the_accepted_answer_is_normalized_in_the_dossiers_order():
 
 
 def test_the_trace_dossier_bytes_are_pinned():
-    # Changing these bytes changes trace-dossier-v1: bump DOSSIER instead of updating the digest.
+    # Changing these bytes changes trace-dossier-v3: bump DOSSIER instead of updating the digest.
     from hashlib import sha256
     found = evidence_trace.dossier(_window(), _OPTIONS)
     assert sha256(found.text.encode("utf-8")).hexdigest() == found.digest == _PINNED_TRACE
-    packed = evidence_trace.dossier(_window(outflows=20, filler="X" * 150), _OPTIONS)
+    packed = evidence_trace.dossier(_window(outflows=20, extra=5), _OPTIONS)
     assert packed.digest == _PINNED_TRACE_PACKED
 
 
-_PINNED_TRACE = "6e05434b331dd75b24b761bef4b23cbd51142440d32e22845f975ce52bde167e"
-_PINNED_TRACE_PACKED = "5906468e814a0bc64139240b20e055e902b2e8308d296536af380cf97aac2a53"
+_PINNED_TRACE = "9e98fddd785155c20684163d7f0520f6cd85f043291535b54d78dd7cafad8023"
+_PINNED_TRACE_PACKED = "2a6f6c0357340f7cff31d713b6c4a855848f688c82bc48b38bc8ef54a03a8a14"
 
 
 def test_an_abstention_is_told_it_may_stand_on_the_arrival_alone():
@@ -439,7 +452,7 @@ def test_the_counterparty_question_lists_the_competition_the_check_enumerates():
     assert evidence_trace.counterparty_competition(row) == {"own:self": "标出的号码其实是本方号码或本方别名"}
     assert found.rivals == tuple(evidence_trace.counterparty_competition(row)) == ("own:self",)
     assert not any(code.startswith("number:") for code in found.rivals)
-    assert found.version == "trace-counterparty-dossier-v1" and found.over is None
+    assert found.version == "trace-counterparty-dossier-v2" and found.over is None
     assert found.refs == {f"C{column}": ("S", 4, column) for column in range(1, 6)}
     assert '"标出号码所在格":"C4","标出的号码":"SYN-C-0003"' in found.text and '[5,"对方户名",null]' in found.text
     assert found == evidence_trace.counterparty_dossier(row)
@@ -471,11 +484,11 @@ def test_the_counterparty_answer_stands_on_the_numbers_cell_and_only_yes_exclude
 
 
 def test_the_counterparty_dossier_bytes_are_pinned():
-    # Changing these bytes changes trace-counterparty-dossier-v1: bump the version instead of the digest.
+    # Changing these bytes changes trace-counterparty-dossier-v2: bump the version instead of the digest.
     assert evidence_trace.counterparty_dossier(_counterparty_row()).digest == _PINNED_COUNTERPARTY
 
 
-_PINNED_COUNTERPARTY = "1e6bec074050471ee35905f4db2dbd7475ec99a1c5db7f1948b20da96639df04"
+_PINNED_COUNTERPARTY = "f39e9f2f1e109b9616acf86d0f36278c3df2163ffa73f5109346aa2d094b85d7"
 
 
 @pytest.mark.parametrize("stage,reason", [

@@ -10,9 +10,9 @@ from test_folder_evidence import accepted, account, entities, table, transaction
 
 def movements(number):
     return [transaction(**{"交易账号": number, "交易金额": "100.00", "交易余额": "100.00",
-                           "收付标志": "入", "交易流水号": "SYN-SOURCE", "交易对手账卡号": "SYN-EXT-IN"}),
+                           "收付标志": "入", "交易流水号": "SYN-SOURCE1", "交易对手账卡号": "SYN-EXT-IN"}),
             transaction(**{"交易账号": number, "交易金额": "100.00", "交易余额": "0.00",
-                           "交易时间": "2026-01-01 10:01:00", "交易流水号": "SYN-TARGET",
+                           "交易时间": "2026-01-01 10:01:00", "交易流水号": "SYN-TARGET1",
                            "交易对手账卡号": "SYN-EXT-OUT"})]
 
 
@@ -20,7 +20,7 @@ def request(client, case_id, network=False):
     response = client.get(f"/api/v1/cases/{case_id}/flows")
     assert response.status_code == 200, response.text
     rows = {row["trade_no"]: row for row in response.json()["items"]}
-    source, target = rows["SYN-SOURCE"], rows["SYN-TARGET"]
+    source, target = rows["SYN-SOURCE1"], rows["SYN-TARGET1"]
     assert source["self_account"] == target["self_account"]
     conditions = {"coverage": "complete_declared", "opening_balance": "0.00", "no_overdraft": True,
                   "funds_available": True, "balance_kind": "post_book"}
@@ -155,7 +155,7 @@ def test_unassigned_competing_card_entry_cannot_disappear_from_explicit_account(
     rows[0]["交易余额"] = ""
     rows[1].update({"交易金额": "150.00", "交易余额": ""})
     rows.insert(1, transaction(**{"交易账号": "", "交易金额": "50.00", "交易余额": "",
-                                  "交易时间": "2026-01-01 10:00:30", "交易流水号": "SYN-COMPETITOR"}))
+                                  "交易时间": "2026-01-01 10:00:30", "交易流水号": "SYN-COMPETITOR1"}))
     accepted(client, case_id, [("flows.csv", table("transaction", rows)),
                               ("accounts.csv", table("account", [account(number="SYN-A"), account(number="SYN-A2")]))])
     key, body = request(client, case_id, network)
@@ -166,7 +166,7 @@ def test_unassigned_competing_card_entry_cannot_disappear_from_explicit_account(
     states = database.q_raw("select state from resolved_endpoints where case_id=? and role='self' order by flow_id", [case_id])
     assert [item["state"] for item in states] == ["resolved", "card_only", "resolved"]
     if competitor_currency != "CNY":
-        database.x("update flows set currency=? where case_id=? and trade_no='SYN-COMPETITOR'", [competitor_currency,case_id])
+        database.x("update flows set currency=? where case_id=? and trade_no='SYN-COMPETITOR1'", [competitor_currency,case_id])
     response = client.post("/api/analysis/principal" + ("/network" if network else ""), json=body)
     assert response.status_code == 200, response.text
     result = response.json()
@@ -181,7 +181,7 @@ def test_uncertain_own_entry_outside_currency_or_interval_does_not_block(client,
     rows[0]["交易余额"] = ""
     rows[1].update({"交易金额": "150.00", "交易余额": ""})
     rows.insert(1, transaction(**{"交易账号": "", "交易金额": "50.00", "交易余额": "",
-                                  "交易时间": "2026-01-01 10:00:30", "交易流水号": "SYN-COMPETITOR", **outside}))
+                                  "交易时间": "2026-01-01 10:00:30", "交易流水号": "SYN-COMPETITOR1", **outside}))
     accepted(client, case_id, [("flows.csv", table("transaction", rows)),
                               ("accounts.csv", table("account", [account(number="SYN-A"), account(number="SYN-A2")]))])
     _, body = request(client, case_id)
@@ -221,11 +221,11 @@ def test_historical_review_record_cannot_be_overridden_by_complete_ledger_declar
     from test_feedback_import_api import archive, complete, preview, transaction as legacy_transaction
 
     case_id = make_case("Synthetic historical ledger gap")
-    rows = [legacy_transaction(**{"交易流水号": "SYN-SOURCE", "收付标志": "入",
+    rows = [legacy_transaction(**{"交易流水号": "SYN-SOURCE1", "收付标志": "入",
                                   "交易金额": "100.00", "交易余额": "100.00"}),
-            legacy_transaction(**{"交易流水号": "SYN-COMPETITOR", "交易时间": "2026-01-01 10:00:30",
+            legacy_transaction(**{"交易流水号": "SYN-COMPETITOR1", "交易时间": "2026-01-01 10:00:30",
                                   "收付标志": "", "交易金额": "50.00", "交易余额": ""}),
-            legacy_transaction(**{"交易流水号": "SYN-TARGET", "交易时间": "2026-01-01 10:01:00",
+            legacy_transaction(**{"交易流水号": "SYN-TARGET1", "交易时间": "2026-01-01 10:01:00",
                                   "交易金额": "100.00", "交易余额": "0.00"})]
     with monkeypatch.context() as historical:
         historical.setattr(feedback_import, "PROFILE", feedback_import.IDENTITY_PROFILE)

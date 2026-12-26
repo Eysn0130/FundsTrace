@@ -348,13 +348,13 @@ def cancelled_pair(after_direction, back="100.00", after="95.00", last="93.00"):
     from test_table_cancellations import source, transaction
     rows = [transaction(),
             transaction(**{"交易时间": "2026-01-01 10:01:00", "交易金额": "10.00", "交易余额": "90.00",
-                           "交易流水号": "SYN-PAIR"}),
+                           "交易流水号": "SYN-PAIR1"}),
             transaction(**{"交易时间": "2026-01-01 10:02:00", "交易金额": "-10.00", "交易余额": back,
-                           "摘要说明": "冲正", "交易流水号": "SYN-PAIR"}),
+                           "摘要说明": "冲正", "交易流水号": "SYN-PAIR1"}),
             transaction(**{"交易时间": "2026-01-01 10:03:00", "交易金额": "5.00", "交易余额": after,
-                           "收付标志": after_direction, "交易流水号": "SYN-AFTER"}),
+                           "收付标志": after_direction, "交易流水号": "SYN-AFTER1"}),
             transaction(**{"交易时间": "2026-01-01 10:04:00", "交易金额": "2.00", "交易余额": last,
-                           "交易流水号": "SYN-LAST"})]
+                           "交易流水号": "SYN-LAST1"})]
     return source(rows)[1]
 
 
@@ -395,10 +395,10 @@ def test_a_cancelled_pair_breaks_the_chain_in_place_at_analysis(client, make_cas
     metadata = event_resolution.ledger_metadata(cid, [int(row["id"]) for row in flows.values()])
     kind = {key: metadata.get(row["id"], {}).get("balance_kind", "unknown") for key, row in flows.items()}
     # The witness has no neighbour left to close with; 95 → 93 closes after the break.
-    assert kind == {("SYN-WITNESS", "1.00"): "unknown", ("SYN-PAIR", "10.00"): "unknown",
-                    ("SYN-PAIR", "-10.00"): "unknown", ("SYN-AFTER", "5.00"): "post_book",
-                    ("SYN-LAST", "2.00"): "post_book"}
-    assert metadata[flows[("SYN-AFTER", "5.00")]["id"]]["chain_break"] is True
+    assert kind == {("SYN-WITNESS1", "1.00"): "unknown", ("SYN-PAIR1", "10.00"): "unknown",
+                    ("SYN-PAIR1", "-10.00"): "unknown", ("SYN-AFTER1", "5.00"): "post_book",
+                    ("SYN-LAST1", "2.00"): "post_book"}
+    assert metadata[flows[("SYN-AFTER1", "5.00")]["id"]]["chain_break"] is True
     value = client.get(f"/api/v1/cases/{cid}/stats").json()
     assert value["amount_totals"] == [{"currency": "CNY", "amount": "8.00"}]
 
@@ -431,9 +431,9 @@ def test_a_reversal_of_another_account_breaks_only_its_own(client, make_case, ot
     from test_table_cancellations import source, transaction
     rows = [transaction(),
             transaction(**{"交易时间": "2026-01-01 10:01:00", "交易账号": "SYN-OTHER", "交易金额": "-10.00",
-                           "交易余额": "", "摘要说明": "冲正", "交易流水号": "SYN-X", **other}),
+                           "交易余额": "", "摘要说明": "冲正", "交易流水号": "SYN-X1", **other}),
             transaction(**{"交易时间": "2026-01-01 10:02:00", "交易金额": "5.00", "交易余额": "95.00",
-                           "收付标志": "", "交易流水号": "SYN-AFTER"})]
+                           "收付标志": "", "交易流水号": "SYN-AFTER1"})]
     cid = make_case("Synthetic reversal of another account")
     view, _ = imported(client, cid, source(rows)[0])
     found = records(client, cid, view)
@@ -441,6 +441,6 @@ def test_a_reversal_of_another_account_breaks_only_its_own(client, make_case, ot
     if not other:
         assert found[3]["details"]["reversal_note"] == "冲正行，原交易未定" and "possible_reversal_pair" in found[3]["details"]
     flows = {row["trade_no"]: row for row in observations(client, cid)}
-    assert flows["SYN-AFTER"]["amount"] == "5.00" and flows["SYN-AFTER"]["payer_account"] == "SYN-OWN"
-    metadata = event_resolution.ledger_metadata(cid, [int(flows["SYN-AFTER"]["id"])])
-    assert metadata[flows["SYN-AFTER"]["id"]]["chain_break"] is False
+    assert flows["SYN-AFTER1"]["amount"] == "5.00" and flows["SYN-AFTER1"]["payer_account"] == "SYN-OWN"
+    metadata = event_resolution.ledger_metadata(cid, [int(flows["SYN-AFTER1"]["id"])])
+    assert metadata[flows["SYN-AFTER1"]["id"]]["chain_break"] is False

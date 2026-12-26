@@ -130,14 +130,14 @@ def as_v1_journal(cid):
 @pytest.mark.parametrize("suffix", ["csv", "xlsx", "xls"])
 def test_a_lone_written_midnight_waits_for_the_day_end_as_its_time_may_have_been_dropped(client, make_case, suffix):
     """The single-row table: A2 is the text 2026-03-04 00:00:00, A pays C 20.00."""
-    table = [["2026-03-04 00:00:00", "SYN-ONE", "SYN-A", "SYN-C", "20.00", "CNY"]]
+    table = [["2026-03-04 00:00:00", "SYN-ONE1", "SYN-A", "SYN-C", "20.00", "CNY"]]
     cid, ids = tracked(client, make_case, CONTENT[suffix](table), "synthetic." + suffix, 1)
-    assert origin(client, cid, ids["SYN-ONE"]) == ("synthetic." + suffix, 2, "2026-03-04 00:00:00")
+    assert origin(client, cid, ids["SYN-ONE1"]) == ("synthetic." + suffix, 2, "2026-03-04 00:00:00")
     assert [item["time"] for item in projection(client, cid)["timeline"]] == [DAY_END]
     for point in ("2026-03-04 00:00:00", "2026-03-04 06:00:00"):
         frame = projection(client, cid, until=point)
         assert (counted(frame), unknown(frame)) == (NONE, (1, cny("20.00")))
-        assert frame["summary"]["time_of_day_unknown"]["ids"] == [ids["SYN-ONE"]]
+        assert frame["summary"]["time_of_day_unknown"]["ids"] == [ids["SYN-ONE1"]]
     assert counted(projection(client, cid, until=DAY_END)) == TWENTY
 
 

@@ -816,6 +816,10 @@ class Result:
     # The listed rows themselves, for the program's own check of an answer.
     columns: tuple = ()
     rows: tuple = ()
+    # The statement's own OFFSET (0 without one), or None where it is not a plain whole number: where the next
+    # page starts is this plus the rows listed. Its own LIMIT, where it wrote a plain one.
+    offset: "int | None" = 0
+    limit: "int | None" = None
 
 
 def digest(sql):
@@ -835,7 +839,44 @@ def _cell(value, width):
     return text if len(text) <= width else text[:width - 1] + "…"
 
 
-def _render(columns, rows, total, more, *, char_limit, cell_limit, keyed, clue):
+_FIGURES = (bool, int, float, decimal.Decimal, dt.date, dt.time, dt.timedelta)
+
+
+def seen(shown, name, value):
+    """A value of the result column `name` as its reader may see it, when the caller gave `shown(name, text)`:
+    a text through it, also inside a list, a struct or a map (as pairs, keys too: two keys shown alike stay
+    two); a number or a time as it is; anything else (bytes, a type of the engine's own) through its text."""
+    if shown is None or value is None or isinstance(value, _FIGURES):
+        return value
+    if isinstance(value, str):
+        return shown(name, value)
+    if isinstance(value, (list, tuple)):
+        return [seen(shown, name, item) for item in value]
+    if isinstance(value, dict):
+        return [[seen(shown, name, key), seen(shown, name, item)] for key, item in value.items()]
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return shown(name, bytes(value).decode("utf-8", "replace"))
+    return shown(name, str(value))
+
+
+# The engine's errors that speak of the statement and of the tables' own names only: where it could not parse
+# it, or found no such column, table or function.
+_OF_THE_STATEMENT = ("Parser Error", "Binder Error", "Catalog Error")
+_ERROR_CLASS = re.compile(r"[A-Za-z]+(?: [A-Za-z]+){0,3} Error")
+DATA_ERROR = "引擎在读取数据时出错（如类型转换、日期格式或数值范围不符），出错的值不展示。请改写语句，例如改用 try_cast 或 try_strptime。"
+
+
+def engine_words(message):
+    """The engine's words about a failed statement, for a reader that is shown no text of the data. An error
+    about the statement itself is passed on whole. Any other can repeat a cell (a failed cast names the value
+    it could not read, quoted or not, and cut anywhere): only its class is kept, with one fixed line."""
+    kind = message.split(":", 1)[0].strip()
+    if kind in _OF_THE_STATEMENT:
+        return message
+    return (kind if _ERROR_CLASS.fullmatch(kind) else "Error") + "：" + DATA_ERROR
+
+
+def _render(columns, rows, total, more, *, char_limit, cell_limit, keyed, clue, shown=None):
     header = " | ".join(_cell(name, cell_limit) for name in columns)
     truncated = any(len(name) > cell_limit for name in columns)
     tail = f"共 {'超过 ' if more else ''}{total} 行，已列 {{}} 行。" + ("只作线索，不能作为依据引用。" if clue else "")
@@ -844,7 +885,7 @@ def _render(columns, rows, total, more, *, char_limit, cell_limit, keyed, clue):
         return ("列过多，请减少输出列再查。\n" + tail.format(0))[:char_limit], 0, True
     lines, used = [header], len(header)
     for row in rows:
-        cells = [_cell(value, cell_limit) for value in row]
+        cells = [_cell(seen(shown, name, value), cell_limit) for name, value in zip(columns, row)]
         line = " | ".join(cells)
         if keyed:
             values = dict(zip(columns, row))
@@ -860,13 +901,14 @@ def _render(columns, rows, total, more, *, char_limit, cell_limit, keyed, clue):
 
 
 @contextmanager
-def checked_read(snap, sql, timeout=TIMEOUT_SECONDS):
-    """One serialized read, including any trusted grouping over the checked selection."""
+def checked_read(snap, sql, timeout=TIMEOUT_SECONDS, tables=TABLES):
+    """One serialized read, including any trusted grouping over the checked selection. `tables` are the only
+    ones the statement may read: the case's own, or those of another locked connection built like a snapshot."""
     with snap.lock:
         if snap.closed or snap.closing:
             raise QueryError("snapshot_closed", "这份案件数据快照已关闭，请重试。")
         try:
-            checked = check.check(snap.connection, sql, TABLES, snap.reserved)
+            checked = check.check(snap.connection, sql, tables, snap.reserved)
         except check.Rejected as refused:
             raise QueryError(refused.code, str(refused)) from None
         snap.stopped = stopped = threading.Event()
@@ -900,7 +942,10 @@ def checked_read(snap, sql, timeout=TIMEOUT_SECONDS):
             raise QueryError("io", "查询时读写临时空间失败，已中止。请缩小范围后重试。") from None
         except duckdb.Error as error:
             # The engine's own words (a missing column, a failed cast) let the model correct the statement.
-            raise QueryError("failed", f"查询未能执行：{str(error)[:400]}") from None
+            # They can quote a cell: a reader that is shown no text gets them through `engine_words`.
+            failure = QueryError("failed", f"查询未能执行：{str(error)[:400]}")
+            failure.engine = str(error)[:400]
+            raise failure from None
         finally:
             done.set()
             timer.join()  # It must not reach the next read.
@@ -908,10 +953,12 @@ def checked_read(snap, sql, timeout=TIMEOUT_SECONDS):
 
 
 def query(snap, sql, *, row_limit=ROW_LIMIT, char_limit=CHAR_LIMIT, cell_limit=CELL_LIMIT,
-          timeout=TIMEOUT_SECONDS, leads_only=False, guard_totals=False):
+          timeout=TIMEOUT_SECONDS, leads_only=False, guard_totals=False, tables=TABLES, shown=None):
     """Run one checked SELECT on the snapshot and return a fixed-order, bounded text result.
-    With `guard_totals`, a total mixing currencies or counting a payment twice is refused."""
-    with checked_read(snap, sql, timeout) as checked:
+    With `guard_totals`, a total mixing currencies or counting a payment twice is refused. `shown(column,
+    text)` turns each text value into what the reader may see of it (a background review:
+    `case_database_review._seen`)."""
+    with checked_read(snap, sql, timeout, tables) as checked:
         if guard_totals:
             currencies, folded = snap.connection.execute(
                 """select list(distinct coalesce(currency,'') order by coalesce(currency,'')),
@@ -930,15 +977,51 @@ def query(snap, sql, *, row_limit=ROW_LIMIT, char_limit=CHAR_LIMIT, cell_limit=C
                 kept += batch[:row_limit - len(kept)]
             total += len(batch)
         more = total > COUNT_LIMIT
-        known = _known_records(snap.connection, columns, kept)
+        # Only the case's own tables hold registered records a row can name.
+        known = _known_records(snap.connection, columns, kept) if tables is TABLES else None
     clue = leads_only or known is None
     text, listed, truncated = _render(columns, kept, min(total, COUNT_LIMIT), more, char_limit=char_limit,
-                                      cell_limit=cell_limit, keyed=known is not None, clue=clue)
+                                      cell_limit=cell_limit, keyed=known is not None, clue=clue, shown=shown)
     # Each record once, in the order it first appears.
     cited = () if clue else tuple(dict.fromkeys(known[:listed]))
     return Result(text, min(total, COUNT_LIMIT), listed, more, checked.tables, digest(sql), clue, cited, truncated,
                   len(kept) == 1 and all(value in (None, 0) for value in kept[0]) and _totals_only(checked.tree),
-                  tuple(columns), tuple(kept[:listed]))
+                  tuple(columns), tuple(kept[:listed]), _own_offset(checked.tree), _own_offset(checked.tree, "limit"))
+
+
+def _own_offset(tree, part="offset"):
+    """The outermost OFFSET a statement wrote: 0 without one, None where it is not a plain whole number.
+    With `part` "limit", its LIMIT the same way, None without one."""
+    found = 0 if part == "offset" else None
+    for modifier in json.loads(tree)["statements"][0]["node"].get("modifiers") or ():
+        if modifier.get("type") != "LIMIT_MODIFIER" or modifier.get(part) is None:
+            continue
+        literal = modifier[part].get("literal") or {}
+        text = literal.get("text") if literal.get("kind") == "INTEGER" else None
+        if not isinstance(text, str) or not text.isdecimal():
+            return None
+        found = int(text)
+    return found
+
+
+def next_page(result, rows, key="唯一键"):
+    """One line on how to ask for the rows `result` did not list, by the statement's own offset; "" when it
+    listed them all. A page is cut by characters as well as by `rows`, so the next one starts after the rows
+    really listed, not after a full page. `key` names what to order by (at most 12 characters)."""
+    if not 0 < result.listed < result.total:
+        return ""
+    start = (f"OFFSET {result.offset + result.listed}" if result.offset is not None
+             else f"OFFSET 在原来的数上加 {result.listed}")
+    # A statement that asked for fewer rows itself keeps what is left of its own number.
+    if result.limit is not None and result.limit < rows:
+        rows = max(result.limit - result.listed, 1)
+    return (f"\n下一页：同一条 SQL 先按{key}排序，末尾写 LIMIT {rows} {start}（原有的 LIMIT、OFFSET 换掉）。"
+            "每页可能因篇幅列不满。")
+
+
+# The longest `next_page` line: the room a caller keeps for it.
+NEXT_PAGE_ROOM = len(next_page(Result("", 2 * COUNT_LIMIT, COUNT_LIMIT, False, (), "", True, offset=None), 50,
+                               "x" * 12))
 
 
 def _totals_only(tree):

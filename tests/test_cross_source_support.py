@@ -597,10 +597,25 @@ def test_a_fee_listed_under_two_accounts_meets_the_shared_number_of_another_file
     assert _fee_counts(client, cid) == counts
 
 
-def test_a_fee_listed_under_two_accounts_stays_when_the_file_that_booked_it_leaves(client, make_case, fee_headings):
-    cid, sources = _fee_case(client, make_case, _fee_files(), (1, 0))
-    client.delete(f"/api/batches/{sources[1]['batch_id']}", params={"case_id": cid}).raise_for_status()
-    assert _fee_counts(client, cid) == (2, "50.50", 0)
+@pytest.mark.parametrize("leaves", [0, 1])
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+@pytest.mark.parametrize("owns", [("000810",), ("000810", "000811")], ids=["one account", "two accounts"])
+def test_what_stays_after_a_withdrawal_counts_its_fee(client, make_case, fee_headings, owns, order, leaves):
+    """The fee both files state is one posting; whichever file is withdrawn, the other still counts all it lists."""
+    cid, sources = _fee_case(client, make_case, _fee_files(owns=owns), order)
+    assert _fee_counts(client, cid) == (3, "110.50", 0)
+    client.delete(f"/api/batches/{sources[leaves]['batch_id']}", params={"case_id": cid}).raise_for_status()
+    assert _fee_counts(client, cid) == ((2, "60.50", 0) if leaves == 0 else (2, "50.50", 0))
+
+
+@pytest.mark.parametrize("order", [(0, 1, 2), (1, 2, 0), (2, 0, 1)])
+def test_a_fee_three_files_number_otherwise_is_one(client, make_case, fee_headings, order):
+    """The first file lists the fee under both accounts, each of the others under one of them and a number of its own."""
+    files = _fee_files()
+    more = csv_carrier([posting("PAY-4", FEE_AT, amount, "支", counter=party, 交易余额=left, 本方卡号="", 本方账号="000811", 本方户名="李四")
+                        for amount, party, left in (("70.00", "10005", "169.50"), ("0.50", "10009", "99.50"))])
+    cid, _ = _fee_case(client, make_case, [*files, ("more.csv", more[1])], order)
+    assert _fee_counts(client, cid) == (4, "180.50", 0)
 
 
 @pytest.mark.parametrize("order", [(0, 1, 2), (1, 0, 2), (1, 2, 0), (2, 1, 0)])
@@ -617,3 +632,37 @@ def test_a_fee_whose_first_booking_left_is_not_another_account_s_of_the_same_num
     cid, sources = _fee_case(client, make_case, [*_fee_files(), ("other.csv", other[1])], (1, 0, 2))
     client.delete(f"/api/batches/{sources[1]['batch_id']}", params={"case_id": cid}).raise_for_status()
     assert _fee_counts(client, cid) == (3, "51.00", 0)
+
+
+@pytest.mark.parametrize("number", ["PAY-2", "PAY-9"])
+def test_a_third_print_after_a_withdrawal_adds_no_fee(client, make_case, fee_headings, number):
+    """The flow keeps the number the withdrawn file booked it under; what the remaining file writes is compared."""
+    third = csv_carrier([posting(number, FEE_AT, "0.50", "支", counter="10009", 交易余额="99.50", 本方卡号="", 本方账号="000810", 本方户名="李四")])
+    cid, sources = _fee_case(client, make_case, _fee_files(owns=("000810",)), (0, 1))
+    client.delete(f"/api/batches/{sources[0]['batch_id']}", params={"case_id": cid}).raise_for_status()
+    register(client, cid, ("third.csv", third[1]))
+    assert _fee_counts(client, cid) == (2, "60.50", 0)
+
+
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+@pytest.mark.parametrize("kind", ["came back", "still", "two numbers"])
+def test_a_shared_number_and_a_balance_that_proves_nothing_count_and_ask(client, make_case, fee_headings, kind, order):
+    """The amount came back that day, the balance never moves, or one file states two such fees: nobody proves one posting."""
+    def row(number, amount, side, party, left, when="2032-06-07"):
+        return posting(number, when, amount, side, counter=party, 交易余额=left, 本方卡号="", 本方账号="000810", 本方户名="李四")
+    if kind == "came back":
+        books = [[row("PAY-1", "50.00", "支", "10002", "100.00"), row("PAY-1", "0.50", "支", "10009", "99.50")],
+                 [row("PAY-2", "0.50", "收", "10009", "100.00"), row("PAY-2", "0.50", "支", "10009", "99.50")]]
+        expected = (4, "51.50", 1)
+    elif kind == "still":
+        books = [[row(number, amount, "支", party, "100.00", FEE_AT) for amount, party in ((first, "10002"), ("0.50", "10009"))]
+                 for number, first in (("PAY-1", "50.00"), ("PAY-2", "60.00"))]
+        expected = (4, "111.00", 1)
+    else:
+        books = [[row("PAY-1", "50.00", "支", "10002", "100.00", FEE_AT), row("PAY-1", "0.50", "支", "10009", "99.50", FEE_AT)],
+                 [row(number, amount, "支", party, left, FEE_AT) for number, first in (("PAY-2", "60.00"), ("PAY-3", "70.00"))
+                  for amount, party, left in ((first, "10003", "159.50"), ("0.50", "10009", "99.50"))]]
+        expected = (5, "181.00", None)
+    cid, _ = _fee_case(client, make_case, [csv_carrier(books[0]), workbook_carrier(books[1])], order)
+    found = _fee_counts(client, cid)
+    assert found[:2] == expected[:2] and (found[2] == expected[2] if expected[2] is not None else found[2] <= 1)
