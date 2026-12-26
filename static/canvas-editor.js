@@ -1009,6 +1009,9 @@
       });
       if (result && isCurrentCase(context)) {
         confirmed = true;
+        // What was traced is what the user wants to see next, before the outcome is reported.
+        await window.revealGraphAdditions?.();
+        if (!isCurrentCase(context)) return;
         if (result.trace_reviews?.length) review = () => reviewTraceRoutes(context, result.trace_reviews);
         window.requestMirrorJudgment?.('track', revealedIds);
         const notMain = (result.skipped_not_main || []).length;

@@ -51,6 +51,45 @@ test('incremental spatial indexing terminates for finite coordinates beyond safe
   }
 });
 
+// The amount as the canvas draws it: halfway along its line.
+const amountBoxes = (graph, p) => graph.edges.map(e => {
+  const a = p.get(e.source), b = p.get(e.target), dx = b.x - a.x, dy = b.y - a.y, bend = graph.straight ? 0 : .16;
+  let x = (a.x + b.x) / 2 - dy * bend / 2, y = (a.y + b.y) / 2 + dx * bend / 2;
+  if (graph.straight && graph.edges.some(o => o.source === e.target && o.target === e.source)) {
+    const span = Math.hypot(dx, dy), nx = -dy / span, ny = dx / span, out = 11 + Math.abs(nx) * e.labelWidth / 2 + Math.abs(ny) * e.labelHeight / 2;
+    x += nx * out; y += ny * out; // Two straight lines between one pair carry their amounts on their outer sides.
+  }
+  return { minX: x - e.labelWidth / 2, maxX: x + e.labelWidth / 2, minY: y - e.labelHeight / 2, maxY: y + e.labelHeight / 2 };
+});
+function assertReadable(graph, result) {
+  const p = points(result), amounts = amountBoxes(graph, p); assertSeparated(graph, result);
+  amounts.forEach((box, at) => {
+    for (const n of graph.nodes) assert.equal(overlaps(box, bounds(p.get(n.id), n)), false, `${n.id} covers ${graph.edges[at].source} to ${graph.edges[at].target}`);
+    for (let k = 0; k < at; k++) assert.equal(overlaps(box, amounts[k]), false, 'two amounts share a spot');
+  });
+}
+const party = (id, more = {}) => node(id, { width: 137, height: 74, size: 40, offsetY: 17, ...more });
+const paid = (source, target) => edge(source, target, { labelWidth: 66, labelHeight: 29 });
+
+for (const direction of ['LR', 'TB']) for (const straight of [false, true])
+  test(`traced parties of a small graph go on in payment direction and cover no amount (${direction}, ${straight ? 'lines' : 'arcs'})`, () => {
+    const at = direction === 'LR' ? [{ x: 0, y: 0 }, { x: 256, y: 0 }] : [{ x: 0, y: 0 }, { x: 0, y: 200 }], along = direction === 'LR' ? 'x' : 'y';
+    let graph = { ...input([party('A', { ...at[0], fixed: true }), party('B', { ...at[1], fixed: true }), party('C'), party('D'), party('S')],
+      [paid('A', 'B'), paid('B', 'C'), paid('B', 'D'), paid('S', 'A')], 'incremental'), direction, straight };
+    let result = layout.placeIncremental(graph), p = points(result);
+    assertReadable(graph, result);
+    assert.deepEqual([p.get('A').x, p.get('A').y, p.get('B').x, p.get('B').y], [at[0].x, at[0].y, at[1].x, at[1].y]);
+    assert.ok(p.get('C')[along] > p.get('B')[along] && p.get('D')[along] > p.get('B')[along] && p.get('S')[along] < p.get('A')[along]);
+    // The next trace starts from the new party, inside the picture that is there.
+    graph = { ...graph, nodes: [...graph.nodes.map(n => ({ ...n, x: p.get(n.id).x, y: p.get(n.id).y, fixed: true })), party('E'), party('F')],
+      edges: [...graph.edges, paid('C', 'E'), paid('C', 'F'), ...(direction === 'LR' ? [paid('B', 'A')] : [])] };
+    result = layout.placeIncremental(graph); assertReadable(graph, result);
+    for (const n of graph.nodes.filter(n => n.fixed)) assert.deepEqual([points(result).get(n.id).x, points(result).get(n.id).y], [n.x, n.y]);
+    p = points(result); assert.ok(p.get('E')[along] > p.get('C')[along] && p.get('F')[along] > p.get('C')[along]);
+    const shuffled = { ...graph, nodes: [...graph.nodes].reverse(), edges: [...graph.edges].reverse() };
+    assert.deepEqual(canonical(layout.placeIncremental(shuffled)), canonical(result));
+  });
+
 test('new boxes stay outside the old crossing core and explicit old label/curve obstacles', () => {
   const graph = oldCore(); graph.obstacles = [
     { bounds: { minX: 300, maxX: 540, minY: -150, maxY: 430 } },

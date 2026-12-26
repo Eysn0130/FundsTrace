@@ -5421,7 +5421,7 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
           minY:d.y+d.offsetY-d.height/2,maxY:d.y+d.offsetY+d.height/2});
       }
     }
-    const placed=FundsGraphLayout.placeIncremental({width:W,height:H,anchorId:view.selectedAccount||view.root,
+    const placed=FundsGraphLayout.placeIncremental({width:W,height:H,direction:state.layoutDirection,straight:state.edgeType!=='quadratic',anchorId:view.selectedAccount||view.root,
       externalOnly,obstacles,
       nodes:placementNodes,
       edges:externalOnly ? contacts : g.edges.map(e=>{
@@ -5983,6 +5983,24 @@ async function locateGraphAdditions() {
     .filter(id => !state.graphView.index || state.graphView.index.nodeIds.has(id)).map(id => graph?.findById(id)).filter(Boolean);
   if (!items.length) return false;
   const result = await focusGraphItems(items, { readingEnvelope: true, preferredZoom: Math.max(.85, graph.getZoom?.() || 1) });
+  return result.ok;
+}
+
+// After a trace every added account is in view. A view that already shows them
+// all stays as it is; otherwise the whole graph is framed while it is readable.
+async function revealGraphAdditions() {
+  const graph = state.graph, view = state.graphView, container = $('#graphContainer');
+  const items = [...view.recentNodeIds || []].filter(id => !view.index || view.index.nodeIds.has(id)).map(id => graph?.findById(id)).filter(Boolean);
+  if (!items.length || !container) return false;
+  window.FundsGraphMotion?.finish(graph);
+  const width = container.clientWidth, height = container.clientHeight, chrome = graphFocusObstacles();
+  const ids = new Set(items.map(item => item.getModel().id));
+  const relations = [...view.edgeItems?.values() || []].filter(item => ids.has(item.getModel().source) || ids.has(item.getModel().target));
+  const boxes = [...items.flatMap(item => [graphNodeBodyBounds(item), graphLabelBounds(item, 'node')]), ...relations.map(item => graphLabelBounds(item, 'edge'))].filter(Boolean);
+  if (boxes.every(box => box.minX >= 0 && box.minY >= 0 && box.maxX <= width && box.maxY <= height
+    && !chrome.some(({ bounds }) => box.minX < bounds.maxX && box.maxX > bounds.minX && box.minY < bounds.maxY && box.maxY > bounds.minY))) return false;
+  const result = await focusGraphItems([...items, ...relations], { surround: [...graph.getNodes(), ...graph.getEdges()], surroundZoom: .5,
+    maxZoom: Math.max(.85, graph.getZoom?.() || 1), preferredZoom: graph.getZoom?.() || 1, readingEnvelope: true, allowHistoryBusy: true });
   return result.ok;
 }
 

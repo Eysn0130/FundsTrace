@@ -1333,6 +1333,72 @@
     const cross = (p, q, r) => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
     return cross(a, b, c) * cross(a, b, d) < -1e-7 && cross(c, d, a) * cross(c, d, b) < -1e-7;
   }
+  // Places the accounts added to a small graph one by one. Accounts that are
+  // already there never move; the amounts of all relations keep to the middle
+  // of their lines, so only the new accounts can make room for them.
+  function amountPlacement(graph, input, positions, occupied, order, gap) {
+    const { abs, max, min, sqrt } = Math, vertical = input.direction === 'TB', straight = input.straight === true;
+    const radius = i => (graph.source[i].size > 0 ? graph.source[i].size : 48) / 2, drawn = new Map(), pays = new Set(graph.edges.map(e => `${e.a}|${e.b}`));
+    for (const e of graph.edges) if (e.a !== e.b) {
+      const key = `${e.a}|${e.b}`, line = drawn.get(key) || { a: e.a, b: e.b, w: 0, h: 0 };
+      line.w = max(line.w, e.labelWidth || 0); line.h = max(line.h, e.labelHeight || 0); drawn.set(key, line);
+    }
+    const lines = [...drawn.values()], pairs = new Set(lines.map(l => l.a < l.b ? `${l.a}|${l.b}` : `${l.b}|${l.a}`));
+    const tree = pairs.size === lines.length && pairs.size === graph.source.length - graph.components.length;
+    const touching = i => lines.filter(l => l.a === i || l.b === i);
+    // Where the line and its amount will be: the canvas draws a bend of BEND
+    // on arcs and lifts the amount of a level line above it in a plain tree.
+    const trace = (line, p, q) => {
+      const dx = q.x - p.x, dy = q.y - p.y, span = sqrt(dx * dx + dy * dy) || 1, bend = straight ? 0 : BEND;
+      const cx = (p.x + q.x) / 2 - dy * bend, cy = (p.y + q.y) / 2 + dx * bend, ra = radius(line.a) / span, rb = radius(line.b) / span;
+      const sx = p.x + (cx - p.x) * min(.9, 2 * ra), sy = p.y + (cy - p.y) * min(.9, 2 * ra), tx = q.x + (cx - q.x) * min(.9, 2 * rb), ty = q.y + (cy - q.y) * min(.9, 2 * rb);
+      let mx = (sx + tx) / 4 + cx / 2, my = (sy + ty) / 4 + cy / 2;
+      if (straight && pays.has(`${line.b}|${line.a}`)) { const nx = -dy / span, ny = dx / span, out = 11 + abs(nx) * line.w / 2 + abs(ny) * line.h / 2; mx += nx * out; my += ny * out; }
+      const level = tree && abs(dy) <= abs(dx) * .18, sure = tree && abs(dy) <= abs(dx) * .1, points = [];
+      for (let k = 0; k <= 12; k++) { const t = k / 12, u = 1 - t; points.push({ x: u * u * sx + 2 * u * t * cx + t * t * tx, y: u * u * sy + 2 * u * t * cy + t * t * ty }); }
+      return { points, box: line.w ? { minX: mx - line.w / 2 - 5, maxX: mx + line.w / 2 + 5, minY: my - line.h * (level ? 1 : .5) - (level ? 8 : 4), maxY: my + (sure ? 0 : line.h / 2 + 4) } : null };
+    };
+    const routes = [], bodies = geometryIndex(), near = (box, point) => point.x > box.minX && point.x < box.maxX && point.y > box.minY && point.y < box.maxY;
+    const crossed = (one, other) => { for (let a = 1; a < one.length; a++) for (let b = 1; b < other.length; b++) if (segmentCrosses(one[a - 1], one[a], other[b - 1], other[b])) return true; return false; };
+    const keep = (line, route) => { routes.push({ line, points: route.points }); if (route.box) occupied.add(route.box); };
+    for (const line of lines) if (positions.has(line.a) && positions.has(line.b)) keep(line, trace(line, positions.get(line.a), positions.get(line.b)));
+    for (const i of positions.keys()) bodies.add(nodeBounds(positions.get(i), graph.dim[i], 2), { i });
+    // New accounts that hang on one and the same account share its height.
+    const place = i => { const from = graph.adj[i].filter(j => positions.has(j)), payer = from.filter(j => pays.has(`${j}|${i}`)); return { from: payer.length ? payer : from, sign: payer.length ? 1 : -1 }; };
+    const groups = new Map(); for (const i of order) { const { from, sign } = place(i); if (from.length === 1) { const key = `${from[0]}|${sign}`; if (!groups.has(key)) groups.set(key, []); groups.get(key).push(i); } }
+    const along = vertical ? 'y' : 'x', across = vertical ? 'x' : 'y';
+    return i => {
+      const { from, sign } = place(i); if (!from.length) return null;
+      const dim = graph.dim[i], links = touching(i).filter(l => positions.has(l.a === i ? l.b : l.a)), base = {};
+      for (const axis of ['x', 'y']) base[axis] = from.reduce((sum, j) => sum + positions.get(j)[axis] / from.length, 0);
+      const front = from.reduce((best, j) => sign * positions.get(j)[along] > sign * best ? positions.get(j)[along] : best, base[along]);
+      // An amount next to a name starts beyond it, on lines that climb or fall too.
+      const step = links.reduce((best, l) => { const j = l.a === i ? l.b : l.a, other = graph.dim[j]; return max(best, vertical ? l.h + other.height + radius(i) + 48 : max(l.w + other.width + 64, (dim.width + other.width) / 2 + gap)); }, 150);
+      // Amounts sit halfway, where neighbouring lines are half as far apart.
+      const pitch = max((vertical ? dim.width : dim.height) + gap, ...links.map(l => 2 * ((vertical ? l.w : l.h) + 12)));
+      if (from.length === 1 && !groups.has(`${from[0]}|${sign}`)) groups.set(`${from[0]}|${sign}`, order.filter(k => !positions.has(k) && graph.adj[k].includes(from[0]) && place(k).from.length === 1 && place(k).sign === sign));
+      const peers = from.length === 1 ? groups.get(`${from[0]}|${sign}`) : [i], level = base[across] + (max(0, peers.indexOf(i)) - (peers.length - 1) / 2) * pitch;
+      let best = null, bestCost = Infinity;
+      for (const side of [sign, -sign]) for (const reach of [1, 1.35, 1.8, 2.5]) for (let k = 0; k <= 64; k++) {
+        const shift = (k % 2 ? 1 : -1) * Math.ceil(k / 2) * pitch / 4, point = { [along]: (side === sign ? front : base[along]) + side * step * reach, [across]: level + shift };
+        let cost = (reach - 1) * step + abs(shift) + (side === sign ? 0 : step * 3); if (cost >= bestCost) continue;
+        const box = nodeBounds(point, dim, gap / 2); if (occupied.query(box).length) continue;
+        cost += routes.filter(route => route.points.some(p => near(box, p))).length * step * 2;
+        const own = links.map(line => ({ line, ...trace(line, line.a === i ? point : positions.get(line.a), line.b === i ? point : positions.get(line.b)) }));
+        own.forEach((route, at) => {
+          if (route.box) cost += (occupied.query(route.box).length + (intersects(route.box, nodeBounds(point, dim, 2)) ? 1 : 0) + own.slice(0, at).filter(o => o.box && intersects(o.box, route.box)).length) * step * 20;
+          const hit = new Set(); for (const p of route.points) for (const entry of bodies.query({ minX: p.x - 1, maxX: p.x + 1, minY: p.y - 1, maxY: p.y + 1 })) if (entry.i !== route.line.a && entry.i !== route.line.b) hit.add(entry.i);
+          cost += hit.size * step * 2;
+          for (const other of routes) if (other.line.a !== route.line.a && other.line.a !== route.line.b && other.line.b !== route.line.a && other.line.b !== route.line.b && crossed(route.points, other.points)) cost += step * 2;
+        });
+        if (cost < bestCost - 1e-7) { best = { point, own }; bestCost = cost; }
+      }
+      if (!best) return null;
+      occupied.add(nodeBounds(best.point, dim, gap / 2)); bodies.add(nodeBounds(best.point, dim, 2), { i });
+      for (const route of best.own) keep(route.line, route);
+      return best.point;
+    };
+  }
   function* incrementalPositions(input) {
     const graph = graphModel(input, input.externalOnly === true), positions = new Map(), occupied = geometryIndex(), segments = geometryIndex(), fixed = [];
     const gap = Math.max(18, Number.isFinite(input.gap) ? input.gap : 24); let work = 0, interactions = 0;
@@ -1383,8 +1449,19 @@
       return { nodes: graph.source.map((node, i) => ({ id: node.id, ...positions.get(i) })), interactions,
         layout: { method: 'incremental', quality: 'external-lanes', fixedCount: fixed.length, addedCount: order.length, outsideCount: order.length, protectedBounds: oldBounds } };
     }
+    // A small picture is read by its amounts: an added account goes on in the
+    // direction of its payments, clear of every amount that is or will be drawn.
+    const beside = new Set(graph.edges.map(e => `${e.a}|${e.b}`)).size <= SMALL_RELATIONS && graph.edges.some(e => e.labelWidth > 0)
+      ? amountPlacement(graph, input, positions, occupied, order, gap) : null;
     let outsideCount = 0, disconnectedCount = 0;
     for (const i of order) {
+      const clear = beside?.(i);
+      if (clear) {
+        positions.set(i, clear); const box = nodeBounds(clear, graph.dim[i], gap / 2); allBounds = unionBounds([allBounds, box]);
+        for (const j of graph.adj[i]) if (positions.has(j)) addSegment(clear, positions.get(j));
+        if (!intersects(nodeBounds(clear, graph.dim[i]), oldBounds)) outsideCount++;
+        yield; continue;
+      }
       const dim = graph.dim[i], neighbors = graph.adj[i].filter(j => positions.has(j)), halfW = dim.width / 2 + Math.abs(dim.offsetX), halfH = dim.height / 2 + Math.abs(dim.offsetY);
       let anchorPoint;
       if (neighbors.length) anchorPoint = neighbors.reduce((sum, j) => ({ x: sum.x + positions.get(j).x / neighbors.length, y: sum.y + positions.get(j).y / neighbors.length }), { x: 0, y: 0 });

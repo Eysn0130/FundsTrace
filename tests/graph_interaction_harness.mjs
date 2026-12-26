@@ -1228,6 +1228,24 @@ test('stable expansion: locating recent additions uses shared framing without ch
   assert.equal(await f.h.run('locateGraphAdditions()'),false);assert.deepEqual(f.camera,settled,'missing targets do not move the view');
 });
 
+test('stable expansion: a trace brings every added account into view and leaves a view that shows them alone',async()=>{
+  const f=stableExpansionScene();
+  assert.equal(await f.h.run('revealGraphAdditions()'),false,'without additions the view stays');
+  f.state.lastGraph.nodes.push(f.node('SYN-RECENT-1'),f.node('SYN-RECENT-2'));
+  f.state.lastGraph.edges.push(f.edge('SYN-A','SYN-RECENT-1',3,'30000.00'),f.edge('SYN-RECENT-1','SYN-RECENT-2',4,'20000.00'));
+  f.state.lastGraph.tracked_ids.push(3,4);f.h.run('renderGraph()');f.settle();
+  const positions=JSON.stringify(f.state.positions);
+  f.state.graph.translate(-4000,0);
+  assert.equal(await f.h.run('revealGraphAdditions()'),true);
+  const {clientWidth:width,clientHeight:height}=f.h.element('#graphContainer');
+  for(const id of ['SYN-RECENT-1','SYN-RECENT-2']){
+    const box=f.state.graph.findById(id).getContainer().getCanvasBBox();
+    assert.ok(box.minX>=0&&box.maxX<=width&&box.minY>=0&&box.maxY<=height,`${id} is in view`);
+  }
+  assert.equal(JSON.stringify(f.state.positions),positions);
+  const settled=f.camera;assert.equal(await f.h.run('revealGraphAdditions()'),false);assert.deepEqual(f.camera,settled);
+});
+
 test('stable expansion: locating recent additions omits filtered or missing accounts and uses the unobstructed reading area',async()=>{
   const f=graphLocatorScene(),drawer=f.h.element('#drawer'),calls=[],focus=f.env.focusGraphItems;
   f.state.presentation.hiddenAccounts=[f.ids[1]];f.h.run('renderGraph()');f.settle();

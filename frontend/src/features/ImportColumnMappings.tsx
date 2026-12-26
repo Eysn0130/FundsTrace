@@ -1,6 +1,6 @@
 import { useId } from 'react';
 import type { ColumnQuestionState, ColumnUseDecision, DirectionValues } from '../../../contracts/api-v1';
-import { fieldNames, missingItems } from './import-fields';
+import { fieldNames, missingItems, openField } from './import-fields';
 import { adoptedColumn, canWithdrawColumn, type ImportItem, type ImportWorkflow } from './import-workflow.mjs';
 import { ImportCellValue, ImportTable } from './ImportTable';
 import { ImportIcon } from './ImportTree';
@@ -125,12 +125,16 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
   const editable = !disabled && !item.dirty && item.phase === 'ready';
   const multiple = documents.length > 1 || documents.some(d => Array.isArray(d.header_rows) && d.header_rows.length > 1);
   const canEditFile = editable && !multiple && !item.directory;
-  const canReopen = complete && canApply && !item.loadingMembers && item.job?.source_available && !item.directory && !multiple && !item.job?.withdrawn
+  // The meanings said for the words of a column start the review again; a column chosen by hand is not taken over.
+  const byHand = mappingRows.some(row => row.basis === 'manual_override');
+  const worded = documents.some(document => openFlags(document).some(flags => flags.values.some(row => row.direction)));
+  const retained = complete && canApply && !item.loadingMembers && item.job?.source_available && !item.directory && !multiple && !item.job?.withdrawn
     && item.job?.result?.batch_id && item.job.result.source_id === item.importId
     && (item.preview?.ready_evidence?.revision || item.resume?.request?.ready_revision)
-    && documents.length === 1 && documents[0].header_row != null
+    && documents.length === 1 && documents[0].header_row != null;
+  const canReopen = retained && !byHand
     && (item.preview?.automatic === true || !item.preview && item.resume?.source_available
-      || fields.some(field => field.agreed));
+      || worded || fields.some(field => field.agreed));
   // One table of which nothing counts: say which item no column gives, never only that it was not recognised.
   // An account written above the heading row waits in a row of its own.
   const summary = item.preview?.table_summary;
@@ -164,7 +168,8 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
       : cell.reason === 'field_rule_only' ? '请确认原列' : cell.reason_class && reasonNames[cell.reason_class];
     return <span className="ft-status-cell ft-column-choice ft-column-pending">
       {name}待核{detail && ` · ${detail}`}
-      {canEditFile && <button type="button" className="ft-text-button" aria-label={`改选${field}`} onClick={() => onEdit(cell.field)}>改选</button>}
+      {canEditFile && <button type="button" className="ft-text-button" aria-label={`改选${field}`} onClick={() => onEdit(/^C\d+$/.test(cell.field)
+        ? openField(item.mode, item.mapping, { ...item.preview?.table_summary?.reason_counts, ...(cell.reason ? { [cell.reason]: 1 } : {}) }) : cell.field)}>改选</button>}
       {editable && canAsk && cell.reason_class === 'unfinished' && cell.reason !== 'question_limit' &&
         <button type="button" className="ft-text-button" aria-label={`重新判断${field}`} onClick={() => void flow?.askColumn(item.id, cell.position)}>重新判断</button>}
     </span>;
@@ -189,6 +194,7 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
       {item.dirty && <span>映射已修改</span>}
       {!!canReopen && <button type="button" className="ft-text-button" disabled={disabled || !!checked.length}
         onClick={() => void flow?.reviewMapping(item.id)}>重新核对字段</button>}
+      {!!retained && byHand && <span>列为手工指定，如需更改，请删除该文件后重新导入</span>}
       {!!item.columnsPending && <span className="ft-column-thinking" role="status"><i aria-hidden="true" />正在识别 {item.columnsPending} 个字段</span>}
       {batch && !item.columnHistory && (!complete || canApply) && <button type="button" className="ft-text-button"
         disabled={!allowConfirm} onClick={() => void flow?.confirmColumns(item.id, suggestions.map(row => row.position))}>

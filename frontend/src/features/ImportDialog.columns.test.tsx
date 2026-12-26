@@ -524,6 +524,16 @@ it('opens the separate time selector for a suggested time-of-day column', async 
   expect(client.commit).not.toHaveBeenCalled();
 });
 
+it.each([['missing_direction', 'B', '映射收支方向'], ['invalid_direction', 'B', '映射收支方向'], ['missing_identity', 'B', '映射本方账号'],
+  ['missing_identity', 'A', '映射付款账号']] as const)('opens the item still missing for a question about a column: %s, %s', async (reason, mode, label) => {
+  const client = clientFor([{ planned: true, questions: [{ position: 'c2', member_path: 'table.csv', header_row: 1, field: 'C2', column: 2,
+    state: 'undecided', reason: 'no_agreement', reason_class: 'improvable' }] }]);
+  client.preview = vi.fn(async () => ({ ...preview, mode, table_summary: { ...preview.table_summary!, reason_counts: { [reason]: 2 } } }) as ImportPreview);
+  show(client);
+  fireEvent.click(await screen.findByRole('button', { name: '改选第 2 列' }));
+  expect(document.activeElement).toBe(screen.getByLabelText(label));
+});
+
 it.each(['表前', '文件名', '工作表名'])('locates unresolved ownership in %s without guessing a column', async source => {
   const values = ['0000222233334444', '0000555566667777'];
   const cells = values.map((value, i) => source === '表前' ? { value, row: i + 1, column: 2 - i } : { value, source });
@@ -747,6 +757,21 @@ describe('what the values of a direction column mean', () => {
     expect(sent.map(item => [item.member_path, item.header_row, item.values])).toEqual(expect.arrayContaining([
       ['table.csv', 1, { 甲: 'in' }], ['table.csv', 9, { 丙: 'out' }], ['other.csv', 1, { 丙: 'out' }]]));
   });
+  it.each([['exact_header_alias', true], ['manual_override', false]])(
+    'offers another look at the words once imported, and says what to do for a column chosen by hand (%s)', async (basis, offered) => {
+      const client = clientFor([{ pending: 0 }]), told = withFlags({ 甲: 'in', 乙: 'out' }, 0);
+      told.table_summary!.mapping_evidence = told.table_summary!.mapping_evidence!.map(entry => entry.field === 'direction' ? { ...entry, basis } : entry);
+      client.preview = vi.fn(async () => told);
+      client.job = vi.fn(async () => ({ case_id: '1', import_id: preview.import_id, stage: 'done', source_available: true,
+        result: { ok: 2, batch_id: '45', source_id: preview.import_id, table_summary: told.table_summary } })) as unknown as FundsCaseClientV1['job'];
+      client.previewLateColumns = vi.fn();
+      const imported = show(client);
+      fireEvent.click(await screen.findByRole('button', { name: '开始导入' }));
+      await waitFor(() => expect(imported).toHaveBeenCalledTimes(1));
+      if (offered) await screen.findByRole('button', { name: '重新核对字段' });
+      else await screen.findByText('列为手工指定，如需更改，请删除该文件后重新导入');
+      expect(!!screen.queryByRole('button', { name: '重新核对字段' })).toBe(offered);
+    });
   it('stops saying a column is confirmed once the confirmation is taken back', async () => {
     const client = clientFor([{ pending: 0 }]);
     client.preview = vi.fn(async () => withFlags({ 甲: null }, 5));
