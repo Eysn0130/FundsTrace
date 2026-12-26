@@ -232,8 +232,12 @@ def look(case, query, facts):
         for doc in documents if hits and not asks_books(facts.question) else ():
             if more := [one for one in _passages(doc) if re.search(r"\d", one) and _shared(facts.question, one, 3)]:
                 hits.setdefault(doc["id"], []).extend(more)
-        hits = hits or loose  # What has none of the words is no answer beside one that has.
-        blocks = [_quoted(by_id[key], list(dict.fromkeys(clauses))) for key, clauses in hits.items()]
+        # The model may write a space into the name, W1 页眉文本框. A document found by its name alone is quoted as `ahead` does.
+        close = lambda text: re.sub(r"\s", "", text).casefold()  # noqa: E731
+        by_name = [] if hits else [doc for doc in documents if doc not in gone and len(close(stem(doc["name"]))) > 1 and close(stem(doc["name"])) in close(query)]
+        hits = hits or not by_name and loose or {}  # What has none of the words is no answer beside one that has.
+        blocks = [_told((doc, _passages(doc)), facts, [], True) for doc in by_name[:DOCUMENTS]]
+        blocks += [_quoted(by_id[key], list(dict.fromkeys(clauses))) for key, clauses in hits.items()]
         blocks = blocks or [f"**{'读得到的资料' if gone else '本案知识库'}里没有查到“{' '.join(words) or query}”**。"]
         facts.absent = set() if gone else facts.absent
     blocks += [_unread(gone)] * bool(gone)
@@ -354,6 +358,24 @@ class Known:
         return bool(self.all)
 
 
+def _told(one, facts, whole, by_name):
+    """A document, quoted as the question asks for it. Asked for `by_name`, what is left out is said."""
+    doc, clauses = one
+    told = clauses if len(clauses) <= CLAUSES else telling([one], facts.question, whole) or clauses[:2]
+    if by_name and len(clauses) > CLAUSES:
+        if re.search("数字|数值|数额|号码|数据", facts.question):
+            told = [clause for clause in clauses if _NUMERAL.search(clause)] or told
+        elif re.search("什么|哪些内容|内容是|大意|主要", facts.question) and len(told) < CLAUSES:
+            more = [clause for clause in clauses if clause not in told][:CLAUSES - len(told)]
+            told = [clause for clause in clauses if clause in told or clause in more]
+    told, notes = told[:CLAUSES], []
+    if by_name and len(told) < len(clauses):
+        notes.append(f"这份资料共 {len(clauses)} 段，这里只列出 {len(told)} 段，其余请看原文。")
+    if by_name and any(shown(clause)[-1].endswith("……") for clause in told):
+        notes.append("较长的段落只列出开头。")
+    return _quoted(doc, told) + ("\n\n" + "".join(notes) if notes else "")
+
+
 def ahead(case, known, facts, whole, short, loose, others):
     """The documents the question itself names, quoted. Returns them and the full numbers they are known by."""
     def say(block):
@@ -401,19 +423,7 @@ def ahead(case, known, facts, whole, short, loose, others):
         doc, clauses = one
         if doc in gone:
             continue
-        told = clauses if len(clauses) <= CLAUSES else telling([one], facts.question, whole) or clauses[:2]
-        if one in named_so and len(clauses) > CLAUSES:
-            if re.search("数字|数值|数额|号码|数据", facts.question):
-                told = [clause for clause in clauses if _NUMERAL.search(clause)] or told
-            elif re.search("什么|哪些内容|内容是|大意|主要", facts.question) and len(told) < CLAUSES:
-                more = [clause for clause in clauses if clause not in told][:CLAUSES - len(told)]
-                told = [clause for clause in clauses if clause in told or clause in more]
-        told, notes = told[:CLAUSES], []
-        if one in named_so and len(told) < len(clauses):
-            notes.append(f"这份资料共 {len(clauses)} 段，这里只列出 {len(told)} 段，其余请看原文。")
-        if one in named_so and any(shown(clause)[-1].endswith("……") for clause in told):
-            notes.append("较长的段落只列出开头。")
-        said.append(_quoted(doc, told) + ("\n\n" + "".join(notes) if notes else ""))
+        said.append(_told(one, facts, whole, one in named_so))
     if missing:
         said.append(_absent("、".join(missing), gone) if known else f"**本案知识库里还没有资料**，{'、'.join(missing)} 的内容无从查起。")
     if len(found) > DOCUMENTS:

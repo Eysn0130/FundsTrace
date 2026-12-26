@@ -8,7 +8,7 @@ import {homedir} from 'node:os';
 import path from 'node:path';
 import {libraryFirst} from './office-case.mjs';
 
-const IN_LIBRARY = '本案知识库里有用户问的这份资料。先用 case_library_search 查它。';
+const IN_LIBRARY = '本案知识库里有用户问的这份资料。先用 case_library_search 查它。', ANSWERED = '用户问的资料已在本案知识库里查到，用户没有要求用别的工具。请根据查到的内容直接回答。';
 const CASE = 'mcp__fundstrace__', OPEN = CASE + 'open_other_tools';
 // Tools that only look at this computer, or only speak with the person or other agents of the same case, whose own calls
 // pass here one by one. A tool that is not named here, a later version's or a plugin's, is asked about.
@@ -358,6 +358,8 @@ export function mountAsk(ctx, {scopeTarget, root}) {
     // No card for a tool that is not needed: the document asked about is in the case's library.
     const first = exec.agent && looksOnly(exec.name) && libraryFirst.get(exec.agent);
     if (first && !first.searched && (first.told = (first.told ?? 0) + 1) <= 2) return {kind: 'deny', reason: IN_LIBRARY};
+    // Searched, the document is in the answer. The person is not asked for tools that their words do not call for.
+    if (first && exec.name === OPEN && (await questions(exec, stateOf(owner(exec.agent)), exec.agent)).length) return {kind: 'deny', reason: ANSWERED};
     if (LOCAL.test(exec.name) && !far(exec.name === 'grep' ? {...exec.arguments, pattern: ''} : exec.arguments).length && !elsewhere(exec.arguments?.input)) return next();
     if (!exec.agent) return {kind: 'deny', reason: REFUSED};
     const person = owner(exec.agent), id = person.session.id;

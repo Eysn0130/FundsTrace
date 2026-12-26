@@ -204,6 +204,16 @@ def test_documents_of_one_name_are_called_so_and_the_named_one_comes_first(ask, 
     assert "50,000.00" in asking(ask, "《补充协议》里 QH-HT-21 的价款是多少？").answer("")
 
 
+@pytest.mark.parametrize("name, query", [("W1页眉文本框.docx", "W1 页眉文本框"), ("W1页眉文本框.docx", "《w1页眉文本框》 数字"), ("资料.docx", "没有这样的词")])
+def test_a_space_in_the_name_does_not_make_a_document_missing(ask, filed, name, query):  # noqa: F811
+    filed(["页眉 YM-7788", "正文：合成说明。", "文本框 9,876.00"], names=[name])
+    asked = asking(ask, f"《{name[:-5]}》里有哪些数字？")
+    asked.tools["library_search"].run({"query": query})
+    said = asked.answer("")
+    assert said.count("页眉 YM-7788") == 1 and "9,876.00" in said
+    assert ("没有查到" in said) is (name == "资料.docx")
+
+
 def test_long_text_takes_no_time():
     from time import perf_counter
     began = perf_counter()
