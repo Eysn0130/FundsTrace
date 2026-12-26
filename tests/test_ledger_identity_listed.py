@@ -183,10 +183,13 @@ def test_wages_alike_row_for_row_are_one_card_of_one_holder(client, make_case):
     wages = [(START + timedelta(days=30 * month), COUNTERS[0], "贷", Decimal(5000), Decimal(5000 * (month + 1)), f"BATCH{20301001 + 7919 * month}")
              for month in range(24)]
     _once(client, make_case("two years"), [(own, _rows(wages)) for own in NUMBERS[:2]], wages)
-    case = make_case("nine months")
-    register(client, case, _table("listed.csv", [(own, _rows(wages[:9])) for own in NUMBERS[:2]]))
-    _check(client, case, 9, 18, _total(wages[:9]))
+    case = make_case("ten months")
+    register(client, case, _table("listed.csv", [(own, _rows(wages[:10])) for own in NUMBERS[:2]]))
+    _check(client, case, 10, 20, _total(wages[:10]))
     assert "same" not in _verdicts(case).values()
+    case = make_case("ten months without a holder")
+    register(client, case, _table("listed.csv", [(own, _change(_rows(wages[:10]), range(10), 本方户名="")) for own in NUMBERS[:2]]))
+    assert _counts(client, case)[0] == 20 and undecided_count(case) == 10 and "same" not in _verdicts(case).values()
 
 
 FEW = (3, 11, 19, 27, 35)

@@ -829,10 +829,10 @@ def _listed(left, right, same_cells=None, party=lambda leg, side: {(leg.counter,
         if not all(apart) or not (_passed_through(matched, apart) or _parted(
                 [leg for leg in matched if leg.balance is not None], apart)):
             bar = "listed"
-    elif (len(pairs) == shorter and (rows >= LISTED_ROWS and balances >= LISTED_BALANCES or len(left) == len(right) and (
+    elif (len(pairs) == shorter and (rows >= LISTED_ROWS and balances >= LISTED_BALANCES
+                                      or len(left) == len(right) and len({one.balance for one, _ in pairs} - {None}) < 2 and (
                 len({_serial(one) for one, _ in pairs} & issued) >= STILL_SERIALS
-                or len({one.balance for one, _ in pairs} - {None}) < 2
-                and len({one.clock for one, _ in pairs if one.to_second and one.clock[2] is False}) >= STILL_ROWS))
+                or len({one.clock for one, _ in pairs if one.to_second and one.clock[2] is False}) >= STILL_ROWS))
           and all(one.counter == other.counter for one, other in pairs) and (same_cells is None or same_cells())):
         bar = "row_for_row"
     if bar is None:
