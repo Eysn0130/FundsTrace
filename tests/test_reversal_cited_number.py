@@ -441,3 +441,25 @@ def test_a_reversal_whose_balance_does_not_close_counts_with_and_without_numbers
     rows = [OPEN, _paid("10:00:40", 13), BETWEEN, _came("10:00:46", 14, balance=balance)]
     _load(client, cid, a=rows if numbered else [[*row[:-1], ""] for row in rows])
     assert (len(_gone(client, cid)), _dots(client, cid)) == (left, int(bool(left)))
+
+
+@pytest.mark.parametrize("numbered", [True, False], ids=["numbers", "no numbers"])
+@pytest.mark.parametrize("cut", [4, 3], ids=["one table", "reversal apart"])
+def test_a_failed_payment_to_the_named_party_is_not_asked_about(client, make_case, cut, numbered):
+    """It moved nothing: the pair the balances give goes without a question, and the import does not stop."""
+    cid = make_case("付给该对方的一笔失败")
+    rows = [OPEN, _paid("10:00:40", 13, "105.00"), _unnamed(_paid("10:00:43", 15)), _came("10:00:45", 14)]
+    rows = [[*(row if numbered else [*row[:-1], ""]), "失败" if at == 1 else "成功"] for at, row in enumerate(rows)]
+    for at, part in enumerate((rows[:cut], rows[cut:])):
+        if part:
+            _import(client, cid, f"{at}.csv", _csv([*HEAD, "交易状态"], part))
+    assert not [flow for flow in _gone(client, cid) if flow[2] == "20.00"] and _dots(client, cid) == 0
+
+
+@pytest.mark.parametrize("numbered", [True, False], ids=["numbers", "no numbers"])
+def test_an_earlier_payment_without_a_balance_does_not_take_the_place(client, make_case, numbered):
+    cid = make_case("更早的一笔没写余额")
+    rows = [OPEN, _paid("10:00:00", 11, ""), _row("01-10 10:00:20", "进", "20.00", "105.00", C, S(15)), _paid("10:00:40", 13), BETWEEN,
+            _came("10:00:46", 14, balance="99.00")]
+    _load(client, cid, a=rows if numbered else [[*row[:-1], ""] for row in rows])
+    assert (len(_gone(client, cid)), _dots(client, cid)) == (4, 1)

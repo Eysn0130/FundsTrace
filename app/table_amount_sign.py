@@ -2354,10 +2354,10 @@ class _Ledgers:
                                      paid - self.change(original, self.way(original)) == left)
 
     def unclosed(self, original, back):
-        """Whether both rows write a balance and the reversal's neither returns to before the original nor moves by the
-        amount from the row above it."""
-        return (None not in (self.balance(original), self.balance(back)) and not self.returned(original, back)
-                and self.step(back) is None)
+        """Whether the reversal writes a balance that neither returns to before the original nor moves by the amount
+        from the row above it, where one of these two rows writes a balance as well."""
+        return (self.balance(back) is not None and (self.balance(original), self.above(back)) != (None, None)
+                and not self.returned(original, back) and self.step(back) is None)
 
     def refuted(self, original, back):
         """Whether the balances say the original moved the other way, or both rows moved the money one way."""
@@ -2495,13 +2495,16 @@ def _named_beside(facts, paired, ledgers):
              and (placeholder_number(original["number"]) or original["number"] not in (back["number"], back.get("original_number")))]
     books, wanted = defaultdict(list), {(_book(back), back["amount"]) for back, _ in taken}
     for fact in facts if taken else ():
-        if (_book(fact), fact["amount"]) in wanted and (fact["path"], fact["row"]) not in paired and not _says(fact) and _pairable(fact):
+        # A row recorded as not successful is in no ledger and moved nothing.
+        if ((_book(fact), fact["amount"]) in wanted and (fact["path"], fact["row"]) in ledgers.line
+                and (fact["path"], fact["row"]) not in paired and not _says(fact) and _pairable(fact)):
             books[_book(fact), fact["amount"]].append(fact)
+    for rows in books.values():
+        rows.sort(key=lambda fact: (ledgers.moment(fact), ledgers.place(fact)), reverse=True)
     for back, original in taken:
-        near = [fact for fact in books[_book(back), back["amount"]] if ledgers.moment(fact) <= ledgers.moment(back) and _days(fact, back) <= 1
-                and _same_party(fact, back) and ledgers.way(fact) == ledgers.way(original)]
-        if near:
-            fact = max(near, key=lambda fact: (ledgers.moment(fact), ledgers.place(fact)))
+        fact = next((fact for fact in books[_book(back), back["amount"]] if ledgers.moment(fact) <= ledgers.moment(back)
+                     and _days(fact, back) <= 1 and _same_party(fact, back) and ledgers.way(fact) == ledgers.way(original)), None)
+        if fact:
             found.setdefault((fact["path"], fact["row"]), back["row"])
     return found
 
