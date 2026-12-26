@@ -169,6 +169,10 @@ export function createHttpFundsSession({ context, scopeKey, generation, transpor
     }
     return source;
   });
+  let under: WithdrawalCheck | undefined;
+  const { withdrawalStatus } = transport;
+  if (withdrawImportSource && withdrawalStatus) client.withdrawalStep = (sourceId, signal) => run(signal, async combined =>
+    under?.sourceId === sourceId ? (await withdrawalStatus(caseId, under.batchId, under.id, sourceId, combined)).message : undefined);
   if (withdrawImportSource) {
     // A canvas dialog shares its host document. An invalidation can retire
     // its menu even while metadata is still in flight.
@@ -185,6 +189,7 @@ export function createHttpFundsSession({ context, scopeKey, generation, transpor
         offer = undefined;
         const check = { id: crypto.randomUUID(), sourceId, batchId };
         let result: WithdrawnImport | undefined;
+        under = check;
         try {
           // Only the UI is revocable after dispatch. The original case owns
           // the response even when its dialog or session has already gone.

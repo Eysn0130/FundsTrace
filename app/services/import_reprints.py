@@ -264,7 +264,9 @@ def same_tables(plan, by_position, sheets_of):
             # What closes the table before stands above the next one's title.
             if start and tail and above[:len(tail)] == tail:
                 above = above[len(tail):]
-            ordinals = {index for index, cell in enumerate(rows[header - 1]) if table._norm(table._text(cell)) in overlap._ROW_ORDINAL}
+            ordinals = {index for index, name in enumerate(overlap._row_numbers_named(
+                tuple(map(table._text, rows[header - 1])),
+                rows, header, (), [*map(row_of, tables.get((member, header), ()))])) if table._norm(name) in overlap._ROW_ORDINAL}
             while above and not above[0]:
                 above.pop(0)
             said[member, header] = above, written(rows[header:end], ordinals)
@@ -456,8 +458,15 @@ def at_one_moment(plan, incoming):
     for key, group in incoming.items():
         for row in group:
             if key[2] and row.get("self_account") and (side := _own_side(row)):
-                found[plan["records"][row["_source_row"] - 1]["member_path"], key[:4], row["self_account"], side].append(row["_source_row"])
-    return [positions for positions in found.values() if len(positions) > 1]
+                found[key[:4], row["self_account"], side].append(row["_source_row"])
+    alike = [positions for positions in found.values() if len(positions) > 1]
+    # Only of those is the journal asked for the table, and in its own order: two rows of one key can be many pages apart.
+    member = {pos: plan["records"][pos - 1]["member_path"] for pos in sorted(chain.from_iterable(alike))}
+    tables = defaultdict(list)
+    for group, positions in enumerate(alike):
+        for pos in positions:
+            tables[group, member[pos]].append(pos)
+    return [positions for positions in tables.values() if len(positions) > 1]
 
 
 def unproved_beside(groups, by_position, numbers, still, taken, apart):

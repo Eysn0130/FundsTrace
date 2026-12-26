@@ -151,7 +151,7 @@ def test_same_number_on_different_journal_pages_still_disproves_uniqueness(clien
     cid = make_case("SYN journal page split")
     start = datetime(2041, 3, 1, 9)
     debits = [row(str(start + timedelta(seconds=i)), A, Z, "借", 1, 5000 - i,
-                  "SYN-REUSE" if i in {0, 2048} else f"SYN-OWN-{i}") for i in range(2049)]
+                  "SYN-REUSE-1" if i in {0, 2048} else f"SYN-OWN-{i}") for i in range(2049)]
     debits.append(row("09:00:01", A, B, "借", 17, 2935, "SYN-ROW-17"))
     register(client, cid, book("SYN-a.csv", debits), timeout=180)
     register(client, cid, book("SYN-b.csv", [row("09:00:12", B, A, "贷", 17, 117, "SYN-ROW-17")]), timeout=180)

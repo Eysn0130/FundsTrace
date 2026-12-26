@@ -51,7 +51,7 @@ function argumentsOf(args) {
 }
 function fixtureCsv(isolated = false) {
   const header = ['交易流水号', '交易时间', '付款户名', '付款账号', '收款户名', '收款账号', '交易金额', '交易后余额', '币种', '摘要'];
-  const rows = isolated ? [['SYN-UP-OTHER', '2026-01-01 10:00:00', NAMES[0], ACCOUNTS[0], NAMES[1], ACCOUNTS[1], '777.77', '-0.01', 'CNY', 'SYN isolated only']]
+  const rows = isolated ? [['SYN-UP-OTHER1', '2026-01-01 10:00:00', NAMES[0], ACCOUNTS[0], NAMES[1], ACCOUNTS[1], '777.77', '-0.01', 'CNY', 'SYN isolated only']]
     : MONEY.map((amount, i) => {
       const start = i < 3 ? i : i - 3, end = (start + 1) % 3;
       return [`SYN-UP-${i + 1}`, `2026-01-01 10:0${i}:00`, NAMES[start], ACCOUNTS[start], NAMES[end], ACCOUNTS[end], amount,

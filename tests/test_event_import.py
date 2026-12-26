@@ -124,7 +124,8 @@ def test_old_parser_does_not_reinterpret_new_columns_and_new_parser_retains_decl
 
 def test_legacy_evidence_reimport_adds_declaration_without_rewriting_ledger(client, database, make_case, monkeypatch):
     cid = make_case("Synthetic parser-version upgrade")
-    inputs = [("ledgers.csv", csv_rows([transaction("SYN-A"), transaction("SYN-B")]))]
+    # A word without a digit is no number (ruling of 2026-12-25), so each row states one that is.
+    inputs = [("ledgers.csv", csv_rows([transaction("SYN-A", **{"交易流水号": "SYN-LOCAL-A1"}), transaction("SYN-B", **{"交易流水号": "SYN-LOCAL-B1"})]))]
     with monkeypatch.context() as previous:
         previous.setattr(table_archive, "evidence_profile", lambda _: table_archive.LEGACY_EVIDENCE_PROFILE)
         accepted(client, cid, inputs, scope_bank=None)
@@ -227,3 +228,18 @@ def test_a_word_in_the_event_reference_names_no_event(client, database, make_cas
     monkeypatch.setattr(event_resolution, "rebuild", lambda case_id, **_: rebuilt.append(case_id))
     event_resolution.ensure_bank_projection()
     assert rebuilt == []
+
+
+@pytest.mark.parametrize("zipped", [False, True], ids=["files", "zip"])
+def test_rows_with_a_word_as_event_reference_read_as_with_an_empty_cell(client, make_case, zipped):
+    """A cell without a digit is no number (ruling of 2026-12-25): the rows are read as with an empty cell."""
+    found = []
+    for reference in ("网银转账", ""):
+        cid = make_case(f"Synthetic event word {zipped} {reference!r}")
+        # The last file prints the sender's ledger again.
+        accepted(client, cid, [(name, csv_rows([transaction(own, **{"跨账簿事件参考号": reference})] * times)) for name, own, times in (
+            ("sender.csv", "SYN-A", 2), ("recipient.csv", "SYN-B", 1), ("again.csv", "SYN-A", 1))], scope_bank=None, zipped=zipped)
+        assert event_resolution.summary(cid) is None or event_resolution.summary(cid)["confirmed_events"] == 0
+        stats = client.get(f"/api/v1/cases/{cid}/stats").json()
+        found.append((stats["flows"], stats["amount_totals"]))
+    assert found[0] == found[1]
