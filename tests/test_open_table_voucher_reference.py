@@ -31,7 +31,7 @@ def source_row(**changes):
         "交易对手账卡号": "SYN-COUNTER-1", "现金标志": "00", "对手户名": "Synthetic counter",
         "是否调取": "未调取", "对手开户银行": "Synthetic bank", "摘要说明": "Synthetic transfer",
         "交易币种": "CNY", "交易网点名称": "Synthetic branch", "交易发生地": "在线",
-        "交易是否成功": "01", "交易流水号": "SYN-TRANSACTION", "凭证种类": "4001",
+        "交易是否成功": "01", "交易流水号": "SYN-TRANSACTION1", "凭证种类": "4001",
         "凭证号": "SYN-CARD-1", "交易类型": "转账",
     }
     values.update(changes)
@@ -55,7 +55,7 @@ def test_complete_template_keeps_voucher_apart_from_transaction_id():
     assert plan["profile"] == tables.PROFILE
     assert [record["disposition"] for record in plan["records"]] == ["accepted"]
     assert plan["stats"]["accepted"] == 1 and plan["stats"]["unresolved"] == 0
-    assert plan["rows"][0]["trade_no"] == "SYN-TRANSACTION"
+    assert plan["rows"][0]["trade_no"] == "SYN-TRANSACTION1"
     details = plan["records"][0]["details"]
     assert details["trade_no_basis"] == "source_transaction_id"
     evidence = {entry["column"]: entry for entry in plan["mapping_evidence"]}
@@ -73,8 +73,8 @@ def test_blank_transaction_id_keeps_voucher_fallback():
 
 
 def test_equal_transaction_id_and_voucher_stay_accepted():
-    plan = parse([source_row(**{"凭证号": "SYN-TRANSACTION"})])
-    assert plan["rows"][0]["trade_no"] == "SYN-TRANSACTION"
+    plan = parse([source_row(**{"凭证号": "SYN-TRANSACTION1"})])
+    assert plan["rows"][0]["trade_no"] == "SYN-TRANSACTION1"
     assert plan["stats"]["unresolved"] == 0
 
 
@@ -102,7 +102,7 @@ def test_explicit_reference_policy_resolves_a_near_miss_layout():
     headers = tuple(column for column in COLUMNS if column != "重点字样")
     assert not parse([source_row()], headers=headers)["rows"]
     plan = parse([source_row()], headers=headers, voucher_reference=True)
-    assert plan["rows"][0]["trade_no"] == "SYN-TRANSACTION"
+    assert plan["rows"][0]["trade_no"] == "SYN-TRANSACTION1"
     assert plan["records"][0]["details"]["trade_no_basis"] == "source_transaction_id"
 
 
@@ -116,7 +116,7 @@ def test_complete39_does_not_reinterpret_historical_profiles(profile):
 def test_opt_in_keeps_other_transaction_id_columns_as_validators():
     headers = ("交易时间", "付款方账号", "收款方账号", "交易金额", "交易流水号", "凭证号", "交易单号")
     values = {"交易时间": "2026-01-02 03:04:05", "付款方账号": "SYN-A", "收款方账号": "SYN-B",
-              "交易金额": "12.34", "交易流水号": "SYN-T", "凭证号": "SYN-V", "交易单号": "SYN-V"}
+              "交易金额": "12.34", "交易流水号": "SYN-T1", "凭证号": "SYN-V1", "交易单号": "SYN-V"}
     plan = parse([values], headers, voucher_reference=True)
     assert not plan["rows"]
     assert plan["records"][0]["reason_code"] == "conflicting_field"
@@ -126,7 +126,7 @@ def test_explicit_policy_and_custom_mapping_keep_reference_roles():
     values = source_row(**{"自定义金额": "100.00"})
     plan = parse([values], COLUMNS + ("自定义金额",), voucher_reference=True,
                  mode="B", mapping={"amount": "自定义金额", "trade_no": "交易流水号", "currency": "交易币种"})
-    assert plan["rows"][0]["trade_no"] == "SYN-TRANSACTION"
+    assert plan["rows"][0]["trade_no"] == "SYN-TRANSACTION1"
     evidence = {entry["column"]: entry for entry in plan["mapping_evidence"]}
     assert evidence["凭证号"]["field"] == "voucher_reference"
 

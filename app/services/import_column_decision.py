@@ -42,6 +42,12 @@ KEY = "_column_decision_v1"
 VERSION = 1
 # What the user said the values of a direction column mean (`RepreviewRequest.direction_values`).
 FLAGS = "_direction_values_v1"
+# The rows the user gave a direction (`RowDirectionsRequest`): [{member_path, source_row, direction}].
+ROWS = "_row_directions_v1"
+# In an import that only gives rows a direction, or takes it back: [[member_path, source_row, direction or None]].
+ANSWERING = "_row_directions_given_v1"
+# With it: the registration the first of these answers replaced.
+FIRST_READING = "_row_directions_first_v1"
 DECIDED_BY = "two_plus_one"
 # Offered again from the user's own earlier confirmation under the same heading row.
 REMEMBERED = "remembered_confirmation"
@@ -76,6 +82,8 @@ def region_readings(request):
     found = import_readings.parse_input(frozen_readings(request)) or {}
     if stated := request.get(FLAGS):
         found["flag_values"] = {_flag_place(item): item["values"] for item in stated}
+    if answers := request.get(ROWS):
+        found["row_directions"] = {(item["member_path"], item["source_row"]): item["direction"] for item in answers}
     return found or None
 
 
@@ -106,6 +114,25 @@ def settle_flags(request, plan, given):
         if met:
             kept.append({**item, "values": met})
     state_flags(request, kept)
+
+
+def kept_rows(import_id):
+    """The rows an import was given a direction for, as a new reading of its original keeps them."""
+    rows = db.q_raw("select request_json from import_sessions where import_id=?", [import_id]) if import_id else ()
+    return json.loads(rows[0]["request_json"] or "{}").get(ROWS) if rows else None
+
+
+def check_rows(request, plan):
+    """An import that only gives rows a direction writes nothing where one of them does not read as given."""
+    given = {(path, row): way for path, row, way in request.get(ANSWERING, ())}
+    if not given:
+        return
+    read = {}
+    for record in (plan or {}).get("records", ()):
+        if (place := (record["member_path"], int(record["source_row"]))) in given:
+            read[place] = table_import.table_amount_sign.answered(record["details"].get(table_import.table_amount_sign.ANSWER))
+    if read != given:
+        raise ServiceError(409, "row_direction_unread", "按所选方向仍不能入账，原记录未改动")
 
 
 def needs_proof(request):

@@ -177,7 +177,7 @@ test('expiration after a database read reports an unfinished turn without reissu
     if(name==='conversation.chat.turnTail')render=view;
   }};
   const react = {createElement:(tag,props,text)=>({tag,props,text})};
-  assert.throws(()=>plugin.factory(()=>react).apply({slots,effect(){throw mounted;}}),e=>e===mounted);
+  assert.throws(()=>plugin.factory(()=>react).apply({slots,inject(){},effect(){throw mounted;}}),e=>e===mounted);
   assert.equal(typeof render,'function');
   const tail = reason => render({turn:{end:{data:{reason}}}});
   const notice = tail({kind:'aborted',reason:stopped[0].cause});

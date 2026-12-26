@@ -44,23 +44,23 @@ def workbook(records, headers=COLUMNS, stale=False, padding=None):
 @pytest.mark.parametrize("padding", [None, ("", "")])
 def test_whole35_workbook_preserves_references_and_reads_physical_rows(client, make_case, stale, padding):
     cid = make_case("Synthetic business-only workbook")
-    raw = workbook([row(), row(**{"交易金额": "0", "交易流水号": "SYN-ZERO"})], stale=stale, padding=padding)
+    raw = workbook([row(), row(**{"交易金额": "0", "交易流水号": "SYN-ZERO1"})], stale=stale, padding=padding)
     view, receipt = accepted(client, cid, [("rows.xlsx", raw)], scope_bank=None)
     assert view["stats"]["ok"] == receipt["ok"] == 1
     assert receipt["table_summary"]["non_monetary"] == 1
     page = client.get(f"/api/v1/cases/{cid}/flows").json()
     assert page["total"] == 2 and page["funds"]["observation_count"] == 1
-    flow = next(item for item in page["items"] if item["trade_no"] == "SYN-PRIMARY")
-    zero = next(item for item in page["items"] if item["trade_no"] == "SYN-ZERO")
+    flow = next(item for item in page["items"] if item["trade_no"] == "SYN-PRIMARY1")
+    zero = next(item for item in page["items"] if item["trade_no"] == "SYN-ZERO1")
     assert zero["amount"] == "0.00" and zero["source_ledger"]["economic_effect"] == "no_movement"
-    assert flow["trade_no"] == "SYN-PRIMARY" and flow["amount"] == "12.34" and flow["raw_self_account"] == "SYN-A"
+    assert flow["trade_no"] == "SYN-PRIMARY1" and flow["amount"] == "12.34" and flow["raw_self_account"] == "SYN-A"
     original = client.get(f"/api/v1/cases/{cid}/sources/{receipt['source_id']}/file")
     with zipfile.ZipFile(io.BytesIO(original.content)) as source:
         assert source.read("rows.xlsx") == raw
     package = client.get(f"/api/cases/{cid}/export").content
     restored = client.post("/api/cases/import", files={"file": ("synthetic.fundcase", package)})
     assert restored.status_code == 200, restored.text
-    assert {item["trade_no"] for item in client.get(f"/api/v1/cases/{restored.json()['case_id']}/flows").json()["items"]} == {"SYN-PRIMARY", "SYN-ZERO"}
+    assert {item["trade_no"] for item in client.get(f"/api/v1/cases/{restored.json()['case_id']}/flows").json()["items"]} == {"SYN-PRIMARY1", "SYN-ZERO1"}
 
 
 @pytest.mark.parametrize("headers", [COLUMNS[:-1], COLUMNS + ("extra",),
@@ -70,7 +70,7 @@ def test_a_layout_beside_the_exact35_signature_counts_the_payment_once(client, m
     cid = make_case("Synthetic non-contract workbook")
     _, result = accepted(client, cid, [("rows.xlsx", workbook([row()], headers, True))], scope_bank=None)
     assert result["ok"] == 1 and result["table_summary"]["unresolved"] == 0
-    assert counted(client, cid) == [("SYN-PRIMARY", "SYN-A", "12.34", "out")]
+    assert counted(client, cid) == [("SYN-PRIMARY1", "SYN-A", "12.34", "out")]
 
 
 # D4 (2026-12-04): a negative with 出 agrees and is booked; one against 进 is
@@ -86,7 +86,7 @@ def test_35_currency_nobody_can_read_counts_as_written(client, make_case):
     """Ruling of 2026-12-24: the row counts in the currency its cell writes, never as yuan."""
     cid = make_case("Synthetic workbook unread currency")
     _, result = accepted(client, cid, [("rows.xlsx", workbook([row(**{"币种": "unknown"})], stale=True))], scope_bank=None)
-    assert result["ok"] == 1 and counted(client, cid) == [("SYN-PRIMARY", "SYN-A", "12.34", "out")]
+    assert result["ok"] == 1 and counted(client, cid) == [("SYN-PRIMARY1", "SYN-A", "12.34", "out")]
     assert result["table_summary"]["currency_totals"] == {"UNKNOWN": "12.34"}
     assert asked(client, cid, result) == ["currency"]
 
@@ -95,7 +95,7 @@ def test_35_status_nobody_can_read_counts_and_is_asked_about(client, make_case):
     """Ruling of 2026-12-24: only a written failure is one."""
     cid = make_case("Synthetic workbook unread status")
     _, result = accepted(client, cid, [("rows.xlsx", workbook([row(**{"交易是否成功": "unknown"})], stale=True))], scope_bank=None)
-    assert result["ok"] == 1 and counted(client, cid) == [("SYN-PRIMARY", "SYN-A", "12.34", "out")]
+    assert result["ok"] == 1 and counted(client, cid) == [("SYN-PRIMARY1", "SYN-A", "12.34", "out")]
     assert asked(client, cid, result) == ["status"]
 
 
@@ -123,7 +123,7 @@ def test_cells_under_no_heading_keep_no_payment_out(client, make_case, padding):
     cid = make_case("Synthetic worksheet padding controls")
     _, result = accepted(client, cid, [("rows.xlsx", workbook([row()], stale=True, padding=padding))], scope_bank=None)
     assert result["ok"] == 1 and result["table_summary"]["unresolved"] == 0
-    assert counted(client, cid) == [("SYN-PRIMARY", "SYN-A", "12.34", "out")]
+    assert counted(client, cid) == [("SYN-PRIMARY1", "SYN-A", "12.34", "out")]
 
 
 @pytest.mark.parametrize(("headers", "padding"), [(COLUMNS, None), (COLUMNS[::-1], ("", ""))])
@@ -131,7 +131,7 @@ def test_new_trial_upload_persists_source_reference_choice_before_confirming(
         client, database, make_case, monkeypatch, headers, padding):
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
     cid = make_case("Synthetic trial reference roles")
-    raw = workbook([row(), row(**{"交易流水号": "SYN-SECOND"})], headers, stale=True, padding=padding)
+    raw = workbook([row(), row(**{"交易流水号": "SYN-SECOND1"})], headers, stale=True, padding=padding)
     view = preview(client, cid, raw, "synthetic.xlsx")
     base = f"/api/v1/cases/{cid}"
     session = base + f"/imports/{view['import_id']}"
@@ -159,14 +159,14 @@ def test_new_trial_upload_persists_source_reference_choice_before_confirming(
     job = complete(client, cid, view)
     assert job["stage"] == "done" and job["result"]["ok"] == 2
     journal = client.get(session + "/records").raise_for_status().json()["items"]
-    for record, ref in zip(journal, ("SYN-PRIMARY", "SYN-SECOND"), strict=True):
+    for record, ref in zip(journal, ("SYN-PRIMARY1", "SYN-SECOND"), strict=True):
         evidence = {entry["role"]: entry for entry in json.loads(record["details"]["source_field_evidence"])}
         assert evidence["source_transaction_id"]["raw"] == ref
         assert evidence["source_transaction_id"]["column_index"] == headers.index("交易流水号") + 1
-        assert evidence["independent_voucher_reference"]["raw"] == "SYN-VOUCHER"
+        assert evidence["independent_voucher_reference"]["raw"] == "SYN-VOUCHER1"
         assert evidence["independent_voucher_reference"]["column_index"] == headers.index("凭证号") + 1
     flows = client.get(base + "/flows").raise_for_status().json()
-    assert {flow["trade_no"] for flow in flows["items"]} == {"SYN-PRIMARY", "SYN-SECOND"}
+    assert {flow["trade_no"] for flow in flows["items"]} == {"SYN-PRIMARY1", "SYN-SECOND"}
     assert flows["funds"]["confirmed_event_count"] == 0
     assert client.get(base + f"/sources/{view['import_id']}/file").content == raw
     [finished] = client.get(base + "/imports", params={"import_id": view["import_id"]}).raise_for_status().json()["items"]
@@ -175,7 +175,7 @@ def test_new_trial_upload_persists_source_reference_choice_before_confirming(
         package = client.get(f"/api/cases/{cid}/export").raise_for_status().content
         reopened = client.post("/api/cases/import", files={"file": ("synthetic.fundcase", package)}).raise_for_status().json()
         readback = client.get(f"/api/v1/cases/{reopened['case_id']}/flows").raise_for_status().json()
-        assert {flow["trade_no"] for flow in readback["items"]} == {"SYN-PRIMARY", "SYN-SECOND"}
+        assert {flow["trade_no"] for flow in readback["items"]} == {"SYN-PRIMARY1", "SYN-SECOND"}
         assert readback["funds"]["confirmed_event_count"] == 0
 
 

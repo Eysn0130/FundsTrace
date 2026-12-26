@@ -57,7 +57,7 @@ def test_feedback_region_reorder_keeps_original_text_and_each_row_time_policy(pr
     headers = list(feedback_import.COLUMNS)
     values = {'交易账号': 'SYN-OWN', '交易对手账卡号': 'SYN-OTHER',
               '交易时间': '2026-01-01 10:00:00', '交易金额': '10.03', '交易余额': '',
-              '收付标志': '出', '交易币种': 'CNY', '交易是否成功': '1', '交易流水号': 'SYN-ONE'}
+              '收付标志': '出', '交易币种': 'CNY', '交易是否成功': '1', '交易流水号': 'SYN-ONE1'}
     normal = [values.get(h, '') for h in headers]
     fractional = [values.get(h, '') if h != '交易时间' else '2026-01-01 10:00:01.123456' for h in headers]
     rows = [[' \t' + h + ' ' for h in headers], normal, list(reversed(headers)), list(reversed(fractional)), headers, normal]

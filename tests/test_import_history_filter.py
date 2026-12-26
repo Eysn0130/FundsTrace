@@ -276,7 +276,7 @@ def test_directory_writer_indexes_only_same_member_bytes(client, database, make_
 
     cid = make_case('Synthetic bounded occurrence history')
     first = table('transaction', [transaction()])
-    second = table('transaction', [transaction(**{'交易流水号': 'SYN-OTHER', '交易金额': '87.65'})])
+    second = table('transaction', [transaction(**{'交易流水号': 'SYN-OTHER1', '交易金额': '87.65'})])
     original, indexed = importer.commit_rows, []
     key = evidence_resolution.occurrence_key
 

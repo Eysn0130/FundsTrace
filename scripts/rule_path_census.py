@@ -11,8 +11,10 @@
 真列也这样换一次表头，看核证认不认得出。同一表头族每条路径最多取 5 个表区；``capped`` 按每族最多计 5 道。
 换上去的列多数内容就装不下这个用途（户名、柜员号当金额），拦下它们说明不了什么；``near_columns``、``near_capped`` 只计
 整列内容都装得下的反例，还差几道（``missing``）按它算。
-交易时间只有 ``whole_column`` 一条路径数得出反例。``only_date`` 全凭表头，换表头试不出来：``by_given_heading`` 是只凭换上的
-表头才放行的列，``other_day_by_heading`` 是原表头就认作交易时间、日子却与真列不同的列，要人逐列看过才能谈开这条路径。
+交易时间的四条规则路径（``whole_column``、``only_date`` 和带 ``unfamiliar_`` 的两条）都要表头写明是本笔交易才成立，换表头
+试不出它们会不会认错：``by_given_heading`` 是只凭换上的表头才放行的列，按路径分计，不算试过，也不算过关；
+``other_day_by_heading`` 是原表头就写明是交易时间、日子却与真列不同的列。这四条路径都要另把真件里的表头逐一看过才能谈开，
+``near_capped`` 够数不等于可以开。
 ``same_values`` 是那一列与真列逐行相同，认了也不改变读数，另计。
 
 ``missed`` 是真列没认出的原因：核证的原因码，或与它并列、排除不掉的列（按表头认得的用途计，认不得的记 unfamiliar）。
@@ -59,7 +61,8 @@ HEADINGS = {
     "income_amt": ("本笔转入金额", "入账额", "贷方金额"),
     "expense_amt": ("本笔转出金额", "出账额", "借方金额"),
     "balance": ("本次余额", "结存余额", "交易后余额"),
-    "trade_time": ("本次日期", "发生时间", "业务时间戳"),
+    # 后三种是规则不登记、但表头自己写明是本笔交易的：走 unfamiliar_ 的两条路径。
+    "trade_time": ("本次日期", "发生时间", "业务时间戳", "款项发生日", "走账日期", "TXN_WHEN"),
     "time_part": ("业务时点", "本笔时分秒", "交易时刻"),
     "currency": ("记账币种", "交易货币代码", "资金币别"),
 }
@@ -174,13 +177,14 @@ class Census:
                 if status == "supported" and _same(region, column, field):
                     found["same_values"] += 1
                     continue
-                if status == "supported" and (check.path or "").endswith("only_date"):
+                if status == "supported" and field == "trade_time":
                     # 这条路径的依据就是表头写明了本笔交易，换上去的表头不能算数：换回原表头再核一次。
                     found["by_given_heading"] += 1
+                    found["by_given_heading:" + check.path.split("__")[1]] += 1
                     own = changed._replace(headings={**changed.headings, column: region.headings.get(column, "")})
                     check = verify(own, field, column)
-                    if (status := check.status) != "supported":
-                        continue  # 拦下它的是表头，不是核证，不计作反例
+                    if (status := check.status) != "supported" or (check.path or "").endswith("heading_answered"):
+                        continue  # 拦下它的是表头，不是核证，不计作反例；表头要靠作答的，规则不写
                 found["wrong_columns"] += 1
                 found["wrong_" + status] += 1
                 if status == "supported" and check.path:
@@ -333,7 +337,9 @@ def look(census, client, number, path, rename=False):
         return import_assessed.verify(region, field, column, profile)
 
     def open_uses(heading):
-        return import_queue._open_uses(heading, profile)
+        uses = import_queue._open_uses(heading, profile)
+        # 款项发生日 beside the decided time is a true or doubtful time, no counterexample.
+        return (*uses, "trade_time") if "trade_time" not in uses and import_assessed._names_posting(heading, profile) else uses
 
     def read(scope):
         return import_queue._whole_region(case, view["import_id"], scope)

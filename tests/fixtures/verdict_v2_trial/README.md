@@ -2,7 +2,7 @@
 
 全部由 `tests/test_decisions_verdict.py::_trial` 从代码生成，用例保证与代码逐字节一致；不含任何真实数据。
 
-- `prompt.txt`：一道合成追踪题的完整复审提示（开场卷宗 trace-dossier-v1、问题、提交终答说明）。
+- `prompt.txt`：一道合成追踪题的完整复审提示（开场卷宗 trace-dossier-v3、问题、提交终答说明）。
 - `tools-chat.json`、`tools-responses.json`：两种协议下的完整工具表（一个合成取证工具加 `mcp__fundstrace__submit_verdict`），按宿主排序。
 - `answer-schema-final.json`：预算用尽、剩余时间不足或提前文字交卷后重问的最后一轮。网关撤下全部工具（提交终答工具也撤），用答案模式（json_schema）按这份模式约束出文字终答，读取与校验仍走提交终答同一个读取与规范化函数，回执记 `final_round_constrained`。三份都要登记进框架摘要。
 - `closing-chat.sse`、`closing-responses.sse`：终答被接受后，网关自己回给宿主的结束轮（规范化之后的终答 JSON，带结束标记和零用量），不向模型服务发请求。

@@ -37,8 +37,8 @@ BANK_VALUES = {
     '摘要说明': 'SYN-NATIVE-SUMMARY',
     '交易币种': 'CNY',
     '交易是否成功': '1',
-    '交易流水号': 'SYN-NATIVE-PRIMARY',
-    '凭证号': 'SYN-NATIVE-VOUCHER',
+    '交易流水号': 'SYN-NATIVE-PRIMARY1',
+    '凭证号': 'SYN-NATIVE-VOUCHER1',
     '备注': 'SYN-NATIVE-REMARK',
 }
 REGIONS = [GENERIC, GENERIC_VALUES, BANK, [BANK_VALUES.get(header, '') for header in BANK]]
@@ -86,7 +86,7 @@ def test_region_coordinates_own_their_role_in_public_review(client, make_case, s
     assert actual == {
         2: [(24, '凭证号', 'SYN-GENERIC-REFERENCE', ['trade_no']), (26, '备注', 'SYN-GENERIC-SUMMARY', ['summary'])],
         3: [(24, '凭证号', '凭证号', ['voucher_reference']), (26, '备注', '备注', ['remark'])],
-        4: [(24, '凭证号', 'SYN-NATIVE-VOUCHER', ['voucher_reference']), (26, '备注', 'SYN-NATIVE-REMARK', ['remark'])],
+        4: [(24, '凭证号', 'SYN-NATIVE-VOUCHER1', ['voucher_reference']), (26, '备注', 'SYN-NATIVE-REMARK', ['remark'])],
     }
 
 
