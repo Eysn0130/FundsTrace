@@ -42,10 +42,12 @@ NUMBERS_UNKNOWN = object()
 # on the plan: row -> code). Neither adds money nor joins a flow.
 NUMBER_UNKNOWN_REASON = "overlap_number_unknown"
 UNREADABLE_REASON = "registered_original_unreadable"
+ANSWERED_REASON = "direction_answered_elsewhere"
 HOLD_REASONS = "_overlap_hold_reasons"
 HOLD_TEXTS = {
     NUMBER_UNKNOWN_REASON: "已登记的同一行缺少编号证据，无法判断是否同一笔。本行待核，不新增资金。",
     UNREADABLE_REASON: "已登记原件按其读法回读失败，无法与本行比对。本行待核，不新增资金。",
+    ANSWERED_REASON: "同一笔的另一行已由用户指定相反的收付方向。本行待核，不新增资金；那一行改回或撤回后，请重新导入本文件。",
 }
 
 
@@ -2465,6 +2467,96 @@ def _count_one_of_each(incoming, history, held, copies, plan, untold, reread):
             continue
         held.discard(positions[0])
         plan.get(_REFERENCE_HOLDS, {}).pop(positions[0], None)
+
+
+def _way(row):
+    own = row.get("self_account")
+    if not own or row["trade_time"] is None:
+        return None
+    return "in" if row.get("payee_account") == own else "out" if row.get("payer_account") == own else None
+
+
+def _posting(row, way):
+    return row["self_account"], row["currency"], Decimal(row["amount"]), importer._tkey(row["trade_time"]), way
+
+
+def _told_apart(one, other):
+    """Whether two rows of the same facts write two numbers, or two accounts on the other side."""
+    def party(row):
+        return next((row[side] for side in ("payer_account", "payee_account") if row.get(side) and row[side] != row["self_account"]), "")
+    return any(left and right and left != right for left, right in ((one.get("trade_no"), other.get("trade_no")), (party(one), party(other))))
+
+
+def _ruled(told):
+    """Whether a row's direction is one the user may overrule: a column answer's or a repayment's."""
+    from app import table_amount_sign as sign
+    return told == sign.STATED_CONVENTION or (told or "").startswith(sign.REPAID_CONVENTION)
+
+
+def _booked(case, detail, excluded):
+    """The rows of the case's other active imports whose journal holds ``detail``, with their flow and that value."""
+    from app.table_cancellation_links import active_support_sql
+    return db.q_raw(f"""select f.*,p.filename,json_extract_string(r.details_json,'$.{detail}') told
+            from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
+            join flow_sources l on l.case_id=r.case_id and l.source_id=r.source_id and l.source_row=r.record_no
+            join flows f on f.case_id=l.case_id and f.id=l.flow_id
+            where r.case_id=? and contains(r.details_json,'"{detail}"') and r.disposition in ('imported','duplicate')
+              and {active_support_sql('p')} and not list_contains(?::varchar[],r.source_id) order by p.filename,r.record_no""",
+                    [case, list(excluded)])
+
+
+def _of_plan(plan, rows, detail):
+    return [(row, told) for row in rows if (told := plan["records"][row["_source_row"] - 1]["details"].get(detail))]
+
+
+def answered_otherwise(case, plan, rows, excluded=()):
+    """The rows a rule or a column answer gives a direction, whose posting the user gave the other one in another import.
+    Counted as well, they would be money in and out."""
+    from app import table_amount_sign as sign
+    given = defaultdict(list)
+    for row in _booked(case, sign.ANSWER, excluded):
+        if (way := sign.answered(row["told"])) and _way(row):
+            given[_posting(row, "in" if way == "out" else "out")].append(row)
+    return {row["_source_row"] for row, told in (_of_plan(plan, rows, "sign_convention") if given else ()) if _ruled(told) and _way(row)
+            and any(not _told_apart(row, other) for other in given.get(_posting(row, _way(row)), ()))}
+
+
+def counted_otherwise(case, plan, rows, excluded=(), given=()):
+    """(error code, file name or None) where a posting of this plan counts the other way against the user's answer about
+    it, or None. ``given``: the places ((member, source row)) answered now. Asked inside the write: another import may
+    have come since the answer was given.
+
+    Against a row a rule or a column answer directs, their facts are enough. Against a direction the original states or
+    the user gave, one number has to name both, printed in two tables or files; or this row waited for that answer."""
+    from app import table_amount_sign as sign
+    answered, counted = defaultdict(list), defaultdict(list)
+    for row in rows:
+        if way := _way(row):
+            counted[_posting(row, way)].append(row)
+    for row, told in _of_plan(plan, rows, sign.ANSWER):
+        if (way := sign.answered(told)) and _way(row):
+            answered[_posting(row, "in" if way == "out" else "out")].append(row)
+    if not answered:
+        return None
+    place = lambda row: (lambda record: (record["member_path"], int(record["source_row"])))(plan["records"][row["_source_row"] - 1])
+    for key, asked in answered.items():
+        for row in asked:
+            if place(row) in given and row.get("trade_no") and any(
+                    other["trade_no"] == row["trade_no"] and place(other)[0] != place(row)[0] and not _told_apart(row, other)
+                    for other in counted.get(key, ()) if other.get("trade_no")):
+                return "row_direction_opposed", None
+    for row in _booked(case, "sign_convention", excluded):
+        if _ruled(row["told"]) and _way(row) and any(not _told_apart(row, other) for other in answered.get(_posting(row, _way(row)), ())):
+            return "row_direction_shared", row["filename"]
+    waited = {(row["member_path"], int(row["source_row"])) for row in db.q_raw(
+        "select member_path,source_row from import_records where case_id=? and reason_code=? and list_contains(?::varchar[],source_id)",
+        [case, ANSWERED_REASON, list(excluded)])}
+    for row in _booked(case, sign.ANSWER, excluded):
+        if _way(row) and any(place(other) in given and not _told_apart(row, other) and (
+                place(other) in waited or row["trade_no"] and row["trade_no"] == other.get("trade_no"))
+                for other in answered.get(_posting(row, _way(row)), ())):
+            return "row_direction_shared", row["filename"]
+    return None
 
 
 def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(), check_repeat_v2=False):

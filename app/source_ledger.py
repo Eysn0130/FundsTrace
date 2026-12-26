@@ -1638,7 +1638,7 @@ def _answered_rows(case_id):
             from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
             left join flow_sources l on l.case_id=r.case_id and l.source_id=r.source_id and l.source_row=r.record_no
             left join flows f on f.case_id=l.case_id and f.id=l.flow_id
-            where r.case_id=? and contains(r.details_json,'"{ANSWER}"') and r.disposition<>'removed' and {active_support_sql('p')}
+            where r.case_id=? and contains(r.details_json,'"{ANSWER}"') and r.disposition not in ('removed','duplicate') and {active_support_sql('p')}
             order by p.filename,r.source_id,r.record_no""", [case_id])]
 
 
