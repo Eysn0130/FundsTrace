@@ -701,7 +701,8 @@ def canvases_beside():
 
 
 def canvas_write(operation, size=0):
-    """``operation(connection)`` in one transaction. It may read ``cases`` and ``canvases`` and write ``canvases``,
+    """``operation(connection)`` in one transaction. It may read ``cases`` and ``canvases`` and write ``canvases``
+    or ``default_canvas_layouts``,
     by ``size`` characters.
 
     Saving a canvas needs a few rows of its own, and waited minutes while an import of a large case held the
@@ -832,6 +833,13 @@ create table if not exists focus_nodes (
     account varchar,
     scale double default 1.6,
     primary key (case_id, account)
+);
+
+-- How the default canvas was left: JSON of positions, direction and hand-made lines. It has no row in canvases.
+create table if not exists default_canvas_layouts (
+    case_id integer primary key,
+    layout varchar,
+    updated_at timestamp default current_timestamp
 );
 
 -- A traced step the rule could not decide (F31): the anchor's dot on that canvas.
