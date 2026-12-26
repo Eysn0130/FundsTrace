@@ -261,20 +261,29 @@ def test_a_heading_that_may_mean_the_party_keeps_it_open_and_no_rule_takes_it():
 
 @pytest.mark.parametrize("heading", [
     "户口号", "户口号码", "户头号", "户头", "交易伙伴户口号", "彼方户头号", "保证人户号", "过渡户号", "ACNO", "A/C No.", "OPP_ACNO",
-    "XPTY_ACC_NUM", "FAR_SIDE_AC_NUMBER", "手续费账号", "手续费账户", "手续费户口号", "Fee Account"])
-def test_an_account_heading_in_other_words_keeps_the_step_open_and_no_rule_takes_it(heading):
+    "XPTY_ACC_NUM", "FAR_SIDE_AC_NUMBER", "手续费账号", "手续费账户", "手续费户口号", "Fee Account", "A/C", "Opp A/C", "A/C#", "A/C Number",
+    "对方手续费账号", "收付户号", "收付单位户号", "收付人户号"])
+def test_an_account_heading_in_other_words_keeps_the_step_open_and_no_rule_takes_it(monkeypatch, heading):
     from app import table_import
-    from app.services.decisions import party_text, trace_named_party
+    from app.services.decisions import trace_route
+    monkeypatch.setattr(trace_route, "_may_be_party", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(trace_route.tracing, "text_refused", lambda *_args: False)
+
+    def named(heading, value, incoming):
+        cell = {"present": True, "kind": "text", "value": value, "fields": []}
+        return trace_route._written_party(1, {"id": 1}, [{"value": heading}], [cell], lambda: {A}, source_row=2, incoming=incoming)
+
     for value in (C, "6222 0000 3000 0003", "6222****0003"):
         assert _reads(value, heading=heading) == "peer_in_unread_column", value
-        for way in ("in", "out"):
-            assert party_text.read(heading, value, way) is trace_named_party.plain_party(heading, value, way) is None
+        assert named(heading, value, True) is named(heading, value, False) is None
+    assert named("对方账号", C, False)[0][0] == C  # What a rule does read.
     for value in ("", "转账", "无", A):  # Nothing, words, or our own number.
         assert _reads(value, heading=heading) is None, value
     assert not table_import.party_account_heading(heading)
 
 
-@pytest.mark.parametrize("heading", ["手续费", "手续费金额", "Fee", "客户号", "用户号", "户口所在地", "户口簿号", "户头余额", "本方户口号",
+@pytest.mark.parametrize("heading", ["手续费", "手续费金额", "Fee", "客户号", "用户号", "户口所在地", "户口簿号", "户头余额", "户头支出", "户头开户行行号",
+                                     "手续费账户支出", "FAC_NO", "LAC", "本方户口号", "本方手续费账号",
                                      "我行户头", "户口号（查询条件）", "MAC No", "Transaction No"])
 def test_a_heading_near_an_account_in_other_words_still_names_none(heading):
     assert _reads(C, heading=heading) is None
