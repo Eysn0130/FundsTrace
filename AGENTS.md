@@ -8,7 +8,7 @@
 - 沿实际调用链做最小完整修改，覆盖根因、必要调用方、回归和文档。业务判定复用服务层，边界校验输入，使用时复核案件、授权、来源和修订。
 - 提交、push、merge、Tag、凭据操作、外部写入及正式打包／发布须当前授权。获准提 PR 时默认交付待审版本。合并或开启自动合并须有维护者对当前修订的授权，核实最新 main、分支保护、阻塞讨论和 `PR required`。不自批、不绕过。`CLAUDE.md` 的常设授权仅按原条件适用于 Claude Code。
 - 不改原 `fund-tracker`，不读其业务数据。遵守[私有数据边界](docs/source-boundaries.md)。仓库、Issue、PR、共享日志和截图不得含真实案件、身份、账户、交易、凭据、签名或私有许可材料。
-- Write PR titles and bodies, review conclusions, GitHub comments, commit messages, hand-overs and reports in English only (维护者 2026-12-25 定). Quoted interface text, source headers and fixtures stay in Chinese, as do the product and these documents.
+- Write PR titles and bodies, review conclusions, GitHub comments, commit messages, hand-overs and reports in English only (维护者 2026-12-25 定). Quoted interface text, source headers and fixtures stay in Chinese, as do the product and these documents. Pushed commits are not rewritten for this.
 
 ## 工单与独立裁决
 

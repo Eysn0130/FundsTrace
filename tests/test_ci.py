@@ -483,7 +483,7 @@ class AwaitTrainTests(unittest.TestCase):
                 self.assertEqual(self.gate(needs, "PR required")[0], 1)
                 code, output, _ = self.gate(needs, self.waiting_name())
                 self.assertEqual(code, 0)
-                self.assertTrue(output.startswith("::notice title=等待集成车次::"))
+                self.assertTrue(output.startswith("::notice title=Full run pending::"))
 
     def test_a_result_that_opens_main_is_reported_only_as_the_required_check(self):
         for needs in (needs_for("python"), needs_for("react"), self.light("react"), self.light()):

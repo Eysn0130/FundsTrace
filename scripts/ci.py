@@ -269,7 +269,7 @@ def main(argv=None):
             if complete != (args.check_name == REQUIRED_CHECK):
                 raise ValueError(f"{args.check_name!r} is the wrong name for this result")
             waiting = AWAIT_TRAIN if args.base_ref == "main" else INTO_TRAIN
-            print("CI gate passed" if complete else f"::notice title=等待集成车次::{waiting}")
+            print("CI gate passed" if complete else f"::notice title=Full run pending::{waiting}")
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         print(f"CI {args.command} failed: {error}", file=sys.stderr)
         return 1

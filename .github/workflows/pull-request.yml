@@ -187,7 +187,7 @@ jobs:
             # 5: fewer tests than machines left this one none. The first machine always has one.
             if [ "$code" -ne 0 ] && { [ "$code" -ne 5 ] || [ "$PART" -eq 1 ]; }; then exit "$code"; fi
           else
-            echo "::notice title=未选中用例::没有测试文件按名称对应本次改动，只检查了接口契约和固定 G6。"
+            echo "::notice title=No tests selected::No test file matches this change by name; only the API contract and the pinned G6 were checked."
           fi
 
   # A library made by the prior release, opened by this code: every fact must read the same.
