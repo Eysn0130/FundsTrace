@@ -9,6 +9,8 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use pyo3::prelude::*;
 
+mod cell;
+mod ledger;
 mod sheet;
 mod staged;
 
@@ -30,6 +32,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("Declined", m.py().get_type::<Declined>())?;
     // The digest of native/ this binary was built from (scripts/build_native.py).
     m.add("SOURCES", env!("FUNDS_TRACE_NATIVE_SOURCES"))?;
+    cell::register(m)?;
+    ledger::register(m)?;
     staged::register(m)?;
     sheet::register(m)
 }

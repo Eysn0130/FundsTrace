@@ -116,7 +116,9 @@ import json
 import re
 import unicodedata
 
+from . import native
 
+_native = native.module
 VERSION = 20
 POLICY = "table-structure-reading-v20"
 SESSION_KEY = "_table_structure_reading"
@@ -459,6 +461,11 @@ def detail(notes):
 
 
 def plain(text):
+    if _native is not None and type(text) is str:
+        try:
+            return _native.plain_text(text)
+        except _native.Declined:
+            pass
     return re.sub(r"\s+", "", unicodedata.normalize("NFKC", text or ""))
 
 
