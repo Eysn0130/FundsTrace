@@ -33,12 +33,11 @@ const CONTINUES = /^(?:继续|接着|好|可以|是|对|行|嗯|同意|确认|�
 /** 继续, 好的, 再试一次: words that stand for the question before them. */
 export const continues = said => said.length <= 20 && CONTINUES.test(said);
 const NOT = /(?<!要)不要|(?<!能)不能|(?<!需)不需要|(?<!用)不用|不必|不许|不得|不可以|禁止|无需|切勿|请勿|严禁|避免|防止|无须|不准|不可(?!以)|勿|[不没未][^\n]{0,5}?(?:删|改|修|换|覆盖|动|移|写|编辑|更新|清[空理除]|去[掉除]|重命名|调整|联网|上网|运行|执行|保存|导出|生成)|(?<![级分特区性类个识辨派])别(?![的人处名墅])|\b(?:don't|do not|never|without|must not)\b/i;
-// The name at the end of a full path is no word of the sentence: C:\案\别案.txt and C:\案\不用.txt forbid nothing. Only such a
-// name goes, and only one that starts with the word and names no act after it; everything else a path holds is still read, as
-// people write on without a blank: D:\旧资料不要删除/修改.
+// The name at the end of a full path is no word of the sentence: C:\案\别案.txt and C:\案\不用.txt forbid nothing. Only names
+// that cannot be an order are set aside, as people write on without a blank: D:\旧资料/不要覆盖总表.xlsx. Any other name
+// costs a card, never a file.
 const NAMED = /((?:\b[a-z]:|(?<=^|[\s"'“：:]))[\\/](?:[^\n:*?"<>|]*[\\/])?)([^\s\\/:*?"<>|]*?\.[a-z]\w{0,4})(?![\w.-])/gi;
-const ACT = /删|改|修|换|覆盖|动|移|写|编辑|更新|清|去|重命名|调整|网|运行|执行|保存|导出|生成|碰|处理|挪|把|将|再|随|乱|擅/;
-const inName = name => { const no = NOT.exec(name); return no?.index === 0 && (no[0].length > 3 || !ACT.test(name.slice(no[0].length, no[0].length + 1))) && !NOT.test(name.slice(no[0].length)); };
+const inName = name => /^(?:不用|不要|别)\.\w+$/.test(name) || /^别[案户家行册]/.test(name) && !NOT.test(name.slice(1));
 const forbids = part => NOT.test(part.replace(NAMED, (all, folder, name) => inName(name) ? folder + ' ' : all).replace(/(\p{Script=Han})不\1/gu, ''));
 /**
  * What the person said themselves, without what they quoted (an annotation puts the passage into their message as "> "
@@ -217,7 +216,7 @@ export function mountAsk(ctx, {scopeTarget, root}) {
   const partsOn = (state, file) => { const base = path.win32.basename(file); return base === '' ? [] : ownWords(state.spoken.replaceAll(file, '\u0001').replaceAll(base, '\u0001').replace(/(?:\b[a-z]:)?(?:[^\s\\/]*[\\/])+\u0001/gi, '\u0001')).words.split('\n').filter(part => part.includes('\u0001')); };
   const wishes = (state, file, ...kinds) => partsOn(state, file).some(part => wants(part, ...kinds));
   /** The file itself is to go, not something in it. */
-  const goes = (state, file) => partsOn(state, file).some(part => /删(?:除|掉|了)?\s*(?:这个|该)?(?:文件)?\s*["'“]?\u0001["'”]?\s*(?:这个文件|文件)?\s*$|\u0001["'”]?\s*(?:这个文件|文件)?\s*(?:给|也)?删/.test(part));
+  const goes = (state, file) => partsOn(state, file).some(part => /删(?:除|掉|了)?\s*(?:这个|该)?(?:文件)?\s*["'“]?\u0001["'”]?\s*(?:这个文件|文件)?\s*$|\u0001["'”]?\s*(?:这个文件|文件)?\s*(?:给|也|可以|都)?删(?:除|掉)?(?:了|吧|一下)*\s*$/.test(part));
   const spokenOf = (state, file) => { const base = path.win32.basename(file), stem = base.replace(/\.\w+$/, ''); return base !== '' && state.words.split('\n').some(part => !ASKS.test(part) && !READS.test(part) && !/吗/.test(part) && (EDITS.test(part) || names(part, base) || part.includes(`《${stem}》`) || stem.length > 2 && names(part, stem))); };
   const REFUSED = '用户没有同意，没有执行。不要换别的工具或写法再试，请根据已有资料直接回答。';
   /** Where a sentence that was set aside as a prohibition speaks of the kind, it is not certain that nothing was asked. */
@@ -381,7 +380,7 @@ export function mountAsk(ctx, {scopeTarget, root}) {
       const state = stateOf(person);
       // Emptied is not deleted. A model without a word for deleting tries this; the person should not have to answer for it.
       const file = exec.name === 'write' && !String(exec.arguments?.content ?? '').trim() ? String(exec.arguments?.file_path ?? '') : '';
-      if (file && goes(state, file) && (await stat(locate(exec.agent.session.header?.cwd ?? root, file)).catch(() => null))?.size) return '写入空内容不是删除，会丢掉这个文件的内容，没有执行。用户要求删除的是文件，请用命令删除它。';
+      if (file && !elsewhere(file) && goes(state, file) && (await stat(locate(exec.agent.session.header?.cwd ?? root, file)).catch(() => null))?.size) return '写入空内容不是删除，会丢掉这个文件的内容，没有执行。用户要求删除的是文件，请用命令删除它。';
       const list = await questions(exec, state, exec.agent);
       for (const {text, purpose, then, outside, files = []} of list) {
         // Allowed or refused once for this question, the same purpose is not asked again.
