@@ -41,8 +41,8 @@ STATED, FEW = "stated_link", ("few_books", "few_days", "few_amounts")
 # no longer the account's, or for a number of another kind. What none of these words tells is not told here.
 _NUMBERED = re.compile("[账帐卡折]|户号|(?i:card|account|acct|a/c)")
 _FOREIGN = re.compile(
-    "对方|对手|交易方|收款|付款|收方|付方|转入|转出|汇入|汇出|来源|去向|担保|代办|代理|经办|委托|受托|上级|归集|母|他行|他人|第三方|关联|绑定|"
-    "原|旧|前|曾|销|注销|作废|挂失|换|历史|失效|"
+    "对方|对手|交易方|收款|付款|收方|付方|转入|转出|汇入|汇出|来源|去向|受益|担保|代办|代理|经办|委托|受托|上级|归集|母|他行|他人|第三方|关联|绑定|"
+    "原|旧|前|曾|销|注销|作废|挂失|换|历史|失效|停用|停止|冻结|"
     "商户|凭证|流水|单号|订单|批次|序号|柜员|网点|机构|终端|设备|手机|电话|证件|身份|合同|协议|支票|票据|摘要|备注|说明|附言|用途|类型|种类|名称|户名|余额|"
     "(?i:other|counter|payee|payer|beneficiary|opposite|merchant|former|old|previous|voucher|serial|type|name|balance)")
 _WITHIN = f"interval {int(mirror_pairs.TOLERANCE.total_seconds())} second"
@@ -271,6 +271,10 @@ def confirm(case_id, number, book, *, witness=None):
     return case.answer(number, book, less, witness=witness) if less else answer
 
 
+def _plain(heading):
+    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", heading or ""))
+
+
 def _witnessed(case_id, number, book, witness, found=None):
     """Why this place does not state the link, or None: the number stands there now, alone in its cell, in every row this
     book has in that table and in no other row, under a heading that speaks of an account or a card and of nobody else's;
@@ -290,9 +294,11 @@ def _witnessed(case_id, number, book, witness, found=None):
         return "witness_missing" if found.complete else "witness_incomplete"
     if place.role not in ("own", "read", "unread"):
         return "witness_not_a_column"
-    heading = re.sub(r"\s+", "", unicodedata.normalize("NFKC", place.heading))
-    if not _NUMBERED.search(heading) or _FOREIGN.search(heading):
+    if not _NUMBERED.search(_plain(place.heading)) or _FOREIGN.search(_plain(place.heading)):
         return "witness_heading"
+    # Another column that writes the number by itself, as somebody else's or as one of old, contradicts this one.
+    if any(one.alone and _FOREIGN.search(_plain(one.heading)) for one in places):
+        return "witness_contradicted"
     rows = {row["source_row"]: row["account"] for row in db.q_raw(
         """select r.source_row,f.self_account account from flow_sources s join flows f on f.case_id=s.case_id and f.id=s.flow_id
             join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
