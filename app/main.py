@@ -238,6 +238,8 @@ def stats(case_id: int = 1):
     try:
         with db.read_snapshot():
             if not db.q_raw(_CASES_WITHOUT_REVISION + " and c.id=?", [case_id]):
+                from . import case_book
+                case_book.lay_out(case_id)
                 return _stats(case_id)
         # Release reader admission before taking the writer lock to initialize.
         with db.transaction():
@@ -586,7 +588,7 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
         raise HTTPException(422, "时间格式无效，或时间边界混用了来源壁钟与显式偏移") from None
     from . import analysis_snapshot
     from .services import book_scope
-    with analysis_snapshot.case_read_snapshot(case_id):
+    with analysis_snapshot.case_read_snapshot(case_id, book=True):
         if books := book_scope.active:
             books.require_projection(case_id, canvas_id)
             if canvas_id is None:
@@ -676,7 +678,7 @@ def profile(account: str, case_id: int = 1):
     return _profile(case_id, account)
 
 
-@analysis_snapshot.beside_writes("account_profile")
+@analysis_snapshot.beside_writes("account_profile", book=True)
 def _profile(case_id: int, account: str):
     from . import funds_projection, analysis_snapshot
     # The account's own records, one inside it that states no way (own_transfers) included.
@@ -1774,7 +1776,7 @@ class TraceAnswerIn(BaseModel):
     direction: Literal["source", "target"]
     verdict: Literal["chosen", "unknown", "open"]
     # The answer the review showed ("" for none): one given since is not replaced unseen.
-    mark: str = Field(max_length=25_000, pattern=r"^((active|dormant):[0-9]+(,[0-9]+)*)?$")
+    mark: str = Field(max_length=25_000, pattern=r"^((active|dormant|judged):[0-9]+(,[0-9]+)*)?$")
     flow_ids: list[int] = Field(default_factory=list, max_length=1000)
     review_token: str = Field(pattern=r"^[0-9a-f]{32}$")
 
@@ -1823,51 +1825,92 @@ def track_refresh(body: CaseIdIn):
     return {"ok": True, "trace_stale": not current, **({"trace_withdrawn": {"steps": withdrawn}} if withdrawn else {})}
 
 
+@analysis_snapshot.beside_writes("context_card")
+def _review_card(case_id, canvas_id, flow_id, x, side, product):
+    """The card as the case stands: everything read, nothing written. In a snapshot no writer is kept waiting
+    and none waited for; ``__wrapped__`` reads it under the writers' lock its caller holds."""
+    from . import case_book, ledger_navigation
+    from .services import tracing
+    if db.in_read_snapshot():
+        case_book.lay_out(case_id, case_book.CARD_RECORDS)
+    _require_canvas(case_id, canvas_id)
+    with ledger_navigation.one_reading(copies_in_snapshot=True):
+        value = _context(flow_id, x, side, case_id, for_review=True)
+        card = trace_review.read(case_id, canvas_id, flow_id, x, value, _context, product=product)
+        # The current answer of the steps traced from this anchor, with the basis of one that has nothing to decide.
+        card["review"]["trace_steps"] = tracing.traced_steps(case_id, canvas_id, flow_id)
+    return card
+
+
+# A card the case has moved on from is read again so many times beside the writers, then once under their lock.
+_CARD_READS = 3
+
+
+def _open_card(case_id, canvas_id, flow_id, x, side, previous_review):
+    """Read the card, then under the writers' lock what opening it may write: only for the case as it was read."""
+    from .services import book_scope
+    product = decisions.product_cards(app.state)
+    rule_applied = False
+    for attempt in range(_CARD_READS + 1):
+        locked = book_scope.active is not None or attempt >= _CARD_READS
+        card = None if locked else _review_card(case_id, canvas_id, flow_id, x, side, product)
+        with db._lock:
+            if books := book_scope.active:
+                books.bind_live(case_id, canvas_id, flow_id)
+            if locked:
+                card = _review_card.__wrapped__(case_id, canvas_id, flow_id, x, side, product)
+            elif not trace_review.stands(card["review"]["token"], case_id, canvas_id, flow_id):
+                trace_review.revoke(card["review"]["token"], case_id, canvas_id)
+                continue
+            if decisions.runtime_present(app.state) and previous_review is None and not rule_applied:
+                from .services.decisions import card_queue
+                if card_queue.apply_pair_rule(case_id, canvas_id, flow_id, card):
+                    trace_review.revoke(card["review"]["token"], case_id, canvas_id)
+                    rule_applied = product = True
+                    if not locked:
+                        continue
+                    card = _review_card.__wrapped__(case_id, canvas_id, flow_id, x, side, product)
+            _follow_card(case_id, canvas_id, flow_id, card, previous_review)
+            return card
+    raise AssertionError("a card read under the writers' lock is current")
+
+
+def _follow_card(case_id, canvas_id, flow_id, card, previous_review):
+    """What follows from opening this card, under the writers' lock it was found current in."""
+    if previous_review is not None:
+        # Only a receipt of this very review can bridge a revision change.
+        if receipt := trace_review.pair_receipt(previous_review, case_id, canvas_id, flow_id, card):
+            card["review"]["pair_check_receipt"] = receipt
+        else:
+            try:
+                trace_review._require(previous_review, case_id, canvas_id, anchor_id=flow_id)
+            except HTTPException:
+                trace_review.revoke(card["review"]["token"], case_id, canvas_id)
+                raise
+    if decisions.runtime_present(app.state):
+        from .services.decisions import card_queue, trace_route
+        # Bind both questions to the same live card before a fast answer can
+        # change the revision. The existing single status follows the pair first.
+        polling = previous_review is not None
+        pair = card_queue.pairing(app, case_id, canvas_id, flow_id, card, check_only=polling)
+        route = trace_route.schedule(app, case_id, canvas_id, flow_id, card, check_only=polling)
+        if check := pair or route:
+            card["review"]["model_check"] = check
+        if pair and route:
+            card["review"]["model_checks"] = [pair, route]
+
+
 @app.get("/api/context/{flow_id}")
 def context(flow_id: int, x: int = Query(5, ge=1, le=50), side: str = "payee", case_id: int = 1,
             review: bool = False, canvas_id: int = 0,
             previous_review: str | None = Header(None, alias="X-FundsTrace-Review", pattern=r"^[0-9a-f]{32}$")):
-    with db._lock:
-        from .services import book_scope
-        if books := book_scope.active:
-            books.bind_live(case_id, canvas_id, flow_id)
-        if review:
-            _require_canvas(case_id, canvas_id)
-        value = _context(flow_id, x, side, case_id, for_review=review)
-        if not review:
-            return value
-        card = trace_review.read(case_id, canvas_id, flow_id, x, value, _context,
-                                 product=decisions.product_cards(app.state))
-        # The current answer of the steps traced from this anchor, with the basis of one that has nothing to decide.
-        from .services import tracing
-        if decisions.runtime_present(app.state):
-            from .services.decisions import card_queue
-            if previous_review is None and card_queue.apply_pair_rule(case_id, canvas_id, flow_id, card):
-                trace_review.revoke(card["review"]["token"], case_id, canvas_id)
-                value = _context(flow_id, x, side, case_id, for_review=True)
-                card = trace_review.read(case_id, canvas_id, flow_id, x, value, _context, product=True)
-        card["review"]["trace_steps"] = tracing.traced_steps(case_id, canvas_id, flow_id)
-        if previous_review is not None:
-            # Only a receipt of this very review can bridge a revision change.
-            if receipt := trace_review.pair_receipt(previous_review, case_id, canvas_id, flow_id, card):
-                card["review"]["pair_check_receipt"] = receipt
-            else:
-                try:
-                    trace_review._require(previous_review, case_id, canvas_id, anchor_id=flow_id)
-                except HTTPException:
-                    trace_review.revoke(card["review"]["token"], case_id, canvas_id)
-                    raise
-        if decisions.runtime_present(app.state):
-            from .services.decisions import trace_route
-            # Bind both questions to the same live card before a fast answer can
-            # change the revision. The existing single status follows the pair first.
-            polling = previous_review is not None
-            pair = card_queue.pairing(app, case_id, canvas_id, flow_id, card, check_only=polling)
-            route = trace_route.schedule(app, case_id, canvas_id, flow_id, card, check_only=polling)
-            if check := pair or route:
-                card["review"]["model_check"] = check
-            if pair and route:
-                card["review"]["model_checks"] = [pair, route]
+    if not review:
+        with db._lock:
+            from .services import book_scope
+            if books := book_scope.active:
+                books.bind_live(case_id, canvas_id, flow_id)
+            return _context(flow_id, x, side, case_id)
+    card = _open_card(case_id, canvas_id, flow_id, x, side, previous_review)
     if previous_review is not None:
         return card
     scope = getattr(app.state, "desktop_official_trace_scope", None)

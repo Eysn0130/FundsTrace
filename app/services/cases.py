@@ -74,13 +74,18 @@ def undecided_groups(case_id):
 
 @analysis_snapshot.beside_writes("case_counts")
 def _case_counts(cid):
-    from app import funds_projection
+    from app import case_book, funds_projection
     with db.read_lock():
         if not raw_query("select 1 from cases where id=?", [cid]):
             return None  # Deleted since the list was read.
         key, revision = (str(db.DB_PATH), cid), analysis_snapshot.revision(cid)
         held = _COUNTS.get(key)
         if held is None or held[0] != revision:
+            case_book.lay_out(cid)
+            # Short of memory, laying out leaves the snapshot for a new one.
+            if not raw_query("select 1 from cases where id=?", [cid]):
+                return None
+            revision = analysis_snapshot.revision(cid)
             _, fields, _ = funds_projection.summaries("select * from effective_flows where case_id=?", [cid], unique=True)
             held = _COUNTS[key] = revision, {"flow_count": fields["cnt"], "account_count": account_count(cid),
                                              "undecided_groups": undecided_groups(cid)}
@@ -134,7 +139,7 @@ def account_count(case_id):
         return len(accounts)
 
 
-@analysis_snapshot.beside_writes("case_stats")
+@analysis_snapshot.beside_writes("case_stats", book=True)
 def stats(case_id):
     from app import evidence_resolution, event_resolution, funds_projection
     with db.read_lock():
@@ -223,7 +228,7 @@ def _flow_filters(time_from, time_to, min_amount, max_amount, currency):
     return conditions, params, bool(clause) and basis == "utc"
 
 
-@analysis_snapshot.beside_writes("case_flows")
+@analysis_snapshot.beside_writes("case_flows", book=True)
 def flows(case_id, account, kw, page, page_size, granularity="events", *, time_from="", time_to="",
           min_amount=None, max_amount=None, currency=None, sort="time_desc"):
     with db.read_lock():

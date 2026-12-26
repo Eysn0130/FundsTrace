@@ -46,7 +46,7 @@ def revision(case_id, expected=None):
     return current
 
 
-def beside_writes(reason, *, whole_case=True):
+def beside_writes(reason, *, whole_case=True, book=False):
     """Decorates a page's read of one case (its first argument), which then does not wait for a writer.
 
     It reads the committed state in one private snapshot: what an import, a withdrawal or a rebuild
@@ -59,6 +59,7 @@ def beside_writes(reason, *, whole_case=True):
       flow's sources can take a table of the case then: an import turns the join order off for everyone.
       Only a read that joins none of the case's records passes ``whole_case=False``. A loan starts
       between snapshots (``db.memory_headroom``), so none starts during a read.
+    With ``book``, a small case's flows are resolved once for the whole read, as in ``case_read_snapshot``.
     """
     def waits(case_id):
         found = db.q_raw("""select c.id,not exists(select 1 from analysis_state a where a.case_id=c.id) fresh
@@ -78,6 +79,9 @@ def beside_writes(reason, *, whole_case=True):
             try:
                 with db.read_snapshot():
                     if not waits(case_id):
+                        if book and db.q_raw("select 1 from cases where cast(id as varchar)=?", [str(case_id)]):
+                            from . import case_book
+                            case_book.lay_out(int(case_id))
                         return read(case_id, *args, **options)
             except db.duckdb.OutOfMemoryException:
                 pass
