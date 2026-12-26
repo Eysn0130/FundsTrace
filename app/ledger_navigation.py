@@ -743,7 +743,9 @@ def group_competition(case_id, account, observations):
             *_unsettled_moves(case_id, account, anchor.get("currency") or "")]
     unknown = any(row["stamp"] is None for row in rows) or _untimed(case_id, account, anchor["currency"])
     timed = [row for row in rows if row["stamp"] is not None]
-    return spans, list(_opposing_spans(case_id, timed, anchor.get("trade_time_utc") is not None)), unknown
+    # The first of them are cited: in order of time, not as the engine happens to find them.
+    return spans, sorted(_opposing_spans(case_id, timed, anchor.get("trade_time_utc") is not None),
+                         key=lambda found: (found[1], int(found[0]))), unknown
 
 
 def _other_ledger_rows(case_id, account, anchor, low, high, shown, amount, *, bare=False):

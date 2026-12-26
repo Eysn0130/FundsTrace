@@ -218,3 +218,14 @@ def test_the_card_after_a_pair_rule_is_the_case_as_the_rule_left_it(client, data
     assert card["analysis_revision"] == analysis_snapshot.revision(case)
     assert trace_review.stands(card["review"]["token"], case, 0, flow_id)
     assert not trace_review.stands(applied[0], case, 0, flow_id)
+
+
+def test_competing_records_are_cited_in_order_of_time(database, case, monkeypatch):
+    rows = database.q_raw("select *,cast(trade_time as varchar) stamp from effective_flows where case_id=? order by trade_time,id", [case])
+    found = [{key: row[key] for key in ("id", "trade_time_utc", "stamp")} for row in rows]
+    monkeypatch.setattr(ledger_navigation, "_unsettled_moves", lambda *_: [])
+    read = []
+    for order in (found, found[::-1]):
+        monkeypatch.setattr(ledger_navigation, "_other_ledger_rows", lambda *_, order=order: order)
+        read.append([key for key, *_ in ledger_navigation.group_competition(case, "SYN-A", rows[:1])[1]])
+    assert read[0] == read[1] == [str(row["id"]) for row in found]

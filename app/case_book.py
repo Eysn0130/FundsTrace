@@ -19,7 +19,7 @@ CARD_RECORDS = 100_000
 _LEDGER = "source_counter_account,source_counter_name,source_counter_bank,source_own_card,source_counter_id"
 
 
-def lay_out(case_id, most=MOST_RECORDS):
+def lay_out(case_id, most=None):
     """Resolve the flows of ``case_id`` in the read snapshot just entered; every statement of it must read that case.
 
     A larger case, or one for which there is no memory now, keeps reading the views."""
@@ -27,7 +27,7 @@ def lay_out(case_id, most=MOST_RECORDS):
         return False
     [held] = db.q_raw("""select (select count(*) from flows where case_id=$1) records,
         exists(select 1 from import_records where case_id=$1 and disposition='cancelled') cancelled""", [case_id])
-    if held["records"] > most:
+    if held["records"] > (MOST_RECORDS if most is None else most):
         return False
     if held["records"] > MOST_RECORDS:
         from . import ledger_navigation
