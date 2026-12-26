@@ -114,7 +114,7 @@ def test_every_page_shows_an_operation_as_soon_as_it_is_answered(client, databas
     most_paid = ("/api/account-registry", {"case_id": cid, "sort": "out_amount", "order": "desc", "with_activity": True})
 
     @contextmanager
-    def locked():
+    def locked(admission=None):
         with database._lock:
             yield False
 

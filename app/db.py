@@ -60,7 +60,7 @@ class _WritersLock:
     def acquire(self, blocking=True, timeout=-1):
         if in_read_snapshot():
             _violation("writers_lock_in_read_snapshot")
-        elif _read_admission._is_owned() and not self._inner._is_owned():
+        elif (_read_admission._is_owned() or _brief_admission._is_owned()) and not self._inner._is_owned():
             _violation("writers_lock_after_read_admission")
         return self._take(blocking, timeout)
 
@@ -459,7 +459,8 @@ def _headroom(reason, *, wait=True):
                     # A previous reset failed: put back the budget from before first. While the
                     # engine still refuses, nothing is raised further and nothing is reset after.
                     try:
-                        _set_memory_limit(c, previous)
+                        with _brief_admission:
+                            _set_memory_limit(c, previous)
                         _headroom_text = None
                         text = _limit_text(c)
                     except Exception as error:  # noqa: BLE001 - retried by the next loan

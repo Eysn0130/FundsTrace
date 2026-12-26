@@ -170,8 +170,6 @@ else if (!app.requestSingleInstanceLock()) app.quit();
 else {
   // A page's hints must not look names up on their own: a name can carry case data, and no request rule sees it.
   app.commandLine.appendSwitch('dns-prefetch-disable');
-  // A window's requests do not queue behind six of another window: all go to the one local program.
-  app.commandLine.appendSwitch('ignore-connections-limit', '127.0.0.1');
   app.on('second-instance', () => {
     const win = [...windows][0]; if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); }
   });

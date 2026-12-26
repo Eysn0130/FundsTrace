@@ -96,8 +96,8 @@ def list_cases(with_counts=False):
     # The list opens a page: it does not wait for the reads of the pages beside it.
     with db.brief_snapshot():
         items = [case_json(row) for row in raw_query("select id,name,created_at from cases order by id")]
-        current = {row["case_id"]: analysis_snapshot.revision(row["case_id"]) for row in raw_query(
-            "select case_id from analysis_state where case_id in (select id from cases)")} if with_counts else {}
+        current = {row["case_id"]: analysis_snapshot.shown(row["revision"]) for row in raw_query(
+            "select case_id,revision from analysis_state")} if with_counts else {}
     if with_counts:
         def counts_of(cid):
             held = _COUNTS.get((str(db.DB_PATH), cid))
