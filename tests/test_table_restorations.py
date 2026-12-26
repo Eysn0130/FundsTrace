@@ -614,6 +614,17 @@ def test_a_failed_row_between_the_two_may_be_what_the_ledger_misses(status, cloc
     assert flow == OUT and details.get("amount_sign_question")
 
 
+@pytest.mark.parametrize("told,turns", [("账户无交易明细", True), ("查询超限，只查询20300101至20301231的数据", False)])
+def test_a_line_of_feedback_between_the_two_is_no_payment_the_ledger_misses(told, turns):
+    """The bank's answer about some query, without a time, an amount or a side. One that says rows were left out is."""
+    count, answer = len(_long(100)), ["" for _ in HEADERS]
+    rows = [*_long(100), PAID, answer, _back(), *_tail(100)]
+    read = _parse([[*row, told if row is answer else "成功"] for row in rows], [*HEADERS, "查询反馈结果原因"])
+    assert read[count + 3][0] == "feedback_only"
+    _, flow, details = read[count + 4]
+    assert flow == (BACK if turns else OUT) and bool(details.get("amount_sign_question")) is not turns
+
+
 @pytest.mark.parametrize("apart", [":20", ":00"])
 @pytest.mark.parametrize("lost", [{100}, {50, 120, 200}])
 def test_an_account_that_passes_receipts_on_in_two_halves_turns_no_payment(lost, apart):

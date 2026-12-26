@@ -700,13 +700,13 @@ class _Numbers:
                     fact["path"], fact["number"], fact["time"][:10]]} == {paid["row"], back["row"]})
 
 
-def _books(facts, majorities, paired=(), fixed=(), unlocated=(), folded=(), refused=()):
-    """``refused``: rows recorded as not successful, which no ledger holds."""
+def _books(facts, majorities, paired=(), fixed=(), unlocated=(), folded=(), refused=(), idle=()):
+    """``refused``: rows recorded as not successful, which no ledger holds; ``idle``: rows that are no payment at all."""
     ledgers, loose, accounts = defaultdict(list), defaultdict(list), defaultdict(list)
     for fact in (*facts, *refused):
         if fact["own"] and fact["time"]:
             accounts[fact["own"], fact["currency"]].append(fact)
-    numbers = _Numbers(facts, unlocated, folded)
+    numbers = _Numbers(facts, unlocated, (*folded, *idle))
     for fact in facts:
         if fact["own"] and fact["currency"]:
             ledgers[table_ledger(fact)].append(fact)
@@ -721,15 +721,15 @@ def _books(facts, majorities, paired=(), fixed=(), unlocated=(), folded=(), refu
 
 
 def find(facts, majorities, *, paired=(), fixed=(), unlocated=(), folded=(), refused=(), contradicted=None, answers=None,
-         likely=None):
+         likely=None, idle=()):
     """{(path, row): "in" or "out"} of the rows of a table whose money moved against their flag. ``facts``: its rows
     as ``decide`` reads them, without those of ``folded`` (copies); ``paired``: the rows of a reversal; ``fixed``:
     rows that are left as they are written. ``contradicted`` (a dict) receives the rows whose flag stands though the
-    balances beside it say the other way (``_Book.contradicted``); ``answers``: what the user said of single rows.
+    balances beside it say the other way (``_Book.contradicted``); ``idle``: rows that are no payment; ``answers``: what the user said of single rows.
     ``likely`` (a dict) receives those of the rows found that ask all the same, with what the balances beside them say
     (``_Book.likely``)."""
     found = {}
-    for book in _books(facts, majorities, paired, fixed, unlocated, folded, refused):
+    for book in _books(facts, majorities, paired, fixed, unlocated, folded, refused, idle):
         settled = book.settle()
         if likely is not None and (more := book.likely(settled)):
             settled.update({key: way for key, (way, _) in more.items()})

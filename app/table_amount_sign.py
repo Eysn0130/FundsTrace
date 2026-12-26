@@ -3886,7 +3886,7 @@ def _undone(facts, refused, paired, left, owing=frozenset()):
     return _reversal_pairs([*backs, *(fact for fact in refused if not fact.get("reversal"))], ledgers) if backs else {}
 
 
-def decide(facts, unlocated, failed=(), answers=None):
+def decide(facts, unlocated, failed=(), answers=None, no_payment=()):
     """Pass-two decisions from pass one's facts, or None when nothing changes.
 
     A fact: path, header, row, status, direction, basis, candidates, flag,
@@ -3898,7 +3898,8 @@ def decide(facts, unlocated, failed=(), answers=None):
     cell says they failed, as they would read had they happened. strict: a row of a registered 32-column
     archive member whose strict reversal pairing reads its held rows first;
     their decisions are returned apart ("fallback") for the rows that
-    pairing leaves unpaired. flagged_negative, wording, kind_wording,
+    pairing leaves unpaired. no_payment: the (path, row) of the bank's answers to a
+    query, which hold no money. flagged_negative, wording, kind_wording,
     balance_kind, table: what flagged_books reads a written flag by.
     """
     from . import table_restorations
@@ -3997,7 +3998,7 @@ def decide(facts, unlocated, failed=(), answers=None):
     against_flag, likely = {}, {}
     returned = table_restorations.spread(table_restorations.find(
         once, majorities, paired=paired, fixed=_strict_reach(once, watched), unlocated=unlocated, folded=folded,
-        refused=(*refused, *failed), contradicted=against_flag, answers=answers, likely=likely), folded)
+        refused=(*refused, *failed), contradicted=against_flag, answers=answers, likely=likely, idle=no_payment), folded)
     # The balances about a row close over each posting once, however often the table prints it.
     single = (_Ledgers([fact for fact in once if (fact["path"], fact["row"]) in ledgers.line], majorities, owing, constant)
               if folded else ledgers)
