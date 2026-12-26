@@ -2528,36 +2528,50 @@ def _opposite(row):
     return _posting(row, "in" if _way(row) == "out" else "out")
 
 
+def _place(plan, row):
+    record = plan["records"][row["_source_row"] - 1]
+    return record["member_path"], int(record["source_row"])
+
+
+def _opposed(row, own, others, numbered):
+    """Whether one of ``others``, rows printed elsewhere that go the other way, is this very posting. ``own``: the rows
+    of its own table that go that way too. As many of them as another table prints account for that table's rows, and
+    this one is a payment of its own. ``numbered``: known by one number, not by the facts alone."""
+    def fits(other):
+        return not _told_apart(row, other) and (not numbered or _one_number(row, other))
+    printed = Counter((other.get("source_id"), other["member_path"]) for other in others if fits(other))
+    return max(printed.values(), default=0) > sum(map(fits, own))
+
+
 def answered_otherwise(case, plan, rows, excluded=()):
     """The rows whose posting the user gave the other direction in another import. Counted as well, they would be money
     in and out. A row a rule or a column answer directs is known by its facts; one whose original states its direction by
-    its number as well, and only where its table prints no row that goes the way of the answer."""
+    its number (``_opposed``), and not where the case counts that direction under the number already."""
     from app import table_amount_sign as sign
-    given = defaultdict(list)
-    for row in _booked(case, excluded, detail=sign.ANSWER):
-        if sign.answered(row["told"]) and _way(row):
-            given[_opposite(row)].append(row)
+    given = _by_posting(row for row in _booked(case, excluded, detail=sign.ANSWER) if sign.answered(row["told"]))
     if not given:
         return set()
-    counted, found = _by_posting(rows), set()
+    counted, found, stated = _by_posting(rows), set(), []
     for key, answers in given.items():
-        for row in counted.get(key, ()):
-            record = plan["records"][row["_source_row"] - 1]
-            if record["details"].get(sign.ANSWER):
+        for row in counted.get(_opposite(answers[0]), ()):
+            details = plan["records"][row["_source_row"] - 1]["details"]
+            if details.get(sign.ANSWER):
                 continue
-            ruled = _ruled(record["details"].get("sign_convention"))
-            if any(not _told_apart(row, other) and (ruled or _one_number(row, other)) for other in answers) and (
-                    ruled or not _paired_off(plan, row, counted)):
-                found.add(row["_source_row"])
+            if _ruled(details.get("sign_convention")):
+                if any(not _told_apart(row, other) for other in answers):
+                    found.add(row["_source_row"])
+            elif _opposed(row, _beside(plan, row, counted), answers, True):
+                stated.append(row)
+    if stated:
+        there = _by_posting(_booked(case, excluded, numbers={row["trade_no"] for row in stated}))
+        found.update(row["_source_row"] for row in stated if not any(
+            _one_number(row, other) and not _told_apart(row, other) for other in there.get(_posting(row, _way(row)), ())))
     return found
 
 
-def _paired_off(plan, row, counted):
-    """Whether the row's own table also prints a posting of its facts that goes the other way: what goes that way
-    elsewhere is that row's, and this one is a payment of its own."""
-    member = plan["records"][row["_source_row"] - 1]["member_path"]
-    return any(plan["records"][other["_source_row"] - 1]["member_path"] == member and not _told_apart(row, other)
-               for other in counted.get(_opposite(row), ()))
+def _beside(plan, row, counted):
+    """The rows of the row's own table that print its facts and go the other way."""
+    return [other for other in counted.get(_opposite(row), ()) if _place(plan, other)[0] == _place(plan, row)[0]]
 
 
 def counted_otherwise(case, plan, rows, excluded=(), given=()):
@@ -2566,40 +2580,31 @@ def counted_otherwise(case, plan, rows, excluded=(), given=()):
     have come since the answer was given.
 
     Against a row a rule or a column answer directs, their facts are enough. Against a direction the original states or
-    the user gave, one number has to name both, printed in two tables or files; or this row waited for that answer. A
-    row whose own table prints the opposite posting too is another payment (``_paired_off``)."""
+    the user gave, one number has to name both, printed in two tables or files; or this row waited for that answer."""
     from app import table_amount_sign as sign
     answered = _by_posting(row for row, told in _of_plan(plan, rows, sign.ANSWER) if sign.answered(told))
     if not answered:
         return None
-    counted = _by_posting(rows)
-
-    def place(row):
-        record = plan["records"][row["_source_row"] - 1]
-        return record["member_path"], int(record["source_row"])
-
-    def against(row, now=False):
-        """The answered rows that ``row``, counted elsewhere, goes against."""
-        return [other for other in answered.get(_opposite(row), ()) if not _told_apart(row, other)
-                and (not now or place(other) in given and not _paired_off(plan, other, counted))]
     for row in _booked(case, excluded, detail="sign_convention"):
-        if _ruled(row["told"]) and _way(row) and against(row):
+        if _ruled(row["told"]) and _way(row) and any(not _told_apart(row, other) for other in answered.get(_opposite(row), ())):
             return "row_direction_shared", row["filename"]
-    asked = [row for found in answered.values() for row in found if place(row) in given]
+    counted = _by_posting(rows)
+    asked = [row for found in answered.values() for row in found if _place(plan, row) in given]
     for row in asked:
-        if any(_one_number(row, other) and place(other)[0] != place(row)[0] and row in against(other, now=True)
-               for other in counted.get(_opposite(row), ())):
+        member = _place(plan, row)[0]
+        if _opposed(row, _beside(plan, row, counted), [{**other, "member_path": path} for other in counted.get(_opposite(row), ())
+                                                       if (path := _place(plan, other)[0]) != member], True):
             return "row_direction_opposed", None
-    if numbers := {row["trade_no"] for row in asked if row.get("trade_no")}:
-        for row in _booked(case, excluded, numbers=numbers):
-            if _way(row) and any(_one_number(row, other) for other in against(row, now=True)):
-                return "row_direction_shared", row["filename"]
     waited = {(row["member_path"], int(row["source_row"])) for row in db.q_raw(
         "select member_path,source_row from import_records where case_id=? and reason_code=? and list_contains(?::varchar[],source_id)",
         [case, ANSWERED_REASON, list(excluded)])}
-    for row in _booked(case, excluded, detail=sign.ANSWER) if waited else ():
-        if _way(row) and any(place(other) in waited for other in against(row, now=True)):
-            return "row_direction_shared", row["filename"]
+    numbers = {row["trade_no"] for row in asked if row.get("trade_no")}
+    named = _by_posting(_booked(case, excluded, numbers=numbers)) if numbers else {}
+    told = _by_posting(_booked(case, excluded, detail=sign.ANSWER)) if waited else {}
+    for row in asked:
+        for elsewhere, numbered in ((named, True), (told if _place(plan, row) in waited else {}, False)):
+            if _opposed(row, _beside(plan, row, counted), others := elsewhere.get(_opposite(row), ()), numbered):
+                return "row_direction_shared", others[0]["filename"]
     return None
 
 

@@ -336,6 +336,39 @@ def test_a_second_payment_waiting_beside_the_answered_one_is_released(client, da
     assert _one_answer(client, database, case, "b.csv", 3, "in")["stage"] == "done" and ways() == [False, True]
 
 
+def test_the_second_of_two_answered_payments_is_not_told_the_opposite_in_a_later_file(client, database, make_case):
+    case = int(make_case("SYN 两笔都改判"))
+    rows = [line(day, flag, amount).replace(" 10:00:00", "").replace(f"SYN{day}", "") for day, flag, amount in (
+        (2, "甲", "50.00"), (2, "甲", "50.00"), (3, "乙", "70.00"))]
+    for name, more in (("a.csv", []), ("b.csv", [line(8, "乙", "9.13")])):
+        view = preview(client, case, "\n".join((HEAD, *rows, *more, "")).encode(), name)
+        complete(client, case, reread(client, case, view, direction_values=values(
+            {"甲": "in", "乙": "out"}, column=6)).raise_for_status().json(), ready=True)
+        if name == "a.csv":
+            settle(client, database, case, "out", row=2)
+            settle(client, database, case, "out", row=3)
+
+    def ways():
+        return sorted(way for way, amount in state(client, database, case)[0] if amount == "50.00")
+    assert ways() == [True, True]
+    assert _one_answer(client, database, case, "b.csv", 2, "out")["stage"] == "done" and ways() == [True, True]
+    assert _one_answer(client, database, case, "b.csv", 3, "in") == {"stage": "error", "error_code": "row_direction_shared"}
+    assert ways() == [True, True]
+
+
+def test_a_receipt_without_a_number_does_not_stand_for_the_numbered_print(client, database, make_case):
+    case = int(make_case("SYN 另一行没有流水号"))
+    bare = line(5, "进", "50.00").replace("SYN5", "")
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w") as archive:
+        archive.writestr("a.csv", "\n".join((HEAD, line(1, "进", "100.00"), line(5, "", "50.00"), bare, "")))
+        archive.writestr("b.csv", "\n".join((HEAD, line(1, "进", "100.00"), line(5, "进", "50.00"), line(8, "出", "9.13"), "")))
+    complete(client, case, preview(client, case, packed.getvalue(), "a.zip"), ready=True)
+    before = state(client, database, case)
+    assert _several(client, database, case, ("a.csv", 3, "out")) == {"stage": "error", "error_code": "row_direction_opposed"}
+    assert state(client, database, case) == before
+
+
 @pytest.mark.parametrize("stated_first", [True, False])
 def test_a_direction_another_file_states_under_the_same_number_never_counts_beside_the_opposite_answer(
         client, database, make_case, stated_first):
