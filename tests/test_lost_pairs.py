@@ -34,7 +34,9 @@ def case(client, make_case):
 
 def outcomes(before, after):
     from app import db
-    return [outcome for *_, outcome in lost.compare(db.con(), before, db.con(), after)]
+    # Background work reads and writes on the program's connection: own cursors, and nothing changes between two reads.
+    with db._lock, db.con().cursor() as first, db.con().cursor() as second:
+        return [outcome for *_, outcome in lost.compare(first, before, second, after)]
 
 
 def test_a_pair_stays_joined_when_an_unrelated_file_is_added(case):
@@ -366,8 +368,9 @@ def test_the_program_prints_counts_and_its_exit_code_says_what_they_mean(case, t
     path, listed = tmp_path / "state.duckdb", tmp_path / "list.tsv"
 
     def run(after, *more):
-        db.con().execute("checkpoint")
-        shutil.copy(db.DB_PATH, path)
+        with db._lock:  # Nothing is written between the checkpoint and the copy.
+            db.con().execute("checkpoint")
+            shutil.copy(db.DB_PATH, path)
         code = lost.main([str(path), str(before), str(path), str(after), *more])
         lines = [line.split("\t") for line in capsys.readouterr().out.splitlines()]
         assert lines[0] == [f"before: {db.q_raw('select policy from mirror_state where case_id=?', [before])[0]['policy']} "
