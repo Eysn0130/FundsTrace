@@ -464,12 +464,15 @@ def plan(case_id, import_id, preview, *, layout=None):
     ends = _region_ends(manifest, preview.get("table_summary") or {})
     asks, skipped, opened, wanted, columns_seen = [], [], [], {}, 0
     fixed = _unique_fields(preview.get("table_summary") or {})
+    unread_currency = (preview.get("table_summary") or {}).get("reason_counts", {}).get("invalid_currency")
     for (member, header), fields, targets, private, held_back in open_cells:
         entry = regions[(member, header)]
         prefix = f"{revision[:12]}:{members.index(member)}:{header}:"
         skipped.extend((prefix + field, (member, header, field), RULE_ONLY)
                        for field in fields if field in held_back)
-        fields = tuple(field for field in fields if field not in held_back)
+        # What 币种名称 writes is read on every row, bound or not (table_import._unbound_currency_reading): there is nothing
+        # to ask, unless some row of the file kept a currency that could not be read.
+        fields = tuple(field for field in fields if field not in held_back and (field != "currency" or unread_currency))
         if not fields or not targets:
             continue
         if columns_seen >= SURVEYED_COLUMNS:
@@ -557,6 +560,10 @@ def plan(case_id, import_id, preview, *, layout=None):
                 skipped.append((position, key, SHAPE_VETO if named else COLUMN_ROLE_CONFLICT))
             elif all_status_held and set(choices) <= {"summary", "channel"}:
                 skipped.append((position, key, STATUS_UNRESOLVED))
+            elif choices == ("trade_no",):
+                # Nothing the program checks tells a serial number (import_assessed.FIELDS), so no answer could be taken.
+                # The column stays with the original row and the user may choose it.
+                skipped.append((position, key, RULE_ONLY))
             elif len(asks) >= MAX_ITEMS:
                 skipped.append((position, key, QUESTION_LIMIT))
             else:
