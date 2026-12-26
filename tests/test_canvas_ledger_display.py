@@ -90,6 +90,7 @@ def test_canvas_counts_only_selected_ledger_actions_and_keeps_originals(client, 
         assert answer["receipt"]["status"] == "pending"
         packet = answer["packet"]
         rule = packet["facts"]["two_ledger_rule"]
+        # One number at one second proves the transfer (money contract v44).
         assert rule["same_serial"] is True and "流水号、时刻、金额都相同" in rule["statement"]
         assert rule["peer_id"] == peer
         assert len(packet["candidates"]) == 8 and packet["candidates"][0]["id"] == "F" + peer

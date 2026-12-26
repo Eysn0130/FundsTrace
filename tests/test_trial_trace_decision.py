@@ -910,7 +910,8 @@ def test_balance_declaration_checks_both_boundary_minutes(client, database, make
 
 @pytest.mark.parametrize("clock,currency,accepted", [
     # A table that writes no currency counts in CNY (source_ledger.currency_of), so its row is no posting of the USD book.
-    ("09:00", "", True), ("09:00:00", "", True), ("09:00", "EUR", True)])
+    ("09:00", "", True), ("09:00:00", "", True), ("09:00", "EUR", True),
+    ("09:00", "USD", False)])
 def test_minute_before_a_usd_declaration_with_an_unstated_currency(
         client, make_case, monkeypatch, clock, currency, accepted):
     provider(client, monkeypatch, abstain=True)

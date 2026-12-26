@@ -166,7 +166,7 @@ def test_native28_zero_identifier_and_currency_are_literal_source_fields(client,
     _, job = add_source(client, cid, raw, name)
     base = f"/api/v1/cases/{cid}"
     flows = client.get(base + "/flows", params={"granularity": "observations"}).json()["items"]
-    # The blank SYN-NO-CCY1 cell is CNY (maintainer rule 2026-12-02).
+    # The blank SYN-NO-CCY1 cell is CNY (maintainer rule 2026-12-02). A serial of zeros alone is no number (2026-12-25).
     assert {item["trade_no"]: (item["amount"], item["currency"]) for item in flows} == {
         "": ("10.00", "CNY"), "SYN-USD1": ("2.34", "USD"), "SYN-EUR1": ("3.45", "EUR"),
         "SYN-NO-CCY1": ("6.00", "CNY"), "SYN-NO-DIR1": ("7.00", "CNY")}

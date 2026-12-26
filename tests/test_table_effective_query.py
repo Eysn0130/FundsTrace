@@ -56,7 +56,7 @@ def test_repeated_table_proofs_keep_public_totals_and_bound_json_join_work(clien
         job = complete(client, cid, preview(client, cid, content, "synthetic.zip"))
         assert job["stage"] == "done" and job["result"]["ok"] == 0, job
         assert job["result"]["table_summary"]["cancelled"] == 4
-        # The legacy source prints the payment SYN-PROTECTED took back: read beside the pair, it counts nowhere either.
+        # The legacy source prints the payment SYN-PROTECTED1 took back: read beside the pair, it counts nowhere either.
         assert job["result"]["table_summary"]["excluded_flows"] == (2 if turn else 1)
     stats = client.get(f"/api/v1/cases/{cid}/stats").json()
     assert stats["flows"] == 20 and stats["amount_totals"] == [{"currency": "CNY", "amount": '38.00'}]
