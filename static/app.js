@@ -2572,8 +2572,10 @@ function initGraph() {
     if(!TRACE_NODE_DOT_SHAPES.includes(ev.target?.get?.('name')))return;
     if(layoutJob||state.graphLoading||window.FundsCanvasEditor?.history.status().busy)return;
     const model=ev.item.getModel(), line=nodeSubtotalLines(model.data)[traceNodeDotLine(model)];
+    const hits=line&&nodePairHits(model)?.get(line.label);
+    if(hits)requestMirrorJudgment('dot',hits);
     // Rows whose direction is open are settled in their own import.
-    if(line?.source_id)void window.FundsUnifiedImport?.restore(line.source_id);
+    else if(line?.source_id)void window.FundsUnifiedImport?.restore(line.source_id);
     else if(line)void openContext(String(line.trace_anchors[0])).catch(() => {});
   });
   // The circled "!" after a number names the account's other cards on hover.
@@ -3545,7 +3547,8 @@ function graphHitsAsking(hits) {
     :!hit.kind&&hit.group_key!=null&&asked('pair group:'+hit.group_key));
 }
 function graphNodeAsking(model) {
-  return graphHitsAsking((model?.data?.terminal_subtotals||[]).flatMap(line=>line.trace_anchors||[]).map(anchor=>({kind:'trace',anchor:String(anchor)})));
+  const traced=(model?.data?.terminal_subtotals||[]).flatMap(line=>line.trace_anchors||[]).map(anchor=>({kind:'trace',anchor:String(anchor)}));
+  return graphHitsAsking([...traced,...[...nodePairHits(model)?.values()||[]].flat()]);
 }
 function graphDotPaint(shape,asking) {
   if(!shape||shape.destroyed)return false;
@@ -4987,8 +4990,13 @@ function labelMarked(id) {
 function nodeSubtotalLines(data) {
   return [...data?.terminal_subtotals||[],...data?.open_rows?[data.open_rows]:[]];
 }
+// A node has one dot. As on an edge, a same-pair group is asked before a traced step.
 function traceNodeDotLine(model) {
-  return nodeSubtotalLines(model?.data).findIndex(line=>line.trace_anchors?.length||line.source_id);
+  const lines=nodeSubtotalLines(model?.data), pairs=nodePairHits(model), row=lines.findIndex(line=>pairs?.has(line.label));
+  return row>=0?row:lines.findIndex(line=>line.trace_anchors?.length||line.source_id);
+}
+function nodePairHits(model) {
+  return state.graphView.mirrorDotNodes?.get(model?.id);
 }
 // Marks sit after the right end of one label line, in order; each takes the next free x.
 function labelLineMarks(item) {
@@ -5301,10 +5309,12 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
   const filtered = !fullScene && typeof FundsGraphPresentation !== 'undefined'
     ? FundsGraphPresentation.displayData(scoped, state.presentation) : scoped;
   const g = window.FundsInvestigation?.scopeGraph?.(filtered, projected) || filtered;
-  view.mirrorDotEdges = mergeDotHits(mirrorDotEdgeHits(g.edges, full.mirror_pending),
+  view.mirrorDotEdges = mergeDotHits(mirrorDotEdgeHits(g.edges, full.mirror_pending, g.nodes),
     sameSideDotEdgeHits(g.edges, full.same_side_pending), traceDotEdgeHits(g.edges, full.trace_pending),
     directionQuestionDotHits(g.edges));
-  view.traceDotNodes = new Set(g.nodes.filter(n => nodeSubtotalLines(n).some(line => line.trace_anchors?.length || line.source_id)).map(n => n.account));
+  view.mirrorDotNodes = mirrorDotNodeHits(g.nodes, g.edges, full.mirror_pending);
+  view.traceDotNodes = new Set(g.nodes.filter(n => nodeSubtotalLines(n).some(line => line.trace_anchors?.length || line.source_id
+    || view.mirrorDotNodes.get(n.account)?.has(line.label))).map(n => n.account));
   view.cardMarkNodes = new Set(g.nodes.filter(n => otherCards(n).length).map(n => n.account));
   updateGraphLedgerSummary(g.ledger_summary, g.edges.some(edge => edge.source_observation_notice), projected.undrawn, full.trace_stale);
   view.index = projected!==full || view.visibleIds || graphViewIsFiltered() ? FundsGraphView.createIndex(g)
@@ -5592,6 +5602,8 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
     graph.setAutoPaint(false);
     graph.changeData({ nodes, edges });
     try { graph.stopLayout(); } catch (err) { /* 忽略 */ }
+    // changeData merges an account's former facts into the ones it is given: a line it no longer has would stay.
+    const facts = new Map(g.nodes.map(n => [n.account, n]));
     graph.getNodes().forEach(n => {
       const id = n.getModel().id;
       const upd = {};
@@ -5603,8 +5615,9 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
         if (Math.abs(m.x - p.x) > 0.5 || Math.abs(m.y - p.y) > 0.5) upd.x = p.x, upd.y = p.y;
       }
       // 2) 强制同步主账号的标签与样式——G6 的 changeData 不会更新已有节点的这两项
-      const nm = byId.get(id)?.data;
+      const nm = facts.get(id);
       if (nm) {
+        n.getModel().data = nm;
         const wantImg = nodePhotoUrl(nm);
         const wantLabel = nodeLabel(nm);
         const wantStyle = wantImg ? {} : nodeStyle(nm);   // 照片节点不能带圆点样式（防色块）
@@ -7398,7 +7411,7 @@ const mirrorJudgment = { binding: null, dismissed: new Set(), queue: [], current
  * two records sit on two edges (a counterparty's card on one ledger, its
  * owner's account on the other, linked by name only: F34) marks both, each
  * opening at its own record. */
-function mirrorDotEdgeHits(edges, pending) {
+function mirrorDotEdgeHits(edges, pending, nodes) {
   const groups = [], hits = new Map();
   for (const group of pending || []) {
     if (group?.group_key == null) continue;
@@ -7410,10 +7423,7 @@ function mirrorDotEdgeHits(edges, pending) {
     groups.push({ group_key: group.group_key, payers, payees, pairs, open });
   }
   if (!groups.length) return hits;
-  const drawn = new Set();
-  for (const edge of edges || []) {
-    if (edge && edge.kind !== 'source_ledger') for (const id of edge.ids || []) drawn.add(String(id));
-  }
+  const drawn = mirrorDrawnIds(edges, nodes);
   for (const edge of edges || []) {
     if (!edge || edge.kind === 'source_ledger') continue;
     const ids = (edge.ids || []).map(String), shown = new Set(ids), found = [];
@@ -7523,6 +7533,39 @@ async function openDirectionQuestion(id) {
   if (state.ctx?.data?.review?.token && String(state.ctx.flowId) === String(id)) await openContextRecord(id, null);
 }
 
+// The records drawn: on an edge, or on their own account's subtotal line when they name no counterparty.
+// Both are read off this drawing, so a time window or a hidden account takes its records away.
+function mirrorDrawnIds(edges, nodes) {
+  const drawn = new Set((nodes || []).flatMap(node => (node.terminal_subtotals || []).flatMap(line => (line.pair_members || []).map(String))));
+  for (const edge of edges || []) {
+    if (edge && edge.kind !== 'source_ledger') for (const id of edge.ids || []) drawn.add(String(id));
+  }
+  return drawn;
+}
+
+/* An undecided same-pair group with a record that names no counterparty: that
+ * record has no edge, so the dot sits on its account's subtotal line. As on an
+ * edge, both records of an open pair must be drawn. Account -> label -> hits. */
+function mirrorDotNodeHits(nodes, edges, pending) {
+  const drawn = mirrorDrawnIds(edges, nodes), marked = new Map(), groups = new Map();
+  for (const group of pending || []) {
+    if (group?.group_key == null) continue;
+    for (const id of [...(group.payer_ids || []), ...(group.payee_ids || [])]) groups.set(String(id), group);
+  }
+  for (const node of nodes || []) for (const line of node.terminal_subtotals || []) for (const id of (line.pair_members || []).map(String)) {
+    const group = groups.get(id);
+    if (!group) continue;
+    const asked = Array.isArray(group.open_pairs)
+      ? group.open_pairs.some(pair => pair.map(String).includes(id) && pair.every(member => drawn.has(String(member))))
+      : [group.payer_ids, group.payee_ids].every(ids => (ids || []).some(member => drawn.has(String(member))));
+    if (!asked) continue;
+    const lines = marked.get(node.account) || new Map(), hits = lines.get(line.label) || [];
+    if (!hits.some(hit => hit.group_key === group.group_key)) hits.push({ group_key: group.group_key, anchor: id });
+    marked.set(node.account, lines.set(line.label, hits));
+  }
+  return marked;
+}
+
 /* A place in an original named in an Agent answer (canvas_flows `ftrow:`). Called in the Agent frame's capture phase:
  * the link is claimed before anything loads, and opens that record as the canvas itself does. */
 function locateFlowRecord(caseId, event) {
@@ -7584,7 +7627,11 @@ function requestMirrorJudgment(trigger, scope = null) {
 function mirrorJudgmentAnchor(key, group) {
   const fallback = group.facts?.pairs?.[0]?.kept || group.member_ids[0];
   if (!mirrorJudgment.anchors.has(key)) return fallback;
-  for (const hits of state.graphView?.mirrorDotEdges?.values?.() || []) {
+  const view = state.graphView, onNodes = [...view?.mirrorDotNodes?.values?.() || []].flatMap(lines => [...lines.values()]);
+  // The row the dot was clicked at first, when its group is still shown there.
+  const at = onNodes.flat().find(item => item.group_key === key && String(item.anchor) === String(mirrorJudgment.anchors.get(key)));
+  if (at) return String(at.anchor);
+  for (const hits of [...view?.mirrorDotEdges?.values?.() || [], ...onNodes]) {
     const hit = hits.find(item => item.group_key === key);
     if (hit) return String(hit.anchor);
   }
@@ -7661,7 +7708,11 @@ function mirrorGroupBasis(group) {
   const conflicts = [facts.reciprocal_balance_gaps && '两侧余额均有缺口，可能缺少同额流水，请核对凭证',
     facts.reference_conflict && (multi ? '含同域不同号的参考号' : '两侧参考号同域不同号'),
     facts.order_conflict && (multi ? '含摘要单号不同的记录' : '两侧摘要单号不同'),
-    facts.ambiguous_accounts && '号码可能对应多个本方账户，不折叠也不配对',
+    facts.unnamed === 'no_number' && '两侧都没写对方账号，也没有流水号',
+    facts.unnamed === 'same_number' && '两侧都没写对方账号，流水号相同',
+    facts.unnamed === 'different_numbers' && '两侧都没写对方账号，流水号不同',
+    facts.unnamed === 'one_number' && '两侧都没写对方账号，只有部分记录有流水号',
+    facts.ambiguous_accounts && (facts.unnamed || facts.met ? '这些记录可能对应几条，不折叠也不配对' : '号码可能对应多个本方账户，不折叠也不配对'),
     facts.serial_conflict && `时间最近的是第 ${esc(facts.serial_conflict.nearest_row ?? '—')} 行，流水号相同的是第 ${esc(facts.serial_conflict.same_serial_row ?? '—')} 行`,
     facts.answer_contradicted && '此前答过“同一笔”，后来导入的另一本账也有对应的一笔，请重新认定',
     facts.same_serial && '流水号相同'].filter(Boolean).map(text => ` · ${text}`).join('');
@@ -7700,7 +7751,7 @@ function mirrorSameUnavailable(group) {
 
 function mirrorSameBlocked(group, multi) {
   if (group.oversize) return `记录过多（${fmtCount(group.member_ids.length)} 条），请在下方逐对认定`;
-  if (group.facts?.ambiguous_accounts) return '号码可能对应多个本方账户，不给建议配对，请在下方逐对认定';
+  if (group.facts?.ambiguous_accounts) return `${group.facts.unnamed || group.facts.met ? '这些记录可能对应几条' : '号码可能对应多个本方账户'}，不给建议配对，请在下方逐对认定`;
   if (Number(group.facts?.pair_count) > 0) return '两侧条数不同或有记录配不上，请在下方逐对指定哪一对是同一笔';
   return group.facts?.reference_conflict
     ? `两侧参考号同域不同号，无法配成${multi ? '同一批' : '同一笔'}；可答${multi ? '各自独立' : '两笔'}${multi ? '或逐对认定' : ''}`
