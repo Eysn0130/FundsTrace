@@ -1,5 +1,8 @@
 """The other party a sentence names, in the column an original keeps for it: the question, and the check of its answer.
 
+NOT TO BE CONNECTED. Both models agree on a name with a remark grown together with it (development cells, 2026-12-26), in
+every wording tried: the text does not show where such a name begins. What a text does prove is a rule (`plain_party`).
+
 The balances already prove every amount of the step. Open is one thing: whether the one name a cell writes beside other
 words ("货款，…，合同…") is whom the money went to or came from. A model may judge that. It names no name, number or
 amount of its own: the program cuts the name out of the cell, and the answer is only yes, no or not sure.
