@@ -21,9 +21,9 @@ _BREAK = re.compile(r"[\s，。？！；、“”‘’「」《》（）()]")
 _NEVER = ':*?"<>|\n\r'
 _CODE = r"[A-Za-z0-9_-]*[A-Za-z][A-Za-z0-9_-]*"
 _FOLDER = re.compile(
-    rf"(?<![合同协议])(?:文件夹|目录|(?<![A-Za-z0-9])[A-Za-z]盘(?:里的?|中的?|上的?|下的?|的)?)\s*[“\"'‘「]?({_CODE})[”\"'’」]?(?!\.?[A-Za-z0-9])"
-    rf"|(?<![A-Za-z0-9_.-])({_CODE})[”\"'’」]?\s*(?=(?:这个|的)?(?:文件夹|目录))")
-_PAPER = re.compile(r"(?:合同|协议|知识库(?:里|中)?的?|资料)[编号为是：:\s《“\"]*$")
+    rf"(?<![合同协议])(?:文件夹(?:名?叫|名为|名|是)?|目录|(?<![A-Za-z0-9])[A-Za-z]盘(?:里的?|中的?|上的?|下的?|的)?)\s*[“\"'‘「]?({_CODE})[”\"'’」]?(?!\.?[A-Za-z0-9])"
+    rf"|(?<![A-Za-z0-9_.-])({_CODE})[”\"'’」]?\s*(?=(?:这个|的)?子?(?:文件夹|目录))")
+_PAPER = re.compile(r"(?:合同|协议|知识库(?:里|中)?的?(?:资料)?|本案的?资料)[编号为是：:\s《“\"]*$")
 
 
 def _segment(text, at):
@@ -54,7 +54,7 @@ def _end(text, at):
     ending = _ENDS.search(rest[0]) if rest else None
     if ending:
         name = rest[0][:ending.start()]
-        if not (_WORD if _BREAK.search(name) else _ASKING).search(name):
+        if not re.search("[，；。？！]", name) and not (_VERB if _BREAK.search(name) else _ASKING).search(name):
             return at + ending.end()
     if not rest:
         return at
@@ -72,15 +72,18 @@ def _end(text, at):
 
 def _chain(text):
     """Folders without a root: 案件\\LINED-4D54CA\\收据.pdf. With / only where it ends in a file, since 甲/乙 is no path."""
+    sites = [one.span() for one in re.finditer(r"https?:/[^\s\0，。；、？！]*", text, re.I)]
     for found in re.finditer(r"[\\/]+", text):
+        if any(start <= found.start() < end for start, end in sites):
+            continue
         head = re.search(r"[^\s\\/，。？！；、“”‘’「」《》（）():*?\"<>|]*$", text[max(0, found.start() - 80):found.start()])[0]
         starts = [0, *(one.end() for one in _WORD.finditer(head))]
         begin = found.start() - len(head) + starts[-1]
-        if text[begin:found.start()].endswith(":") or found[0][0] == "/" and re.search(r"https?:$", text[:found.start()]):
-            return None  # An address of the web, and all that follows in it.
         if found[0][0] == "\\":
             end = _end(text, found.end())
-            if begin < found.start() or end > found.end():
+            parts = re.split(r"[\\/]+", text[begin:end])
+            # 合成甲\合成丁 are two people. A path ends in a file, goes further down or has a folder like DATA-V2.
+            if _ENDS.search(parts[-1]) or len(list(filter(None, parts))) > 2 or any(re.fullmatch(r"[\w.-]{2,}", one, re.A) for one in parts):
                 return begin, end
             continue
         at = found.end()
@@ -108,7 +111,7 @@ def split(text):
         if re.search(rf"{_KIND}$", path, re.I):
             files.append(_base(path))
         for one in re.split(r"[\\/:]+", path):
-            pieces.update(piece.upper() for piece in (one.strip(), re.sub(rf"{_KIND}$", "", one.strip(), flags=re.I)) if piece)
+            pieces.update(piece.upper() for piece in (one.strip(), re.sub(rf"{_KIND}$", "", one.strip(), flags=re.I), *one.split()) if piece)
         return mark
 
     def quoted(found):
@@ -129,6 +132,10 @@ def split(text):
 
     def named(found):
         name, stem = found[0], _base(found[0])
+        ahead = re.match(rf"({_CODE})\s+(?=\S)", stem)
+        if ahead and (_PAPER.search(text[:found.start()]) or (word := _WORD.match(stem, ahead.end())) and word.end() < len(stem)):
+            files.append(stem[ahead.end():])
+            return name[:ahead.end()] + gone(name[ahead.end():])  # 合同 QH-HT-21 和收据.pdf speaks of both.
         if stem.isdecimal():
             return name  # The file of an account, by its number: that is the account asked about.
         if _PAPER.search(text[:found.start()]) and re.search(r"[A-Za-z0-9]-?\d", stem):
@@ -143,10 +150,22 @@ def split(text):
             pieces.add(code[0][:-1].upper())
         return name[:begin] + gone(name[begin:])
 
-    text = re.sub(rf"(?:(?!{_KIND})[^\s\\/:：,;()（），。？！；、“”‘’「」《》\"'<>|*?\0]){{1,80}}{_KIND}", named, text, flags=re.I)
+    text = re.sub(rf"(?:(?<![A-Za-z0-9_-])(?=[A-Za-z_-]*\d){_CODE}[ ]+)?(?:(?!{_KIND})[^\s\\/:：,;()（），。？！；、“”‘’「」《》\"'<>|*?\0]){{1,80}}(?:[ ]?[(（]\d+[)）])?{_KIND}", named, text, flags=re.I)
     text = _FOLDER.sub(lambda found: found[0].replace(found[1] or found[2], gone(found[1] or found[2])), text)
-    apart = "，".join(one for one in re.split("[，。？！；,;?!\n]", text) if mark not in one)
-    return text.replace(mark, " "), list(dict.fromkeys(filter(None, files))), pieces, apart if pieces else text
+    apart = _apart(text, mark) if pieces else text
+    return text.replace(mark, " "), list(dict.fromkeys(filter(None, files))), pieces, apart.replace(mark, " ")
+
+
+def _apart(text, mark):
+    """What of the text speaks of the case and not of a file."""
+    said = []
+    for one in re.split("[，。？！；,;?!\n]", text):
+        if mark in one and not re.search("本案|案里|案件里|这个案", one):
+            # 合同 C:\\a.docx and C:\\a.docx 里的合同 are that file. 合同的违约金和 C:\\a.pdf 一致吗 has a contract of its own.
+            one = re.sub(rf"(?:合同|协议|笔录)(?:文件)?[\s：:]*{mark}|{mark}\s*(?:这份|这个)?(?:里面?|中|上面?)?(?:写|约定)?的?\s*(?:合同|协议|笔录)", mark, one)
+            one = "、".join(re.findall("合同(?!款)|协议|笔录", one))
+        said.append(one)
+    return "，".join(said)
 
 
 def only(text, facts):
@@ -155,3 +174,8 @@ def only(text, facts):
     said = facts.question.upper()
     return bool(facts.pieces and words) and all(one not in said and any(
         one == piece or len(one) > 3 and (one in piece or len(piece) > 3 and piece in one) for piece in facts.pieces) for one in words)
+
+
+def payment(number, facts):
+    """Whether a file is called by this number and the question is whether the books have it: 回单\\SYN0009.pdf 这笔入账了吗."""
+    return number.strip().upper() in (one.upper() for one in facts.files) and bool(re.search("流水|这笔|那笔|入账|到账|有没有", facts.question))

@@ -59,7 +59,8 @@ def of_documents(facts):
     if not facts.pieces:
         return bool(canvas_library.ABOUT.search(facts.question))
     # Beside 合同.docx on the disk, the contract is that file.
-    return any(word not in "".join(facts.files) for word in canvas_library.ABOUT.findall(facts.apart))
+    return any(word not in "".join(facts.files) for word in canvas_library.ABOUT.findall(facts.apart)) or "本案" in facts.apart and bool(
+        canvas_library.ABOUT.search(facts.apart))
 
 
 def again(facts, text, described=False):

@@ -12,7 +12,8 @@ PATHS = [
     "/home/win/DATA-V2/LINED-4D54CA/收据.pdf", "/Volumes/My Disk/案件/DATA-V2/LINED-4D54CA/收据.pdf", "~/桌面/DATA-V2/LINED-4D54CA/收据.pdf", "file:///C:/DATA-V2/LINED-4D54CA/收据.pdf",
     "data/DATA-V2/LINED-4D54CA/收据.pdf", r'"D:\DATA-V2\a b\LINED-4D54CA"',
     r"D:\张三、李四\LINED-4D54CA\收据.pdf", r"D:\“甲”《乙》，丙\LINED-4D54CA\收据.pdf", r"案件\DATA-V2\LINED-4D54CA\收据.pdf", "案件/DATA-V2/LINED-4D54CA/收据.pdf", r"%USERPROFILE%\DATA-V2\LINED-4D54CA\收据.pdf",
-    "/Volumes/案件 资料/LINED-4D54CA/收据.pdf", "/Users/a/张三、李四/LINED-4D54CA/收据.pdf", r"D:\a.zip\LINED-4D54CA\收据.pdf", r"\DATA-V2\LINED-4D54CA\收据.pdf", "LINED-4D54CA.pdf"]
+    "/Volumes/案件 资料/LINED-4D54CA/收据.pdf", "/Users/a/张三、李四/LINED-4D54CA/收据.pdf", r"D:\a.zip\LINED-4D54CA\收据.pdf", r"\DATA-V2\LINED-4D54CA\收据.pdf",
+    r"D:\案件\中国银行 LINED-4D54CA 收据.pdf", r"D:\上海 付款\LINED-4D54CA\收据.pdf", "LINED-4D54CA.pdf"]
 
 
 def asking(ask, question):  # noqa: F811
@@ -33,7 +34,7 @@ def test_a_path_is_taken_out_and_the_rest_is_kept(path, before, after):
 
 @pytest.mark.parametrize("question", [
     "合成甲/合成丁之间转入/转出多少？", "HT/2026/001 合同约定多少？", "QH-RX-739 退款到账了吗？", "2026/03/19 收了多少，占 1/2 还是 3/4？", "A/B 两方 3.5 元", "http://example.com/a/b-1",
-    "6200000000000101.csv 里付了多少？", "（合成甲）/合成丁/合成丙物流之间付了多少", "他说：付了 10:30 那一笔？"])
+    "6200000000000101.csv 里付了多少？", r"合成甲\合成丁之间付了多少", r"收入\支出各多少", "（合成甲）/合成丁/合成丙物流之间付了多少", "他说：付了 10:30 那一笔？"])
 def test_what_is_no_path_stays(question):
     assert canvas_paths.split(question) == (question, [], set(), question)
 
@@ -45,12 +46,15 @@ def test_what_is_no_path_stays(question):
     ("HT/2026/001合同约定多少和收据.pdf一致吗", "HT/2026/001合同约定多少"), (r"打开 D:\资料 查合成丁付给合成甲多少钱 并对照收据.pdf", "查合成丁付给合成甲多少钱"),
     (r"D:\资料 合成丁付了多少 \\server\b\c.pdf", "合成丁付了多少"), (r"D:\资料合成丁付给合成甲多少钱？", "合成丁付给合成甲多少钱"), (r"D:\DATA-V2\合成丁付了多少钱", "合成丁付了多少钱"),
     ("合成丁付款金额是不是收据.pdf上写的600元？", "合成丁付款金额是不是 上写的600元"), ("合成丁付给合成甲多少钱是否等于收据.pdf的金额？", "合成丁付给合成甲多少钱是否等于"),
+    ("合同 QH-HT-21 和收据.pdf 一致吗", "合同 QH-HT-21"), ("QH-HT-21 和收据.pdf 一致吗", "QH-HT-21"), (r"读 D:\资料，合成丁3月流水总额，收据.pdf", "合成丁3月流水总额"),
     ("看 /home/x/收据.pdf 合成乙和合成丁/丙之间付了多少", "合成乙和合成丁/丙之间付了多少")])
 def test_a_name_beside_a_path_is_not_lost(question, kept):
     assert kept in canvas_paths.split(question)[0] and "QH-HT-22" not in canvas_paths.split(question)[0]
 
 
-@pytest.mark.parametrize("path", [PATHS[0], PATHS[1], PATHS[7], PATHS[12], PATHS[14], PATHS[-1], "文件夹 LINED-4D54CA 里的收据", "LINED-4D54CA的收据.pdf"])
+@pytest.mark.parametrize("path", [
+    PATHS[0], PATHS[1], PATHS[7], PATHS[12], PATHS[14], "文件夹 LINED-4D54CA 里的收据", "LINED-4D54CA的收据.pdf", r"D:\案件\付款明细 LINED-4D54CA (1).pdf", r"D:\案件\用户协议 LINED-4D54CA 签字版.pdf",
+    "中国银行 LINED-4D54CA 回单.pdf", "收据 LINED-4D54CA (1).pdf", "资料 LINED-4D54CA.pdf", "文件夹名叫 LINED-4D54CA 里的收据", "LINED-4D54CA子文件夹", "http://example.com/ 和 案件/LINED-4D54CA/收据.pdf"])
 @pytest.mark.parametrize("empty", [True, False])
 def test_nothing_is_said_to_be_missing_for_a_file_that_is_read(ask, filed, path, empty):  # noqa: F811
     filed(*([] if empty else [[HEAD, PRICE]]))
@@ -62,7 +66,7 @@ def test_nothing_is_said_to_be_missing_for_a_file_that_is_read(ask, filed, path,
     asked(trade_no="LINED-4D54CA")
     asked(party="LINED-4D54CA")
     asked(summary="DATA-V2") if "DATA-V2" in path else None
-    assert not asked.facts.blocks and not asked.facts.used
+    assert not asked.facts.blocks and not asked.facts.used and asked.facts.repeats > 3
     said = asked.answer("收款人是周测试，600.00 元。")
     assert said.startswith("收款人是周测试，600.00 元。") and not any(word in said for word in ("知识库", "合同", "没有出现", "没有找到", "LINED", "DATA-V2"))
 
@@ -101,9 +105,13 @@ def test_a_contract_asked_for_by_its_file_is_said_to_be_missing(ask, filed):  # 
 
 def test_what_the_papers_do_not_say_or_cannot_be_read_is_still_told(ask, filed, monkeypatch):  # noqa: F811
     filed([HEAD, PRICE])
-    asked = asking(ask, r"先读 C:\x\收据.pdf。再看本案合同约定的违约金是多少？")
-    asked.tools["library_search"].run({"query": "违约金"})
-    assert "没有查到“违约金”" in asked.answer("")
+    for question in (r"先读 C:\x\收据.pdf。再看本案合同约定的违约金是多少？", r"对照 C:\x\收据.pdf 看本案合同约定的违约金是多少？", r"合同约定的违约金和 C:\x\收据.pdf 上的一致吗？"):
+        asked = asking(ask, question)
+        asked.tools["library_search"].run({"query": "违约金"})
+        assert "没有查到“违约金”" in asked.answer(""), question
+    asked = asking(ask, r"C:\回单\SYN0999.pdf 这笔流水在本案里有没有？")
+    asked(trade_no="SYN0999")
+    assert "流水号：SYN0999" in asked.answer("")
 
     def broken(case):
         raise lookup.Unavailable("x")

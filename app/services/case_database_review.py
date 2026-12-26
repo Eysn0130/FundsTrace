@@ -268,7 +268,12 @@ def for_canvas(scope, active, facts=None, opened=lambda source: None):
         investigate.as_review_tools(tools, {name: tool.target_schema for name, tool in tools.items()}, scope))
 
     # Told to the model alone: the person asked nothing of the kind, and gets no word of what is missing.
-    unasked = "这是文件路径或文件名里的字，不是要在本案里查的内容，本案里也没有。要看那个文件就直接读文件。"
+    unasked = "“{}”是文件路径或文件名里的字，不是要在本案里查的内容，本案里也没有。要看那个文件就直接读文件。"
+
+    def refused(kept, why):
+        flows.facts.back(kept)
+        flows.facts.repeats += 1  # Whoever asks on and on is stopped as for any repeated question.
+        return why
 
     def ask(arguments):
         kept, empties = flows.facts.kept(), flows.facts.empties
@@ -276,11 +281,11 @@ def for_canvas(scope, active, facts=None, opened=lambda source: None):
             finding = summary.run(scope, arguments)
         except evidence.Unavailable as error:
             raise investigate.ReviewToolFailure(error.args[0] if error.args else "unavailable") from None
-        if flows.facts.empties > empties and any(
-                isinstance(arguments.get(key), str) and canvas_paths.only(arguments[key], flows.facts)
-                for key in ("trade_no", "summary", "party", "payer", "payee", "file")):
-            flows.facts.back(kept)
-            return unasked, {}
+        word = next((arguments[key] for key in ("trade_no", "summary", "party", "payer", "payee", "file")
+                     if isinstance(arguments.get(key), str) and canvas_paths.only(arguments[key], flows.facts)
+                     and not (key == "trade_no" and canvas_paths.payment(arguments[key], flows.facts))), None)
+        if flows.facts.empties > empties and word:
+            return refused(kept, unasked.format(word)), {}
         return finding.text, {"tool": SUMMARY_TOOL, "numbers": finding.numbers, "cited": [], "truncated": finding.truncated}
 
     # Its conditions may be left out, which the review's closed schemas do not allow. It checks its own.
@@ -300,8 +305,8 @@ def for_canvas(scope, active, facts=None, opened=lambda source: None):
             flows.facts.absent = set()
         if flows.facts.pieces and not unread and "**资料" not in found and (
                 canvas_paths.only(query, flows.facts) or not canvas_answer.of_documents(flows.facts)):
-            flows.facts.back(kept)  # A file was to be read, and nobody asked what the case's papers say of this.
-            return unasked, {}
+            # A file was to be read, and nobody asked what the case's papers say of this.
+            return refused(kept, unasked.format(query) if canvas_paths.only(query, flows.facts) else "本案知识库里没有相关内容，用户问的是文件，直接读文件。"), {}
         if again := canvas_flows.repeated(flows.facts, found):
             return again, {}
         flows.facts.blocks.append(found)
