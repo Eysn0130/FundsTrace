@@ -1375,13 +1375,20 @@ def balance_rule(region, fields, profile):
         when=(lambda row: table_import._time(row[clock]) if row.get(clock) else None) if clock is not None else None,
         # Income and expense both from the chain: only the clock tells them from their swap.
         timed=lambda combination: (combination.income is not None and "income_amt" in open_fields
-                                   and "expense_amt" in open_fields))
+                                   and "expense_amt" in open_fields),
+        lone_flag=open_fields == {"direction"} and {"amount", "balance"} <= by_field.keys())
     if proof is None:
         return {}, None
     moved = {column for column in proof.combination[:3] if column is not None}
     if "currency" in by_field and moved - decided.keys() and _may_be_of_another_sum(
             region, moved, by_field["currency"], [c for c in region.cells if c not in decided and c != proof.combination.balance]):
         # The chain is in the account's money; the currency column may name the other sum's.
+        return {}, None
+    if "direction" in open_fields and (flag := proof.combination.direction) is not None and any(
+            other != flag and all(None not in (ways := {_chain_flag(one), _chain_flag(two)}) and len(ways) == 2
+                                  for one, two in zip(region.cells[flag], region.cells[other]))
+            for other in flags):
+        # Another column says the opposite in every row: of a balance owed, the wrong one of the two closes.
         return {}, None
     # A direction column is decided with them where it is the one flag
     # column whose reading closes the chain (advisor ruling 6).
@@ -1782,7 +1789,8 @@ def _balance_columns(case_id, import_id, preview):
     receipts, looked, started = [], False, time.monotonic()
     # Too few rows for the chain's minimum: the original is not read again.
     eligible = [(key, fields) for key, fields, _targets, _private, _held in open_cells
-                if set(fields) & set(RULE_FIELDS) and key in ends and ends[key] - key[1] > import_balance_proof.MIN_STEPS]
+                if set(fields) & set(RULE_FIELDS) and key in ends and ends[key] - key[1] > (
+                    import_balance_proof.FLAG_STEPS if "direction" in fields else import_balance_proof.MIN_STEPS)]
     for (member, header), fields in _affordable(preview, eligible):
         # What one repreview cannot take, or takes too long to read, is left to the questions.
         if len(receipts) + len(set(fields) & set(RULE_FIELDS)) > RULE_BATCH or (

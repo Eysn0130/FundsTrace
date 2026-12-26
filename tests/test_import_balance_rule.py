@@ -70,9 +70,80 @@ def make_case_id(view):
 
 
 def test_a_too_short_ledger_decides_nothing(client, make_case):
-    view = preview(client, make_case("short"), ledger(OPEN_DIRECTION, rows=20))
-    assert frozen(view) == []
-    assert "missing_direction" in view["table_summary"]["reason_counts"]
+    for heading, rows, missing in ((OPEN_BALANCE, 20, None), (OPEN_DIRECTION, 10, "missing_direction")):
+        view = preview(client, make_case(f"short {rows}"), ledger(heading, rows=rows))
+        assert frozen(view) == []
+        assert missing is None or missing in view["table_summary"]["reason_counts"]
+
+
+def _asked(case):
+    """[(source row, how it counts, its question's reason, its answer)] of the rows that ask or were answered."""
+    from app import table_amount_sign as sign
+    found = []
+    for row in db.q_raw("""select r.source_row,r.details_json,f.payer_account=f.self_account paid from import_records r
+            join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id and o.active
+            join flow_sources l on l.case_id=r.case_id and l.source_id=r.source_id and l.source_row=r.record_no
+            join flows f on f.case_id=l.case_id and f.id=l.flow_id where r.case_id=? order by r.source_row""", [case]):
+        details = json.loads(row["details_json"])
+        reason, given = json.loads(details.get(sign.QUESTION) or "{}").get("reason"), sign.answered(details.get(sign.ANSWER))
+        if reason or given:
+            found.append((row["source_row"], "out" if row["paid"] else "in", reason, given))
+    return found
+
+
+def _ways(case):
+    return {row["source_row"]: "out" if row["paid"] else "in" for row in db.q_raw("""select r.source_row,f.payer_account=f.self_account paid
+        from import_records r join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id and o.active
+        join flow_sources l on l.case_id=r.case_id and l.source_id=r.source_id and l.source_row=r.record_no
+        join flows f on f.case_id=l.case_id and f.id=l.flow_id where r.case_id=?""", [case])}
+
+
+def _booked(client, case, data):
+    view = preview(client, case, data)
+    assert complete(client, view["case_id"], view, ready=True)["stage"] == "done"
+    return view
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_ten_steps_are_enough_for_the_direction_and_the_row_no_step_reaches_asks(client, make_case, reverse):
+    view = _booked(client, make_case("short direction"), ledger(OPEN_DIRECTION, rows=11, reverse=reverse))
+    assert frozen(view) == [("direction", 3, "rule_verified", "rule")]
+    [(row, way, reason, given)] = _asked(view["case_id"])
+    assert (row, way, given) == (12 if reverse else 2, "in", None) and "有 1 行前后没有余额可核对" in reason
+
+
+def test_a_known_heading_asks_nothing(client, make_case):
+    view = _booked(client, make_case("known"), ledger("交易时间,交易金额,收付标志,账号,对方,余额", rows=24))
+    assert not _asked(view["case_id"])
+
+
+def test_one_answer_speaks_for_every_row_no_balance_reaches(client, make_case):
+    from test_row_direction_answer import settle
+    lone = [f"2026-01-02 09:0{n}:00,{20 + n}.00,{'收付'[n % 2]},SYN-L{n},SYN-9,500.00" for n in range(4)]
+    view = _booked(client, make_case("lone accounts"), ledger(OPEN_DIRECTION, rows=16) + ("\n".join(lone) + "\n").encode())
+    case, before = view["case_id"], _ways(view["case_id"])
+    assert frozen(view) == [("direction", 3, "rule_verified", "rule")] and len(before) == 20
+    [(row, way, reason, _)] = asked = _asked(case)
+    assert (row, way) == (2, "in") and "有 5 行" in reason
+    assert [before[n] for n in (18, 19, 20, 21)] == ["in", "out", "in", "out"]
+    settle(client, db, case, "in", row=2)
+    assert _ways(case) == before and _asked(case) == [(2, "in", None, "in")]
+    settle(client, db, case, "out", row=2)
+    turned = {2, 18, 19, 20, 21}
+    assert _ways(case) == {n: {"in": "out", "out": "in"}[way] if n in turned else way for n, way in before.items()}
+    assert _asked(case) == [(2, "out", None, "out")]
+    settle(client, db, case, None, row=2)
+    assert _ways(case) == before and _asked(case) == asked
+
+
+def test_a_column_that_says_the_opposite_in_every_row_leaves_both_open(client, make_case):
+    """Of a balance owed the other side's flag closes: the figures cannot tell the two apart."""
+    data = ledger(OPEN_DIRECTION + ",记号", extra=lambda n, amount, side, balance: ["付" if side == "收" else "收"])
+    view = preview(client, make_case("two flags"), data)
+    assert frozen(view) == [] and "missing_direction" in view["table_summary"]["reason_counts"]
+    # One row alike, and it is another kind of mark.
+    data = ledger(OPEN_DIRECTION + ",记号", extra=lambda n, amount, side, balance: ["付" if side == "收" and n else "收"])
+    assert frozen(preview(client, make_case("another mark"), data)) == [("direction", 3, "rule_verified", "rule")]
 
 
 def test_one_way_movements_decide_nothing(client, make_case):
