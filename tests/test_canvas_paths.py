@@ -29,7 +29,7 @@ def asking(ask, question):  # noqa: F811
 def test_a_path_is_taken_out_and_the_rest_is_kept(path, before, after):
     question, files, pieces, _ = canvas_paths.split(before + path + after)
     assert "".join(question.split()) == "".join((before + after).split())
-    assert "LINED-4D54CA" in pieces and files[-1:] == ([] if path.endswith('"') else ["LINED-4D54CA" if path.startswith("LINED") else "收据"])
+    assert "LINED-4D54CA" in pieces and files[-1:] == ([] if path.endswith('"') else ["LINED-4D54CA" if path.startswith("LINED") else "中国银行 LINED-4D54CA 收据" if "银行" in path else "收据"])
 
 
 @pytest.mark.parametrize("question", [
