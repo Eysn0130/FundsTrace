@@ -155,6 +155,26 @@ def test_a_file_on_the_disk_is_not_compared_as_one_of_the_case_s_papers(ask, fil
         assert not asked.facts.against
 
 
+HIDDEN = ["隐藏工作表：保底数 12345。", *(f"第 {n} 项，数量 {n}0。" for n in range(1, 9)), "说明：仅供测试。"]
+
+
+@pytest.mark.parametrize("question, held", [
+    ("《资料2》里有哪些数字？", True), ("《资料2.xlsx》里有哪些数字？", True), ("资料2.docx 里有哪些数字？", True), ("《资料9》里有哪些数字？", False), ("合成丁付了多少钱？", False),
+    (r"D:\a\资料2.docx 里有哪些数字？", False), ("桌面上的资料2.docx 里有哪些数字？", False), ("把资料2.docx 转成 PDF", False), ("本案文件夹里的 资料2.docx 有哪些数字？", False)])
+def test_a_document_of_the_library_is_known_by_its_name_before_the_model(ask, filed, question, held):  # noqa: F811
+    filed([HEAD, PRICE], HIDDEN)
+    asked = ask()
+    asked.facts.ask(question)
+    assert canvas_claims.in_library(asked.case, asked.facts) is held
+
+
+def test_a_document_named_in_full_is_quoted_with_its_numbers_and_what_is_left_out_is_said(ask, filed):  # noqa: F811
+    filed([HEAD, PRICE], HIDDEN)
+    said = asking(ask, "《资料2》里有哪些数字？").answer("当前工作目录中似乎没有文件，这个文件是否应该被创建？")
+    assert "保底数 12345" in said and "另有 3 处可能相关，没有列出" in said and "50,000.00" not in said
+    assert "是否应该被创建" not in said
+
+
 def test_long_text_takes_no_time():
     from time import perf_counter
     began = perf_counter()

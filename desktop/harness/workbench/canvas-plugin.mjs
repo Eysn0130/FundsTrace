@@ -7,7 +7,8 @@ import {randomUUID} from 'node:crypto';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {protectHistory, retired, retireInput} from './canvas-history.mjs';
 import {localProvider} from '../policy/policy.mjs';
-import {asksForFile, caseRows, officeTools} from './office-case.mjs';
+import {asksForFile, caseRows, libraryFirst, officeTools} from './office-case.mjs';
+import {looksOnly} from './ask-guard.mjs';
 
 export const inject = ['tools', 'llm', 'sessions'];
 const prefix = 'mcp__fundstrace__';
@@ -82,7 +83,7 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
   const send = msg => { if (channel.connected) channel.send(msg, () => {}); };
   const current = task => tasks.get(task.id) === task && sessions.get(task.sessionId) === task;
   function releaseStep(task) {
-    if (sessions.get(task.sessionId) === task) { sessions.delete(task.sessionId); caseRows.delete(task.agent); }
+    if (sessions.get(task.sessionId) === task) { sessions.delete(task.sessionId); caseRows.delete(task.agent); libraryFirst.delete(task.agent); }
     for (const dispose of task.remove.splice(0)) dispose();
     void task.scope?.dispose();
     task.scope = task.turn = task.signal = undefined;
@@ -91,7 +92,7 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
   function end(task) {
     if (!task || !tasks.delete(task.id)) return;
     task.inference?.resolve(null);
-    task.before?.resolve('');
+    task.before?.resolve();
     for (const call of task.calls.values()) call.reject(unavailable());
     task.calls.clear();
     releaseStep(task);
@@ -145,7 +146,7 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
     if (type === 'ftdb.settled' && !task.messageId) end(task);
     if (type === 'ftdb.ticket' && task.inference && task.inference.call === message.call)
       task.inference.resolve(message.ticket);
-    if (type === 'ftdb.said' && task.before?.call === message.call) task.before.resolve(message.text);
+    if (type === 'ftdb.said' && task.before?.call === message.call) task.before.resolve(message);
     if (type === 'ftdb.result' && current(task)) task.calls.get(message.call)?.resolve(message.result);
   }
   channel.on('message', receive);
@@ -174,6 +175,7 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
     if (!valid()) throw unavailable();
     const result = await exchange(task, 'ftdb.call', {name, arguments:args, question:task.question}, exec.signal);
     if (!valid()) throw unavailable();
+    if (task.library && !result?.isError) task.library.searched = true;  // Its first result brings the named document with it.
     if (!result?.isError) (task.reads ??= new Set()).add(exec.rootCallId);
     return result;
   }
@@ -430,12 +432,15 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
     task.looked = true;
     const waiting = AbortSignal.any([...signal ? [signal] : [], AbortSignal.timeout(5000)]);
     const pending = task.before = {...Promise.withResolvers(), call:randomUUID()};
-    const cancel = () => pending.resolve('');
+    const cancel = () => pending.resolve();
     waiting.addEventListener('abort', cancel, {once:true});
     try {
       const {id, messageId, requestId, sessionId, address, question} = task;
       send({type:'ftdb.before', id, call:pending.call, messageId, requestId, sessionId, address, params:question});
-      return await pending.promise;
+      const said = await pending.promise;
+      // It names a document the case's library holds: that is where it is read, before any file on the computer.
+      if (said?.library) libraryFirst.set(task.agent, task.library = {searched:false});
+      return said?.text ?? '';
     } finally {
       waiting.removeEventListener('abort', cancel);
       delete task.before;
@@ -495,7 +500,8 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
         if (chunk.type === 'tool-call-delta' || kind === 'tool-call') {
           calls = true;
           const name = chunk.name ?? chunk.block?.name;
-          if (name && name !== 'run_code' && !name.startsWith(prefix + 'case_')) task.other = true;
+          // Only looking around for a document that the library holds is no other work: 文件夹里没有这个文件 is no answer then.
+          if (name && name !== 'run_code' && !name.startsWith(prefix + 'case_') && !(task.library && looksOnly(name))) task.other = true;
         }
         if (chunk.type === 'finish' && !calls && ['stop','max-tokens'].includes(chunk.reason.kind)) {
           // Also when the model says nothing: the program's result still answers.

@@ -126,7 +126,7 @@ export function canvasBridge(port, bootstrap, caseKey, signal, patience = 20_000
             arguments:{text:'', first:true}, question:params}}).catch(() => null);
           if (tasks.get(id) !== task) return;
           const text = reply?.status === 200 && reply.result?.content?.[0]?.text;
-          send({type:'ftdb.said', id, call, text:typeof text === 'string' ? text : ''});
+          send({type:'ftdb.said', id, call, text:typeof text === 'string' ? text : '', library:reply?.status === 200 && reply.result?.library === true});
           return;
         }
         if (!['ftdb.call','ftdb.verify'].includes(type) || !task.claimed || typeof call !== 'string' || call.length > 64) return;

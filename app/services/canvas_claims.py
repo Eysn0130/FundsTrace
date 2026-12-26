@@ -61,6 +61,24 @@ def nothing_there(case, question):
     return library.EMPTY if library.empty(case) else ""
 
 
+_ON_DISK = re.compile("文件夹|目录|桌面|附件|电脑|盘里|盘上|上传|下载|打印|转[成换为]|改名|重命名|删除")
+
+
+def in_library(case, facts):
+    """Whether the question is about a document by its name, 《借款合同》 or 收据.pdf, and the case's library holds it. Then no
+    file is to be looked for on the computer. A path, or work on the file itself, is meant for the computer."""
+    names = library.called(facts)
+    if not names or _ON_DISK.search(facts.worded) or file_work(facts) or facts.pieces - {
+            piece.upper() for name in facts.files for piece in (name, *name.split())} - {one for one in facts.pieces if "." in one}:
+        return False
+    try:
+        grant = library.lookup.bind(case)
+        held = library.library.snapshot(grant.root, grant.head)["documents"] if grant and grant.head else []
+    except (library.lookup.Unavailable, ValueError, OSError):
+        return False
+    return any(library.stem(doc["name"]) in names for doc in held)
+
+
 _FILE = r"PDF|Word|Excel|PPT|docx?|xlsx?|pptx?|csv|txt|文件|附件|图片"
 
 

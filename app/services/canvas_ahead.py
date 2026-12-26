@@ -47,7 +47,7 @@ def read(case, facts, run, sides):
         facts.documents.append(library.EMPTY)
         return
     # A file on the disk may be one of the case's documents: by its name, or by a number in it that a document has.
-    filed = library.filed(known, facts.files)
+    filed = library.filed(known, library.called(facts))
     whole += [one for one in library.also(known, facts.files) if one not in whole]
     if not (whole or short or filed or known and (loose or library.titled(known, facts.question)[1])):
         return  # Most questions: the books are not opened for them.

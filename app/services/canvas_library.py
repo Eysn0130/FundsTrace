@@ -297,10 +297,18 @@ def _someone_else(question, text, others, own):
     return bool(best) and not any(named(text, name, known) for name, size in tails.items() if size == best)
 
 
-def filed(known, files):
-    """The documents that are called like these files."""
-    called = {one.casefold() for one in files}
-    return [one for one in known.all if re.sub(r"\.\w{1,8}$", "", one[0]["name"]).casefold() in called] if known and called else []
+def stem(name):
+    return re.sub(r"\.\w{1,8}$", "", name).strip().casefold()
+
+
+def called(facts):
+    """What the documents or files are called that the question names, as 收据.pdf or 《借款合同》."""
+    return {stem(one) for one in [*facts.files, *re.findall("《([^《》\n]{1,80})》", facts.question)] if one.strip()}
+
+
+def filed(known, names):
+    """The documents that are called so."""
+    return [one for one in known.all if stem(one[0]["name"]) in names] if known and names else []
 
 
 def also(known, files):
@@ -357,7 +365,7 @@ def ahead(case, known, facts, whole, short, loose, others):
             say("**本案知识库现在读不了**，合同、笔录等文字内容没有查到。")
         return [], whole
     texts = ["\n".join([doc["name"], *clauses]) for doc, clauses in known.all]
-    called = filed(known, facts.files)
+    named_so = filed(known, called(facts))
     gone = _gone(doc for doc, _ in known.all)
     if asked:
         stands = {one: list(dict.fromkeys(full for text in texts for full in ([one] * (one in numbers(text)) if one in whole else _segment(text, one))))
@@ -365,13 +373,13 @@ def ahead(case, known, facts, whole, short, loose, others):
         full = list(dict.fromkeys(number for one in asked for number in stands[one]))
         found = [one for one, text in zip(known.all, texts) if any(
             number in numbers(text) or number in short and _segment(text, number) == [number] for number in full)]
-        found += [one for one in called if one not in found]
+        found += [one for one in named_so if one not in found]
         missing = [one for one in asked if not stands[one] and one not in loose]
         if not found and not missing:
             return [], whole
         whole = list(dict.fromkeys([*whole, *(number for number in full if number not in short)]))
-    elif called:
-        found, missing = called, []
+    elif named_so:
+        found, missing = named_so, []
     else:
         rest = facts.question
         for name in sorted({*others, *facts.own}, key=len, reverse=True):
@@ -387,7 +395,16 @@ def ahead(case, known, facts, whole, short, loose, others):
     if len(whole) == 1 and any(re.search("合同|协议", "\n".join([doc["name"], *clauses])) for doc, clauses in found):
         facts.agreed = _agreed(whole[0], [one for one in found if one[0] not in gone], gone)
     facts.absent = {one for one in missing if one in whole} if not found and not gone else set()
-    said = [_quoted(doc, clauses if len(clauses) <= CLAUSES else telling([(doc, clauses)], facts.question, whole) or clauses[:2]) for doc, clauses in found[:DOCUMENTS] if doc not in gone]
+    said = []
+    for one in found[:DOCUMENTS]:
+        doc, clauses = one
+        if doc in gone:
+            continue
+        told = clauses if len(clauses) <= CLAUSES else telling([one], facts.question, whole) or clauses[:2]
+        if one in named_so and len(clauses) > CLAUSES and re.search("数字|数值|数额|号码|数据", facts.question):
+            told = [clause for clause in clauses if re.search(r"\d", clause)] or told
+        more = len(told) - CLAUSES if one in named_so else 0
+        said.append(_quoted(doc, told) + (f"\n\n这份资料另有 {more} 处可能相关，没有列出，请看原文。" if more > 0 else ""))
     if missing:
         said.append(_absent("、".join(missing), gone) if known else f"**本案知识库里还没有资料**，{'、'.join(missing)} 的内容无从查起。")
     if len(found) > DOCUMENTS:

@@ -6,12 +6,16 @@ import {randomUUID} from 'node:crypto';
 import {lstat, readFile, realpath} from 'node:fs/promises';
 import {homedir} from 'node:os';
 import path from 'node:path';
+import {libraryFirst} from './office-case.mjs';
 
+const IN_LIBRARY = '用户问的资料就在本案知识库里，不在文件夹里。先用 case_library_search 查这份资料。';
 const CASE = 'mcp__fundstrace__', OPEN = CASE + 'open_other_tools';
 // Tools that only look at this computer, or only speak with the person or other agents of the same case, whose own calls
 // pass here one by one. A tool that is not named here, a later version's or a plugin's, is asked about.
 const LOCAL = /^(?:read|read_image|read_office_file|glob|grep|skill|todo_write|ask_user_question|present|job_\w+|terminal_(?:list|read|close|signal)|schedule_(?:list|view)|session_(?:search|trace|event_\w+)|team_\w+|\w*_goal|list_(?:agents|subagent_models|mcp_resources|mcp_resource_templates)|send_message|wait_agent|interrupt_agent|load_workspace_dependencies|(?:sub)?agent|subagent_fork|exit_plan_mode|spawn_\w+|document_render)$/;
 const SHELL = /^(?:bash|pwsh|terminal_open|terminal_send|run_code|workflow\w*|ralph|cordis_\w+|schedule|schedule_create|schedule_edit|enter_worktree|exit_worktree|session_send_message)$/;
+/** Whether a tool changes nothing and sends nothing: the entry to the others, and those that look at this computer. */
+export const looksOnly = name => name === OPEN || /^(?:read|read_image|read_office_file|glob|grep)$/.test(name);
 const FILES = /^(?:write|edit|str_replace_editor|apply_patch|document_convert|document_recalculate|make_office_file|edit_office_file)$/;
 
 // ---- What the person's own words ask for ---------------------------------
@@ -339,6 +343,9 @@ export function mountAsk(ctx, {scopeTarget, root}) {
   ctx.on('tools/result', exec => { const run = running.get(exec); if (run) run.to = Date.now(); });
   ctx.on('tools/pre-execute', async (exec, next) => {
     if (exec.name.startsWith(CASE) && exec.name !== OPEN) return next();
+    // No card for a tool that is not needed: the document asked about is in the case's library.
+    const first = exec.agent && looksOnly(exec.name) && libraryFirst.get(exec.agent);
+    if (first && !first.searched && (first.told = (first.told ?? 0) + 1) <= 2) return {kind: 'deny', reason: IN_LIBRARY};
     if (LOCAL.test(exec.name) && !far(exec.name === 'grep' ? {...exec.arguments, pattern: ''} : exec.arguments).length && !elsewhere(exec.arguments?.input)) return next();
     if (!exec.agent) return {kind: 'deny', reason: REFUSED};
     const person = owner(exec.agent), id = person.session.id;
