@@ -219,7 +219,7 @@ def test_closure_reserves_only_the_identified_cross_day_counterpart(client, make
     from test_mirror_second_review import gap_books
 
     cid = make_case("SYN named three-day witness")
-    for member in gap_books("", "", "SYN-SHARED", "SYN-SHARED"):
+    for member in gap_books("", "", "SYN-SHARED-1", "SYN-SHARED-1"):
         register(client, cid, member)
     ids = [str(item["id"]) for item in db.q_raw("select id from effective_flows where case_id=? and amount=100", [cid])]
     if other:
