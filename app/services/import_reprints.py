@@ -1724,10 +1724,10 @@ def left_out(plan, by_position):
     return found
 
 
-def relisted(plan, incoming, by_position, actual, records, roles, prints, moved, numbers, aside=None):
+def relisted(plan, incoming, by_position, actual, records, roles, prints, moved, numbers, unposted=None):
     """``{position: position}``: rows an original lists again (``posting_prints.relisted``), and the row each repeats.
 
-    ``aside``: the rows of ``left_out``. ``prints``: rows told to print another row's posting already. ``moved``: rows of one number whose amount came back
+    ``unposted``: the rows of ``left_out``. ``prints``: rows told to print another row's posting already. ``moved``: rows of one number whose amount came back
     under it: one balance after them makes them alike whatever else they write, and the balances around tell how many.
     """
     alike, again = {}, defaultdict(list)
@@ -1761,17 +1761,17 @@ def relisted(plan, incoming, by_position, actual, records, roles, prints, moved,
             headings[column.get("member_path")].append(column.get("column"))
 
     def ledger(pos):
-        row = by_position[pos]
+        row = unposted.get(pos) or by_position[pos]
         return plan["records"][pos - 1]["member_path"], row.get("self_account") or "", row.get("currency") or ""
 
     members = {plan["records"][pos - 1]["member_path"] for pos in alike}
     members = {member for member in members if headings[member] and all(map(balance_chain.eligible_heading, headings[member]))}
     sheets = defaultdict(lambda: defaultdict(list))
-    by_position = {**by_position, **(aside or {})} if members else by_position
-    for pos in sorted(by_position) if members else ():
+    unposted = unposted or {}
+    for pos in sorted((*by_position, *unposted)) if members else ():
         if pos in prints or (key := ledger(pos))[0] not in members or not key[1]:
             continue
-        row, details = by_position[pos], plan["records"][pos - 1]["details"]
+        row, details = unposted.get(pos) or by_position[pos], plan["records"][pos - 1]["details"]
         if (when := same_ledger_repeat.moment(row)) is None:
             continue
         basis, stamp = when[0]

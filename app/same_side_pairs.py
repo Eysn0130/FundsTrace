@@ -62,7 +62,7 @@ from .services.import_posting_overlap import vector_relation
 # v11: the currency another original names (``_book``). v12 (the same day): an export that writes the day alone beside one that writes the time (``_dated``).
 # v13 (2026-12-25): two cards of one account in one file, asked where the import could not tell; ``_two_numbers`` goes by the
 # number each table itself writes. v14 (2026-12-26): rows that write the day or 00:00:00 are asked as rows of any other time.
-# v15 (the same day): a row that writes the day or the minute alone beside one of the same day or minute that writes more
+# v15 (the same day): one posting two files mark in opposite directions (``_marked_otherwise``); a row that writes the day or the minute alone beside one of the same day or minute that writes more
 # (``_half_timed``); a balance of zero that no row of a table changes states nothing (``_zeros_alone``).
 POLICY = "same-side-pending-v15"
 # Number cells read from the originals of rows imported before the cells
@@ -770,6 +770,70 @@ def _moved_in_both(case_id, groups, asked):
 
     reach([step for step in waiting if free(step)])
     return twice
+
+
+def _marked_otherwise(case_id):
+    """``(full, partial, rows, turned)``: one posting that two files mark in opposite directions: one own account, time,
+    amount and transaction number, and no file that lists both ways (a payment and its return share a number too).
+
+    ``full``: where the running balance of one file proves its direction (``table_amount_sign.RUNNING_BASIS``) and
+    the other writes no balance, it is one payment in that direction (ruling of 2026-12-26); ``turned`` are the flows of
+    the unproved one. ``partial``: without that proof each counts as its file writes it, and is asked."""
+    from . import table_amount_sign
+    book = _book(case_id)
+    slots = defaultdict(lambda: ([], []))
+    # Few of a case's flows move one amount both ways at one time: those are found first, by their keys alone.
+    for row in db.q_raw(f"""
+            with keys as materialized (
+              select self_account own,amount,trade_time from {book}
+              where case_id=? and coalesce(self_account,'')<>'' and amount<>0 and trade_time is not null and coalesce(trade_no,'')<>''
+              group by all having min(payer_account=self_account)<>max(payer_account=self_account)
+            )
+            select f.id,f.self_account own,f.currency,f.amount,f.trade_time,f.trade_time_utc,trim(f.trade_no) number,f.payer_account=f.self_account paid,
+                   coalesce(case when f.payer_account=f.self_account then f.payee_account else f.payer_account end,'') other
+            from {book} f semi join keys k on k.own=f.self_account and k.amount=f.amount and k.trade_time=f.trade_time
+            where f.case_id=? and trim(coalesce(f.trade_no,''))<>'' and coalesce(f.payer_account,'')<>coalesce(f.payee_account,'') and f.self_account in (f.payer_account,f.payee_account)
+              and f.id in (select id from {_standing_flows(case_id)} where case_id=?)
+            window slot as (partition by f.self_account,f.currency,f.amount,f.trade_time,f.trade_time_utc,trim(f.trade_no))
+            qualify min(f.payer_account=f.self_account) over slot<>max(f.payer_account=f.self_account) over slot
+            order by f.id""", [case_id] * 3):
+        if (import_posting_overlap.stated_trade_no({"trade_no": row["number"]}) or "").strip("0"):
+            slots[row["own"], row["currency"], row["amount"], row["trade_time"], row["trade_time_utc"], row["number"]][row["paid"]].append(row)
+    found = {row["id"]: row for sides in slots.values() for side in sides for row in side}
+    if not found:
+        return set(), set(), {}, set()
+    rows, confirmed = _rows(case_id, sorted(found)), _confirmed(case_id, found)
+    told = defaultdict(list)
+    for row in db.q_raw("""select l.flow_id,json_extract_string(r.details_json,'$.direction_basis') basis,
+                json_extract_string(r.details_json,?) answer,json_extract_string(json_extract_string(r.details_json,'$.source_ledger_evidence'),'$.row.balance') balance
+            from flow_sources l join import_source_operations op on op.case_id=l.case_id and op.source_id=l.source_id and op.active
+            join import_records r on r.case_id=l.case_id and r.source_id=l.source_id and r.record_no=l.source_row
+            where l.case_id=? and l.flow_id in (select unnest(?::bigint[])) and r.disposition in ('imported','duplicate')""",
+                        [f"$.{table_amount_sign.ANSWER}", case_id, sorted(found)]):
+        told[row["flow_id"]].append(row)
+    full, partial, turned = set(), set(), set()
+
+    def proved(flow_id):
+        return any(row["basis"] == table_amount_sign.RUNNING_BASIS for row in told[flow_id])
+
+    def unproved(flow_id):
+        return all(row["balance"] is None and row["basis"] != table_amount_sign.RUNNING_BASIS and not row["answer"] for row in told[flow_id])
+
+    for sides in slots.values():
+        inward, outward = ([row for row in side if rows.get(row["id"]) and row["id"] not in confirmed] for side in sides)
+        if _files(rows, [row["id"] for row in inward]) & _files(rows, [row["id"] for row in outward]):
+            continue
+        for one, other in zip(sorted(inward, key=lambda row: _stable(rows[row["id"]])), sorted(outward, key=lambda row: _stable(rows[row["id"]]))):
+            if one["other"] and other["other"] and one["other"] != other["other"]:
+                continue
+            pair = min(one["id"], other["id"]), max(one["id"], other["id"])
+            sure = [(here["id"], there["id"]) for here, there in ((one, other), (other, one)) if proved(here["id"]) and unproved(there["id"])]
+            if sure:
+                full.add(pair)
+                turned.add(sure[0][1])
+            else:
+                partial.add(pair)
+    return full, partial, {flow_id: rows[flow_id] for pair in full | partial for flow_id in pair}, turned
 
 
 def _half_timed(case_id):
@@ -1995,10 +2059,12 @@ def _groups(case_id, printed=None):
     carded, open_cards, carded_rows = _two_numbers(case_id)
     copies, loose, account_rows = _one_account(case_id, named)
     vague, vague_rows = _half_timed(case_id)
+    opposed, opposed_open, opposed_rows, turned = _marked_otherwise(case_id)
     met = {flow_id for pair in dates | undecided for flow_id in pair}
     vague = {pair for pair in vague if met.isdisjoint(pair) or _files(vague_rows, pair[:1]) & _files(vague_rows, pair[1:])}
     if printed is not None:
         printed += copies
+    halves, unproved, half_rows = halves | opposed, unproved | opposed_open, {**half_rows, **opposed_rows}
     unproved = (unproved | near | open_cards | loose - listed - carded | vague - full - halves - dates - listed - carded) - named
     full, links = full | halves | dates | listed | carded | named, {**dict.fromkeys(unproved, "unproved"), **dict.fromkeys(shared, "shared"), **dict.fromkeys(partial, "related")}
     link_rows = {**shared_rows, **link_rows}
@@ -2012,7 +2078,7 @@ def _groups(case_id, printed=None):
             and upper(trim(coalesce(currency,''))) not in (select unnest(?::varchar[]))""", [case_id, sorted(rows), list(KNOWN_CURRENCIES)])}
     for flow_id, found in rows.items():
         for row in found:
-            row["lesser"] = flow_id in unread, flow_id in undated or flow_id in repeats
+            row["lesser"] = flow_id in unread, flow_id in undated or flow_id in repeats or flow_id in turned
             row["balanced"], row["holder"], row["text"] = balanced.get(flow_id), holders.get(flow_id, ""), texts.get(flow_id)
             row["known"] = flow_id in known
             row["own"] = owns.get(flow_id)
