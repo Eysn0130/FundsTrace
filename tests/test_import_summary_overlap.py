@@ -8,6 +8,7 @@ from decimal import Decimal
 
 import pytest
 
+from app.same_side_pairs import undecided_count
 from app.services import import_posting_overlap
 from app.services.decisions import calibration
 from test_automatic_table_import import preview
@@ -51,6 +52,12 @@ def _assert_book(database, case, count, total):
     for relation in ("flows", "source_effective_flows", "effective_flows"):
         assert database.q_raw(f"select count(*) n,sum(amount) total from {relation} where case_id=? and currency='USD'",
                               [case]) == [{"n": count, "total": Decimal(total) if count else None}]
+
+
+def _counted(client, case):
+    """What the case counts once the same payments are judged: payments, their total, and the open questions."""
+    stats = client.get(f"/api/v1/cases/{case}/stats").json()
+    return stats["flows"], stats["amount_totals"][0]["amount"], undecided_count(case)
 
 
 @pytest.mark.parametrize("heading,carrier,archive,unchanged", [
@@ -134,9 +141,11 @@ def test_unadopted_first_cannot_gain_a_second_payment_when_manually_confirmed(
     assert _submit(client, case, view, suggestion).status_code == 422
     second = _submit(client, case, view, suggestion, confirmed_by_user=True).raise_for_status().json()
     result = _complete(client, case, second)
-    assert (result["ok"], result["rows_dup"], result["table_summary"]["unresolved"]) == (0, 4, 0)
-    _assert_book(database, case, 4, "11.00")
-    assert {r["summary"] for r in database.q_raw("select summary from flows where case_id=?", [case])} == {""}
+    # A restored case books the rows beside the old ones and counts each payment once.
+    assert (result["ok"], result["rows_dup"], result["table_summary"]["unresolved"]) == ((4, 0, 0) if archive else (0, 4, 0))
+    assert _counted(client, case) == (4, "11.00", 0)
+    if not archive:
+        assert {r["summary"] for r in database.q_raw("select summary from flows where case_id=?", [case])} == {""}
 
 
 @pytest.mark.parametrize("archive", [False, True])
@@ -174,10 +183,10 @@ def test_an_extra_occurrence_is_another_payment_and_a_different_summary_is_not(
         _assert_book(database, cid, 4 + more, "12.25" if more else "11.00")
 
 
-def test_an_independent_transaction_code_tells_no_posting_of_one_number_and_balance_apart(
+def test_another_code_that_differs_beside_one_number_and_balance_is_asked(
         client, database, make_case, measured):
-    """Ruling of 2026-12-24 (07:50): own account, second, amount, side, transaction number and moving balance alike
-    are one posting, whatever another code beside them says."""
+    """Two different real numbers of one kind are never joined (ruling of 2026-12-25): the row whose own code differs
+    counts beside the other and is asked; the three that repeat every number do not."""
     case = make_case("SYN two numbers")
     lines = _data("交易流水号").decode().splitlines()
     raw = ("\n".join([lines[0] + ",交易唯一编码", *[f"{line},{n:06d}" for n, line in enumerate(lines[1:], 1)]])
@@ -186,8 +195,8 @@ def test_an_independent_transaction_code_tells_no_posting_of_one_number_and_bala
     _, restored = export_import(client, case)
     for cid in (case, restored):
         result = _complete(client, cid, preview(client, cid, raw.replace(b",000001", b",000101")))
-        assert (result["ok"], result["rows_dup"], result["table_summary"]["unresolved"]) == (0, 4, 0)
-        _assert_book(database, cid, 4, "11.00")
+        assert (result["ok"], result["rows_dup"], result["table_summary"]["unresolved"]) == (1, 3, 0)
+        assert _counted(client, cid) == (5, "12.25", 1)
 
 
 @pytest.mark.parametrize("same", [False, True])

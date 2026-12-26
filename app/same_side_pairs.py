@@ -778,7 +778,8 @@ def _marked_otherwise(case_id):
 
     ``full``: where the running balance of one file proves its direction (``table_amount_sign.RUNNING_BASIS``) and
     the other writes no balance or the same one, it is one payment in that direction (ruling of 2026-12-26); ``turned`` are the flows of
-    the unproved one. ``partial``: without that proof each counts as its file writes it, and is asked."""
+    the unproved one. ``partial``: without that proof each counts as its file writes it, and is asked, unless their balances
+    follow one another: a payment and its return."""
     from . import table_amount_sign
     from .services import import_reprints
     book = _book(case_id)
@@ -824,9 +825,18 @@ def _marked_otherwise(case_id):
         return stated.get(flow_id, set()) <= balances and all(
             row["balance"] in balances and row["basis"] != table_amount_sign.RUNNING_BASIS and not row["answer"] for row in told[flow_id])
 
+    def follow(inward, outward):
+        """Whether every balance printed of the two shows that one came after the other: two prints of one payment show one.
+        A zero may stand for a balance the file does not know."""
+        said = [stated.get(row["id"]) or {None} for row in (inward, outward)]
+        return all(said[0] | said[1]) and all(after - before == inward["amount"] for after in said[0] for before in said[1])
+
     for sides in slots.values():
         inward, outward = ([row for row in side if rows.get(row["id"]) and row["id"] not in confirmed] for side in sides)
         if _files(rows, [row["id"] for row in inward]) & _files(rows, [row["id"] for row in outward]):
+            continue
+        # Every row must follow every other: which two are compared below is chosen by their cells alone.
+        if all(follow(one, other) for one in inward for other in outward):
             continue
         for one, other in zip(sorted(inward, key=lambda row: _stable(rows[row["id"]])), sorted(outward, key=lambda row: _stable(rows[row["id"]]))):
             pair = min(one["id"], other["id"]), max(one["id"], other["id"])
@@ -2086,7 +2096,7 @@ def _groups(case_id, printed=None):
         printed += copies
     halves, unproved, half_rows = halves | opposed, unproved | opposed_open, {**half_rows, **opposed_rows}
     unproved = (unproved | near | open_cards | loose - listed - carded | vague - full - halves - dates - listed - carded) - named
-    answered = _copies_told_two(case_id, copies, account_rows)
+    answered, _links_full = _copies_told_two(case_id, copies, account_rows), full
     full, links = full | halves | dates | listed | carded | named | answered, {**dict.fromkeys(unproved, "unproved"), **dict.fromkeys(shared, "shared"), **dict.fromkeys(partial, "related")}
     link_rows = {**shared_rows, **link_rows}
     rows = _rows(case_id, [flow_id for ids in candidates for flow_id in ids]) if candidates else {}
@@ -2147,6 +2157,9 @@ def _groups(case_id, printed=None):
                            "links": {}, "rule": set()})
     if full or links:
         groups = _with_links(groups, full, links, rows)
+        copied = answered - (halves | dates | listed | carded | named | _links_full)
+        for group in groups:
+            group["copied"] = group["rule"] & copied
     groups.sort(key=lambda group: group["members"][0])
     return groups, rows
 
@@ -2379,9 +2392,10 @@ def _conflicts(rows, classes, left, right, apart):
     return None
 
 
-def _told_two(case_id, rows, standing, cliques, pairs):
+def _told_two(case_id, rows, standing, cliques, pairs, copied=frozenset()):
     """``told(x, y)``: whether the user answered these two flows as two payments, which no later file undoes (ruling of
-    2026-12-26), and ``renewed(x, y)``: whether a row that answer did not know states either now. ``pairs``: the rule's."""
+    2026-12-26), and ``renewed(x, y)``: whether a row that answer did not know states either now. ``pairs``: the rule's;
+    ``copied``: those of them that only ``_copies_told_two`` adds, which no rule had joined."""
     apart = {pair: decision_id for pair, (verdict, decision_id, _) in standing.items() if verdict == "separate"}
     if not pairs or not (apart or cliques):
         return (lambda x, y: False), (lambda x, y: False)
@@ -2398,17 +2412,34 @@ def _told_two(case_id, rows, standing, cliques, pairs):
 
     def proved_then(decision_id, x, y):
         """Whether the rows of a group answer showed one number and one balance: a rule had joined the two before it."""
-        trades = [{row["trade"] for row in rows[flow] if row["trade"] and row["identity"] in known[decision_id]} for flow in (x, y)]
+        seen = [[row for row in rows[flow] if row["identity"] in known[decision_id]] for flow in (x, y)]
+        trades = [{row["trade"] for row in side if row["trade"]} for side in seen]
+        if _numbers_differ(*seen):
+            return False  # Another number of theirs differed, so they were asked (``_one_account``).
         return bool(trades[0] & trades[1]) and balances.get(x) is not None and balances.get(x) == balances.get(y)
+
+    before = {}
+
+    def joined_then(decision_id, x, y):
+        """Whether rules had joined the two by rows that answer knew: a new row elsewhere tells nothing of them."""
+        if decision_id not in before:
+            before[decision_id] = _Classes()
+            for left, right in pairs - copied:
+                if not fresh(decision_id, left, right):
+                    before[decision_id].union(left, right)
+        return before[decision_id].find(x) == before[decision_id].find(y)
 
     def answers(x, y):
         return [found for found in (apart.get(frozenset((x, y))), *(
             decision_id for decision_id, _, flows in cliques if x in flows and y in flows)) if found]
 
+    def undone(decision_id, x, y):
+        # The new row may be a flow of its own that the rule joins with both.
+        return not proved_then(decision_id, x, y) and (fresh(decision_id, x, y) or (
+            fresh(decision_id, *joined.members(x), *joined.members(y)) and not joined_then(decision_id, x, y)))
+
     def told(x, y):
-        return frozenset((x, y)) in apart or any(
-            # The new row may be a flow of its own that the rule joins with both.
-            fresh(found, *joined.members(x), *joined.members(y)) and not proved_then(found, x, y) for found in answers(x, y))
+        return frozenset((x, y)) in apart or any(undone(found, x, y) for found in answers(x, y))
     # Answered again after the later file, by the pair or by its group, it is settled: that answer knew every row.
     return told, lambda x, y: all(fresh(found, x, y) for found in answers(x, y))
 
@@ -2429,7 +2460,8 @@ def _resolve(case_id, groups, rows):
     classes, apart = _Classes(), _Apart()
     # Two observations of one payment a related number links (F47 ruling
     # item 4) are one by rule, before any answer: no answer is asked of them.
-    told, renewed = _told_two(case_id, rows, standing, cliques, {pair for group in groups for pair in group.get("rule", ())})
+    told, renewed = _told_two(case_id, rows, standing, cliques, {pair for group in groups for pair in group.get("rule", ())},
+                              {pair for group in groups for pair in group.get("copied", ())})
     for group in groups:
         classes.linked.update(frozenset(pair) for pair in (*group.get("rule", ()), *group.get("links", ())))
         # By the original rows, so that a payment that may be either of two joins the same one whatever the order of import.

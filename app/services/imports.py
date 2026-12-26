@@ -1936,7 +1936,7 @@ def _table_summary(plan, filename=None):
             kept += table_archive.member_kept(detail)
     # A sheet or table without a header the ordinary rules recognise, whose
     # rows were all left as an unknown table, is listed as not imported.
-    headerless = {document["member_path"]: document["sheet"] for document in plan["documents"]
+    headerless = {document["member_path"]: document for document in plan["documents"]
                   if document.get("sheet") and "role" not in document and document.get("header_row") is None}
     # Rows counted with a question attached (a total its rows do not make, F75).
     questions = plan.get(table_import.table_structure_reading.TOTAL_QUESTION_COUNT, 0)
@@ -1954,10 +1954,11 @@ def _table_summary(plan, filename=None):
                     headerless.pop(record["member_path"])
                 else:
                     counts[record["member_path"]] += 1
-        for path, sheet in headerless.items():
+        for path, document in headerless.items():
             workbook = table_import.archive_workbook_path(path) or filename or "工作簿"
             failures.append({"member_path": path, "rows": counts[path],
-                             "reason": table_archive.headerless_sheet_reason(workbook, int(path[-4:]), sheet)})
+                             "reason": table_archive.headerless_sheet_reason(workbook, int(path[-4:]), document["sheet"],
+                                 money_missing=table_import.HEADING_WITHOUT_MONEY in document)})
             kept += 1
     return {"profile": plan["profile"], "record_total": len(plan["records"]),
             "accepted": len(plan["rows"]),
@@ -4661,7 +4662,8 @@ def _equivalent_endpoint_ready(original, session, stored, profile, updated, mani
     old, new = plans
     for plan in plans:
         for document in plan["documents"]:
-            for key in (table_import.COLUMN_QUESTIONS, table_import.COLUMN_QUESTIONS + "_omitted"):
+            for key in (table_import.COLUMN_QUESTIONS, table_import.COLUMN_QUESTIONS + "_omitted",
+                        table_import.HEADING_WITHOUT_MONEY):
                 document.pop(key, None)  # where to look, not what was read
     return (all(old[field] == new[field] for field in ("mode", "mapping", "columns", "documents", "rows"))
             and list(recorded_outcomes(old)) == list(recorded_outcomes(new)))

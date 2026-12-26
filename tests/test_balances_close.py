@@ -153,3 +153,22 @@ def test_a_third_file_with_another_balance_leaves_it_open_in_every_order(client,
             load(client, case, (name, files[name]))
         found.add((len(payments(database, client, case)), asked(client, case)))
     assert found == {(5, 1)}
+
+
+@pytest.mark.parametrize("cells,count,questions", [
+    # A payment and its return, each in a file of its own: the balances follow one another.
+    ([("出", 20, 973), ("进", 20, 993)], 2, 0),
+    # One receipt into an empty account, and a file that marks it otherwise and writes 0.00 for a balance it does not know.
+    ([("进", 500, 500), ("出", 500, 0)], 2, 1),
+    # A payment, its return, and the payment once more, marked otherwise.
+    ([("出", 20, 973), ("进", 20, 993), ("进", 20, 973)], 3, 1),
+], ids=["a return", "zero", "both"])
+@pytest.mark.parametrize("text", ["转账", "往来", "货款"])
+def test_opposite_marks_of_single_rows(client, database, make_case, cells, count, questions, text):
+    files = [(f"{n}.csv", table([row("2030-06-01 09:00:21", way, amount, balance, number="SYNPAID0002", text=text if n else "转账")]))
+             for n, (way, amount, balance) in enumerate(cells)]
+    for turn, order in enumerate((files, files[::-1])):
+        case = make_case(f"SYN single rows {turn}")
+        for upload in order:
+            load(client, case, upload)
+        assert (len(payments(database, client, case)), asked(client, case)) == (count, questions)

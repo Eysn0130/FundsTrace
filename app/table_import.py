@@ -3885,6 +3885,40 @@ def _open_header(rows, profile, *, wordless=False):
     return None
 
 
+HEADING_WITHOUT_MONEY = "heading_without_money"
+_MONEY_IN_SOME_WORD = re.compile(r"钱|款项|金|额|元|借|贷|收入|支出|付出|转入|转出|存入|支取|^[收付支入出]$")
+
+
+def _heading_without_money(rows, profile):
+    """The heading row of a table no reading opens because it names a posting's time and account and no money, as the
+    preview shows it, else None. It is said for the user only: the table stays unknown, and nothing is read by it."""
+    if profile not in READING_PROFILES:
+        return None
+    for index, row in enumerate(rows[:_OPEN_HEADER_ROWS]):
+        labels = [_text(cell).strip() for cell in row or ()]
+        if sum(map(bool, labels)) < 3 or any(_time(cell) is not None or _OTHER_LIST.search(_norm(cell)) for cell in row if cell):
+            continue
+        candidates = _candidates(row, profile)
+        timed = candidates.get("trade_time", ())
+        if (not timed or not any(candidates.get(field) for field in _ACCOUNT_USES)
+                or any(candidates.get(field) for field in (*_POSTED_MONEY, *_MODEL_COVERS["amount"]))):
+            continue
+        postings = [line for line in rows[index + 1:index + 1 + _OPEN_REGION_ROWS]
+                    if line and any(_time(_value(line, item)) is not None for item in timed)]
+        if not postings:
+            continue
+        # Money no rule reads is still money: in another level of the heading, or under a heading in words of its own.
+        named = {item["index"] for items in candidates.values() for item in items}
+        worded = [column for column, label in enumerate(labels) if column not in named and _MONEY_IN_SOME_WORD.search(label)]
+        levels = [_candidates(line, profile) for line in (*rows[:index], *rows[index + 1:index + 3]) if line]
+        if (any(level.get(field) for level in levels for field in _POSTED_MONEY)
+                or any(column < len(line) and line[column] not in (None, "") and _money_cell(line[column])
+                       for line in postings for column in worded)):
+            return None
+        return {"row": index + 1, "columns": labels}
+    return None
+
+
 def _can_state(heading, column, postings, candidates, profile, wordless):
     """Whether this column can state the item the region lacks, in every one of its postings."""
     heading = _text(_literal_tier_cell(heading))
@@ -16700,6 +16734,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         plan["mapping_evidence"].extend(_region_evidence(headers, candidates, labels, sheet["path"], header_no + 1 if header_no is not None else None))
         asked_columns = {}
         document = {"member_path": sheet["path"], "sheet": sheet["name"], "header_row": header_no + 1 if header_no is not None else None, "header_rows": [], "columns": labels, "mapping": current_mapping, "mode": actual_mode or "", "source_rows": len(raw_rows), "row_count": len(raw_rows) - (1 if header_no is not None else 0)}
+        if header_no is None and (moneyless := _heading_without_money(raw_rows, profile)):
+            document[HEADING_WITHOUT_MONEY] = moneyless
         if use_tiers:
             document["tier_parent_rows"] = []
         if any(item.get("reference_profile") == BANK_FEEDBACK_28_REFERENCE_PROFILE for item in candidates.get("trade_no", [])):
