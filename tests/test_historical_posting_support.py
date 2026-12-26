@@ -754,8 +754,13 @@ def test_unverifiable_promoted_history_is_restored_by_uploading_the_file_again(
     old = _earlier(client, cid, monkeypatch, 2, raw)
     upgrade_reread.run_pending()
     current = _commit(client, cid, preview(client, cid, raw))["result"]
-    # Read again beside it the old source states the payment as well (posting-identity-v14): withdraw it.
+    # Read again beside it the old source states the payment as well (posting-identity-v14): withdraw it. The later one
+    # keeps the payment as the old one read it only where it cannot be judged again (withdrawal_rejudge): its original
+    # is away at that moment.
+    kept = imports._path(current["source_id"], ".csv")
+    away = kept.rename(kept.with_name("away"))
     _withdraw(client, cid, old)
+    away.rename(kept)
     _legacy_journal(client, database, make_case, current, raw)
     imports._path(old["source_id"], ".csv").write_bytes(b"SYN damaged original")
     refused = client.get(f"/api/cases/{cid}/export")
