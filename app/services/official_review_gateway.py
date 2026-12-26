@@ -830,7 +830,8 @@ class _ReviewExchange:
 
     def _unavailable_call(self, tool, code, seconds):
         """An optional tool that cannot answer now: said in one line, never passed off as an empty result. The
-        tool is not run again in this review, and a review told so too often ends as a failed tool."""
+        tool is not run again in this review, and a review told so too often, by these lines and those of
+        `_failed_call` together, ends as a failed tool. `code` None: the tool was told of before and is not run."""
         self.tool_unavailable += 1
         if code or self.tool_unavailable > wire.UNAVAILABLE_ANSWERS:
             self.tool_failures.append((tool.name, code or "unavailable"))
@@ -851,8 +852,10 @@ class _ReviewExchange:
         unavailable tools: a review told so too often ends as a failed tool, and one that then answers "cannot
         tell" is unfinished (`investigate.agent`)."""
         self.tool_unavailable += 1
-        code = code or self.failed_calls[asked]
-        self.tool_failures.append((tool.name, code))
+        repeated, code = code is None, code or self.failed_calls[asked]
+        # A failure is recorded once, when the call was run, and once more if it is the line that ends the review.
+        if not repeated or self.tool_unavailable > wire.UNAVAILABLE_ANSWERS:
+            self.tool_failures.append((tool.name, code))
         if self.tool_unavailable > wire.UNAVAILABLE_ANSWERS:
             self.tool_failure = code
             self._refuse("tool_failed", "Review tool failed too often")

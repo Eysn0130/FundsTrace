@@ -131,13 +131,64 @@ def test_a_failed_call_of_an_evidence_tool_is_told_in_one_line_and_counted_by_na
     assert "SYN-CELL-77" not in json.dumps(provider.turns, ensure_ascii=False) + json.dumps(counts)
 
 
+@pytest.mark.parametrize("fails", [True, False])
+def test_an_answer_that_is_not_adopted_after_a_failed_read_is_unfinished_not_settled(
+        client, make_case, runtime, monkeypatch, fails):
+    def fail(*args, **kwargs):
+        raise RuntimeError("合成")
+
+    if fails:
+        monkeypatch.setattr(evidence_import, "direction_balance", fail)
+    # The model names the field all the same. Nothing lets the program adopt it.
+    provider = Split([calls("direction_balance", {"column": 5}), gate.says({"answer": "amount"})])
+    runtime(provider)
+    case = make_case()
+    preview(client, case, STATEMENT)
+    assert import_queue.settle(client.app, 30)
+    outcome, reason, counts = _attempt(case)
+    if fails:
+        # A read that did not come: the question is asked again, within the registry's limit.
+        assert (outcome, reason, counts["review_stage_locating_tool_unread"]) == ("failed", "investigation_tool_failed", 1)
+        assert counts["review_failed_tool_direction_balance"] == counts["review_tool_failure_unclassified"] == 1
+    else:
+        # Every read came: the same answer is a settled "not adopted", as before.
+        assert (outcome, reason) == ("undecided", "review_vote_unmeasured")
+        assert "review_stage_locating_tool_unread" not in counts
+
+
+def test_a_review_ended_by_too_many_failed_calls_is_unfinished_and_counted_towards_the_limit(
+        client, make_case, runtime, monkeypatch):
+    ran = []
+
+    def fail(*args, **kwargs):
+        ran.append(1)
+        raise RuntimeError("合成")
+
+    monkeypatch.setattr(evidence_import, "direction_balance", fail)
+    same = [calls("direction_balance", {"column": 5}, f"call_{number}") for number in range(1, 5)]
+    provider = Split([*same, gate.says({"answer": "NONE"})])
+    runtime(provider)
+    case = make_case()
+    preview(client, case, STATEMENT)
+    assert import_queue.settle(client.app, 30)
+    outcome, reason, counts = _attempt(case)
+    # Run once, told three times, ended by the fourth line; the model never got to its answer.
+    assert len(ran) == 1 and len(provider.turns) == wire.UNAVAILABLE_ANSWERS + 1
+    assert (outcome, reason) == ("failed", "investigation_tool_failed")
+    assert counts["review_stage_locating_tool_unread"] == 1 and "review_stage_tool_failed" not in counts
+    assert counts["review_tool_unavailable"] == wire.UNAVAILABLE_ANSWERS + 1
+    # Asked again only so often: this count is what the registry's limit goes by.
+    assert counts["review_locating_unread_asked"] == 1
+
+
 def test_failed_tools_are_counted_by_name_and_code_only():
     counts = investigate._paths({"tool_failures": [
         ["direction_balance", "summary_too_large"], ["direction_balance", "unclassified"], ["case_db_query", "busy"],
-        ["Bad Name", "busy"], ["tool", "含内容"], ["tool"], "tool", ["x" * 50, "y" * 50]]})
+        ["Bad Name", "busy"], ["tool", "含内容"], ["tool"], "tool", ["x" * 46, "y" * 50]]})
     failed = {key: value for key, value in counts.items() if key.startswith(("review_failed_tool_", "review_tool_failure_"))}
+    # A name too long for a count is counted as "other", never cut into what could be another's name.
     assert failed == {"review_failed_tool_direction_balance": 2, "review_tool_failure_summary_too_large": 1,
                       "review_tool_failure_unclassified": 1, "review_failed_tool_case_db_query": 1,
-                      "review_tool_failure_busy": 1, ("review_failed_tool_" + "x" * 50)[:64]: 1,
-                      ("review_tool_failure_" + "y" * 50)[:64]: 1}
+                      "review_tool_failure_busy": 1, "review_failed_tool_other": 1, "review_tool_failure_other": 1}
+    assert all(len(key) <= 64 for key in failed)
     assert not any(key.startswith(("review_failed_tool_", "review_tool_failure_")) for key in investigate._paths({}))

@@ -437,6 +437,9 @@ class AgentResult(NamedTuple):
     # Where an incomplete exchange stopped: the gateway's stage code, kept as a count so a receipt names it.
     stage: str | None = None
     witness_delivered: bool = False
+    # A call of this review could not be answered (the library unread, a tool that only locates unavailable, a
+    # call of any other tool failed): an answer given then and not adopted is unfinished (`left_unread`).
+    unread: bool = False
 
     @property
     def counts(self):
@@ -452,6 +455,16 @@ class AgentResult(NamedTuple):
 
 # A gateway stage as a receipt can name it (registry's count codes, prefixed).
 _STAGE = re.compile(r"[a-z][a-z0-9_]{0,49}")
+# How a review ends that a tool left unfinished: asked again, and only so often (`registry.UNREAD_ASKS`). The stage
+# keeps its first name; it now stands for any tool, not only one that locates.
+UNREAD = ("investigation_tool_failed", "locating_tool_unread")
+
+
+def left_unread(result):
+    """`result` as the unfinished review it is when its answer was not adopted and a call could not be answered
+    while it was given (`result.unread`): what a failed read cost is not the originals' silence, in any domain.
+    The domains call this for every answer they do not adopt; "cannot tell" is turned by `agent` itself."""
+    return result._replace(answer=None, reason=UNREAD[0], stage=UNREAD[1], confidence=None, verdict=None)
 
 
 def _summary(provider, decision, options):
@@ -621,6 +634,13 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
         if stage == "tool_failed":
             if failure in {"investigation_timeout", "investigation_interrupted"}:
                 return incomplete(failure)
+            from .. import official_review_wire as wire
+
+            told = (getattr(provider, "last_review_paths", None) or {}).get("tool_unavailable")
+            if type(told) is int and told > wire.UNAVAILABLE_ANSWERS:
+                # Told too often that a call could not be answered: unfinished like "cannot tell" after one such
+                # line, and so asked again only so often. A review ended by what voids the question is not.
+                return incomplete(*UNREAD)
             return incomplete("investigation_tool_failed")
         reason = review.failure_reason(provider, error)
         # A refusal of what the model produced (review.MODEL_REFUSALS) was served: the model answered badly, and
@@ -649,10 +669,12 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
                               and call.get("target") == call["summary"].get("target")
                               and (_json(call["summary"]), call.get("result_chars")) in witnesses
                               for call in receipt["tool_calls"]))
-    # A "cannot tell" given while a tool that only locates could not be read (the library unread, a case database
-    # that stayed busy) is not the originals' silence: the question is unfinished and is asked again. An answer
-    # the domain then proves on the originals needs no locating tool and stands.
+    # A "cannot tell" given while a call could not be answered (the library unread, a case database that stayed
+    # busy, a failed call of one of the question's own tools) is not the originals' silence: the question is
+    # unfinished and is asked again. An answer the domain then proves on the originals stands; one it does not
+    # adopt is unfinished too, which the domain says with `left_unread`.
     unread = library_unread or int(receipt.get("tool_unavailable") or 0) > 0
+    matched = matched._replace(unread=unread)
     silent = (*abstain, *(verdict.abstain if verdict is not None else ()))
     if verdict is not None:
         # Only the final, tool-free turn may answer in text. Read it by the same rules as a hand-in.
@@ -666,7 +688,7 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
             return incomplete("investigation_unserved", "receipt_mismatch")
         reply = accepted
         if unread and reply["answer"] in silent:
-            return incomplete("investigation_tool_failed", "locating_tool_unread")
+            return incomplete(*UNREAD)
         read = read_verdict(reply, verdict)._replace(deduped=receipt.get("verdict_deduped", 0),
                                                      comment_dropped=receipt.get("comment_dropped") is True)
         confidence = normalized_confidence(reply["confidence"]) if require_confidence else None
@@ -677,7 +699,7 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
             or reply["answer"] not in options):
         return matched
     if unread and reply["answer"] in silent:
-        return incomplete("investigation_tool_failed", "locating_tool_unread")
+        return incomplete(*UNREAD)
     return matched._replace(answer=reply["answer"], reason=None, confidence=confidence)
 
 
@@ -744,8 +766,9 @@ def _paths(receipt):
     because = [turn.get("withdrawn_because") for turn in turns if isinstance(turn, dict)]
     return {"review_tool_refused": int(receipt.get("tool_refused") or 0),
             "review_verdict_refused": int(receipt.get("verdict_refused") or 0),
-            # Results kept out of a full window, optional tools that could not answer, and whether the tools were
-            # withdrawn for the window (the model then answered on what it had read).
+            # Results kept out of a full window, calls that could not be answered (of a tool that only locates
+            # or of any other), and whether the tools were withdrawn for the window (the model then answered on
+            # what it had read).
             "review_tool_withheld": int(receipt.get("tool_withheld") or 0),
             "review_tool_unavailable": int(receipt.get("tool_unavailable") or 0),
             "review_tool_repeated": int(receipt.get("tool_repeated") or 0),
@@ -765,8 +788,10 @@ def _failed_tools(failures):
     for failure in failures if isinstance(failures, (list, tuple)) else ():
         if (isinstance(failure, (list, tuple)) and len(failure) == 2
                 and all(type(part) is str and _STAGE.fullmatch(part) for part in failure)):
-            for key in ("review_failed_tool_" + failure[0], "review_tool_failure_" + failure[1]):
-                key = key[:64]  # The longest name a count may have (registry._CODE).
+            for prefix, name in zip(("review_failed_tool_", "review_tool_failure_"), failure):
+                # A count's name has at most 64 characters (registry._CODE): a longer one is counted as "other",
+                # never cut into another's name.
+                key = prefix + (name if len(prefix + name) <= 64 else "other")
                 counts[key] = counts.get(key, 0) + 1
     return counts
 

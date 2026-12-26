@@ -280,7 +280,8 @@ def test_a_call_that_fails_or_answers_out_of_shape_is_told_of_and_the_review_goe
     assert (receipt["tool_unavailable"], receipt["tools_executed"], receipt["tool_refused"]) == (2, 1, 0)
     assert [call["summary"] for call in receipt["tool_calls"][:2]] == [
         {"unavailable": True, "failed": True, "code": code}] * 2
-    assert receipt["tool_failures"] == [[GROUP, code]] * 2 == provider.last_review_paths["tool_failures"]
+    # The failure is recorded once, with the tool's name and its fixed code; the repeated call adds a line, not a failure.
+    assert receipt["tool_failures"] == [[GROUP, code]] == provider.last_review_paths["tool_failures"]
     # Nothing of the error, of the arguments or of a result is in what the model read or in the receipt.
     assert "synthetic detail" not in json.dumps(receipt) + json.dumps(seen[1:3], ensure_ascii=False)
 
@@ -311,7 +312,8 @@ def test_a_review_whose_calls_keep_failing_ends_as_a_failed_tool_and_cannot_go_r
     assert (answer, provider.last_review_stage, provider.last_tool_failure) == (None, "tool_failed", "unclassified")
     assert ran == ["G1", "G2"] and len(seen) == wire.UNAVAILABLE_ANSWERS + 1
     assert provider.last_review_paths["tool_unavailable"] == wire.UNAVAILABLE_ANSWERS + 1
-    assert provider.last_review_paths["tool_failures"] == [[GROUP, "unclassified"]] * (wire.UNAVAILABLE_ANSWERS + 1)
+    # Two failures, and the line that ended the review.
+    assert provider.last_review_paths["tool_failures"] == [[GROUP, "unclassified"]] * 3
 
 
 WITHHELD = f"{GROUP} 的结果放不进剩余篇幅，未送达。工具已收回，请按已取得的证据作答；证据不足时选待核项。"
@@ -485,6 +487,35 @@ def test_an_optional_tool_that_cannot_answer_is_told_of_and_the_review_goes_on(m
     assert "synthetic detail" not in json.dumps(receipt)
 
 
+def test_an_optional_tool_that_answers_out_of_shape_is_told_of_like_one_that_cannot_answer():
+    tool, ran = _tool()
+    answer, provider, seen = _review(
+        [calls(LOOKUP, "G1"), calls(GROUP, "G1", "call_2"), gate.says(gate.ANSWER)],
+        (tool, _lookup(lambda arguments: ("", {}))), tool_budget=4)
+
+    assert (answer, ran, seen[1]["messages"][-1]["content"]) == (gate.ANSWER, ["G1"], UNAVAILABLE)
+    receipt = provider.official_review_receipt
+    assert receipt["tool_calls"][0]["summary"] == {"unavailable": True, "code": "result_shape"}
+    assert receipt["tool_failures"] == [[LOOKUP, "result_shape"]]
+
+
+def test_lines_for_unavailable_tools_and_for_failed_calls_count_together_towards_the_end():
+    def fail(arguments):
+        raise _Failure("unclassified_fault")
+
+    tool, _ = _tool(run=fail)
+    lent = (tool, *(_lookup(fail, f"lookup_{number}") for number in range(2)))
+    replies = [calls("lookup_0", "G1"), calls(GROUP, "G1", "call_2"), calls("lookup_1", "G1", "call_3"),
+               calls(GROUP, "G2", "call_4")]
+    answer, provider, seen = _review([*replies, gate.says(gate.ANSWER)], lent, tool_budget=9)
+
+    assert (answer, provider.last_review_stage, len(seen)) == (None, "tool_failed", 4)
+    assert provider.last_review_paths["tool_unavailable"] == wire.UNAVAILABLE_ANSWERS + 1
+    assert provider.last_review_paths["tool_failures"] == [
+        ["lookup_0", "unclassified_fault"], [GROUP, "unclassified_fault"], ["lookup_1", "unclassified_fault"],
+        [GROUP, "unclassified_fault"]]
+
+
 def test_an_optional_tool_whose_question_was_withdrawn_still_ends_the_review():
     def stale(arguments):
         raise _Failure("stale")
@@ -494,7 +525,7 @@ def test_an_optional_tool_whose_question_was_withdrawn_still_ends_the_review():
 
 
 @pytest.mark.parametrize("code", ["investigation_timeout", "investigation_interrupted", "source_unavailable",
-                                  "source_unreadable", "source_changed", "source_missing"])
+                                  "source_unreadable", "source_changed", "source_missing", "region_not_in_preview"])
 def test_time_an_interruption_or_a_changed_original_ends_the_review_from_an_optional_tool_too(monkeypatch, code):
     # None of these is a tool that merely could not answer: the review is not told "not searched" and does not
     # go on. It ends under the code itself, at once, so that an interruption is asked again as one and a
