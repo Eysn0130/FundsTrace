@@ -60,7 +60,7 @@ def trial(client, route, body):
 def test_registered_workbook_corrects_voucher_fallback_without_new_financial_rows(
         client, database, make_case, monkeypatch):
     headings = table_source_roles._TRANSACTION_EXPLICIT
-    entries = [row(), row(**{"交易流水号": "", "凭证号": "SYN-ONLY-VOUCHER", "交易时间": "2041-01-02 01:02:03"})]
+    entries = [row(), row(**{"交易流水号": "", "凭证号": "SYN-ONLY-VOUCHER1", "交易时间": "2041-01-02 01:02:03"})]
     book = load_workbook(io.BytesIO(payload(entries, headings, "xlsx")))
     for number in (2, 3):
         book.active.cell(number, len(headings) + 3).number_format = "@"
@@ -73,7 +73,7 @@ def test_registered_workbook_corrects_voucher_fallback_without_new_financial_row
     old = preview(client, case, raw, "synthetic.xlsx")
     assert old["automatic"] and old["stats"]["ok"] == 2
     assert not old["reference_policy_basis"]
-    assert {flow["trade_no"] for flow in old["preview"]} == {"SYN-PRIMARY", "SYN-ONLY-VOUCHER"}
+    assert {flow["trade_no"] for flow in old["preview"]} == {"SYN-PRIMARY1", "SYN-ONLY-VOUCHER1"}
 
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,))
     monkeypatch.setattr(model, "_LoopbackProvider", lambda *_: pytest.fail("A literal source rule needs no model"))
@@ -81,7 +81,7 @@ def test_registered_workbook_corrects_voucher_fallback_without_new_financial_row
     base, job, fixed, body = original(client, case, raw, "synthetic.xlsx")
     assert fixed["reference_policy_basis"] == "rule_verified_source_columns"
     assert not fixed["automatic"] and fixed["stats"]["ok"] == 2
-    assert {flow["trade_no"] for flow in fixed["preview"]} == {"SYN-PRIMARY", ""}
+    assert {flow["trade_no"] for flow in fixed["preview"]} == {"SYN-PRIMARY1", ""}
     assert client.post(job + "/commit", json={
         "mode": fixed["mode"], "mapping": fixed["mapping"], "ready_revision": body["revision"],
     }).raise_for_status().json()["started"]
@@ -91,12 +91,12 @@ def test_registered_workbook_corrects_voucher_fallback_without_new_financial_row
         database._con.close()
         database._con = None
     flows = client.get(base + "/flows").raise_for_status().json()
-    assert {flow["trade_no"] for flow in flows["items"]} == {"SYN-PRIMARY", ""}
+    assert {flow["trade_no"] for flow in flows["items"]} == {"SYN-PRIMARY1", ""}
     assert flows["funds"]["confirmed_event_count"] == 0
     [journal] = client.get(job + "/records", params={"source_row": 3}).raise_for_status().json()["items"]
     assert journal["details"]["trade_no_basis"] == "none"
     references = {ref["role"]: ref["raw"] for ref in json.loads(journal["details"]["source_field_evidence"])}
-    assert references["source_transaction_id"] == "" and references["independent_voucher_reference"] == "SYN-ONLY-VOUCHER"
+    assert references["source_transaction_id"] == "" and references["independent_voucher_reference"] == "SYN-ONLY-VOUCHER1"
     src = base + "/sources/" + fixed["import_id"]
     assert client.delete(src + "/operation", params={"expected_batch_id": receipt["batch_id"]}).status_code == 200
     assert client.get(base + "/flows").raise_for_status().json()["total"] == 0
@@ -108,8 +108,8 @@ def test_distinct_vouchers_stay_separate_when_verified_primary_is_blank(
         client, database, make_case, monkeypatch, long_voucher):
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
     cid = make_case("Scoped voucher occurrences")
-    left = row(**{"交易流水号": "", "凭证号": "SYN-A-VOUCHER" + ("A" * 2200 if long_voucher else "")})
-    right = {**left, "凭证号": "SYN-B-VOUCHER"}
+    left = row(**{"交易流水号": "", "凭证号": "SYN-A-VOUCHER1" + ("A" * 2200 if long_voucher else "")})
+    right = {**left, "凭证号": "SYN-B-VOUCHER1"}
     raw = payload([left, right, left], table_source_roles._TRANSACTION_EXPLICIT, "xlsx")
 
     def confirm():

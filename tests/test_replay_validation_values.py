@@ -69,7 +69,7 @@ def test_partial_or_complete_replay_never_trusts_changed_bytes_and_rolls_back(cl
     def state():
         return {name: database.q_raw(f"select * from {name} where case_id=? order by all", [cid]) for name in tables}
     before = state()
-    view = preview(client, cid, [("extra.csv", table("transaction", [transaction(**{"交易流水号": "SYN-EXTRA"})]))])
+    view = preview(client, cid, [("extra.csv", table("transaction", [transaction(**{"交易流水号": "SYN-EXTRA1"})]))])
     compute, readers, mappings = evidence._compute, [], []
 
     def changed(reader, **options):

@@ -103,7 +103,7 @@ def test_wrong_source_link_is_not_a_successful_import(client, database, make_cas
     assert unrelated["stage"] == "done"
     other_flow = database.q_raw("select id from flows where case_id=?", [other])[0]["id"]
     before = persisted(database)
-    view = preview(client, cid, csv_data([row("SYN-FIRST"), row("SYN-SECOND", amount="234.56")]))
+    view = preview(client, cid, csv_data([row("SYN-FIRST1"), row("SYN-SECOND", amount="234.56")]))
     write = database.insert_dataframe
 
     def corrupt(table, frame, columns):

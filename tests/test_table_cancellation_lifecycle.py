@@ -14,9 +14,9 @@ pytestmark = pytest.mark.usefixtures("records_read_alone")
 
 def paired_source():
     return source([
-        transaction("SYN-WITNESS", "SYN-WITNESS", "1.00", **{"交易余额": "100.00", "商户名称": "Synthetic merchant"}),
-        transaction("SYN-PAIR", "SYN-PAIR", "10.00", **{"交易时间": "2026-01-01 10:01:00", "交易余额": "90.00", "商户名称": "Synthetic merchant"}),
-        transaction("SYN-PAIR", "SYN-PAIR", "-10.00", **{"交易时间": "2026-01-01 10:02:00", "交易余额": "100.00", "摘要说明": "冲正", "商户名称": "Synthetic merchant"}),
+        transaction("SYN-WITNESS1", "SYN-WITNESS1", "1.00", **{"交易余额": "100.00", "商户名称": "Synthetic merchant"}),
+        transaction("SYN-PAIR1", "SYN-PAIR1", "10.00", **{"交易时间": "2026-01-01 10:01:00", "交易余额": "90.00", "商户名称": "Synthetic merchant"}),
+        transaction("SYN-PAIR1", "SYN-PAIR1", "-10.00", **{"交易时间": "2026-01-01 10:02:00", "交易余额": "100.00", "摘要说明": "冲正", "商户名称": "Synthetic merchant"}),
     ])
 
 
@@ -160,16 +160,14 @@ def test_conflicting_historical_manual_facts_revoke_pair_and_remain_a_gap(client
     before = database.q_raw("select * from flows where case_id=? order by id", [cid])
     effective = count(database, "effective_flows", cid)
     view = frozen_preview(client, cid, content, monkeypatch, table_archive.CANCELLATION_PROFILE)
-    # The witness is the registered physical row read with another summary.
-    # The frozen v3 writer added it as a second 1.00 payment; it now stays
-    # pending beside the registered flow.
-    assert view["table_summary"]["cancelled"] == 0 and view["table_summary"]["unresolved"] == 3
+    # The witness is the registered physical row read with another summary: the same 1.00 payment. The frozen v3 writer
+    # added it as a second one.
+    assert view["table_summary"]["cancelled"] == 0 and view["table_summary"]["unresolved"] == 2
     assert view["table_summary"]["reason_counts"]["cancellation_historical_conflict"] == 2
-    assert view["table_summary"]["reason_counts"]["conflicting_field"] == 1
     assert complete(client, cid, view)["stage"] == "done"
     assert database.q_raw("select * from flows where case_id=? order by id", [cid]) == before
     assert count(database, "effective_flows", cid) == effective
-    assert_second_interpretation_pending(report(client, cid, view)["items"][0])
+    assert report(client, cid, view)["items"][0]["disposition"] == "duplicate"
     assert not coverage(client, cid)["financial_interpretation_complete"]
     import_version(client, cid, content, monkeypatch, table_archive.REFERENCE_PROFILE)
     assert database.q_raw("select * from flows where case_id=? order by id", [cid]) == before
@@ -178,8 +176,8 @@ def test_conflicting_historical_manual_facts_revoke_pair_and_remain_a_gap(client
 
 @pytest.mark.parametrize("profile,expected_gaps,expected_flows", [
     ("funds-trace-table-v5", 2, 2),
-    ("funds-trace-table-v6", 3, 2),
-    ("funds-trace-table-v7", 3, 2),
+    ("funds-trace-table-v6", 2, 2),
+    ("funds-trace-table-v7", 2, 2),
 ])
 def test_manual_conflict_after_v3_is_disclosed_without_hiding_competing_facts(
         client, database, make_case, monkeypatch, profile, expected_gaps, expected_flows):
@@ -190,11 +188,9 @@ def test_manual_conflict_after_v3_is_disclosed_without_hiding_competing_facts(
         frozen.setattr(imports, "TABLE_PROFILE", profile)
         manual = manual_preview(client, cid, payload, "商户名称")
     assert complete(client, cid, manual)["stage"] == "done"
-    # v6 retains the original witness by its own version rule instead of
-    # adding a second interpretation of that payment. v5 used to add it as a
-    # third flow; the posting guard now keeps it pending as well.
-    assert_second_interpretation_pending(report(client, cid, manual)["items"][0], (
-        import_posting_overlap.BASIS if profile == "funds-trace-table-v5" else table_import.HISTORY_CONFLICT_BASIS))
+    # Every version reads the witness as the registered row again; v5 once added it as a third flow.
+    witness = report(client, cid, manual)["items"][0]
+    assert witness["disposition"] == "duplicate" and witness["flow_id"] is not None
     assert count(database, "flows", cid) == expected_flows
     assert count(database, "effective_flows", cid) == count(database, "flows", cid)
     current = coverage(client, cid)
@@ -214,7 +210,7 @@ def test_a_shared_flow_a_pair_took_back_is_effective_only_without_a_journal(clie
     (old cases are not replayed); the same payment alone is a second
     occurrence of that flow.
 
-    current: the table alone now reads its SYN-PAIR rows as the ZIP does
+    current: the table alone now reads its SYN-PAIR1 rows as the ZIP does
     (review H1, 甲: format, not carrier): a pair, neither counted, so only
     the 1.00 witness is a flow.
 
@@ -230,7 +226,7 @@ def test_a_shared_flow_a_pair_took_back_is_effective_only_without_a_journal(clie
         assert complete(client, cid, preview(client, cid, payload))["stage"] == "done"
     # former: witness, original and the 冲正 row's no-money observation.
     assert count(database, "flows", cid) == (3 if reading == "former" else 1)
-    other_payload, _ = source([transaction("SYN-PAIR", "SYN-PAIR", "10.00", **{
+    other_payload, _ = source([transaction("SYN-PAIR1", "SYN-PAIR1", "10.00", **{
         "交易时间": "2026-01-01 10:01:00", "交易余额": "90.00", "商户名称": "Synthetic merchant"})])
     duplicate = complete(client, cid, preview(client, cid, other_payload))
     added = (1, 0) if reading == "former" else (0, 1)
@@ -255,7 +251,7 @@ def test_a_payment_another_file_took_back_counts_nowhere_in_either_order(client,
     """The ZIP cancels the 10.00 payment; another file prints the payment alone, with its number and balance."""
     cid = make_case("Synthetic cancelled payment printed again")
     _, content = paired_source()
-    alone, _ = source([transaction("SYN-PAIR", "SYN-PAIR", "10.00", **{
+    alone, _ = source([transaction("SYN-PAIR1", "SYN-PAIR1", "10.00", **{
         "交易时间": "2026-01-01 10:01:00", "交易余额": "90.00", "商户名称": "Synthetic merchant"})])
     files = [(content, "synthetic.zip"), (alone, "alone.csv")]
     jobs = {name: complete(client, cid, preview(client, cid, blob, name))
@@ -279,12 +275,10 @@ def test_commit_rechecks_historical_facts_added_after_preview(client, database, 
     before = database.q_raw("select * from flows where case_id=? order by id", [cid])
     result = complete(client, cid, view)
     assert result["stage"] == "done" and result["result"]["table_summary"]["cancelled"] == 0
-    # Besides the revoked pair, the witness is now the registered physical
-    # row under another summary: pending, not a second 1.00 payment.
-    assert result["result"]["table_summary"]["unresolved"] == 3
+    # Besides the revoked pair, the witness is the registered physical row under another summary: that same payment.
+    assert result["result"]["table_summary"]["unresolved"] == 2
     assert result["result"]["table_summary"]["reason_counts"]["cancellation_historical_conflict"] == 2
-    assert result["result"]["table_summary"]["reason_counts"]["conflicting_field"] == 1
-    assert_second_interpretation_pending(report(client, cid, view)["items"][0])
+    assert report(client, cid, view)["items"][0]["disposition"] == "duplicate"
     assert database.q_raw("select * from flows where case_id=? order by id", [cid]) == before
 
 
@@ -293,7 +287,7 @@ def test_historical_flow_linked_to_negative_leg_revokes_the_pair(client, databas
     payload, content = paired_source()
     # The older interpretation is a case imported before the amount-sign
     # reading: the table alone then counted its 10.00 original as a flow.
-    # (Read today, the table alone pairs SYN-PAIR as the ZIP does, review H1
+    # (Read today, the table alone pairs SYN-PAIR1 as the ZIP does, review H1
     # 甲, so no flow exists to link to the negative leg.)
     with monkeypatch.context() as former:
         former.setattr(imports, "AMOUNT_SIGN_READING", False)
@@ -317,9 +311,9 @@ def test_historical_flow_linked_to_negative_leg_revokes_the_pair(client, databas
 def test_empty_own_name_hash_matches_the_frozen_actual_fact(client, database, make_case, monkeypatch):
     cid = make_case("Synthetic unnamed owner pair")
     _, content = source([
-        transaction("SYN-WITNESS", "SYN-WITNESS", "1.00", **{"交易余额": "100.00", "交易户名": ""}),
-        transaction("SYN-PAIR", "SYN-PAIR", "10.00", **{"交易时间": "2026-01-01 10:01:00", "交易余额": "90.00", "交易户名": ""}),
-        transaction("SYN-PAIR", "SYN-PAIR", "-10.00", **{"交易时间": "2026-01-01 10:02:00", "交易余额": "100.00", "摘要说明": "冲正", "交易户名": ""}),
+        transaction("SYN-WITNESS1", "SYN-WITNESS1", "1.00", **{"交易余额": "100.00", "交易户名": ""}),
+        transaction("SYN-PAIR1", "SYN-PAIR1", "10.00", **{"交易时间": "2026-01-01 10:01:00", "交易余额": "90.00", "交易户名": ""}),
+        transaction("SYN-PAIR1", "SYN-PAIR1", "-10.00", **{"交易时间": "2026-01-01 10:02:00", "交易余额": "100.00", "摘要说明": "冲正", "交易户名": ""}),
     ])
     import_version(client, cid, content, monkeypatch, table_archive.REFERENCE_PROFILE)
     view = preview(client, cid, content, "synthetic.zip")

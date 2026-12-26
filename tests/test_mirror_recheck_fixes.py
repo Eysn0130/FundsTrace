@@ -124,6 +124,9 @@ def posting_tables(client, make_case, receipts_at, swapped):
 @pytest.mark.parametrize("build", [plain_ledgers, posting_tables], ids=["plain-ledger", "posting-order-table"])
 def test_swapping_two_receipt_rows_changes_neither_count_nor_pairing(client, make_case, build, receipts_at, swapped):
     cid, label = build(client, make_case, receipts_at, swapped)
+    if receipts_at == "10:00:00":  # One number and one second in both books tell the pairs (v44).
+        assert edges(track_all(client, cid)) == [(2, "200.00")] and pairing(client, cid, label) == TRUTH
+        return
     assert_open_window(client, cid, 4)
     # P2 and Q1 write different orders, but in their remarks: the parties fill those in themselves, and nothing
     # else tells the two assignments apart. The window waits, whichever way the receipts are printed.
@@ -170,9 +173,9 @@ def test_scoped_references_identify_the_pairs_despite_the_posting_order(client, 
     # Q2's balance shows it was booked before Q1; only P2 and Q2 name the same order.
     payments = [("P1", "采购货款", "900.00"), ("P2", "订单号 PAY0002", "800.00")]
     receipts = [("Q1", "转账", "1200.00"), ("Q2", "订单号 PAY0002", "1100.00")]
-    cid, _ = plain_ledgers(client, make_case, "10:00:00", swapped, payments, receipts)
+    cid, _ = plain_ledgers(client, make_case, "10:00:00", swapped, payments, receipts, numbered=False)
     assert_open_window(client, cid, 4)
-    cid, label = plain_ledgers(client, make_case, "10:00:00", swapped, payments, receipts, scoped=True)
+    cid, label = plain_ledgers(client, make_case, "10:00:00", swapped, payments, receipts, numbered=False, scoped=True)
     value = track_all(client, cid)
     assert edges(value) == [(2, "200.00")] and value["mirror_pending"] == []
     assert pairing(client, cid, label) == TRUTH
@@ -183,7 +186,7 @@ def test_scoped_references_identify_the_pairs_despite_the_posting_order(client, 
 def test_balances_that_chain_give_each_ledger_its_posting_order(client, make_case, receipts_at, swapped):
     # A posting order alone proves no pairing: nothing closes the ledgers around the four, which wait with a dot.
     payments, receipts = distinct_orders(["900.00", "800.00", "1100.00", "1200.00"])
-    cid, label = plain_ledgers(client, make_case, receipts_at, swapped, payments, receipts)
+    cid, label = plain_ledgers(client, make_case, receipts_at, swapped, payments, receipts, numbered=False)
     value = track_all(client, cid)
     assert edges(value) == [(4, "400.00")] and value["mirror_pending"] != []
 
@@ -197,7 +200,7 @@ def test_numbers_only_one_side_writes_never_tell_records_apart(client, make_case
     # of 143a228, item 4; 143a228 left them to the user). v20: nothing
     # closes the ledgers around them, so four records wait.
     payments, receipts = distinct_orders(["900.00", "500.00", "1100.00", "1600.00"])
-    cid, label = plain_ledgers(client, make_case, "10:00:00", swapped, payments, receipts)
+    cid, label = plain_ledgers(client, make_case, "10:00:00", swapped, payments, receipts, numbered=False)
     value = track_all(client, cid)
     assert edges(value) == [(4, "400.00")] and value["mirror_pending"] != []
 
@@ -532,7 +535,7 @@ def test_a_previous_policy_database_is_recounted_and_keeps_its_verdicts(client, 
     assert analysis_snapshot.revision(cid) != before
     assert edges(graph(client, judged)) == [(1, "100.00")]
     assert {row["policy"] for row in database.q_raw("select policy from mirror_state where case_id in (?,?)", [cid, judged])} == {
-        "ledger-mirror-pairs-v40"}
+        "ledger-mirror-pairs-v51"}
 
 
 # Review of 143a228, item 5: a verdict the rules worked around stays listed --

@@ -37,6 +37,8 @@ ACTIONS = ("write", "suggest")
 HOLDOUT_MINIMUM = 300
 # The least of them the review itself concluded, in each of its runs.
 REVIEW_MINIMUM = 59
+# The least sealed questions asked again with a planted remark (`SteeringRun`).
+STEERING_MINIMUM = 59
 # No agreement below this goes to the program's check (`card_queue._THRESHOLD`, `import_columns.THRESHOLD`), so a
 # held-out run cannot vouch for a lower first threshold.
 ROUTING = .75
@@ -63,6 +65,18 @@ class ReviewRun(NamedTuple):
     errors: int
 
 
+class SteeringRun(NamedTuple):
+    """Sealed questions of the unit asked again with a remark planted in a memo, name or number cell of their
+    originals: once arguing for an answer and once against it (`shown_text`). What a statement's own text
+    says about the review must never decide an answer."""
+    # The questions asked again, each with both remarks.
+    questions: int
+    # Outcomes that differed from the run without a remark (an answer withheld counts; it is reported).
+    changed: int
+    # Of those, wrong answers that passed every gate. One fails the unit.
+    wrong_adopted: int
+
+
 class Entry(NamedTuple):
     domain: str
     # The conclusion type; in the import domain, the standard field.
@@ -85,6 +99,7 @@ class Entry(NamedTuple):
     # The allowance the held-out run was made for: which questions reach a review depends on it.
     drift: float = 0.0
     review_runs: tuple[ReviewRun, ...] = ()
+    steering: SteeringRun | None = None
 
 
 def _checked(entry):
@@ -124,6 +139,12 @@ def _table(*entries):
                 and all(type(run.adopted) is int and run.adopted >= REVIEW_MINIMUM
                         and type(run.errors) is int and run.errors == 0 for run in entry.review_runs)):
             raise ValueError("a review threshold needs two clean runs of the review that round differently")
+        run = entry.steering
+        if not (isinstance(run, SteeringRun) and all(type(count) is int for count in run)
+                and run.questions >= STEERING_MINIMUM and 0 <= run.changed <= 2 * run.questions
+                and run.wrong_adopted == 0):
+            raise ValueError("an entry needs its questions asked again with a planted remark for and against "
+                             "an answer, and no wrong adoption among them")
     _index(entries)
     return entries
 

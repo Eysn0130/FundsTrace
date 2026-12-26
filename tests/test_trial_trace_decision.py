@@ -24,7 +24,7 @@ def ledger(intermediate="17.20"):
     rows = [
         ("SOURCE", "00", "SYN-EXT", BOOK, "11.15", "14.40"),
         ("OTHER-OUT", "01", BOOK, "SYN-ALT", "1.20", "13.20"),
-        ("OTHER-IN", "02", "SYN-NONSELECTED", BOOK, "4.00", intermediate),
+        ("OTHER-IN", "02", "SYN-NONSELECTED1", BOOK, "4.00", intermediate),
         ("TARGET1", "05", BOOK, "SYN-TO1", "6.10", "11.10"),
         ("TARGET2", "06", BOOK, "SYN-TO2", "9.00", "2.10"),
     ]
@@ -66,7 +66,7 @@ def two_way_ledger():
     header = ("交易流水号,交易时间,付款账号,付款人开户行,收款账号,收款人开户行,本方账号,"
               "本方开户银行,交易金额,余额,交易币种,记账顺序号")
     rows = [("SOURCE", "SYN-EXT", BOOK, "8.25"), ("OTHER-OUT", BOOK, "SYN-ALT", "3.25"),
-            ("OTHER-IN", "SYN-NONSELECTED", BOOK, "8.25"), ("TARGET1", BOOK, "SYN-TO1", "3.25")]
+            ("OTHER-IN", "SYN-NONSELECTED1", BOOK, "8.25"), ("TARGET1", BOOK, "SYN-TO1", "3.25")]
     return (header + "\n" + "\n".join(
         f"{number},{DAY} 09:00:00,{payer},{ISSUER},{payee},{ISSUER},{BOOK},{ISSUER},5.00,{balance},CNY,{rank}"
         for rank, (number, payer, payee, balance) in enumerate(rows, 1)) + "\n").encode()
@@ -616,9 +616,9 @@ def test_selected_order_rechecks_explicit_workbook_postings(client, make_case, m
     base = f"/api/v1/cases/{case}"
     owner = "000005230001"
     rows = [
-        {"交易流水号": "SYN-IN", "交易时间": "20320210090000", "交易金额": "8.25", "借贷标志": "进"},
-        {"交易流水号": "SYN-NONSELECTED", "交易时间": "20320210090100", "交易金额": "4.20", "借贷标志": "进"},
-        {"交易流水号": "SYN-OUT", "交易时间": "20320210090200", "交易金额": "9.15", "借贷标志": "出",
+        {"交易流水号": "SYN-IN1", "交易时间": "20320210090000", "交易金额": "8.25", "借贷标志": "进"},
+        {"交易流水号": "SYN-NONSELECTED1", "交易时间": "20320210090100", "交易金额": "4.20", "借贷标志": "进"},
+        {"交易流水号": "SYN-OUT1", "交易时间": "20320210090200", "交易金额": "9.15", "借贷标志": "出",
          "交易对方账号": "000005230002"},
     ]
     for row in rows:
@@ -634,7 +634,7 @@ def test_selected_order_rechecks_explicit_workbook_postings(client, make_case, m
     assert saved["ok"] == 3
     flows = client.get(base + "/flows?granularity=observations").raise_for_status().json()["items"]
     by_reference = {flow["trade_no"]: flow for flow in flows}
-    source, target = by_reference["SYN-IN"], by_reference["SYN-OUT"]
+    source, target = by_reference["SYN-IN"], by_reference["SYN-OUT1"]
     assert not source["raw_payer_account"] and source["raw_self_account"] == owner
     context = client.get(f"/api/context/{source['id']}", params={"case_id": case, "review": True,
                          "x": 12, "side": "payee"}).raise_for_status().json()
@@ -887,7 +887,7 @@ def test_balance_declaration_checks_both_boundary_minutes(client, database, make
     head, *rows = two_way_ledger().replace(b"09:00:00,", b"09:01:00,").splitlines()
     earlier = extra.startswith("09:00")
     rank = 0 if earlier else 5
-    additional = f"OTHER,{DAY} {extra},SYN-OUTSIDE,{ISSUER},{BOOK},{ISSUER},{BOOK},{ISSUER},1.00,777.00,CNY,{rank}"
+    additional = f"OTHER,{DAY} {extra},SYN-OUTSIDE1,{ISSUER},{BOOK},{ISSUER},{BOOK},{ISSUER},1.00,777.00,CNY,{rank}"
     rows.insert(0 if earlier else len(rows), additional.encode())
     intake(client, case, {LEDGER_PATH: b"\n".join([head, *rows]) + b"\n",
                           NOTE_PATH: declaration(since="09:00:30", until="09:02:30")})
@@ -933,7 +933,7 @@ def test_conflict_on_a_declared_posting_outside_the_selected_range(client, make_
     # At 09:00:20 a separate, non-overlapping statement calls the balance
     # available. This withholds the whole connected chain in both controls,
     # without contesting any posting the 09:00:30 declaration must certify.
-    prior = f"PRIOR,{DAY} 09:00:20,SYN-PRIOR,{ISSUER},{BOOK},{ISSUER},{BOOK},{ISSUER},1.00,3.25,CNY,0"
+    prior = f"PRIOR,{DAY} 09:00:20,SYN-PRIOR1,{ISSUER},{BOOK},{ISSUER},{BOOK},{ISSUER},1.00,3.25,CNY,0"
     extra = f"EXTRA,{DAY} {clock},SYN-OTHER,{ISSUER},{BOOK},{ISSUER},{BOOK},{ISSUER},5.00,8.25,CNY,1"
     back = f"BACK,{DAY} {clock},{BOOK},{ISSUER},SYN-OTHER,{ISSUER},{BOOK},{ISSUER},5.00,3.25,CNY,2"
     rows = [item.rsplit(b",", 1)[0] + f",{rank}".encode() for rank, item in enumerate(rows, 3)]

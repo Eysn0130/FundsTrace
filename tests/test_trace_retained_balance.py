@@ -86,7 +86,7 @@ def test_the_record_after_the_next_debit_is_part_of_the_proof(client, make_case)
     assert not graph(client, cid)["trace_pending"]
 
 
-@pytest.mark.parametrize("change", ["gap", "no_later_record", "no_opening", "overdraft", "no_balance", "day_only"])
+@pytest.mark.parametrize("change", ["gap", "no_later_record", "overdraft", "no_balance", "day_only"])
 def test_an_open_ledger_stays_undecided(client, make_case, change):
     cid = make_case("SYN not retained")
     rows = list(_ROWS)
@@ -94,8 +94,6 @@ def test_an_open_ledger_stays_undecided(client, make_case, change):
         rows[2] = (*rows[2][:4], "249.01")
     elif change == "no_later_record":
         rows.pop()
-    elif change == "no_opening":
-        rows.pop(0)
     elif change == "overdraft":
         rows = [(*row[:4], balance) for row, balance in zip(rows, ("-1.00", "99.00", "149.00", "29.00", "28.00"), strict=True)]
     elif change == "no_balance":
@@ -106,6 +104,34 @@ def test_an_open_ledger_stays_undecided(client, make_case, change):
     trace(client, cid, anchor)
     [step] = [item for item in review(client, cid, anchor)["review"]["trace_steps"]]
     assert "until" not in step and step["rule"] != "retained_until"
+
+
+def test_a_ledger_that_begins_with_the_inflow_shows_it_still_there(client, make_case):
+    """199.00 after 100.00 came in, and never less until the next payment: what came before the file does not matter."""
+    cid = make_case("SYN begins with it")
+    anchor = _start(client, cid, _ROWS[1:])
+    trace(client, cid, anchor)
+    assert _step(client, cid, anchor) == _UNTIL and not graph(client, cid)["trace_pending"]
+    # A record from years before that does not lead to its 99.00 reaches the step, though no day of it is near.
+    early = statement(A, ("2024-01-02 09:00:00", E, "进", "5.00")).decode().splitlines()
+    batch = imported(client, cid, f"{early[0]},余额\n{early[1]},5.00\n".encode(), "early.csv")["result"]["batch_id"]
+    assert _step(client, cid, anchor)["rule"] == "window_empty" and graph(client, cid)["trace_pending"]
+    client.delete(f"/api/batches/{batch}", params={"case_id": cid}).raise_for_status()
+    assert _step(client, cid, anchor) == _UNTIL and not graph(client, cid)["trace_pending"]
+
+
+@pytest.mark.parametrize("first", [True, False])
+@pytest.mark.parametrize("memo,kept", [("冲正", False), ("退款", True)])
+def test_an_inflow_that_says_it_is_a_reversal_is_not_shown_as_still_there(client, make_case, first, memo, kept):
+    """Its flag may be that of the payment it takes back, and as the first record nothing before it tells."""
+    cid = make_case("SYN begins with a reversal")
+    raw = _book(*_ROWS[1 if first else 0:]).decode().splitlines()
+    raw = [line.replace("转账", memo) if line.endswith(",199.00") else line for line in raw]
+    imported(client, cid, ("\n".join(raw) + "\n").encode(), "a.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    [anchor] = [row["id"] for row in db.q_raw("select id::varchar id from effective_flows where case_id=? and amount=100", [cid])]
+    trace(client, cid, anchor)
+    assert (_step(client, cid, anchor).get("rule") == "retained_until") is kept
 
 
 NEAR = "2026-05-19 10:30:00"
@@ -234,8 +260,7 @@ def test_a_transfer_to_the_own_card_at_the_time_of_the_next_debit_does_not_depen
 
 
 @pytest.mark.parametrize("raw", [A, " ".join(A[i:i + 4] for i in range(0, len(A), 4))], ids=["plain", "spaced"])
-@pytest.mark.parametrize("shown,receipt", [(("10:30:00", C, "80.00"), False), (("10:30:00", C, "80.00"), True),
-                                           (("11:00:00", D, "120.00"), False)], ids=["other", "receipt", "next_debit"])
+@pytest.mark.parametrize("shown,receipt", [(("10:30:00", C, "80.00"), False), (("10:30:00", C, "80.00"), True)], ids=["other", "receipt"])
 def test_a_payment_in_a_table_with_no_own_column_refuses_however_the_own_file_spells_the_number(client, make_case, raw, shown, receipt):
     cid = make_case("SYN no own column")
     imported(client, cid, _book(*_ROWS).replace(A.encode(), raw.encode()), "a.csv")
@@ -250,7 +275,26 @@ def test_a_payment_in_a_table_with_no_own_column_refuses_however_the_own_file_sp
         # The payee's own statement shows the same payment; the two become one event.
         imported(client, cid, statement(C, ("2026-05-19 10:30:00", A, "进", "80.00")), "c.csv")
     trace(client, cid, row["id"])
-    assert _step(client, cid, row["id"])["rule"] == "window_empty"
+    if raw == A and payee == D:
+        # The table of payers and payees prints the next debit itself: one payment (the ruling of 2026-12-24).
+        printed = {row["id"] for row in db.q_raw("select id from flows where case_id=? and amount=120", [cid])}
+        assert len(printed) == 2 and {row["flow_id"] for row in db.q_raw("select flow_id from same_side_folds where case_id=?", [cid])} == printed
+        assert _step(client, cid, row["id"]) == _UNTIL
+    else:
+        assert _step(client, cid, row["id"])["rule"] == "window_empty"
+
+
+@pytest.mark.parametrize("raw", [A, " ".join(A[i:i + 4] for i in range(0, len(A), 4))], ids=["plain", "spaced"])
+def test_the_next_debit_in_a_table_with_no_own_column_is_that_debit_however_the_number_is_spelled(client, make_case, raw):
+    """Both tables write both ends whole, one second and one amount: one payment, counted once, and the proof stands."""
+    cid = make_case("SYN next debit again")
+    imported(client, cid, _book(*_ROWS).replace(A.encode(), raw.encode()), "a.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": raw}).raise_for_status()
+    [row] = db.q_raw("select id from effective_flows where case_id=? and payer_account=? and amount=100", [cid, B])
+    imported(client, cid, f"交易时间,付款账号,收款账号,交易金额\n2026-05-19 11:00:00,{A},{D},120.00\n".encode(), "two.csv")
+    trace(client, cid, row["id"])
+    assert _step(client, cid, row["id"]) == _UNTIL
+    assert db.q_raw("select count(*) n,count(distinct kept_id) kept from same_side_folds where case_id=?", [cid]) == [{"n": 2, "kept": 1}]
 
 
 @pytest.mark.parametrize("own,counter,blocked", [(CARD, E, True), (D, CARD, True), (A, E, True), (D, E, False)])

@@ -21,6 +21,29 @@
 - 同一次提问从首轮起即可申请推理票，后续各轮复用本题已算过的前文。提问之间、会话之间和案件之间不复用。
 - 升级时核对[运行包契约](../desktop/harness/runtime/README.md)、Web 的 RPC 结构、收件箱事件顺序、工具作用域、模型路由和回送。仓库根运行 `npm --prefix desktop test`，再用 `FT_HARNESS_STAGE=<本机锁定的运行树> FT_HARNESS_NODE=<对应 Node> .venv/bin/python scripts/test.py -q -s tests/test_canvas_query.py`。后者用[合成客户端](../desktop/harness/tests/canvas-query.mjs)和本机脚本化应答核查真实工具注册、连续查询和原件回送。[生命周期用例](../desktop/harness/tests/canvas-lifecycle.mjs)以锁定版会话命令、真实压缩与内存接收端核对切换、拒绝和回收，不调用外部模型或上传日志。未提供运行树时仅跳过需要 DSH 模块的用例。安装入口和本机真模型需另验。
 
+## Agent 生成的 Office 文件
+
+- [文件插件](../desktop/harness/workbench/office-plugin.mjs)在案件 Host 注册 `make_office_file`、`edit_office_file` 和 `read_office_file`，处理 Word、Excel、PowerPoint 和 PDF。不依赖用户电脑上的 Python、WPS 或 Microsoft Office，计算和转换用随包的 LibreOffice Kit。
+- 模型只写文件名。[路径解析](../desktop/harness/workbench/office-paths.mjs)把文件名落到本案文件夹，抄错空格的完整路径改回本案文件夹。用户的话要求存到某处时才用外部位置，不新建文件夹。其他文件和命令工具用到形似本案文件夹的路径时，调用在执行前被拒绝并说明写法。
+- 金额、笔数和日期按数字和日期写入，账号、卡号和流水号按文字写入。合计由程序逐行相加，再与引擎独立重算的结果比对，不符不存。空格、括号等写法不同的合计行照样认出，已有小计行的表不再合计。模型写的金额和公式里的数字须能在用户的话或已读资料里找到。
+- 本案流水用 `case_flows` 填条件，条件与 `case_db_summary` 相同。Host 经原管道调用 `case_db_export`，由[画布服务](../app/services/canvas_query.py)按同一快照返回合计、说明和逐笔明细，一次最多 20,000 笔。此工具不在模型的工具清单里，授权、修订和撤销沿用本题的规则。
+- 写好的文件先存临时名，重新读出并与要写的内容逐格、逐段比对，再改成正式名，并确认“本案文件”能列出。已有文件不覆盖，另取带编号的名字。同一会话自己生成、之后没有别人改过的文件可以重写。
+- 修改工作簿时只写点名的单元格，其他内容逐格核对。合并单元格、共用公式和特殊写法不能安全修改的，不改并说明。引擎算不了的公式去掉旧结果，由 Excel 打开时重算，并写明是哪几格。
+- `read_office_file` 分段返回文字、表格和单元格。Word、PowerPoint 和 PDF 由[知识库读法](../app/services/knowledge/reading.py)在独立进程里读，字节经 Electron Main 交给 `/__desktop/read-document`，不落盘、不打开案件库。Excel 在案件 Host 里读，旧格式先由引擎转成副本。读不出的页、图片、图表工作表和无法辨认的字符都在结果里写明。单份 Word、PowerPoint 和 PDF 不超过 12 MB。
+- 命令生成的 Office 文件也会检查真实格式、文字形式的金额和没有结果的公式。最后的答复若说已保存而文件不在，程序在答复末尾写明。为做文件写下的脚本，运行过、文件已生成、用户没有要且答复没有提到的，答复结束时删除。
+- 核对用 `node --test desktop/tests/agent-office-files.test.cjs`，再设 `FT_HARNESS_STAGE` 和 `FT_HARNESS_NODE` 运行 `.venv/bin/python scripts/test.py tests/test_agent_file_host.py`。阅读接口的用例在 `tests/test_file_reading.py`。
+
+## 本案文件的保护
+
+- [保护插件](../desktop/harness/workbench/file-guard.mjs)只管案件工作文件夹里“本案文件”能列出的文件。导入原件和应用数据目录不在它的范围内。
+- 纯文本工具（`write`、`edit`、`str_replace_editor`、`apply_patch`）写 Office、PDF、图片、压缩包或内容为二进制的文件时，调用在执行前被拒绝，新建和覆盖都一样。
+- 任何可能写文件的工具运行前，[副本模块](../desktop/harness/workbench/file-copies.mjs)把每个现有文件复制到案件目录下的 `file-copies/`。调用点名的文件留不成副本，或磁盘空间不足时，不执行。不认识的新工具按会写文件处理。
+- 工具运行后逐个比对内容，不只看大小和时间。超过 32 MB 且大小、时间都没变的旧文件除外。格式已不是文件名所示、打不开，或丢了原有的批注、页眉、图片、宏等内容的，立即恢复原文件。工作表或幻灯片变少可能是用户的要求，保留新文件并写明。恢复前再核对一次，期间又被保存的重新判断。没有采用的一份仍是可读文件的，以“（未采用-摘要）”留在旁边。用户的话里要求删除内容，或文件是 Agent 自己刚生成的，不因丢了内容恢复。
+- 正常改动保留新文件，并列出文字或单元格的改动。改动前的一份留在同一文件夹，沿用本案编辑器的命名“（保存前-摘要）”，可在“本案文件”打开或改名恢复。Agent 点名写出的上一版不再留。删除的文件同样留一份，改名、移动和只在末尾追加的不留。
+- 调用之间的改动按用户的处理，不恢复、不覆盖。后台命令仍在运行，或 Host 中途退出时，分不清是谁改的，两份都留。做了什么由程序写在答复末尾。
+- 脚本运行中的内容程序看不到，只能在运行后恢复。文件夹超过 2,000 个文件或 6 层时，列表以外且没有被点名的文件不受保护。
+- 升级 DSH 时核对工具名单、四个事件和写文件工具的参数名，运行 `node --test desktop/tests/agent-file-guard.test.cjs`，再用 `FT_HARNESS_STAGE` 和 `FT_HARNESS_NODE` 运行 `node desktop/harness/tests/file-guard.mjs`。
+
 ## 查表和计数
 
 先调用 `case_db_schema({})` 获取本次表名、行数、字段含义和类型。画布上接着追问时，表结构已在同一会话里，可直接查询，后台复审每题仍须先查。画布的汇总另附所选流水按币种和方向的合计，由程序算好，模型不自行相加。按对方分组时注明出、入各是谁付谁收。以下五张表都只有当前案件的数据。
@@ -30,7 +53,7 @@
 | `ledger_rows` | 一条生效观察一个 `flow_no`，按 `effective_flows` 读。首选来源与复审核证一致，优先有留存会话的活动来源、入账记录，再按来源号和登记序号排列。金额、余额为精确小数，未知余额为空。号码保留原件写法。`peer_account`、`peer_name` 是对方，出取收款方、入取付款方，方向未定时为空。 |
 | `source_records` | 活动来源的每个登记位置 `(source_id,record_no)` 一行。按 `flow_no` 查全部入账和重复支持。用 `sheet`、`header_row`、`src_row` 定位成员、表头区域和物理行。另查 `disposition` 为 `review` 或 `unresolved` 的待核记录，可能没有生效观察。 |
 | `pending_members` | 以 `(kind,group_key)` 查双边、同侧或事件待核组全体成员。组内成员未必能互相配对，`candidates_complete` 仅说明登记的候选范围。仍要查组外和未入账的竞争。 |
-| `pairs_known` | 已认定的同侧重复、两侧同笔、清算说明同笔，列明成员、保留号、依据和认定方。清算说明关系未记录认定方，写 `unrecorded`。不含待定关系。 |
+| `pairs_known` | 已认定的同侧重复、两侧同笔、清算说明同笔，列明成员、保留号、依据和认定方。清算说明关系未记录认定方，写 `unrecorded`。不含待定关系。`kind` 为“两侧账本同组”时按 `group_key` 看整组：几笔付款对几笔收款、笔数相等，只知道共几笔，`kept_flow_no` 只为少计一次，不表示两条是同一笔。 |
 | `accounts` | 本方登记账号及卡号、户名、主账号标记、观察数、时间范围。账号拼写分组不能单独证明同账。 |
 
 `ledger_rows.time` 取登记本地交易时间，缺时取 UTC。另看 `utc_time` 及各来源的 `source_time`、`time_precision`。来源时钟按该成员、表区登记的日期和时分秒物理列核对登记时刻。已有明示交易时刻时，只有登记读法允许佐证的列才参与核对。未选的业务时间原格仍可下钻查看，不改变交易时刻、时区依据或精度。时分秒格不能单独提供日期，登记时刻或原列依据无法核定时两项均为空。只有日期、午夜未定、仅到分钟、不同时间基准或来源证据不一致时，不能凭排序证明先后。

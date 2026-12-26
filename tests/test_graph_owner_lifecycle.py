@@ -177,11 +177,11 @@ def test_historical_package_recomputes_unknown_owner_graph_without_rewriting_his
     case_id = make_case(f"Synthetic historical owner package {format_version}")
     if format_version == 3:
         view = feedback_preview(client, case_id, archive([transaction(**{
-            "交易对手账卡号": "SYN-Z", "交易流水号": "SYN-SOURCE", "交易时间": "2026-01-02 10:00:00",
+            "交易对手账卡号": "SYN-Z", "交易流水号": "SYN-SOURCE1", "交易时间": "2026-01-02 10:00:00",
         })]))
         assert complete(client, case_id, view)["stage"] == "done"
     elif format_version == 4:
-        payload = table_bytes([["2026-01-02 10:00:00", "SYN-A", "SYN-Z", "12.34", "CNY", "SYN-A", "SYN-SOURCE"]])
+        payload = table_bytes([["2026-01-02 10:00:00", "SYN-A", "SYN-Z", "12.34", "CNY", "SYN-A", "SYN-SOURCE1"]])
         view = profile_preview(client, case_id, payload, monkeypatch, table_import.NATIVE31_PROFILE)
         assert view["table_summary"]["profile"] == table_import.NATIVE31_PROFILE
         assert complete(client, case_id, view)["stage"] == "done"

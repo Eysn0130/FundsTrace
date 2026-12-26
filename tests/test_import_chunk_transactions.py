@@ -92,7 +92,7 @@ def test_second_write_chunk_failure_rolls_back_all_facts_and_retry_is_explicit(c
     monkeypatch.setattr(importer, "WRITE_CHUNK", 2, raising=False)
     monkeypatch.setattr(evidence_resolution, "WRITE_CHUNK", 2, raising=False)
     monkeypatch.setattr(imports, "JOURNAL_CHUNK_RECORDS", 2)
-    previous = preview(client, cid, [("old.csv", table("transaction", [transaction(**{"交易流水号": "SYN-PRIOR", "交易金额": "1.01"})])),
+    previous = preview(client, cid, [("old.csv", table("transaction", [transaction(**{"交易流水号": "SYN-PRIOR1", "交易金额": "1.01"})])),
                                      ("acc.csv", table("account", [account()]))])
     prior_job = complete(client, cid, previous)
     assert prior_job["stage"] == "done" and prior_job["result"]["ok"] == 1

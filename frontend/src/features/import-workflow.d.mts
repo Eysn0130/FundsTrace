@@ -1,4 +1,4 @@
-import type { ColumnUseDecisions, ImportJob, ImportPreview, ImportSession } from '../../../contracts/api-v1';
+import type { ColumnUseDecisions, DirectionValues, ImportJob, ImportPreview, ImportSession } from '../../../contracts/api-v1';
 import type { FundsCaseClientV1, FundsCaseContextV1 } from '../panel/host';
 import type { FundsFeedbackPort } from '../feedback/Feedback';
 
@@ -9,6 +9,8 @@ export interface ImportItem {
   preview: ImportPreview | null; job: ImportJob | null; resume: ImportSession | null;
   mode: 'A' | 'B'; mapping: Record<string, string>; marked: string[]; selfAccounts: string[]; selfAccountsText: string;
   referencePolicy: boolean; dirty: boolean; error: string;
+  /** Every direction value of this file the user gave a meaning, once they changed one. */
+  directionValues?: DirectionValues[];
   referenceReview?: { message: string; positions?: [number, number] };
   materialGroupId?: string;
   sizeBytes?: number; processingMs?: number; loadingMembers?: boolean; queryingOnly?: boolean;
@@ -44,13 +46,15 @@ export interface ImportWorkflow {
   withdraw(id: string, batchId: string): Promise<boolean>;
   select(id: string): void; stop(message?: string): void; dispose(): void;
   acceptAssisted(id: string, revision: string, value: ImportPreview): void;
+  /** A finished import that replaced the one this item shows. */
+  replaced(id: string, job: ImportJob): void;
   checkColumns(id: string, checked: string[]): void;
   reviewMapping(id: string): Promise<void>;
   confirmColumns(id: string, receipts: string[]): Promise<void>;
   rejectColumn(id: string, receipt: string): Promise<void>;
   askColumn(id: string, position: string): Promise<void>;
   reviewReference(id: string): Promise<void>;
-  edit(id: string, change: Partial<Pick<ImportItem, 'mode' | 'mapping' | 'marked' | 'selfAccounts' | 'selfAccountsText' | 'referencePolicy'>>): void;
+  edit(id: string, change: Partial<Pick<ImportItem, 'mode' | 'mapping' | 'directionValues' | 'marked' | 'selfAccounts' | 'selfAccountsText' | 'referencePolicy'>>): void;
   commit(id: string): Promise<void>; query(id: string): Promise<void>; repreview(id: string): Promise<void>; settled(importId: string): void;
 }
 export function createImportWorkflow(options: { target: FundsCaseContextV1; client: FundsCaseClientV1; signal: AbortSignal;

@@ -128,7 +128,7 @@ TRACE = {
                               ("T3-dated", ("pending", None, None)), ("T3-elsewhere", ("proven", 100, "100.00")),
                               ("T4-bilateral", ("pending", None, None)), ("T4-identified", ("pending", None, None)),
                               ("T4-outside", ("proven", 100, "100.00")))
-       for anchor, direction in (("SYN-IN", "target"), ("SYN-OUT", "source"))},
+       for anchor, direction in (("SYN-IN", "target"), ("SYN-OUT1", "source"))},
 }
 
 

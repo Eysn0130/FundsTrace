@@ -299,10 +299,16 @@ def test_a_format_eight_package_without_base_or_with_bad_references_is_refused(c
 
 
 def test_deleting_the_case_leaves_no_group_or_decision_rows(client, database, make_case):
+    from test_mirror_group_folds import TWO, _case, _groups
+
     cid, _ = setup(client, make_case, "Synthetic delete decisions", ["2026-01-02 10:00:00"], [LATER])
     [group] = pending(client, cid)["mirror_pending"]
     assert decide(client, cid, group, "same").status_code == 200
     assert client.delete(f"/api/cases/{cid}").status_code == 200
+    grouped = _case(client, make_case, *TWO)
+    assert _groups(grouped)
+    assert client.delete(f"/api/cases/{grouped}").status_code == 200
+    assert database.q_raw("select count(*) n from mirror_fold_groups")[0]["n"] == 0
     for table in ("mirror_groups", "mirror_group_members", "mirror_decisions", "mirror_decision_members", "mirror_pairs"):
         assert database.q_raw(f"select count(*) n from {table} where case_id=?", [cid])[0]["n"] == 0
 

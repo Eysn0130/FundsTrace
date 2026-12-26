@@ -153,7 +153,7 @@ def test_endpoint_account_numbers_are_no_order_numbers_even_when_resolved(client
     from app import event_resolution
     from test_event_import import csv_rows, transaction
     from test_folder_evidence import accepted
-    rows = [transaction(own, **{"付款账号": payer, "收款账号": payee, "交易流水号": "SYN-W2-001",
+    rows = [transaction(own, **{"付款账号": payer, "收款账号": payee, "交易流水号": f"SYN-W2-{balance[0]}01",
                                 "本笔交易后账面余额": balance, "摘要": f"订单 {other}"})
             for own, other, balance in ((payer, payee, "900.00"), (payee, payer, "100.00"))]
     rows = [{key: value for key, value in row.items() if key not in event_resolution.HEADERS.values()} for row in rows]

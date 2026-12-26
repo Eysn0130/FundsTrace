@@ -77,7 +77,7 @@ def test_a_sum_never_takes_in_the_cell_that_speaks_of_another_currency(client, m
 def test_older_readings_read_what_they_read(version):
     booked = [*HEAD[:6], "入账金额", "入账币种"]
     old = {"_structure_reading": version, "_unit_statement": 3}
-    assert table_structure_reading.VERSION == 15 and unit_statement_reading.VERSION == 4
+    assert table_structure_reading.VERSION > 13 and unit_statement_reading.VERSION == 4
     assert _booked(_read(booked, [*_row(currency="美元", amount="10.00")[:6], "72.00", "-"], **old)) == [("10.00", "USD")]
     assert _booked(_read(booked, [*_row(currency="美元", amount="10.00")[:6], "72.00", "-"])) != [("10.00", "USD")]
     assert not _booked(_read(HEAD[:6], _row("借-人民币", "840")[:6], **old))

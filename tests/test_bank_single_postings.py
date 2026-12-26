@@ -21,7 +21,7 @@ def entries():
         row.update({"交易账号": "SYN-SINGLE-A", "交易卡号": "SYN-SINGLE-CARD", "交易对手账卡号": "SYN-SINGLE-B",
             "对手开户银行": "Synthetic counter bank", "收付标志": "出", "交易币种": "CNY",
             "交易时间": f"2039-04-05 09:00:0{index}", "交易金额": amount, "交易余额": balance,
-            "交易流水号": "SYN-PREV" if index == 0 else f"SYN-SINGLE-{index}",
+            "交易流水号": "SYN-PREV1" if index == 0 else f"SYN-SINGLE-{index}",
             "凭证号": f"SYN-VOUCHER-{index}", "日志号": f"SYN-LOG-{index}", "传票号": f"SYN-TICKET-{index}"})
         rows.append(row)
     return rows
@@ -49,7 +49,7 @@ def test_distinct_independently_balanced_postings_are_exact_and_keep_all_source_
     assert len(proofs) == 2
     for proof in proofs:
         proof = json.loads(proof["evidence_json"])
-        assert proof["policy"] == "independent-native31-single-posting-v3"
+        assert proof["policy"] == "independent-native31-single-posting-v4"
         assert proof["balance_change"]["difference"] == "-12.34"
         assert proof["meaning"] == "local_booked_movement_only; external_settlement_unproved"
     for row in selected:
@@ -228,14 +228,14 @@ def test_single_conflict_lookup_streams_case_ids_and_preserves_complete_proofs(
     if conflict_field:
         for role in ("payer", "payee"):
             database.x("""insert or replace into resolved_endpoints(case_id,flow_id,role,entity_id,state,reason,card_state)
-                values (?,?,?,'SYN-CONFLICT',?,'synthetic',?)""", [cid, target, role,
+                values (?,?,?,'SYN-CONFLICT1',?,'synthetic',?)""", [cid, target, role,
                 "conflict" if conflict_field == "state" else "missing",
                 "conflict" if conflict_field == "card_state" else "missing"])
     # A local endpoint outside the effective map and an identical foreign ID
     # must not revoke either valid local proof. Multiple roles may conflict.
     outside = 9_000_000_001
     database.x("""insert into resolved_endpoints(case_id,flow_id,role,entity_id,state,reason,card_state)
-        values (?,?,'payer','SYN-OUTSIDE','conflict','synthetic','missing'),
+        values (?,?,'payer','SYN-OUTSIDE1','conflict','synthetic','missing'),
                (?,?,'payer','SYN-FOREIGN','resolved','synthetic','conflict')""", [cid, outside, other, unaffected])
     original_project, original_query, original_rows = bank_single_postings.project, database.q_raw, database.raw_rows
     observed = {"bindings": [], "bulk": 0, "streamed": []}
@@ -378,8 +378,8 @@ def test_late_different_primary_counterbook_candidate_revokes_without_merging(cl
     add_source(client, cid, encoded(entries()))
     assert_exact(client, cid)
     before = dict(entries()[0], **{"交易账号": "SYN-SINGLE-B", "交易卡号": "SYN-OTHER-CARD",
-        "交易对手账卡号": "SYN-SINGLE-A", "收付标志": "进", "交易余额": "500.00", "交易流水号": "SYN-PREV-OTHER"})
-    opposite = dict(before, **{"交易流水号": "SYN-DIFFERENT-PRIMARY", "交易时间": clock,
+        "交易对手账卡号": "SYN-SINGLE-A", "收付标志": "进", "交易余额": "500.00", "交易流水号": "SYN-PREV-OTHER1"})
+    opposite = dict(before, **{"交易流水号": "SYN-DIFFERENT-PRIMARY1", "交易时间": clock,
         "交易金额": "12.34", "交易余额": "512.34"})
     _, late = add_source(client, cid, encoded([before, opposite]), "opposite.csv")
     graph = client.get("/api/graph", params={"case_id": cid}).json()
@@ -444,3 +444,105 @@ def test_earlier_projection_rebuild_keeps_source_journal_and_receipt_unchanged(c
     assert_exact(client, cid)
     assert database.q_raw("select * from import_records where case_id=? order by record_no", [cid]) == before
     assert client.get(receipt_url).json() == receipt
+
+
+@pytest.mark.parametrize("written", ["SYN-SINGLE-B", "SYN-OTHER-CARD"], ids=["account", "card"])
+@pytest.mark.parametrize("first", ["payer", "payee"])
+def test_the_opposite_posting_blocks_a_single_whatever_number_names_its_ledger(client, database, make_case, written, first):
+    # B's own ledger books by account and states its card. A's ledger names B by either number: the effective records
+    # are one relation, so neither posting stands alone as one event, and the transfer folds or waits.
+    cid = make_case("SYN counterparty named by its card")
+    ours = entries()[:2]
+    for row in ours:
+        row["交易对手账卡号"] = written
+    before = dict(ours[0], **{"交易账号": "SYN-SINGLE-B", "交易卡号": "SYN-OTHER-CARD", "交易对手账卡号": "SYN-SINGLE-A",
+        "收付标志": "进", "交易余额": "500.00", "交易流水号": "SYN-PREV-OTHER"})
+    theirs = [before, dict(before, **{"交易流水号": "SYN-DIFFERENT-PRIMARY", "交易时间": "2039-04-05 09:00:31",
+        "交易金额": "12.34", "交易余额": "512.34"})]
+    books = [("ours.csv", ours), ("theirs.csv", theirs)]
+    for name, book in books if first == "payer" else books[::-1]:
+        add_source(client, cid, encoded(book), name)
+    pair = [row for row in client.get(f"/api/v1/cases/{cid}/flows").json()["items"] if row["amount"] == "12.34"]
+    tracked_graph(client, cid, pair)
+    folded = database.q_raw("select rule from mirror_pairs where case_id=?", [cid])
+    waiting = database.q_raw("select flow_id from mirror_group_members where case_id=?", [cid])
+    assert not database.q_raw("select 1 from event_members where case_id=? and status='confirmed'", [cid])
+    assert folded or len(waiting) == 2
+
+
+CARD, THEIRS, SECOND = "6222000011112222", "7000000000000202", "7000000000000303"
+
+
+def _shared_card(client, make_case, **opposite):
+    """Ours pays a card that two books print, each beside its own account; the first of them may have the receipt."""
+    cid = make_case("SYN card of two accounts")
+    ours = entries()[:2]
+    for row in ours:
+        row["交易对手账卡号"] = CARD
+    def book(own, tag, when, amount, other, name=""):
+        first = dict(ours[0], **{"交易账号": own, "交易卡号": CARD, "交易对手账卡号": "SYN-SINGLE-A", "收付标志": "进",
+                                 "交易时间": "2039-01-05 09:00:00", "交易余额": "500.00", "交易流水号": f"SYN-PREV-{tag}"})
+        after = format(500 + float(amount), ".2f")
+        return [first, dict(first, **{"交易流水号": f"SYN-{tag}", "交易时间": when, "交易金额": amount, "交易余额": after,
+                                      "交易对手账卡号": other, "对手户名": name})]
+    receipt = {"when": "2039-04-05 09:00:31", "amount": "12.34", "other": "SYN-SINGLE-A", **opposite}
+    add_source(client, cid, encoded(ours), "ours.csv")
+    add_source(client, cid, encoded(book(THEIRS, "THEIRS-1", **receipt)), "theirs.csv")
+    add_source(client, cid, encoded(book(SECOND, "SECOND", "2039-02-05 09:00:00", "7.00", "SYN-ANOTHER")), "second.csv")
+    return cid
+
+
+def _confirmed(database, cid):
+    return {row["trade_no"] for row in database.q_raw("""select f.trade_no from event_members m join flows f on f.case_id=m.case_id
+        and f.id=m.flow_id where m.case_id=? and m.status='confirmed'""", [cid])}
+
+
+@pytest.mark.parametrize("other,name", [("SYN-SINGLE-A", ""), (CARD, ""), (CARD, "合成戊")],
+                         ids=["names the payer", "writes its own card", "writes its own card and a name"])
+def test_the_receipt_in_a_book_of_the_card_keeps_both_from_standing_alone(client, database, make_case, other, name):
+    cid = _shared_card(client, make_case, other=other, name=name)
+    assert not {"SYN-SINGLE-1", "SYN-THEIRS-1"} & _confirmed(database, cid)
+    assert (database.q_raw("select rule from mirror_pairs where case_id=?", [cid])
+            or len(database.q_raw("select flow_id from mirror_group_members where case_id=?", [cid])) == 2)
+
+
+@pytest.mark.parametrize("opposite", [{"when": "2039-03-20 09:00:31"}, {"amount": "12.35"},
+                                      {"other": "SYN-SOMEBODY", "when": "2039-04-05 09:05:00"}],
+                         ids=["weeks before", "another amount", "another payer"])
+def test_a_posting_no_book_of_the_card_answers_still_stands_alone(client, database, make_case, opposite):
+    assert {"SYN-SINGLE-1", "SYN-THEIRS-1"} <= _confirmed(database, _shared_card(client, make_case, **opposite))
+
+
+@pytest.mark.parametrize("number,when,single", [("6222000077770005", "2039-04-05 09:00:31", False),
+                                                ("6222000077770006", "2039-04-05 09:00:31", True),
+                                                ("6222000077770005", "2039-04-05 09:09:00", True)],
+                         ids=["card", "check digit", "late"])
+def test_a_payment_to_a_card_nobody_explains_does_not_stand_alone_beside_its_receipt(
+        client, database, make_case, number, when, single):
+    cid = make_case("SYN card nothing explains")
+    ours = [dict(row, **{"交易对手账卡号": number}) for row in entries()[:2]]
+    first = dict(ours[0], **{"交易账号": THEIRS, "交易卡号": "", "收付标志": "进", "交易对手账卡号": "SYN-SINGLE-A",
+                             "交易时间": "2039-01-05 09:00:00", "交易余额": "500.00", "交易流水号": "SYN-PREV-T1"})
+    receipt = dict(first, **{"交易时间": when, "交易金额": "12.34", "交易余额": "512.34", "交易流水号": "SYN-THEIRS-1"})
+    add_source(client, cid, encoded(ours), "ours.csv")
+    add_source(client, cid, encoded([first, receipt]), "theirs.csv")
+    assert _confirmed(database, cid) >= {"SYN-SINGLE-1", "SYN-THEIRS-1"} if single else not _confirmed(database, cid)
+    assert len(database.q_raw("select flow_id from mirror_group_members where case_id=?", [cid])) == (0 if single else 2)
+
+
+def test_a_receipt_from_a_number_nobody_has_still_competes(client, database, make_case):
+    """The card's book has a receipt from an unknown number one second later and one from us two minutes later: were the
+    first confirmed alone, the payment would fold with the second."""
+    cid = make_case("SYN unknown number competes")
+    ours = [dict(row, **{"交易对手账卡号": CARD}) for row in entries()[:2]]
+    base = dict(ours[0], **{"交易账号": THEIRS, "交易卡号": CARD, "收付标志": "进", "交易对手账卡号": "SYN-SINGLE-A"})
+    theirs = [dict(base, **{"交易时间": "2039-01-05 09:00:00", "交易余额": "500.00", "交易流水号": "SYN-PREV-T1"}),
+              dict(base, **{"交易时间": "2039-04-05 09:00:02", "交易金额": "12.34", "交易余额": "512.34",
+                            "交易对手账卡号": "6222000099990009", "交易流水号": "SYN-UNKNOWN"}),
+              dict(base, **{"交易时间": "2039-04-05 09:01:50", "交易金额": "12.34", "交易余额": "524.68", "交易流水号": "SYN-OURS"})]
+    second = dict(base, **{"交易账号": SECOND, "交易时间": "2039-01-05 09:00:00", "交易余额": "500.00", "交易流水号": "SYN-PREV-S"})
+    for name, rows in (("ours.csv", ours), ("theirs.csv", theirs), ("second.csv", [second])):
+        add_source(client, cid, encoded(rows), name)
+    assert not _confirmed(database, cid)
+    assert not database.q_raw("select 1 from mirror_pairs where case_id=?", [cid])
+    assert database.q_raw("select count(distinct flow_id) n from mirror_group_members where case_id=?", [cid]) == [{"n": 3}]

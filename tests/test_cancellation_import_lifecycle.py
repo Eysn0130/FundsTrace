@@ -16,11 +16,11 @@ pytestmark = pytest.mark.usefixtures("legacy_feedback_reader", "records_read_alo
 
 def paired_source(**options):
     return archive([
-        transaction(**{"交易金额": "1.00", "交易余额": "100.00", "交易流水号": "SYN-WITNESS"}),
+        transaction(**{"交易金额": "1.00", "交易余额": "100.00", "交易流水号": "SYN-WITNESS1"}),
         transaction(**{"交易时间": "2026-01-01 10:01:00", "交易金额": "10.00",
-                       "交易余额": "90.00", "交易流水号": "SYN-CANCEL-PAIR"}),
+                       "交易余额": "90.00", "交易流水号": "SYN-CANCEL-PAIR1"}),
         transaction(**{"交易时间": "2026-01-01 10:02:00", "交易金额": "-10.00",
-                       "交易余额": "100.00", "交易流水号": "SYN-CANCEL-PAIR", "摘要说明": "冲正", "备注": ""}),
+                       "交易余额": "100.00", "交易流水号": "SYN-CANCEL-PAIR1", "摘要说明": "冲正", "备注": ""}),
     ], **options)
 
 
@@ -168,7 +168,7 @@ def test_legacy_identity_guard_is_member_scoped_and_package_stays_portable(
 
     def content(owner_name):
         members = _members(paired_source(owner_name=owner_name))
-        ordinary = archive([transaction(**{"交易流水号": "SYN-ORDINARY-MEMBER"})], account=False)
+        ordinary = archive([transaction(**{"交易流水号": "SYN-ORDINARY-MEMBER1"})], account=False)
         members["synthetic/ordinary.csv"] = _members(ordinary)["synthetic/transactions.csv"]
         return _archive(members)
 

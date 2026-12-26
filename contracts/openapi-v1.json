@@ -552,6 +552,11 @@
             ],
             "title": "Analysis Revision"
           },
+          "answered_rows": {
+            "default": 0,
+            "title": "Answered Rows",
+            "type": "integer"
+          },
           "batches": {
             "title": "Batches",
             "type": "integer"
@@ -719,6 +724,13 @@
               }
             ],
             "title": "Undecided Groups"
+          },
+          "undecided_rows": {
+            "items": {
+              "$ref": "#/components/schemas/OpenRowTotal"
+            },
+            "title": "Undecided Rows",
+            "type": "array"
           }
         },
         "required": [
@@ -1520,6 +1532,21 @@
             ],
             "title": "Column Edits"
           },
+          "direction_values": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/DirectionValues"
+                },
+                "maxItems": 64,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Direction Values"
+          },
           "mapping": {
             "additionalProperties": {
               "type": "string"
@@ -1924,6 +1951,55 @@
           "out"
         ],
         "title": "DirectionAmounts",
+        "type": "object"
+      },
+      "DirectionValues": {
+        "additionalProperties": false,
+        "description": "What the user says the values of one direction column mean: only values the preview lists as open\n(`documents[].direction_values`).",
+        "properties": {
+          "column": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Column",
+            "type": "integer"
+          },
+          "header_row": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Header Row",
+            "type": "integer"
+          },
+          "member_path": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Member Path",
+            "type": "string"
+          },
+          "values": {
+            "additionalProperties": {
+              "enum": [
+                "in",
+                "out"
+              ],
+              "type": "string"
+            },
+            "maxProperties": 24,
+            "minProperties": 1,
+            "propertyNames": {
+              "maxLength": 32,
+              "minLength": 1
+            },
+            "title": "Values",
+            "type": "object"
+          }
+        },
+        "required": [
+          "member_path",
+          "header_row",
+          "column",
+          "values"
+        ],
+        "title": "DirectionValues",
         "type": "object"
       },
       "EventSummary": {
@@ -8068,6 +8144,16 @@
             "title": "Record No",
             "type": "integer"
           },
+          "row_direction": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RowDirectionChoice"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "source_row": {
             "title": "Source Row",
             "type": "integer"
@@ -8872,7 +8958,10 @@
             "enum": [
               "120s",
               "same_day",
-              "three_day"
+              "three_day",
+              "mutual",
+              "serial",
+              "card"
             ],
             "title": "Rule",
             "type": "string"
@@ -9039,6 +9128,21 @@
               }
             ],
             "title": "Column Edits"
+          },
+          "direction_values": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/DirectionValues"
+                },
+                "maxItems": 64,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Direction Values"
           },
           "mapping": {
             "additionalProperties": {
@@ -10820,6 +10924,38 @@
         "title": "ModelTrialStatus",
         "type": "object"
       },
+      "OpenRowTotal": {
+        "additionalProperties": false,
+        "properties": {
+          "amount": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]+\\.[0-9]{2}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount"
+          },
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          }
+        },
+        "required": [
+          "currency",
+          "count",
+          "amount"
+        ],
+        "title": "OpenRowTotal",
+        "type": "object"
+      },
       "OpeningReplyAction": {
         "additionalProperties": false,
         "properties": {
@@ -11278,6 +11414,21 @@
               }
             ],
             "title": "Column Edits"
+          },
+          "direction_values": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/DirectionValues"
+                },
+                "maxItems": 64,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Direction Values"
           },
           "mapping": {
             "additionalProperties": {
@@ -12130,6 +12281,225 @@
           "review_token"
         ],
         "title": "ReviewAssistanceRequest",
+        "type": "object"
+      },
+      "RowDirection": {
+        "additionalProperties": false,
+        "description": "One original row whose direction its source leaves open, and what the user says; null takes the answer back.",
+        "properties": {
+          "direction": {
+            "anyOf": [
+              {
+                "enum": [
+                  "in",
+                  "out"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Direction"
+          },
+          "member_path": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Member Path",
+            "type": "string"
+          },
+          "source_row": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Source Row",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "member_path",
+          "source_row",
+          "direction"
+        ],
+        "title": "RowDirection",
+        "type": "object"
+      },
+      "RowDirectionChoice": {
+        "additionalProperties": false,
+        "description": "How a row whose direction its original leaves open stands; ``answered``: by an answer about this very row.",
+        "properties": {
+          "answered": {
+            "title": "Answered",
+            "type": "boolean"
+          },
+          "direction": {
+            "anyOf": [
+              {
+                "enum": [
+                  "in",
+                  "out"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Direction"
+          }
+        },
+        "required": [
+          "direction",
+          "answered"
+        ],
+        "title": "RowDirectionChoice",
+        "type": "object"
+      },
+      "RowDirectionItem": {
+        "additionalProperties": false,
+        "properties": {
+          "amount": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]+\\.[0-9]{2}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "direction": {
+            "anyOf": [
+              {
+                "enum": [
+                  "in",
+                  "out"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Direction"
+          },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "member_path": {
+            "title": "Member Path",
+            "type": "string"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "record_no": {
+            "title": "Record No",
+            "type": "integer"
+          },
+          "source_id": {
+            "title": "Source Id",
+            "type": "string"
+          },
+          "source_row": {
+            "title": "Source Row",
+            "type": "integer"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          },
+          "trade_time": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trade Time"
+          }
+        },
+        "required": [
+          "source_id",
+          "record_no",
+          "member_path",
+          "source_row",
+          "filename",
+          "trade_time",
+          "amount",
+          "currency",
+          "summary",
+          "note",
+          "direction"
+        ],
+        "title": "RowDirectionItem",
+        "type": "object"
+      },
+      "RowDirectionPage": {
+        "additionalProperties": false,
+        "description": "The rows whose direction their original leaves open, the ones the user answered among them.",
+        "properties": {
+          "case_id": {
+            "pattern": "^[1-9][0-9]*$",
+            "title": "Case Id",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RowDirectionItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "page": {
+            "title": "Page",
+            "type": "integer"
+          },
+          "page_size": {
+            "title": "Page Size",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "case_id",
+          "page",
+          "page_size",
+          "total",
+          "items"
+        ],
+        "title": "RowDirectionPage",
+        "type": "object"
+      },
+      "RowDirectionsRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/RowDirection"
+            },
+            "maxItems": 256,
+            "minItems": 1,
+            "title": "Rows",
+            "type": "array"
+          }
+        },
+        "required": [
+          "rows"
+        ],
+        "title": "RowDirectionsRequest",
         "type": "object"
       },
       "SameSideDecisionRequest": {
@@ -20340,6 +20710,130 @@
         ]
       }
     },
+    "/api/v1/cases/{case_id}/imports/{source_id}/row-directions": {
+      "post": {
+        "description": "Say in or out for rows whose direction the original leaves open. The import that replaces this one is followed as any.",
+        "operationId": "v1_answer_row_directions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{12,32}$",
+              "title": "Source Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RowDirectionsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommitStarted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Answer Row Directions",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
     "/api/v1/cases/{case_id}/mirror-decisions": {
       "post": {
         "description": "Decide whether a pending group of two-ledger records is one transfer.",
@@ -21496,6 +21990,121 @@
           }
         },
         "summary": "Review Model Trial",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
+    "/api/v1/cases/{case_id}/row-directions": {
+      "get": {
+        "description": "The rows waiting for in or out, then the rows the user gave one.",
+        "operationId": "v1_row_directions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "minimum": 1,
+              "title": "Page",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RowDirectionPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Row Directions",
         "tags": [
           "v1"
         ]

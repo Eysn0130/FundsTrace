@@ -13,7 +13,7 @@ import sys
 import tempfile
 
 
-PYTHON_SHARDS = 32
+PYTHON_SHARDS = 40
 # These measure elapsed time, memory or their own process tree, wait only a second or two
 # for another thread, or give a child process a time limit of which one undisturbed run
 # already used a fifth, so nothing else may run beside them on a CI machine.

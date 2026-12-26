@@ -418,6 +418,18 @@ test('a case chosen while the workbench is still opening is opened once it is re
     else { assert.equal(result.error, '工作台未就绪或已切换，请重新操作'); assert.equal(h.calls.open.length, 0); }
   }
 });
+test('a case chosen during a canvas write waits for the user to ask again, never displacing the write', async () => {
+  const h = harness(), gate = deferred(); await h.ready(); await h.ready('analysis-synthetic-w', h.analysis);
+  h.sandbox.caseRequest = () => gate.promise;
+  const write = h.receive(h.request({ requestId: 'write', action: 'track-cycle', payload: { name: 'synthetic', flow_ids: ['1'], snapshot: {} } }));
+  await flush();
+  await h.receive(h.request({ requestId: 'choice' }));
+  assert.equal(h.posts.find(item => item.message.requestId === 'choice').message.ok, false);
+  assert.equal(h.state.caseId, 1);
+  gate.resolve({ id: '9' }); await write;
+  assert.equal(h.posts.find(item => item.message.requestId === 'write').message.ok, true);
+});
+
 for (const action of ['select-case', 'open-canvas', 'track-cycle']) test(`${action} publishes owner pending and releases before its success or failure result`, async () => {
   for (const failed of [false, true]) {
     const h = harness(), gate = deferred(); await h.ready();
