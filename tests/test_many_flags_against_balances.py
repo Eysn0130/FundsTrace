@@ -376,3 +376,32 @@ def test_what_the_user_said_of_a_row_stands():
         read = book.read()
     assert [read[row - 2][0] for row in wrong] == [at != 2 for at in range(len(wrong))]
     assert not any(read[row - 2][1] for row in wrong)
+
+
+def test_fees_do_not_hide_the_interest_beside_them():
+    book = Book(level=100000)
+    for n in range(100):
+        if n % 5 == 0:
+            book.put("out", debt=True, text="贷款利息" if n % 2 else "手续费")
+        elif book.level > 60000 and n % 2:
+            book.put("out")
+        else:
+            book.put("in")
+    read = book.read()
+    assert all(seen[0] == (row[4] == "进") for row, seen in zip(book.rows, read))
+
+
+def test_a_ledger_the_user_confirmed_stands():
+    book = _refunds(2 * LEAST)
+    first = next(at for at, bad in enumerate(book.wrong) if bad)
+    with table_import.region_readings(row_directions={("table.csv", first + 2): "out"}):
+        read = book.read()
+    assert not any(seen[0] for seen, bad in zip(read, book.wrong) if bad)
+
+
+def test_what_the_user_said_of_a_reprint_is_said_of_the_row():
+    book = _refunds(2 * LEAST)
+    at = [at for at, bad in enumerate(book.wrong) if bad][2]
+    with table_import.region_readings(row_directions={("table.csv", len(book.rows) + at + 2): "out"}):
+        read = book.read(rows=[*book.rows, *book.rows])
+    assert not read[at][0] and not (read[len(book.rows) + at] or (False,))[0]

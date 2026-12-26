@@ -30,7 +30,7 @@ stand its exact amount apart the other way is turned where ``SEVERAL_AMOUNTS`` d
 ledger keeps at most one gap for every ``PER_GAP`` of them, and ``PER_TURNED`` rows as written stand for each of them.
 Rows left out by a habit are told apart by what the ledger prints: equal halves close together, or a payment of half
 the receipt before it. No wording is read, not even to group the rows, but to leave them: a loan, whose balance a
-drawdown raises, 进, and the interest too, 出, reads the same. One that neither its title nor these rows name as a debt
+drawdown raises, 进, and the interest too, 出, reads the same. One that neither its title nor its rows name as a debt
 cannot be told from a deposit.
 
 出 -20.00 in a ledger that writes its payments 出 20.00 says nothing the balances would have to deny. Where they join on
@@ -222,6 +222,7 @@ class _Book:
         self.majorities, self.numbers, self.path = majorities, numbers, rows[0]["path"]
         self.loose = [*loose, *(fact for fact in rows if not fact["time"])]
         self.rows = sorted((fact for fact in rows if fact["time"]), key=lambda fact: (fact["time"], fact["row"]))
+        self.printed = min((fact["row"] for fact in rows), default=0), max((fact["row"] for fact in rows), default=0)
         self.times = sorted({fact["time"] for fact in self.rows})
         self.clocks, self.read_around = [fact["time"] for fact in self.rows], {}
         self.left = defaultdict(set)    # the balances the rows of a moment leave
@@ -429,16 +430,21 @@ class _Book:
 
         One such row may hide a movement of twice its amount left out just before it. Many of different amounts do not,
         where hardly a gap is left: rows left out at random leave gaps far more often than exactly twice the next
-        amount. No word of any row turns one; that most of them speak of interest or a debt only keeps them as written.
+        amount. No word of any row turns one; one that speaks of interest or a debt only stays as written.
         A row the user spoke of (``answers``) moves as the user said."""
         said = {row: way for (path, row), way in (answers or {}).items() if path == self.path}
         turned = {fact["row"]: fact for fact in self.rows if (self.path, fact["row"]) in settled
                   or fact["flag"] and said.get(fact["row"]) == signs._turned(fact["flag"])}
         against = [fact for fact in self.rows if fact["row"] not in turned and fact["row"] not in said and self._against(fact)]
         amounts = self._amounts(against)
-        if max(amounts.values(), default=0) < SEVERAL_AMOUNTS or self._owed(against):
+        if max(amounts.values(), default=0) < SEVERAL_AMOUNTS or self._owed():
             return {}
-        rows = [fact for fact in against if amounts[fact["flag"]] >= SEVERAL_AMOUNTS and not self._told(fact)]
+        flags = {fact["row"]: fact["flag"] for fact in self.rows}
+        confirmed = [row for row, way in said.items() if way == flags.get(row)]
+        if confirmed and len(confirmed) + len(against) > ALONE and min(confirmed) < min(fact["row"] for fact in against):
+            return {}    # The row that is asked about the whole ledger (``contradicted``) was confirmed for all of it.
+        rows = [fact for fact in against if amounts[fact["flag"]] >= SEVERAL_AMOUNTS and not self._told(fact)
+                and (fact.get("balance_kind") == "held" or not _debt(fact) and not fact.get("any_interest"))]
         for _ in range(ROUNDS):
             if not rows:
                 break
@@ -465,22 +471,21 @@ class _Book:
         """{flag: how many different amounts the rows of it have}"""
         return Counter(flag for flag, _ in {(fact["flag"], Decimal(fact["amount"])) for fact in rows})
 
-    def _owed(self, against):
+    def _owed(self):
         """Whether the balance may be a debt, which what is lent raises, 进, and the interest too, 出: by the title of
-        the table, or where it does not say 储蓄 or the like, by what most of the rows in question are."""
+        the table, or by most rows of it where the title does not say 储蓄 or the like."""
         kinds = {fact.get("balance_kind") for fact in self.rows}
         return (bool(kinds & {"owed", "unclear"}) or any(fact.get("card_ledger") for fact in self.rows)
-                or "held" not in kinds and 2 * sum(any(fact.get(word) for word in ("any_interest", "names_debt", "kind_debt"))
-                                                   for fact in against) > len(against))
+                or "held" not in kinds and 2 * sum(map(_debt, self.rows)) > len(self.rows))
 
     def _told(self, fact):
         """Whether the file prints what makes the row a movement as written: a line beside it nobody could read or
         place, a row outside this ledger, or one of its moment or the one before without an amount or a balance."""
-        at = bisect_left(self.times, fact["time"])
+        at, printed = bisect_left(self.times, fact["time"]), self.printed
         return (any(other["amount"] is None or Decimal(other["amount"]) and not self._balanced(other)
                     for other in self._at(max(at - 1, 0), at))
                 or self.filled(fact, fact) or self._explained(None, fact)
-                or self.numbers.skipped(self.path, fact["row"] - 2, fact["row"] + 2, True))
+                or self.numbers.skipped(self.path, max(fact["row"] - 2, printed[0] - 1), min(fact["row"] + 2, printed[1] + 1), True))
 
     def _shown(self, ledger, rows, written):
         """(The rows that join, without a gap, a row before them that moved as written; those of them that also prove
@@ -796,6 +801,11 @@ class _Book:
                 and broken - 1 <= len(proofs) * share)    # nothing stands before the first row
 
 
+def _debt(fact):
+    """Whether the row's own words, or the bank's class of it, name a debt."""
+    return bool(fact.get("names_debt") or fact.get("kind_debt"))
+
+
 def _change(fact, way):
     """What the balance of money held moves by where ``fact`` moves ``way``."""
     amount = Decimal(fact["amount"])
@@ -867,9 +877,12 @@ def find(facts, majorities, *, paired=(), fixed=(), unlocated=(), folded=(), ref
     ``likely`` (a dict) receives those of the rows found that ask all the same, with what the balances beside them say
     (``_Book.likely``)."""
     found = {}
+    copied = dict(folded)
+    # What was said of a row printed again was said of its first print.
+    first_said = {(path, copied.get((path, row), row)): way for (path, row), way in (answers or {}).items()} | (answers or {})
     for book in _books(facts, majorities, paired, fixed, unlocated, folded, refused, no_payment):
         settled = book.settle()
-        several = book.several(settled, answers)
+        several = book.several(settled, first_said)
         if likely is not None and (more := book.likely(settled)):
             settled.update({key: way for key, (way, _) in more.items()})
             likely.update({key: beside for key, (_, beside) in more.items()})
