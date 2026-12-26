@@ -17,6 +17,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import threading
 import time
@@ -137,6 +138,7 @@ _messages = {"parsing": "解析文件…", "importing": "写入流水…", "done
 _errors = {"import_interrupted": "上次导入被中断，未完成的数据已回滚，请确认后重试",
            "historical_evidence_overlap": "本案已有相同原件的历史资金解释，本次未写入任何资金；请在新案件导入完整目录",
            "preview_history_changed": "本案其他来源或自动映射的依据已变化，与已确认的预览不同，本次未写入任何资金。请重新预览后再确认。",
+           "row_direction_unread": "按所选方向仍不能入账，原记录未改动",
            "source_posting_repreview": "原件对资金成立的说明需要重新核对。请在导入记录中重新预览原件。",
            "posting_identity_repreview": "原行判重的读法已更新，旧预览中的行现在处置不同（接纳或待核）。请按同一原件重新预览后确认。",
            "amount_sign_repreview": "金额正负号的收付读法已更新，旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
@@ -1679,7 +1681,7 @@ def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), commit=
             from . import import_posting_overlap
             rows, stats = parsed[4:6]
             if preview_changes is not None and not plan.get(_HISTORY_ADMISSION):
-                preview_changes.enter_context(store.preview_holds(plan, stats, import_posting_overlap.HOLD))
+                preview_changes.enter_context(store.preview_holds(plan, stats))
             fresh = import_posting_overlap.held_rows(case_id, plan, rows, source, _source, commit=commit,
                                                      excluded=excluded_sources, check_repeat_v2=check_repeat_v2)
             if commit:
@@ -2596,6 +2598,8 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
     # Failed parsing never creates a retained original.
     parsed, created, staged, reference_basis, member_isolation = None, False, False, None, None
     status_policy = table_import.TRANSACTION_STATUS_POLICY if surface == "v1" and intake_trial and not is_pdf else None
+    # An interrupted import's own answers go before those of the import it replaces.
+    row_directions = import_column_decision.kept_rows(redo_probe_of or review_of)
     try:
         if cancelled.is_set():
             raise _PreviewCancelled()
@@ -2646,7 +2650,9 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                                     direction_alternatives=surface == "v1" and not intake_trial,
                                     reported_direction_codes=surface == "v1" and not intake_trial,
                                     transaction_text_columns=(surface == "v1" and not intake_trial and financial_scope is None
-                                                              and suffix in {".csv", ".tsv", ".txt", ".xls", ".xlsx"}))
+                                                              and suffix in {".csv", ".tsv", ".txt", ".xls", ".xlsx"}),
+                                    region_readings=import_column_decision.region_readings(
+                                        {import_column_decision.ROWS: row_directions}))
             except ServiceError as error:
                 if cancelled.is_set():
                     raise _PreviewCancelled() from None
@@ -2672,7 +2678,8 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                 parsed = _parse(source, suffix=suffix, table_profile=table_import.VOUCHER_REFERENCE_PROFILE,
                                 reference_policy=table_import.TRANSACTION_REFERENCE_POLICY,
                                 intake_policy=_INTAKE_POLICY, narrative_decisions=True, transaction_status_policy=status_policy,
-                                reported_bank_name_roles=True, source_name=filename)
+                                reported_bank_name_roles=True, source_name=filename,
+                                region_readings=import_column_decision.region_readings({import_column_decision.ROWS: row_directions}))
         if cancelled.is_set():
             raise _PreviewCancelled()
         import_id = uuid.uuid4().hex
@@ -2745,6 +2752,8 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
             request[_READING] = reading
         if batch is not None:
             request[_BATCH] = batch
+        if row_directions:
+            request[import_column_decision.ROWS] = row_directions
         evidence_resolution.operation_context(parsed, session["sha256"])
         pure_stamp = None if is_pdf else import_preview_cache.stamp(parsed)
         with db.transaction(), ExitStack() as preview_changes:
@@ -3022,6 +3031,9 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
             import_ready_evidence.require_revision(session, revision, renew=renew)
         request = json.loads(session.get("request_json") or "{}")
         request.pop(_ACCEPTED_REVISION, None)
+        # What the user confirms next is the preview, its rows' answers included, no longer those answers alone.
+        request.pop(import_column_decision.ANSWERING, None)
+        request.pop(import_column_decision.FIRST_READING, None)
         if revision is None:
             require_replacement(session, request, bind=True, repreview=True)
             if (surface == "v1" and session["stage"] == "ready" and (
@@ -3268,6 +3280,11 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
                                                      or body.mapping != frozen_mapping)
             if is_table and not layout:
                 _table_mapping(body.mode, chosen_mapping, columns, profile=profile, reject_nonposting_amounts=True)
+                # 付款方账号 alone in a statement may well be its own account.
+                own = body.mapping.get("self_account")
+                if body.mode == "B" and own and own != json.loads(session["mapping_json"]).get("self_account") and own in {
+                        column for field, column in body.mapping.items() if not field.startswith(("self_", "payer_", "payee_"))}:
+                    raise ServiceError(422, "invalid_mapping", "所选本方账号列已作其他用途，请先改选那一项")
                 if overrides and profile in table_archive.SUPPORTED_PROFILES:
                     raise ServiceError(422, "invalid_mapping", "反馈包按成员独立校验，不能使用整包字段覆盖")
                 if (surface == "v1" and request.get(_INTAKE_KEY) == _INTAKE_POLICY
@@ -3932,6 +3949,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
         if import_column_decision.frozen(request):
             # The receipt names only column uses this task actually read.
             import_column_decision.check_applied(request, table_plan)
+        import_column_decision.check_rows(request, table_plan)
         if financial_scope and financial_scope["outcomes"]!=(table_plan or {}).get("_posting_selected_results"):
             raise ServiceError(409,"posting_review_changed","本次原件核证结果已变更，请重新预览")
         posting_key = table_import.SOURCE_POSTING_HOLDS_KEY
@@ -4021,7 +4039,9 @@ def _run(import_id, prepared=None, *, defer_events=False):
             # Rows first held by this recheck keep booking nothing, as before.
             # An upgrade re-read has no user confirmation to keep: it takes what
             # the case's sources decide now, its earlier reading withdrawn.
-            if (plan or table_plan) is not None and not is_pdf and not request.get(UPGRADE_REREAD_KEY):
+            # Nor does an answer about single rows show a preview: the rest of its import goes by the case as it is.
+            unasked = request.get(UPGRADE_REREAD_KEY) or request.get(import_column_decision.ANSWERING)
+            if (plan or table_plan) is not None and not is_pdf and not unasked:
                 confirmed = request.get(_HISTORY_ADMISSION)
                 if confirmed is None:
                     # A ready session from before this binding, or a preview
@@ -4038,7 +4058,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
             from .import_posting_overlap import needs_new_preview
             if needs_new_preview(request, table_plan):
                 raise ServiceError(409, "posting_identity_repreview", _errors["posting_identity_repreview"])
-            if not request.get(UPGRADE_REREAD_KEY):
+            if not unasked:
                 _refuse_same_ledger_repeats(request, table_plan, import_id)
             if request.get(table_import.COUNTER_BANK_NAME_POLICY_KEY) == _BANK_NAME_SOURCE_ONLY_POLICY and rows:
                 raise ServiceError(409, "preview_changed", "可准备的资金记录发生变化，请重新核对预览")
@@ -4198,7 +4218,10 @@ def _run(import_id, prepared=None, *, defer_events=False):
             if carrying:
                 upgrade_reread.follow_replacement(session["case_id"])
                 carrying = False
-            if not is_pdf and not request.get(UPGRADE_REREAD_KEY):
+                if request.get(import_column_decision.ANSWERING):
+                    from . import import_row_direction_answer
+                    import_row_direction_answer.forget_replaced(session["case_id"], request, import_id)
+            if not is_pdf and not unasked:
                 mains = tracing.main_accounts(session["case_id"])
                 _mark_mains(session["case_id"], receipt, request)
             if provenance["parser_version"] in evidence_resolution.PROFILES:
@@ -4224,6 +4247,9 @@ def _run(import_id, prepared=None, *, defer_events=False):
                     # A former import whose link this import moved changed too.
                     event_resolution.rebuild(session["case_id"], changed_sources=[import_id, *sorted(
                         {correction["source_id"] for correction in receipt.get("source_corrections", ())})])
+            if request.get(import_column_decision.ANSWERING):
+                from . import import_row_direction_answer
+                import_row_direction_answer.draw(session["case_id"], import_id, request)
             if mains is not None:
                 newly_main = tracing.main_accounts(session["case_id"]) - mains
             from . import materials
@@ -4873,7 +4899,7 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
                         request["reference_policy_basis"] = stored["reference_policy_basis"]
                     if _REFERENCE_COLUMNS_TRIAL in stored:
                         request[_REFERENCE_COLUMNS_TRIAL] = stored[_REFERENCE_COLUMNS_TRIAL]
-                for kept in (import_column_decision.KEY, import_column_decision.FLAGS):
+                for kept in (import_column_decision.KEY, import_column_decision.FLAGS, import_column_decision.ROWS, import_column_decision.ANSWERING, import_column_decision.FIRST_READING):
                     if kept in stored:
                         request[kept] = stored[kept]
                 if revision is not None and not (extra or {}).get(_RESUMED_UPDATED):
@@ -5653,6 +5679,14 @@ def review_records(case_id, source_id, member_path, view='all', page=1, page_siz
         sessions = db.q_raw('select * from import_sessions where case_id=? and import_id=?', [cid, source_id])
         session = sessions[0] if sessions else None
         receipt = json.loads(session['result_json'] or '{}') if session else {}
+        if session and session['stage'] == 'done' and session['source_state'] == 'retained':
+            booked = {str(row['id']): row['way'] for row in db.q_raw('''select id,case when self_account=payer_account then 'out'
+                when self_account=payee_account then 'in' end way from flows
+                where case_id=? and id in (select unnest(?::bigint[])) and payer_account is distinct from payee_account''',
+                [cid, [int(item['flow_id']) for item in items if item['flow_id'] is not None]])}
+            for item in items:
+                if (choice := table_import.table_amount_sign.choice(item['disposition'], item['details'], booked.get(item['flow_id']))) is not None:
+                    item['row_direction'] = choice
         summary = receipt.get('table_summary') or {}
         documents = [document for document in summary.get('documents', []) if document['member_path'] == member_path]
         document = documents[0] if documents else {'header_row': 1} if source['parser_version'] in feedback_import.SUPPORTED_PROFILES else {}
@@ -6176,6 +6210,31 @@ def share_original(old, new_id):
         return False
 
 
+@contextlib.contextmanager
+def original_again(old):
+    """The id of a new session over the bytes ``old`` retains, linked, else copied; without the session nothing stays."""
+    new_id = uuid.uuid4().hex
+    source, target = _path(old["import_id"], old["suffix"]), _path(new_id, old["suffix"])
+    _stage_upload(new_id, old["suffix"])
+    try:
+        if source.is_symlink() or not source.is_file():
+            raise ServiceError(409, "source_missing", _errors["source_missing"])
+        try:
+            os.link(source, target)
+        except OSError:
+            shutil.copyfile(source, target)
+            originals.keep(target)
+        yield new_id
+    except BaseException:
+        # A link shares its mark with the original it was made of.
+        originals.release(target)
+        target.unlink(missing_ok=True)
+        if not source.is_symlink():
+            originals.keep(source)
+        _unstage_upload(new_id)
+        raise
+
+
 def _retire_probe(import_id):
     """Inside a transaction: drop a redo's preview session, queueing its copy of the original
     for deletion by registration (purge_deleted_case_uploads). True when this call removed it."""
@@ -6263,6 +6322,8 @@ def _commit_after_update(case_id, import_id, surface, frozen):
                                            for path, reading in confirmed.items()):
                 # The user confirmed more than this preview read.
                 raise ServiceError(409, PDF_INTERRUPTED, _errors[PDF_INTERRUPTED])
+            taken.update({key: frozen[key] for key in (import_column_decision.ANSWERING, import_column_decision.FIRST_READING)
+                          if key in frozen})
             if replaced:
                 # A failed check rolls this temporary manifest back before
                 # deferred revocation runs. Match the original acceptance.

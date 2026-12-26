@@ -14,6 +14,7 @@ from .. import case_database_review, model_runtime, official_review_wire, trace_
 from ..cases import ServiceError
 from ..desktop_model_trial import Choice, first_answers
 from . import calibration, claims, evidence_dossier, evidence_pair, gates, investigate, procedures, queue, registry, review
+from . import shown_text
 from .evidence import OriginalCells, Unavailable
 
 # A routing threshold alone never grants permission to publish: only an entry of
@@ -84,7 +85,8 @@ def _investigate(provider, decision, text, question, options, tools, schemas, sc
                                schemas, scope, active, require_confidence=True,
                                verdict=inquiry.spec if inquiry is not None else None,
                                supplement=evidence_dossier.divergence(
-                                   rows, {tag: answer.choice for tag, answer in decision.first.items()}),
+                                   rows, {tag: answer.choice for tag, answer in decision.first.items()},
+                                   evidence=evidence_pair.evidence_uses(scope), options=options),
                                abstain=(_ABSTAIN,))
     # A refusal, hand-in or earlier receipt is not a read. The protocol has
     # already checked the call sequence and executed/forwarded totals.
@@ -216,14 +218,17 @@ registry.register_reasons({NO_MODEL_PATH}, kind="improvable")
 PAIR_MODEL_PATH = False
 
 
-def question_version(policy, *parts):
-    """The question's version: the policy, the card form and each named version the answer depends on
-    (the material's format, the tool set, the answer's structure), joined in that order. It binds the
-    question and keys its calibration (`calibration.Entry.question`): a change of any part is another
-    question, and no calibration of the earlier one applies to it."""
+def question_version(policy, *parts, evidence=()):
+    """The question's version: the policy, the card form, each named version the answer depends on (the
+    material's format, the tool set, the answer's structure), the rule that decides which cell text a model is
+    shown (`shown_text.VERSION`) and, for a question that declares text as its evidence, those uses
+    (`evidence_dossier.text_uses`), joined in that order. It binds the question and keys its calibration
+    (`calibration.Entry.question`): a change of any part is another question, and no calibration of the
+    earlier one applies to it. A question shown a remark is never measured by one that is not."""
     if not all(type(part) is str and part and "|" not in part for part in parts):
         raise ValueError("question version parts are non-empty strings without '|'")
-    return "|".join((policy + ":card-v5", *parts))
+    declared = evidence_dossier.text_mark(evidence)
+    return "|".join((policy + ":card-v5", *parts, shown_text.VERSION, *([declared] if declared else [])))
 
 
 def _schedule(app, domain, position, body, revision, source, policy, material, question, options,
@@ -248,7 +253,12 @@ def _schedule(app, domain, position, body, revision, source, policy, material, q
     text = inquiry.dossier.text if inquiry is not None else _json(material)
     options, over_budget = _offer(text, options)
     digest = sha256(_json([text, question, options]).encode()).hexdigest()
-    version = question_version(policy, *versions)
+    # The text a question declares as its evidence is one thing in its dossier, its tools and its version:
+    # the tools read it from the binding (`evidence_pair.EVIDENCE_KEY`), which must say what the dossier shows.
+    declared = evidence_pair.evidence_uses(scope)
+    if inquiry is not None and inquiry.dossier.text and evidence_dossier.declared(inquiry.dossier) != declared:
+        raise ValueError("a question's dossier and its binding declare the same text uses")
+    version = question_version(policy, *versions, evidence=declared)
     runtime = model_runtime.current(app)
     summary = {"domain": domain, "position": position}
 
@@ -390,12 +400,20 @@ def pairing(app, case_id, canvas_id, anchor_id, card, *, check_only=False):
         plans = {code: {"pairs": [[aliases[a], aliases[b]] for a, b in plan["pairs"]]}
                  for code, plan in group.choices.items()}
         records = {}
+        codes = tuple(code + ref for code in group.choices for ref in group.witnesses)
         for row in group.rows.values():
             source, _, raw = originals[row["flow_id"]]
+            # A ledger row's cells as `evidence_trace._listed` shows them: numbers and times as written, a
+            # remark or a name as one marker, never one of this question's option codes. The settlement
+            # statement's own sentences are the evidence.
+            from . import evidence_trace
             records[numbers[row["flow_id"]]] = {
-                "侧别": row["side"], "成员": source["member_path"], "工作表": source["sheet"],
-                "表头行": int(source["header_scope"]), "原行": source["source_row"], "列号、表头、原值": raw}
-        lines = {ref: group.notices[int(w["document"][1:])-1].lines[w["source_row"]-1]
+                "侧别": row["side"], "成员": shown_text.loose(source["member_path"], codes),
+                "工作表": shown_text.loose(source["sheet"], codes),
+                "表头行": int(source["header_scope"]), "原行": source["source_row"],
+                "列号、表头、原值": evidence_trace._listed(raw, codes)}
+        # Quoted as data: a sentence of the statement that talks about the review or spells an option is left out.
+        lines = {ref: shown_text.kept(group.notices[int(w["document"][1:])-1].lines[w["source_row"]-1], codes)[0]
                  for ref, w in group.witnesses.items()}
         targets = {code + ref: (code, ref) for code in group.choices for ref in lines}
         options = {code: f"方案 {plan}，依据 {ref}" for code, (plan, ref) in targets.items()}

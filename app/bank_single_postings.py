@@ -162,7 +162,7 @@ def _eligible_single(row):
     e = row["evidence"]
     return (row["authority"] and e and row["effective"] and e["kind"] == "financial"
             and row["disposition"] in {"imported", "duplicate"} and row["trade_no_basis"] == "source_transaction_id"
-            and e["row"]["trade_no"] == row["reference"] and e["source_currency"] in {"CNY", "USD", "EUR"}
+            and e["row"]["trade_no"] == row["reference"] and source_ledger.currency_of(e) in {"CNY", "USD", "EUR"}
             and row["bank"] and _identifier(e["row"]["self_account"]))
 
 
@@ -307,7 +307,7 @@ def project(case_id, candidates, books, unlocated, effective, current_rows, memb
                 proof = {"policy": POLICY, "source_id": row["source_id"], "member_path": row["member_path"],
                     "member_sha256": row["member_sha256"], "source_rows": [row["source_row"]],
                     "source_primary_reference": reference, "own_account": source["self_account"], "own_card": e["own_card"],
-                    "currency": e["source_currency"], "amount": format(key[3], ".2f"),
+                    "currency": source_ledger.currency_of(e), "amount": format(key[3], ".2f"),
                     "source_time": source["trade_time"], "source_time_utc": source["trade_time_utc"],
                     "balance_change": {"before": before, "after": source["balance"], "difference": format(delta, ".2f"),
                         "previous_source_row": prior["source_row"], "basis": "unique_preceding_source_time"},

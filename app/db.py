@@ -877,6 +877,7 @@ alter table trace_requests add column if not exists review_nonce varchar;
 -- review opened at the anchor, both bound to their original rows (or their
 -- content, without one). It precedes the rule. When a chosen record is gone
 -- or no longer that row, the judgment sleeps, visibly, until judged again.
+-- One that names its own anchor says that no record of the case shows it.
 create table if not exists trace_judgments (
     case_id integer not null,
     anchor_id bigint not null,

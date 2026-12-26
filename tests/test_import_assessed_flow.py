@@ -22,6 +22,12 @@ LEDGER = ("交易时间,本方账号,对方账号,对方户名,标记,交易金�
 PATH = "direction__chain_closed"
 
 
+@pytest.fixture(autouse=True)
+def short_tables(monkeypatch):
+    # Three rows show the whole way; the length a direction needs is held in test_import_assessed.py.
+    monkeypatch.setattr(import_assessed, "_DIRECTION_STEPS", 1)
+
+
 @pytest.fixture
 def calibrated(monkeypatch, client, models):
     """Both first models name the direction column; its unit carries a synthetic entry."""

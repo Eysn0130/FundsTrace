@@ -240,6 +240,13 @@ export function createHttpFundsSession({ context, scopeKey, generation, transpor
     run(signal, combined => compareImportRows(caseId, sourceId, body, combined));
   if (importSignedAmounts) client.importSignedAmounts = (sourceId, memberPath, signal) =>
     run(signal, combined => importSignedAmounts(caseId, sourceId, memberPath, combined));
+  const { rowDirections, answerRowDirections } = transport;
+  if (rowDirections) client.rowDirections = (page, signal) => run(signal, combined => rowDirections(caseId, page, combined));
+  if (answerRowDirections) {
+    const answer: FundsPanelSessionV1['client']['answerRowDirections'] = (sourceId, body, signal) =>
+      run(signal, combined => answerRowDirections(caseId, sourceId, body, combined));
+    Object.defineProperty(client, 'answerRowDirections', { enumerable: true, get: () => !canWrite || canWrite() ? answer : undefined });
+  }
   const { importFundsReport, verifyImportSource, importReportRecords, importReportAccounts } = transport;
   if (importFundsReport) client.importFundsReport = (sourceId, query, signal) => run(signal, combined => importFundsReport(caseId, sourceId, query, combined));
   if (verifyImportSource) client.verifyImportSource = (sourceId, query, signal) => run(signal, combined => verifyImportSource(caseId, sourceId, query, combined));
