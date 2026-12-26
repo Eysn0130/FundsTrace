@@ -152,7 +152,8 @@ def test_mixed_precision_repeated_print_needs_a_running_balance_not_just_the_net
             ("10:00:30", "借", 30, other), ("11:00:05", "借", 10, 1060)]):
         rows.append(f"2026-01-03 {clock},{ACCOUNT},合成甲,{others[i]},合成乙,{direction},{amount},{balance}")
     register(client, cid, ("printed.csv", ("\n".join(rows) + "\n").encode()))
-    _check(client, cid, 4 if printed else 5, 5, "1140.00" if printed else "1240.00")
+    canvas = _check(client, cid, 4 if printed else 5, 5, "1140.00" if printed else "1240.00")
+    assert sum(mark["legs"] for mark in canvas["marks"].values()) == (0 if printed else 1), canvas["marks"]
 
 
 @pytest.mark.parametrize("time,reverse", [("10:00", False), ("10:00", True), ("", True), ("10:00:04", False)])
