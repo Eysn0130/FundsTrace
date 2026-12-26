@@ -676,7 +676,7 @@ test('a file holds the direction, the columns and the total of the request, what
   assert.deepEqual(two.slice(0, 2).map(one => one.rows.at(-1).at(-1)), ['184000.00', '184000.00']); assert.ok(two[0].name.includes('CNY') && two[1].name.includes('USD'));
   // Text of the other direction does not get into a report on payments.
   const report = '把林合成的付款情况写成一份 Word 报告，保存为 付款报告.docx';
-  await assert.rejects(make(report, [{ heading: '付款', text: '另收到 200,000.00 元。', case_flows: right }], {}, '付款报告.docx'), /200,000\.00”是相反方向/);
+  await assert.rejects(make(report, [{ heading: '付款', text: '另收到 200,000.00 元。', case_flows: right }], {}, '付款报告.docx'), /200,000\.00 元”是相反方向/);
   // The amounts asked for pass this check, and the stand-in for the converter is reached.
   await assert.rejects(make(report, [{ heading: '付款', text: '共付出 184,000.00 元。', case_flows: wrong }], {}, '付款报告.docx'), /^Error: stub$/);
 });

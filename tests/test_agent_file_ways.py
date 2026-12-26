@@ -123,3 +123,20 @@ def test_amounts_of_the_other_direction_are_found_in_words(case, client, desktop
 def test_an_answer_is_put_right_once(question, said, case):
     for conditions in ({"payee": "林合成", "by": "对方"}, {"payer": "林合成"}, {"party": "林合成"}, {}):
         assert said in asker(case["case_id"], question)(**conditions), conditions
+
+
+@pytest.mark.parametrize("question,way,count,amount", [
+    ("把周测试的付款做成 Excel，最后一行合计", "payer", 2, "73000.00"), ("把周测试的收款做成 Excel，最后一行合计", "payee", 3, "136000.00")])
+def test_one_of_several_own_holders_keeps_the_direction(question, way, count, amount, client, make_case, desktop):  # noqa: F811
+    cid = load(client, make_case)
+    try:
+        for conditions in ({"payer": "周测试"}, {"payee": "周测试"}, {"party": "周测试"}, {"payer": "本方"}, {},
+                           *({"party": "周测试", "money": one} for one in canvas_flows.MONEY)):
+            grant = register(desktop, binding(client, {"case_id": cid, "analysis_revision": analysis_snapshot.revision(cid)}))
+            found = export(desktop, grant, question, conditions=conditions)
+            if "right" in found:
+                assert found["right"][way] == "周测试", (conditions, found)
+                found = export(desktop, grant, question, conditions=found["right"])
+            assert (len(found["rows"]), total(found)) == (count, Decimal(amount)), (conditions, found)
+    finally:
+        case_database.release(cid)
