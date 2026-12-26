@@ -2,6 +2,8 @@
 
 `native/` 编译成一个 Python 扩展 `app/_native`，供 `app/` 里的热点代码调用：
 
+- `src/cell.rs`：单元格里的文字、金额和时间，对应 `app/table_structure_reading.py` 的 `plain` 和 `app/table_import.py` 的 `_heading_text`、`_historical_money`、`_historical_time`，以及 `app/money.py` 的 `money_decimal`、`app/bank_posting_pairs.py` 的 `_identifier`。文字只办结 ASCII、常用汉字和全角符号；金额只办结以元计、至多十五位整数和两位小数的；时间只办结写全的年月日和时分秒。其余交回 Python。
+- `src/ledger.rs`：一本账里每一行紧前的那一行，对应 `app/source_ledger.py` 的 `preceding_postings`。不是 `datetime.isoformat` 写法的时刻交回 Python。
 - `src/staged.rs`：导入暂存的编码、解码和压缩，对应 `app/import_staging.py`。
 - `src/sheet.rs`：读取 XLSX 的单元格和共享字符串，对应 `app/xlsx_cells.py`。只办结文本、空格和不带日期格式的普通数字；日期、公式、错误值、布尔和带格式的文本把原 XML 交给 openpyxl 解析。工作簿结构、样式和行以外的内容始终由 openpyxl 读。注释、CDATA、非 UTF-8、行列次序颠倒等少见写法，以及单行、单条字符串或表头表尾超过 16 MB 的，整张表改由 openpyxl 重读。
 
@@ -9,6 +11,7 @@
 
 已知差异：
 
+- 读金额不看调用处的十进制环境。环境把指数上限压到个位数时 Python 会拒绝，Rust 照样给出；程序里没有这样的环境。
 - 内存耗尽到连几十字节的小块都申请不到时，Rust 会直接结束进程，Python 则报内存不足。随数据增长的缓冲都先试着申请，不会走到这一步，剩下的是对象构造中的零星小块。
 - 内存紧张时，Rust 版可能比 Python 版早一点报错，两边都不写入数据。
 - 一个工作簿同时有两处问题，例如第一张表超列、后面的表又损坏时，两种实现都拒绝，但先报的那一处可能不同：openpyxl 打开文件就查各表的范围，Rust 读到那张表才查。读行出错时会补查各表的范围，用 Rust 不会因此让多文件导入多停。超行、超列先报时不补查，失败类别仍可能不同：Rust 报文件问题，openpyxl 可能报原因不明。

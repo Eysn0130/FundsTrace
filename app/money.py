@@ -3,6 +3,9 @@ from decimal import Decimal, InvalidOperation, localcontext
 import re
 import unicodedata
 
+from . import native
+
+_native = native.module
 CENT = Decimal("0.01")
 # CNY written as its ISO numeric code 156, as 本币 (the local currency of the
 # statement), as the offshore CNH, or as CNY/RMB/人民币 in another case or width
@@ -17,6 +20,11 @@ def cny_spelling(value):
 
 def money_decimal(value):
     """Accept exact decimal input; never pretend a float is lossless money."""
+    if _native is not None:
+        try:
+            return _native.money_decimal(value)
+        except _native.Declined:
+            pass
     if isinstance(value, (float, bool)) or value is None:
         raise ValueError("金额须为十进制字符串，最多两位小数")
     if not isinstance(value, Decimal) and not re.fullmatch(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?", str(value)):
