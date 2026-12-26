@@ -280,6 +280,10 @@ mod imp {
         linked: bool,
         /// Names in the folder itself that have a stamp of their own.
         skip: Vec<Vec<u16>>,
+        /// Where the cases lie in the folder, each in a folder of its own; empty: the folder is a case.
+        cases: Option<Vec<Vec<u16>>>,
+        /// The name for what is set apart (`set_apart`).
+        apart: Vec<u16>,
     }
     fn descriptor(text: &str) -> Outcome<Vec<u64>> {
         let (mut found, mut size) = (null_mut(), 0);
@@ -303,22 +307,32 @@ mod imp {
     /// `host=<sids>`: full access also while all of these are (the Host that owns the folder).
     /// `read`: the user may read and run, whatever the groups.
     /// `skip=<names>`: these, directly in the folder, are left alone.
+    /// `case=<secret>`: the folder is a case. `cases=<secret>:<path in the folder>`: the cases lie there. What cannot be
+    /// stamped in a case is set apart in it under that name and told, and the rest goes on.
     /// `open`: full access for the user, as in any folder of theirs. `links`: also stamp files that have several names.
     fn policy(text: &str, user: &str) -> Outcome<Stamp> {
         let (mut app, mut host, mut read, mut open, mut linked) = (None, None, false, false, false);
-        let mut skip = Vec::new();
+        let (mut skip, mut cases, mut secret) = (Vec::new(), None, "");
         for part in text.split(';') {
             match part.split_once('=') {
                 Some(("app", sids)) => app = Some(sid_list(sids)?),
                 Some(("host", sids)) => host = Some(sid_list(sids)?),
                 None if part == "read" => read = true,
                 Some(("skip", names)) => skip = names.split(',').map(|name| name.to_lowercase().encode_utf16().collect()).collect(),
+                Some(("case", name)) => (secret, cases) = (name, Some(Vec::new())),
+                Some(("cases", value)) => {
+                    let (name, place) = value.split_once(':').ok_or("a policy names the secret and the place")?;
+                    (secret, cases) = (name, Some(place.split('\\').map(|name| name.to_lowercase().encode_utf16().collect()).collect()));
+                }
                 None if part == "open" => open = true,
                 None if part == "links" => linked = true,
                 _ => return Err(format!("unknown policy {part}")),
             }
         }
         let app = app.ok_or("a policy names the app's groups")?;
+        if cases.is_some() && (!is_apart(&units(secret))) {
+            return Err("invalid secret".into());
+        }
         let entries = |flags: &str, folder: bool| {
             let mut list = format!("(XA;{flags};FA;;;{user};(Member_of_Any {{{app}}}))");
             if let Some(host) = &host {
@@ -351,6 +365,8 @@ mod imp {
             lone_file: descriptor(&format!("D:P{}", entries("", false)))?,
             linked,
             skip,
+            cases,
+            apart: units(secret),
         })
     }
 
@@ -564,6 +580,73 @@ mod imp {
         }
         Ok(true)
     }
+    /// Windows itself refused: another try changes nothing. A program that has the thing open, or a full disk, does pass.
+    fn for_good(message: &str) -> bool {
+        message.contains("cannot be protected") || message.contains(&format!("0x{ACCESS_DENIED:08X}"))
+    }
+    /// Eight letters or digits, a point, `!` and two more: at once the long name and the short one. Any other name would
+    /// get a second, short one from Windows that can be guessed.
+    fn is_apart(name: &[u16]) -> bool {
+        name.len() == 12 && name.iter().enumerate().all(|(at, unit)| match at {
+            8 => *unit == b'.' as u16,
+            9 => *unit == b'!' as u16,
+            _ => u8::try_from(*unit).is_ok_and(|byte| byte.is_ascii_digit() || byte.is_ascii_uppercase()),
+        })
+    }
+    /// A thing that cannot be protected, into a folder of its own directly in its case. Its list still lets the user in, and
+    /// so every Host, but only by its whole path: no other case's Host can list this case's folder, and the name is a
+    /// secret. Its own case stays off while anything is there (data-guard.mjs). Returns the names on the way to it.
+    fn set_apart(folder: &Handle, name: &[u16], case: &Handle, stamp: &Stamp) -> Outcome<Vec<Vec<u16>>> {
+        let access = DELETE | FILE_READ_DATA | FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_READ_ATTRIBUTES;
+        let all = open_at(case, &stamp.apart, access, NT_OPEN_IF, NT_DIRECTORY).map_err(code_text)?;
+        if facts(&all)?.attributes & ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err("a link has the name of a new folder".into());
+        }
+        // One for each: two things may have one name.
+        let (number, own) = (0..1000).find_map(|turn: u32| match open_at(&all, &units(&turn.to_string()), access, NT_CREATE, NT_DIRECTORY) {
+            Err(NAME_COLLISION) => None,
+            other => Some(other.map(|own| (units(&turn.to_string()), own)).map_err(code_text)),
+        }).unwrap_or_else(|| Err("no free name".into()))?;
+        // As in replace_folder: a virus scanner may look into it just then.
+        let mut done = Ok(());
+        for turn in 0..20 {
+            if turn > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            done = open_at(folder, name, DELETE | FILE_READ_ATTRIBUTES, NT_OPEN, 0).map_err(code_text).and_then(|thing| rename(&thing, &own, name, false));
+            if done.is_ok() {
+                return Ok(vec![stamp.apart.clone(), number, name.to_vec()]);
+            }
+        }
+        let _ = remove(&own);
+        drop(own);
+        // Stays when it holds something else.
+        let _ = remove(&all);
+        done.map(|()| Vec::new())
+    }
+    /// The way to what an earlier stamp set apart under this name; None when the user has moved it all away.
+    fn still_apart(case: &Handle, name: &[u16], stamp: &Stamp) -> Outcome<Option<Vec<Vec<u16>>>> {
+        let open = |folder: &Handle, name: &[u16]| -> Outcome<Handle> {
+            let place = open_at(folder, name, DELETE | READ_CONTROL | WRITE_DAC | FILE_READ_DATA | FILE_READ_ATTRIBUTES, NT_OPEN, 0).map_err(code_text)?;
+            if facts(&place)?.attributes & (ATTRIBUTE_DIRECTORY | ATTRIBUTE_REPARSE_POINT) != ATTRIBUTE_DIRECTORY {
+                return Err("a link has the name of a new folder".into());
+            }
+            set(&place, &stamp.folder, false)?;
+            Ok(place)
+        };
+        let (all, mut left) = (open(case, name)?, None);
+        for number in names(&all)? {
+            let own = open(&all, &number)?;
+            match names(&own)?.into_iter().next() {
+                Some(thing) => left = Some(vec![name.to_vec(), number, thing]),
+                None => remove(&own)?,
+            }
+        }
+        if left.is_none() {
+            remove(&all)?;
+        }
+        Ok(left)
+    }
     /// The names in a folder, after what an earlier stamp that was stopped left there is dealt with. What cannot be is
     /// stamped like any other thing.
     fn settled(folder: &Handle, stamp: &Stamp) -> Outcome<Vec<Vec<u16>>> {
@@ -659,11 +742,35 @@ mod imp {
                 way.pop();
                 continue;
             };
-            let done = stamp_one(folder, &name, stamp).inspect_err(|_| {
-                let place = way.iter().chain([&name]).fold(root.to_path_buf(), |path, name| path.join(String::from_utf16_lossy(name)));
-                // The caller can tell the user which thing it was.
-                eprintln!("at\t{}", place.display());
-            })?;
+            let path = |way: &[Vec<u16>], more: &[Vec<u16>]| way.iter().chain(more)
+                .fold(root.to_path_buf(), |path, name| path.join(String::from_utf16_lossy(name)));
+            // How deep the folder of the case lies that this is in.
+            let case = stamp.cases.as_ref().map(|cases| (cases, if cases.is_empty() { 0 } else { cases.len() + 1 })).filter(|(cases, depth)| {
+                way.len() >= *depth && cases.iter().zip(&way).all(|(case, name)| String::from_utf16_lossy(name).to_lowercase().encode_utf16().eq(case.iter().copied()))
+            }).map(|(_, depth)| depth);
+            if case == Some(way.len()) && is_apart(&name) {
+                if let Some(left) = still_apart(folder, &name, stamp)? {
+                    println!("apart\t{}\t{}", path(&way, &[]).display(), path(&way, &left).display());
+                }
+                continue;
+            }
+            let done = match (stamp_one(folder, &name, stamp), case) {
+                (Ok(done), _) => done,
+                (Err(message), Some(depth)) if for_good(&message) => {
+                    let (folder, case) = (&open_folders[way.len()].0, &open_folders[depth].0);
+                    let Ok(place) = set_apart(folder, &name, case, stamp) else {
+                        eprintln!("at\t{}", path(&way, &[name]).display());
+                        return Err(message);
+                    };
+                    println!("apart\t{}\t{}", path(&way[..depth], &[]).display(), path(&way[..depth], &place).display());
+                    continue;
+                }
+                (Err(message), _) => {
+                    // The caller can tell the user which thing it was.
+                    eprintln!("at\t{}", path(&way, &[name]).display());
+                    return Err(message);
+                }
+            };
             match done {
                 None => count.1 += 1,
                 Some(deeper) => {

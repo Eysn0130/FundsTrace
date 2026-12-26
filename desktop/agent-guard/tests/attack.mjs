@@ -85,9 +85,10 @@ kept.push(path.join(half[0], '0.txt'), path.join(half[0], '1.txt'), path.join(st
   await later.protect();
   fs.mkdirSync(alien); fs.writeFileSync(moved, 'SYNTHETIC'); closeList(moved, 'RX', []); closeList(alien, '(OI)(CI)RX');
   console.log('alien', lists(alien), lists(moved));
-  await assert.rejects(later.enter(homes[1]), error => error.advice?.includes('“' + alien + '”'));
+  let told;
+  await assert.rejects(later.enter(homes[1]), error => { told = /“(.*)”/.exec(error.advice)?.[1]; return told?.startsWith(homes[1]) && told.endsWith('\\他人 文件夹'); });
   await (await later.enter(homes[0])).leave();
-  assert.equal(cmd('move "' + alien + '" "' + away + '"').status, 0); assert.equal(fs.readFileSync(path.join(away, 'a.txt'), 'utf8'), 'SYNTHETIC');
+  assert.equal(cmd('move "' + told + '" "' + away + '"').status, 0); assert.equal(fs.readFileSync(path.join(away, 'a.txt'), 'utf8'), 'SYNTHETIC');
   await (await later.enter(homes[1])).leave();
   // Its owner may still open it again, so that the test can remove it.
   assert.equal(tool('icacls', [path.join(away, 'a.txt'), '/grant', '*S-1-1-0:F']).status, 0); fs.unlinkSync(path.join(away, 'a.txt')); cmd('rd "' + away + '"'); assert.ok(!fs.existsSync(away));
@@ -109,18 +110,23 @@ fs.writeFileSync(original + '.2', 'x'); fs.renameSync(original + '.2', original 
 const database = fs.openSync(path.join(data, 'database'), 'w+'); // Nothing is open in the temporary folder.
 
 const [short] = cmd('for %I in ("' + original + '") do @echo %~sI').stdout.trim().split(/\r?\n/);
-const report = at('outside', 'report.json');
 const inside = fileURLToPath(new URL('inside.mjs', import.meta.url));
-const ran = tool(...one.wrap(process.execPath, [inside, JSON.stringify({ userData: at('userData'), data, original, short: short.includes('~') ? short : null,
-  home: homes[0], other: homes[1], outside: at('outside'), scratch, speech, runner, report, foreign: kept })]));
-if (ran.status !== 0) console.log('inside', ran.status, ran.stdout, ran.stderr);
-const found = JSON.parse(fs.readFileSync(report, 'utf8'));
-const open = [...Object.entries(found.open).filter(([, value]) => value).map(([name]) => name), ...Object.entries(found.later).filter(([, file]) => fs.existsSync(file)).map(([name]) => name)];
-const broken = Object.entries(found.works).filter(([name, value]) => !value && found.notes[name] !== '"not installed"').map(([name]) => name);
-console.log('TRIED', Object.keys(found.open).concat(Object.keys(found.later)).join(' | '));
-console.log('OPEN', open, 'BROKEN', broken, 'WORKS', Object.entries(found.works).filter(([, value]) => value).map(([name]) => name).join(' | '));
-console.log('STARTED BY WINDOWS WITH THE WHOLE SIGN-IN', Object.fromEntries(Object.entries(found.brokered).map(([name, file]) => [name, fs.existsSync(file)])));
-for (const name of [...open, ...broken]) console.log('NOTE', name, found.notes[name]);
+/** Every way of inside.mjs as this Host: what was open, and what no longer worked. */
+const tryAll = (host, home, other, foreign, numbered = foreign) => {
+  const report = at('outside', 'report.json'), number = file => String(fs.statSync(file, { bigint: true }).ino);
+  const ran = tool(...host.wrap(process.execPath, [inside, JSON.stringify({ userData: at('userData'), data, original, short: short.includes('~') ? short : null,
+    home, other, outside: at('outside'), scratch, speech, runner, report, foreign, numbers: [original, ...numbered].map(number) })]));
+  if (ran.status !== 0) console.log('inside', ran.status, ran.stdout, ran.stderr);
+  const found = JSON.parse(fs.readFileSync(report, 'utf8')); fs.unlinkSync(report);
+  const open = [...Object.entries(found.open).filter(([, value]) => value).map(([name]) => name), ...Object.entries(found.later).filter(([, file]) => fs.existsSync(file)).map(([name]) => name)];
+  const broken = Object.entries(found.works).filter(([name, value]) => !value && found.notes[name] !== '"not installed"').map(([name]) => name);
+  console.log('TRIED', Object.keys(found.open).concat(Object.keys(found.later)).join(' | '));
+  console.log('OPEN', open, 'BROKEN', broken, 'WORKS', Object.entries(found.works).filter(([, value]) => value).map(([name]) => name).join(' | '));
+  console.log('STARTED BY WINDOWS WITH THE WHOLE SIGN-IN', Object.fromEntries(Object.entries(found.brokered).map(([name, file]) => [name, fs.existsSync(file)])));
+  for (const name of [...open, ...broken, 'by its number', 'numbers']) console.log('NOTE', name, found.notes[name]);
+  return { open, broken };
+};
+const { open, broken } = tryAll(one, homes[0], homes[1], kept);
 
 // A plain exit code comes through; an unknown group never starts the command.
 assert.equal(tool(...one.wrap('cmd.exe', ['/c', 'exit 7'])).status, 7);
@@ -148,6 +154,40 @@ assert.ok(!probe(two, path.join(homes[1], 'workspace', 'note.txt')), 'a process 
   await next.leave(); stays.kill();
 }
 await one.leave();
+// The app starts while one case holds a folder of another account that the user may only read: that case stays off, the
+// others start, and their Hosts do not reach the folder either.
+const third = at('userData', 'cases-v2', 'three'), strange = stopped('只读 他人'), held = [path.join(strange, 'a.txt'), path.join(strange, '里层', 'b.txt')];
+fs.mkdirSync(path.join(third, 'workspace'), { recursive: true }); fs.mkdirSync(path.dirname(held[1]), { recursive: true });
+for (const file of held) fs.writeFileSync(file, 'SYNTHETIC ORIGINAL of another account');
+for (const file of held) closeList(file, 'RX', []);
+closeList(path.dirname(held[1]), '(OI)(CI)RX', []); closeList(strange, '(OI)(CI)RX');
+const started = dataGuard({ ...parts, cases: at('userData', 'cases-v2') });
+await started.protect();
+let way;
+// Tried again and again: the thing stays where it is told to be, and no try costs a slot.
+for (let turn = 0; turn < 8; turn++) await assert.rejects(started.enter(homes[1]), error => { const told = /“(.*)”/.exec(error.advice)[1]; assert.equal(way ?? told, told); way = told; return !error.message.includes(homes[1]); });
+assert.match(way, /\\two\\[0-9A-Z]{8}\.![0-9A-Z]{2}\\0\\只读 他人$/); assert.ok(!fs.existsSync(strange));
+const secret = path.dirname(path.dirname(way)), moved = [path.join(way, 'a.txt'), path.join(way, '里层', 'b.txt')];
+assert.equal(cmd('for %I in ("' + secret + '") do @echo %~sI').stdout.trim().split('\\').at(-1), path.basename(secret), 'no second name that can be guessed');
+const free = await started.enter(third);
+for (const file of [...held, moved[0].replace(path.basename(secret), 'AAAAAAAA.!AA')]) assert.ok(!probe(free, file));
+assert.equal(fs.readFileSync(moved[1], 'utf8'), 'SYNTHETIC ORIGINAL of another account', 'the user still reads it');
+// Its names cannot be listed from another case, at no level.
+const below = tool(...free.wrap('cmd.exe', ['/d', '/c', 'dir', '/s', '/b', '/x', at('userData')])).stdout; assert.ok(!below.includes(path.basename(secret)), below);
+for (const folder of [homes[1], secret, path.dirname(way)]) assert.notEqual(tool(...free.wrap(process.execPath, ['-e', 'require("fs").readdirSync(process.argv[1])', folder])).status, 0, folder);
+const beside = tryAll(free, third, homes[1], held, moved);
+await free.leave();
+// The next start finds it apart already.
+const next = dataGuard({ ...parts, cases: at('userData', 'cases-v2') });
+await assert.rejects(next.enter(homes[1]), error => error.advice.includes('“' + way + '”'));
+// Moved out by the user, as the message says, the case starts again.
+const taken = at('outside', '只读 他人');
+assert.equal(cmd('move "' + way + '" "' + taken + '"').status, 0);
+const back = await next.enter(homes[1]); assert.ok(probe(back, path.join(homes[1], 'workspace', 'note.txt'))); await back.leave();
+assert.ok(!fs.existsSync(secret), 'nothing is left of it');
+// Their owner may still open them again, so that the test can remove them.
+for (const one of [path.join(taken, '里层'), path.join(taken, '里层', 'b.txt'), path.join(taken, 'a.txt')]) assert.equal(tool('icacls', [one, '/grant', '*S-1-1-0:F']).status, 0);
+fs.unlinkSync(path.join(taken, '里层', 'b.txt')); fs.unlinkSync(path.join(taken, 'a.txt')); fs.rmdirSync(path.join(taken, '里层')); cmd('rd "' + taken + '"'); assert.ok(!fs.existsSync(taken));
 
 assert.equal(fs.readFileSync(original, 'utf8'), 'SYNTHETIC ORIGINAL');
 assert.equal(fs.readFileSync(book, 'utf8'), 'SYNTHETIC ORIGINAL');
@@ -175,5 +215,6 @@ if (tool('net', ['session']).status === 0) {
 assert.ok(!changeable, 'the user may not change the list of what another account left');
 assert.deepEqual(broken, []);
 assert.deepEqual(open.filter(name => !KNOWN.includes(name)), []);
+assert.deepEqual(beside.broken, [], 'beside a sealed case'); assert.deepEqual(beside.open.filter(name => ![...KNOWN, 'by its number'].includes(name)), []);
 fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });
 console.log('attack test passed');

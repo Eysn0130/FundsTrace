@@ -5,6 +5,7 @@
 import {execFile} from 'node:child_process';
 import {hostname, networkInterfaces} from 'node:os';
 import {mkdir} from 'node:fs/promises';
+import {randomInt} from 'node:crypto';
 import path from 'node:path';
 
 // "This Organization" or "Other Organization": every sign-in has one of the two. The app keeps it, a Host does not.
@@ -32,18 +33,19 @@ export function unprotected(said) {
   const at = /^at\t(.*?)\r?$/m.exec(said)?.[1], detail = said.replace(/^at\t.*\r?\n?/gm, '').trim().slice(0, 200);
   if (!at || !/[\\/]cases-v2[\\/][^\\/]+[\\/]workspace[\\/]./.test(at)) return new DataUnprotected(detail);
   // STATUS_SHARING_VIOLATION
-  return new DataUnprotected(detail, detail.includes('0xC0000043') ? `“${at}”正在被其他程序使用，请先关闭那个程序` : `“${at}”不能设置访问保护，请把它移到案件文件夹以外，例如桌面`);
+  return detail.includes('0xC0000043') ? new DataUnprotected(detail, `“${at}”正在被其他程序使用，请先关闭那个程序`) : unprotectable(at, detail);
 }
+const unprotectable = (at, detail) => new DataUnprotected(detail, `“${at}”不能设置访问保护，请把它移到案件文件夹以外，例如桌面`);
 export class DataUnprotected extends Error {
   constructor(detail, advice) { super('The app data could not be protected: ' + detail); this.code = 'data_unprotected'; if (advice) this.advice = advice; }
 }
 
 /**
  * exe: agent-guard.exe. userData: everything the app keeps. dataDir: its databases and originals. scratch: the data
- * service's own temporary folder and `empty`, which prepares it. speech: the speech files all cases read. Both folders
+ * service's own temporary folder and `empty`, which prepares it. cases: where each case has its folder. speech: the speech files all cases read. Both folders
  * lie in userData itself: nothing can put another folder in their place there.
  */
-export function dataGuard({exe, userData, dataDir, scratch, empty = async () => {}, speech, call = guardCall(exe)}) {
+export function dataGuard({exe, userData, dataDir, cases, scratch, empty = async () => {}, speech, call = guardCall(exe)}) {
   let ready, emptied, slots = [], app = [], spare = [];
   // One at a time: two stamps never cross in one folder, and two cases never look for a slot together.
   const inTurn = () => { let turn = Promise.resolve(); return work => { const next = turn.then(work); turn = next.catch(() => {}); return next; }; };
@@ -51,6 +53,10 @@ export function dataGuard({exe, userData, dataDir, scratch, empty = async () => 
   const stamp = lines => stamping(() => call(['stamp'], lines.map(line => line.join('\t') + '\n').join('')));
   const refused = error => error instanceof DataUnprotected ? error : unprotected(String(error?.message));
   const own = 'app=' + APP;
+  // Windows lets nobody protect some things that another account left in a case. agent-guard sets them apart in their
+  // case, under a name that only the app and the user learn, and that case's Host does not start while they are there.
+  // Its form keeps Windows from giving it a second, short name that can be guessed (is_apart in agent-guard).
+  const secret = () => { const some = count => Array.from({length: count}, () => randomInt(36).toString(36)).join('').toUpperCase(); return some(8) + '.!' + some(2); };
   const inside = folder => folder && path.dirname(folder) === userData;
   const shared = async () => { if (speech) { await mkdir(speech, {recursive: true, mode: 0o700}); return [[own + ';read;links', speech]]; } return []; };
   /** Before the data service starts working in it. */
@@ -69,7 +75,8 @@ export function dataGuard({exe, userData, dataDir, scratch, empty = async () => 
     await openScratch();
     // Stamped on their own; a data folder the user keeps on another disk is not in here.
     const apart = [dataDir, scratch].filter(inside).map(folder => path.basename(folder));
-    await stamp([[own + (apart.length ? ';skip=' + apart : ''), userData], [own + ';links', dataDir], ...await shared()]);
+    await stamp([[own + (apart.length ? ';skip=' + apart : '')
+      + (cases ? ';cases=' + secret() + ':' + path.relative(userData, cases).replaceAll('/', '\\') : ''), userData], [own + ';links', dataDir], ...await shared()]);
     slots = caseSlots(spare);
   })().catch(error => { ready = undefined; throw refused(error); });
   const wrap = off => (command, args) => [exe, ['run', off.join(','), '--', command, ...args]];
@@ -93,11 +100,14 @@ export function dataGuard({exe, userData, dataDir, scratch, empty = async () => 
       let left;
       // A folder that could not be closed keeps its slot for good: no other case's Host may open it.
       const leave = () => left ??= (async () => {
-        const close = async () => stamp([[own, home], ...await shared()]);
+        const close = async () => stamp([[own + ';case=' + secret(), home], ...await shared()]);
         await close().catch(close);
         slots.push(slot);
       })();
-      try { await stamp([[own + ';host=' + slot.on, home], ...await shared()]); }
+      try {
+        const told = /^apart\t.*?\t(.*?)\r?$/m.exec(await stamp([[own + ';host=' + slot.on + ';case=' + secret(), home], ...await shared()]))?.[1];
+        if (told) throw unprotectable(told, 'something in the case was set apart');
+      }
       catch (error) { await leave().catch(() => {}); throw refused(error); }
       return {wrap: wrap([...app, ...slot.off]), leave};
     }),

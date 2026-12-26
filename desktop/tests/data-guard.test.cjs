@@ -7,17 +7,18 @@ const { emptyScratch } = require('../scratch.cjs');
 const guardModule = import('../harness/workbench/data-guard.mjs');
 
 const ALL = ['S-1-1-0', 'S-1-5-15', 'S-1-2-0', 'S-1-2-1', 'S-1-5-113', 'S-1-5-64-10'];
-async function made({ groups = ALL, fail, held = () => '', dataDir = '/u/data' } = {}) {
+async function made({ groups = ALL, fail, held = () => '', dataDir = '/u/data', cases, stamped = () => '' } = {}) {
   const { dataGuard } = await guardModule;
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'guard-'));
   const plans = [], emptied = [];
-  const guard = dataGuard({ exe: 'guard.exe', userData: '/u', dataDir, empty: async folder => { emptied.push(folder); }, scratch: '/u/t', speech: path.join(root, 'speech'),
+  const guard = dataGuard({ exe: 'guard.exe', userData: '/u', dataDir, cases, empty: async folder => { emptied.push(folder); }, scratch: '/u/t', speech: path.join(root, 'speech'),
     async call(args, input) {
       if (args[0] === 'groups') return groups.join('\r\n') + '\r\n';
       if (args[0] === 'held') return held();
       if (fail?.(input)) throw Error('agent-guard: this disk keeps no access lists');
+      const said = stamped(input);
       plans.push(input.trim().split('\n').map(line => line.split('\t')));
-      return '';
+      return said;
     } });
   return { guard, plans, root, emptied };
 }
@@ -50,7 +51,7 @@ test('the data is stamped before any Host, and a case folder opens only while it
   assert.equal(off[0], 'S-1-5-15'); assert.equal(home, '/u/one');
   assert.ok(/host=([^;]+)/.exec(policy)[1].split(',').every(sid => !off.includes(sid)));
   await host.leave(); await host.leave();
-  assert.deepEqual(plans.at(-1)[0], ['app=S-1-5-15,S-1-5-1000', '/u/one']);
+  assert.match(plans.at(-1)[0].join(' '), /^app=S-1-5-15,S-1-5-1000;case=\S+ \/u\/one$/);
 });
 
 test('no folder is shared when every slot is taken, and a closed case gives its slot back', async () => {
@@ -67,7 +68,7 @@ test('no folder is shared when every slot is taken, and a closed case gives its 
 
 test('a program left over from a closed case, and a folder that did not close, keep their slot', async () => {
   let left = '', stuck = false;
-  const { guard } = await made({ held: () => left, fail: input => stuck && input.includes('S-1-5-1000\t/u/one') });
+  const { guard } = await made({ held: () => left, fail: input => stuck && /S-1-5-1000;case=\S+\t\/u\/one/.test(input) });
   const first = await guard.enter('/u/one'), off = first.wrap('', [])[1][1].split(',');
   left = ALL.filter(sid => !off.includes(sid)).join(',') + '\r\n';
   await first.leave();
@@ -98,6 +99,23 @@ test('without the protection no Host starts; a later try may succeed', async () 
   broken = false;
   await guard.enter('/u/one');
   await assert.rejects((await made({ groups: ['S-1-1-0'] })).guard.protect(), { code: 'data_unprotected' });
+});
+
+test('a case that holds what cannot be protected stays off alone, and names where it was set apart', async () => {
+  let there = true;
+  const place = 'C:\\U\\cases-v2\\one\\K3J9X2QM.!7T\\0\\只读 文件夹', { guard, plans } = await made({ cases: '/u/work/cases-v2', stamped: input =>
+    there && /cases=|cases-v2\/one\n/.test(input) ? `9\t0\r\napart\tC:\\U\\cases-v2\\one\t${place}\r\n3\t0\r\n` : '9\t0\r\n' });
+  await guard.protect();
+  assert.match(plans[1][0][0], /^app=S-1-5-15,S-1-5-1000;skip=data,t;cases=[0-9A-Z]{8}\.![0-9A-Z]{2}:work\\cases-v2$/);
+  // However often it is tried, it takes no other case's place.
+  for (let turn = 0; turn < 9; turn++) await assert.rejects(guard.enter('/u/work/cases-v2/one'), error => {
+    assert.equal(error.code, 'data_unprotected'); assert.ok(error.advice.startsWith(`“${place}”不能设置访问保护，请把它移到`)); return !/K3J9|只读/.test(error.message); });
+  const [closed] = plans.at(-1)[0]; assert.match(closed, /;case=/); assert.doesNotMatch(closed, /host=/);
+  for (let index = 0; index < 6; index++) await guard.enter('/u/work/cases-v2/' + index);
+  there = false;
+  await assert.rejects(guard.enter('/u/work/cases-v2/one'), { code: 'too_many_cases' });
+  const names = plans.flat().map(([policy]) => /case=(.*)$/.exec(policy)?.[1]).filter(Boolean);
+  assert.equal(new Set(names).size, names.length, 'a new secret each time');
 });
 
 test('one thing in a case that cannot be protected is named, for the user and not for the log', async () => {
