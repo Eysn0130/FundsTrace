@@ -145,6 +145,19 @@ describe('same-origin workspace bridge', () => {
     h.bind('2', 2); await selected; expect(completed).toHaveBeenCalledOnce(); h.bridge.dispose();
   });
 
+  it('keeps the last case choice across the switch an earlier one causes, until the parent answers it', async () => {
+    const h = harness(); h.bind();
+    const first = h.bridge.request('select-case', { caseId: '2' });
+    const second = h.bridge.request('select-case', { caseId: '3' }), completed = vi.fn(); void second.then(completed);
+    h.bind('2', 2); await first; await Promise.resolve(); expect(completed).not.toHaveBeenCalled();
+    h.bind('3', 3); await second; expect(completed).toHaveBeenCalledOnce();
+    const given = h.bridge.request('select-case', { caseId: '1' }), refused = expect(given).rejects.toMatchObject({ name: 'AbortError' });
+    h.receive({ type: 'result', requestId: h.lastMessage().requestId, ok: false, superseded: true, error: '合成让位' }); await refused;
+    const failed = h.bridge.request('select-case', { caseId: '1' }), request = h.lastMessage();
+    h.bind('2', 4); h.receive({ type: 'result', requestId: request.requestId, ok: false, error: '合成拒绝' });
+    await expect(failed).rejects.toThrow('合成拒绝'); h.bridge.dispose();
+  });
+
   it('invalidates callbacks across A–B–A and ignores delayed old results', async () => {
     const h = harness(); h.bind();
     const first = h.bridge.request('open-graph', {}); const firstFailure = expect(first).rejects.toMatchObject({ name: 'AbortError' });

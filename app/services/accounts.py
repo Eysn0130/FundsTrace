@@ -205,7 +205,7 @@ def _ranked_page(cid, source, accounts, sort, descending, currency, page, page_s
             "page_size": page_size, "items": _with_activity(cid, rows) if with_activity else [_item(row) for row in rows]}
 
 
-@analysis_snapshot.beside_writes("account_profile")
+@analysis_snapshot.beside_writes("account_profile", book=True)
 def account_profile(case_id, account):
     with db.read_lock():
         cid = require_case(str(case_id))

@@ -20,10 +20,10 @@ from test_source_ledger import add_source
 def entries():
     result = []
     for own, other, reference, direction, stamp, amount, balance in [
-        ("SYN-A", "SYN-PREV-X", "SYN-PREV-A", "出", "09:00:00", "1.00", "1000.00"),
-        ("SYN-A", "SYN-B", "SYN-PAIR", "出", "09:00:01", "37.41", "962.59"),
-        ("SYN-B", "SYN-PREV-Y", "SYN-PREV-B", "进", "09:00:00", "1.00", "2000.00"),
-        ("SYN-B", "SYN-A", "SYN-PAIR", "进", "09:00:01", "37.41", "2037.41"),
+        ("SYN-A", "SYN-PREV-X", "SYN-PREV-A1", "出", "09:00:00", "1.00", "1000.00"),
+        ("SYN-A", "SYN-B", "SYN-PAIR1", "出", "09:00:01", "37.41", "962.59"),
+        ("SYN-B", "SYN-PREV-Y", "SYN-PREV-B1", "进", "09:00:00", "1.00", "2000.00"),
+        ("SYN-B", "SYN-A", "SYN-PAIR1", "进", "09:00:01", "37.41", "2037.41"),
     ]:
         row = dict.fromkeys(HEADERS, "")
         row.update({"交易账号": own, "交易卡号": own, "交易方户名": "SYN owner",
@@ -140,7 +140,7 @@ def test_paired_postings_count_once_and_retain_both_balances_status_and_proof(cl
     assert stats.status_code == 200, stats.text
     assert (stats.json()["flows"], stats.json()["amount_total"]) == (3, "39.41")
     assert graph["funds"]["status"] == "exact" and graph["funds"]["observation_count"] == 2
-    canonical = client.get(f"/api/v1/cases/{cid}/flows", params={"kw": "SYN-PAIR"}).json()
+    canonical = client.get(f"/api/v1/cases/{cid}/flows", params={"kw": "SYN-PAIR1"}).json()
     assert canonical["total"] == 1 and canonical["items"][0]["observation_count"] == 2
     assert canonical["items"][0]["balance"] is None
     sources = client.get(f"/api/v1/cases/{cid}/flows/{canonical['items'][0]['id']}/sources").json()
@@ -150,7 +150,7 @@ def test_paired_postings_count_once_and_retain_both_balances_status_and_proof(cl
     proof, = database.q_raw("select evidence_json from resolved_events where case_id=?", [cid])
     proof = json.loads(proof["evidence_json"])
     assert proof["policy"] == "bank-feedback31-paired-postings-v1"
-    assert proof["source_primary_reference"] == "SYN-PAIR"
+    assert proof["source_primary_reference"] == "SYN-PAIR1"
     assert proof["source_counterparty_bank"] == "SYN Bank"
     assert len(proof["member_sha256"]) == 64
     assert not {"issuer", "channel", "business_scope", "reference"} & proof.keys()
@@ -208,8 +208,8 @@ def _unproved_pair(graph, observed, folded):
     ([(1, {"对手开户银行": "未知"}), (3, {"对手开户银行": "未知"})], False, True),
     # Different/missing primary IDs do not prove a merge; v2 also withholds
     # certainty when a different owner may be the opposite source observation.
-    ([(3, {"交易流水号": "SYN independent transaction"})], True, False), ([(3, {"交易流水号": "-"})], True, False),
-    ([(3, {"日志号": "SYN independent log"})], False, True), ([(3, {"凭证号": "SYN independent voucher"})], False, True),
+    ([(3, {"交易流水号": "SYN independent transaction1"})], True, False), ([(3, {"交易流水号": "-"})], True, False),
+    ([(3, {"日志号": "SYN independent log1"})], False, True), ([(3, {"凭证号": "SYN independent voucher1"})], False, True),
     ([(3, {"凭证号": "SYN-" + "V" * 129})], False, True),
     ([(3, {"交易卡号": "SYN different subledger card"})], True, True),
 ])
@@ -258,7 +258,7 @@ def test_legitimate_same_amount_debits_and_reused_reference_are_not_paired(clien
     rows[3].update({"交易账号": "SYN-A", "交易卡号": "SYN-A", "交易对手账卡号": "SYN-B",
                     "收付标志": "出", "交易时间": "2038-02-04 09:00:02", "交易金额": amount, "交易余额": second_balance})
     if not same_reference:
-        rows[3]["交易流水号"] = "SYN independent transaction"
+        rows[3]["交易流水号"] = "SYN independent transaction1"
     cid = make_case("SYN two legitimate same-amount debits")
     add_source(client, cid, encoded(rows))
     graph = tracked_graph(client, cid, targets(client, cid))
@@ -441,7 +441,7 @@ def test_flow_sources_uses_equality_join_and_keeps_proof_confirmed_only(client, 
         assert (item["observation_flow_id"], item["observation_balance"]) == (flow_id, balance)
         proof = json.loads(item["record_details"]["current_bank_posting_pair_proof"])
         assert proof["policy"] == "bank-feedback31-paired-postings-v1"
-        assert proof["source_primary_reference"] == "SYN-PAIR"
+        assert proof["source_primary_reference"] == "SYN-PAIR1"
 
     # Retain the event IDs and proof so the join must check membership status.
     database.x("""update event_members set status='unknown',reason='bank_pair_reference_reused',
@@ -653,7 +653,7 @@ def test_member_primary_reuse_is_not_split_by_counterparty_bank_and_old_confirma
     from app import event_resolution
     cid = make_case("SYN same-member primary namespace")
     rows = entries()
-    rows[0].update({"交易流水号": "SYN-PAIR", "交易金额": "23.54", "对手开户银行": "SYN Context Bank"})
+    rows[0].update({"交易流水号": "SYN-PAIR1", "交易金额": "23.54", "对手开户银行": "SYN Context Bank"})
     view, _ = add_source(client, cid, encoded(rows))
     observed = targets(client, cid)
     paired = [row for row in observed if row["amount"] == "37.41"]
@@ -723,7 +723,7 @@ def test_reused_primary_number_needs_both_independent_balance_changes_at_one_ins
         client, make_case, change):
     cid = make_case("SYN reused primary requires both movements")
     rows = entries()
-    rows[0].update({"交易流水号": "SYN-PAIR", "交易金额": "23.54", "对手开户银行": "SYN Context Bank"})
+    rows[0].update({"交易流水号": "SYN-PAIR1", "交易金额": "23.54", "对手开户银行": "SYN Context Bank"})
     if change == "different-second":
         rows[3]["交易时间"] = "2038-02-04 09:00:02"
     elif change == "debit-balance":
@@ -744,12 +744,12 @@ def test_reused_primary_number_needs_both_independent_balance_changes_at_one_ins
 
 def _reused_book():
     rows = entries()
-    rows[0].update({"交易流水号": "SYN-PAIR", "交易金额": "23.54", "对手开户银行": "SYN Context Bank"})
+    rows[0].update({"交易流水号": "SYN-PAIR1", "交易金额": "23.54", "对手开户银行": "SYN Context Bank"})
     return rows
 
 
 def _check_reused_pair(client, cid, *, folded):
-    observed = [row for row in targets(client, cid) if row["amount"] == "37.41" and row["trade_no"] == "SYN-PAIR"]
+    observed = [row for row in targets(client, cid) if row["amount"] == "37.41" and row["trade_no"] == "SYN-PAIR1"]
     assert len(observed) == 2
     graph = tracked_graph(client, cid, observed)
     edge = next(e for e in graph["edges"] if set(map(str, e["ids"])) == {r["id"] for r in observed})
@@ -805,7 +805,7 @@ def test_native_balance_witness_counts_other_cards_and_files(client, make_case, 
     cid = make_case("SYN independent account movements")
     rows = _reused_book()
     extra = {**rows[0], "交易账号": account, "交易卡号": account, "交易对手账卡号": "SYN-C",
-             "交易时间": "2038-02-04 " + stamp if stamp else "", "交易流水号": "SYN-OTHER-OP",
+             "交易时间": "2038-02-04 " + stamp if stamp else "", "交易流水号": "SYN-OTHER-OP1",
              "交易金额": "5.00", "交易余额": "995.00" if account == "SYN-A" else "2005.00",
              "收付标志": "出" if account == "SYN-A" else "进"}
     if variant in {"unknown", "equal"}:

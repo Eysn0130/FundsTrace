@@ -22,15 +22,15 @@ def test_canvas_counts_only_selected_ledger_actions_and_keeps_originals(client, 
     # Deliberately use a different file order from the two account clocks.
     rows = [
         posting(a, card_a, card_third, 58, "入", "0.02", "24.02", "SYN-NEXT-P"),
-        posting(b, card_b, card_a, 56, "入", "18.73", "27.00", "SYN-PAIR", "SYN-VOUCHER"),
-        posting(a, card_a, card_third, 55, "出", "18.73", "42.73", "SYN-NEAR"),
+        posting(b, card_b, card_a, 56, "入", "18.73", "27.00", "SYN-PAIR1", "SYN-VOUCHER1"),
+        posting(a, card_a, card_third, 55, "出", "18.73", "42.73", "SYN-NEAR1"),
         posting(b, card_b, card_third, 53, "入", "1.01", "8.27", "SYN-PREV-R"),
-        posting(a, card_a, card_b, 56, "出", "18.73", "24.00", "SYN-PAIR", "SYN-VOUCHER"),
+        posting(a, card_a, card_b, 56, "出", "18.73", "24.00", "SYN-PAIR1", "SYN-VOUCHER1"),
         posting(b, card_b, card_third, 57, "出", "0.51", "26.49", "SYN-NEXT-R"),
     ]
     # Older unrelated occurrences of the voucher occupy the bounded list.
     noise = [posting(third, card_third, card_a, minute, "入", "1.00", str(minute + 1),
-                     f"SYN-VOUCHER-OTHER-{minute}", "SYN-VOUCHER") for minute in range(12)]
+                     f"SYN-VOUCHER-OTHER-{minute}", "SYN-VOUCHER1") for minute in range(12)]
     ready = preview(client, case, payload(noise + rows, feedback_import.COLUMNS), "ledger-actions.csv")
     saved = complete(client, case, ready)
     assert saved["stage"] == "done" and saved["result"]["ok"] == len(noise + rows)
@@ -58,7 +58,7 @@ def test_canvas_counts_only_selected_ledger_actions_and_keeps_originals(client, 
     track(client, case, [{"id": in_id}])
     ordinary_counts(graph(client, case), 1, 1, "18.73")
     # F34 (S2b): each ledger states its own card beside its own account, so b's receipt from card_a and a's
-    # payment to card_b, both 18.73 at 09:56:01 and both written SYN-PAIR, meet on the relation a -> b. Each is
+    # payment to card_b, both 18.73 at 09:56:01 and both written SYN-PAIR1, meet on the relation a -> b. Each is
     # the other's only record there within 120 seconds (the near payment goes to card_third): the two-ledger
     # rule folds them, the same serial in its basis. Two originals, one counted, one edge.
     track(client, case, [{"id": out_id}])

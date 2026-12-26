@@ -109,9 +109,9 @@ def test_precise_identifiers_amounts_stats_filters_and_stable_pagination(client,
     database.x("insert into batches(id,case_id,filename) values (?,?,?)", [high, cid, "synthetic.csv"])
     values = [
         (high, cid, high, "SYN-first", "2026-01-01 10:00:00", "000A", "000B", Decimal("9999999999999999.99"), Decimal("8888888888888888.88"), "Needle"),
-        (high + 1, cid, high, "SYN-second", "2026-01-01 10:00:00", "000A", "000C", Decimal("0.01"), None, "Second"),
+        (high + 1, cid, high, "SYN-second1", "2026-01-01 10:00:00", "000A", "000C", Decimal("0.01"), None, "Second"),
         (high + 2, cid, None, "SYN-null-time", None, "000Z", "000Y", Decimal("1.00"), None, None),
-        (high + 3, other, None, "SYN-other", "2026-02-01", "000A", "000B", Decimal("50.00"), None, "Needle"),
+        (high + 3, other, None, "SYN-other1", "2026-02-01", "000A", "000B", Decimal("50.00"), None, "Needle"),
     ]
     database.executemany("insert into flows(id,case_id,batch_id,trade_no,trade_time,payer_account,payee_account,amount,balance,summary) values (?,?,?,?,?,?,?,?,?,?)", values)
     stats = client.get(f"/api/v1/cases/{cid}/stats").json()
@@ -384,7 +384,7 @@ def test_contract_generation_is_current_and_ignores_inherited_data_directory(tmp
     schema = json.loads((root / "contracts/openapi-v1.json").read_text())
     assert all(path.startswith("/api/v1/") for path in schema["paths"])
     operations = [operation for path in schema["paths"].values() for operation in path.values()]
-    assert len(operations) == len({operation["operationId"] for operation in operations}) == 70
+    assert len(operations) == len({operation["operationId"] for operation in operations}) == 72
     review = schema["paths"]["/api/v1/cases/{case_id}/reread/sources/{source_id}/preview"]["post"]
     assert review["operationId"] == "v1_reread_review_preview"
     assert review["responses"]["200"]["content"]["application/json"]["schema"] == {"$ref": "#/components/schemas/ImportPreview"}

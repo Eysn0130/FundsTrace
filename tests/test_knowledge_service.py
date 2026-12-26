@@ -871,8 +871,11 @@ def test_panel_question_through_worker(kb, monkeypatch, mode):
         else:
             damage_original(original, mode)
     result = home("status")
-    if mode.startswith(("before", "during", "after")):
+    if mode.startswith("after"):
         assert result == {"text": "未找到可核对的原件，或文件内容已改变。"}
+    elif mode.startswith(("before", "during")):
+        assert result["text"].startswith("本次查到的《SYN.txt》原件已损坏或缺失") and "SYN answer" not in result["text"]
+        assert result["references"] == []
     elif mode in ("no_tool", "empty"):
         assert result == {"text": "本次查证未完成，未能形成可核对的答复。请稍后重试。"}
     elif mode == "no_hit":

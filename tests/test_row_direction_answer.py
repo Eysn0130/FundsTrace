@@ -1,0 +1,433 @@
+"""A row whose direction its original leaves open counts once the user says in or out, and only then.
+
+The answer is given for one original row, is changed and taken back at will, and stays through a new reading of the
+file and a case package. All values are synthetic.
+"""
+import io
+import json
+import pathlib
+import time
+import zipfile
+from decimal import Decimal
+
+import openpyxl
+import pytest
+
+from app import analysis_snapshot, mirror_pairs, originals, source_ledger, table_import
+from app.services import imports, upgrade_reread
+from test_automatic_table_import import preview
+from test_cross_source_support import register
+from test_direction_values import reread, values
+from test_folder_evidence import complete
+from test_ledger_mirror_pairs import HEAD as LEDGER, listing
+from test_mirror_pending_groups import decide
+from test_upgrade_reread import upgrade_amounts
+
+HEAD = "交易时间,本方账号,本方户名,对方账号,对方户名,收付标志,交易金额,余额,币种,交易流水号,摘要"
+OWN, OTHER = "6222000000000018", "6222000000000026"
+
+
+def line(day, flag, amount, balance=""):
+    return f"2026-03-0{day} 10:00:00,{OWN},合成甲,{OTHER},合成乙,{flag},{amount},{balance},CNY,SYN{day},转账"
+
+
+def table(*rows):
+    return "\n".join((HEAD, line(1, "进", "100.00"), *rows, line(9, "出", "20.00"), "")).encode()
+
+
+OPEN = {"no direction": line(2, "", "50.00"), "unknown flag": line(2, "x", "50.00"), "minus against the flag": line(2, "进", "-50.00")}
+
+
+@pytest.fixture
+def opened(client, make_case):
+    def load(content, name="a.csv"):
+        case = int(make_case(f"SYN answer {name} {time.monotonic_ns()}"))
+        register(client, case, (name, content))
+        return case
+    return load
+
+
+def source(database, case):
+    return database.q_raw("select source_id from import_source_operations where case_id=? and active", [case])[0]["source_id"]
+
+
+def ask(client, database, case, direction, row=3, member="table.csv"):
+    return client.post(f"/api/v1/cases/{case}/imports/{source(database, case)}/row-directions",
+                       json={"rows": [{"member_path": member, "source_row": row, "direction": direction}]})
+
+
+def settle(client, database, case, direction, **place):
+    started = ask(client, database, case, direction, **place)
+    assert started.status_code == 200, started.text
+    return finished(client, database, case, started.json()["import_id"])
+
+
+def waited(database, new):
+    for _ in range(1200):
+        [job] = database.q_raw("select stage,error_code from import_sessions where import_id=?", [new])
+        if job["stage"] in ("done", "error"):
+            break
+        time.sleep(0.05)
+    return job
+
+
+def finished(client, database, case, new):
+    job = waited(database, new)
+    assert (job["stage"], job["error_code"]) == ("done", None)
+    assert source(database, case) == new
+    return new
+
+
+def state(client, database, case):
+    """The counted rows, what the canvas would read, and what is still asked."""
+    flows = sorted((row["payer_account"] == OWN, str(row["amount"])) for row in database.q_raw(
+        "select payer_account,amount from effective_flows where case_id=?", [case]))
+    stats = client.get("/api/stats", params={"case_id": case}).json()
+    assert stats["flows"] == len(flows)
+    return flows, len(source_ledger.open_questions(case))
+
+
+BASE = [(False, "100.00"), (True, "20.00")]
+
+
+@pytest.mark.parametrize("kind", OPEN)
+def test_an_open_row_counts_as_the_user_says_until_he_takes_it_back(client, database, opened, kind):
+    case = opened(table(OPEN[kind]))
+    assert state(client, database, case) == (BASE, 1)
+    for way, out in (("in", False), ("out", True), ("in", False)):
+        settle(client, database, case, way)
+        assert state(client, database, case) == (sorted([*BASE, (out, "50.00")]), 0)
+        # The counted record still stands on its own original row.
+        [row] = database.q_raw("""select r.source_row,r.details_json from flows f join flow_sources s on s.case_id=f.case_id and s.flow_id=f.id
+            join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
+            join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id and o.active
+            where f.case_id=? and f.amount=50""", [case])
+        assert row["source_row"] == 3 and json.loads(json.loads(row["details_json"])["row_direction_answer"])["direction"] == way
+        assert ask(client, database, case, way).status_code == 409  # nothing to change
+    settle(client, database, case, None)
+    assert state(client, database, case) == (BASE, 1)
+
+
+def test_a_row_its_original_settles_takes_no_answer(client, database, opened):
+    case = opened("\n".join((HEAD, line(1, "进", "100.00", "100.00"), line(2, "", "50.00", "50.00"), line(3, "出", "20.00", "30.00"), "")).encode())
+    before = state(client, database, case)
+    assert before[1] == 0
+    for row in (2, 3, 4, 99):
+        refused = ask(client, database, case, "in", row=row)
+        assert refused.status_code == 409 and "row_direction_settled" in refused.text, refused.text
+    assert state(client, database, case) == before
+
+
+def test_one_answer_leaves_the_other_rows_open(client, database, opened):
+    case = opened(table(line(2, "", "50.00"), line(3, "", "70.00")))
+    assert state(client, database, case) == (BASE, 2)
+    settle(client, database, case, "in", row=4)
+    assert state(client, database, case) == (sorted([*BASE, (False, "70.00")]), 1)
+    settle(client, database, case, "out", row=3)
+    assert state(client, database, case) == (sorted([*BASE, (False, "70.00"), (True, "50.00")]), 0)
+    settle(client, database, case, None, row=4)
+    assert state(client, database, case) == (sorted([*BASE, (True, "50.00")]), 1)
+
+
+def test_an_answer_stays_through_a_case_package(client, database, opened):
+    case = opened(table(OPEN["minus against the flag"]))
+    settle(client, database, case, "out")
+    package = client.get(f"/api/cases/{case}/export")
+    assert package.status_code == 200, package.text
+    restored = client.post("/api/cases/import", files={"file": ("a.fundcase", package.content)})
+    assert restored.status_code == 200, restored.text
+    assert state(client, database, int(restored.json()["case_id"])) == (sorted([*BASE, (True, "50.00")]), 0)
+
+
+def test_an_answer_stays_through_a_new_reading_of_the_file(client, database, opened, monkeypatch):
+    case = opened(table(OPEN["no direction"]))
+    settle(client, database, case, "in")
+    old = source(database, case)
+    upgrade_amounts(monkeypatch, {("amount", Decimal("100.00")): Decimal("110.00")})
+    outcome = upgrade_reread.reread_case(case)
+    assert source(database, case) != old, outcome
+    assert state(client, database, case) == ([(False, "110.00"), (False, "50.00"), (True, "20.00")], 0)
+    settle(client, database, case, "out")
+    assert state(client, database, case) == ([(False, "110.00"), (True, "20.00"), (True, "50.00")], 0)
+
+
+def test_two_rows_take_their_directions_in_one_go(client, database, opened):
+    case = opened(table(line(2, "", "50.00"), line(3, "x", "70.00")))
+    started = client.post(f"/api/v1/cases/{case}/imports/{source(database, case)}/row-directions", json={"rows": [
+        {"member_path": "table.csv", "source_row": 3, "direction": "in"},
+        {"member_path": "table.csv", "source_row": 4, "direction": "out"}]})
+    assert started.status_code == 200, started.text
+    finished(client, database, case, started.json()["import_id"])
+    assert state(client, database, case) == (sorted([*BASE, (False, "50.00"), (True, "70.00")]), 0)
+
+
+def shown(client, case):
+    """What the pages, the workbook and the canvas say of the rows that wait."""
+    stats = client.get(f"/api/v1/cases/{case}/stats").json()
+    workbook = openpyxl.load_workbook(io.BytesIO(client.get("/api/export/tracked.xlsx", params={"case_id": case}).content))
+    listed = [[cell.value for cell in row] for row in workbook["收付待定"]][1:] if "收付待定" in workbook.sheetnames else []
+    [own] = [node for node in client.get("/api/graph", params={"case_id": case}).json()["nodes"] if node["account"] == OWN]
+    rows = client.get(f"/api/v1/cases/{case}/row-directions").json()["items"]
+    return (stats.get("undecided_rows", []), stats.get("answered_rows", 0), [(row[2], row[4], row[5]) for row in listed],
+            own.get("open_rows") and (own["open_rows"]["cnt"], own["open_rows"]["amount_totals"]),
+            [(row["source_row"], row["amount"], row["direction"]) for row in rows])
+
+
+def test_open_rows_are_listed_with_their_amounts_until_they_are_answered(client, database, opened):
+    case = opened(table(line(2, "", "50.00"), line(4, "进", "-30.00")))
+    flows = [row["id"] for row in database.q_raw("select id from effective_flows where case_id=?", [case])]
+    assert client.post("/api/track", json={"case_id": case, "canvas_id": 0, "flow_ids": flows}).status_code == 200
+    assert shown(client, case) == (
+        [{"currency": "CNY", "count": 2, "amount": "80.00"}], 0, [(3, "50.00", "CNY"), (4, "30.00", "CNY")],
+        (2, [{"currency": "CNY", "amount": "80.00"}]), [(3, "50.00", None), (4, "30.00", None)])
+    settle(client, database, case, "out")
+    assert shown(client, case) == (
+        [{"currency": "CNY", "count": 1, "amount": "30.00"}], 1, [(4, "30.00", "CNY")],
+        (1, [{"currency": "CNY", "amount": "30.00"}]), [(4, "30.00", None), (3, "50.00", "out")])
+    settle(client, database, case, "in", row=4)
+    assert shown(client, case) == ([], 2, [], None, [(3, "50.00", "out"), (4, "30.00", "in")])
+    # The canvas still holds the rows it was given, by way of the import that replaced their source.
+    assert database.q_raw("""select count(*) n from tracked_flows t join effective_flows f on f.case_id=t.case_id and f.id=t.flow_id
+        where t.case_id=?""", [case])[0]["n"] == 2
+
+
+def test_an_answered_row_is_drawn_where_the_rest_of_its_import_is(client, database, opened):
+    case = opened(table(line(2, "", "50.00"), line(3, "进", "70.00"), line(4, "进", "90.00")))
+    chosen = client.post("/api/canvases/save", json={"case_id": case, "name": "部分", "snapshot": {}}).json()["canvas_id"]
+    flows = [row["id"] for row in database.q_raw("select id from effective_flows where case_id=? order by id", [case])]
+    for canvas, ids in ((0, flows), (chosen, flows[:1])):
+        assert client.post("/api/track", json={"case_id": case, "canvas_id": canvas, "flow_ids": ids}).status_code == 200
+
+    def drawn():
+        return [sorted(edge["total"] for edge in client.get("/api/graph", params={"case_id": case, "canvas_id": canvas}).json()["edges"])
+                for canvas in (0, chosen)]
+
+    first = drawn()
+    settle(client, database, case, "in")
+    whole, part = first
+    assert [sum(map(float, edges)) for edges in drawn()] == [sum(map(float, whole)) + 50, sum(map(float, part))]
+    settle(client, database, case, None)
+    assert drawn() == first
+
+
+def test_a_row_answer_keeps_the_main_account_the_user_set(client, database, opened):
+    case = opened(table(line(2, "", "50.00")))
+    before = database.q_raw("select account,source from main_accounts where case_id=? order by account", [case])
+    settle(client, database, case, "in")
+    assert database.q_raw("select account,source from main_accounts where case_id=? order by account", [case]) == before
+
+
+def test_a_row_of_an_archive_takes_its_direction(client, database, make_case):
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w") as archive:
+        archive.writestr("a.csv", table(line(2, "", "50.00")))
+        archive.writestr("b.csv", table(line(3, "", "70.00")).replace(b"100.00", b"101.00").replace(b"20.00", b"21.00"))
+    case = int(make_case("SYN answer in an archive"))
+    complete(client, case, preview(client, case, packed.getvalue(), "a.zip"), ready=True)
+    rows = client.get(f"/api/v1/cases/{case}/row-directions").json()["items"]
+    assert [row["amount"] for row in rows] == ["50.00", "70.00"]
+    before = state(client, database, case)[0]
+    settle(client, database, case, "out", row=rows[1]["source_row"], member=rows[1]["member_path"])
+    assert state(client, database, case) == (sorted([*before, (True, "70.00")]), 1)
+
+
+def test_an_answer_goes_before_what_was_said_of_the_whole_column(client, database, make_case):
+    case = int(make_case("SYN answer beside a column"))
+    view = preview(client, case, table(line(2, "甲", "50.00"), line(3, "甲", "70.00"), line(4, "甲", "80.00")))
+    view = reread(client, case, view, direction_values=values({"甲": "in"}, column=6)).raise_for_status().json()
+    complete(client, case, view, ready=True)
+    settled = [(False, "50.00"), (False, "70.00"), (False, "80.00")]
+    assert state(client, database, case) == (sorted([*BASE, *settled]), 0)
+    settle(client, database, case, "out")   # The first row of that word, which the column's own list names.
+    assert state(client, database, case) == (sorted([*BASE, *settled[1:], (True, "50.00")]), 0)
+    review = client.get(f"/api/v1/cases/{case}/imports/{source(database, case)}/review", params={"member_path": "table.csv"}).json()
+    assert [row.get("row_direction") for row in review["items"]][:4] == [
+        None, {"direction": "out", "answered": True}, *[{"direction": "in", "answered": False}] * 2]
+    settle(client, database, case, None)
+    assert state(client, database, case) == (sorted([*BASE, *settled]), 0)
+
+
+def test_an_answer_needs_the_file_it_is_about(client, database, opened):
+    case = opened(table(OPEN["no direction"]))
+    package = client.get(f"/api/cases/{case}/export").content
+    restored = int(client.post("/api/cases/import", files={"file": ("a.fundcase", package)}).json()["case_id"])
+    assert client.get(f"/api/v1/cases/{restored}/row-directions").json()["total"] == 1
+    refused = ask(client, database, restored, "in")
+    assert refused.status_code == 404 and "原件未留存" in refused.text, refused.text
+
+
+def test_a_stop_in_between_leaves_the_former_import_as_it_was(client, database, opened, monkeypatch):
+    case = opened(table(OPEN["no direction"]))
+    before, old = state(client, database, case), source(database, case)
+    real = table_import.table_amount_sign.decide
+    monkeypatch.setattr(table_import.table_amount_sign, "decide", lambda *args, **kwargs: (_ for _ in ()).throw(MemoryError()))
+    started = ask(client, database, case, "in")
+    assert started.status_code == 200, started.text
+    assert waited(database, started.json()["import_id"])["stage"] == "error"
+    monkeypatch.setattr(table_import.table_amount_sign, "decide", real)
+    assert (state(client, database, case), source(database, case)) == (before, old)
+    settle(client, database, case, "in")
+    assert state(client, database, case) == (sorted([*BASE, (False, "50.00")]), 0)
+
+
+class _Unstarted:
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def start(self):
+        pass
+
+
+@pytest.mark.parametrize("first,then", [(None, "in"), ("out", "in"), ("out", None)])
+@pytest.mark.parametrize("updated", [False, True])
+def test_an_answer_the_program_stopped_on_is_given_at_the_next_start(client, database, opened, monkeypatch, updated, first, then):
+    case = opened(table(line(2, "", "50.00")))
+    if first:
+        settle(client, database, case, first)
+    with monkeypatch.context() as stopped:
+        stopped.setattr(imports.threading, "Thread", _Unstarted)
+        started = ask(client, database, case, then)
+    assert started.status_code == 200, started.text
+    new = started.json()["import_id"]
+    [row] = database.q_raw("select request_json from import_sessions where import_id=?", [new])
+    request = json.loads(row["request_json"])
+    if updated:
+        request[imports._CODE_IDENTITY_KEY] = "another program"
+    database.x("update import_sessions set owner_token='previous process',request_json=? where import_id=?", [json.dumps(request), new])
+    imports.recover_interrupted()
+    job = waited(database, new)
+    assert (job["stage"], job["error_code"]) == ("done", None)
+    [item] = client.get(f"/api/v1/cases/{case}/row-directions").json()["items"]
+    assert (item["source_row"], item["direction"]) == (3, then)
+
+
+def test_answering_again_and_again_keeps_the_first_reading_and_the_last(client, database, opened, monkeypatch):
+    case = opened(table(line(2, "", "50.00")))
+    origin = source(database, case)
+
+    def kept():
+        ids = {row["import_id"] for row in database.q_raw("select import_id from import_sessions where case_id=?", [case])}
+        for table_name in ("import_sources", "import_records", "import_source_operations"):
+            assert {row["source_id"] for row in database.q_raw(f"select distinct source_id from {table_name} where case_id=?", [case])} == ids
+        return ids
+
+    for way in ("in", "out", None, "in"):
+        settle(client, database, case, way)
+        assert kept() == {origin, source(database, case)}
+        with database.transaction() as connection:  # The next start has nothing to build again.
+            assert source_ledger._is_marked(source_ledger._index_marks(connection, case)[case], source_ledger._index_facts(connection, case)[case])
+    package = client.get(f"/api/cases/{case}/export")
+    restored = client.post("/api/cases/import", files={"file": ("a.fundcase", package.content)})
+    assert restored.status_code == 200, restored.text
+    [item] = client.get(f"/api/v1/cases/{restored.json()['case_id']}/row-directions").json()["items"]
+    assert item["direction"] == "in"
+    # Where a package could not hold two journals, the current one alone stays.
+    monkeypatch.setattr(upgrade_reread, "PACKAGE_SAFE_RECORDS", 5)
+    settle(client, database, case, "out")
+    assert kept() == {source(database, case)}
+
+
+def test_a_package_whose_open_row_states_no_amount_is_refused(client, database, opened):
+    case = opened(table(line(2, "", "50.00")))
+    [row] = database.q_raw("""select source_id,record_no,details_json from import_records
+        where case_id=? and contains(details_json,'row_direction_open')""", [case])
+    details = json.loads(row["details_json"])
+    facts = json.loads(details["row_direction_open"])
+    for amount in ("not a number", "NaN", "-1.00", "", 50):
+        details["row_direction_open"] = json.dumps({**facts, "amount": amount})
+        database.x("update import_records set details_json=? where case_id=? and source_id=? and record_no=?",
+                   [json.dumps(details, ensure_ascii=False), case, row["source_id"], row["record_no"]])
+        package = client.get(f"/api/cases/{case}/export").content
+        assert client.post("/api/cases/import", files={"file": ("a.fundcase", package)}).status_code == 400
+        # Read in place, such a row waits with its amount unknown.
+        [listed] = client.get(f"/api/v1/cases/{case}/row-directions").json()["items"]
+        assert (listed["amount"], listed["direction"]) == (None, None)
+
+
+@pytest.mark.parametrize("limit", [None, 5])
+def test_what_an_upgrade_can_put_back_stays(client, database, opened, monkeypatch, limit):
+    case = opened(table(line(2, "", "50.00")))
+    origin = source(database, case)
+    [row] = database.q_raw("select request_json from import_sessions where import_id=?", [origin])
+    request = {**json.loads(row["request_json"]), imports.GENERATION_KEY: upgrade_reread.REREAD_GENERATION - 1}
+    database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request), origin])
+    database.x("update import_records set details_json=json_merge_patch(details_json,'{\"row_direction_open\":null}') where case_id=?", [case])
+    database.x("delete from case_rereads where case_id=?", [case])
+    assert upgrade_reread.reread_case(case) == "current"
+    upgraded, before = source(database, case), state(client, database, case)
+    assert upgraded != origin
+    if limit:
+        monkeypatch.setattr(upgrade_reread, "PACKAGE_SAFE_RECORDS", limit)
+    for way in ("in", "out", "in"):
+        settle(client, database, case, way)
+    kept = {origin, source(database, case)} | (set() if limit else {upgraded})
+    assert {row["source_id"] for row in database.q_raw("select source_id from import_sources where case_id=?", [case])} == kept
+    # As when an original that was missing at the upgrade is read into it later.
+    revision = analysis_snapshot.revision(case)
+    database.x("update case_rereads set write_revision=?,issued_revision=?,tracked_digest=? where case_id=?",
+               [revision, revision, upgrade_reread._tracked_digest(case), case])
+    upgrade_reread.revert(case, expected_revision=upgrade_reread.status(case)["revert_revision"])
+    assert (source(database, case), state(client, database, case)[0]) == (origin, before[0])
+
+
+@pytest.mark.parametrize("content", [None, b"no parquet"])
+def test_an_answer_is_given_beside_a_snapshot_nobody_can_read(client, database, opened, tmp_path, content):
+    case = opened(table(line(2, "", "50.00")))
+    settle(client, database, case, "in")
+    before = source(database, case)
+    if content:
+        (tmp_path / "import_sources.parquet").write_bytes(content)
+    database.x("""insert into case_rereads(case_id,generation,declined_generation,state,snapshot_dir,progress_done,progress_total,updated_at_utc)
+        values (?,?,0,'current',?,0,0,now()) on conflict(case_id) do update set snapshot_dir=excluded.snapshot_dir""",
+               [case, upgrade_reread.REREAD_GENERATION, str(tmp_path)])
+    settle(client, database, case, "out")
+    assert database.q_raw("select 1 from import_sources where source_id=?", [before]), "what it names is unknown: all of it stays"
+
+
+def test_a_refused_answer_leaves_no_second_original_where_a_marked_file_cannot_be_deleted(client, database, opened, monkeypatch):
+    case = opened(table(line(2, "", "50.00")))
+    settle(client, database, case, "in")
+    before = sorted(path.name for path in imports._directory().iterdir())
+    held = imports._path(source(database, case), ".csv")
+    marked, unlink = {held.stat().st_ino}, pathlib.Path.unlink
+
+    def delete(path, missing_ok=False):
+        if path.exists() and path.stat().st_ino in marked:
+            raise PermissionError(13, "read-only")
+        return unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(originals, "release", lambda path: marked.discard(path.stat().st_ino))
+    monkeypatch.setattr(originals, "keep", lambda path: marked.add(path.stat().st_ino))
+    monkeypatch.setattr(pathlib.Path, "unlink", delete)
+    assert ask(client, database, case, "in").status_code == 409
+    assert sorted(path.name for path in imports._directory().iterdir()) == before
+    assert not database.q_raw("select 1 from import_upload_staging") and held.stat().st_ino in marked
+
+
+@pytest.mark.parametrize("verdict", ["separate", "same"])
+def test_a_verdict_on_a_row_outlives_its_answer_being_taken_back(client, database, make_case, verdict):
+    case = int(make_case("SYN verdict " + verdict))
+    ours, theirs = "SYN-A-0001", "SYN-B-0002"
+    register(client, case, ("payer.csv", f"{LEDGER}\n2026-01-01 09:00:00,{ours},{theirs},借,1.00,\n2026-01-03,{ours},{theirs},,100.00,\n".encode()))
+
+    def give(way):
+        [row] = database.q_raw("""select o.source_id from import_source_operations o join import_sources s using(source_id)
+            where o.case_id=? and o.active and s.filename='payer.csv'""", [case])
+        started = client.post(f"/api/v1/cases/{case}/imports/{row['source_id']}/row-directions",
+                              json={"rows": [{"member_path": "table.csv", "source_row": 3, "direction": way}]})
+        assert started.status_code == 200, started.text
+        assert waited(database, started.json()["import_id"])["stage"] == "done"
+
+    def standing():
+        return [(item["verdict"], sorted(item["sides"].values())) for item in mirror_pairs._decisions(case).values()], mirror_pairs.undecided_count(case)
+
+    give("out")
+    register(client, case, ("payee.csv", f"{LEDGER}\n2026-01-01 09:30:00,{theirs},{ours},贷,2.00,\n2026-01-03 15:00:00,{theirs},{ours},贷,100.00,\n".encode()))
+    flows = [int(item["id"]) for item in listing(client, case)["items"]]
+    assert client.post("/api/track", json={"case_id": case, "flow_ids": flows}).status_code == 200
+    [group] = client.get("/api/graph", params={"case_id": case}).json()["mirror_pending"]
+    assert decide(client, case, group, verdict).status_code == 200
+    given = standing()
+    give(None)
+    give("out")
+    assert standing() == given == ([(verdict, ["payee", "payer"])], 0)

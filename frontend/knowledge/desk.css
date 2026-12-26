@@ -366,7 +366,9 @@ th {background:var(--soft);font-weight:600}
 .source-info>div {flex:1}
 .source-info b {font-weight:600}
 .source-info small {display:flex;align-items:center;gap:4px;color:var(--green);font-variant-numeric:tabular-nums}
+.source-info small.warn {color:var(--amber)}
 .source-info small svg {flex:none}
+.original>.outline {align-self:start}
 .cited {color:var(--link);font-size:11.5px}
 .source-block {padding:8px 0 10px;border-bottom:1px solid var(--border)}
 .source-block>div {min-height:25px;margin-bottom:5px}

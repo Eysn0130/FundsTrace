@@ -42,11 +42,11 @@ def test_late_expiry_never_closes_replacement_or_claimed_plan(client, monkeypatc
     cache.discard()
     try:
         first_case = client.post("/api/cases", json={"name": "Synthetic expiry first"}).json()["id"]
-        view = preview(client, first_case, "SYN-FIRST")
+        view = preview(client, first_case, "SYN-FIRST1")
         assert cache._slot is not None
         old_parsed = cache._slot[1]
         old_store = old_parsed[0].attrs["table_plan"]["_plan_store"]
-        case_id, reference = first_case, "SYN-FIRST"
+        case_id, reference = first_case, "SYN-FIRST1"
         callbacks = []
         if expiry_target == "replaced":
             case_id = client.post("/api/cases", json={"name": "Synthetic expiry replacement"}).json()["id"]

@@ -526,9 +526,9 @@ def test_manifest_from_another_logical_source_family_does_not_bind_a_bare_source
 
 
 def test_legacy_feedback_cancellation_counts_survive_mixed_workbook_envelope(client, make_case):
-    records = [transaction(**{"交易时间": "2026-01-01 10:00:00", "交易金额": "1.00", "交易余额": "100.00", "交易流水号": "SYN-WITNESS"}),
-               transaction(**{"交易时间": "2026-01-01 10:01:00", "交易金额": "10.25", "交易余额": "89.75", "交易流水号": "SYN-PAIR"}),
-               transaction(**{"交易时间": "2026-01-01 10:02:00", "交易金额": "-10.25", "交易余额": "100.00", "交易流水号": "SYN-PAIR", "摘要说明": "冲正"})]
+    records = [transaction(**{"交易时间": "2026-01-01 10:00:00", "交易金额": "1.00", "交易余额": "100.00", "交易流水号": "SYN-WITNESS1"}),
+               transaction(**{"交易时间": "2026-01-01 10:01:00", "交易金额": "10.25", "交易余额": "89.75", "交易流水号": "SYN-PAIR1"}),
+               transaction(**{"交易时间": "2026-01-01 10:02:00", "交易金额": "-10.25", "交易余额": "100.00", "交易流水号": "SYN-PAIR1", "摘要说明": "冲正"})]
     members = scoped([("tx.csv", table("transaction", records)), ("acc.csv", table("account", [account()]))], "Synthetic bank")
     cid = make_case("Synthetic feedback policy")
     _, plain = accepted(client, cid, members, scope_bank=None)
@@ -615,8 +615,8 @@ def test_closed_native28_directory_preserves_normalized_direction_after_reopen(d
     observations = [
         (code, "10.25", f"SYN-DIR-{index}") for index, code in enumerate(direction_codes, 1)
     ] + [
-        ("SYN-UNKNOWN", "10.25", "SYN-UNKNOWN"),
-        ("SYN-UNKNOWN", "0.00", "SYN-ZERO"),
+        ("SYN-UNKNOWN1", "10.25", "SYN-UNKNOWN1"),
+        ("SYN-UNKNOWN1", "0.00", "SYN-ZERO1"),
         ("收入", "-10.25", "SYN-NEGATIVE"),
     ]
     members = [
@@ -984,10 +984,10 @@ def test_auxiliary_missing_card_literal_is_preserved_but_not_a_relation_or_alias
 
 def test_streamed_preview_and_commit_share_typed_endpoint_counts(client, make_case):
     cid = make_case("Synthetic shared preview decisions")
-    rows = [transaction(**{"交易卡号": "", "交易流水号": "SYN-EXPLICIT"}),
-            transaction(**{"交易账号": "", "交易流水号": "SYN-CARD"}),
-            transaction(**{"交易账号": "SYN-S", "交易流水号": "SYN-SUB"}),
-            transaction(**{"交易账号": "SYN-X", "交易流水号": "SYN-CONFLICT", "交易对手账卡号": ""})]
+    rows = [transaction(**{"交易卡号": "", "交易流水号": "SYN-EXPLICIT1"}),
+            transaction(**{"交易账号": "", "交易流水号": "SYN-CARD1"}),
+            transaction(**{"交易账号": "SYN-S", "交易流水号": "SYN-SUB1"}),
+            transaction(**{"交易账号": "SYN-X", "交易流水号": "SYN-CONFLICT1", "交易对手账卡号": ""})]
     view, receipt = accepted(client, cid, [("tx.csv", table("transaction", rows)),
         ("acc.csv", table("account", [account(number="SYN-P")])),
         ("sub.csv", table("subaccount", [{"银行名称": "Synthetic bank", "开户账号": "SYN-P", "子账户账号": "SYN-S"}]))])
@@ -1114,7 +1114,7 @@ def test_history_uses_the_linked_member_record_not_another_members_same_physical
 
     case = make_case("SYN member support")
     first = table("transaction", [transaction()])
-    second = table("transaction", [transaction(**{"交易流水号": "SYN-other", "交易金额": "87.65"})])
+    second = table("transaction", [transaction(**{"交易流水号": "SYN-other1", "交易金额": "87.65"})])
     names = ["a.csv", "b.csv"]
     accepted(client, case, list(zip(names, [first, second])), scope_bank=None)
     rows = database.q_raw("""select r.member_path,r.source_row,r.record_no,r.source_id,m.sha256
@@ -1145,7 +1145,7 @@ def test_occurrence_history_matches_only_active_member_and_honors_replacement(
         client, database, make_case, monkeypatch):
     cid = make_case("SYN occurrence comparison")
     docs = [("a.csv", table("transaction", [transaction()])),
-            ("b.csv", table("transaction", [transaction(**{"交易流水号": "SYN-second", "交易金额": "87.65"})]))]
+            ("b.csv", table("transaction", [transaction(**{"交易流水号": "SYN-second1", "交易金额": "87.65"})]))]
     accepted(client, cid, docs, scope_bank=None)
     rows = database.q_raw("""select v.*, m.sha256, r.source_id, r.source_row,
             json_extract_string(r.details_json,'$.occurrence_scope') as scope
