@@ -52,3 +52,7 @@ def test_both_statistics_of_a_large_case_fit_the_budget_of_its_size(client, data
     assert old["accounts"] == new["accounts"] == counts["account_count"] > 0
     assert old["import_coverage"] == new["import_coverage"] and old["import_coverage"]["excluded_flows"] == 0
     assert old["amount_totals"] == new["amount_totals"] and old["funds"] == new["funds"]
+    # ``excluded_count`` counts before the lookups of accounts and cards: they add and drop no row.
+    assert database.q_raw("""select count(*) n from (select id from effective_flows where case_id=$1) a
+        full join (select id from source_effective_flows where case_id=$1) b using(id) where a.id is null or b.id is null""", [cid])[0]["n"] == 0
+    assert database.q_raw("select count(*) n from effective_flows where case_id=?", [cid])[0]["n"] == old["flows"]
