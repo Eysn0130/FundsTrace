@@ -1496,6 +1496,20 @@ def test_a_direction_does_not_show_the_cells_before_it_in_place(client, make_cas
     assert not (view.get("table_summary") or {}).get("accepted")
 
 
+@pytest.mark.parametrize("telling,beside,word", [("交易币种", "国家代码", "156"), ("交易币种", "交易国别", "CNY"), ("交易是否成功", "本行交易", "是")])
+@pytest.mark.parametrize("missing", ["本方账号", "对方账号", "收付标志", "交易金额", "余额", "telling"])
+def test_a_word_two_columns_may_hold_does_not_show_the_cells_before_it_in_place(client, make_case, telling, beside, word, missing):
+    head = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "余额", telling, beside, "柜员号", "备注"]
+    row = ["2030-01-01 10:11:12", "SYN-OWN-1", "SYN-B-1", "进", "50.00", "70.00", word, word, "1234567", "12345678"]
+    del row[head.index(telling if missing == "telling" else missing)]
+    case = make_case()
+    view = preview(client, case, tsv(head, row))
+    if (view.get("table_summary") or {}).get("accepted"):  # Without the telling cell itself nothing that counts has moved.
+        assert missing == "telling"
+        [flow] = booked(client, case, view).values()
+        assert (str(flow["amount"]), flow["payee_account"], flow["payer_account"]) == ("50.00", "SYN-OWN-1", "SYN-B-1")
+
+
 @pytest.mark.parametrize("head,change", [
     (ONE_HEAD, {"交易是否成功": "", "交易币种": ""}),   # Nothing shows the number of the last cell in its own column.
     (ONE_HEAD, {"交易流水号": "SYN-7"}),               # A serial after the last telling word may be another column's.

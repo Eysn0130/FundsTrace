@@ -3093,6 +3093,7 @@ def flag_outcomes(books, proven, paired, taken, spent=(), folded=(), ledgers=Non
                   and moved.get(fact["row"]) == {fact["flag"] if debt else _turned(fact["flag"])}}
         kept = ((verdict in {"rows", "stand", "owing", "unshown"} or verdict == "question" and not against) and contra
                 and len({fact["flag"] for fact in ledger if fact["flag"]}) == 1 and not _reads_upwards(ledger, debt))
+        asks = next((fact for fact in ledger if (fact["path"], fact["row"]) not in paired), None) if verdict == "reversed_beside" else None
         for fact in ledger:
             key = fact["path"], fact["row"]
             if not fact["flag"] or key in paired:
@@ -3102,8 +3103,7 @@ def flag_outcomes(books, proven, paired, taken, spent=(), folded=(), ledgers=Non
             chain, basis = chain_direction(fact, proven)
             if _plain_flag(fact) or fact["basis"] == BOOK_BASIS:
                 if verdict in TURNED_BOOKS:
-                    first = verdict == "reversed_beside" and fact is ledger[0]
-                    outcomes[key] = ("direction", fact["direction"], BOOK_BASIS, False, BESIDE_REASON if first else None)
+                    outcomes[key] = ("direction", fact["direction"], BOOK_BASIS, False, BESIDE_REASON if fact is asks else None)
                 elif kept and fact["row"] in contra and not (fact.get("witness") and fact["row"] in against):
                     kept = False
                     outcomes[key] = "direction", fact["direction"], fact["basis"], True, CONSTANT_KEPT_REASON

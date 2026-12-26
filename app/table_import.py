@@ -3319,8 +3319,11 @@ def _joint_counterparty(headers):
         return None
     names = [_norm(_text(header)) for header in headers]
     at = [index for index, name in enumerate(names) if name in _JOINT_COUNTERPARTY]
-    if len(at) != 1 or any(index != at[0] and re.search("对方|对手", name) and re.search("[账帐卡]", name)
-                           and not re.search("名|行|余额|证件|身份", name) for index, name in enumerate(names)):
+
+    def numbers_a_party(name):
+        return _PARTY_HEADING.fullmatch(name) or (_OTHER_PARTY_WORD.search(name) or "交易方" in name) and re.search(
+            "[账帐卡]", name) and not re.search("名|开户行|开户银行|行号|网点|余额|证件|身份", name)
+    if len(at) != 1 or any(index != at[0] and numbers_a_party(name) for index, name in enumerate(names)):
         return None
     return at[0]
 
@@ -6153,7 +6156,7 @@ def _shifted(row, candidates):
 def _single_record_lost_its_note(rows, start, last, candidates):
     """Whether the only record of a table lacks one cell, that of a note in the last column, and no cell further left.
 
-    No other record shows how its columns are written. But a word that only its own column holds (人民币 under 币种, 是 under
+    No other record shows how its columns are written. But a word that its own column holds (人民币 under 币种, 是 under
     交易是否成功) stands there, and would stand one column further right were a cell missing before it. A direction is no
     such word: 转入 may be a kind of business too. So the last such word shows everything up to it in place. What counts must
     stand there, or be blank wherever the cells may belong."""
@@ -6168,10 +6171,13 @@ def _single_record_lost_its_note(rows, start, last, candidates):
     def columns(*fields):
         return {item["index"] for field in fields for item in candidates.get(field, ()) if "index" in item}
     statuses = columns("status") | {column for column, _ in _status_columns(headings)[0]}
-    words = {column for column in columns("currency") if column < end and _source_currency(row[column].strip()) in _ISO_CURRENCIES}
+    words = {column for column in columns("currency") if column < end and not re.search("[0-9]", row[column]) and _source_currency(row[column].strip()) in _ISO_CURRENCIES}
     words |= {column for column in statuses if column < end and _enum(row[column]) in {"是", "成功", "交易成功"}}
     told = max((column for column in words if not re.search(
         f"{_TELLS_HOW_TO_TAKE.pattern}|{_NOTE_HEADING.pattern}|{_CURRENCY_HEADING_LIKE.pattern}", headings[column + 1], re.I)), default=0)
+    # A code or a 是 may stand under two headings: were a cell missing before it, this one would stand under a sum.
+    if any((cell := row[column].strip()) and not re.fullmatch(r"[-+]?[0-9][0-9,]*(?:\.[0-9]+)?", cell) for column in range(told) if re.search("金额|余额|发生额", headings[column])):
+        return False
     counting = columns(*_PLACED_FIELDS, "trade_no", "voucher_reference") | statuses | {
         column for column, heading in enumerate(headings) if _TELLS_HOW_TO_TAKE.search(heading) or _CURRENCY_HEADING_LIKE.search(heading)
         or _FEE_OR_MONEY.search(_norm(heading)) or _account_like(_norm(heading))}
@@ -14400,7 +14406,7 @@ def _counter_scope(candidates, headers):
             role = "other"
         elif (role == "possible" and _norm(title) in _JOINT_COUNTERPARTY
               and table_structure_reading.joint_counterparty_and_single_records()):
-            role = "mixed"  # Beside another number of that party it is compared, and asked about where they differ.
+            role = "mixed"  # Compared with an account column beside it; a card there may rightly be another number.
         elif role == "possible" and table_structure_reading.active():
             # A heading with 账户 and 名 (对方账户名) is a name, not an account;
             # a counterparty-account spelling (对方账户账号) is the account (F21).

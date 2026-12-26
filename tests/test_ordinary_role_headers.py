@@ -89,7 +89,8 @@ def test_a_joined_column_never_replaces_the_other_partys_own_account_column(clie
     assert view["table_summary"]["question_counts"] == {"identity_conflict": 1}
 
 
-@pytest.mark.parametrize("other,number", [("对方账号", "009123450002"), ("对方账号", ""), ("对方卡号", "009123450002"), ("交易对方账号卡号", "009123450002")])
+@pytest.mark.parametrize("other,number", [("对方账号", "009123450002"), ("对方账号", ""), ("对方卡号", "009123450002"), ("交易对方账号卡号", "009123450002"),
+    ("对方银行卡号", "009123450002"), ("对方银行账号", "009123450002"), ("往来账号", "009123450002"), ("对方编号", "009123450002")])
 def test_a_joined_column_beside_another_number_waits_where_the_own_column_is_no_plain_one(client, make_case, other, number):
     """Under 本人账号 the two are not compared, so none is dropped in silence."""
     header = ["交易时间", "本人账号", other, "对方账号卡号", "收支标志", "交易金额", "交易网点名称"]
