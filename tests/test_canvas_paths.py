@@ -54,6 +54,18 @@ def test_a_name_beside_a_path_is_not_lost(question, kept):
     assert kept in canvas_paths.split(question)[0] and "QH-HT-22" not in canvas_paths.split(question)[0]
 
 
+@pytest.mark.parametrize("before, name, after", [
+    ("把合成丁的付款做成 Excel，保存为 ", "合成丙付款", "，最后一行合计"), ("把合成丁的付款做成 Excel，保存为", "合成丙付款", ""), ("合成丁的付款，文件名用 ", "合成丙转账明细", ""),
+    ("合成丁的付款另存为“", "合成丙和合成乙收了多少", "”"), ("把合成丁的付款命名为", "合成丙付了多少", " 存好"), ("合成丁的付款保存为 ", "合成丙的收款", "，按月汇总"), ("看看 ", "合成丙付款", " 里写了什么")])
+def test_the_name_of_a_file_to_be_made_orders_nothing(before, name, after):
+    question, files, *_ = canvas_paths.split(f"{before}{name}.xlsx{after}")
+    assert "合成丙" not in question and "合成乙" not in question and question.startswith(before) and question.endswith(after) and name in files
+
+
+def test_a_person_said_to_be_the_holder_is_no_name_of_a_file():
+    assert "合成丁" in canvas_paths.split("查付款户名为合成丁的流水并对照收据.xlsx")[0]
+
+
 @pytest.mark.parametrize("path", [
     PATHS[0], PATHS[1], PATHS[7], PATHS[12], PATHS[14], "文件夹 LINED-4D54CA 里的收据", "LINED-4D54CA的收据.pdf", r"D:\案件\付款明细 LINED-4D54CA (1).pdf", r"D:\案件\用户协议 LINED-4D54CA 签字版.pdf",
     "中国银行 LINED-4D54CA 回单.pdf", "收据 LINED-4D54CA (1).pdf", "资料 LINED-4D54CA.pdf", "LINED-4D54CA 中国银行回单.pdf", "LINED-4D54CA 转账回单.pdf", "LINED-4D54CA 合成丁的收据.pdf", "采购合同LINED-4D54CA.pdf", "租赁合同 (LINED-4D54CA).pdf", "文件夹名叫 LINED-4D54CA 里的收据", "LINED-4D54CA子文件夹", "http://example.com/ 和 案件/LINED-4D54CA/收据.pdf"])
