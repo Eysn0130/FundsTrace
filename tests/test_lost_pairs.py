@@ -3,6 +3,7 @@ import importlib.util
 import shutil
 from pathlib import Path
 
+import duckdb
 import pytest
 
 from test_cross_source_support import register
@@ -59,31 +60,183 @@ def test_an_answer_of_the_user_is_no_loss(case):
 
 
 def test_a_pair_whose_file_is_not_there_is_no_silent_loss(case):
-    assert outcomes(case("SYN before", PAID, GOT), case("SYN after", PAID)) == ["left"]
+    assert outcomes(case("SYN before", PAID, GOT), case("SYN after", PAID)) == ["no_file"]
 
 
-def test_a_record_without_a_kept_original_is_not_compared(case):
+@pytest.mark.parametrize("state", ["before", "after"])
+def test_a_record_without_a_kept_original_is_not_compared(case, state):
     from app import db
+    cases = {"before": case("SYN before", PAID, GOT), "after": case("SYN after", PAID, GOT)}
+    db.x("delete from import_records where case_id=?", [cases[state]])
+    assert outcomes(cases["before"], cases["after"]) == ["not_found"]
+
+
+def test_an_answer_outlives_a_file_that_is_taken_out_and_imported_again(case, client):
+    from app import analysis_snapshot, db, mirror_pairs
     before, after = case("SYN before", PAID, GOT), case("SYN after", PAID, GOT)
-    db.x("delete from import_records where case_id=?", [before])
-    assert outcomes(before, after) == ["no_position"]
+    pair = [record["flow_id"] for record in db.q_raw("select flow_id from mirror_pairs where case_id=? order by 1", [after])]
+    [group] = mirror_pairs.rule_groups(after, set(pair))
+    mirror_pairs.decide(after, group["group_key"], pair, "separate", analysis_snapshot.revision(after))
+    # The records of the answer are gone, its rows stand again under other numbers.
+    db.x("update mirror_decision_members set flow_id=flow_id+100000 where case_id=?", [after])
+    assert outcomes(before, after) == ["answered"]
 
 
-def test_the_program_prints_counts_and_fails_on_a_silent_loss(case, tmp_path, capsys):
+TABLES = """create table flows(case_id int,id bigint,self_account varchar,payer_account varchar,amount decimal(38,2),currency varchar);
+create table flow_sources(case_id int,source_id varchar,source_row bigint,flow_id bigint);
+create table import_members(case_id int,source_id varchar,member_path varchar,sha256 varchar);
+create table import_records(case_id int,source_id varchar,member_path varchar,record_no bigint,source_row bigint);
+create table same_side_folds(case_id int,flow_id bigint,kept_id bigint);
+create table same_side_groups(case_id int,group_key varchar,oversize boolean,settled boolean);
+create table same_side_group_members(case_id int,group_key varchar,flow_id bigint);
+create table same_side_group_pairs(case_id int,group_key varchar,judged varchar);
+create table mirror_pairs(case_id int,flow_id bigint,peer_id bigint,rule varchar);
+create table event_members(case_id int,flow_id bigint,event_id varchar,status varchar);
+create table mirror_groups(case_id int,group_key varchar,verdict varchar);
+create table mirror_group_members(case_id int,flow_id bigint,group_key varchar,side varchar);
+create table mirror_decisions(case_id int,decision_id varchar,seq bigint,verdict varchar,actor varchar);
+create table mirror_decision_members(case_id int,decision_id varchar,side varchar,source_id varchar,source_row bigint)"""
+
+
+@pytest.fixture
+def states():
+    """Case 1 joins record 1, a payment, with record 2, its receipt; case 2 holds the same rows as 11 and 12, and as 13
+    and 14 one more of either book. ``put(table, *rows)`` says what else is so."""
+    con = duckdb.connect()
+    con.execute(TABLES)
+
+    def put(table, *rows):
+        for one in rows:
+            con.execute(f"insert into {table} values ({','.join('?' * len(one))})", one)
+    for case_id, records in ((1, (1, 2)), (2, (11, 12, 13, 14))):
+        for flow in records:
+            book_ = "ab"[(flow + 1) % 2]
+            put("flows", (case_id, flow, book_, "a", 100, "CNY"))
+            put("flow_sources", (case_id, f"{case_id}{book_}", flow % 10, flow))
+            put("import_records", (case_id, f"{case_id}{book_}", "m", flow % 10, flow % 10 + 1))
+        put("import_members", *((case_id, f"{case_id}{name}", "m", f"sha-{name}") for name in "ab"))
+    put("mirror_pairs", (1, 1, 2, "120s"), (1, 2, 1, "120s"))
+    put.con = con
+    put.outcomes = lambda: [outcome for *_, outcome in lost.compare(con, 1, con, 2)]
+    return put
+
+
+def pair(one, other):
+    return (2, one, other, "120s"), (2, other, one, "120s")
+
+
+def group(key, verdict, *members):
+    return ("mirror_groups", (2, key, verdict)), ("mirror_group_members", *((2, flow, key, side) for flow, side in members))
+
+
+JOINED, OTHERS = ("mirror_pairs", *pair(11, 12)), ("mirror_pairs", *pair(11, 14), *pair(13, 12))
+HALF = ("mirror_pairs", *pair(11, 14))
+
+
+@pytest.mark.parametrize("said,outcome", [
+    ([], "silent"),
+    ([JOINED], "joined"),
+    ([OTHERS], "joined_apart"),
+    ([HALF], "silent"),
+    ([*group("g", None, (11, "payer"), (12, "payee"))], "asked"),
+    # Two records on one side of a question are never one transfer.
+    ([*group("g", None, (11, "payer"), (12, "payer"))], "asked_apart"),
+    ([*group("g", None, (11, "payer"), (14, "payee")), *group("h", None, (13, "payer"), (12, "payee"))], "asked_apart"),
+    ([HALF, *group("g", None, (13, "payer"), (12, "payee"))], "asked_apart"),
+    ([*group("g", None, (11, "payer"), (14, "payee"))], "silent"),
+    # A question that is answered asks nobody.
+    ([*group("g", "separate", (11, "payer"), (12, "payee"))], "silent"),
+    ([("event_members", (2, 11, "e", "confirmed"), (2, 12, "e", "confirmed"))], "joined"),
+    ([("event_members", (2, 11, "e", "confirmed"), (2, 12, "f", "confirmed"))], "silent"),
+    ([("event_members", (2, 11, "e", "unknown"), (2, 12, "e", "unknown"))], "silent"),
+], ids=str)
+def test_what_a_pair_joined_before_is_now(states, said, outcome):
+    for one in said:
+        states(*one)
+    assert states.outcomes() == [outcome]
+
+
+@pytest.mark.parametrize("answers,outcome", [
+    ([("separate", "user")], "answered"), ([("same", "user"), ("separate", "user")], "answered"),
+    ([("separate", "user"), ("same", "user")], "silent"), ([("separate", "model")], "silent")], ids=str)
+def test_the_last_answer_of_the_user_stands(states, answers, outcome):
+    for seq, (verdict, actor) in enumerate(answers):
+        states("mirror_decisions", (2, f"d{seq}", seq, verdict, actor))
+        states("mirror_decision_members", (2, f"d{seq}", "payer", "2a", 1), (2, f"d{seq}", "payee", "2b", 2))
+    assert states.outcomes() == [outcome]
+
+
+def printed_twice(states):
+    """The payment stands in both prints of its book, 1 and 3, and counts once before."""
+    states("flows", (1, 3, "a", "a", 100, "CNY"))
+    states("flow_sources", (1, "1a", 3, 3))
+    states("import_records", (1, "1a", "m", 3, 4))
+    states("same_side_folds", (1, 1, 1), (1, 3, 1))
+
+
+def test_the_copy_of_a_row_carries_the_payment(states):
+    printed_twice(states)
+    states("same_side_folds", (2, 11, 13), (2, 13, 13))
+    states("mirror_pairs", *pair(13, 12))
+    assert states.outcomes() == ["joined"]
+
+
+def test_a_copy_that_is_left_is_enough(states):
+    printed_twice(states)
+    states.con.execute("delete from flow_sources where flow_id=11")
+    states("mirror_pairs", *pair(13, 12))
+    assert states.outcomes() == ["joined"]
+
+
+@pytest.mark.parametrize("judged,outcome", [(None, "split_asked"), ("separate", "split")])
+def test_copies_that_count_apart_are_seen_beside_a_joined_one(states, judged, outcome):
+    printed_twice(states)
+    states(*JOINED)
+    states("same_side_groups", (2, "s", False, False))
+    states("same_side_group_members", (2, "s", 11), (2, "s", 13))
+    states("same_side_group_pairs", (2, "s", judged))
+    assert states.outcomes() == [outcome]
+
+
+@pytest.mark.parametrize("change,outcome", [
+    ("delete from flow_sources where flow_id=11", "no_payment"),
+    ("delete from flow_sources where source_id='2a'", "no_file"),
+    ("delete from import_records where source_id='2a'", "not_found"),
+    ("update flows set amount=101 where id=11", "not_found"),
+    ("update flows set currency='USD' where id=11", "not_found"),
+])
+def test_a_record_that_is_not_there_is_no_clean_result(states, change, outcome):
+    states(*JOINED)
+    states.con.execute(change)
+    assert states.outcomes() == [outcome]
+
+
+def test_the_payment_is_named_first_whichever_was_imported_first(states):
+    states.con.execute("update flows set self_account=case self_account when 'a' then 'b' else 'a' end where case_id=1")
+    assert [[sha for sha, _ in side] for _, *sides, _ in lost.compare(states.con, 1, states.con, 2) for side in sides] == [["sha-b"], ["sha-a"]]
+
+
+def test_the_program_prints_counts_and_its_exit_code_says_what_they_mean(case, tmp_path, capsys):
     from app import db
-    before, after = case("SYN before", PAID, GOT), case("SYN after", PAID, GOT, AGAIN)
+    before, after, short = case("SYN before", PAID, GOT), case("SYN after", PAID, GOT, AGAIN), case("SYN short", PAID)
     path, listed = tmp_path / "state.duckdb", tmp_path / "list.tsv"
 
-    def run(*more):
+    def run(after, *more):
         db.con().execute("checkpoint")
         shutil.copy(db.DB_PATH, path)
         code = lost.main([str(path), str(before), str(path), str(after), *more])
-        return code, dict(zip(*(line.split("\t") for line in capsys.readouterr().out.splitlines()[::2])))
+        lines = [line.split("\t") for line in capsys.readouterr().out.splitlines()]
+        assert lines[0] == [f"before: {db.q_raw('select policy from mirror_state where case_id=?', [before])[0]['policy']} "
+                            f"{db.q_raw('select policy from same_side_state where case_id=?', [before])[0]['policy']}"]
+        return code, {name: count for name, count in zip(lines[2], lines[-1]) if count != "0"}
 
-    code, total = run()
-    assert (code, total["asked"], total["silent"]) == (0, "1", "0")
+    assert run(after) == (0, {"rule": "all", "pairs": "1", "asked": "1"})
+    assert run(short) == (4, {"rule": "all", "pairs": "1", "no_file": "1"})
+    with pytest.raises(SystemExit) as stop:
+        run(after + 1000)
+    assert stop.value.code == 2
+    capsys.readouterr()
     db.x("delete from mirror_group_members where case_id=?", [after])
-    code, total = run("--list", str(listed))
-    assert (code, total["asked"], total["silent"]) == (1, "0", "1")
+    assert run(after, "--list", str(listed)) == (3, {"rule": "all", "pairs": "1", "silent": "1"})
     [_, line] = listed.read_text(encoding="utf-8").splitlines()
-    assert line.startswith("silent\t") and line.count("\t") == 5
+    assert line.startswith("silent\t") and line.count("\t") == 3
