@@ -47,7 +47,7 @@ const skillNote = '在循迹里，新建 Word、Excel、PowerPoint、PDF 直接�
 const DRIVES = /(?:New-Object\s+-Com|CreateObject|GetActiveObject|Dispatch(?:Ex)?|ActiveXObject|EnsureDispatch)[^\n]{0,40}?(?:Word|Excel|PowerPoint|KWPS|KWPP|KET|WPS|WPP|ET)\.Application/i;
 const SCRIPT = /\.(?:py|ps1|js|mjs|cjs|vbs|bat|cmd|sh)$/i, ABOUT = /docx|pptx|xlsx|openpyxl|reportlab|\.pdf\b/i;
 // 合同临时.docx, made on the way to 合同.pdf: the same name with a mark behind it. 临时用电合同.docx is a contract.
-const stem = file => path.basename(file, path.extname(file)), PASSING = /[-_ （(]*(?:临时|中间|过渡|te?mp)(?:版本?|文件|稿)?[)）]?$/i, MARKED = /临时|中间|过渡|草稿|te?mp|(?:word|docx)\s*(?:和|、|与|跟|及|以及)|(?:和|、|与|跟|及)\s*(?:一份)?\s*word/i;
+const stem = file => path.basename(file, path.extname(file)), PASSING = /[-_ （(]*(?:临时|中间|过渡|te?mp)(?:版本?|文件|稿)?[)）]?$/i, MARKED = /临时|中间|过渡|草稿|te?mp|word[^。；\n]{0,12}(?:都要|也要|各)|(?:word|docx)\s*(?:和|、|与|跟|及|以及)|(?:和|、|与|跟|及)\s*(?:一份)?\s*word/i;
 // 与流水核对一致, 核对无误, 经核对数据准确: said to be checked. Asked to check it themselves, the person is told nothing wrong.
 const CHECKED = /(?:核对|核实|校验|比对)[^。；\n]{0,14}(?:一致|无误|准确|相符|吻合)|与[^。；\n]{0,12}流水[^。；\n]{0,8}(?:一致|相符|吻合)/, OF_MONEY = /金额|合计|总额|数额|笔数|数据|流水|账/;
 // Held against the books by name, with other words around it.

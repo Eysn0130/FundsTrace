@@ -327,10 +327,12 @@ export function pagesAsked(text) {
     ?? new RegExp(`${show}\\s*[，,]?\\s*(?:(?:请|只)?(?:做|做成|要|共|总共|一共|分成|分为|控制在)\\s*)?${many}页(?!的|之|内容|要)`, 'i').exec(words)
     ?? new RegExp(`${show}[^。；\\n]{0,30}?(?:总共|一共|[，,]\\s*共|控制在|要|(?<!部)分成?|做成)\\s*${many}页(?!的|之|内容|要|\\s*(?:word|excel|pdf))`, 'i').exec(words);
   if (!found) return null;
-  // 最后要一页总结, 每个对方要一页 and Word 要 3 页 are no size of the deck, and of two sizes nobody can say which is.
-  const at = words.indexOf(found[1], found.index), before = words.slice(Math.max(0, at - 30), at), beside = found.index === at;
-  if (/不要[^，。]{0,6}$/.test(before) || !beside && (/每|各|最后|封面|部分|总结|结论|开头|目录|另|再|word|excel|pdf|报告/i.test(found[0].slice(0, at - found.index)) || /^\s*[页张]\s*(?:总结|结论|封面|目录|word|excel|pdf)/i.test(words.slice(at + found[1].length))
-    || new Set([...words.matchAll(/([\d一二两三四五六七八九十]+)\s*页/g)].map(one => one[1])).size > 1)) return null;
+  // One page is a part more often than a deck: 每人一页 PPT, 再加一页总结. Nor is a size said of each person, of another
+  // file, or beside a second size.
+  const at = words.indexOf(found[1], found.index), before = words.slice(0, at).split(/[，,。；;\n]/).at(-1), after = words.slice(at + found[1].length);
+  if (/^(?:1|一)$/.test(found[1]) && !/(?:只|就|仅)[^，。]{0,3}$/.test(before) || /不要[^，。]{0,6}$|每|各|加|最后|封面|部分|正文|word|excel|pdf|报告[^，。]{0,3}要/i.test(before) || /^\s*[页张]\s*(?:讲|写|放|总结|结论|封面|目录|word|excel|pdf)/i.test(after)
+    || /word|excel|pdf/i.test(words.slice(found.index, Math.max(found.index, at)))
+    || new Set([...words.matchAll(/(?<!第|每|最后)([\d一二两三四五六七八九十]+)\s*页/g)].map(one => one[1])).size > 1) return null;
   if (/以内|左右|以上|以下|多/.test(words.slice(found.index + found[0].length, found.index + found[0].length + 3)) || /(?:至少|最多|不超过|大约|约)\s*$/.test(words.slice(0, words.indexOf(found[1], found.index)))) return null;
   const [one] = found.slice(1), digit = '零一二三四五六七八九'.indexOf(one.at(-1));
   return /^\d/.test(one) ? +one || null : one === '两' ? 2 : one.startsWith('十') ? 10 + Math.max(0, digit) : one.endsWith('十') ? 10 * '零一二三'.indexOf(one[0]) : digit;
