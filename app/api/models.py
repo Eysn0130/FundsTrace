@@ -1061,6 +1061,11 @@ class TraceWithdrawn(ContractModel):
     steps: int
 
 
+class ImportAgain(ContractModel):
+    """Files judged beside a withdrawn one that could not be judged again: they count as before until imported again."""
+    filenames: list[str]
+
+
 ImportColumnField = Literal["direction", "self_account", "self_name", "counter_account", "counter_name",
                             "trade_time", "time_part", "amount", "income_amt", "expense_amt",
                             "currency", "balance", "trade_no", "summary", "channel"]
@@ -1451,6 +1456,7 @@ class WithdrawnImport(ContractModel):
     source_id: str
     batch_id: Identifier
     trace_withdrawn: TraceWithdrawn | None = Field(default=None, exclude_if=lambda value: value is None)
+    import_again: ImportAgain | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class CleanupRequest(ContractModel):
@@ -1905,7 +1911,7 @@ class ModelTrialResult(ContractModel):
 
 
 class RowDirectionChoice(ContractModel):
-    """How a row whose direction its original leaves open stands; ``answered``: by an answer about this very row."""
+    """How a row stands whose direction its original leaves open, or gives by a rule the user may overrule; ``answered``: by an answer about this very row."""
     direction: Literal["in", "out"] | None
     answered: bool
 

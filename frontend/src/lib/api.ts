@@ -136,7 +136,7 @@ export const api = {
     const response = await fetch(`/api/batches/${encodeURIComponent(batchId)}/withdrawal?${query}`, { signal });
     if (!response.ok) throw new Error('撤回结果暂时无法核对。');
     return await response.json() as { state: string; case_id?: string; batch_id?: string; source_id?: string | null;
-      operation_id?: string; batch_active?: boolean; analysis_revision?: string };
+      operation_id?: string; batch_active?: boolean; analysis_revision?: string; message?: string };
   },
   imports: (id: string, signal?: AbortSignal, importId?: string) =>
     request<ImportSessionList>(`${casePath(id)}/imports?${importId === undefined ? 'limit=100' : 'import_id=' + encodeURIComponent(importId)}`, { signal }),

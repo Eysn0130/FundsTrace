@@ -10072,10 +10072,18 @@ async function deleteBatch(batch, context) {
     const caseId = encodeURIComponent(context.caseId);
     const operation = crypto.randomUUID();
     let answer;
+    // Files judged beside it are read again: that can take as long as their import, so its step is shown.
+    let asking = true;
+    const steps = setInterval(async () => {
+      const step = await batchRequest(`/api/batches/${encodeURIComponent(task.id)}/withdrawal?case_id=${caseId}&operation_id=${operation}`).catch(() => null);
+      if (step?.message && asking && current()) showBatchFeedback(step.message);
+    }, 2000);
     try {
       answer = await batchRequest(`/api/batches/${encodeURIComponent(task.id)}?case_id=${caseId}`,
         { method: 'DELETE', headers: { 'X-FundsTrace-Withdrawal': operation } });
+      asking = false; clearInterval(steps);
     } catch (error) {
+      asking = false; clearInterval(steps);
       if (error.status >= 400 && error.status < 500) throw error;
       task.check = { id: operation, batchId: String(task.id) };
       window.FundsUnifiedImport?.notifyWithdrawal?.(context, true, task.check);
@@ -10101,6 +10109,8 @@ async function deleteBatch(batch, context) {
     // Automatically drawn steps the withdrawal took off the canvas are said, as on import.
     const withdrawnSteps = Number(answer?.trace_withdrawn?.steps || 0);
     if (withdrawnSteps) toast(`有 ${withdrawnSteps} 条自动追踪的去向因新数据不再唯一，已撤下。`, 'info');
+    const again = answer?.import_again?.filenames || [];
+    if (again.length) toast(`“${again[0]}”${again.length > 1 ? `等 ${again.length} 份文件` : ''}曾与它一起核对，无法自动重新核对，请撤回后重新导入。`, 'warn');
     try { if(window.FundsAppNavigation) await window.FundsAppNavigation.dataChanged(); else await refreshAll(); }
     catch (_) {
       if (current()) showBatchFeedback('批次已删除，工作区刷新未完成。', async () => {

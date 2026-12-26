@@ -61,8 +61,8 @@ from .services.import_posting_overlap import vector_relation
 # "shared" (2026-12-24) joins v10: it needs a mark only new imports write, so no registered case reads otherwise.
 # v11: the currency another original names (``_book``). v12 (the same day): an export that writes the day alone beside one that writes the time (``_dated``).
 # v13 (2026-12-25): two cards of one account in one file, asked where the import could not tell; ``_two_numbers`` goes by the
-# number each table itself writes.
-POLICY = "same-side-pending-v13"
+# number each table itself writes. v14 (2026-12-26): rows that write the day or 00:00:00 are asked as rows of any other time.
+POLICY = "same-side-pending-v15"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
 NUMBERS_VERSION = "3"
@@ -135,8 +135,8 @@ def _written_own(case_id, flow_ids):
 def _candidates(case_id, balanced=None, holders=None, texts=None, known=None):
     """Effective flows sharing time, amount, currency, both ends and own ledger with another one.
 
-    ``balanced`` receives ``{flow: balance}`` of those that move money at a written clock, state the balance after it
-    and meet no movement of their own account the other way at that clock: one of two such flows with one balance
+    ``balanced`` receives ``{flow: balance}`` of those that move money, state the balance after it
+    and meet no movement of their own account the other way at that time: one of two such flows with one balance
     is not a posting of its own. ``holders`` receives ``{flow: holder}`` as written beside the own account,
     ``texts`` ``{flow: (group, summary)}``, ``known`` the flows that state a balance.
     """
@@ -153,8 +153,8 @@ def _candidates(case_id, balanced=None, holders=None, texts=None, known=None):
         order by f.id""", [case_id, case_id, case_id])
     groups = defaultdict(lambda: defaultdict(list))
     for row in rows:
-        clock = row["trade_time_utc"] is not None or row["trade_time"].time() != time.min
-        if balanced is not None and row["balance"] is not None and row["amount"] and clock:
+        # Midnight mostly means that the time is not known (ruling of 2026-12-26): no proof, and no reason not to ask.
+        if balanced is not None and row["balance"] is not None and row["amount"]:
             balanced[row["id"]] = row["balance"]
         # The transaction number aside: it is read with the number cells (``_rows``). One account is one ledger
         # whatever holder name a row writes for it, and a summary tells no two payments apart (v11).
@@ -164,7 +164,7 @@ def _candidates(case_id, balanced=None, holders=None, texts=None, known=None):
             if row["self_name"]:
                 holders[row["id"]] = row["self_name"]
             row = {**row, "self_name": "", **{side + "_name": "" for side in sides}}
-        alike = importer._posting_key({**row, "summary": "", "balance": None}, default_currency="CNY")[1:], own, row["self_name"] or ""
+        alike = importer._posting_key({**row, "summary": "", "channel": "", "payer_bank": "", "payee_bank": "", "balance": None}, default_currency="CNY")[1:], own, row["self_name"] or ""
         groups[alike][row["balance"]].append(row["id"])
         texts[row["id"]] = alike, row["summary"] or ""
         if known is not None and row["balance"] is not None:
@@ -2721,7 +2721,7 @@ def backfill(case_id):
 
 def ensure():
     """Startup: read missing number cells once and compute groups for cases written before this policy."""
-    from . import analysis_snapshot, mirror_pairs
+    from . import account_keys, analysis_snapshot, counterparty_copies, mirror_pairs
     stale = db.q_raw("""select c.id case_id,coalesce(s.numbers_version,'')<>? backfill from cases c
         left join same_side_state s on s.case_id=c.id
         where (coalesce(s.policy,'')<>? or coalesce(s.numbers_version,'')<>?)
@@ -2732,7 +2732,11 @@ def ensure():
             with db.case_headroom("same_side_policy", row["case_id"]), db.case_transaction(row["case_id"]):
                 if row["backfill"]:
                     backfill(row["case_id"])
-                if rebuild(row["case_id"]):
+                changed = rebuild(row["case_id"])
+                if counterparty_copies.follow_folds(row["case_id"]):
+                    account_keys.refresh(row["case_id"])
+                    changed = True
+                if changed:
                     mirror_pairs.rebuild(row["case_id"])
                     analysis_snapshot.invalidate(row["case_id"], refresh_source_index=False)
         with db._lock:
@@ -3185,13 +3189,18 @@ def decide(case_id, group_key, member_ids, verdict, expected_revision, *, scope=
         dormant = _resolve(case_id, *_groups(case_id))[3].get(decision_id)
         if dormant is not None:
             raise ServiceError(409, "same_side_conflict", f"这项认定现在不能生效：{DORMANT[dormant[0]]}")
-        from . import case_reversals
-        if case_reversals.concerned(case_id):
+        from . import account_keys, case_reversals, counterparty_copies, evidence_resolution
+        if typed := counterparty_copies.typed(case_id):
+            # The end that typed evidence names was set aside for the party the copies name: read again.
+            evidence_resolution.rebuild(case_id)
+        if typed or case_reversals.concerned(case_id):
             # Which records are one payment decides which original a reversal of another file takes back.
             from . import event_resolution
-            event_resolution.rebuild(case_id)
+            event_resolution.rebuild(case_id, force_full=typed)
         else:
             rebuild(case_id)
+            if counterparty_copies.follow_folds(case_id):
+                account_keys.refresh(case_id)
             mirror_pairs.rebuild(case_id)
         analysis_snapshot.invalidate(case_id, refresh_source_index=False)
         revision = analysis_snapshot.revision(case_id)

@@ -541,8 +541,9 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
         entities = entity_condition(("payer_account", "payee_account", "self_account"), "{} ilike ?", like(account), case_id)
         conds.append("(payer_account = ? or payee_account = ? or self_account = ? or raw_self_account = ?)" if account_exact else """(payer_account ilike ? or payee_account ilike ? or self_account ilike ? or raw_self_account ilike ? or payer_display_account ilike ? or payee_display_account ilike ?
             or id in (select c.flow_id from flow_source_card_aliases c where c.case_id=? and c.own_card ilike ?)
+            or id in (select o.flow_id from counterparty_other_numbers o where o.case_id=? and o.other ilike ?)
             or """ + entities[0] + ")")
-        params += [account.strip()] * 4 if account_exact else [like(account)] * 6 + [case_id, like(account)] + entities[1]
+        params += [account.strip()] * 4 if account_exact else [like(account)] * 6 + [case_id, like(account)] * 2 + entities[1]
         conds[-1] = "(" + conds[-1] + (" or source_counter_account = ? or source_counter_id = ?)" if account_exact else " or source_counter_account ilike ? or source_counter_id ilike ?)")
         params += [account.strip() if account_exact else like(account)] * 2
     entity_query = unicodedata.normalize("NFKC", entity).strip().lower()
@@ -556,10 +557,11 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
             or contains(lower(coalesce(payer_name,'')), ?) or contains(lower(coalesce(payee_name,'')), ?)
             or contains(lower(coalesce(payer_display_account,'')), ?) or contains(lower(coalesce(payee_display_account,'')), ?)
             or id in (select c.flow_id from flow_source_card_aliases c where c.case_id=? and contains(lower(c.own_card), ?))
+            or id in (select o.flow_id from counterparty_other_numbers o where o.case_id=? and contains(lower(o.other), ?))
             or {entities[0]}
             or payer_account in {identities} or payee_account in {identities}
         )""")
-        params += [entity_query] * 6 + [case_id, entity_query] + entities[1] + [case_id, entity_query] * 2
+        params += [entity_query] * 6 + [case_id, entity_query] * 2 + entities[1] + [case_id, entity_query] * 2
     if name.strip():
         conds.append("(payer_name ilike ? or payee_name ilike ?)")
         params += [like(name)] * 2
@@ -571,9 +573,10 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
             wanted = unicodedata.normalize("NFKC", counter).strip().lower()
             entities = entity_condition(("payer_account", "payee_account"), "contains(lower({}),?)", wanted, case_id)
             conds.append(f"""(payer_name ilike ? or payer_account ilike ? or payee_name ilike ? or payee_account ilike ?
+                or id in (select o.flow_id from counterparty_other_numbers o where o.case_id=? and contains(lower(o.other), ?))
                 or {entities[0]}
                 or payer_account in {identities} or payee_account in {identities})""")
-            params += [like(counter)] * 4 + entities[1] + [case_id, wanted] * 2
+            params += [like(counter)] * 4 + [case_id, wanted] + entities[1] + [case_id, wanted] * 2
         conds[-1] = "(" + conds[-1] + (" or source_counter_account = ? or source_counter_id = ?)" if counter_exact else " or source_counter_account ilike ? or source_counter_id ilike ?)")
         params += [counter.strip() if counter_exact else like(counter)] * 2
     if kw.strip():
@@ -1153,7 +1156,8 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
     # admits two-sided records (test_one_sided_members_keep_every_read_complete).
     if delta is None and sum(len(edge["ids"]) for edge in edges) < rollups[(3, None, None)]["observation_count"]:
         traced = {item["anchor_id"] for item in trace_pending}
-        dots = _terminal_dots(source, params, traced | asked)
+        from . import counterparty_copies
+        dots = _terminal_dots(source, params, traced | asked | counterparty_copies.held_flows(case_id, tracked))
         for item in trace_pending:
             if item["anchor_id"] in dots:
                 item["subtotal"] = dots[item["anchor_id"]]

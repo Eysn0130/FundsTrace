@@ -13,7 +13,7 @@ import json
 import re
 import unicodedata
 
-from . import db, transaction_time
+from . import counterparty, db, transaction_time
 from .table_import import TRIAL_MEMBER_ARCHIVE_PROFILE
 
 POLICY = "scoped-event-reference-v1"
@@ -44,6 +44,7 @@ def _json(value):
 def _text(value):
     return (isinstance(value, str) and bool(value) and value == value.strip()
             and len(value) <= _MAX_FIELD and value.casefold() not in {"null", "none", "nan", "n/a"}
+            and not counterparty.export_null(value)
             and any(char.isalnum() for char in value)
             and not any(unicodedata.category(char) in {"Cc", "Cf"} for char in value))
 
@@ -253,11 +254,13 @@ def rebuild(case_id, *, changed_sources=None, force_full=False, pair_decision=No
     ``ledgers_read``: the caller is ``account_identity``, deriving the case
     again under the identities it has just read.
     """
-    from . import account_identity, account_keys, case_reversals, mirror_cards, mirror_pairs, same_side_pairs
+    from . import account_identity, account_keys, case_reversals, counterparty_copies, mirror_cards, mirror_pairs, same_side_pairs
     # What the last rebuild read a card as is found again below; nothing before that may rest on it.
     mirror_cards.clear(case_id)
     # A reversal and its original in two files are read again on the rows the case now holds.
     cleared = case_reversals.clear(case_id)
+    # The party the active prints of a posting name, then the numbers they are read as.
+    counterparty_copies.refresh(case_id)
     # Spellings of one account number are one account (F15) for every reader below.
     account_keys.refresh(case_id)
     # Which keys are one ledger is read from the whole case after this transaction, which it cannot
@@ -275,10 +278,15 @@ def rebuild(case_id, *, changed_sources=None, force_full=False, pair_decision=No
     if case_reversals.rebuild(case_id):
         result = _rebuild_events(case_id, force_full=True, pair_decision=pair_decision)
         same_side_pairs.rebuild(case_id)
+    # Now that it stands which records are one payment, the one counted goes by the party any of them names.
+    if counterparty_copies.refresh_folded(case_id):
+        account_keys.refresh(case_id)
     mirror_pairs.rebuild(case_id)
     # A card an answer makes an account's is read as that account by the pairs above: where the rows of this
     # very change gave or took such a card, they are found again.
-    if _settle and mirror_pairs.card_aliases(case_id) != aliases and case_reversals.concerned(case_id):
+    # So are the parties the prints of a posting name: a card and its account are one.
+    if (_settle and mirror_pairs.card_aliases(case_id) != aliases
+            and (case_reversals.concerned(case_id) or counterparty_copies.refresh(case_id, folded=True))):
         return rebuild(case_id, force_full=True, pair_decision=pair_decision, ledgers_read=ledgers_read, _settle=_settle - 1)
     return result
 
@@ -634,7 +642,7 @@ def _voucher_candidates(case_id, flow_id, limit):
     join effective_visible_flows f on f.case_id=fs.case_id and f.id=fs.flow_id
     cross join unnest(try_cast(json_extract_string(r.details_json,'$.source_field_evidence') as json[])) e(cell)
     where r.disposition in ('imported','duplicate') and f.id<>? and k.region is not null and k.region<>''
-      and regexp_matches(k.voucher,'[\p{L}\p{N}]') and lower(k.voucher) not in ('0','null','none','nan','n/a')
+      and regexp_matches(k.voucher,'[\p{L}\p{N}]') and lower(k.voucher) not in ('0','null','none','nan','n/a') and k.voucher<>'\N'
       and json_extract_string(json_extract_string(r.details_json,'$.source_ledger_evidence'),'$.header_scope')=k.region
       and json_extract_string(cell,'$.role')='independent_voucher_reference'
       and json_extract_string(cell,'$.column_index')=k.column_no

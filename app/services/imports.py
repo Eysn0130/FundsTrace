@@ -77,6 +77,7 @@ _RESUMED_AFTER_RESTART = "_resumed_after_restart"
 # session that re-reads a registered original after an upgrade (upgrade_reread, P5).
 GENERATION_KEY = "_interpretation_generation"
 UPGRADE_REREAD_KEY = "_upgrade_reread"
+JUDGED_AGAIN_KEY = "_judged_again"  # Its batch: read again because a file it was judged beside is withdrawn (withdrawal_rejudge).
 UPGRADE_REVERTED_KEY = "_upgrade_reverted"
 # A user's own new reading of an original an upgrade re-read left for review:
 # its write withdraws that registration in the same transaction.
@@ -118,7 +119,7 @@ _PDF_TEXT_READERS = {
     pdf_text_import.PROFILE: pdf_text_import, **dict.fromkeys(pdf_text_observations.PROFILES, pdf_text_observations),
 }
 _PDF_PROFILES = (pdf_import.PROFILE, *_PDF_TEXT_READERS)
-_extensions = {".csv", ".txt", ".tsv", ".xlsx", ".xls", ".zip", ".rar", ".7z"}
+_extensions = {".csv", ".txt", ".tsv", ".xlsx", ".xls"} | rar_archive.ARCHIVE_SUFFIXES
 # Spreadsheet names whose reader is chosen by the leading bytes (table_xls.detected_suffix).
 _workbook_names = {".xlsm", ".et", ".html", ".htm", ".docx", ".dat", ".pdf"}
 _max_upload = 300 * 1024 * 1024
@@ -138,6 +139,8 @@ _messages = {"parsing": "解析文件…", "importing": "写入流水…", "done
 _errors = {"import_interrupted": "上次导入被中断，未完成的数据已回滚，请确认后重试",
            "historical_evidence_overlap": "本案已有相同原件的历史资金解释，本次未写入任何资金；请在新案件导入完整目录",
            "preview_history_changed": "本案其他来源或自动映射的依据已变化，与已确认的预览不同，本次未写入任何资金。请重新预览后再确认。",
+           "row_direction_shared": "另一份导入里也有这一笔，收付方向相反。这一份里若另有一行才是那一笔，请先指定那一行；否则请先收回那一份里的指定，或撤回其中一份导入",
+           "row_direction_opposed": "同一笔在这份文件的另一处已写明或指定了相反的收付方向，原记录未改动",
            "row_direction_unread": "按所选方向仍不能入账，原记录未改动",
            "source_posting_repreview": "原件对资金成立的说明需要重新核对。请在导入记录中重新预览原件。",
            "posting_identity_repreview": "原行判重的读法已更新，旧预览中的行现在处置不同（接纳或待核）。请按同一原件重新预览后确认。",
@@ -1668,7 +1671,7 @@ def _bind_shared_cancellation_plan_history(case_id, plan, stats, excluded=()):
         stats.update(plan["stats"])
 
 
-def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), commit=False, excluded_sources=(),
+def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), retained_reasons=None, commit=False, excluded_sources=(),
                      preview_changes=None, check_repeat_v2=False, reviewed=False):
     plan = parsed[0].attrs.get("table_plan")
     if plan is not None and plan["profile"] in _PDF_PROFILES:
@@ -1684,6 +1687,13 @@ def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), commit=
                 preview_changes.enter_context(store.preview_holds(plan, stats))
             fresh = import_posting_overlap.held_rows(case_id, plan, rows, source, _source, commit=commit,
                                                      excluded=excluded_sources, check_repeat_v2=check_repeat_v2)
+            if answered := import_posting_overlap.answered_otherwise(case_id, plan, rows, excluded_sources) - fresh:
+                fresh = fresh | answered
+                plan.setdefault(import_posting_overlap.HOLD_REASONS, {}).update(dict.fromkeys(answered, import_posting_overlap.ANSWERED_REASON))
+            plan.pop(import_posting_overlap.BALANCED_HERE, None)
+            if balanced := import_posting_overlap.balanced_otherwise(case_id, plan, rows, excluded_sources, fresh | set(retained_holds)):
+                fresh = fresh | set(balanced)
+                plan.setdefault(import_posting_overlap.HOLD_REASONS, {}).update(balanced)
             if commit:
                 # What this reading holds by itself, before a frozen preview's
                 # holds join it: the re-preview gate compares the two readings
@@ -1691,6 +1701,9 @@ def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), commit=
                 # the preview cache stamped it.
                 plan[import_posting_overlap.FRESH_HOLD] = sorted(fresh)
             holds = fresh | set(retained_holds)
+            reasons = {number: code for number, code in (retained_reasons or {}).items() if number in holds - fresh}
+            if reasons:    # Held by the preview alone: for the reason it showed.
+                plan[import_posting_overlap.HOLD_REASONS] = {**plan.get(import_posting_overlap.HOLD_REASONS, {}), **reasons}
             if holds:
                 plan[import_posting_overlap.HOLD] = sorted(holds)
                 for number in holds.difference(plan.get(READING_HISTORY_LINKS, ())):
@@ -1736,10 +1749,16 @@ def _legacy_table_ready_session(profile, session):
 
 
 def _remember_posting_overlap(request, plan):
-    from .import_posting_overlap import HOLD
-    request.pop(HOLD, None)
+    from .import_posting_overlap import ANSWERED_REASON, BALANCED_HERE, BALANCED_REASON, HOLD, HOLD_REASONS
+    for key in (HOLD, HOLD_REASONS, BALANCED_HERE):
+        request.pop(key, None)
     if plan and plan.get(HOLD):
         request[HOLD] = plan[HOLD]
+        if named := {str(number): code for number, code in plan.get(HOLD_REASONS, {}).items()
+                     if code in (ANSWERED_REASON, BALANCED_REASON)}:
+            request[HOLD_REASONS] = named
+        if plan.get(BALANCED_HERE):
+            request[BALANCED_HERE] = True
     # The rows the same-ledger repeat reading (I7) wrote as repeats in this
     # preview: the confirmation must read the same (_refuse_same_ledger_repeats).
     request.pop(same_ledger_repeat.SESSION_KEY, None)
@@ -2228,6 +2247,8 @@ def _write_feedback_journal(cid, source_id, plan):
     columns = ["case_id", "source_id", "record_no", "member_path", "source_row", "record_key", "disposition", "reason_code", "details_json"]
     values, encoded_bytes = [], 0
     identity_rows = []
+    from .. import counterparty_copies
+    disposition_of = lambda record: refs.get(record["record_no"], record["disposition"])
 
     def write_batch():
         frame = importer.pd.DataFrame(values, columns=columns)
@@ -2253,7 +2274,11 @@ def _write_feedback_journal(cid, source_id, plan):
         # A staged record hands out copies: take the cells from one copy and encode that copy.
         record_details = dict(record["details"])
         if (cells := record_details.pop(table_import.IDENTITY_CELLS_FIELD, None)) is not None:
-            identity_rows.extend([cid, source_id, record["record_no"], *row] for row in table_import.identity_cell_rows(cells))
+            found = table_import.identity_cell_rows(cells)
+            identity_rows.extend([cid, source_id, record["record_no"], *row] for row in found)
+            # The narrow table stays with the case; what the counterparty's copies are read by goes with its journal.
+            if disposition_of(record) in ("imported", "duplicate"):
+                record_details.update(counterparty_copies.card_of(found))
         details = _json(record_details)
         size = len(details.encode("utf-8"))
         if size > JOURNAL_CHUNK_BYTES:
@@ -2549,7 +2574,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
     extension = Path(filename).suffix
     suffix = extension.lower() or ".csv"
     is_pdf = suffix == ".pdf" and intake_trial and surface == "v1"
-    pdf_member_observations = intake_trial and suffix in {".zip", ".rar", ".7z"}
+    pdf_member_observations = intake_trial and suffix in rar_archive.ARCHIVE_SUFFIXES
     if suffix not in _extensions | _workbook_names and not is_pdf:
         raise ServiceError(400, "unsupported_file_type", "请上传 CSV、TXT、TSV、DAT、Excel、WPS 表格、网页或 Word 表格、文字型 PDF、ZIP、RAR 或 7z 文件")
     # A workbook is read by its leading bytes: HTML or XML saved as .xls, a
@@ -2563,7 +2588,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
     elif suffix == ".pdf" and not is_pdf:
         raise ServiceError(400, "table_invalid", "这不是 PDF 文件，未导入")
     else:
-        reading = None if suffix in {".zip", ".rar", ".7z", ".pdf"} else table_xls.reading_kind(source, suffix)
+        reading = None if suffix in rar_archive.ARCHIVE_SUFFIXES | {".pdf"} else table_xls.reading_kind(source, suffix)
         suffix = table_xls.detected_suffix(head, suffix)
     source.seek(0)
     if is_pdf and cid is None:
@@ -2611,7 +2636,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
             if books:
                 archive_profile = table_archive.BANK_SOURCE_EVIDENCE_PROFILE
                 resolve_evidence = True
-            elif suffix in {".zip", ".rar", ".7z"} and batch is None:
+            elif suffix in rar_archive.ARCHIVE_SUFFIXES and batch is None:
                 resolve_evidence = (resolve_evidence or intake_trial or evidence_resolution.complete_family(source)
                                     or evidence_resolution.declared_auxiliary_family(source))
                 readings = table_archive.leaf_readings(source)
@@ -2626,8 +2651,8 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
             table_profile = batch["profile"] if batch is not None else (((archive_profile if resolve_evidence or archive_profile in table_archive.XLS_EVIDENCE_PROFILES
                                or table_archive.needs_directory_rules(source, readings) else table_archive.PROFILE)
                               if books or suffix in {".rar", ".7z"} or table_archive.should_parse(source, native_observations=True, retain_opaque=intake_trial) else None)
-                             if suffix in {".zip", ".rar", ".7z"} else table_import.VOUCHER_REFERENCE_XLS_PROFILE if suffix == ".xls" else table_import.VOUCHER_REFERENCE_EVIDENCE_PROFILE if resolve_evidence else TABLE_PROFILE)
-            if suffix in {".zip", ".rar", ".7z"} and table_profile in table_archive.SUPPORTED_PROFILES and not books:
+                             if suffix in rar_archive.ARCHIVE_SUFFIXES else table_import.VOUCHER_REFERENCE_XLS_PROFILE if suffix == ".xls" else table_import.VOUCHER_REFERENCE_EVIDENCE_PROFILE if resolve_evidence else TABLE_PROFILE)
+            if suffix in rar_archive.ARCHIVE_SUFFIXES and table_profile in table_archive.SUPPORTED_PROFILES and not books:
                 member_isolation = table_archive.MEMBER_ISOLATION_POLICY
             try:
                 with pdf_glyphs.cancellable(cancelled):
@@ -2804,7 +2829,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                         import_preview_cache.key(cache_session, _table_profile(cache_session), _table_overrides(cache_session)),
                         parsed, pure_stamp):
                     parsed = None  # The finite cache now owns this one original plan.
-        result["automatic"] = not _preview_needs_confirmation(result, request, reference_basis=reference_basis,
+        result["automatic"] = not _preview_needs_confirmation(result, request, reference_basis=reference_basis, replacing=bool(replacing),
                                                              reference_choice_conflict=reference_choice_conflict)
         if result["automatic"] and not (replacing or review_of or redo_probe_of) and _words_wait(result):
             # The user's own upload waits for him. A file already imported is read again as before.
@@ -2846,11 +2871,15 @@ def _words_wait(result):
                     for value in column["values"]))
 
 
-def _preview_needs_confirmation(result, request, *, reference_basis=None, reference_choice_conflict=False):
+def _preview_needs_confirmation(result, request, *, reference_basis=None, reference_choice_conflict=False, replacing=False):
     """Whether a preview waits for the user rather than committing on its own."""
     from . import ordinary_posting_review as posting_owner
-    from .import_posting_overlap import HOLD
+    from .import_posting_overlap import ANSWERED_REASON, BALANCED_REASON, HOLD
     summary = result.get("table_summary") or {}
+    # Rows an import holds for the user's own answer, or as another print of theirs counts by its balances, keep no
+    # later reading of its original waiting.
+    counts = summary.get("reason_counts", {})
+    held = HOLD in request and not (replacing and counts.get(ANSWERED_REASON, 0) + counts.get(BALANCED_REASON, 0) == len(request[HOLD]))
     deliberate = summary.get("profile") in {
         *table_import.RETAINED_CSV_SOURCE_PROFILES, *table_import.CSV_TAIL_ORDINARY_PROFILES,
         table_import.BANK_FEEDBACK39_WORKBOOK_PROFILE,
@@ -2859,7 +2888,7 @@ def _preview_needs_confirmation(result, request, *, reference_basis=None, refere
         table_import.SCOPED_CLIENT_FEEDBACK_PROFILE}
     # Same-use text columns only offer an optional choice of summary or
     # channel wording; they never withhold an otherwise automatic upload.
-    deliberate = (deliberate or posting_owner.KEY in request or HOLD in request
+    deliberate = (deliberate or posting_owner.KEY in request or held
                   or _stored_direction_alternatives(request)
                   or bool(request.get(table_import.SOURCE_POSTING_HOLDS_KEY)))
     if (summary.get("unresolved") and not summary.get("accepted")
@@ -4024,11 +4053,22 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 raise ServiceError(409, "reference_original_active", _errors["reference_original_active"])
             phase("核对历史流水")
             feedback_digests = _bind_feedback_plan(session["case_id"], parsed, replaced_sources)
-            from .import_posting_overlap import HOLD
+            from .import_posting_overlap import BALANCED_REASON, HOLD, HOLD_REASONS
+            named = {int(number): code for number, code in request.get(HOLD_REASONS, {}).items()}
+            retained = request.get(HOLD, ())
+            if request.get(UPGRADE_REREAD_KEY):
+                # Its preview met the former readings of the files read again with it. What they counted the other way
+                # is settled here, against what counts by now: one of the prints has to.
+                retained = [number for number in retained if named.get(number) != BALANCED_REASON]
             table_digests = _bind_table_plan(
-                session["case_id"], parsed, source=session, retained_holds=request.get(HOLD, ()),
+                session["case_id"], parsed, source=session, retained_holds=retained, retained_reasons=named,
                 commit=True, excluded_sources=replaced_sources, reviewed=REREAD_REPLACES_KEY in request,
                 check_repeat_v2=_session_reading(request, same_ledger_repeat.RECEIPT_KEY) == 2)
+            if request.get(import_column_decision.ANSWERING) and table_plan is not None:
+                from .import_posting_overlap import counted_otherwise
+                if against := counted_otherwise(session["case_id"], table_plan, rows, replaced_sources, {
+                        (path, row) for path, row, way in request[import_column_decision.ANSWERING] if way}):
+                    raise ServiceError(409, against[0], _errors[against[0]])
             # The confirmation covers the rows the case's stored sources
             # decided when it was previewed. One that is released or decided
             # differently now is written only after a new preview shows it.
@@ -4067,7 +4107,8 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 ):
                     raise ServiceError(409, "pdf_observations_changed", _errors["pdf_observations_changed"])
                 request[_INTAKE_ITEMS] = materials_after
-            if layout and table_import.confirmed_plan_sha256(table_plan) != layout.get("bound_plan_sha256"):
+            # The digest covers how the rows met the withdrawn file: judged again without it, they may well differ.
+            if layout and not request.get(JUDGED_AGAIN_KEY) and table_import.confirmed_plan_sha256(table_plan) != layout.get("bound_plan_sha256"):
                 raise ServiceError(409, "layout_preview_changed", "案件来源发生变化，请重新核对预览")
             archive_csv = (table_plan is not None and table_plan["profile"] in table_archive.SUPPORTED_PROFILES
                            and table_plan["profile"] not in table_archive.EVIDENCE_PROFILES)
@@ -4112,6 +4153,8 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 if any(overlap_links.get(n, fid) != fid for n, fid in reading_links.items()):
                     raise ServiceError(409, "posting_link_stale", "同一原行的来源关联已变化，请重新预览")
                 overlap_links.update(reading_links)
+            if request.get(JUDGED_AGAIN_KEY):
+                provenance["batch_id"] = request[JUDGED_AGAIN_KEY]  # The user's list and an answer under way name it.
             phase("写入流水")
             receipt = importer.commit_rows(session["filename"], mode, rows, stats,
                                            case_id=session["case_id"], provenance=provenance,
@@ -4234,7 +4277,8 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 phase("核对账户")
                 receipt["resolution"] = evidence_resolution.rebuild(session["case_id"])
                 if defer_events:
-                    from .. import account_keys
+                    from .. import account_keys, counterparty_copies
+                    counterparty_copies.refresh(session["case_id"])
                     account_keys.refresh(session["case_id"])
                 else:
                     from .. import event_resolution
@@ -4244,6 +4288,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
                         {correction["source_id"] for correction in receipt.get("source_corrections", ())})])
             if request.get(import_column_decision.ANSWERING):
                 from . import import_row_direction_answer
+                import_row_direction_answer.require_counted(session["case_id"], import_id, request)
                 import_row_direction_answer.draw(session["case_id"], import_id, request)
             if mains is not None:
                 newly_main = tracing.main_accounts(session["case_id"]) - mains
@@ -4882,11 +4927,12 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
                     request[source_column_use.TEXT_POLICY] = stored[source_column_use.TEXT_POLICY]
                 elif source_column_use.TEXT_POLICY in stored:
                     import_preview_cache.discard(import_id)
-                from .import_posting_overlap import HOLD, POSTING_IDENTITY_KEY
+                from .import_posting_overlap import BALANCED_HERE, HOLD, HOLD_REASONS, POSTING_IDENTITY_KEY
                 if POSTING_IDENTITY_KEY in stored:
                     request[POSTING_IDENTITY_KEY] = stored[POSTING_IDENTITY_KEY]
-                if HOLD in stored:
-                    request[HOLD] = stored[HOLD]
+                for key in (HOLD, HOLD_REASONS, BALANCED_HERE):
+                    if key in stored:
+                        request[key] = stored[key]
                 if same_ledger_repeat.SESSION_KEY in stored:
                     request[same_ledger_repeat.SESSION_KEY] = stored[same_ledger_repeat.SESSION_KEY]
                 if stored_policy is not None:
@@ -5183,12 +5229,14 @@ READER_WAIT_SECONDS = 60
 
 @contextlib.contextmanager
 def _withdrawal(case_id):
-    """A withdrawal rebuilds the same ledgers as an import, even for a tiny batch."""
+    """A withdrawal rebuilds the same ledgers as an import, even for a tiny batch.
+
+    Gives the case, and what a withdrawal that uses no canvas row holds meanwhile (``db.canvases_beside``)."""
     from . import upgrade_reread
     with ExitStack() as stack:
         if getattr(db._transaction_state, "depth", 0):
             stack.enter_context(db.transaction())
-            yield _cid(case_id)
+            yield _cid(case_id), nullcontext
             return
         cid = _cid(case_id)
         # A graph reader may keep its old snapshot until the withdrawal
@@ -5200,14 +5248,13 @@ def _withdrawal(case_id):
         stack.enter_context(db._lock)
         if limit is None or not db._read_admission.acquire(timeout=READER_WAIT_SECONDS if large else 0):
             stack.enter_context(db.transaction())
-            yield cid
+            yield cid, nullcontext
             return
         try:
             stack.enter_context(db.import_transaction(single_thread=upgrade_reread.serial_write(cid, limit)))
-            stack.enter_context(db.canvases_beside())
         finally:
             db._read_admission.release()
-        yield cid
+        yield cid, db.canvases_beside
 
 
 # Only a finished request can distinguish a rollback from the old committed
@@ -5215,46 +5262,75 @@ def _withdrawal(case_id):
 # Eviction and service restart give "unknown", never permission to replay.
 _withdrawal_lock = threading.Lock()
 _withdrawal_results = {}
+_withdrawal_steps = {}  # the one that runs now -> what gives its present step (withdrawal_rejudge.Originals)
 
 
-@contextlib.contextmanager
-def _withdrawal_attempt(operation_id, case_id, batch_id, source_id=None):
-    if not operation_id:
-        _report_committed()
-        with _withdrawal(case_id) as cid:
-            yield cid
-        return
-    if not re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", operation_id):
-        raise ServiceError(422, "invalid_request", "撤回操作标识无效")
+def _withdraw(operation_id, case_id, batch_id, source_id, chosen):
+    """Withdraw the batch ``chosen(case)`` names and judge again what was judged beside it (``withdrawal_rejudge``).
+
+    Returns (case, batch, steps taken off the canvases, the names of the files that stay as they were judged)."""
     key = (operation_id, str(case_id), str(batch_id), source_id)
-    with _withdrawal_lock:
-        if key in _withdrawal_results:
-            raise ServiceError(409, "withdrawal_repeated", "请先核对原撤回结果")
-        _withdrawal_results[key] = None
-    outcome = "not_applied"
-    try:
-        _report_committed()
-        with _withdrawal(case_id) as cid:
-            yield cid
-            # A failure while leaving the transaction is not proof of
-            # rollback. Publication to the decision queue is post-commit.
-            outcome = "unknown"
-        outcome = "withdrawn"
-    finally:
+    if operation_id:
+        if not re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", operation_id):
+            raise ServiceError(422, "invalid_request", "撤回操作标识无效")
         with _withdrawal_lock:
-            _withdrawal_results[key] = outcome
-            if len(_withdrawal_results) > 1024:
-                oldest = next(k for k, value in _withdrawal_results.items() if value is not None)
-                del _withdrawal_results[oldest]
+            if key in _withdrawal_results:
+                raise ServiceError(409, "withdrawal_repeated", "请先核对原撤回结果")
+            _withdrawal_results[key] = None
+    from . import tracing, upgrade_reread, withdrawal_rejudge
+    outcome, left = "not_applied", set()
+    # Read before the write lock is taken: an original takes as long to read as at its import.
+    originals = None if getattr(db._transaction_state, "depth", 0) else withdrawal_rejudge.Originals()
+    try:
+        if operation_id and originals:
+            with _withdrawal_lock:
+                _withdrawal_steps[key] = originals.step
+        _report_committed()
+        while True:
+            try:
+                with upgrade_reread._rolled_back_cleanly(), _withdrawal(case_id) as (cid, canvases_beside):
+                    batch = chosen(cid)
+                    upgrade_reread.preserve_pending_copies(cid, batch)
+                    steps, kept = withdrawal_rejudge.withdraw(cid, batch, left, canvases_beside, originals)
+                    names = [row["filename"] for row in db.q_raw("""select filename from import_sources
+                        where case_id=? and source_id in (select unnest(?::varchar[])) order by imported_at,source_id""", [cid, kept])] if kept else []
+                    # A failure while leaving the transaction is not proof of
+                    # rollback. Publication to the decision queue is post-commit.
+                    outcome = "unknown"
+                outcome = "withdrawn"
+                break
+            except withdrawal_rejudge.Refused as refused:
+                left.update(refused.sources)
+                outcome = "not_applied"
+            except withdrawal_rejudge.Unread as unread:
+                outcome = "not_applied"
+                left.update(originals.read(unread.sources))
+    finally:
+        if originals:
+            originals.close()
+        if operation_id:
+            with _withdrawal_lock:
+                _withdrawal_steps.pop(key, None)
+                _withdrawal_results[key] = outcome
+                if len(_withdrawal_results) > 1024:
+                    oldest = next(k for k, value in _withdrawal_results.items() if value is not None)
+                    del _withdrawal_results[oldest]
+    # Committed: the case's running background decision is cut and asked again.
+    from .decisions import queue as decision_queue
+    decision_queue.source_changed(cid)
+    if tracing.needs_refresh(cid):
+        tracing.refresh_later(cid)
+    return cid, batch, steps, names
 
 
 def withdrawal_status(operation_id, case_id, batch_id, source_id):
     from .. import analysis_snapshot
     key = (operation_id, str(case_id), str(batch_id), source_id)
     with _withdrawal_lock:
-        outcome = _withdrawal_results.get(key)
+        outcome, step = _withdrawal_results.get(key), _withdrawal_steps.get(key)
     if outcome is None:
-        return {"state": "unknown"}
+        message = step() if step else None
+        return {"state": "unknown", **({"message": message} if message else {})}
     with db.read_snapshot():
         cid = _cid(case_id)
         active = bool(db.q_raw("select 1 from batches where case_id=? and id=?", [cid, batch_id]))
@@ -5270,42 +5346,58 @@ def withdrawal_status(operation_id, case_id, batch_id, source_id):
 
 
 def withdraw_source(case_id, source_id, expected_batch_id, *, operation_id=None):
-    with _withdrawal_attempt(operation_id, case_id, expected_batch_id, source_id) as cid:
-        original = _registered_original(cid, source_id)
-        batch_id = original["active_batch_id"]
+    def chosen(cid):
+        batch_id = _registered_original(cid, source_id)["active_batch_id"]
         if batch_id is None or str(batch_id) != expected_batch_id:
             raise ServiceError(409, "source_operation_changed", "该原件的导入状态已变化，请重新核对文件信息。")
         if db.q_raw("select 1 from import_sessions where case_id=? and stage in ('parsing','importing') limit 1", [cid]):
             raise ServiceError(409, "import_in_progress", "请在当前案件的导入结算后撤回。")
-        from . import upgrade_reread
-        upgrade_reread.preserve_pending_copies(cid, batch_id)
-        withdrawn = _withdraw_batch(cid, batch_id)
-        result = {"case_id": str(cid), "source_id": source_id, "batch_id": str(batch_id),
-                  **({"trace_withdrawn": {"steps": withdrawn}} if withdrawn else {})}
-    # Committed: the case's running background decision is cut and asked again.
-    from .decisions import queue as decision_queue
-    decision_queue.source_changed(cid)
-    return result
+        return batch_id
+
+    cid, batch_id, steps, kept = _withdraw(operation_id, case_id, expected_batch_id, source_id, chosen)
+    return {"case_id": str(cid), "source_id": source_id, "batch_id": str(batch_id), **_withdrawal_notes(steps, kept)}
 
 
 def withdraw_batch(case_id, batch_id, *, operation_id=None):
-    with _withdrawal_attempt(operation_id, case_id, batch_id) as cid:
-        from . import upgrade_reread
-        upgrade_reread.preserve_pending_copies(cid, batch_id)
-        withdrawn = _withdraw_batch(cid, batch_id)
-    # Committed: the case's running background decision is cut and asked again.
-    from .decisions import queue as decision_queue
-    decision_queue.source_changed(cid)
-    # Automatically drawn steps the withdrawal took off the canvas are said, as on import (Mid 1).
-    return {"ok": True, **({"trace_withdrawn": {"steps": withdrawn}} if withdrawn else {})}
+    _, _, steps, kept = _withdraw(operation_id, case_id, batch_id, None, lambda cid: batch_id)
+    return {"ok": True, **_withdrawal_notes(steps, kept)}
+
+
+def _withdrawal_notes(steps, kept):
+    # Automatically drawn steps the withdrawal took off the canvas are said, as on import (Mid 1). So are the files that
+    # still count as they were judged beside the withdrawn one: only importing them again can change that.
+    return {**({"trace_withdrawn": {"steps": steps}} if steps else {}), **({"import_again": {"filenames": kept}} if kept else {})}
 
 
 def _withdraw_batch(case_id, batch_id, *, defer_projection=False):
+    return _withdraw_batches(case_id, [batch_id], defer_projection=defer_projection)
+
+
+def _withdraw_batches(case_id, batches, *, defer_projection=False):
+    """Withdraw the batches in turn, and derive the case again once."""
+    from . import tracing
+    watched = None if defer_projection else tracing.watch(case_id)
+    gone = [_withdraw_facts(case_id, batch_id, defer_projection=defer_projection) for batch_id in batches]
+    if defer_projection:
+        return 0
+    from app import analysis_snapshot, event_resolution, source_ledger
+    # The cards the remaining rows write beside their accounts decide whose number each is.
+    source_ledger.refresh_index(db.con(), case_id)
+    evidence_resolution.rebuild(case_id)
+    event_resolution.rebuild(case_id, changed_sources=sorted({source for sources, *_ in gone for source in sources}))
+    analysis_snapshot.invalidate(case_id, refresh_source_index=False)
+    # The dots and receipts that name a withdrawn record go with it; the
+    # anchors they left are decided again on the remaining ledger (F31, F32).
+    return (sum(tracing.forget_flows(case_id, *named) for _, *named in gone)
+            + tracing.follow_rest(case_id, watched))
+
+
+def _withdraw_facts(case_id, batch_id, *, defer_projection):
+    """Take a batch's own facts out of the case. Unless deferred: its sources, and what its tracing is forgotten by."""
     if not db.q("select id from batches where id=? and case_id=?", [batch_id, case_id]):
         raise ServiceError(404, "batch_not_found", "批次不存在")
     if not defer_projection:
         from . import tracing
-        watched = tracing.watch(case_id)
         changed_sources = [row["source_id"] for row in db.q_raw("""
             select s.source_id from flow_sources s join flows f on f.id=s.flow_id and f.case_id=s.case_id
               where s.case_id=? and f.batch_id=?
@@ -5353,18 +5445,7 @@ def _withdraw_batch(case_id, batch_id, *, defer_projection=False):
          [case_id, batch_id, case_id, case_id, batch_id])
     db.x("delete from flows where batch_id=? and case_id=?", [batch_id, case_id])
     db.x("delete from batches where id=? and case_id=?", [batch_id, case_id])
-    if defer_projection:
-        return 0
-    # The cards the remaining rows write beside their accounts decide whose number each is.
-    source_ledger.refresh_index(db.con(), case_id)
-    evidence_resolution.rebuild(case_id)
-    from app import event_resolution, analysis_snapshot
-    event_resolution.rebuild(case_id, changed_sources=changed_sources)
-    analysis_snapshot.invalidate(case_id, refresh_source_index=False)
-    # The dots and receipts that name a withdrawn record go with it; the
-    # anchors they left are decided again on the remaining ledger (F31, F32).
-    return (tracing.forget_flows(case_id, removed, touched, changed, batch_id, ties)
-            + tracing.follow_rest(case_id, watched))
+    return None if defer_projection else (changed_sources, removed, touched, changed, batch_id, ties)
 
 
 def get_source_file(case_id, source_id):
@@ -5497,7 +5578,7 @@ def _open_registered_member(session, member):
 
     member_path = member["member_path"]
     original = _source(session, snapshot=True)
-    if session["suffix"] not in (".zip", ".rar", ".7z"):
+    if session["suffix"] not in rar_archive.ARCHIVE_SUFFIXES:
         return original, session["filename"]
     worksheet = (table_import.archive_workbook_path(member_path)
                  if member.get("sheet") and member["size_bytes"] == 0 else None)
