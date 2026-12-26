@@ -2,29 +2,97 @@
 
 把 C:\\案件\\LINED-4D54CA\\收据.pdf 读一下，再查合成丁付了多少 names one person to look up, and no contract LINED-4D54CA. So the
 paths and file names are taken out of the question before anything of the case is looked for, and everything else is left.
-What a file is called is kept beside it: it still finds the document of the case that has this very name.
+Chinese runs on from a path without a space: where a part of it reads like the sentence, the sentence keeps it.
+What a file is called is kept beside the question: it still finds the document of the case that has this very name.
 """
 import re
 
-_KIND = r"\.(?:pdf|docx?|docm|xlsx?|xlsm|xlsb|pptx?|csv|tsv|txt|md|json|xml|html?|rtf|wps|et|ofd|eml|png|jpe?g|bmp|gif|webp|tiff?|zip|rar|7z|py|ps1|bat|sh|log|db|duckdb|sqlite|fundcase)(?![A-Za-z0-9])"
-_END = "，。？！；、“”‘’「」《》\"'<>|*?\n\r"  # No part of a path; it ends here.
-# A folder on the way. On Windows its name may hold spaces: a \ stands in no ordinary sentence. A / does, as in 乙/丙.
-_BACK = rf"(?:(?!{_KIND})[^\\/:{_END}]){{1,80}}\\+"
-_SLASH = rf"(?:(?!{_KIND})(?:[^\s\\/:{_END}]|(?<=[A-Za-z0-9_.-])\ (?=[A-Za-z0-9_-]))){{1,80}}[\\/]+"
-# The last part: up to a known ending, else as far as one word goes. 资料里合成甲付了多少 names the folder 资料.
-_LAST = (rf"(?:(?:(?!{_KIND})[^\\/:{_END}]){{1,80}}{_KIND}|[A-Za-z0-9_.~$%#@+-]+"
-         rf"|(?:(?![里中内下的]|目录|文件夹)[^\s\\/:,;?!()（）：{_END}]){{1,40}})?")
-_ROOT = "(?:home|Users|Volumes|mnt|media|tmp|var|opt|etc|usr|private|data|root|srv|app|Applications|Library)"
-_PATH = re.compile(
-    rf"(?:file:/+)?(?:(?<![A-Za-z0-9])[A-Za-z]:[\\/]+|\\\\+)(?:{_BACK}|{_SLASH})*{_LAST}"
-    rf"|(?:file:/+|(?<![A-Za-z0-9_/:.])~/+|(?<![\w/:.])/+(?=[^\s/]+/|[^\s/]*{_KIND})|(?<![A-Za-z0-9_/:.])/+(?={_ROOT}/))(?:{_SLASH})*{_LAST}"
-    rf"|(?<![\w./\\])\.{{1,2}}[\\/]+(?:{_BACK}|{_SLASH})*{_LAST}"
-    rf"|(?<![A-Za-z0-9_./\\-])[A-Za-z0-9_.-]+\\+(?:{_BACK})*{_LAST}"
-    rf"|(?<![A-Za-z0-9_./\\-])(?:[A-Za-z0-9_.-]+/+)+[^\s\\/:{_END}]{{0,80}}?{_KIND}", re.I)
-_QUOTED = re.compile(r"([\"“'‘「])((?:file:/+)?(?:[A-Za-z]:[\\/]|\\\\|~?/[^/\s]|\.{1,2}[\\/])[^\"”'’」\n]{0,400})[\"”'’」]", re.I)
-# A file by its name alone begins after the last word that belongs to the sentence: 看合成甲的收据.pdf still names 合成甲.
-_NAME = re.compile(rf"(?:(?!{_KIND})[^\s\\/:：,;()（）{_END}]){{1,80}}{_KIND}", re.I)
-_SAID = re.compile("[把将的和与跟读看在从用到按查里中给了并]|打开|对照|根据|附件|文件|转换|导入|上传|[一-鿿](?=[A-Za-z])")
+_KIND = r"\.(?:pdf|docx?|docm|xlsx?|xlsm|xlsb|pptx?|csv|tsv|txt|md|json|xml|html?|rtf|wps|et|ofd|eml|msg|xps|png|jpe?g|bmp|gif|webp|heic|tiff?|mp[34]|m4a|wav|avi|mov|zip|rar|7z|py|ps1|bat|sh|exe|log|db|duckdb|sqlite|bak|fundcase)(?![A-Za-z0-9])"
+_ENDS = re.compile(_KIND, re.I)
+_KNOWN = "(?:home|Users|Volumes|mnt|media|tmp|var|opt|etc|usr|private|data|root|srv|app|Applications|Library)"
+_ROOT = re.compile(
+    rf"(?:file:[\\/]*)?(?<![A-Za-z0-9])[A-Za-z]:[\\/]+|file:/+|(?<!\\)\\\\+|%\w+%[\\/]+|(?<![A-Za-z0-9_/:.])~[\\/]+"
+    rf"|(?<![\w./\\])\.{{1,2}}[\\/]+|(?<![A-Za-z0-9_/:.])/+(?={_KNOWN}/)|(?:^|(?<=\s))/+(?=[A-Za-z0-9_.-]+/)", re.I)
+# Words of a sentence. The strong ones stand in no name of a file; 付款凭证 and 查封清单 are names, though.
+_ASKING = re.compile("多少|谁|吗|呢|什么|哪|几笔|对照|对比|核对|比较|参考|详见|是否|是不是|等于|一致|付给|转给|汇给|打给|付了|转了|收了|收到|之间|一共|总共|约定")
+_WORD = re.compile(_ASKING.pattern + "|打开|根据|附件|文件夹?|目录|转换|导入|上传|一下|请|先|再|[把将的和与跟及读看查在从用到按见里中内下上给了并]|[付转汇](?!款凭|账凭)|收(?!据|款|条|入证)|[有是]|[一-鿿](?=[A-Za-z0-9_-]*[A-Za-z])")
+_VERB = re.compile(_ASKING.pattern + "|打开|[查看读并再]")
+_BREAK = re.compile(r"[\s，。？！；、“”‘’「」《》（）()]")
+_NEVER = ':*?"<>|\n\r'
+_CODE = r"[A-Za-z0-9_-]*[A-Za-z][A-Za-z0-9_-]*"
+_FOLDER = re.compile(
+    rf"(?<![合同协议])(?:文件夹|目录|(?<![A-Za-z0-9])[A-Za-z]盘(?:里的?|中的?|上的?|下的?|的)?)\s*[“\"'‘「]?({_CODE})[”\"'’」]?(?!\.?[A-Za-z0-9])"
+    rf"|(?<![A-Za-z0-9_.-])({_CODE})[”\"'’」]?\s*(?=(?:这个|的)?(?:文件夹|目录))")
+_PAPER = re.compile(r"(?:合同|协议|知识库(?:里|中)?的?|资料)[编号为是：:\s《“\"]*$")
+
+
+def _segment(text, at):
+    """(the text up to the next separator, where that ends) or None where no folder can stand here."""
+    found = re.compile(rf"[^\\/{re.escape(_NEVER)}]{{1,80}}").match(text, at)
+    if not found or found.end() >= len(text) or text[found.end()] not in "\\/":
+        return None
+    return found[0], re.compile(r"[\\/]+").match(text, found.end()).end()
+
+
+def _folder(name, back):
+    """Whether this stands between two separators of a path, and is no piece of the sentence."""
+    inside = _ENDS.search(name)
+    if inside and inside.end() != len(name):
+        return False  # Another file ended in here.
+    return not (_VERB.search(name) if _BREAK.search(name) else not back and _ASKING.search(name))
+
+
+def _end(text, at):
+    """Where the path ends whose root ends at `at`."""
+    back = "\\" in text[max(0, at - 2):at]
+    while (part := _segment(text, at)) and _folder(part[0], back or text[at + len(part[0])] == "\\"):
+        if back and text[at + len(part[0])] == "/" and not (part[0][-1].isascii() and text[part[1]:part[1] + 1].isascii()):
+            break  # 合成丁/丙 after a Windows path is of the sentence.
+        at = part[1]
+    # The last part, to its ending.
+    rest = re.compile(rf"[^\\/{re.escape(_NEVER)}]{{1,80}}").match(text, at)
+    ending = _ENDS.search(rest[0]) if rest else None
+    if ending:
+        name = rest[0][:ending.start()]
+        if not (_WORD if _BREAK.search(name) else _ASKING).search(name):
+            return at + ending.end()
+    if not rest:
+        return at
+    if code := re.match(r"[A-Za-z0-9_.~$%#@+-]+", rest[0]):
+        return at + code.end()
+    word = re.match(r"[^\s，。？！；、“”‘’「」《》（）(),;!']+", rest[0])
+    if not word:
+        return at
+    said = _WORD.search(word[0])
+    if not said:
+        return at + word.end()
+    # 资料里合成丁付了多少 is the folder 资料. Of 资料合成丁付给谁 nobody can say where the folder ends: all of it stays.
+    return at + said.start() if said[0] in "里中内下" and said.start() <= 8 else at
+
+
+def _chain(text):
+    """Folders without a root: 案件\\LINED-4D54CA\\收据.pdf. With / only where it ends in a file, since 甲/乙 is no path."""
+    for found in re.finditer(r"[\\/]+", text):
+        head = re.search(r"[^\s\\/，。？！；、“”‘’「」《》（）():*?\"<>|]*$", text[max(0, found.start() - 80):found.start()])[0]
+        starts = [0, *(one.end() for one in _WORD.finditer(head))]
+        begin = found.start() - len(head) + starts[-1]
+        if text[begin:found.start()].endswith(":") or found[0][0] == "/" and re.search(r"https?:$", text[:found.start()]):
+            return None  # An address of the web, and all that follows in it.
+        if found[0][0] == "\\":
+            end = _end(text, found.end())
+            if begin < found.start() or end > found.end():
+                return begin, end
+            continue
+        at = found.end()
+        if re.fullmatch(r"\d+", text[begin:found.start()]):
+            continue  # 2026/03/01
+        while (part := _segment(text, at)) and not _BREAK.search(part[0]) and not _WORD.search(re.sub("[A-Za-z0-9_-]+", "A ", part[0])):
+            at = part[1]
+        last = re.compile(rf"[^\s\\/，。？！；、“”‘’「」《》（）(){re.escape(_NEVER)}]{{1,80}}").match(text, at)
+        ending = _ENDS.search(last[0]) if last else None
+        if ending and not _ASKING.search(last[0][:ending.start()]) and not re.search("[的和与]", last[0][:ending.start()]):
+            return begin, at + ending.end()
+    return None
 
 
 def _base(path):
@@ -32,34 +100,58 @@ def _base(path):
 
 
 def split(text):
-    """(the question without paths and file names, what those files are called, every piece of the paths)."""
-    files, pieces = [], set()
+    """(the question without paths and file names, what the files are called, every piece of the paths, its clauses without any)."""
+    files, pieces, mark = [], set(), "\0"
+    text = text.replace(mark, " ")
 
     def gone(path):
         if re.search(rf"{_KIND}$", path, re.I):
             files.append(_base(path))
         for one in re.split(r"[\\/:]+", path):
             pieces.update(piece.upper() for piece in (one.strip(), re.sub(rf"{_KIND}$", "", one.strip(), flags=re.I)) if piece)
-        return " "
+        return mark
 
-    text = _QUOTED.sub(lambda found: gone(found[2]), text)
-    text = _PATH.sub(lambda found: gone(found[0]) if re.search(r"[^\\/.~\s]", found[0]) else found[0], text)
+    def quoted(found):
+        return gone(found[1]) if _ROOT.match(found[1]) and not _ASKING.search(found[1]) else found[0]
+
+    text = re.sub(r"[\"“'‘「]([^\"“”'‘’「」\n]{3,400})[\"”'’」]", quoted, text)
+    done, at = [], 0
+    while root := _ROOT.search(text, at):
+        end = _end(text, root.end())
+        done += [text[at:root.start()], gone(text[root.start():end])]
+        at = end
+    text = "".join([*done, text[at:]])
+    done = []
+    while found := _chain(text):
+        done += [text[:found[0]], gone(text[found[0]:found[1]])]
+        text = text[found[1]:]
+    text = "".join([*done, text])
 
     def named(found):
-        name = found[0]
-        if re.fullmatch(rf"\d+{_KIND}", name, re.I):
+        name, stem = found[0], _base(found[0])
+        if stem.isdecimal():
             return name  # The file of an account, by its number: that is the account asked about.
-        starts = [found.end() for found in _SAID.finditer(_base(name)) if found.end() < len(_base(name))]
-        files.extend(_base(name)[at:] for at in [0, *starts])  # Where the name begins is not always clear.
-        at = max(starts, default=0)
-        return name[:at] + gone(name[at:])
+        if _PAPER.search(text[:found.start()]) and re.search(r"[A-Za-z0-9]-?\d", stem):
+            files.append(stem)
+            return stem  # 合同 QH-HT-21.pdf is that contract, and is missed where the case has none.
+        starts = [one.end() for one in _WORD.finditer(stem) if one.end() < len(stem)]
+        files.extend(stem[one:] for one in [0, *starts])  # Where the name begins is not always clear.
+        begin = max(starts, default=0)
+        code = re.search(rf"(?<![A-Za-z0-9_-]){_CODE}的$", stem[:begin])
+        if code and not _PAPER.search(stem[:code.start()] or text[:found.start()]):
+            begin = code.start()
+            pieces.add(code[0][:-1].upper())
+        return name[:begin] + gone(name[begin:])
 
-    return _NAME.sub(named, text), list(dict.fromkeys(filter(None, files))), pieces
+    text = re.sub(rf"(?:(?!{_KIND})[^\s\\/:：,;()（），。？！；、“”‘’「」《》\"'<>|*?\0]){{1,80}}{_KIND}", named, text, flags=re.I)
+    text = _FOLDER.sub(lambda found: found[0].replace(found[1] or found[2], gone(found[1] or found[2])), text)
+    apart = "，".join(one for one in re.split("[，。？！；,;?!\n]", text) if mark not in one)
+    return text.replace(mark, " "), list(dict.fromkeys(filter(None, files))), pieces, apart if pieces else text
 
 
-def rest(text, facts):
-    """The model's search words without what only the paths of the question say."""
-    kept = [one for one in re.split(r"[\s，、,]+", split(text)[0]) if one]
-    question, known = facts.question.upper(), {*facts.parties, *facts.own}
-    return " ".join(one for one in kept if one.upper() in question or one in known or not any(
-        one.upper() == piece or len(one) > 3 and one.upper() in piece for piece in facts.pieces))
+def only(text, facts):
+    """Whether these words say no more than the paths of the question do."""
+    words = [one.upper() for one in re.split(r"[\s，、,]+", text) if one]
+    said = facts.question.upper()
+    return bool(facts.pieces and words) and all(one not in said and any(
+        one == piece or len(one) > 3 and (one in piece or len(piece) > 3 and piece in one) for piece in facts.pieces) for one in words)

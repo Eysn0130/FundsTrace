@@ -4,6 +4,7 @@ The local model fills in the conditions. The amounts, currencies, sides and coun
 from the ledger, never by the model: `canvas_answer` puts the answer together from these results.
 """
 from collections import defaultdict
+from copy import copy
 from dataclasses import dataclass, field, replace
 from datetime import time
 from decimal import Decimal, InvalidOperation
@@ -151,6 +152,7 @@ class Facts:
     question: str = ""
     files: list = field(default_factory=list)  # What the files it speaks of are called. The question itself is without them.
     pieces: set = field(default_factory=set)  # The parts of their paths.
+    apart: str = ""  # Its clauses that speak of no file.
     objected: set = field(default_factory=set)
     # {(payer, payee): [whole sums]}, None among them where records had to be left out. With the documents' side
     # it is what canvas_library sets side by side.
@@ -178,7 +180,14 @@ class Facts:
 
     def ask(self, question):
         """Takes the person's words. Where a file lies is no word to look up in the case."""
-        self.question, self.files, self.pieces = canvas_paths.split(question)
+        self.question, self.files, self.pieces, self.apart = canvas_paths.split(question)
+
+    def kept(self):
+        """What was read so far, to `back` out of a search that asked for nothing of the person's."""
+        return {name: copy(value) if isinstance(value, (list, set, dict)) else value for name, value in vars(self).items()}
+
+    def back(self, kept):
+        vars(self).update(kept)
 
     def found(self):
         return [one for one in self.blocks if one not in self.documents and not one.startswith(NONE)]

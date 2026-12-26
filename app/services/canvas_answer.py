@@ -54,8 +54,12 @@ _ASKS = re.compile(r"请问|请提供|请告[知诉]|请确认|哪一?[个年位
 
 
 def of_documents(facts):
-    return bool(set(canvas_library.contracts(facts.question)) - facts.trades or (
-        "知识库" in facts.question if facts.files else canvas_library.ABOUT.search(facts.question)))  # 合同.docx on the disk is read there.
+    if set(canvas_library.contracts(facts.question)) - facts.trades or "知识库" in facts.question:
+        return True
+    if not facts.pieces:
+        return bool(canvas_library.ABOUT.search(facts.question))
+    # Beside 合同.docx on the disk, the contract is that file.
+    return any(word not in "".join(facts.files) for word in canvas_library.ABOUT.findall(facts.apart))
 
 
 def again(facts, text, described=False):
@@ -106,7 +110,7 @@ def answer(facts, text, other=False):
         return _results(facts, cited) + (f"\n\n**其他部分**（不是查账结果）\n\n{text}" if other and text else "")
     if not text:
         return NOTHING
-    if _CHAT.fullmatch(facts.question):
+    if _CHAT.fullmatch(facts.question) and not facts.pieces:
         return text
     if facts.earlier and not other:
         return "这一问没有重新查账，没有得到新的答复。下面是上一次查到的结果。\n\n" + _results(facts.earlier, set())

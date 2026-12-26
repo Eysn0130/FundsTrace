@@ -268,15 +268,19 @@ def for_canvas(scope, active, facts=None, opened=lambda source: None):
         investigate.as_review_tools(tools, {name: tool.target_schema for name, tool in tools.items()}, scope))
 
     # Told to the model alone: the person asked nothing of the kind, and gets no word of what is missing.
-    unasked = "这是文件路径或文件名里的字，不是要在本案里查的内容。要看那个文件就直接读文件。"
+    unasked = "这是文件路径或文件名里的字，不是要在本案里查的内容，本案里也没有。要看那个文件就直接读文件。"
 
     def ask(arguments):
-        if any(isinstance(arguments.get(key), str) and not canvas_paths.rest(arguments[key], flows.facts) for key in ("trade_no", "summary") if arguments.get(key)):
-            return unasked, {}
+        kept, empties = flows.facts.kept(), flows.facts.empties
         try:
             finding = summary.run(scope, arguments)
         except evidence.Unavailable as error:
             raise investigate.ReviewToolFailure(error.args[0] if error.args else "unavailable") from None
+        if flows.facts.empties > empties and any(
+                isinstance(arguments.get(key), str) and canvas_paths.only(arguments[key], flows.facts)
+                for key in ("trade_no", "summary", "party", "payer", "payee", "file")):
+            flows.facts.back(kept)
+            return unasked, {}
         return finding.text, {"tool": SUMMARY_TOOL, "numbers": finding.numbers, "cited": [], "truncated": finding.truncated}
 
     # Its conditions may be left out, which the review's closed schemas do not allow. It checks its own.
@@ -287,19 +291,17 @@ def for_canvas(scope, active, facts=None, opened=lambda source: None):
             raise investigate.ReviewToolFailure("target_invalid")
         if not active():
             raise investigate.ReviewToolFailure("stale")
-        query = canvas_paths.rest(arguments["query"], flows.facts)
-        if not query:
-            return unasked, {}
-        used = flows.facts.used
+        query, kept, unread = arguments["query"][:120], flows.facts.kept(), False
         try:
-            found = canvas_library.look(scope["case_id"], query[:120], flows.facts)
+            found = canvas_library.look(scope["case_id"], query, flows.facts)
         except (canvas_library.lookup.Unavailable, ValueError, OSError):
             # Not the same as finding nothing, and no reason to end the question.
-            found = "**本案知识库现在读不了**，合同、笔录等文字内容没有查到。"
+            found, unread = "**本案知识库现在读不了**，合同、笔录等文字内容没有查到。", True
             flows.facts.absent = set()
-        if flows.facts.files and "**资料《" not in found and not canvas_answer.of_documents(flows.facts):
-            flows.facts.used = used  # A file was to be read, and nobody asked what the case's papers say.
-            return "本案知识库里没有相关内容，用户问的是文件，直接读文件。", {}
+        if flows.facts.pieces and not unread and "**资料" not in found and (
+                canvas_paths.only(query, flows.facts) or not canvas_answer.of_documents(flows.facts)):
+            flows.facts.back(kept)  # A file was to be read, and nobody asked what the case's papers say of this.
+            return unasked, {}
         if again := canvas_flows.repeated(flows.facts, found):
             return again, {}
         flows.facts.blocks.append(found)
