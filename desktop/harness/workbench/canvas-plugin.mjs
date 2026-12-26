@@ -7,7 +7,7 @@ import {randomUUID} from 'node:crypto';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {protectHistory, retired, retireInput} from './canvas-history.mjs';
 import {localProvider} from '../policy/policy.mjs';
-import {asksForFile, caseRows, libraryFirst, officeTools} from './office-case.mjs';
+import {asksForFile, caseRows, libraryFirst, officeTools, ordersFile, turnFiles} from './office-case.mjs';
 import {looksOnly} from './ask-guard.mjs';
 
 export const inject = ['tools', 'llm', 'sessions'];
@@ -440,7 +440,8 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
       const said = await pending.promise;
       // It names a document the case's library holds: that is where it is read, before any file on the computer.
       if (said?.library) libraryFirst.set(task.agent, task.library = {searched:false});
-      return said?.text ?? '';
+      // A file is to be made or changed: that is work, and no question the program could answer.
+      return ordersFile(question) ? '' : said?.text ?? '';
     } finally {
       waiting.removeEventListener('abort', cancel);
       delete task.before;
@@ -512,12 +513,30 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
           let said = [...parts.values()].join('\n\n');
           const doubt = noted(task.sessionId, request.messages, said);
           if (doubt) said += '\n\n' + doubt;
-          const checked = await exchange(task, 'ftdb.call',
-            {name:'case_db_answer', arguments:{text:said, other:!!task.other}, question:task.question}, request.signal);
-          if (!current(task) || checked?.isError) throw unavailable();
+          // A file was asked for and none is on the disk: one more step to make it.
+          const files = turnFiles.get(task.sessionId), missing = !task.nudged && await files?.missing();
+          if (missing) {
+            task.nudged = missing;
+            files.goesOn();
+            yield chunk;
+            continue;
+          }
+          // Without a word of the model's, the files themselves are the answer, and not that nothing was found.
+          const present = !said.trim() && await files?.words();
+          if (present) { said = present; task.other = true; }
+          const check = async () => {
+            const result = await exchange(task, 'ftdb.call',
+              {name:'case_db_answer', arguments:{text:said, other:!!task.other}, question:task.question}, request.signal);
+            if (!current(task) || result?.isError) throw unavailable();
+            return result;
+          };
+          let checked = await check();
+          // It wants one more step, which the file has already taken: asked again, it gives the answer as it stands.
+          if (checked.again && task.nudged) checked = await check();
           // One more step when nothing was read, nothing was said, or all of it disagreed.
           if (checked.again && !task.nudged) {
             task.nudged = checked.again;
+            files?.goesOn();
             yield chunk;
             continue;
           }
