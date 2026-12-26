@@ -12,6 +12,9 @@ os.environ["FUND_DATA_DIR"] = str(Path(_sandbox.name) / "data")
 os.environ["MPLCONFIGDIR"] = str(Path(_sandbox.name) / "matplotlib")
 os.environ["FUNDS_TRACE_LICENSE_SECRET"] = "synthetic-regression-key-not-for-use"
 os.environ.pop("FUNDS_TRACE_LICENSE_PUBLIC_KEY_FILE", None)
+# A tester's own settings for the review never reach the suite: no trace into their folder, no other reviewer.
+os.environ.pop("FUNDS_TRACE_REVIEW_TRACE_DIR", None)
+os.environ.pop("FUNDS_TRACE_REVIEW_REASONING", None)
 # A database use that can wait on itself fails the test that made it, in whichever thread (app/db.py).
 os.environ["FUND_DB_LOCK_CHECKS"] = "raise"
 

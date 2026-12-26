@@ -1623,14 +1623,17 @@ def _serial_conflict(left, right, issued):
 
 
 def _pairs_off():
-    """``{case}``'s records of the payments and the 冲正 that one file pairs off, each with what its row writes."""
+    """The records of the payments and the 冲正 that one file pairs off, each with what its row writes. Parameters: the case twice.
+
+    The active files are found on their own: an import holds what stands on the right of a join, never the journal's details."""
     from . import table_amount_sign as sign
     from .table_cancellation_links import active_support_sql
     return f"""select r.source_id,r.member_path,r.source_row,json_extract_string(r.details_json,'$.{sign.POSTING_FIELD}') posting,
             json_extract_string(r.details_json,'$.{sign.PAIR_ROW_FIELD}') partner
-        from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
+        from import_records r
+        semi join (select p.source_id from import_sources p where p.case_id=? and {active_support_sql('p')}) p on p.source_id=r.source_id
         where r.case_id=? and r.reason_code in ('{sign.PAIRED}','matched_cancellation') and r.disposition<>'removed'
-          and contains(r.details_json,'"{sign.POSTING_FIELD}"') and {active_support_sql('p')}"""
+          and contains(r.details_json,'"{sign.POSTING_FIELD}"')"""
 
 
 def _taken_back(case_id):
@@ -1640,7 +1643,7 @@ def _taken_back(case_id):
     out, still states the payment. They are no evidence that two exports are one ledger (one batch paid and taken
     back stands alike on every payee's), only that such a payment is no row the first one lacks (``_unless_printed``)."""
     from . import table_amount_sign as sign
-    rows = _query(_pairs_off(), [case_id])
+    rows = _query(_pairs_off(), [case_id, case_id])
     # A 冲正 of a payment that failed has no other half here: its balance may show nothing of it.
     halves = {(row["source_id"], row["member_path"], str(row["source_row"])) for row in rows}
     printed = {}
@@ -2846,7 +2849,7 @@ def _print(case_id):
             and self_account in (select member from ledger_identities where case_id=?
                 union select ledger from ledger_identities where case_id=?
                 union select unnest([left_key,right_key]) from ledger_identity_pairs where case_id=? and verdict='counted_once'))""",
-                         [case_id] * 5)
+                         [case_id] * 6)
     return f"{rows[0]['records']}:{rows[0]['digest']}" + (f":{taken['records']}:{taken['digest']}" if taken["records"] else "")
 
 

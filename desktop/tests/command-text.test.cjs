@@ -127,6 +127,18 @@ test('names, numbers and amounts must stand in the text that was read', async ()
   const asked = [user('收款人是张三吗？'), ...receipt.slice(1)];
   assert.deepEqual(unconfirmed(asked, '收款人：张三。').missing, ['张三']);
   assert.deepEqual(unconfirmed([user('写一份收据，收款人赵六，700.00 元'), ...used('pwsh', {command:'python make.py'}, '已保存')], '已写好，收款人：赵六，700.00 元。').missing, []);
+  // After five equal calls the Harness quotes them, as a message of the role user: what the model made up there is still read nowhere.
+  const told = (kind, text = '收款人：张三，金额 77,777.77 元') => ({role:'user', source:kind && {kind}, content:[{type:'text', text}]});
+  const quoted = 'Repeated tool call detected:\n- arguments: {"收款人":"张三","金额":"77777.77"}';
+  for (const added of [told('repeat-tool-reminder', quoted), told('tool-goal'), told('not known yet'), told()])
+    assert.deepEqual(unconfirmed([...receipt, added], '收款人：张三，77,777.77 元').missing.sort(), ['77,777.77 元', '张三'].sort());
+  for (const kind of ['retry', 'schedule', 'goal', 'skill-invocation', 'agent-message', 'subagent-settled', 'tool-jobs', 'ptc-mode', 'session-reference', 'compact-checkpoint'])
+    assert.deepEqual(unconfirmed([...receipt, told(kind)], '收款人：张三，77,777.77 元').missing, [], kind);
+  // Of a question to the person only the answer counts, not what the model offered.
+  const reply = told('user-question-reply', JSON.stringify({questions:[{question:'收款人是谁？', options:[{label:'张三'}, {label:'李四'}]}], answers:[{selected:['张三'], custom:'金额 77,777.77 元'}]}));
+  assert.deepEqual(unconfirmed([...receipt, reply], '收款人：张三，77,777.77 元').missing, []);
+  assert.deepEqual(unconfirmed([...receipt, reply], '收款人：李四').missing, ['李四']);
+  assert.deepEqual(unconfirmed([...receipt, told('user-question-reply', '收款人：李四')], '收款人：李四').missing, ['李四']);
   assert.match(note([user('读'), ...used('pwsh', {}, '收款人：' + DAMAGED)], '已成功读取文件。'), /已损坏/);
   assert.equal(note([user('读'), ...used('pwsh', {}, '收款人：' + DAMAGED)], '收款人处文字损坏，无法读取。'), '');
   // No file was read, or only the books were: nothing to hold the answer to.
@@ -180,7 +192,7 @@ test('the verb after a name is not taken into it: 今收到林合成交来借款
   const {unconfirmed} = await load();
   const missing = (said, text) => unconfirmed([user('读一下 收据.pdf，里面有哪些人名？'), ...used('pwsh', {command:'python read.py'}, text)], said).missing;
   const receipt = '收据编号：SJ-01\n今收到林合成交来借款 600.00 元\n收款人 周测试';
-  for (const said of ['人名：\n- 林合成交（交来借款的人）\n- 周测试（收款人）', '- **林合成交**（交来借款的人）', '- 林合成交 — 交来借款的人', '| 序号 | 人名 |\n|---|---|\n| 1 | 林合成交 |', '1. 林合成交', '人名：林合成交、周测试', '人名：周测试、林合成交', '付款人：林合成交', '| 付款人 |\n|---|\n| 林合成交 |'])
+  for (const said of ['人名：\n- 林合成交（交来借款的人）\n- 周测试（收款人）', '- **林合成交**（交来借款的人）', '- 林合成交 — 交来借款的人', '| 序号 | 人名 |\n|---|---|\n| 1 | 林合成交 |', '1. 林合成交', '人名：林合成交、周测试', '人名：周测试、林合成交', '付款人：林合成交', '| 付款人 |\n|---|\n| 林合成交 |', '| 付款人 | 林合成交 |\n|---|---|\n| 付款笔数 | 1 |'])
     assert.deepEqual(missing(said, receipt), ['林合成交'], said);
   for (const [verb, wrong] of [['交回', '交'], ['转来', '转'], ['付来', '付'], ['还来', '还'], ['退回', '退'], ['送来', '送'], ['借到', '借'], ['领取', '领']])
     assert.deepEqual(missing(`- 林合成${wrong}（付款人）`, `今 林合成${verb}现金`), ['林合成' + wrong], verb);
@@ -204,7 +216,7 @@ test('the ways an invention is put, the ways a correct answer is put', async () 
     '付款方：北京科技有限公司', '付款方：上海贸易有限公司', '付款方：北京贸易公司', '由深圳科技有限公司支付', '大华测试贸易有限公司']) assert.equal(missing(said).length, 1, said + ' ' + missing(said));
   for (const said of ['收据显示北京测试贸易有限公司支付了 8,600.00 元', '付款单位北京测试贸易有限公司', '付款方（北京测试贸易有限公司）', '这是一份北京测试贸易有限公司的收据', '盖有北京测试贸易有限公司印章', '通过工商银行转账', '使用工商银行账户',
     '请提供公司名称', '去当地医院核实', '这家公司和对方公司', '合计 12 笔', '金额：8600', '| 金额 | 8,600.00 |', '账号 6222****7890', '尾号 7890', '2026.03.05', '20260305', '2026-03-05 付款', '收款人：手写', '收款人：原件未写', '经办人：同经办人',
-    '收款人\n\n另外请核对', '人民币捌仟陆佰元整', '约 0.86 万元', '金额：**8,600.00** 元', '账号 **6222 0000 1111 7890**', '账号 6222 **** 7890', '一家贸易公司', '北京公司', '收到 2 件材料', '付款 2 期', '| 收款笔数 |\n| --- |\n| 2 |', '- 高频转账：无', '| 类别 | 占比 |\n| --- | --- |\n| 合计 | 100% |\n| 货款 | 75% |', '合计 100%', '首期付款 50%，尾款 50%', '付款 12.50 %',
+    '收款人\n\n另外请核对', '人民币捌仟陆佰元整', '约 0.86 万元', '金额：**8,600.00** 元', '账号 **6222 0000 1111 7890**', '账号 6222 **** 7890', '一家贸易公司', '北京公司', '收到 2 件材料', '付款 2 期', '| 收款笔数 |\n| --- |\n| 2 |', '| 付款方 | 北京测试贸易有限公司 |\n| --- | --- |\n| 付款笔数 | 2 |\n| 交易金额 | 8,600.00 |', '付款方：付款笔数 2 笔', '- 高频转账：无', '| 类别 | 占比 |\n| --- | --- |\n| 合计 | 100% |\n| 货款 | 75% |', '合计 100%', '首期付款 50%，尾款 50%', '付款 12.50 %',
     '共 12 名股东', '共 12 章', '合计 12 名', '共 12 平方米', '收到 12 本']) assert.deepEqual(missing(said), [], said);
   // What the Agent itself put in comes back as no evidence.
   const own = [user('读一下 收据.pdf'), ...used('pwsh', {command:'name="张建国"; print("收款人："+name, "金额 %.2f 元" % 9600)'}, '收款人：张建国 金额 9600.00 元')];

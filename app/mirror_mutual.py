@@ -16,6 +16,11 @@ whole around them all. No remark is read, and a pair a user told apart is never 
 Where the clocks let several payments exchange their receipts (v41), each is still one transfer with one of them:
 as many of each stand there, and the one book is whole around them all. They fold together under a code of their
 own (``mutual_group``). How many they are is then known, never which receipt is whose.
+
+One ledger delivered under several numbers is counted once, though nothing may say that the numbers are one account
+(``account_identity.ONCE``). The other book still names whichever number it knows. All its numbers are read as one book
+here and in every check (``mirror_relations.one_book``), a posting through all its records; the balances are proved in
+the one delivered book the other row names, which must hold the posting itself.
 """
 from __future__ import annotations
 
@@ -25,8 +30,11 @@ from datetime import datetime, timedelta
 
 from . import account_identity, account_keys, counterparty, db, mirror_doubts, mirror_pairs, mirror_relations, mirror_same_number
 
-RULE, GROUP_RULE = "mutual", "mutual_group"
+# NAMED_RULE: the two books call the holder by names of two people (v54).
+RULE, GROUP_RULE, NAMED_RULE = "mutual", "mutual_group", "mutual_name"
 REACH = timedelta(days=15)
+# On so many days, and in so many amounts, two books must meet for a name to part them no more. Not tuned to a case.
+DAYS, AMOUNTS = 3, 3
 
 
 def folds(case_id, classes, settled, apart, serials, withheld=frozenset()):
@@ -38,10 +46,10 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset()):
     rows = _rows(case_id, classes, settled)
     if not rows:
         return []
-    dated = mirror_pairs._precision(case_id, rows)
+    dated = mirror_pairs._precision(case_id, [one for row in rows for one in row["copies"].values()])
     marked = set().union(*classes.reversals) | withheld
     from . import event_resolution
-    references = event_resolution.declared_references(case_id, [row["id"] for row in rows])
+    references = event_resolution.declared_references(case_id, sorted({one for row in rows for one in row["records"]}))
     reach = {row["id"]: mirror_pairs._reach(row, dated) for row in rows if row["clock"] is not None}
     books = defaultdict(_Book)
     for place, row in enumerate(rows):
@@ -59,9 +67,10 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset()):
                 continue
             seen.add(key)
             found += _Relation(key, books, names, dated, reach).pairs(settled, apart, marked, references, serials, around)
-    claims = {"account_claims": classes.ledger_claims[1], "owed": classes.owed}
-    doubted = mirror_doubts.doubted(case_id, found, classes)
-    found = [group for group in found if group[0][0]["id"] not in doubted]
+    claims = {"account_claims": classes.ledger_claims[1], "owed": classes.owed, "numbers": classes.one_book}
+    doubted = mirror_doubts.doubted(case_id, found, classes, classes.one_book)
+    found = [[_delivered(*pair) for pair in group] for group in found if group[0][0]["id"] not in doubted]
+    around = {payer["id"]: (payer, payee) for payer, payee in (_delivered(*pair) for pair in around.values())}
     pairs = [pair for group in found for pair in group]
     broken = {payer["id"] for (payer, _), lacking in
               zip(pairs, mirror_pairs._broken(case_id, pairs, dated, classes.unposted, **claims)) if any(lacking)}
@@ -71,8 +80,21 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset()):
     found = mirror_pairs._one_whole(case_id, found, dated, classes.unposted, beside=beside, **claims)
     # Under a name that is somebody else's, only a number both write, or both books whole, tells one transfer; where the
     # receipt comes to what the payment left from, as money sent back does, both books whole alone (v49).
-    strange = _strange(case_id, found, references, dated, classes) | {
-        group[0][0]["id"] for group in found if any(mirror_same_number.sent_back(*pair, classes.owed) for pair in group)}
+    strange = _strange(case_id, found, references, dated, classes)
+    # But a number written in full says who is meant, and where the two books meet again and again by it, another name is
+    # what the one book calls the other (v54). Its pairs only, each the only one of its days, and never the accounts.
+    met = defaultdict(lambda: (set(), set()))
+    for [(payer, payee), *more] in found:
+        if not more and _whole(payer["raw_payee_account"]) and _whole(payee["raw_payer_account"]):
+            for seen, one in zip(met[_ends(payer)], (payer["clock"].date(), payer["amount"])):
+                seen.add(one)
+    for [(payer, payee), *more] in found:
+        days, amounts = met.get(_ends(payer), ((), ()))
+        if (payer["id"] in strange and not more and _whole(payer["raw_payee_account"]) and _whole(payee["raw_payer_account"])
+                and len(days) >= DAYS and len(amounts) >= AMOUNTS):
+            payer["renamed"] = True
+            strange.discard(payer["id"])
+    strange |= {group[0][0]["id"] for group in found if any(mirror_same_number.sent_back(*pair, classes.owed) for pair in group)}
     sure = {group[0][0]["id"] for group in mirror_pairs._one_whole(
         case_id, [group for group in found if group[0][0]["id"] in strange], dated, classes.unposted, beside=beside, both=True, **claims)}
     return [group for group in found if group[0][0]["id"] not in strange - sure]
@@ -92,16 +114,17 @@ def _strange(case_id, groups, references, dated, classes):
         return set()
     named, apart = defaultdict(lambda: defaultdict(set)), defaultdict(set)
     # Another copy of a payment speaks for the book it was kept from, not for a book of its own.
-    flows = db.case_flows(case_id)
+    flows, params = mirror_relations.one_book_source(db.case_flows(case_id), [], classes.one_book)
+    accounts = sorted({classes.one_book.get(account, account) for account in accounts})
     books = {row["id"]: row["self_account"] for row in db.q_raw(
         f"select id,self_account from {flows} where case_id=? and id in (select unnest(?::bigint[])) and self_account<>''",
-        [case_id, sorted(set(classes.kept.values()))])}
+        [*params, case_id, sorted(set(classes.kept.values()))])}
     copies = {flow_id: books[kept] for flow_id, kept in classes.kept.items() if flow_id != kept and kept in books}
     side = """select distinct f.{0}_account account,coalesce(c.book,f.self_account) book,trim(f.{0}_name) as written,
                 f.id in (select unnest(?::bigint[])) asked
             from {1} f left join (select unnest(?::bigint[]) id,unnest(?::varchar[]) book) c on c.id=f.id
             where f.case_id=? and f.{0}_account in (select unnest(?::varchar[])) and trim(f.{0}_name)<>''"""
-    given = [ids, list(copies), list(copies.values()), case_id, accounts]
+    given = [ids, *params, list(copies), list(copies.values()), case_id, accounts]
     for row in (row for end in ("payer", "payee") for row in db.q_raw(side.format(end, flows), given)):
         if counterparty.is_placeholder(row["written"], name=True):
             continue
@@ -110,6 +133,7 @@ def _strange(case_id, groups, references, dated, classes):
             apart[row["account"], row["book"]].add(row["written"])
 
     def another(name, account, book):
+        account, book = (classes.one_book.get(number, number) for number in (account, book))
         said = named[account]
         known = said.get(account) or {
             other for by, names in said.items() if by != book for other in names} or apart[account, book]
@@ -141,13 +165,37 @@ def _written_apart(name, other):
     return differ > 2 or 2 * differ > shorter
 
 
+def rule(group):
+    """The code the pairs of one group fold under."""
+    return GROUP_RULE if len(group) > 1 else NAMED_RULE if group[0][0].get("renamed") else RULE
+
+
+def _whole(number):
+    """Whether a cell writes a number in full, of a length that names one account."""
+    return account_keys.whole_number(number) and len(account_keys.spelling_key(number) or "") >= account_keys.FULL_DIGITS
+
+
+def _ends(row):
+    return frozenset((row["payer_account"], row["payee_account"]))
+
+
+def _delivered(payment, receipt):
+    """The pair as the two books it was delivered in write it, each the one the other row names."""
+    def under(row, other):
+        named = sorted({one["named"] for one in other["copies"].values()} & row["copies"].keys())
+        one = row if row["book"] in named or not named else row["copies"][named[0]]
+        return {**row, **one, "self_account": one["book"]}
+    return under(payment, receipt), under(receipt, payment)
+
+
 def _paying(row):
     return row["self_account"] == row["payer_account"]
 
 
 def _rows(case_id, classes, settled):
     """Every row of either book that moves an amount still open between two books that write each other."""
-    source, params = mirror_relations.comparison_source(classes.books, case_id)
+    source, params = mirror_relations.one_book_source(
+        *mirror_relations.comparison_source(classes.books, case_id), classes.one_book)
     found = db.q_raw(f"""with f as materialized (
             select id,payer_account,payee_account,self_account,amount,currency from {source}
             where case_id=? and amount>0 and self_account in (payer_account,payee_account)
@@ -163,23 +211,33 @@ def _rows(case_id, classes, settled):
         return []
     rows = db.q_raw(f"""select f.id,f.payer_account,f.payee_account,f.self_account,f.payer_name,f.payee_name,f.amount,
             f.currency,f.trade_time,f.trade_time_utc,f.summary,f.trade_no,f.balance,f.raw_payer_account,
-            f.raw_payee_account,f.raw_self_account,coalesce(f.trade_time_utc,f.trade_time) clock,
-            case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis,
-            exists (select 1 from event_members m where m.case_id=f.case_id and m.flow_id=f.id
-                    and m.status in ('confirmed','conflict')) stated
+            f.raw_payee_account,f.raw_self_account,f.book,f.named,coalesce(f.trade_time_utc,f.trade_time) clock,
+            case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis
         from {source} f where f.case_id=? and f.id in (select unnest(?::bigint[]))""",
                     [*params, case_id, [row["id"] for row in found]])
-    # A payment the user judged one within a book is read once, through the record kept for it; where its records name
-    # two counterparts, either book of the two may hold the receipt.
-    ends = {row["id"]: (row["payer_account"], row["payee_account"]) for row in rows}
-    joint = {classes.kept.get(row["id"], row["id"]) for row in rows
-             if ends[row["id"]] != ends.get(classes.kept.get(row["id"], row["id"]))}
-    rows = [row for row in rows if row["id"] not in classes.kept or classes.kept[row["id"]] == row["id"]]
-    keys = classes.stable({row["id"] for row in rows})
+    # A posting is read once, through the record kept for it. Where its records name two counterparts, either book of the
+    # two may hold the receipt; and where two books write it with another clock, balance or serial, they are no copies.
+    of = defaultdict(list)
     for row in rows:
         row["cls"] = classes.rep(row["id"])
-        row["stated"] = row["stated"] or row["id"] in joint
-    return sorted(rows, key=lambda row: (row["clock"] or datetime.min, keys.get(row["id"], ()), row["id"]))
+        of[row["cls"]].append(row)
+    events = {row["flow_id"] for row in db.q_raw(
+        "select distinct flow_id from event_members where case_id=? and status in ('confirmed','conflict')", [case_id])}
+    keys = classes.stable({row["id"] for row in rows})
+    order = lambda row: (row["clock"] or datetime.min, keys.get(row["id"], ()), row["id"])  # noqa: E731
+    read = []
+    for kept, records in of.items():
+        records.sort(key=lambda row: (row["id"] != kept, *order(row)))
+        one, copies = records[0], {}
+        for row in records:
+            copies.setdefault(row["book"], row)
+        one["records"] = classes.of(kept)
+        one["stated"] = (one["id"] != kept or len({(row["payer_account"], row["payee_account"]) for row in records}) > 1
+                         or not events.isdisjoint(one["records"]) or any(
+                             len({row[name] for row in copies.values()} - {None, ""}) > 1 for name in ("clock", "balance", "trade_no")))
+        one["copies"] = copies
+        read.append(one)
+    return sorted(read, key=order)
 
 
 class _Book:
@@ -253,8 +311,11 @@ class _Relation:
     def _stands(self, payment, receipt, settled, apart, marked, references):
         """Whether nothing known of these two speaks against their being one transfer."""
         ids = payment["id"], receipt["id"]
-        return (self._meet(payment, receipt) and marked.isdisjoint(ids) and frozenset(ids) not in apart
+        return (self._meet(payment, receipt) and marked.isdisjoint({*payment["records"], *receipt["records"]})
+                and all(row["copies"].keys() & {one["named"] for one in other["copies"].values()}
+                        for row, other in ((payment, receipt), (receipt, payment))) and frozenset(ids) not in apart
                 and settled.get(ids[0], ids[1]) == ids[1] and settled.get(ids[1], ids[0]) == ids[0]
                 and not (payment["stated"] or receipt["stated"])
                 and mirror_pairs.posting_order(payment, receipt, self.dated) != mirror_pairs.VIOLATES
-                and not mirror_pairs._numbers_contradict(references, *ids))
+                and not any(mirror_pairs._numbers_contradict(references, one, other)
+                            for one in payment["records"] for other in receipt["records"]))

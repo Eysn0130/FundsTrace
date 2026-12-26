@@ -25,7 +25,7 @@ import zlib
 from ... import analysis_snapshot, db, import_originals, table_amount_sign, table_financial, table_import
 from ..cases import ServiceError
 from . import calibration, claims, gates, import_agreement, import_assessed, import_columns, import_identity, import_options, import_proofs, investigate, registry, review
-from . import procedures, shown_text
+from . import procedures, review_trace, shown_text
 from .queue import Evidence, Pending, for_app, runtime_revision
 
 
@@ -858,7 +858,8 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                                            require_confidence=reviews_calibrated, supplement=context + procedure,
                                            witness=lambda finding: evidence_import.shows_column(
                                                finding, target, target_column),
-                                           abstain=(import_columns.ABSTAIN,))
+                                           abstain=(import_columns.ABSTAIN,),
+                                           trace=review_trace.sink(DOMAIN, active))
             except procedures.ProcedureMismatch:
                 return unavailable("procedure_mismatch")
             except wire.InvalidTools:
@@ -1387,9 +1388,11 @@ def balance_rule(region, fields, profile):
         rows, combinations, money=_chain_money, direction=_chain_flag,
         segment=(lambda row: tuple(row.get(column) for column in keys)) if keys else None,
         when=(lambda row: table_import._time(row[clock]) if row.get(clock) else None) if clock is not None else None,
-        # Income and expense both from the chain: only the clock tells them from their swap.
-        timed=lambda combination: (combination.income is not None and "income_amt" in open_fields
-                                   and "expense_amt" in open_fields),
+        # Income and expense both from the chain: only the clock tells them from their swap. An open balance may be the one
+        # before the posting, or owed, or both: read backwards it closes as well, and again only the clock tells.
+        timed=lambda combination: "balance" in open_fields or combination.income is not None and {
+            "income_amt", "expense_amt"} <= set(open_fields),
+        balance_open="balance" in open_fields,
         lone_flag=open_fields == {"direction"} and {"amount", "balance"} <= by_field.keys())
     if proof is None:
         return {}, None

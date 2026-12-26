@@ -102,7 +102,8 @@ def test_original_ledger_export_keeps_raw_identifiers_after_typed_event_resoluti
     from test_event_import import csv_rows, transaction
     from test_folder_evidence import accepted
     cid = make_case("Synthetic original export identifiers")
-    accepted(client, cid, [("books.csv", csv_rows([transaction("SYN-A"), transaction("SYN-B")]))], scope_bank=None)
+    accepted(client, cid, [("books.csv", csv_rows([
+        transaction(own, **{"交易流水号": f"{own}1"}) for own in ("SYN-A", "SYN-B")]))], scope_bank=None)
     rows = client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations"}).json()["items"]
     assert len(rows) == 2 and all(row["self_account"].startswith("fte_") for row in rows)
     assert client.post("/api/track", json={"case_id": cid, "flow_ids": [row["id"] for row in rows]}).status_code == 200
@@ -114,8 +115,8 @@ def test_original_ledger_export_keeps_raw_identifiers_after_typed_event_resoluti
         original = [dict(zip(values[0], row)) for row in values[1:]]
         assert sorted((row["本方账号"], row["付款账号"], row["收款账号"], row["观察金额"], row["本方原余额"], row["原流水号"])
                       for row in original) == [
-            ("SYN-A", "SYN-A", "SYN-B", "100.00", "50.00", "SYN-LOCAL-SYN-A"),
-            ("SYN-B", "SYN-A", "SYN-B", "100.00", "200.00", "SYN-LOCAL-SYN-B")]
+            ("SYN-A", "SYN-A", "SYN-B", "100.00", "50.00", "SYN-A1"),
+            ("SYN-B", "SYN-A", "SYN-B", "100.00", "200.00", "SYN-B1")]
         default = list(book["追踪流水"].values)
         assert len(default) == 2
         assert default[1][default[0].index("交易金额")] == "100.00"

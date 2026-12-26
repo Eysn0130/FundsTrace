@@ -310,7 +310,8 @@ from .cases import ServiceError
 #      the party can be named from any copy that stands; no direction, amount or count changes.
 #      amount-sign-reading-v23: a likely return in a ledger that passes receipts on in halves, or with a failed query
 #      printed before it, counts as the balances say and asks; a line that only says a query found nothing hides no
-#      payment. One payment two files print both ways counts once, by the file whose balances show how it moved.
+#      payment; many rows of one flag that the balances of a ledger deny (fee refunds booked 出) move as the balances
+#      say. One payment two files print both ways counts once, by the file whose balances show how it moved.
 #      table-structure-reading-v21: the literal \N a database export writes for an empty field is a blank cell: no own
 #      account, party, number, currency or status.
 #      The heading of a table that names a time and an account and no money is no record of its own; before, it waited as
@@ -325,6 +326,8 @@ from .cases import ServiceError
 #      A number's cell without a digit is blank in every comparison.
 #      What one table lists under two numbers is counted by its counterparties (ledger-identity-v5,
 #      same-side-pending-v17): no original is read otherwise, and cases kept from before are counted again.
+#      A waiting row that its table prints a second time names the row of its first print (row_direction_open.again),
+#      and the list of waiting payments shows it once.
 REREAD_GENERATION = 77
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS

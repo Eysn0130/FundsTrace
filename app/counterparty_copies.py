@@ -76,7 +76,7 @@ CARD_LENGTH = 64
 _SIGNS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.-="
 
 
-def _number(cell):
+def number_sql(cell):
     """The SQL twin of ``_written``: without separators and a currency's suffix."""
     from .account_keys import CURRENCY_CODES
     wide = "".join(chr(ord(sign) + 0xFEE0) for sign in _SIGNS)
@@ -114,7 +114,8 @@ def refresh_folded(case_id):
 
 def follow_folds(case_id):
     """``refresh_folded`` where the last reading stands and other records may have been one payment then."""
-    if db.q_raw("select 1 from counterparty_copies where case_id=? limit 1", [case_id]):
+    if db.q_raw("""select 1 from counterparty_copies where case_id=?
+            union all select 1 from counterparty_own_prints where case_id=? limit 1""", [case_id, case_id]):
         return refresh(case_id, folded=True)
     return refresh_folded(case_id)
 
@@ -298,21 +299,21 @@ def _case(con, case_id):
     # A card is an account's, and the account one of a ledger's.
     con.execute(f"""create or replace temp table _party_linked as
         select number,min(key) key from (
-            select {_number('a.card')} number,{_number('coalesce(l.ledger,a.account)')} key from (select card,account from card_account_aliases where case_id=$case) a
+            select {number_sql('a.card')} number,{number_sql('coalesce(l.ledger,a.account)')} key from (select card,account from card_account_aliases where case_id=$case) a
                 left join standing_ledger_identities l on l.case_id=$case and l.member=a.account
-            union select {_number('member')},{_number('ledger')} from standing_ledger_identities where case_id=$case)
+            union select {number_sql('member')},{number_sql('ledger')} from standing_ledger_identities where case_id=$case)
         -- A number read as two accounts is neither's.
         group by number having count(distinct key)=1""", {"case": case_id})
     linked = dict(con.execute("select number,key from _party_linked").fetchall())
     # Every number the case reads as one of these accounts, theirs included.
     con.execute(f"""create or replace temp table _party_numbers as
-        with told as (select distinct {_number('p.account')} number from _party_prints p join (
+        with told as (select distinct {number_sql('p.account')} number from _party_prints p join (
                 select w.flow_id from _party_placed w join _party_prints q on q.flow_id=w.flow_id
                 group by w.flow_id having min(nullif(q.account,''))<>max(q.account)) d on d.flow_id=p.flow_id where p.account<>''),
             keys as (select distinct coalesce(k.key,t.number) key from told t left join _party_linked k on k.number=t.number)
-        select k.number,k.key from _party_linked k join keys using (key) union select {_number('key')},key from keys""")
+        select k.number,k.key from _party_linked k join keys using (key) union select {number_sql('key')},key from keys""")
     named = lambda table, account, name, more="": f"""select n.key,trim({name}) "name" from {table}
-        join _party_numbers n on n.number={_number(account)}{more}"""
+        join _party_numbers n on n.number={number_sql(account)}{more}"""
     ends = " union ".join(named("flows", f"{end}_account", f"{end}_name", " where case_id=$case") for end in ("payer", "payee", "self"))
     con.execute(f"""create or replace temp table _party_holders as
         select key,"name" from ({ends}
@@ -323,7 +324,7 @@ def _case(con, case_id):
         where {counterparty.sql_given('"name"', name=True)}
         union all select distinct n.key,null from (
             select distinct self_account a from flows where case_id=$case union select distinct own_card from flow_source_cards where case_id=$case)
-            join _party_numbers n on n.number={_number('a')}""", {"case": case_id})
+            join _party_numbers n on n.number={number_sql('a')}""", {"case": case_id})
     for table in ("numbers", "linked"):
         con.execute(f"drop table _party_{table}")
     return linked

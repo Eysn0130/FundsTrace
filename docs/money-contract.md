@@ -27,9 +27,9 @@
 
 画布导出的工作簿里，“资金统计”按币种列交易笔数、交易金额和所选原分录数，与画布各连线的合计同一口径（不是顶部的“账面往来”）：已确认事件、已认定或规则折计的同笔各计一次，其余逐条计。尚未认定的同笔组和同侧可能重复组按原始记录分别计，含该币种记录的组数写在“待认定组数”，不为 0 时该币种的笔数和金额还没有扣除可能重复的部分；只有一侧记录在画布的组不计入，另见“统计口径”。登记了疑问而未定的原行每条也计一组（见下段）。来源记账的金额不进这张表。条件事件统计的上下界仍在“分析修订”表的“统一资金投影”里。
 
-**登记了疑问的原行**（`source_ledger.open_questions`）：规则定不了收付方向、是否动账等，在导入记录里登记了问题（`amount_sign_question`）的行。它可能待核不计（`unresolved`）、照常计入（`imported`、`duplicate`），也可能不计入（`non_transaction`）。案件的待认定组数、工作簿的“待认定组数”、画布小黄点和导出说明都读这一个函数。照常计入的行按同一笔算组：折计为一笔的副本、两本账上的同一笔只算一组。待核和不计入的行没有认定成哪一笔，按原行各算一组，两份导出重叠时各算一组。行上没有认定币种的归 `""`；只有这类行的币种在“资金统计”里也占一行，笔数和金额为 0。照常计入的行，对方账本有同一笔（两侧折计或已确认事件）且那条记录自己没有疑问的，方向和动账都已有据，不再算，也不亮点，对方那条在不在画布上都一样；两边都有疑问的互相作不了证，仍算一组；同一笔在本方有几条副本时，每条各看对方账本，不拿自己的副本作证；撤回对方账本后恢复。来源已撤回、行已退出有效统计的同样不算。行自己的余额已能证明的，导入时就不登记；另一份导出把同一行写成“成功”的，也不据此消除。它只说明哪些数字还可能变，不改任何笔数和金额；单个发现项的 `undecided_groups` 仍只数同笔组。
+**登记了疑问的原行**（`source_ledger.open_questions`）：规则定不了收付方向、是否动账等，在导入记录里登记了问题（`amount_sign_question`）的行。它可能待核不计（`unresolved`）、照常计入（`imported`、`duplicate`），也可能不计入（`non_transaction`）。案件的待认定组数、工作簿的“待认定组数”、画布小黄点和导出说明都读这一个函数。照常计入的行按同一笔算组：折计为一笔的副本、两本账上的同一笔只算一组。待核和不计入的行没有认定成哪一笔，按原行各算一组，两份导出重叠时各算一组；只有同一张表把带流水号的同一行连同前后几行又打印一遍、已认出是重复打印的待核行，与首次打印的那一行合算一组，因为在首次打印的那一行回答，两行都定。流水号只是逐行编号的、不属同一本方账户的，仍各算一组。行上没有认定币种的归 `""`；只有这类行的币种在“资金统计”里也占一行，笔数和金额为 0。照常计入的行，对方账本有同一笔（两侧折计或已确认事件）且那条记录自己没有疑问的，方向和动账都已有据，不再算，也不亮点，对方那条在不在画布上都一样；两边都有疑问的互相作不了证，仍算一组；同一笔在本方有几条副本时，每条各看对方账本，不拿自己的副本作证；撤回对方账本后恢复。来源已撤回、行已退出有效统计的同样不算。行自己的余额已能证明的，导入时就不登记；另一份导出把同一行写成“成功”的，也不据此消除。它只说明哪些数字还可能变，不改任何笔数和金额；单个发现项的 `undecided_groups` 仍只数同笔组。
 
-**收付方向由用户指定的单行**（`import_row_direction_answer`）：规则、整列含义和余额都定不了方向的原行不计入，按原行列出条数和金额（案件统计 `undecided_rows`、工作簿“收付待定”、画布节点的“收付待定”），不混进已计合计。用户在导入核对表或案件页指定收入或支出后，这一行按所选方向计入各处合计；可以改，也可以收回。只有原件自己定不了方向的行可以指定，另有一种例外：没有余额的账里按还款写法计入的“进”带负号的行，已计入也可以改判。整列的含义先读，单行的指定只改这一行。同一行的原件后来能定方向的，以原件为准，指定不再起作用。金额、账号、时间仍取原格，指定只给方向，记录里写明依据是用户指定。
+**收付方向由用户指定的单行**（`import_row_direction_answer`）：规则、整列含义和余额都定不了方向的原行不计入，按原行列出条数和金额，同一张表里认出是重复打印的只列首次打印的那一行（案件统计 `undecided_rows`、工作簿“收付待定”、画布节点的“收付待定”），不混进已计合计。用户在导入核对表或案件页指定收入或支出后，这一行按所选方向计入各处合计；可以改，也可以收回。只有原件自己定不了方向的行可以指定，另有一种例外：没有余额的账里按还款写法计入的“进”带负号的行，已计入也可以改判。整列的含义先读，单行的指定只改这一行。同一行的原件后来能定方向的，以原件为准，指定不再起作用。金额、账号、时间仍取原格，指定只给方向，记录里写明依据是用户指定。
 
 账户列表 `/api/account-registry?with_activity=true` 为每行给出 `cnt`、`in_cnt`、`out_cnt`、`in_totals`、`out_totals`、`tmin`、`tmax`、`time_basis` 和 `banks`，与账户资料同一口径：每个账户只在自己的流水内折计，转给自己的一笔在收入、支出各计一次，在 `cnt` 计一次。因此各账户笔数相加不等于全案笔数。`banks` 列出流水中该账户一侧写明的开户行，可以有多个。列表可用 `sort=account|count|in_amount|out_amount` 与 `order` 排序；按金额排序每次只比一个币种，多币种案件须给 `currency`（`__none__` 为未标注），否则 422。金额未知或没有该方向、该币种交易的账户升降序都排最后，不当作零；按笔数排序时没有交易的账户就是 0 笔，照 0 参与比较。`tmin/tmax/time_basis` 的空值含义见 [v1 契约](api-contract.md#无损数据与分页)。
 
@@ -96,6 +96,8 @@ XLSX 金额、流水 ID 以文本单元格保存。Excel 只保留 15 位有效�
 - A row that writes the day alone beside a row that writes a time of that day, or the minute alone beside one that writes a second of that minute, in one file or two, may print the same payment: one account, side and amount, and one transaction number, one balance that is not zero, or neither on one of them and one counterparty. Both count, and are asked (`_half_timed`, ruling of 2026-12-26).
 - No question is raised about rows alike in one second where the balances before and after that second count every one of them, and would not if any were a repeat, and where the balances printed in that second fit: they lead through every row, or each is the closing one (`all_paid`). Where nothing but the two equal rows moved in the second, the question stays.
 - A row is left out as a repeat only where the balances close with every row in its place, whatever its status (ruling of 2026-12-26): a payment paired with its reversal keeps its place among them (`left_out`), and the rows of one second have to lead from the balance before through each of them (`leads`). Where they do not close, or a mark is read the wrong way round, every row counts, and is asked.
+- A row that writes 冲正 is no second print of a row alike without the word (ruling of 2026-12-26): a bank may repeat flag, number, balance and second of the payment on it, so between two tables the two are a payment and its reversal, and neither counts where that pair stands as it would in one table (a running balance that denies it leaves both counted and asked). Another payment of the amount that moved the same way within seven days before, to a party that may be the same, counts and is asked about: it may be what came back. Where one moved the other way, the row without the word is a print of the 冲正 itself, which takes that one back; that a bank copied its payment there as well cannot be told (known limit).
+- A payment the table marks 已冲正 and a 冲正 that names a number no row of the case bears are a pair where each fits nothing else marked so and the balances do not deny it.
 - One account, time, amount and transaction number that two files mark in opposite directions is one payment in the direction that the running balance of one of them proves, where the other writes no balance or the same one and proves nothing (`_marked_otherwise`). Without that proof each file's row counts, and is asked. A file that lists both ways holds a payment and its return, and so do files whose balances, none of them zero, all follow one another by that amount.
 - Two payments the user answered as two stay two. A later file whose rows would prove them one joins nothing: both count and the pair is asked again, until it is answered with that file known (`_told_two`, ruling of 2026-12-26).
 - One transaction number does not make two rows of one file under two cards of one account one payment while their balance is blank: both count, and are asked (ruling of 2026-12-26).
@@ -151,6 +153,8 @@ v39 起双方互写规则（规则码 `mutual`，`app/mirror_mutual.py`）：两
 - v49 起，一行所写的对方户名确是另一个人的，不折、待核；两行流水号或同域参考号相同，或两本账都由余额证明完整的，照折。户主以该账号自己账本所写的户名为准，账本从没写过的，看写这一行的账本以外各本账怎么写它；都没写过的，才看写这一行的账本自己的其他行（不含正在待判的各对；别的账本则都算）。“不详”“-”一类占位户名等于没写。同一本账反复写的不能替自己作证。同一笔的另一份副本（含不写本方账号的付收款明细表）算原来那本账的，不另算一本。别的账本写法不一时，只要有一本也这样写，就不算另一个人。括号里的附注不算户名。流水号只是时刻、或本案还有第三行也写着的，不作凭据。漏字、错一两个字（错的不超过较短一方的一半）、遮蔽、中外文两种写法，以及银行、清算、支付机构一类名称，都不算另一个人。残余风险：只差一两个字的两个人（王明与王伟，或只差两字的两家公司）分不出是写错还是另一人，仍会折；账户自己的账本从没写过户名时，另外两本账都写了同一个错户名，会互相作证而照折；不写本方账号的明细表没有认成副本的（例如流水号写得不同），按另一处说法算，也可能使这条反证不生效；作依据的户名里有银行、支付机构一类名称的，这条反证不生效。
 - v49 起，收款行的余额恰好等于付款账付出前的余额的（认法同上文流水号直接折），可能是记在收款人名下的退回，须两本账都由余额证明完整才折。这一条只限互写规则，120 秒规则不看。
 - 已由用户或其他规则另配、用户认定为两笔、带冲正标记、参考号或声明的流水号矛盾的，不折。用户在一本账内认定为一笔、却写着两个对方的付款，也不折。同一窗口内一侧超过 32 条的，不判。
+- v54 起，户名不符不再单独挡住经常往来的两本账：账户凭完整号码认定，不凭所写户名；户名不同是要多找证据的理由。同时满足以下各项的照折：每一对两边都写全对方号码，没有遮蔽或截短；每一对都是唯一可能的一对，并通过以上其余各项；这样的对至少在三个日期、至少有三种金额，下限固定，不按案件调整；两本账的余额都没有相反的证明。只有一两对的仍待核。规则码 `mutual_name`，两个户名都照原样显示，依据里写明户名不同，用户可以改答为两笔。这一条只把付款折计为一笔，不合并户主，也不合并账号。
+- v54 起，一本账以几个号码各导出一份、已按同一批流水各计一笔，但没有依据说这些号码是同一账户的（见账号归户的“各按一笔计”），上面各项都把这几个号码当作一本账来看：付给其中任一号码的，都算可能的对方，第三本账、早前退回和户主姓名同样按全部号码核对。余额只在对方所写号码自己的那一份里证明，那一份须有这一笔。同一笔在各份里的时刻、余额或流水号不同的，不折，任一份带冲正标记或参考号矛盾的，也不折。号码本身不因此合并。
 
 v39 起 120 秒规则另加三道反证，仅凭时刻或两侧本地流水号相同折出的一对，遇到任一种都不折、等待。
 
@@ -186,11 +190,11 @@ v50 起卡号对应规则（规则码 `card`，`app/mirror_cards.py`）：一本
 - 唯一对应的付款至少在三天，至少有三种金额，至少来自两本写这个号码的账。
 - 没有相反的依据：户名不明显是两人，参考号和声明的流水号不矛盾，两本账都没有被余额证明缺行，没有冲正标记，用户没有判开其中任何一笔。
 
-这几个下限在另一批资料上一次验证后固定，不得按案件调整。本条只证明这几笔各是同一笔，不证明号码属于该账号，也不合并账号、不登记归户。写同一号码而没有对应的付款照原样计，不算相反的依据。读法存放、重算和撤回与 `card` 相同。
+这几个下限在另一批资料上一次验证后固定，不得按案件调整。本条只证明这几笔各是同一笔，不证明号码属于该账号，也不合并账号、不登记归户。写同一号码而没有对应的付款照原样计，不算相反的依据。只差日期、金额或账本数量时，对方账本原件里有一列在它的每一行都单独写着这个号码、表头说的是本方卡号或账号的，可以补足数量（`number_proof.confirm`），但表头是什么意思由“2+1”或用户判断，规则自己不据此折；其余各项缺一不可。读法存放、重算和撤回与 `card` 相同。
 
-单笔余额证明（`bank_single_postings`，v4）在确认“单独一笔”之前按同样的依据查对侧账本：归户后的账号、或资料里这张卡登记的任一账号，有同额反向、互相写到对方的一行，或凭卡写到对方、对侧写的号码案内无人认领而相隔不超过两分钟，就不确认，记 `single_posting_cross_book_candidate`，交上面各条判断。这只说明不能断定是单独一笔，不作折计依据。
+单笔余额证明（`bank_single_postings`，v5）在确认“单独一笔”之前按同样的依据查对侧账本：归户后的账号、或资料里这张卡登记的任一账号，有同额反向、互相写到对方的一行，或凭卡写到对方、对侧写的号码案内无人认领而相隔不超过两分钟，就不确认，记 `single_posting_cross_book_candidate`，交上面各条判断。这只说明不能断定是单独一笔，不作折计依据。
 
-一行（付款或收款）的对方写的是一张完整卡号（16 至 19 位、校验位合格），案内没有任何资料指明它属于哪个账号，而另一本账在两分钟内有同额同币种、方向相反的一行，对方写明就是这一行所在的账本（写它的账号，或资料中属于它的卡号）的，只登记为待判组，两边照计并打黄点，规则不折：两行碰在一起，不能证明卡是谁的。两行都须未折、不是本人账户内划转，都写了时刻；写出的户名明显是两人、参考号矛盾的不登记。有几个可能对方的成组待判，已在别的组里待判的也并在一起问；只有与写明这一行所在账本的行数相比、另一侧写明对方账本的行已够配齐的，才各问各的。用户认定同一笔时只读写着这张卡的那一条，不改卡的归户（付款写的户名正是对方账本户名的，仍按既有户名规则办理）。单笔余额证明遇到这种对侧同样不确认。
+一行（付款或收款）的对方写的是一个完整号码（卡号或账号，至少 8 位数字，没有遮蔽或截短；v53 起不再限于 16 至 19 位、校验位合格的卡号），案内没有任何资料指明它属于哪个账号，也没有它自己的账本，而另一本账在两分钟内有同额同币种、方向相反的一行，对方写明就是这一行所在的账本（写它的账号，或资料中属于它的卡号）的，只登记为待判组，两边照计并打黄点，规则不折：两行碰在一起，不能证明号码是谁的。两行都须未折、不是本人账户内划转，都写了时刻；写出的户名明显是两人、参考号矛盾的不登记。有几个可能对方的成组待判，已在别的组里待判的也并在一起问；只有与写明这一行所在账本的行数相比、另一侧写明对方账本的行已够配齐的，才各问各的。用户认定同一笔时只读写着这个号码的那一条，不改号码的归户（付款写的户名正是对方账本户名的，仍按既有户名规则办理）。单笔余额证明遇到这种对侧同样不确认。
 
 写出的户名同对方那一行的户名（该行的户名格、账本户名）明显是两个人的，“张三”与“张三丰”也算两人，不按本条折，登记待判；写法是截短、遮蔽、括号加注、只差间隔号、一方用拉丁字母拼写的不算，写的是支付机构、清算科目的也不算。对方那一行、账户资料表各写的户名有一个不符即待判。“-”一类占位内容不是户名，按整本账写过的本方户名比。
 
@@ -200,7 +204,7 @@ v50 起卡号对应规则（规则码 `card`，`app/mirror_cards.py`）：一本
 
 一张卡下有两个账号，两本账的对方栏写的都是自己这一行印的这张卡时，两行也按这条规则看，账户资料表把卡登记给谁不作依据。除上列条件外，还须两本账的余额在这一笔前后都接得上，或一本接得上、另一本从这一笔开始。“从这一笔开始”指该账本最早一个时刻的各行与下一时刻的各行余额衔接，此前没有读不出、未入账的行，推出的期初余额不为负；欠款账不用这一条。任一行的交易类型、渠道写明现金、费用或利息的不折。两行谁也没写明对方，所以两分钟内另有一本账的行写明的正是这张卡、可能是其中一行的另一半，而它还没有折计的，这两行不折，几行一起登记待判。够不上的登记待判。这张卡号取自导入时记下的原格，恢复的案件包和按自身规则读取的银行反馈表没有原格，取导入记录里的认定依据，或记账时照原格留下的对方号码；两处都没有，只能猜是本行印的卡，就只登记待判。卡同属两个账号不等于两个账号同属一人，所以不标本人账户内划转。同一账号在同一时刻有且只有一出一进、同额，对方栏都写自己的号码或卡、户名相同，原件写到分钟或秒（只有日期或零点整的不算），那一刻没有第三条写自己号码的同额记录（不论哪个账号），而案内不知道这个账号的户名时，标为本人账户内划转，两行照账面各计。案内已知户名又与所写不同的，照原读法。一本账付给某张卡，那张卡下另一本账的对方栏写的正是这张卡（已标本人账户内划转的也算；未标的，写本账户另一张共用的卡也算），两分钟内同额反向、户名不矛盾的，只登记待判，不折。这样的一行不与互相写明的一对竞争：两行中有一行已折计、或已按本条规则同别的行待判的，不再登记；用户把那一对判开后再登记。两行都写自己这张卡的一对不算互相写明，照上文与它一起待判。账户资料表把一张卡登记给几个账号，一本账的行写的是这张卡，另一本账两分钟内同额反向的行没写对方的，也登记待判。
 
-残余风险：付款与收款相隔两分钟以上、任一行只写到日期、不是卡号的号码、对方只写遮蔽号的，上一段不管，两边都计且没有提示；付款写明账号而收款写一张来历不明的卡，也是如此。另外，甲的账本恰好缺这笔收款自己的付款，乙的账本又恰好缺这笔付款自己的收款，两笔不同的款同额、相隔两分钟内，又都写着对方的卡或账号，会被看成一笔。同一账号同一时刻一出一进已标本人账户内划转，另一账号晚几秒又有同额、写自己号码的一行时，那一行照计，不提示。已标本人账户内划转的一行，对方栏写的是本方账号而不是付款所写的那张卡时，也照计，不提示。
+残余风险：付款与收款相隔两分钟以上、任一行只写到日期、对方只写遮蔽号或不足 8 位数字的号码的，上一段不管，两边都计且没有提示；账户表已登记为账号、但没有自己账本的号码按登记办理，也不登记待判；账户表只把一张卡登记在它自己名下的，不说明它属于哪个账号，仍登记待判。另外，甲的账本恰好缺这笔收款自己的付款，乙的账本又恰好缺这笔付款自己的收款，两笔不同的款同额、相隔两分钟内，又都写着对方的卡或账号，会被看成一笔。同一账号同一时刻一出一进已标本人账户内划转，另一账号晚几秒又有同额、写自己号码的一行时，那一行照计，不提示。已标本人账户内划转的一行，对方栏写的是本方账号而不是付款所写的那张卡时，也照计，不提示。
 
 两条规则的前提与残余风险，不满足时会把两笔折成一笔，少计且无提示：
 

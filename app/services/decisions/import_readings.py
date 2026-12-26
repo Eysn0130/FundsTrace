@@ -101,7 +101,7 @@ def _prove(region, roles, combination, factors):
     keys = [roles[name] for name in ("self_account", "currency") if name in roles]
     return import_balance_proof.prove(
         rows, [combination], money=lambda value: value, direction=import_queue._chain_flag,
-        segment=(lambda row: tuple(row.get(key) for key in keys)) if keys else None)
+        segment=(lambda row: tuple(row.get(key) for key in keys)) if keys else None, balance_open=False)
 
 
 def _silent_beside(region, profile, columns):

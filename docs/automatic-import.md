@@ -171,6 +171,17 @@ archive-v64／v65 及其后继 archive-v67／v68 的完整原生 28 列身份证
 
 写了冲正、退款字样的正数，标志同样照读：漏了一笔就能解释它与余额的矛盾。同一账号、同一套表头下另有一张表已整本反读，而这张表自己的余额什么也证明不了时，这张表照标志计入，整本出一题。
 
+**Many rows of one flag against the balances (2026-12-26).** Some books print one kind of posting with the wrong flag throughout, for example fee refunds as 出 while the balance rises. Such rows count as the balances say, whichever row of the table above their book falls under, where all of this holds (`_Book.several` in `app/table_restorations.py`):
+
+- The step from the balance before the row to its own balance is exactly its amount the other way, and no balance beside it fits the flag. A printed zero on either side shows nothing.
+- At least 8 different amounts of the same flag do this. Equal amounts, rows printed again, written reversals and rows with a minus add nothing. Only rows that stand between rows as written, in one stretch without a gap, are counted; so a second series of balances under the same number, such as a debt, proves nothing.
+- With these rows turned, the book keeps at most one gap for every 5 of those amounts, at least two rows as written stand for each turned row, and 5 of them at least move each way.
+- Nothing printed suggests receipts that were left out and passed on in halves. A row with an equal one of its flag within the hour after it stays as written, one with an equal one within the hour before it is not counted, and payments of exactly half a receipt of the same or the preceding moment may be no more than a fifth of the amounts.
+- Nothing printed explains the balance: no row without an amount or a balance in the same or the preceding moment, no unread line beside the row, no fitting row of the account in another table.
+- The balance is not known to be a debt. The table's title decides; where it names no kind of deposit, a row that speaks of interest or a debt stays as written, and so does every row where most of the book names a debt. This is the one use of wording, and it can only keep a flag.
+
+A row turns only if it joins, without a gap, a row before it that moved as written. The same holds for 进 with a falling balance; each flag needs its own proof. What the user said of a single row, of its reprint or of the whole book stands. Below these limits, and for a row whose balance is missing or fits nothing, the flag stands and the question stays. Two books read the same from their balances and are turned wrongly: an export that leaves out, by rule and without a single gap, receipts that are each exactly twice the next payment; and a loan with frequent interest or fees written 出 where neither the title nor those rows name a debt or interest.
+
 #### 同向冲回
 
 付款失败又退回时，有的银行把退回那一行仍写成“出”：先“出 20”，再写一次“出 20”或“出 -20”，余额却回到原数。照字面读是两笔付款，实际钱已经退回。收款被收回同理。
@@ -390,7 +401,7 @@ ZIP 成员和目录导入中的文件与单独导入的同一张表读法相同�
 - 近义表头再找一次（F93，读法 v15，2026-12-24）。原有认表头的次序不变，只在它们都没有认出时间或金额时补做：
   - 写明是交易时间或金额的近义说法（业务日期时间、交易时点、动账日期；账面数额、交易数额、本笔金额；成对的存入数额与取出数额等，词表 `importer.NEAR_SYNONYMS`）按规则直接认，不出题。原有各词先认完，仍缺的才看这些词，原来能读的表逐行不变；收支只成对认；同一行另有原币、外币、折算、应付、订单等金额列时金额不认，因为币种说的是哪一列不确定。“记账金额”是交易金额旁的入账数，不在此列。
   - 整张表原本认不出表头行时，前 100 行里第一处写明账号、又写明时间和金额（或收支）两类中一类、另有一列的表头和内容都可以是所缺那类的，作为表头行打开，这一列留在原映射位置出题。钱数、办理日期一类词表没有的说法都走这条。
-  - 打开不等于计入。所缺的列定下来之前，这张表一行也不计入；整列内容像日期或像金额，只用来决定问不问，不作为采用的依据。唯一的例外是余额链规则（`import-balance-proof-v1`）：至少 20 步逐笔算平账面余额、读法唯一的那一列就是金额，按规则认定；只差收付方向列时至少 10 步，余额核对不到的行照这一列计入，整张表出一题；这样的行全都各有别的疑问（如状态是处理中）时，各自先等用户指定方向。表里有币种列、又有另一列金额时不认，免得把折算数记成原币。
+  - 打开不等于计入。所缺的列定下来之前，这张表一行也不计入；整列内容像日期或像金额，只用来决定问不问，不作为采用的依据。唯一的例外是余额链规则（`import-balance-proof-v2`）：至少 20 步逐笔算平账面余额、读法唯一的那一列就是金额，按规则认定；只差收付方向列时至少 10 步，余额核对不到的行照这一列计入，整张表出一题；这样的行全都各有别的疑问（如状态是处理中）时，各自先等用户指定方向。表里有币种列、又有另一列金额时不认，免得把折算数记成原币。
   - 表头写着合同、订单、发票、笔数、单价、授信一类的清单不打开；合同日期、开票日期、最近交易日期、冻结金额、保证金、日均存款一类写明是别的日期或别的数的列，也不当作所缺的那类。
   - 表头行上方有写字的格，既不是标题也不是说明（如两层表头上层的“对方信息”）时不打开，免得把对方账号当本方；下方又有一处列序不同的表头时也不打开，免得后一张表照前一张的列读。
   - 本方账号：“核算账号”旁边有“产品号”时也认作本方账号（v14 及以前两列都不认），产品号不当本方。表里没有收付标志、只有带正负号的金额时，写“核算账号”“本人账号”“客户帐号”等的列照样认，方向按正负号和余额定，与写“本方账号”一样；表头上方另写有账号时，也与“本方账号”列一样以列为准，旧案重读后这类行的本方可能改为该列的号码。“产品号”含义宽，只在表里没有任何一列能写本方账号、卡号或存折号，表头上方、段标题、工作表名、文件名也都没有写明账号，每笔都写着 12 至 21 位完整号码、同行别处没有这个号码、号码种数不超过笔数一半（只有一笔时看不出来，也不认）时，才当本方账号；旁边另有产品名称、或另有一列反复写着长号码的也不认；同一工作簿别的工作表写了什么不看；否则不认，留给用户选列。
