@@ -1242,12 +1242,15 @@ def valid_question(value):
 
 
 def open_facts(value):
-    """The stored facts of a row whose direction is open (``OPEN_ROW``), or None when they are not such facts."""
+    """The stored facts of a row whose direction is open (``OPEN_ROW``), or None when they are not such facts.
+    ``again``, where the table prints the row a second time: the original row of its first print."""
     try:
         item = json.loads(value)
     except (RecursionError, TypeError, ValueError):
         return None
-    if (not isinstance(item, dict) or set(item) != {"account", "currency", "amount", "balance"}
+    if not isinstance(item, dict) or type(item.pop("again", 1)) is not int:
+        return None
+    if (set(item) != {"account", "currency", "amount", "balance"}
             or any(not (fact is None or isinstance(fact, str)) for fact in item.values())
             or any(item[key] is not None and not re.fullmatch(sign + r"\d{1,30}(\.\d{1,10})?", item[key], re.ASCII)
                    for key, sign in (("amount", ""), ("balance", "-?")))):
@@ -4790,8 +4793,15 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
     postings = {(fact["path"], fact["row"]): posting(fact) for fact in [*facts, *refused]
                 if fact.get("strict") and fact["amount"] in amounts} if PAIRS else {}
     overrides, fallback = changed(final), changed(fallback)
+    # A copy whose direction stays open waits with its first print: the answer given there settles both. Only what is
+    # counted as one payment afterwards: one transaction number, not a count of the rows, in one own account's table.
+    again = {key: folded[key] for fact in facts if (key := (fact["path"], fact["row"])) in folded
+             and fact["number"] and not fact.get("row_number") and not placeholder_number(fact["number"])
+             and fact.get("own") == by_key[first := (key[0], folded[key])].get("own")
+             and not {key, first} & (paired.keys() | rescue.keys())
+             and fact["status"] != DECIDED and outcomes.get(key, ("question",))[0] == "question"}
     if (not overrides and not status_final and not fallback and not marks and not held_marks and not rescue
-            and not asked and not unread and not postings):
+            and not asked and not unread and not postings and not again):
         return None
     return {"direction": overrides, "status": status_final, "asked": asked, "owed": debts, "unread": unread, "fallback": fallback,
-            "marks": marks, "held_marks": held_marks, "rescue": rescue, "postings": postings}
+            "marks": marks, "held_marks": held_marks, "rescue": rescue, "postings": postings, "again": again}

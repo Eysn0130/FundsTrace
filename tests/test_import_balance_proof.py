@@ -1,6 +1,8 @@
 """The balance-chain proof of an import region's amount and balance columns (synthetic rows only)."""
 from decimal import Decimal, InvalidOperation
 
+import pytest
+
 from app.import_balance_proof import Combination, MIN_STEPS, prove
 
 
@@ -148,3 +150,43 @@ def test_a_clock_against_the_chain_refuses_any_combination():
 
 def ledger_with_times():
     return [{**row, 5: n} for n, row in enumerate(ledger())]
+
+
+def posted(accounts, *, before=False, blank=(), reverse=False):
+    """Rows of columns 1 amount, 2 flag, 3 balance, 5 own account; ``accounts``: the signed movements of each."""
+    rows = []
+    for name, moves in enumerate(accounts):
+        balance = Decimal(1000)
+        for move in map(Decimal, moves):
+            rows.append({1: str(abs(move)), 2: "收" if move > 0 else "付", 3: str(balance if before else balance + move), 5: str(name)})
+            balance += move
+    for at in blank:
+        rows[at][3] = ""
+    return rows[::-1] if reverse else rows
+
+
+ONE_EACH = [[amount] * 5 for amount in (10, -11, 12, -13, 14)]
+MOVES = [10, -20, 30, -40, 50, -60, 70, -80, 90, -15] * 3
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_a_balance_that_may_stand_before_the_posting_is_not_proved(reverse):
+    # Where an account repeats one movement, the balance before the posting closes every step as well as the one after.
+    for before in (True, False):
+        rows = posted(ONE_EACH, before=before, reverse=reverse)
+        assert prove(rows, [AMOUNT_BALANCE], money=money, direction=direction, segment=lambda row: row[5]) is None
+    # One step between two different movements tells them apart.
+    told = [*ONE_EACH[:4], [14, 14, 14, 14, 15]]
+    for before in (True, False):
+        proof = prove(posted(told, before=before, reverse=reverse), [AMOUNT_BALANCE], money=money, direction=direction, segment=lambda row: row[5])
+        assert bool(proof) is not before
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_a_blank_balance_carries_its_movement_on_in_time(reverse):
+    proof = prove(posted([MOVES], blank=(4, 5, 12), reverse=reverse), [AMOUNT_BALANCE], money=money, direction=direction)
+    assert proof and proof.steps == 26 and proof.order == ("reverse" if reverse else "forward")
+    assert prove(posted([MOVES], blank=(4, 5, 12), reverse=reverse, before=True), [AMOUNT_BALANCE], money=money, direction=direction) is None
+    # Newest first, a blank carried the wrong way would let the balance before the posting close here.
+    rows = posted([[-20, -10, -10, -20, -20, 5, 5, 5, *[30] * 9, *[7] * 9]], blank=(2,), reverse=reverse, before=True)
+    assert prove(rows, [AMOUNT_BALANCE], money=money, direction=direction) is None

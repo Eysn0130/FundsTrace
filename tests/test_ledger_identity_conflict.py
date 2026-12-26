@@ -11,10 +11,17 @@ from test_ledger_identity import ACCOUNT, THIRD, _book, _busy, _total
 from test_ledger_identity_readers import _exported
 
 
+def _renumbered(data, row, number):
+    """A synthetic book whose posting ``row`` bears ``number``."""
+    old = _busy(row + 1)[row][5].encode()
+    assert data.count(old) == 1
+    return data.replace(old, number.encode())
+
+
 @pytest.mark.parametrize("first,second,index,replacement,joined", [
     ("交易流水号", "交易流水号", 1, "DIFFERENT-999", False),
     ("交易流水号", "交易流水号", 2, "DIFFERENT-999", False),
-    ("交易流水号", "交易流水号", 1, "syn-l001", True),
+    ("交易流水号", "交易流水号", 1, "syn-l20308920", True),
     ("凭证号", "凭证号", 1, "VOUCHER-999", True),
     ("交易流水号", "凭证号", 1, "VOUCHER-999", True),
 ])
@@ -22,13 +29,13 @@ def test_one_number_in_a_hundred(client, database, make_case, first, second, ind
     cid = make_case()
     # Both sides bracket the 50.00 debit and the 63.00 credit with exact
     # balance links. Neither explains away two different transaction IDs.
-    original = f"SYN-L-{index:03d}"
+    original = _busy(index + 1)[index][5]
     disputed = []
     for key, heading in ((ACCOUNT, first), (THIRD, second)):
         name, data = _book(key + ".csv", "本方账号", key, _busy(100))
         data = data.replace("交易流水号".encode(), heading.encode())
         if key == THIRD:
-            data = data.replace(original.encode(), replacement.encode())
+            data = _renumbered(data, index, replacement)
         last = register(client, cid, (name, data))
         disputed.append([str(last["rows"][index + 2]["flow_id"])])
     count, amount = (100, _total(_busy(100))) if joined else (200, _total(_busy(100), 2))
@@ -85,7 +92,7 @@ def test_independent_account_spelling_does_not_fold_disputed_debit(client, datab
     for key in (ACCOUNT, "6230-0000-0000-0101"):
         name, data = _book(key + ".csv", "本方账号", key, _busy(100))
         if key != ACCOUNT:
-            data = data.replace(b"SYN-L-001", b"DIFFERENT-999")
+            data = _renumbered(data, 1, "DIFFERENT-999")
         last = register(client, cid, (name, data))
         ids.add(str(last["rows"][3]["flow_id"]))
     for reopen in (False, True):
@@ -112,7 +119,7 @@ def test_a_voucher_difference_needs_independent_balance_links(client, make_case)
         name, data = _book(key + ".csv", "本方账号", key, rows)
         data = data.replace("交易流水号".encode(), "凭证号".encode())
         if key == THIRD:
-            data = data.replace(b"SYN-L-001", b"VOUCHER-999")
+            data = _renumbered(data, 1, "VOUCHER-999")
         register(client, cid, (name, data))
     _check(client, cid, 200, 200, _total(rows, 2))
 
@@ -121,7 +128,7 @@ def test_a_repeated_bank_number_in_two_spellings_is_not_two_unique_debits(client
     cid = make_case()
     for own in (ACCOUNT, THIRD):
         name, data = _book(own + ".csv", "本方账号", own, _busy(6))
-        register(client, cid, (name, data.replace(b"SYN-L-003", b"syn-l001")))
+        register(client, cid, (name, _renumbered(data, 3, _busy(2)[1][5].replace("-", "").lower())))
     _check(client, cid, 12, 12, "854.00")
 
 

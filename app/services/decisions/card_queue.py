@@ -14,7 +14,7 @@ from .. import case_database_review, model_runtime, official_review_wire, trace_
 from ..cases import ServiceError
 from ..desktop_model_trial import Choice, first_answers
 from . import calibration, claims, evidence_dossier, evidence_pair, gates, investigate, procedures, queue, registry, review
-from . import shown_text
+from . import review_trace, shown_text
 from .evidence import OriginalCells, Unavailable
 
 # A routing threshold alone never grants permission to publish: only an entry of
@@ -87,7 +87,7 @@ def _investigate(provider, decision, text, question, options, tools, schemas, sc
                                supplement=evidence_dossier.divergence(
                                    rows, {tag: answer.choice for tag, answer in decision.first.items()},
                                    evidence=evidence_pair.evidence_uses(scope), options=options),
-                               abstain=(_ABSTAIN,))
+                               abstain=(_ABSTAIN,), trace=review_trace.sink("card", active))
     # A refusal, hand-in or earlier receipt is not a read. The protocol has
     # already checked the call sequence and executed/forwarded totals.
     cited = False

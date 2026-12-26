@@ -59,7 +59,7 @@ def test_values_that_contradict_a_use_take_it_off_and_leave_nothing_to_ask(clien
 RIGHT = {
     "balance": ("本次账面余额", "余额", lambda i: f"{i}.00"), "currency": ("资金币别代号", None, lambda i: "人民币"),
     "summary": ("业务事由", None, lambda i: "货款"), "channel": ("柜台通道信息", None, lambda i: "网银"),
-    "trade_no": ("账务流水标识", None, lambda i: f"N{i:04d}"), "amount": ("实际金额", "交易金额", lambda i: "1.00"),
+    "amount": ("实际金额", "交易金额", lambda i: "1.00"),
     "trade_time": ("业务时间戳", "交易时间", lambda i: f"2026-01-{i:02d}"),
     "direction": ("标记", "收支标志", lambda i: "借" if i % 2 else "贷"),
 }
@@ -69,7 +69,7 @@ RIGHT = {
 def test_a_few_unreadable_cells_keep_the_right_use_and_are_stated(client, make_case, field):
     heading, known, value = RIGHT[field]
     # Two cells below the rows any sample reaches. A table lacking its amount is opened by 200 rows that all state one.
-    broken, size = "12345.67" if field in ("summary", "channel", "trade_no") else "待补", 220 if field == "amount" else 20
+    broken, size = "12345.67" if field in ("summary", "channel") else "待补", 220 if field == "amount" else 20
     cells = [[broken if i in (size - 3, size - 1) else value(i % 28 + 1)] for i in range(1, size + 1)]
     asked, _, texts = _plan(client, make_case, _table([heading], cells, drop=(known,)))
     column = f"C{len(HEAD) + (known is None)}"
@@ -208,13 +208,20 @@ def test_each_table_of_a_file_is_read_in_its_own_columns(client, make_case):
 
 @pytest.mark.parametrize("heading, field, values", [
     ("业务事由", "summary", ["货款", "货款", "20260105001"]), ("业务事由", "summary", ["1200", "3400", "房租"]),
-    ("柜台通道信息", "channel", ["01", "02", "07"]), ("柜台通道信息", "channel", ["网银", "ATM", "0107"]),
-    ("账务流水标识", "trade_no", ["N{i:05d}", "\\N", "NaN"]), ("账务流水标识", "trade_no", ["网银{i:05d}"]),
-    ("账务流水标识", "trade_no", ["AB{c}K"])])
-def test_ordinary_values_of_a_text_or_number_column_keep_its_use(client, make_case, heading, field, values):
+    ("柜台通道信息", "channel", ["01", "02", "07"]), ("柜台通道信息", "channel", ["网银", "ATM", "0107"])])
+def test_ordinary_values_of_a_text_column_keep_its_use(client, make_case, heading, field, values):
     cells = [[values[i % len(values)].format(i=i, c=chr(65 + i))] for i in range(1, 25)]
     asked, _, _ = _plan(client, make_case, _table([heading], cells))
     assert asked["C7"]["fields"] == (field,)
+
+
+@pytest.mark.parametrize("values", [["N{i:05d}", "\\N", "NaN"], ["网银{i:05d}"], ["AB{c}K"], ["7000{i:04d}"]])
+def test_a_serial_number_is_left_to_the_user_and_never_asked(client, make_case, values):
+    # The program has no check that could take the answer: numbers of accounts, codes and rows differ from row to row too.
+    assert "trade_no" not in import_assessed.FIELDS
+    cells = [[values[i % len(values)].format(i=i, c=chr(65 + i))] for i in range(1, 25)]
+    asked, skipped, _ = _plan(client, make_case, _table(["账务流水标识"], cells))
+    assert "C7" not in asked and skipped["C7"] == import_queue.RULE_ONLY
 
 
 def test_a_blank_column_speaks_for_no_use():

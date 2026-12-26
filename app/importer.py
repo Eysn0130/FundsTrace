@@ -1508,7 +1508,7 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
                          json.dumps(source["mapping"], ensure_ascii=False, sort_keys=True), source["sheet"], source["parser_version"], source["row_kind"],
                          readings_json(source)])
 
-        batch_id = source.get("batch_id") or db.q("select nextval('batch_seq') id")[0]["id"]
+        batch_id = (source or {}).get("batch_id") or db.q("select nextval('batch_seq') id")[0]["id"]
         db.x("insert into batches(id, case_id, filename, mode, rows_total, rows_imported, rows_skipped, rows_dup) values (?,?,?,?,?,?,?,?)",
              [batch_id, case_id, filename, mode,
               (stats or {}).get("total", len(rows)), len(final), (stats or {}).get("skipped", 0), dup])
