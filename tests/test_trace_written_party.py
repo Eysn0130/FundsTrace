@@ -65,9 +65,16 @@ def _written(value, heading="对方信息", **changes):
     return _unnamed(extra=(heading, value), **changes).decode().replace(",甲,", f",{OWN},").encode()
 
 
-@pytest.mark.parametrize("value", [NAME, C, f"{NAME} {C}"])
+def _elsewhere(client, cid, name=NAME, file="names.csv"):
+    """Another ledger of the case pays a stranger whom its name column calls so."""
+    paid = statement(E, ("2026-01-05 10:00:00", "6217000010000009", "出", "7.00")).decode()
+    return imported(client, cid, paid.replace(",6217000010000009,,", f",6217000010000009,{name},").encode(), file)["result"]
+
+
+@pytest.mark.parametrize("value", [NAME, C, f"{NAME} {C}", f"收款人：{NAME}"])
 def test_the_step_is_settled_and_says_where_the_party_stands(client, make_case, local, value):  # noqa: F811
     cid, ids, job = _case(client, make_case, _written(value))
+    _elsewhere(client, cid)
     runtime = local()
     anchor = ids[B, A, "100.03"]
     out, drawn = _ends(ids, anchor)
@@ -107,6 +114,7 @@ def test_the_number_of_another_ledger_of_the_case_has_to_show_its_side(client, m
 
 def test_the_name_of_another_ledger_of_the_case_has_to_show_its_side(client, make_case):
     cid, ids, _ = _case(client, make_case, _written(NAME))
+    _elsewhere(client, cid)
     anchor = ids[B, A, "100.03"]
     assert len(trace(client, cid, anchor, x=1)["picked_ids"]) == 2
     for holder in (NAME, "虚构甲子商贸有限责任公司"):
@@ -125,6 +133,55 @@ def test_another_holder_beside_the_number_opens_the_step_and_its_dot(client, mak
     book = statement(E, ("2026-01-05 10:00:00", C, "进", "7.00")).decode().replace(",丙,", f",{OTHER},").encode()
     imported(client, cid, book, "other.csv")
     assert _step(client, cid, anchor)["status"] == "pending" and graph(client, cid)["trace_pending"]
+
+
+@pytest.mark.parametrize("value", [NAME, f"收款人：{NAME}", f"收款人：急办{NAME}", f"急办{NAME}"])
+def test_a_companys_name_in_a_text_counts_while_a_name_column_of_the_case_writes_it(client, make_case, value):
+    """A remark may have grown together with the name; the text does not show it."""
+    cid, ids, _ = _case(client, make_case, _written(value))
+    anchor = ids[B, A, "100.03"]
+    out, _ = _ends(ids, anchor)
+    is_open = lambda: _step(client, cid, anchor)["status"] == "pending" and bool(graph(client, cid)["trace_pending"])
+    assert trace(client, cid, anchor, x=1)["picked_ids"] == [] and is_open()
+    known = _elsewhere(client, cid)
+    if "急办" in value:
+        assert is_open()
+        return
+    step = _step(client, cid, anchor)
+    assert step["status"] == "proven" and f"列写明对方：{value}。" in step["proof"]["sentence"] and not graph(client, cid)["trace_pending"]
+    again = _elsewhere(client, cid, NAME.replace("甲子", " 甲子 "), "again.csv")
+    _withdraw(client, cid, known)
+    assert _step(client, cid, anchor)["status"] == "proven"  # Spaces aside, the other file writes the same name.
+    _withdraw(client, cid, again)
+    assert is_open()
+    _reopen()
+    assert is_open()
+
+
+def test_of_two_columns_that_say_the_same_the_one_that_asks_for_a_name_speaks(client, make_case):
+    lines = _written(NAME).decode().splitlines()
+    raw = "".join(f"{line},{'收款单位' if not n else NAME if NAME in line else ''}\n" for n, line in enumerate(lines)).encode()
+    cid, ids, _ = _case(client, make_case, raw)
+    anchor = ids[B, A, "100.03"]
+    assert len(trace(client, cid, anchor, x=1)["picked_ids"]) == 2
+    assert f"“收款单位”列写明对方：{NAME}。" in _step(client, cid, anchor)["proof"]["sentence"]
+
+
+@pytest.mark.parametrize("value", [f"急办{NAME} {C}", f"{C}（{NAME}）"])
+def test_beside_a_complete_number_the_step_rests_on_the_number_and_claims_no_name(client, make_case, value):
+    cid, ids, _ = _case(client, make_case, _written(value))
+    anchor = ids[B, A, "100.03"]
+    out, _ = _ends(ids, anchor)
+    assert trace(client, cid, anchor, x=1)["picked_ids"] == out
+    said = _step(client, cid, anchor)["proof"]["sentence"]
+    assert f"列写着：{value}。按其中的账号认定对方，名称未经核实。" in said and "写明对方" not in said
+
+
+@pytest.mark.parametrize("heading,value,fixed", [
+    ("收款单位", NAME, True), ("对方名称", f" {NAME}", True), ("往来单位", NAME, True), ("Payee Name", NAME, True), ("对方信息", NAME, False),
+    ("收付款对象", NAME, False), ("对方说明及单位", NAME, False), ("收款信息和名称", NAME, False), ("往来单位及账户说明", NAME, False), ("收款单位", f"收款人：{NAME}", False), ("收款单位", f"{NAME} {C}", False)])
+def test_a_heading_that_asks_for_a_name_says_what_a_cell_holds_that_is_nothing_but_the_name(heading, value, fixed):
+    assert party_text.read(heading, value, "out").name == NAME and party_text.is_whole_cell(heading, value, NAME) == fixed
 
 
 def test_a_number_a_bank_uses_for_itself_counts_only_where_the_original_calls_it_an_account():

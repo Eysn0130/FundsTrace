@@ -13,7 +13,7 @@ CA, CB, CC = "000009111", "000009112", "000009113"
 
 
 def posting(account, card, peer, side, *, amount="18.73", stamp="2037-02-01",
-            serial="SYN-SERIAL-701", voucher="SYN-VOUCHER-702", balance="100.00"):
+            serial="SYN-SERIAL-MAIN1", voucher="SYN-VOUCHER-MAIN1", balance="100.00"):
     return transaction(**{"交易卡号": card, "交易账号": account, "交易对手账卡号": peer,
                           "收付标志": side, "交易金额": amount, "交易余额": balance, "交易时间": stamp,
                           "交易流水号": serial, "凭证号": voucher, "交易币种": "CNY",
@@ -42,7 +42,7 @@ def money(client, cid):
 def test_card_evidence_needs_distinct_identifiers_and_the_right_scope(client, database, make_case, kind, expected):
     cid = make_case("SYN case of original statements")
     left, right = ("XXXX9111", "XXXX9112") if kind == "masked-cards" else (CA, CB)
-    voucher = {"voucher-stars": "****1234", "voucher-X": "XXXX1234"}.get(kind, "SYN-VOUCHER-702")
+    voucher = {"voucher-stars": "****1234", "voucher-X": "XXXX1234"}.get(kind, "SYN-VOUCHER-MAIN1")
     own1, own2 = {"masked-accounts": ("XXXX7101", "XXXX7102"),
                   "placeholder-accounts": ("未知", "不详")}.get(kind, (A, B))
     rows = [posting(own1, left, right, "出", voucher=voucher),
@@ -83,7 +83,7 @@ def test_reimport_does_not_revoke_existing_proof(client, database, make_case, se
     before = mirror_pairs.rule_pairs(cid, ids)
     assert len(before) == 2 and money(client, cid) == (1, ["18.73"])
     additional = posting(C, CC, CA, "入", amount="19.00", stamp="2038-01-01",
-                         serial="SYN-OTHER", voucher="SYN-SECONDARY")
+                         serial="SYN-OTHER1", voucher="SYN-SECONDARY1")
     extra = {"same-content": rows, "one-sided": rows[:1], "extra-unrelated": [*rows, additional]}[second]
     register(client, cid, extra, "SYN-b.csv")
     assert mirror_pairs.rule_pairs(cid, ids) == before
