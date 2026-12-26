@@ -1432,7 +1432,8 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None):
             books[_book(fact), fact["amount"]].append(fact)
     numbers = {(fact["path"], fact["number"]) for fact in facts if fact["number"]}
     from .table_import import _MONEY_QUESTION, _QUESTION_FIELDS
-    # The rows held for a question of their own. One whose amount is the question is kept with the status "other", as a failed one.
+    # The rows held for a question of their own. One whose amount is the question is kept with the status "other", as a
+    # failed one. What the question is about counts as unknown (``lone``); a row bears the first of its questions only.
     vague = [fact for fact in facts if not _pairable(fact) and not _says(fact) and (
         fact["reason"] in _QUESTION_FIELDS or fact["status"] != "other" and not (fact["time"] and fact["amount"] and fact["own"]))]
 
@@ -1463,9 +1464,10 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None):
         def may_be(fact):
             own = fact["own"] in (None, "", back["own"])
             amount = fact["amount"] in (None, "", back["amount"]) or _QUESTION_FIELDS.get(fact["reason"]) == _MONEY_QUESTION
-            known = 10 if fact["time"] and (back.get("midnight") or fact.get("midnight")) else 19
+            time = None if _QUESTION_FIELDS.get(fact["reason"]) == _QUESTION_FIELDS["invalid_time"] else fact["time"]
+            known = 10 if time and (back.get("midnight") or fact.get("midnight")) else 19
             return (own and amount and _may_be_one(fact, back)
-                    and (not fact["time"] or fact["time"][:known] <= back["time"][:known] and _days(fact, back) <= ADJACENT_DAYS))
+                    and (not time or time[:known] <= back["time"][:known] and _days(fact, back) <= ADJACENT_DAYS))
         return (back.get("strange", True) and _same_party(original, back) and _days(original, back) <= ADJACENT_DAYS and ledgers.adrift(original) and not any(
             fact is not original and not _says(fact) and _days(fact, back) <= ADJACENT_DAYS and ledgers.moment(fact) <= ledgers.moment(back)
             and ledgers.way(fact) in (None, ledgers.way(original)) and _may_be_one(fact, back) for fact in books[_book(back), back["amount"]])

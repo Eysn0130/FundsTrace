@@ -563,3 +563,12 @@ def test_a_row_nobody_can_read_is_weighed_over_files_where_the_balances_do_not_r
     *above, near, past, below = _adrift(*([unread] if unread else []), NEAR, PAST)
     _load(client, cid, **split(above, near, past, below))
     assert (len(_gone(client, cid)), _dots(client, cid)) == ((2, 1) if unread else (0, 0))
+
+
+@pytest.mark.parametrize("times", [("2026-01-10 10:00:20", "2026-01-10 10:03:00"), ("2026-01-10 10:03:00", "2026-01-10 10:00:20")], ids=["earlier first", "later first"])
+def test_a_payment_of_two_contradicting_times_may_be_the_one(client, make_case, times):
+    cid = make_case("两列时间相反")
+    rows = [[row[0], *row] for row in _adrift(_unread(余额="480.00"), NEAR, PAST)]
+    rows[2][:2] = times
+    _import(client, cid, "a.csv", _csv(["交易时间", "交易日期", *HEAD[1:]], rows))
+    assert (len(_gone(client, cid)), _dots(client, cid)) == (2, 1)
