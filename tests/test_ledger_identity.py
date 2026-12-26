@@ -1,4 +1,4 @@
-"""Which identifiers a case reads as one ledger, and which records as one leg (E line, ledger-identity-v3).
+"""Which identifiers a case reads as one ledger, and which records as one leg (E line, ledger-identity-v4).
 
 Every case is synthetic. A case is read after each write that changes its records. What the canvas and
 the totals make of the reading is in test_ledger_identity_readers.
@@ -613,8 +613,12 @@ def _instant(client, cid, before, at, after):
      [(COUNTERS[3], "借", 10, 1090)], {"records": 2, "legs": 1, "held": 2}),
     # One in printed twice and an unrelated payment: one way to take 1000 to 1070, the in once.
     ("printed twice beside another", [(PAYER, "贷", 1000, 1000)],
-     [(COUNTERS[1], "贷", 100, 1100), (COUNTERS[2], "贷", 100, 1100), (THIRD, "借", 30, 1070)],
+     [(COUNTERS[1], "贷", 100, 1100), ("", "贷", 100, 1100), (THIRD, "借", 30, 1070)],
      [(COUNTERS[3], "借", 10, 1060)], {"records": 2, "legs": 1, "held": 0}),
+    # The same with two complete counterparties: two payments, whatever the balances say (2026-12-26).
+    ("two counterparties beside another", [(PAYER, "贷", 1000, 1000)],
+     [(COUNTERS[1], "贷", 100, 1100), (COUNTERS[2], "贷", 100, 1100), (THIRD, "借", 30, 1070)],
+     [(COUNTERS[3], "借", 10, 1060)], {"records": 2, "legs": 1, "held": 2}),
     # The instant before leaves no one balance: nothing to account for the instant from.
     ("no one balance before", [(PAYER, "贷", 500, 1000), (COUNTERS[4], "借", 500, 500)],
      [(COUNTERS[1], "贷", 100, 1100), (COUNTERS[2], "贷", 100, 1100), (THIRD, "借", 30, 1070)],

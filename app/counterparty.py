@@ -62,6 +62,12 @@ def sql_given(expression, *, name=False):
     return f"(coalesce(trim({expression}),'')<>'' and not {sql_is_placeholder(expression, name=name)})"
 
 
+# Whether record ``{0}`` repeats a payment another record of its own account's ledger states: a reader of one ledger
+# leaves it out. One whose payment another account's record is counted by stands (``same_side_own_prints``).
+SQL_REPEATED_IN_LEDGER = """exists(select 1 from same_side_folds ss where ss.case_id={0}.case_id and ss.flow_id={0}.id
+    and ss.kept_id<>{0}.id and not exists(select 1 from same_side_own_prints op where op.case_id=ss.case_id and op.flow_id=ss.flow_id))"""
+
+
 # A record of the effective projection (alias ``f``) the canvas can draw: an
 # endpoint it names (a placeholder names none), or a source posting of a named
 # own account. Placeholders at both ends leave nothing to draw (B1).

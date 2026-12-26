@@ -303,13 +303,15 @@ from .cases import ServiceError
 #  75  the rows of a RAR or a 7z are compared for repeats, in the file and with the rest of the case, as those of a ZIP;
 #      before, each of them counted, however often it was printed. posting-identity-v16: one balance after two rows of
 #      one file, account, second, amount and side with one other party or one log number is one payment.
-REREAD_GENERATION = 75
+#  76  what one table lists under two numbers is counted by its counterparties (ledger-identity-v4,
+#      same-side-pending-v15): no original is read otherwise, and cases kept from before are counted again.
+REREAD_GENERATION = 76
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {75: "59ed1b56392765bd385ab167f51fa137"}
+READINGS_PINNED = {76: "59ed1b56392765bd385ab167f51fa137"}
 
 
 def readings_digest():
