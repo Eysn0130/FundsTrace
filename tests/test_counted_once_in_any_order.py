@@ -45,7 +45,9 @@ CASES = {
     "another-note-beside-a-balance": ([(NOTED, [[*_row(number=""), "货款"], [*NEXT, "货款"]]), (NOTED, [[*_row(number=""), "转账"], [*NEXT, "转账"]])],
                                       2, "150.00", 0),
     "a-note-one-file-leaves-out": ([(NOTED, [[*BLANK, "货款"]]), (HEAD, [BLANK])], 1, "100.00", 0),
-    "the-fuller-of-two-notes": ([(NOTED, [[*BLANK, "货款"], [*BLANK, "转账"]]), (HEAD, [BLANK])], 2, "200.00", 0),
+    # Two rows of one table that a note alone tells apart, without a number or a balance: both count, and are asked
+    # (money-contract, decision table of 2026-12-25).
+    "the-fuller-of-two-notes": ([(NOTED, [[*BLANK, "货款"], [*BLANK, "转账"]]), (HEAD, [BLANK])], 2, "200.00", 1),
     "an-account-written-in-groups": ([(HEAD, [_row()]), (HEAD, [_row(own=(SPACED, "合成甲"))])], 1, "100.00", 0),
     "a-table-of-both-ends": ([(HEAD, [_row()]), (ENDS, [["2026-03-04 10:00:00", A, "合成甲", B, "合成乙", "100.00", "900.00",
                                                         "SYN-1", "CNY"]])], 1, "100.00", 0),

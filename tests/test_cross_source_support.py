@@ -598,7 +598,9 @@ def test_an_answer_stands_when_the_named_row_is_withdrawn_and_another_file_still
 FEE_AT = "2032-06-07 09:00:03"
 
 
-def _fee_files(at=FEE_AT, number="PAY-1", owns=("000810", "000811"), names=("李四", "李四", "李四"), balance="99.50", led=False):
+# Numbers as a bank issues them: fewer than eight digits may be a counter and prove no posting under two accounts
+# (account_identity.issued_numbers, 2026-12-26).
+def _fee_files(at=FEE_AT, number="PAY-70310291", owns=("000810", "000811"), names=("李四", "李四", "李四"), balance="99.50", led=False):
     """Two files that each write one number on a payment and its fee; the first lists the fee under each of ``owns``."""
     def row(number, amount, counter, left, own="000810", name="李四", when=at):
         return posting(number, when, amount, "支", counter=counter, 交易余额=left, 本方卡号="", 本方账号=own, 本方户名=name)
@@ -607,7 +609,7 @@ def _fee_files(at=FEE_AT, number="PAY-1", owns=("000810", "000811"), names=("李
                row(number, "30.00", "10004", "100.00", "000811", when="2032-06-07 09:00:02")] if led else
               [row(number, "50.00", "10002", "100.00")])
     return [csv_carrier(before + [row(number, "0.50", "10009", "99.50", own, name) for own, name in zip(owns, names)]),
-            workbook_carrier([row("PAY-2", "60.00", "10003", "159.50" if balance else ""), row("PAY-2", "0.50", "10009", balance)])]
+            workbook_carrier([row("PAY-81450362", "60.00", "10003", "159.50" if balance else ""), row("PAY-81450362", "0.50", "10009", balance)])]
 
 
 @pytest.fixture
@@ -659,7 +661,7 @@ def test_what_stays_after_a_withdrawal_counts_its_fee(client, make_case, fee_hea
 def test_a_fee_three_files_number_otherwise_counts_for_each_and_is_asked(client, make_case, fee_headings, order):
     """Three real numbers (decision table, row 1). The first file lists the fee under both accounts, each of the others under one of them and a number of its own."""
     files = _fee_files()
-    more = csv_carrier([posting("PAY-4", FEE_AT, amount, "支", counter=party, 交易余额=left, 本方卡号="", 本方账号="000811", 本方户名="李四")
+    more = csv_carrier([posting("PAY-92560484", FEE_AT, amount, "支", counter=party, 交易余额=left, 本方卡号="", 本方账号="000811", 本方户名="李四")
                         for amount, party, left in (("70.00", "10005", "169.50"), ("0.50", "10009", "99.50"))])
     cid, _ = _fee_case(client, make_case, [*files, ("more.csv", more[1])], order)
     assert _fee_counts(client, cid) == (6, "181.50", 1)
@@ -669,20 +671,20 @@ def test_a_fee_three_files_number_otherwise_counts_for_each_and_is_asked(client,
 def test_a_third_file_of_the_second_account_adds_no_fee(client, make_case, fee_headings, order):
     """It writes the first file's number: only the second file's own number still counts beside it, and is asked."""
     files = _fee_files()
-    third = csv_carrier([posting("PAY-1", FEE_AT, "0.50", "支", counter="10009", 交易余额="99.50", 本方卡号="", 本方账号="000811", 本方户名="李四")])
+    third = csv_carrier([posting("PAY-70310291", FEE_AT, "0.50", "支", counter="10009", 交易余额="99.50", 本方卡号="", 本方账号="000811", 本方户名="李四")])
     cid, _ = _fee_case(client, make_case, [*files, ("third.csv", third[1])], order)
     assert _fee_counts(client, cid) == (4, "111.00", 1)
 
 
 @pytest.mark.parametrize("own,name", [("000812", "王五"), ("000812", "李四")], ids=["another holder", "another account"])
 def test_a_fee_whose_first_booking_left_is_not_another_account_s_of_the_same_number(client, make_case, fee_headings, own, name):
-    other = csv_carrier([posting("PAY-2", FEE_AT, "0.50", "支", counter="10009", 交易余额="99.50", 本方卡号="", 本方账号=own, 本方户名=name)])
+    other = csv_carrier([posting("PAY-81450362", FEE_AT, "0.50", "支", counter="10009", 交易余额="99.50", 本方卡号="", 本方账号=own, 本方户名=name)])
     cid, sources = _fee_case(client, make_case, [*_fee_files(), ("other.csv", other[1])], (1, 0, 2))
     client.delete(f"/api/batches/{sources[1]['batch_id']}", params={"case_id": cid}).raise_for_status()
     assert _fee_counts(client, cid) == (3, "51.00", 0)
 
 
-@pytest.mark.parametrize("number,counts", [("PAY-2", (2, "60.50", 0)), ("PAY-9", (3, "61.00", 1))])
+@pytest.mark.parametrize("number,counts", [("PAY-81450362", (2, "60.50", 0)), ("PAY-30471589", (3, "61.00", 1))])
 def test_a_third_print_after_a_withdrawal_is_read_beside_the_remaining_file(client, make_case, fee_headings, number, counts):
     """What the remaining file writes is compared, not the withdrawn one: its number adds nothing, another real
     number counts and is asked."""
@@ -700,16 +702,16 @@ def test_a_shared_number_and_a_balance_that_proves_nothing_count_and_ask(client,
     def row(number, amount, side, party, left, when="2032-06-07"):
         return posting(number, when, amount, side, counter=party, 交易余额=left, 本方卡号="", 本方账号="000810", 本方户名="李四")
     if kind == "came back":
-        books = [[row("PAY-1", "50.00", "支", "10002", "100.00"), row("PAY-1", "0.50", "支", "10009", "99.50")],
-                 [row("PAY-2", "0.50", "收", "10009", "100.00"), row("PAY-2", "0.50", "支", "10009", "99.50")]]
+        books = [[row("PAY-70310291", "50.00", "支", "10002", "100.00"), row("PAY-70310291", "0.50", "支", "10009", "99.50")],
+                 [row("PAY-81450362", "0.50", "收", "10009", "100.00"), row("PAY-81450362", "0.50", "支", "10009", "99.50")]]
         expected = (4, "51.50", 1)
     elif kind == "still":
         books = [[row(number, amount, "支", party, "100.00", FEE_AT) for amount, party in ((first, "10002"), ("0.50", "10009"))]
-                 for number, first in (("PAY-1", "50.00"), ("PAY-2", "60.00"))]
+                 for number, first in (("PAY-70310291", "50.00"), ("PAY-81450362", "60.00"))]
         expected = (4, "111.00", 1)
     else:
-        books = [[row("PAY-1", "50.00", "支", "10002", "100.00", FEE_AT), row("PAY-1", "0.50", "支", "10009", "99.50", FEE_AT)],
-                 [row(number, amount, "支", party, left, FEE_AT) for number, first in (("PAY-2", "60.00"), ("PAY-3", "70.00"))
+        books = [[row("PAY-70310291", "50.00", "支", "10002", "100.00", FEE_AT), row("PAY-70310291", "0.50", "支", "10009", "99.50", FEE_AT)],
+                 [row(number, amount, "支", party, left, FEE_AT) for number, first in (("PAY-81450362", "60.00"), ("PAY-30471583", "70.00"))
                   for amount, party, left in ((first, "10003", "159.50"), ("0.50", "10009", "99.50"))]]
         expected = (6, "181.50", 1)
     cid, _ = _fee_case(client, make_case, [csv_carrier(books[0]), workbook_carrier(books[1])], order)
