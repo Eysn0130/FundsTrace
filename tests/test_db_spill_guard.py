@@ -78,7 +78,7 @@ def test_wide_package_is_checked_in_bounded_groups_without_losing_rows(database,
                         for name in case_packages.CASE_PKG_COLS["flows"].split(", "))
     database.con().sql(f"select {columns} from range(1,49153) r(i)").write_parquet(str(flows), row_group_size=2048)
     package = archive_of({"meta.json": b'{"name":"SYN-wide","format":1}', "flows.parquet": flows.read_bytes()})
-    _, paths, _, _ = case_packages._validate_package(package, tmp_path)
+    _, paths, *_ = case_packages._validate_package(package, tmp_path)
     assert database.con().execute("""
         select count(*), count(distinct id), min(id), max(id), sum(length(summary)),
                count(*) filter (where summary is distinct from repeat(md5(id::varchar),64))

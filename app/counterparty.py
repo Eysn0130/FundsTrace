@@ -154,3 +154,19 @@ def terminal_records(source):
             case when f.own_transfer='unknown' or f.own_transfer is not null and {kind}='other' then 'own' else {kind} end _terminal_kind
         from ({source}) f where f.own_transfer='unknown' or (coalesce(f.payer_account,'')='')<>(coalesce(f.payee_account,'')='')
           and (f.own_transfer is not null or not {sql_given(absent, name=True)})"""
+
+
+# The mark between the parts of a name (阿里木·买买提), which every bank writes in its own way or not at all, and every space.
+_NAME_MARKS = "·•・‧･.．" + "".join(map(chr, (*range(9, 14), *range(28, 33), 0x85, 0xa0, 0x1680, *range(0x2000, 0x200b), 0x2028, 0x2029,
+                                            0x202f, 0x205f, 0x3000)))
+_UNMARKED = str.maketrans("", "", _NAME_MARKS)
+
+
+def unmarked(name):
+    """A name without the marks and spaces within it, to compare it with another writing of it."""
+    return (name or "").translate(_UNMARKED)
+
+
+def sql_unmarked(expression):
+    """``unmarked`` as SQL reads it, over the one list."""
+    return f"translate(coalesce({expression},''),'{_NAME_MARKS}','')"
