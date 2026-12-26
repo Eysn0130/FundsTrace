@@ -180,6 +180,12 @@ TWO_PAYMENTS = {
     **{f"money back at {when}": ([slip(A, **OPENING), slip(), slip(A, left="1000.00", 收付标志="进", 交易时间=when),
                                   slip(CARDS[1], **OTHER_TYPE), after("960.00")], 5, 200)
        for when in ("2026-01-05", "2026-01-05 00:00:00", "2026-01-05 10:00")},
+    # A movement of the opening row's own day or minute that writes no clock may stand after it.
+    **{f"money in at {when}, balance {left or 'blank'}": ([slip(A, **OPENING), slip(A, left=left, 收付标志="进", 交易时间=when),
+                                                          slip(), slip(CARDS[1], **OTHER_TYPE)], 4, 190)
+       for when in ("2026-01-04", "2026-01-04 00:00:00", "2026-01-04 09:00") for left in ("1030.00", "")},
+    "one serial number, one blank card": ([slip(A, **OPENING), slip("", left="940.00", 交易流水号="20260101000031"),
+                                           slip(CARDS[1], left="940.00", 交易流水号="20260101000031"), after("930.00")], 4, 170),
     # A number under any heading beside a time that may be the day alone.
     "midnight, log number": ([slip(交易时间="2026-01-05 00:00:00", 日志号="L20267731"),
                               slip(CARDS[1], 交易时间="2026-01-05 00:00:00", 日志号="L20267731")], 2, 60),
@@ -206,6 +212,27 @@ def test_two_payments_are_counted_and_asked(client, database, make_case, why):
         flows, booked, asked = counted(client, database, make_case, (".csv", order), name=f"SYN {turn}")
         assert (flows, booked) == (count, Decimal(total)), turn
         assert asked, turn
+
+
+@pytest.mark.parametrize("unread", [
+    slip(A, "30.0O", "1030.00", 收付标志="进", 交易时间="2026-01-05 09:00:00"), slip(A, left="1000.00", 收付标志=""),
+    slip(A, left="1000.00", 收付标志="进", 交易时间="2026-13-05")], ids=["amount", "direction", "time"])
+def test_a_row_that_could_not_be_booked_keeps_the_balance_from_proving_one_payment(client, database, make_case, unread):
+    for turn, order in enumerate(orders([slip(A, **OPENING), slip(), unread, slip(CARDS[1], **OTHER_TYPE)])):
+        case = make_case(f"SYN {turn}")
+        bring(client, case, ".csv", carried(".csv", order))
+        result, records = outcome(client, database, case)
+        # In one order the balances tell the direction the row leaves blank, and it is booked.
+        held = len([record for record in records if record[0] == "unresolved"])
+        assert (held, result["flows"], result["total"]) in ((1, 3, Decimal(160)), (0, 4, Decimal(190))) and result["questions"], turn
+
+
+def test_a_row_that_could_not_be_booked_on_another_day_or_account_changes_nothing(client, database, make_case):
+    unread = [slip(A, "3O", "990.00", 交易时间="2026-01-07 09:00:00"), slip(B, "3O", "990.00", 交易账号=B, 交易时间="2026-01-05 09:00:00")]
+    case = make_case("SYN elsewhere")
+    bring(client, case, ".csv", carried(".csv", [slip(A, **OPENING), slip(), *unread, slip(CARDS[1], **OTHER_TYPE)]))
+    result, _ = outcome(client, database, case)
+    assert (result["flows"], result["total"], result["questions"]) == (2, Decimal(130), 0)
 
 
 @pytest.mark.parametrize("before,left", [
@@ -271,4 +298,13 @@ def test_a_day_of_thousands_of_equal_amounts_stays_quick(client, database, make_
     found = [slip((A, CARDS[1])[n % cards], 交易时间="2026-01-05", 交易对手账卡号=f"62220001{n:08d}", 对手户名=f"合成{n}") for n in range(2000)]
     started = time.monotonic()
     assert counted(client, database, make_case, (".csv", found))[:2] == (2000, Decimal(60000))
+    assert time.monotonic() - started < 45
+
+
+def test_a_long_listing_under_two_cards_without_a_number_stays_quick(client, database, make_case):
+    """1,000 payments printed under both cards: every row was read again for each of them."""
+    paid = [dict(交易时间=f"2026-01-05 {10 + n // 3600}:{n // 60 % 60:02d}:{n % 60:02d}", left=f"{10000 - n}.00") for n in range(1, 1001)]
+    found = [slip(A, **{**OPENING, "交易余额": "10000.00"}), *(slip(card, "1.00", **one) for one in paid for card in CARDS)]
+    started = time.monotonic()
+    assert counted(client, database, make_case, (".csv", found)) == (1001, Decimal(1100), 0)
     assert time.monotonic() - started < 45
