@@ -529,6 +529,10 @@ def _known_names(case_id):
             if party_text.is_company(key := party_text.name_key(row["name"])) or party_text.is_person(key)}
 
 
+def _given_at(line, index):
+    return index < len(line) and line[index]["present"] and counterparty.given(table_import._text(line[index]["value"]))
+
+
 def _written_party(case_id, row, header, line, own, *, source_row, incoming, judged=()):
     """The other party an unread column of this row writes in full (`party_text.read`), as (party, where), or None.
     Every column headed as the other end must say the same (`_may_be_party`).
@@ -541,7 +545,11 @@ def _written_party(case_id, row, header, line, own, *, source_row, incoming, jud
     counts where it is one complete number."""
     from . import trace_named_party
     found, way, by_judgment = {}, "in" if incoming else "out", None
-    for index, heading, value in _party_cells(row, header, line, own, incoming=incoming):
+    cells_read = _party_cells(row, header, line, own, incoming=incoming)
+    if judged and any(state == trace_party_column.READ and _given_at(line, index) and index not in {at for at, *_ in cells_read}
+                      for index, (_, state) in judged.items()):
+        return None  # The judged column writes something that is no party's number: another column does not outrank it.
+    for index, heading, value in cells_read:
         if index in judged:
             party = judged[index][1] == trace_party_column.READ and party_text.read(trace_party_column.HEADING, value, way)
             if not party or not party.number or party.name:
@@ -720,7 +728,9 @@ def _book(case_id, revision, rows, locators):
     columns = table_import._candidates([cell["value"] for cell in header], first["parser_version"])
     # Judged columns count only where the import mapped none for the other party: in another reading of the same file that
     # did, the mapped column says who it is.
-    judged = trace_party_column.of_header(case_id, first, header) if own_only else {}
+    # A refusal holds in every reading: no rule reads that column either.
+    judged = {index: (key, state) for index, (key, state) in trace_party_column.of_header(case_id, first, header).items()
+              if own_only or state != trace_party_column.READ}
     # A judged column makes the table one that names the other party on every row, as a heading 对方账号 would: the same
     # checks apply from here on, and each row's party is read from that column (`_written_party`).
     by_judgment = own_only and any(state == trace_party_column.READ for _, state in judged.values())
@@ -829,8 +839,7 @@ def _book(case_id, revision, rows, locators):
             if by_judgment:  # What this row says is read through these columns. Only a blank cell names no one.
                 reading = {index: key for index, (key, state) in judged.items() if state == trace_party_column.READ}
                 judged_at[row["id"]] = sorted(reading.values())
-                if not peers[row["id"]] and any(counterparty.given(table_import._text(line[index]["value"]))
-                                                for index in reading if index < len(line) and line[index]["present"]):
+                if not peers[row["id"]] and any(_given_at(line, index) for index in reading):
                     peers[row["id"]] = UNREAD
             if peers[row["id"]] == UNREAD and (party := _written_party(
                     case_id, row, header, line, own_numbers, source_row=loc["source_row"], incoming=incoming, judged=judged)):

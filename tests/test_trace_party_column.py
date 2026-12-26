@@ -205,6 +205,37 @@ def test_only_a_blank_cell_of_the_judged_column_names_no_one(client, make_case, 
     assert ("原件未写对方账号" in step["proof"]["sentence"] or "其余原件未写对方账号" in step["proof"]["sentence"]) == (cell == "")
 
 
+@pytest.mark.parametrize("cell", ["支付宝", "张三", A])
+def test_another_column_does_not_outrank_what_the_judged_one_writes(client, make_case, cell):
+    beside = ("对方信息", dict(PARTIES))
+    cid, _, _, anchor = _open(client, make_case, _table(numbers={**PARTIES, "SYN丙方劳务": cell}, extra=beside).replace(
+        b"6222000050000077", b"6222000050000005").replace(b"6222000020000077", b"6222000020000002"))
+    _adopt(cid)
+    assert _step(client, cid, anchor)["status"] == "pending"
+
+
+@pytest.mark.parametrize("mapped", [False, True])
+def test_no_rule_reads_a_refused_column_in_any_reading(client, make_case, monkeypatch, mapped):
+    """往来单位账号 is a heading a rule reads by itself. Refused, it names no one, whether or not the import mapped a party."""
+    from app import analysis_snapshot, ledger_navigation
+    raw = _table("往来单位账号") if not mapped else _table("往来单位账号").replace("本方户名,".encode(), "本方户名,对方账号,".encode(), 1).replace(
+        ",甲,".encode(), ",甲,,".encode())
+    cid, _, _, anchor = _open(client, make_case, raw)
+
+    def told():
+        with ledger_navigation.one_reading():
+            window = trace_route._read(cid, int(anchor), analysis_snapshot.revision(cid))
+            return window and window.told
+
+    before = told()
+    assert bool(before) is mapped  # Without a mapped column the table is not read at all.
+    [locator] = [row for row in trace_route.trace_review._locators(cid, [int(anchor)], include_ledger=True)]
+    header = raw.decode().splitlines()[0].split(",")
+    with db.case_transaction(cid):
+        column.refuse(cid, [column.place(locator, header.index("往来单位账号") + 1, "往来单位账号")])
+    assert not told()
+
+
 def test_an_answer_about_one_step_leaves_the_column_as_judged(client, make_case):
     cid, ids, _, anchor = _open(client, make_case)
     _adopt(cid)
@@ -228,7 +259,7 @@ def test_another_reading_that_maps_the_party_is_not_read_through_the_judged_colu
     with ledger_navigation.one_reading():
         window = trace_route._read(cid, int(anchor), analysis_snapshot.revision(cid))
         result = window and trace_route.rule_result(cid, window)
-    assert not (window and window.columns) and not (result and result.get("told"))
+    assert window is not None and not window.columns and not (result and result.get("told"))
 
 
 def test_taking_it_back_opens_every_step_of_the_table_and_holds_for_the_file_imported_again(client, make_case, answers):

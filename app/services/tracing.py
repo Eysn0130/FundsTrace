@@ -248,7 +248,6 @@ def _judge(case_id, anchor_id, direction, chosen):
     payment. Returns the steps at other anchors that stood on a judged party of this one."""
     same = sorted(_same_payment(case_id, [anchor_id]))
     identities = _identities(case_id, [anchor_id, *chosen])
-    identities = _identities(case_id, [anchor_id, *chosen])
     beside = {step for step in _refuse_parties(case_id, same, direction, columns_too=False) if step[1] not in same}
     db.x("delete from trace_judgments where case_id=? and anchor_id in (select unnest(?::bigint[])) and direction=?", [case_id, same, direction])
     for flow in sorted(chosen):
@@ -389,7 +388,8 @@ def answer(case_id, canvas_id, anchor_id, direction, flow_ids, mark):
         return False
     near, far = ("payer_account", "payee_account") if direction == "source" else ("payee_account", "payer_account")
     if flow_ids is None:
-        beside = {step for step in _refuse_parties(case_id, same, direction) if step[1] not in same}
+        # Taking an answer of the user's own back says nothing about a column.
+        beside = {step for step in _refuse_parties(case_id, same, direction, columns_too=given is None) if step[1] not in same}
         db.x("delete from trace_judgments where case_id=? and anchor_id in (select unnest(?::bigint[])) and direction=?", [case_id, same, direction])
     else:
         chosen = sorted(set(map(int, flow_ids)))
