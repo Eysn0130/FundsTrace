@@ -191,15 +191,19 @@ TO_UNKNOWN = ("10:00:00", "出", UNKNOWN, "300.00")
     ([TO_UNKNOWN], [_book(B, "", (*GOT[:3], "300.01"))], [], 2, 0),
     ([TO_UNKNOWN], [_book(B, "", ("10:00:02", "出", A, "300.00"))], [], 2, 0),
     ([TO_UNKNOWN], [_book(B, "", ("10:02:01", *GOT[1:]))], [], 2, 0),
-    # The number fails its check digit, or is no card's length.
-    ([("10:00:00", "出", UNKNOWN[:-1] + str((int(UNKNOWN[-1]) + 1) % 10), "300.00")], [_book(B, "", GOT)], [], 2, 0),
-    ([("10:00:00", "出", "7000000000000", "300.00")], [_book(B, "", GOT)], [], 2, 0),
+    # The number is no card's, by its check digit or its length: an account's, and as likely another number of the book's.
+    ([("10:00:00", "出", UNKNOWN[:-1] + str((int(UNKNOWN[-1]) + 1) % 10), "300.00")], [_book(B, "", GOT)], [], 2, 1),
+    ([("10:00:00", "出", "7000000000000", "300.00")], [_book(B, "", GOT)], [], 2, 1),
+    ([("10:00:00", "出", "7000000000000", "300.00")], [_book(B, "", ("10:02:01", *GOT[1:]))], [], 2, 0),
+    # A number too short for an account, or one that shows its end alone, names nobody.
+    ([("10:00:00", "出", "7000000", "300.00")], [_book(B, "", GOT)], [], 2, 0),
+    ([("10:00:00", "出", "7000********0005", "300.00")], [_book(B, "", GOT)], [], 2, 0),
     # Only the day is written.
     ([("2041-03-15", *TO_UNKNOWN[1:])], [_book(B, "", ("2041-03-15", *GOT[1:]))], [], 2, 0),
     # The payment names a person who is not the receipt's.
     ([(*TO_UNKNOWN, {"对手户名": "合成戊己"})], [_book(B, "", GOT)], [_holders((B, "", "张三丰"))], 2, 0),
 ], ids=["one", "two-minutes", "two-receipts", "two-payments", "registered", "other-payer", "amount", "direction", "late", "check-digit",
-        "length", "dates", "two-names"])
+        "length", "account-late", "short", "masked", "dates", "two-names"])
 def test_a_payment_to_a_card_nobody_explains_waits_with_a_receipt_from_its_account(
         client, make_case, payments, receipts, more, count, waiting):
     cid = _case(client, make_case, _book(A, "", *payments), *receipts, *more)

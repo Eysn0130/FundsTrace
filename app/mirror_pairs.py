@@ -103,7 +103,9 @@ from .table_import import _ISO_CURRENCIES
 # v51: an unknown card is asked about whichever row names it; an answer a later ledger contradicts is asked again; no
 # written currency is CNY; a card only the account table ties to a holder is not read past another person's name.
 # v52: the \N of a database export names nobody (counterparty.export_null).
-POLICY = "ledger-mirror-pairs-v52"
+# v53: a row that names any number written whole which the case ties to no book, not a card's alone, is asked about with
+# the receipt that answers it (mirror_cards._UNKNOWN); before, both were counted without a word.
+POLICY = "ledger-mirror-pairs-v53"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
