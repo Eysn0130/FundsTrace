@@ -210,3 +210,109 @@ def test_a_disproved_direction_does_not_come_back_through_a_second_number(client
         while asked(client, case):
             _answer(client, database, case, "same")
         assert [(row["own"], row["paid"]) for row in read(case) if row["counted"]] == [(names[0], False)], turn
+
+
+@pytest.mark.parametrize("cells,total,questions", [
+    ([("SYNPAID0004", 700, 700)], [700], 0),
+    ([("SYNPAID0004", 700, 700), ("SYNPAID0005", 50, 750)], [700, 50], 0),
+    # A file that writes the number beside another payment too does not prove by it.
+    ([("SYNPAID0004", 700, 700), ("SYNPAID0004", 50, 750)], [700, 700, 50, 50], 2),
+], ids=["one row", "two rows", "a repeated number"])
+def test_a_file_of_zero_balances_repeats_no_payment(client, database, make_case, cells, total, questions):
+    """A table that writes 0.00 in every row states no balance: its numbers tell, as beside a blank one."""
+    files = [(f"{name}.csv", table([row(f"2030-06-01 1{n}:00:00", "进", amount, balance if name == "real" else 0, number=number)
+                                    for n, (number, amount, balance) in enumerate(cells)])) for name in ("real", "zeros")]
+    for turn, order in enumerate((files, files[::-1])):
+        case = make_case(f"SYN zeros {turn}")
+        for upload in order:
+            load(client, case, upload)
+        assert sorted(amount for *_, amount in payments(database, client, case)) == sorted(total)
+        assert asked(client, case) == questions
+
+
+def _second(*cells, credit=True, level=1000, balances=True):
+    """A file: a receipt, and in one later second payments ``(number, amount, balance)`` or with a party of their own."""
+    rows = [row("2030-06-01 08:00:00", "进", level, level, number="SYNCREDIT001")] if credit else []
+    for number, amount, balance, *other in cells:
+        rows.append(row("2030-06-01 09:00:00", "出", amount, balance if balances else None, number=number, other=other[0] if other else OTHER))
+    return table(rows)
+
+
+ALIKE = _second(("", 100, None), ("", 100, None), credit=False)
+
+
+@pytest.mark.parametrize("cells,out", [
+    ([("SYNTWICE001", 100, 900), ("SYNTWICE002", 100, 800)], [100, 100]),
+    ([("SYNTWICE001", 100, 900), ("SYNBETWEEN1", 50, 850, "6222000000000042"), ("SYNTWICE002", 100, 750)], [50, 100, 100]),
+    ([("", 100, 900), ("", 100, 800)], [100, 100]),
+    ([("", 100, 900), ("", 50, 850, "6222000000000042"), ("", 100, 750)], [50, 100, 100]),
+], ids=["one after the other", "another between", "without numbers", "another between, without numbers"])
+@pytest.mark.parametrize("steps", ["table book", "table same book", "book table same"])
+def test_a_table_of_the_same_layout_never_counts_below_the_book(client, database, make_case, cells, out, steps):
+    """The table's rows are booked first, or answered first: the balances the book prints still prove each payment."""
+    from test_alike_rows_beside_a_book import answer_all, open_questions
+    case = make_case("SYN alike, same layout")
+    for step in steps.split():
+        if step == "same":
+            answer_all(client, case, "same")
+        else:
+            load(client, case, (f"{step}.csv", ALIKE if step == "table" else _second(*cells)))
+    found = sorted(amount for _, way, amount in payments(database, client, case) if way == "out")
+    if cells[0][0] and not steps.endswith("same"):
+        # Only the book writes numbers: what is not answered counts beside it, and is asked.
+        assert len(found) > len(out) and open_questions(case)
+    else:
+        assert found == out and not open_questions(case)
+
+
+@pytest.mark.parametrize("numbered", [False, True], ids=["no number", "a number in one file"])
+def test_zeros_without_a_number_are_asked(client, database, make_case, numbered):
+    files = [("real.csv", _second(("SYNPAID0001" if numbered else "", 100, 900))), ("zeros.csv", _second(("", 100, 0), credit=False))]
+    for turn, order in enumerate((files, files[::-1])):
+        case = make_case(f"SYN zeros without numbers {turn}")
+        for upload in order:
+            load(client, case, upload)
+        assert (len(payments(database, client, case)), asked(client, case)) == (3, 1)
+
+
+def test_a_payroll_beside_zeros_counts_once(client, database, make_case):
+    """More rows of one second and amount than are compared each with each."""
+    cells = [(f"SYNWAGE{n:04d}", 10, 1000 - 10 * n, f"62220000001{n:05d}") for n in range(1, 41)]
+    case = make_case("SYN payroll")
+    load(client, case, ("real.csv", _second(*cells)))
+    load(client, case, ("zeros.csv", _second(*((number, amount, 0, other) for number, amount, _, other in cells), credit=False)))
+    assert len(payments(database, client, case)) == 41 and asked(client, case) == 0
+
+
+@pytest.mark.parametrize("clock", [" 09:00:00", ""], ids=["second", "day"])
+@pytest.mark.parametrize("texts,questions", [(("转账", "转账", "费用"), 1), (("转账",) * 3, 1), (("转账", "转账", "费用", "费用"), 2)],
+                         ids=["again", "alike in every cell", "both again"])
+def test_a_return_between_two_rows_of_one_balance_proves_neither(client, database, make_case, clock, texts, questions):
+    """Paid, returned and paid again, or one of them printed twice: the balances close either way, so it is asked."""
+    rows = [row("2030-05-31 08:00:00", "进", 1000, 1000, number="SYNCREDIT001")]
+    rows += [row(f"2030-06-01{clock}", "进" if n % 2 else "出", 100, 1000 if n % 2 else 900, text=text) for n, text in enumerate(texts)]
+    case = make_case("SYN paid, returned, paid")
+    load(client, case, ("one.csv", table(rows)))
+    assert (len(payments(database, client, case)), asked(client, case)) == (len(texts), questions)
+
+
+def test_zeros_beside_another_party_ask_nothing(client, database, make_case):
+    case = make_case("SYN zeros, another party")
+    load(client, case, ("real.csv", _second(("", 100, 900))))
+    load(client, case, ("zeros.csv", _second(("", 100, 0, "6222000000000042"), credit=False)))
+    assert (len(payments(database, client, case)), asked(client, case)) == (3, 0)
+
+
+@pytest.mark.parametrize("masked", [OTHER[:4] + "*" * (len(OTHER) - 8) + OTHER[-4:], "0" * len(OTHER)], ids=["masked", "zeros"])
+def test_zeros_beside_a_number_that_names_nobody_are_asked(client, database, make_case, masked):
+    case = make_case("SYN zeros, masked party")
+    load(client, case, ("real.csv", _second(("", 100, 900))))
+    load(client, case, ("zeros.csv", _second(("", 100, 0, masked), credit=False)))
+    assert (len(payments(database, client, case)), asked(client, case)) == (3, 1)
+
+
+def test_zeros_beside_one_masked_number_under_two_names_are_asked(client, database, make_case):
+    masked, case = OTHER[:4] + "*" * (len(OTHER) - 8) + OTHER[-4:], make_case("SYN zeros, one masked party")
+    load(client, case, ("real.csv", _second(("", 100, 900, masked))))
+    load(client, case, ("zeros.csv", _second(("", 100, 0, masked), credit=False).replace("合成乙".encode(), "合成乙商行".encode())))
+    assert (len(payments(database, client, case)), asked(client, case)) == (3, 1)
