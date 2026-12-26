@@ -265,6 +265,10 @@ def test_of_one_own_person_named_the_answer_has_that_persons_sums(client, make_c
     ("给林合成、周测试各做一个 Excel，列出付款", {"payer": "林合成"}, ["林合成付出", "林合成收进"], ["周测试"]),
     ("给林合成、周测试各做一个 Excel，列出付款", {"party": "周测试"}, ["周测试付出", "周测试收进"], ["林合成"]),
     ("把林合成付给周测试、丙测试商行的钱各做一个 Excel", {"payer": "林合成", "payee": "周测试"}, ["林合成付给周测试"], ["丙测试商行"]),
+    ("给林合成、周测试各做一个 Excel，列出付给丙测试商行的钱", {"payer": "林合成"}, ["林合成付出", "林合成收进"], ["周测试"]),
+    # One file for all of them.
+    ("把林合成、周测试的付款分别导出到一个 Excel", {"payer": "林合成"}, ["林合成付出", "周测试付出"], None),
+    ("把林合成和周测试的付款分别列出，做成一个 Excel", {"payer": "林合成"}, ["林合成付出", "周测试付出"], None),
     # Nobody in particular filled in, or sheets that may be of one file: everybody is in it.
     ("给林合成、周测试各做一个 Excel，列出付款", {}, ["林合成付出", "林合成收进", "周测试付出", "周测试收进"], None),
     ("把林合成和周测试的付款各做一张表", {"payer": "林合成"}, ["林合成付出", "周测试付出"], None),
@@ -272,6 +276,12 @@ def test_of_one_own_person_named_the_answer_has_that_persons_sums(client, make_c
 def test_each_file_holds_whom_it_is_for_and_each_payment_put_whole(question, conditions, names, others, case, client, desktop):  # noqa: F811
     split = export(desktop, register(desktop, binding(client, case)), question, conditions=conditions)["split"]
     assert [one["name"] for one in split] == names and all(one.get("others") == others for one in split)
+
+
+@pytest.mark.parametrize("further", ["，另加一张本方付款汇总表", "，同时列出本方的全部付款", "，以及全案的付款明细", "，另外把全部支出按月汇总"])
+def test_a_second_wish_is_not_lost_behind_payments_put_whole(further, case, client, desktop):  # noqa: F811
+    split = export(desktop, register(desktop, binding(client, case)), "林合成付给周测试、周测试付给丙测试商行的钱做成 Excel" + further, conditions={"payer": "本方"})["split"]
+    assert {"林合成付出", "周测试付出"} <= {one["name"] for one in split}
 
 
 @pytest.mark.parametrize("question,whole", [

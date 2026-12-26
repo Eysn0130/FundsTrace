@@ -848,3 +848,31 @@ test('an added column and italic headings are in the program\'s own table, and w
   // A table of something else stays.
   await make('z2.xlsx', [{ heading: '付款', case_flows: flows }, { heading: '待办', table: { columns: ['事项', '负责人'], rows: [['核对', '甲']] } }]); assert.ok(read.readXlsx(await fs.readFile(path.join(root, 'z2.xlsx'))).some(one => one.name === '待办'));
 });
+
+test('a table with something else to say stays, and what the person did not ask for is not done', async t => {
+  const { createOfficeFile, root, read, zip, deps } = await setup(t), { keptAs } = await load('office-files'), { extrasAsked, looksAsked } = await load('office-asked');
+  const make = async (file, sections, last) => createOfficeFile({ file, sections }, deps(last, { last, carry: books(), sources: { given: last, books: '读过 184,000.00', asked: [{ payer: '林合成' }] } }));
+  const names = async file => read.readXlsx(await fs.readFile(path.join(root, file))).map(one => one.name), flows = { payer: '林合成', show: 'rows' };
+  const visit = { columns: ['日期', '收款人', '地点'], rows: [['2025-03-05', '周测试', '所内']] }, check = { columns: ['日期', '收款人', '核实事项'], rows: [['2025-03-05', '周测试', '用途']] };
+  const alone = await make('a.xlsx', [{ heading: '约谈', table: visit }], '给这几个收款人做一张约谈表 Excel，列出日期、收款人、地点'); assert.match(alone.text, /约谈/); assert.ok((await names('a.xlsx')).includes('约谈'));
+  await make('b.xlsx', [{ heading: '付款', case_flows: flows }, { heading: '核实', table: check }], '把林合成的付款做成 Excel，另加一张表列出要核实的事项'); assert.ok((await names('b.xlsx')).includes('核实'));
+  await make('c.xlsx', [{ heading: '付款', case_flows: flows, table: { columns: ['时间', '事项', '负责人'], rows: [['2025-03-05', '核对', '甲']] } }], '把林合成的付款做成 Excel，附待办'); assert.equal((await names('c.xlsx')).filter(one => one !== '说明').length, 2);
+  // What the model wrote in a column of the payments it lists is not lost without a word.
+  const filled = await make('d.xlsx', [{ heading: '付款', case_flows: flows }, { heading: '明细', table: { columns: ['时间', '收款方', '备注'], rows: [['2025-03-01', '周测试', '待核实']] } }], '把林合成的付款做成 Excel'); assert.deepEqual(filled.holds.missing, ['“备注”列里的内容']);
+  for (const no of ['不要加备注列', '不用另加一列备注', '分别做成 Excel']) assert.deepEqual(extrasAsked(no), []);
+  assert.deepEqual(extrasAsked('别忘了加一列备注'), ['备注']);
+  for (const [words, format, italic, others] of [['表头不要斜体', 'xlsx', false, []], ['加粗表头，合计行加粗，标题加粗', 'xlsx', false, []], ['表头加底色', 'xlsx', false, []], ['表格加边框', 'docx', false, []], ['表格加边框', 'xlsx', false, ['边框']], ['表头加粗，用斜体', 'xlsx', true, []], ['表头和合计行用斜体', 'xlsx', true, ['表头以外的斜体']], ['金额列加粗', 'xlsx', false, ['表头、合计行以外的加粗']], ['大额的标成红色', 'xlsx', false, ['标成红色']], ['分别加粗表头', 'xlsx', false, []]])
+    assert.deepEqual(looksAsked(words, format), { italic, others }, words);
+  // Filled in Word, the open column is seen as changed; the program's cells may not be.
+  const doc = cells => zip.zip(new Map([['[Content_Types].xml', Buffer.from('<Types/>')], ['word/document.xml', Buffer.from(`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:tbl>${cells.map(row => `<w:tr>${row.map(one => `<w:tc><w:p><w:r><w:t>${one}</w:t></w:r></w:p></w:tc>`).join('')}</w:tr>`).join('')}</w:tbl></w:body></w:document>`)]]));
+  const wrote = [{ bytes: doc([['收款方', '备注'], ['周测试', '']]), own: ['收款方', '备注', '周测试'], free: ['备注'] }];
+  for (const [payee, remark, as] of [['周测试', '待核', 'more'], ['周测试', '99,999.00 元', 'amounts'], ['别人', '待核', null]]) assert.equal(keptAs('e.docx', { wrote }, doc([['收款方', '备注'], [payee, remark]])), as);
+});
+
+test('a file names once who has no part of it', async t => {
+  const { createOfficeFile, root, read, deps } = await setup(t), base = books(), last = '给林合成、周测试各做一个 Excel，列出付款';
+  const carry = async arguments_ => arguments_.each || arguments_.next ? base(arguments_) : { split: [{ name: arguments_.conditions.payer + '付出', conditions: { payer: '林合成' }, others: [arguments_.conditions.payer === '林合成' ? '周测试' : '林合成'] }] };
+  const make = async (file, sections) => { await createOfficeFile({ file, sections }, deps(last, { last, carry, sources: { given: last, books: '读过', asked: [] } })); return JSON.stringify(read.readXlsx(await fs.readFile(path.join(root, file))).map(one => [...one.cells.values()].map(cell => cell.value))); };
+  assert.equal((await make('a.xlsx', [{ case_flows: { payer: '林合成' } }])).split('没有单独列出周测试的收付').length, 2);
+  assert.doesNotMatch(await make('b.xlsx', [{ case_flows: { payer: '林合成' } }, { case_flows: { payer: '周测试' } }]), /没有单独列出/);
+});

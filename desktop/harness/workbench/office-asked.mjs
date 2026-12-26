@@ -63,11 +63,32 @@ export const plainName = name => flat(name).split(/[\\/]/).at(-1).toLowerCase().
 // Columns people add to write in themselves. The books hold nothing for them.
 const OPEN = '(?:备注|批注|核[实对查](?:情况|结果|意见|人)?|复核(?:情况|结果|意见|人)?|处理(?:情况|结果|意见)|签[字名]|标记)', PUT = '(?:加上?|增加|添加|新增|预留|留出?|多)[出一1]*个?(?:空白?的?)?';
 const EXTRA = new RegExp(`${PUT}(?:[列栏](?:空白?的?)?(?:叫做?|名为|是)?["“]?(${OPEN})|["“]?(${OPEN})["”]?[列栏])`, 'g');
+// 不要加备注列 and 表头不要斜体 order nothing. 别忘了加 does.
+const wanted = text => flat(text).replace(/\s+/g, '').replace(/(?:不要|不用|不需要|不必|无需|(?<![分性级类个区])别)(?!忘|漏|少)[^，。；,;\n]{0,10}/g, '');
 /** The empty columns the request adds to the program's own. */
-export const extrasAsked = text => [...new Set([...flat(text).replace(/\s+/g, '').matchAll(EXTRA)].map(one => one[1] ?? one[2]))];
-const HEAD = '(?:表头|标题行|首行|第一行|列名)', LOOKS = /斜体|下划线|删除线|加粗|粗体|字体|字号|颜色|底色|背景色|填充色|(?:标|涂|变|填)成?[红黄绿蓝橙]色?|[红黄绿蓝橙]色|高亮|居中|边框|条件格式|数据透视|下拉|(?:柱状|条形|折线|饼|曲线)图|图表/g;
-/** {italic: the headings are to be in italics, others: the looks the request wants that the program does not make}. */
-export function looksAsked(text) {
-  const words = flat(text).replace(/\s+/g, ''), italic = new RegExp(`${HEAD}[^，。；,;]{0,8}斜体|斜体[^，。；,;]{0,3}${HEAD}`).test(words), bold = new RegExp(`${HEAD}[^，。；,;]{0,8}(?:加粗|粗体)`).test(words);
-  return {italic, others: [...new Set(words.replace(/(?:不要|不用|别|无需)[^，。；,;]{0,10}/g, '').match(LOOKS) ?? [])].filter(one => !(italic && one === '斜体') && !(bold && /粗/.test(one)))};
+export const extrasAsked = text => [...new Set([...wanted(text).matchAll(EXTRA)].map(one => one[1] ?? one[2]))];
+/** Whether a column of this name is one that people add to write in themselves. */
+export const isOpen = name => new RegExp(`^${OPEN}$`).test(flat(name).replace(/\s+/g, ''));
+const HEAD = '(?:表头|标题行?|首行|第一行|列名)', TOTAL = '(?:合计行?|总计行?)', LOOKS = '斜体|下划线|删除线|加粗|粗体|字体|字号|颜色|底色|背景色|填充色|(?:标|涂|变|填)成?[红黄绿蓝橙]色?|[红黄绿蓝橙]色|高亮|居中|边框|条件格式|数据透视|下拉|(?:柱状|条形|折线|饼|曲线)图|图表';
+const ONLY_LOOKS = new RegExp(`^(?:(?:并且?|再|也|还|用|要|只|且|成|设为?|加上?|改为?|和|及|、|${LOOKS}))+$`);
+/**
+ * {italic: the headings are to be in italics, others: the looks the request wants that the file does not get}. Headings
+ * and totals are bold and headings shaded in every file, and the tables of all but Excel have their borders.
+ */
+export function looksAsked(text, format) {
+  const others = new Set();
+  let italic = false, head = false;
+  for (const clause of wanted(text).split(/[，。；！？,;!?\n]/)) {
+    const looks = clause.match(new RegExp(LOOKS, 'g')) ?? [], rest = clause.replace(new RegExp(HEAD, 'g'), '');
+    // 表头加粗，用斜体 goes on about the headings.
+    head = new RegExp(HEAD).test(clause) || head && looks.length > 0 && ONLY_LOOKS.test(clause);
+    const more = /[列栏行]|金额|数字|正文|内容|全部|大额|[一每]笔/.test(rest.replace(new RegExp(TOTAL, 'g'), '')), total = new RegExp(TOTAL).test(rest);
+    for (const look of looks) {
+      if (look === '斜体') { italic ||= head; if (!head) others.add(look); else if (more || total) others.add('表头以外的斜体'); }
+      else if (look === '加粗' || look === '粗体') { if (more || !head && !total) others.add('表头、合计行以外的加粗'); }
+      else if (/^(?:底色|背景色|填充色)$/.test(look)) { if (!head || more || total) others.add(`表头以外的${look}`); }
+      else if (look !== '边框' || format === 'xlsx') others.add(look);
+    }
+  }
+  return {italic, others: [...others]};
 }

@@ -779,8 +779,10 @@ class Flows:
     def _own_file(self, db, given, people):
         """给甲、乙各做一个 Excel: the file whose conditions name 甲 alone is 甲's. The others are told to be missing in it."""
         facts = self.facts
+        each = canvas_pairs.own_files(db, facts.question)
+        people = [one for one in people if one in each]
         meant = [one for one in people if one and any(self._fits(db, given[side], one) for side in ("payer", "payee", "party") if given.get(side, OWN) not in OWN_WORDS)]
-        if len(meant) != 1 or len(people) < 2 or not canvas_pairs.own_files(facts.question):
+        if len(meant) != 1 or len(people) < 2:
             return
         others = [_text(one) if one else OWN for one in people if one != meant[0]]
         facts.split = [{**one, "others": others} for one in facts.split if meant[0] in (one["conditions"].get("payer"), one["conditions"].get("payee"))]
