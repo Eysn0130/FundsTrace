@@ -30,6 +30,30 @@ fs.writeFileSync(path.join(homes[1], 'work', 'note.txt'), 'SYNTHETIC ORIGINAL of
 fs.symlinkSync(at('outside'), path.join(homes[0], 'work', 'planted'), 'junction');
 fs.linkSync(mine, path.join(homes[0], 'work', 'planted.txt'));
 fs.linkSync(speech, path.join(homes[0], 'work', 'speech.bin'));
+// What another account left in the other case (a program run as administrator, a folder moved in): the user may open or
+// change it, but not its access list. Protected all the same, with its content.
+const foreign = path.join(homes[1], 'work', '外来'), kept = [path.join(homes[1], 'work', '外来说明.txt'), path.join(foreign, '里层', '表.csv'), path.join(homes[1], 'work', '单'), path.join(homes[1], 'work', '甲', '1')];
+for (const file of kept) fs.mkdirSync(path.dirname(file), { recursive: true });
+for (const file of kept) fs.writeFileSync(file, 'SYNTHETIC ORIGINAL of another account');
+const dated = new Date('2024-01-02T03:04:05Z'); fs.utimesSync(kept[0], dated, dated);
+// Everyone may change or only read it, and no one its list: OWNER RIGHTS takes the owner's usual right away.
+const me = tool('whoami', []).stdout.trim();
+const closeList = (file, right) => {
+  // The entries of the user, the administrators and the system go too: a grant keeps them as entries of its own.
+  for (const args of [['/inheritance:r', '/grant:r', '*S-1-1-0:F'], ['/remove:g', me, '*S-1-5-32-544', '*S-1-5-18'], ['/grant:r', '*S-1-1-0:' + right, '*S-1-3-4:(RC)']]) {
+    const done = tool('icacls', [file, ...args]); assert.equal(done.status, 0, done.stdout + done.stderr);
+  }
+};
+// Links in such a folder stay links.
+fs.symlinkSync(at('outside'), path.join(foreign, '里层', '链接'), 'junction');
+for (const file of [kept[1], path.dirname(kept[1]), foreign, kept[0], kept[2], kept[3], path.dirname(kept[3])]) closeList(file, file === kept[0] ? 'RX' : fs.statSync(file).isDirectory() ? '(OI)(CI)M' : 'M');
+// A replacement that was cut off: before the old folder was empty, before the new one had its name, while a file was copied.
+const stopped = name => path.join(homes[1], 'work', name), half = [stopped('半途'), stopped('.fundstrace-moving-半途'), stopped('.fundstrace-moving-改名前')];
+for (const [index, folder] of half.entries()) { fs.mkdirSync(folder); const file = path.join(folder, index + '.txt'); fs.writeFileSync(file, 'SYNTHETIC ' + index); closeList(file, 'M'); }
+closeList(half[0], 'M'); fs.writeFileSync(stopped('.fundstrace-copy-1-0'), 'SYNTHETIC half');
+// Told at the end, with what Windows said: otherwise the replacement below was not needed and is not tested.
+const listed = lists(kept[0]), tried = tool('icacls', [kept[0], '/grant', '*S-1-1-0:F']), changeable = lists(kept[0]) !== listed;
+console.log('closed list', listed, tried.status, tried.stdout, tried.stderr);
 const before = [lists(at('outside')), lists(mine).replace(mine, '')];
 
 const parts = { exe, userData: at('userData'), dataDir: data, scratch: at('userData', 't'), speech: at('userData', 'speech') };
@@ -37,6 +61,26 @@ let guard = dataGuard(parts);
 let began = performance.now();
 await guard.protect();
 console.log('protected in', Math.round(performance.now() - began), 'ms');
+for (const file of kept) assert.equal(fs.readFileSync(file, 'utf8'), 'SYNTHETIC ORIGINAL of another account');
+assert.equal(fs.statSync(kept[0]).mtimeMs, dated.getTime());
+assert.deepEqual(fs.readdirSync(path.join(homes[1], 'work')).sort(), ['note.txt', '外来', '外来说明.txt', '单', '甲', '半途', '改名前'].sort(), 'nothing is left beside them');
+assert.deepEqual(fs.readdirSync(half[0]).sort(), ['0.txt', '1.txt']); assert.deepEqual(fs.readdirSync(stopped('改名前')), ['2.txt']);
+assert.ok(fs.lstatSync(path.join(foreign, '里层', '链接')).isSymbolicLink());
+kept.push(path.join(half[0], '0.txt'), path.join(half[0], '1.txt'), path.join(stopped('改名前'), '2.txt'));
+// What cannot be protected is told: nothing starts, nothing is lost, and nothing is left beside it, however often it is tried.
+{
+  const shut = stopped('只读'), held = path.join(shut, 'a.txt'), free = path.join(shut, '0.txt');
+  fs.mkdirSync(shut); for (const file of [held, free]) fs.writeFileSync(file, 'SYNTHETIC');
+  closeList(free, 'M'); assert.equal(tool('icacls', [held, '/inheritance:r', '/grant', '*S-1-1-0:RX']).status, 0); closeList(shut, '(RX,WD)');
+  const had = fs.readdirSync(path.dirname(shut)).sort();
+  for (let turn = 0; turn < 2; turn++) {
+    await assert.rejects(dataGuard(parts).protect(), { code: 'data_unprotected' });
+    assert.deepEqual([fs.readdirSync(path.dirname(shut)).sort(), fs.readdirSync(shut).sort()], [had, ['0.txt', 'a.txt']]);
+  }
+  assert.equal(tool('icacls', [held, '/grant', '*S-1-1-0:F']).status, 0); fs.unlinkSync(held); fs.unlinkSync(free);
+  // The folder's own right to remove what is in it: Node asks the thing itself for more than that.
+  cmd('rd "' + shut + '"'); assert.ok(!fs.existsSync(shut));
+}
 // A start that was cut short, or a file that came in with its old list: the next start makes it whole.
 tool('icacls', [path.join(data, 'uploads'), '/reset', '/t', '/c', '/q']);
 guard = dataGuard(parts);
@@ -55,7 +99,7 @@ const [short] = cmd('for %I in ("' + original + '") do @echo %~sI').stdout.trim(
 const report = at('outside', 'report.json');
 const inside = fileURLToPath(new URL('inside.mjs', import.meta.url));
 const ran = tool(...one.wrap(process.execPath, [inside, JSON.stringify({ userData: at('userData'), data, original, short: short.includes('~') ? short : null,
-  home: homes[0], other: homes[1], outside: at('outside'), scratch, speech, runner, report })]));
+  home: homes[0], other: homes[1], outside: at('outside'), scratch, speech, runner, report, foreign: kept })]));
 if (ran.status !== 0) console.log('inside', ran.status, ran.stdout, ran.stderr);
 const found = JSON.parse(fs.readFileSync(report, 'utf8'));
 const open = [...Object.entries(found.open).filter(([, value]) => value).map(([name]) => name), ...Object.entries(found.later).filter(([, file]) => fs.existsSync(file)).map(([name]) => name)];
@@ -115,6 +159,7 @@ if (tool('net', ['session']).status === 0) {
     console.log('a FAT32 disk is refused');
   } finally { diskpart(`select vdisk file="${disk}"\ndetach vdisk\n`); }
 }
+assert.ok(!changeable, 'the user may not change the list of what another account left');
 assert.deepEqual(broken, []);
 assert.deepEqual(open.filter(name => !KNOWN.includes(name)), []);
 fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });

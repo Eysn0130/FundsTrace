@@ -28,7 +28,9 @@ async function setup(t) {
       const decision = await hooks['tools/pre-execute'](exec, async () => ({ kind: 'allow' }));
       return { refused: decision.kind === 'deny' ? decision.reason : null, cut: () => hooks['tools/result'](exec), end: async (text = '') => {
         const after = await hooks['tools/post-execute'](exec, { content: [{ type: 'text', text }] }, async () => ({ kind: 'accept' }));
-        return (after.content ?? []).map(one => one.text).slice(1).join('');
+        const all = (after.content ?? []).map(one => one.text).join('\n');
+        assert.ok((after.content ?? []).length < 2, 'one block, or the row no longer unfolds');
+        return all.slice(Math.max(0, all.indexOf('程序核对：')));
       } };
     };
     const run = async (name, args, work, text) => { const call = await begin(name, args); assert.equal(call.refused, null); await work?.(); return call.end(text); };
