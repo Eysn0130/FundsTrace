@@ -7,7 +7,7 @@ The uploaded file is the original evidence, rather than a second raw-cell table.
 from __future__ import annotations
 
 from bisect import bisect_left
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 import contextlib
 import contextvars
 import csv
@@ -3209,29 +3209,34 @@ class RowNumbers:
             self.low * 5 >= self.numbers * 4 or self.least < self.LOW and self.steps * 5 >= self.numbers * 4))
 
 
+_PAGE_GAP = 50  # The lines that may stand between the postings of two pages.
 _ROW_COUNT = re.compile(r"(?:no\.?|第)?(\d{1,15})[笔行条]?", re.IGNORECASE)
 
 
 def _region_rows(rows, first):
-    """The rows of the table headed by row ``first``: up to the next line of headings, a line of words without a digit."""
+    """The rows of the table headed by row ``first``, each with whether it is a line of words without a digit, as another
+    table's headings are: up to the same headings printed again."""
     heading = [_text(cell) for cell in rows[first - 1]] if first else []
     for start in range(first, len(rows), 1024):
         for row in rows[start:start + 1024]:
             written = [text for cell in row or () if (text := _text(cell))]
-            if len(written) > 2 and (not any(map(str.isdigit, "".join(written))) or written == [text for text in heading if text]):
+            if len(written) > 2 and written == [text for text in heading if text]:
                 return
-            yield row
+            yield row, len(written) > 2 and not any(map(str.isdigit, "".join(written)))
 
 
-def counts_rows(rows, first, index, times=()):
+def counts_rows(rows, first, index, times=(), postings=None):
     """Whether the numbers of a column below the heading row ``first`` only count the rows of the table: from 1 on (or
     down to 1), each one more (or less) than the one before; a few blank, broken or left out change nothing. Such a
     number says nothing of the same row in another table. One that starts higher may be the bank's own and stays one,
     unless it goes on where the page above ended. ``times``: the columns that write a posting's time; a line without
-    one (a total, a note) is no posting."""
+    one (a total, a note) is no posting. ``postings``: the rows of the table, where they are known."""
     numbers = others = up = down = 0
     least = last = start = None
-    for row in _region_rows(rows, first):
+    for row, words in _region_rows(rows, first) if postings is None else ((rows[at - 1], False) for at in postings):
+        if words and numbers:
+            # A line of words above the first posting (units) belongs to the headings; below one, another table begins.
+            break
         text = _bare_number(row[index]) if row and index < len(row) else None
         if text is None or times and not any(at < len(row) and sum(map(str.isdigit, _text(row[at]))) > 3 for at in times):
             continue
@@ -3257,7 +3262,7 @@ def _page_above(rows, first, index):
     for at in range(first - 2, -1, -1):
         row = rows[at]
         if last is None:
-            if first - at > 50:
+            if first - at > _PAGE_GAP:
                 return None
             if found := _ROW_COUNT.fullmatch(_bare_number(row[index]) or "") if row and index < len(row) else None:
                 last = int(found[1])
@@ -3269,7 +3274,8 @@ def _page_above(rows, first, index):
 
 
 def _row_counters(found, region_rows):
-    """No transaction number is read from a column that only counts the rows of its table."""
+    """No transaction number is read from a column that only counts the rows of its table; the column of the time keeps
+    its place, for a reversal that names its original by the row."""
     if items := found.get("trade_no"):
         rows, first = region_rows[:2]
         times = [item["index"] for item in found.get("trade_time", ())]
@@ -3277,6 +3283,7 @@ def _row_counters(found, region_rows):
             found["trade_no"] = kept
         else:
             del found["trade_no"]
+            found["trade_time"] = [{**item, "row_count": items[0]["index"]} for item in found.get("trade_time", ())]
 
 
 def _party_account(headers, profile, found, region_rows):
@@ -11949,6 +11956,9 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
     stamp = times[0] if times else None
     status = sign["status"] if sign is not None else "other"
     card_number = _field(row, candidates, "self_card", [])
+    # A number that only counts the rows is none of the posting's, yet a reversal of this table may name its original by it.
+    row_count = next((_text(_value(row, {"index": item["row_count"]})) for item in candidates.get("trade_time", ())
+                      if "row_count" in item and not fields.get("trade_no")), "")
     notes[table_amount_sign.FACT] = {
         "status": status, "direction": sign["direction"] if sign else None, "basis": sign["basis"] if sign else None,
         "candidates": sorted(sign["candidates"]) if sign else [], "flag": sign["flag"] if sign else None,
@@ -11984,7 +11994,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         **{key: value if counterparty.given(value, name=key == "counter_name") else "" for key, value in (
             ("counter", fields.get("counter_account") or ""), ("counter_name", _text(fields.get("counter_name")).strip()))},
         # A currency nobody can read reads the balances under its writing (table_amount_sign.one_currency).
-        "currency": currency or "", "open_currency": open_currency, "number": fields.get("trade_no") or "",
+        "currency": currency or "", "open_currency": open_currency, "number": fields.get("trade_no") or row_count, "counted": bool(row_count),
         "time": stamp.isoformat(sep=" ") if stamp else None, "utc": bool(zoned and zoned.get("trade_time_utc")),
         "midnight": bool(stamp and stamp.time() == dt.time() and not (zoned and zoned.get("trade_time_utc"))),
         "balance": format(balance, ".2f") if balance is not None else None, "before": before is not None,
@@ -16542,7 +16552,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         # The statement's own account, kept after a page that did not
         # continue it: a later page reprinting it continues it again.
         statement_own = own_account
-        spent = None
+        spent, spent_rows = None, deque()
         for index, row in enumerate(raw_rows, start=1):
             one_code = None
             interpreted = summable = False
@@ -16555,9 +16565,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 # A source row is consumed once: release processed cells as the
                 # immutable plan is built. The row being read stays until the next
                 # one, a header for good: what is found for the rows below a header
-                # (their units, merged cells, tiers) starts from it.
+                # (their units, merged cells, tiers) starts from it. The last rows
+                # stay too: a page is seen to go on numbering from them.
                 if spent and document["header_rows"][-1:] != [spent]:
-                    raw_rows[spent - 1] = None
+                    spent_rows.append(spent)
+                    if len(spent_rows) > _PAGE_GAP:
+                        raw_rows[spent_rows.popleft() - 1] = None
                 spent = index
             if header_no is not None and index == header_no + 1:
                 region_header, since_header = [_text(cell) for cell in row], []

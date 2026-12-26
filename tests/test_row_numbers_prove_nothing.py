@@ -1,4 +1,6 @@
 """Numbers that only count the rows of a table, and words in a number's column, prove nothing between two tables."""
+import io
+import zipfile
 from itertools import permutations
 
 import pytest
@@ -66,6 +68,54 @@ def test_pages_that_go_on_numbering_and_the_next_accounts_table():
     rows = [head, *page(1, 4), ["第1页", ""], head, *page(4, 8), ["户名：合成乙", ""], head, *page(1, 3), head, *page(501, 504), head, *page(504, 507)]
     heads = [at + 1 for at, row in enumerate(rows) if row is head]
     assert [table_import.counts_rows(rows, first, 0, [1]) for first in heads] == [True, True, True, False, False]
+
+
+def lines(first, last, start, note=lambda turn: "转账"):
+    return [f"{start + turn - first},2026-01-{turn + 1:02d} 10:00:0{turn % 10},6222000011112222,6222000033334444,出,{turn + 1}.00,{note(turn)}"
+            for turn in range(first, last)]
+
+
+HEADING = "交易流水号,交易时间,本方账号,对方账号,收付标志,交易金额,摘要"
+
+
+def test_a_line_of_units_under_the_heading_is_no_other_table(client, make_case):
+    case = load(client, make_case, *("\n".join([HEADING, ",,,,借/贷,元,文字", *lines(*part, 1)]).encode() for part in ((0, 13), (6, 19))))
+    assert (counted(client, case)[0], asked(client, case)) == (19, 0)
+
+
+def test_a_table_listed_again_that_goes_on_numbering_is_one_table(client, make_case):
+    case = load(client, make_case, "\n".join([HEADING, *lines(0, 10, 1), HEADING, *lines(0, 10, 11)]).encode())
+    assert (counted(client, case)[0], asked(client, case)) == (10, 0)
+
+
+@pytest.mark.parametrize("zipped", [False, True], ids=["file", "zip"])
+def test_pages_that_go_on_numbering_are_read_alike_from_an_archive(client, make_case, zipped):
+    case = make_case("SYN pages")
+    for first in (0, 6):
+        name, content = f"SYN-{first}.csv", "\n".join(line for page in range(0, 13, 5) for line in (
+            HEADING, *lines(first + page, first + min(page + 5, 13), page + 1))).encode()
+        if zipped:
+            packed = io.BytesIO()
+            with zipfile.ZipFile(packed, "w") as archive:
+                archive.writestr(name, content)
+            name, content = f"SYN-{first}.zip", packed.getvalue()
+        assert complete(client, case, preview(client, case, content, name))["stage"] == "done"
+    assert (counted(client, case)[0], asked(client, case)) == (19, 0)
+
+
+@pytest.mark.parametrize("amounts,named,left", [
+    # The reversal takes back the row it names, though a nearer one is of its amount.
+    (("50.00", "100.00", "100.00", "70.00"), 2, ["100.00", "50.00", "70.00"]),
+    # The row it names is of another amount: no other row is taken back in its place.
+    (("50.00", "100.00", "250.00", "70.00"), 3, ["100.00", "100.00", "250.00", "50.00", "70.00"])], ids=["named row", "another amount"])
+def test_a_reversal_names_its_original_by_the_number_of_the_row(client, make_case, amounts, named, left):
+    rows = [f"{at},2026-01-0{at} 10:00:00,6222000011112222,6222000033334444,出,{amount},转账" for at, amount in enumerate(amounts, 1)]
+    rows.append(f"5,2026-01-04 11:00:00,6222000011112222,6222000033334444,进,100.00,冲正 原流水号：{named}")
+    case = load(client, make_case, "\n".join([HEADING, *rows]).encode())
+    flows = [flow for flow in client.get(f"/api/v1/cases/{case}/flows").json()["items"]]
+    assert sorted(flow["amount"] for flow in flows) == left
+    if named == 2:
+        assert "2026-01-03 10:00:00" in {flow["trade_time"] for flow in flows if flow["amount"] == "100.00"}
 
 
 def test_issued_numbers_are_kept(client, make_case):

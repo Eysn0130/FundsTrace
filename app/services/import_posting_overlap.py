@@ -419,7 +419,7 @@ def _region_header(document, rows, first):
     return structure.party_header(upper, head, 0, (), table._text) or head
 
 
-def _row_numbers_named(headings, rows, first, times=()):
+def _row_numbers_named(headings, rows, first, times=(), postings=None):
     """The headings of a region, each number column that only counts its rows under the name of a row number."""
     if not table.table_structure_reading.counted_rows():
         return headings
@@ -427,7 +427,7 @@ def _row_numbers_named(headings, rows, first, times=()):
     free = [name for name in _ROW_ORDINAL_NAMES if name not in names]
     named = list(headings)
     for index, name in enumerate(names):
-        if free and name not in names[:index] and _issued(name) and table.counts_rows(rows, first, index, times):
+        if free and name not in names[:index] and _issued(name) and table.counts_rows(rows, first, index, times, postings):
             named[index] = free.pop(0)
     return tuple(named)
 
@@ -2551,14 +2551,16 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         if row.get("currency") and (row.get("payer_account") or row.get("payee_account")
                                     or row.get("payer_name") or row.get("payee_name")):
             incoming[_key(row)].append(row)
+    def read_as():
+        structure = table.table_structure_reading
+        return structure.reading(structure.structured(readings) and structure.session_reading(
+            max(structure.POLICIES.index(readings[structure.RECEIPT_KEY]) + 1, 2)), session.get("filename") or "")
+
     # A table the upload holds twice is one table: its second copy follows the first, which is compared alone.
     def sheets_of(members):
         try:
             with snapshot({**session, "source_state": session.get("source_state", "retained")}, snapshot=True) as stream, \
-                    table.table_structure_reading.reading(
-                        table.table_structure_reading.structured(readings) and table.table_structure_reading.session_reading(max(
-                            table.table_structure_reading.POLICIES.index(readings[table.table_structure_reading.RECEIPT_KEY]) + 1, 2)),
-                        session.get("filename") or ""), table.historical_cell_reading(not table.cell_read(readings)):
+                    read_as(), table.historical_cell_reading(not table.cell_read(readings)):
                 return [(path, sheet["rows"]) for path, sheet in _registered_sheets(
                     stream, session["suffix"], plan["profile"], members, decoded, readings=readings, unreadable=set()) if path in members]
         except (ServiceError, table.TableImportError, ValueError, OSError, BadZipFile):
@@ -2566,7 +2568,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
 
     readings = table.source_readings(plan)
     bound = plan.get("_trial_occurrence_links", {}).keys()
-    twice = import_reprints.same_tables(plan, {row["_source_row"]: row for row in rows if row["_source_row"] not in bound}, sheets_of)
+    with read_as():
+        twice = import_reprints.same_tables(plan, {row["_source_row"]: row for row in rows if row["_source_row"] not in bound}, sheets_of)
     for key, group in list(incoming.items()):
         incoming[key] = [row for row in group if row["_source_row"] not in twice]
     if not incoming:

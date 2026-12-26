@@ -1339,10 +1339,13 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None):
     def numbered(fact):
         # A short counter starts again each day.
         number = fact["number"]
-        return None if placeholder_number(number) else (number, None if _serial(number) else fact["time"][:10])
+        return None if fact.get("counted") or placeholder_number(number) else (number, None if _serial(number) else fact["time"][:10])
 
     def another(original, back):
-        """Whether the text of the reversal names the number of another row, in the table or not (2026-12-24)."""
+        """Whether the text of the reversal names the number of another row, in the table or not (2026-12-24). Between
+        files a short number may be a row's own in its table, which no posting keeps: it names none of these."""
+        if back.get("original_number") and not original["number"] and original.get("counted", False) is None:
+            return 0 < len(_bare_number(back["original_number"])) <= 6
         return bool(back.get("original_number") and _another_number(back["original_number"], original["number"]))
 
     def tied(original, back):
@@ -1594,7 +1597,7 @@ def _another_number(stated, number):
 def _one_number(first, second):
     """Whether two rows bear one issued number: a short counter starts again each day."""
     number = first["number"]
-    return (not placeholder_number(number) and number == second["number"]
+    return (not first.get("counted") and not placeholder_number(number) and number == second["number"]
             and (bool(_serial(number)) or bool(first["time"] and second["time"]) and first["time"][:10] == second["time"][:10]))
 
 
@@ -2285,6 +2288,8 @@ def _posting(fact, majorities, owing=frozenset()):
     ways = ({"flag": _read(fact, majorities), "sign": "+", "held": False} if fact["column"] else
             {"flag": fact["flag"], "sign": fact["sign"], "held": bool(fact["held"])})
     texts = {key: (fact.get(key) or "")[:limit] for key, limit in _POSTING_TEXTS.items()}
+    if fact.get("counted"):
+        texts["number"] = ""
     return json.dumps({**{key: fact[key] for key in ("currency", "amount", "time", "midnight", "balance", "reason")}, **ways, **texts,
                        "offset": bool(fact.get("offset")) and not fact.get("reversal"), "reversed": bool(fact.get("reversed")),
                        "chain_balance": bool(fact.get("chain_balance", True)), "owed": (fact["path"], fact["row"]) in owing},
