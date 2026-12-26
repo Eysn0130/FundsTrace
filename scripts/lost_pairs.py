@@ -52,7 +52,9 @@ _PLACES = """join import_records r on r.case_id=s.case_id and r.source_id=s.sour
 def _open(path, spill):
     # DuckDB would otherwise spill beside the case.
     spill = tempfile.mkdtemp(dir=spill)
-    return duckdb.connect(str(path), read_only=True, config={"memory_limit": "2GB", "threads": "2", "temp_directory": spill})
+    # The switch of app/duckdb_engine.py, which this script does not import.
+    return duckdb.connect(str(path), read_only=True, config={
+        "memory_limit": "2GB", "threads": "2", "temp_directory": spill, "disabled_optimizers": "statistics_propagation"})
 
 
 def _places(connection, case_id, flows):

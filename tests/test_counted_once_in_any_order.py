@@ -74,7 +74,9 @@ CASES = {
                                       3, "250.00", 1),
     "under-the-card-proving-nothing": ([(CARD, [[*_row(), CARDS[0]], [*NEXT, CARDS[0]]]), (HEAD, [_row(number="", balance="", own=(CARDS[0], "合成甲"))])],
                                        3, "250.00", 1),
-    "a-number-between-two-others": ([(HEAD, [_row(number="1")]), (HEAD, [_row(number="")]), (HEAD, [_row(number="9")])], 2, "200.00", 1),
+    "a-number-between-two-others": ([(HEAD, [_row(number="7")]), (HEAD, [_row(number="")]), (HEAD, [_row(number="9")])], 2, "200.00", 1),
+    # The 1 of a table of one row counts its rows and is no number: one payment, by its balance.
+    "a-row-counter-between-two-others": ([(HEAD, [_row(number="1")]), (HEAD, [_row(number="")]), (HEAD, [_row(number="9")])], 1, "100.00", 0),
     "another-holder": ([(HEAD, [_row()]), (HEAD, [_row(own=(C, "合成丙"))])], 2, "200.00", 0),
 }
 

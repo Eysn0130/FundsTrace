@@ -284,7 +284,7 @@ def test_review_source_accounts_supply_direction_and_original_time_precision(cli
 
 def test_review_reads_workbook_cells_as_shown_and_an_old_journal_as_possibly_dated(client, make_case):
     """A date cell (format yyyy-mm-dd) is a date; a date-time cell (format yyyy-mm-dd h:mm:ss) at
-    midnight may be a dropped time of day, though SYN-TYPED-CLOCK writes 09:30 in the same column.
+    midnight may be a dropped time of day, though SYN1-TYPED-CLOCK writes 09:30 in the same column.
     An old journal wrote the date cell as midnight text too, so it reads as a possible date."""
     from datetime import date, datetime
     from io import BytesIO
@@ -298,10 +298,10 @@ def test_review_reads_workbook_cells_as_shown_and_an_old_journal_as_possibly_dat
     workbook = Workbook()
     sheet = workbook.active
     sheet.append(["交易流水号", "交易时间", "付款账号", "收款账号", "交易金额", "交易币种"])
-    sheet.append(["SYN-TYPED-DATE", date(2026, 7, 5), "SYN-A", "SYN-B", "1.00", "CNY"])
-    sheet.append(["SYN-TYPED-MIDNIGHT", datetime(2026, 7, 6), "SYN-A", "SYN-B", "2.00", "CNY"])
-    sheet.append(["SYN-TEXT-DATE", "2026-07-07", "SYN-A", "SYN-B", "3.00", "CNY"])
-    sheet.append(["SYN-TYPED-CLOCK", datetime(2026, 7, 8, 9, 30), "SYN-A", "SYN-B", "4.00", "CNY"])
+    sheet.append(["SYN1-TYPED-DATE", date(2026, 7, 5), "SYN-A", "SYN-B", "1.00", "CNY"])
+    sheet.append(["SYN1-TYPED-MIDNIGHT", datetime(2026, 7, 6), "SYN-A", "SYN-B", "2.00", "CNY"])
+    sheet.append(["SYN1-TEXT-DATE", "2026-07-07", "SYN-A", "SYN-B", "3.00", "CNY"])
+    sheet.append(["SYN1-TYPED-CLOCK", datetime(2026, 7, 8, 9, 30), "SYN-A", "SYN-B", "4.00", "CNY"])
     buffer = BytesIO()
     workbook.save(buffer)
     source = preview(client, case, buffer.getvalue(), "synthetic.xlsx")
@@ -314,8 +314,8 @@ def test_review_reads_workbook_cells_as_shown_and_an_old_journal_as_possibly_dat
             fields = next(item["review_fields"] for item in opened["rows"] if item["id"] == row["id"])
             result[row["trade_no"]] = (fields["trade_time_precision"], fields["trade_time_source_date"])
         return result
-    assert precisions() == {"SYN-TYPED-DATE": ("date", "2026-07-05"), "SYN-TYPED-MIDNIGHT": ("date_or_midnight", "2026-07-06"),
-                            "SYN-TEXT-DATE": ("date", "2026-07-07"), "SYN-TYPED-CLOCK": ("time", None)}
+    assert precisions() == {"SYN1-TYPED-DATE": ("date", "2026-07-05"), "SYN1-TYPED-MIDNIGHT": ("date_or_midnight", "2026-07-06"),
+                            "SYN1-TEXT-DATE": ("date", "2026-07-07"), "SYN1-TYPED-CLOCK": ("time", None)}
     # The journal a source-time-roles-v1 import wrote: the date cell as its midnight.
     with db.transaction() as con:
         for record_no, raw in con.execute("select record_no,details_json from import_records where case_id=?", [case]).fetchall():
@@ -328,9 +328,9 @@ def test_review_reads_workbook_cells_as_shown_and_an_old_journal_as_possibly_dat
             details["source_time_evidence"] = json.dumps(evidence, ensure_ascii=False, separators=(",", ":"))
             con.execute("update import_records set details_json=? where case_id=? and record_no=?",
                         [json.dumps(details, ensure_ascii=False), case, record_no])
-    assert precisions() == {"SYN-TYPED-DATE": ("date_or_midnight", "2026-07-05"),
-                            "SYN-TYPED-MIDNIGHT": ("date_or_midnight", "2026-07-06"),
-                            "SYN-TEXT-DATE": ("date", "2026-07-07"), "SYN-TYPED-CLOCK": ("time", None)}
+    assert precisions() == {"SYN1-TYPED-DATE": ("date_or_midnight", "2026-07-05"),
+                            "SYN1-TYPED-MIDNIGHT": ("date_or_midnight", "2026-07-06"),
+                            "SYN1-TEXT-DATE": ("date", "2026-07-07"), "SYN1-TYPED-CLOCK": ("time", None)}
     assert client.get(f"/api/v1/cases/{case}/sources/{source['import_id']}/file").content == buffer.getvalue()
 
 
@@ -394,7 +394,7 @@ def test_import_conflicting_book_direction_retains_original_without_rolling_back
     headers = ["交易流水号", "交易时间", "付款账号", "收款账号", "本方账号", "收付标志", "交易金额", "交易币种"]
     rows = [("SYN-CONFLICT1", "2026-07-05 12:00:00", "SYN-PEER", "SYN-BOOK", "SYN-BOOK", "出", "4.20", "CNY")]
     if include_valid_row:
-        rows.append(("SYN-VALID", "2026-07-05 13:00:00", "SYN-PEER", "SYN-BOOK", "SYN-BOOK", "入", "0.85", "CNY"))
+        rows.append(("SYN-VALID1", "2026-07-05 13:00:00", "SYN-PEER", "SYN-BOOK", "SYN-BOOK", "入", "0.85", "CNY"))
     payload = csv_bytes(headers, *rows)
     imported = preview(client, case, payload)
     job = complete(client, case, imported)
@@ -407,7 +407,7 @@ def test_import_conflicting_book_direction_retains_original_without_rolling_back
     assert "source_ledger_evidence" not in first["details"]
     effective = client.get(f"/api/v1/cases/{case}/flows", params={"granularity": "events"})
     assert effective.status_code == 200
-    assert [item["trade_no"] for item in effective.json()["items"]] == (["SYN-VALID"] if include_valid_row else [])
+    assert [item["trade_no"] for item in effective.json()["items"]] == (["SYN-VALID1"] if include_valid_row else [])
     assert client.get(f"/api/v1/cases/{case}/sources/{imported['import_id']}/file").content == payload
 
 

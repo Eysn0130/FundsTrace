@@ -539,7 +539,7 @@ def test_same_day_midnight_cannot_supply_earlier_trade_time_evidence(client, mak
 
 def trace_trial(client, case, rows):
     found = import_books(client, case, rows)
-    source, target = found["SYN-B-SOURCE"], found["SYN-B-TARGET"]
+    source, target = found["SYN-B1-SOURCE"], found["SYN-B1-TARGET"]
     context = review(client, case, target["id"], x=10)
     path, body, packet = ask_flow(client, case, target["id"], context, "trace_source", source["id"])
     return path.replace("review-assistance", "review-model-trial"), body, packet, found
@@ -766,8 +766,8 @@ def test_joint_trace_has_a_case_bound_durable_receipt_for_the_complete_selection
         book_row("B", "B", "D", "75.00", "0.00", 2, 3, "TARGET2"),
     ]
     found = import_books(client, case, rows)
-    source = found["SYN-B-SOURCE"]["id"]
-    targets = [found[f"SYN-B-{code}"]["id"] for code in ("TARGET", "TARGET2")]
+    source = found["SYN-B1-SOURCE"]["id"]
+    targets = [found[f"SYN-B1-{code}"]["id"] for code in ("TARGET", "TARGET2")]
     card = review(client, case, source, x=10)
     route = f"/api/v1/cases/{case}/review-model-trial"
     body = {"kind": "trace_target", "review_token": card["review"]["token"], "anchor_id": source, "canvas_id": "0"}
@@ -806,7 +806,7 @@ def test_joint_sources_and_targets_share_the_same_book_capacity(client, make_cas
         book_row("B", "B", "T2", "10.00", "125.00", 4, 5, "T2"),
     ]
     ledger = import_books(client, case, rows)
-    names = {label: ledger[f"SYN-B-{label}"]["id"] for label in ("S1", "S2", "T1", "T2")}
+    names = {label: ledger[f"SYN-B1-{label}"]["id"] for label in ("S1", "S2", "T1", "T2")}
     opened = review(client, case, names["T1"], x=10)
     route = f"/api/v1/cases/{case}/review-model-trial"
     body = {"kind": "trace_source", "review_token": opened["review"]["token"], "anchor_id": names["T1"], "canvas_id": "0",
@@ -829,8 +829,8 @@ def test_trace_exposes_verified_time_exclusion_without_a_monetary_range(client, 
         book_row("B", "B", "T", "40.00", "", 0, 1, "TARGET"),
         book_row("B", "S", "B", "40.00", "", 1, 2, "SOURCE"),
     ])
-    credit = ledger["SYN-B-SOURCE"]["id"]
-    debit = ledger["SYN-B-TARGET"]["id"]
+    credit = ledger["SYN-B1-SOURCE"]["id"]
+    debit = ledger["SYN-B1-TARGET"]["id"]
     card = review(client, case, debit, x=10)
     url = f"/api/v1/cases/{case}/review-model-trial"
     body = {"kind": "trace_source", "review_token": card["review"]["token"], "anchor_id": debit,
@@ -994,7 +994,7 @@ def test_trace_incomplete_balances_can_leave_distinguishable_model_leads(client,
         "proposal", "first_agreement", 2, 0)
     assert result["packet"]["facts"]["conditional_group_share"] is None
     assert result["packet"]["facts"]["attribution_status"] == "unknown"
-    assert result["packet"]["selection"]["choice"] == f"F{found['SYN-B-MIX-OUT']['id']}"
+    assert result["packet"]["selection"]["choice"] == f"F{found['SYN-B1-MIX-OUT']['id']}"
 
 
 def test_trace_accepts_complete_originals_with_a_truncated_reference_window(client, make_case, monkeypatch):
@@ -1025,7 +1025,7 @@ def test_confirmed_pair_exposes_a_separate_book_entry_without_confirming_another
         book_row("B", "A", "B", "37.41", "2037.41", 0, 1, "FIRST"),
         book_row("B", "A", "B", "37.41", "2074.82", 1, 2, "SECOND"),
     ])
-    anchor, peer, distinct = (found[key]["id"] for key in ("SYN-A-FIRST", "SYN-B-FIRST", "SYN-B-SECOND"))
+    anchor, peer, distinct = (found[key]["id"] for key in ("SYN-A1-FIRST", "SYN-B1-FIRST", "SYN-B1-SECOND"))
     view = review(client, case, anchor, x=10)
     body = {"review_token": view["review"]["token"], "canvas_id": "0", "anchor_id": anchor, "kind": "pair"}
     checked = client.post(f"/api/v1/cases/{case}/review-model-trial", json=body)

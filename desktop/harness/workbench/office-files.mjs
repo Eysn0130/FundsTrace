@@ -84,12 +84,16 @@ const literals = formula => [...formula.replace(/"[^"]*"|'[^']*'!|\bDATE\([^()]*
  * Amounts typed by the model are held to what it was given: the person's words, what was read, this file's own sums.
  * In a table, the ones it knows only from the books must come over by the program.
  */
-function checkSources(blocks, sources) {
+async function checkSources(blocks, sources, hinted) {
   if (!sources) return;
   const given = numbersOf(sources.given), books = numbersOf(sources.books ?? ''), own = new Set(), bare = value => same(value).replace('-', '');
+  const hint = async one => {
+    const conditions = hinted ? await hinted(one) : sources.asked?.[0] ?? {};
+    return conditions ? JSON.stringify({case_flows: {...conditions, show: 'sums'}}) : 'case_flows，条件里写明这张表是谁付款或谁收款，show 写成 sums';
+  };
   for (const one of blocks) if (one.kind === 'table') for (const row of one.table.rows) for (const cell of row) if (cell.value) own.add(bare(cell.value));
   for (const one of blocks) {
-    if (one.kind === 'table' && !one.carried) one.table.rows.forEach((row, r) => row.forEach((cell, c) => {
+    if (one.kind === 'table' && !one.carried) for (const [r, row] of one.table.rows.entries()) for (const [c, cell] of row.entries()) {
       const {name, type} = one.table.columns[c], where = `表格第 ${r + 1} 行“${name}”`;
       if (cell.kind === 'formula') {
         const typed = literals(cell.formula).find(number => !given.has(bare(decimal(number))));
@@ -97,23 +101,40 @@ function checkSources(blocks, sources) {
       }
       // 1.25 under 万元 is the 12,500 the person wrote.
       const whole = cell.kind === 'decimal' && /万元/.test(name) && bare({units: cell.value.units * 10_000n, scale: cell.value.scale});
-      if (cell.kind !== 'decimal' || !owed(cell.value, name, type) || given.has(bare(cell.value)) || whole && given.has(whole)) return;
+      if (cell.kind !== 'decimal' || !owed(cell.value, name, type) || given.has(bare(cell.value)) || whole && given.has(whole)) continue;
       throw new OfficeFileError(`${where}的 ${plain(cell.value)} ` + (books.has(bare(cell.value))
-        ? `是本案流水里的金额，不要抄写，也不要留空。把这一节的 table 删掉，换成 ${JSON.stringify({case_flows: {...(sources.asked?.[0] ?? {}), show: 'sums'}})}，金额和合计由程序从数据库取。要逐笔明细就把 show 写成 rows。`
+        ? `是本案流水里的金额，不要抄写，也不要留空。把这一节的 table 删掉，换成 ${await hint(one)}，金额和合计由程序从数据库取。要逐笔明细就把 show 写成 rows。`
         : '在用户的话和已读的资料里都找不到。请核对；本案流水的金额用 case_flows 由程序取数，算出来的数用公式或 total。'));
-    }));
+    }
     if (one.kind === 'table') continue;
     for (const [words, number] of amountsOf(one.text)) if (!given.has(number) && !books.has(number) && !own.has(number))
       throw new OfficeFileError(`文字里的“${words}”在用户的话、已读的资料和本文件的表格里都找不到，请核对或删去。`);
   }
 }
 
-/** The conditions an example is made of, with the side the request names. */
-async function rightly(blocks, {sources, carry}) {
-  const asked = sources?.books && sources.asked?.[0];
-  const found = asked && carry && blocks.some(one => one.kind === 'table' && !one.carried) && await carry({conditions: asked});
-  return found?.right ? {...sources, asked: [conditionsOf(found.right)]} : sources;
-}
+/** The conditions that the refusal of a table of the model's own gives as the example: of the person that the file, the
+ * section or the table itself names, with the side the request names. None where it cannot be told whose it is: the name of
+ * another would lead the model astray. */
+const rightly = ({sources, carry}) => sources?.books && sources.asked?.length && carry && (async block => {
+  const people = one => JSON.stringify(['payer', 'payee', 'party', 'money'].map(side => one[side] ?? ''));
+  let fits = [];
+  for (const one of sources.asked) {
+    const read = conditions => carry({conditions, ...(block.calls ? {named: block.calls} : {})});
+    let right = one, found = await read(one);
+    if (found.right) { right = found.right; found = await read(right); }
+    if (found.misnamed) continue;
+    if (found.split?.length === 1) right = found.split[0].conditions;
+    fits.push({right: conditionsOf(right), stated: found.stated || found.split?.length === 1});
+  }
+  if (fits.some(one => one.stated)) fits = fits.filter(one => one.stated);
+  const differ = () => new Set(fits.map(one => people(one.right))).size > 1;
+  if (differ()) {
+    const names = side => { const at = block.table.columns.findIndex(column => knownHeading(column.name) === side); return at < 0 ? [] : block.table.rows.map(row => compact(row[at].text ?? '')); };
+    const [payers, payees] = [names('付款方'), names('收款方')], held = (value, list) => !value || list.includes(compact(value));
+    fits = fits.filter(({right}) => (right.payer || right.payee) && held(right.payer, payers) && held(right.payee, payees));
+  }
+  return fits.length && !differ() ? fits[0].right : null;
+});
 /** What the words of a file say was paid is not what the request calls received, nor the other way round. */
 async function checkWay(blocks, {sources, carry}) {
   if (!sources?.books || !carry) return;
@@ -307,7 +328,11 @@ async function readSections(spec, format, {carry:read, sources, last, recent, sa
     if (!heading && !text && !section.table && !section.case_flows) throw new OfficeFileError(`第 ${at + 1} 节没有内容。`);
     // The books are read for a file and a section of these names: nobody's payments stand under another's.
     const calls = {...(named ? {file: named.slice(0, 2000)} : {}), ...(heading ? {heading: heading.slice(0, 2000)} : {})};
-    const carry = read && (args => read(args.conditions && !args.each && Object.keys(calls).length ? {...args, named: calls} : args));
+    const carry = read && (async args => {
+      const found = await read(args.conditions && !args.each && Object.keys(calls).length ? {...args, named: calls} : args);
+      if (found.turned) throw new OfficeFileError(`用户要的是${found.turned[1]}，文件名或标题“${found.turned[0]}”写的却是${found.turned[1] === '付款' ? '收款' : '付款'}。请把它改成${found.turned[1]}，case_flows 也只查${found.turned[1]}，再做一次。`);
+      return found;
+    });
     if (open.has(section.case_flows)) section = {...section, case_flows: open.get(section.case_flows)(await whose(sources?.asked ?? [], carry))};
     // `flows`: the table is the books' own, and more than the model has set down.
     const figures = section.table && await withFigures(section.table, {asked, given: given && (value => given.has(same(value).replace('-', ''))), books: !!sources?.books, last, recent, told: sources ? sources.given : said, carry});
@@ -338,7 +363,7 @@ async function readSections(spec, format, {carry:read, sources, last, recent, sa
       const table = readTable(filled, {formulas: format === 'xlsx', label: heading ? `“${heading}”表` : '表格'});
       if (from) { blocks.push({kind: 'text', text: saidOf(from), program: true}); remarks.push(...from.notes); }
       if (from) { written.push({table}); absent.push(from.absent ?? []); }
-      blocks.push({kind: 'table', table, ...(from ? {carried: true} : {})});
+      blocks.push({kind: 'table', table, ...(from ? {carried: true} : Object.keys(calls).length ? {calls} : {})});
       sheets.push({name: heading || spec.title, table});
     }
     if (section.case_flows) {
@@ -603,7 +628,7 @@ export async function createOfficeFile(spec, deps) {
   const pages = format === 'pptx' ? pagesAsked(deps.last) : null, count = Array.isArray(spec.sections) ? spec.sections.length : 0;
   if (pages && count && count !== pages && !(count === pages - 1 && spec.title)) throw new OfficeFileError(`用户要 ${pages} 页，sections 要正好写 ${pages} 节，每节一页，现在是 ${count} 节。`);
   const place = await placeFile(deps.root, spec.file, {said: deps.said}), {blocks, sheets, notes, missing, told} = await readSections(spec, format, {...deps, pages});
-  checkSources(blocks.filter(one => !one.program), await rightly(blocks, deps));
+  await checkSources(blocks.filter(one => !one.program), deps.sources, rightly(deps));
   await checkWay(blocks, deps);
   let bytes, summary;
   if (format === 'xlsx') {
@@ -1015,7 +1040,7 @@ export async function editOfficeFile(spec, deps) {
     const parts = format === 'docx' ? [...files.keys()].filter(name => /^word\/(?:document|header\d*|footer\d*)\.xml$/.test(name)) : [...files.keys()].filter(name => /^ppt\/slides\/slide\d+\.xml$/.test(name));
     const textOf = () => parts.map(name => flatten(readBlocks(files.get(name).toString('utf8'))));
     const all = found => JSON.stringify(found);
-    if (deps.sources) checkSources([...changes].map(one => ({kind: 'text', text: String(one?.replace ?? '')})), deps.sources);
+    if (deps.sources) await checkSources([...changes].map(one => ({kind: 'text', text: String(one?.replace ?? '')})), deps.sources);
     let times = 0;
     for (const change of changes) {
       if (typeof change?.find !== 'string' || !change.find || typeof change.replace !== 'string' || /\n/.test(change.find + change.replace)) throw new OfficeFileError('changes 每项写 find 和 replace，都是一段内的文字。');
@@ -1032,7 +1057,7 @@ export async function editOfficeFile(spec, deps) {
       if (format !== 'docx') throw new OfficeFileError('add 只用于 Word。');
       const {blocks} = await readSections({sections: spec.add}, 'docx', deps);
       addedLoose = unchecked(blocks) !== ''; addedCarried = blocks.some(one => one.carried); addedOwn = ownOf(format, blocks); addedHolds = heldIn(blocks.filter(one => one.kind === 'table').map(one => [one.name ?? '', one.table]), blocks);
-      checkSources(blocks.filter(one => !one.program), await rightly(blocks, deps));
+      await checkSources(blocks.filter(one => !one.program), deps.sources, rightly(deps));
       await checkWay(blocks, deps);
       const source = files.get('word/document.xml').toString('utf8'), last = lastSection(source), end = source.lastIndexOf('</w:body>');
       if (end < 0) throw new OfficeFileError('这个 Word 文件的结构读不出来，不能追加。');
