@@ -1583,7 +1583,8 @@ def open_questions(case_id, flow_ids=None):
     payment share their ``fact`` and are one question. A row that does not count
     is matched with nothing, so every original row of it is its own question; only
     where the table prints a waiting row twice (table_restorations.copies) is it
-    the question of its first print while that waits: one answer settles both.
+    the question of its first print while that waits: the answer given there
+    settles both.
     ``flow_ids``: only these records.
     """
     rows = _asking_rows(case_id, None if flow_ids is None else {int(value) for value in flow_ids})

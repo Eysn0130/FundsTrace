@@ -4780,10 +4780,13 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
     postings = {(fact["path"], fact["row"]): posting(fact) for fact in [*facts, *refused]
                 if fact.get("strict") and fact["amount"] in amounts} if PAIRS else {}
     overrides, fallback = changed(final), changed(fallback)
-    # A copy whose direction stays open waits with its first print: one answer settles both. Without a transaction
-    # number the two are not counted as one payment afterwards, so each stands for itself.
+    # A copy whose direction stays open waits with its first print: the answer given there settles both. Only what is
+    # counted as one payment afterwards: one transaction number, not a count of the rows, in one own account's table.
     again = {key: folded[key] for fact in facts if (key := (fact["path"], fact["row"])) in folded
-             and fact["number"] and fact["status"] != DECIDED and outcomes.get(key, ("question",))[0] == "question"}
+             and fact["number"] and not fact.get("row_number") and not placeholder_number(fact["number"])
+             and fact.get("own") == by_key[first := (key[0], folded[key])].get("own")
+             and not {key, first} & (paired.keys() | rescue.keys())
+             and fact["status"] != DECIDED and outcomes.get(key, ("question",))[0] == "question"}
     if (not overrides and not status_final and not fallback and not marks and not held_marks and not rescue
             and not asked and not unread and not postings and not again):
         return None

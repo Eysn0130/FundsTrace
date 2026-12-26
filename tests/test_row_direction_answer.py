@@ -1190,6 +1190,23 @@ def test_payments_under_one_number_that_no_second_print_explains_are_all_listed(
     assert [row["source_row"] for row in source_ledger.open_rows(case)] == [14 + n for n in range(len(lines))]
 
 
+def test_rows_under_a_mere_count_of_the_rows_are_listed_each(client, opened):
+    """No transaction number makes the two prints one payment, so the user is shown both."""
+    counted = {f"row{n}": {"number": str(n + 1)} for n in range(12)}
+    case = opened("\n".join((HEAD, *card_book(flags=WAITING, **counted), "")).encode())
+    assert source_ledger.open_row_totals(source_ledger.open_rows(case)) == [{"currency": "CNY", "count": 12, "amount": "1266.00"}]
+
+
+def test_the_same_rows_of_a_second_own_account_are_payments_of_their_own(client, database, opened):
+    second = "6222000000000034"
+    heading = HEAD.replace("本方账号,本方户名,", "")
+    rows = [line.replace(f"{OWN},合成甲,", "") for line in card_book(flags=WAITING, again=False)]
+    case = opened("\n".join((*(line for own in (OWN, second) for line in (f"账号：{own}" + "," * heading.count(","), heading, *rows, "")), "")).encode())
+    assert source_ledger.open_row_totals(source_ledger.open_rows(case)) == [{"currency": "CNY", "count": 12, "amount": "1266.00"}]
+    settle(client, database, case, "out", row=source_ledger.open_rows(case)[0]["source_row"])
+    assert source_ledger.open_row_totals(source_ledger.open_rows(case)) == [{"currency": "CNY", "count": 11, "amount": "1165.00"}]
+
+
 def test_waiting_rows_that_write_only_a_day_stand_for_themselves(client, opened):
     """One answer does not settle the other print there, so both are listed."""
     case = opened("\n".join((HEAD, *card_book(flags=WAITING, days=True), "")).encode())
