@@ -5,11 +5,12 @@ Beside one complete own account, second, amount and side the balance therefore p
 one other party, or another number of their own; what refutes it, or leaves it open, counts both rows and asks.
 The expected counts are those of the literal rows below.
 """
+import time
 from decimal import Decimal
 
 import pytest
 
-from test_repeats_in_every_archive import A, CARRIERS, bring, carried, decoders, outcome, rows  # noqa: F401
+from test_repeats_in_every_archive import A, B, CARRIERS, bring, carried, decoders, outcome, rows  # noqa: F401
 
 CARDS = "6217000000000107", "6217000000000115"
 FIRST = {"交易卡号": CARDS[0], "交易网点名称": "合成一行", "交易类型": "转账", "摘要说明": "货款"}
@@ -127,3 +128,114 @@ def test_rows_of_one_table_that_nothing_tells_apart_never_count_twice_in_silence
 def test_rows_of_two_accounts_are_never_joined_by_a_balance(client, database, make_case):
     prints = pair(printed(1)[0], {"交易账号": A[:-1] + "6"})
     assert counted(client, database, make_case, (".csv", prints))[:2] == (2, Decimal(2))
+
+
+# The cases of the independent review of 2026-12-26. ``slip`` is one payment of 30 in the second 10:00:07.
+C, D = "6222000000000042", "6222000000000059"
+OPENING = {"交易时间": "2026-01-04 09:00:00", "收付标志": "进", "交易金额": "100.00", "交易余额": "1000.00", "交易流水号": "2026010100000000000901"}
+
+
+def slip(card=CARDS[0], amount="30.00", left="970.00", **changed):
+    return rows(1, 1, **{**FIRST, "交易卡号": card, "交易流水号": "", "交易时间": "2026-01-05 10:00:07",
+                         "交易金额": amount, "交易余额": left, **changed})[0]
+
+
+def after(left):
+    return slip(A, "10.00", left, 交易时间="2026-01-06 11:00:00", 交易流水号="2026010100000000000902")
+
+
+def orders(found):
+    return {"as written": found, "backwards": found[::-1], "one kind after the other": found[::2] + found[1::2]}.values()
+
+
+OTHER_TYPE = {"交易类型": ""}
+TWO_PAYMENTS = {
+    # The bank prints the closing balance of the second beside each row: 1000 - 30 - 30 - 50.
+    "closing balance": ([slip(A, **OPENING), slip(left="890.00"), slip(CARDS[1], left="890.00", **OTHER_TYPE),
+                         slip(A, "50.00", "890.00", 交易对手账卡号=C, 对手户名="合成丙"), after("880.00")], 5, 220),
+    "closing balance, one text": ([slip(A, **OPENING), slip(left="890.00"), slip(CARDS[1], left="890.00"),
+                                   slip(A, "50.00", "890.00", 交易对手账卡号=C, 对手户名="合成丙"), after("880.00")], 5, 220),
+    "closing balance, one card": ([slip(A, **OPENING), slip(A, left="890.00", 摘要说明="货款一"), slip(A, left="890.00", 摘要说明="货款二"),
+                                   slip(A, "50.00", "890.00", 交易对手账卡号=C, 对手户名="合成丙"), after("880.00")], 5, 220),
+    "closing balance of three others": ([slip(A, **OPENING), slip(left="840.00"), slip(CARDS[1], left="840.00", **OTHER_TYPE),
+                                         slip(A, "50.00", "840.00", 交易对手账卡号=C, 对手户名="合成丙"),
+                                         slip(A, "50.00", "840.00", 交易对手账卡号=D, 对手户名="合成丁"), after("830.00")], 6, 270),
+    # The amount came back within the second, beside an equal log number or in two halves of one amount.
+    "money back, log number": ([slip(日志号="L20267731"), slip(A, "30.00", "1000.00", 收付标志="进"),
+                                slip(CARDS[1], 日志号="L20267731", **OTHER_TYPE)], 3, 90),
+    "money back in halves": ([slip(), slip(A, "15.00", "", 收付标志="进"), slip(A, "15.00", "", 收付标志="进"), slip(CARDS[1], **OTHER_TYPE)], 4, 90),
+    "a zero balance, log number": ([slip(left="0.00", 日志号="L20267731"), slip(A, "100.00", "100.00", 收付标志="进"),
+                                    slip(CARDS[1], left="0.00", 日志号="L20267731", **OTHER_TYPE)], 3, 160),
+    # A number under any heading beside a time that may be the day alone.
+    "midnight, log number": ([slip(交易时间="2026-01-05 00:00:00", 日志号="L20267731"),
+                              slip(CARDS[1], 交易时间="2026-01-05 00:00:00", 日志号="L20267731")], 2, 60),
+    "the day alone, log number": ([slip(交易时间="2026-01-05", 日志号="L20267731"),
+                                   slip(CARDS[1], 交易时间="2026-01-05", 日志号="L20267731", **OTHER_TYPE)], 2, 60),
+    **{f"counterparty {word}": ([slip(交易对手账卡号=word, 对手户名=word), slip(CARDS[1], 交易对手账卡号=word, 对手户名=word, **OTHER_TYPE)], 2, 60)
+       for word in ("-", "无", "0", "00000000", "****", "null")},
+    # Nothing but a text differs, and no balance: one card.
+    **{f"one card, blank balance, {name}": ([slip(A, left=""), slip(A, left="", **{name: ""})], 2, 60)
+       for name in ("交易类型", "交易网点名称", "摘要说明")},
+    "one card, blank balance, two texts": ([slip(A, left=""), slip(A, left="", 摘要说明="另一句话")], 2, 60),
+}
+
+
+@pytest.mark.parametrize("why", TWO_PAYMENTS)
+def test_two_payments_are_counted_and_asked(client, database, make_case, why):
+    found, count, total = TWO_PAYMENTS[why]
+    for turn, order in enumerate(orders(found)):
+        flows, booked, asked = counted(client, database, make_case, (".csv", order), name=f"SYN {turn}")
+        assert (flows, booked) == (count, Decimal(total)), turn
+        assert asked, turn
+
+
+@pytest.mark.parametrize("numbers", [("交易流水号", "20260101000031", "20260101000032"), ("日志号", "L20267731", "L20267732")], ids=["serial", "log"])
+def test_a_row_without_a_number_never_joins_two_numbers(client, database, make_case, numbers):
+    name, one, other = numbers
+    bare, first, second = slip(), slip(CARDS[1], **{name: one}, **OTHER_TYPE), slip(CARDS[1], **{name: other}, **OTHER_TYPE)
+    for turn, order in enumerate(orders([bare, first, second])):
+        flows, _, asked = counted(client, database, make_case, (".csv", order), name=f"SYN {turn}")
+        assert flows >= 2 and asked, turn
+
+
+@pytest.mark.parametrize("second", [{}, OTHER_TYPE], ids=["card", "type"])
+@pytest.mark.parametrize("one,other", [("", ""), ("20260101000031", ""), ("", "20260101000031")], ids=["neither", "first", "second"])
+def test_a_running_balance_proves_one_payment_under_two_cards(client, database, make_case, one, other, second):
+    """The table that could not be imported: one account, two cards, the serial number missing in one row or in both."""
+    found = [slip(A, **OPENING), slip(交易流水号=one), slip(CARDS[1], 交易流水号=other, **second), after("960.00")]
+    for turn, order in enumerate(orders(found)):
+        assert counted(client, database, make_case, (".csv", order), name=f"SYN {turn}") == (3, Decimal(140), 0), turn
+
+
+@pytest.mark.parametrize("numbered", ["交易流水号", "日志号"])
+def test_a_shared_card_never_makes_two_accounts_one(client, database, make_case, numbered):
+    """A payment service pays account A, which passes the money on to account E within the second. Both books write one
+    card, holder, second, amount, balance, side and number, and other counterparties: every posting counts."""
+    E, card = A[:-1] + "6", CARDS[0]
+    first, second = [], []
+    for n in range(1, 13):
+        at = {"交易卡号": card, "交易时间": f"2026-01-{n:02d} 10:00:07", "收付标志": "进", "交易金额": f"{n}.00",
+              "交易余额": f"{n * (n + 1) // 2}.00", "交易流水号": "", numbered: f"2026010100000000000{n:06d}"}
+        first += rows(1, 1, **at, 交易对手账卡号=B, 对手户名="合成支付")
+        second += rows(1, 1, **{**at, "交易账号": E}, 交易对手账卡号=A, 对手户名="合成甲")
+    mixed = [row for both in zip(first, second) for row in both]
+    for turn, files in enumerate(([first + second], [second + first], [mixed], [first, second], [second, first])):
+        flows, total, _ = counted(client, database, make_case, *((".csv", rows_) for rows_ in files), name=f"SYN {turn}")
+        assert (flows, total) == (24, Decimal(156)), turn
+
+
+@pytest.mark.parametrize("numbers", [{}, {"交易流水号": "20260101000031"}, {"日志号": "L20267731"}], ids=["none", "serial", "log"])
+def test_another_written_counterparty_is_another_payment(client, database, make_case, numbers):
+    """One account, two cards, one balance and number: the counterparty each row writes still tells them apart."""
+    found = [slip(**numbers), slip(CARDS[1], 交易对手账卡号=C, 对手户名="合成丙", **numbers)]
+    for turn, files in enumerate(([found], [found[::-1]], [found[:1], found[1:]], [found[1:], found[:1]])):
+        assert counted(client, database, make_case, *((".csv", rows_) for rows_ in files), name=f"SYN {turn}")[:2] == (2, Decimal(60)), turn
+
+
+@pytest.mark.parametrize("cards", [1, 2])
+def test_a_day_of_thousands_of_equal_amounts_stays_quick(client, database, make_case, cards):
+    """Rows of the day alone whose balance never moves: comparing every pair took a minute."""
+    found = [slip((A, CARDS[1])[n % cards], 交易时间="2026-01-05", 交易对手账卡号=f"62220001{n:08d}", 对手户名=f"合成{n}") for n in range(2000)]
+    started = time.monotonic()
+    assert counted(client, database, make_case, (".csv", found))[:2] == (2000, Decimal(60000))
+    assert time.monotonic() - started < 25
