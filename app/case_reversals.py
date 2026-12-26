@@ -27,7 +27,7 @@ import json
 import re
 import unicodedata
 from collections import Counter, defaultdict
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from decimal import Decimal
 
 from . import balance_chain, counterparty, db, table_amount_sign as sign
@@ -148,31 +148,35 @@ def _tell_strange(case_id, books, keys):
     masked or as a spreadsheet shortens it. A bank may name its own trace number there, not the serial it prints: that
     speaks neither for a payment nor against one (2026-12-26). A row nobody could read bears its number all the same,
     and where it may be the payment itself the balances prove no other (``_unread``)."""
-    citing, account_of = {}, {}
+    citing, forms, account_of = {}, {}, {}
     for (account, _), facts in books.items():
         backs = [fact for fact in facts if fact["reversal"] and sign._serial(fact["original_number"])]
         if not backs:
             continue
         written = [bare for fact in facts if not sign.placeholder_number(fact["number"]) and not _SHORTENED.search(fact["number"])
                    and (bare := sign._bare_number(fact["number"]))]
-        if not written:
-            continue
-        longest = max(map(len, written))
+        # A book that states no number for any row (one word, zeros or nothing in every cell) has no form of its own.
+        longest = max(map(len, written), default=0)
         for fact in backs:
-            # A label before the digits (NO.) is none of the number, nor does it make one longer.
+            # Letters before the digits may be a label (NO.), which makes no number longer, or a part of the number:
+            # another row may write it with them or without.
             stated = unicodedata.normalize("NFKC", fact["original_number"])
-            bare = re.sub(r"^[a-z]+0*", "", sign._bare_number(stated))
-            if not _SHORTENED.search(stated) and longest + 1 < len(bare) <= LONGEST_NUMBER:
+            bare = sign._bare_number(stated)
+            digits = re.sub(r"^[a-z]+0*", "", bare)
+            if not _SHORTENED.search(stated) and longest + 1 < len(digits) and len(bare) <= LONGEST_NUMBER:
                 citing.setdefault(bare, []).append(fact)
+                forms[bare] = {bare, digits}
                 account_of[id(fact)] = account
     if not citing:
         return
     # A number cut short keeps its first or its last digits. A few digits from the middle may be a branch that every
-    # number of a bank names: ten of them have to be alike, or seven that no other number named in the case holds.
-    parts = [(bare, bare[start:end]) for bare in citing for start in range(len(bare)) for end in range(start + 7, len(bare) + 1)]
-    common = Counter(part for _, part in set(parts))
-    parts = [(bare, part) for bare, part in set(parts)
-             if len(part) >= 10 or bare.startswith(part) or bare.endswith(part) or common[part] == 1]
+    # number of a bank names: ten of them have to be alike, or seven that are not such a branch (``COMMON_PART``).
+    parts = {(bare, bare[start:end]) for bare in citing for start in range(len(bare)) for end in range(start + 7, len(bare) + 1)}
+    common = Counter(part for _, part in parts)
+    parts = [(bare, part) for bare, part in parts
+             if len(part) >= 10 or any(form.startswith(part) or form.endswith(part) for form in forms[bare])
+             or common[part] < COMMON_PART or 2 * common[part] < len(citing)]
+    whole = [(bare, form) for bare in citing for form in forms[bare]]
     borne = set()
     numbers = f"""with kept_out as (select r.details_json from import_records r
             join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
@@ -188,44 +192,64 @@ def _tell_strange(case_id, books, keys):
         plain as (select number,ltrim(regexp_replace(lower(translate(number,'０１２３４５６７８９','0123456789')),'[^0-9a-z]','','g'),'0') bare from written)"""
     for row in db.q_raw(f"""{numbers}
             select distinct c.bare from plain p join (select unnest(?::varchar[]) bare,unnest(?::varchar[]) part) c on c.part=p.bare
-            union select c.bare from plain p join (select unnest(?::varchar[]) bare) c on length(p.bare)>length(c.bare) and contains(p.bare,c.bare)""",
-                        [case_id] * 2 + [*map(list, zip(*parts)), sorted(citing)]):
+            union select c.bare from plain p join (select unnest(?::varchar[]) bare,unnest(?::varchar[]) form) c
+              on length(p.bare)>length(c.form) and contains(p.bare,c.form)""",
+                        [case_id] * 2 + [*map(list, zip(*parts)), *map(list, zip(*whole))]):
         borne.add(row["bare"])
     shortened = [row["number"] for row in db.q_raw(f"{numbers} select number from written where regexp_matches(number,?)",
                                                    [case_id] * 2 + [_SHORTENED.pattern])]
     shown = {tuple(piece for part in _SHORTENED.split(unicodedata.normalize("NFKC", number)) if (piece := sign._bare_number(part))) for number in shortened} - {()}
     strange = [fact for bare, facts in citing.items()
-               if bare not in borne and not any(_shows(pieces, bare) for pieces in shown) for fact in facts]
-    unread = _unread(case_id) if strange else []
-    raws = defaultdict(set)
-    for raw, key in keys.items() if unread else ():
+               if bare not in borne and not any(_shows(pieces, form) for pieces in shown for form in forms[bare]) for fact in facts]
+    if not strange:
+        return
+    unread, raws = _unread(case_id), defaultdict(set)
+    for raw, key in keys.items():
         raws[key].add(balance_chain.account_key(raw))
+    # Money of a currency nobody can read stands in a book of its own.
+    for (account, currency), facts in books.items():
+        if (currency or "").strip().upper() not in KNOWN_CURRENCIES:
+            unread += [(balance_chain.account_key(account), Decimal(fact["amount"]), datetime.fromisoformat(fact["time"]))
+                       for fact in facts if fact["time"] and not fact["reversal"]]
     for fact in strange:
-        account, back = account_of[id(fact)], datetime.fromisoformat(fact["time"])
+        account, back = account_of[id(fact)], datetime.fromisoformat(fact["time"]).replace(tzinfo=None)
         names = raws[account] | {balance_chain.account_key(account)}
+
+        def before(at):
+            """Whether a moment is one at which the reversal could find a payment; a date alone may be any of its day."""
+            timed = not fact["midnight"] and at.time() != time.min
+            return at.date() <= back.date() <= at.date() + timedelta(days=sign.ADJACENT_DAYS) and (not timed or at <= back)
+
         fact["strange"] = not any(
-            (own is None or own in names) and (amount is None or amount == Decimal(fact["amount"]))
-            and (at is None or timedelta(0) <= back.replace(tzinfo=None) - at <= timedelta(days=sign.ADJACENT_DAYS + 1))
-            and (way is None or way != fact["flag"]) for own, amount, at, way in unread)
+            (own is None or own in names) and (amount is None or amount == Decimal(fact["amount"])) and (at is None or before(at))
+            for own, amount, at in unread)
 
 
 def _unread(case_id):
-    """What the rows nobody could read say of themselves, ``(account key, amount, time, way)``, None for what is not to
-    be read: each may be the payment a 冲正 took back, however well another fits the balances."""
+    """What the rows nobody could read say of themselves, ``(account key, amount, time)``, None for what is not to
+    be read: each may be the payment a 冲正 took back, however well another fits the balances. Its direction decides
+    nothing, for a bank may copy the flag of the payment on its reversal."""
+    from . import table_import
     found = []
     for row in db.q_raw(f"""select distinct json_extract_string(r.details_json,'$.{balance_chain.PENDING_FIELD}') facts,
                 json_extract_string(r.details_json,'$.source_time_evidence') clocks,
-                json_extract_string(json_extract_string(r.details_json,'$.source_ledger_evidence'),'$.direction') way
+                json_extract_string(r.details_json,'$.source_time_evidence_limited') limited,
+                contains(coalesce(json_extract_string(r.details_json,'$.validation_issues'),''),'missing_amount') blank
             from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
             where r.case_id=? and r.disposition='unresolved' and contains(r.details_json,'"{balance_chain.PENDING_FIELD}"')
               and {active_support_sql('p')}""", [case_id]):
-        facts, clocks = json.loads(row["facts"]), json.loads(row["clocks"] or "{}").get("values") or ()
-        at = next((clock["wall_clock"] for clock in clocks if clock.get("role") == "transaction" and clock.get("wall_clock")), None)
-        found.append((facts["account"], None if facts["amount"] is None else abs(Decimal(facts["amount"])),
-                      datetime.fromisoformat(at).replace(tzinfo=None) if at else None, row["way"] if row["way"] in ("in", "out") else None))
+        facts = json.loads(row["facts"])
+        # As written, whatever the form, the date and the time of day perhaps in two columns (balance_chain.reversed_apart).
+        clocks = [item["wall_clock"] or "" for item in json.loads(row["clocks"] or "{}").get("values") or ()
+                  if item["role"] in ("transaction", "unspecified")]
+        at = table_import._time(" ".join(clocks)) if clocks and not row["limited"] else None
+        amount = None if row["blank"] or facts.get("amount") is None else abs(Decimal(facts["amount"]))
+        found.append((facts.get("account"), amount, at and at.replace(tzinfo=None)))
     return found
 
 
+# How many of the numbers named in a case, and at least half of them, hold a piece that names a branch.
+COMMON_PART = 10
 # No bank writes a longer number: what is longer is text.
 LONGEST_NUMBER = 64
 # A number masked (6222****4444, 6222xxxx4444), cut (6222...4444) or shortened by a spreadsheet (2.03E+27).

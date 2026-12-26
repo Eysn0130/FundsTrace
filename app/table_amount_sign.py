@@ -1660,6 +1660,8 @@ def _bare_number(number):
 def _another_number(stated, number):
     """Whether the number a text states is plainly not the row's: neither a part of the other, whatever separates its
     digits. A text may cut or mask a number, or leave out its leading zeros; six digits or fewer are a counter's, whole."""
+    if placeholder_number(number):  # One word in every cell, zeros or a blank state no number to compare.
+        return False
     one, two = _bare_number(stated), _bare_number(number)
     if one and two and min(len(one), len(two)) <= 6:
         return one != two

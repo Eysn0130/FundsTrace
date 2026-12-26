@@ -92,6 +92,10 @@ def test_what_the_balances_prove_is_taken_back(client, make_case, why, rows, lef
     ("a label and a serial of the ledger's own form", [PAID, _back(cited="LSH" + S(7777))], 0),
     ("a text no number is as long as", [PAID, _back(cited=CITED * 3)], 0),
     ("a second payment states no direction", [PAID, _unread(收付标志="", 余额=""), _back()], 0),
+    ("a second payment states no amount", [PAID, _unread(交易金额="", 余额=""), _back()], 0),
+    ("a second payment states a currency nobody can read", [PAID, _unread(币种="???", 余额=""), _back()], 1),
+    ("a second payment without a time, the reversal copies its flag", [PAID, _unread(交易时间="", 余额=""),
+                                                                      [*_back()[:5], "出", "-20.00", *_back()[7:]]], 0),
     ("a second payment states no time", [PAID, _unread(交易时间="", 余额=""), _back()], 0),
     ("a second payment states no own account", [PAID, _unread(本方账号="", 余额=""), _back()], 0),
     ("a second payment states an amount nobody can read", [PAID, _unread(交易金额="20.00?", 余额=""), _back()], 0),
@@ -125,6 +129,8 @@ def _bears(number, amount="3.00", other=C, **changed):
     ("masked with letters", _bears("203006xxxxxx5555"), CITED),
     ("masked with capitals", _bears("203006XXXXXX5555"), CITED),
     ("masked with signs", _bears("203006######5555"), CITED),
+    ("cut, of a number that begins with letters", _bears("TRN20300601"), "TRN" + CITED),
+    ("masked, of a number that begins with letters", _bears("TRN2030****5555"), "TRN" + CITED),
     ("digits of full width", _bears("".join(chr(ord(digit) + 0xFEE0) for digit in CITED)), CITED),
     ("a short serial in the middle", _bears("12345678"), "20300601123456780001999"),
 ], ids=lambda value: value if isinstance(value, str) and " " in value else "")
@@ -151,3 +157,48 @@ def test_a_file_that_bears_the_number_reopens_the_pair_and_its_withdrawal_ends_t
     notes = [source_ledger.direction_question_note(int(cid), row["flow_id"]) for row in db.q_raw(
         "select flow_id from case_reversals where case_id=? and paired", [int(cid)])]
     assert len(notes) == 2 and all("同一份文件第" in note and "按余额" in note for note in notes)
+
+
+def _dated(form, rows, *, two=False):
+    """The rows with their times written in another form, or the date and the time of day in two columns."""
+    import datetime
+    def write(text):
+        try:
+            return f"{datetime.datetime.fromisoformat(text):{form}}"
+        except ValueError:
+            return text
+    if not two:
+        return HEAD, [[write(row[0]), *row[1:]] for row in rows]
+    return ["交易日期", "交易时间", *HEAD[1:]], [[*(row[0].split(" ") if " " in row[0] else (row[0], "10:00:00")), *row[1:]] for row in rows]
+
+
+@pytest.mark.parametrize("form", ["%Y/%m/%d %H:%M:%S", "%Y%m%d%H%M%S", "two columns"])
+@pytest.mark.parametrize("why,row,taken", [
+    ("no direction, another amount", _bears(S(20), 收付标志="", 余额=""), True), ("no time, another amount", _bears(S(20), 交易时间="不详"), True),
+    ("no direction, the same amount", _unread(收付标志="", 余额=""), False)], ids=lambda value: value if isinstance(value, str) else "")
+def test_a_row_nobody_could_read_is_weighed_in_whatever_form_it_writes_its_time(client, make_case, form, why, row, taken):
+    """And stops no import, before or after, nor a withdrawal."""
+    from app import db
+    from app.services import imports
+    cid = make_case(why)
+    two = form == "two columns"
+    head, rows = _dated(form, [OPEN, PAID, row, _back(), LATER], two=two)
+    _import(client, cid, "b.csv", _csv(head, rows))
+    expected = ([], 0) if taken else (2, 1)
+
+    def reads():
+        gone = _gone(client, cid)
+        return gone if taken else len(gone), _dots(client, cid)
+
+    assert reads() == expected
+    _import(client, cid, "c.csv", _csv(*_dated(form, [_row("02-01 10:00:00", "进", "9.00", "115.00", C, S(30))], two=two)))
+    assert reads() == expected
+    batch = db.q_raw("""select o.batch_id from import_source_operations o join import_sources p on p.case_id=o.case_id
+        and p.source_id=o.source_id where o.case_id=? and p.filename='c.csv'""", [int(cid)])[0]["batch_id"]
+    imports.withdraw_batch(int(cid), batch)
+    assert reads() == expected
+
+
+def test_a_date_alone_may_stand_for_any_moment_of_its_day(client, make_case):
+    back = _back(time="01-10")
+    _reads(client, make_case, {"a": [OPEN, PAID, _unread(收付标志="", 余额=""), back]}, False)
