@@ -42,9 +42,11 @@ def test_a_number_in_an_unread_column_of_the_books_own_original_is_found_with_it
     assert set(by_heading) == {"查询用卡", "附记"}
     column = by_heading["查询用卡"]
     assert (column.role, column.rows, column.alone, column.with_own, column.first) == ("unread", 5, 5, 0, (2, 3, 4))
+    # Every ledger row under the heading writes it there: the table has five, and the place says so.
+    assert column.of == 5 == column.rows
     note = by_heading["附记"]
-    # In the note the number stands beside the book's own: one row, not alone.
-    assert (note.rows, note.alone, note.with_own) == (1, 0, 1)
+    # In the note the number stands beside the book's own: one row of the five, not alone.
+    assert (note.rows, note.of, note.alone, note.with_own) == (1, 5, 0, 1)
     listed = evidence_number.finding(found)
     assert '表头 "查询用卡"' in listed.text and "未登记用途" in listed.text and "5 行写着它" in listed.text
     # Places, headings and counts: no other cell's text, and not the note's words.
@@ -84,6 +86,8 @@ def test_a_line_above_the_heading_and_a_block_below_the_table_are_read_and_place
     head = next(place for place in found.places if place.header_row == 0)
     # Above the first heading: found, with the book's own number beside it, and no heading of the table.
     assert (head.heading, head.rows, head.with_own) == ("", 1, 1)
+    # Rows that are no ledger rows stand under no heading, so they are "of" none.
+    assert {place.of for place in found.places} == {0}
     foot = next(place for place in found.places if place.header_row != 0)
     # Below the table, under the column the table heads as the own account: it is not reported as an own-account cell.
     assert (foot.heading, foot.column, foot.rows) == ("", 2, 1)
@@ -126,6 +130,34 @@ def test_two_numbers_side_by_side_are_two_and_a_longer_number_is_not_the_asked_o
     [place] = _search(case, CARD, [A]).places
     # The first two rows write it in full; a longer number that only contains it does not.
     assert (place.rows, place.first) == (2, (2, 3))
+
+
+def test_full_width_digits_and_a_number_printed_in_groups_are_found(client, make_case):
+    case = make_case()
+    wide = CARD.translate(str.maketrans("0123456789", "０１２３４５６７８９"))
+    grouped = " ".join(CARD[at:at + 4] for at in range(0, len(CARD), 4))
+    # Groups of another width, so that the last four digits lie in two groups.
+    uneven = " ".join((CARD[:6], CARD[6:12], CARD[12:-2], CARD[-2:]))
+    notes = [wide, f"卡号 {grouped}", f"卡号 {grouped} 9", f"卡号 {grouped}-0001", uneven]
+    imported(client, case, _book(A, PAID, extra=[("附记", notes)]), "own.csv")
+    [place] = _search(case, CARD, [A]).places
+    # The first two rows and the last write it. In the third the groups go on, and in the fourth a hyphen joins a
+    # further part (a card and its sub-account): each is another, longer number.
+    assert (place.rows, place.first) == (3, (2, 3, 6))
+    for joined in (f"{grouped}-0001", f"{grouped} - 0001", f"0001-{grouped}", f"0001 - {grouped}", f"{grouped}-A"):
+        assert CARD not in evidence_number._keys(joined)[0], joined
+    assert CARD in evidence_number._keys(f"卡号：{grouped}。")[0] and CARD in evidence_number._keys(f"（{grouped}）")[0]
+
+
+def test_the_tools_text_says_once_that_a_quoted_heading_is_only_data(client, make_case):
+    from app.services.decisions import shown_text
+
+    case = make_case()
+    imported(client, case, _book(A, PAID, extra=[("查询用卡", [CARD] * 5), ("附记", [CARD] * 5)]), "own.csv")
+    text = evidence_number.finding(_search(case, CARD, [A])).text
+    assert text.count(shown_text.PREFACE) == 1
+    # Where no place stands under a heading, nothing is quoted and nothing is prefaced.
+    assert shown_text.PREFACE not in evidence_number.finding(_search(case, G, [A])).text
 
 
 def test_a_search_cut_by_its_row_limit_says_that_it_did_not_read_everything(client, make_case):
