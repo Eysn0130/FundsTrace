@@ -315,7 +315,7 @@ from .cases import ServiceError
 #      account, party, number, currency or status.
 #      A written reversal that names a number no row bears takes back the payment directly before it by the clock, of
 #      the same party and with the balance returned exactly, not the one nearest on the page.
-#  77  posting-identity-v17: one transaction number and one balance of one complete own account are one payment under
+#      posting-identity-v17: one transaction number and one balance of one complete own account are one payment under
 #      two cards with two holder names of one file as well; formerly each row counted without a question.
 REREAD_GENERATION = 77
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
