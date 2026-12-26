@@ -2034,7 +2034,7 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
                             voucher = booked
                 if ledger_entry and ledger_entry["kind"] == "financial" and (
                         not bank_posting_pairs.states_booked_reference(pair_contract, ledger_entry["row"]["trade_no"], voucher)
-                        or pair_contract["source_counterparty_bank"] != bank_posting_pairs._identifier(ledger_entry["row"][
+                        or not bank_posting_pairs.states_counterparty_bank(pair_contract, ledger_entry["row"][
                             "payee_bank" if ledger_entry["direction"] == "out" else "payer_bank"])):
                     _invalid("银行双侧过账契约与来源事实不一致")
             if ("source_time_evidence" in details and not table_import.table_time_formats.validate_source_time_evidence(details["source_time_evidence"])):
