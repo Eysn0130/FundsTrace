@@ -417,7 +417,7 @@ def _settled(given, own, parties):
 _BASE = "with base as (select * from sided_rows)\n"
 
 
-_MOST = {"payer": r"(?:付|支出|转出|转账|汇出|汇款|花|打(?:的|出的?)?钱|出(?:的)?钱)", "payee": r"(?:收|转入|汇入|进账|入账|拿到|得到)"}
+_MOVED = {"payer": r"(?:付|支出|转出|转账|汇出|汇款|花|打(?:的|出的?)?钱|出(?:的)?钱)", "payee": r"(?:收|转入|汇入|进账|入账|拿到|得到)"}
 _WHO = r"(?:谁|哪些人|哪个(?:人|公司)|哪[家位]|哪一?方)"
 _ONE_SIDE = re.compile("[给向跟和与从被他她它我]|本方|对方")  # Whose dealings are asked about, not everyone's.
 _NO_SUM = re.compile("笔|次|账户|哪个月|几月|每个?月|月份|哪一?天|每天|几号|摘要|时间最多|最多(?:不|只|能|可)")
@@ -431,7 +431,7 @@ def _asks_most(question, names):
     top, asked = "(?:最多|总[额数]最[高大])", []
     for clause in re.split(r"[，,。；;？?！!]", question):
         if not _NO_SUM.search(clause):
-            asked += [side for side, word in _MOST.items() if re.search(rf"{_WHO}[^谁哪]{{0,8}}{word}[^谁哪]{{0,8}}{top}|{word}.{{0,8}}{top}的?.{{0,6}}?{_WHO}", clause)]
+            asked += [side for side, word in _MOVED.items() if re.search(rf"{_WHO}[^谁哪]{{0,8}}{word}[^谁哪]{{0,8}}{top}|{word}.{{0,8}}{top}的?.{{0,6}}?{_WHO}", clause)]
     return list(dict.fromkeys(asked))
 
 
