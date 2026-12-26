@@ -526,7 +526,8 @@ def test_the_user_names_the_amount_written_in_ten_thousands_and_it_is_booked_in_
 @pytest.mark.parametrize("name", [
     "美元款项(万元)", "款项(港币)多少(元)", "款项$多少(元)", "日元款项(分)", "万元款项多少(元)", "款项多少(万元)(元)", "款项多少(元)(万元)",
     "款项多少/万元(元)", "款项万元(元)", "款项多少(元/万元)",
-    "款项(万元)(本币)", "款项(万元)(¥)", "万元款项(本币)", "款项(分)(人民币)", "仟元款项(元)", "款项(万)合计(元)", "款项(千)合计(万元)"])
+    "款项(万元)(本币)", "款项(万元)(¥)", "万元款项(本币)", "款项(分)(人民币)", "仟元款项(元)", "款项(万)合计(元)", "款项(千)合计(万元)",
+    "款项(单位元)(万元)", "款项(CNY元)(万元)", "款项yuan(万元)", "款项(单位分)(元)", "款项(w)(元)", "款项(thousandyuan)(元)"])
 def test_a_heading_that_also_says_another_currency_or_unit_is_never_read_in_yuan(name):
     plan = _read(_head(发生额=name))
     assert not plan["rows"] and _held(plan) == _held(_read(_head(发生额=name), version=21))
@@ -537,7 +538,7 @@ def test_a_heading_that_also_says_another_currency_or_unit_is_never_read_in_yuan
 
 @pytest.mark.parametrize("name", [
     "折人民币款项(元)", "人民币款项(元)", "款项(人民币)(元)", "款项(元)(人民币)", "款项(元)(元)", "人民币(元)", "款项(元)(本币)", "款项(¥)",
-    "款项(Amount)(元)", "账面数额/Amount(元)", "款项部分(元)", "款项(ATM)(元)"])
+    "款项(Amount)(元)", "账面数额/Amount(元)", "款项部分(元)", "费用拆分(元)", "款项(ATM)(元)", "款项(单位元)(元)"])
 def test_yuan_said_twice_or_a_word_that_is_no_unit_keeps_the_unit(name):
     with table_structure_reading.reading(True):
         assert table_import._chosen_money(name, imports.TABLE_PROFILE)[1]["factor"] == 1

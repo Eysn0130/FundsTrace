@@ -13517,7 +13517,6 @@ def _chosen_money(heading, profile, *, currency=False, alone=False):
 
 _NUMBER_WORDS = str.maketrans("萬億仟佰拾圆圓", "万亿千百十元元")
 _LISTED_YUAN = re.compile(r"(?:[额額款款項项數数金值价價费費入出方收支付贷貸借计計账帐賬帳生取存息资資租]|[十百千万萬亿億]|[:/_\-])元$")
-_SMALL_UNITS = {"角": Decimal("0.1"), "jiao": Decimal("0.1"), "分": Decimal("0.01"), "cent": Decimal("0.01"), "cents": Decimal("0.01")}
 
 
 def _says_another_unit(rest, factor, currency):
@@ -13535,13 +13534,20 @@ def _says_another_unit(rest, factor, currency):
         return True
     if any(_names_currency(word) and _source_currency(word) != "CNY" for word in words):
         return True
-    said = set(re.findall("[十百千万亿]+(?=元)", text))
+    said = set(re.findall("(?<![十百千万亿])[十百千万亿]+(?=元)", text))
     for word in words:
-        if word in _SMALL_UNITS or re.fullmatch(r"(?:人民币|本位?币)?元|yuan", word):
-            said.add(_SMALL_UNITS.get(word, Decimal(1)))
-        said.update(re.findall("^[十百千万亿]+$|[十百千万亿]+$", word))
-    if text.endswith("角") or re.search("(?<![部积])分$", text):
-        said.add(_SMALL_UNITS[text[-1]])
+        word = re.sub("^(?:单位|币种)", "", word)
+        unit = _UNIT.get(re.sub("^(?:rmb|cny|本位?币)(?=元$)", "", _unit_token(word)))
+        if unit is not None and not _HOME_CURRENCY.fullmatch(word):
+            said.add(unit)
+        elif re.fullmatch("[kmw]", word):
+            said.add(None)
+        said.update(re.findall("(?<![十百千万亿])[十百千万亿]+$", word))
+    spelled = re.search("(?<![a-z])(?:cents?|jiao|(?:ten)?thousandyuan)$|yuan$", text.lower())
+    if spelled:
+        said.add(_UNIT[spelled[0]])
+    if text.endswith("角") or re.search("(?<![部积拆划均])分$", text):
+        said.add(_UNIT[text[-1]])
     if text.endswith("元") and not re.search("[十百千万亿]元$", text):
         said.add(Decimal(1) if re.search("(?:人民|本位?)币元$", text) or _LISTED_YUAN.search(text) or text == "元" or words[-1] == "元" else None)
     scales = {"千": Decimal(1000), "万": Decimal(10000)}
