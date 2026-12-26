@@ -503,3 +503,13 @@ def test_balances_that_do_not_run_stop_no_pair_where_one_payment_alone_fits(clie
     cid = make_case("余额不连续")
     _load(client, cid, a=_adrift(*rows))
     assert (len(_gone(client, cid)), _dots(client, cid)) == (left, int(bool(left)))
+
+
+@pytest.mark.parametrize("numbered", [True, False], ids=["numbers", "no numbers"])
+@pytest.mark.parametrize("after", [[], [_paid("10:00:46", 15, "79.00")], [_paid("15:00:00", 15, "79.00"), UNDATED], [_paid("15:00:00", 15, "79.00", C), UNDATED]],
+                         ids=["nothing", "paid again in its second", "paid again hours later", "paid to another hours later"])
+def test_a_row_after_the_reversal_proves_no_balance(client, make_case, after, numbered):
+    cid = make_case("冲正之后又付一笔")
+    rows = [OPEN, _paid("10:00:40", 13), BETWEEN, _came("10:00:46", 14, balance="99.00"), *after]
+    _load(client, cid, a=rows if numbered else [[*row[:-1], ""] for row in rows])
+    assert (len(_gone(client, cid)), _dots(client, cid)) == (3 if after else 2, 1)

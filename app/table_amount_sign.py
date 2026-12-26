@@ -1462,16 +1462,7 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None):
         return (ledgers.balance(original) is not None and ledgers.returned(original, back)
                 and returned_by[key] == {_printed(original)})
 
-    def clocks(book):
-        """The rows of a book by the clock alone, their times, and the rows that bear each number. Kept with the
-        ledgers: a table with a mark column pairs its rows in many small calls."""
-        if book not in ledgers.clocked:
-            rows, bearing = sorted((fact for fact in ledgers.rows[book] if not fact.get("midnight")), key=lambda fact: fact["time"]), defaultdict(list)
-            for fact in ledgers.rows[book]:
-                if not fact.get("reversal") and not placeholder_number(fact["number"]):
-                    bearing[fact["number"]].append(fact)
-            ledgers.clocked[book] = rows, [fact["time"] for fact in rows], bearing
-        return ledgers.clocked[book]
+    clocks = ledgers.clocks
 
     def just_before(back):
         """The payment whose clock stands directly before that of a reversal naming a number no row bears, where it
@@ -2362,6 +2353,28 @@ class _Ledgers:
         return left is not None and (left in self.beside(original, back) if paid is None else
                                      paid - self.change(original, self.way(original)) == left)
 
+    def clocks(self, book):
+        """The rows of a book by the clock alone, their times, and the rows that bear each number. Kept: a table with a
+        mark column pairs its rows in many small calls."""
+        if book not in self.clocked:
+            rows, bearing = sorted((fact for fact in self.rows[book] if not fact.get("midnight")), key=lambda fact: fact["time"]), defaultdict(list)
+            for fact in self.rows[book]:
+                if not fact.get("reversal") and not placeholder_number(fact["number"]):
+                    bearing[fact["number"]].append(fact)
+            self.clocked[book] = rows, [fact["time"] for fact in rows], bearing
+        return self.clocked[book]
+
+    def led(self, back):
+        """The balances a reversal may follow by the clock: of the last moment before it and of its own, but for a row
+        of its own that follows from it, as where the amount is paid again."""
+        if back.get("midnight"):
+            return set()
+        rows, times, _ = self.clocks(_book(back))
+        first, last, left = bisect_left(times, back["time"]), bisect_right(times, back["time"]), self.balance(back)
+        beside = [fact for fact in rows[first:last] if (fact["path"], fact["row"]) != (back["path"], back["row"]) and not (
+            fact["amount"] and self.balance(fact) is not None and self.balance(fact) - self.change(fact, self.way(fact)) == left)]
+        return {self.balance(fact) for fact in [*(rows[bisect_left(times, times[first - 1]):first] if first else ()), *beside]} - {None}
+
     def adrift(self, fact):
         """Whether a row writes a balance that neither follows from a row before it, on the page or by the clock, nor
         leads to the row below: the balances of the page do not run there."""
@@ -2371,12 +2384,11 @@ class _Ledgers:
 
     def unclosed(self, original, back):
         """Whether the reversal writes a balance that neither returns to before the original nor moves by the amount
-        from the row above it, or gives the money back to one of its moment or the moment before (a page need not run
-        by the clock), where the original or the row above writes a balance as well."""
+        from the row above it, or gives the money back to one it may follow by the clock (``led``), where the original or the row above writes a balance as well."""
         left = self.balance(back)
         return (left is not None and (self.balance(original), self.above(back)) != (None, None)
                 and not self.returned(original, back) and self.step(back) is None
-                and left + self.change(original, self.way(original)) not in self.beside(back))
+                and left + self.change(original, self.way(original)) not in self.led(back))
 
     def refuted(self, original, back):
         """Whether the balances say the original moved the other way, or both rows moved the money one way."""
