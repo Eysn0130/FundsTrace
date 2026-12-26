@@ -5457,6 +5457,9 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
     from .services.cases import ServiceError
     if verdict not in {"same", "separate"}:
         raise HTTPException(422, "认定只能是同一笔或两笔")
+    if actor == "model" and verdict != "same":
+        # That two rows are two payments is never a model's to write: both count already, and the question stays the user's.
+        raise ValueError("a model may only settle a pair as one transfer")
     if scope not in {"group", "pair"}:
         raise HTTPException(422, "认定范围只能是整组或一对")
     named = {int(value) for value in member_ids}
