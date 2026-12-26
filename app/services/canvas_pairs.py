@@ -38,7 +38,7 @@ _ONWARD = re.compile(rf"后来|然后|接着|随后|之后(?:又|再|他|她|它
 # All that may stand beside the two and the verb where their whole sum is asked for, and nothing narrower.
 _PLAIN = re.compile(rf"(?>请问?|帮我|麻烦|我想知道|想知道|查一?下|看一?下|{_PAY}|借给|给|过|了|到|入|向|往|从|由|钱|款项?|收|取|进|那里?|的|一共|总共|合计|累计|共|都|是|有|没|多少|几|笔|次|总额|金额|吗|呢|啊|元|[{_STOP}和项数])*+")
 # Beside the one own person named, words that make the question another's, everyone's, or everyone else's.
-_WIDER = re.compile("除|不算|不含|不包括|不计|不要|以外|之外|其他|其它|其余|别的|别人|占|本案|全案|案里|案件|整个|所有|全部人|各|分别|双方|两人|比")
+_WIDER = re.compile("除|去掉|抛开|大家|不算|不含|不包括|不计|不要|以外|之外|其他|其它|其余|别的|别人|占|本案|全案|案里|案件|整个|所有|全部人|各|分别|双方|两人|比")
 _THEIRS = rf"(?:{_MONEY}|账户|卡|流水|支出|收入|付出|转账|汇款|开支|往来|进账|出账|钱|总|合计|一共|总共|$|[{_STOP}])"
 
 
@@ -119,7 +119,7 @@ def read(db, question):
     """((payer, payee) or (), the one own person named where the case has several or "")."""
     question, found, own = _said(db, question)
     people = {name for name, _, _ in found}
-    if len(people) != 1 or not people <= own or _WIDER.search(question):
+    if len(people) != 1 or not people <= own or _WIDER.search(re.sub("给(?:别人|他人|其他人)", "", question)):
         return _pair(question, found), ""
     if any(_LONGER.match(question[end:]) or not _ALONE.match(question[end:]) or re.search("(?:[和及与或跟同、替帮代让叫]|通过|经由?)$", question[:start]) for _, start, end in found):
         return (), ""

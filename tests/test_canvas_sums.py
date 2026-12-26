@@ -1253,6 +1253,20 @@ def test_a_payment_that_may_be_recorded_twice_makes_nobody_the_largest(client, m
             case_database.release(cid)
 
 
+@pytest.mark.parametrize("other, wanted", [("3000.00", "付出最多的是 **林合成，CNY 18,000.00**"), ("11000.00", "不能确定谁付出最多，因为待核的流水可能")])
+def test_what_may_be_recorded_twice_counts_once_however_many_were_paid(client, make_case, other, wanted):
+    cid = load(client, make_case, [
+        (LIN, "2026-03-05 10:00:00", LIN, ZHOU, "8000.00", "CNY"), (ZHOU, "2026-03-05 10:00:09", LIN, ZHOU, "8000.00", "CNY"),
+        (LIN, "2026-03-06 11:00:00", LIN, WU, "1000.00", "CNY"), (LIN, "2026-03-07 11:00:00", LIN, BING, "1000.00", "CNY"), (LIN, "2026-03-08 11:00:00", DING, LIN, other, "CNY")])
+    try:
+        asked = asker(cid, "谁付出的钱最多？")
+        asked()
+        said = canvas_answer.answer(asked.facts, "")
+        assert "1 组待核" in said and wanted in said, said[:300]
+    finally:
+        case_database.release(cid)
+
+
 def test_who_paid_the_most_on_the_canvas_is_told_of_the_canvas(client, make_case):
     cid = load(client, make_case, [(JIA, "2026-03-01 09:00:00", JIA, YI, "100.00", "CNY"), (JIA, "2026-03-02 09:00:00", DING1, JIA, "60000.00", "CNY"), (JIA, "2026-03-03 09:00:00", YI, JIA, "30.00", "CNY")])
     try:
@@ -1272,6 +1286,10 @@ def test_who_paid_the_most_on_the_canvas_is_told_of_the_canvas(client, make_case
     ("周测试付出多少？", {"payer": "他"}, "付款方：周测试"), ("周测试付给丙测试商行多少钱？", {"payee": "丙测试商行"}, "付款方：周测试；收款方：丙测试商行"),
     ("周测试一共多少笔？", {}, "往来涉及：周测试"),
     # More than the one holder is asked about, or the model has said whom it means.
+    ("周测试一共付给别人多少？收到多少？", {"payee": "本方"}, "收款方：周测试"),
+    ("不算周测试，一共收进多少？", {"payee": "本方"}, "收款方：本方"), ("去掉周测试，一共付出多少？", {"payer": "本方"}, "付款方：本方"), ("周测试等人一共付出多少？", {"payer": "本方"}, "付款方：本方"),
+    ("周测试和他老婆一共付出多少？", {"payer": "本方"}, "付款方：本方"), ("周测试付出多少？全案一共付出多少？", {"payer": "本方"}, "付款方：本方"), ("本案有多少笔流水，周测试占几笔？", {}, "本案全部往来"),
+    ("丁测试一共收到多少钱？其中周测试付了多少？", {"payee": "丁测试"}, "收款方：丁测试"),
     ("除了周测试，本方收进多少？", {"payee": "本方"}, "收款方：本方"), ("周测试和林合成一共收进多少？", {"payee": "本方"}, "收款方：本方"),
     ("一共收进多少？", {"payee": "本方"}, "收款方：本方"), ("周测试收进多少？", {"payee": "林合成"}, "收款方：林合成")])
 def test_the_holder_named_in_the_question_is_whom_every_part_is_about(client, make_case, question, given, title):

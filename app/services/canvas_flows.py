@@ -477,10 +477,6 @@ class _Leaders:
             ("户名不全、分不清是谁的或互相冲突的流水", self.open), ("待核的流水", any(one.less for one in every)), ("金额没有读出的流水", self.unread)) if on]
 
 
-# Words that ask of more than the one holder named.
-_EVERYONE = re.compile("除|以外|之外|本方|其他|其余|别的账户|各个?账户|每个账户|所有账户|全部账户|本案(?:一共|总共|共|合计|全部)")
-
-
 def _asks_most(question, names):
     """The sides asked about: payer for 谁付出的钱最多, payee for 谁收到的钱最多, of everyone in the books."""
     question = re.sub(r"\s|帮我|给我|告诉我|我想(?:知道|问|看|查)?|从(?:当前|这个)?画布上?", "", question)
@@ -909,19 +905,14 @@ class Flows:
     def _subject(self, given):
         """One of several own holders named in the question is whom every part of it is about: 收进多少 after 周测试付出多少
         is not asked of all of them. The name stands in the result's title, where the person sees whose it is."""
-        facts, asked = self.facts, re.sub(r"\s", "", self.facts.question)
-        holders = {name for name in facts.own if len(name) > 1 and not re.fullmatch(r"[\d*]+", name)}
-        for name in sorted({*facts.parties} - holders, key=len, reverse=True):
-            asked = asked.replace(name, " ")  # A shop may have its keeper's name in its own.
-        said = {name for name in holders if name in asked}
-        said = [name for name in said if not any(name != one and name in one for one in said)]
-        if len(said) != 1 or len(holders) < 2 or "trade_no" in given or given.get("by") == "本方账户" or _EVERYONE.search(asked):
+        facts, name = self.facts, self.facts.alone  # Empty where the question asks of more than one (`canvas_pairs`).
+        if not name or "trade_no" in given or given.get("by") == "本方账户":
             return given
-        sides = [name for name in ("payer", "payee", "party") if given.get(name) in OWN_WORDS]
-        if not sides and not any(name in given and _ours(given[name], facts.own, facts.parties) for name in ("payer", "payee", "party")):
+        sides = [side for side in ("payer", "payee", "party") if given.get(side) in OWN_WORDS]
+        if not sides and not any(side in given and _ours(given[side], facts.own, facts.parties) for side in ("payer", "payee", "party")):
             # Not even 本方 was filled in: the other side of whoever was, or either side.
-            sides = [{"payer": "payee", "payee": "payer"}[name] for name in ("payer", "payee") if name in given] or ["party"] * ("party" not in given)
-        return {**given, **{name: said[0] for name in sides}} if len(sides) == 1 else given
+            sides = [{"payer": "payee", "payee": "payer"}[side] for side in ("payer", "payee") if side in given] or ["party"] * ("party" not in given)
+        return {**given, sides[0]: name} if len(sides) == 1 else given
 
     def _people(self, db, given):
         """Those asked for by name. An account is called by the name they were found under on it."""
@@ -1087,7 +1078,7 @@ class Flows:
                 else:
                     account = book.people.setdefault(name, {}).setdefault(OWN if party.own else party.party, _Account(party.label))
                     account.amount += amount
-                    account.less += twice.get((one.currency, key)) or 0
+                    account.less += twice.pop((one.currency, key), None) or 0  # Once, however many it was paid to.
                     account.several = account.several or not party.own and party.label.endswith(SEVERAL)
             first, second, open_, why = [], [], [], []
             for currency, book in sorted(books.items(), key=lambda one: one[0] or ""):
