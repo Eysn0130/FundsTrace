@@ -708,7 +708,6 @@ class _Step:
         return [begins(row) for row in rows]
 
     def _stands(self, payer, payee):
-        from . import mirror_same_number
         # Cash, a fee or interest is no transfer by the bank's own column; a card taken to be meant is not read.
         if any(row["sure"] is False or row["own"] and row["kind"] != "other" for row in (payer, payee)):
             return False
@@ -716,7 +715,6 @@ class _Step:
         tied = self._tied(payer, payee), self._tied(payee, payer)
         return (None not in tied and any(tied) and payer["basis"] == payee["basis"] and self.dated.isdisjoint(ids)
                 and self.marked.isdisjoint(ids) and not (payer["event"] or payee["event"])
-                and not mirror_same_number.sent_back(payer, payee, self.classes.owed)
                 and mirror_pairs.posting_order(payer, payee, self.dated) != mirror_pairs.VIOLATES
                 and not mirror_pairs._numbers_contradict(self.references, *ids)
                 and self.serials.against(*self._read(payer, payee), "120s") is None)

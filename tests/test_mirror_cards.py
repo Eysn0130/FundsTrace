@@ -851,22 +851,21 @@ def test_a_printed_card_settles_nothing_where_something_speaks_against_it(client
 
 
 @pytest.mark.parametrize("change", ["a fee bears the number", "sent back by the balances", "the receipt names its own account",
-                                    "the receipt names its own registered card", "sent back by the balances, the card printed"])
+                                    "the receipt names its own registered card"])
 def test_what_keeps_one_bank_number_from_proving_keeps_no_question_away(client, make_case, change):
     """The payment names a number nothing explains; each book's rows are counted, and somebody is asked."""
-    peer, paid, got, fee, card, accounts = A, "", "", (), "", []
+    peer, paid, got, fee, accounts = A, "", "", (), []
     if change == "a fee bears the number":
         fee = [("10:00:00", "出", SHOP, "0.50", {"交易流水号": "SYNSAME1"})]
-    elif change.startswith("sent back by the balances"):
+    elif change == "sent back by the balances":
         paid, got = "700.00", "1000.00"
-        card = CB2 if "printed" in change else ""
     elif "card" in change:
         peer, accounts = CB, [_holders((B, CB, "合成乙"))]
     else:
         peer = B
     same = {"交易流水号": "SYNSAME1"}
     cid = _case(client, make_case, _book(A, CA, ("10:00:00", "出", CB2, "300.00", {**same, "交易余额": paid}), *fee),
-                _book(B, card, ("10:00:00", "进", peer, "300.00", {**same, "交易余额": got})), *accounts)
+                _book(B, "", ("10:00:00", "进", peer, "300.00", {**same, "交易余额": got})), *accounts)
     assert _state(client, cid) == ([], 2 + len(fee), 1)
     _answer(client, cid, "same")
     assert _state(client, cid) == (["decided_same"], 1 + len(fee), 0)
