@@ -579,7 +579,8 @@ def _name_currencies(books):
             # The two rows of a pair stand in one currency, whichever of them the other original prints.
             found = said[fact["record"]] | (said.get(fact["partner"], set()) if fact["kept"] else set())
             found = found.pop() if len(found) == 1 else currency
-            books[own, found].append({**fact, "currency": found})
+            fact["currency"] = found  # In place: a 冲正 may hold the row among its rivals.
+            books[own, found].append(fact)
 
 
 def _position(row):
@@ -701,8 +702,9 @@ def _pairs(facts):
                 # The nearest that still counts may be what came back, and the row its 冲正 repeats a print of it.
                 free = [other for other in fact["rivals"] if ("", other.get("row")) not in paired and id(other) not in gone
                         and not other["kept"] and not other["idle"]]
-                for record in max(free, key=lambda other: (other["time"], other["row"]))["rows"] if free else ():
-                    found.setdefault(record, ("possibly_reversed", False, *fact["record"], _flows(fact)))
+                near = max(free, key=lambda other: (other["time"], other["row"])) if free else None
+                for record in near["rows"] if near else ():
+                    found.setdefault(record, ("possibly_reversed", False, *fact["record"], _flows(near)))
         for mark, row in doubts.items():
             # A 冲账 that only the party speaks against counts, and is asked about with the row it may take back.
             fact, other = printed[mark[1]], printed[row]

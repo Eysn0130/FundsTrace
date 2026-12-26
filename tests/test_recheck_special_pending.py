@@ -131,7 +131,7 @@ def test_the_same_bytes_of_a_pending_pair_again_add_nothing_through_any_carrier(
     for name, blob in files:
         _again(client, case_id, carrier, name, blob)
         # An archive reads the bank workbook's own name otherwise than the file alone (F62): its row waits, no money added.
-        # The other file's row is a copy of its own and waits for nothing.
+        # The other file's row is a copy of its own and waits for nothing: number and balance are one (money-contract.md).
         held = int(kind == "bank39" and carrier in ("zip", "directory") and special_first)
         assert _outcome(database, case_id) == (*outcome[:2], held), (carrier, name)
 

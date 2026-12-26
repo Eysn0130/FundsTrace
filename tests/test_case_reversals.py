@@ -260,6 +260,17 @@ def test_a_copied_flag_printed_again_without_the_word_leaves_no_payment_unasked(
     assert left == 0 or _dots(client, cid) >= 1
 
 
+@pytest.mark.parametrize("order", ["ab", "ba"])
+@pytest.mark.parametrize("currency,own", [("??", A), ("CNY", f"{A[:4]} {A[4:]}")], ids=["a currency nobody can read", "the account in groups"])
+def test_the_equal_payment_beside_a_copied_reversal_is_asked_about_in_every_form(client, make_case, currency, own, order):
+    """Whether the two prints stand on one posting or on two, and in a book whose currency is not known."""
+    cid = make_case("照抄的冲正，另一种写法")
+    first = _row("01-02 09:00:00", "进", "1000.00", "0.00", C, "", "310020260102090000321")
+    files = {"a": [first, EQUAL, _copied(word="")], "b": [[_copied()[0], own, *_copied()[2:]]]}
+    _load(client, cid, **{name: [[*row[:8], currency, *row[9:]] for row in files[name]] for name in order})
+    assert len([flow for flow in _money_flows(client, cid) if flow[2] == "100.00"]) == 1 and _dots(client, cid) == 1
+
+
 @pytest.mark.parametrize("order", ["".join(order) for order in itertools.permutations("abc")])
 def test_a_file_without_the_word_prints_the_reversal_whose_payment_moved_the_other_way(client, make_case, order):
     """The row it prints alike is the reversal itself: the payment has another direction."""
