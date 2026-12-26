@@ -1,4 +1,4 @@
-"""Join recorded own ledgers through confirmed events, then allocate globally.
+"""Join recorded own ledgers through confirmed events and the payments the case counts as one, then allocate globally.
 
 Independent per-account upper bounds are never propagated as fixed inflows.
 Unobserved boundary accounts are explicit terminal model boundaries, not a
@@ -56,7 +56,7 @@ def calculate(case_id, request, *, trial_originals=False):
             opening[item.account] = principal_ledger.units(conditions["opening_balance"])
         else:
             reasons.append("opening_balance_unknown")
-    output = {"policy": "source-evidence-multiledger-v4", "condition_basis": "source_evidence",
+    output = {"policy": "source-evidence-multiledger-v5", "condition_basis": "source_evidence",
             "currency": request.currency, "targets": [], "accounts": assessments,
             "model_scope": {"kind": "recorded_book_network", "boundary": "first_exit",
                 "capacity": "nonnegative_book_balance", "real_world_attribution": "unknown",
@@ -98,28 +98,48 @@ def _calculate_conditioned(case_id, request):
 
 
 def _joined(case_id, by_account):
-    """{record: (transfer, payer, payee), or None where the two books do not carry it as one} of the records of these
-    ledgers that the case counts as one payment, one record with one (``mirror_pairs``).
+    """{record: (transfer, payer, payee, basis)} of the records of these ledgers that the case counts as one payment, one
+    record with one (``mirror_pairs``); None instead where the case sees two of these books in it and the two do not show
+    one transfer. ``basis``: the rule that joined them, or "user_judged".
 
-    Not of a group folded by count, where which receipt is whose stays unknown, nor of one still asked about. None: the other record is not read
-    here as the same amount going the other way, or a record names another of the chosen accounts."""
-    found = {row["flow_id"]: row["peer_id"] for row in db.q_raw("""select cast(flow_id as varchar) flow_id,cast(peer_id as varchar) peer_id
-        from mirror_pairs p where case_id=? and rule<>? and not exists(
-            select 1 from mirror_fold_groups g where g.case_id=p.case_id and g.flow_id=p.flow_id)
-        and not exists(select 1 from mirror_group_members m join mirror_groups q on q.case_id=m.case_id and q.group_key=m.group_key
-            where m.case_id=p.case_id and m.flow_id=p.flow_id and q.verdict is null)""",
-        [case_id, ledger_navigation.GROUPED])}
-    books = {row["id"]: (account, row) for account, ledger in by_account.items() for row in ledger if row["id"] in found}
+    Not one transfer: records folded by count, where which receipt is whose stays unknown, or still asked about; a pair a
+    model's answer joined; other amounts or ways; a record that names another of the chosen accounts; a receipt that stands
+    before its payment, or a day without a time, or clocks of two bases: the source would be spent before it arrived."""
+    from . import mirror_pairs
+    ids = [int(row["id"]) for ledger in by_account.values() for row in ledger]
+    found = {row["flow_id"]: (row["peer_id"], row["rule"], row["grouped"]) for row in db.q_raw("""
+        select cast(flow_id as varchar) flow_id,cast(peer_id as varchar) peer_id,rule,
+            rule=? or exists(select 1 from mirror_fold_groups g where g.case_id=p.case_id and g.flow_id=p.flow_id) grouped
+        from mirror_pairs p where case_id=? and flow_id in (select unnest(?::bigint[]))""",
+        [ledger_navigation.GROUPED, case_id, ids])}
+    asked = defaultdict(set)
+    for row in db.q_raw("""select m.group_key,cast(m.flow_id as varchar) flow_id from mirror_group_members m
+            join mirror_groups q on q.case_id=m.case_id and q.group_key=m.group_key
+            where m.case_id=? and q.verdict is null and m.flow_id in (select unnest(?::bigint[]))""", [case_id, ids]):
+        asked[row["group_key"]].add(row["flow_id"])
+    books = {row["id"]: (account, row) for account, ledger in by_account.items() for row in ledger}
+    judged = {frozenset(map(str, pair)) for pair in mirror_pairs._same_answers(case_id, people_only=True)} if any(
+        rule == "decided_same" for _, rule, _ in found.values()) else set()
     joined = {}
-    for key, (account, row) in books.items():
-        other, peer = books.get(found[key], (None, None))
-        if peer is None or found[peer["id"]] != key:
+    for key, (partner, rule, grouped) in found.items():
+        account, row = books[key]
+        other, peer = books.get(partner, (None, None))
+        if peer is None or other == account:
             continue
+        joined[key] = None
         ends = (account, other) if row["direction"] == "out" else (other, account)
-        named = all(one[field] == end or one[field] not in by_account
-                    for one in (row, peer) for field, end in zip(("payer_account", "payee_account"), ends))
-        joined[key] = (("pair:" + min(key, peer["id"], key=int), *ends)
-                       if account != other and row["direction"] != peer["direction"] and row["amount"] == peer["amount"] and named else None)
+        payment, receipt = (row, peer) if row["direction"] == "out" else (peer, row)
+        if (not grouped and found.get(partner, ("",))[0] == key and row["direction"] != peer["direction"] and row["amount"] == peer["amount"]
+                and (rule != "decided_same" or frozenset((key, partner)) in judged)
+                and all(one[field] == end or one[field] not in by_account
+                        for one in (row, peer) for field, end in zip(("payer_account", "payee_account"), ends))
+                and not payment.get("day_only") and not receipt.get("day_only")
+                and (payment["trade_time_utc"] is None) == (receipt["trade_time_utc"] is None)
+                and payment["trade_time"] <= receipt["trade_time"]):
+            joined[key] = "pair:" + min(key, partner, key=int), *ends, "user_judged" if rule == "decided_same" else rule
+    for members in asked.values():
+        across = len({books[key][0] for key in members}) > 1
+        joined.update(dict.fromkeys(key for key in members if across or key in joined))
     return joined
 
 
@@ -198,7 +218,7 @@ def _calculate_loaded(case_id, request, accounts, by_account, rows, opening, out
                     }
                 return pending
             key = member.get("event_id") if confirmed else pair[0] if pair else "flow:" + entry["id"]
-            payer, payee = pair[1:] if pair else (row["payer_account"], row["payee_account"])
+            payer, payee = pair[1:3] if pair else (row["payer_account"], row["payee_account"])
             keys[entry["id"]] = key
             if key not in events:
                 events[key] = {"id":key,"payer":payer if payer in accounts else None,
@@ -270,6 +290,10 @@ def _calculate_loaded(case_id, request, accounts, by_account, rows, opening, out
         output.update(internal_transfers=_transfer_evidence(case_id, transfers[:_TRANSFER_REVIEW_LIMIT], event_rows,
                                                                locations, settlements),
                       more_internal_transfers=len(transfers) > _TRANSFER_REVIEW_LIMIT)
+    # What the range rests on beside the originals' own references: pairs the case joined by a rule or the user's answer.
+    paired = {pair[0]: pair[3] for pair in joined.values() if pair and pair[0] in events}
+    if paired:
+        output["joined_transfers"] = [{"flow_ids": event_rows[key], "basis": basis} for key, basis in sorted(paired.items())]
     return {**output,**result,"ledger_count":len(rows),"event_count":len(events),
             "reasons": [result["reason"]] if result.get("reason") else [],
             "source_flow_id":request.source_flow_id,
