@@ -46,7 +46,9 @@ def test_what_is_no_path_stays(question):
     ("HT/2026/001合同约定多少和收据.pdf一致吗", "HT/2026/001合同约定多少"), (r"打开 D:\资料 查合成丁付给合成甲多少钱 并对照收据.pdf", "查合成丁付给合成甲多少钱"),
     (r"D:\资料 合成丁付了多少 \\server\b\c.pdf", "合成丁付了多少"), (r"D:\资料合成丁付给合成甲多少钱？", "合成丁付给合成甲多少钱"), (r"D:\DATA-V2\合成丁付了多少钱", "合成丁付了多少钱"),
     ("合成丁付款金额是不是收据.pdf上写的600元？", "合成丁付款金额是不是 上写的600元"), ("合成丁付给合成甲多少钱是否等于收据.pdf的金额？", "合成丁付给合成甲多少钱是否等于"),
-    ("合同 QH-HT-21 和收据.pdf 一致吗", "合同 QH-HT-21"), ("QH-HT-21 和收据.pdf 一致吗", "QH-HT-21"), (r"读 D:\资料，合成丁3月流水总额，收据.pdf", "合成丁3月流水总额"),
+    ("合同 QH-HT-21 和收据.pdf 一致吗", "合同 QH-HT-21"), ("QH-HT-21 和收据.pdf 一致吗", "QH-HT-21"),
+    ("SYN0009 这笔流水和收据.pdf 一致吗？", "SYN0009 这笔流水和"), ("QH-HT-99 合同价款与收据.pdf 一致吗？", "QH-HT-99 合同价款"), ("QH-HT-21 价款和收据.pdf 一致吗？", "QH-HT-21 价款"),
+    ("看合同QH-HT-99.pdf 约定多少", "合同QH-HT-99"), (r"读 D:\资料，合成丁3月流水总额，收据.pdf", "合成丁3月流水总额"),
     ("看 /home/x/收据.pdf 合成乙和合成丁/丙之间付了多少", "合成乙和合成丁/丙之间付了多少")])
 def test_a_name_beside_a_path_is_not_lost(question, kept):
     assert kept in canvas_paths.split(question)[0] and "QH-HT-22" not in canvas_paths.split(question)[0]
@@ -54,7 +56,7 @@ def test_a_name_beside_a_path_is_not_lost(question, kept):
 
 @pytest.mark.parametrize("path", [
     PATHS[0], PATHS[1], PATHS[7], PATHS[12], PATHS[14], "文件夹 LINED-4D54CA 里的收据", "LINED-4D54CA的收据.pdf", r"D:\案件\付款明细 LINED-4D54CA (1).pdf", r"D:\案件\用户协议 LINED-4D54CA 签字版.pdf",
-    "中国银行 LINED-4D54CA 回单.pdf", "收据 LINED-4D54CA (1).pdf", "资料 LINED-4D54CA.pdf", "LINED-4D54CA 中国银行回单.pdf", "LINED-4D54CA 转账回单.pdf", "文件夹名叫 LINED-4D54CA 里的收据", "LINED-4D54CA子文件夹", "http://example.com/ 和 案件/LINED-4D54CA/收据.pdf"])
+    "中国银行 LINED-4D54CA 回单.pdf", "收据 LINED-4D54CA (1).pdf", "资料 LINED-4D54CA.pdf", "LINED-4D54CA 中国银行回单.pdf", "LINED-4D54CA 转账回单.pdf", "采购合同LINED-4D54CA.pdf", "租赁合同 (LINED-4D54CA).pdf", "文件夹名叫 LINED-4D54CA 里的收据", "LINED-4D54CA子文件夹", "http://example.com/ 和 案件/LINED-4D54CA/收据.pdf"])
 @pytest.mark.parametrize("empty", [True, False])
 def test_nothing_is_said_to_be_missing_for_a_file_that_is_read(ask, filed, path, empty):  # noqa: F811
     filed(*([] if empty else [[HEAD, PRICE]]))
@@ -110,7 +112,8 @@ def test_a_contract_asked_for_by_its_file_is_said_to_be_missing(ask, filed):  # 
 
 def test_what_the_papers_do_not_say_or_cannot_be_read_is_still_told(ask, filed, monkeypatch):  # noqa: F811
     filed([HEAD, PRICE])
-    for question in (r"先读 C:\x\收据.pdf。再看本案合同约定的违约金是多少？", r"对照 C:\x\收据.pdf 看本案合同约定的违约金是多少？", r"合同约定的违约金和 C:\x\收据.pdf 上的一致吗？"):
+    for question in (r"先读 C:\x\收据.pdf。再看本案合同约定的违约金是多少？", r"对照 C:\x\收据.pdf 看本案合同约定的违约金是多少？", r"合同约定的违约金和 C:\x\收据.pdf 上的一致吗？",
+                     r"C:\x\收据.pdf 的金额是否符合合同约定的违约金？", r"读一下 C:\x\收据.pdf 再查合同约定的违约金是多少？"):
         asked = asking(ask, question)
         asked.tools["library_search"].run({"query": "违约金"})
         assert "没有查到“违约金”" in asked.answer(""), question

@@ -134,14 +134,15 @@ def split(text):
     def named(found):
         name, stem = found[0], _base(found[0])
         own = re.search(rf"({_CODE})(?:\s*[(（]\d+[)）])?$", stem)
-        if own and re.search(r"\d", own[1]) and _PAPER.search(text[:found.start()] + stem[:own.start()]):
+        if own and re.search(r"\d", own[1]) and _PAPER.search(
+                text[:found.start()] + stem[:own.start()]) and not re.search("[一-鿿]", _WORD.split(stem[:own.start()])[-1].removeprefix("合同").removeprefix("协议").removeprefix("编号")):
             files.append(own[1])
             return stem[:own.end(1)]  # 合同QH-HT-21.pdf is that contract, and is missed where the case has none.
         ahead = re.match(rf"({_CODE})\s+(?=\S)", stem)
         if ahead and (_PAPER.search(text[:found.start()]) or (word := _JOINS.match(stem, ahead.end())) and word.end() < len(stem)):
             files.append(stem[ahead.end():])
             return name[:ahead.end()] + gone(name[ahead.end():])  # 合同 QH-HT-21 和收据.pdf speaks of both.
-        if ahead and re.search(r"\d", ahead[1]) and not _ASKING.search(stem):
+        if ahead and re.search(r"\d", ahead[1]) and not _ASKING.search(stem) and not _JOINS.search(stem, ahead.end()):
             return gone(name)  # HT-2026-001 中国银行回单.pdf
         if stem.isdecimal():
             return name  # The file of an account, by its number: that is the account asked about.
@@ -157,10 +158,13 @@ def split(text):
             pieces.add(code[0][:-1].upper())
         return name[:begin] + gone(name[begin:])
 
-    text = re.sub(rf"(?:(?<![A-Za-z0-9_-])(?=[A-Za-z_-]*\d){_CODE}[ ]+)?(?:(?!{_KIND})[^\s\\/:：,;()（），。？！；、“”‘’「」《》\"'<>|*?\0]){{1,80}}(?:[ ]?[(（]\d+[)）])?{_KIND}", named, text, flags=re.I)
+    text = re.sub(rf"(?:(?<![A-Za-z0-9_-])(?=[A-Za-z_-]*\d){_CODE}[ ]+)?(?:(?!{_KIND})[^\s\\/:：,;()（），。？！；、“”‘’「」《》\"'<>|*?\0]){{1,80}}(?:[ ]?[(（][A-Za-z0-9_-]{{1,40}}[)）])?{_KIND}", named, text, flags=re.I)
     text = _FOLDER.sub(lambda found: found[0].replace(found[1] or found[2], gone(found[1] or found[2])), text)
     apart = _apart(text, mark) if pieces else text
     return text.replace(mark, " "), list(dict.fromkeys(filter(None, files))), pieces, apart.replace(mark, " ")
+
+
+_LINKS = "[和与跟及按]|对照|核对|对比|比较|符合|依照|根据|[再另并]"
 
 
 def _apart(text, mark):
@@ -168,9 +172,10 @@ def _apart(text, mark):
     said = []
     for one in re.split("[，。？！；,;?!\n]", text):
         if mark in one and not re.search("本案|案里|案件里|这个案", one):
+            # Joined to the file by a word of the sentence, it is something else than the file.
             # 合同 C:\\a.docx and C:\\a.docx 里的合同 are that file. 合同的违约金和 C:\\a.pdf 一致吗 has a contract of its own.
-            one = re.sub(rf"(?:合同|协议|笔录)(?:文件)?[\s：:（(]*{mark}|{mark}[\s）)]*[^和与跟及对比核照{mark}]{{0,8}}?(?:合同|协议|笔录)", mark, one)
-            one = "、".join(re.findall("合同(?!款)|协议|笔录", one)) if re.search("[和与跟及]|对照|核对|对比|比较", one) else ""
+            one = re.sub(rf"(?:合同|协议|笔录)(?:文件)?[\s：:（(]*{mark}|{mark}[\s）)]*(?:(?!{_LINKS})[^{mark}]){{0,8}}?(?:合同|协议|笔录)", mark, one)
+            one = "、".join(re.findall("合同(?!款)|协议|笔录", one)) if re.search(_LINKS, one) else ""
         said.append(one)
     return "，".join(said)
 
