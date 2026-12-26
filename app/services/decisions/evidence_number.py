@@ -29,7 +29,7 @@ from ..cases import ServiceError
 from . import evidence_import, shown_text
 from .evidence import Finding, Tool, Unavailable
 
-VERSION = "evidence-number-v2"
+VERSION = "evidence-number-v3"
 TOOL = "number_in_original"
 # The most physical rows of a book's originals one search reads, and the most places it lists.
 ROWS = 400_000
@@ -40,6 +40,9 @@ _BELOW = 20
 _CHECK_EVERY = 5000
 # A run of letters and digits long enough to be an account's or a card's: shorter runs are amounts, dates, codes.
 _RUN = re.compile(r"[0-9A-Za-z][0-9A-Za-z\-]{4,}[0-9A-Za-z]")
+# A number written in groups parted by single blanks, as a card is printed: read as one number as well.
+# Groups that go on before or after it, of any length, make it another number: then nothing is read from it.
+_GROUPED = re.compile(r"(?<![0-9A-Za-z])(?<!\d )\d{2,6}(?: \d{2,6}){2,}(?! ?[0-9A-Za-z])")
 _OWN = frozenset({"self_account", "self_card"})
 _OTHER = frozenset({"counter_account", "counter_card"})
 _ROLE = {"own": "登记为本方账号或卡号", "other": "登记为对方账号或卡号", "read": "登记为其他用途",
@@ -78,7 +81,7 @@ def _keys(text):
     text = unicodedata.normalize("NFKC", str(text or ""))
     whole = _key(text)
     found = {whole} if whole else set()
-    for run in _RUN.findall(text):
+    for run in (*_RUN.findall(text), *_GROUPED.findall(text)):
         if (key := _key(run)) is not None:
             found.add(key)
     return found, whole
@@ -175,7 +178,10 @@ def search(case_id, number, accounts, *, check, row_limit=ROWS):
                         continue
                     inside = row in ledger
                     for column, (_kind, text) in cells.items():
-                        if not text or len(str(text)) < account_keys.FULL_DIGITS or asked[-4:] not in str(text):
+                        # A cheap test before the cell is read as numbers, on the same normal form the reading
+                        # uses and without the blanks of a number written in groups.
+                        if not text or len(str(text)) < account_keys.FULL_DIGITS or asked[-4:] not in (
+                                unicodedata.normalize("NFKC", str(text)).replace(" ", "")):
                             continue
                         keys, whole = _keys(text)
                         if asked not in keys:
@@ -239,6 +245,9 @@ def finding(found, *, name="这个号码", book="候选账本", limit=1500, opti
         lines.append(line)
         shown += 1
     rest = len(found.places) - shown
+    if any(place.role != "outside" for place in found.places[:shown]):
+        # A quoted heading is the statement's own text: said once, ahead of the first one.
+        head += shown_text.PREFACE
     text = head + "".join("\n" + line for line in lines) + (f"\n另有 {rest} 处未列。" if rest else "")
     numbers = {"places": len(found.places), "listed": shown, "members": found.members, "rows": found.rows,
                "complete": int(found.complete), "removed": removed,

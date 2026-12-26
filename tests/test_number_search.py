@@ -128,6 +128,28 @@ def test_two_numbers_side_by_side_are_two_and_a_longer_number_is_not_the_asked_o
     assert (place.rows, place.first) == (2, (2, 3))
 
 
+def test_full_width_digits_and_a_number_printed_in_groups_are_found(client, make_case):
+    case = make_case()
+    wide = CARD.translate(str.maketrans("0123456789", "０１２３４５６７８９"))
+    grouped = " ".join(CARD[at:at + 4] for at in range(0, len(CARD), 4))
+    notes = [wide, f"卡号 {grouped}", f"卡号 {grouped} 9", "", ""]
+    imported(client, case, _book(A, PAID, extra=[("附记", notes)]), "own.csv")
+    [place] = _search(case, CARD, [A]).places
+    # The first two rows write it; in the third the groups go on, so it is another, longer number.
+    assert (place.rows, place.first) == (2, (2, 3))
+
+
+def test_the_tools_text_says_once_that_a_quoted_heading_is_only_data(client, make_case):
+    from app.services.decisions import shown_text
+
+    case = make_case()
+    imported(client, case, _book(A, PAID, extra=[("查询用卡", [CARD] * 5), ("附记", [CARD] * 5)]), "own.csv")
+    text = evidence_number.finding(_search(case, CARD, [A])).text
+    assert text.count(shown_text.PREFACE) == 1
+    # Where no place stands under a heading, nothing is quoted and nothing is prefaced.
+    assert shown_text.PREFACE not in evidence_number.finding(_search(case, G, [A])).text
+
+
 def test_a_search_cut_by_its_row_limit_says_that_it_did_not_read_everything(client, make_case):
     case = make_case()
     imported(client, case, _book(A, PAID, extra=[("查询用卡", [CARD] * 5)]), "own.csv")

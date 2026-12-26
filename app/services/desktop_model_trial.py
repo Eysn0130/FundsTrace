@@ -159,6 +159,10 @@ def first_review(provider, decision, request, active, *, after_blind=False):
     transport = getattr(provider, "first_transport", None)
     if not isinstance(provider, _LoopbackProvider) or not (decision.first or transport):
         return None
+    if getattr(decision.first, "formed", False):
+        # First answers the program formed from the two models' readings of a place (`decisions.heading_meaning`):
+        # the models answered another question than the review's, so there is no exchange of theirs to match.
+        return None
     current = provider._first_review
     if (current is None or current.active is not active or current.pair.answers is not decision.first
             or current.pair.request != request):
