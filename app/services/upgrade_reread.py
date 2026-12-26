@@ -300,13 +300,16 @@ from .cases import ServiceError
 #  74  amount-sign-reading-v21: 进 with a minus in a ledger without a balance counts as a repayment only where three
 #      of these rows repay runs of earlier payments to the cent; a row without a direction right after the first row of
 #      its ledger takes the direction its balances give. 72 and 73 belong to other changes.
-REREAD_GENERATION = 74
+#  77  amount-sign-reading-v22: money that came back later than two minutes, or among several returns of its amount,
+#      moves as the balances of a complete ledger show; a flag the balances contradict without that proof is asked
+#      about. 75 and 76 belong to other changes.
+REREAD_GENERATION = 77
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {74: "721490dd010337bddb8eb82b879f6955"}
+READINGS_PINNED = {77: "b53d607e1504d566fe2810796f06322a"}
 
 
 def readings_digest():

@@ -99,10 +99,12 @@ SESSION_KEY = "_amount_sign_interpretation"
 # 20: a short book beside a book whose flags are proved reversed is reversed with it where its own balances say so (_turned_beside).
 # 21: 进 with a minus spells a repayment only where the payments show what was repaid (_paid_for), and a row without a
 # direction after the first row of its ledger is read where that one's own open direction makes no difference.
-VERSION = 21
+# 22: money that came back later than two minutes, or among several returns of its amount, moves as the balances of a
+# complete ledger show, and a flag they contradict without that proof is asked about (table_restorations).
+VERSION = 22
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
-READING = "amount-sign-reading-v21"
+READING = "amount-sign-reading-v22"
 # The name a committed source and a session's readings dictionary give it.
 RECEIPT_KEY = "amount_sign"
 # The readings that run the strict cancellation pairing on every complete
@@ -114,7 +116,7 @@ STRICT_READINGS = frozenset(("amount-sign-reading-v2", "amount-sign-reading-v3",
                              "amount-sign-reading-v13", "amount-sign-reading-v14", "amount-sign-reading-v15",
                              "amount-sign-reading-v16", "amount-sign-reading-v17", "amount-sign-reading-v18",
                              "amount-sign-reading-v19", "amount-sign-reading-v20",
-                             "amount-sign-reading-v21"))
+                             "amount-sign-reading-v21", "amount-sign-reading-v22"))
 
 
 def session_read(request):
@@ -599,6 +601,7 @@ TURNED_BOOKS = frozenset(("reversed", "reversed_beside"))
 BESIDE_REASON = ("同一张表另一本账的余额证明收付标志写反了，本账余额也只按相反方向接得上，已按相反方向计入；"
                  "原表没有写明本账是存款还是欠款，若是欠款账则应照标志计入")
 BOOK_DOUBT_REASON = "本账户整本的余额变动与原表写明的收付相反，看不出是存款账还是欠款账，已按原表写明的收付计入"
+ROWS_DOUBT_REASON = "本账户有多行的余额变动与原表写明的收付相反，可能漏导了流水，已按原表写明的收付计入"
 ROW_DOUBT_REASON = "本行余额变动的金额相符，方向却与原表写明的收付相反，已按原表写明的收付计入"
 # Spending lowers money held and raises money owed (a card, a loan). Interest
 # raises both, but only a deposit pays under one percent a year. Wages say
@@ -3978,8 +3981,10 @@ def decide(facts, unlocated, failed=(), answers=None):
     # pairing reads its originals and the rows before them as the table writes them.
     folded = table_restorations.copies(facts)
     once = [fact for fact in facts if (fact["path"], fact["row"]) not in folded]
+    against_flag = {}
     returned = table_restorations.spread(table_restorations.find(
-        once, majorities, paired=paired, fixed=_strict_reach(once, watched), unlocated=unlocated, folded=folded), folded)
+        once, majorities, paired=paired, fixed=_strict_reach(once, watched), unlocated=unlocated, folded=folded,
+        refused=(*refused, *failed), contradicted=against_flag), folded)
     # The balances about a row close over each posting once, however often the table prints it.
     single = (_Ledgers([fact for fact in once if (fact["path"], fact["row"]) in ledgers.line], majorities, owing, constant)
               if folded else ledgers)
@@ -4319,6 +4324,11 @@ def decide(facts, unlocated, failed=(), answers=None):
                                  if status == CONFLICT_STATUS
                                  else "negative_amount" if fact["sign"] == "-" else "missing_direction")
     by_key = {(fact["path"], fact["row"]): fact for fact in as_written}
+    # The flag counts, and what denies it is asked about where nothing else is.
+    for outcomes in (final, fallback):
+        for key in against_flag.keys() & outcomes.keys():
+            if outcomes[key][:3] == ("direction", by_key[key]["flag"], "explicit_direction") and not any(outcomes[key][4:]):
+                outcomes[key] = (*outcomes[key][:3], True, ROWS_DOUBT_REASON if against_flag[key] else ROW_DOUBT_REASON)
     # A row that writes no direction and that its neighbours in print do not read: the ledger rebuilt from its
     # balances may still have one place for it, as where rows of one moment are printed the other way round. What
     # an unknown code means is asked of the file. Any other question may have moved either way.
