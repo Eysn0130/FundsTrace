@@ -187,7 +187,7 @@ def _meets(rule, row, other, dated=frozenset()):
 
 def _serial(value):
     """A record's bank serial (交易流水号) as evidence, or None for a blank or placeholder one. A cell without a
-    digit is a word that stands on every row, never a number (v52); import_posting_overlap says so for every rule."""
+    digit is a word that stands on every row, never a number (v53); import_posting_overlap says so for every rule."""
     text = unicodedata.normalize("NFKC", value or "").strip().upper()
     if not text or len(set(text)) == 1 or counterparty.is_placeholder(text) or _numberless(text):
         return None
