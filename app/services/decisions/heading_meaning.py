@@ -16,12 +16,14 @@ The form, as it was settled on 2026-12-26 after the development runs:
    said, at the gate and in both orders, that the place names something else, and the proof holds. Otherwise the
    question stays open.
 
-This module holds steps 2 to 4 as far as they are the same everywhere: the question's text, how the two answers
-are read, and what may be written. It asks no model by itself and proves nothing: the caller hands it the answers
-and the result of its proof.
+This module holds steps 2 to 4 as far as they are the same everywhere: the question's text, how the two models
+are asked in both orders (`ask`), how their answers are read, and what may be written. It proves nothing: the
+caller hands it the result of its proof.
 """
+from hashlib import sha256
 from typing import Mapping, NamedTuple
 
+from .. import desktop_model_trial as native
 from ..desktop_model_trial import Choice, normalized_confidence
 from . import gates, shown_text
 
@@ -133,3 +135,66 @@ def may_write(kind, found, *, review_yes=False, proved=False):
     if found.vetoed:
         return False, "first_names_other_meaning"
     return (True, None) if proved else (False, "proof_missing")
+
+
+class Formed(dict):
+    """The first answers a domain records for its own question, formed by the program from the two models' readings
+    of a place. The models were asked what a heading names, not the domain's question: the review that follows has
+    no exchange of theirs to match (`desktop_model_trial.first_review`) and is shown none of their answers
+    (`investigate._handoff`), so that it reads the heading by itself."""
+    formed = True
+
+
+class Readings(dict):
+    """{"d1-2b": Reading, "d3-nano": Reading} of one place, with the proof of every request behind them: `digests`
+    are the two requests (forward, backward) and `receipts` the transport receipts of each, as the provider gave
+    them, or None where it gives none. A domain records all of them, not only the last."""
+    digests: tuple = ()
+    receipts: tuple = ()
+
+
+def ask(provider, kind, heading, active):
+    """Ask the two first models what `heading` names, each in both option orders: `Readings`; None when `active`
+    says the grant is gone, or the heading is not asked about (`packet`).
+
+    Under a queue's kept answers (`keeping_first_answers`) the two orders are one unit. They are kept only when
+    both came: a cut between them leaves nothing kept, so the next attempt loads the first models again and never
+    asks one order of models that are not loaded. After it, the provider holds no exchange of the first models:
+    the review's question is another one."""
+    packets = [packet(kind, heading, order) for order in ORDERS]
+    if None in packets:
+        return None
+    kept = native._kept_first.get()
+    bodies = [native._first_packet(*item) for item in packets]
+    digests = [sha256(body).hexdigest() for body in bodies]
+    whole = kept is None or all((kept[1], digest) in kept[0] for digest in digests)
+    if not whole:
+        kept[0].clear()  # Half a unit is none.
+    answers, receipts, pairs = [], [], []
+    for item, body, digest in zip(packets, bodies, digests):
+        if whole:
+            answers.append(native.first_answers(provider, *item, active))
+        else:
+            held = {}
+            with native.keeping_first_answers(held, kept[1]):
+                answers.append(native.first_answers(provider, *item, active))
+            pairs.append(((kept[1], digest), held.get((kept[1], digest))))
+        if answers[-1] is None:
+            return _cleared(provider, None)
+        transport = getattr(provider, "first_transport", None)
+        receipts.append(None if transport is None else native._transport_receipts(transport, digest, len(body)))
+    if not whole:
+        kept[0].update(pairs)
+    forward, backward = answers
+    found = Readings({tag: reading(kind, forward.get(tag), backward.get(tag)) for tag in gates.FIRST})
+    found.digests, found.receipts = tuple(digests), tuple(receipts)
+    return _cleared(provider, found)
+
+
+def _cleared(provider, result):
+    if isinstance(provider, native._LoopbackProvider):
+        provider._first_review = None
+    transport = getattr(provider, "first_transport", None)
+    if transport:
+        transport.clear()
+    return result
