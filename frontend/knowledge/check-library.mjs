@@ -352,6 +352,32 @@ assert.deepEqual(cited(from).map(r=>r.citation),[undefined,'first'])
 await until(()=>notices.length)
 assert.deepEqual(notices.map(n=>n.title),['上次处理未完成，已清理未发布的临时副本。原版本仍可使用。'])
 checks.push('citation_after_reload_binds_the_page_first')
+// How an import ended is kept by the service until a page has shown it, once, also while something else is running.
+const skipped=[{name:'甲.txt',reason:'engine'},{name:'乙.txt',reason:'new_code'}]
+const why='《甲.txt》本机检索引擎没有接受这份资料。《乙.txt》出现未能识别的问题，已记入本机运行记录。'
+for(const [ended,title,detail] of [
+  [{event:'published',total:3,rejected:skipped},'2 份资料未能收入，其余已收入。',why],
+  [{event:'failed',total:2,rejected:skipped,reason:'engine'},'2 份资料未能收入，已保留上一版本。',why],
+  [{event:'failed',total:3,rejected:skipped,reason:'capacity'},'没有足够的空间留存上一版。已保留上一版本。',why],
+  [{event:'failed',total:3,rejected:null,reason:'new_code'},'出现未能识别的问题，已记入本机运行记录。已保留上一版本。',undefined]]){
+  handlers.shown(false)
+  from=requests.length
+  notices.length=0
+  const id=title+ended.total
+  let acknowledged=false
+  const working=ended.total===2
+  status=body=>{
+    acknowledged||=body.shown===id
+    return reply({busy:working,action:'consult',...(acknowledged?{}:{ended:{id,...ended}})})
+  }
+  handlers.locate('7',{scope:'case',locator:id})
+  await opened(from,id)
+  await until(()=>acknowledged)
+  const said=()=>notices.filter(n=>n.title!=='上次处理未完成，已清理未发布的临时副本。原版本仍可使用。')
+  assert.deepEqual(said().map(n=>[n.title,n.detail]),[[title,detail]])
+}
+status=()=>reply({busy:false})
+checks.push('files_left_out_are_named_with_their_causes')
 from=requests.length
 handlers.locate('7',{scope:'case',locator:'second'})
 await opened(from,'second')
