@@ -247,6 +247,18 @@ def test_what_is_not_known_between_two_rows_never_hides_a_payment(client, databa
         assert (result["flows"], result["total"]) == (expected[0], Decimal(expected[1])) and result["questions"], turn
 
 
+@pytest.mark.parametrize("when,later", [("2026-01-05", "09:00:00"), ("2026-01-05 00:00:00", "09:00:00"), ("2026-01-05 10:00", "10:00:20")])
+def test_an_unread_row_later_in_a_day_or_minute_written_alone_is_seen(client, database, make_case, when, later):
+    unread = {**UNREAD, "交易时间": f"2026-01-05 {later}"}
+    others = [slip(A, f"{n}.00", f"{970 - n * (n + 1) // 2}.00", 交易时间=f"2026-01-1{n} 10:00:07") for n in range(1, 7)]
+    found = [slip(A, **OPENING), slip(A, 交易时间=when), unread, slip(A, 交易时间=when, **OTHER_TYPE), *others]
+    for turn, order in enumerate((found, found[::-1])):
+        case = make_case(f"SYN {turn}")
+        bring(client, case, ".csv", carried(".csv", order))
+        result, _ = outcome(client, database, case)
+        assert (result["flows"], result["total"]) == (9, Decimal(181)) and result["questions"], turn
+
+
 def test_payments_within_seconds_of_a_whole_minute_count_once_under_two_cards(client, database, make_case):
     found = [slip(A, **OPENING), *(slip(card, left=left, 交易时间=f"2026-01-05 10:01:0{second}", **changed)
                                    for second, left in enumerate(("970.00", "940.00", "910.00")) for card, changed in zip(CARDS, ({}, OTHER_TYPE)))]

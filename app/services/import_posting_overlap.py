@@ -3002,12 +3002,18 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     def stands_between(rows, places, here, when, since):
         """Whether one of ``unread`` rows may stand between the time ``since`` and ``when``: by its written time, and by its
         place in the file where it writes none."""
+        until = when[0][1]
+        if until.time() == dt.time.min:
+            until += dt.timedelta(days=1)    # The day alone: any time of it.
+        elif not until.second and not until.microsecond:
+            until += dt.timedelta(minutes=1)
+
         def may_stand(at, clock):
             if clock is None or when[0][0] != "wall":
                 return first <= at <= last
             if clock.time() == dt.time.min:
                 return since.date() <= clock.date() <= when[0][1].date()
-            return since.replace(second=0, microsecond=0) <= clock <= when[0][1]
+            return since.replace(second=0, microsecond=0) <= clock <= until
         if not rows:
             return False
         # Up to the next booked rows of the account on either side.
@@ -3049,17 +3055,19 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             day, minute = clock.replace(hour=0, minute=0, second=0, microsecond=0), clock.replace(second=0, microsecond=0)
             return [entry for at in {((basis, day), True), ((basis, day), False), ((basis, minute), False)} - {when} for entry in moments.get(at, ())
                     if at[0][1] == day or import_reprints.second(entry, plan["records"][entry["_source_row"] - 1]["details"]) is None]
-        unwritten = without_clock(basis, clock)
+        unwritten, day = without_clock(basis, clock), clock.replace(hour=0, minute=0, second=0, microsecond=0)
         returned = sum(abs(moved) for moved in (*single, *map(moves, unwritten)) if (moved > 0) != (change > 0))
         place, since, passed = bisect_left(times, when), None, []
         while place:
             place -= 1
             passed += moments[times[place]]
             (basis, since), _ = times[place]
-            if not times[place][1] and any(same_ledger_repeat.decimal(entry.get("balance")) is not None for entry in moments[times[place]]):
+            # A row that writes the day alone stands anywhere in it: beside a time of that day the time before tells as well.
+            if (not times[place][1] or since < day) and any(
+                    same_ledger_repeat.decimal(entry.get("balance")) is not None for entry in moments[times[place]]):
                 # Rows of that day or minute that write no clock may stand after it as well.
                 passed += without_clock(basis, since)
-                break    # A row that writes the day alone stands anywhere in it: the time before it tells as well.
+                break
         before = {same_ledger_repeat.decimal(entry.get("balance")) for entry in passed} - {None}
         unbooked = since is not None and stands_between(unread(pos), places, [entry["_source_row"] for entry in (*passed, *moments[when])], when, since)
         beside = {entry[1] for entry in here if entry[:2] != (change, left) and entry[1] is not None}
@@ -3192,7 +3200,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     compared = {key: [row for row in group if row["_source_row"] not in prints] for key, group in compared.items()}
     relisted = import_reprints.relisted(plan, compared, by_position, actual, collision_records, roles, prints, moved, numbers_of)
     # A row the import could not book may be what the ledger misses: only equal cells tell a repeat then.
-    relisted = {pos: kept for pos, kept in relisted.items() if not balances_around(pos)[1] or len({import_reprints.original_cells(
+    relisted = {pos: kept for pos, kept in relisted.items() if not unread(pos) or not balances_around(pos)[1] or len({import_reprints.original_cells(
         actual[collision_records[at].member, collision_records[at].number]) for at in (pos, kept)}) == 1}
     compared = {key: [row for row in group if row["_source_row"] not in relisted] for key, group in compared.items()}
     booked, others = import_reprints.across(
