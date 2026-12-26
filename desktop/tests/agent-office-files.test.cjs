@@ -963,6 +963,32 @@ test('nobody\'s payments stand in a file named after another', async t => {
   assert.match((await make('付款 b.xlsx', [{ case_flows: { payer: '林合成' } }], undefined, '列出林合成的付款，做成 Excel，表头用斜体')).made.text, /已按要求做好：表头斜体/);
 });
 
+test('a file is not called by the direction nobody asked for, and a refusal names the right person', async t => {
+  const { createOfficeFile, root, deps } = await setup(t), last = '给林合成、周测试各做一个 Excel，列出付款', people = ['林合成', '周测试'];
+  // As the back end reads this request: the payments of the one that the file is called by, else of the one filled in.
+  const carry = async args => {
+    if (args.against) return { against: [] };
+    if (args.next) return { rows: [], more: false };
+    const words = [args.named?.file, args.named?.heading].join(' '), turned = words.split(' ').find(one => /收款/.test(one)), called = people.filter(one => words.includes(one)), who = called.length === 1 ? called[0] : args.conditions.payer ?? args.conditions.payee;
+    if (args.each) return { title: '付款方：' + who, head: ['付款方', '收款方', '币种', '笔数', '合计'], notes: [], count: 1, more: false, sums: [[who, '丙测试商行', 'CNY', '1', '120000.00']], rows: [['2025-03-01 10:00:00', who, '0001', '丙测试商行', '0002', 'CNY', '120000.00', '货款', 'T1', 'a.xlsx 第 2 行', '']] };
+    return { refused: '用户说了几个人，要分别列出。', split: [{ name: who + '付出', conditions: { payer: who }, others: people.filter(one => one !== who) }], ...(turned ? { turned: [turned, '付款'] } : {}) };
+  };
+  const make = (file, sections, asked) => createOfficeFile({ file, sections }, deps(last, { last, carry, sources: { given: last, books: '读过 120000.00', asked } }));
+  await assert.rejects(make('周测试收款表.xlsx', [{ case_flows: { payee: '周测试' } }], []), /用户要的是付款，文件名或标题“周测试收款表”写的却是收款。请把它改成付款/);
+  assert.deepEqual(await fs.readdir(root), []);
+  const { holds } = await make('周测试付款表.xlsx', [{ case_flows: { payee: '周测试' } }], []);
+  assert.ok(holds.tables.length && holds.tables.every(({ name }) => !/收进/.test(name)), JSON.stringify(holds.tables.map(one => one.name)));
+  const table = who => ({ columns: ['付款方', '收款方', '金额'], rows: [[who, '丁样例', '120000.00'], [who, '戊样例', '120000.00']] }), hint = who => new RegExp(`"case_flows":\\{"payer":"${who}","show":"sums"\\}`);
+  for (const asked of [[{ payee: '周测试' }, { payer: '林合成' }], [{ payer: '林合成' }, { payee: '周测试' }]]) {
+    for (const who of people) {
+      await assert.rejects(make(who + '付款表.xlsx', [{ table: table(who) }], asked), hint(who));  // By the name of the file,
+      await assert.rejects(make('付款表.xlsx', [{ table: table(who) }], asked), hint(who));  // or by the table itself.
+    }
+    // Of nobody that can be told: no person is named at all.
+    await assert.rejects(make('付款表.xlsx', [{ table: { columns: ['对方', '金额'], rows: [['丁样例', '120000.00'], ['戊样例', '120000.00']] } }], asked), error => /条件里写明这张表是谁付款或谁收款/.test(error.message) && !people.some(one => error.message.includes(one)));
+  }
+});
+
 test('a call that is repeated makes no amount the person\'s, and copied payments are written by the program', async t => {
   const { createOfficeFile, root, read, deps } = await setup(t), { wordsOf } = await load('office-plugin'), said = '请写一份 Excel，写明林合成一共付出多少笔、合计多少金额，并用表格列出每笔付款', rows = PAID.map(([payee, money], at) => [`2025-03-0${at + 1} 10:00:00`, payee, 'CNY', Number(money.replaceAll(',', '')), '货款', 'T' + (at + 1)]);
   const user = (kind, text) => ({ role: 'user', source: { kind }, content: [{ type: 'text', text }] }), call = { role: 'assistant', content: [{ type: 'tool-call', id: 'a', name: 'mcp__fundstrace__case_db_summary', arguments: { payer: '林合成' } }] }, result = { role: 'tool', toolCallId: 'a', content: [{ type: 'text', text: rows.map(row => row[3] + '.00').join(' ') + ' 184,000.00' }] };

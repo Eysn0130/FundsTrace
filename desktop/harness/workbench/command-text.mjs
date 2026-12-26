@@ -246,6 +246,8 @@ const HANDED = /^(?:交[来回付给纳到还款易]|转[来回给账入出到�
 const NEXT = /^(?:出[具借资庭席]|到[庭场]|手机)/;
 // 余款支付 and 付款人 begin with a surname and name nobody.
 const THING = new RegExp(`^(?:${LABEL})$|(?:支付|交付|退还|归还|偿还|转交|汇付)$|^(?:付款|余款|余额|金额|高额|万元)`);
+// What a figure is called, below 付款方 in a table that has one item in each row.
+const FIGURE = /^(?:累计|合计|总)?(?:付款|收款|交易|转账|支付|往来|付出|收进|收到)?总?(?:笔数|次数|金额|合计|总额|币种|时间|日期|账[号户]|摘要)$/;
 const VERB = '(?:支付|付款|付给|付了|转账|转给|转了|收到|收取|收款|收了|签字|签名|交给|交来|汇款|汇给|领取|领走|领了|取走|经手|经办)';
 const EDGE = '(?=["”」\']?(?:$|[^\\u4e00-\\u9fff]|的|是|于\\d|在\\d|' + VERB + '|开具))';
 const REGION = '(?:北京|上海|天津|重庆|河北|山西|辽宁|吉林|黑龙江|江苏|浙江|安徽|福建|江西|山东|河南|湖北|湖南|广东|海南|四川|贵州|云南|陕西|甘肃|青海|台湾|内蒙古|广西|西藏|宁夏|新疆|香港|澳门|广州|深圳|杭州|南京|苏州|无锡|常州|南通|徐州|扬州|宁波|温州|绍兴|嘉兴|金华|台州|合肥|福州|厦门|泉州|南昌|济南|青岛|烟台|潍坊|临沂|郑州|洛阳|武汉|长沙|佛山|东莞|珠海|中山|惠州|汕头|南宁|桂林|海口|三亚|成都|绵阳|贵阳|昆明|拉萨|西安|兰州|西宁|银川|乌鲁木齐|石家庄|唐山|保定|太原|大同|呼和浩特|包头|沈阳|大连|长春|哈尔滨|中国|华东|华南|华北|华中)(?:省|市|自治区)?';
@@ -274,7 +276,7 @@ function namesIn(answer) {
   // Each name, and whether it stands beside a label.
   const found = new Map(), add = name => {
     name = name.replace(/^[的是为]+/, '');
-    if (name.length >= 2 && (new RegExp(ORG + '$').test(name) || !NOBODY.test(name))) found.set(name, true);
+    if (name.length >= 2 && (new RegExp(ORG + '$').test(name) || !NOBODY.test(name) && !FIGURE.test(name))) found.set(name, true);
   };
   answer = answer.replace(new RegExp(`(${SURNAME}) (?=[\\u4e00-\\u9fff](?:[^\\u4e00-\\u9fff]|$))`, 'gm'), '$1')
     .replace(new RegExp(`(${LABEL})(?:为|是|有)?\\s*:\\s*\\n+\\s*(?:[-•]|\\d+\\.)?\\s*`, 'g'), '$1: ')
