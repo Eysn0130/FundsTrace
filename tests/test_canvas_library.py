@@ -247,7 +247,7 @@ def test_a_damaged_original_is_neither_absent_nor_left_out_of_the_price(ask, fil
     asked, text = _asked(ask)
     said = asked.answer("")
     known = canvas_library.documents("7")
-    ahead = SimpleNamespace(question=ASKED, own=["合成甲"], used=False, blocks=[], documents=[], agreed=None, absent=set())
+    ahead = SimpleNamespace(question=ASKED, files=[], own=["合成甲"], used=False, blocks=[], documents=[], agreed=None, absent=set())
     canvas_library.ahead("7", known, ahead, ["QH-HT-21"], [], [], ["合成丙物流"])
     for shown in (text, said, ahead.blocks[0]):
         assert "资料2.docx》" in shown and "已损坏或缺失" in shown

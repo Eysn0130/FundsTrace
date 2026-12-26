@@ -545,8 +545,8 @@ def _parse_read(source, mode=None, mapping=None, *, suffix=None, feedback_profil
                           upload_notes=upload_notes, defer_unreadable=defer_unreadable,
                           amount_sign=amount_sign, structure_reading=structure_reading, source_name=source_name,
                           long_numbers=long_numbers)
-    # Never retain a previous large preview beside a newly parsed plan.
-    import_preview_cache.discard()
+    # A previous large preview stays beside a newly parsed plan only where the computer has room for both.
+    import_preview_cache.make_way()
     if amount_sign is None:
         amount_sign = AMOUNT_SIGN_READING
     status_option = {"transaction_status_policy": transaction_status_policy} if transaction_status_policy else {}
@@ -2798,7 +2798,8 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
             if pure_stamp is not None:
                 preview_changes.close()  # Keep the bound response and request, then verify the pure plan again.
                 cache_session = db.q_raw("select * from import_sessions where import_id=?", [import_id])[0]
-                if import_preview_cache.retain(
+                # A PDF not read to its end this time may be read whole at the commit.
+                if not pdf_cut_short(request) and import_preview_cache.retain(
                         import_preview_cache.key(cache_session, _table_profile(cache_session), _table_overrides(cache_session)),
                         parsed, pure_stamp):
                     parsed = None  # The finite cache now owns this one original plan.
@@ -5980,6 +5981,8 @@ def recover_interrupted():
     A committed receipt only has its completion reported.
     """
     import_preview_cache.discard()
+    from app.import_staging import remove_left_scratch
+    remove_left_scratch()
     queue = []
     with db.transaction():
         now = _now()

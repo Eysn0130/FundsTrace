@@ -6,6 +6,7 @@ import {createRequire} from 'node:module';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {atTheEnd} from './file-guard.mjs';
+import {savedOutside} from './file-results.mjs';
 import {claims} from './office-claims.mjs';
 import {readOfficeFile} from './office-view.mjs';
 import {below, listOutputs} from './outputs.mjs';
@@ -219,7 +220,7 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
     const outside = agent ? [...made.get(agent.session)?.keys() ?? []].map(file => ({name:path.basename(file)})) : [];
     const {missing, nameless} = claims(text, [...files, ...outside]);
     const said = missing.map(({name, elsewhere}) => elsewhere ? `本案文件夹里没有“${name}”，程序也没有存到别处的记录，请到所说的位置核对。` : `本案文件里没有“${name}”，这个文件没有存成。`);
-    if (nameless && !came && agent && asksForFile(words(agent).said) && !files.some(one => one.mtime >= since)) said.push('这次没有存成任何文件。');
+    if (nameless && !came && agent && asksForFile(words(agent).said) && !files.some(one => one.mtime >= since) && !(savedOutside.get(agent.session) >= since)) said.push('这次没有存成任何文件。');
     for (const [id, owner] of doubtful) {
       if (owner !== sessionId) continue;
       doubtful.delete(id);
