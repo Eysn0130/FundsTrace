@@ -133,8 +133,9 @@ def _reversals(case_id):
     A record S0 did not mark is an ordinary record whatever its text says."""
     from .table_amount_sign import reversal_marks
     marked, partners = {}, []
-    for row in db.q_raw("""select fs.flow_id,r.source_id,r.member_path,r.details_json from flow_sources fs
-            join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+    # The journal stands on the left: an import holds the right side of a join in memory (_pair_sources).
+    for row in db.q_raw("""select fs.flow_id,r.source_id,r.member_path,r.details_json from import_records r
+            join flow_sources fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
             where fs.case_id=? and r.disposition<>'removed'
               and (contains(r.details_json,'reversal') or contains(r.details_json,'cancellation_role'))""", [case_id]):
         role, partner, proven = reversal_marks(json.loads(row["details_json"] or "{}"))
@@ -5112,7 +5113,7 @@ def _pair_sources(case_id, flow_ids):
     if not flow_ids:
         return {}
     # Restrict the links before joining the wide record journal, and keep the journal on the left: an
-    # import joins as written and holds the right side in memory, here every record's details of the case.
+    # import joins as written and holds the right side in memory, here every record's details in the database.
     return {row["flow_id"]: {"source_file": row["filename"] if row["member_path"] in ("", "table.csv") else row["member_path"],
                              "source_sheet": row["sheet"] or None, "source_row": int(row["source_row"])}
             for row in db.q_raw("""with focus as materialized (
