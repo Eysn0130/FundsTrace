@@ -284,7 +284,7 @@ def _admit(case_id, import_id, session, request, choices, revision, original, re
                 raise ServiceError(422, "column_decision_invalid", "同一映射格只能确认一项建议")
             readings.append(reading)
             continue
-        staged = _staged(case_id, import_id, session, choice, revision)
+        staged = _staged(case_id, import_id, session, choice, revision, replay_frozen)
         entries.append(_entry(choice, staged, {item["receipt_id"] for item in rejected}))
     places = {(entry["member_path"], entry["header_row"], entry["field"]) for entry in entries}
     gone = {receipt for receipt, _staged_ in withdrawn}
@@ -600,7 +600,7 @@ def _reading(case_id, import_id, session, request, choice, revision, original):
     return entry
 
 
-def _staged(case_id, import_id, session, choice, revision):
+def _staged(case_id, import_id, session, choice, revision, replay_frozen=False):
     from . import imports
     from .decisions import import_assessed
 
@@ -645,8 +645,8 @@ def _staged(case_id, import_id, session, choice, revision):
         if not _confirmation_valid(session, revision, choice.receipt_id, staged):
             imports._source(session)
             raise ServiceError(422, "column_decision_invalid", "映射建议与本次原件不符")
-    if choice.confirmed_by_user and told_by_second_book({"decision": staged}):
-        # The offer rests on other books of the case, which may be gone since.
+    if choice.confirmed_by_user and not replay_frozen and told_by_second_book({"decision": staged}):
+        # The offer rests on other books of the case, which may be gone since. Once confirmed it is the user's.
         from .decisions import import_party_proof, import_queue
         region = import_queue._whole_region(case_id, import_id, scope)
         if not region or not import_party_proof.verify(case_id, region, staged["column"]).supported:
@@ -708,7 +708,7 @@ def _entry(choice, staged, rejected):
             "proof_kind": staged["proof"]["kind"] if basis != CONFIRMED else "none", "decision": staged}
 
 
-def check_applied(request, plan):
+def check_applied(session, request, plan):
     """Every frozen choice must be read as decided in its own region; otherwise nothing is frozen."""
     from .decisions import import_assessed
 
@@ -723,7 +723,11 @@ def check_applied(request, plan):
             raise ServiceError(422, "column_decision_not_applied", "映射未能用于所指表区，请重新预览")
         if _assessed(entry):
             # The column may add its own facts; whatever the preview accepted before still stands.
-            if not import_assessed.keeps(entry["decision"]["proof"]["base"], plan, opened, party=party):
+            # A direction the user gave a row since is not the column's doing: it is judged on the reading without it.
+            before = entry["decision"]["proof"]["base"]
+            judge = lambda reading: import_assessed.keeps(before, reading, opened, party=party)
+            kept = import_assessed.answered_since(session, request, before, judge)
+            if not (judge(plan) if kept is None else kept):
                 raise ServiceError(422, "column_decision_not_applied", "采用映射会改变原行或其他已核字段，请重新预览")
 
 

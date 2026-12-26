@@ -14,7 +14,7 @@ exactly its unit (`calibration`). No cell value, heading text or model reply
 leaves this module, only codes, positions, counts and digests.
 """
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 import datetime as dt
 from decimal import Decimal
 from hashlib import sha256
@@ -827,6 +827,8 @@ class Base(NamedTuple):
     # {member path: [digest, digest without the other party's account, how many rows state one]}: a column that names it
     # may change nothing else of its own table, and nothing at all of another.
     members: Mapping = {}
+    # The directions the user had given rows of the original when it was read: a later one moves a row, not the column.
+    answers: Sequence = ()
 
 
 _CORE = ("currency", "payer_account", "payee_account", "payer_name", "payee_name", "self_account", "self_name")
@@ -932,12 +934,24 @@ def _reader(session, request, profile):
     return read
 
 
+def answered_since(session, request, before, judge):
+    """`judge` on the original read with the answers `before` was read with, or None where none was given or taken
+    back since. An answer can move other rows too (its prints, a reversal), so the two are never told apart by row."""
+    from .. import import_column_decision as decisions, imports
+
+    then = list(before.get("answers") or ())
+    if then == list(request.get(decisions.ROWS) or ()):
+        return None
+    return _reader(session, {**request, decisions.ROWS: then}, imports._table_profile(session))(decisions.frozen(request), judge)
+
+
 def standing(session):
     """The rows this preview accepts as it stands (`Base`)."""
     from .. import import_column_decision as decisions, imports
 
     request = json.loads(session["request_json"] or "{}")
-    return _reader(session, request, imports._table_profile(session))(decisions.frozen(request), base)
+    return _reader(session, request, imports._table_profile(session))(decisions.frozen(request), base)._replace(
+        answers=request.get(decisions.ROWS) or [])
 
 
 def trial(case_id, import_id, revision, scope, field, column):
@@ -959,7 +973,7 @@ def trial(case_id, import_id, revision, scope, field, column):
     earlier, read = decisions.frozen(request), _reader(session, request, imports._table_profile(session))
 
     try:
-        before = read(earlier, base)
+        before = read(earlier, base)._replace(answers=request.get(decisions.ROWS) or [])
         choice = {"member_path": scope["member_path"], "header_row": scope["header_row"],
                   "field": field, "column": column, "basis": decisions.CONFIRMED,
                   "decision": {"agreement": {"second_book": bool(scope.get("second_book"))}}}
