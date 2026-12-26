@@ -162,7 +162,7 @@ export function fileResults({root, own = [], readable = '', question}) {
   /** The person asked for something at a place of the app's own to go: whatever it was, it did not. */
   function unwantedThere({all}, file) {
     // Also what they said not to do: that it was not removed is true all the same.
-    const parts = all.split(/[\n，。；！？]/).filter(part => part.trim()), named = part => part.includes(file) || part.includes(path.basename(file));
+    const parts = all.split(/[\n，。；！？;]|,(?!\d)/).filter(part => part.trim()), named = part => part.includes(file) || part.includes(path.basename(file));
     // 删除以下文件： / 把它删除: the wish stands beside the name, and names no other file.
     const beside = part => part !== undefined && !named(part) && /删|清[空理除]|移除|移动|移走|移[到至]/.test(part) && !/[行列]|重复|空格|内容|[\\/]|\.[a-z]\w{1,4}\b/i.test(part);
     return parts.some((part, at) => named(part) && (wants(part, 'remove', 'move') || beside(parts[at - 1]) || beside(parts[at + 1])));

@@ -111,6 +111,8 @@ test('the calls of a case that are asked about, and the ones that are not', asyn
     ...['把说明.txt里的利率从 3% 调为 4%', '把《说明.txt》的标题设为居中', '说明.txt 的甲方写成合成甲'].map(said => [said, write('说明.txt'), /^循迹想改动已有文件 说明\.txt。$/]),
     // Words that only look like a change, and a step that is called off, give no leave.
     ...['说明.txt 里利率调高的有几处？', '说明.txt 有利率调高的约定吗？', '核对说明.txt 里调低利率的条款'].map(said => [said, write('说明.txt'), /改动已有文件/]),
+    // An amount stays whole, a list of numbers does not.
+    ['删除 1,2 号附件，保留说明.txt', bash('rm 说明.txt'), /删除文件/], ['核对说明.txt 第3,4条的修改', write('说明.txt'), /改动已有文件/], ['把说明.txt 的金额改成 1,234,567.00 元', write('说明.txt'), ''],
     ['删除说明.txt 这一步不要了，其他照做', bash('rm 说明.txt'), /^循迹想/], ['删除文件的步骤不要了，直接导出结果', bash('rm 说明.txt'), /^循迹想/],
     ...['说明.txt 里的统一社会信用代码是多少？', '说明.txt 里写明的利率是多少？', '说明.txt 里哪些被认定为可疑？', '说明.txt 里写了什么？', '请说明原因，写一份报告'].flatMap(said => [[said, write('说明.txt'), /改动已有文件 说明\.txt。你的提问没有要求这样做/], [said, bash('echo x > 说明.txt'), /可能改动已有文件/]]),
     ['说明.txt 里写了什么？', bash('rm 说明.txt'), /删除文件。你的提问没有要求/], ['删除 说明.txt', bash('cmd /c del/s 说明.txt'), /删除文件/],
