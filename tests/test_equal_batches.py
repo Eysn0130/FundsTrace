@@ -11,10 +11,10 @@ from collections import defaultdict
 from decimal import Decimal
 from types import SimpleNamespace
 
-import duckdb
 import openpyxl
 import pytest
 
+from app import duckdb_engine
 from app.services import import_posting_overlap, import_reprints
 from test_automatic_table_import import preview as upload
 from test_folder_evidence import complete
@@ -106,7 +106,7 @@ def test_a_crowd_gives_the_pairs_that_comparing_each_with_each_gives(monkeypatch
     """The pairs are counted by what rows write; the answer is that of the plain comparison, at the limit too."""
     draw, limit = random.Random(seed), (3, 20, 100)[seed % 3]
     monkeypatch.setattr(import_reprints, "PAIR_LIMIT", limit)
-    con = duckdb.connect()
+    con = duckdb_engine.connect()
 
     def q_raw(sql, params):
         cursor = con.execute(sql, params)

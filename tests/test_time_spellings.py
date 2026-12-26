@@ -398,15 +398,15 @@ def test_compact_seconds_need_a_valid_untruncated_transaction_clock(client):
         ["SYN-MIN", "2037-02-01 11:12", "20370201111213", *([""] * 9), "SYN-A", "SYN-B", "1.00", "CNY"],
         ["SYN-LIMIT", "20370201111213", *(["20370201111213"] * 10), "SYN-A", "SYN-B", "2.00", "CNY"],
         ["SYN-DAY", "20370230111213", *([""] * 10), "SYN-A", "SYN-B", "3.00", "CNY"],
-        ["SYN-TIME", "20370201 256080", *([""] * 10), "SYN-A", "SYN-B", "4.00", "CNY"])
+        ["SYN-TIME1", "20370201 256080", *([""] * 10), "SYN-A", "SYN-B", "4.00", "CNY"])
     job = _commit(client, cid, _preview(client, cid, raw))
-    # SYN-TIME counts on its day: only its clock cannot be read (ruling of 2026-12-24).
+    # SYN-TIME1 counts on its day: only its clock cannot be read (ruling of 2026-12-24).
     assert job["stage"] == "done" and job["result"]["ok"] == 3
     records = _records(client, cid, job)
     assert [r["role"] for r in json.loads(_locator(records[2])["time_evidence"])["values"]] == ["transaction", "posting"]
     assert _locator(records[3])["time_evidence_limited"] == "true"
     assert [records[n]["reason_code"] for n in (4, 5)] == ["invalid_time", "transaction_valid"]
-    assert _flows(client, cid)["SYN-TIME"]["trade_time"] == "2037-02-01 00:00:00"
+    assert _flows(client, cid)["SYN-TIME1"]["trade_time"] == "2037-02-01 00:00:00"
     for n in (2, 3, 4, 5):
         assert not time_precision.writes_seconds(_locator(records[n]))
 

@@ -1480,7 +1480,7 @@ test('superseded Q1 and held Excel: ' + action, async () => {
   const first = submit('SYN-C');
   if (action === 'rebound') h.switchCanvas(canvas);
   if (action === 'new graph' || action === 'rebound') await h.context.loadGraph(false, h.context.caseContext(), { tableQuery:'caller' });
-  const second = submit('SYN-B');
+  const second = submit('SYN-B1');
   const { writing } = await hiddenExport(h, 'xlsx', reply, files);
   if (action === 'changed') epoch = fresh;
   q1.resolve(); await flush();
@@ -1488,9 +1488,9 @@ test('superseded Q1 and held Excel: ' + action, async () => {
   assert.deepEqual([files.length, h.element('exportFeedback').textContent],
     action === 'changed' ? [0, ''] : [1, '已开始下载']);
   q2.resolve(); await Promise.all([first, second]); await flush();
-  assert.equal(h.element('fKw').value, 'SYN-B');
+  assert.equal(h.element('fKw').value, 'SYN-B1');
   assert.equal(h.element('queryState').textContent, '已应用');
-  assert.equal(h.reads.filter(r => r.key === 'flows').at(-1).url.searchParams.get('kw'), 'SYN-B');
+  assert.equal(h.reads.filter(r => r.key === 'flows').at(-1).url.searchParams.get('kw'), 'SYN-B1');
   assert.deepEqual(h.rows().map(row => row.trade_no), ['SYN-B1']);
   assert.deepEqual([...h.state.tracked], epoch.graph.tracked_ids);
 });
