@@ -1386,7 +1386,7 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None):
     before the reversal, at most a week, and the balance returns to what it was, or where both rows name that party, and of more than a day before only where every row of the amount does. Where none can be told, the
     reversal counts and is marked for 2+1. ``doubts`` receives {(path, row): the row it may take back} of each 冲账
     whose original only the party speaks against."""
-    found, taken, apart_from = {}, set(taken), {}
+    found, taken, apart_from, returned_by = {}, set(taken), {}, {}
     books, copies = defaultdict(list), defaultdict(list)
     for fact in facts:
         if _pairable(fact):
@@ -1403,8 +1403,34 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None):
         return None if placeholder_number(number) else (number, None if _serial(number) else fact["time"][:10])
 
     def another(original, back):
-        """Whether the text of the reversal names the number of another row, in the table or not (2026-12-24)."""
-        return bool(back.get("original_number") and _another_number(back["original_number"], original["number"]))
+        """Whether the text of the reversal names the number of another row, in the table or not (2026-12-24). A number
+        no row of the case can bear (``strange``, case_reversals) speaks neither way, so there the balances must prove
+        the row, and that row alone (2026-12-26)."""
+        return bool(back.get("original_number") and _another_number(back["original_number"], original["number"])
+                    and not (back.get("strange") and proven(original, back)))
+
+    def proven(original, back):
+        """Whether the balances say that the money of this row, and of no other row still free, came back. A row that
+        writes no balance may be the one as well, and one whose way nobody can read. In a book that states no serial
+        (``strange`` is "unnumbered") the nearest of several that the balances fit is the one (2026-12-26)."""
+        key = back["path"], back["row"], len(taken)
+        if key not in returned_by:
+            way = ledgers.went(back)
+            fits = [fact for fact in books[_book(back), back["amount"]]
+                                if way and fact is not back and (fact["path"], fact["row"]) not in taken
+                                and not _says(fact) and ledgers.way(fact) != way
+                                and ledgers.moment(fact) <= ledgers.moment(back) and _days(fact, back) <= ADJACENT_DAYS
+                                and _may_be_one(fact, back)
+                                and (None in (ledgers.balance(fact), ledgers.way(fact)) or ledgers.returned(fact, back))]
+            if fits and back["strange"] == "unnumbered" and not any(None in (ledgers.balance(fact), ledgers.way(fact)) for fact in fits):
+                nearest = max(fits, key=lambda fact: (ledgers.moment(fact), ledgers.place(fact)))
+                # A date alone may be any time of its day: beside a clock of that day neither row is the nearer.
+                if not any(bool(fact.get("midnight")) != bool(nearest.get("midnight")) and fact["time"][:10] == nearest["time"][:10]
+                           for fact in fits):
+                    fits = [nearest]
+            returned_by[key] = {_printed(fact) for fact in fits}
+        return (ledgers.balance(original) is not None and ledgers.returned(original, back)
+                and returned_by[key] == {_printed(original)})
 
     def tied(original, back):
         return (original["number"] and original["number"] == named(back)
