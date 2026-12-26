@@ -84,6 +84,7 @@ def add(tmp_path, monkeypatch):
     root = paths.case_root("7")
     library.seed(root)
     provider = SimpleNamespace(calls=[], port=1, key="k", model="m", failures=0, model_failed=False)
+    provider.abandon = lambda: provider.__dict__.update(failures=0, model_failed=False)
     waited = []
 
     def wait(store, did, model, _progress):
@@ -92,6 +93,8 @@ def add(tmp_path, monkeypatch):
         if "模型" in name:
             model.failures, model.model_failed = 3, True
             raise RuntimeError("Document failed: model")
+        if "慢" in name:
+            raise TimeoutError("Wiki ingest timeout")
         if "坏" in name:
             raise RuntimeError("Document failed: chunk")
         if "截断" in name:
@@ -100,6 +103,8 @@ def add(tmp_path, monkeypatch):
             store.rows("DELETE FROM pages WHERE body LIKE ?", f'%{did}%')
         if "磁盘" in name:
             raise OSError(28, "No space left on device")
+        if "满" in name:
+            raise sqlite3.OperationalError("database or disk is full")
 
     monkeypatch.setattr(library, "wait_document", wait)
 
@@ -150,19 +155,38 @@ def test_a_file_that_cannot_be_added_leaves_no_trace(add, bad, code, place):
 def test_nothing_is_published_when_no_file_is_left_or_the_cause_is_not_a_file(add):
     add(("已有.txt", "已有资料。"))
     before = library.state(add.root)
-    for files in ([("坏一.txt", "甲。"), ("坏二.txt", "乙。")], [("一.txt", "甲。"), ("磁盘.txt", "乙。")], [("坏.txt", "丙。")]):
-        with pytest.raises((RuntimeError, OSError)):
+    for files in ([("坏一.txt", "甲。"), ("坏二.txt", "乙。")], [("一.txt", "甲。"), ("磁盘.txt", "乙。")],
+                  [("一.txt", "甲。"), ("满.txt", "乙。")], [("坏.txt", "丙。")]):
+        with pytest.raises((RuntimeError, OSError, sqlite3.Error)) as failed:
             add(*files)
+        assert worker.cause(failed.value)[0] == ("not_indexed" if "坏" in files[-1][0] else "capacity")
         assert library.state(add.root) == before
 
 
-def test_a_failing_model_is_started_for_two_files_at_most(add):
-    view, rejected, _ = add(("一.txt", "甲。"), ("模型一.txt", "乙。"), ("模型二.txt", "丙。"), ("三.txt", "丁。"))
-    assert names(view) == ["一.txt"] and [code for _, code in rejected] == ["model_failed"] * 3
+def test_a_file_that_cannot_be_read_does_not_stop_the_others(add):
+    view, rejected, _ = add(("破损.docx", b"PK broken"), ("一.txt", "甲。"))
+    assert names(view) == ["一.txt"] and rejected == [("破损.docx", "unreadable")]
+
+
+def test_room_for_the_copy_is_asked_for_before_a_batch_starts(add, monkeypatch):
+    view, _, _ = add(("已有.txt", "已有资料。"))
+    head = library.state(add.root)["head"]
+    single = library.require_capacity(add.root, head, 10)
+    size = (add.root / head / "data/weknora.db").stat().st_size
+    assert library.require_capacity(add.root, head, 10, copies=2) == single + 40 + size
+    monkeypatch.setattr(library.shutil, "disk_usage", lambda _path: SimpleNamespace(free=single + size // 2))
+    with pytest.raises(ValueError, match="Insufficient space"):
+        add(("一.txt", "甲。"), ("二.txt", "乙。"))
+
+
+@pytest.mark.parametrize("kind,code", [("模型", "model_failed"), ("慢", "timeout")])
+def test_a_failing_model_is_started_for_two_files_at_most(add, kind, code):
+    view, rejected, _ = add(("一.txt", "甲。"), (kind + "一.txt", "乙。"), (kind + "二.txt", "丙。"), ("三.txt", "丁。"))
+    assert names(view) == ["一.txt"] and [found for _, found in rejected] == [code, code, "not_tried"]
     assert not any(name.startswith("三") for name in add.waited) and not add.provider.model_failed
     # One file on which the model fails, then one it can read.
-    view, rejected, _ = add(("模型.txt", "戊。"), ("四.txt", "己。"))
-    assert names(view) == ["一.txt", "四.txt"] and rejected == [("模型.txt", "model_failed")]
+    view, rejected, _ = add((kind + ".txt", "戊。"), ("四.txt", "己。"))
+    assert names(view) == ["一.txt", "四.txt"] and rejected == [(kind + ".txt", code)]
 
 
 def ask(view, folder, chunk, question, answer):
@@ -190,6 +214,20 @@ def test_an_answer_lists_every_document_that_holds_its_text(add):
     second.chmod(0o600)
     second.write_bytes(b"damaged")
     assert ask(view, folder, found, asked, said + "（确认-甲.txt）") == (False, both[:1], both[:1])
+
+
+@pytest.mark.parametrize("later", ["另一份登记编号 QH-RX-740，金额为人民币 9900.00 元。", "本登记作废。"])
+def test_a_shared_passage_does_not_make_another_document_a_source(add, later):
+    """The other document goes on after the passage: with other facts, or taking it back. Nobody has read that."""
+    view, _, _ = add(("确认-甲.txt", TEXT), ("确认-乙.txt", TEXT + "\n" + later))
+    folder = add.root / library.state(add.root)["head"]
+    first, second = view["documents"]
+    shared = first["chunks"][0]
+    second["chunks"] = [{**second["chunks"][0], "content": shared["content"]},
+                        {**second["chunks"][0], "id": "later", "chunk_index": 1, "content": later}]
+    asked, said = "登记编号 QH-RX-739 的登记金额是多少？", "登记编号 QH-RX-739，本次退款申请登记的金额为人民币 8600.00 元。"
+    assert ask(view, folder, shared, asked, said + "（确认-甲.txt）") == (False, ["确认-甲.txt"], ["确认-甲.txt"])
+    assert ask(view, folder, shared, "确认-乙.txt 里" + asked, said + "（确认-乙.txt）")[0]
 
 
 def test_the_page_gets_names_and_the_journal_only_codes():

@@ -124,6 +124,7 @@ const reasons={capacity:'没有足够的空间留存上一版。',stale:'核对�
   missing_wiki:'有片段没有生成可回查的 Wiki，请拆分文档后重试。',no_evidence:'没有查到可核实的原文。',
   length:'文件超过提炼范围。',model_unanswered:'本机模型没有答完这份资料，可稍后重试。',model_failed:'本机模型处理这份资料时连续 3 次异常退出，可稍后重试或拆分资料。',dangling_link:'未能建立准确的反向链接。',shutdown:'未能安全关闭本机引擎。',
   engine:'本机检索引擎没有接受这份资料。',not_indexed:'本机检索引擎未能为这份资料建立索引。',
+  unreadable:'无法读出这份资料的内容。',not_tried:'前面连续两份资料处理失败，这份没有处理，可稍后重试。',
   timeout:'处理超过时限，可稍后重试或拆分资料。',sections:'分段结果无法核对，请拆分文档后重试。',ocr:'文件需要先识别图中文字。'}
 const cause=code=>reasons[code]||'出现未能识别的问题，已记入本机运行记录。'
 // The files a batch went on without: a title, and every name with its cause.
@@ -131,7 +132,7 @@ function leftOut(files){
   if(!files?.length)return []
   const groups=new Map()
   for(const {name,reason} of files)groups.set(cause(reason),(groups.get(cause(reason))||'')+'《'+name+'》')
-  return [files.length>1?files.length+' 份资料未能收入':'有 1 份资料未能收入',[...groups].map(([why,names])=>names+why).join('')]
+  return [files.length+' 份资料未能收入',[...groups].map(([why,names])=>names+why).join('')]
 }
 
 function Library({b,initial}){
@@ -241,6 +242,14 @@ function Library({b,initial}){
       document.removeEventListener('visibilitychange',resume)
     }
   },[api])
+  function sayEnded({event,total,rejected,reason}){
+    const [title,detail]=leftOut(rejected)
+    if(event==='published')say(title&&title+'，其余已收入。','warning',{detail})
+    else if(event==='failed'){
+      if(title&&rejected.length===total)say(title+'，已保留上一版本。','error',{detail})
+      else say(cause(reason)+'已保留上一版本。','error',{detail})
+    }
+  }
   async function inspect(op,report=true){
     try{
       const current=await api('status')
@@ -259,23 +268,15 @@ function Library({b,initial}){
       pending.current=!!current.busy
       setTask(current)
       setReady(true)
-      // Said also to a page opened after the import ended: a file left out must not go unnoticed.
-      if(!current.busy&&current.event==='published'){
-        const [title,detail]=leftOut(current.rejected)
-        say(title&&title+'，其余已收入。','warning',{detail})
-      }
+      if(!current.busy&&report)sayEnded(current)
       if(current.busy)clock.current=setTimeout(()=>inspect(op),current.action==='note'?520:1650)
-      else if(current.event==='failed'&&report){
-        const [title,detail]=leftOut(current.rejected)
-        if(title&&current.rejected.length===current.total)say(title+'，已保留上一版本。','error',{detail})
-        else say(cause(current.reason)+'已保留上一版本。','error')
-      }
     }catch(e){
       if(op===poll.current&&data.seq===seq.current)expire(b,'未能读取任务状态，请重新打开知识库。')
     }
   }
   useEffect(()=>{
     if(initial.interrupted?.discarded)say('上次处理未完成，已清理未发布的临时副本。原版本仍可使用。','warning')
+    if(initial.interrupted?.ended)sayEnded(initial.interrupted.ended)
     if(initial.interrupted?.retained)say('有临时副本未能安全识别，已原样保留。','warning')
     const lost=initial.view.documents.filter(d=>d.unavailable)
     if(lost.length)say('《'+lost[0].name+'》'+(lost.length>1?'等 '+lost.length+' 份资料的':'的')+'原件已损坏或缺失，依据它的条目暂不显示，其余照常使用。打开这份资料即可补回原件。','warning')

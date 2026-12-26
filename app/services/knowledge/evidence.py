@@ -95,16 +95,28 @@ def matched_chunks(documents, evidence):
     return list(seen.values())
 
 
-def with_equal_text(documents, pairs, folder):
-    """The retrieved chunks, and the same text wherever another document of the library holds it too.
+def _whole_text(doc):
+    """What a document reads as, passage by passage with what is hidden or a note, or None when it cannot stand for
+    another one: withheld, or recognized from an image."""
+    if doc.get("scans") or not doc.get("chunks"):
+        return None
+    return (tuple(chunk["content"] for chunk in doc["chunks"]),
+            tuple((block["text"], block.get("aside"), tuple(map(tuple, block.get("veiled", ()))))
+                  for block in doc.get("locations", ())))
 
-    A search returns one of several equal chunks, so an answer resting on it rests on every document that has it.
-    One that cannot be opened, or whose text was recognized from an image, is not brought in this way."""
-    holders = {}
+
+def with_equal_text(documents, pairs, folder):
+    """The retrieved chunks, and the same ones of every other document that reads the same from beginning to end.
+
+    The search returns one of several equal chunks, so an answer resting on it rests on each of these documents.
+    A shared passage is not enough: the rest of the other document may say something else, or take it back."""
+    read = {}
     for doc, chunk in pairs:
-        holders.setdefault(chunk["content"], set()).add(doc["id"])
-    equal = [(doc, chunk) for doc in documents if not doc.get("scans") for chunk in doc.get("chunks") or []
-             if doc["id"] not in holders.get(chunk["content"], {doc["id"]})]
+        if text := _whole_text(doc):
+            read.setdefault(text, set()).add(next(i for i, c in enumerate(doc["chunks"]) if c["id"] == chunk["id"]))
+    found = {chunk["id"] for _, chunk in pairs}
+    equal = [(doc, doc["chunks"][i]) for doc in documents for i in sorted(read.get(_whole_text(doc), ()))
+             if doc["chunks"][i]["id"] not in found]
     gone = lost(folder, {doc["id"]: doc for doc, _ in equal}.values())
     return [*pairs, *(pair for pair in equal if pair[0]["id"] not in gone)]
 
@@ -1694,8 +1706,8 @@ def reference_links(documents, answer):
     """A name in prose cannot identify one of multiple same-named attachments."""
     seen, citations = [], []
     _, mentions = SourceNames(documents).display(answer["text"], set(answer["ids"]))
-    # The answer rests on this text in every document that has it, whichever of them it names.
-    texts = {chunk["content"] for doc in documents if doc["id"] in mentions for chunk in doc.get("chunks") or []}
+    # Of documents that read the same, the answer may name only one.
+    texts = {_whole_text(doc) for doc in documents if doc["id"] in mentions} - {None}
     for ordinal, doc in enumerate(documents):
         if doc["id"] not in answer["ids"]:
             continue
@@ -1709,6 +1721,6 @@ def reference_links(documents, answer):
             row.update(position=[block, start, end], name=label + " · " + location)
         seen.append(row)
         if not shared and not answer["blocked"] and (
-                doc["id"] in mentions or any(chunk["content"] in texts for chunk in doc.get("chunks") or [])):
+                doc["id"] in mentions or _whole_text(doc) in texts):
             citations.append(row)
     return seen, citations

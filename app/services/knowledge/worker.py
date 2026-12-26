@@ -26,7 +26,8 @@ KNOWN = {"Insufficient space": "capacity", "Stale review": "stale", "Changed sou
          "Source exceeds trial context": "length", "PDF needs OCR": "ocr",
          "Backlink not saved": "dangling_link", "Unexpected stored note": "note_changed",
          "Local model failed repeatedly": "model_failed", "Document failed": "not_indexed",
-         "Wiki ingest timeout": "timeout", "Unexpected chunk count": "sections"}
+         "Wiki ingest timeout": "timeout", "Unexpected chunk count": "sections",
+         "Not tried": "not_tried", "database or disk is full": "capacity", "[Errno 28]": "capacity"}
 
 phase = "starting"
 requests = []
@@ -59,6 +60,8 @@ def cause(error):
         code = "source"
     elif isinstance(error, ApiFailure):
         code = "engine"
+    elif code == "other" and getattr(error, "unreadable", False):
+        code = "unreadable"
     return code, error.answer if isinstance(error, ApiFailure) else None
 
 

@@ -194,8 +194,11 @@ def staging_bytes(root, old, incoming=0):
     return prior_size + incoming * 4 + 512 * 1024**2
 
 
-def require_capacity(root, old, incoming=0):
+def require_capacity(root, old, incoming=0, copies=1):
+    """`copies`: 2 when a batch also keeps the database as it was before the file in hand (_checkpoint)."""
     needed = staging_bytes(root, old, incoming)
+    if copies > 1:
+        needed += incoming * 4 + ((root / old / "data/weknora.db").stat().st_size if old else 0)
     if shutil.disk_usage(root).free < needed:
         raise ValueError("Insufficient space for staging")
     return needed
@@ -301,17 +304,26 @@ def _checkpoint(folder):
     return {path for path in (folder / "data").rglob("*") if path.is_file()}
 
 
-def _roll_back(store, folder, files, keys):
+def _roll_back(store, folder, files, keys, provider):
     try:
         store.close()
     except RuntimeError:
         store.proc = None  # it had to be killed; its database is replaced below in any case
-    for path in list((folder / "data").rglob("*")):
-        if path.is_file() and path not in files:
-            path.unlink()
-    for tail in ("-wal", "-shm"):
-        (folder / ("data/weknora.db" + tail)).unlink(missing_ok=True)
-    os.replace(folder / CHECKPOINT, folder / "data/weknora.db")
+    provider.abandon()
+    for attempt in range(20):
+        try:
+            for path in list((folder / "data").rglob("*")):
+                if path.is_file() and path not in files:
+                    path.unlink()
+            for tail in ("-wal", "-shm"):
+                (folder / ("data/weknora.db" + tail)).unlink(missing_ok=True)
+            os.replace(folder / CHECKPOINT, folder / "data/weknora.db")
+            break
+        except PermissionError:
+            # On Windows a virus scanner can hold a file for a moment.
+            if attempt == 19:
+                raise
+            time.sleep(.5)
     store.start(keys)
 
 
@@ -353,7 +365,7 @@ def _admit(store, entry, recompile, provider, progress, index_only):
             if result["id"] != did:
                 raise ValueError("Changed deferred source")
         else:
-            result = store.upload(engine_name, engine_data, f"{digest}-{index}")
+            result = store.upload(engine_name, engine_data, f"{digest[:16]}-{index}")
             did = result["id"]
         progress("uploaded", bytes=len(engine_data), sha256=digest, part=index, parts=len(plan))
         wait_document(store, did, provider, progress)
@@ -402,14 +414,15 @@ def add(root, inputs, provider, progress, base=None, publish=True, *, engine, em
         unread = []
         try:
             plan, blocks = carriers(name, data, scans=scans, unread=unread)
+            if transcripts is not None and scans != transcripts.get(digest, {}):
+                raise ValueError("Scan was not previewed")
         except Exception as error:
+            error.unreadable = True
             if not several:
                 raise
             rejected.append((name, error))
             progress("skipped")
             continue
-        if transcripts is not None and scans != transcripts.get(digest, {}):
-            raise ValueError("Scan was not previewed")
         batch.append((name, data, digest, plan, blocks, scans, {"reader": READER, "unread": unread}))
     recompile = None
     if compile_id:
@@ -425,7 +438,7 @@ def add(root, inputs, provider, progress, base=None, publish=True, *, engine, em
                       {k: recompile[k] for k in ("reader", "unread") if k in recompile}))
     if not batch:
         raise rejected[0][1] if rejected else ValueError("Missing sources")
-    require_capacity(root, old, sum(len(item[1]) for item in batch))
+    require_capacity(root, old, sum(len(item[1]) for item in batch), copies=2 if several else 1)
     head, folder = stage(root, old, operation)
     progress("stage", edition=head, count=len(batch))
     with serve(root, head, create=not old, engine=engine) as store:
@@ -439,37 +452,39 @@ def add(root, inputs, provider, progress, base=None, publish=True, *, engine, em
         progress("ready", prior=len(docs))
         # Only the model requests of documents that stay count for this edition.
         counted, mark = [], len(provider.calls)
-        crashed = 0  # files in a row on which the model process kept failing
+        stuck = 0  # files in a row on which the model kept failing or did not finish in time
         for entry in batch:
-            if crashed == 2:
-                # Two different files: it is the model, not the file. The rest would only start it again and again.
-                rejected.append((entry[0], RuntimeError(MODEL_FAILED)))
+            if stuck == 2:
+                # Two different files: it is the model, not the file. The rest would only wait for it again and again.
+                rejected.append((entry[0], RuntimeError("Not tried after two failures in a row")))
                 progress("skipped")
                 continue
             files = _checkpoint(folder) if several else None
             try:
                 item = _admit(store, entry, recompile, provider, progress, index_only)
+                asked = provider.calls[mark:]
                 if several:
-                    _settled(store, view, [*docs, item], provider.calls[mark:], index_only)
+                    _settled(store, view, [*docs, item], asked, index_only)
+                mark += len(asked)
             except Exception as error:
-                if not several or isinstance(error, OSError) and not isinstance(error, (TimeoutError, ConnectionError)):
+                if not several or isinstance(error, sqlite3.Error) or (
+                        isinstance(error, OSError) and not isinstance(error, (TimeoutError, ConnectionError))):
                     raise  # nothing else to keep, or the disk, where no other file would fare better
                 failed = bool(getattr(provider, "model_failed", False))
-                crashed = crashed + 1 if failed else 0
+                stuck = stuck + 1 if failed or isinstance(error, TimeoutError) else 0
                 rejected.append((entry[0], RuntimeError(MODEL_FAILED) if failed else error))
-                _roll_back(store, folder, files, read(root / "private.json"))
-                provider.failures, provider.model_failed = 0, False
+                _roll_back(store, folder, files, read(root / "private.json"), provider)
+                mark = len(provider.calls)
                 progress("skipped")
             else:
-                crashed = 0
+                stuck = 0
                 save_original(folder, entry[2], entry[1])
                 progress("chunks", count=len(item["chunks"]))
-                counted.extend(provider.calls[mark:])
+                counted.extend(asked)
                 if recompile:
                     docs[docs.index(recompile)] = item
                 else:
                     docs.append(item)
-            mark = len(provider.calls)
         (folder / CHECKPOINT).unlink(missing_ok=True)
         if several and len(rejected) == len(inputs):
             raise rejected[0][1]

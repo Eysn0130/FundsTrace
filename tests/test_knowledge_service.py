@@ -1183,3 +1183,48 @@ def test_saved_document_link_needs_a_new_click_and_cannot_move_to_another_case(k
     assert kb.post(P + "/bind", json={**click, "generation": 1, "request": 5,
                    "page_binding": recreated["page_binding"]}).status_code == 409
     assert not kb.post(P + "/home", headers=headers, json={**ticket, "op": "catalog"}).json()["enabled"]
+
+
+@pytest.mark.parametrize("ending", ["published", "failed"])
+@pytest.mark.parametrize("scope", ["case", "general"])
+@pytest.mark.parametrize("new_window", [False, True])
+def test_a_page_opened_after_an_import_ended_learns_once_what_was_left_out(kb, monkeypatch, ending, scope, new_window):
+    window, bound = opened(kb, scope=scope)
+    ticket = plan(kb, bound).json()["ticket"]
+    monkeypatch.setattr(service_module.library, "activate", lambda *_: None)
+    left = [{"name": "合成甲.txt", "code": "engine", "kind": "ApiFailure", "answer": {"http": 409, "code": "duplicate_file"}}]
+
+    def spawn(payload):
+        last = ({"event": "failed", "code": "engine", "reason": "ApiFailure", "stage": "ready", "rejected": left}
+                if ending == "failed" else {"event": "candidate_done", "head": "edition-" + payload["operation"][:12],
+                                            "counts": {}, "mode": "index", "rejected": left})
+        proc = subprocess.Popen([sys.executable, "-c", f"print({json.dumps(json.dumps(last))})"], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, start_new_session=True)
+        proc.stdin.close()
+        return proc
+
+    monkeypatch.setattr(service_module, "spawn_worker", spawn)
+    assert kb.post(P + "/upload", json=upload_body(bound, ticket)).json() == {"started": True}
+    settle(kb)
+    if scope == "case":
+        # Another case learns nothing of it.
+        other = bind(kb, window, case="8", request=2)
+        assert other.status_code == 200 and "ended" not in (other.json()["interrupted"] or {})
+    page = open_page(kb) if new_window else window
+    seen = bind(kb, page, request=3, scope=scope).json()
+    assert seen["interrupted"]["ended"] == {"event": ending, "total": 1, "rejected": [{"name": "合成甲.txt", "reason": "engine"}],
+                                            "reason": "engine" if ending == "failed" else None}
+    again = bind(kb, page, request=4, scope=scope).json()
+    assert "ended" not in (again["interrupted"] or {})
+    assert "合成甲" not in kb.service.journal.read_text("utf8")
+
+
+def test_a_page_that_saw_an_import_end_is_not_told_again(kb, monkeypatch):
+    window, bound = opened(kb)
+    ticket = plan(kb, bound).json()["ticket"]
+    monkeypatch.setattr(service_module, "spawn_worker", lambda _payload: (_ for _ in ()).throw(OSError("no process")))
+    assert kb.post(P + "/upload", json=upload_body(bound, ticket)).json() == {"started": True}
+    settle(kb)
+    status = kb.post(P + "/status", json={"case": "7", "session": bound["session"], "seq": 0}).json()
+    assert status["event"] == "failed"
+    assert "ended" not in (bind(kb, window, request=2).json()["interrupted"] or {})

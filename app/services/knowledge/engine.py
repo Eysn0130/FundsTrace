@@ -366,7 +366,8 @@ class WeKnora:
 
         The engine refuses a second file of the same type and bytes (HTTP 409 duplicate_file), so two originals that
         read the same could not both be kept. For the channels of its own connectors (usesSourceIdentityDuplicateCheck
-        in v0.9.1) it compares only files that come from the same external source; the channel has no other effect."""
+        in v0.9.1) it compares only files that come from the same external source; the channel has no other effect.
+        A question's model can see `source` beside the document, so it must be short and say nothing."""
         boundary = "ftlab" + secrets.token_hex(16)
         fields = {"process_config": {"summary_enabled": False},
                   "metadata": {"datasource_id": "fundstrace", "external_id": source}}

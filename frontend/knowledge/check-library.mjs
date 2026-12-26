@@ -320,7 +320,7 @@ await until(()=>root.textContent.includes('无法核对知识库会话'))
 assert.equal(root.querySelector('.workspace'),null)
 checks.push('unverifiable_foreground_fails_closed')
 // The service's own rule: a citation is opened only by the page binding it holds now. Replies take a moment.
-let held=null
+let held=null,told=null
 const answer=w.fetch
 w.fetch=async(path,init)=>{
   if(!path.endsWith('/bind'))return answer(path,init)
@@ -332,7 +332,7 @@ w.fetch=async(path,init)=>{
   await new Promise(resolve=>setTimeout(resolve,40))
   if(!fits||body.citation==='gone')return reply({detail:'无法核对这份引文'},409)
   return reply({...manifest,session:'s'+body.request,page_binding:'p'+body.request,
-    interrupted:body.citation?null:{discarded:1}})
+    interrupted:told?{ended:told}:body.citation?null:{discarded:1}})
 }
 const cited=start=>requests.slice(start).filter(r=>r.op==='bind')
 const opened=async(start,citation)=>{
@@ -352,22 +352,25 @@ assert.deepEqual(cited(from).map(r=>r.citation),[undefined,'first'])
 await until(()=>notices.length)
 assert.deepEqual(notices.map(n=>n.title),['上次处理未完成，已清理未发布的临时副本。原版本仍可使用。'])
 checks.push('citation_after_reload_binds_the_page_first')
-// An import that ended while no page was open: the files it went on without are named with their causes.
-for(const [event,total,titles,detail] of [
-  ['published',3,['2 份资料未能收入，其余已收入。'],'《甲.txt》本机检索引擎没有接受这份资料。《乙.txt》出现未能识别的问题，已记入本机运行记录。'],
-  ['published',3,[],null]]){
+// How an import ended while no page was open comes with the binding, once. Files it went on without are named.
+const skipped=[{name:'甲.txt',reason:'engine'},{name:'乙.txt',reason:'new_code'}]
+const why='《甲.txt》本机检索引擎没有接受这份资料。《乙.txt》出现未能识别的问题，已记入本机运行记录。'
+for(const [ended,title,detail] of [
+  [{event:'published',total:3,rejected:skipped},'2 份资料未能收入，其余已收入。',why],
+  [{event:'failed',total:2,rejected:skipped,reason:'engine'},'2 份资料未能收入，已保留上一版本。',why],
+  [{event:'failed',total:3,rejected:skipped,reason:'capacity'},'没有足够的空间留存上一版。已保留上一版本。',why],
+  [{event:'failed',total:3,rejected:null,reason:'new_code'},'出现未能识别的问题，已记入本机运行记录。已保留上一版本。',undefined]]){
   handlers.shown(false)
   from=requests.length
   notices.length=0
-  status=()=>reply({busy:false,event,total,rejected:detail?[{name:'甲.txt',reason:'engine'},{name:'乙.txt',reason:'new_code'}]:undefined})
-  handlers.locate('7',{scope:'case',locator:event+total+!!detail})
-  await opened(from,event+total+!!detail)
-  await new Promise(resolve=>setTimeout(resolve,60))
-  const told=notices.filter(n=>n.title.includes('未能收入'))
-  assert.deepEqual([...new Set(told.map(n=>n.title))],titles)
-  if(detail)assert.equal(told[0].detail,detail)
+  told=ended
+  const locator=title+ended.total
+  handlers.locate('7',{scope:'case',locator})
+  await opened(from,locator)
+  await until(()=>notices.length)
+  assert.deepEqual(notices.map(n=>[n.title,n.detail]),[[title,detail]])
 }
-status=()=>reply({busy:false})
+told=null
 checks.push('files_left_out_are_named_with_their_causes')
 from=requests.length
 handlers.locate('7',{scope:'case',locator:'second'})
