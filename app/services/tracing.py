@@ -852,16 +852,12 @@ def _last_inflows(case_id, payments):
         inflows = [row for row in inflows if transaction_time.clock(row) is not None]
         inflows.sort(key=lambda row: (transaction_time.clock(row), int(row["id"])))
         clocks = [transaction_time.clock(row) for row in inflows]
-        for payment in rows:
-            at = transaction_time.clock(payment)
-            if at is None:
-                continue
-            paid, latest = _may_stand(at), None
+        # Payments that may stand at the same moments have the same last inflows (none is an inflow of its own payer).
+        for paid in {_may_stand(at) for at in map(transaction_time.clock, rows) if at is not None}:
+            latest = None
             for position in reversed(range(bisect_right(clocks, paid[1]))):
                 if latest and clocks[position] < latest:
                     break
-                if int(inflows[position]["id"]) == int(payment["id"]):
-                    continue
                 found[int(inflows[position]["id"])] = inflows[position]
                 # One stored without a time of day stands first in its day, and may have come last.
                 if latest is None and _may_stand(clocks[position])[1] < paid[0]:
@@ -892,27 +888,40 @@ def _possible_steps(case_id, credits, mains):
               and (payee_account=? or payer_account=? and payee_account in (select unnest(?::varchar[])) and payee_account<>?)
               and payer_account is distinct from payee_account and trade_time is not null
             order by trade_time,id""", [account, account, account, mains, account])
-        events = [(transaction_time.clock({**row, "trade_time": row["_clock"]}), row["payer_account"] == account, row["id"],
-                   row["currency"]) for row in ledger]
-        clocks = [event[0] for event in events]
+        # Only records of the credit's currency bear on its step (L1).
+        events, own = defaultdict(list), {}
+        for row in ledger:
+            clock = own[row["id"]] = transaction_time.clock({**row, "trade_time": row["_clock"]})
+            events[row["currency"]].append((clock, _may_stand(clock)[1], row["payer_account"] == account, row["id"]))
+        clocks = {currency: [event[0] for event in rows] for currency, rows in events.items()}
+
+        def pays(currency, first, last, key):
+            closes = None
+            rows = events.get(currency, ())
+            for index in range(bisect_left(clocks.get(currency, ()), datetime.combine(first.date(), time.min)), len(rows)):
+                clock, end, outflow, flow_id = rows[index]
+                if closes and clock > closes:
+                    break
+                if end < first or flow_id == key:
+                    continue
+                if outflow:
+                    return True
+                if closes is None and clock > last:
+                    closes = end
+            return False
+        # Equal credits have one answer, which is read once: a payroll or a till writes thousands in one minute.
+        # The credit's own record closes nothing, and could only where the ledger has it later than the credit itself.
+        answers = {}
         for key, credit in items:
             at = transaction_time.clock(credit)
             if at is None:
                 continue
             first, last = _may_stand(at)
-            closes = None
-            # Only records of the credit's currency bear on its step (L1).
-            for index in range(bisect_left(clocks, datetime.combine(first.date(), time.min)), len(events)):
-                clock, outflow, flow_id, currency = events[index]
-                if closes and clock > closes:
-                    break
-                if flow_id == key or currency != credit.get("currency") or _may_stand(clock)[1] < first:
-                    continue
-                if outflow:
-                    found.add(key)
-                    break
-                if closes is None and clock > last:
-                    closes = _may_stand(clock)[1]
+            asked = (credit.get("currency"), first, last, key if own.get(key, last) > last else None)
+            if asked not in answers:
+                answers[asked] = pays(*asked)
+            if answers[asked]:
+                found.add(key)
     return found
 
 
