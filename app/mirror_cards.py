@@ -472,7 +472,7 @@ def _one_number(case_id, links, classes, settled, apart, withheld):
     references = event_resolution.declared_references(case_id, list(rows))
     books, names, open_pairs, sure = links.own or set().union(*_books(case_id).values()), _Names(links), [], []
     for payer, payee in ((rows.get(one), rows.get(other)) for one, other in met):
-        if not (payer and payee) or mirror_same_number._number(payer, dated) is None or mirror_same_number._number(payee, dated) is None:
+        if not (payer and payee) or not (one := mirror_same_number._number(payer, dated)) or one != mirror_same_number._number(payee, dated):
             continue
         for row in (payer, payee):
             row["other"], row["number"] = ((row["payee_account"], row["raw_payee_account"]) if _paying(row) else
@@ -840,7 +840,7 @@ class _Step:
                 shown = row["card"] in map(_whole, other["own_cards"] or ())
                 ends[row["id"], "payee" if _paying(row) else "payer"] = other["self_account"], (
                     f"对方账本这一行写明账号 {account}、卡号 {row['number']}" if shown else
-                    f"{'账户资料表' if row['card'] in self.links.declared else '对方账本'}写明卡号 {row['number']} 属于账号 {account}"
+                    f"{'账户资料表' if other['self_account'] in self.links.declared.get(row['card'], ()) else '对方账本'}写明卡号 {row['number']} 属于账号 {account}"
                 ) + f"，{why}，这一笔读作该账号（规则）"
         return ends
 
@@ -868,7 +868,7 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked
     answered = _held(case_id)
     links = _Links(case_id)
     numbered, unsure = _one_number(case_id, links, classes, settled, apart, withheld)
-    settled |= {row["id"] for pair in numbered for row in pair}
+    settled = settled | {row["id"] for pair in numbered for row in pair}
     step = _Step(case_id, links, classes, settled, apart, serials, withheld)
     found, waiting = step.pairs() if step.rows else ([], [])
     taken = {row["id"] for pair in found for row in pair} | settled
