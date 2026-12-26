@@ -5,8 +5,9 @@ and whose they are. Preparing such a statement takes 0.1 to 0.2 seconds whatever
 issues nine: a case of twenty records opened in a second and a half. The case's totals, its lists and an account's
 page ask several times too. Inside its private read snapshot the case's
 rows are read once into temporary tables of the views' own names, which that connection finds first; the
-statements stay as they are. The macros that compute chosen records alone (``scoped_flows``) read the tables too. The tables hold the snapshot's rows and go with its connection: nothing is written
-to the case, shared with another reader or kept for the next one.
+statements stay as they are. The macros that compute chosen records alone (``scoped_flows``) read the tables too.
+The tables hold the snapshot's rows and go with its connection: nothing is written to the case, shared with
+another reader or kept for the next one.
 """
 import duckdb
 

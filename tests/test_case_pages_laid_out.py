@@ -48,7 +48,7 @@ def alike(client, database, case_id, monkeypatch):
         with monkeypatch.context() as border:
             border.setattr(case_book, "MOST_RECORDS", most)
             lay_out = case_book.lay_out
-            
+
             def seen(asked, *args):
                 done = lay_out(asked, *args)
                 if asked == case_id:
@@ -118,3 +118,20 @@ def test_a_write_during_a_read_shows_in_no_part_of_it(client, database, case, mo
             patched.setattr(funds_projection, name, written_between)
             assert read() == before
         assert during and read()["analysis_revision"] != before["analysis_revision"]
+
+
+def test_pages_say_the_same_where_there_is_no_memory_to_lay_the_case_out(client, database, case, monkeypatch):
+    from app.services import cases
+    expected = pages(client, database, case), counts(client, case)
+    keep, refused = database.snapshot_table, []
+
+    def short(name, *args):
+        if name == "effective_flows":
+            refused.append(name)
+            raise database.duckdb.OutOfMemoryException("synthetic")
+        return keep(name, *args)
+
+    monkeypatch.setattr(database, "snapshot_table", short)
+    cases._COUNTS.clear()
+    assert (pages(client, database, case), counts(client, case)) == expected
+    assert refused

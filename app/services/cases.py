@@ -82,7 +82,10 @@ def _case_counts(cid):
         held = _COUNTS.get(key)
         if held is None or held[0] != revision:
             case_book.lay_out(cid)
-            revision = analysis_snapshot.revision(cid)  # Short of memory, laying out leaves the snapshot for a new one.
+            # Short of memory, laying out leaves the snapshot for a new one.
+            if not raw_query("select 1 from cases where id=?", [cid]):
+                return None
+            revision = analysis_snapshot.revision(cid)
             _, fields, _ = funds_projection.summaries("select * from effective_flows where case_id=?", [cid], unique=True)
             held = _COUNTS[key] = revision, {"flow_count": fields["cnt"], "account_count": account_count(cid),
                                              "undecided_groups": undecided_groups(cid)}
