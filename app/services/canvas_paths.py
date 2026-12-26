@@ -16,6 +16,7 @@ _ROOT = re.compile(
 # Words of a sentence. The strong ones stand in no name of a file; 付款凭证 and 查封清单 are names, though.
 _ASKING = re.compile("多少|谁|吗|呢|什么|哪|几笔|对照|对比|核对|比较|参考|详见|是否|是不是|等于|一致|付给|转给|汇给|打给|付了|转了|收了|收到|之间|一共|总共|约定")
 _WORD = re.compile(_ASKING.pattern + "|打开|根据|附件|文件夹?|目录|转换|导入|上传|一下|请|先|再|[把将的和与跟及读看查在从用到按见里中内下上给了并]|[付转汇](?!款凭|账凭)|收(?!据|款|条|入证)|[有是]|[一-鿿](?=[A-Za-z0-9_-]*[A-Za-z])")
+_JOINS = re.compile("[和与跟及并的]|对照|核对|对比|比较|约定|对应|是否|有没有")
 _VERB = re.compile(_ASKING.pattern + "|打开|[查看读并再]")
 _BREAK = re.compile(r"[\s，。？！；、“”‘’「」《》（）()]")
 _NEVER = ':*?"<>|\n\r'
@@ -132,15 +133,21 @@ def split(text):
 
     def named(found):
         name, stem = found[0], _base(found[0])
+        own = re.search(rf"({_CODE})(?:\s*[(（]\d+[)）])?$", stem)
+        if own and re.search(r"\d", own[1]) and _PAPER.search(text[:found.start()] + stem[:own.start()]):
+            files.append(own[1])
+            return stem[:own.end(1)]  # 合同QH-HT-21.pdf is that contract, and is missed where the case has none.
         ahead = re.match(rf"({_CODE})\s+(?=\S)", stem)
-        if ahead and (_PAPER.search(text[:found.start()]) or (word := _WORD.match(stem, ahead.end())) and word.end() < len(stem)):
+        if ahead and (_PAPER.search(text[:found.start()]) or (word := _JOINS.match(stem, ahead.end())) and word.end() < len(stem)):
             files.append(stem[ahead.end():])
             return name[:ahead.end()] + gone(name[ahead.end():])  # 合同 QH-HT-21 和收据.pdf speaks of both.
+        if ahead and re.search(r"\d", ahead[1]) and not _ASKING.search(stem):
+            return gone(name)  # HT-2026-001 中国银行回单.pdf
         if stem.isdecimal():
             return name  # The file of an account, by its number: that is the account asked about.
         if _PAPER.search(text[:found.start()]) and re.search(r"[A-Za-z0-9]-?\d", stem):
             files.append(stem)
-            return stem  # 合同 QH-HT-21.pdf is that contract, and is missed where the case has none.
+            return stem
         starts = [one.end() for one in _WORD.finditer(stem) if one.end() < len(stem)]
         files.extend(stem[one:] for one in [0, *starts])  # Where the name begins is not always clear.
         begin = max(starts, default=0)
@@ -162,8 +169,8 @@ def _apart(text, mark):
     for one in re.split("[，。？！；,;?!\n]", text):
         if mark in one and not re.search("本案|案里|案件里|这个案", one):
             # 合同 C:\\a.docx and C:\\a.docx 里的合同 are that file. 合同的违约金和 C:\\a.pdf 一致吗 has a contract of its own.
-            one = re.sub(rf"(?:合同|协议|笔录)(?:文件)?[\s：:]*{mark}|{mark}\s*(?:这份|这个)?(?:里面?|中|上面?)?(?:写|约定)?的?\s*(?:合同|协议|笔录)", mark, one)
-            one = "、".join(re.findall("合同(?!款)|协议|笔录", one))
+            one = re.sub(rf"(?:合同|协议|笔录)(?:文件)?[\s：:（(]*{mark}|{mark}[\s）)]*[^和与跟及对比核照{mark}]{{0,8}}?(?:合同|协议|笔录)", mark, one)
+            one = "、".join(re.findall("合同(?!款)|协议|笔录", one)) if re.search("[和与跟及]|对照|核对|对比|比较", one) else ""
         said.append(one)
     return "，".join(said)
 
@@ -178,4 +185,5 @@ def only(text, facts):
 
 def payment(number, facts):
     """Whether a file is called by this number and the question is whether the books have it: 回单\\SYN0009.pdf 这笔入账了吗."""
-    return number.strip().upper() in (one.upper() for one in facts.files) and bool(re.search("流水|这笔|那笔|入账|到账|有没有", facts.question))
+    called = {re.sub(r"\s*[(（]\d+[)）]$", "", one).upper() for one in facts.files}
+    return number.strip().upper() in called and bool(re.search("流水|这笔|那笔|入账|到账", facts.question))
