@@ -30,19 +30,58 @@ def doubted(case_id, groups, classes, lacking={}):
         return set()
     books, names, joint = _books(case_id, pairs, classes)
     extents = _extents(case_id, {row["self_account"] for pair in pairs for row in pair})
-    cards = None
+    cards, silences = None, {}
     if lacking:
         from . import mirror_cards
-        cards = mirror_cards._Links(case_id)
+        cards, silences = mirror_cards._Links(case_id), _silences(case_id, groups, lacking)
     found = set()
     for group in groups:
         clocks = [mirror_pairs._clock(row) for pair in group for row in pair]
         around = (_Around(*({**row, "clock": mirror_pairs._clock(row)} for row in pair), books, names, joint,
                           (min(clocks), max(clocks))) for pair in group)
-        if any(one.third_book() or (one.writes_more(lacking[one.payer["id"]], cards) if one.payer["id"] in lacking else one.out_of_step()) or one.older_return() or one.paid_again()
+        if any(one.third_book() or (one.writes_more(lacking[one.payer["id"]], cards, *silences[one.payer["id"]]) if one.payer["id"] in lacking else one.out_of_step()) or one.older_return() or one.paid_again()
                or one.other_card() or one.beside_ends(extents) for one in around):
             found.update(payer["id"] for payer, _ in group)
     return found
+
+
+def _silences(case_id, groups, lacking):
+    """{payer record of a pair whose one book lacks a row: (first, last) time a row back in that book may have, None
+    without end}. The whole book's missing payment, or receipt, and its return stand on one side of every row that fixes
+    its balance. A receipt stands from two minutes before its payment to three days after it."""
+    spans = []
+    for group in groups:
+        clocks = [mirror_pairs._clock(row) for pair in group for row in pair]
+        for payer, payee in group:
+            if payer["id"] in lacking:
+                whole = payer if lacking[payer["id"]] else payee
+                later, earlier = ((mirror_pairs.TOLERANCE, mirror_pairs.WHOLE_REACH) if lacking[payer["id"]] else
+                                  (mirror_pairs.WHOLE_REACH, mirror_pairs.TOLERANCE))
+                # A little further, for a time written to the minute.
+                earlier, later = earlier + mirror_pairs.TOLERANCE, later + mirror_pairs.TOLERANCE
+                spans.append((payer["id"], whole["self_account"], whole["currency"], payer["basis"],
+                              mirror_pairs._clamped(min(clocks), -earlier), mirror_pairs._clamped(max(clocks), later), earlier, later))
+    if not spans:
+        return {}
+    ids, accounts, currencies, bases, lows, highs, *_ = map(list, zip(*spans))
+    # The rows of a minute whose movements cancel out, or one with no balance, fix nothing: what is missing may stand on
+    # either side of them. Nor has a row that gives only its day a known place.
+    found = {row["id"]: row for row in db.q_raw(f"""with pair as (select unnest(?::bigint[]) id,unnest(?::varchar[]) account,
+                unnest(?::varchar[]) currency,unnest(?::varchar[]) basis,unnest(?::timestamp[]) low,unnest(?::timestamp[]) high),
+            written as (select self_account account,currency,case when trade_time_utc is not null then 'utc' else 'unqualified' end basis,
+                coalesce(trade_time_utc,trade_time) clock,balance,case when payer_account is not distinct from payee_account then null
+                    when self_account=payer_account then -amount when self_account=payee_account then amount end moved
+                from {db.case_flows(case_id)} where case_id=? and self_account in (select account from pair)
+                    and trade_time is not null and strftime(trade_time,'%H:%M:%S')<>'00:00:00'),
+            fixing as (select account,currency,basis,min(clock) as "first",max(clock) as "last" from written
+                group by account,currency,basis,date_trunc('minute',clock)
+                having sum(moved)<>0 and count(moved)=count(*) and count(balance)=count(*))
+        select p.id,max(f."first") filter (where f."last"<p.low) as "first",min(f."last") filter (where f."first">p.high) as "last"
+        from pair p left join fixing f using(account,currency,basis) group by p.id""",
+                                                   [ids, accounts, currencies, bases, lows, highs, case_id])}
+    return {one: (found[one]["first"] and mirror_pairs._clamped(found[one]["first"], -earlier),
+                  found[one]["last"] and mirror_pairs._clamped(found[one]["last"], later))
+            for one, *_, earlier, later in spans}
 
 
 def _extents(case_id, accounts):
@@ -160,10 +199,10 @@ class _Around:
         return (number == account or account_keys.unusable_identifier(number) or counterparty.is_placeholder(number)
                 or name in self.names.get(account, ()))
 
-    def writes_more(self, lacking, cards):
+    def writes_more(self, lacking, cards, before, after):
         """Whether the book known to lack a row (0: the payer's, 1: the payee's) writes a movement between the two that the
         whole one does not, or the amount went both ways between the two. Either may write the other by its account or by
-        a card that may be its."""
+        a card that may be its. ``before`` and ``after``: how far off a row back may be the whole one's too (_silences)."""
         reach, whole = mirror_pairs.WHOLE_REACH, 1 - lacking
         few = [row for row in self._own(lacking, reach) if self._writes(row, whole, cards) or self._may_write(row, whole, cards) == "by name"]
         left = [row for row in self._own(whole, reach + mirror_pairs.TOLERANCE) if self._writes(row, lacking, cards)]
@@ -175,29 +214,12 @@ class _Around:
         # Of payments sent back, the missing rows may include one each way, which leave no trace in the balances: once the
         # amount went both ways between the two, one whole book no longer shows which row answers which. A row back that
         # gives no number the case can tie to anybody may be the other's too, unless its name is certainly somebody else's.
-        before, after = self._silence(lacking, cards.case_id)
         back = [(row, whole) for row in self.every[lacking] if row["self_account"] == self.ends[lacking] and (
                     mirror_pairs._clamped(self.low, -reach) <= row["clock"] <= mirror_pairs._clamped(self.high, reach)
                     or (before is None or row["clock"] >= before) and (after is None or row["clock"] <= after))]
         back += [(row, lacking) for row in self._own(whole, reach)]
         return any(_paying(row) == (row["self_account"] == self.ends[1])
                    and (self._writes(row, other, cards) or self._may_write(row, other, cards)) for row, other in back)
-
-    def _silence(self, lacking, case_id):
-        """How far from the pair a row back in the book that lacks one may lie, (first, last) time, None without end: the
-        whole book's missing payment, or receipt, and its return have no written row between them, or its balances would
-        show them. A receipt stands from two minutes before its payment to three days after it."""
-        later, earlier = ((mirror_pairs.TOLERANCE, mirror_pairs.WHOLE_REACH) if lacking else
-                          (mirror_pairs.WHOLE_REACH, mirror_pairs.TOLERANCE))
-        # A little further, for a time written to the minute; and a row that gives only its day has no known place.
-        low, high = (mirror_pairs._clamped(self.low, -earlier - mirror_pairs.TOLERANCE),
-                     mirror_pairs._clamped(self.high, later + mirror_pairs.TOLERANCE))
-        [row] = db.q_raw(f"""select max(clock) filter (where clock<?) as "first",min(clock) filter (where clock>?) as "last" from (
-                select coalesce(trade_time_utc,trade_time) clock from {db.case_flows(case_id)}
-                where case_id=? and self_account=? and trade_time is not null and strftime(trade_time,'%H:%M:%S')<>'00:00:00')""",
-                         [low, high, case_id, self.ends[1 - lacking]])
-        return (row["first"] and mirror_pairs._clamped(row["first"], -earlier - mirror_pairs.TOLERANCE),
-                row["last"] and mirror_pairs._clamped(row["last"], later + mirror_pairs.TOLERANCE))
 
     def _writes(self, row, side, cards):
         """Whether the row's other end is this side's account, or a card that may be its."""

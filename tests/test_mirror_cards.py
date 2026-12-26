@@ -276,7 +276,7 @@ def _chained(own, card, *moves):
 
 OUT, IN = ("10:00:00", "出", CB, 300), ("10:00:02", "进", A, 300)
 MISSED = "10:00:01", "出", SHOP, 7, "lost"
-BACK, LATER = "2041-03-15 15:00:00", "2041-03-19 15:00:00"
+BACK, LATER, LAST = "2041-03-15 15:00:00", "2041-03-19 15:00:00", "2041-03-23 15:00:00"
 
 
 @pytest.mark.parametrize("ours,theirs,after", [
@@ -306,6 +306,11 @@ BACK, LATER = "2041-03-15 15:00:00", "2041-03-19 15:00:00"
     ([OUT], [MISSED, IN, (LATER, "出", "", 300, {"对手户名": "合成甲"})], ([], 3, 1)),
     ([OUT, ("2041-03-17 12:00:00", "出", SHOP, 9)], [MISSED, IN, (LATER, "出", "", 300)], (["card"], 3, 0)),
     ([MISSED, OUT, (LATER, "进", "", 300)], [IN], ([], 3, 1)),
+    # Rows of one second that cancel out fix no balance; one that does not balance out does.
+    ([OUT, ("2041-03-17 12:00:00", "进", SHOP, 100), ("2041-03-17 12:00:00", "进", SHOP, 200), ("2041-03-17 12:00:00", "出", SHOP, 300)],
+     [MISSED, IN, (LATER, "出", "", 300)], ([], 6, 1)),
+    ([MISSED, OUT, (LAST, "进", "", 300)], [IN, ("2041-03-19 12:00:00", "进", SHOP, 200), ("2041-03-19 12:00:00", "出", SHOP, 200)], ([], 5, 1)),
+    ([MISSED, OUT, (LAST, "进", "", 300)], [IN, ("2041-03-19 12:00:00", "进", SHOP, 200), ("2041-03-19 12:00:00", "出", SHOP, 100)], (["card"], 4, 0)),
     # One more payment, by the holder's name.
     ([MISSED, OUT, ("2041-03-16 15:00:00", "出", "", 300, {"对手户名": "合成乙"})], [IN], ([], 3, 1)),
     # Certainly somebody else's.
@@ -314,11 +319,17 @@ BACK, LATER = "2041-03-15 15:00:00", "2041-03-19 15:00:00"
     ([MISSED, OUT, (BACK, "进", UNKNOWN, 300)], [IN], ([], 3, 1)),
 ], ids=["payee-gap", "payer-gap", "both-gaps", "lacks-a-return", "writes-more", "both-write-the-return", "returned-by-card", "paid-by-card",
         "returned-by-name", "returned-to-nobody", "returned-masked", "mirrored-by-name", "whole-one-by-nobody", "last-digits", "a-code",
-        "days-later", "days-later-past-a-row", "days-later-mirrored", "paid-again-by-name", "a-stranger", "a-strangers-card", "returned-by-unknown-card"])
+        "days-later", "days-later-past-a-row", "days-later-mirrored", "cancelled-out", "cancelled-out-mirrored", "past-two-rows", "paid-again-by-name", "a-stranger", "a-strangers-card", "returned-by-unknown-card"])
 def test_a_gap_in_one_book_does_not_hide_a_pair_the_other_proves(client, make_case, ours, theirs, after):
     # The table gives the card two accounts, so it stays a card.
     cid = _case(client, make_case, _chained(A, CA, *ours), _chained(B, CB, *theirs), SEVERAL)
     assert _state(client, cid) == after
+
+
+def test_a_row_in_another_currency_fixes_no_balance(client, make_case):
+    dollars = ("2041-03-17 12:00:00", "出", SHOP, 0, {"交易币种": "USD", "交易金额": "9.00", "交易余额": "50.00"})
+    cid = _case(client, make_case, _chained(A, CA, OUT, dollars), _chained(B, CB, MISSED, IN, (LATER, "出", "", 300)), SEVERAL)
+    assert _state(client, cid) == ([], 4, 1)
 
 
 # One card of two accounts: either book writes, as the other end, the card it prints itself.
