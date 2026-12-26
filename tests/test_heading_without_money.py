@@ -31,8 +31,9 @@ def test_another_table_says_nothing_about_a_missing_amount(client, make_case, he
     assert not any("heading_without_money" in document for document in documents)
 
 
-def test_money_no_rule_reads_is_not_called_missing(client, make_case):
-    rows = [HEAD.replace("摘要", "借,贷"), *(ROW.format(i).replace("合成乙,合成", "合成乙,100.00,") for i in range(1, 4))]
+@pytest.mark.parametrize("head", [[HEAD.replace("摘要", "借,贷")], [HEAD.replace("摘要", "情况,"), ",,,,,,借方金额,贷方金额"]])
+def test_money_no_rule_reads_is_not_called_missing(client, make_case, head):
+    rows = [*head, *(ROW.format(i).replace("合成乙,合成", "合成乙,100.00,") for i in range(1, 4))]
     documents = preview(client, make_case(), "\n".join(rows).encode())["table_summary"]["documents"]
     assert not any("heading_without_money" in document for document in documents)
 

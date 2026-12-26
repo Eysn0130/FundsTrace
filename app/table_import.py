@@ -3820,15 +3820,17 @@ def _heading_without_money(rows, profile):
             continue
         postings = [line for line in rows[index + 1:index + 1 + _OPEN_REGION_ROWS]
                     if line and any(_time(_value(line, item)) is not None for item in timed)]
-        # Money no rule reads is still money: in a level of the heading above, or under a heading in words of its own.
+        if not postings:
+            continue
+        # Money no rule reads is still money: in another level of the heading, or under a heading in words of its own.
         named = {item["index"] for items in candidates.values() for item in items}
         worded = [column for column, label in enumerate(labels) if column not in named and _MONEY_IN_SOME_WORD.search(label)]
-        if (any(_candidates(line, profile).get(field) for line in rows[:index] if line for field in _POSTED_MONEY)
+        levels = [_candidates(line, profile) for line in (*rows[:index], *rows[index + 1:index + 3]) if line]
+        if (any(level.get(field) for level in levels for field in _POSTED_MONEY)
                 or any(column < len(line) and line[column] not in (None, "") and _money_cell(line[column])
                        for line in postings for column in worded)):
             return None
-        if postings:
-            return {"row": index + 1, "columns": labels}
+        return {"row": index + 1, "columns": labels}
     return None
 
 
@@ -16628,8 +16630,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         plan["mapping_evidence"].extend(_region_evidence(headers, candidates, labels, sheet["path"], header_no + 1 if header_no is not None else None))
         asked_columns = {}
         document = {"member_path": sheet["path"], "sheet": sheet["name"], "header_row": header_no + 1 if header_no is not None else None, "header_rows": [], "columns": labels, "mapping": current_mapping, "mode": actual_mode or "", "source_rows": len(raw_rows), "row_count": len(raw_rows) - (1 if header_no is not None else 0)}
-        if header_no is None and (unread := _heading_without_money(raw_rows, profile)):
-            document[HEADING_WITHOUT_MONEY] = unread
+        if header_no is None and (moneyless := _heading_without_money(raw_rows, profile)):
+            document[HEADING_WITHOUT_MONEY] = moneyless
         if use_tiers:
             document["tier_parent_rows"] = []
         if any(item.get("reference_profile") == BANK_FEEDBACK_28_REFERENCE_PROFILE for item in candidates.get("trade_no", [])):
