@@ -133,6 +133,20 @@ def test_the_rows_that_are_not_booked_are_not_held(database, wide_case, name, bu
                 ("1000005", balance_chain.account_key("SYN-A"), 1, datetime(2024, 1, 1))]
 
 
+def test_the_rows_a_file_pairs_off_are_not_held(database, wide_case):
+    """What the rows of a pair write is read however many a case has: their details are not held."""
+    from app import account_identity, table_amount_sign as sign
+    database.x("insert into batches(id,case_id) values (77,?)", [wide_case])
+    database.x("update import_source_operations set batch_id=77")
+    database.x(f"""update import_records set reason_code='matched_cancellation',details_json=replace(details_json,'"sheet"',
+        '"{sign.POSTING_FIELD}":"posting '||record_no||'","{sign.PAIR_ROW_FIELD}":"9","sheet"')""")
+    database.con().execute("checkpoint")
+    database.con().execute("set memory_limit='96MiB'")
+    with database.import_transaction(single_thread=True) as c:
+        assert c.execute(f"select count(*),count(distinct posting),min(partner) from ({account_identity._pairs_off()})",
+                         [wide_case, wide_case]).fetchall() == [(RECORDS, RECORDS, "9")]
+
+
 def _nodes(plan):
     yield plan
     for child in plan.get("children", ()):
