@@ -314,7 +314,8 @@ from .cases import ServiceError
 #      table-structure-reading-v21: the literal \N a database export writes for an empty field is a blank cell: no own
 #      account, party, number, currency or status.
 #      A written reversal that names a number no row bears takes back the payment directly before it by the clock, of
-#      the same party and with the balance returned exactly, not the one nearest on the page.
+#      the same party and with the balance returned exactly, not the one nearest on the page; none without a number where
+#      the balances do not close; a payment to the party it names is asked about where it took back one that names nobody.
 #      posting-identity-v17: one transaction number and one balance of one complete own account are one payment under
 #      two cards with two holder names of one file as well; formerly each row counted without a question.
 #      table-structure-reading-v22: a number column that only counts the rows of its table (1, 2, 3 …) is a row number,

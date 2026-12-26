@@ -12157,7 +12157,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         **{key: value if counterparty.given(value, name=key == "counter_name") else "" for key, value in (
             ("counter", fields.get("counter_account") or ""), ("counter_name", _text(fields.get("counter_name")).strip()))},
         # A currency nobody can read reads the balances under its writing (table_amount_sign.one_currency).
-        "currency": currency or "", "open_currency": open_currency, "number": fields.get("trade_no") or row_count, "counted": bool(row_count),
+        "currency": currency or "", "open_currency": open_currency, "number": fields.get("trade_no") or row_count, "row_number": bool(row_count),
         "time": stamp.isoformat(sep=" ") if stamp else None, "utc": bool(zoned and zoned.get("trade_time_utc")),
         "midnight": bool(stamp and stamp.time() == dt.time() and not (zoned and zoned.get("trade_time_utc"))),
         "balance": format(balance, ".2f") if balance is not None else None, "before": before is not None,

@@ -119,7 +119,8 @@ def test_old_parser_does_not_reinterpret_new_columns_and_new_parser_retains_decl
 
 def test_legacy_evidence_reimport_adds_declaration_without_rewriting_ledger(client, database, make_case, monkeypatch):
     cid = make_case("Synthetic parser-version upgrade")
-    inputs = [("ledgers.csv", csv_rows([transaction("SYN-A"), transaction("SYN-B")]))]
+    # A word without a digit is no number (ruling of 2026-12-25), so each row states one that is.
+    inputs = [("ledgers.csv", csv_rows([transaction("SYN-A", **{"交易流水号": "SYN-LOCAL-A1"}), transaction("SYN-B", **{"交易流水号": "SYN-LOCAL-B1"})]))]
     with monkeypatch.context() as previous:
         previous.setattr(table_archive, "evidence_profile", lambda _: table_archive.LEGACY_EVIDENCE_PROFILE)
         accepted(client, cid, inputs, scope_bank=None)
