@@ -5,6 +5,7 @@ a reset the engine refuses is tried again by the next loan, which raises nothing
 engine still refuses. Locks are taken in one order: loans, writers, read admission.
 """
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -167,3 +168,23 @@ def test_a_borrower_that_lends_nothing_keeps_no_other_waiting(machine):
         release.set()
         holding.join()
     assert _limit() == "1.0 GiB"
+
+
+@pytest.mark.parametrize("name", ["a loan", "an import's settings"])
+def test_a_writer_that_waits_for_a_page_keeps_no_other_waiting(machine, name):
+    """A page may read for minutes: whoever waits for it to end, to change the instance's settings, does not hold the lock."""
+    asked, entered = threading.Event(), threading.Event()
+
+    def waits():
+        asked.set()
+        with db.memory_headroom("synthetic") if name == "a loan" else db.import_transaction():
+            entered.set()
+
+    with ThreadPoolExecutor(2) as pool:
+        with db.read_snapshot():
+            waiting = pool.submit(waits)
+            assert asked.wait(5) and not entered.wait(.5)
+            assert pool.submit(lambda: (db.x("create or replace table synthetic_beside(i integer)"), db.q_raw("select 1 n"))[1]).result(10) == [{"n": 1}]
+            assert not entered.is_set()
+        waiting.result(10)
+    assert entered.is_set() and not db._lock._is_owned() and db._lock.owner is None
