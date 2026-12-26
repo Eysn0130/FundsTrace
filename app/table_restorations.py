@@ -438,15 +438,15 @@ class _Book:
         return not turned_so and bool(as_written)
 
     def contradicted(self, found):
-        """The rows that count as their flag says although the balances around them close better the other way: a row
-        may be missing there, so nothing is turned, and the user is asked."""
+        """The rows that count as their flag says although a balance beside them is left only by the other way, and the
+        rows around them do not close as written: a row may be missing there, so nothing is turned, and the user is asked."""
         rows = [fact for fact in self.rows if self._usable(fact) and self._balanced(fact) and not fact.get("reversal")
                 and signs._plain_flag(fact) and (self.path, fact["row"]) not in found
                 and self._starts_from(fact, signs._turned(fact["flag"])) and not self._starts_from(fact, fact["flag"])]
         if not rows or not self._held():
             return set()
         turned = {fact["row"]: fact for fact in self.rows if (self.path, fact["row"]) in found}
-        return {(self.path, fact["row"]) for fact in rows if (gaps := self._gaps_around(turned, fact))[0] < gaps[1]}
+        return {(self.path, fact["row"]) for fact in rows if self._gaps_around(turned, fact)[1]}
 
     def _gaps_around(self, turned, back):
         """How many gaps the rows around ``back`` leave where it moved against its flag, and where it moved as written."""
@@ -517,7 +517,7 @@ def find(facts, majorities, *, paired=(), fixed=(), unlocated=(), folded=(), con
     """{(path, row): "in" or "out"} of the rows of a table whose money moved against their flag. ``facts``: its rows
     as ``decide`` reads them, without those of ``folded`` (copies); ``paired``: the rows of a reversal; ``fixed``:
     rows that are left as they are written. ``contradicted`` (a set) receives the rows whose flag stands though the
-    balances around it close better the other way."""
+    balance beside it says the other way."""
     found = {}
     for book in _books(facts, majorities, paired, fixed, unlocated, folded):
         found.update(settled := book.settle())

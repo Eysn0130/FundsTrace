@@ -4,6 +4,8 @@ the money moved, where a whole ledger proves it. Only a row that names a reversa
 from decimal import Decimal
 import random
 
+import json
+
 import pytest
 
 from app import table_amount_sign, table_import, table_restorations
@@ -99,6 +101,8 @@ def test_money_back_later_needs_a_long_ledger_that_misses_nothing(why, back, pad
     assert not pairs and flows == {1: OUT, 2: BACK if turned else (A, back.get("party", B), "20.00")}, why
     if turned:
         assert details[2]["direction_basis"] == "source_running_balance"
+    else:
+        assert json.loads(details[2]["amount_sign_question"])["field"] == "direction", why  # never silent
 
 
 def test_what_came_back_in_seconds_needs_no_long_ledger_beside_one_that_came_back_later():
