@@ -314,7 +314,8 @@ from .cases import ServiceError
 #      table-structure-reading-v21: the literal \N a database export writes for an empty field is a blank cell: no own
 #      account, party, number, currency or status.
 #      A written reversal that names a number no row bears takes back the payment directly before it by the clock, of
-#      the same party and with the balance returned exactly, not the one nearest on the page.
+#      the same party and with the balance returned exactly, not the one nearest on the page; none without a number where
+#      the balances do not close; a payment to the party it names is asked about where it took back one that names nobody.
 REREAD_GENERATION = 77
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
