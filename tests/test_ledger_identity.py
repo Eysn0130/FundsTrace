@@ -26,7 +26,7 @@ def _busy(count=60):
         movement = Decimal((-1) ** number * (37 + 13 * (number % 53)) + (5 if number % 4 == 0 else 0))
         balance += movement
         rows.append((START + number * timedelta(hours=5, seconds=7), COUNTERS[number % len(COUNTERS)],
-                     "贷" if movement > 0 else "借", abs(movement), balance, f"SYN-L-{number:03d}"))
+                     "贷" if movement > 0 else "借", abs(movement), balance, f"SYN-L-{20301001 + 7919 * number}"))
     return rows
 
 

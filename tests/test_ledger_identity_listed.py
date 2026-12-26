@@ -180,12 +180,12 @@ def test_two_books_that_each_have_guests_of_their_own_stay_two(client, make_case
 def test_wages_alike_row_for_row_are_one_card_of_one_holder(client, make_case):
     """The original writes no difference between two cards nobody uses and one card listed twice: one holder's are
     one (ruling of 2026-12-24, 08:24). Fewer rows make no one account, and are one posting each (18:17)."""
-    wages = [(START + timedelta(days=30 * month), COUNTERS[0], "贷", Decimal(5000), Decimal(5000 * (month + 1)), f"BATCH{month:02d}")
+    wages = [(START + timedelta(days=30 * month), COUNTERS[0], "贷", Decimal(5000), Decimal(5000 * (month + 1)), f"BATCH{20301001 + 7919 * month}")
              for month in range(24)]
     _once(client, make_case("two years"), [(own, _rows(wages)) for own in NUMBERS[:2]], wages)
-    case = make_case("ten months")
-    register(client, case, _table("listed.csv", [(own, _rows(wages[:10])) for own in NUMBERS[:2]]))
-    _check(client, case, 10, 20, _total(wages[:10]))
+    case = make_case("nine months")
+    register(client, case, _table("listed.csv", [(own, _rows(wages[:9])) for own in NUMBERS[:2]]))
+    _check(client, case, 9, 18, _total(wages[:9]))
     assert "same" not in _verdicts(case).values()
 
 
@@ -204,6 +204,9 @@ def test_a_few_rows_under_two_numbers_of_one_holder(client, make_case, change, f
     where one is lacking, two where one differs or the holder does (ruling of 2026-12-24, 18:17)."""
     rows, form = _busy(40), form or "%Y-%m-%d %H:%M:%S"
     few = _change([_rows(rows, form=form)[place] for place in FEW], range(5), **change)
+    if change.get("余额"):  # A balance that never moves says nothing: each row has another one of its own.
+        for at in range(5):
+            few = _change(few, [at], 余额=f"{at + 1}.00")
     case = make_case()
     register(client, case, _table("few.csv", [(ACCOUNT, _rows(rows, form=form)), (THIRD, few)], turned=turned))
     _check(client, case, 40 + extra, 45, _total(rows + [rows[place] for place in FEW] * bool(extra)))

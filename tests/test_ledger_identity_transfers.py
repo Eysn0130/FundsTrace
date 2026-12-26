@@ -141,7 +141,7 @@ def _through(holder, party, count=40, plain=0):
     came in with, and leaves the same balance on both. ``party``: what the second account's book names as the payer.
     ``plain``: rows both books state alike in everything, in days before."""
     alike = [(START - timedelta(days=30) + timedelta(hours=5 * n), COUNTERS[n % 4], "贷" if n % 2 else "借", Decimal(11 + n), Decimal(5000 + n * 13),
-              f"SYN-A-{n:03d}", "商户") for n in range(plain)]
+              f"SYN-A-{20301001 + 7919 * n}", "商户") for n in range(plain)]
     first, second = list(alike), list(alike)
     for n in range(count):
         at, amount = START + timedelta(hours=7 * n, seconds=n), Decimal(100 + 7 * n)
