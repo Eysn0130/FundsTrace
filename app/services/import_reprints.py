@@ -1034,9 +1034,9 @@ def also_stated(case, flows, excluded=()):
     for row in db.q_raw(f"""
             select f.flow_id,json_extract_string(json_extract_string(r.details_json,
                        '$.{table.table_structure_reading.DETAIL_FIELD}'),'$.duplicate_support.{ALSO_STATES}') states
-            from flow_sources f
+            from import_records r
+            join flow_sources f on f.case_id=r.case_id and f.source_id=r.source_id and f.source_row=r.record_no
             join import_source_operations op on op.case_id=f.case_id and op.source_id=f.source_id and op.active
-            join import_records r on r.case_id=f.case_id and r.source_id=f.source_id and r.record_no=f.source_row
             where f.case_id=? and f.flow_id in (select unnest(?::bigint[])) and r.disposition='duplicate'
               and contains(r.details_json,'{ALSO_STATES}') and f.source_id not in (select unnest(?::varchar[]))""",
                         [case, sorted(flows), sorted(excluded)]):
@@ -1129,15 +1129,16 @@ def _stating(case, priors, rows, excluded):
     """``{flow: [((source, record), row)]}``: what each active row of these flows writes itself, the row it was booked from first
     (``adopt`` keeps where another differs)."""
     found = {flow: [] for flow in priors}
+    # The journal stands on the left: an import holds the right side of a join in memory (mirror_pairs._pair_sources).
     for entry in db.q_raw(f"""
             select f.flow_id,f.source_id,f.source_row,json_extract_string(json_extract_string(r.details_json,
                        '$.{table.table_structure_reading.DETAIL_FIELD}'),'$.duplicate_support') support
-            from flow_sources f
+            from import_records r
+            join flow_sources f on f.case_id=r.case_id and f.source_id=r.source_id and f.source_row=r.record_no
             join import_source_operations op on op.case_id=f.case_id and op.source_id=f.source_id and op.active
-            join import_records r on r.case_id=f.case_id and r.source_id=f.source_id and r.record_no=f.source_row
             where f.case_id=? and f.flow_id in (select unnest(?::bigint[])) and r.disposition in ('imported','duplicate')
               and f.source_id not in (select unnest(?::varchar[]))
-            order by f.flow_id,r.disposition<>'imported',f.source_id,r.member_path,r.source_row""", [case, sorted(priors), sorted(excluded)]):
+            order by f.flow_id,r.disposition<>'imported',f.source_id,r.member_path,r.source_row,r.record_no""", [case, sorted(priors), sorted(excluded)]):
         row, support = dict(priors[entry["flow_id"]]), json.loads(entry["support"] or "{}")
         states = support.get(ALSO_STATES) or {}
         other = "payee" if _own_side(row) == "payer" else "payer"

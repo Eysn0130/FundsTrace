@@ -1142,9 +1142,10 @@ def repeated_numbers(case, numbers):
                    coalesce(v.payer_account,'') payer,coalesce(v.payee_account,'') payee,
                    case when r.disposition='duplicate' and contains(r.details_json,'not_adopted') then json_extract_string(
                      json_extract_string(r.details_json,'$.{table.table_structure_reading.DETAIL_FIELD}'),'$.duplicate_support') end support
-            from flow_sources f join held h on h.id=f.flow_id join flows v on v.case_id=f.case_id and v.id=f.flow_id
+            from import_records r join (select f.* from flow_sources f join held h on h.id=f.flow_id) f
+              on f.case_id=r.case_id and f.source_id=r.source_id and f.source_row=r.record_no
+            join (select v.* from flows v join held h on h.id=v.id) v on v.case_id=f.case_id and v.id=f.flow_id
             join import_source_operations op on op.case_id=f.case_id and op.source_id=f.source_id and op.active
-            join import_records r on r.case_id=f.case_id and r.source_id=f.source_id and r.record_no=f.source_row
             where f.case_id=?""", [sorted(numbers), case, case, case]):
         support = json.loads(row["support"] or "{}")
         number = row["trade_no"] if "trade_no" not in support.get("not_adopted", ()) else (
