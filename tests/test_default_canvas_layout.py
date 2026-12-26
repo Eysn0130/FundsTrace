@@ -29,7 +29,10 @@ def test_the_arrangement_belongs_to_one_case_and_its_default_canvas_and_goes_wit
     # It is no canvas of the list, and a missing case or an outsized text is refused.
     assert [row["id"] for row in client.get("/api/canvases", params={"case_id": case}).json()] == [named["canvas_id"]]
     assert _keep(client, 999999) == 404 and _keep(client, case, {"positions": "9" * (4 * 1024 ** 2 + 1)}) == 413
+    assert client.post("/api/canvases/default-layout", headers={"Content-Type": "application/json"},
+                       content=f'{{"case_id":{case},"layout":{{"x":NaN}}}}').status_code == 422
     assert _kept(client, case) == LAYOUT
+    assert _keep(client, case, {}) == 200 and _kept(client, case) is None and _keep(client, case) == 200
     assert client.delete(f"/api/cases/{case}").status_code == 200
     assert database.q_raw("select count(*) n from default_canvas_layouts")[0]["n"] == 0
 
@@ -41,3 +44,9 @@ def test_the_arrangement_is_there_after_a_restart(client, database, make_case):
     assert _keep(client, case) == 200
     cold_reopen(database)
     assert _kept(client, case) == LAYOUT
+
+
+def test_a_reread_and_its_revert_leave_the_arrangement_alone(client, database):
+    from app.services import upgrade_reread
+
+    assert "default_canvas_layouts" not in upgrade_reread._case_tables()
