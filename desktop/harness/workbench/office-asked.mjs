@@ -10,8 +10,16 @@ const WORDS = [
 const ANY = WORDS.map(([, words]) => words).join('|'), of = word => WORDS.find(([, words]) => new RegExp(`^(?:${words})$`).test(word))?.[0];
 const LIST = new RegExp(`(?:${ANY})(?:(?:以及|[、,和及与/])(?:${ANY}))+`, 'g');
 
+// 合计（CNY）: the money beside a heading is no part of it.
+const MONEY = /[（(](?:人民币)?(?:元|人民币|[A-Za-z]{3}|美元|港[币元]|欧元|日元|英镑)[)）]$/;
+export const bareHeading = word => String(word).trim().replace(MONEY, '').trim();
+const AMOUNT = /^(?:(?:累计|合计|共计|总计|总)?(?:付款|收款|交易|转账|支付|付出|收到|往来|发生)?总?(?:金额|数额|总?额)(?:合计|总计|总和|小计)?|(?:累计|总)(?:付款|收款|交易|转账|支付|付出|收到)|(?:付款|收款|交易|转账|支付|付出|收到)(?:合计|总计|总和|小计))$/, COUNT = /^(?:累计|合计|总)?(?:付款|收款|交易|转账|支付)?(?:笔数|次数)(?:合计|总计)?$/;
 /** The program's heading for a word of the request or the model, or undefined. */
-export const headingOf = word => of(flat(word).replace(/\s+/g, '').replace(/\((?:元|人民币)\)$/, ''));
+export const headingOf = word => { const name = bareHeading(flat(word)).replace(/\s+/g, ''); return of(name) ?? (AMOUNT.test(name) ? '金额' : COUNT.test(name) ? '笔数' : undefined); };
+/** Whether the request wants the number of payments and says that it does not want their amount. */
+export const onlyCount = text => flat(text).replace(/\s+/g, '').split(/[，。；！？,;!?\n]/).some(one => /(?:只|仅)(?:需要?|要|列出?|写|放|显示|统计|有)*(?:(?:每一?个|各个?)?(?:收款|付款)[方人]|对方|和|及|与|、|各自?|的|付款|收款|交易)*(?:笔数|次数)(?:[这两]?[一1]?[列项]|就行|即可|就可以|就好|做.*)?$|(?:不要|不用|不含|不列|不写|不需要?|无需|去掉)(?:写|列出?|放|显示)?(?:付款|收款|交易)?金额(?:[这一]?[一1]?列)?$/.test(one));
+/** Whether the request asks how many payments there are. */
+export const countAsked = text => /笔数|次数|[几]笔|多少[笔次]/.test(flat(text).replace(/\s+/g, ''));
 /** [[heading of the program's, as the person calls it], …] where the request lists the columns it wants, or null. */
 export function columnsAsked(text) {
   const words = flat(text).replace(/[^\S\n]+/g, ''), found = [...words.matchAll(LIST)].filter(({0: one, index}) => {
@@ -59,3 +67,38 @@ export const allMade = (text, endings, orders) => !severalAsked(text) && !/图|�
   && partsOf(text).filter(one => orders(one) && !OF_FILE.test(one)).length < 2 && Object.keys(KINDS).every(one => endings.includes(one) || !kindNamed(text, one));
 /** 付款明细 2.xlsx and 付款明细（2）.xlsx are 付款明细.xlsx written once more. */
 export const plainName = name => flat(name).split(/[\\/]/).at(-1).toLowerCase().replace(/(?:\s+|\s*[(_-]\s*)(?:\d{1,2}|新|修正版?|更正|正确|最终版?|v\d+)\s*\)?(?=\.\w+$)/, '').replace(/\s+/g, '');
+
+// Columns people add to write in themselves. The books hold nothing for them.
+const OPEN = '(?:备注|批注|核[实对查](?:情况|结果|意见|人)?|复核(?:情况|结果|意见|人)?|处理(?:情况|结果|意见)|签[字名]|标记)', PUT = '(?:加上?|增加|添加|新增|预留|留出?|多)[出一1]*个?(?:空白?的?)?';
+const EXTRA = new RegExp(`${PUT}(?:[列栏](?:空白?的?)?(?:叫做?|名为|是)?["“]?(${OPEN})|["“]?(${OPEN})["”]?[列栏])`, 'g');
+// 不要加备注列 and 表头不要斜体 order nothing. 别忘了加 does.
+const wanted = text => flat(text).replace(/\s+/g, '').replace(/(?:不要|不用|不需要|不必|无需|(?<![分性级类个区特识])别)(?!忘|漏|少)[^，。；,;\n]{0,10}/g, '');
+/** The empty columns the request adds to the program's own. */
+export const extrasAsked = text => [...new Set([...wanted(text).matchAll(EXTRA)].map(one => one[1] ?? one[2]))];
+/** Whether a column of this name is one that people add to write in themselves. */
+export const isOpen = name => new RegExp(`^${OPEN}$`).test(flat(name).replace(/\s+/g, ''));
+const HEAD = '(?:表头|标题行|首行|第一行|列名)', TOTAL = '(?:合计行?|总计行?|标题)', LOOKS = '斜体|下划线|删除线|加粗|粗体|字体|字号|颜色|底色|背景色|填充色|(?:标|涂|变|填)成?[红黄绿蓝橙]色?|[红黄绿蓝橙]色|高亮|居中|边框|条件格式|数据透视|下拉|(?:柱状|条形|折线|饼|曲线)图|图表';
+const ONLY_LOOKS = new RegExp(`^(?:(?:并且?|再|也|还|用|要|只|且|成|设为?|加上?|改为?|和|及|、|${LOOKS}))+$`);
+/**
+ * {italic: the headings are to be in italics, others: the looks the request wants that the file does not get}. Titles,
+ * headings and totals are bold and headings shaded in every file, and the tables of all but Excel have their borders. `titled`: it has a title, which
+ * stands in the middle.
+ */
+export function looksAsked(text, format, titled = false) {
+  const others = new Set();
+  let italic = false, head = false;
+  for (const clause of wanted(text).split(/[，。；！？,;!?\n]/)) {
+    const looks = clause.match(new RegExp(LOOKS, 'g')) ?? [], rest = clause.replace(new RegExp(HEAD, 'g'), '');
+    // 表头加粗，用斜体 goes on about the headings.
+    head = new RegExp(HEAD).test(clause) || head && looks.length > 0 && ONLY_LOOKS.test(clause);
+    const more = /[列栏行]|金额|数字|正文|内容|全部|大额|[一每]笔/.test(rest.replace(new RegExp(TOTAL, 'g'), '')), total = new RegExp(TOTAL).test(rest);
+    for (const look of looks) {
+      if (look === '斜体') { italic ||= head; if (!head) others.add(look); else if (more || total) others.add('表头以外的斜体'); }
+      else if (look === '加粗' || look === '粗体') { if (more || !head && !total) others.add('表头、合计行以外的加粗'); }
+      else if (/^(?:底色|背景色|填充色)$/.test(look)) { if (!head || more || total) others.add(`表头以外的${look}`); }
+      else if (look === '居中' && titled && format !== 'xlsx' && /标题(?!行)/.test(clause) && !more && !/表|合计|总计/.test(clause)) continue;
+      else if (look !== '边框' || format === 'xlsx') others.add(look);
+    }
+  }
+  return {italic, others: [...others]};
+}

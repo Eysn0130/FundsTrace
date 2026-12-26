@@ -67,13 +67,14 @@ const own = new Set([MAKE, EDIT, 'write', 'edit', 'apply_patch', 'str_replace_ed
 
 const cell = text => String(text ?? '').replace(/[\r\n]+/g, ' ').replace(/([\\|*_`\[\]<>])/g, '\\$1');
 /** What a file holds, in the words and tables that were found in it when it was opened again after it was written. */
-function contents(name, size, {tables, said, added, more}) {
+function contents(name, size, {tables, said, added, more, missing = []}) {
   const parts = [`文件已存好：${name}（${size < 1024 ? size + ' 字节' : Math.round(size / 1024) + ' KB'}）。${added ? '下面是这次加进去的内容。' : '下面是从文件里读回的内容。'}${more ? '另外加进或改过的文字没有列在下面。' : ''}`];
   for (const {name:title, columns, rows, total} of tables) {
     const body = total ? rows.slice(0, -1) : rows, shown = body.slice(0, 20), line = row => `| ${row.map(cell).join(' | ')} |`;
     parts.push([`**${cell(title || '表格')}**，${body.length} 行${total ? '，最后一行是合计' : ''}`, '', line(columns), line(columns.map(() => '---')).replaceAll('\\', ''), ...shown.map(line), ...(total ? [line(rows.at(-1))] : [])].join('\n')
       + (body.length > shown.length ? `\n\n只显示前 ${shown.length} 行，其余在文件里。` : ''));
   }
+  if (missing.length) parts.push(`你要求的这些没有做到文件里：${missing.map(cell).join('、')}。`);
   return [...parts, ...said.flatMap(one => one.split('\n')).filter(Boolean).map(cell)].join('\n\n');
 }
 
@@ -182,9 +183,9 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
       // Until the person asks again, what the program wrote from the books is changed by no tool, nor is it in a copy.
       const old = fresh ? null : keptOf(agent, result.from), earlier = !fresh && now.made.get(result.from), told = earlier?.hash === result.former ? earlier.holds : null;
       const added = result.carried ? result.holds : null, more = !!(result.changed || told?.more || !fresh && !added && !/\.pdf$/i.test(result.file));
-      const holds = fresh ? added : told ? {...told, tables:[...told.tables, ...added?.tables ?? []], said:[...told.said, ...added?.said ?? []], more} : added && {...added, added:true, more:result.changed};
+      const holds = fresh ? added : told ? {...told, missing:[], tables:[...told.tables, ...added?.tables ?? []], said:[...told.said, ...added?.said ?? []], more} : added && {...added, added:true, more:result.changed};
       now.made.set(result.file, {hash, loose, fresh, renamed:!!result.renamed, holds:loose ? null : holds});
-      if (result.carried || old) now.kept.set(result.file, {bytes:await readFile(result.file), hash, last:words(agent).last, loose:!!(loose || old?.loose), wrote:[...old?.wrote ?? [], ...result.carried ? [{bytes:await readFile(result.file), own:result.own}] : []]});
+      if (result.carried || old) now.kept.set(result.file, {bytes:await readFile(result.file), hash, last:words(agent).last, loose:!!(loose || old?.loose), wrote:[...old?.wrote ?? [], ...result.carried ? [{bytes:await readFile(result.file), own:result.own, free:result.free}] : []]});
       if (result.id) doubtful.delete(result.id);
       return {content:[{type:'text', text:result.text}]};
     } catch (error) {
@@ -199,7 +200,7 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
     const hash = digest(bytes), one = now.made.get(file) ?? {}, holds = one.holds ?? [...now.made.values()].find(other => other.hash === kept.hash)?.holds ?? null;
     now.kept.set(file, {...kept, bytes, hash, loose:kept.loose || as === 'amounts'});
     if (as !== 'amounts' && checked.has(kept.hash)) checked.add(hash);
-    now.made.set(file, {...one, hash, loose:!!one.loose || kept.loose || as === 'amounts', holds:as === 'amounts' ? null : holds && {...holds, more:holds.more || as === 'more'}});
+    now.made.set(file, {...one, hash, loose:!!one.loose || kept.loose || as === 'amounts', holds:as === 'amounts' ? null : holds && {...holds, missing:[], more:holds.more || as === 'more'}});
   }
   /** Puts back what a script or another tool made of the files the program wrote, and says so. What was found there may be
    * the person's own work, so it stays beside it, and the person is told. */

@@ -34,7 +34,7 @@ _AFTER = re.compile(
     r"的(?:$|[" + _STOP + rf"]|{_MONEY}|(?:货|运|租|借|退|还|尾|定|首付|预付|工程|服务|咨询|手续|材料|保证|押|往来)(?:款|费|金)|工资|流水|转账|汇款|金额|总额|合计|一共|总共|共|是|有|多少|几|那?笔|最|每|大额|超过|{_DATE})")
 _RETURNED = re.compile("还(?:了|过|回|清|款|钱|多少|没|欠)|归还|退(?:了|过|回|还|款)|返还|收回|要回|借")
 # What follows is asked of the next step the money took, or of what is left: the first step is not the answer.
-_ONWARD = re.compile(rf"后来|然后|接着|随后|之后(?:又|再|他|她|它)|再|最后(?!一?[笔次])|最终|去了|去哪|哪里|哪儿|去向|流向|下落|用途|用[在来去到]|剩|他|她|它|又(?:{_PAY}|给)|{_PAY}{_DONE}(?:给|到|往)|给了?(?:谁|哪)")
+_ONWARD = re.compile(rf"后来|然后|接着|随后|之后(?:又|再|他|她|它)|再|最后(?!一?[笔次行列])|最终|去了|去哪|哪里|哪儿|去向|流向|下落|用途|用[在来去到]|剩|他|她|它|又(?:{_PAY}|给)|{_PAY}{_DONE}(?:给|到|往)|给了?(?:谁|哪)")
 # All that may stand beside the two and the verb where their whole sum is asked for, and nothing narrower.
 _PLAIN = re.compile(rf"(?>请问?|帮我|麻烦|我想知道|想知道|查一?下|看一?下|{_PAY}|借给|给|过|了|到|入|向|往|从|由|钱|款项?|收|取|进|那里?|的|一共|总共|合计|累计|共|都|是|有|没|多少|几|笔|次|总额|金额|吗|呢|啊|元|[{_STOP}和项数])*+")
 # Beside the one own person named, words that make the question another's, everyone's, or everyone else's.
@@ -174,7 +174,7 @@ _OTHERS = re.compile(r"其他人|其它人|别人|他人|对方|大家")
 _SIDE = re.compile(r"[付收]款(?:方|人|户名?|账[号户]|卡号|单位|银行|行)(?:的)?(?:名称|姓名|户名|账[号户])?")
 _UNIT = "[\ue000-\uf8ff]"
 _NAMED_SIDE = re.compile(rf"([付收])款(?:方|人|单位)(?:是|为|[:：=])({_UNIT})|({_UNIT})(?:作为|是|为)([付收])款(?:方|人|单位)(?!是?谁)")  # 付款方：林合成
-_LEFT_OUT = re.compile(rf"(?:不要|不用|不含|不算|不包括|不列|别列|别算|去掉|除去|排除|剔除)[^{_STOP}]{{0,8}}")
+_LEFT_OUT = re.compile(rf"(?:不要|不用|不含|不算|不包括|不列|(?<!分)别[列算]|去掉|除去|排除|剔除)[^{_STOP}]{{0,8}}")
 _GAP = (rf"(?>(?:的钱|的|在|于|对外|向外|{_DATE}|名下(?:的)?(?:银行)?(?:账户|账号|卡)?|把[钱款]|这边|所有|全部|每一?[笔次]|各笔|逐笔|历次|大额|(?:美元|港[币元]|人民币|欧元|日元|英镑)(?:的)?|(?:单笔)?\d[\d,.]*[万千]?元?(?:以[上下内]|及以[上下])(?:的)?|一共|总共|合计|共|都|曾经?|已经?|实际|分别|各自|"
         rf"(?:从|向|跟|给|往)(?:{_UNIT}|别人)(?:那里?|那儿|处|手里)?)*+)")
 _OUT_WORD = r"(?:付款|付出|支付(?!宝)|支出|转出|汇出|打出|流出|出账|花(?:了|掉|出|的)|付(?:了|过|掉|的)|(?:付|转|汇|打|借|还|退|划|拨)(?:了|过|款|钱|账|出去|出)*(?:给|到|往)|(?:付|转|汇|打)(?:款|钱)?过?来|给了?(?=" + _UNIT + r"|别人|谁|哪))"
@@ -189,7 +189,7 @@ _GOT_FROM = re.compile(r"(?<!查)(?<!签)收(?:到|过|了|取)*$")
 _FROM_WHOM = re.compile(r"[从向找跟]$")  # Not 由: 由林合成收款 is 林合成 receiving.
 _FOR = re.compile(r"[替帮代为]$")
 _APART = re.compile(r"[和及与跟、]|以及|还有")
-_EXCEPT = re.compile(r"除|以外|之外|剔|去掉|扣掉|(?:不|别|勿)(?:要|用|含|算|包括|包含|列|计)(?:入|进)?(?!漏|忘|少|错)")
+_EXCEPT = re.compile(r"除|以外|之外|剔|去掉|扣掉|(?:不|(?<!分)别|勿)(?:要|用|含|算|包括|包含|列|计)(?:入|进)?(?!漏|忘|少|错)")
 _THEN_GETS = re.compile(rf"(?!的)(?:那里?|那儿|处|手里)?{_GAP}(?:收|拿|得)")
 _EITHER = re.compile(r"往来|来往|收支|双向|进出|互转|互相|相互|彼此|之间|被退|退回|收回")
 _ANY_OUT = re.compile(r"付款|付出|支付(?!宝)|支出|转出|汇出|流出|出账|花了|花掉|[付转汇打](?:了|的|给)|借给|还给|退给")
@@ -215,6 +215,48 @@ def left_out(db, question):
     question, found, _ = _said(db, question)
     return [part[0] for part in re.finditer(f"[^{_STOP}]+", question)
             if _EXCEPT.search(part[0]) and any(part.start() <= start < part.end() for _, start, _ in found)]
+
+
+_AND = re.compile("[、，,；;和及与]|以及|还有|并且?")
+
+
+def chain(db, question, whole=False):
+    """[(payer, payee), …] of 甲付给乙、乙付给丙的钱: every payment put whole, with both its people, and nothing else that
+    says who. [] for any other question. `whole`: and nothing that says when, how much or in what money."""
+    question, found, _ = _said(db, question)
+    if len(found) < 4 or len(found) % 2 or _EXCEPT.search(question) or _EITHER.search(question) or _RETURNED.search(question):
+        return []
+    if whole and re.search(rf"{_DATE}|[0-9]|[年月日元]|大额|小额|以[上下内]|超过|不到|不足|[美港欧日]|只|仅|用途|摘要|备注", re.sub("(?:付|转|汇|打|借)[了过]?到", "", "".join(
+            question[left:right] for left, right in zip([0, *(end for _, _, end in found)], [*(start for _, start, _ in found), len(question)])))):
+        return []
+    pairs = [(found[at], found[at + 1]) for at in range(0, len(found), 2)]
+    before, after = re.split(f"[{_STOP}]", question[:found[0][1]])[-1], question[found[-1][2]:]
+    if not re.fullmatch(rf"(?:{_BEFORE.pattern})(?:把|将|列出|导出)?", before) or not re.match(rf"$|[{_STOP}]|的?(?:{_MONEY}|付款|转账|汇款|流水|明细)|各?(?:一共|总共|共)?(?:多少|几)", after) \
+            or _LONGER.match(after) or _ONWARD.search(after):
+        return []
+    # A second wish, 另加本方的付款汇总, is not theirs.
+    further = re.sub(rf"^的?(?:所有|全部)?(?:{_MONEY}|付款|转账|汇款)?的?(?:流水|明细|记录)?", "", after)
+    if _ANY_OUT.search(further) or _ANY_IN.search(further) or _ME.search(further) or re.search("全案|本案的|整个案|全部|所有|其他|流水|明细|汇总|往来", further):
+        return []
+    for (one, _, end), (other, start, _) in pairs:
+        if one == other or not re.search("[给到往]了?$", question[end:start]) or not _GAVE.fullmatch(question[end:start]):
+            return []
+    if not all(_AND.fullmatch(question[left[1][2]:right[0][1]]) for left, right in zip(pairs, pairs[1:])):
+        return []
+    return list(dict.fromkeys((one[0], other[0]) for one, other in pairs))
+
+
+# 给甲、乙各做一个 Excel. 各做一张表 may be two sheets of one file, and 分别导出到一个 Excel is one file.
+_OWN_FILE = re.compile(r"(?:各自?|每个?人|一人)(?:都|再|单独|分别)*(?:(?:做|制作|生成|导出|出|写|存|建)[成为]?(?:[一1][个份])?|[一1][个份])[^，,。；;一二两三四五\d、表张页在到进里同]{0,6}"
+                       r"(?:excel|word|ppt|pdf|xlsx|docx|文件|文档|报告)", re.I)
+
+
+def own_files(db, question):
+    """Those who are each to have a file of their own: the ones named in that clause, or all where it names none."""
+    question, found, _ = _said(db, question)
+    said = next((one for one in re.finditer(f"[^{_STOP}]+", question) if _OWN_FILE.search(re.sub(r"\s", "", one[0]))), None)
+    names = [name for name, _, _ in found]
+    return ([name for name, start, _ in found if said.start() <= start < said.end()] or names) if said else []
 
 
 def ways(db, question, before=None):
