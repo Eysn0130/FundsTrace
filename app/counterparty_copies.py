@@ -77,13 +77,12 @@ _SIGNS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.-="
 
 
 def number_sql(cell):
-    """The SQL twin of ``_written``: without separators, a currency's suffix and leading zeros."""
+    """The SQL twin of ``_written``: without separators and a currency's suffix."""
     from .account_keys import CURRENCY_CODES
     wide = "".join(chr(ord(sign) + 0xFEE0) for sign in _SIGNS)
     plain = f"regexp_replace(translate({cell},'{wide}','{_SIGNS}'),'[\\s\\p{{Z}}\\p{{Cc}}\\p{{Cf}}''=\"-]','','g')"
     whole = f"case when regexp_full_match({plain},'[0-9]{{4,}}([.][0-9]+){{2,}}') then replace({plain},'.','') else {plain} end"
-    plain = f"regexp_replace({whole},'^([0-9]{{8,}})(?i:{'|'.join(sorted(CURRENCY_CODES))})[0-9]$','\\1')"
-    return f"regexp_replace({plain},'^0+(.)','\\1')"
+    return f"regexp_replace({whole},'^([0-9]{{8,}})(?i:{'|'.join(sorted(CURRENCY_CODES))})[0-9]$','\\1')"
 
 
 def _classes(case_id):
@@ -339,10 +338,9 @@ def _spelled(account):
 
 @lru_cache(maxsize=65536)
 def _written(account):
-    """A number as it is compared: without separators, a currency's suffix and leading zeros."""
+    """A number as it is compared: without separators and a currency's suffix."""
     from .account_keys import currency_ledger
-    number = (currency_ledger(account) or (None, None))[1] or _spelled(account) or account
-    return number.lstrip("0") or number[-1:]
+    return (currency_ledger(account) or (None, None))[1] or _spelled(account) or account
 
 
 @lru_cache(maxsize=65536)
@@ -410,7 +408,7 @@ def _party(own, prints, cells, linked, holders_of):
     # A number equal to the own one names nobody.
     numbered = [(account, name) for account, name in prints if account and key(account) != key(own)]
     partial = {account: part_of(account) for account, _ in numbered}
-    whole = {form for account, _ in numbered if partial[account] is None for form in (_written(account), _spelled(account) or account)}
+    whole = {_written(account) for account, _ in numbered if partial[account] is None}
     told = [(account, name) for account, name in numbered if partial[account] is None or not any(map(partial[account], whole))]
     keys = {key(account) for account, _ in told}
     holders = {_fold(name) for _, name in numbered if name}

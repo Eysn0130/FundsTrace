@@ -439,7 +439,7 @@ def test_a_case_a_file_was_withdrawn_from_restores(client, make_case):
 
 
 @pytest.mark.parametrize("written", [C, C + "CNY1", C + "ＣＮＹ１", "6222 0000 0000 0303", "6222\u00a00000\u30000000\u200b0303", "６２２２００００００００0303",
-                                     "6222.0000.0000.0303", '="' + C + '"', "'" + C, "SYN-A1", "00" + C, "00" + C + "CNY1", "0000", "00A1"])
+                                     "6222.0000.0000.0303", '="' + C + '"', "'" + C, "SYN-A1"])
 def test_a_number_is_compared_alike_in_both_languages(written):
     [row] = db.q_raw(f"select {counterparty_copies.number_sql('n')} n from (select ?::varchar n)", [written])
     assert row["n"] == counterparty_copies._written(written)
@@ -481,9 +481,6 @@ def test_the_flow_list_finds_the_payment_by_either_number(client, make_case):
     ([(C, "合成丙"), (X, "合成丙")], {X: LINKED}, {LINKED: {None}, C: {None}}, None),
     ([(C, "合成丙"), (X, "合成丙")], {X: LINKED}, {LINKED: {None}}, X),
     ([(C, "合成丙"), (C, "合成＊")], None, {}, C),
-    # Zeros before a number are one of its writings.
-    ([("00" + C, ""), (C, "合成丙")], None, {}, C),
-    ([("00622200******0303", ""), ("00" + C, "合成丙")], None, {}, "00" + C),
 ])
 def test_what_makes_two_numbers_one_payee(prints, linked, named, expected):
     account, name, held, _, _ = counterparty_copies._party([[OWN]], prints, [], linked or {}, named)
