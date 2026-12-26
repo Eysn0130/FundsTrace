@@ -272,9 +272,12 @@ def test_trial_directory_workbook_keeps_original_positions_and_counts_identical_
     # Its inquiry sheet differs, its ledger does not: rows with every cell equal, balance included, are one posting.
     assert records["a/first.xlsx"] == records["c/other.xlsx"]
     assert all(item["status"] == "registered" and item["auxiliary"] == 2 for item in items if item["role"] == "account")
-    repeated = complete(client, case, trial_directory(client, case, [(f"again/{name}", raw) for name, raw in leaves]))
-    assert repeated["stage"] == "done", repeated
-    assert (repeated["result"]["ok"], repeated["result"]["rows_dup"]) == (0, 6)
+    before = client.get(f"/api/v1/cases/{case}/stats").json()["amount_totals"]
+    # Two different originals share the payments now, so a directory that lists them again is refused, as before for
+    # originals imported one by one (test_trial_directory_rejects_shared_history_from_different_originals).
+    repeated = client.post(f"/api/v1/cases/{case}/imports/directory/preview", files=[("files", (f"again/{name}", raw)) for name, raw in leaves])
+    assert (repeated.status_code, repeated.json()["error"]["code"]) == (409, "trial_occurrence_conflict")
+    assert client.get(f"/api/v1/cases/{case}/stats").json()["amount_totals"] == before
 
 
 @pytest.mark.parametrize("directory_first", [False, True])
