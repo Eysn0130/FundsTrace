@@ -863,6 +863,7 @@ test('a table with something else to say stays, and what the person did not ask 
   assert.deepEqual(extrasAsked('别忘了加一列备注'), ['备注']);
   for (const [words, format, italic, others] of [['表头不要斜体', 'xlsx', false, []], ['加粗表头，合计行加粗，标题加粗', 'xlsx', false, []], ['表头加底色', 'xlsx', false, []], ['表格加边框', 'docx', false, []], ['表格加边框', 'xlsx', false, ['边框']], ['表头加粗，用斜体', 'xlsx', true, []], ['表头和合计行用斜体', 'xlsx', true, ['表头以外的斜体']], ['金额列加粗', 'xlsx', false, ['表头、合计行以外的加粗']], ['大额的标成红色', 'xlsx', false, ['标成红色']], ['分别加粗表头', 'xlsx', false, []], ['特别大额的标成红色', 'xlsx', false, ['标成红色']], ['标题用斜体', 'xlsx', false, ['斜体']]])
     assert.deepEqual(looksAsked(words, format), { italic, others }, words);
+  assert.deepEqual([looksAsked('标题居中', 'docx', true), looksAsked('标题居中', 'docx'), looksAsked('表格居中', 'docx', true)].map(one => one.others), [[], ['居中'], ['居中']]);
   // Filled in Word, the open column is seen as changed; the program's cells may not be.
   const doc = cells => zip.zip(new Map([['[Content_Types].xml', Buffer.from('<Types/>')], ['word/document.xml', Buffer.from(`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:tbl>${cells.map(row => `<w:tr>${row.map(one => `<w:tc><w:p><w:r><w:t>${one}</w:t></w:r></w:p></w:tc>`).join('')}</w:tr>`).join('')}</w:tbl></w:body></w:document>`)]]));
   const wrote = [{ bytes: doc([['收款方', '备注'], ['周测试', '']]), own: ['收款方', '备注', '周测试'], free: ['备注'] }];
@@ -902,6 +903,11 @@ test('sums and payments always have their amount, whatever the model calls it', 
     const sheets = read.readXlsx(await fs.readFile(path.join(root, 'two.xlsx'))).filter(one => one.name !== '说明');
     assert.equal(sheets.length, 2); assert.equal(sheets[1].cells.get('C1').value, '合计'); assert.equal(Number(sheets[1].cells.get('C5').value), 184000); assert.deepEqual(made.holds.missing, []);
   }
+  // Two months, two sheets of payments: the sums of both, each under its name.
+  const months = '把林合成2025年1月和2月的付款明细各做一张表，做成 Excel，另加一张表统计各收款方的付款笔数', page = books();
+  await createOfficeFile({ file: 'months.xlsx', sections: [...['2025-01', '2025-02'].map(when => ({ heading: when + ' 付款', case_flows: { ...single, when } })), { heading: '笔数', table: count }] },
+    deps(months, { last: months, carry: async args => { const got = await page(args); return got.title ? { ...got, title: got.title + args.conditions.when, sums: got.sums.map(row => [row[0], row[1] + args.conditions.when, ...row.slice(2)]) } : got; }, sources: { given: months, books: '读过', asked: [] } }));
+  const names = read.readXlsx(await fs.readFile(path.join(root, 'months.xlsx'))).map(one => one.name).filter(one => /汇总/.test(one)); assert.equal(names.length, 2, JSON.stringify(names)); assert.ok(names[0].includes('2025-01') && names[1].includes('2025-02'));
   const typed = (table, words) => make(null, words, { table }), hours = { columns: ['事项', '工时'], rows: [['取证', '3'], ['谈话', '5'], ['整理', '8']] };
   for (const total of [['合计'], ['总工时']]) assert.equal(Number((await typed({ ...hours, total }, '把取证 3 小时、谈话 5 小时、整理 8 小时做成 Excel，最后一行合计')).sheets[0].all.at(-1)), 16);
   await assert.rejects(typed({ columns: ['事项', '负责人'], rows: [['一', '甲'], ['二', '乙']], total: ['合计'] }, '做成 Excel'), /不能合计/);

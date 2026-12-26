@@ -245,7 +245,8 @@ async function readSections(spec, format, {carry, sources, last, recent, said, p
   // Payments that a model writes down without their amounts are not written: the program's table has them.
   const flowing = spec.sections.some(one => one?.case_flows);
   const unwritten = new Set();
-  let dropped = false, apart, summed;
+  let dropped = false, apart;
+  const summed = new Set();
   const parts = spec.sections.map((one, at) => {
     offer(one?.case_flows?.columns);
     if (carry && one?.table && (flowing || sources?.books && sources.asked?.length && !one.table.columns?.some?.(column => isSum(String(column?.name ?? column)))) && amountless(one.table, !!one.case_flows, flowing, last)) {
@@ -254,10 +255,12 @@ async function readSections(spec, format, {carry, sources, last, recent, said, p
       dropped = true;
       table.columns.forEach((column, c) => { const name = String(column?.name ?? column).trim(); if (isOpen(name) && table.rows.some(row => String(row[c] ?? '').trim())) unwritten.add(`“${name}”列里的内容`); });
       // 另加一张表统计笔数, beside single payments: the program's sums, where no section has them.
-      if (flowing && !summed && !table.columns.some(column => knownHeading(column?.name ?? column) === '时间') && !spec.sections.some(other => other?.case_flows && (kindAsked(last) ?? other.case_flows.show ?? 'both') !== 'rows')) {
-        const {columns, ...conditions} = spec.sections.find(other => other?.case_flows).case_flows;
-        summed = {by: '对方', ...conditions, show: 'sums', columns: table.columns};
-        return one.case_flows ? [rest, {heading: '汇总', case_flows: summed}] : {...rest, case_flows: summed};
+      if (flowing && !summed.size && !table.columns.some(column => knownHeading(column?.name ?? column) === '时间') && !spec.sections.some(other => other?.case_flows && (kindAsked(last) ?? other.case_flows.show ?? 'both') !== 'rows')) {
+        // Each month or person that has a section has its own sums, under its name.
+        const own = new Map(spec.sections.filter(other => other?.case_flows && typeof other.case_flows === 'object').map(other => [JSON.stringify(Object.entries(conditionsOf(other.case_flows)).sort()), other]));
+        const sums = [...own.values()].map(other => ({heading: `${other.heading && own.size > 1 ? other.heading : ''}汇总`, case_flows: {by: '对方', ...conditionsOf(other.case_flows), show: 'sums', columns: table.columns}}));
+        for (const {case_flows: flows} of sums) summed.add(flows);
+        return one.case_flows ? [rest, ...sums] : sums.length > 1 ? [...(rest.text ? [rest] : []), ...sums] : {...rest, case_flows: sums[0].case_flows};
       }
       if (one.case_flows) return rest;
       if (flowing) { if (!rest.text) spare.add(at); return rest; }
@@ -284,7 +287,7 @@ async function readSections(spec, format, {carry, sources, last, recent, said, p
     if (figures?.flows) section = {...section, table: undefined, case_flows: section.case_flows ?? figures.flows};
     let found;
     if (section.case_flows) {
-      found = await flowsBlocks(pages && section.case_flows.show === undefined ? {...section.case_flows, show: 'sums'} : section.case_flows, carry, format, last, recent, once, section.case_flows === summed ? 'sums' : undefined);
+      found = await flowsBlocks(pages && section.case_flows.show === undefined ? {...section.case_flows, show: 'sums'} : section.case_flows, carry, format, last, recent, once, summed.has(section.case_flows) ? 'sums' : undefined);
       // Those that no section of the file is about.
       apart = apart ? apart.filter(one => found.others.includes(one)) : found.others;
       // The same table a second time is none that was asked for.
@@ -319,7 +322,7 @@ async function readSections(spec, format, {carry, sources, last, recent, said, p
     }
   }
   if (apart?.length) { const note = `这份文件没有单独列出${apart.join('、')}的收付。`, over = format === 'pptx' && blocks.findLast(one => one.kind === 'text' && one.program); if (over) over.text += '\n' + note; else blocks.push({kind: 'text', text: note, program: true}); remarks.push(note); }
-  const {italic, others} = looksAsked(last, format), tables = blocks.filter(one => one.kind === 'table').map(one => one.table), free = extrasAsked(last).filter(name => tables.some(table => table.columns.some(one => one.free && one.name === name)));
+  const {italic, others} = looksAsked(last, format, !!title), tables = blocks.filter(one => one.kind === 'table').map(one => one.table), free = extrasAsked(last).filter(name => tables.some(table => table.columns.some(one => one.free && one.name === name)));
   if (italic && format !== 'pptx') for (const table of tables) table.italic = true;
   // What the model alone wanted is told to it, and not to the person.
   const own = new Set(tables.flatMap(table => table.columns.map(one => one.name)));

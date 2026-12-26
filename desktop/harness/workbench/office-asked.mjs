@@ -81,9 +81,10 @@ const HEAD = '(?:表头|标题行|首行|第一行|列名)', TOTAL = '(?:合计�
 const ONLY_LOOKS = new RegExp(`^(?:(?:并且?|再|也|还|用|要|只|且|成|设为?|加上?|改为?|和|及|、|${LOOKS}))+$`);
 /**
  * {italic: the headings are to be in italics, others: the looks the request wants that the file does not get}. Titles,
- * headings and totals are bold and headings shaded in every file, and the tables of all but Excel have their borders.
+ * headings and totals are bold and headings shaded in every file, and the tables of all but Excel have their borders. `titled`: it has a title, which
+ * stands in the middle.
  */
-export function looksAsked(text, format) {
+export function looksAsked(text, format, titled = false) {
   const others = new Set();
   let italic = false, head = false;
   for (const clause of wanted(text).split(/[，。；！？,;!?\n]/)) {
@@ -95,6 +96,7 @@ export function looksAsked(text, format) {
       if (look === '斜体') { italic ||= head; if (!head) others.add(look); else if (more || total) others.add('表头以外的斜体'); }
       else if (look === '加粗' || look === '粗体') { if (more || !head && !total) others.add('表头、合计行以外的加粗'); }
       else if (/^(?:底色|背景色|填充色)$/.test(look)) { if (!head || more || total) others.add(`表头以外的${look}`); }
+      else if (look === '居中' && titled && format !== 'xlsx' && /标题(?!行)/.test(clause) && !more && !/表|合计|总计/.test(clause)) continue;
       else if (look !== '边框' || format === 'xlsx') others.add(look);
     }
   }

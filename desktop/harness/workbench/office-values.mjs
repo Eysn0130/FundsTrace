@@ -159,7 +159,7 @@ export function readTable(table, {formulas = false, label = '表格'} = {}) {
   if (wanted.length < new Set(said.filter(Boolean)).size || said.length && !wanted.length) {
     const money = columns.findIndex(one => /币种|货币/.test(one.name)), mixed = money >= 0 && new Set(body.map(row => String(row[money] ?? '').trim())).size > 1, sums = columns.filter(one => adds(one) && !(mixed && one.type === 'amount'));
     apart = mixed && columns.some(one => one.type === 'amount' && !wanted.includes(one.name));
-    wanted = columns.filter(one => wanted.includes(one.name) || sums.includes(one) && (one.type === 'amount' || /笔数|次数/.test(one.name) || sums.length === 1)).map(one => one.name);
+    wanted = columns.filter(one => wanted.includes(one.name) || sums.includes(one) && (one.type === 'amount' || /笔数|次数/.test(one.name) || sums.length === 1 && !/年龄|周岁/.test(one.name))).map(one => one.name);
     if (!wanted.length && !apart && said.some(Boolean)) throw new OfficeFileError(`${label}没有“${said.find(Boolean)}”这一列可以相加，不能合计。total 只写要相加的列名。是本案流水就不用自己列表：把 table 换成 case_flows，明细和合计由程序写。`);
   }
   // `apart`: amounts in several currencies are not added up, though a total was wanted.
