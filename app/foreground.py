@@ -9,6 +9,7 @@ only, and nothing here takes the write lock.
 from contextlib import contextmanager
 from contextvars import ContextVar
 import re
+import sys
 import threading
 import time
 
@@ -110,6 +111,17 @@ def kept_waiting(seconds):
     """A write of the user's has waited this long for the write lock."""
     now = time.monotonic()
     return any(now - since >= seconds for since in list(_waits.values()))
+
+
+def take_quick_turns():
+    """Requests stay quick while a thread of this process computes, as the reading of an original does for minutes.
+
+    Python runs one thread at a time. A thread that wants its turn waits for the switch interval before
+    the running one is asked to stop: 5 ms as delivered, 15 on Windows, whose waits end with a tick of the
+    clock. One small file sent to a page takes dozens of turns, so a case took half a minute to open. Below
+    1 ms Windows does not wait before it asks. The reading itself takes as long as before.
+    """
+    sys.setswitchinterval(0.0005)
 
 
 def reset():
