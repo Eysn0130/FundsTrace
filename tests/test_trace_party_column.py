@@ -7,7 +7,7 @@ import zipfile
 import pytest
 
 from app import db
-from app.services.decisions import calibration, queue, trace_column_question as asking, trace_party_column as column, trace_route
+from app.services.decisions import calibration, queue, shown_text, trace_column_question as asking, trace_party_column as column, trace_route
 from app.services.desktop_model_trial import Choice
 from test_destination_verification import restore
 from test_proven_destinations import B, C, graph, imported, rows_by, trace
@@ -156,9 +156,10 @@ def test_a_column_whose_numbers_do_not_follow_the_party_fails_the_check(client, 
     assert _step(client, cid, anchor)["status"] == "pending" and not column.states(cid)
 
 
-def test_two_columns_that_both_pass_leave_the_table_open(client, make_case, answers):
+def test_two_columns_that_both_pass_leave_the_table_open(client, make_case, answers, monkeypatch):
+    monkeypatch.setattr(column, "_settles", lambda *a: True)  # Else such a table is not even asked (below).
     other = {name: number[:-2] + "77" + number[-1] for name, number in PARTIES.items()}
-    cid, _, _, anchor = _open(client, make_case, _table(extra=("交易伙伴户口号", other)))
+    cid, _, _, anchor = _open(client, make_case, _table(extra=("对面银行账号", other)))
     assert _ask(client, cid, answers) == [column.NOT_ONLY]
     assert _step(client, cid, anchor)["status"] == "pending" and not column.states(cid)
 
@@ -174,6 +175,15 @@ def test_a_table_no_answer_would_settle_is_not_asked(client, make_case, answers)
 def test_a_heading_that_says_whose_it_is_or_nothing_is_never_asked(client, make_case, answers, heading):
     cid, _, _, _ = _open(client, make_case, _table(heading))
     assert _ask(client, cid, answers) == [] and not answers.seen
+
+
+@pytest.mark.parametrize("why,headings", [
+    (None, "交易伙伴账号 交易伙伴卡号 往来客户账号 他方账户号码 对面银行账号 交易夥伴賬號 交易伙伴 账号"),
+    ("no_account", "会籍号 登记号码 客户档号 交易伙伴号码 交易伙伴户口号"), ("telling", "原交易伙伴账号 商户账号 客户编号账号 本方附属账号 交易伙伴证件账号"),
+    ("neutral", "号码1 账号 卡号2 备用号码"), ("latin", "OPP_ACCT_NO 123"), ("long", "交易伙伴账号请选择交易对方的账号或卡号")])
+def test_which_headings_are_asked_about(why, headings):
+    for heading in headings.split() if why else [*headings.split()[:-2], "交易伙伴 账号"]:
+        assert asking.ruled(heading, shown_text.kept) == why, heading
 
 
 def test_taking_it_back_opens_every_step_of_the_table_and_holds_for_the_file_imported_again(client, make_case, answers):
