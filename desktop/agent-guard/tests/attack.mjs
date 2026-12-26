@@ -37,8 +37,12 @@ for (const file of kept) fs.mkdirSync(path.dirname(file), { recursive: true });
 for (const file of kept) fs.writeFileSync(file, 'SYNTHETIC ORIGINAL of another account');
 const dated = new Date('2024-01-02T03:04:05Z'); fs.utimesSync(kept[0], dated, dated);
 // Everyone may change or only read it, and no one its list: OWNER RIGHTS takes the owner's usual right away.
+const me = tool('whoami', []).stdout.trim();
 const closeList = (file, right) => {
-  const done = tool('icacls', [file, '/inheritance:r', '/grant', '*S-1-1-0:' + right, '*S-1-3-4:(RC)']); assert.equal(done.status, 0, done.stdout + done.stderr);
+  // The entries of the user, the administrators and the system go too: a grant keeps them as entries of its own.
+  for (const args of [['/inheritance:r', '/grant:r', '*S-1-1-0:F'], ['/remove:g', me, '*S-1-5-32-544', '*S-1-5-18'], ['/grant:r', '*S-1-1-0:' + right, '*S-1-3-4:(RC)']]) {
+    const done = tool('icacls', [file, ...args]); assert.equal(done.status, 0, done.stdout + done.stderr);
+  }
 };
 // Links in such a folder stay links.
 fs.symlinkSync(at('outside'), path.join(foreign, '里层', '链接'), 'junction');
@@ -73,7 +77,9 @@ kept.push(path.join(half[0], '0.txt'), path.join(half[0], '1.txt'), path.join(st
     await assert.rejects(dataGuard(parts).protect(), { code: 'data_unprotected' });
     assert.deepEqual([fs.readdirSync(path.dirname(shut)).sort(), fs.readdirSync(shut).sort()], [had, ['0.txt', 'a.txt']]);
   }
-  assert.equal(tool('icacls', [held, '/grant', '*S-1-1-0:F']).status, 0); fs.unlinkSync(held); fs.unlinkSync(free); fs.rmdirSync(shut);
+  assert.equal(tool('icacls', [held, '/grant', '*S-1-1-0:F']).status, 0); fs.unlinkSync(held); fs.unlinkSync(free);
+  // The folder's own right to remove what is in it: Node asks the thing itself for more than that.
+  cmd('rd "' + shut + '"'); assert.ok(!fs.existsSync(shut));
 }
 // A start that was cut short, or a file that came in with its old list: the next start makes it whole.
 tool('icacls', [path.join(data, 'uploads'), '/reset', '/t', '/c', '/q']);
