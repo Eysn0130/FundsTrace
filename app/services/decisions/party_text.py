@@ -136,7 +136,9 @@ def is_company(name):
 def is_whole_cell(heading, value, name):
     """Whether the heading asks for a name ("收款单位", "对方名称") and the cell holds this name and nothing else: then the
     heading says what the cell is. "对方信息" may head anything written about the other end."""
-    return bool(re.search("(?:户名|名称|全称|姓名|单位|公司|人|name)$", _plain(heading))) and name_key(value) == name_key(name)
+    asked = _plain(heading)
+    return bool(re.search("(?:户名|名称|全称|姓名|单位|公司|人|name)$", asked)) and not re.search("信息|资料|说明|info|details", asked) and (
+        name_key(value) == name_key(name))
 
 
 def may_be_another(name):

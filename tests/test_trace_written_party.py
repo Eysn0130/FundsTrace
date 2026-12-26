@@ -158,6 +158,15 @@ def test_a_companys_name_in_a_text_counts_while_a_name_column_of_the_case_writes
     assert is_open()
 
 
+def test_of_two_columns_that_say_the_same_the_one_that_asks_for_a_name_speaks(client, make_case):
+    lines = _written(NAME).decode().splitlines()
+    raw = "".join(f"{line},{'收款单位' if not n else NAME if NAME in line else ''}\n" for n, line in enumerate(lines)).encode()
+    cid, ids, _ = _case(client, make_case, raw)
+    anchor = ids[B, A, "100.03"]
+    assert len(trace(client, cid, anchor, x=1)["picked_ids"]) == 2
+    assert f"“收款单位”列写明对方：{NAME}。" in _step(client, cid, anchor)["proof"]["sentence"]
+
+
 @pytest.mark.parametrize("value", [f"急办{NAME} {C}", f"{C}（{NAME}）"])
 def test_beside_a_complete_number_the_step_rests_on_the_number_and_claims_no_name(client, make_case, value):
     cid, ids, _ = _case(client, make_case, _written(value))
@@ -170,7 +179,7 @@ def test_beside_a_complete_number_the_step_rests_on_the_number_and_claims_no_nam
 
 @pytest.mark.parametrize("heading,value,fixed", [
     ("收款单位", NAME, True), ("对方名称", f" {NAME}", True), ("往来单位", NAME, True), ("Payee Name", NAME, True), ("对方信息", NAME, False),
-    ("收付款对象", NAME, False), ("往来单位及账户说明", NAME, False), ("收款单位", f"收款人：{NAME}", False), ("收款单位", f"{NAME} {C}", False)])
+    ("收付款对象", NAME, False), ("对方说明及单位", NAME, False), ("收款信息和名称", NAME, False), ("往来单位及账户说明", NAME, False), ("收款单位", f"收款人：{NAME}", False), ("收款单位", f"{NAME} {C}", False)])
 def test_a_heading_that_asks_for_a_name_says_what_a_cell_holds_that_is_nothing_but_the_name(heading, value, fixed):
     assert party_text.read(heading, value, "out").name == NAME and party_text.is_whole_cell(heading, value, NAME) == fixed
 
