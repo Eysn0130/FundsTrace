@@ -148,7 +148,8 @@ def answer(case_id, source_id, answers):
                 for item in request.get(import_column_decision.ROWS, ())}
         kept = {place: way for place, way in {**kept, **changed}.items() if way}
         for key in (imports.UPGRADE_REREAD_KEY, imports._REPLACEMENT_BINDING, imports._RESUMED_AFTER_RESTART,
-                    imports._RESUMED_UPDATED, import_column_decision.ROWS, import_posting_overlap.HOLD):  # what waits is worked out again
+                    imports._RESUMED_UPDATED, import_column_decision.ROWS, import_posting_overlap.HOLD,
+                    import_posting_overlap.HOLD_REASONS, import_posting_overlap.BALANCED_HERE):  # what waits is worked out again
             request.pop(key, None)
         if kept:
             request[import_column_decision.ROWS] = [

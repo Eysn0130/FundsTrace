@@ -1670,7 +1670,7 @@ def _bind_shared_cancellation_plan_history(case_id, plan, stats, excluded=()):
         stats.update(plan["stats"])
 
 
-def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), commit=False, excluded_sources=(),
+def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), retained_reasons=None, commit=False, excluded_sources=(),
                      preview_changes=None, check_repeat_v2=False, reviewed=False):
     plan = parsed[0].attrs.get("table_plan")
     if plan is not None and plan["profile"] in _PDF_PROFILES:
@@ -1689,7 +1689,8 @@ def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), commit=
             if answered := import_posting_overlap.answered_otherwise(case_id, plan, rows, excluded_sources) - fresh:
                 fresh = fresh | answered
                 plan.setdefault(import_posting_overlap.HOLD_REASONS, {}).update(dict.fromkeys(answered, import_posting_overlap.ANSWERED_REASON))
-            if balanced := import_posting_overlap.balanced_otherwise(case_id, plan, rows, excluded_sources) - fresh:
+            plan.pop(import_posting_overlap.BALANCED_HERE, None)
+            if balanced := import_posting_overlap.balanced_otherwise(case_id, plan, rows, excluded_sources, fresh):
                 fresh = fresh | balanced
                 plan.setdefault(import_posting_overlap.HOLD_REASONS, {}).update(dict.fromkeys(balanced, import_posting_overlap.BALANCED_REASON))
             if commit:
@@ -1699,6 +1700,9 @@ def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), commit=
                 # the preview cache stamped it.
                 plan[import_posting_overlap.FRESH_HOLD] = sorted(fresh)
             holds = fresh | set(retained_holds)
+            reasons = {number: code for number, code in (retained_reasons or {}).items() if number in holds - fresh}
+            if reasons:    # Held by the preview alone: for the reason it showed.
+                plan[import_posting_overlap.HOLD_REASONS] = {**plan.get(import_posting_overlap.HOLD_REASONS, {}), **reasons}
             if holds:
                 plan[import_posting_overlap.HOLD] = sorted(holds)
                 for number in holds.difference(plan.get(READING_HISTORY_LINKS, ())):
@@ -1744,10 +1748,16 @@ def _legacy_table_ready_session(profile, session):
 
 
 def _remember_posting_overlap(request, plan):
-    from .import_posting_overlap import HOLD
-    request.pop(HOLD, None)
+    from .import_posting_overlap import ANSWERED_REASON, BALANCED_HERE, BALANCED_REASON, HOLD, HOLD_REASONS
+    for key in (HOLD, HOLD_REASONS, BALANCED_HERE):
+        request.pop(key, None)
     if plan and plan.get(HOLD):
         request[HOLD] = plan[HOLD]
+        if named := {str(number): code for number, code in plan.get(HOLD_REASONS, {}).items()
+                     if code in (ANSWERED_REASON, BALANCED_REASON)}:
+            request[HOLD_REASONS] = named
+        if plan.get(BALANCED_HERE):
+            request[BALANCED_HERE] = True
     # The rows the same-ledger repeat reading (I7) wrote as repeats in this
     # preview: the confirmation must read the same (_refuse_same_ledger_repeats).
     request.pop(same_ledger_repeat.SESSION_KEY, None)
@@ -4034,9 +4044,15 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 raise ServiceError(409, "reference_original_active", _errors["reference_original_active"])
             phase("核对历史流水")
             feedback_digests = _bind_feedback_plan(session["case_id"], parsed, replaced_sources)
-            from .import_posting_overlap import HOLD
+            from .import_posting_overlap import BALANCED_REASON, HOLD, HOLD_REASONS
+            named = {int(number): code for number, code in request.get(HOLD_REASONS, {}).items()}
+            retained = request.get(HOLD, ())
+            if request.get(UPGRADE_REREAD_KEY):
+                # Its preview met the former readings of the files read again with it. What they counted the other way
+                # is settled here, against what counts by now: one of the prints has to.
+                retained = [number for number in retained if named.get(number) != BALANCED_REASON]
             table_digests = _bind_table_plan(
-                session["case_id"], parsed, source=session, retained_holds=request.get(HOLD, ()),
+                session["case_id"], parsed, source=session, retained_holds=retained, retained_reasons=named,
                 commit=True, excluded_sources=replaced_sources, reviewed=REREAD_REPLACES_KEY in request,
                 check_repeat_v2=_session_reading(request, same_ledger_repeat.RECEIPT_KEY) == 2)
             if request.get(import_column_decision.ANSWERING) and table_plan is not None:
@@ -4897,11 +4913,12 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
                     request[source_column_use.TEXT_POLICY] = stored[source_column_use.TEXT_POLICY]
                 elif source_column_use.TEXT_POLICY in stored:
                     import_preview_cache.discard(import_id)
-                from .import_posting_overlap import HOLD, POSTING_IDENTITY_KEY
+                from .import_posting_overlap import BALANCED_HERE, HOLD, HOLD_REASONS, POSTING_IDENTITY_KEY
                 if POSTING_IDENTITY_KEY in stored:
                     request[POSTING_IDENTITY_KEY] = stored[POSTING_IDENTITY_KEY]
-                if HOLD in stored:
-                    request[HOLD] = stored[HOLD]
+                for key in (HOLD, HOLD_REASONS, BALANCED_HERE):
+                    if key in stored:
+                        request[key] = stored[key]
                 if same_ledger_repeat.SESSION_KEY in stored:
                     request[same_ledger_repeat.SESSION_KEY] = stored[same_ledger_repeat.SESSION_KEY]
                 if stored_policy is not None:
