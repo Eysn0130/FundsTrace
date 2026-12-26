@@ -759,3 +759,87 @@ def test_a_verdict_on_a_row_outlives_its_answer_being_taken_back(client, databas
     give(None)
     give("out")
     assert standing() == given == ([(verdict, ["payee", "payer"])], 0)
+
+
+def _marked_ledger(twice=False, many=0):
+    """A whole ledger with a payment and, half an hour later, a row like it that its balances join only as money in."""
+    import test_table_restorations as ledger
+    back = ledger._back("09:30:00")
+    rows = [*ledger._long(100), ledger.PAID, back, *ledger._tail(100)]
+    if twice:
+        rows.insert(-1, back)
+    if many:
+        level = 101000
+        rows = [*ledger._long(100000), ledger._row("08:00:00", ledger.D, "1000.00", "进", "101000.00", f"{ledger.LONG}77")]
+        for n in range(many):
+            for minute, left in ((0, level - 20 - n), (30, level)):
+                rows.append(ledger._row(f"{9 + n // 2:02d}:{n % 2 * 15 + minute // 2:02d}:00", ledger.B, f"{20 + n}.00", "出", f"{left}.00", f"{ledger.LONG}{n}{minute}"))
+        rows += ledger._tail(level)
+    return "\n".join(",".join(row) for row in (ledger.HEADERS, *rows)).encode()
+
+
+def _marked(database, case):
+    """{source row: (how it counts, its question's reason, its answer)} of the rows that ask or were answered."""
+    found = {}
+    for row in database.q_raw("""select r.source_row,r.disposition,r.details_json,f.payer_account=f.self_account paid from import_records r
+            join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id and o.active
+            left join flow_sources l on l.case_id=r.case_id and l.source_id=r.source_id and l.source_row=r.record_no
+            left join flows f on f.case_id=l.case_id and f.id=l.flow_id
+            where r.case_id=? and r.disposition<>'duplicate'""", [case]):
+        details = json.loads(row["details_json"])
+        question = json.loads(details.get("amount_sign_question") or "{}")
+        given = table_import.table_amount_sign.answered(details.get(table_import.table_amount_sign.ANSWER))
+        if question or given:
+            found[row["source_row"]] = ("out" if row["paid"] else "in", question.get("reason"), given)
+    return found
+
+
+@pytest.mark.parametrize("twice", [False, True])
+def test_a_row_its_balances_contradict_shows_both_readings_and_takes_an_answer(client, database, opened, twice):
+    case = opened(_marked_ledger(twice))
+    asked = _marked(database, case)
+    [(row, (way, reason, given))] = asked.items()
+    assert (row, way, given) == (223, "out", None)
+    assert "按支出，本行之前的余额应为 120.00；按收入，应为 80.00；相邻的原第 222 行余额 80.00" in reason
+    for said in ("in", "out"):
+        settle(client, database, case, said, row=row)
+        assert _marked(database, case) == {row: (said, None, said)}
+        settle(client, database, case, None, row=row)
+        assert _marked(database, case) == asked
+
+
+def test_a_marked_row_in_two_files_can_be_confirmed_and_is_not_turned_in_one_of_them(client, database, opened):
+    case = opened(_marked_ledger())
+    register(client, case, ("b.csv", _marked_ledger() + b"\n"))
+    def kept():
+        """The file whose print of the payment counts: the one the question stands at."""
+        return database.q_raw("""select r.source_id from import_records r join import_source_operations o
+            on o.case_id=r.case_id and o.source_id=r.source_id and o.active
+            where r.case_id=? and r.source_row=223 and r.disposition='imported'""", [case])[0]["source_id"]
+    def say(source_id, way):
+        return client.post(f"/api/v1/cases/{case}/imports/{source_id}/row-directions",
+                           json={"rows": [{"member_path": "table.csv", "source_row": 223, "direction": way}]})
+    refused = say(kept(), "in")
+    assert refused.status_code == 409 and refused.json()["error"]["code"] == "row_direction_shared"
+    assert len(source_ledger.open_questions(case)) == 2
+    for left in (1, 0):    # Each file prints its own row and is confirmed by itself.
+        started = say(kept(), "out")
+        assert started.status_code == 200, started.text
+        assert waited(database, started.json()["import_id"])["stage"] == "done"
+        assert len(source_ledger.open_questions(case)) == left
+    assert waited(database, say(kept(), None).json()["import_id"])["stage"] == "done"
+    assert len(source_ledger.open_questions(case)) == 1
+
+
+def test_one_answer_settles_an_account_with_many_such_rows(client, database, opened):
+    case = opened(_marked_ledger(many=12))
+    asked = _marked(database, case)
+    [(row, (way, reason, _))] = asked.items()
+    assert way == "out" and reason.startswith(table_import.table_amount_sign.ROWS_DOUBT_REASON)
+    settle(client, database, case, "out", row=row)    # Confirmed as marked: so are the others.
+    assert _marked(database, case) == {row: ("out", None, "out")}
+    settle(client, database, case, None, row=row)
+    assert _marked(database, case) == asked
+    settle(client, database, case, "in", row=row)    # Only this one came back: the account still asks about the rest.
+    after = _marked(database, case)
+    assert after.pop(row) == ("in", None, "in") and len(after) >= 1 and all(value[1] for value in after.values())
