@@ -12,6 +12,7 @@ from bisect import bisect_right
 import csv
 from dataclasses import replace
 from datetime import datetime, timezone
+from functools import partial
 from hashlib import sha256
 import json
 import time
@@ -464,12 +465,15 @@ def plan(case_id, import_id, preview, *, layout=None):
     ends = _region_ends(manifest, preview.get("table_summary") or {})
     asks, skipped, opened, wanted, columns_seen = [], [], [], {}, 0
     fixed = _unique_fields(preview.get("table_summary") or {})
+    unread_currency = (preview.get("table_summary") or {}).get("reason_counts", {}).get("invalid_currency")
     for (member, header), fields, targets, private, held_back in open_cells:
         entry = regions[(member, header)]
         prefix = f"{revision[:12]}:{members.index(member)}:{header}:"
         skipped.extend((prefix + field, (member, header, field), RULE_ONLY)
                        for field in fields if field in held_back)
-        fields = tuple(field for field in fields if field not in held_back)
+        # What 币种名称 writes is read on every row, bound or not (table_import._unbound_currency_reading): there is nothing
+        # to ask, unless some row of the file kept a currency that could not be read.
+        fields = tuple(field for field in fields if field not in held_back and (field != "currency" or unread_currency))
         if not fields or not targets:
             continue
         if columns_seen >= SURVEYED_COLUMNS:
@@ -1376,14 +1380,22 @@ def balance_rule(region, fields, profile):
     rows = [{column: texts[index] for column, texts in region.cells.items()} for index in range(len(region.rows))]
     keys = [column for column in (by_field.get("self_account"), by_field.get("currency")) if column is not None]
     clock = by_field.get("trade_time")
-    proof = import_balance_proof.prove(
-        rows, combinations, money=_chain_money, direction=_chain_flag,
+    prove = partial(
+        import_balance_proof.prove, rows, combinations, money=_chain_money, direction=_chain_flag,
         segment=(lambda row: tuple(row.get(column) for column in keys)) if keys else None,
         when=(lambda row: table_import._time(row[clock]) if row.get(clock) else None) if clock is not None else None,
         # Income and expense both from the chain: only the clock tells them from their swap.
         timed=lambda combination: (combination.income is not None and "income_amt" in open_fields
                                    and "expense_amt" in open_fields),
         lone_flag=open_fields == {"direction"} and {"amount", "balance"} <= by_field.keys())
+    proof = prove()
+    if named := proof is None and open_fields == {"balance"}:
+        # The movements are decided and 当前余额 names the balance: a short ledger bears it out as well. A column
+        # under any other heading still needs the whole of the proof, and stands in the way if it closes too.
+        proof = prove(named_balance=True)
+        if proof and (proof.combination.direction not in (None, by_field.get("direction"))
+                      or "balance" not in _open_uses(region.headings.get(proof.combination.balance, ""), profile)):
+            proof = None
     if proof is None:
         return {}, None
     moved = {column for column in proof.combination[:3] if column is not None}
@@ -1412,6 +1424,8 @@ def balance_rule(region, fields, profile):
               "rows": proof.rows, "breaks": 0, "amounts": proof.amounts, "order": proof.order,
               "columns": {field: column for field, column in proof.combination._asdict().items() if column},
               "rivals": len(combinations) - 1, "fields": sorted(open_fields)}
+    if named:
+        record["named_balance"] = True
     return chosen, record
 
 
@@ -1800,7 +1814,9 @@ def _balance_columns(case_id, import_id, preview):
     # Too few rows for the chain's minimum: the original is not read again.
     eligible = [(key, fields) for key, fields, _targets, _private, _held in open_cells
                 if set(fields) & set(RULE_FIELDS) and key in ends and ends[key] - key[1] > (
-                    import_balance_proof.FLAG_STEPS if "direction" in fields else import_balance_proof.MIN_STEPS)]
+                    import_balance_proof.FLAG_STEPS if "direction" in fields else
+                    import_balance_proof.NAMED_STEPS if set(fields) & set(RULE_FIELDS) == {"balance"} else
+                    import_balance_proof.MIN_STEPS)]
     for (member, header), fields in _affordable(preview, eligible):
         # What one repreview cannot take, or takes too long to read, is left to the questions.
         if len(receipts) + len(set(fields) & set(RULE_FIELDS)) > RULE_BATCH or (

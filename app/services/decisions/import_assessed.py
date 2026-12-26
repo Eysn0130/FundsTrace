@@ -29,7 +29,7 @@ from . import calibration, claims, import_columns, registry
 
 
 CLAIM = "IMPORT-COLUMN-ASSESSED"
-VERSION = "import-assessed-v9"
+VERSION = "import-assessed-v10"
 KIND = "assessed_column"
 # How a supported use may enter: "assessed" under the unit two agreeing models were measured in, "rule" on a path
 # the check may take by itself (`import_verified`, `calibration.RULE_PATHS`).
@@ -96,7 +96,7 @@ _OTHER_SUBJECT = re.compile(
 
 # A day of the row's own handling by somebody's system, beside those `table_import._OTHER_ITEM` lists.
 _OTHER_EVENT = re.compile(
-    r"提交|导入|导出|入库|落库|采集|上传|下载|同步|抓取|转换|推送|接收|受理|复核|核准|稽核|交收|交割|清算|结算|对[账帐]|录入|制单|生成|回单|签收"
+    r"提交|递交|轧[账帐]|导入|导出|入库|落库|采集|上传|下载|同步|抓取|转换|推送|接收|受理|复核|核准|稽核|交收|交割|清算|结算|对[账帐]|录入|制单|生成|回单|签收"
     r"|上次|上笔|上一|上个|上日|前次|前笔|前一|下次|下笔|下一|下个|(?<![本此每])次日|原交易|原业务|原日|对方|对手|退款|退汇|撤销|冲正|扫描|核销|挂失"
     r"|处理|归档|确认|登记|授权|放款|[结计付]息|承兑|出票|生效|失效|通知|送达|调取|调证|跑批|批量|兑付|冻结|解冻|起始|截止|预约|计划"
     r"|submit|import|export|upload|download|clear|clr_|settl|stl_|review|audit|approv|accept|acpt|val(?:ue)?_?d(?:a?t|ay)|val_|matur|due_?d"
@@ -182,12 +182,18 @@ def _other_event(heading):
     return bool(_OTHER_EVENT.search(heading) or _OTHER_EVENT_SPELLED.search(heading) or _abbreviates_event(heading))
 
 
+# A heading that ends in a sum (对手金额) holds one: 金额方向 and 收支标志 do not.
+_SUM = re.compile(r"(?:金额|余额|发生额|数额)$")
+
+
 def names_other(field, heading, profile, spelled=False):
     """Whether a heading says outright that its column is not `field`: 起息日 or 提交时间 for the time of a posting,
-    单日限额 for its amount. What a heading states no content changes. `spelled`: an event read from pinyin or from
+    单日限额 for its amount, 对手金额 for its direction. What a heading states no content changes. `spelled`: an event read from pinyin or from
     consonants counts as well. That is a guess at a spelling: it may refuse a column, never rule out a competitor."""
     from . import import_queue
 
+    if field == "direction":
+        return bool(_SUM.search(table_import._norm(re.sub(r"\([^()]*\)|（[^（）]*）", "", _plain(heading)))))
     item = "trade_time" if field == "trade_time" else "amount" if field in _POSTED else None
     if item is None or field in import_queue._open_uses(heading, profile):
         return False
@@ -688,7 +694,8 @@ def competition(region, field, column, profile, *, moves=None):
             kind = "rival_other_use"
         elif not _carries(field, n, region, profile) and not (field == "trade_time" and _mostly_times(cells)):
             kind = "rival_misfit"
-        elif names_other(field, heading, profile):
+        elif field != "direction" and names_other(field, heading, profile):
+            # A sum's heading only keeps its own column from being asked for the direction: what writes 借 and 贷 stays a rival.
             kind = "rival_other_use"
         elif moves is not None and set(import_queue._column_roles(heading, profile)) & set(_POSTED):
             kind = None

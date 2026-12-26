@@ -18,6 +18,11 @@ region's columns are decided only where exactly one combination closes:
   expense swapped is the same equation as the true reading);
 - at least ``MIN_STEPS`` closing steps, ``MIN_AMOUNTS`` distinct amounts, and
   movements both ways;
+- where every movement is decided and the heading of the balance column names the
+  balance itself (``named_balance``), ``NAMED_STEPS`` steps and two different
+  movements are enough: nothing is chosen by its figures, they only bear out the
+  heading. A balance printed as it stood on the day of the export does not move,
+  and one before the posting closes only where every movement is the same;
 - two combinations that both close prove nothing, even with equal values;
 - where only the direction column is open (``lone_flag``), ``FLAG_STEPS`` steps
   are enough, and an account with one written balance or none is left out: no
@@ -36,6 +41,7 @@ from . import balance_chain
 POLICY = "import-balance-proof-v1"
 MIN_STEPS = 20
 FLAG_STEPS = 10
+NAMED_STEPS = 3
 MIN_AMOUNTS = 5
 
 
@@ -118,7 +124,7 @@ def prove(rows: Sequence[Mapping[int, str]], combinations: Iterable[Combination]
           segment: Callable[[Mapping[int, str]], object] | None = None,
           when: Callable[[Mapping[int, str]], object] | None = None,
           timed: Callable[[Combination], bool] = lambda combination: False,
-          lone_flag: bool = False) -> Proof | None:
+          lone_flag: bool = False, named_balance: bool = False) -> Proof | None:
     """The one combination the balance chain proves, or None.
 
     ``rows`` are the region's data rows in physical order, column number ->
@@ -146,7 +152,9 @@ def prove(rows: Sequence[Mapping[int, str]], combinations: Iterable[Combination]
             signs |= result[3]
             clocks.add(_clock(members, result[1], when) if when else None)
         else:
-            if (steps >= (FLAG_STEPS if lone_flag else MIN_STEPS) and len(amounts) >= MIN_AMOUNTS and signs == {True, False}
+            enough = (steps >= NAMED_STEPS and max(len(amounts), len(signs)) > 1 if named_balance else
+                      steps >= (FLAG_STEPS if lone_flag else MIN_STEPS) and len(amounts) >= MIN_AMOUNTS and signs == {True, False})
+            if (enough
                     and len(orders) == 1 and False not in clocks
                     and (not timed(combination) or clocks == {True})):
                 proved.append(Proof(combination, steps, len(rows), len(amounts), orders.pop()))
