@@ -107,7 +107,7 @@ BOTH = [
     (("-", None), (1, "100.00", [])),
     (("-", "", "SYN-000001"), (2, "200.00", [1])),
     # Two rows of one file alike in every cell, no balance: both count and are asked, as in the file alone
-    # (money-contract, row 6). The third row, in another file, prints one of them and answers nothing.
+    # (import-lifecycle; money-contract, same-side v13). The third row, in another file, prints one of them and answers nothing.
     ((("-", "-"), ""), (2, "200.00", [1])),
 ]
 
