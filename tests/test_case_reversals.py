@@ -271,6 +271,18 @@ def test_the_equal_payment_beside_a_copied_reversal_is_asked_about_in_every_form
     assert len([flow for flow in _money_flows(client, cid) if flow[2] == "100.00"]) == 1 and _dots(client, cid) == 1
 
 
+@pytest.mark.parametrize("order", ["abc", "cab"])
+def test_an_equal_payment_whose_currency_another_file_names_stops_no_import(client, make_case, order):
+    """Both payments were taken back, the first in the file that writes the currency."""
+    cid = make_case("照抄的冲正，币种在另一份")
+    unread = lambda row: [*row[:8], "??", *row[9:]]
+    back = _row("01-10 09:40:00", "进", "100.00", "0.00", B, "冲正", "310020260103094000888")
+    files = {"a": [*map(unread, (_row("01-02 09:00:00", "进", "1000.00", "0.00", C, "", "310020260102090000321"), EQUAL, _copied(word="")))],
+             "b": [unread(_copied())], "c": [EQUAL, back]}
+    _load(client, cid, **{name: files[name] for name in order})
+    assert [flow[2] for flow in _money_flows(client, cid)] == ["1000.00"] and _dots(client, cid) == 0
+
+
 @pytest.mark.parametrize("order", ["".join(order) for order in itertools.permutations("abc")])
 def test_a_file_without_the_word_prints_the_reversal_whose_payment_moved_the_other_way(client, make_case, order):
     """The row it prints alike is the reversal itself: the payment has another direction."""

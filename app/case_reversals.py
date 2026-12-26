@@ -697,11 +697,13 @@ def _pairs(facts):
             if not fact["kept"] and not (_answered(fact, other) and _answered(printed[paired["", row]], other)):
                 for record in fact["rows"]:
                     found.setdefault(record, ("possibly_reversed", False, *other["record"], _flows(fact)))
+        here = set()
         for fact in facts:
             if fact.get("rivals") and ("", fact["row"]) in paired:
                 # The nearest that still counts may be what came back, and the row its 冲正 repeats a print of it.
-                free = [other for other in fact["rivals"] if ("", other.get("row")) not in paired and id(other) not in gone
-                        and not other["kept"] and not other["idle"]]
+                # One whose currency another file named stands in that book, and is answered there.
+                here = here or set(map(id, facts))
+                free = [other for other in fact["rivals"] if id(other) in here and ("", other["row"]) not in paired and not other["kept"]]
                 near = max(free, key=lambda other: (other["time"], other["row"])) if free else None
                 for record in near["rows"] if near else ():
                     found.setdefault(record, ("possibly_reversed", False, *fact["record"], _flows(near)))
