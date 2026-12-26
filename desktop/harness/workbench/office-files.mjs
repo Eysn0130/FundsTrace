@@ -134,7 +134,7 @@ const clean = text => String(text).replace(/\r\n?/g, '\n').replace(/[\u0000-\u00
 async function readBooks(conditions, carry, absent) {
   let found = await carry({conditions});
   if (found.right) found = await carry({conditions: found.right});
-  if (found.misnamed) throw new OfficeFileError(`文件名或标题写的是${found.misnamed.join('、')}，这一节的 case_flows 却不是${found.misnamed.length > 1 ? '这些人' : '这个人'}的流水。请把条件改成${found.misnamed.join('、')}，或把文件名、标题改成条件里的人，再做一次。`);
+  if (found.misnamed) throw new OfficeFileError(`文件名或标题写的是${found.misnamed.join('、')}，这一节 case_flows 的条件里却没有。条件写错了人就改条件；条件没有错，就把文件名和标题改成只写条件里的人，再做一次。`);
   if (found.absent) absent?.push(found.absent); else absent?.push([]);
   if (!found.split) return [{name: '', found}];
   const parts = [];
@@ -264,8 +264,8 @@ async function readSections(spec, format, {carry:read, sources, last, recent, sa
   // Payments that a model writes down without their amounts are not written: the program's table has them.
   // Conditions the program takes from what this question has read: `chosen` puts them together once it is known whose they are.
   const open = new Map(), chosen = make => { const flows = make(sources?.asked?.[0] ?? {}); open.set(flows, make); return flows; };
-  // A name the person has given to the file is theirs, whatever it says.
-  const stem = compact(String(spec.file ?? '').split(/[\\/]/).at(-1).replace(/\.\w+$/, '')), named = [nameAsked(last) || !severalAsked(last) && compact(last).includes(stem) ? '' : stem, title].filter(Boolean).join(' '), absent = [];
+  // A name the person has given to the one file they want is theirs, whatever it says.
+  const stem = compact(String(spec.file ?? '').split(/[\\/]/).at(-1).replace(/\.\w+$/, '')), named = [!severalAsked(last) && (nameAsked(last) || compact(last).includes(stem)) ? '' : stem, title].filter(Boolean).join(' '), absent = [];
   const flowing = spec.sections.some(one => one?.case_flows);
   const unwritten = new Set();
   let dropped = false, apart;
@@ -587,6 +587,12 @@ export function pagesAsked(text) {
   return /^\d/.test(one) ? +one || null : one === '两' ? 2 : one.startsWith('十') ? 10 + Math.max(0, digit) : one.endsWith('十') ? 10 * '零一二三'.indexOf(one[0]) : digit;
 }
 
+/** What of the amounts of a file is not from the books: 'all', 'part' of its tables, or ''. A limit in a heading is none. */
+function unchecked(blocks) {
+  const tables = blocks.filter(one => one.kind === 'table'), carried = tables.some(one => one.carried);
+  const own = tables.some(one => !one.carried && one.table.rows.some(row => row.some((cell, c) => cell.value && one.table.columns[c].type === 'amount')));
+  return own ? carried ? 'part' : 'all' : !carried && blocks.some(one => one.kind !== 'table' && !one.program && amountsOf(one.text).length) ? 'all' : '';
+}
 /**
  * spec: {file, title, sections}. deps: {root, said, sources, carry, recalculate(bytes) and convert(bytes, from, to) by
  * the office engine, own: Map of the files this conversation made and may write again, each with the hash of what it wrote}.
@@ -663,7 +669,7 @@ export async function createOfficeFile(spec, deps) {
   deps.own?.set(saved.file, hash(bytes));
   // What the file holds, for the answer: the very tables that were found in it when it was opened again.
   const holds = format === 'xlsx' ? sheets.map(one => [one.name, one.table]) : blocks.filter(one => one.kind === 'table').map(one => [one.name ?? '', one.table]);
-  return {...saved, holds: {...heldIn(holds, blocks), missing}, free: [...new Set(holds.flatMap(([, table]) => table.columns.filter(one => one.free).map(one => one.name)))], own: ownOf(format, blocks, {bytes, sheets}), loose: loose(blocks), carried: blocks.some(one => one.carried), text: `${located(saved)}\n${saved.renamed ? '同名文件已经存在，没有覆盖，新文件用了带编号的名字。告诉用户一次即可，不要去改名、改动或删除原来的文件。\n' : ''}${summary}${notes.length ? '\n文件里已写明：' + notes.join('') : ''}${told.map(one => '\n' + one).join('')}`};
+  return {...saved, holds: {...heldIn(holds, blocks), missing}, free: [...new Set(holds.flatMap(([, table]) => table.columns.filter(one => one.free).map(one => one.name)))], own: ownOf(format, blocks, {bytes, sheets}), loose: loose(blocks), carried: blocks.some(one => one.carried), unchecked: unchecked(blocks), text: `${located(saved)}\n${saved.renamed ? '同名文件已经存在，没有覆盖，新文件用了带编号的名字。告诉用户一次即可，不要去改名、改动或删除原来的文件。\n' : ''}${summary}${notes.length ? '\n文件里已写明：' + notes.join('') : ''}${told.map(one => '\n' + one).join('')}`};
 }
 
 /** Splitting over slides leaves nothing out. */

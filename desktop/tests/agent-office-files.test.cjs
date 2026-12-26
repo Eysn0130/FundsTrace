@@ -946,6 +946,11 @@ test('nobody\'s payments stand in a file named after another', async t => {
   await assert.rejects(make('周测试付款表.xlsx', [{ table: empty }], [{ payer: '林合成' }]), /周测试[\s\S]*写明付款方或收款方是谁/);
   await assert.rejects(make('周测试付款表.xlsx', [{ table: empty }], [{ payer: '周测试', when: '2025-01' }, { payer: '周测试' }]), /几种条件/);
   await assert.rejects(make('周测试付款表.xlsx', [{ case_flows: { payer: '林合成' } }]), /文件名或标题写的是周测试/);
+  // Both names given by the person: each is held to its own.
+  for (const words of ['给林合成、周测试各做一个 Excel，列出付款，分别保存为 林合成付款.xlsx 和 周测试付款.xlsx', '给林合成、周测试各做一个 Excel，分别保存为 甲林合成.xlsx、甲周测试.xlsx']) for (const [who, not] of [people, [...people].reverse()]) for (const asked of [[{ payer: '林合成' }, { payer: '周测试' }], [{ payer: '周测试' }, { payer: '林合成' }]]) {
+    const name = words.includes('甲') ? `甲${who}.xlsx` : `${who}付款.xlsx`, { all } = await make(name, [{ heading: '付款明细', table: empty }], asked, words); assert.ok(all.includes(who) && !all.includes(not), name + all);
+    await assert.rejects(make(name, [{ heading: '付款明细', case_flows: { payer: not } }], asked, words), /文件名或标题写的是/);
+  }
   await assert.rejects(make('付款表.xlsx', [{ heading: '周测试付款', case_flows: { payer: '林合成' } }]), /文件名或标题写的是周测试/);
   await assert.rejects(make('林合成周测试付款表.xlsx', [{ case_flows: { payer: '林合成' } }]), /没有周测试的流水/);
   assert.ok((await make('林合成周测试付款表.xlsx', [{ heading: '林合成', case_flows: { payer: '林合成' } }, { heading: '周测试', case_flows: { payer: '周测试' } }])).all.includes('周测试'));
@@ -953,6 +958,7 @@ test('nobody\'s payments stand in a file named after another', async t => {
   assert.ok((await make('付款表.xlsx', [{ table: empty }])).all.includes('林合成'));
   assert.ok((await make('周测试.xlsx', [{ case_flows: { payer: '林合成' } }], undefined, '列出林合成的付款，保存为 周测试.xlsx')).all.includes('林合成'));
   const { severalAsked } = await load('office-asked'); for (const words of ['给林合成、周测试各做一个 Excel，列出付款', '给他们各导出一份 Word']) assert.ok(severalAsked(words), words);
+  assert.ok(!severalAsked('林合成、周测试各出多少钱，做成 Excel'));
   // What was applied is told.
   assert.match((await make('付款 b.xlsx', [{ case_flows: { payer: '林合成' } }], undefined, '列出林合成的付款，做成 Excel，表头用斜体')).made.text, /已按要求做好：表头斜体/);
 });
@@ -967,6 +973,9 @@ test('a call that is repeated makes no amount the person\'s, and copied payments
   // All payments, copied one by one: the program's own table, with the number that was asked for.
   const made = await make({ columns, rows, total: ['金额'] }); assert.match(made.text, /由程序从本案流水取得/); assert.ok(made.carried);
   assert.ok(read.readXlsx(await fs.readFile(path.join(root, 'x.xlsx'))).some(one => [...one.cells.values()].some(cell => /共 5 笔/.test(cell.value))));
+  // Which amounts are not from the books: a limit in a heading is none of them.
+  const flows = { heading: '单笔 5000 元以上的付款', text: '单笔 1 万元以上的另查。', case_flows: { payer: '林合成', at_least: '5000' } }, mine = { heading: '杂费', table: { columns: ['事项', '金额'], rows: [['杂费', '12.34'], ['其他', '66.60']] } };
+  for (const [sections, as] of [[[flows], ''], [[mine], 'all'], [[flows, mine], 'part']]) assert.equal((await createOfficeFile({ file: 'y.xlsx', sections }, deps(said, { last: '单笔 5000 元以上，1 万元以上另查', sources: { ...sources, given: sources.given + ' 5000 1万元' }, carry: books() }))).unchecked, as);
   // Copied in part, wrong or invented: refused, the sixth time as the first.
   for (const wrong of [rows.slice(1), rows.map((row, at) => at ? row : [row[0], '别人', ...row.slice(2)]), rows.map((row, at) => at ? row : [...row.slice(0, 3), 777.77, ...row.slice(4)])]) for (let n = 0; n < 6; n++) await assert.rejects(make({ columns, rows: wrong, total: ['金额'] }), /不要抄写|找不到/);
   await make({ columns: ['事项', '金额'], rows: [['杂费', '12.34'], ['其他', '66.60']] }, undefined);

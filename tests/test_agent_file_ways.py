@@ -309,8 +309,11 @@ def test_an_answer_on_payments_put_whole_has_each_of_them(question, whole, case,
     # Truthfully named after both, or after nobody.
     ("林合成付给周测试的钱做成 Excel", {"payer": "林合成", "payee": "周测试"}, {"heading": "林合成付给周测试"}, None, None),
     ("把付款做成 Excel", {"payer": "林合成"}, {"heading": "林合成付款明细（含周测试）"}, None, None),
+    ("把付款做成 Excel", {"payer": "林合成"}, {"heading": "林合成付款明细（不含周测试）"}, None, None),
+    ("把付款做成 Excel", {"payer": "林合成"}, {"heading": "林合成（{account}）付款明细"}, None, None),
     ("把付款做成 Excel", {"payer": "林合成"}, {"file": "付款表", "heading": "明细"}, None, None)])
 def test_nobodys_payments_stand_under_the_name_of_another(question, conditions, named, names, misnamed, case, client, desktop):  # noqa: F811
+    named = {key: value.replace("{account}", LIN[0]) for key, value in named.items()}
     found = export(desktop, register(desktop, binding(client, case)), question, conditions=conditions, named=named)
     assert found.get("misnamed") == misnamed, found
     if names:

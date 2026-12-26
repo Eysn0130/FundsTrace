@@ -187,7 +187,7 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
       const old = fresh ? null : keptOf(agent, result.from), earlier = !fresh && now.made.get(result.from), told = earlier?.hash === result.former ? earlier.holds : null;
       const added = result.carried ? result.holds : null, more = !!(result.changed || told?.more || !fresh && !added && !/\.pdf$/i.test(result.file));
       const holds = fresh ? added : told ? {...told, missing:[], tables:[...told.tables, ...added?.tables ?? []], said:[...told.said, ...added?.said ?? []], more} : added && {...added, added:true, more:result.changed};
-      now.made.set(result.file, {hash, loose, fresh, renamed:!!result.renamed, holds:loose ? null : holds});
+      now.made.set(result.file, {hash, loose, fresh, unchecked:result.unchecked, renamed:!!result.renamed, holds:loose ? null : holds});
       if (result.carried || old) now.kept.set(result.file, {bytes:await readFile(result.file), hash, last:words(agent).last, loose:!!(loose || old?.loose), wrote:[...old?.wrote ?? [], ...result.carried ? [{bytes:await readFile(result.file), own:result.own, free:result.free}] : []]});
       if (result.id) doubtful.delete(result.id);
       return {content:[{type:'text', text:result.text}]};
@@ -441,7 +441,10 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
     if (!came.length && !told && !said.length && agent && (orders || nameless && asksForFile(words(agent).said))) said.push(...[nothing(agent, now)].filter(Boolean));
     if (came.length && loose && text.split(/[。；\n]/).some(one => CHECKED.test(one) && OF_MONEY.test(one) && (!UNCHECKED.test(one) || BOOKS.test(one)) && (!ORIGINAL.test(one) || /流水/.test(one)))) said.push('文件里的金额没有和本案流水核对，核对一致的说法不是程序核对的结果。');
     // Read beside the case's books, a table the model has written itself is not taken for theirs.
-    else if (came.length && loose && agent && words(agent).sources?.books.trim() && !NOT_COMPARED.test(text)) said.push('文件里的金额不是程序从本案流水取得的，没有和流水核对。');
+    else if (came.length && agent && words(agent).sources?.books.trim() && !NOT_COMPARED.test(text)) {
+      const kinds = [...now.made.values()].map(one => one.unchecked).filter(Boolean);
+      if (kinds.length) said.push(`文件里${kinds.length === now.made.size && kinds.every(one => one === 'all') ? '' : '有的表'}的金额不是程序从本案流水取得的，没有和流水核对。`);
+    }
     for (const [id, owner] of doubtful) {
       if (owner !== sessionId) continue;
       doubtful.delete(id);

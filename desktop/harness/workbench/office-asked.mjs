@@ -48,7 +48,7 @@ export function nameAsked(text) {
 /** Whether more than one new file may come of the request. */
 export const severalAsked = text => {
   const words = flat(text);
-  return new Set((words.match(FILE) ?? []).map(one => one.toLowerCase())).size > 1 || /(?:[两二三四五六七八九十几多各]|\d)\s*(?:个|份)\s*(?:word|excel|ppt|pdf|文件|文档|表格?|报告)|分别|各自|各(?:人|个人)?\s*(?:单独)?(?:做|制作|生成|导出|出|写|存|建)|每[^，。]{0,8}(?:一|单独)[个份张]|分开|以及|(?:word|excel|ppt\w*|pdf|文档|表格?)\s*(?:和|、|与|及|跟)\s*(?:一[份个张])?\s*(?:word|excel|ppt|pdf|文档)|再(?:做|写|生成|导出|来|给)|另外|同时|还要|顺便|都要/i.test(words);
+  return new Set((words.match(FILE) ?? []).map(one => one.toLowerCase())).size > 1 || /(?:[两二三四五六七八九十几多各]|\d)\s*(?:个|份)\s*(?:word|excel|ppt|pdf|文件|文档|表格?|报告)|分别|各自|各(?:人|个人)?\s*(?:单独)?(?:做|制作|生成|导出|出|写|存|建)[成为]?\s*(?:[一1]\s*[个份张]|word|excel|ppt|pdf|文件|文档|报告)|每[^，。]{0,8}(?:一|单独)[个份张]|分开|以及|(?:word|excel|ppt\w*|pdf|文档|表格?)\s*(?:和|、|与|及|跟)\s*(?:一[份个张])?\s*(?:word|excel|ppt|pdf|文档)|再(?:做|写|生成|导出|来|给)|另外|同时|还要|顺便|都要/i.test(words);
 };
 const KINDS = {'.docx':/word|docx|文档|报告/i, '.xlsx':/excel|xlsx|表/i, '.pptx':/ppt|powerpoint|幻灯|演示/i, '.pdf':/pdf/i};
 /** Whether the request speaks of a file of this kind. */
