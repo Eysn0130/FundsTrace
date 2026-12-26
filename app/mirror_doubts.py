@@ -142,7 +142,8 @@ class _Around:
     @staticmethod
     def _print(row):
         peer = row["payee_account" if _paying(row) else "payer_account"]
-        return ((row["clock"], row["balance"], _paying(row), row["trade_no"] or ("no serial", peer))
+        return ((row["clock"], row["balance"], _paying(row),
+                 ("no serial", peer) if mirror_pairs._numberless(row["trade_no"]) else row["trade_no"])
                 if row["balance"] is not None else None)
 
     def _may_be(self, row, account):

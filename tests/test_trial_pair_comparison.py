@@ -616,7 +616,7 @@ def test_closed_feedback_original_correspondence_excludes_competition_and_preser
     account_a, account_b, account_other = "000007101", "000007102", "000007103"
     card_a, card_b, card_other = "000009111", "000009112", "000009113"
 
-    def posting(account, card, peer, side, balance, reference="SYN-FEEDBACK-REF"):
+    def posting(account, card, peer, side, balance, reference="SYN-FEEDBACK-REF1"):
         return transaction(**{"交易卡号": card, "交易账号": account, "交易对手账卡号": peer,
             "收付标志": side, "交易金额": "18.73", "交易余额": balance,
             "交易时间": "2037-02-01 11:12:13", "交易流水号": reference, "凭证号": "SYN-VOUCHER1",
@@ -624,7 +624,7 @@ def test_closed_feedback_original_correspondence_excludes_competition_and_preser
 
     first = posting(account_a, card_a, card_b, "出", "60.01")
     second = posting(account_b, card_b, card_a, "入", "35.80")
-    nearby = posting(account_other, card_other, card_a, "入", "88.37", reference="SYN-NEARBY-REF")
+    nearby = posting(account_other, card_other, card_a, "入", "88.37", reference="SYN-NEARBY-REF2")
     nearby["交易时间"] = "2037-02-01 11:12:14"
     if variant in {"third_reference", "third_reference_unresolved"}:
         nearby["交易流水号"] = first["交易流水号"]

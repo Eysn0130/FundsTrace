@@ -109,7 +109,7 @@ def update(client, case, token, desired, *, canvas=0, expected=()):
 
 def test_review_rechecks_reference_competitors_outside_window_and_preserves_bounds(client, make_case):
     cid = make_case("SYN trace review proof")
-    rows = imported(client, cid, pair("SYN-ANCHOR", "37.41"))
+    rows = imported(client, cid, pair("SYN-ANCHOR1", "37.41"))
     anchor = next(row["id"] for row in rows if row["raw_self_account"] == "SYN-A")
     value = review(client, cid, anchor)
     assert value["review"]["pair"]["status"] == "confirmed"
@@ -119,8 +119,8 @@ def test_review_rechecks_reference_competitors_outside_window_and_preserves_boun
         "cnt": 1, "total": "37.41", "amount_totals": [{"currency": "CNY", "amount": "37.41"}]}
     assert {row["balance"] for row in value["rows"]} == {"200.00", "50.00"}
 
-    rows = imported(client, cid, pair("SYN-OTHER-ONE", day="02")
-                    + pair("SYN-OTHER-TWO", day="03") + pair("SYN-ANCHOR", "38.42", day="04")[:1])
+    rows = imported(client, cid, pair("SYN-OTHER-ONE1", day="02")
+                    + pair("SYN-OTHER-TWO2", day="03") + pair("SYN-ANCHOR1", "38.42", day="04")[:1])
     far = next(row["id"] for row in rows if row["amount"] == "38.42")
     response = update(client, cid, value["review"]["token"], [anchor])
     assert response.status_code == 409, response.text
@@ -141,11 +141,11 @@ def test_review_manual_append_is_limited_to_current_canvas_window_and_original(c
     canvas = client.post("/api/canvases/save", json={
         "case_id": cid, "name": "SYN separate canvas", "snapshot": {},
     }).json()["canvas_id"]
-    rows = imported(client, cid, pair("SYN-BIND") + pair("SYN-ADJACENT", day="02")
-                    + pair("SYN-DISTANT", day="12"))
-    anchor = next(row["id"] for row in rows if row["trade_no"] == "SYN-BIND-SYN-A")
-    allowed = next(row["id"] for row in rows if row["trade_no"] == "SYN-BIND-SYN-B")
-    outside = next(row["id"] for row in rows if row["trade_no"] == "SYN-DISTANT-SYN-A")
+    rows = imported(client, cid, pair("SYN-BIND1") + pair("SYN-ADJACENT1", day="02")
+                    + pair("SYN-DISTANT1", day="12"))
+    anchor = next(row["id"] for row in rows if row["trade_no"] == "SYN-BIND1-SYN-A")
+    allowed = next(row["id"] for row in rows if row["trade_no"] == "SYN-BIND1-SYN-B")
+    outside = next(row["id"] for row in rows if row["trade_no"] == "SYN-DISTANT1-SYN-A")
     value = review(client, cid, anchor, canvas)
     token = value["review"]["token"]
     link = f"/api/context/{anchor}/record/{allowed}"
@@ -156,7 +156,7 @@ def test_review_manual_append_is_limited_to_current_canvas_window_and_original(c
     record = original.json()["originals"][0]
     assert record["source_row"] == 3
     assert record["cells"][0] == {
-        "column": 1, "header": "交易流水号", "value": "SYN-BIND-SYN-B", "fields": ["trade_no"], "kind": "text",
+        "column": 1, "header": "交易流水号", "value": "SYN-BIND1-SYN-B", "fields": ["trade_no"], "kind": "text",
     }
     assert client.get(record["download_url"]).status_code == 200
     assert client.get(link, params={**params, "case_id": other}, headers=headers).status_code == 409
