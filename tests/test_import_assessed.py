@@ -556,6 +556,36 @@ def test_a_guess_at_a_spelling_rules_out_no_competitor(rival):
     assert time_of("经办日", lambda i: day(i, 1), (rival, clocked)).reason == assessed.RIVAL
 
 
+@pytest.mark.parametrize("name", ["TXN_ID", "STLMNT_TXN_ID", "PRNT_TXN_ID", "DUIFANG_TXN_NO"])
+def test_a_guess_at_a_spelling_silences_no_number_that_states_another_day(name):
+    assert time_of("经办日", lambda i: day(i, 1), (name, serial())).reason == assessed.OTHER_DAY
+    # Nor does such a number vouch for the day it repeats.
+    assert time_of("经办日", day, (name, serial())).path == (IN_NUMBERS if name == "TXN_ID" else ANSWER_ONLY)
+
+
+def test_sums_that_close_both_ways_order_nothing(monkeypatch):
+    monkeypatch.setattr(assessed, "_DIRECTION_STEPS", 10)
+
+    def table(running, breaks=None, count=20):
+        times = [f"2026-01-{1 + i // 24:02d} {i % 24:02d}:00:00" for i in range(count)][::-1]  # newest first
+        size = [10 + i % 7 for i in range(count)]
+        left, total, lines = 100 + sum(size), 100, []
+        for i in range(count):
+            total += size[i]
+            lines.append([times[i], "SYN-A", "贷", f"{size[i]}.00", f"{left + (5 if i == breaks else 0)}.00", f"{total}.00"])
+            left -= size[i]
+        lines = [line[:6 if running else 5] for line in lines]
+        head = ["TRNSFR_TS", *HEAD[1:4], "YE", "XJ"][:len(lines[0])]
+        return Region("table.csv", 1, dict(enumerate(head, 1)), tuple(range(2, count + 2)),
+                      {n: tuple(line[n - 1] for line in lines) for n in range(1, len(head) + 1)},
+                      decided={2: "self_account", 3: "direction", 4: "amount"}, accepted_rows=frozenset(range(2, count + 2)))
+    for running in (False, True):
+        assert assessed.verify(table(running), "trade_time", 1, PROFILE).path == ANSWER_ONLY
+    assert len(assessed._readings(table(True), 1)) == 2
+    # A step that does not close beyond the first rows is found all the same.
+    assert assessed._readings(table(False, count=260), 1) and not assessed._readings(table(False, breaks=250, count=260), 1)
+
+
 @pytest.mark.parametrize("extra, refused", [(0, True), (5, True), (12, False)])
 def test_an_expense_under_a_strange_heading_orders_the_rows_among_other_figures(extra, refused, monkeypatch):
     monkeypatch.setattr(assessed, "_DIRECTION_STEPS", 10)
@@ -572,11 +602,24 @@ def test_an_expense_under_a_strange_heading_orders_the_rows_among_other_figures(
                        accepted_rows=frozenset(range(2, len(lines) + 2)))
         return assessed.verify(found, "trade_time", 1, PROFILE).reason == assessed.TIME_AGAINST_ORDER
     assert table({2: "self_account", 3: "income_amt"}) is refused
-    # With the income open as well the two swapped close upwards: they order nothing.
-    assert not table({2: "self_account"})
+
+
+def test_an_income_and_an_expense_both_open_order_nothing(monkeypatch):
+    # The two swapped close as well, upwards.
+    monkeypatch.setattr(assessed, "_DIRECTION_STEPS", 10)
+    balance, lines = 1000, []
+    for i in range(14):
+        came, went = (10 + i, 0) if i % 3 else (0, 7 + i)
+        balance += came - went
+        lines.append([day(i), "SYN-A", f"{came}.00", f"{went}.00", f"{balance}.00"])
+    table = Region("table.csv", 1, dict(enumerate(["业务日期", "本方账号", "SR", "ZC", "YE"], 1)), tuple(range(2, 16)),
+                   {n: tuple(line[n - 1] for line in lines) for n in range(1, 6)}, decided={2: "self_account"},
+                   accepted_rows=frozenset(range(2, 16)))
+    assert assessed._readings(table, 1) == []
 
 
 def test_a_long_heading_is_told_at_once():
+    assert not assessed._abbreviates_event("dt" * 16000)
     # Nothing in the pattern may be read in two ways: this one would take hours.
     assert not assessed._names_no_event("时分秒" * 4000 + "单")
 

@@ -159,8 +159,8 @@ def _abbreviates_event(heading):
     """Whether a word of a heading is one of those English ones with its vowels left out, a word for day or clock
     written on to it or not. Four letters at least: PRNT and CNCL tell, CLR and STL are too short to."""
     for word in re.findall(r"[a-z]+", re.sub(r"(?<=[a-z])(?=[A-Z])", "_", heading).lower()):
-        while word:
-            if not re.search("[aeiouy]", word[1:]) and _bare(word) in _OTHER_EVENT_BARE:
+        for _ in range(4):  # STLMNT DT TM: a few clock words at the end, no more
+            if word and not re.search("[aeiouy]", word[1:]) and _bare(word) in _OTHER_EVENT_BARE:
                 return True
             if (rest := _CLOCK_WORD.sub("", word)) == word:
                 break
@@ -523,11 +523,12 @@ def _numbers_postings(region, column, profile):
     from . import import_queue
 
     heading = _plain(region.headings.get(column, ""))
-    if _OTHER_NUMBER.search(heading) or _other_event(heading):
+    if _OTHER_NUMBER.search(heading) or _OTHER_EVENT.search(heading):
         return False, False
     sure = (region.decided.get(column) == "trade_no" or "trade_no" in import_queue._open_uses(heading, profile)
             or bool(_OWN_NUMBER.fullmatch(heading.strip())))
-    return sure or bool(_POSTING_NUMBER.search(heading)), sure
+    # A guess at a spelling keeps a number from vouching for a day, not from speaking against one.
+    return sure or bool(_POSTING_NUMBER.search(heading)), sure and not _other_event(heading)
 
 
 def _days_in_numbers(region, column, profile):
@@ -571,8 +572,9 @@ def _other_days(region, column, other):
 
 def _against_order(region, column):
     """Whether the times of a column run back somewhere against the order the balance tells there: in every stretch of
-    three postings or more that closes one way, whatever is missing elsewhere. A day without a clock is a whole day."""
-    return any(_runs_back(region, column, roles) for roles in _readings(region, column))
+    three postings or more that closes one way, whatever is missing elsewhere. A day without a clock is a whole day.
+    Where the sums can be read in more than one way, every one of them has to say so."""
+    return bool(readings := _readings(region, column)) and all(_runs_back(region, column, roles) for roles in readings)
 
 
 def _readings(region, column):
