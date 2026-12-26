@@ -719,7 +719,7 @@ function readWorkspaceEntry() {
   const frame=document.querySelector('#casesFrame'),doc=frame?.contentDocument,view=frame?.contentWindow;
   const text=node=>node?.textContent?.trim().slice(0,200)??null;
   const calls=scope=>(scope?.performance.getEntriesByType('resource')??[]).filter(entry=>new URL(entry.name).pathname.startsWith('/api/'))
-    .map(entry=>({path:new URL(entry.name).pathname,start:Math.round(entry.startTime),ms:Math.round(entry.duration)}));
+    .map(entry=>({path:new URL(entry.name).pathname+(new URL(entry.name).searchParams.has('with_counts')?'?with_counts':''),start:Math.round(entry.startTime),ms:Math.round(entry.duration)}));
   const slowest=scope=>calls(scope).sort((a,b)=>b.ms-a.ms).slice(0,12);
   return {readyState:document.readyState,page:new URLSearchParams(location.search).get('page'),now:Math.round(performance.now()),
     selectedCase:text(document.querySelector('#caseSelect')?.selectedOptions[0]),frameHidden:frame?.hidden??null,

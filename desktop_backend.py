@@ -26,6 +26,23 @@ _OFFICIAL_REVIEW_FIELDS = {
 }
 
 
+def inherit_folder_access():
+    """Windows: a private temporary folder keeps the access list of the folder it is made in.
+
+    For mode 0o700 newer Pythons write a list of their own, which lets in everything of the same user, the Agent
+    too, and so undoes what desktop/agent-guard set on the app's folders. The folder's own list is the narrower one.
+    """
+    if os.name != "nt" or getattr(os.mkdir, "inherits", False):
+        return
+    made = os.mkdir
+
+    def mkdir(path, mode=0o777, *, dir_fd=None):
+        return made(path, 0o777 if mode == 0o700 else mode, dir_fd=dir_fd)
+
+    mkdir.inherits = True
+    os.mkdir = mkdir
+
+
 def read_bootstrap(stream):
     line = stream.readline(4097)
     if len(line) > 4096 or not line.endswith("\n"):
@@ -417,6 +434,7 @@ def knowledge_child(argv):
 
 
 if __name__ == "__main__":
+    inherit_folder_access()
     if knowledge_child(sys.argv[1:]):
         sys.exit(0)
     try:

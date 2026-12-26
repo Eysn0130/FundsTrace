@@ -72,6 +72,8 @@ export function dataGuard({exe, userData, dataDir, scratch, empty = async () => 
     return slots.splice(index, 1)[0];
   };
   return {
+    // Told to a case's Host, so that a refusal there is named as one (file-results.mjs).
+    own: [...new Set([userData, dataDir])], readable: speech ?? '',
     openScratch,
     protect,
     /** A case's Host: its folder opens to it, no other case's does. The slot left longest ago is taken first. */
