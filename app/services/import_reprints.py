@@ -831,13 +831,17 @@ def candidates(case, incoming, history, replays):
     wanted, found = [], defaultdict(dict)
     for key, group in incoming.items():
         # As many rows as the case holds flows of their very facts are matched by those; a further one is not.
-        known = Counter({entry[0]: _facts(entry[1]) for entry in history.get(key, ())}.values())
+        flows = defaultdict(dict)
+        for entry in history.get(key, ()):
+            flows[_facts(entry[1])][entry[0]] = entry[1]
+        known, stated = Counter({flow: facts for facts, same in flows.items() for flow in same}.values()), {}
         for row in group:
             if known[facts := _facts(row)]:
                 known[facts] -= 1
                 if _own_side(row) and _tells(row):
-                    found[row["_source_row"]] = {entry[0]: {name: entry[1].get(name) for name in FIELDS}
-                                                 for entry in history[key] if _facts(entry[1]) == facts}
+                    if facts not in stated:
+                        stated[facts] = {flow: {name: prior.get(name) for name in FIELDS} for flow, prior in flows[facts].items()}
+                    found[row["_source_row"]] = stated[facts]
                 else:
                     replays.add(row["_source_row"])
             elif _own_side(row):
@@ -850,25 +854,88 @@ def candidates(case, incoming, history, replays):
                [row.get("balance") for row in wanted],
                [row.get("payee_account" if _own_side(row) == "payer" else "payer_account") or "" for row in wanted],
                [_own_side(row) == "payer" for row in wanted], [overlap.stated_trade_no(row) for row in wanted]]
-    for row in db.q_raw(f"""
-            with w as (select unnest(?::bigint[]) pos,unnest(?::boolean[]) utc,unnest(?::timestamp[]) tm,
-                              unnest(?::decimal(38,2)[]) amt,unnest(?::varchar[]) cur,unnest(?::varchar[]) own,
-                              unnest(?::decimal(38,2)[]) bal,unnest(?::varchar[]) other,unnest(?::boolean[]) paid,
-                              unnest(?::varchar[]) number)
-            select w.pos,v.id,{",".join("v." + name for name in FIELDS)}
-            from flows v join w on (v.trade_time_utc is not null)=w.utc and coalesce(v.trade_time_utc,v.trade_time)=w.tm
-              and v.amount=w.amt and v.currency=w.cur and v.self_account=w.own
-            where v.case_id=? and (v.payer_account=v.self_account)=w.paid
-              and (v.balance is null or w.bal is null or v.balance=w.bal)
-              and (w.other='' or (case when w.paid then v.payee_account else v.payer_account end) in ('',w.other)
-                   or w.number<>'' and v.trade_no=w.number and v.balance=w.bal)
-            window same as (partition by w.utc,w.tm,w.amt,w.cur,w.own,w.paid)
-            -- Of a crowd, only the flows of the row's own number or balance.
-            qualify count(*) over same<={PAIR_LIMIT}
-              or w.number<>'' and v.trade_no=w.number and count(*) filter (where w.number<>'' and v.trade_no=w.number) over same<={PAIR_LIMIT}
-              or v.balance=w.bal and count(*) filter (where v.balance=w.bal) over same<={PAIR_LIMIT}""", [*columns, case]):
-        found[row.pop("pos")][row["id"]] = row
+    asked = """w as (select unnest(?::bigint[]) pos,unnest(?::boolean[]) utc,unnest(?::timestamp[]) tm,
+                     unnest(?::decimal(38,2)[]) amt,unnest(?::varchar[]) cur,unnest(?::varchar[]) own,
+                     unnest(?::decimal(38,2)[]) bal,unnest(?::varchar[]) other,unnest(?::boolean[]) paid,
+                     unnest(?::varchar[]) number)"""
+    booked = """(v.trade_time_utc is not null)=w.utc and coalesce(v.trade_time_utc,v.trade_time)=w.tm
+              and v.amount=w.amt and v.currency=w.cur and v.self_account=w.own and (v.payer_account=v.self_account)=w.paid"""
+    there = "case when w.paid then v.payee_account else v.payer_account end"
+    # A crowd: rows and flows of one account, moment, amount and side that could make more pairs than are compared.
+    # They are never paired in the database, whose work would grow with the square of their number.
+    crowds = {row["crowd"]: row["rows_of"] for row in db.q_raw(f"""
+            with {asked}, same as (select utc,tm,amt,cur,own,paid,min(pos) crowd,list(pos) rows_of from w group by all)
+            select w.crowd,any_value(w.rows_of) rows_of from flows v join same w on {booked}
+            where v.case_id=? group by w.crowd having count(*)*len(any_value(w.rows_of))>{PAIR_LIMIT}""", [*columns, case])}
+    crowded = {pos for rows in crowds.values() for pos in rows}
+    if crowded:
+        apart = [[value for pos, value in zip(columns[0], column) if pos in crowded] for column in columns]
+        columns = [[value for pos, value in zip(columns[0], column) if pos not in crowded] for column in columns]
+        pairs = _crowd_pairs(
+            crowds, {row["pos"]: row for row in db.q_raw(f"with {asked} select pos,bal,other,number from w", apart)},
+            db.q_raw(f"""with {asked}, same as (select utc,tm,amt,cur,own,paid,min(pos) crowd from w group by all)
+                         select w.crowd,v.id,v.balance bal,{there} other,v.trade_no number
+                         from flows v join same w on {booked} where v.case_id=? order by v.id""", [*apart, case]))
+        flows = {row["id"]: row for row in db.q_raw(
+            f"select id,{','.join(FIELDS)} from flows where case_id=? and id in (select unnest(?::bigint[]))",
+            [case, sorted({flow for _, flow in pairs})])} if pairs else {}
+        for pos, flow in pairs:
+            found[pos][flow] = dict(flows[flow])
+    if columns[0]:
+        for row in db.q_raw(f"""
+                with {asked}
+                select w.pos,v.id,{",".join("v." + name for name in FIELDS)}
+                from flows v join w on {booked}
+                where v.case_id=? and (v.balance is null or w.bal is null or v.balance=w.bal)
+                  and (w.other='' or {there} in ('',w.other) or w.number<>'' and v.trade_no=w.number and v.balance=w.bal)""",
+                            [*columns, case]):
+            found[row.pop("pos")][row["id"]] = row
     return found
+
+
+def _crowd_pairs(crowds, rows, flows):
+    """``[(position, flow)]`` of the pairs of each crowd that no balance contradicts, nor another end unless number and
+    balance are one: all of them, or where they exceed ``PAIR_LIMIT`` those of one number, and those of one balance, as
+    long as these do not exceed it. Counted by what the rows and flows write, never pair by pair."""
+    members, pairs = defaultdict(list), []
+    for flow in flows:
+        members[flow["crowd"]].append(flow)
+    for crowd, positions in crowds.items():
+        index = defaultdict(list)
+        for flow in members[crowd]:
+            # ``...`` stands for any value.
+            for key in product((flow["bal"], ...), (flow["other"], ...), (flow["number"], ...)):
+                index[key].append(flow["id"])
+
+        def met(balance, other, number, balances, numbers):
+            """The flows, none twice, that agree with a row of these values through one of ``balances``."""
+            ends = ("", other) if other else (...,)
+            same = [flow for found in balances for end in ends for flow in index.get((found, end, numbers), ())]
+            if other and number and balance is not None:
+                # One number and one balance name one posting, whatever other end is written.
+                same += [flow for flow in index.get((balance, ..., number), ()) if ends_of[flow] not in ends]
+            return same
+
+        ends_of = {flow["id"]: flow["other"] for flow in members[crowd]}
+        alike = defaultdict(list)  # Rows that write the same meet the same flows.
+        for pos in positions:
+            alike[rows[pos]["bal"], rows[pos]["other"], rows[pos]["number"]].append(pos)
+        chosen = {}
+        for by_number, by_balance in ((False, False), (True, False), (False, True)):
+            total, some = 0, []
+            for (balance, other, number), those in alike.items():
+                if by_number and not number or by_balance and balance is None:
+                    continue
+                balances = (...,) if balance is None else (balance,) if by_balance else (None, balance)
+                same = met(balance, other, number, balances, number if by_number else ...)
+                total += len(same) * len(those)
+                if total > PAIR_LIMIT:
+                    break
+                some.append((those, same))
+            else:
+                chosen.update(((pos, flow), None) for those, same in some for pos in those for flow in same)
+        pairs += chosen
+    return pairs
 
 
 def also_stated(case, flows, excluded=()):
@@ -1019,7 +1086,16 @@ def _by_facts(case, plan, found, settled, by_position, incoming, numbers, file_o
 
     # The rows whose numbers let them be a flow of their very facts are matched by those, one to each in a file; one
     # beyond them may be a flow whose text alone differs, whichever file came first.
-    met = defaultdict(int)
+    met, grouped = defaultdict(int), {}
+
+    def alike_rows(key, facts):
+        """The rows of the upload under one key that state the same facts, in their order."""
+        if key not in grouped:
+            grouped[key] = defaultdict(list)
+            for row in incoming.get(key, ()):
+                grouped[key][_facts(row)].append(row["_source_row"])
+        return grouped[key].get(facts, ())
+
     for pos in sorted(found):
         same = [flow for flow, prior in found[pos].items() if same_facts(by_position[pos], prior) and not apart(pos, flow)]
         if same and not _tells(by_position[pos]) or any(
@@ -1027,8 +1103,8 @@ def _by_facts(case, plan, found, settled, by_position, incoming, numbers, file_o
             row, path = by_position[pos], file_of(plan["records"][pos - 1]["member_path"])
             kind = path, overlap._key(row), _facts(row)
             if kind not in met:
-                met[kind] = sum(other["_source_row"] not in found for other in incoming.get(kind[1], ())
-                                if _facts(other) == kind[2] and file_of(plan["records"][other["_source_row"] - 1]["member_path"]) == path)
+                met[kind] = sum(other not in found for other in alike_rows(*kind[1:])
+                                if file_of(plan["records"][other - 1]["member_path"]) == path)
             met[kind] += 1
             if met[kind] <= len(same):
                 del found[pos]
@@ -1055,7 +1131,7 @@ def _by_facts(case, plan, found, settled, by_position, incoming, numbers, file_o
     for flow in sorted(texts):
         alike[overlap._key(priors[flow]), _facts(priors[flow])].append(flow)
     files = defaultdict(dict)
-    for pos in found:
+    for pos in sorted(found):
         files[member(pos)][pos] = None
     booked, doubt = {}, _Doubt(case, plan, by_position, found, excluded)
 
@@ -1063,7 +1139,7 @@ def _by_facts(case, plan, found, settled, by_position, incoming, numbers, file_o
         # A row of the very facts of a flow is that posting already, and so is one told by its cells.
         claimed = {entry[0] for pos, entry in settled.items() if member(pos) == path}
         for (key, facts), flows in alike.items():
-            mine = [pos for row in incoming.get(key, ()) if _facts(row) == facts and (pos := row["_source_row"]) not in positions and member(pos) == path]
+            mine = [pos for pos in alike_rows(key, facts) if pos not in positions and member(pos) == path]
             for flow in flows:
                 if (taker := next((pos for pos in mine if not apart(pos, flow)), None)) is not None:
                     claimed.add(flow)
