@@ -92,6 +92,7 @@ class Party:
 
 
 NOBODY = Party("", "未写对方")
+SEVERAL = "等多个户名"  # What the label of an account with more than one name ends in.
 SECONDS = 120  # For the statements written here. Those of the model keep their own limit.
 
 
@@ -418,9 +419,66 @@ _BASE = "with base as (select * from sided_rows)\n"
 
 
 _MOVED = {"payer": r"(?:付|支出|转出|转账|汇出|汇款|花|打(?:的|出的?)?钱|出(?:的)?钱)", "payee": r"(?:收|转入|汇入|进账|入账|拿到|得到)"}
-_WHO = r"(?:谁|哪些人|哪个(?:人|公司)|哪[家位]|哪一?方)"
+_WHO = r"(?:谁|哪些人|哪一?个(?:人|公司|单位|户名|[收付]款(?:方|人))|哪[家位]|哪一?方)"
 _ONE_SIDE = re.compile("[给向跟和与从被他她它我]|本方|对方")  # Whose dealings are asked about, not everyone's.
 _NO_SUM = re.compile("笔|次|账户|哪个月|几月|每个?月|月份|哪一?天|每天|几号|摘要|时间最多|最多(?:不|只|能|可)")
+
+
+@dataclass
+class _Account:
+    label: str
+    amount: Decimal = Decimal(0)
+    less: Decimal = Decimal(0)  # At most this much of it is one payment recorded twice.
+    several: bool = False  # Holds more than one name, so it may be another's too.
+
+
+@dataclass
+class _Leaders:
+    """One currency: who is certainly ahead. A name on several accounts may be one person or several."""
+    people: dict = field(default_factory=dict)  # name -> account -> _Account
+    within: dict = field(default_factory=dict)  # (name, account) -> paid to another account of the same name
+    open: Decimal = Decimal(0)  # May be anybody's.
+    unread: bool = False
+
+    def best(self, currency, own):
+        """Those ahead with one account at its least of everyone else at their most: of all, or of the own side or the others."""
+        people = {who: accounts for who, accounts in self.people.items() if own is None or (OWN in accounts) is own}
+        least = {who: max((one for account, one in accounts.items() if own is None or (account == OWN) is own), key=lambda one: one.amount) for who, accounts in people.items()}
+        top = max((one.amount for one in least.values()), default=0)
+        lead = [who for who, one in least.items() if one.amount == top]
+        if not top or self.unread:
+            return [], ""
+        chosen = [least[who] for who in lead]
+        # Another account of the name, with what it paid within the name, may be a person of its own and ahead.
+        if any(who in lead and people[who].get(account) is not least[who] and amount + (people[who][account].amount if account in people[who] else 0) > top
+               for (who, account), amount in self.within.items()):
+            return [], ""
+        shared = sum(one.amount for accounts in self.people.values() for one in accounts.values() if one.several and not any(one is other for other in chosen))
+        # The own side's name on another account may be the own side or one more of the others.
+        loose = 0 if own is not False else sum(one.amount for accounts in self.people.values() if OWN in accounts for account, one in accounts.items() if account != OWN) + sum(
+            amount for (who, account), amount in self.within.items() if account != OWN and OWN in self.people.get(who, ()))
+        moved = lambda who: sum(amount for (name, _), amount in self.within.items() if name == who)  # noqa: E731
+        most = lambda who: sum(one.amount for one in people.get(who, {}).values()) + moved(who)  # noqa: E731
+        others = {who for who in people if who not in lead} | ({who for who, _ in self.within if who not in self.people} if own is not True else set())
+        doubt = self.open + shared + loose
+        if min(one.amount - one.less for one in chosen) <= max(map(most, others), default=0) + doubt:
+            return [], ""
+        if len(lead) > 1 and (doubt or any(one.less for one in chosen) or any(len(people[who]) > 1 or moved(who) for who in lead)):
+            return [], ""
+        notes = ["同名另有账户，没有合并"] * any(len(people[who]) > 1 for who in lead)
+        if beside := sum(map(moved, lead)):
+            notes.append(f"另有 {currency} {_money(beside)} 是同名账户之间的往来，没有计入")
+        return lead, f"{'、'.join(_text(one.label) for one in chosen)}，{currency} {_money(top)}" + (f"（{'；'.join(notes)}）" if notes else "")
+
+    def why(self):
+        every = [one for accounts in self.people.values() for one in accounts.values()]
+        return [reason for reason, on in (
+            ("同名的不同账户", bool(self.within) or any(len(accounts) > 1 for accounts in self.people.values())), ("有多个户名的账户", any(one.several for one in every)),
+            ("户名不全、分不清是谁的或互相冲突的流水", self.open), ("待核的流水", any(one.less for one in every)), ("金额没有读出的流水", self.unread)) if on]
+
+
+# Words that ask of more than the one holder named.
+_EVERYONE = re.compile("除|以外|之外|本方|其他|其余|别的账户|各个?账户|每个账户|所有账户|全部账户|本案(?:一共|总共|共|合计|全部)")
 
 
 def _asks_most(question, names):
@@ -634,7 +692,7 @@ class Flows:
         scope(db, facts)
         self.answers = self.paired = self.unsure = self.named_alone = False
         self.order = None
-        given = _settled(self._asked(db, given), facts.own, facts.parties)
+        given = self._subject(_settled(self._asked(db, given), facts.own, facts.parties))
         if "file" in given:
             # The books name a file by the case's own label, a person by the name it came under.
             with database.committed(self.snap.case_id):
@@ -848,6 +906,23 @@ class Flows:
             # All at once: told one after another, the model takes the second for a reason to undo the first.
             raise Refused("核对条件：" + "；".join(doubts) + "。填错或漏填的，几处一起改好再查，没填错的保持不变。都没填错就照原条件再查一次。")
 
+    def _subject(self, given):
+        """One of several own holders named in the question is whom every part of it is about: 收进多少 after 周测试付出多少
+        is not asked of all of them. The name stands in the result's title, where the person sees whose it is."""
+        facts, asked = self.facts, re.sub(r"\s", "", self.facts.question)
+        holders = {name for name in facts.own if len(name) > 1 and not re.fullmatch(r"[\d*]+", name)}
+        for name in sorted({*facts.parties} - holders, key=len, reverse=True):
+            asked = asked.replace(name, " ")  # A shop may have its keeper's name in its own.
+        said = {name for name in holders if name in asked}
+        said = [name for name in said if not any(name != one and name in one for one in said)]
+        if len(said) != 1 or len(holders) < 2 or "trade_no" in given or given.get("by") == "本方账户" or _EVERYONE.search(asked):
+            return given
+        sides = [name for name in ("payer", "payee", "party") if given.get(name) in OWN_WORDS]
+        if not sides and not any(name in given and _ours(given[name], facts.own, facts.parties) for name in ("payer", "payee", "party")):
+            # Not even 本方 was filled in: the other side of whoever was, or either side.
+            sides = [{"payer": "payee", "payee": "payer"}[name] for name in ("payer", "payee") if name in given] or ["party"] * ("party" not in given)
+        return {**given, **{name: said[0] for name in sides}} if len(sides) == 1 else given
+
     def _people(self, db, given):
         """Those asked for by name. An account is called by the name they were found under on it."""
         self.called = {}
@@ -981,59 +1056,58 @@ class Flows:
         place = "本案流水里" if free else "本案全部流水里"
         if "画布" in facts.question and self.canvas is not None and (held := canvas_sums.drawn(self.snap, self.canvas)):
             where, params, place = f"({where}) and flow_no in (select unnest(?::bigint[]))", [*params, sorted(held)], "当前画布上"
-        # What may be one payment recorded twice: of each group at least the largest stays. Of a conflict nothing is sure.
-        twice = dict(db.execute(_BASE + f"""select currency,sum(less) from (
-            select currency,sum(amount)-max(amount) less from (select distinct b.flow_no,b.currency,b.amount,p.kind,p.group_key
-                from (select * from base where {where}) b join pending_members p on p.flow_no=b.flow_no) group by currency,kind,group_key
-            union all select currency,sum(amount) from base where ({where}) and event_status='conflict' group by currency) group by currency""", [*params, *params]).fetchall())
         alike, said, edges = {row[0] for row in db.execute("select key from own_alike").fetchall()}, [], self._edges(db, where, params)
-        if any(len(party.label) > 1 and party.label in facts.question for _, *both in edges for party in both if party.party):
+        if any(len(name := party.label.removesuffix(SEVERAL)) > 1 and name in facts.question for _, *both in edges for party in both if party.party):
             return
         for side in asked:
-            word, sums, unclear, unread = "付出" if side == "payer" else "收到", {}, {}, set()
+            word = "付出" if side == "payer" else "收到"
+            # What may be one payment recorded twice, by whose it is: of each group at least the largest stays.
+            twice = {(currency, key): less for currency, key, less in db.execute(_BASE + f"""select currency,key,sum(least(of_key,of_all-largest)) from (
+                select currency,key,sum(amount) of_key,any_value(of_all) of_all,any_value(largest) largest from (
+                    select *,sum(amount) over whole of_all,max(amount) over whole largest from (
+                        select distinct b.flow_no,b.currency,b.amount,b.{side}_key key,p.kind,p.group_key
+                        from (select * from base where {where}) b join pending_members p on p.flow_no=b.flow_no)
+                    window whole as (partition by currency,kind,group_key)) group by currency,key,kind,group_key) group by currency,key""", params).fetchall()}
+            # Of a conflict nothing is sure.
+            torn = dict(db.execute(_BASE + f"select currency,sum(amount) from base where ({where}) and event_status='conflict' group by currency", params).fetchall())
+            books = {}
             for one, payer, payee in edges:
                 (party, key), other = ((payer, one.payer), payee) if side == "payer" else ((payee, one.payee), payer)
-                people = sums.setdefault(one.currency, {})
-                if one.amount is None:
-                    unread.add(one.currency)
-                elif party.own and other.own and party.label == other.label:
+                book, amount = books.setdefault(one.currency, _Leaders()), one.amount
+                name, theirs = (canvas_sums._plain(who.label.removesuffix(SEVERAL)) for who in (party, other))
+                if amount is None:
+                    book.unread = True
+                elif party.own and other.own and name == theirs:
                     pass  # From one pocket into the other.
-                elif not party.party or key in alike or "*" in party.label or party.label == other.label:
-                    # No name or part of one, or one name on two accounts, which may be the same person's.
-                    unclear[one.currency] = unclear.get(one.currency, 0) + one.amount
+                elif not party.party or key in alike or "*" in name:
+                    book.open += amount  # No name or part of one: it may be anybody's.
+                elif other.party and name == theirs:
+                    mine = name, OWN if party.own else party.party
+                    book.within[mine] = book.within.get(mine, 0) + amount
                 else:
-                    accounts, account = people.setdefault(party.label, {}), OWN if party.own else party.party
-                    accounts[account] = accounts.get(account, 0) + one.amount
-            first, second, open_ = [], [], []
-            for currency, people in sorted(sums.items(), key=lambda one: one[0] or ""):
-                doubt = unclear.get(currency, 0) + (twice.get(currency) or 0)
-
-                def best(people, doubt, kind=None):
-                    """Whoever is ahead with one account alone, whatever is open: a name on several may be one person or more."""
-                    single = {who: max((amount for account, amount in accounts.items() if kind is None or (account == OWN) is kind), default=0) for who, accounts in people.items()}
-                    top = max(single.values(), default=0)
-                    lead = [who for who, amount in single.items() if amount == top]
-                    rest = max((sum(accounts.values()) for who, accounts in people.items() if who not in lead), default=0)
-                    if not top or currency in unread or top - rest - doubt <= 0 or len(lead) > 1 and (doubt or any(len(people[who]) > 1 for who in lead)):  # noqa: B023
-                        return [], ""
-                    more = "（同名另有账户，没有合并）" if any(len(people[who]) > 1 for who in lead) else ""
-                    return lead, f"{'、'.join(map(_text, lead))}，{_text(currency or '未写')} {_money(top)}{more}"  # noqa: B023
-                lead, text = best(people, doubt)
+                    account = book.people.setdefault(name, {}).setdefault(OWN if party.own else party.party, _Account(party.label))
+                    account.amount += amount
+                    account.less += twice.get((one.currency, key)) or 0
+                    account.several = account.several or not party.own and party.label.endswith(SEVERAL)
+            first, second, open_, why = [], [], [], []
+            for currency, book in sorted(books.items(), key=lambda one: one[0] or ""):
+                book.open += torn.get(currency) or 0
+                unit = _text(currency or "未写")
+                lead, text = book.best(unit, None)
                 if not lead:
-                    if people or currency in unread or currency in unclear:
-                        open_.append(_text(currency or "未写"))
+                    if book.people or book.open or book.unread:
+                        open_.append(unit)
+                        why += [reason for reason in book.why() if reason not in why]
                     continue
                 first.append(text)
-                if len({OWN in people[who] for who in lead}) == 1:
-                    own = OWN not in people[lead[0]]
-                    # The own side's name on another account may be the own side or one more of the others.
-                    loose = 0 if own else sum(amount for accounts in people.values() if OWN in accounts for account, amount in accounts.items() if account != OWN)
-                    if text := best({who: accounts for who, accounts in people.items() if (OWN in accounts) is own}, doubt + loose, own)[1]:
+                if len({OWN in book.people[who] for who in lead}) == 1:
+                    own = OWN not in book.people[lead[0]]
+                    if text := book.best(unit, own)[1]:
                         second.append(f"{'本方' if own else '对方'}中{word}最多的是 {text}")
             if first:
                 said.append(f"{place}{word}最多的是 **{'；'.join(first)}**。" + ("；".join(second) + "。" if second else ""))
             if open_:
-                said.append(f"{'' if first else place}不能确定谁{word}最多" + (f"的币种：{'、'.join(open_)}" if first else "") + "，因为同名的不同账户、户名不全、待核或金额没有读出的流水可能改变结果。")
+                said.append(f"{'' if first else place}不能确定谁{word}最多" + (f"的币种：{'、'.join(open_)}" if first else "") + (f"，因为{'、'.join(why)}可能改变结果。" if why else "。"))
         if said:
             facts.most[where, tuple(map(str, params))] = "不分本方对方，" + (f"按“{_text_long(told)}”，" if free else "") + "".join(said)
 

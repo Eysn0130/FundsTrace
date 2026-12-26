@@ -1186,7 +1186,7 @@ def test_a_query_of_the_models_own_that_ran_out_of_time_is_told_of(two, client, 
 
 JIA, YI = ("6200000000000201", "合成甲"), ("6200000000000202", "合成乙")
 DING1, DING2, NONAME, LIKE_JIA, JIA2 = ("6200000000000203", "合成丁"), ("6200000000000204", "合成丁"), ("", ""), ("", "合成甲"), ("6200000000000205", "合成甲")
-NOT_SURE = "不能确定谁付出最多，因为"
+NOT_SURE = "不能确定谁付出最多，因为"  # and what for
 
 
 @pytest.mark.parametrize("paid, wanted", [
@@ -1203,6 +1203,12 @@ NOT_SURE = "不能确定谁付出最多，因为"
     ([(JIA, YI, 100), (JIA2, YI, 50), (YI, JIA, 120)], NOT_SURE),
     ([(JIA, YI, 200), (JIA2, YI, 90), (YI, JIA, 80)], "付出最多的是 **合成甲，CNY 200.00（同名另有账户，没有合并）**。"),
     ([(JIA, JIA2, 500), (JIA, YI, 10), (YI, JIA, 80)], NOT_SURE),
+    # What went to an account of the same name can only add to it.
+    ([(JIA, JIA2, 500), (JIA, YI, 100), (YI, JIA, 80)], "付出最多的是 **合成甲，CNY 100.00（另有 CNY 500.00 是同名账户之间的往来，没有计入）**。对方中付出最多的是 合成乙，CNY 80.00。"),
+    # One name in two ways of writing, or on an account that has another name too.
+    ([(JIA, YI, 100), (DING1, JIA, 60), ((DING1[0], "测试戊"), JIA, 10), (DING2, JIA, 70)], NOT_SURE),
+    ([(JIA, YI, 100), (("6200000000000206", "合成＊"), JIA, 70), (DING1, JIA, 60)], NOT_SURE),
+    ([(JIA, YI, 200), (("6200000000000206", "合成＊"), JIA, 70), (DING1, JIA, 60)], "付出最多的是 **合成甲，CNY 200.00**。"),
     # Equal sums, and one party alone.
     ([(JIA, YI, 50), (YI, JIA, 80), (DING1, JIA, 80)], "CNY 80.00**。本方中付出最多的是 合成甲，CNY 50.00。"),
     ([(JIA, YI, 50)], "付出最多的是 **合成甲，CNY 50.00**。")])
@@ -1236,13 +1242,13 @@ def test_each_set_of_conditions_has_its_own_answer_to_who_paid_the_most(client, 
 
 def test_a_payment_that_may_be_recorded_twice_makes_nobody_the_largest(client, make_case):
     twice = [(LIN, "2026-03-05 10:00:00", LIN, ZHOU, "8000.00", "CNY"), (ZHOU, "2026-03-05 10:00:09", LIN, ZHOU, "8000.00", "CNY")]
-    for other, named in (("12000.00", False), ("3000.00", True)):
+    for other, named in (("12000.00", "不能确定谁付出最多，因为待核的流水可能"), ("3000.00", "付出最多的是 **林合成"), ("20000.00", "付出最多的是 **丁测试")):
         cid = load(client, make_case, [*twice, (LIN, "2026-03-06 11:00:00", DING, LIN, other, "CNY")])
         try:
             asked = asker(cid, "谁付出的钱最多？")
             asked()
             said = canvas_answer.answer(asked.facts, "")
-            assert "1 组待核" in said and ("付出最多的是 **林合成" in said) is named, said[:400]
+            assert "1 组待核" in said and named in said, said[:400]
         finally:
             case_database.release(cid)
 
