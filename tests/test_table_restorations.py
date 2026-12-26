@@ -649,7 +649,7 @@ def test_an_account_that_once_paid_a_receipt_out_in_halves_still_has_its_returns
     """The two halves went out ten minutes after the receipt: nothing like it stands between a payment and its return."""
     halves = [_row(clock, party, amount, flag, f"{left}.00", f"{LONG}{n}") for n, (clock, party, amount, flag, left) in enumerate((
         ("08:00:00", D, "40.00", "进", 140), ("08:10:00", C, "20.00", "出", 120), ("08:20:00", C, "20.00", "出", 100)), 50)]
-    _, flows, details = _read(100, *halves, PAID, _back("09:01:14"), pads=_long(100))
+    _, flows, details = _read(100, *halves, PAID, _back("09:01:14"), after=100, pads=_long(100))
     assert flows[5] == BACK and not _asks(details)
 
 
