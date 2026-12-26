@@ -349,13 +349,25 @@ def _own_only_posting(row, locator, ledger, line, columns):
     peer = "payer" if ledger["direction"] == "in" else "payee"
     if (any(row.get(peer + "_" + key) or ledger["row"][peer + "_" + key] or row.get("source_counter_" + key)
             for key in ("account", "name", "bank"))
-            or row.get(peer + "_card") or not source_ledger.currency_of(ledger)
-            or ledger["reported_status"] not in {"unknown", "source_reported_success"}
-            or len(line) != len(columns) or locator["time_evidence_limited"]
+            or row.get(peer + "_card") or len(line) != len(columns)):
+        return False
+    return _book_cells(row, locator, ledger, line, columns)
+
+
+# What a row states about its own ledger entry, its money apart.
+_BOOK_FIELDS = ("trade_time", "self_account", "direction")
+
+
+def _book_cells(row, locator, ledger, line, columns):
+    """Whether the cells of these columns, each the only one of its field, write what was booked."""
+    if (not source_ledger.currency_of(ledger) or ledger["reported_status"] not in {"unknown", "source_reported_success"}
+            or locator["time_evidence_limited"]
             or not table_time_formats.validate_source_time_evidence(locator["time_evidence"])):
         return False
     values = {}
     for field, [column] in columns.items():
+        if column["index"] >= len(line):
+            return False
         cell = line[column["index"]]
         if field == "currency" and not cell["present"]:
             continue  # A blank cell says CNY, as no column does.
@@ -374,7 +386,8 @@ def _own_only_posting(row, locator, ledger, line, columns):
             and stamp["basis"] in {"source_wall_clock", "explicit_offset"}
             and table_import._time(stamp["wall_clock"]) == row["trade_time"]
             and transaction_time.clock({"trade_time_utc": stamp["utc"]}) == row["trade_time_utc"]
-            and values["self_account"] == row["raw_self_account"] and values["direction"] == ledger["source_direction"]
+            and values["self_account"] == row["raw_self_account"]
+            and ("direction" not in columns or values["direction"] == ledger["source_direction"])
             and (table_import._source_currency(values["currency"]) if values.get("currency") else "") == ledger["source_currency"])
 
 
@@ -705,11 +718,15 @@ def _book(case_id, revision, rows, locators):
     if not header:
         return
     columns = table_import._candidates([cell["value"] for cell in header], first["parser_version"])
-    judged = trace_party_column.of_header(case_id, first, header)
+    # Judged columns count only where the import mapped none for the other party: in another reading of the same file that
+    # did, the mapped column says who it is.
+    judged = trace_party_column.of_header(case_id, first, header) if own_only else {}
     # A judged column makes the table one that names the other party on every row, as a heading 对方账号 would: the same
     # checks apply from here on, and each row's party is read from that column (`_written_party`).
     by_judgment = own_only and any(state == trace_party_column.READ for _, state in judged.values())
     own_only = own_only and not by_judgment
+    if by_judgment and any(len(columns.get(field, ())) != 1 for field in _BOOK_FIELDS if field != "direction" or columns.get("amount")):
+        return
     if own_only and not _own_only_layout(first, header, region, columns):
         return
     confirmed = None
@@ -747,6 +764,9 @@ def _book(case_id, revision, rows, locators):
         if turned and (own_only or split or confirmed or two_ended or not _turned_posting(row, loc, raw, line, columns)):
             return
         if own_only and not _own_only_posting(row, loc, raw, line, columns):
+            return
+        if by_judgment and not _book_cells(row, loc, raw, line, {
+                field: columns[field] for field in (*_BOOK_FIELDS, "currency") if len(columns.get(field, ())) == 1}):
             return
         # Respect the units of the original heading, including cents. A
         # matching calculated balance may not stand in for the physical cells.
@@ -805,9 +825,13 @@ def _book(case_id, revision, rows, locators):
         incoming = row["id"] == ids[0]
         if (verdicts[row["id"]]["evidence_status"] != "supported"
                 or not row["payer_account" if incoming else "payee_account"]):
-            if by_judgment:  # What this row says, a blank cell included, is read through these columns.
-                judged_at[row["id"]] = [key for key, state in judged.values() if state == trace_party_column.READ]
             peers[row["id"]] = _open_peer(row, header, line, own_numbers, incoming=incoming)
+            if by_judgment:  # What this row says is read through these columns. Only a blank cell names no one.
+                reading = {index: key for index, (key, state) in judged.items() if state == trace_party_column.READ}
+                judged_at[row["id"]] = sorted(reading.values())
+                if not peers[row["id"]] and any(counterparty.given(table_import._text(line[index]["value"]))
+                                                for index in reading if index < len(line) and line[index]["present"]):
+                    peers[row["id"]] = UNREAD
             if peers[row["id"]] == UNREAD and (party := _written_party(
                     case_id, row, header, line, own_numbers, source_row=loc["source_row"], incoming=incoming, judged=judged)):
                 peers[row["id"]], told[row["id"]] = None, party

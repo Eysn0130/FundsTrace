@@ -7,10 +7,11 @@ import zipfile
 import pytest
 
 from app import db
+from app.services import tracing
 from app.services.decisions import calibration, queue, shown_text, trace_column_question as asking, trace_party_column as column, trace_route
 from app.services.desktop_model_trial import Choice
 from test_destination_verification import restore
-from test_proven_destinations import B, C, graph, imported, rows_by, trace
+from test_proven_destinations import A, B, C, graph, imported, rows_by, trace
 from test_trace_answer import _answer
 from test_trace_route import _reopen
 from test_trace_settled_routes import _case, _drawn, _step, _withdraw, local, ledger  # noqa: F401
@@ -186,6 +187,50 @@ def test_which_headings_are_asked_about(why, headings):
         assert asking.ruled(heading, shown_text.kept) == why, heading
 
 
+def _adopt(cid):
+    """The column judged without asking: what a step reads from it is the question here."""
+    [rows] = column._tables(cid).values()
+    headings, _, _ = column._read_table(cid, rows[0])
+    with db.case_transaction(cid):
+        assert column.adopt(cid, rows[0], [name for name, _ in headings].index(HEADING) + 1, HEADING)
+
+
+@pytest.mark.parametrize("cell,status", [("6217000010000033", "proven"), ("", "proven"), ("支付宝", "pending"), ("张三", "pending"), ("123", "pending"),
+                                         ("尾号12", "pending"), ("6217****0033", "pending"), (A, "pending")])
+def test_only_a_blank_cell_of_the_judged_column_names_no_one(client, make_case, cell, status):
+    cid, _, _, anchor = _open(client, make_case, _table(numbers={**PARTIES, "SYN丙方劳务": cell}))
+    _adopt(cid)
+    step = _step(client, cid, anchor)
+    assert step["status"] == status
+    assert ("原件未写对方账号" in step["proof"]["sentence"] or "其余原件未写对方账号" in step["proof"]["sentence"]) == (cell == "")
+
+
+def test_an_answer_about_one_step_leaves_the_column_as_judged(client, make_case):
+    cid, ids, _, anchor = _open(client, make_case)
+    _adopt(cid)
+    step = _step(client, cid, anchor)
+    with db.case_transaction(cid):
+        tracing._judge(cid, int(anchor), "target", [int(anchor)])
+    assert set(column.states(cid).values()) == {column.READ}
+    with db.case_transaction(cid):
+        tracing._refuse_parties(cid, [int(anchor)], "target")
+    assert step["status"] == "proven" and set(column.states(cid).values()) == {column.REFUSED}
+
+
+def test_another_reading_that_maps_the_party_is_not_read_through_the_judged_column(client, make_case, monkeypatch):
+    cid, _, _, anchor = _open(client, make_case)
+    _adopt(cid)
+    assert _step(client, cid, anchor)["status"] == "proven"
+    real = trace_route.trace_review._counterparty_region
+    monkeypatch.setattr(trace_route.trace_review, "_counterparty_region", lambda *a: real(*a) or [
+        {"field": "counter_account", "column": "对方账号", "column_index": "99", "basis": "exact_header_alias", "header_row": "1"}])
+    from app import analysis_snapshot, ledger_navigation
+    with ledger_navigation.one_reading():
+        window = trace_route._read(cid, int(anchor), analysis_snapshot.revision(cid))
+        result = window and trace_route.rule_result(cid, window)
+    assert not (window and window.columns) and not (result and result.get("told"))
+
+
 def test_taking_it_back_opens_every_step_of_the_table_and_holds_for_the_file_imported_again(client, make_case, answers):
     cid, ids, job, anchor = _open(client, make_case)
     copy = client.post("/api/canvases/clone", json={"case_id": cid, "from_canvas": 0, "name": "SYN copy", "snapshot": {}}).json()["canvas_id"]
@@ -216,6 +261,10 @@ def test_the_judgment_and_its_refusal_travel_with_the_case_and_go_with_it(client
             _answer(client, cid, anchor, "open")
         restored = restore(client, export())
         assert column.states(cid) and column.states(restored) == column.states(cid)
+        # Without the originals the step rests on nothing the case could show again: it does not stand as settled by the column.
+        [row] = db.q_raw("select anchor_id from trace_requests where case_id=? and direction='target'", [restored])
+        step = _step(client, restored, row["anchor_id"])
+        assert step["status"] == "pending" and step["answer"]["open"] and "party_basis" not in step
         client.delete(f"/api/cases/{restored}").raise_for_status()
         assert not column.states(restored) and column.states(cid)
 

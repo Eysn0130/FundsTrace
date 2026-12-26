@@ -58,6 +58,7 @@ BATCH_STEP_LIMIT = 10
 # v31: and only a company name that a name column of the case writes too, or that fills a cell headed as a name.
 # v32: nor one that begins with a word of the sentence such as 误 or 冲正. A labelled account number, or a
 # name the case knows, counts beside what was paid too. A column headed 查询账号 holds the holder's own number.
+# v33: a table without a column of the other party's account is read through the one judged to write it, once one was.
 TRACE_POLICY = "trace-window-v33"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
@@ -247,7 +248,8 @@ def _judge(case_id, anchor_id, direction, chosen):
     payment. Returns the steps at other anchors that stood on a judged party of this one."""
     same = sorted(_same_payment(case_id, [anchor_id]))
     identities = _identities(case_id, [anchor_id, *chosen])
-    beside = {step for step in _refuse_parties(case_id, same, direction) if step[1] not in same}
+    identities = _identities(case_id, [anchor_id, *chosen])
+    beside = {step for step in _refuse_parties(case_id, same, direction, columns_too=False) if step[1] not in same}
     db.x("delete from trace_judgments where case_id=? and anchor_id in (select unnest(?::bigint[])) and direction=?", [case_id, same, direction])
     for flow in sorted(chosen):
         db.x("""insert into trace_judgments(case_id,anchor_id,direction,chosen_id,anchor_identity,chosen_identity,judged_at,state)
@@ -305,9 +307,10 @@ def _party_cell(judged):
     return f"{judged['cell_sha256']}:{judged['start']}-{judged['end']}"
 
 
-def _refuse_parties(case_id, anchor_ids, direction):
-    """Keep that the user does not follow the judgments the step at these records of one payment stands on, a judged column
-    for its whole table. Returns every step that stands on one of them."""
+def _refuse_parties(case_id, anchor_ids, direction, *, columns_too=True):
+    """Keep that the user does not follow the judgments the step at these records of one payment stands on, with ``columns_too``
+    a judged column for its whole table: an answer about one step says nothing of the others, taking the judgment back does.
+    Returns every step that stands on one of them."""
     if direction != "target":
         return set()
     from .decisions import trace_party_column
@@ -315,7 +318,7 @@ def _refuse_parties(case_id, anchor_ids, direction):
         """select canvas_id,anchor_id,json_extract(route_receipt_json,'$.columns')::varchar "columns",
                json_extract_string(route_receipt_json,'$.open_peer') open_peer from trace_requests
            where case_id=? and direction='target' and json_extract(route_receipt_json,'$.columns') is not null""", [case_id])]
-    places = set().union(*(columns for _, anchor, columns, waiting in read if anchor in anchor_ids and not waiting))
+    places = set().union(*(columns for _, anchor, columns, waiting in read if columns_too and anchor in anchor_ids and not waiting))
     trace_party_column.refuse(case_id, sorted(places))
     by_column = {(canvas, anchor, direction) for canvas, anchor, columns, _ in read if columns & places}
     held = [(row["canvas_id"], row["anchor_id"], json.loads(row["judged"])) for row in db.q_raw(
