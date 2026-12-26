@@ -319,3 +319,30 @@ def test_a_reprint_leaves_a_party_written_by_its_card_the_same_party(client, mak
     assert {row["account"] for row in db.q("select account from counterparty_copies where case_id=? and held is not null", [case])} == {""}
     assert (len(_standing(case)), undecided_count(case)) == (62, 0)
     assert db.q("select member,ledger from standing_ledger_identities where case_id=?", [case]) == links
+
+
+@pytest.mark.parametrize("blank_first", [True, False], ids=["the first names nobody", "the second names nobody"])
+@pytest.mark.parametrize("before", [False, True], ids=["the reprint last", "the reprint first"])
+def test_a_party_the_prints_disagree_on_stays_open_on_the_record_counted_for_both(client, make_case, blank_first, before):
+    """One book in two files under two numbers: one names nobody for a row, the other SYN-P, and a reprint SYN-P2. The payment counts
+    once and names neither, though the row it is counted with was booked with one; it names SYN-P without the reprint."""
+    from test_cross_source_support import withdraw
+    case, sources = make_case(), {}
+    named, blank = _write(_book(), {10}, "SYN-P", "合成P"), _blank(_book(), {10})
+    at, _, side, amount, *_ = named[10]
+    one, two = (blank, named) if blank_first else (named, blank)
+    files = {"one": _file("one", (ACCOUNT, H, one)), "two": _file("two", (THIRD, H, two)),
+             "reprint": _file("again", (THIRD if blank_first else ACCOUNT, H, [_write(_book(), {10}, "SYN-P2", "合成P2")[10]]))}
+    end = "payee_account" if side == "借" else "payer_account"
+
+    def shown():
+        assert len(_standing(case)) == 60
+        found = [{row["party"] or "" for row in db.q(f"select {end} party from {rows} where case_id=? and trade_time=? and amount=?",
+                                                     [case, at, amount])} for rows in ("effective_flows", db.case_flows(case))]
+        assert found[0] == found[1]
+        return found[0]
+    for name in ("reprint", "one", "two") if before else ("one", "two", "reprint"):
+        sources[name] = register(client, case, files[name])
+    assert shown() == {""}
+    assert withdraw(client, case, sources["reprint"]) == 200
+    assert shown() == {"SYN-P"}

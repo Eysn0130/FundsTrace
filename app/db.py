@@ -1849,13 +1849,16 @@ def con():
                     left join mirror_card_ends pm on pm.case_id=f.case_id and pm.flow_id=f.id and pm.role='payer'
                     left join mirror_card_ends qm on qm.case_id=f.case_id and qm.flow_id=f.id and qm.role='payee'), stated as (
                     -- The way of a record between two numbers of one ledger is read from its own ends.
-                    select k.* replace(coalesce(lf.payer,k.payer_account) as payer_account,
-                      coalesce(lf.payee,k.payee_account) as payee_account),
+                    -- An end its prints disagree on stays open, whichever record states the leg.
+                    select k.* replace(case when op.side is null then coalesce(lf.payer,k.payer_account) else k.payer_account end as payer_account,
+                      case when oq.side is null then coalesce(lf.payee,k.payee_account) else k.payee_account end as payee_account),
                       lf.payer is not null restated_,
                       k.payer_account is not distinct from k.self_account payer_is_self_,
                       k.payee_account is not distinct from k.self_account payee_is_self_
                     from keyed k left join standing_ledger_leg_folds lf on lf.case_id=k.case_id and lf.flow_id=k.id
-                      and lf.held is null and lf.payer is not null), joined as (
+                      and lf.held is null and lf.payer is not null
+                    left join counterparty_copies op on op.case_id=k.case_id and op.flow_id=k.id and op.side='payer' and op.held is not null
+                    left join counterparty_copies oq on oq.case_id=k.case_id and oq.flow_id=k.id and oq.side='payee' and oq.held is not null), joined as (
                     -- Whether the two ends are one ledger is settled once, and only where a ledger joins
                     -- either end: written into each end's expression, the optimizer took seconds to plan a
                     -- query of a case none of whose keys is joined (test_closed_side_adversarial).
