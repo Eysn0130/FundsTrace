@@ -1020,6 +1020,14 @@ to {
   margin: 0 var(--workbench-padding, var(--space-16));
   padding-top: var(--space-12)
 }
+:where(.funds-trace) .row-directions-dialog td { vertical-align: middle }
+:where(.funds-trace) .row-directions-dialog { width: min(1040px,calc(100vw - 32px)) }
+:where(.funds-trace) .row-directions-dialog .table-scroll { max-height: min(60vh,560px); overflow: auto }
+:where(.funds-trace) .ft-row-direction {
+  min-height: var(--control-height-compact);
+  padding: 0 var(--space-8);
+  font-size: var(--font-size-body)
+}
 :where(.funds-trace) .verification-dialog .source-empty { padding-block: var(--space-8) }
 :where(.funds-trace) .verification-dialog .modal-footer { margin-top: var(--space-8) }
 

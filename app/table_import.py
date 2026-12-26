@@ -9101,13 +9101,15 @@ def _chain_columns(candidates, headers):
 
 
 def _pending_row_facts(row, candidates, headers, candidate):
-    """Account, currency, amount and balance a pending row shows, where the
-    region has a balance column the chain reads (None otherwise). A blank or
+    """What ``_open_row_facts`` reads, where the region has a balance column the chain reads (None otherwise)."""
+    return _open_row_facts(row, candidates, headers, candidate) if _chain_columns(candidates, headers) else None
+
+
+def _open_row_facts(row, candidates, headers, candidate):
+    """Account, currency, amount and balance a pending row shows. A blank or
     unreadable balance or amount is None: the row then only breaks its own
     stream."""
     from . import balance_chain
-    if not _chain_columns(candidates, headers):
-        return None
     balance = _chain_balance(row, candidates.get("balance", ()), headers)
     if candidate is not None:
         result = candidate["result"]
@@ -10921,6 +10923,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             table_amount_sign.CARD_BASIS: table_amount_sign.CARD_CONVENTION,
             table_amount_sign.KIND_BASIS: table_amount_sign.KIND_CONVENTION,
             table_amount_sign.CODE_BASIS: table_amount_sign.CODE_CONVENTION,
+            table_amount_sign.ANSWER_BASIS: table_amount_sign.ANSWER_CONVENTION,
             table_amount_sign.PEER_BASIS: table_amount_sign.PEER_CONVENTION,
             table_amount_sign.BOOK_BASIS: table_amount_sign.BOOK_CONVENTION,
         }.get(sign["basis"]) or notes.get("sign_convention") or (
@@ -11973,6 +11976,8 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         notes["reason"] = table_status.STANDING_REASON + "。" + table_amount_sign.STATUS_NOTE
         notes.update(_asked_currency(row, candidates))
         return
+    if sign is not None and sign["status"] == table_amount_sign.DECIDED and sign["basis"] == table_amount_sign.ANSWER_BASIS and not issues:
+        notes[table_amount_sign.ANSWER] = table_amount_sign.answer(sign["direction"], _question_cells(row, candidates))
     if sign is None or sign["status"] == table_amount_sign.DECIDED or not issues or set(issues) - _SIGN_QUESTION_ISSUES:
         return
     # The decision channel (D4 steps 4-5): the original position is the
@@ -13034,9 +13039,10 @@ def _member_path(path):
 class _RegionReadings:
     """The frozen readings of one parse besides its column uses, and which of them met their region."""
 
-    def __init__(self, units, day_orders, header_rows, flag_values):
+    def __init__(self, units, day_orders, header_rows, flag_values, row_directions):
         # What the user said the flags of a direction column mean; it applies while that column is the direction.
         self.flag_values = {place: {_enum(text): way for text, way in words.items()} for place, words in (flag_values or {}).items()}
+        self.row_directions = dict(row_directions or {})
         self.units = {region: dict(columns) for region, columns in (units or {}).items() if columns}
         self.day_orders = {region: dict(columns) for region, columns in (day_orders or {}).items() if columns}
         self.header_rows = {path: tuple(sorted(rows)) for path, rows in (header_rows or {}).items() if rows}
@@ -13155,7 +13161,7 @@ _REGION_READINGS = contextvars.ContextVar("region_readings", default=None)
 
 
 @contextlib.contextmanager
-def region_readings(units=None, day_orders=None, header_rows=None, flag_values=None):
+def region_readings(units=None, day_orders=None, header_rows=None, flag_values=None, row_directions=None):
     """Read with frozen answers to what the source leaves open in one region; rows and columns from 1.
 
     ``units``: {(member_path, header_row): {column: a word of _UNIT}}, for a money column whose heading
@@ -13163,12 +13169,14 @@ def region_readings(units=None, day_orders=None, header_rows=None, flag_values=N
     a column whose dates do not prove their order. ``header_rows``: {member_path: [row]}, for a member
     in which no header was recognised; what each column means is still the rules' and model_columns'.
     ``flag_values``: {(member_path, header_row, column): {a flag no rule reads: "in" or "out"}}, the user's word.
+    ``row_directions``: {(member_path, source row): "in" or "out"}, the user's word for one row; it reads only a row the
+    original leaves open, after ``flag_values``.
     What the source states is never overridden. A heading that writes another unit or currency, dates that
     prove the other order, or an answer whose region the source does not have raise ModelColumnError; a
     row under a note on units stays held unless the note writes exactly the units answered.
     """
-    readings = _RegionReadings(units, day_orders, header_rows, flag_values)
-    token = _REGION_READINGS.set(readings if readings.wanted or readings.flag_values else None)
+    readings = _RegionReadings(units, day_orders, header_rows, flag_values, row_directions)
+    token = _REGION_READINGS.set(readings if readings.wanted or readings.flag_values or readings.row_directions else None)
     try:
         yield
     finally:
@@ -13295,6 +13303,21 @@ def _stated_day_orders(path, header_row, headers, candidates):
     readings.met.add(("day", (_member_path(path), header_row)))
     region = (path, tuple(_text(header) for header in headers))
     return {(*region, column - 1): order for column, order in stated.items()}
+
+
+def _row_answers(facts):
+    """{(path, row): direction} the user gave rows of this parse."""
+    readings = _REGION_READINGS.get()
+    if not readings or not readings.row_directions:
+        return {}
+    return {(fact["path"], fact["row"]): way for fact in facts
+            if (way := readings.row_directions.get((_member_path(fact["path"]), fact["row"])))}
+
+
+def _row_answered(path, row):
+    """Whether the user gave this very row a direction, which goes before what a flag means in the whole column."""
+    readings = _REGION_READINGS.get()
+    return bool(readings) and (_member_path(path), row) in readings.row_directions
 
 
 def _stated_flags(path, header_row, candidates):
@@ -17035,7 +17058,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                      lambda flags: table_amount_sign.word_pair(flag for flag in flags if not _no_entry(_enum(flag))),
                                      raw_rows, document["header_rows"][-1] if document["header_rows"] else 0,
                                      candidates, headers, flag_pairs, sheet["path"], row, whole=True),
-                                 "stated_flags": _stated_flags(sheet["path"], first_header(headers), candidates),
+                                 "stated_flags": {} if _row_answered(sheet["path"], index) else _stated_flags(
+                                     sheet["path"], first_header(headers), candidates),
                                  "status_override": "counted" if one_code in asked_codes else None if one_code else sign_status,
                                  "asked": (amount_sign_overrides or {}).get("asked", {}).get((sheet["path"], index)),
                                  "override": (amount_sign_overrides or {}).get("direction", {}).get((sheet["path"], index)),
@@ -17110,7 +17134,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                             place = sheet["path"], first_header(headers), item["index"] + 1, _text(headers[item["index"]])
                             words = seen_flags.setdefault(place, {})
                             # Two writings of one word (Ab, AB) are one value, shown as first written.
-                            words.setdefault(_enum(flag), (flag, sign_options["stated_flags"].get(_enum(flag)), []))[2].append(index)
+                            words.setdefault(_enum(flag), (flag, _stated_flags(place[0], place[1], candidates).get(_enum(flag)), []))[2].append(index)
                 if adopted and adopted["direction"]:
                     outcome = (kept.get(("direction", adopted["direction"])) or read_row(money_row, adopted["direction"]))[0]
                     result, disposition, reason, parsed_details = outcome
@@ -17695,6 +17719,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 details[table_amount_sign.QUESTION] = table_amount_sign.question(
                     {"above", "stated"}, _question_cells(row, candidates), OPEN_ACCOUNT_REASON, field="account")
                 ask_account = False
+            if (disposition == "unresolved" and interpreted and (asked := details.get(table_amount_sign.QUESTION))
+                    and json.loads(asked)["field"] == "direction"):
+                details[table_amount_sign.OPEN_ROW] = _open_row_facts(
+                    money_row, row_candidates, headers, precision_candidates.get((sheet["path"], index)))
             if disposition == "accepted" and one_code and table_amount_sign.QUESTION in details:
                 asked_codes[one_code] = None
             if disposition == "accepted" and identity_complement.CONFLICT_FIELD in details:
@@ -17890,7 +17918,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         overrides = amount_sign_overrides
         sign_unlocated |= table_amount_sign.one_currency(sign_facts)
         if overrides is None:
-            overrides = table_amount_sign.decide(sign_facts, sign_unlocated, failed_facts)
+            overrides = table_amount_sign.decide(sign_facts, sign_unlocated, failed_facts, _row_answers(sign_facts))
             if ended := table_amount_sign.two_ended(two_ended, idle_numbers):
                 overrides = overrides or {"direction": {}, "status": {}, "marks": {}}
                 for name, found in ended.items():
