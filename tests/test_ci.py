@@ -495,7 +495,7 @@ class AwaitTrainTests(unittest.TestCase):
             self.assertEqual(self.gate(needs, "PR required", "train/113-next")[0], 1)
             code, output, _ = self.gate(needs, self.waiting_name(), "train/113-next")
             self.assertEqual(code, 0)
-            self.assertIn("可按复核结论并入车次分支", output)
+            self.assertIn("it may join the train branch once its review passed", output)
         broken = self.light("python")
         broken["affected"]["result"] = "failure"
         self.assertEqual(self.gate(broken, self.waiting_name(), "train/113-next")[0], 1)

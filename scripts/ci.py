@@ -18,10 +18,13 @@ GROUPS = ("python", "react", "desktop")
 REQUIRED_CHECK = "PR required"
 JOBS = ("plan", "python", "affected", "upgrade", "react", "desktop")
 AWAIT_TRAIN = (
-    "本 PR 的自身检查已通过。全量 Python 测试随集成车次（train/ 分支）或 full-ci 标签运行，"
-    "之前 PR required 保持等待，不能合并。"
+    "This PR's own checks passed. The full Python run comes with an integration train (train/ branch) or the "
+    "full-ci label; until then PR required stays pending and the PR cannot be merged."
 )
-INTO_TRAIN = "本 PR 的自身检查已通过，可按复核结论并入车次分支。全量 Python 测试由该车次合入 main 前运行。"
+INTO_TRAIN = (
+    "This PR's own checks passed; it may join the train branch once its review passed. "
+    "The train runs the full Python tests before it enters main."
+)
 # Keep in step with scripts/test.py and the workflow's Python matrix and outputs.
 PYTHON_SHARDS = 40
 SHARD_REPORT = re.compile(r"([0-9a-f]{64}) ([0-9]+) ([0-9]+) ([0-9]+)")
