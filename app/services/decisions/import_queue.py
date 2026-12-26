@@ -546,7 +546,7 @@ def plan(case_id, import_id, preview, *, layout=None):
             position, key, column = prefix + f"c{n}", (member, header, f"C{n}"), (read or seen)[n]
             choices = tuple(field for field in uses if column.allows(field, whole=read is not None)
                             and (field in named or column.speaks_for(field)))
-            if len(choices) > 1 and "direction" in choices and column.only_words:
+            if "direction" in choices and column.only_words and set(_open_uses(headings[n], profile)) - {"direction"}:
                 choices = tuple(field for field in choices if field != "direction")
             if read is not None and column.blank:
                 # An empty column tells nothing of its use.

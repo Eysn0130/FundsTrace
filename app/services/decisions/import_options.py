@@ -25,8 +25,8 @@ _NOTHING = re.compile(r"[-—–－_/\\*.]*|无|無|空|暂无|[(<（]?(?:null|n
 _LARGE_UNIT = re.compile(r"[+-]?\d[\d,]*(?:\.\d+)?\s*(?:百|千|万|萬|百万|千万|亿|億)[元圆]?")
 _CODED_FLAG = re.compile(r"[a-z0-9]{1,3}[-:]([一-鿿]{1,2})")
 _FLAG_CODE = re.compile(r"[a-z0-9]{1,3}|[+-]")
-# As long as a word for one of two ways is, in any script.
-_FLAG_WORD = 8
+# A word for one of two ways: up to four Chinese characters, or as long as a flag's value is shown (Withdrawal).
+_FLAG_WORD = re.compile(rf"[一-鿿]{{1,4}}|[^\d一-鿿]{{1,{import_columns.FLAG_CHARS}}}")
 # Workbook day numbers from 1954 to 2119.
 _DAY_NUMBERS = 20000, 80000
 _FREE_TEXT = frozenset({"summary", "channel"})
@@ -67,7 +67,7 @@ def _may_be_ways(values):
     Words the program knows as a currency, the end of a posting or a yes and a no are not. Offering the use proves
     nothing: which word means in, and whether they mean it at all, no answer of a model settles."""
     return len(values) == 2 and not all(_currency(value.upper()) for value in values) and (_codes(values) or all(
-        len(value) <= _FLAG_WORD and any(map(str.isalpha, value)) and not any(map(str.isdigit, value))
+        _FLAG_WORD.fullmatch(value) and any(map(str.isalpha, value))
         and not _currency(value.upper()) and value not in table_status.YES | table_status.NO
         and table_status.status([("", value)]) == "unknown" for value in values))
 
@@ -194,13 +194,13 @@ class Column:
 
     @property
     def only_words(self):
-        """Whether nothing but two short words no rule knows speaks for a direction: under a heading that names
-        another use (附言, 渠道) they are that."""
-        return self.unread["direction"] == self.written and not _codes(self.values)
+        """Whether a direction is open only as the column holds two short words no rule knows (``_may_be_ways``): under
+        a heading that names another use (附言, 渠道) they are that."""
+        return bool(self.written) and not _codes(self.values) and _may_be_ways(self.values) and not self._mostly("direction")
 
     def allows(self, field, *, whole=True):
         """Whether the values leave `field` open. Rows seen only in part refute a use no cell fits, nothing less."""
-        bad, untold = self.unread[field], self.untold[field]
+        untold = self.untold[field]
         if not self.written:
             return True
         if whole and field in _MONEY and self._long == self.written:
@@ -211,9 +211,11 @@ class Column:
             return False
         if field == "direction" and _may_be_ways(self.values):
             return True
-        if bad == self.written:
-            return False
-        return not whole or field in _FREE_TEXT or bad < 2 or bad * _FITTING <= self.written
+        return self._mostly(field, whole)
+
+    def _mostly(self, field, whole=True):
+        bad = self.unread[field]
+        return bad != self.written and (not whole or field in _FREE_TEXT or bad < 2 or bad * _FITTING <= self.written)
 
     def stated(self, field):
         """`Unread` of an offered use, or None where no written cell is known to be anything else.

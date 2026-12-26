@@ -105,12 +105,13 @@ def test_two_unknown_codes_may_be_the_directions_and_more_may_not(client, make_c
     assert asked["C6"]["fields"] == ("direction",) and skipped["C7"] == import_queue.SHAPE_VETO
 
 
-PAIRS = [("来", "去"), ("红", "蓝"), ("流入", "流出"), ("Inward", "Outward"), ("主卡", "附卡"), ("柜台", "网银"), ("本人", "他人")]
+PAIRS = [("来", "去"), ("红", "蓝"), ("流入", "流出"), ("Inward", "Outward"), ("主卡", "附卡"), ("柜台", "网银"), ("本人", "他人"),
+         ("Deposit", "Withdrawal"), ("Money in", "Money out")]
 
 
 @pytest.mark.parametrize("one, other", PAIRS)
-def test_two_unknown_words_may_be_the_directions_and_no_answer_settles_them(client, make_case, one, other):
-    # Balances that every row joins as one way of reading the words says: the strongest table there is.
+def test_two_unknown_words_may_be_the_directions_and_the_program_never_accepts_them(client, make_case, one, other):
+    # Though every row joins its balances as one reading of the words says: the program does not know the words.
     left, cells = 1000, []
     for i in range(1, 25):
         left += 1 if i % 2 else -1
@@ -137,9 +138,28 @@ def test_two_values_with_a_known_meaning_are_not_offered_as_the_directions(clien
     assert "direction" not in asked.get("C6", {"fields": ()})["fields"]
 
 
-def test_two_words_under_a_heading_that_names_another_use_are_that(client, make_case):
-    asked, _, _ = _plan(client, make_case, _table(["柜台通道信息"], [["柜台" if i % 2 else "网银"] for i in range(12)], drop=("收支标志",)))
-    assert asked["C6"]["fields"] == ("channel",)
+@pytest.mark.parametrize("heading, field, one, other", [
+    ("柜台通道信息", "channel", "柜台", "网银"), ("业务事由", "summary", "货款", "运费"),
+    # One word a rule knows as a direction does not make the other one its opposite.
+    ("业务事由", "summary", "收入", "货款"), ("柜台通道信息", "channel", "收", "网银")])
+def test_two_words_under_a_heading_that_names_another_use_are_that(client, make_case, heading, field, one, other):
+    asked, _, _ = _plan(client, make_case, _table([heading], [[one if i % 2 else other] for i in range(12)], drop=("收支标志",)))
+    assert asked["C6"]["fields"] == (field,)
+
+
+@pytest.mark.parametrize("known, heading, one, other", [
+    ("交易渠道", "柜台通道信息", "柜台", "网银"), ("摘要", "业务事由", "货款", "运费"), ("摘要", "网点备注", "柜面", "大厅")])
+def test_that_use_being_taken_does_not_make_them_directions(client, make_case, known, heading, one, other):
+    cells = [["转账", one if i % 2 else other] for i in range(12)]
+    asked, skipped, _ = _plan(client, make_case, _table([known, heading], cells, drop=("收支标志",)))
+    assert "C7" not in asked and skipped["C7"] == import_queue.SHAPE_VETO
+
+
+def test_a_column_whose_first_rows_are_blank_keeps_every_use_its_heading_leaves(client, make_case, monkeypatch):
+    monkeypatch.setattr(import_options, "survey", lambda *_: {})
+    cells = [["" if i < 12 else "借" if i % 2 else "贷"] for i in range(24)]
+    asked, _, _ = _plan(client, make_case, _table(["业务事由"], cells, drop=("收支标志",)))
+    assert set(asked["C6"]["fields"]) == {"direction", "summary"}
 
 
 def test_three_words_are_no_pair_of_directions(client, make_case):
