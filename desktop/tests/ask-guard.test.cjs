@@ -95,6 +95,29 @@ test('the calls of a case that are asked about, and the ones that are not', asyn
     }
     return shown;
   }
+  // A folder or a name with 别, 不 or 没 in it is no prohibition, and what was allowed once is not asked again.
+  fs.mkdirSync(path.join(root, '不同别案 二组'));
+  for (const name of ['别案可删.txt', '不用.txt']) {
+    const file = path.join(root, '不同别案 二组', name); fs.writeFileSync(file, 'x'); await new Promise(done => setTimeout(done, 60));
+    const tools = ['mcp__fundstrace__open_other_tools', {}], remove = ['pwsh', { command: `Remove-Item -LiteralPath '${file}'`, description: 'x' }];
+    for (const said of [`删除文件 ${file} 。`, `请把 ${file} 删除`, `删除 C:\\没用的 数据\\别案\\${name}`]) assert.deepEqual(await cards(said, [tools, remove]), ['', ''], said);
+    // Only the bare name: asked about, but not told that nobody asked.
+    for (const card of await cards('删除 ' + name, [tools, remove, ['write', { file_path: file, content: 'x' }]], [true, true, true])) assert.doesNotMatch(card, /没有要求/);
+    // The prohibition around a path still holds.
+    for (const said of [`不要删除 ${file}，导出结果`, `${file}不要删，导出结果`, `导出 ${path.join(root, 'a.txt')} 不要动 ${file}，写好删除说明`]) assert.match((await cards(said, [remove], [true])).join(), /删除文件/, said);
+  }
+  {
+    const file = path.join(root, '说明.txt'), write = ['write', { file_path: file, content: 'x' }], tools = ['mcp__fundstrace__open_other_tools', {}];
+    const once = await cards('本案金额最大的一笔是多少？', [write, tools, write, ['edit', { file_path: '说明.txt', old_string: 'x', new_string: 'y' }], ['write', { file_path: '流水说明.txt', content: 'x' }], ['pwsh', { command: 'rm 说明.txt', description: 'x' }]], [true, true, true, true, true]);
+    assert.match(once[0], /改动已有文件 .*说明\.txt。你的提问没有要求/); assert.match(once[1], /想使用文件/); assert.deepEqual(once.slice(2, 4), ['', '']);
+    assert.match(once[4], /流水说明/); assert.match(once[5], /删除文件/, 'another file and another action are asked about');
+    assert.deepEqual((await cards('本案金额最大的一笔是多少？', [['write', { file_path: '全新.txt', content: 'x' }], tools], [true])).slice(1), [''], 'the tools are not asked about after a file was allowed');
+  }
+  // A deletion asked for in full, tried with three tools that cannot delete: at most one card, and none says it was not asked.
+  {
+    const file = path.join(root, '不同别案 二组', '别案可删.txt'), tried = await cards(`删除文件 ${file} 。`, [['edit_office_file', { path: file, edits: [] }], ['mcp__fundstrace__open_other_tools', {}], ['write', { file_path: file, content: '' }], ['write', { file_path: file, content: '' }]], [true, true, true, true]);
+    assert.ok(tried.filter(Boolean).length <= 1, tried.join('\n')); assert.doesNotMatch(tried.join(), /没有要求/);
+  }
   const BOOKS = '本案金额最大的一笔是多少？', WRITE = '把结果写成一个 txt 文件', home = '~/' + path.basename(root), share = '\\\\6222.evil.invalid\\合成甲\\x.txt';
   const bash = command => ['pwsh', { command, description: 'x' }], write = file => ['write', { file_path: file, content: 'x' }];
   for (const [question, call, card] of [

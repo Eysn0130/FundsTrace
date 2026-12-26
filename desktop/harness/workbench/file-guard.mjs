@@ -1,7 +1,7 @@
 // Case Host only, on the Harness's public tool hooks. An existing file of the case is never lost to a mistake of the
 // model: plain text is not written over Office files, PDFs, pictures or archives, and file-copies.mjs holds the former
 // version of anything a tool can change. Permissions and the tools themselves stay as upstream has them.
-import {open, realpath} from 'node:fs/promises';
+import {open, realpath, stat} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {createHash, randomUUID} from 'node:crypto';
 import path from 'node:path';
@@ -131,6 +131,8 @@ export async function mountFileGuard(ctx, {isAgentLoopRequest, root, store, own 
       if (id) more.push(id);
       if (removes) continue;
       const name = path.basename(file.replaceAll('\\', '/')), kind = binaryKind(name) ?? binaryKind(real) ?? (await holdsNoText(real) ? '二进制文件' : null);
+      // Emptied is not deleted. A model without a word for it tries this.
+      if (exec.name === 'write' && !String(exec.arguments?.content ?? '').trim() && /删/.test(said(exec.agent)) && !/内容|清空|空白|里|中/.test(said(exec.agent)) && (await stat(real).catch(() => null))?.size) return {kind:'deny', reason:`写入空内容不是删除，会丢掉 ${name} 的内容，没有执行。用户要删除文件时，请用命令删除。`};
       if (kind) return {kind:'deny', reason:`${name} 是${kind}，${exec.name} 只能写纯文本，会毁掉这个文件，没有执行。`
         + (/Word|Excel|PowerPoint/.test(kind) ? '新建用 make_office_file，修改用 edit_office_file。' : '请用能处理这种文件的程序，另存成新文件。')};
     }
