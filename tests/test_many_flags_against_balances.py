@@ -7,8 +7,8 @@ import random
 
 import pytest
 
-from app import table_restorations
-from test_table_restorations import A, B, C, _parse, _row
+from app import table_import, table_restorations
+from test_table_restorations import A, B, C, HEADERS, _csv, _parse, _row
 
 LEAST = table_restorations.SEVERAL_AMOUNTS
 
@@ -281,3 +281,98 @@ def test_right_flags_in_any_torn_ledger_stand():
             way = "in" if book.random.random() < .5 or book.level < 20000 else "out"
             book.put(way, book.random.choice((100, 200, 400, 500, 1000, 2000, 4000)), printed=book.random.random() > .1)
         book.outcome()
+
+
+# ------------------------------------------------------------------ what the first review found
+
+def _loan(text):
+    """What is lent, 进, raises the balance of a loan, and so does its interest, 出; what is repaid, 出, lowers it."""
+    book = Book(level=100000)
+    for n in range(60):
+        if n % 4 == 0:
+            book.put("out", debt=True, text=text)
+        elif book.level > 60000 and n % 2:
+            book.put("out", text="转账")    # repaid: the balance falls
+        else:
+            book.put("in", text="转账")     # lent: it rises
+    return book
+
+
+@pytest.mark.parametrize("title,text", [(None, "贷款利息"), (None, "结息"), ("贷款账户明细", "转账"), ("欠款明细", "转账"),
+                                        ("信用卡账单明细", "转账")])
+def test_the_interest_of_a_loan_stays_paid(title, text):
+    book = _loan(text)
+    raw = _csv(HEADERS, book.rows)
+    if title:
+        raw = f"{title}\n".encode() + raw
+    plan = table_import.parse(raw, suffix=".csv", _amount_sign=True, _structure_reading=True)
+    assert len(plan["rows"]) == len(book.rows)
+    assert all((flow["payee_account"] == A) == (row[4] == "进") for flow, row in zip(plan["rows"], book.rows))
+
+
+def test_the_proof_of_some_rows_turns_no_debt_beside_them():
+    book = _refunds(2 * LEAST + 2)
+    proven = len(book.rows)
+    held, book.level = book.level, 700000
+    for _ in range(10):
+        book.put("out", debt=True)
+    book.level = held
+    book.plain(20)
+    read = book.read()
+    assert not any(seen[0] for seen in read[proven:proven + 10])
+    # Ten rows that fit nothing are too many beside so few: the refunds ask as well.
+    assert all(seen[:2] == AS_WRITTEN for seen, bad in zip(read, book.wrong) if bad)
+
+
+def test_the_proof_of_some_rows_turns_no_first_half():
+    book = _refunds(LEAST + 4)
+    for _ in range(10):
+        half = book.amount()
+        book.put("in", 2 * half, printed=False)
+        for _ in range(2):
+            book.put("out", half, later=timedelta(minutes=9))
+        book.plain(4)
+    book.outcome()
+
+
+@pytest.mark.parametrize("newest_first", [False, True])
+@pytest.mark.parametrize("dates", [False, True])
+def test_the_habit_is_seen_in_one_moment_and_in_either_order(newest_first, dates):
+    book = Book()
+    book.plain(20)
+    for n in range(20):
+        half = book.amount()
+        book.put("in", 2 * half, printed=n % 3 == 0)
+        book.put("out", half, later=timedelta(0))
+        book.plain(4)
+    if dates:
+        for row in book.rows:
+            row[0] = row[0][:10]
+    places = list(range(len(book.rows)))
+    book.outcome(order=places[::-1] if newest_first else places)
+
+
+@pytest.mark.parametrize("newest_first", [False, True])
+@pytest.mark.parametrize("amount", [None, "看不清"])
+def test_a_receipt_printed_without_its_balance_explains_the_payment(newest_first, amount):
+    book = Book()
+    book.plain(20)
+    for _ in range(2 * LEAST):
+        half = book.amount()
+        book.put("in", 2 * half, balance="")
+        book.rows[-1][3] = amount or book.rows[-1][3]
+        book.put("out", half, later=timedelta(0))
+        book.plain(4)
+    places = list(range(len(book.rows)))
+    read = book.read(order=places[::-1] if newest_first else places)
+    assert all(seen[0] == (row[4] == "进") for row, seen in zip(book.rows, read) if seen)
+
+
+def test_what_the_user_said_of_a_row_stands():
+    book = _refunds(LEAST + 4)
+    wrong = [at + 2 for at, bad in enumerate(book.wrong) if bad]
+    said = {("table.csv", wrong[0]): "out", ("table.csv", wrong[5]): "in"}
+    with table_import.region_readings(row_directions=said):
+        read = book.read()
+    assert [read[row - 2][0] for row in wrong] == [False, *[True] * (len(wrong) - 1)]
+    assert not any(read[row - 2][1] for row in wrong)

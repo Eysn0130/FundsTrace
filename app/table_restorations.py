@@ -28,9 +28,10 @@ A book may print one kind of posting with the wrong flag throughout, as fee refu
 most of them. There the number of them is the proof (``_Book.several``): a row whose own balance and the one before it
 stand its exact amount apart the other way is turned where ``SEVERAL_AMOUNTS`` different amounts of its flag do so, the
 ledger keeps at most one gap for every ``PER_GAP`` of them, and ``PER_TURNED`` rows as written stand for each of them.
-In 384,000 invented ledgers with rows left out at random, round and doubling amounts included, not three amounts came
-together beside so few gaps. Rows left out by a habit are told apart by what the ledger prints: equal halves close
-together, or a payment of half the receipt before it. No wording is read, not even to group the rows.
+Rows left out by a habit are told apart by what the ledger prints: equal halves close together, or a payment of half
+the receipt before it. No wording is read, not even to group the rows, but to leave them: a loan, whose balance a
+drawdown raises, 进, and the interest too, 出, reads the same. One that neither its title nor these rows name as a debt
+cannot be told from a deposit.
 
 出 -20.00 in a ledger that writes its payments 出 20.00 says nothing the balances would have to deny. Where they join on
 both sides of it, no row like it moved as its flag says and ``TORN`` of the ledger at most joins nothing, it is read by
@@ -422,30 +423,37 @@ class _Book:
                 return {}
         return {(self.path, row): signs._turned(back["flag"]) for row, (back, _) in proved.items()}
 
-    def several(self, settled):
+    def several(self, settled, answers=None):
         """{(path, row): the way it moved} of the rows, beside those of ``settle`` (``settled``), whose own two balances
         stand their exact amount apart the other way, in a ledger where many of one flag do and the rest closes.
 
         One such row may hide a movement of twice its amount left out just before it. Many of different amounts do not,
         where hardly a gap is left: rows left out at random leave gaps far more often than exactly twice the next
-        amount. No word of any row is asked."""
-        turned = {fact["row"]: fact for fact in self.rows if (self.path, fact["row"]) in settled}
-        against = [fact for fact in self.rows if fact["row"] not in turned and self._against(fact)]
-        rows = [fact for fact in against if self._amounts(against, fact["flag"]) >= SEVERAL_AMOUNTS and not self._told(fact)]
+        amount. No word of any row turns one; that most of them speak of interest or a debt only keeps them as written.
+        A row the user spoke of (``answers``) moves as the user said."""
+        said = {row: way for (path, row), way in (answers or {}).items() if path == self.path}
+        turned = {fact["row"]: fact for fact in self.rows if (self.path, fact["row"]) in settled
+                  or fact["flag"] and said.get(fact["row"]) == signs._turned(fact["flag"])}
+        against = [fact for fact in self.rows if fact["row"] not in turned and fact["row"] not in said and self._against(fact)]
+        amounts = self._amounts(against)
+        if max(amounts.values(), default=0) < SEVERAL_AMOUNTS or self._owed(against):
+            return {}
+        rows = [fact for fact in against if amounts[fact["flag"]] >= SEVERAL_AMOUNTS and not self._told(fact)]
         for _ in range(ROUNDS):
             if not rows:
                 break
             read = turned | {fact["row"]: fact for fact in rows}
             ledger = sequences.rebuild([self._row(fact, read) for fact in self.rows])
-            kept = [fact for fact in rows if ledger.proofs[fact["row"]].move]    # as written it starts from no balance there
+            written = [fact for fact in self.rows if fact["flag"] and fact["row"] not in read
+                       and (move := ledger.proofs[fact["row"]].move) and (move > 0) == (fact["flag"] == "in")]
+            if len(rows) * PER_TURNED > len(written) or not self._whole(ledger, read, TORN):
+                break
+            kept, shown = self._shown(ledger, rows, written)
             if len(kept) == len(rows):
-                written = [fact for fact in self.rows if fact["flag"] and fact["row"] not in read
-                           and (move := ledger.proofs[fact["row"]].move) and (move > 0) == (fact["flag"] == "in")]
-                if len(rows) * PER_TURNED > len(written) or not self._whole(ledger, read, TORN):
-                    return {}
-                shown = self._shown(ledger, rows, written)
-                kept = [fact for fact in rows if (amounts := self._amounts(shown, fact["flag"])) >= SEVERAL_AMOUNTS
-                        and amounts >= PER_GAP * max(len(ledger.gaps), self._halves_passed(fact["flag"]))]
+                amounts, passed = self._amounts(shown), self._halves_passed()
+                enough = {flag for flag, count in amounts.items()
+                          if count >= SEVERAL_AMOUNTS and count >= PER_GAP * max(len(ledger.gaps), passed[flag])}
+                kept = [fact for fact in rows if fact["flag"] in enough]
                 if len(kept) == len(rows):
                     return {(self.path, fact["row"]): signs._turned(fact["flag"]) for fact in rows}
             # What does not hold stands as written, and the rest is read again beside it.
@@ -453,40 +461,62 @@ class _Book:
         return {}
 
     @staticmethod
-    def _amounts(rows, flag):
-        return len({Decimal(fact["amount"]) for fact in rows if fact["flag"] == flag})
+    def _amounts(rows):
+        """{flag: how many different amounts the rows of it have}"""
+        return Counter(flag for flag, _ in {(fact["flag"], Decimal(fact["amount"])) for fact in rows})
+
+    def _owed(self, against):
+        """Whether the balance may be a debt, which what is lent raises, 进, and the interest too, 出: by the title of
+        the table, or where it does not say 储蓄 or the like, by what most of the rows in question are."""
+        kinds = {fact.get("balance_kind") for fact in self.rows}
+        return (bool(kinds & {"owed", "unclear"}) or any(fact.get("card_ledger") for fact in self.rows)
+                or "held" not in kinds and 2 * sum(any(fact.get(word) for word in ("any_interest", "names_debt", "kind_debt"))
+                                                   for fact in against) > len(against))
 
     def _told(self, fact):
         """Whether the file prints what makes the row a movement as written: a line beside it nobody could read or
-        place, or a row outside this ledger."""
-        return (self.filled(fact, fact) or self._explained(None, fact)
+        place, a row outside this ledger, or one of its moment or the one before without an amount or a balance."""
+        at = bisect_left(self.times, fact["time"])
+        return (any(other["amount"] is None or Decimal(other["amount"]) and not self._balanced(other)
+                    for other in self._at(max(at - 1, 0), at))
+                or self.filled(fact, fact) or self._explained(None, fact)
                 or self.numbers.skipped(self.path, fact["row"] - 2, fact["row"] + 2, True))
 
     def _shown(self, ledger, rows, written):
-        """The rows that prove something for the others: between rows that moved as written, in one stretch without a gap,
-        so that no second series of balances under the number holds them, and with no equal row of the same flag within
-        ``HALVES``, which a movement of twice the amount left out would pass on in two halves."""
+        """(The rows that join, without a gap, a row before them that moved as written; those of them that also prove
+        something for the others.) A second series of balances under the number joins no row of the first. A row is
+        left as written where an equal one of its flag follows within ``HALVES``: a movement of twice the amount left
+        out would be passed on so. One that such a row precedes proves nothing, nor does one no row as written follows."""
         reach = {}
         for fact in written:
             number = ledger.proofs[fact["row"]].stretch
             first, last = reach.get(number, (fact["time"], fact["time"]))
             reach[number] = min(first, fact["time"]), max(last, fact["time"])
-        shown = []
+        kept, shown = [], []
         for fact in rows:
-            first, last = reach.get(ledger.proofs[fact["row"]].stretch, ("~", ""))
+            proof = ledger.proofs[fact["row"]]
+            first, last = reach.get(proof.stretch, ("~", ""))
             equal = self.alike[key := (fact["flag"], Decimal(fact["amount"]))]
-            at = bisect_left(self.starts[key], fact["time"])
-            near = [*equal[max(at - 1, 0):at], *equal[at + 1:at + 2]]
-            if first < fact["time"] < last and all(abs(_span(other)[0] - _span(fact)[0]) > HALVES for other in near):
+            at, end = bisect_left(self.starts[key], fact["time"]), bisect_right(self.starts[key], fact["time"])
+            before, after = ([_span(other)[0] for other in near] for near in (equal[max(at - 1, 0):at], equal[end:end + 1]))
+            moment = _span(fact)[0]
+            if not proof.move or end - at > 1 or not first < fact["time"] or any(time - moment <= HALVES for time in after):
+                continue
+            kept.append(fact)
+            if fact["time"] < last and all(moment - time > HALVES for time in before):
                 shown.append(fact)
-        return shown
+        return kept, shown
 
-    def _halves_passed(self, flag):
-        """How many different amounts of this flag come right after a movement of twice the amount the other way: the
-        habit that, with such movements left out, looks like this very fault."""
-        return len({Decimal(fact["amount"]) for before, fact in zip(self.rows, self.rows[1:])
-                    if fact["flag"] == flag and self._usable(fact) and before["flag"] == signs._turned(flag)
-                    and before["amount"] is not None and Decimal(before["amount"]) == 2 * Decimal(fact["amount"])})
+    def _halves_passed(self):
+        """{flag: how many different amounts of it come in the moment of a movement of twice the amount the other way, or
+        in the next}: the habit that, with such movements left out, looks like this very fault."""
+        passed, last = set(), set()
+        for _, rows in groupby(self.rows, key=lambda fact: fact["time"]):
+            rows = [fact for fact in rows if fact["flag"] and fact["amount"] is not None]
+            moved = {(fact["flag"], Decimal(fact["amount"])) for fact in rows}
+            passed |= {(flag, amount) for flag, amount in moved if (signs._turned(flag), 2 * amount) in moved | last}
+            last = moved
+        return Counter(flag for flag, _ in passed)
 
     def _against(self, fact):
         """Whether the row starts, moving against its flag alone, from a balance written beside it. A zero may be printed
@@ -839,10 +869,10 @@ def find(facts, majorities, *, paired=(), fixed=(), unlocated=(), folded=(), ref
     found = {}
     for book in _books(facts, majorities, paired, fixed, unlocated, folded, refused, no_payment):
         settled = book.settle()
-        several = book.several(settled)
+        several = book.several(settled, answers)
         if likely is not None and (more := book.likely(settled)):
             settled.update({key: way for key, (way, _) in more.items()})
-            likely.update({key: beside for key, (_, beside) in more.items() if key not in several})
+            likely.update({key: beside for key, (_, beside) in more.items()})
         settled.update(several)
         found.update(settled)
         if contradicted is not None:
