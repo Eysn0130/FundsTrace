@@ -38,11 +38,15 @@ WITHIN = timedelta(seconds=120)
 DAY = timedelta(days=1)
 # Payments of one amount looked at before a row, nearest first.
 REACH = 64
+# Moments on each side of a row that are read again with it moving one way and the other.
+AROUND = 25
 # Readings of a ledger: the rows that do not prove the other way are read as written again in the next.
 ROUNDS = 6
 # Rows a ledger must join as written, how many of them each way, and the share of its rows, the first aside, that may
 # join nothing.
 LEAST, EITHER, BROKEN = 20, 5, Decimal("0.01")
+# Rows of a ledger that joins every one of them, before it denies the flag of a return more than ``WITHIN`` later.
+LATER = 200
 # The same share where the only rows in question bear a minus that the ledger's own payments go without.
 TORN = Decimal("0.2")
 # Prints of one row that are compared: a row a table repeats more often is left as it is.
@@ -251,9 +255,13 @@ class _Book:
 
     def tied(self, paid, back):
         """Whether more than the balance says that ``back`` returns ``paid``, of the same party."""
-        return signs._one_party(paid, back) and bool(
-            paid["sign"] == "+" and self.signed(back) or _own_before(back) is not None or self.numbers.sole(paid, back)
-            or not paid.get("midnight") and not back.get("midnight") and _span(back)[0] - _span(paid)[0] <= WITHIN)
+        return signs._one_party(paid, back) and (self._told(paid, back)
+                                                 or not paid.get("midnight") and not back.get("midnight"))
+
+    def _told(self, paid, back):
+        """Whether the rows themselves tie the return to the payment, or it came within two minutes."""
+        return bool(paid["sign"] == "+" and self.signed(back) or _own_before(back) is not None or self.numbers.sole(paid, back)
+                    or not paid.get("midnight") and not back.get("midnight") and _span(back)[0] - _span(paid)[0] <= WITHIN)
 
     def signed(self, back):
         """Whether the row's minus says itself that the money came back: the ledger writes more rows of its flag
@@ -294,6 +302,10 @@ class _Book:
                     and (move := ledger.proofs[fact["row"]].move) and (move > 0) == (fact["flag"] == "in")):
                 self.minus[fact["flag"]] = True    # A minus on a row that moved as written says nothing.
                 return self.settle()
+        if (late := {row for row, (back, paid) in proved.items() if paid is not None and not self._told(paid, back)}) and not (
+                len(self.rows) >= LATER and self._whole(ledger, proved, 0)):
+            # Only a long ledger that misses nothing at all denies the flag of a row that came back later.
+            ledger, proved = self._proved({row: pair for row, pair in candidates.items() if row not in late})
         if proved and not self._whole(ledger, proved, BROKEN):
             # Too much is missing to deny a flag. A minus is not denied but read, by the balances beside it.
             ledger, proved = self._proved({row: pair for row, pair in candidates.items() if self.signed(pair[0])})
@@ -385,8 +397,20 @@ class _Book:
         if self.signed(back):
             # Its minus needs no payment beside it, and it is no print of one written without.
             return not around - {"repeat_or_real", "loose_edge", "gap_nearby"}
-        return (not around - {"repeat_or_real"} and proof.move is not None
-                and (paid is None or ledger.order(paid["row"], back["row"]) == "before"))
+        if not around - {"repeat_or_real"} and proof.move is not None:
+            return paid is None or ledger.order(paid["row"], back["row"]) == "before"
+        # The same amount paid and returned several times over joins in more than one order.
+        return not around - {"repeat_or_real", "gap_nearby"} and self._only_turned(turned, back)
+
+    def _only_turned(self, turned, back):
+        """Whether the rows around ``back`` close without a gap where it moved against its flag, and not as written."""
+        at = bisect_left(self.times, back["time"])
+        low, high = self.times[max(at - AROUND, 0)], self.times[min(at + AROUND, len(self.times) - 1)]
+        rows = [fact for fact in self.rows if low <= fact["time"] <= high]
+        fixed = {row: signs._turned(pair[0]["flag"]) for row, pair in turned.items()}
+        turned_so, as_written = (sequences.rebuild([self._row(fact, turned, {**fixed, back["row"]: way}) for fact in rows]).gaps
+                                 for way in (signs._turned(back["flag"]), back["flag"]))
+        return not turned_so and bool(as_written)
 
     def _whole(self, ledger, turned, share):
         """Whether the balances, read as money held, bear the flags out from end to end: then nothing is left out

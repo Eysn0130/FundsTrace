@@ -76,6 +76,46 @@ def test_money_that_came_back_counts_as_it_moved(why, row, text):
     assert not MARKS & (details[1].keys() | details[2].keys())
 
 
+def _long(level, count=220):
+    """Plain postings out and in again that end at ``level``, enough of them to deny a flag hours later."""
+    rows = []
+    for n in range(count):
+        amount, paid = 1 + n // 2 % 60, n % 2 == 0
+        rows.append(_row(f"2030-05-{1 + n // 40:02d} {8 + n % 40 // 4:02d}:{n % 4 * 15:02d}:00", D, f"{amount}.00", "出" if paid else "进",
+                         f"{level - amount if paid else level}.00", f"SYN-PAD-{n}"))
+    return rows
+
+
+@pytest.mark.parametrize("why,back,pads,turned", [
+    ("two minutes and a second", {"clock": "09:02:01"}, _long(100), True),
+    ("an hour", {"clock": "10:00:00"}, _long(100), True),
+    ("two days", {"clock": "2030-06-03 10:00:00"}, _long(100), False),
+    ("another party", {"clock": "10:00:00", "party": C}, _long(100), False),
+    ("the ledger is short", {"clock": "10:00:00"}, _long(100, 190), False),
+    ("one row is missing elsewhere", {"clock": "10:00:00"}, [row for n, row in enumerate(_long(100)) if n != 101], False),
+])
+def test_money_back_later_needs_a_long_ledger_that_misses_nothing(why, back, pads, turned):
+    pairs, flows, details = _read(100, PAID, _back(**back), after=100, pads=pads)
+    assert not pairs and flows == {1: OUT, 2: BACK if turned else (A, back.get("party", B), "20.00")}, why
+    if turned:
+        assert details[2]["direction_basis"] == "source_running_balance"
+
+
+def test_what_came_back_in_seconds_needs_no_long_ledger_beside_one_that_came_back_later():
+    late = [_row("11:00:00", B, "7.00", "出", "93.00"), _row("12:00:00", B, "7.00", "出", "100.00")]
+    _, flows, _ = _read(100, PAID, _back(), *late, after=100, pads=_long(100, 190))
+    assert flows == {1: OUT, 2: BACK, 3: (A, B, "7.00"), 4: (A, B, "7.00")}
+
+
+def test_one_amount_paid_and_returned_again_and_again_among_others_of_its_size():
+    """20 and 7 go out and come back in turn, so that the balances join in more than one order: each return is still
+    the only way its own row fits."""
+    steps = [("09:00:00", "20.00", "80.00"), ("09:00:03", "20.00", "100.00"), ("09:11:00", "7.00", "93.00"), ("09:11:02", "7.00", "100.00"),
+             ("09:13:02", "7.00", "93.00"), ("09:13:05", "7.00", "100.00"), ("14:00:00", "20.00", "80.00")]
+    _, flows, _ = _read(100, *(_row(clock, B, amount, "出", balance) for clock, amount, balance in steps), after=80)
+    assert [flows[n][0] for n in range(1, 8)] == [A, B, A, B, A, B, A]
+
+
 def test_money_received_and_returned():
     pairs, flows, _ = _read(100, _row("09:00:00", B, "20.00", "进", "120.00"), _back(flag="进"), after=100)
     assert not pairs and flows == {1: BACK, 2: OUT}
