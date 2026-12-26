@@ -1670,7 +1670,7 @@ def _bind_shared_cancellation_plan_history(case_id, plan, stats, excluded=()):
 
 
 def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), commit=False, excluded_sources=(),
-                     preview_changes=None, check_repeat_v2=False, reviewed=False, row_answers=()):
+                     preview_changes=None, check_repeat_v2=False, reviewed=False):
     plan = parsed[0].attrs.get("table_plan")
     if plan is not None and plan["profile"] in _PDF_PROFILES:
         return
@@ -1685,7 +1685,7 @@ def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), commit=
                 preview_changes.enter_context(store.preview_holds(plan, stats))
             fresh = import_posting_overlap.held_rows(case_id, plan, rows, source, _source, commit=commit,
                                                      excluded=excluded_sources, check_repeat_v2=check_repeat_v2)
-            if answered := import_posting_overlap.answered_otherwise(case_id, plan, rows, excluded_sources, row_answers) - fresh:
+            if answered := import_posting_overlap.answered_otherwise(case_id, plan, rows, excluded_sources) - fresh:
                 fresh = fresh | answered
                 plan.setdefault(import_posting_overlap.HOLD_REASONS, {}).update(dict.fromkeys(answered, import_posting_overlap.ANSWERED_REASON))
             if commit:
@@ -2764,7 +2764,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                 _bind_feedback_plan(cid, parsed, replacing)
                 # An upgrade re-read previews as a fresh upload into the case without the sources it replaces.
                 ordinary = surface == "v1" and not (books or financial_scope or replacing or review_of or redo_probe_of)
-                _bind_table_plan(cid, parsed, source=session, excluded_sources=replacing, reviewed=review_of is not None, row_answers=row_directions,
+                _bind_table_plan(cid, parsed, source=session, excluded_sources=replacing, reviewed=review_of is not None,
                                  preview_changes=preview_changes if ordinary and pure_stamp is not None else None)
                 _remember_posting_overlap(request, parsed[0].attrs.get("table_plan"))
                 if bound_plan := parsed[0].attrs.get("table_plan") or parsed[0].attrs.get("feedback_plan"):
@@ -3351,8 +3351,7 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
             # A reviewed re-read previews again as a fresh upload without the registration it replaces.
             replacing = frozenset({request[REREAD_REPLACES_KEY]}) if request.get(REREAD_REPLACES_KEY) else frozenset()
             _bind_feedback_plan(session["case_id"], parsed, replacing)
-            _bind_table_plan(session["case_id"], parsed, source=session, excluded_sources=replacing, reviewed=True,
-                             row_answers=request.get(import_column_decision.ROWS))
+            _bind_table_plan(session["case_id"], parsed, source=session, excluded_sources=replacing, reviewed=True)
             if reference_trial is not None:
                 selected_facts = _reference_non_number_facts(parsed[4])
                 additions = selected_facts.keys() - prior_facts.keys()
@@ -4033,7 +4032,6 @@ def _run(import_id, prepared=None, *, defer_events=False):
             table_digests = _bind_table_plan(
                 session["case_id"], parsed, source=session, retained_holds=request.get(HOLD, ()),
                 commit=True, excluded_sources=replaced_sources, reviewed=REREAD_REPLACES_KEY in request,
-                row_answers=request.get(import_column_decision.ROWS),
                 check_repeat_v2=_session_reading(request, same_ledger_repeat.RECEIPT_KEY) == 2)
             if request.get(import_column_decision.ANSWERING) and table_plan is not None:
                 from .import_posting_overlap import counted_otherwise
@@ -4254,6 +4252,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
                         {correction["source_id"] for correction in receipt.get("source_corrections", ())})])
             if request.get(import_column_decision.ANSWERING):
                 from . import import_row_direction_answer
+                import_row_direction_answer.require_counted(session["case_id"], import_id, request)
                 import_row_direction_answer.draw(session["case_id"], import_id, request)
             if mains is not None:
                 newly_main = tracing.main_accounts(session["case_id"]) - mains
