@@ -293,16 +293,16 @@ from .cases import ServiceError
 #      a clock column the user names is the day of that clock.
 #  70  a row whose direction its original leaves open writes its amount, currency, time and account beside the question
 #      (row_direction_open), so that it is listed with them and can be given a direction; no other row reads otherwise.
-#  71  table-structure-reading-v20: a number column that only counts the rows of its table (1, 2, 3 …) is a row number,
+#  72  table-structure-reading-v21: a number column that only counts the rows of its table (1, 2, 3 …) is a row number,
 #      whatever it is headed: two exports that number their own rows print one posting under two such numbers.
 #      A number's cell without a digit is blank in every comparison.
-REREAD_GENERATION = 71
+REREAD_GENERATION = 72
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {71: "d1b08676418e15982376f9ded913fc93"}
+READINGS_PINNED = {72: "be03e8323583095dd2784f0f560df89e"}
 
 
 def readings_digest():
