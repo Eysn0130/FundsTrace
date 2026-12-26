@@ -30,7 +30,7 @@ UNPROVED = {
     # v6 (user ruling of 2026-12-16): a joined own account/card column is read value
     # by value (tests/test_own_identity_headings.py); a product number still is not.
     1: ("产品号",),
-    2: ("对方账号卡号",),
+    2: ("对方账号或卡号",),
     5: ("姓名(查询条件)", "企业名称(查询条件)", "企业名称/姓名(查询条件)", "查询对象名称", "查询账号姓名", "查询账户名称", "姓名"),
     6: ("对方户名2", "对方客户名备注"),
 }
@@ -66,6 +66,36 @@ def test_ordinary_preview_only_recognizes_explicit_roles(client, make_case):
     # Both halves say whose number the column holds (F93).
     header = [*HEAD[:2], "交易对方账卡号（对手方账号）", *HEAD[3:]]
     assert preview(client, cid, lines(header, ROW))["mapping"]["counter_account"] == header[2]
+
+
+@pytest.mark.parametrize("own", ["本人账号", "查询账号"])
+@pytest.mark.parametrize("heading", ["对方账号卡号", "交易对方账号卡号", "对手卡号/账号", "对方账卡号"])
+def test_one_column_for_the_other_partys_account_or_card_keeps_each_number_as_written(client, make_case, own, heading):
+    """对方账号卡号 says the same as 对方账卡号. No number is cut, joined or taken for another one."""
+    written = ["12345678901234567", "12-123456789012345", "12345678 a", ""]
+    header = ["交易时间", own, heading, "收支标志", "交易金额", "交易网点名称", "现金标志", "账号开户行"]
+    rows = [[f"2041-01-0{day} 10:00:11", ROW[1], number, "借", f"{day}.01", "合成网点", "转账", "合成行"]
+            for day, number in enumerate(written, 1)]
+    view = preview(client, make_case("Synthetic joined heading"), lines(header, *rows))
+    assert view["mapping"]["counter_account"] == heading and view["stats"]["ok"] == 4
+    assert [row["payee_account"] for row in view["preview"]] == written
+
+
+@pytest.mark.parametrize("heading", ["对方账号卡号", "对方账卡号"])
+def test_a_joined_column_never_replaces_the_other_partys_own_account_column(client, make_case, heading):
+    """Another number in it is asked about, as under 对方账卡号."""
+    view = preview(client, make_case("Synthetic joined heading beside"), lines([*HEAD, heading], [*ROW, "009999999999"], [*ROW, ROW[2]]))
+    assert [row["payee_account"] for row in view["preview"]] == [ROW[2]] * 2
+    assert view["table_summary"]["question_counts"] == {"identity_conflict": 1}
+
+
+@pytest.mark.parametrize("other,number", [("对方账号", "009123450002"), ("对方账号", ""), ("对方卡号", "009123450002"), ("交易对方账号卡号", "009123450002"),
+    ("对方银行卡号", "009123450002"), ("对方银行账号", "009123450002"), ("往来账号", "009123450002"), ("对方编号", "009123450002")])
+def test_a_joined_column_beside_another_number_waits_where_the_own_column_is_no_plain_one(client, make_case, other, number):
+    """Under 本人账号 the two are not compared, so none is dropped in silence."""
+    header = ["交易时间", "本人账号", other, "对方账号卡号", "收支标志", "交易金额", "交易网点名称"]
+    view = preview(client, make_case("Synthetic joined heading waits"), lines(header, [ROW[0], ROW[1], number, "009999999999", "借", "5.00", "合成网点"]))
+    assert not view["table_summary"].get("accepted")
 
 
 def test_one_odd_cell_never_takes_its_role_from_a_heading(client, make_case):
@@ -145,7 +175,7 @@ def test_new_roles_keep_direction_and_separate_the_own_account_from_its_card(cli
     view = preview(client, cid, raw)
     assert view["mapping"]["self_account"] == "本人账号" and view["mapping"]["self_card"] == "本人卡号"
     job = _commit(client, cid, view)
-    assert job["result"]["readings"]["table_structure"] == "table-structure-reading-v19"
+    assert job["result"]["readings"]["table_structure"] == "table-structure-reading-v20"
     cold_reopen(database)
     base = f"/api/v1/cases/{cid}"
     rows = client.get(base + "/flows?granularity=observations").json()["items"]
@@ -862,7 +892,7 @@ def test_withdrawing_the_older_batch_keeps_only_agreeing_description_support(
 
     for attempt in range(2):
         repeat = _commit(client, cid, preview(client, cid, raw, "repeat.csv"))["result"]
-        assert repeat["readings"]["table_structure"] == "table-structure-reading-v19"
+        assert repeat["readings"]["table_structure"] == "table-structure-reading-v20"
         assert (repeat["ok"], repeat["rows_dup"], repeat["table_summary"]["unresolved"]) == (
             (0, 0, 1) if description else (0, 1, 0))
         assert observations(cid) == [("", "10.01")]
