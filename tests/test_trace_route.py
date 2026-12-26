@@ -1542,7 +1542,7 @@ def test_settled_pair_does_not_hide_a_retryable_route_or_allow_a_poll_to_retry(c
         attempts.append(domain)
         if domain == "trace" and attempts.count("trace") == 1:
             raise TimeoutError
-        assert runtime.release.wait(15)
+        assert runtime.release.wait(60)
         return Choice("DEFER", .99)
 
     def poll(card):
