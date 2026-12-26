@@ -371,13 +371,25 @@ function datesIn(text) {
     found.set([m[1] ?? m[4], m[2] ?? m[5], m[3] ?? m[6]].map(Number).join('-'), m[0]);
   return found;
 }
+// Messages of the role user that carry the person's words or text that was read: also what a subagent or a background command left,
+// and a summary or another conversation. The rest are the Harness's own notes. One of them quotes a call the model repeats.
+const MATERIAL = new Set(['user', 'retry', 'schedule', 'goal', 'user-question-reply', 'skill-invocation', 'agent-message', 'subagent-settled', 'tool-jobs', 'ptc-mode',
+  'session-reference', 'compact-checkpoint']);
+/** The words of a message of the role user that were given or read, or ''. */
+export function heard(message) {
+  const kind = message.source?.kind;
+  if (!MATERIAL.has(kind)) return '';
+  if (kind !== 'user-question-reply') return words(message);
+  // The model's own questions and options stand beside the answers.
+  try { return JSON.parse(words(message)).answers.flatMap(one => [...one.selected ?? [], one.custom ?? '']).join('\n'); } catch { return ''; }
+}
 /** What the answer says that no text read in this conversation holds. `null` when no file was read for it. */
 export function unconfirmed(messages, said) {
   const calls = new Map(), results = [], mine = [];
   let asked = '', turn = false, damaged = [];
   for (const message of messages) {
     if (message.role === 'user') {
-      const text = plain(words(message));
+      const text = plain(heard(message));
       if (message.source?.kind === 'user') {
         turn = false; damaged = []; asked += '\n' + text;
         // What the person says is so is theirs to say; what they ask about is not thereby in the file.

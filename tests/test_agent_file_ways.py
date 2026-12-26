@@ -187,7 +187,7 @@ def test_what_is_not_there_and_what_was_not_left_out_is_said(case, client, deskt
     assert any("“不含付给周测试的”没有作为条件" in one for one in found["notes"]), found
 
 
-@pytest.mark.parametrize("question", ["把林合成的付款和周测试的收款做成 Excel", "把林合成的付款做成 Excel，除了付给周测试的", "林合成付给周测试、周测试付给丙测试商行的钱做成表"])
+@pytest.mark.parametrize("question", ["把林合成的付款和周测试的收款做成 Excel", "把林合成的付款做成 Excel，除了付给周测试的", "林合成付给周测试、周测试付给丙测试商行的钱做成表，另加本方的付款"])
 def test_what_is_not_surely_read_shows_everyone_named_both_ways(question, case, client, desktop):  # noqa: F811
     for conditions in ({"payer": "林合成"}, {"payee": "周测试"}, {"payer": "本方"}, {}, {"payer": "林合成", "payee": "周测试"}, {"payer": "林合成", "party": "周测试"}):
         found = export(desktop, register(desktop, binding(client, case)), question, conditions=conditions)
@@ -232,3 +232,68 @@ def test_what_each_of_two_moved_is_not_only_what_went_between_them(question, nam
     for conditions in ({}, {"payer": "本方"}, {"payer": names[0], "payee": names[1]}):
         found = export(desktop, register(desktop, binding(client, case)), question, conditions=conditions)
         assert [one["name"] for one in found["split"]] == [name + way for name in names for way in ("付出", "收进")], conditions
+
+
+def test_beside_the_file_an_answer_has_no_sums_that_were_read_for_it(case, client, desktop):  # noqa: F811
+    grant = register(desktop, binding(client, case))
+
+    def said(**arguments):
+        return send(desktop, {"method": "tools/call", "grant": grant, "params": {
+            "name": "case_db_answer", "arguments": arguments, "question": OUT[1]}})["content"][0]["text"]
+    export(desktop, grant, OUT[1], conditions={"payer": "林合成"})
+    told = said(text="主要付给周测试。", other=True, holds="文件里的内容")
+    assert told.startswith("文件里的内容\n\n") and "主要付给周测试" in told and "184,000.00" not in told
+    assert said(text="", late=True, holds="文件里的内容") == "文件里的内容"
+    assert "184,000.00" in said(text="", late=True)  # Without a file it is still an answer.
+    # What was read for the person, and not for the file, stands beside it, whatever the model says or leaves out.
+    both = "把林合成的付款做成 Excel，并告诉我钱样例一共付出多少"
+    export(desktop, grant, both, conditions={"payer": "林合成"})
+    for text in ("", "主要付给周测试。"):
+        for name, arguments in (("case_db_summary", {"payer": "钱样例"}), ("case_db_answer", {"text": text, "other": True, "holds": "文件里的内容"})):
+            told = send(desktop, {"method": "tools/call", "grant": grant, "params": {"name": name, "arguments": arguments, "question": both}})["content"][0]["text"]
+        assert told.startswith("文件里的内容\n\n**付款方：钱样例**") and "200,000.00" in told and text in told
+
+
+def test_of_one_own_person_named_the_answer_has_that_persons_sums(client, make_case):
+    cid = load(client, make_case, [*ROWS, (ZHOU, "2025-03-07 10:00:00", ZHOU, WU, "5000.00", "CNY"), (ZHOU, "2025-03-08 10:00:00", QIAN, ZHOU, "7000.00", "CNY")])
+    for given, name in (({"payer": "本方"}, "付款方：周测试"), ({"payee": "本方"}, "收款方：周测试")):
+        assert f"**{name}**" in asker(cid, "把周测试的付款和收款各做一张表")(**given)
+    case_database.release(cid)
+
+
+@pytest.mark.parametrize("question,conditions,names,others", [
+    ("给林合成、周测试各做一个 Excel，列出付款", {"payer": "林合成"}, ["林合成付出", "林合成收进"], ["周测试"]),
+    ("给林合成、周测试各做一个 Excel，列出付款", {"party": "周测试"}, ["周测试付出", "周测试收进"], ["林合成"]),
+    ("把林合成付给周测试、丙测试商行的钱各做一个 Excel", {"payer": "林合成", "payee": "周测试"}, ["林合成付给周测试"], ["丙测试商行"]),
+    ("给林合成、周测试各做一个 Excel，列出付给丙测试商行的钱", {"payer": "林合成"}, ["林合成付出", "林合成收进"], ["周测试"]),
+    # One file for all of them.
+    ("把林合成、周测试的付款分别导出到一个 Excel", {"payer": "林合成"}, ["林合成付出", "周测试付出"], None),
+    ("把林合成和周测试的付款分别列出，做成一个 Excel", {"payer": "林合成"}, ["林合成付出", "周测试付出"], None),
+    ("林合成付给周测试、周测试付给丙测试商行的钱做成 Excel，列出每笔时间和金额，最后一行合计", {"payer": "林合成"}, ["林合成付给周测试", "周测试付给丙测试商行"], None),
+    # Nobody in particular filled in, or sheets that may be of one file: everybody is in it.
+    ("给林合成、周测试各做一个 Excel，列出付款", {}, ["林合成付出", "林合成收进", "周测试付出", "周测试收进"], None),
+    ("把林合成和周测试的付款各做一张表", {"payer": "林合成"}, ["林合成付出", "周测试付出"], None),
+    *(("林合成付给周测试、周测试付给丙测试商行的钱做成表", conditions, ["林合成付给周测试", "周测试付给丙测试商行"], None)
+      for conditions in ({"payer": "林合成"}, {"payee": "周测试"}, {"payer": "本方"}, {}, {"payer": "林合成", "payee": "周测试"}, {"payer": "林合成", "party": "周测试"}))])
+def test_each_file_holds_whom_it_is_for_and_each_payment_put_whole(question, conditions, names, others, case, client, desktop):  # noqa: F811
+    split = export(desktop, register(desktop, binding(client, case)), question, conditions=conditions)["split"]
+    assert [one["name"] for one in split] == names and all(one.get("others") == others for one in split)
+
+
+@pytest.mark.parametrize("further", ["，另加一张本方付款汇总表", "，同时列出本方的全部付款", "，以及全案的付款明细", "，另外把全部支出按月汇总"])
+def test_a_second_wish_is_not_lost_behind_payments_put_whole(further, case, client, desktop):  # noqa: F811
+    split = export(desktop, register(desktop, binding(client, case)), "林合成付给周测试、周测试付给丙测试商行的钱做成 Excel" + further, conditions={"payer": "本方"})["split"]
+    assert {"林合成付出", "周测试付出"} <= {one["name"] for one in split}
+
+
+@pytest.mark.parametrize("question,whole", [
+    ("林合成付给周测试、周测试付给丙测试商行的钱做成表", True), ("林合成付给周测试和钱样例付给林合成的钱各多少", True),
+    # A time or a limit belongs to the sum, and the program does not leave it out.
+    ("3月林合成付给周测试、周测试付给丙测试商行的钱做成表", False), ("林合成付给周测试、周测试付给丙测试商行超过1万元的钱", False)])
+def test_an_answer_on_payments_put_whole_has_each_of_them(question, whole, case, client, desktop):  # noqa: F811
+    grant = register(desktop, binding(client, case))
+    for name, arguments in (("case_db_summary", {"payer": "林合成"}), ("case_db_answer", {"text": ""})):
+        told = send(desktop, {"method": "tools/call", "grant": grant, "params": {"name": name, "arguments": arguments, "question": question}})["content"][0]["text"]
+    assert ("林合成 付给 周测试 共 2 笔，合计 CNY 128,000.00" in told) == whole
+    if "丙测试商行" in question and whole:
+        assert "没有查到流水：付款方：周测试；收款方：丙测试商行" in told

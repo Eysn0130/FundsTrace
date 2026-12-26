@@ -104,10 +104,15 @@ class _Task:
             if params["name"] == canvas_answer.ANSWER_TOOL:
                 # Never offered to the model: the host hands in the answer before it is shown.
                 said = params["arguments"].get("text")
+                holds = params["arguments"].get("holds", "")
                 late, other, file = (params["arguments"].get(name, False) for name in ("late", "other", "file"))
-                if (set(params["arguments"]) - {"late", "other", "file"} != {"text"} or type(said) is not str
+                if (set(params["arguments"]) - {"late", "other", "file", "holds"} != {"text"} or type(holds) is not str or type(said) is not str
                         or type(late) is not bool or type(other) is not bool or type(file) is not bool):
                     raise HTTPException(400)
+                if holds:
+                    # More than the file was asked: its contents, and after them whatever else there is to say.
+                    self._still_current()
+                    return {"content": [{"type": "text", "text": canvas_answer.beside(self.facts, holds, said)}]}
                 if file:
                     # What the program filled into a file and read back from it answers a request for nothing but the file.
                     self._still_current()
@@ -218,7 +223,7 @@ class _Task:
     def _pair(self):
         """What the one paid the other, asked outright and not read by the model: the program reads it itself."""
         try:
-            pair = case_database_review.pair(self.case_id, self.revision, self.facts)
+            pairs = case_database_review.pair(self.case_id, self.revision, self.facts)
         except evidence.Unavailable:
             self.closed.set()
             raise HTTPException(409) from None
@@ -230,7 +235,7 @@ class _Task:
                 self.facts.unfinished.add(canvas_flows.PAIR)
             return
         self.facts.unfinished.discard(canvas_flows.PAIR)
-        if pair:
+        for pair in pairs:
             self._run("case_db_summary", {"payer": pair[0], "payee": pair[1]})
 
     def _run(self, name, arguments):
