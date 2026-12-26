@@ -32,12 +32,12 @@ def test_every_name_a_sentence_writes_is_cut_out_whole(value, found):
 
 # Every company and person here could be one character longer or shorter, or be part of a longer name.
 @pytest.mark.parametrize("value", [
-    *(f"{word}{NAME}货款" for word in "收 付 汇 转 交 由 给 向 应 到 自 收到 付给 来自 货款付给 收款人为 甲方 房东 厂家 撤销 假冒 张三 （假冒）".split()),
+    *(f"{word}{NAME}货款" for word in "收 付 汇 转 交 由 给 向 应 到 自 收到 付给 来自 货款付给 收款人为 甲方 房东 厂家 撤销 假冒 张三 李仿练 （假冒）".split()),
     *(f"{name}有限公司，货款" for name in "收获农资 付通贸易 汇通虚材料 转角虚家具 交安虚设施 由达虚贸易 给力虚建材 应城虚建材 向阳虚建材 来自虚贡盐业 为民虚药业".split()),
     *(f"{name}，货款" for name in "陈天付 王收 李自给 赵明转 孙汇 周由 付王明 付于文山 从文山 应小虚 经虚明".split()),
     *(f"付给{name}，货款" for name in "陈天付 于文山 付王明 张三".split()), "张三货款", "张三收货款", "张三付，货款", "转给付王明，货款",
     *(f"{NAME}{rest}，货款" for rest in ("第二分公司", " 第二分公司", "工会", "收付中心", "（第二分公司）", "收", "付", "货款", "转")),
-    "虚构 甲子商贸有限公司，货款", "虚构\n甲子商贸有限公司，货款", "虚构-甲子商贸有限公司，货款", f"{NAME}，付给{OTHER}", f"{NAME}，张三收",
+    f"张三{NAME}，货款", "虚构 甲子商贸有限公司，货款", "虚构\n甲子商贸有限公司，货款", "虚构-甲子商贸有限公司，货款", f"{NAME}，付给{OTHER}", f"{NAME}，张三收",
     "62220000****1234，货款", "付12345678.90元", "HT-12345678，货款", "****62220000，货款"])
 def test_a_name_whose_ends_the_text_does_not_show_is_not_cut(value):
     assert _cut(value) == []

@@ -11,7 +11,9 @@ NAME, OTHER, OWN = "虚构甲子商贸有限公司", "虚构乙丑材料有限�
 
 
 @pytest.mark.parametrize("way,value,number,name", [
-    ("out", C, C, None), ("out", "汇至" + C, C, None), ("out", "款入" + C, C, None), ("out", "收款账号：" + C, C, None),
+    ("out", C, C, None), ("out", "6222 0212 3456 7890 123", "6222 0212 3456 7890 123", None),
+    ("out", "收款单位：张三" + NAME, None, "张三" + NAME), ("out", "金源建材有限公司", None, "金源建材有限公司"), ("out", "王朝虚酒业有限公司", None, "王朝虚酒业有限公司"), ("out", "安徽虚构建材有限公司", None, "安徽虚构建材有限公司"),
+    ("out", "汇至" + C, C, None), ("out", "款入" + C, C, None), ("out", "收款账号：" + C, C, None),
     ("out", NAME, None, NAME), ("out", "收款单位：" + NAME, None, NAME), ("out", "付给：" + NAME, None, NAME), ("out", "付给" + C, C, None),
     ("out", f"收方：{NAME}，户号{C}", C, NAME), ("out", f"{C}（{NAME}）", C, NAME), ("out", f"{NAME} {C}", C, NAME),
     ("in", "来自" + C, C, None), ("in", f"由{C}汇入", C, None), ("in", "付款人：" + NAME, None, NAME)])
@@ -33,6 +35,7 @@ def test_a_cell_that_is_nothing_but_the_party(way, value, number, name):
         # Where the name begins or ends is not shown: 付给+排水… or 付+给排水…, 对方+圆… or 对+方圆….
         "付给" + NAME, "收方" + NAME, "付给排水工程有限公司", "对方圆虚科技有限公司", "收款方圆虚科技有限公司", "转入海虚贸易有限公司", "收获农资有限公司", "付通贸易有限公司",
         "汇丰虚贸易有限公司", "由达虚贸易有限公司", "给力虚建材有限公司", "转角虚家具有限公司", f"{C} 360安全虚拟有限公司", f"{C} {NAME}", "虚构 甲子商贸有限公司，",
+        "6222021234567890 5000", f"{NAME} 6222021234567890 5000", "6222 0212 3456 7890 5000", "张三" + NAME, "李仿练" + NAME, "欧阳试" + NAME, f"张三{NAME} {C}",
         NAME + "第二分公司", NAME + " 第二分公司", NAME + "工会", NAME + "收", NAME + "付", "甲方" + NAME, "撤销" + NAME, "（假冒）" + NAME,
         "合成清算有限公司", "合成保理有限公司", "合成人力资源有限公司", "某某有限公司", "贸易有限公司",
         # A telephone, a bank's own number, a number that begins with a day.

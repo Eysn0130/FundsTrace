@@ -50,12 +50,49 @@ _NOT_FIRST = re.compile("[(款付汇转交结缴收领支给予由向应为系�
                         "撤销|作废|取消|拒绝|停止|暂停|暂缓|禁止|否认|待|催|通知|须|责令|计划|若|如果|据|谎|假|冒|仿冒|伪造|盗用|挂名|化名|未|没|无(?!锡)|非|除|疑|另")
 
 
+SURNAME = ("欧阳|上官|司马|诸葛|东方|皇甫|尉迟|公孙|令狐|慕容|司徒|夏侯|[赵钱孙李周吴郑王冯陈褚卫蒋沈韩杨朱秦尤许何吕施张孔曹严华金魏陶姜戚谢邹"
+           "喻柏水窦章云苏潘葛奚范彭郎鲁韦昌马苗凤花方俞任袁柳酆鲍史唐费廉岑薛雷贺倪汤滕殷罗毕郝邬安常乐于时傅皮卞齐康伍余元卜顾孟平黄和穆萧尹"
+           "姚邵湛汪祁毛禹狄米贝明臧计伏成戴谈宋茅庞熊纪舒屈项祝董梁杜阮蓝闵席季麻强贾路娄危江童颜郭梅盛林刁钟徐邱骆高夏蔡田樊胡凌霍虞万支柯管卢莫"
+           "经房裘缪干解应宗丁宣邓郁单杭洪包诸左石崔吉钮龚程嵇邢裴陆荣翁荀羊甄曲家封储靳段富巫乌焦巴弓牧隗山谷车侯全班仰秋仲伊宫宁仇栾暴甘厉"
+           "祖武符刘景詹束龙叶幸司韶黎薄印宿白怀蒲邰从鄂索咸籍赖卓蔺屠蒙池乔阴胥苍闻莘党翟谭贡劳逄姬申扶堵冉宰郦雍桑桂牛寿通边扈燕冀郏浦尚农温别"
+           "庄晏柴瞿阎充慕连茹习宦艾鱼容向古易慎戈廖庾终暨居衡步都耿满弘匡国文寇广禄阙东欧利蔚越师巩聂晁勾敖融冷辛阚那简饶空曾沙养丰巢关查红游权"
+           "肖覃涂付代麦仝苟岳商佟闫隋冼尧鄢卿佘初]")
+# Places whose first character is a surname too: "安徽某某建材有限公司" is no 安徽 and a company.
+_PLACE = re.compile("安徽|安阳|安庆|安康|江苏|江西|江门|江阴|云南|云浮|宁夏|宁波|宁德|武汉|武威|成都|常州|常德|常熟|广东|广西|广州|广元|广安|温州|温岭|徐州|苏州|郑州|杭州|柳州|"
+                    "桂林|梅州|黄山|黄石|黄冈|石家庄|石狮|金华|平顶山|平湖|连云港|乌鲁木齐|乐山|乐清|余姚|萧山|昌吉|昌平|毕节|包头|曲靖|池州|湛江|滕州|万州|通州|通辽|荣成|宿迁|宿州|"
+                    "东莞|东营|东阳|邵阳|邵东|孝感|景德镇|项城|应城|昆明|郴州|沙市|沧州|管城|蓝田|利川|都江堰|满洲里|双流|龙岩|龙口|姜堰|汤阴|舒城|祁阳|於潜")
+
+
+# Lines of business that `_TRADE` leaves in a name: what follows a person has to be a name of its own, no line alone.
+_LINE = re.compile("房地产|建材|食品|酒业|农业|农资|医药|药业|化工|服饰|服装|鞋业|家具|家居|五金|机械|汽车|汽配|电器|电气|机电|纺织|包装|塑料|塑胶|橡胶|钢铁|钢材|钢构|金属|石材|木业|"
+                   "矿业|能源|石油|燃气|电力|水务|环保|装饰|装修|装潢|园林|绿化|置业|地产|物业|旅游|酒店|宾馆|教育|医疗|器械|生物|广告|印刷|玩具|珠宝|商业|百货|供应链|软件|通信|通讯|安装|水产|粮油|茶业|"
+                   "建设|市政|路桥|水利|水电|销售|经营|开发|租赁|加工|综合|国际|控制|智能|新|高|大|和|与")
+
+
+def _person_before(name):
+    """Whether the text may be a person's name and a company's after it: "张三" and "虚构甲子商贸有限公司"."""
+    surname = None if _PLACE.match(name) else re.match(SURNAME, name)
+    return bool(surname) and any(is_name(rest) and len(_LINE.sub("", _TRADE.sub("", re.sub(_SUFFIX, "", rest)))) >= 2
+                                 for rest in (name[surname.end() + size:] for size in (1, 2)))
+
+
+# One number as people write it: in one piece, or in fours. "6222021234567890 5000" is a number and an amount beside it.
+_ONE_NUMBER = re.compile("[0-9]+|(?:[0-9]{4}[ -]){1,4}[0-9]{1,4}")
+
+
+def is_one_number(number):
+    """Whether the digits are written as one number, not two side by side."""
+    return bool(_ONE_NUMBER.fullmatch(number)) and (number.isdigit() or sum(map(str.isdigit, number)) <= 19)
+
+
 def whole(text, start, end):
     """Whether the name at ``start:end`` of this NFKC text begins and ends where the text shows it: the one test for every
     name taken from a text, by rule or for a question."""
     before, after = text[:start].rstrip(), text[end:].lstrip()
     in_brackets = before.endswith("(") and after.startswith(")")
     return (not _NOT_FIRST.match(text, start)
+            # A mark before the name shows where it begins; at the edge of the cell a person may stand in front of it.
+            and (bool(before) or not _person_before(text[start:end]))
             and (not before or before[-1] in _MARKS or in_brackets)
             and (not after or after[0] in _MARKS or in_brackets or bool(re.match(rf"[(/]?\s*{_NUMBER}|\((?:个人|本人)\)", after))))
 
@@ -112,6 +149,6 @@ def read(heading, value, way):
         return None
     if number and is_other_number(heading, text[:found.start("b" if found["b"] else "c")], number):
         return None
-    if number and (len(counterparty_numbers.runs(number)) != 1 or counterparty_numbers.multiple_accounts(number)):
+    if number and (not is_one_number(number) or len(counterparty_numbers.runs(number)) != 1 or counterparty_numbers.multiple_accounts(number)):
         return None
     return Party(number, name)
