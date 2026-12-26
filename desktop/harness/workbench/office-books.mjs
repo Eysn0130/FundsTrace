@@ -33,6 +33,8 @@ const FIGURE = '(?![一二两三四]块(?!钱))(?:\\d[\\d,]*(?:\\.\\d+)?\\s*(?:�
 const LIMITED = new RegExp(`(?<![\\d.,])${FIGURE}|(?:[<>≥≤]=?|大于|高于|低于|小于|少于|超过|不到|不足|至少|最多|满)(?:等于)?\\s*[1-9][\\d,]{2,}(?![\\d,]*\\s*[字笔人次个天页])|上[百千万]+元|(?<![\\d.,-])(?!(?:19|20)\\d\\d(?!\\d))[1-9][\\d,]{2,}\\s*[到至~]\\s*[1-9][\\d,]{2,}(?![\\d,]*\\s*[字笔人次个天页])|[1-9][\\d,]{2,}\\s*(?:及|或)?\\s*(?:以上|以下)`, 'g'), SUMMED = /(?:合计|累计|总计|总额|总和|加起来)[^，。；\n笔次]{0,8}$/, STATED = /(?:一共|总共|共计)\s*(?:[付收转支还借欠汇][了到出给款]{0,2}|了|为|是)?\s*$/;
 const limited = text => [...text.matchAll(LIMITED)].some(({index, 0: {length}}) => { const before = text.slice(0, index); return !SUMMED.test(before) && (!STATED.test(before) || /^[<>≥≤大高低小少超不至最满]/.test(text.slice(index)) || /以[上下内]/.test(text.slice(index, index + length + 6))); });
 
+/** A time or a limit on the amounts that the question gives and these conditions do not hold, in words, or ''. */
+export const omitted = (conditions, question = '') => [TIMED.test(question) && !conditions.when && '时间', limited(question) && !['over', 'at_least', 'under', 'at_most'].some(name => conditions[name] !== undefined) && '单笔金额'].filter(Boolean).join('和');
 /** What a case_flows section says, without what is no condition. */
 export const conditionsOf = ({show, order, limit, original, columns, ...rest} = {}) => rest;
 /** Headings of payments with nothing below them, or a total alone. Not where the person wants a form to fill in. */

@@ -177,6 +177,7 @@ class Facts:
     ways: dict = None  # {"payer": [names], "payee": [names]} as the question plainly puts them (`canvas_pairs.ways`).
     right: dict = None  # Of a file's conditions that contradict them: what to write instead.
     split: list = field(default_factory=list)  # The two directions of a file whose question names none.
+    none: bool = False  # Truly nothing in the books, and no question back.
     pair: tuple = ()  # (payer, payee) where the question says outright who paid whom.
     clear: bool = False  # It asks of nothing but what the one paid the other.
     shown: bool = False  # The pair's own sum was given: what is asked after it is the model's.
@@ -418,6 +419,11 @@ def _settled(given, own, parties):
     return given
 
 
+def _way_named(sides):
+    payer, payee = sides.get("payer"), sides.get("payee")
+    return f"{payer}付给{payee}" if payer and payee else f"{payer}付出" if payer else f"{payee}收进"
+
+
 # The snapshot's records with both sides as the canvas draws them (canvas_sums.ROWS).
 _BASE = "with base as (select * from sided_rows)\n"
 
@@ -647,10 +653,11 @@ class Flows:
         if len(by) == 1 and given.get("by", "不分组") == "不分组":
             target["by"] = by[0]
         self.export, self.target, self.each = {}, target, each
-        self.facts.right, self.facts.split = None, []
+        self.facts.right, self.facts.split, self.facts.none = None, [], False
         try:
             told = self.read(snap, target)
             if not self.export:
+                self.facts.none = told.startswith(NONE)
                 raise Refused(told.split("\n\n以上结果由程序")[0].replace("**", ""))
             return self.export
         finally:
@@ -684,6 +691,9 @@ class Flows:
         (side, names), = ways.items()
         if len(names) != 1 or not all(self._fits(db, value, names[0]) for value in people.values()):
             return None
+        settled = _settled(dict(given), self.facts.own, self.facts.parties)
+        if names[0] in self.facts.own and any(settled.get(one) in OWN_WORDS and not self._fits(db, OWN, names[0]) for one in ("payer", "payee")):
+            return None  # 本方 is all of several holders, and `_subject` says whether that one is meant.
         self.facts.objected.add("way")
         rest = {key: value for key, value in given.items() if key not in ("money", "party", "payer", "payee")}
         return {**rest, side: names[0] or OWN}
@@ -698,6 +708,15 @@ class Flows:
         ways = facts.ways or {side: [name] for side, name in zip(("payer", "payee"), facts.pair)}
         rest = {key: value for key, value in self.target.items() if key not in ("money", "party", "payer", "payee")}
         if ways:
+            if any(len(names) > 1 for names in ways.values()):
+                # Several on one side: each gets a table, and none of them is left out.
+                if not self.each:
+                    for payer in ways.get("payer", [""]):
+                        for payee in ways.get("payee", [""]):
+                            sides = {side: name or OWN for side, name in (("payer", payer), ("payee", payee)) if name != ""}
+                            facts.split.append({"name": _way_named(sides), "conditions": {**rest, **sides}})
+                    raise Refused("用户说了几个人，要分别列出。")
+                return
             named = [name for names in ways.values() for name in names]
             fits = lambda value, names: any(self._fits(db, value, name) for name in names)  # noqa: E731
             if all(side in given and fits(given[side], names) for side, names in ways.items()) and (
@@ -713,9 +732,13 @@ class Flows:
             raise Refused(f"条件和用户的要求相反或不全：用户要的流水里，{said}。“按收款方汇总”是分组，要列出的收款方、付款方是列名，都不是条件。")
         if self.each:
             return
+        person, sides = canvas_pairs.person(db, facts.question), [name for name in ("party", "payer", "payee") if name in given]
+        if person and all(given[name] in OWN_WORDS or self._fits(db, given[name], person) for name in sides):
+            given = {"party": person}  # The one the question names, and not all of the case's own side.
+        elif _ours(given.get("party", OWN), facts.own, facts.parties) and given.get("party", OWN) not in OWN_WORDS:
+            # An own holder beside 本方 is that holder on either side.
+            given = {name: value for name, value in given.items() if name == "party" or value not in OWN_WORDS}
         one = next(({name: given[name]} for name in ("party", "payer", "payee") if name in given), None)
-        if not one and (person := canvas_pairs.person(db, facts.question)):
-            one = given = {**given, "party": person}
         if not one:
             return
         first = {name: given[name] for name in ("payer", "payee") if name in given} or {"payer": given["party"]}
@@ -724,9 +747,7 @@ class Flows:
         elif len(first) == 1 and "party" in given and first != {"payer": given["party"]}:
             rest["party"] = given["party"]
         for sides in (first, {swapped[name]: value for name, value in first.items()}):
-            payer, payee = sides.get("payer"), sides.get("payee")
-            facts.split.append({"name": f"{payer}付给{payee}" if payer and payee else f"{payer}付出" if payer else f"{payee}收进",
-                                "conditions": {**rest, **sides}})
+            facts.split.append({"name": _way_named(sides), "conditions": {**rest, **sides}})
         facts.split.sort(key=lambda one: "payer" not in one["conditions"])
         raise Refused("用户没有说明是付还是收。")
 
@@ -788,6 +809,8 @@ class Flows:
             notes = [*notes, "明细逐笔相加与分组合计不同，因为其中有冲突或待核的流水。合计按画布口径计。"]
         if undecided := self._undecided(db, where, params, bool({"payer", "payee"} & given.keys()))[0]:
             notes = [*notes, undecided]
+        if left := canvas_pairs.left_out(db, self.facts.question):
+            notes = [*notes, f"用户说到不要{'、'.join(left)}的部分，这一条没有作为条件，表里没有去掉。"]
         self.export.update(title=title, head=[*([by] if by in ("月份", "摘要") else []), "付款方", "收款方", "币种", "笔数", "合计"], sums=lines,
                            notes=[plain(re.sub(r"\*\*", "", unlinked(one))) for one in notes], midnight=midnight, rows=rows)
 

@@ -13,7 +13,7 @@ import {below, listOutputs} from './outputs.mjs';
 import {pathObjection} from './office-paths.mjs';
 import {CannotTurn, FORMATS, OfficeFileError, auditOfficeFile, createOfficeFile, editOfficeFile, holdsAmounts} from './office-files.mjs';
 import {conditionsOf} from './office-books.mjs';
-import {nameAsked, plainName, severalAsked} from './office-asked.mjs';
+import {kindNamed, nameAsked, plainName, severalAsked} from './office-asked.mjs';
 import {asksForFile, caseRows, officeTools, OFFICE, ordersFile, ordersOffice, turnFiles} from './office-case.mjs';
 
 export const inject = ['tools', 'llm', 'agents'];
@@ -118,7 +118,7 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
   const made = new WeakMap(), saved = new WeakMap(), before = new WeakMap(), doubtful = new Map(), scripts = new Map();
   // Session -> when its turn began, the Office files that came of it, each with its content before and now, and the
   // names of those that were to be turned into another.
-  const turns = new Map(), turn = id => { if (!turns.has(id)) turns.set(id, {since:Date.now() - TICK, files:false, made:new Map(), turned:new Set(), other:new Set(), removed:false}); return turns.get(id); };
+  const turns = new Map(), turn = id => { if (!turns.has(id)) turns.set(id, {since:Date.now() - TICK, files:false, made:new Map(), again:new Set(), turned:new Set(), other:new Set(), removed:false}); return turns.get(id); };
   ctx.effect?.(() => () => turnFiles.clear());
 
   // The knowledge base's reader, reached over Main.
@@ -170,7 +170,7 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
     });
     try {
       if (work === createOfficeFile) args = await oneFile(args, agent);
-      const result = await work(args, {root, ...words(agent), carry, own:made.get(agent.session), words:one => wordsIn(one, exec.signal), ...engine(exec)});
+      const result = await work(args, {root, ...words(agent), carry, once:what => { const {again} = turn(agent.session.id), key = '\0' + what; return !again.has(key) && !!again.add(key); }, own:made.get(agent.session), words:one => wordsIn(one, exec.signal), ...engine(exec)});
       if (!result.file) return {content:[{type:'text', text:result.text}]};
       const now = turn(agent.session.id), hash = digest(await readFile(result.file)), fresh = work === createOfficeFile;
       if (!fresh && /\.pdf$/i.test(result.file)) now.turned.add(stem(result.file));
@@ -179,7 +179,7 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
       if (!loose && (fresh ? result.carried : result.amounts)) checked.add(hash);
       if (!PASSING.test(stem(result.file)) || MARKED.test(words(agent).said)) saved.set(exec, result.file);
       now.files = true;
-      now.made.set(result.file, {hash, loose, fresh, holds:!loose && result.carried ? result.holds : null});
+      now.made.set(result.file, {hash, loose, fresh, renamed:!!result.renamed, holds:!loose && result.carried ? result.holds : null});
       if (result.id) doubtful.delete(result.id);
       return {content:[{type:'text', text:result.text}]};
     } catch (error) {
@@ -189,17 +189,23 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
     }
   }
   // One request leaves one file, under the name it gives: what is made again takes the place of what this turn has made.
+  // Without a name in the request nothing is replaced on a guess: another file is asked about once.
   async function oneFile(args, agent) {
-    const {last} = words(agent), ending = name => path.extname(name).toLowerCase(), name = path.basename(String(args?.file ?? '').trim());
+    const {last} = words(agent), ending = name => path.extname(name).toLowerCase(), name = path.basename(String(args?.file ?? '').trim()), kind = ending(name);
     if (!name || severalAsked(last)) return args;
-    const asked = nameAsked(last), before = [...turn(agent.session.id).made].filter(([, one]) => one.fresh).map(([file]) => file);
-    for (const file of before) {
-      if (!(await stat(file).catch(() => null))?.size) continue;
+    const now = turn(agent.session.id), named = nameAsked(last), asked = named && ending(named) === kind ? named : null, before = [];
+    for (const [file, one] of now.made) if (one.fresh && (await stat(file).catch(() => null))?.size) before.push([file, one]);
+    const alike = before.filter(([file]) => ending(file) === kind);
+    for (const [file, {renamed}] of alike) {
+      if (path.basename(file).toLowerCase() === name.toLowerCase()) return args;
       // Saved under the next number, it is still the file that was asked for.
-      if (ending(file) === ending(name) && plainName(file) === plainName(name)) return {...args, file:path.relative(root, file).startsWith('..') ? file : path.relative(root, file)};
-      throw new OfficeFileError(`用户只要一个文件，已经存好 ${path.basename(file)}。内容要改就用这个文件名重做一次，会直接替换。没有要改的就直接结束，不要再做别的文件。`);
+      if ((asked || renamed) && plainName(file) === plainName(name)) return {...args, file:path.relative(root, file).startsWith('..') ? file : path.relative(root, file)};
     }
-    if (asked && ending(asked) === ending(name) && asked.toLowerCase() !== name.toLowerCase()) return {...args, file:args.file.slice(0, args.file.lastIndexOf(name)) + asked};
+    if (before.length && (alike.length || !kindNamed(last, kind)) && (alike.length && asked || !now.again.has(name))) {
+      now.again.add(name);
+      throw new OfficeFileError(`用户只要一个文件，已经存好 ${path.basename((alike[0] ?? before[0])[0])}。内容要改就用这个文件名重做一次，会直接替换。没有要改的就直接结束，不要再做别的文件。${alike.length && asked ? '' : '用户确实要几个文件，才照原样再做一次。'}`);
+    }
+    if (asked && !alike.length && asked.toLowerCase() !== name.toLowerCase()) return {...args, file:args.file.slice(0, args.file.lastIndexOf(name)) + asked};
     return args;
   }
   for (const [name, work] of [[MAKE, createOfficeFile], [EDIT, editOfficeFile], [READ, readOfficeFile]])

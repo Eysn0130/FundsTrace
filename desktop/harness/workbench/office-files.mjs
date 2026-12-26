@@ -8,7 +8,7 @@ import { listOutputs, resolveOutput } from './outputs.mjs';
 import { OfficeFileError, placeFile } from './office-paths.mjs';
 import { buildDocx, buildPptx, buildXlsx, sheetNames, slidesOf, textCell, wordBody, xml } from './office-build.mjs';
 import { columnsAsked, headingOf as knownHeading, kindAsked } from './office-asked.mjs';
-import { conditionsOf, isSum, saidOf, unfilled, withFigures } from './office-books.mjs';
+import { conditionsOf, isSum, omitted, saidOf, unfilled, withFigures } from './office-books.mjs';
 import { attribute, columnOf, decoded, readBlocks, readDocx, readPdf, readPptx, readXlsx, tagged } from './office-read.mjs';
 import { date, decimal, equal, isAmount, isCount, isDigits, isMoney, lettersOf, looksMoney, plain, readTable, shown } from './office-values.mjs';
 import { unzip, zip } from './office-zip.mjs';
@@ -147,12 +147,18 @@ const total = values => values.some(one => one === null || one === undefined || 
 const YUAN = /^(?:CNY|RMB|人民币元?)$/i;
 
 /** Table blocks for conditions on the books: the program's sums, its notes and the records themselves. */
-async function flowsBlocks(section, carry, format, last) {
+async function flowsBlocks(section, carry, format, last, recent = last, once) {
   if (!carry) throw new OfficeFileError('现在读不到本案流水，文件没有生成。请先核对案件已打开、后台核对已结束，再试一次。');
   const limit = ROWS[format], {show: given, columns: chosen, ...conditions} = section, kind = kindAsked(last), listed = columnsAsked(last);
   if (given !== undefined && !['both', 'sums', 'rows'].includes(given)) throw new OfficeFileError('case_flows 的 show 只能是 both、sums、rows。');
+  const without = omitted(conditions, recent), left = omitted(conditions, last);
+  // Said once. After that the file is made all the same, and says what it was not limited by.
+  if (without && !conditions.trade_no && (!once || once(without))) throw new OfficeFileError(`用户说到了${without}，case_flows 里没有这个条件。请加上再做一次：时间写进 when，单笔金额写进 at_least、over、at_most 或 under，写法和 case_db_summary 一样。`);
   const own = Array.isArray(chosen) ? chosen.map(one => String(one?.name ?? one)).map(word => [knownHeading(word), word]).filter(([name]) => name) : [];
-  const blocks = [], said = [], notes = [], parts = await readBooks(conditions, carry);
+  const blocks = [], said = [], notes = left && !conditions.trade_no ? [`用户说到的${left}没有作为条件，表里没有按它筛选。`] : [], parts = await readBooks(conditions, carry);
+  // A question back is for the model to answer; only what is truly not there may be said in the file.
+  const back = parts.find(one => one.found.refused && !one.found.empty);
+  if (back) throw new OfficeFileError(back.found.refused);
   // 没有查到 of the one direction is said beside the other. Of both it is the answer.
   if (parts.every(one => one.found.refused)) throw new OfficeFileError(parts[0].found.refused);
   for (const {name: way, found: first, conditions: one} of parts) {
@@ -218,7 +224,7 @@ function pageHeading(heading, text, title) {
   throw new OfficeFileError(`“${heading}”不是标题。heading 请写这一页的内容，如 付款概况。`);
 }
 
-async function readSections(spec, format, {carry, sources, last, recent, said, pages}) {
+async function readSections(spec, format, {carry, sources, last, recent, said, pages, once}) {
   if (!Array.isArray(spec.sections) || !spec.sections.length) throw new OfficeFileError('缺少 sections。每节写 heading、text、table 或 case_flows。');
   if (spec.sections.length > 60) throw new OfficeFileError('最多 60 节。');
   const blocks = [], sheets = [], remarks = [];
@@ -247,7 +253,7 @@ async function readSections(spec, format, {carry, sources, last, recent, said, p
     if (figures?.flows) section = {...section, table: undefined, case_flows: section.case_flows ?? figures.flows};
     let found;
     if (section.case_flows) {
-      found = await flowsBlocks(pages && section.case_flows.show === undefined ? {...section.case_flows, show: 'sums'} : section.case_flows, carry, format, last);
+      found = await flowsBlocks(pages && section.case_flows.show === undefined ? {...section.case_flows, show: 'sums'} : section.case_flows, carry, format, last, recent, once);
       // The same table a second time is none that was asked for.
       const same = JSON.stringify([found.said, found.blocks.map(one => [one.table.columns, one.table.rows.length])]);
       if (used.has(same) && !text && !section.table && format !== 'pptx') continue;

@@ -174,8 +174,8 @@ _SIDE = re.compile(r"[付收]款(?:方|人|户名?|账[号户]|卡号|单位|银
 _UNIT = "[\ue000-\uf8ff]"
 _NAMED_SIDE = re.compile(rf"([付收])款(?:方|人|单位)(?:是|为|[:：=])({_UNIT})|({_UNIT})(?:作为|是|为)([付收])款(?:方|人|单位)(?!是?谁)")  # 付款方：林合成
 _LEFT_OUT = re.compile(rf"(?:不要|不用|不含|不算|不包括|不列|别列|别算|去掉|除去|排除|剔除)[^{_STOP}]{{0,8}}")
-_GAP = (rf"(?>(?:的钱|的|在|于|对外|向外|{_DATE}|名下(?:的)?(?:银行)?(?:账户|账号|卡)?|把[钱款]|这边|所有|全部|每一?[笔次]|各笔|逐笔|历次|大额|一共|总共|合计|共|都|曾经?|已经?|实际|分别|各自|"
-        rf"(?:从|向|由|跟|给|往)(?:{_UNIT}|别人)(?:那里?|那儿|处|手里)?)*+)")
+_GAP = (rf"(?>(?:的钱|的|在|于|对外|向外|{_DATE}|名下(?:的)?(?:银行)?(?:账户|账号|卡)?|把[钱款]|这边|所有|全部|每一?[笔次]|各笔|逐笔|历次|大额|(?:美元|港[币元]|人民币|欧元|日元|英镑)(?:的)?|(?:单笔)?\d[\d,.]*[万千]?元?(?:以[上下内]|及以[上下])(?:的)?|一共|总共|合计|共|都|曾经?|已经?|实际|分别|各自|"
+        rf"(?:从|向|跟|给|往)(?:{_UNIT}|别人)(?:那里?|那儿|处|手里)?)*+)")
 _OUT_WORD = r"(?:付款|付出|支付(?!宝)|支出|转出|汇出|打出|流出|出账|花(?:了|掉|出|的)|付(?:了|过|掉|的)|(?:付|转|汇|打|借|还|退|划|拨)(?:了|过|款|钱|账|出去|出)*(?:给|到|往)|(?:付|转|汇|打)(?:款|钱)?过?来|给了?(?=" + _UNIT + r"|别人|谁|哪))"
 _IN_WORD = r"(?:收款|收到|收入|收进|收取|收(?:了|过|的)|进账|入账|得到|拿到)"
 _PAYS, _GETS = re.compile(_GAP + _OUT_WORD), re.compile(_GAP + _IN_WORD)
@@ -185,9 +185,11 @@ _TO_WHOM = re.compile(rf"(?:{_UNIT}|别人|谁|人|方)[^{_STOP}]{{0,6}}给了?$
 _THEN_PAYS = re.compile("(?!的)" + _GAP + r"(?:付|支付(?!宝)|转(?!入)|汇(?!入)|打(?=款|钱|了|过)|还(?=款|钱|了)|退(?=款|钱|了))")
 _OF_MONEY = re.compile(r"(?:的)?(?:所有|全部|每一?笔)*(?:钱|款|货款|转账|汇款|付款)")
 _GOT_FROM = re.compile(r"(?<!查)(?<!签)收(?:到|过|了|取)*$")
-_FROM_WHOM = re.compile(r"[从由向找跟]$")
+_FROM_WHOM = re.compile(r"[从向找跟]$")  # Not 由: 由林合成收款 is 林合成 receiving.
+_FOR = re.compile(r"[替帮代为]$")
+_APART = re.compile(r"[和及与、]|以及|还有")
 _THEN_GETS = re.compile(rf"(?:那里?|那儿|处|手里)?{_GAP}(?:收|拿|得)")
-_EITHER = re.compile(r"往来|来往|收支|双向|进出|互转|互相|相互|彼此|之间")
+_EITHER = re.compile(r"往来|来往|收支|双向|进出|互转|互相|相互|彼此|之间|被退|退回|收回")
 _ANY_OUT = re.compile(r"付款|付出|支付(?!宝)|支出|转出|汇出|流出|出账|花了|花掉|[付转汇打](?:了|的|给)|借给|还给|退给")
 _ANY_IN = re.compile(r"收款|收到|收入|收进|收取|进账|入账|转入|汇入|流入|收(?:了|的)|得到|拿到")
 _AGAIN = re.compile(r"这些|这个|这[份张]|上面|以上|上述|刚才|前面|同样")
@@ -197,6 +199,15 @@ def person(db, question):
     """The one person the question names, or ""."""
     names = {name for name, _, _ in _said(db, question)[1]}
     return names.pop() if len(names) == 1 else ""
+
+
+def left_out(db, question):
+    """Whom the question wants left out: 不含付给周测试的."""
+    question, found, _ = _said(db, question)
+    text = question
+    for at, (_, start, end) in reversed([*enumerate(found)]):
+        text = text[:start] + chr(0xE000 + at) + text[end:]
+    return list(dict.fromkeys(found[ord(one) - 0xE000][0] for part in _LEFT_OUT.finditer(text) for one in re.findall(_UNIT, part[0])))
 
 
 def ways(db, question, before=None):
@@ -223,10 +234,15 @@ def ways(db, question, before=None):
             text = text[:one.start()] + chr(0xE000 + len(units)) + text[one.end():]
             units.append(list(names))
     stand(_ME, [None])
-    if _HIM.search(text):
+    spoken = None
+    if him := _HIM.search(text):
+        # The one person named before in the same question, else the one of the question before.
+        nearer = {name for one in re.findall(_UNIT, text[:him.start()]) for name in units[ord(one) - 0xE000] if name}
+        known = [*nearer] if nearer else known
         if len(known) != 1:
             return None
         stand(_HIM, known)
+        spoken = nearer and known
     text = _LEFT_OUT.sub("", _OTHERS.sub("别人", text))
     text = _NAMED_SIDE.sub(lambda one: (one[2] or one[3]) + (one[1] or one[4]) + "了", text)
     if any(re.match(rf"的?(?:{_SIDE.pattern})", text[one.end():]) for one in re.finditer(_UNIT, text)):
@@ -255,9 +271,14 @@ def ways(db, question, before=None):
         if got:
             told.pop("payee", None)
             told["payer"] = (one.start() - len(ahead), one.end() + (len(got[0]) if got.re is _THEN_GETS else 0))
-        if len(told) != 1 or ahead.endswith("给") and not paid:
+        if not told and units[ord(one[0]) - 0xE000] == spoken:
+            continue  # 周测试是谁？一共付给他多少: the name is there for 他 to speak of.
+        if len(told) != 1 or ahead.endswith("给") and not paid or _FOR.search(ahead):
             return None  # 给林合成的付款做一张表 may be either.
         (side, span), = told.items()
+        if spans and side not in sides and (span[0] >= one.end() or _APART.search(text[last:one.start()])):
+            return None  # 林合成的付款和周测试的收款 are two wishes, and no payment of the one to the other.
+        last = one.end()
         spans.append(span)
         for name in units[ord(one[0]) - 0xE000]:
             if name not in sides.setdefault(side, []):

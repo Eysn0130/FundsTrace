@@ -34,7 +34,7 @@ const FILE = /[^\s，。、；：:“”"'《》<>|\\/*?()（）]+\.(?:docx|xlsx
 /** The one name the request gives the file it orders, or null. */
 export function nameAsked(text) {
   const words = flat(text), found = [...words.matchAll(/(?:保存[为成到]|另存[为成]|存[为成]|命名为|取名|名为|叫做?|新建|生成|导出[为成到]?)\s*(?:一[个份张])?\s*(?:(?:word|excel|ppt|powerpoint|pdf)\s*)?(?:文件|文档|表格?)?\s*[“"《]?/gi)]
-    .flatMap(({0: verb, index}) => { const [name] = words.slice(index + verb.length).match(new RegExp('^' + FILE.source, 'i')) ?? []; return name ? [name] : []; });
+    .flatMap(({0: verb, index}) => { const [name] = words.slice(index + verb.length).match(new RegExp('^' + FILE.source + '(?!\\s*(?:里|中|的))', 'i')) ?? []; return name ? [name] : []; });
   return new Set(found).size === 1 ? found[0] : null;
 }
 /** Whether more than one new file may come of the request. */
@@ -42,5 +42,15 @@ export const severalAsked = text => {
   const words = flat(text);
   return new Set((words.match(FILE) ?? []).map(one => one.toLowerCase())).size > 1 || /(?:[两二三四五六七八九十几多各]|\d)\s*(?:个|份)\s*(?:word|excel|ppt|pdf|文件|文档|表格?|报告)|分别|各自|每[^，。]{0,8}(?:一|单独)[个份张]|分开|以及|(?:word|excel|ppt\w*|pdf|文档|表格?)\s*(?:和|、|与|及|跟)\s*(?:一[份个张])?\s*(?:word|excel|ppt|pdf|文档)|再(?:做|写|生成|导出|来|给)|另外|同时|还要|顺便|都要/i.test(words);
 };
+const KINDS = {'.docx':/word|docx|文档|报告/i, '.xlsx':/excel|xlsx|表/i, '.pptx':/ppt|powerpoint|幻灯|演示/i, '.pdf':/pdf/i};
+/** Whether the request speaks of a file of this kind. */
+export const kindNamed = (text, ending) => !!KINDS[ending]?.test(flat(text));
+// The words a request has for the file itself: its rows, columns, name and place.
+const OF_FILE = new RegExp(`^(?:${ANY}|[按以依]|列出|列名?|包括|包含|内容|最后|末尾?|[一1]行|各?行|各|每一?笔|每一?个|要有|要|有|加上?|写上?|写|是|为|放|在|到|和|及|与|、|:|的|并|请|都|保存|存|另存|本案|文件夹|文件名?|命名|叫做?|名|里|中|下|导出|排序|升序|降序|从大到小|从小到大|先后|付款|收款|明细|汇总|分组|月份?|${FILE.source})+$`, 'i');
+/** Whether every part of the request orders the file or describes it. `orders`: whether a part orders one. */
+export function onlyFile(text, orders) {
+  const parts = flat(text).replace(/^\s*用\s*office\s*技能/i, '').split(/[，,；;。！!？?\n]|(?<!合)并(?!列|排)|同时|顺便|然后|另外|再(?!次)/).map(one => one.replace(/[\s“”"'《》]+/g, '')).filter(Boolean);
+  return parts.length > 0 && parts.every(one => OF_FILE.test(one) || (orders(one) || /^(?:列出|内容[是为]|把)[^，]+$/.test(one)) && !/[总归]结|分析|解释|说明(?!书)|告诉|核对|检查|指出|看看|比较|对比|判断|回答|建议|多少|几[笔次个]|是谁|谁最|为什么|怎么/.test(one));
+}
 /** 付款明细 2.xlsx and 付款明细（2）.xlsx are 付款明细.xlsx written once more. */
 export const plainName = name => flat(name).split(/[\\/]/).at(-1).toLowerCase().replace(/(?:\s+|\s*[(_-]\s*)(?:\d{1,2}|新|修正版?|更正|正确|最终版?|v\d+)\s*\)?(?=\.\w+$)/, '').replace(/\s+/g, '');

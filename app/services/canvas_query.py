@@ -152,14 +152,14 @@ class _Task:
                 or {"each", "against"} & arguments["conditions"].keys():
             raise HTTPException(400)
         self.carried = []
-        self.facts.right, self.facts.split = None, []
+        self.facts.right, self.facts.split, self.facts.none = None, [], False
         try:
             found, refused = self.facts.carry({"against": against} if against is not None else {**arguments["conditions"], **({"each": True} if "each" in arguments else {})})
         except ReviewToolFailure:
             self.closed.set()
             raise HTTPException(409) from None
         if not found:
-            return {"refused": refused or "没有读到流水。", **({"right": self.facts.right} if self.facts.right else {}),
+            return {"refused": refused or "没有读到流水。", **({"empty": True} if self.facts.none else {}), **({"right": self.facts.right} if self.facts.right else {}),
                     **({"split": self.facts.split} if self.facts.split else {})}
         if "against" in found:
             return found
