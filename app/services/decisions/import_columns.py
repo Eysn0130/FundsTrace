@@ -244,7 +244,7 @@ def column_material(column, columns, fields, *, header_row, sample_rows, version
     target shows a short value only, never a long text or an account number.
     `unread` {field: import_options.Unread} states the cells of the whole
     target column that cannot be read as an offered use.
-    `second_book` {"rows": n, "parties": n} states what the case's other books say of the target column
+    `second_book` {"rows": n, "parties": n, "silent": n} states what the case's other books say of the target column
     (`second_book_line`); it is part of the text and so of the digest.
     """
     targets = _TARGETS if version == FIVE_FIELD_VERSION else COLUMN_TARGETS
