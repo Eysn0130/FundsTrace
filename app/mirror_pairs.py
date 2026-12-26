@@ -108,7 +108,8 @@ from .table_import import _ISO_CURRENCIES
 # v54: a serial cell without a digit, or of zeros alone, is no number: no evidence for or against a pair in any rule.
 # v55: one number, amount and second fold two rows of which one leaves the other end blank (mirror_blank_end).
 # v56: a gap in one book does not stop a lone pair of the mutual and card rules where the other book is whole.
-POLICY = "ledger-mirror-pairs-v56"
+# v57: every two rows of one bank number, time and amount are asked about; a card one book alone prints settles whose it is.
+POLICY = "ledger-mirror-pairs-v57"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
