@@ -1031,7 +1031,7 @@ export async function editOfficeFile(spec, deps) {
     if (spec.add?.length) {
       if (format !== 'docx') throw new OfficeFileError('add 只用于 Word。');
       const {blocks} = await readSections({sections: spec.add}, 'docx', deps);
-      addedLoose = loose(blocks); addedCarried = blocks.some(one => one.carried); addedOwn = ownOf(format, blocks); addedHolds = heldIn(blocks.filter(one => one.kind === 'table').map(one => [one.name ?? '', one.table]), blocks);
+      addedLoose = unchecked(blocks) !== ''; addedCarried = blocks.some(one => one.carried); addedOwn = ownOf(format, blocks); addedHolds = heldIn(blocks.filter(one => one.kind === 'table').map(one => [one.name ?? '', one.table]), blocks);
       checkSources(blocks.filter(one => !one.program), await rightly(blocks, deps));
       await checkWay(blocks, deps);
       const source = files.get('word/document.xml').toString('utf8'), last = lastSection(source), end = source.lastIndexOf('</w:body>');
