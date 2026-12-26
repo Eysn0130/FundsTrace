@@ -187,32 +187,36 @@ _OF_MONEY = re.compile(r"(?:的)?(?:所有|全部|每一?笔)*(?:钱|款|货款|
 _GOT_FROM = re.compile(r"(?<!查)(?<!签)收(?:到|过|了|取)*$")
 _FROM_WHOM = re.compile(r"[从向找跟]$")  # Not 由: 由林合成收款 is 林合成 receiving.
 _FOR = re.compile(r"[替帮代为]$")
-_APART = re.compile(r"[和及与、]|以及|还有")
-_THEN_GETS = re.compile(rf"(?:那里?|那儿|处|手里)?{_GAP}(?:收|拿|得)")
+_APART = re.compile(r"[和及与跟、]|以及|还有")
+_EXCEPT = re.compile(r"除|以外|之外|剔|去掉|扣掉|(?:不|别|勿)(?:要|用|含|算|包括|包含|列|计)(?:入|进)?(?!漏|忘|少|错)")
+_THEN_GETS = re.compile(rf"(?!的)(?:那里?|那儿|处|手里)?{_GAP}(?:收|拿|得)")
 _EITHER = re.compile(r"往来|来往|收支|双向|进出|互转|互相|相互|彼此|之间|被退|退回|收回")
 _ANY_OUT = re.compile(r"付款|付出|支付(?!宝)|支出|转出|汇出|流出|出账|花了|花掉|[付转汇打](?:了|的|给)|借给|还给|退给")
 _ANY_IN = re.compile(r"收款|收到|收入|收进|收取|进账|入账|转入|汇入|流入|收(?:了|的)|得到|拿到")
 _AGAIN = re.compile(r"这些|这个|这[份张]|上面|以上|上述|刚才|前面|同样")
 
 
-def person(db, question):
-    """The one person the question names, or ""."""
-    names = {name for name, _, _ in _said(db, question)[1]}
-    return names.pop() if len(names) == 1 else ""
+def beside(question):
+    """Whether somebody is spoken of without a name."""
+    return bool(_HIM.search(question) or _AGAIN.search(question))
+
+
+def named(db, question):
+    """Everyone the question names, in its order."""
+    return list(dict.fromkeys(name for name, _, _ in _said(db, question)[1]))
 
 
 def left_out(db, question):
-    """Whom the question wants left out: 不含付给周测试的."""
+    """The parts that want somebody left out, 除了付给周测试的, in the question's words."""
     question, found, _ = _said(db, question)
-    text = question
-    for at, (_, start, end) in reversed([*enumerate(found)]):
-        text = text[:start] + chr(0xE000 + at) + text[end:]
-    return list(dict.fromkeys(found[ord(one) - 0xE000][0] for part in _LEFT_OUT.finditer(text) for one in re.findall(_UNIT, part[0])))
+    return [part[0] for part in re.finditer(f"[^{_STOP}]+", question)
+            if _EXCEPT.search(part[0]) and any(part.start() <= start < part.end() for _, start, _ in found)]
 
 
 def ways(db, question, before=None):
     """{"payer": [names], "payee": [names]} of those the question names, None among them the case's own side, or None
-    where it does not say it plainly of each. `before`: the same of the question before, which 他 and 上面的 speak of."""
+    where it does not say it plainly of each. Sure are one clause, one verb, and at most a list on one of its sides. All
+    else is left open, chains, exceptions and doubtful pronouns, and shown both ways. `before`: the same of the question before, which 他 and 上面的 speak of."""
     question, found, _ = _said(db, question)
     units, text, at = [], "", 0
     for (name, start, end), (_, further, _) in zip(found, [*found[1:], ("", len(question), 0)]):
@@ -237,12 +241,16 @@ def ways(db, question, before=None):
     spoken = None
     if him := _HIM.search(text):
         # The one person named before in the same question, else the one of the question before.
-        nearer = {name for one in re.findall(_UNIT, text[:him.start()]) for name in units[ord(one) - 0xE000] if name}
-        known = [*nearer] if nearer else known
-        if len(known) != 1:
+        people = {name for names in units for name in names if name}
+        nearer = len(re.split(f"[{_STOP}]", text[:him.start()])) > 1 and people <= {
+            name for one in re.findall(_UNIT, re.split(f"[{_STOP}](?=[^{_STOP}]*$)", text[:him.start()])[0]) for name in units[ord(one) - 0xE000]}
+        known = [*people] if people else known
+        if len(known) != 1 or people and not nearer:
             return None
         stand(_HIM, known)
         spoken = nearer and known
+    if any(_EXCEPT.search(part) and re.search(_UNIT, part) for part in re.split(f"[{_STOP}]", text)) or any(len(set(names)) < len(names) for names in units):
+        return None
     text = _LEFT_OUT.sub("", _OTHERS.sub("别人", text))
     text = _NAMED_SIDE.sub(lambda one: (one[2] or one[3]) + (one[1] or one[4]) + "了", text)
     if any(re.match(rf"的?(?:{_SIDE.pattern})", text[one.end():]) for one in re.finditer(_UNIT, text)):
@@ -264,6 +272,8 @@ def ways(db, question, before=None):
                 told[side] = (one.end(), one.end() + match.end())
         paid = _PAID_TO.search(ahead) or _TO.search(ahead) and (_THEN_PAYS.match(after) or _TO_WHOM.search(ahead) and _OF_MONEY.match(after))
         got = _GOT_FROM.search(ahead) or _FROM_WHOM.search(ahead) and _THEN_GETS.match(after)
+        if paid and paid.re is _PAID_TO and "payer" in told:
+            return None  # 付给周测试、丙测试商行付给戊样例: the end of one payment and the start of the next.
         if paid:
             # 给周测试付款: the verb behind the name is the other's.
             told.pop("payer", None)
@@ -276,7 +286,7 @@ def ways(db, question, before=None):
         if len(told) != 1 or ahead.endswith("给") and not paid or _FOR.search(ahead):
             return None  # 给林合成的付款做一张表 may be either.
         (side, span), = told.items()
-        if spans and side not in sides and (span[0] >= one.end() or _APART.search(text[last:one.start()])):
+        if spans and side not in sides and (span[0] >= one.end() or re.search(rf"{_APART.pattern}|[{_STOP}]", text[last:one.start()])):
             return None  # 林合成的付款和周测试的收款 are two wishes, and no payment of the one to the other.
         last = one.end()
         spans.append(span)

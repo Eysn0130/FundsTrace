@@ -1335,6 +1335,6 @@ def test_what_went_both_ways_with_an_own_holder_is_never_one_sum(client, make_ca
             said = asked(party="周测试", money=money)
             assert "周测试”是本方的人" in said and "只填 payer" in said, said[:300]
         # Filled in the wrong way round, the question's own direction is what is shown.
-        assert asked(payer="周测试").startswith("**收款方：周测试" if question == "一共付给周测试多少钱？" else ("**付款方：周测试", "核对条件"))
+        assert asked(payer="周测试").startswith("**收款方：周测试" if question in ("一共付给周测试多少钱？", "周测试是谁？一共付给他多少钱？") else ("**付款方：周测试", "核对条件"))
     finally:
         case_database.release(cid)

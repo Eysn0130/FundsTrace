@@ -618,7 +618,7 @@ class Flows:
             self.opened(cells["source_id"])
             block += (f"\n\n原件 {position}原格："
                       + "；".join(f"{_text(head)} = {_text(value)}" for _, head, value in cells["列号、原表头、原值"]))
-        empty = block.startswith("**没有查到")
+        self.facts.none = empty = block.startswith(NONE)
         self.facts.shown = self.facts.shown or self.paired
         if self.answers:
             self.facts.first, self.facts.held = block, self.held
@@ -657,7 +657,6 @@ class Flows:
         try:
             told = self.read(snap, target)
             if not self.export:
-                self.facts.none = told.startswith(NONE)
                 raise Refused(told.split("\n\n以上结果由程序")[0].replace("**", ""))
             return self.export
         finally:
@@ -692,6 +691,8 @@ class Flows:
         if len(names) != 1 or not all(self._fits(db, value, names[0]) for value in people.values()):
             return None
         settled = _settled(dict(given), self.facts.own, self.facts.parties)
+        if settled.get(side) and self._fits(db, settled[side], names[0]) and not {"party", "payer", "payee"} - {side} & settled.keys():
+            return None
         if names[0] in self.facts.own and any(settled.get(one) in OWN_WORDS and not self._fits(db, OWN, names[0]) for one in ("payer", "payee")):
             return None  # 本方 is all of several holders, and `_subject` says whether that one is meant.
         self.facts.objected.add("way")
@@ -732,9 +733,16 @@ class Flows:
             raise Refused(f"条件和用户的要求相反或不全：用户要的流水里，{said}。“按收款方汇总”是分组，要列出的收款方、付款方是列名，都不是条件。")
         if self.each:
             return
-        person, sides = canvas_pairs.person(db, facts.question), [name for name in ("party", "payer", "payee") if name in given]
-        if person and all(given[name] in OWN_WORDS or self._fits(db, given[name], person) for name in sides):
-            given = {"party": person}  # The one the question names, and not all of the case's own side.
+        people, sides = canvas_pairs.named(db, facts.question), {name: given[name] for name in ("payer", "payee", "party") if given.get(name, OWN) not in OWN_WORDS}
+        fit = [name for name, value in sides.items() if any(self._fits(db, value, one) for one in people)]
+        if people and not (len(sides) > 1 and fit and (len(people) > 1 or canvas_pairs.beside(facts.question))):
+            # Those the question names, each both ways, whomever the model has filled in.
+            for one in people:
+                for side in swapped:
+                    facts.split.append({"name": _way_named({side: one}), "conditions": {**rest, side: one}})
+            raise Refused("用户没有说清是付还是收。")
+        if len(sides) > 1:
+            given = sides
         elif _ours(given.get("party", OWN), facts.own, facts.parties) and given.get("party", OWN) not in OWN_WORDS:
             # An own holder beside 本方 is that holder on either side.
             given = {name: value for name, value in given.items() if name == "party" or value not in OWN_WORDS}
@@ -810,7 +818,7 @@ class Flows:
         if undecided := self._undecided(db, where, params, bool({"payer", "payee"} & given.keys()))[0]:
             notes = [*notes, undecided]
         if left := canvas_pairs.left_out(db, self.facts.question):
-            notes = [*notes, f"用户说到不要{'、'.join(left)}的部分，这一条没有作为条件，表里没有去掉。"]
+            notes = [*notes, f"用户说的“{'；'.join(left)}”没有作为条件，表里没有去掉。"]
         self.export.update(title=title, head=[*([by] if by in ("月份", "摘要") else []), "付款方", "收款方", "币种", "笔数", "合计"], sums=lines,
                            notes=[plain(re.sub(r"\*\*", "", unlinked(one))) for one in notes], midnight=midnight, rows=rows)
 

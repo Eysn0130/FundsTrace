@@ -731,7 +731,7 @@ test('files of two kinds and one for each person are made, and a second try take
 test('the file alone is the answer only where nothing else was asked for', async () => {
   const { onlyFile, kindNamed } = await load('office-asked'), { ordersFile } = await load('office-case'), alone = text => onlyFile(text, ordersFile);
   for (const text of [SUMMED, SINGLE, '把林合成的付款做成 Excel', '请生成一个 Excel 文件 付款汇总.xlsx，内容是林合成付给每个收款方的合计，最后一行合计。']) assert.equal(alone(text), true, text);
-  for (const more of ['，并总结主要特点', '，并简要说明资金去向', '，并核对和合同金额是否一致', '，顺便查一下合同约定的付款日期', '，有异常的指出来', '，看看哪个月最多', '。一共多少？'])
+  for (const more of ['，并总结主要特点', '，并简要说明资金去向', '，并核对和合同金额是否一致', '，顺便查一下合同约定的付款日期', '，有异常的指出来', '，看看哪个月最多', '。一共多少？', '，把可疑的交易挑出来', '，把主要去向概括一下', '，把结论写给我', '，列出三个最大的疑点'])
     assert.equal(alone('把林合成的付款做成 Excel' + more), false, more);
   assert.ok(kindNamed('做成 Word 报告，附一张 Excel 明细表', '.docx') && kindNamed('做成 Word 报告，附一张 Excel 明细表', '.xlsx') && !kindNamed('做成 Excel', '.docx'));
 });

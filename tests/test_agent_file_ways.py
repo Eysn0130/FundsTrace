@@ -62,7 +62,9 @@ LISTED = [("把林合成转给周测试的每一笔做成表格", {"payer": ["�
           ("林合成5万元以上的付款做成表", {"payer": ["林合成"]}), ("周测试是谁？一共付给他多少钱？", {"payee": ["周测试"]}), ("周测试，一共从他那里收了多少钱？", {"payer": ["周测试"]}),
           ("林合成和周测试是谁？一共付给他多少钱？", None),
           *((one, None) for one in ("林合成和周测试的往来做成表", "给林合成做一张付款表", "把全部流水做成 Excel", "把付款做成表", "把林合成的付款和周测试的收款做成 Excel",
-                                    "替林合成付款的记录做成表", "林合成的付款被退回的流水", "林合成代周测试付款的记录",
+                                    "替林合成付款的记录做成表", "把林合成的付款跟周测试的收款做成 Excel",
+                                    "林合成付给周测试、周测试付给丙测试商行的钱做成表", "林合成付给周测试、丙测试商行付给戊样例的钱", "周测试有没有给他打过钱？", "把林合成的付款做成 Excel，除了付给周测试的",
+                                    "除付给周测试的以外，林合成的付款做成表", "林合成付给周测试以外的人的钱", "林合成的付款，付给周测试的不要", "林合成除了周测试以外的付款", "林合成的付款，周测试的除外", "林合成的付款被退回的流水", "林合成代周测试付款的记录",
                                     "林合成被付款的记录", "林合成的支付宝收款做成表", "林合成没有付款的合同", "其他人的付款做成表"))]
 
 
@@ -77,6 +79,8 @@ def test_the_request_is_read_or_left_open(case):
         before = {"payer": ["林合成"]}
         after = lambda question: canvas_pairs.ways(snap.connection, question, before)  # noqa: E731
         assert after("把上面的付款做成 Excel") == after("把他的付款列成表") == before and after("把他的收款做成表") == {"payee": ["林合成"]}
+        assert after("周测试付给他的钱做成表") is None
+        assert canvas_pairs.left_out(snap.connection, "林合成的付款，不要漏掉付给周测试的") == []
         assert after("把所有流水做成表") is after("把上面的收款做成表") is None
 
 
@@ -157,7 +161,7 @@ def parts(desktop, grant, question, conditions):  # noqa: F811
 def test_one_of_several_own_holders_is_shown_both_ways_alone(question, client, make_case, desktop):  # noqa: F811
     cid = load(client, make_case)
     try:
-        for conditions in ({"party": "周测试"}, {"payer": "本方"}, {"payee": "本方"}, {}, *({"party": "周测试", "money": one} for one in canvas_flows.MONEY)):
+        for conditions in ({"party": "周测试"}, {"payer": "本方"}, {"payee": "本方"}, {}, *({"party": "周测试", "money": one} for one in canvas_flows.MONEY), {"party": "林合成"}, {"payer": "林合成", "payee": "周测试"}):
             grant = register(desktop, binding(client, {"case_id": cid, "analysis_revision": analysis_snapshot.revision(cid)}))
             assert parts(desktop, grant, question, conditions) == {
                 "周测试付出": (2, Decimal(73000)), "周测试收进": (3, Decimal(136000))}, conditions
@@ -177,5 +181,20 @@ def test_what_is_not_there_and_what_was_not_left_out_is_said(case, client, deskt
     grant = register(desktop, binding(client, case))
     assert export(desktop, grant, IN[0], conditions={"payee": "林合成", "payer": "周测试"})["empty"] is True
     grant = register(desktop, binding(client, case))
-    found = export(desktop, grant, "把林合成的付款做成 Excel，不含付给周测试的", conditions={"payer": "林合成"})
-    assert any("不要周测试的部分" in one for one in found["notes"]), found
+    question = "把林合成的付款做成 Excel，不含付给周测试的"
+    split = export(desktop, grant, question, conditions={"payer": "林合成"})["split"]
+    found = export(desktop, grant, question, conditions=split[0]["conditions"], each=True)
+    assert any("“不含付给周测试的”没有作为条件" in one for one in found["notes"]), found
+
+
+@pytest.mark.parametrize("question", ["把林合成的付款和周测试的收款做成 Excel", "把林合成的付款做成 Excel，除了付给周测试的", "林合成付给周测试、周测试付给丙测试商行的钱做成表"])
+def test_what_is_not_surely_read_shows_everyone_named_both_ways(question, case, client, desktop):  # noqa: F811
+    for conditions in ({"payer": "林合成"}, {"payee": "周测试"}, {"payer": "本方"}, {}):
+        found = export(desktop, register(desktop, binding(client, case)), question, conditions=conditions)
+        assert {"林合成付出", "林合成收进", "周测试付出", "周测试收进"} <= {one["name"] for one in found["split"]}, (conditions, found)
+
+
+def test_a_direction_that_is_empty_stays_empty_when_it_was_looked_up_before(case, client, desktop):  # noqa: F811
+    grant = register(desktop, binding(client, case))
+    for _ in range(3):
+        assert export(desktop, grant, "把周测试的流水做成 Excel", conditions={"payer": "周测试"}, each=True).get("empty") is True
