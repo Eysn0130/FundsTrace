@@ -369,7 +369,8 @@ def test_two_payments_of_one_second_one_marked_are_read(client, make_case, backw
 def test_the_named_payment_is_not_taken_where_an_unnamed_one_may_have_come_back(client, make_case, rows):
     cid = make_case("没写对方的一笔更近")
     _load(client, cid, a=[OPEN, *rows])
-    assert (A, B, "20.00") in _gone(client, cid)
+    # In the first case the balances return to before the unnamed one, which goes with the reversal.
+    assert (A, B, "20.00") in _gone(client, cid) and bool(_dots(client, cid)) == (rows[-1][5] == "出")
 
 
 @pytest.mark.parametrize("rows", [
@@ -379,3 +380,32 @@ def test_a_payment_the_balances_put_after_the_reversal_stays_on_a_day_with_an_un
     cid = make_case("当日有一行没有时刻")
     _load(client, cid, a=[OPEN, *rows, _row("01-10", "进", "3.00", "", C, S(30))])
     assert len([flow for flow in _gone(client, cid) if flow[2] == "20.00"]) == 2 and _dots(client, cid)
+
+
+PLAIN = "冲正"
+WHOLE = {
+    "no amount in the second of the reversal": [_paid("10:00:40", 13), _row("01-10 10:00:44", "出", "", "85.00", C, S(16)), _came("10:00:44", 14)],
+    "no amount in the second of the payment": [_paid("10:00:40", 13), _row("01-10 10:00:40", "出", "", "85.00", C, S(16)), _came("10:00:44", 14)],
+    "all three in one second": [_paid("10:00:44", 13), _row("01-10 10:00:44", "出", "", "85.00", C, S(16)), _came("10:00:44", 14)],
+    "a reversal that cites nothing": [_paid("10:00:44", 13), _row("01-10 10:00:44", "出", "", "85.00", C, S(16)),
+                                      _row("01-10 10:00:44", "进", "20.00", "105.00", B, S(14), PLAIN)],
+}
+
+
+@pytest.mark.parametrize("numbered", [True, False], ids=["numbers", "no numbers"])
+@pytest.mark.parametrize("rows", list(WHOLE.values()), ids=list(WHOLE))
+def test_a_row_without_an_amount_beside_a_reversal_stops_no_import(client, make_case, rows, numbered):
+    cid = make_case("同一秒有一行没写金额")
+    _load(client, cid, a=[OPEN, *rows] if numbered else [[*row[:-1], ""] for row in [OPEN, *rows]])
+    assert db.q_raw("select count(*) n from import_sources where case_id=?", [cid])[0]["n"] == 1
+
+
+@pytest.mark.parametrize("numbered", [True, False], ids=["numbers", "no numbers"])
+def test_a_pair_marked_on_both_rows_is_read(client, make_case, numbered):
+    cid = make_case("两行都标已冲正")
+    rows = [OPEN, _paid("10:00:40", 13), BETWEEN, _row("01-10 10:00:46", "进", "20.00", "98.00", B, S(14), f"转账，原流水号{CITED}")]
+    rows = rows if numbered else [[*row[:-1], ""] for row in rows]
+    _import(client, cid, "a.csv", _csv([*HEAD, "冲正状态"], [[*row, mark] for row, mark in zip(rows, ["", "已冲正", "", "已冲正"])]))
+    # The cited number is on no row and a marked row is no reversal of its own: with numbers both count and are asked.
+    left = [flow for flow in _gone(client, cid) if flow[2] == "20.00"]
+    assert (len(left), bool(_dots(client, cid))) == ((2, True) if numbered else (0, False))
