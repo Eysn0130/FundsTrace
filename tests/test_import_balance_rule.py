@@ -281,6 +281,16 @@ def test_two_closing_balance_columns_decide_nothing(client, make_case):
     assert evidence(view, "balance") == [] and frozen(view) == []
 
 
+@pytest.mark.parametrize("before", [True, False])
+def test_accounts_that_repeat_one_payment_do_not_tell_the_balance_before_from_the_one_after(client, make_case, before):
+    lines = []
+    for account, move in enumerate((10, -11, 12, -13, 14)):
+        lines += [f"2026-01-{5 * account + n + 1:02d} 10:00:00,{abs(move)}.00,{'收' if move > 0 else '付'},SYN-{account},SYN-X,"
+                  f"{1000 + move * (n if before else n + 1)}.00" for n in range(5)]
+    view = preview(client, make_case(), (OPEN_BALANCE + "\n" + "\n".join(lines) + "\n").encode())
+    assert not evidence(view, "balance") and not frozen(view)
+
+
 def test_reverse_physical_order_closes_too(client, make_case):
     view = preview(client, make_case("reverse"), ledger(OPEN_BALANCE, reverse=True))
     assert frozen(view) == [("balance", 6, "rule_verified", "rule")]
