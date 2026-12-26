@@ -2714,9 +2714,11 @@ def _pending_candidates(case_id, used, classes=None):
                 from loose l join names n on n.own_name=l.counter_name
             ), fits as (
                 -- Only an account whose ledger holds an opposite record, or one that names nobody (``unnamed``), is asked for.
+                -- A semi join, which passes the pairs through; an exists held them all, several for each record.
                 select l.id,n.account from called l join named n on n.own_name=l.counter_name
-                    where not l.many and exists (select 1 from sides o where o.account=n.account and o.other=l.account
-                        and o.amount=l.amount and o.currency=l.currency and o.paying<>l.paying)
+                    semi join sides o on o.account=n.account and o.other=l.account
+                        and o.amount=l.amount and o.currency=l.currency and o.paying=(not l.paying)
+                    where not l.many
                 union select l.id,o.account from (select * from called where many) l
                     join (select distinct paying,account,other,amount,currency from sides) o on o.other=l.account
                     and o.amount=l.amount and o.currency=l.currency and o.paying<>l.paying
