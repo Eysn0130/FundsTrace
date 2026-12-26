@@ -1,4 +1,5 @@
 """A result read in parts never ends early unseen: a statement in between makes the next part raise (app/duckdb_engine.py)."""
+import duckdb
 import pandas as pd
 import pytest
 
@@ -41,6 +42,14 @@ STATEMENTS = {
     "many": lambda c: c.executemany("insert into kept values (?)", [[1], [2]]),
     "frame": lambda c: c.execute_on_frame("insert into kept select n from _funds_trace_insert_frame", pd.DataFrame({"n": [1]})),
     "begin": lambda c: c.begin(),
+    "commit": lambda c: (c.begin(), c.commit()),
+    "rollback": lambda c: (c.begin(), c.rollback()),
+    "checkpoint": lambda c: c.checkpoint(),
+    "complete": lambda c: c.complete(),
+    "abort": lambda c: c.abort(),
+    "table": lambda c: c.table("kept"),
+    "sql": lambda c: c.sql("select 1"),
+    "chained": lambda c: c.begin().execute("select 1"),
     "refused": lambda c: pytest.raises(Exception, c.execute, "select * from no_such_table"),
 }
 
@@ -61,6 +70,57 @@ def test_a_result_is_read_whole_beside_a_cursor_of_its_own(plain, connection):
         read += [n for n, in rows]
         assert other.execute("select 7").fetchall() == [(7,)]
     assert read == list(range(ROWS))
+
+
+def test_a_statement_run_through_what_another_returned_is_seen_too(plain, connection):
+    begin, result = connection.begin, connection.execute(NUMBERS)
+    result.fetchmany(1024)
+    begin()
+    with pytest.raises(ResultReplaced):
+        result.fetchmany(1024)
+    returned = connection.commit()
+    result = connection.execute(NUMBERS)
+    result.fetchmany(1024)
+    returned.execute("select 1")
+    with pytest.raises(ResultReplaced):
+        result.fetchmany(1024)
+
+
+def test_the_engine_itself_refuses_a_lazy_query_beside_an_open_result(plain, connection):
+    lazy, result = connection.sql("select 1"), connection.execute(NUMBERS)
+    read = len(result.fetchmany(1024))
+    with pytest.raises(duckdb.Error):
+        lazy.fetchall()
+    while rows := result.fetchmany(1024):
+        read += len(rows)
+    assert read == ROWS
+
+
+def test_what_leaves_a_result_whole_does_not_hinder_it(plain, connection):
+    result = connection.execute(NUMBERS)
+    read = len(result.fetchmany(1024))
+    connection.extract_statements("select 1")
+    while rows := result.fetchmany(1024):
+        read += len(rows)
+    assert read == ROWS
+
+
+def test_a_part_that_ends_with_the_last_row_raises_when_asked_again_after_a_statement(plain, connection):
+    """The engine would give the rows of the other statement here."""
+    result = connection.execute("select n from range(4) t(n)")
+    assert len(result.fetchmany(4)) == 4
+    connection.execute("select 99")
+    with pytest.raises(ResultReplaced):
+        result.fetchmany(4)
+
+
+def test_a_connection_let_go_is_freed_at_once():
+    import weakref
+    connection = duckdb_engine.connect()
+    connection.execute("select 1")
+    gone = weakref.ref(connection)
+    del connection
+    assert gone() is None
 
 
 def test_a_read_given_up_and_a_finished_one_do_not_hinder_the_next(plain, connection):

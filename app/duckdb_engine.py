@@ -47,13 +47,14 @@ class ResultReplaced(RuntimeError):
 class Result:
     """What one statement gave. It reads as the connection itself does, for as long as no other statement ran on it."""
 
-    __slots__ = ("_connection", "_engine", "_ended")
+    __slots__ = ("_connection", "_engine", "_turn", "_ended")
 
     def __init__(self, connection):
-        self._connection, self._engine, self._ended = connection, connection._engine, False
+        self._connection, self._engine = connection, connection._engine
+        self._turn, self._ended = connection._turn, False
 
     def _standing(self):
-        if self._connection._result is not self:
+        if self._connection._turn != self._turn:
             raise ResultReplaced
         return self._engine
 
@@ -89,34 +90,33 @@ class Result:
 _READS = frozenset(("fetch_df_chunk", "fetch_df", "fetchdf", "df", "fetchnumpy", "to_arrow_table", "description", "rowcount"))
 # What hands out a reader of its own, which nothing here can follow.
 _UNGUARDED = frozenset(("to_arrow_reader", "fetch_record_batch", "arrow", "pl", "tf", "torch"))
-# What runs a statement, beside ``execute``: it takes the place of an open result too.
-_RUNS = frozenset(("executemany", "begin", "commit", "rollback", "checkpoint", "append", "sql", "query", "table", "view",
-                   "values", "from_query", "from_df", "from_arrow", "from_csv_auto", "from_parquet", "read_csv", "read_json",
-                   "read_parquet", "table_function"))
+# What leaves an open result whole, or is refused by the engine itself while one is open. Anything else counts as a
+# statement that takes its place, whatever a later engine adds.
+_HARMLESS = frozenset(("extract_statements", "get_table_names", "query_progress", "register", "unregister",
+                       "create_function", "remove_function", "load_extension", "install_extension", "interrupt", "close"))
 
 
 class Connection:
     """An engine connection whose results cannot end early unseen (``ResultReplaced``). All else is the engine's own."""
 
-    __slots__ = ("_engine", "_result", "__weakref__")
+    __slots__ = ("_engine", "_turn", "__weakref__")
 
     def __init__(self, engine):
-        self._engine, self._result = engine, None
+        # The number of the last statement: a result belongs to one of them.
+        self._engine, self._turn = engine, 0
 
     def execute(self, *args, **kwargs):
         # The place is taken even where the statement fails.
-        self._result = None
+        self._turn += 1
         self._engine.execute(*args, **kwargs)
-        self._result = result = Result(self)
-        return result
+        return Result(self)
 
     def execute_on_frame(self, statement, _funds_trace_insert_frame):
         """``execute`` of a statement that reads the data frame by this very name. The engine finds it among the local
         names of whoever calls it, which is this function, and leaves no entry in the catalog."""
-        self._result = None
+        self._turn += 1
         self._engine.execute(statement)
-        self._result = result = Result(self)
-        return result
+        return Result(self)
 
     def cursor(self):
         """Another connection to the same instance, with a result of its own."""
@@ -125,12 +125,21 @@ class Connection:
     duplicate = cursor
 
     def __getattr__(self, name):
-        if name in _RUNS:
-            self._result = None
-        elif name in _READS or name in _UNGUARDED or name.startswith("fetch"):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        if name in _READS or name in _UNGUARDED or name.startswith("fetch"):
             # Read through the connection, the rows of one statement could pass for those of another.
             raise NotImplementedError(f"{name} belongs to the result of execute()")
-        return getattr(self._engine, name)
+        found = getattr(self._engine, name)
+        if not callable(found):
+            return found
+
+        def call(*args, **kwargs):
+            if name not in _HARMLESS:
+                self._turn += 1
+            given = found(*args, **kwargs)
+            return self if given is self._engine else given
+        return call
 
     def __enter__(self):
         self._engine.__enter__()
