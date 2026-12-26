@@ -40,6 +40,14 @@ from .decisions import import_agreement
 
 KEY = "_column_decision_v1"
 VERSION = 1
+# What the user said the values of a direction column mean (`RepreviewRequest.direction_values`).
+FLAGS = "_direction_values_v1"
+# The rows the user gave a direction (`RowDirectionsRequest`): [{member_path, source_row, direction}].
+ROWS = "_row_directions_v1"
+# In an import that only gives rows a direction, or takes it back: [[member_path, source_row, direction or None]].
+ANSWERING = "_row_directions_given_v1"
+# With it: the registration the first of these answers replaced.
+FIRST_READING = "_row_directions_first_v1"
 DECIDED_BY = "two_plus_one"
 # Offered again from the user's own earlier confirmation under the same heading row.
 REMEMBERED = "remembered_confirmation"
@@ -71,7 +79,60 @@ def region_readings(request):
     """The parse input of the frozen readings (`table_import.region_readings`), or None."""
     from .decisions import import_readings
 
-    return import_readings.parse_input(frozen_readings(request))
+    found = import_readings.parse_input(frozen_readings(request)) or {}
+    if stated := request.get(FLAGS):
+        found["flag_values"] = {_flag_place(item): item["values"] for item in stated}
+    if answers := request.get(ROWS):
+        found["row_directions"] = {(item["member_path"], item["source_row"]): item["direction"] for item in answers}
+    return found or None
+
+
+def _flag_place(item):
+    return item["member_path"], item["header_row"], item["column"]
+
+
+def state_flags(request, stated):
+    """Keep what the user says the values of direction columns mean, in place of what was said before."""
+    if len({_flag_place(item) for item in stated}) != len(stated):
+        raise ServiceError(422, "direction_values_invalid", "同一方向列只能提交一组收支含义")
+    request.pop(FLAGS, None)
+    if stated:
+        request[FLAGS] = stated
+
+
+def settle_flags(request, plan, given):
+    """After the parse: every value the user gave a direction was read by it (``given``: in this very preview).
+    One kept from an earlier preview whose column is no longer the direction, or which a rule now reads, is dropped."""
+    read = {(document["member_path"], item["header_row"], item["column"]):
+            {value["value"]: value["direction"] for value in item["values"] if value["direction"]}
+            for document in (plan or {}).get("documents", ()) for item in document.get(table_import.OPEN_FLAGS, ())}
+    kept = []
+    for item in request.get(FLAGS, ()):
+        met = read.get(_flag_place(item), {})
+        if given and met != item["values"]:
+            raise ServiceError(422, "direction_values_invalid", "所选收支含义与本次原件的方向列不符，请重新预览")
+        if met:
+            kept.append({**item, "values": met})
+    state_flags(request, kept)
+
+
+def kept_rows(import_id):
+    """The rows an import was given a direction for, as a new reading of its original keeps them."""
+    rows = db.q_raw("select request_json from import_sessions where import_id=?", [import_id]) if import_id else ()
+    return json.loads(rows[0]["request_json"] or "{}").get(ROWS) if rows else None
+
+
+def check_rows(request, plan):
+    """An import that only gives rows a direction writes nothing where one of them does not read as given."""
+    given = {(path, row): way for path, row, way in request.get(ANSWERING, ())}
+    if not given:
+        return
+    read = {}
+    for record in (plan or {}).get("records", ()):
+        if (place := (record["member_path"], int(record["source_row"]))) in given:
+            read[place] = table_import.table_amount_sign.answered(record["details"].get(table_import.table_amount_sign.ANSWER))
+    if read != given:
+        raise ServiceError(409, "row_direction_unread", "按所选方向仍不能入账，原记录未改动")
 
 
 def needs_proof(request):
@@ -397,6 +458,26 @@ def investigated(session, revision, position, staged):
                and json.loads(r["counts_json"]) == expected for r in attempts)
 
 
+TWICE = "use_chosen_twice"
+
+
+def _chosen_twice(session, revision, position, staged):
+    """Whether another column of the same table is staged for a use that cannot stand beside this one.
+
+    A table has one transaction time, and an amount or its split, never both. The two answers contradict each
+    other, so neither enters unaided; the user may still take either."""
+    scope, covers = staged["scope"], table_import._MODEL_COVERS
+    for row in db.q_raw("""select decision_json from import_column_decisions
+                           where case_id=? and import_id=? and preview_revision=? and position<>?""",
+                        [session["case_id"], session["import_id"], revision, position]):
+        other = json.loads(row["decision_json"])
+        if (other.get("column") not in (None, staged["column"]) and other.get("field") in covers
+                and all(other["scope"].get(key) == scope[key] for key in ("member_path", "header_row"))
+                and (staged["field"] in covers[other["field"]] or other["field"] in covers[staged["field"]])):
+            return True
+    return False
+
+
 def suggestion(session, revision, position, staged):
     """Use the same eligibility for the visible action and the late batch."""
     if not investigated(session, revision, position, staged):
@@ -414,7 +495,11 @@ def suggestion(session, revision, position, staged):
             and (previous_question(staged) or staged["admission"] == "confirm_required")
             and not _confirmation_valid(session, revision, position, staged, explain_source=True)):
         return None
-    return import_agreement.current(staged)
+    now = import_agreement.current(staged)
+    if (now["admission"] == "auto" and now["proof"]["kind"] == "assessed_column"
+            and _chosen_twice(session, revision, position, staged)):
+        return import_agreement.suggested(staged, TWICE)
+    return now
 
 
 def _verify_assessed(case_id, import_id, session, position, staged):
@@ -532,7 +617,8 @@ def _staged(case_id, import_id, session, choice, revision):
                 case_id, import_id, session, staged):
             raise ServiceError(422, "column_decision_unproven", "余额链认定已失效，请重新预览")
     elif proof.get("kind") == import_assessed.KIND and not choice.confirmed_by_user:
-        if not _verify_assessed(case_id, import_id, session, choice.receipt_id, staged):
+        if (_chosen_twice(session, revision, choice.receipt_id, staged)
+                or not _verify_assessed(case_id, import_id, session, choice.receipt_id, staged)):
             # The evidence reader withholds a stale region just like a failed
             # proof. Preserve the source conflict at the confirmation API.
             imports._source(session)

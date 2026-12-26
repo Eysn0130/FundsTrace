@@ -494,7 +494,7 @@ def test_a_refresh_that_takes_an_automatic_step_off_says_so(client, database, ma
     chain_import(client, cid)
     database.x("insert into flows(case_id,trade_no,trade_time,payer_account,payer_name,payee_account,payee_name,"
                "self_account,self_name,amount,currency,summary) values (?,?,?,?,?,?,?,?,?,?,?,?)",
-               [cid, "SYN-COMPETITOR", "2026-06-17 09:30:00", E, "戊", B, "乙", B, "乙", 100, "CNY", "转账"])
+               [cid, "SYN-COMPETITOR1", "2026-06-17 09:30:00", E, "戊", B, "乙", B, "乙", 100, "CNY", "转账"])
     database.x("update trace_status set policy='trace-window-v1' where case_id=?", [cid])
     answer = client.post("/api/track/refresh", json={"case_id": cid})
     assert answer.json() == {"ok": True, "trace_stale": False, "trace_withdrawn": {"steps": 1}}

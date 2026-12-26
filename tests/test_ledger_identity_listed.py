@@ -163,7 +163,7 @@ FEW = (3, 11, 19, 27, 35)
 @pytest.mark.parametrize("turned", [False, True])
 @pytest.mark.parametrize("change,form,extra,asked", [
     ({}, None, 0, 0), ({"对方户名": "合成商店", "摘要": "往来"}, None, 0, 0),
-    ({"本方户名": "王五"}, None, 5, 0), ({"交易流水号": "SYN-OTHER"}, None, 5, 0), ({"余额": "1.00"}, None, 5, 0),
+    ({"本方户名": "王五"}, None, 5, 0), ({"交易流水号": "SYN-OTHER1"}, None, 5, 0), ({"余额": "1.00"}, None, 5, 0),
     ({"交易流水号": ""}, None, 5, 5), ({"余额": ""}, None, 5, 5), ({"本方户名": ""}, None, 5, 5),
     ({}, "%Y-%m-%d", 5, 5), ({}, "%Y-%m-%d %H:%M", 5, 5),
 ], ids=["alike", "another text", "another holder", "another number", "another balance", "no number", "no balance", "no holder", "day", "minute"])

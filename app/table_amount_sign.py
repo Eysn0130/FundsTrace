@@ -92,10 +92,12 @@ SESSION_KEY = "_amount_sign_interpretation"
 # table whose signs nothing explains asks once.
 # 17: a row whose table heads its balance otherwise than a running balance says so (BALANCE_ASIDE_FIELD).
 # 18: a row printed again is known by its cells and balance, however far from its first print (table_restorations.copies).
-VERSION = 18
+# 19: a flag column of exactly one pair of opposite words (WORD_PAIRS), and two unknown words by the balances of
+# their whole table (_word_meanings).
+VERSION = 19
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
-READING = "amount-sign-reading-v18"
+READING = "amount-sign-reading-v19"
 # The name a committed source and a session's readings dictionary give it.
 RECEIPT_KEY = "amount_sign"
 # The readings that run the strict cancellation pairing on every complete
@@ -105,7 +107,8 @@ STRICT_READINGS = frozenset(("amount-sign-reading-v2", "amount-sign-reading-v3",
                              "amount-sign-reading-v7", "amount-sign-reading-v8", "amount-sign-reading-v9",
                              "amount-sign-reading-v10", "amount-sign-reading-v11", "amount-sign-reading-v12",
                              "amount-sign-reading-v13", "amount-sign-reading-v14", "amount-sign-reading-v15",
-                             "amount-sign-reading-v16", "amount-sign-reading-v17", "amount-sign-reading-v18"))
+                             "amount-sign-reading-v16", "amount-sign-reading-v17", "amount-sign-reading-v18",
+                             "amount-sign-reading-v19"))
 
 
 def session_read(request):
@@ -121,6 +124,13 @@ CONFLICT = "sign_direction_conflict"
 PAIRED = "reversal_pair"
 REPREVIEW = "amount_sign_repreview"
 QUESTION = "amount_sign_question"
+# A row whose direction nothing in its original settles, as the user answers it (table_import.region_readings, row_directions).
+# What a row whose direction is open would move once it has one (balance_chain.pending_facts); it is listed with it.
+OPEN_ROW = "row_direction_open"
+ANSWER = "row_direction_answer"
+ANSWER_POLICY = "row-direction-answer-v1"
+ANSWER_BASIS = "user_row_direction"
+ANSWER_CONVENTION = "原件不能认定本行收付方向，由用户指定"
 QUESTION_POLICY = "amount-sign-question-v1"
 BREAKPOINT = "balance_chain_breakpoint"
 CONFLICT_REASON = "金额符号与收付标志矛盾"
@@ -239,8 +249,8 @@ TAKEN_BACK = "负数没有余额可核"
 DETAILS_FIELDS = frozenset(("source_signed_amount", BALANCE_ASIDE_FIELD, QUESTION, BREAKPOINT, PAIR_ROW_FIELD,
                             "source_transaction_amount", "source_transaction_currency", BOOK_KIND_FIELD, BOOK_NAMED_FIELD,
                             SUSPECT_FIELD, SUSPECT_REASON_FIELD, ROLE_FIELD, ROLE_NOTE_FIELD,
-                            POSTING_FIELD, CURRENCY_FIELD, PARTY_FIELD))
-COMPARED_DETAILS = frozenset((ROLE_FIELD, PAIR_ROW_FIELD, SUSPECT_FIELD, QUESTION, BOOK_KIND_FIELD, PARTY_FIELD))
+                            POSTING_FIELD, CURRENCY_FIELD, PARTY_FIELD, OPEN_ROW, ANSWER))
+COMPARED_DETAILS = frozenset((ROLE_FIELD, PAIR_ROW_FIELD, SUSPECT_FIELD, QUESTION, BOOK_KIND_FIELD, PARTY_FIELD, ANSWER))
 FACT = "_amount_sign_fact"
 FALLBACK = "_amount_sign_fallback"
 AFFECTED = "_amount_sign_affected"
@@ -544,6 +554,25 @@ def names_card(cells):
 # F6: flag writings whose meaning is unique.
 FLAG_IN = frozenset(("存", "存款", "汇入", "来账", "+"))
 FLAG_OUT = frozenset(("取", "汇出", "往账", "-"))
+# Two words that mean in and out only as a pair (来, 去): each says which way the money went where the whole flag
+# column writes both and nothing else. Alone, or beside a third word, neither does.
+WORD_PAIRS = (("来", "去"), ("来", "往"), ("来款", "去款"), ("来款", "往款"), ("来账", "去账"), ("流入", "流出"), ("划入", "划出"),
+              ("拨入", "拨出"), ("进款", "出款"), ("进方", "出方"), ("入方", "出方"), ("收到", "付出"), ("收到", "支付"), ("收进", "付出"),
+              ("进来", "出去"))
+
+
+def word_pair(values):
+    """{word: its direction} where a flag column writes the two words of one pair and, blanks apart, nothing else."""
+    found = set()
+    for value in values:
+        if value := letter_code(value).replace("帐", "账"):
+            found.add(value)
+            if len(found) > 2:
+                return {}
+    return next((dict(zip(pair, ("in", "out"))) for pair in WORD_PAIRS if found == set(pair)), {})
+
+
+STATED_CONVENTION = "收付标志的含义由用户指定"
 CODE_BASIS = "source_code_balance_chain"
 CODE_CONVENTION = "收付代码按整份文件的余额链统一认定"
 # A negative beside a written flag, read as the same rows of its own ledger
@@ -1114,6 +1143,42 @@ def question(candidates, cells, reason, field="direction"):
                       ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
+def answer(direction, cells):
+    """What a row the user gave a direction keeps in its journal: the answer and the cells it stands on."""
+    return json.dumps({"policy": ANSWER_POLICY, "direction": direction, "cells": cells},
+                      ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def answered(value):
+    """"in" or "out" where ``value`` is such an answer, else None."""
+    try:
+        item = json.loads(value)
+    except (TypeError, ValueError):
+        return None
+    if (isinstance(item, dict) and set(item) == {"policy", "direction", "cells"} and item["policy"] == ANSWER_POLICY
+            and item["direction"] in ("in", "out") and isinstance(item["cells"], list)
+            and all(isinstance(cell, dict) for cell in item["cells"])):
+        return item["direction"]
+    return None
+
+
+def choice(disposition, details, booked=None):
+    """What the user may say of a journal row's direction: None where its original settles it, else ``{direction,
+    answered}``. ``direction`` is how the row stands now, None while it waits; ``answered``: by an answer about this very
+    row, which taken back leaves what the user said of the whole column, or the open question. ``booked``: the direction
+    the row's record was booked in."""
+    if disposition == "removed":
+        return None
+    if given := answered(details.get(ANSWER)):
+        return {"direction": given, "answered": True}
+    if details.get("sign_convention") == STATED_CONVENTION:
+        return {"direction": booked, "answered": False}
+    if (disposition == "unresolved" and valid_question(details.get(QUESTION))
+            and json.loads(details[QUESTION])["field"] == "direction"):
+        return {"direction": None, "answered": False}
+    return None
+
+
 def valid_question(value):
     try:
         item = json.loads(value)
@@ -1129,6 +1194,20 @@ def valid_question(value):
     return (isinstance(item, dict) and item.get("policy") == QUESTION_POLICY and choices is not None
             and isinstance(item.get("candidates"), list) and set(item["candidates"]) <= choices
             and len(item["candidates"]) >= 1 and isinstance(item.get("cells"), list))
+
+
+def open_facts(value):
+    """The stored facts of a row whose direction is open (``OPEN_ROW``), or None when they are not such facts."""
+    try:
+        item = json.loads(value)
+    except (RecursionError, TypeError, ValueError):
+        return None
+    if (not isinstance(item, dict) or set(item) != {"account", "currency", "amount", "balance"}
+            or any(not (fact is None or isinstance(fact, str)) for fact in item.values())
+            or any(item[key] is not None and not re.fullmatch(sign + r"\d{1,30}(\.\d{1,10})?", item[key], re.ASCII)
+                   for key, sign in (("amount", ""), ("balance", "-?")))):
+        return None
+    return item
 
 
 def _clock(fact):
@@ -1277,17 +1356,14 @@ def _read(fact, majorities):
 
 _PAIRABLE_REASONS = frozenset((None, CONFLICT, "conflicting_direction", "negative_amount", "missing_direction",
                                "balance_direction_conflict"))
-_BLANK_NUMBERS = frozenset(("无", "空", "n/a", "na", "null", "none", "nil", "-", "--", "/", "—", "——"))
 
 
 def placeholder_number(number):
-    """Whether an issued number is a placeholder, not an identity: blank, a
-    blank substitute (无, N/A, -), only zeros and separators (0000, 00-00) or
-    one non-alphanumeric character repeated (----, ////, ****). A short real
-    number (1, 8888, AAAA) is evidence. A placeholder is no evidence for D6."""
-    text = (number or "").strip().lower()
-    return (not text or text in _BLANK_NUMBERS or not text.strip("0-_./ ")
-            or len(set(text)) == 1 and not text[0].isalnum())
+    """Whether an issued number is a placeholder, not an identity: blank, only zeros and separators (0000, 00-00), or
+    no digit at all, whatever word fills the column. A short real number (1, 8888) is evidence. A placeholder is no
+    evidence for D6."""
+    from .services.import_posting_overlap import is_placeholder
+    return is_placeholder(number)
 
 
 def _book(fact):
@@ -2395,8 +2471,8 @@ def _code_meanings(facts, unlocated, proven):
     decides reads that direction, at least one does, and no two codes read
     the same direction. Where the chain leaves a code
     open, ``_two_codes`` reads the file's balances for both of its codes
-    together. A word no reader knows gets no such meaning: only the balances
-    of its own row read it.
+    together. A word no reader knows gets no such meaning: the balances of its
+    own row read it, or those of a table of two such words (``_word_meanings``).
 
     Returned with the code no balance shows, if any: it means what the other does not, and asks once."""
     regions = defaultdict(list)
@@ -2424,12 +2500,30 @@ def _code_meanings(facts, unlocated, proven):
     return meanings, None
 
 
-def _two_codes(regions, codes):
+def _word_meanings(facts, unlocated):
+    """{(member, header row): {word: direction}} where every flag of a table is one of two words no reader knows and the
+    balances of all its ledgers allow only one meaning, each word shown twice or more. It reads only the rows nothing
+    else reads, such as the first of a ledger. Amounts written with a minus say more than such words: it stays out."""
+    regions, meanings = defaultdict(list), {}
+    for fact in facts:
+        regions[fact["path"], fact["header"]].append(fact)
+    for region, members in regions.items():
+        words = {fact.get("code") for fact in members}
+        if (region in unlocated or len(words) != 2 or None in words or any(map(_file_code, words))
+                or any(fact["sign"] == "-" for fact in members)):
+            continue
+        both, unshown = _two_codes([(members, _card_region(members))], sorted(words), 2)
+        if both and unshown is None:
+            meanings[region] = both
+    return meanings
+
+
+def _two_codes(regions, codes, each=0):
     """The one meaning of a file's two codes that its balances allow, or {}, and the code no row shows, if any.
 
     The rows of one moment may run down the page or up it: they run as the codes keep one meaning. Every balance
     must follow from the one before it, at least two rows must show the meaning, and a code no row shows only
-    opens its ledgers: then it means what the other does not."""
+    opens its ledgers: then it means what the other does not. ``each``: how many rows must show every code."""
     ledgers = defaultdict(list)
     for members, card in regions:
         for fact in sorted(members, key=lambda fact: fact["row"]):
@@ -2444,7 +2538,7 @@ def _two_codes(regions, codes):
             shown += found[0]
             unread |= found[1]
         else:
-            if shown.total() >= 2 and all(shown[code] or code not in unread for code in codes):
+            if shown.total() >= 2 and all(shown[code] >= each for code in codes) and all(shown[code] or code not in unread for code in codes):
                 allowed.append((meaning, next((code for code in codes if not shown[code]), None)))
     return allowed[0] if len(allowed) == 1 else ({}, None)
 
@@ -3600,7 +3694,7 @@ def _undone(facts, refused, paired, left, owing=frozenset()):
     return _reversal_pairs([*backs, *(fact for fact in refused if not fact.get("reversal"))], ledgers) if backs else {}
 
 
-def decide(facts, unlocated, failed=()):
+def decide(facts, unlocated, failed=(), answers=None):
     """Pass-two decisions from pass one's facts, or None when nothing changes.
 
     A fact: path, header, row, status, direction, basis, candidates, flag,
@@ -3726,6 +3820,7 @@ def decide(facts, unlocated, failed=()):
                 chained.append(fact)
         proven = table_restorations.spread(_chain_movements(chained, unlocated, chain_breaks(chained, paired)), folded) | proven
     codes, unshown = _code_meanings(facts, unlocated, proven)
+    words = _word_meanings(facts, unlocated)
     regions = defaultdict(list)
     for fact in facts:
         regions[fact["path"], fact["header"]].append(fact)
@@ -3821,6 +3916,14 @@ def decide(facts, unlocated, failed=()):
         chain.update((fact["row"], chain_direction(fact, proven, liability=True)) for fact in members if fact["row"] in owed)
         alone = {fact["row"]: fact for fact in members if _signed_alone(fact) and (fact["path"], fact["row"]) not in paired
                  and (fact["path"], fact["row"]) not in flagged and not codes.get(fact.get("code"))}
+        # Where a title or the bank's own classes speak of money owed, or a class (还款 may be money either way) says
+        # otherwise of any row, the first of a ledger too, no balance says what a word means.
+        named = words.get(region, {})
+        if owed or unsure or doubted or denied or any(
+                fact.get("balance_kind") in {"owed", "unclear"} or fact.get("kind_debt") or fact.get("action_word")
+                or fact.get("kind_way") and not fact.get("reversal")
+                and fact["kind_way"] != named.get(fact.get("code")) for fact in members):
+            named = {}
         # Books whose balance is a debt speak for their own signs, and one that may be for none.
         others = [fact for row, fact in alone.items() if row not in owed and row not in unsure]
         both, fresh = any(fact["sign"] == "-" for fact in alone.values()), printed_once(others)
@@ -3923,6 +4026,8 @@ def decide(facts, unlocated, failed=()):
                         outcomes[key] = "direction", meaning, CODE_BASIS, False, OTHER_CODE_REASON if code == unshown else None
                     elif direction:
                         outcomes[key] = "direction", direction, basis, False, doubt
+                    elif turn is None and not fact.get("reversal") and named.get(code):
+                        outcomes[key] = "direction", named[code], CODE_BASIS
                     else:
                         outcomes[key] = "question", "negative_amount" if fact["sign"] == "-" else "missing_direction"
                     continue
@@ -4098,6 +4203,11 @@ def decide(facts, unlocated, failed=()):
         _ask_unproved([fact for fact in regions[region] if fact["status"] != "other"],
                       lambda fact: fallback if watched(fact) else final, asked, evidence)
 
+    # What the original leaves open moves as the user says; what it settles does not. A row printed again follows.
+    for key, way in (answers or {}).items():
+        for outcomes in (final, fallback):
+            if outcomes.get(key, ("",))[0] == "question":
+                outcomes[key] = "direction", way, ANSWER_BASIS
     # 出 beside a minus, alike in every cell of the original, moves one way: that of the one its balances show, else of
     # the first, and one turned so asks. Where the balances show both ways, a payment stands beside its return: each
     # keeps its own, as does a row paired with its reversal and one that waits.

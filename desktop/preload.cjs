@@ -111,7 +111,7 @@ ipcRenderer.on('funds-trace:runtime-state', (_event, state) => {
 // The first window's conversation tells the startup page once it is bound and its own input shows (Main keeps only
 // the first of each, and only while starting).
 const STARTUP_EVENTS = ['session-bound', 'input-ready', 'failed', 'files-ready', 'files-failed'];
-const STARTUP_REASONS = ['tar_missing', 'disk_full', 'verify_failed', 'unpack_failed', 'path_too_long', 'harness_start_failed', 'session_failed', 'timeout'];
+const STARTUP_REASONS = ['tar_missing', 'disk_full', 'verify_failed', 'unpack_failed', 'path_too_long', 'data_unprotected', 'harness_start_failed', 'session_failed', 'timeout'];
 contextBridge.exposeInMainWorld('FundsAgentStartup', Object.freeze({
   prewarm: typeof process !== 'undefined' && process.isMainFrame === true && process.argv?.includes('--fundstrace-startup-prewarm') === true,
   report: async (name, reason) => {

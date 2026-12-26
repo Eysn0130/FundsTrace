@@ -75,7 +75,7 @@ def test_pair_assistance_shows_time_gap_as_lead_and_keeps_confirmed_witnesses(cl
     case = make_case()
     values = entries()
     if late:
-        values[3].update({"交易时间": "2038-02-04 09:00:04", "交易流水号": "SYN-PEER-OTHER-REFERENCE"})
+        values[3].update({"交易时间": "2038-02-04 09:00:04", "交易流水号": "SYN-PEER-OTHER-REFERENCE1"})
     add_source(client, case, encoded(values))
     items = client.get(f"/api/v1/cases/{case}/flows", params={"granularity": "observations"}).json()["items"]
     anchor, peer = (next(row for row in items if row["raw_self_account"] == own and row["amount"] == "37.41")

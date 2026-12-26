@@ -2,7 +2,7 @@ name: Pull request checks
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, 'train/**']
     # labeled: adding full-ci reruns with the full Python regressions.
     types: [opened, synchronize, reopened, labeled]
 
@@ -42,8 +42,9 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          # Integration trains (train/...) and PRs labelled full-ci run every Python shard.
-          FULL: ${{ startsWith(github.head_ref, 'train/') || contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+          # Integration trains (train/...) and PRs labelled full-ci run every Python shard; a PR into
+          # a train branch never does, because its train will.
+          FULL: ${{ github.base_ref == 'main' && (startsWith(github.head_ref, 'train/') || contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
         run: python scripts/ci.py plan --base "$BASE_SHA" --head "$HEAD_SHA" --full "$FULL"
 
   python:
@@ -137,7 +138,7 @@ jobs:
       matrix:
         part: [1, 2, 3, 4]
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -269,7 +270,9 @@ jobs:
     # main requires the check "PR required". When Python changed and this run is not the full
     # one, the job reports under the other name: the required check stays absent, GitHub shows
     # it as waiting, and the PR cannot merge. scripts/ci.py rejects a name that does not fit.
-    name: ${{ needs.plan.outputs.python == 'true' && needs.plan.outputs.full == 'false' && '自身检查（全量待车次）' || 'PR required' }}
+    # A PR into a train branch always reports under the other name: a check belongs to the commit,
+    # and that commit holds the train's changes, which no full run has seen yet.
+    name: ${{ (github.base_ref != 'main' || needs.plan.outputs.python == 'true' && needs.plan.outputs.full == 'false') && '自身检查（全量待车次）' || 'PR required' }}
     if: ${{ always() }}
     needs: [plan, python, affected, upgrade, react, desktop]
     runs-on: ubuntu-latest
@@ -284,5 +287,6 @@ jobs:
       - name: Require every selected check to succeed
         env:
           CI_NEEDS: ${{ toJSON(needs) }}
-          CHECK_NAME: ${{ needs.plan.outputs.python == 'true' && needs.plan.outputs.full == 'false' && '自身检查（全量待车次）' || 'PR required' }}
-        run: python scripts/ci.py gate --check-name "$CHECK_NAME"
+          CHECK_NAME: ${{ (github.base_ref != 'main' || needs.plan.outputs.python == 'true' && needs.plan.outputs.full == 'false') && '自身检查（全量待车次）' || 'PR required' }}
+          BASE_REF: ${{ github.base_ref }}
+        run: python scripts/ci.py gate --check-name "$CHECK_NAME" --base-ref "$BASE_REF"

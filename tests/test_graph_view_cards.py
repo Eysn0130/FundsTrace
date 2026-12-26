@@ -5,11 +5,11 @@ from test_folder_evidence import accepted, table, transaction
 def test_graph_time_and_relationship_views_choose_their_own_card_and_totals(client, make_case):
     cid = make_case("Synthetic scoped graph cards")
     accepted(client, cid, [("cards.csv", table("transaction", [
-        transaction(**{"交易卡号": "SYN-OLD", "交易流水号": "SYN-OLD-TX"}),
-        transaction(**{"交易卡号": "SYN-NEW", "交易流水号": "SYN-NEW-TX", "交易时间": "2026-02-01 10:00:00", "交易对手账卡号": "SYN-C"}),
+        transaction(**{"交易卡号": "SYN-OLD", "交易流水号": "SYN-OLD-TX1"}),
+        transaction(**{"交易卡号": "SYN-NEW", "交易流水号": "SYN-NEW-TX1", "交易时间": "2026-02-01 10:00:00", "交易对手账卡号": "SYN-C"}),
     ]))])
     observations = client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations"}).json()["items"]
-    old = next(row for row in observations if row["trade_no"] == "SYN-OLD-TX")
+    old = next(row for row in observations if row["trade_no"] == "SYN-OLD-TX1")
     own = old["payer_account"]
     assert client.post("/api/track", json={"case_id": cid, "flow_ids": [row["id"] for row in observations]}).status_code == 200
     graph = client.get("/api/graph", params={"case_id": cid}).json()

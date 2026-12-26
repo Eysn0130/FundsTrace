@@ -5,14 +5,19 @@ from io import BytesIO
 from pathlib import Path
 import base64
 import datetime
+import os
 from decimal import Decimal, InvalidOperation
 import re
+from secrets import token_hex
+import subprocess
 from types import MappingProxyType
 import unicodedata
 from xml.etree import ElementTree
 from zipfile import ZipFile
 
-from .engine import verify
+from app import originals
+
+from .engine import digest, verify
 
 PLAIN = {".md", ".txt", ".csv"}
 OFFICE = {".docx", ".xlsx", ".pptx"}
@@ -166,13 +171,20 @@ def spreadsheet_values(data, sheet):
             if cell.get("t", "n") == "n"}
 
 
-def sections(name, data, *, cell_rows=None, scans=None, reader=READER, unread=None):
+def sections(name, data, *, cell_rows=None, scans=None, reader=READER, unread=None, pages=None, blank=None):
+    """`pages` limits a PDF to a range of page numbers. Pages without words are then listed in `blank`, not refused."""
     def scan(index, image):
         from .local_ocr import recognize
         if index not in scans:
             if isinstance(scans, MappingProxyType):
                 raise ValueError("Missing stored OCR text")
-            scans[index] = recognize(image())
+            try:
+                scans[index] = recognize(image())
+            except (ValueError, OSError, subprocess.SubprocessError):
+                if blank is None:
+                    raise
+                blank.append(int(index))
+                scans[index] = ""
         return scans[index]
 
     validate(name, data)
@@ -265,9 +277,9 @@ def sections(name, data, *, cell_rows=None, scans=None, reader=READER, unread=No
         from .pdf_extras import extras, struck_out
         gone, doubtful = [], []
         with pdfium.PdfDocument(data) as pdf:
-            if not 1 <= len(pdf) <= MAX_PAGES:
+            if pages is None and not 1 <= len(pdf) <= MAX_PAGES:
                 raise ValueError("Trial PDF page count")
-            for i in range(len(pdf)):
+            for i in range(len(pdf)) if pages is None else (number - 1 for number in pages):
                 with closing(pdf[i]) as page, closing(page.get_textpage()) as textpage:
                     text = textpage.get_text_range()
                     scanned = not text.strip() or "\ufffd" in text
@@ -284,7 +296,7 @@ def sections(name, data, *, cell_rows=None, scans=None, reader=READER, unread=No
                     elif text:
                         yield (f"第 {i+1} 页", text, *aside)
             if reader > 1:
-                yield from extras(pdf, scans, unread, doubtful)
+                yield from extras(pdf, scans, unread, doubtful, pages)
                 yield from gone
 
 
@@ -403,9 +415,19 @@ def save_original(folder, sha, data):
     root = folder / "originals"
     root.mkdir(exist_ok=True)
     target = root / sha
-    if not target.exists():
-        with target.open("xb") as f:
-            f.write(data)
+    if target.is_symlink() or not target.is_file() or digest(target) != sha:
+        # Missing or damaged: the verified bytes take its place whole.
+        part = root / (sha + ".tmp-" + token_hex(4))
+        try:
+            with part.open("xb") as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            originals.release(target)  # Windows replaces no file that is marked read-only
+            os.replace(part, target)
+            originals.keep(target)
+        finally:
+            part.unlink(missing_ok=True)
     verify(target, sha)
 
 
@@ -434,6 +456,17 @@ def read_original(folder, doc):
     if sha256(data).hexdigest() != sha:
         raise SourceUnavailable("Source bytes changed")
     return data
+
+
+def lost(folder, documents):
+    """The ids of the documents whose original is missing or damaged in this edition."""
+    found = set()
+    for doc in documents:
+        try:
+            read_original(folder, doc)
+        except SourceUnavailable:
+            found.add(doc["id"])
+    return found
 
 
 def preview_pdf(data, number):

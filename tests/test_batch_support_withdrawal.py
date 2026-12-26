@@ -115,13 +115,13 @@ def test_mixed_batch_and_cross_case_with_three_supports(client, database, make_c
     cid, other = make_case("Synthetic mixed support"), make_case("Synthetic unrelated case")
     shared = [("sender.csv", csv_rows([transaction("SYN-A")])),
               ("recipient.csv", csv_rows([transaction("SYN-B")]))]
-    unique = transaction("SYN-A", **{"交易流水号": "SYN-UNIQUE", "跨账簿事件参考号": "SYN-E2", "交易金额": "1.01"})
+    unique = transaction("SYN-A", **{"交易流水号": "SYN-UNIQUE1", "跨账簿事件参考号": "SYN-E2", "交易金额": "1.01"})
     _, first = accepted(client, cid, [*shared, ("unique.csv", csv_rows([unique]))], scope_bank=None)
     _, second = accepted(client, cid, shared, scope_bank=None)
     _, third = accepted(client, cid, shared, scope_bank=None, zipped=True)
     setup_pair(client, other)
     rows = client.get("/api/flows", params={"case_id": cid, "granularity": "observations"}).json()["rows"]
-    shared_ids = {row["id"] for row in rows if row["trade_no"] != "SYN-UNIQUE"}
+    shared_ids = {row["id"] for row in rows if row["trade_no"] != "SYN-UNIQUE1"}
     assert len(rows) == 3 and len(shared_ids) == 2
     assert client.post("/api/track", json={"case_id": cid, "flow_ids": [row["id"] for row in rows]}).status_code == 200
     other_before = client.get("/api/graph", params={"case_id": other}).json()

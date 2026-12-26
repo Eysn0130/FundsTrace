@@ -927,6 +927,19 @@ def _decorate_terminals(nodes, source, params, dots=None, traced=(), waiting=Non
                                                 key=lambda item: order.index((item["kind"], item["direction"])))
 
 
+def _decorate_open_rows(case_id, nodes):
+    """The rows of an account's own book that count nowhere because their direction is open: one line on its node."""
+    from . import source_ledger
+    waiting = defaultdict(list)
+    for row in source_ledger.open_rows(case_id):
+        waiting[row["account"]].append(row)
+    for node in nodes:
+        if rows := waiting.get(node["account"]):
+            node["open_rows"] = {"cnt": len(rows), "amount_totals": [
+                {"currency": item["currency"], "amount": item["amount"]} for item in source_ledger.open_row_totals(rows)],
+                "source_id": rows[0]["source_id"]}
+
+
 def _journal_figures(case_id, observations, relations, funds, transactions, *, whole=True, journals=None):
     """``(ledger_summary, source_observation_notice)`` of a drawing, each None where it has none.
 
@@ -1145,6 +1158,7 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
         # In a time window too: a line marks only the rows this drawing counts.
         waiting = _terminal_dots(source, params, mirror_pairs.waiting_members(case_id, canvas_id))
         _decorate_terminals(nodes, source, params, dots, traced, waiting)
+    _decorate_open_rows(case_id, nodes)
     mains = [r["account"] for r in db.q("select account from effective_main_accounts where case_id=?", [case_id])]
     focus = [{"account": r["account"], "scale": r.get("scale") or 1.6}
              for r in db.q("select account,scale from focus_nodes where case_id=?", [case_id])]
@@ -1758,6 +1772,38 @@ def track_review(body: TrackReviewIn):
         from .services.decisions import queue
         queue.traced(app, body.case_id)
     return {"ok": True, "checks": checks}
+
+
+class TraceAnswerIn(BaseModel):
+    case_id: int
+    canvas_id: int = 0
+    anchor_id: int = Field(gt=0, lt=2**63)
+    direction: Literal["source", "target"]
+    verdict: Literal["chosen", "unknown", "open"]
+    # The answer the review showed ("" for none): one given since is not replaced unseen.
+    mark: str = Field(max_length=25_000, pattern=r"^((active|dormant):[0-9]+(,[0-9]+)*)?$")
+    flow_ids: list[int] = Field(default_factory=list, max_length=1000)
+    review_token: str = Field(pattern=r"^[0-9a-f]{32}$")
+
+
+@app.post("/api/track/answer")
+def answer_track(body: TraceAnswerIn):
+    """The user answers an open step in the review opened at it: these records, none of them, or takes the answer back."""
+    from .services import tracing
+    if bool(body.flow_ids) != (body.verdict == "chosen"):
+        raise HTTPException(422, "请选择要认定的原始记录")
+    with _case_transaction(body.case_id):
+        from .services import book_scope
+        if books := book_scope.active:
+            books.bind_live(body.case_id, body.canvas_id)
+        _require_canvas(body.case_id, body.canvas_id)
+        trace_review.verify_answer(body.review_token, body.case_id, body.canvas_id, body.anchor_id, body.flow_ids,
+                                   tracing.answered(body.case_id, body.canvas_id, body.anchor_id, body.direction))
+        chosen = _require_flows(body.case_id, body.flow_ids, effective=True)
+        if _undrawable(body.case_id, chosen) or _without_paired(body.case_id, chosen)[0] != chosen or not tracing.answer(
+                body.case_id, body.canvas_id, body.anchor_id, body.direction, None if body.verdict == "open" else chosen, body.mark):
+            raise HTTPException(409, "这一步已更新，请重新打开核对")
+    return {"ok": True, "anchor_id": str(body.anchor_id), "direction": body.direction, "verdict": body.verdict}
 
 
 @app.delete("/api/track/review")
@@ -2849,6 +2895,9 @@ def _html_node_label(row):
         totals = line.get("amount_totals") or []
         money = "\n".join(_html_money(item.get("amount"), item.get("currency", "CNY")) for item in totals) or "—"
         label += f"\n{line.get('label', '')} {line.get('cnt', '—')}笔·{money}"
+    if waiting := row.get("open_rows"):
+        money = "\n".join(_html_money(item["amount"], item["currency"]) for item in waiting["amount_totals"])
+        label += f"\n收付待定 {waiting['cnt']}条·{money}"
     return label
 
 
@@ -3155,6 +3204,7 @@ def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional
         same_side_note = same_side_pairs.note(len(same_side),
                                               same_side_pairs.outside_count(case_id, canvas_id))
         question_note = source_ledger.question_export_note(case_id, canvas_id)
+        open_rows = source_ledger.open_rows(case_id)
         registry = {}
         if resolution:
             wanted = {row[side + "_account"] for row in rows for side in ("payer", "payee")
@@ -3167,7 +3217,7 @@ def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional
                 params=[case_id, canvas_id, case_id])
             registry = {item["account"]: item for item in metadata}
     snapshot = {"analysis_revision": revision, "case_event_summary": events, "funds": funds, "observations": original_rows,
-                "transactions": transactions, "undecided": undecided}
+                "transactions": transactions, "undecided": undecided, "open_rows": open_rows}
     return _tracked_workbook(case_id, rows, pending, coverage, resolution, registry, snapshot, mirror_note=mirror_note,
                              same_side_note=same_side_note, question_note=question_note)
 
@@ -3269,6 +3319,11 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
                                                   for currency in waiting)]],
                          columns=["币种", "交易笔数", "交易金额", "所选原分录数", "待认定组数", "修订"],
                          ).pipe(w.add, "资金统计")
+            if snapshot["open_rows"]:
+                pd.DataFrame([{"来源文件": row["filename"], "表区": row["member_path"], "原始行": row["source_row"],
+                               "交易时间": row["trade_time"], "金额": row["amount"], "币种": row["currency"] or "币种待定",
+                               "摘要": row["summary"], "收付方向": "待定，未计入资金统计", "说明": row["note"]}
+                              for row in snapshot["open_rows"]]).pipe(w.add, "收付待定")
             originals = snapshot["observations"]
             if any(row.get("trade_time_utc") is not None for row in originals):
                 originals = [{**row, **transaction_time.public(row)} for row in originals]

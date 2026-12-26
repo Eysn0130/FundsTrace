@@ -104,6 +104,7 @@ export function createImportWorkflow(options) {
     if (item.replacement) item.replacement = { ...item.replacement,
       rowsChanged: item.replacement.rowsChanged || item.replacement.previousRows !== value.table_summary?.accepted };
     if (value.batch) item.batch = value.batch;
+    item.directionValues = undefined;
     item.mode = value.mode; item.mapping = { ...value.mapping }; item.mappingDrafts[value.mode] = item.mapping; item.referencePolicy = value.reference_policy === 'transaction-reference-v1';
     if (!item.selectionInitialized) { item.marked = value.self_accounts_in_file.map(account => account.account); item.selectionInitialized = true; }
     // An upload over a package limit arrives as batches of whole members; each
@@ -720,6 +721,7 @@ export function createImportWorkflow(options) {
         mapping: item.preview?.feedback ? item.preview.mapping : item.mapping,
         ...(revision ? { ready_revision: revision } : {}),
         ...(choices ? { column_decisions: choices } : {}),
+        ...(item.directionValues ? { direction_values: item.directionValues } : {}),
         ...(referenceChanged ? { reference_policy: item.referencePolicy ? 'transaction-reference-v1' : null } : {}) };
       let value;
       try {
@@ -973,6 +975,13 @@ export function createImportWorkflow(options) {
         || value.case_id !== options.target.caseId || value.import_id !== item.importId) return;
       accept(item, value);
     },
+    replaced(id, job) {
+      const item = items.find(row => row.id === id);
+      if (!alive() || !item || item.phase !== 'done' || job.case_id !== options.target.caseId || job.stage !== 'done' || !job.result) return;
+      Object.assign(item, { importId: job.import_id, job, resume: null });
+      publish();
+      options.onImported?.();
+    },
     edit(id, change) {
       const item = items.find(row => row.id === id);
       if (!item || !alive() || active(item) || item.phase !== 'ready' || running && !item.autoSubmit) return;
@@ -980,10 +989,12 @@ export function createImportWorkflow(options) {
         item.mappingDrafts[item.mode] = item.mapping;
         if (item.mappingDrafts[change.mode]) change = { ...change, mapping: item.mappingDrafts[change.mode] };
       }
-      for (const key of ['mapping', 'mode', 'marked', 'selfAccounts', 'selfAccountsText', 'referencePolicy']) if (Object.hasOwn(change, key)) item[key] = change[key];
+      // What a value means belongs to the column that is the direction now.
+      if ((change.mapping ?? item.mapping).direction !== item.mapping.direction || change.mode) item.directionValues = undefined;
+      for (const key of ['mapping', 'mode', 'directionValues', 'marked', 'selfAccounts', 'selfAccountsText', 'referencePolicy']) if (Object.hasOwn(change, key)) item[key] = change[key];
       if (Object.hasOwn(change, 'selfAccountsText')) item.selfAccounts = change.selfAccountsText.split(/[,，;；\s]+/).filter(Boolean);
       else if (Object.hasOwn(change, 'selfAccounts')) item.selfAccountsText = change.selfAccounts.join(',');
-      if (Object.keys(change).some(key => ['mapping', 'mode', 'referencePolicy'].includes(key))) item.dirty = true;
+      if (Object.keys(change).some(key => ['mapping', 'mode', 'directionValues', 'referencePolicy'].includes(key))) item.dirty = true;
       item.autoHeld = item.autoSubmit = false;
       if (item.dirty) {
         columnWatches.delete(item);

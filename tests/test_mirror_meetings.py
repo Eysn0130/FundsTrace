@@ -1,4 +1,4 @@
-"""Questions that only a bank number, or time and amount, bring up come last: they take no fold and no question away (v51)."""
+"""Questions that only a bank number, or time and amount, bring up come last: they take no fold and no question away (v52)."""
 import pytest
 
 from app import db

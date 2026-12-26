@@ -1,6 +1,6 @@
 import { useId } from 'react';
-import type { ColumnQuestionState, ColumnUseDecision } from '../../../contracts/api-v1';
-import { fieldNames } from './import-fields';
+import type { ColumnQuestionState, ColumnUseDecision, DirectionValues } from '../../../contracts/api-v1';
+import { fieldNames, missingItems } from './import-fields';
 import { adoptedColumn, canWithdrawColumn, type ImportItem, type ImportWorkflow } from './import-workflow.mjs';
 import { ImportCellValue, ImportTable } from './ImportTable';
 import { ImportIcon } from './ImportTree';
@@ -10,6 +10,10 @@ type Document = Record<string, unknown>;
 type Entry = Record<string, string>;
 const inRegion = (document: Document, scope: { member_path: string; header_row: number }) =>
   document.member_path === scope.member_path && document.header_row === scope.header_row;
+
+type OpenFlag = { value: string; rows: number; waiting: number; direction: 'in' | 'out' | null };
+type OpenFlags = { header_row: number; column: number; values: OpenFlag[] };
+const openFlags = (document: Document) => (document.direction_values ?? []) as OpenFlags[];
 
 // A query annotation names the subject of an inquiry. It supplies a location
 // for the user to check, not evidence of a holder or a model decision.
@@ -64,7 +68,8 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
     // The first heading is already shown. Expand only later regions with
     // a question or decision, never every page of a long statement.
     const relevant = new Set([...(item.columnQuestions ?? []), ...(item.columnDecisions ?? []).map(d => d.scope)]
-      .filter(scope => scope.member_path === document.member_path).map(scope => scope.header_row));
+      .filter(scope => scope.member_path === document.member_path).map(scope => scope.header_row)
+      .concat(openFlags(document).map(flags => flags.header_row)));
     return [document, ...headers.filter(row => Number.isInteger(row) && row > 0 && row !== document.header_row && relevant.has(row))
       .map(row => {
         const labels = headings?.[String(row)];
@@ -126,6 +131,26 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
     && documents.length === 1 && documents[0].header_row != null
     && (item.preview?.automatic === true || !item.preview && item.resume?.source_available
       || fields.some(field => field.agreed));
+  // One table of which nothing counts: say which item no column gives, never only that it was not recognised.
+  // An account written above the heading row waits in a row of its own.
+  const summary = item.preview?.table_summary;
+  const lacking = (editable || canReopen) && !suggestions.length && !item.columnsPending && !accountIssues.length
+    && summary?.documents?.length === 1 && regions.length === 1 && documents[0]?.header_row != null && summary.accepted === 0
+    ? missingItems(item.mode, new Set([...fields.flatMap(row => row.entries.map(entry => entry.field)),
+      ...Object.keys(item.mapping).filter(field => item.mapping[field])]), summary.reason_counts) : [];
+  // The list sent is the whole word of the user: it holds every sheet, not only the one shown.
+  const stated: DirectionValues[] = item.directionValues ?? (item.preview?.table_summary?.documents as Document[] | undefined ?? documents).flatMap(document => openFlags(document).map(flags => ({
+    member_path: String(document.member_path), header_row: flags.header_row, column: flags.column,
+    values: Object.fromEntries(flags.values.filter(row => row.direction).map(row => [row.value, row.direction!])) })))
+    .filter(row => Object.keys(row.values).length);
+  function state(document: Document, flags: OpenFlags, value: string, direction: string) {
+    const place = { member_path: String(document.member_path), header_row: flags.header_row, column: flags.column };
+    const same = (row: DirectionValues) => inRegion(place, row) && row.column === place.column;
+    const values = { ...stated.find(same)?.values };
+    if (direction === 'in' || direction === 'out') values[value] = direction; else delete values[value];
+    flow?.edit(item.id, { directionValues: [...stated.filter(row => !same(row)),
+      ...(Object.keys(values).length ? [{ ...place, values }] : [])] });
+  }
   function change(row: ColumnUseDecision, tick: boolean) {
     // Each original column can be confirmed for at most one field.
     const competing = suggestions.filter(other => matches(other, row.scope, row.column));
@@ -174,6 +199,7 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
     </div>
     {!complete && !!checked.length && <p role="status">{selected.length === checked.length
       ? '请先确认所选建议，或取消勾选后按原映射导入。' : '其他工作表有已勾选的建议，请分别确认或取消勾选。'}</p>}
+    {!!lacking.length && <p role="status" data-tone="warning">尚缺{lacking.join('、')}，整表未计入。请指出所在的列；原件没有写明时不能入账。</p>}
     {item.columnError && <p role="alert">{item.columnError}</p>}
     {item.columnHistory && <p role="status">原件曾变化或缺失，原字段记录仅供查看。请重新核对字段后再确认。</p>}
     {complete && !item.columnHistory && !!suggestions.length && <p role="status">本批次尚未采用以下建议。{canApply
@@ -192,6 +218,13 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
           && item.preview?.ready_evidence?.revision && item.preview.table_summary?.documents?.length === 1
           && item.preview.columns[index - 1] === column;
         const deciding = cell?.state === 'deciding';
+        // The preview still shows the confirmation the user has just taken back.
+        const revoked = item.dirty && entries.length > 0 && entries.every(entry => entry.basis === 'manual_override' && item.mapping[entry.field] !== column);
+        const flags = !revoked && entries.some(row => row.field === 'direction') ? regions.flatMap(other =>
+          other.member_path === document.member_path && other.header_row === document.header_row
+            ? openFlags(other).filter(row => row.header_row === document.header_row && row.column === index) : [])[0] : undefined;
+        const meaning = (value: string) => stated.find(row => inRegion(document, row) && row.column === index)?.values[value] ?? '';
+        const unsaid = flags?.values.some(row => row.waiting > 0 && !meaning(row.value));
         const needsReview = !deciding && (choose || cell?.state === 'undecided');
         return <tr key={idx}>
           <td><ImportCellValue>{column}</ImportCellValue>
@@ -206,17 +239,24 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
               <label htmlFor={id}>{fieldNames[row.field]}<span className="ft-sr-only">，{location}</span></label>
               {canEditFile && <button type="button" className="ft-text-button" aria-label={`改选${fieldNames[row.field]}`} onClick={() => onEdit(row.field)}>改选</button>}
             </div>;
-          }) : <ImportCellValue>{name || '—'}</ImportCellValue>}</td>
+          }) : <ImportCellValue>{revoked ? '—' : name || '—'}</ImportCellValue>}
+            {flags?.values.map(row => <div className="ft-column-choice ft-direction-value" key={row.value}>
+              <span>{row.value}<small>{row.rows} 行</small></span>
+              <select aria-label={`“${row.value}”的收支含义，${location}`} disabled={disabled || item.phase !== 'ready' || !item.preview?.ready_evidence}
+                value={meaning(row.value)} onChange={event => state(document, flags, row.value, event.target.value)}>
+                <option value="">未指定</option><option value="in">收入</option><option value="out">支出</option>
+              </select>
+            </div>)}</td>
           <td data-reason={cell?.reason ?? undefined}
-            data-tone={entries.length ? 'success' : needsReview ? 'warning' : 'muted'}>
+            data-tone={unsaid ? 'warning' : revoked ? 'muted' : entries.length ? 'success' : needsReview ? 'warning' : 'muted'}>
             {deciding ? questionStatus(cell) : query ? <span className="ft-status-cell ft-column-choice">
               {choose ? <><span className="ft-column-pending">本方户名待核</span><button type="button" className="ft-text-button"
                 aria-label={`改选本方户名，${location}`} onClick={() => onEdit('self_name')}>改选</button></> : '未作本方户名'}
             </span> : suggestions.length ? suggestions.map(row => <div key={row.position} id={prefix + row.position + '-status'} className="ft-column-choice">
               {item.columnHistory ? '原建议 · 仅供查看' : row.basis === 'remembered_confirmation' ? '上次确认 · 待确认' : '建议 · 待确认'}
             </div>) : cell ? questionStatus(cell) : <span className="ft-status-cell ft-column-choice">
-              <ImportIcon name={entries.length ? 'import-circle-check' : 'import-circle'} />
-              <span>{entries.some(row => row.basis === 'manual_override') ? '已确认' : entries.length ? '已识别' : '未映射'}</span>
+              <ImportIcon name={entries.length && !revoked && !unsaid ? 'import-circle-check' : 'import-circle'} />
+              <span>{revoked ? '已撤销 · 待重新预览' : unsaid ? '收支含义待指定' : entries.some(row => row.basis === 'manual_override') ? '已确认' : entries.length ? '已识别' : '未映射'}</span>
               {canEditFile && manual && item.preview?.ready_evidence && <button type="button" className="ft-text-button"
                 aria-label={`撤销确认，${name}，${location}`} onClick={() => {
                   const mapping = { ...item.mapping };
