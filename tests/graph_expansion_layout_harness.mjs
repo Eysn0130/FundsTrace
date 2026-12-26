@@ -619,4 +619,16 @@ test('an account that comes back to a taken place gets the nearest free one and 
   const crowd = Array.from({ length: 900 }, (_, i) => at(`N${i}`, i % 30 * 100, Math.floor(i / 30) * 90));
   const [out] = settle([...crowd, at('Z', 1510, 1310, { returning: true })]), box = bounds(out, node('Z'));
   assert.equal(crowd.some(n => overlaps(box, bounds(n, n))), false);
+  // Deep inside, no place is found near by: it goes to the nearest outer side.
+  const [left] = settle([...crowd, at('Z', 910, 1310, { returning: true })]);
+  assert.ok(left.x < 0 && left.y === 1310, JSON.stringify(left));
+  // The place of a fixed account that is off the canvas is not given away.
+  const [clear] = settle([at('X', 100, 310), at('C', 100, 300, { returning: true })], { reserved: [{ x: 110, y: 206 }] });
+  assert.equal(overlaps(bounds(clear, node('C')), bounds({ x: 110, y: 206 }, node('P'))), false);
+  assert.deepEqual(settle([at('X', 900, 0), at('C', 100, 300, { returning: true })], { reserved: [{ x: 100, y: 206 }] }), []);
+  // Very many at once are not searched one by one: they are left to be put down together.
+  const many = Array.from({ length: 5000 }, (_, i) => at(`M${i}`, i % 70 * 100, Math.floor(i / 70) * 90, { returning: true }));
+  const block = settle([...many.map(n => at(`T${n.id}`, n.x + 10, n.y)), ...many]);
+  assert.equal(block.length, 5000);
+  assert.ok(block.every(p => p.x === undefined && p.y === undefined));
 });

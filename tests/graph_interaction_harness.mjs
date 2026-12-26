@@ -966,6 +966,54 @@ test('returning accounts: rounds of taking off and adding in any order never put
   assert.ok(returned>20);
 });
 
+// The scene of the two tests below: any of these accounts paid by one, with the places of all of them.
+function returningScene(positions){
+  const f=stableExpansionScene(),ids=Object.keys(positions),on=new Set(ids),copy=value=>JSON.parse(JSON.stringify(value));
+  const graph=()=>({nodes:['SYN-HUB',...ids.filter(id=>on.has(id))].map(id=>f.node(id)),
+    edges:ids.flatMap((id,i)=>on.has(id)?[f.edge('SYN-HUB',id,i,'100.00')]:[]),tracked_ids:ids.flatMap((id,i)=>on.has(id)?[i]:[]),membership_digest:[...on].join()});
+  f.h.network(path=>response(path.startsWith('/api/graph?')?graph():{}));
+  f.state.lastGraph=graph();f.state.positions={'SYN-HUB':{x:900,y:300},...copy(positions)};
+  f.state.edgeBendPos={};f.state.edgeLabelPos={};f.state.edgeTypes={};f.state.graphView.fullIndex=null;f.h.run('renderGraph()');f.settle();
+  return {f,on,load:async()=>{await f.h.run('loadGraph()');f.settle();},places:()=>copy(f.state.positions),
+    box:id=>{const item=f.state.graph.getNodes().find(n=>n.getModel().id===id),{x,y}=item.getModel(),d=f.h.run('item=>graphLayoutNode(item.getModel())')(item);
+      return{minX:x-d.width/2,maxX:x+d.width/2,minY:y+d.offsetY-d.height/2,maxY:y+d.offsetY+d.height/2};}};
+}
+
+test('returning accounts: reading the screen again moves nobody, though accounts were dragged onto each other',async()=>{
+  const s=returningScene({'SYN-A':{x:300,y:300},'SYN-B':{x:340,y:330}}),before=s.places();
+  await s.load();assert.deepEqual(s.places(),before);
+  s.f.h.run('window.FundsTableDrafts={withdrawOpening(){}}');
+  for(let i=0;i<2;i++){
+    s.f.h.run('withdrawFirstScreen()');s.f.h.run('withdrawFirstScreen()');s.f.state.screenRefreshRequired=false;
+    await s.load();assert.deepEqual(s.places(),before);
+    assert.equal(s.f.state.graph.getNodes().length,3);
+  }
+});
+
+test('returning accounts: the place of a fixed account is not given away while it is off the canvas',async()=>{
+  const s=returningScene({'SYN-P':{x:110,y:206},'SYN-C':{x:100,y:300},'SYN-X':{x:105,y:310}});
+  s.f.state.presentation.pinnedAccounts=['SYN-P'];
+  s.on.delete('SYN-P');s.on.delete('SYN-C');await s.load();
+  s.on.add('SYN-C');await s.load();
+  s.on.add('SYN-P');await s.load();
+  assert.deepEqual(s.places()['SYN-P'],{x:110,y:206});assert.deepEqual(s.places()['SYN-X'],{x:105,y:310});
+  const ids=['SYN-P','SYN-C','SYN-X'];
+  for(const a of ids)for(const b of ids)if(a<b){const p=s.box(a),q=s.box(b);
+    assert.equal(p.minX<q.maxX-6&&q.minX<p.maxX-6&&p.minY<q.maxY-6&&q.minY<p.maxY-6,false,`${a} lies on ${b}`);}
+});
+
+test('returning accounts: very many at once are put down together, and those on the canvas stay',async()=>{
+  const at=(x,y)=>({x,y}),there=Array.from({length:40},(_,i)=>[`SYN-T${i}`,at(i%8*200,Math.floor(i/8)*200)]);
+  const s=returningScene(Object.fromEntries([...there,...there.map(([id,p])=>[id.replace('T','B'),at(p.x+10,p.y+5)])]));
+  for(const [id] of there)s.on.delete(id.replace('T','B'));await s.load();const before=s.places();
+  for(const [id] of there)s.on.add(id.replace('T','B'));await s.load();const after=s.places();
+  for(const [id] of there)assert.deepEqual(after[id],before[id]);
+  const boxes=s.on.size&&[...s.on].map(id=>[id,s.box(id)]);
+  for(const [a,p] of boxes)for(const [b,q] of boxes)if(a<b)
+    assert.equal(p.minX<q.maxX-6&&q.minX<p.maxX-6&&p.minY<q.maxY-6&&q.minY<p.maxY-6,false,`${a} lies on ${b}`);
+  assert.ok(Math.max(...boxes.map(([,p])=>p.maxX))-Math.min(...boxes.map(([,p])=>p.minX))<8000);
+});
+
 test('stable expansion: tracking new accounts preserves old geometry, selection and camera without entering the crossing core',async()=>{
   const f=stableExpansionScene(),copy=value=>JSON.parse(JSON.stringify(value));
   const before={positions:copy(f.state.positions),camera:f.camera,bends:copy(f.state.edgeBendPos),
