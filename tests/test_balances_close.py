@@ -174,7 +174,7 @@ def test_opposite_marks_of_single_rows(client, database, make_case, cells, count
         assert (len(payments(database, client, case)), asked(client, case)) == (count, questions)
 
 
-@pytest.mark.parametrize("listed", ["one number", "both numbers"])
+@pytest.mark.parametrize("listed", ["one number", "both numbers", "one number of three"])
 @pytest.mark.parametrize("swapped", [False, True], ids=["", "the numbers swapped"])
 def test_a_disproved_direction_does_not_come_back_through_a_second_number(client, database, make_case, listed, swapped):
     """A file whose balances prove that money came in, and one that marks it as paid and lists it under two numbers of
@@ -188,20 +188,25 @@ def test_a_disproved_direction_does_not_come_back_through_a_second_number(client
     names = (second, OWN) if swapped else (OWN, second)
     under = lambda rows, own: [[line[0], own, *line[2:]] for line in rows]
     files = [("p.csv", table([*under(proof, names[0]), *(under(proof, names[1]) if listed == "both numbers" else [])])),
-             ("n.csv", table([*under(sparse, names[0]), *under(sparse, names[1])]))]
+             ("n.csv", table([*under(sparse, names[0]), *under(sparse, names[1]),
+                             *(under(sparse, "6222000000000075") if listed == "one number of three" else [])]))]
+    from test_answered_two_stays_two import _answer
+    read = lambda case: database.q_raw("""select f.id,f.self_account own,f.payer_account=f.self_account paid,s.kept_id is null or s.kept_id=f.id counted,
+            exists(select 1 from same_side_own_prints o where o.case_id=f.case_id and o.flow_id=f.id) own_print
+        from flows f left join same_side_folds s on s.case_id=f.case_id and s.flow_id=f.id
+        where f.case_id=? and f.amount=20 and f.trade_time='2030-06-01 09:00:21' and f.trade_no=?""", [case, proof[26][10]])
     for turn, order in enumerate(itertools.permutations(files)):
         case = make_case(f"SYN second number {turn}")
         for upload in order:
             load(client, case, upload)
-        questions = asked(client, case)
-        rows = database.q_raw("""select f.id,f.self_account own,f.payer_account=f.self_account paid,s.kept_id is null or s.kept_id=f.id counted,
-                exists(select 1 from same_side_own_prints o where o.case_id=f.case_id and o.flow_id=f.id) own_print
-            from flows f left join same_side_folds s on s.case_id=f.case_id and s.flow_id=f.id
-            where f.case_id=? and f.amount=20 and f.trade_time='2030-06-01 09:00:21' and f.trade_no=?""", [case, proof[26][10]])
+        questions, rows = asked(client, case), read(case)
         counted = sorted((row["own"], row["paid"]) for row in rows if row["counted"])
-        shown = [row["paid"] for row in rows if row["own_print"]]
         if listed == "both numbers":
-            assert (len(counted), counted[0][1], any(shown), questions) == (1, False, False, 0), (turn, rows)
-        else:
-            # The second number has no other row of it: that one shows there, and is asked about.
-            assert (counted, questions) == ([(names[0], False)], 1), (turn, rows)
+            assert (len(counted), counted[0][1], questions) == (1, False, 0), (turn, rows)
+            assert not any(row["paid"] for row in rows if row["own_print"])
+            continue
+        # The other numbers have no row of it but the one that is asked about.
+        assert counted == [(names[0], False)] and questions == 1, (turn, rows)
+        while asked(client, case):
+            _answer(client, database, case, "same")
+        assert [(row["own"], row["paid"]) for row in read(case) if row["counted"]] == [(names[0], False)], turn

@@ -2137,10 +2137,16 @@ def _groups(case_id, printed=None):
     copies, loose, account_rows = _one_account(case_id, named)
     vague, vague_rows = _half_timed(case_id)
     opposed, opposed_open, opposed_rows, turned = _marked_otherwise(case_id)
-    # A row whose direction another file disproves tells no second number which way the money went: that pair is asked,
-    # unless the rows of the file that proves it join the two.
-    against = {pair for pair in carded if not turned.isdisjoint(pair)}
-    carded, open_cards = carded - against, open_cards | against
+    # A row whose direction another file disproves tells no second number which way the money went, nor do the rows the
+    # same table lists with it: they are asked, unless the rows of the file that proves it join them, and none of them
+    # is the one that counts beside a proved one.
+    if turned and carded:
+        printed_as = _Classes()
+        for one, other in carded:
+            printed_as.union(one, other)
+        disproved = {member for flow_id in turned for member in printed_as.members(flow_id)}
+        against = {pair for pair in carded if not disproved.isdisjoint(pair)}
+        carded, open_cards, turned = carded - against, open_cards | against, turned | disproved
     met = {flow_id for pair in dates | undecided for flow_id in pair}
     vague = {pair for pair in vague if met.isdisjoint(pair) or _files(vague_rows, pair[:1]) & _files(vague_rows, pair[1:])}
     if printed is not None:
@@ -2960,12 +2966,18 @@ def _own_prints(case_id, folds, rows):
         left join resolved_endpoints r on r.case_id=f.case_id and r.flow_id=f.id and r.role='self'
         left join standing_ledger_identities l on l.case_id=f.case_id and l.member=coalesce(r.entity_id,f.self_account)
         where f.case_id=? and f.id in (select unnest(?::bigint[]))""", [case_id, sorted({*apart, *(kept for _, kept in folds)})])}
-    first = {}
-    for flow_id, kept in sorted(folds, key=lambda fold: (rows[fold[0]][0]["lesser"], _stable(rows[fold[0]]), fold)):
+    stated = defaultdict(set)
+    for flow_id, kept in folds:
         # A record of no account of its own is in no other ledger.
         if account.get(flow_id) and account.get(kept) and account[flow_id] != account[kept]:
-            first.setdefault((kept, account[flow_id]), flow_id)
-    return sorted(first.values())
+            stated[kept, account[flow_id]].add(flow_id)
+    several = {flow_id for found in stated.values() if len(found) > 1 for flow_id in found}
+    # The rows of a group are at hand, those of a leg two files repeat are not.
+    read = {flow_id: rows[flow_id] for flow_id in several if flow_id in rows and rows[flow_id]}
+    if missing := sorted(several - read.keys()):
+        read.update(_rows(case_id, missing))
+    return sorted(min(found, key=lambda flow_id: (read[flow_id][0].get("lesser", (False, False)), _stable(read[flow_id]), flow_id)
+                      if read.get(flow_id) else ((False, False), ("",), flow_id)) if len(found) > 1 else min(found) for found in stated.values())
 
 
 def rebuild(case_id):
