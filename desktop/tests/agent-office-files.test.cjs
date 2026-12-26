@@ -167,6 +167,8 @@ test('the plugin refuses detours, checks what commands leave, clears its helper 
   const after = await run('pwsh', { command: 'python create_pptx.py' }, () => fs.writeFile(path.join(root, '汇报.pptx'), old));
   assert.match(after.content[0].text, /程序核对：汇报\.pptx 内容不是 \.pptx/);
   assert.match((await run('skill', { name: 'office' })).content[0].text, /make_office_file/);
+  // Another question, whose first step calls a tool.
+  const next = async () => { begun++; for await (const _ of hooks['llm/stream']({ sessionId: 's1', messages }, async function* () { yield { type: 'tool-call-delta', index: 0, name: 'pwsh' }; yield { type: 'finish', reason: { kind: 'tool-calls' } }; })) assert.ok(_); };
   const answer = async text => {
     const out = [];
     for await (const chunk of hooks['llm/stream']({ sessionId: 's1', messages }, async function* () {
@@ -177,14 +179,14 @@ test('the plugin refuses detours, checks what commands leave, clears its helper 
   };
   assert.match(await answer('已生成 汇报.pptx，并保存了 总结.docx。'), /没有“总结\.docx”[\s\S]*内容不是 \.pptx/);
   assert.deepEqual((await fs.readdir(root)).sort(), ['mine.py', '汇报.pptx']);
-  begun++;
+  await next();
   await run('pwsh', { command: 'node 做.js' }, () => fs.writeFile(path.join(root, '汇报.pptx'), build.buildPptx([{ kind: 'title', text: '好' }])));
   assert.equal(await answer('已生成 汇报.pptx。'), '');
-  begun++;
+  await next();
   await run('pwsh', { command: 'node 做.js' }, () => fs.writeFile(path.join(root, '汇报.pptx'), build.buildPptx([{ kind: 'title', text: '合计 5 元' }])));
   assert.match(await answer('已生成 汇报.pptx，合计由公式计算并核对一致。'), /核对一致的说法不是程序核对的结果/);
   // The next question orders a file again, and the one that is there is from before.
-  begun++;
+  await next();
   assert.equal(await answer('已生成 汇报.pptx。'), '\n\n**程序核对**：这次没有生成或改动任何文件。');
   // Only what is said to be done is held against the files.
   for (const [text, files, want] of [
