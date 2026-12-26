@@ -126,6 +126,7 @@ const reasons={capacity:'没有足够的空间留存上一版。',stale:'核对�
   engine:'本机检索引擎没有接受这份资料。',not_indexed:'本机检索引擎未能为这份资料建立索引。',
   unreadable:'无法读出这份资料的内容。',not_tried:'前面连续两份资料处理失败，这份没有处理，可稍后重试。',
   timeout:'处理超过时限，可稍后重试或拆分资料。',sections:'分段结果无法核对，请拆分文档后重试。',ocr:'文件需要先识别图中文字。'}
+const toldEndings=new Set()
 const cause=code=>reasons[code]||'出现未能识别的问题，已记入本机运行记录。'
 // The files a batch went on without: a title, and every name with its cause.
 function leftOut(files){
@@ -255,6 +256,12 @@ function Library({b,initial}){
       const current=await api('status')
       if(!valid(b) || op!==poll.current)return
       warnIfUnlogged(current)
+      if(current.ended){
+        // Kept by the service until a page has shown it, whatever else runs and however the page was opened.
+        if(!toldEndings.has(current.ended.id))sayEnded(current.ended)
+        toldEndings.add(current.ended.id)
+        api('status',{shown:current.ended.id}).catch(()=>{})
+      }
       if(current.manifest){
         publish(current.manifest,current.mode==='index'?{source:current.manifest.view.documents.at(-1)?.id}:current.change)
         if(report){
@@ -268,7 +275,7 @@ function Library({b,initial}){
       pending.current=!!current.busy
       setTask(current)
       setReady(true)
-      if(!current.busy&&report)sayEnded(current)
+      if(!current.busy&&!current.ended&&report&&current.event==='failed')sayEnded(current)
       if(current.busy)clock.current=setTimeout(()=>inspect(op),current.action==='note'?520:1650)
     }catch(e){
       if(op===poll.current&&data.seq===seq.current)expire(b,'未能读取任务状态，请重新打开知识库。')
@@ -276,7 +283,6 @@ function Library({b,initial}){
   }
   useEffect(()=>{
     if(initial.interrupted?.discarded)say('上次处理未完成，已清理未发布的临时副本。原版本仍可使用。','warning')
-    if(initial.interrupted?.ended)sayEnded(initial.interrupted.ended)
     if(initial.interrupted?.retained)say('有临时副本未能安全识别，已原样保留。','warning')
     const lost=initial.view.documents.filter(d=>d.unavailable)
     if(lost.length)say('《'+lost[0].name+'》'+(lost.length>1?'等 '+lost.length+' 份资料的':'的')+'原件已损坏或缺失，依据它的条目暂不显示，其余照常使用。打开这份资料即可补回原件。','warning')

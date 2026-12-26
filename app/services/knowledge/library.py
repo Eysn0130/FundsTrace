@@ -294,11 +294,10 @@ def _checkpoint(folder):
 
     Returns the engine's own files at that moment. A file that cannot be added is taken out by going back to this copy:
     deleting it through the engine would leave its traces in the Wiki pages it had already touched."""
-    source = folder / "data/weknora.db"
+    source, target = folder / "data/weknora.db", folder / CHECKPOINT
+    target.unlink(missing_ok=True)
     if shutil.disk_usage(folder).free < source.stat().st_size + 512 * 1024**2:
         raise ValueError("Insufficient space for staging")
-    target = folder / CHECKPOINT
-    target.unlink(missing_ok=True)
     with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as live, closing(sqlite3.connect(target)) as copy:
         live.backup(copy)
     return {path for path in (folder / "data").rglob("*") if path.is_file()}
@@ -415,9 +414,9 @@ def add(root, inputs, provider, progress, base=None, publish=True, *, engine, em
         try:
             plan, blocks = carriers(name, data, scans=scans, unread=unread)
             if transcripts is not None and scans != transcripts.get(digest, {}):
-                raise ValueError("Scan was not previewed")
+                raise ValueError("Changed source: the scan was not previewed")
         except Exception as error:
-            error.unreadable = True
+            error.unreadable = True  # for a cause that has no code of its own
             if not several:
                 raise
             rejected.append((name, error))

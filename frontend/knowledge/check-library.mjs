@@ -320,7 +320,7 @@ await until(()=>root.textContent.includes('无法核对知识库会话'))
 assert.equal(root.querySelector('.workspace'),null)
 checks.push('unverifiable_foreground_fails_closed')
 // The service's own rule: a citation is opened only by the page binding it holds now. Replies take a moment.
-let held=null,told=null
+let held=null
 const answer=w.fetch
 w.fetch=async(path,init)=>{
   if(!path.endsWith('/bind'))return answer(path,init)
@@ -332,7 +332,7 @@ w.fetch=async(path,init)=>{
   await new Promise(resolve=>setTimeout(resolve,40))
   if(!fits||body.citation==='gone')return reply({detail:'无法核对这份引文'},409)
   return reply({...manifest,session:'s'+body.request,page_binding:'p'+body.request,
-    interrupted:told?{ended:told}:body.citation?null:{discarded:1}})
+    interrupted:body.citation?null:{discarded:1}})
 }
 const cited=start=>requests.slice(start).filter(r=>r.op==='bind')
 const opened=async(start,citation)=>{
@@ -352,7 +352,7 @@ assert.deepEqual(cited(from).map(r=>r.citation),[undefined,'first'])
 await until(()=>notices.length)
 assert.deepEqual(notices.map(n=>n.title),['上次处理未完成，已清理未发布的临时副本。原版本仍可使用。'])
 checks.push('citation_after_reload_binds_the_page_first')
-// How an import ended while no page was open comes with the binding, once. Files it went on without are named.
+// How an import ended is kept by the service until a page has shown it, once, also while something else is running.
 const skipped=[{name:'甲.txt',reason:'engine'},{name:'乙.txt',reason:'new_code'}]
 const why='《甲.txt》本机检索引擎没有接受这份资料。《乙.txt》出现未能识别的问题，已记入本机运行记录。'
 for(const [ended,title,detail] of [
@@ -363,14 +363,20 @@ for(const [ended,title,detail] of [
   handlers.shown(false)
   from=requests.length
   notices.length=0
-  told=ended
-  const locator=title+ended.total
-  handlers.locate('7',{scope:'case',locator})
-  await opened(from,locator)
-  await until(()=>notices.length)
-  assert.deepEqual(notices.map(n=>[n.title,n.detail]),[[title,detail]])
+  const id=title+ended.total
+  let acknowledged=false
+  const working=ended.total===2
+  status=body=>{
+    acknowledged||=body.shown===id
+    return reply({busy:working,action:'consult',...(acknowledged?{}:{ended:{id,...ended}})})
+  }
+  handlers.locate('7',{scope:'case',locator:id})
+  await opened(from,id)
+  await until(()=>acknowledged)
+  const said=()=>notices.filter(n=>n.title!=='上次处理未完成，已清理未发布的临时副本。原版本仍可使用。')
+  assert.deepEqual(said().map(n=>[n.title,n.detail]),[[title,detail]])
 }
-told=null
+status=()=>reply({busy:false})
 checks.push('files_left_out_are_named_with_their_causes')
 from=requests.length
 handlers.locate('7',{scope:'case',locator:'second'})

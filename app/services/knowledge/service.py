@@ -211,7 +211,7 @@ class KnowledgeService:
         self.held = {}
         self.workspaces = {"case": None, "general": general}
         self.recovered = {"general": staging_files.reconcile(general)}
-        # How an import ended that no page has seen end, by library. Told once, like the recovery above.
+        # How the last import of a library ended if something was left out, until a page has shown it (`status`).
         self.ended = {}
         self.root = None
         # Window tokens of pages that loaded the entry script, newest last; only these can bind.
@@ -713,14 +713,10 @@ class KnowledgeService:
             if self.task.get("case") == case and self.task["scope"] == requested:
                 self.task["session"] = session
             self.record("bound", generation=generation, seq=version["sequence"], scope=requested)
-            library_key = case["id"] if requested == "case" else requested
-            interrupted = self.recovered.pop(library_key, None)
-            if ended := not self.task["busy"] and self.ended.pop(library_key, None):
-                interrupted = {**(interrupted or {}), "ended": ended}
             return {"allowed": True, "session": session, "page_binding": page_binding,
                     "case_name": "本案知识库" if requested == "case" else "通用资料 · 独立存储",
                     **result,
-                    "interrupted": interrupted}
+                    "interrupted": self.recovered.pop(case["id"] if requested == "case" else requested, None)}
 
     # -- tasks
 
@@ -738,8 +734,12 @@ class KnowledgeService:
                 result = {k: v for k, v in task.items() if k not in ("case", "answer", "session", "process", "started")}
                 if task["busy"]:
                     result["seconds"] = int(time.monotonic() - task["started"])
-                elif task.get("case"):
-                    self.ended.pop(task["case"]["id"] if task["scope"] == "case" else task["scope"], None)
+            library_key = self.active["case"]["id"] if self.active["scope"] == "case" else self.active["scope"]
+            ended = self.ended.get(library_key)
+            if ended and body.get("shown") == ended["id"]:
+                self.ended.pop(library_key)
+            elif ended:
+                result["ended"] = ended
             # The page waits for the embedding model's download and opens adding as soon as it is in.
             result["embedding"] = bool(self.models.embedding_model_id)
             if version["sequence"] != body.get("seq"):
@@ -852,6 +852,14 @@ class KnowledgeService:
             self.record("files_left_out", total=work["total"],
                         files=[{key: row[key] for key in ("code", "kind", "answer")} for row in files])
 
+    def keep_ending(self, work):
+        if work["action"] not in ("upload", "compile"):
+            return
+        key = work["case"]["id"] if work["scope"] == "case" else work["scope"]
+        self.ended.pop(key, None)
+        if work["event"] == "failed" or work.get("rejected"):
+            self.ended[key] = {"id": work["run"], **{k: work.get(k) for k in ("event", "total", "rejected", "reason")}}
+
     def execute(self, session, payload, work, desk=None):
         started = time.monotonic()
         result = None
@@ -933,9 +941,8 @@ class KnowledgeService:
                         work["cleanup"] = cleanup
                 work.pop("process", None)
                 work["busy"] = False
-                if payload["action"] in ("upload", "compile") and (work["event"] == "failed" or work.get("rejected")):
-                    self.ended[work["case"]["id"] if work["scope"] == "case" else work["scope"]] = {
-                        key: work.get(key) for key in ("event", "total", "rejected", "reason")}
+                if work is self.task:  # not of a case that was deleted meanwhile
+                    self.keep_ending(work)
                 self.release()
                 work["elapsed"] = round(time.monotonic() - started, 1)
 

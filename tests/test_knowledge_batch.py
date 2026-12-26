@@ -174,9 +174,15 @@ def test_room_for_the_copy_is_asked_for_before_a_batch_starts(add, monkeypatch):
     single = library.require_capacity(add.root, head, 10)
     size = (add.root / head / "data/weknora.db").stat().st_size
     assert library.require_capacity(add.root, head, 10, copies=2) == single + 40 + size
+    # The copy of the file before is gone when the next one is made, so one copy is all a batch needs.
+    seen, usage = [], library.shutil.disk_usage
+    monkeypatch.setattr(library.shutil, "disk_usage",
+                        lambda path: seen.append((path / library.CHECKPOINT).exists()) or usage(path))
+    add(("一.txt", "甲。"), ("二.txt", "乙。"))
+    assert len(seen) > 2 and not any(seen)
     monkeypatch.setattr(library.shutil, "disk_usage", lambda _path: SimpleNamespace(free=single + size // 2))
     with pytest.raises(ValueError, match="Insufficient space"):
-        add(("一.txt", "甲。"), ("二.txt", "乙。"))
+        add(("三.txt", "丙。"), ("四.txt", "丁。"))
 
 
 @pytest.mark.parametrize("kind,code", [("模型", "model_failed"), ("慢", "timeout")])
