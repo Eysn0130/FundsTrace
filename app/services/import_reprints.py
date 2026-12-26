@@ -13,7 +13,7 @@ from __future__ import annotations
 from bisect import bisect_left
 from collections import Counter, defaultdict
 from decimal import Decimal
-from itertools import product
+from itertools import chain, islice, product
 from math import prod
 import datetime as dt
 import json
@@ -31,6 +31,8 @@ SUMMARY_KEPT = 200
 OWN_NAME = "own_name"
 # And the transaction number it writes where the posting was booked under another one.
 OWN_NUMBER = "own_number"
+# Marks a row that writes another party than its posting was booked with, or a blank (counterparty_copies).
+PARTY = "party"
 # Of one written time: how many ways to count its batches are all tried, and balances it may have opened with.
 WALKS_TRIED, OPENINGS_TRIED = 64, 4
 
@@ -415,16 +417,23 @@ def circled(plan, incoming, by_position, numbers):
 def restated(plan, incoming, by_position, paid_back=None):
     """``[[position]]``: rows of one table (a sheet of a workbook meets the others in ``between_sheets``) that write one own account, second, amount, side and transaction number.
     A number that the amount also moved back under within the second may have paid it twice: ``paid_back`` takes
-    those rows where the file lists the two sides unequally often, so that no list printed twice explains them."""
-    found = defaultdict(list)
+    those rows where the file lists the two sides unequally often, so that no list printed twice explains them.
+    A row without a transaction number comes together with every row of the balance after it."""
+    found, bare = defaultdict(list), set()
     for key, group in incoming.items():
         for row in group:
             if (number := overlap.stated_trade_no(row)) and key[2] and (side := _own_side(row)):
                 found[key[:4], row["self_account"], side, overlap._number_reading(number)].append(row["_source_row"])
+            elif key[2] and not same_ledger_repeat.moment(row)[1] and (balance := same_ledger_repeat.decimal(row.get("balance"))) and (side := _own_side(row)):
+                bare.add((key[:4], row["self_account"], side, balance))
+    for key, group in incoming.items() if bare else ():
+        for row in group:
+            if key[2] and (balance := same_ledger_repeat.decimal(row.get("balance"))) and (at := (key[:4], row["self_account"], _own_side(row), balance)) in bare:
+                found[at].append(row["_source_row"])
     files = defaultdict(list)
     for group, positions in found.items():
         moment, account, side, number = group
-        back = found.get((moment, account, "payee" if side == "payer" else "payer", number), ())
+        back = () if isinstance(number, Decimal) else found.get((moment, account, "payee" if side == "payer" else "payer", number), ())
         if len(positions) < 2:
             continue
         where = lambda pos: plan["records"][pos - 1]["member_path"]
@@ -437,6 +446,52 @@ def restated(plan, incoming, by_position, paid_back=None):
             if where(pos) not in returned:
                 files[where(pos), group].append(pos)
     return [positions for positions in files.values() if len(positions) > 1]
+
+
+def at_one_moment(plan, incoming):
+    """``[[position]]``: rows of one table that write one own account, moment, amount and side."""
+    found = defaultdict(list)
+    for key, group in incoming.items():
+        for row in group:
+            if key[2] and row.get("self_account") and (side := _own_side(row)):
+                found[plan["records"][row["_source_row"] - 1]["member_path"], key[:4], row["self_account"], side].append(row["_source_row"])
+    return [positions for positions in found.values() if len(positions) > 1]
+
+
+def unproved_beside(groups, by_position, numbers, still, taken, apart):
+    """``{position: [position]}``: rows of ``at_one_moment`` that nothing proves to be one posting, or two: nothing both write
+    differs but texts. Rows of the very same facts are compared, and asked, by their cells. Each is asked beside one row."""
+    asked = {}
+
+    def told_apart(pos, peer, row, other):
+        return (bool(row["digits"] and other["digits"] and row["digits"] != other["digits"])
+                or None not in (row["balance"], other["balance"]) and row["balance"] != other["balance"]
+                or posting_prints.named_apart(row, other) or same_facts(by_position[pos], by_position[peer])
+                or not _told("number", numbers(pos), [numbers(peer)]) or apart(pos, peer) not in (None, "partial")
+                # Rows of one number are told, and asked, by it.
+                or bool(row["digits"] and row["digits"] == other["digits"] and apart(pos, peer) is None))
+
+    for positions in groups:
+        wrote = {pos: _written(by_position[pos], still) for pos in sorted(positions) if pos not in taken}
+        # Looked up by the balance and the counterparty's number, each written alike or not at all, so that a day of
+        # thousands of payments stays a look-up each. Of many that may be the row, the first ones answer for all.
+        places = defaultdict(dict)
+        for pos, row in wrote.items():
+            either = [(balance, account)
+                      for balance in dict.fromkeys((row["balance"], ANY if row["balance"] is None else None))
+                      for account in dict.fromkeys((row["account"], ANY if not row["account"] else ""))]
+            met = next((peer for peer in islice(chain.from_iterable(places.get(key, ()) for key in either), PEERS_TRIED)
+                        if not told_apart(pos, peer, row, wrote[peer])), None)
+            keys = list(product((row["balance"], ANY), (row["account"], ANY)))
+            if met is None:
+                for key in keys:
+                    places[key][pos] = None
+            else:
+                asked[pos] = [met]
+                for key in product((wrote[met]["balance"], ANY), (wrote[met]["account"], ANY)):
+                    # Asked beside once, it stands behind the rows nothing is asked beside yet.
+                    places[key][met] = places[key].pop(met, None)
+    return asked
 
 
 def _open_ends(edges, opening):
@@ -500,6 +555,8 @@ def _several(plan, groups, by_position, numbers):
     another number the bank issued differs."""
     books, wanted = defaultdict(lambda: defaultdict(list)), {by_position[pos]["self_account"] for positions in groups for pos in positions}
     grouped, known = {pos for positions in groups for pos in positions}, {}
+    # Beside a row that writes no number the balance alone names the posting.
+    unnumbered = {pos for positions in groups if any(not overlap.stated_trade_no(by_position[pos]) for pos in positions) for pos in positions}
 
     def moved(row):
         amount, balance = Decimal(str(row["amount"] or 0)), same_ledger_repeat.decimal(row.get("balance"))
@@ -511,7 +568,7 @@ def _several(plan, groups, by_position, numbers):
 
     def posting(pos):
         balance, change = moved(by_position[pos])
-        return overlap._number_reading(overlap.stated_trade_no(by_position[pos])), change, balance
+        return None if pos in unnumbered else overlap._number_reading(overlap.stated_trade_no(by_position[pos])), change, balance
 
     for pos, row in by_position.items():
         if row.get("self_account") in wanted and row.get("trade_time") and moved(row)[1]:
@@ -558,31 +615,48 @@ def _several(plan, groups, by_position, numbers):
     return told
 
 
-def told_twice(case, plan, groups, by_position, records, numbers, taken, moved, apart, excluded):
+def told_twice(case, plan, groups, by_position, records, numbers, taken, moved, apart, by_balance, unproved, excluded):
     """``{position: (position, note)}`` of ``restated``: the number is one, and nothing else both rows write tells
     them apart but names and texts, nor the other account where the balance after both is one. Without a balance
-    both have to write the second. The row that writes most of them is the posting. ``moved`` takes the rows that the
+    both have to write the second. Where a transaction number is missing the balance tells (``by_balance``); where it
+    does not, ``unproved`` takes the row and those it may print, ``{position: [position]}``:
+    each counts, and is asked. The row that writes most of them is the posting. ``moved`` takes the rows that the
     balances around them prove to be postings all the same."""
     found = {}
     still = still_accounts(by_position, {by_position[pos]["self_account"] for positions in groups for pos in positions}, case, excluded)
     clock = lambda pos: second(by_position[pos], plan["records"][pos - 1]["details"])
     # A bank may print a reversal under the number, moment and side of what it takes back: no second print of it.
     takes_back = lambda pos: any(sign.reversal(text) or sign.offset(text) for text in (by_position[pos].get("summary"), by_position[pos].get("channel")) if text)
+    # A balance that never follows its account brings no rows together.
+    groups = [positions for positions in groups if by_position[positions[0]]["self_account"] not in still
+              or all(overlap.stated_trade_no(by_position[pos]) for pos in positions)]
     several = _several(plan, groups, by_position, numbers) if groups else None
     for positions in groups:
-        kept, wrote = [], {pos: _written(by_position[pos], still) for pos in positions if pos not in taken}
+        stands = defaultdict(list)
+        kept, wrote = [], {pos: _written(by_position[pos], still) for pos in positions if pos not in taken and pos not in found}
         full = {pos: sum(map(bool, (row["account"], row["name"], *row["texts"]))) for pos, row in wrote.items()}
         for pos in sorted(wrote, key=lambda pos: (-full[pos], pos)):
-            peer = next((peer for peer in kept if (reason := posting_prints.agree(wrote[pos], wrote[peer])) in ("posting", "number")
+            peer = next((peer for peer in kept if ((reason := posting_prints.agree(wrote[pos], wrote[peer])) in ("posting", "number")
+                                                   or reason == "balance" and by_balance(pos, peer))
                          and (reason == "posting" or None not in (clock(pos), clock(peer)) and takes_back(pos) == takes_back(peer))
                          and (reason == "posting" or _told(reason, numbers(pos), [numbers(peer)])) and not several(pos, peer, kept)
+                         and all(posting_prints.agree(wrote[pos], wrote[at]) and _told(reason, numbers(pos), [numbers(at)]) for at in stands[peer])
                          and not apart(pos, peer)), None)
+            if peer is not None:
+                stands[peer].append(pos)
             if peer is None:
-                if several and any(_facts(by_position[pos]) == _facts(by_position[peer]) and several(pos, peer, kept) for peer in kept):
+                # Rows of one number only: without one the balances around a repeat are read below (``reprint``).
+                if several and overlap.stated_trade_no(by_position[pos]) and any(_facts(by_position[pos]) == _facts(by_position[peer]) and several(pos, peer, kept) for peer in kept):
                     moved |= {pos, *(peer for peer in kept if _facts(by_position[pos]) == _facts(by_position[peer]))}
+                # Rows of the very same facts are compared, and asked, by their cells.
+                if may_be := [peer for peer in kept if posting_prints.agree(wrote[pos], wrote[peer]) == "balance"
+                              and not same_facts(by_position[pos], by_position[peer]) and apart(pos, peer) in (None, "partial")
+                              and _told("balance", numbers(pos), [numbers(peer)]) and not several(pos, peer, kept)]:
+                    unproved[pos] = may_be
                 kept.append(pos)
             elif peer in moved or _facts(by_position[pos]) != _facts(by_position[peer]) or reason == "posting" and _told_apart(numbers(pos), numbers(peer)):
-                shared = "交易流水号" if wrote[pos]["balance"] is None else "交易流水号和交易后余额都"
+                shared = ("交易后余额" if reason == "balance" else
+                          "交易流水号" if wrote[pos]["balance"] is None else "交易流水号和交易后余额都")
                 found[pos] = peer, (f"与同表第{records[peer].number}行同账户、同一时刻、同金额、同方向，{shared}相同，"
                                     "是同一笔，只计一次。")
     return found
@@ -618,10 +692,20 @@ def adopt(plan, by_position, pos, facts, note):
             basis["duplicate_support"][OWN_NAME] = row.get("self_name") or ""
         # Where the detail has no room for these the row is that posting all the same.
         plain = table.table_structure_reading.detail(basis)
+        # The other party this row writes is read from ALSO_STATES, a cell of it that is not there as blank (counterparty_copies).
+        counter = {"payer": "payee", "payee": "payer"}.get(_own_side(facts))
+        if counter and taken.keys() & {counter + "_account", counter + "_name"}:
+            basis["duplicate_support"][PARTY] = []
         if kept:
             basis["duplicate_support"][ALSO_STATES] = {**more, **kept}
         text = table.table_structure_reading.detail(basis)
-        if len(text.encode("utf-8")) > 1024:
+        # Too long a name goes before the number does: two numbers with a name missing are asked about.
+        own = {"payer": "payee", "payee": "payer"}.get(counter)
+        for field in (f"{counter}_name", f"{own}_name", "summary") if PARTY in basis["duplicate_support"] else ():
+            if len(text.encode("utf-8")) > 1024 and kept.pop(field, None):
+                basis["duplicate_support"][ALSO_STATES] = {**more, **kept}
+                text = table.table_structure_reading.detail(basis)
+        if len(text.encode("utf-8")) > 1024 and f"{counter}_account" not in taken:
             text = plain
         if len(text.encode("utf-8")) > 1024:
             return False
@@ -797,6 +881,9 @@ def _written(row, still=frozenset()):
 _SURE = {"posting": 0, "balance": 1, "number": 2, "blank": 3, "text": 4}
 # Rows of one account, second, amount and side compared with one another; beyond it nothing is matched.
 PAIR_LIMIT = 10_000
+# Rows of one moment looked at to find one that a row under another card may print.
+PEERS_TRIED = 64
+ANY = object()
 
 
 def _partly(mine, theirs, reason):

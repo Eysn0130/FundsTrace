@@ -26,6 +26,9 @@ DEFAULT_DECODED_LIMIT = 1024 * 1024 * 1024
 # rest is written to the operation's temporary directory.
 MAX_IN_MEMORY_BYTES = 64 * 1024 * 1024
 SEVEN_ZIP_MAGIC = b"7z\xbc\xaf\x27\x1c"
+# Every container this program reads. One reading serves them all (open_archive),
+# so what holds for a ZIP holds for a RAR and a 7z: ask this list, never one suffix.
+ARCHIVE_SUFFIXES = frozenset({".zip", ".rar", ".7z"})
 
 
 class ArchiveFormatError(ValueError):
