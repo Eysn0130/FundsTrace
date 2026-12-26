@@ -372,16 +372,19 @@ _reading = threading.local()
 
 
 @contextmanager
-def one_reading():
+def one_reading(*, copies_in_snapshot=False):
     """Steps decided within it read once what does not depend on the step: an account's own ledger and numbers,
     the other ledgers' records of it, the waiting rows. The connection lock is held throughout and the
     decisions write to no table these come from, so none of it can go out of date before it is let go. Nor do
-    they roll a transaction of their own back and go on: the copies made in it (``_flows``) would be gone."""
+    they roll a transaction of their own back and go on: the copies made in it (``_flows``) would be gone.
+
+    A read snapshot keeps copies to its end, so in one they are made only for a reader of many questions."""
     with db.read_lock():
         if getattr(_reading, "kept", None) is not None:
             yield
             return
         _reading.kept, _reading.tables, _reading.made = {}, {}, 0
+        _reading.copies = copies_in_snapshot or not db.in_read_snapshot()
         try:
             yield
         finally:
@@ -430,7 +433,7 @@ def _flows(case_id, account, view="effective_flows", ids=()):
     if not account:
         return view
     ids = sorted(set(map(int, ids)))
-    if getattr(_reading, "kept", None) is None or scoped_flows.laid_out() or not (table := _kept_copy(case_id, account, view)):
+    if getattr(_reading, "kept", None) is None or not _reading.copies or scoped_flows.laid_out() or not (table := _kept_copy(case_id, account, view)):
         return scoped_flows.of(case_id, [account], view, ids)
     if ids:
         held = {row["id"] for row in db.q_raw(f"select id from {table} where id in (select unnest(?::bigint[]))", [ids])}

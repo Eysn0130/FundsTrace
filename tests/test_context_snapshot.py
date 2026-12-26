@@ -178,7 +178,7 @@ def test_two_readings_in_one_snapshot_keep_their_own_copies(database, case):
         "select distinct self_account from effective_flows where case_id=? order by 1", [case])]
     with database.read_snapshot():
         for account in accounts[:2]:
-            with ledger_navigation.one_reading():
+            with ledger_navigation.one_reading(copies_in_snapshot=True):
                 for view in ("effective_flows", "effective_visible_flows"):
                     table = ledger_navigation._flows(case, account, view)
                     assert table.startswith("temp.trace_read_")

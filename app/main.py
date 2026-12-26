@@ -1832,7 +1832,7 @@ def _review_card(case_id, canvas_id, flow_id, x, side, product):
     if db.in_read_snapshot():
         case_book.lay_out(case_id, case_book.CARD_RECORDS)
     _require_canvas(case_id, canvas_id)
-    with ledger_navigation.one_reading():
+    with ledger_navigation.one_reading(copies_in_snapshot=True):
         value = _context(flow_id, x, side, case_id, for_review=True)
         card = trace_review.read(case_id, canvas_id, flow_id, x, value, _context, product=product)
         # The current answer of the steps traced from this anchor, with the basis of one that has nothing to decide.
