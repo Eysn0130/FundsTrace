@@ -774,6 +774,26 @@ def _moved_in_both(case_id, groups, asked):
     return twice
 
 
+def _stored(case_id, flow_ids, paths):
+    """What every active row of these flows keeps at ``paths`` of its details: ``{flow_id, balance (the flow's), texts}``.
+
+    Joins may run in their written order: the few rows wanted are found first and are the side held in memory. The details
+    of a large case take gigabytes, so ``import_records`` is only ever read past them."""
+    return db.q_raw("""
+            with wanted as materialized (
+              select l.flow_id,l.source_id,l.source_row from flow_sources l
+              join import_source_operations op on op.case_id=l.case_id and op.source_id=l.source_id and op.active
+              where l.case_id=? and l.flow_id in (select unnest(?::bigint[]))
+            ), booked as materialized (
+              select f.id,f.balance from flows f where f.case_id=? and f.id in (select unnest(?::bigint[]))
+            )
+            select w.flow_id,b.balance,json_extract_string(r.details_json,?::varchar[]) texts
+            from import_records r join wanted w on w.source_id=r.source_id and w.source_row=r.record_no
+            join booked b on b.id=w.flow_id
+            where r.case_id=? and r.disposition in ('imported','duplicate')""",
+                    [case_id, sorted(flow_ids), case_id, sorted(flow_ids), list(paths), case_id])
+
+
 def _marked_otherwise(case_id):
     """``(full, partial, rows, turned)``: one posting that two files mark in opposite directions: one own account, time,
     amount and transaction number, and no file that lists both ways (a payment and its return share a number too).
@@ -808,13 +828,8 @@ def _marked_otherwise(case_id):
         return set(), set(), {}, set()
     rows, confirmed = _rows(case_id, sorted(found)), _confirmed(case_id, found)
     told = defaultdict(list)
-    for row in db.q_raw("""select l.flow_id,json_extract_string(r.details_json,'$.direction_basis') basis,
-                json_extract_string(r.details_json,?) answer,f.balance
-            from flow_sources l join import_source_operations op on op.case_id=l.case_id and op.source_id=l.source_id and op.active
-            join import_records r on r.case_id=l.case_id and r.source_id=l.source_id and r.record_no=l.source_row
-            join flows f on f.case_id=l.case_id and f.id=l.flow_id
-            where l.case_id=? and l.flow_id in (select unnest(?::bigint[])) and r.disposition in ('imported','duplicate')""",
-                        [f"$.{table_amount_sign.ANSWER}", case_id, sorted(found)]):
+    for row in _stored(case_id, found, ("$.direction_basis", f"$.{table_amount_sign.ANSWER}")):
+        row["basis"], row["answer"] = row["texts"]
         told[row["flow_id"]].append(row)
     # A flow keeps the balance of the file that came first; every file's own counts here, whatever the order.
     stated = {flow_id: {row["balance"] for row in prints} for flow_id, prints in import_reprints.stating(case_id, sorted(found)).items()}
@@ -1807,6 +1822,8 @@ def _numbers_apart(case_id):
 
     def meet(one, other):
         """Whether the two may be asked, as far as number and balance tell."""
+        if not (one["number"] or other["number"] or one["balance"] or other["balance"]):
+            return True
         if None not in (one["balance"], other["balance"]):
             return one["balance"] == other["balance"] != 0
         return bool(one["number"] and other["number"]) and (one["number"] != other["number"] or one["copied"] or other["copied"])
@@ -1855,6 +1872,10 @@ def _numbers_apart(case_id):
             # Two holders and no whole account number of both: nothing proves one posting, and nothing is silent.
             if told - {None}:
                 partial.add(pair)
+            continue
+        if told and told <= {"blank", "text"}:
+            # Nothing tells them apart any more: the file that did, by a counterparty say, is withdrawn.
+            partial.add(pair)
             continue
         if "posting" in told:
             full.add(pair)

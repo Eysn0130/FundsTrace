@@ -1,4 +1,4 @@
-"""Ordinary statement structures read by rule (table-structure-reading-v21).
+"""Ordinary statement structures read by rule (table-structure-reading-v22).
 
 Maintainer rulings of 2026-12-04: what a statement states plainly is read by
 rule, without further interpretation; what a rule cannot decide is left for a
@@ -117,8 +117,8 @@ import re
 import unicodedata
 
 
-VERSION = 21
-POLICY = "table-structure-reading-v21"
+VERSION = 22
+POLICY = "table-structure-reading-v22"
 SESSION_KEY = "_table_structure_reading"
 # The name under which a committed source records this reading (its receipt
 # and provenance), with POLICY as its version.
@@ -160,9 +160,15 @@ PLAN_FLAG = "_table_structure_read"
 # v20 reads the counterparty's account or card number under 对方账号卡号, as under 对方账卡号, and the one record of a
 # table that lost no more than its note (joint_counterparty_and_single_records).
 # v21 reads the literal \N a database export writes for an empty field as a blank cell (exported_nulls).
+# It also keeps no record of the heading row of a table that is not read because it names no money
+# (known_heading_is_no_record).
+# v22 reads a number column that only counts the rows of its table (1, 2, 3 …) as a row number, whatever it is headed,
+# and a number's cell without a digit as blank.
+# It also keeps a table without a known amount open to a choice also where the unknown heading of its amounts writes its
+# unit (款项多少(元), 款项多少(万元)). It books nothing by itself; the chosen column is read in that unit.
 # Decoding is unchanged.
 # Earlier versions a replay reads under their own number.
-_REPLAYED = tuple(range(2, 21))
+_REPLAYED = tuple(range(2, 22))
 # A version's place is its number: a gap made originals recorded under v12 be read as if by none, and what they
 # print again counted twice.
 POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-structure-reading-v3",
@@ -171,7 +177,7 @@ POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-s
             "table-structure-reading-v10", "table-structure-reading-v11", "table-structure-reading-v12",
             "table-structure-reading-v13", "table-structure-reading-v14", "table-structure-reading-v15", "table-structure-reading-v16",
             "table-structure-reading-v17", "table-structure-reading-v18", "table-structure-reading-v19",
-            "table-structure-reading-v20", POLICY)
+            "table-structure-reading-v20", "table-structure-reading-v21", POLICY)
 
 
 # Set on a plan whose original this reading decoded under a profile it then
@@ -277,6 +283,16 @@ def plain_headings():
     return _since(16)
 
 
+def counted_rows():
+    """Whether a number column that only counts the rows of its table is a row number, whatever it is headed."""
+    return _since(22)
+
+
+def units_under_any_heading():
+    """Whether an unknown heading that writes a known unit may still be asked about as the amount."""
+    return _since(22)
+
+
 def mappable_when_unread():
     """Whether a table with a direction column but no known own account stays a table whose columns can be chosen."""
     return _since(17)
@@ -300,6 +316,11 @@ def fixed_headings():
 def joint_counterparty_and_single_records():
     """对方账号卡号, and a table of one record that lost its note."""
     return _since(20)
+
+
+def known_heading_is_no_record():
+    """Whether the heading of a table that names no money, which is shown, is left out of the records that wait."""
+    return _since(21)
 
 
 def exported_nulls():
