@@ -130,3 +130,13 @@ def test_a_damaged_stored_fact_says_nothing_and_stops_nothing(client, make_case,
     db.x("update import_records set details_json=? where source_id=? and record_no=?", [json.dumps(details), row["source_id"], row["record_no"]])
     case_reversals.rebuild(int(case))
     assert _dots(client, case) >= 1
+
+
+@pytest.mark.parametrize("split", [False, True], ids=["one file", "two files"])
+@pytest.mark.parametrize("word", [WORD, "", "0000"], ids=["a word", "blank", "zeros"])
+def test_a_booking_back_that_names_a_number_and_returns_the_balance_takes_the_payment_back(client, make_case, word, split):
+    """冲账 needs the balance to return; where it does, a named number beside rows that state none changes nothing."""
+    rows = [[*row[:-1], word] for row in (OPEN, PAID, _back("10:06:00", "105.00", text="冲账" + NAMED), LATER)]
+    case = make_case("booked back")
+    _load(client, case, **({"a": rows[:2], "b": rows[2:]} if split else {"a": rows}))
+    assert (len(_gone(client, case)), _dots(client, case)) == (0, 0)

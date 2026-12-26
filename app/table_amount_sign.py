@@ -1451,18 +1451,20 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None):
     def another(original, back):
         """Whether the text of the reversal names the number of another row, in the table or not (2026-12-24). A number
         no row of the case can bear (``strange``, case_reversals) speaks neither way, so there the balances must prove
-        the row, and that row alone (2026-12-26). A row that bears no number, whether its cell is
-        blank or holds zeros or a word, may not be the one a long number names: again the balances must prove it. A
-        short one may count rows: there it is another one where the balances do not close (the reversal's neither
-        returns to before it nor follows from the row above), unless they say nothing and one payment alone fits (``lone``). In the reversal's own file a short number may be the
-        row's in its table, which no posting keeps: its table was asked."""
+        the row, and that row alone (2026-12-26). A row that bears no number, whether its cell is blank or holds zeros
+        or a word, is another one where the balances do not close (the reversal's neither returns to before it nor
+        follows from the row above). It may not be the one a 冲正 names by a long number either: again the balances must
+        prove it. Neither holds where they say nothing there and one payment alone fits (``lone``). A 冲账 and a row a
+        mark calls reversed are never told ``strange``: what ties those to a payment is asked for elsewhere. In the
+        reversal's own file a short number may be the row's in its table, which no posting keeps: its table was asked."""
         named = back.get("original_number") or ""
         if named.startswith(OWN_ROW) or not original["number"] and 0 < len(_bare_number(named)) <= 6 and not (
                 {*original.get("sources", ())}.isdisjoint(back.get("sources", ()))):
             return True
+        unproven = len(_bare_number(named)) > 6 and back.get("reversal") and not back.get("reversed")
         return bool(named and (_another_number(named, original["number"])
-                               or placeholder_number(original["number"]) and (len(_bare_number(named)) > 6
-                                                                              or ledgers.unclosed(original, back) and not lone(original, back)))
+                               or placeholder_number(original["number"]) and (unproven or ledgers.unclosed(original, back))
+                               and not lone(original, back))
                     and not (back.get("strange") and proven(original, back)))
 
     def lone(original, back):
