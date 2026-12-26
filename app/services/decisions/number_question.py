@@ -387,3 +387,7 @@ def ask(app, case_id, position):
     service = queue.for_app(app)
     service.submit(pending_item)
     return {"domain": DOMAIN, "position": position, "state": "pending"}
+
+
+# The one background question of its domain: a pair is asked about through the number its payment names.
+queue.register_feed(DOMAIN, pending, ask, questions)

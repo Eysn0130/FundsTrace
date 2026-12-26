@@ -126,7 +126,7 @@ def _load_domains():
     """The domains register their feeds when loaded. Not loaded while no answer of theirs could be written back:
     loading them takes a moment, and it is a canvas that is being read."""
     if _calibrated("pair") or _calibrated("trace"):
-        from . import pair_group, trace_route  # noqa: F401
+        from . import number_question, trace_route  # noqa: F401
 
 
 # Every binding names these; an import also its preview revision.

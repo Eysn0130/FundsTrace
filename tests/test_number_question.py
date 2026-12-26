@@ -211,6 +211,28 @@ def test_every_payment_or_none_is_written(client, make_case, local, monkeypatch)
     assert not db.q_raw("select 1 from mirror_decisions where case_id=?", [cid])
 
 
+def test_the_background_asks_both_layers_of_a_route_by_itself(client, make_case, local, monkeypatch):  # noqa: F811
+    """A pays a number of B, and B pays a number of C. Reading the canvas is all the user does."""
+    from app.services.decisions import queue
+    other = "6222000066660001"
+    cid = make_case("SYN two numbers on a route")
+    for at, content in enumerate((
+            _book(A, 1000, ("08:00:00", SHOP, "进", 1), ("09:00:00", SHOP, "进", 300), ("10:00:00", N, "出", 300), ("18:00:00", SHOP, "进", 2)),
+            _book(B, 2000, ("08:00:00", SHOP, "进", 1), ("10:00:02", A, "进", 300), ("11:00:00", other, "出", 300), ("18:00:00", SHOP, "进", 2),
+                  extra=[("本户卡片", N)]),
+            _book(C, 3000, ("08:00:00", SHOP, "进", 1), ("11:00:02", B, "进", 300), ("12:00:00", D, "出", 300), ("18:00:00", SHOP, "进", 2),
+                  extra=[("主卡号码", other)]))):
+        imported(client, cid, content, f"book-{at}.csv")
+    for account in (A, B, C):
+        client.post("/api/main-accounts", json={"case_id": cid, "account": account}).raise_for_status()
+    [row] = db.q_raw("select id from effective_flows where case_id=? and raw_self_account=? and raw_payer_account=? and amount=300", [cid, A, SHOP])
+    _models(local, monkeypatch, {"本户卡片": "OWN", "主卡号码": "OWN"})
+    assert _walk(client, cid, row["id"]) == ([A], "pending")
+    client.get("/api/graph", params={"case_id": cid}).raise_for_status()
+    assert queue.for_app(client.app).wait_idle(60)
+    assert _walk(client, cid, row["id"])[0] == [A, B, C, D]
+
+
 def test_the_question_names_its_parts(local):  # noqa: F811
     [version] = number_question.questions()
     assert len(version) <= 256 and heading_meaning.VERSION in version
