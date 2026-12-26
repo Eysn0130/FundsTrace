@@ -342,3 +342,40 @@ def test_a_second_print_of_a_reversal_follows_the_first(client, make_case, secon
     standing = db.q_raw("select id,trade_time from flows where case_id=? and amount=20", [cid])
     left = [row["trade_time"].strftime("%H:%M:%S") for row in standing if row["id"] not in {flow["flow_id"] for flow in taken}]
     assert (sorted(left), _dots(client, cid)) == (["10:00:00", "10:00:20"], 0)
+
+
+def _marked(rows, marked, numbered):
+    rows = rows if numbered else [[*row[:-1], ""] for row in rows]
+    return _csv([*HEAD, "冲正状态"], [[*row, "已冲正" if at == marked else ""] for at, row in enumerate(rows)])
+
+
+@pytest.mark.parametrize("numbered", [True, False], ids=["numbers", "no numbers"])
+@pytest.mark.parametrize("backwards", [False, True], ids=["", "page turned"])
+def test_two_payments_of_one_second_one_marked_are_read(client, make_case, backwards, numbered):
+    """The payment taken is one of those being paired, whichever of the two the balances put first."""
+    rows = [OPEN, _row("01-10", "出", "3.00", "102.00", C, S(30)), _paid("10:00:44", 13, "65.00"), _paid("10:00:44", 15), _came("10:00:45", 14)]
+    marked = 3
+    if backwards:
+        rows, marked = rows[::-1], 1
+    cid = make_case("同一秒两笔，一笔已冲正")
+    _import(client, cid, "a.csv", _marked(rows, marked, numbered))
+    assert db.q_raw("select count(*) n from import_sources where case_id=?", [cid])[0]["n"] == 1
+
+
+@pytest.mark.parametrize("rows", [
+    [_paid("10:00:40", 13), _unnamed(_paid("10:00:43", 15, "65.00")), _came("10:00:45", 14, balance="85.00")],
+    [_row("01-10 10:00:43", "进", "5.00", "110.00", C, S(16)), _unnamed(_paid("10:00:43", 15, "")), _came("10:00:44", 14, balance="110.00"),
+     _paid("10:00:44", 13, "90.00")]], ids=["an unnamed one nearer", "one without a balance before"])
+def test_the_named_payment_is_not_taken_where_an_unnamed_one_may_have_come_back(client, make_case, rows):
+    cid = make_case("没写对方的一笔更近")
+    _load(client, cid, a=[OPEN, *rows])
+    assert (A, B, "20.00") in _gone(client, cid)
+
+
+@pytest.mark.parametrize("rows", [
+    [_paid("10:00:44", 13, "105.00"), _came("10:00:44", 14, balance="125.00"), _row("01-10 10:00:44", "出", "7.00", "98.00", C, S(16))],
+    [_paid("10:00:44", 13, "105.00"), _came("10:00:44", 14, balance="125.00")]], ids=["a third row", "only the two"])
+def test_a_payment_the_balances_put_after_the_reversal_stays_on_a_day_with_an_undated_row(client, make_case, rows):
+    cid = make_case("当日有一行没有时刻")
+    _load(client, cid, a=[OPEN, *rows, _row("01-10", "进", "3.00", "", C, S(30))])
+    assert len([flow for flow in _gone(client, cid) if flow[2] == "20.00"]) == 2 and _dots(client, cid)
