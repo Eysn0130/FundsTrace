@@ -237,21 +237,23 @@ def test_an_own_ledger_and_its_counterparties_ledgers_fold_once_on_one_node(clie
     items = _flows(client, case_id)
     assert len(items) == 4 and {item["payee_account"] for item in items} == {"009922"}
     ids = [item["id"] for item in items]
-    pending = _graph(client, case_id, ids)
-    assert sorted((edge["source"], edge["target"], edge["cnt"], edge["total"]) for edge in pending["edges"]) == [
-        ("SYN-O-A", "009922", 2, "200.00"), ("SYN-O-C", "009922", 2, "60.00")]
-    assert pending["transaction_count"] == 4 and len(pending["mirror_pending"]) == 2
-    # The two incoming entries take the same 009922 book from 500 to 600 to 630.
+
+    def counted_once():
+        graph = _graph(client, case_id, ids)
+        nodes = {node["account"]: node for node in graph["nodes"]}
+        assert sorted(nodes) == ["009922", "SYN-O-A", "SYN-O-C"]
+        assert nodes["009922"].get("status") is None
+        assert sorted((edge["source"], edge["cnt"], edge["total"], len(edge["ids"])) for edge in graph["edges"]) == [
+            ("SYN-O-A", 1, "100.00", 2), ("SYN-O-C", 1, "30.00", 2)]
+        assert graph["transaction_count"] == 2
+
+    # Both books print each transfer with one number, one second and each other's account, which proves it (contract v44).
+    # The balances, once their openings are known, take 009922 from 500 to 600 to 630 and change nothing.
+    counted_once()
     _bookends(client, case_id, "2026-04-10", [
         ("SYN-O-A", "SYN payer", "500.00", "401.00"), ("SYN-O-C", "SYN other", "100.00", "71.00"),
         ("009922", "SYN own", "500.00", "631.00")])
-    graph = _graph(client, case_id, ids)
-    nodes = {node["account"]: node for node in graph["nodes"]}
-    assert sorted(nodes) == ["009922", "SYN-O-A", "SYN-O-C"]
-    assert nodes["009922"].get("status") is None
-    assert sorted((edge["source"], edge["cnt"], edge["total"], len(edge["ids"])) for edge in graph["edges"]) == [
-        ("SYN-O-A", 1, "100.00", 2), ("SYN-O-C", 1, "30.00", 2)]
-    assert graph["transaction_count"] == 2
+    counted_once()
 
 
 def test_a_separator_variant_duplicate_survives_a_case_package_round_trip(client, make_case):
