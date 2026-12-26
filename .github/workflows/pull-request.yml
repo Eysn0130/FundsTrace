@@ -51,12 +51,12 @@ jobs:
     needs: plan
     if: needs.plan.outputs.python == 'true' && needs.plan.outputs.full == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 100
     strategy:
       fail-fast: false
       matrix:
         # Keep in step with PYTHON_SHARDS in scripts/test.py and scripts/ci.py.
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40]
     outputs:
       shard_1: ${{ steps.complete.outputs.shard_1 }}
       shard_2: ${{ steps.complete.outputs.shard_2 }}
@@ -90,6 +90,14 @@ jobs:
       shard_30: ${{ steps.complete.outputs.shard_30 }}
       shard_31: ${{ steps.complete.outputs.shard_31 }}
       shard_32: ${{ steps.complete.outputs.shard_32 }}
+      shard_33: ${{ steps.complete.outputs.shard_33 }}
+      shard_34: ${{ steps.complete.outputs.shard_34 }}
+      shard_35: ${{ steps.complete.outputs.shard_35 }}
+      shard_36: ${{ steps.complete.outputs.shard_36 }}
+      shard_37: ${{ steps.complete.outputs.shard_37 }}
+      shard_38: ${{ steps.complete.outputs.shard_38 }}
+      shard_39: ${{ steps.complete.outputs.shard_39 }}
+      shard_40: ${{ steps.complete.outputs.shard_40 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
