@@ -182,7 +182,8 @@ def test_a_word_in_the_number_column_keeps_a_dated_copy_the_same_ledger(client, 
 
 
 @pytest.mark.parametrize("order", permutations(range(3)), ids=lambda order: "".join(map(str, order)))
-def test_a_return_in_a_later_file_parts_two_payment_numbers_again(client, make_case, order):
+def test_two_payment_numbers_are_asked_with_and_without_the_return(client, make_case, order):
+    """Two issued numbers that differ count twice and are asked (table, row 2); a return in a file of its own changes nothing."""
     rows = [_paid(MOMENT, "SYN-P-B", "借", "900.00", "BANK20261201001234", "PAY1"),
             _paid(MOMENT, "SYN-P-B", "借", "900.00", "BANK20261201001234", "PAY2"),
             _paid(MOMENT, "SYN-P-C", "贷", "1000.00", "BANK20261201001235", "PAY3")]
@@ -190,7 +191,7 @@ def test_a_return_in_a_later_file_parts_two_payment_numbers_again(client, make_c
     for turn, at in enumerate(order):
         _import(client, case, f"SYN-{at}.csv", _table([PAID_HEAD, rows[at]], "csv"))
         if turn == 1 and 2 not in order[:2]:
-            assert counted(client, case) == (1, [("CNY", "100.00")]) and asked(client, case) == 0
+            assert counted(client, case) == (2, [("CNY", "200.00")]) and asked(client, case) == 1
     assert counted(client, case) == (3, [("CNY", "300.00")]) and asked(client, case) == 1
 
 
