@@ -1,8 +1,7 @@
-"""One account printed once for each of its cards: one posting where a number and the balance tell, else both and a question.
+"""One account printed once for each of its cards (ruling of 2026-12-25): one posting where number and balance tell, else both and a question.
 
-Rulings of 2026-12-25, and of 2026-12-26 for a balance without a number: one ledger cannot leave the same balance after
-two payments of an amount above zero unless as much came in between, so beside one second and one named counterparty
-the balance alone proves one payment (``docs/money-contract.md``, row 4 of the decision table).
+Since 2026-12-26 the balance tells without a number where the balance right before, in the same file, leads to it with
+one payment (``test_two_cards_one_balance.py``); the first posting of a file has none, so there both still count.
 """
 import io
 import json
@@ -68,11 +67,11 @@ def test_two_payments_of_one_moment_printed_twice_stay_two(client, database, mak
 
 
 @carriers
-@pytest.mark.parametrize("missing", ["balance", "both"])
-def test_without_a_balance_both_count_and_are_asked(client, database, make_case, carrier, missing):
+@pytest.mark.parametrize("missing", ["number", "balance", "both"])
+def test_without_a_number_or_a_balance_both_count_and_are_asked(client, database, make_case, carrier, missing):
     case = make_case("Synthetic unproved prints")
     when, flag, amount, balance, number = LEDGER[1]
-    line = (when, flag, amount, "", "" if missing != "balance" else number)
+    line = (when, flag, amount, "" if missing != "number" else balance, "" if missing != "balance" else number)
     _put(client, case, [_row(card, *line, 日志号="") for card in CARDS], carrier)
     assert _found(database, case) == (["30.00", "30.00"], 0, 1)
 
@@ -173,7 +172,7 @@ def test_a_posting_both_pages_print_counts_once_though_each_page_reads_on(client
     assert _found(database, case) == (["1000.00", "1000.00", "2000.00", "2000.00", "0.50"], 0, 0)
 
 
-@pytest.mark.parametrize("known,expected", [("both", (3, 0, 0)), ("number", (6, 0, 3)), ("balance", (3, 0, 0))])
+@pytest.mark.parametrize("known,expected", [("both", (3, 0, 0)), ("number", (6, 0, 3)), ("balance", (4, 0, 1))])
 def test_a_sheet_for_each_card_is_read_as_one_file(client, database, make_case, known, expected):
     from openpyxl import Workbook
     case = make_case("Synthetic sheets")
@@ -205,7 +204,7 @@ def test_the_question_outlives_the_source_that_asked_first(client, database, mak
 
 
 @carriers
-@pytest.mark.parametrize("known,expected", [("both", (1, 0, 0)), ("balance", (1, 0, 0)), ("number", (3, 0, 3))])
+@pytest.mark.parametrize("known,expected", [("both", (1, 0, 0)), ("balance", (3, 0, 3)), ("number", (3, 0, 3))])
 def test_a_row_without_its_card_is_told_the_same_way(client, database, make_case, carrier, known, expected):
     case = make_case("Synthetic blank card")
     when, flag, amount, balance, number = LEDGER[1]
@@ -218,14 +217,13 @@ def test_a_row_without_its_card_is_told_the_same_way(client, database, make_case
 @carriers
 @pytest.mark.parametrize("missing", ["balance", "number"])
 @pytest.mark.parametrize("blank_first", [False, True])
-def test_a_print_that_alone_leaves_a_cell_blank(client, database, make_case, carrier, missing, blank_first):
+def test_a_print_that_alone_leaves_a_cell_blank_counts_and_is_asked(client, database, make_case, carrier, missing, blank_first):
     case = make_case("Synthetic one blank cell")
     when, flag, amount, balance, number = LEDGER[1]
     rows = [_row(CARDS[0], *LEDGER[1], 日志号=""),
             _row(CARDS[1], when, flag, amount, balance if missing != "balance" else "", number if missing != "number" else "", 日志号="")]
     _put(client, case, rows[::-1] if blank_first else rows, carrier)
-    # The balance both write proves one payment; without it nothing does.
-    assert _found(database, case) == ((["30.00", "30.00"], 0, 1) if missing == "balance" else (["30.00"], 0, 0))
+    assert _found(database, case) == (["30.00", "30.00"], 0, 1)
 
 
 @carriers

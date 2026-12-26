@@ -8505,6 +8505,7 @@ function reportedDestinationMarkup(value, visible) {
 function traceAnswerMarkup(answer, role, ids = null) {
   if (!answer) return '';
   const word = role === 'source' ? '来源' : '去向', chosen = answer.row_ids;
+  if (answer.party && ids) return ''; // Whom the original names was judged, not which record: that is taken back first.
   const button = (verdict, label) => `<button type="button" class="btn small" data-trace-answer="${verdict}"
     data-trace-role="${role}" data-trace-mark="${esc(answer.mark || '')}"${ids ? ` data-ids="${esc([...new Set([...(chosen || []), ...ids])].join(','))}"` : ''}>${label}</button>`;
   if (ids) {
@@ -8512,7 +8513,7 @@ function traceAnswerMarkup(answer, role, ids = null) {
     return `<span class="sg-pair-actions sg-trace-actions">${kept ? `<span>已认定为${word}</span>` : button('chosen', `认定为${word}`)}</span>`;
   }
   return `<span class="sg-pair-actions sg-trace-actions">${answer.open ? button('unknown', `认定${word}不明`) + (answer.mark ? button('open', '撤回认定') : '')
-    : `<span role="status">${chosen.length ? `已认定 ${fmtCount(chosen.length)} 笔${word}` : `已认定${word}不明`}</span>${button('open', '撤回认定')}`}</span>`;
+    : `<span role="status">${answer.party ? '对方按原句判断' : chosen.length ? `已认定 ${fmtCount(chosen.length)} 笔${word}` : `已认定${word}不明`}</span>${button('open', '撤回认定')}`}</span>`;
 }
 
 async function submitTraceAnswer(selection, { traceRole: role, traceAnswer: verdict, traceMark: mark, ids }) {
@@ -10299,13 +10300,19 @@ async function refreshManagedCases(canSwitch) {
 }
 
 async function openManagedCase(id, context, options = {}) {
-  const current = () => isCurrentCase(context) && (!options.canSwitch || options.canSwitch());
+  // The last case chosen is the one that opens. An earlier choice still waiting here gives way to it.
+  const choice = options.choice ?? (state.caseChoice = (state.caseChoice || 0) + 1);
+  // The case may still be opening, and that opening settles on a canvas of its own. The choice is for the case
+  // and holds through it, but not through a canvas the user picks.
+  const opening = state.firstScreen;
+  const current = () => choice === state.caseChoice && (!options.canSwitch || options.canSwitch())
+    && (isCurrentCase(context) || !!opening && isCurrentCase(context, false) && isCurrentCase(opening.context));
   if (!current()) return false;
   const startup = state.firstScreen?.startup;
   if (startup) {
     // The opening settles on a canvas of its own (the one the case last showed, a link's) after the case was
     // chosen. The choice is for the case: it holds while the case does, and goes on from that canvas.
-    if (!await startup || !isCurrentCase(context, false) || options.canSwitch && !options.canSwitch()) return false;
+    if (!await startup || choice !== state.caseChoice || !isCurrentCase(context, false) || options.canSwitch && !options.canSwitch()) return false;
     context = caseContext();
   }
   if (window.FundsImportWorkflow) {

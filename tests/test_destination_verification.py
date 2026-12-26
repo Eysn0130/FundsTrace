@@ -176,7 +176,7 @@ def test_a_package_round_trip_keeps_dots_marks_and_membership(client, make_case)
 
 
 TRACE_MEMBERS = {"trace_verifications.parquet", "trace_pending.parquet", "untracked_flows.parquet", "trace_judgments.parquet",
-                 "trace_requests.parquet", "trace_status.parquet", "trace_unfinished.parquet"}
+                 "trace_requests.parquet", "trace_status.parquet", "trace_unfinished.parquet", "trace_party_refusals.parquet"}
 
 
 def older_package(content):

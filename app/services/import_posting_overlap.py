@@ -1,9 +1,10 @@
 """Separate a comparable registered posting from evidence of its original row."""
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from decimal import Decimal
 from contextlib import nullcontext
 from functools import lru_cache, partial
+from itertools import combinations
 import hashlib
 import json
 import re
@@ -631,6 +632,12 @@ def _own_side(row):
     own = row.get("self_account")
     ends = row.get("payer_account"), row.get("payee_account")
     return ends.index(own) if own and own in ends and ends[0] != ends[1] else None
+
+
+def _party(text):
+    """A counterparty's number or name as a row writes it, "" where it names nobody: blank, a placeholder, zeros or masked."""
+    text = (text or "").strip()
+    return "" if "*" in text or is_placeholder(text) or not text.strip("0") else text
 
 
 class _UntellingNumbers:
@@ -2690,14 +2697,14 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     moved = set()
     restated = import_reprints.restated(plan, incoming, by_position, moved)
     sheets = import_reprints.sheets(plan, incoming, file_of)
-    carded_groups = import_reprints.on_two_cards(plan, incoming)
-    if not twice and not collisions and not similar and not shared and not restated and not carded_groups and not sheets and not import_reprints.read_otherwise(case, plan, excluded):
+    moment_groups = import_reprints.at_one_moment(plan, incoming)
+    if not twice and not collisions and not similar and not shared and not restated and not moment_groups and not sheets and not import_reprints.read_otherwise(case, plan, excluded):
         return set()
     members = {m["member_path"]:m["sha256"] for m in plan["members"]}
     docs = {d["member_path"]:d for d in plan["documents"]}
     positions = {item["_source_row"] for key in collisions for group in (incoming[key], read_only[key]) for item in group}
     positions |= similar.keys() | {pos for files in (*shared, *sheets) for found in files.values() for pos in found}
-    positions |= {pos for found in (*restated, *carded_groups) for pos in found}
+    positions |= {pos for found in (*restated, *moment_groups) for pos in found}
     collision_records, wanted = _collision_records(plan, positions, by_position)
     unreadable_here, unreadable_old, joined_old, joined_here = set(), defaultdict(set), defaultdict(set), set()
     actual = _original_rows(session, members, docs, wanted, plan["profile"], snapshot, exclusivity=True, decoded=decoded,
@@ -2952,50 +2959,126 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         """Whether a row states a transaction number, zeros alone being none, and the balance after it."""
         return bool((stated_trade_no(row) or "").strip("0")) and untelling.states_balance(row)
 
-    account_moves = {}
+    pages_of, slots_of = {}, {}
 
-    def comes_back(row):
-        """Whether the account moved as much the other way in the second of a row: its balance may have come back."""
-        if not account_moves:
+    def page_of(pos):
+        """The rows of the own account and currency in the file of a row, by their time: ``(times in order, {time: [row]})``."""
+        row = by_position[pos]
+        if not pages_of:
             for entry in by_position.values():
-                if (side := _own_side(entry)) is not None and entry.get("trade_time"):
-                    account_moves.setdefault((entry["self_account"], entry.get("currency") or "", same_ledger_repeat.moment(entry)[0], side), set()).add(
-                        (Decimal(str(entry["amount"] or 0)), entry.get("balance")))
-        back = account_moves.get((row["self_account"], row.get("currency") or "", same_ledger_repeat.moment(row)[0], 1 - _own_side(row)), ())
-        return sum(amount for amount, _ in back) >= Decimal(str(row["amount"]))
+                if entry.get("self_account") and entry.get("trade_time") and _own_side(entry) is not None:
+                    pages_of.setdefault((file_of(plan["records"][entry["_source_row"] - 1]["member_path"]), entry["self_account"],
+                                         entry.get("currency") or ""), defaultdict(list))[same_ledger_repeat.moment(entry)].append(entry)
+            for key, moments in pages_of.items():
+                pages_of[key] = sorted(moments), moments
+        return pages_of[file_of(plan["records"][pos - 1]["member_path"]), row["self_account"], row.get("currency") or ""]
+
+    def moves(row):
+        amount = Decimal(str(row["amount"] or 0))
+        return amount if _own_side(row) else -amount
+
+    def by_the_balances(pos):
+        """How often the balances around it say that the rows which write the second, amount, side and balance of this one
+        were paid: "once", "each" (each row a payment), or None. A bank may print the closing balance of a second beside
+        each of its rows, so all of them are read together. "once" needs the balance right before in the same file: no
+        other file, nor a movement without a balance, may then have come in between. As much moved the other way within
+        the second, or at a time of the day that is not written, leaves both possible."""
+        row, (times, moments) = by_position[pos], page_of(pos)
+        when, left, change = same_ledger_repeat.moment(row), same_ledger_repeat.decimal(row.get("balance")), moves(row)
+        here = [(moves(entry), same_ledger_repeat.decimal(entry.get("balance")), entry.get("payer_account") or "", entry.get("payee_account") or "")
+                for entry in moments[when]]
+        # A row without its balance is one movement each; of those that write one alike, one.
+        single = [entry[0] for entry in here if entry[1] is None] + [entry[0] for entry in {entry for entry in here if entry[1] is not None}
+                                                                     if entry[:2] != (change, left)]
+        (basis, clock), _ = when
+        day, minute = clock.replace(hour=0, minute=0, second=0, microsecond=0), clock.replace(second=0, microsecond=0)
+        unwritten = [entry for at in {((basis, day), True), ((basis, day), False), ((basis, minute), False)} - {when} for entry in moments.get(at, ())
+                     if at[0][1] == day or import_reprints.second(entry, plan["records"][entry["_source_row"] - 1]["details"]) is None]
+        returned = sum(abs(moved) for moved in (*single, *map(moves, unwritten)) if (moved > 0) != (change > 0))
+        before, place = set(), bisect_left(times, when)
+        while place:
+            place -= 1
+            if any(same_ledger_repeat.decimal(entry.get("balance")) is None and moves(entry) for entry in moments[times[place]]):
+                return None
+            before |= {same_ledger_repeat.decimal(entry.get("balance")) for entry in moments[times[place]]} - {None}
+            if before and not times[place][1]:
+                break    # A row that writes the day alone stands anywhere in it: the time before it tells as well.
+        beside = {entry[1] for entry in here if entry[:2] != (change, left) and entry[1] is not None}
+        each = left - sum(entry[0] for entry in here) in before
+        once = left - change in before | beside or left - change - sum(single) in before
+        if each:
+            return None if once else "each"
+        return "once" if once and returned < abs(change) else None
+
+    def readings_at(pos):
+        """The numbers a row writes under any heading, whatever column the import reads as a number; None if unread."""
+        record = collision_records.get(pos)
+        original = actual.get((record.member, record.number)) if record is not None else None
+        if original is None or len(original) < 11:
+            return None
+        named = _named_cells((*original[:10], frozenset(), *original[11:]), frozenset())
+        return None if named is None else _issued_numbers(named[0])
+
+    def numbers_beside(pos):
+        """``(headings, readings)`` of the rows that write the second, amount, side and balance of this one: the headings
+        under which they write two different numbers, and what every other row compared writes."""
+        row = by_position[pos]
+        if not slots_of:
+            for at in collision_records:
+                entry = by_position[at]
+                if entry.get("self_account") and entry.get("trade_time") and (found := readings_at(at)):
+                    slots_of.setdefault(slot_of(entry), []).append(found)
+                    for reading in found.items():
+                        written_in.setdefault(reading, set()).add(slot_of(entry)[:-1])
+        if (known := split_headings.get(slot_of(row))) is None:
+            told = defaultdict(set)
+            for found in slots_of.get(slot_of(row), ()):
+                for name, reading in found.items():
+                    told[name].add(reading)
+            known = split_headings[slot_of(row)] = {name for name, found in told.items() if len(found) > 8 or any(
+                _reading_relation(left, right) == "distinct" for left, right in combinations(sorted(found, key=repr), 2))}
+        return known
+
+    written_in, split_headings = {}, {}
+
+    def slot_of(row):
+        return (row["self_account"], row.get("currency") or "", same_ledger_repeat.moment(row), Decimal(str(row["amount"] or 0)), _own_side(row),
+                same_ledger_repeat.decimal(row.get("balance")))
+
+    def parties(row, peer):
+        """The counterparty's numbers and names two rows of one side write: ``([number, number], [name, name])``."""
+        end = "payee" if _own_side(row) == 0 else "payer"
+        return tuple([_party(entry.get(f"{end}_{field}")) for entry in (row, peer)] for field in ("account", "name"))
+
+    def two_parties(accounts, names):
+        return bool(accounts[0] != accounts[1] if all(accounts) else all(names) and names[0] != names[1])
 
     def by_balance(pos, peer_pos):
         """Whether the balance after two rows of one own account, second, amount and side proves them one payment
-        (rulings of 2026-12-26): it is not zero and follows the account, no number of theirs differs, and another number
-        of their own (the bank's log or voucher number) is one too, or both write one other party and nothing brought
-        the balance back within the second. What the balances around them show is asked elsewhere (``moved``)."""
+        (rulings of 2026-12-26): both write the second and one balance that is not zero and follows the account, no
+        number of theirs differs, they name no two counterparties, the balances around them allow it
+        (``by_the_balances``), and both name one counterparty or write another number of their own alike (the bank's log
+        or voucher number)."""
         row, peer = by_position[pos], by_position[peer_pos]
-        if (_own_side(row) is None or _own_side(row) != _own_side(peer) or not untelling.states_balance(row)
-                or same_ledger_repeat.decimal(row.get("balance")) != same_ledger_repeat.decimal(peer.get("balance"))):
+        balance = same_ledger_repeat.decimal(row.get("balance"))
+        if (not balance or _own_side(row) is None or not row.get("self_account") or "*" in row["self_account"] or slot_of(row) != slot_of(peer)):
             return False
-        originals = [actual.get((record.member, record.number)) if record is not None else None
-                     for record in map(collision_records.get, (pos, peer_pos))]
-        if None in originals or len(originals[0]) < 11 or len(originals[1]) < 11:
-            return False
-        # Under its heading, whatever column the import reads as a number.
-        mine, theirs = (_named_cells((*original[:10], frozenset(), *original[11:]), frozenset()) for original in originals)
-        if mine is None or theirs is None:
-            return False
-        mine, theirs = _issued_numbers(mine[0]), _issued_numbers(theirs[0])
-        relation = _shared_relation(mine, theirs)
-        if relation == "distinct":
-            return False
-        if not stated_trade_no(row) and not stated_trade_no(peer) and relation == "same" and own_readings(mine).keys() & own_readings(theirs).keys():
-            return True
         times = [import_reprints.second(entry, plan["records"][at - 1]["details"]) for entry, at in ((row, pos), (peer, peer_pos))]
-        if None in times or times[0] != times[1] or not Decimal(row["balance"]):
+        if None in times or times[0] != times[1] or row["self_account"] in still_here():
             return False
-        end = "payee" if _own_side(row) == 0 else "payer"
-        accounts, names = ([(entry.get(f"{end}_{field}") or "").strip() for entry in (row, peer)] for field in ("account", "name"))
+        accounts, names = parties(row, peer)
+        if two_parties(accounts, names):
+            return False
+        mine, theirs = readings_at(pos), readings_at(peer_pos)
+        if mine is None or theirs is None or _shared_relation(mine, theirs) == "distinct":
+            return False
+        split = numbers_beside(pos)
+        if any(name not in mine or mine[name] != theirs.get(name) for name in split):
+            return False    # Rows of this balance write two numbers: a row that writes neither may be either.
         party = accounts if all(accounts) else names
-        if not all(party) or party[0] != party[1]:
-            return False
-        return not comes_back(row) and row["self_account"] not in still_here()
+        logged = any(mine[name] == theirs[name] and len(written_in.get((name, mine[name]), ())) < 2
+                     for name in own_readings(mine).keys() & own_readings(theirs).keys())
+        return bool(all(party) and party[0] == party[1] or logged) and by_the_balances(pos) == "once"
 
     still_known = None
 
@@ -3018,7 +3101,12 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             return "name"
         if None not in (row.get("balance"), peer.get("balance")) and own_books(pos, peer_pos, (cards[0][0], cards[1][0])):
             return "books"
-        return None if told_whole(row) and told_whole(peer) or by_balance(pos, peer_pos) else "partial"
+        return None if one_number(pos, peer_pos) or by_balance(pos, peer_pos) else "partial"
+
+    def one_number(pos, peer_pos):
+        """Whether two rows of one posting's facts state its number and balance, and the balances around them do not count
+        each of them."""
+        return told_whole(by_position[pos]) and told_whole(by_position[peer_pos]) and by_the_balances(pos) != "each"
 
     compared = {key: [row for row in group if row["_source_row"] not in barred] for key, group in incoming.items()}
     parted, unproved_rows, unproved_sheets = {}, {}, {}
@@ -3031,7 +3119,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     prints.update(twice)
     prints.update(import_reprints.told_twice(
         case, plan, restated, by_position, collision_records, numbers_of, prints.keys() | barred, moved, booked_apart, by_balance, unproved_rows, excluded))
-    for pos, peers in import_reprints.unproved_cards(carded_groups, by_position, numbers_of, still_here() if carded_groups else (),
+    for pos, peers in import_reprints.unproved_beside(moment_groups, by_position, numbers_of, still_here() if moment_groups else (),
                                                      prints.keys() | barred, booked_apart).items():
         unproved_rows.setdefault(pos, peers)
     prints.update(import_reprints.between_sheets(
@@ -3102,12 +3190,12 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         later = max(pos, peer_pos)
         cells = "、".join(f"R{collision_records[number].number}C{card[1]}" for number, card in
                          sorted(((pos, cards[0]), (peer_pos, cards[1]))))
-        whole = numbered and told_whole(by_position[pos]) and told_whole(by_position[peer_pos])
+        whole = numbered and one_number(pos, peer_pos)
         if whole or by_balance(pos, peer_pos):
             if own_books(pos, peer_pos, (cards[0][0], cards[1][0])):
                 card_notes[pos] = f"独立卡栏{cells}不同，两张卡各自的余额都连续，合在一起不连续，是两笔，分别计入。"
                 return "distinct", ({}, {}), []
-            differ = "、".join(f"C{column}「{name}」" for name, column in (relation[1] if relation else ())[:8])
+            differ = "、".join(f"C{column}「{name}」" for name, column in (relation[1] if relation and relation[0] == "one" else ())[:8])
             shared = "流水号和交易后余额都" if whole else "交易后余额"
             card_notes[later] = (f"独立卡栏{cells}不同，{shared}相同" + (f"（{differ}写法不同）" if differ else "")
                                  + "，是同一账户流水在两张卡上各印一遍，只计一笔。")

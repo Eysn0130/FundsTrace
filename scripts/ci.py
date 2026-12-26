@@ -18,12 +18,15 @@ GROUPS = ("python", "react", "desktop")
 REQUIRED_CHECK = "PR required"
 JOBS = ("plan", "python", "affected", "upgrade", "react", "desktop")
 AWAIT_TRAIN = (
-    "本 PR 的自身检查已通过。全量 Python 测试随集成车次（train/ 分支）或 full-ci 标签运行，"
-    "之前 PR required 保持等待，不能合并。"
+    "This PR's own checks passed. The full Python run comes with an integration train (train/ branch) or the "
+    "full-ci label; until then PR required stays pending and the PR cannot be merged."
 )
-INTO_TRAIN = "本 PR 的自身检查已通过，可按复核结论并入车次分支。全量 Python 测试由该车次合入 main 前运行。"
+INTO_TRAIN = (
+    "This PR's own checks passed; it may join the train branch once its review passed. "
+    "The train runs the full Python tests before it enters main."
+)
 # Keep in step with scripts/test.py and the workflow's Python matrix and outputs.
-PYTHON_SHARDS = 32
+PYTHON_SHARDS = 40
 SHARD_REPORT = re.compile(r"([0-9a-f]{64}) ([0-9]+) ([0-9]+) ([0-9]+)")
 DOC_MEDIA = {
     ".avif", ".bmp", ".gif", ".ico", ".jpeg", ".jpg", ".png", ".svg",
@@ -266,7 +269,7 @@ def main(argv=None):
             if complete != (args.check_name == REQUIRED_CHECK):
                 raise ValueError(f"{args.check_name!r} is the wrong name for this result")
             waiting = AWAIT_TRAIN if args.base_ref == "main" else INTO_TRAIN
-            print("CI gate passed" if complete else f"::notice title=等待集成车次::{waiting}")
+            print("CI gate passed" if complete else f"::notice title=Full run pending::{waiting}")
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         print(f"CI {args.command} failed: {error}", file=sys.stderr)
         return 1

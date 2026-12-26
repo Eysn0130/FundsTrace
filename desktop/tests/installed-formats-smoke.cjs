@@ -29,6 +29,13 @@ function argsOf(args) {
   }
   return { backend: result['--backend'], fixtures: result['--fixtures'], python: result['--python'], report: result['--report'] };
 }
+// What a failed run writes into its report. An assertion compares only the synthetic fixtures with what the backend read
+// of them, so its message is kept; any other error may name a path of the machine and leaves only its kind.
+function failureDetail(error) {
+  const line = /installed-formats-smoke\.cjs:(\d+)/.exec(String(error?.stack ?? '').replace(String(error?.message ?? ''), ''));
+  return { kind: String(error?.code || error?.name || 'Error').slice(0, 80), line: line ? Number(line[1]) : null,
+    message: error instanceof assert.AssertionError ? error.message.slice(0, 4000) : null };
+}
 function within(root, file) {
   const relative = path.relative(root, file);
   return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
@@ -444,6 +451,7 @@ async function run(options) {
       assert.equal(digest(await fs.readFile(path.join(options.backend, 'build-manifest.json'))), report.backendManifestSha256);
       assert.equal(digest(await fs.readFile(path.join(options.backend, 'funds-trace-backend.exe'))), report.backendExecutableSha256);
     } catch (error) { failed ||= error; }
+    if (failed) report.failure = failureDetail(failed);
     if (!failed && CHECKS.every(key => report.checks[key] === true)) report.status = 'passed';
     await fs.writeFile(options.report, JSON.stringify(report, null, 2) + '\n');
   }
@@ -451,7 +459,7 @@ async function run(options) {
   assert.equal(report.status, 'passed'); return report;
 }
 
-module.exports = { assertFourFormatSources, argsOf, within, canonicalPackage, journalCounts, moneyFacts, timeOf, effectiveFacts, statFacts, expectedFacts, CHECKS, FILES, SIMPLE, CHAIN, run };
+module.exports = { assertFourFormatSources, argsOf, assertMoney, failureDetail, within, canonicalPackage, journalCounts, moneyFacts, timeOf, effectiveFacts, statFacts, expectedFacts, CHECKS, FILES, SIMPLE, CHAIN, run };
 if (require.main === module) run(argsOf(process.argv.slice(2))).then(() => process.stdout.write('{"status":"passed","installedFormats":true}\n')).catch(() => {
   process.stderr.write('Installed frozen import format acceptance failed; inspect the owned stage receipt.\n'); process.exitCode = 1;
 });

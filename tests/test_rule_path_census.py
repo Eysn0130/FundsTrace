@@ -6,6 +6,8 @@ import random
 
 import pytest
 
+from app import table_import
+
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 
 
@@ -141,3 +143,19 @@ def test_the_lead_is_read_on_the_tokens_that_spell_the_option(closing, lead):
              _step("rency", -.0, ("sor", -9.0)), _step(closing, -.1, ('"\n', -.3), ("_x", -4.0)), _step(rest, -.1, ("}", -.1))]
     assert probe._lead("".join(step["token"] for step in steps), steps) == pytest.approx(lead)
     assert probe._lead('{"choice": "currency"}', steps) is None
+
+
+def test_a_column_only_an_answer_may_enter_is_no_failure_of_a_rule():
+    from app.services.decisions import import_assessed, import_queue
+    from test_import_assessed import HEAD, PROFILE, clocked, day, region, serial
+
+    # The posting's time is decided; its numbers carry the day of a second column whose heading nobody can read.
+    rows = [[clocked(i), "SYN-A", "贷", "10.00", f"{110 + i * 10}.00", "货款", serial()(i), f"{day(i)} 23:{i:02d}:00"] for i in range(12)]
+    table = region(rows, [*HEAD, "流水号", "经办时间"], asked=set())
+    table = table._replace(decided={**table.decided, 7: "trade_no"})
+    found = census.Census()
+    found.region("合成", table, lambda reg, field, column: import_assessed.verify(reg, field, column, PROFILE), table_import._MODEL_COVERS,
+                 lambda heading: import_queue._open_uses(heading, PROFILE), {"file": 1},
+                 lambda reg, field, column: import_assessed._carries(field, column, reg, PROFILE))
+    counted = found.report()["paths"]["trade_time"]
+    assert counted["by_given_heading"] and not counted.get("wrong_supported") and not found.passed
