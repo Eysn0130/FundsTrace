@@ -1642,6 +1642,7 @@ except Exception:
             $Value = & $HelperField $Helper @('failedCheck')
             if ($Value -cmatch '\A[A-Za-z0-9_]{1,80}\z') { $Report.helperFailedCheck = $Value }
             $Value = & $HelperField $Helper @('failureDetail', 'step')
+            if (-not $Value -and $Report.helperFailedCheck -ceq 'installedReactWorkspaceOpened') { $Value = & $HelperField $Helper @('workspaceEntryStep') }
             if ($Value -cmatch '\A[a-z0-9-]{1,40}\z') { $Report.helperFailedStep = $Value }
             $Value = & $HelperField $Helper @('failure', 'kind')
             if ($Value -cmatch '\A[A-Za-z0-9_]{1,40}\z') { $Report.helperFailureKind = $Value }

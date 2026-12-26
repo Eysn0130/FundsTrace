@@ -6,6 +6,7 @@ import subprocess
 import pytest
 
 from app import db
+from app.services import tracing
 from test_proven_destinations import A, B, C, D, E, graph, imported, rows_by, statement, trace
 from test_trace_barred_dot import statement as closing
 from test_trace_review import review
@@ -169,6 +170,43 @@ def test_the_dot_of_an_automatic_step_is_answered_at_the_record_that_shows_it(cl
     # A step of the other direction traced from the record itself does not hide this one.
     trace(client, cid, dot, direction="source")
     assert _step(client, cid, dot)["answer"] == OPEN
+
+
+def test_one_payment_has_one_answer_whichever_record_it_is_given_at(client, make_case):
+    """甲's and 乙's records of one transfer are both traced: an answer at one stands at the other, and is replaced there."""
+    cid = make_case("SYN one answer for a payment")
+    imported(client, cid, closing(A, ("2026-06-16 08:00:00", E, "进", "5.00"), ("2026-06-17 08:00:00", E, "进", "100.00"),
+                                  ("2026-06-17 08:30:00", B, "出", "100.00"), ("2026-06-18 08:00:00", E, "出", "5.00")),
+             "a.csv", mark_own=True)
+    # Only balances on both sides make the two records one payment; 戊's record, unknown to 乙's ledger, keeps the step open.
+    imported(client, cid, closing(B, ("2026-06-16 08:00:00", E, "进", "5.00"), ("2026-06-17 08:30:30", A, "进", "100.00"),
+                                  ("2026-06-17 10:00:00", C, "出", "70.00"), ("2026-06-17 11:00:00", D, "出", "30.00"),
+                                  ("2026-06-18 08:00:00", E, "出", "5.00")), "b.csv", mark_own=True)
+    imported(client, cid, statement(E, ("2026-06-17 09:30:00", B, "出", "30.00")), "e.csv")
+    same = [str(row["id"]) for row in db.q_raw("""select id from flows where case_id=? and payer_account=? and payee_account=?
+        order by id""", [cid, A, B])]
+    ids = rows_by(client, cid)
+    first, second = ids[B, C, "70.00"], ids[B, D, "30.00"]
+    assert len(same) == 2 and len(tracing._fold_mates(cid, same[:1])) == 2
+    for record in same:
+        trace(client, cid, record)
+    given = lambda: {(str(row["anchor_id"]), str(row["chosen_id"])) for row in db.q_raw(
+        "select anchor_id,chosen_id from trace_judgments where case_id=?", [cid])}
+    for at, other, chosen in ((same[0], same[1], first), (same[1], same[0], second)):
+        _answer(client, cid, at, "chosen", [chosen])
+        assert given() == {(at, chosen)}
+        for record in (at, other):
+            step = _step(client, cid, record)
+            assert step["status"] == "judged" and step["answer"]["row_ids"] == [chosen]
+        shown, dots = _shown(client, cid)
+        assert int(chosen) in shown and not {int(first), int(second)} - {int(chosen)} & shown and dots == []
+    # Taken back at the record it was not given at.
+    _answer(client, cid, same[0], "open")
+    assert not given() and all(_step(client, cid, record)["answer"]["open"] for record in same)
+    # That no record shows it is one answer too.
+    _answer(client, cid, same[0], "unknown")
+    assert given() == {(same[0], same[0])} and not _shown(client, cid)[1]
+    assert all(_step(client, cid, record)["status"] == "judged" for record in same)
 
 
 def test_the_buttons_of_the_panel():

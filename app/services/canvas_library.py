@@ -255,6 +255,18 @@ def _someone_else(question, text, others, own):
     return bool(best) and not any(named(text, name, known) for name, size in tails.items() if size == best)
 
 
+def filed(known, files):
+    """The documents that are called like these files."""
+    called = {one.casefold() for one in files}
+    return [one for one in known.all if re.sub(r"\.\w{1,8}$", "", one[0]["name"]).casefold() in called] if known and called else []
+
+
+def also(known, files):
+    """The numbers in the names of these files that a document has. One that none has is asked for by nobody."""
+    said = [number for one in files for number in numbers(one)]
+    return [one for one in said if any(one in numbers("\n".join([doc["name"], *clauses])) for doc, clauses in known.all)] if known and said else []
+
+
 def telling(documents, question, asked):
     """The clauses a question is likely after: with its number, an amount, or its own words, in their order."""
     from .canvas_answer import amounts_of
@@ -294,6 +306,7 @@ def ahead(case, known, facts, whole, short, loose, others):
             say("**本案知识库现在读不了**，合同、笔录等文字内容没有查到。")
         return [], whole
     texts = ["\n".join([doc["name"], *clauses]) for doc, clauses in known.all]
+    called = filed(known, facts.files)
     gone = _gone(doc for doc, _ in known.all)
     if asked:
         stands = {one: list(dict.fromkeys(full for text in texts for full in ([one] * (one in numbers(text)) if one in whole else _segment(text, one))))
@@ -301,10 +314,13 @@ def ahead(case, known, facts, whole, short, loose, others):
         full = list(dict.fromkeys(number for one in asked for number in stands[one]))
         found = [one for one, text in zip(known.all, texts) if any(
             number in numbers(text) or number in short and _segment(text, number) == [number] for number in full)]
+        found += [one for one in called if one not in found]
         missing = [one for one in asked if not stands[one] and one not in loose]
         if not found and not missing:
             return [], whole
         whole = list(dict.fromkeys([*whole, *(number for number in full if number not in short)]))
+    elif called:
+        found, missing = called, []
     else:
         rest = facts.question
         for name in sorted({*others, *facts.own}, key=len, reverse=True):

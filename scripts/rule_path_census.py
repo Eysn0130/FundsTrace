@@ -54,7 +54,7 @@ import time
 import warnings
 import zipfile
 
-SUFFIXES = {".csv", ".txt", ".tsv", ".xlsx", ".xls", ".zip"}
+SUFFIXES = {".csv", ".txt", ".tsv", ".xlsx", ".xls", ".zip", ".rar", ".7z"}
 # 每个用途两三种核证认得、规则还不直接认的表头。
 HEADINGS = {
     "amount": ("本笔发生额", "账面金额", "实际金额"),
@@ -183,7 +183,7 @@ class Census:
                     found["by_given_heading:" + check.path.split("__")[1]] += 1
                     own = changed._replace(headings={**changed.headings, column: region.headings.get(column, "")})
                     check = verify(own, field, column)
-                    if (status := check.status) != "supported" or (check.path or "").endswith("heading_answered"):
+                    if (status := check.status) != "supported" or "heading_answered" in (check.path or ""):
                         continue  # 拦下它的是表头，不是核证，不计作反例；表头要靠作答的，规则不写
                 found["wrong_columns"] += 1
                 found["wrong_" + status] += 1
