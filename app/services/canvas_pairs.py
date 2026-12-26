@@ -188,6 +188,7 @@ _GOT_FROM = re.compile(r"(?<!查)(?<!签)收(?:到|过|了|取)*$")
 _FROM_WHOM = re.compile(r"[从向找跟]$")  # Not 由: 由林合成收款 is 林合成 receiving.
 _FOR = re.compile(r"[替帮代为]$")
 _APART = re.compile(r"[和及与跟、]|以及|还有")
+_AS_WELL = "除.*?(?:还|也|另)(?:要|有|需|加)"  # 除了甲的，还要乙的 leaves nobody out.
 _EXCEPT = re.compile(r"除|以外|之外|剔|去掉|扣掉|(?:不|别|勿)(?:要|用|含|算|包括|包含|列|计)(?:入|进)?(?!漏|忘|少|错)")
 _THEN_GETS = re.compile(rf"(?!的)(?:那里?|那儿|处|手里)?{_GAP}(?:收|拿|得)")
 _EITHER = re.compile(r"往来|来往|收支|双向|进出|互转|互相|相互|彼此|之间|被退|退回|收回")
@@ -200,11 +201,12 @@ def named(db, question):
     """(everyone the question names, in its order, whether it is about what went between two of them). Whom it wants
     left out is not counted. None among them is the case's own side, where nobody else is left to be shown."""
     question, found, _ = _said(db, question)
-    left = [part.span() for part in re.finditer(f"[^{_STOP}]+", question) if _EXCEPT.search(part[0])]
+    left = [part.span() for part in re.finditer(f"[^{_STOP}]+", question) if _EXCEPT.search(part[0])
+            and not re.search(_AS_WELL, question[part.start():])]
     out = [any(start <= at < end for start, end in left) for _, at, _ in found]
     people = list(dict.fromkeys(name for (name, _, _), gone in zip(found, out) if not gone))
     between = not any(out) and len(found) == len(people) == 2 and re.fullmatch(r"[和及与跟同、]|以及", question[found[0][2]:found[1][1]]) \
-        and re.match(rf"(?:之间|相互|互相|彼此)?(?:的)?(?:{_EITHER.pattern})", question[found[1][2]:])
+        and re.match("之间|相互|互相|彼此|的?(?:往来|来往|互转)", question[found[1][2]:])
     return people or [None] * any(out), bool(between)
 
 
@@ -212,7 +214,7 @@ def left_out(db, question):
     """The parts that want somebody left out, 除了付给周测试的, in the question's words."""
     question, found, _ = _said(db, question)
     return [part[0] for part in re.finditer(f"[^{_STOP}]+", question)
-            if _EXCEPT.search(part[0]) and any(part.start() <= start < part.end() for _, start, _ in found)]
+            if _EXCEPT.search(part[0]) and not re.search(_AS_WELL, question[part.start():]) and any(part.start() <= start < part.end() for _, start, _ in found)]
 
 
 def ways(db, question, before=None):

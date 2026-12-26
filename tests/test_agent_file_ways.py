@@ -223,3 +223,11 @@ def test_an_own_holder_who_is_left_out_is_not_all_that_is_shown(client, make_cas
         assert found == {"本方付出": (7, Decimal(257000)), "本方收进": (5, Decimal(139500))}
     finally:
         case_database.release(cid)
+
+
+@pytest.mark.parametrize("question,names", [("把林合成和周测试的收支做成 Excel", ("林合成", "周测试")), ("把周测试和丙测试商行的收支做成 Excel", ("周测试", "丙测试商行")),
+                                            ("除了周测试的流水，还要丙测试商行的流水，做成 Excel", ("周测试", "丙测试商行"))])
+def test_what_each_of_two_moved_is_not_only_what_went_between_them(question, names, case, client, desktop):  # noqa: F811
+    for conditions in ({}, {"payer": "本方"}, {"payer": names[0], "payee": names[1]}):
+        found = export(desktop, register(desktop, binding(client, case)), question, conditions=conditions)
+        assert [one["name"] for one in found["split"]] == [name + way for name in names for way in ("付出", "收进")], conditions
