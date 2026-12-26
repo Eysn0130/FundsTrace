@@ -505,25 +505,23 @@ def _simplified_only(text):
 
 
 def _known_names(case_id):
-    """Every company name that stands on its own in a name column of the case, the other end's or the account holder's."""
+    """Every company's or person's name that stands on its own in a name column of the case, the other end's or the holder's."""
     return {key for row in db.q_raw(f"""select distinct unnest([self_name,payer_name,payee_name]) as name
                 from {db.case_flows(case_id)} where case_id=?""", [case_id])
-            if party_text.is_company(key := party_text.name_key(row["name"]))}
+            if party_text.is_company(key := party_text.name_key(row["name"])) or party_text.is_person(key)}
 
 
 def _written_party(case_id, row, header, line, own, *, source_row, incoming):
     """The other party an unread column of this row writes in full (`party_text.read`), as (party, where), or None.
     Every column headed as the other end must say the same (`_may_be_party`).
 
-    A text does not show where a company's name begins: a remark may have grown together with it ("收款人：急办甲公司").
+    A text does not show where a name begins: a remark may have grown together with it ("收款人：急办甲公司").
     Such a name counts only where a name column of the case writes the very same one, or where the heading itself asks
     for a name and the cell holds nothing else. Beside a complete number the step rests on the number, without the name."""
     from . import trace_named_party
     found, way = {}, "in" if incoming else "out"
     for _, heading, value in _party_cells(row, header, line, own, incoming=incoming):
-        party = party_text.read(heading, value, way)
-        if not party and (number := trace_named_party.labelled_number(heading, value, way)):
-            party = party_text.Party(number, None)
+        party = party_text.read(heading, value, way) or trace_named_party.plain_party(heading, value, way)
         if not party:
             return None
         found.setdefault((account_keys.spelling_key(party.number or ""), party.name), []).append((heading, value, party.number))

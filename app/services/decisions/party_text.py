@@ -140,6 +140,11 @@ def is_company(name):
     return bool(re.search(_SUFFIX + "$", name))
 
 
+def is_person(name):
+    """Whether the text can be a person's name: a surname and one or two characters."""
+    return bool(re.fullmatch(f"(?:{SURNAME})[一-鿿]{{1,2}}", name))
+
+
 def is_whole_cell(heading, value, name):
     """Whether the heading asks for a name ("收款单位", "对方名称") and the cell holds this name and nothing else: then the
     heading says what the cell is. "对方信息" may head anything written about the other end."""

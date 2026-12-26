@@ -173,20 +173,31 @@ def _plain(cell, mentions):
     return True
 
 
-def labelled_number(heading, value, way):
-    """The one complete number this cell writes as the other end's account, beside nothing but what was paid
-    ("货款，收款账号：6222…"), or None. Nothing in it is left to judge: the column is headed as the other end, the label
-    says that it is an account and whose, every other word is one of the closed list, and all fit the row's direction."""
+# Money the named company itself is paid or pays. Rent, wages, freight, a fee or a deposit may go to somebody else.
+_ITS_OWN_MONEY = re.compile("货款|设备款|材料款|工程款|往来款|定金|订金|尾款|余款|预付款|进度款|结算款|款项|[收付汇转交缴领]款")
+
+
+def plain_party(heading, value, way):
+    """The party this cell writes beside nothing but what was paid, or None: one complete number labelled as an account
+    ("货款，收款账号：6222…"), or one name ("收款单位：甲公司，货款"). The column is headed as the other end, every other word
+    is one of the closed list, and all fit the row's direction. Whether a name is whole the text cannot show: the caller
+    has to know it from the case."""
     found = party_mentions.mentions(value) or []
-    if len(found) != 1 or found[0].kind != "number" or not party_text.headed(heading, way):
+    if len(found) != 1 or not party_text.headed(heading, way):
         return None
     [mention] = found
-    number, before = value[mention.start:mention.end], unicodedata.normalize("NFKC", value[:mention.start])
-    if (not party_mentions._ACCOUNT_BEFORE.search(before) or party_mentions.between(value, mention, found) or _steers(value, heading)
-            or not _ways(value, mention, found) <= {way} or party_text.is_other_number(heading, before, number)
-            or counterparty_numbers.multiple_accounts(number)):
+    text, before = value[mention.start:mention.end], unicodedata.normalize("NFKC", value[:mention.start])
+    if party_mentions.between(value, mention, found) or _steers(value, heading) or not _ways(value, mention, found) <= {way}:
         return None
-    return number
+    if mention.kind == "number":
+        return party_text.Party(text, None) if (
+            party_mentions._ACCOUNT_BEFORE.search(before) and not party_text.is_other_number(heading, before, text)
+            and not counterparty_numbers.multiple_accounts(text)) else None
+    beside = before + "\n" + unicodedata.normalize("NFKC", value[mention.end:])
+    if (party_text.may_be_another(text) or re.search("[款费金租资酬息]", _ITS_OWN_MONEY.sub("", beside))
+            or mention.kind == "person" and not party_mentions.is_placed(value, mention)):
+        return None
+    return party_text.Party(None, text)
 
 
 def _steers(cell, *beside):

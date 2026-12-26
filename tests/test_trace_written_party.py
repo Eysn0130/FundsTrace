@@ -201,5 +201,28 @@ def test_a_labelled_account_number_beside_what_was_paid_settles_the_step_by_rule
         assert f"列写明对方：{value}。" in step["proof"]["sentence"] and not graph(client, cid)["trace_pending"]
 
 
+@pytest.mark.parametrize("value,name,settled", [
+    (f"收款单位：{NAME}，货款", NAME, True), (f"货款，{NAME}，合同D69912528", NAME, True), (f"{NAME}，设备款", NAME, True),
+    ("收款人：李仿练，货款", "李仿练", True), ("货款，收款人：李仿练", "李仿练", True),
+    # Something stands directly at the name, or it is another one.
+    (f"货款，急办{NAME}", NAME, False), (f"货款，新{NAME}", NAME, False), (f"货款，{NAME}第二分公司", NAME, False),
+    ("收款人：高李仿，货款", "李仿", False), ("收款人：李仿练，货款", "李仿", False), ("货款，李仿练", "李仿练", False),
+    # Money that may go to somebody else, somebody between, the other direction, or a word that is not listed.
+    (f"收款单位：{NAME}，房租", NAME, False), (f"收款单位：{NAME}，维修费", NAME, False), (f"收款单位：{NAME}，工资", NAME, False),
+    ("收款人：李仿练，代付货款", "李仿练", False), (f"付款单位：{NAME}，货款", NAME, False), (f"收款单位：{NAME}，货款，加急", NAME, False)])
+def test_a_name_the_case_knows_settles_the_step_where_it_stands_whole_beside_what_was_paid(client, make_case, value, name, settled):
+    cid, ids, _ = _case(client, make_case, _written(value))
+    anchor = ids[B, A, "100.03"]
+    out, _ = _ends(ids, anchor)
+    assert trace(client, cid, anchor, x=1)["picked_ids"] == []
+    known = _elsewhere(client, cid, name)
+    step = _step(client, cid, anchor)
+    assert step["status"] == ("proven" if settled else "pending")
+    if settled:
+        assert f"列写明对方：{value}。" in step["proof"]["sentence"]
+        _withdraw(client, cid, known)
+        assert _step(client, cid, anchor)["status"] == "pending"
+
+
 def test_a_number_a_bank_uses_for_itself_counts_only_where_the_original_calls_it_an_account():
     assert party_text.read("对方信息", "收款账号：102100099996", "out") == party_text.read("对方账号", "102100099996", "out") == ("102100099996", None)
