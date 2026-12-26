@@ -446,17 +446,22 @@ const ownOf = (format, blocks, {bytes, sheets} = {}) => format === 'xlsx'
     : one.program ? one.text.split('\n') : []).map(bared).filter(Boolean))];
 const rowOf = ref => +/\d+$/.exec(ref)[0];
 /**
- * Holds a file to the version the program wrote. '' where nothing the program took from the books is any different, 'more'
+ * Holds a file to `wrote`, each version the program wrote, with what was its own there: a change that was let in is no
+ * new measure. '' where nothing the program took from the books is any different, 'more'
  * where something else was added or changed, 'amounts' where that has amounts, and null where the program's part is changed.
  */
-export function keptAs(name, {bytes, own}, after) {
+export function keptAs(name, {wrote}, after) {
+  const found = wrote.map(one => changedFrom(name, one, after));
+  return found.includes(null) ? null : found.at(-1);
+}
+function changedFrom(name, {bytes, own}, after) {
   if (Buffer.compare(bytes, after) === 0) return '';
   try {
     const format = formatOf(name);
     let more = false, amounts = false;
     const other = text => { more = true; if (amountsOf(String(text ?? '')).length || decimal(text)) amounts = true; };
     if (format === 'xlsx') {
-      const alike = (a, b) => (a?.formula ?? null) === (b?.formula ?? null) && (a?.formula != null && b.value === null || (a?.value ?? '') === (b?.value ?? '') || !a?.text && !b?.text && !!decimal(a?.value) && !!decimal(b?.value) && Number(a.value).toPrecision(15) === Number(b.value).toPrecision(15));  // As Excel keeps them.
+      const alike = (a, b) => (a?.formula ?? null) === (b?.formula ?? null) && (a?.formula != null && b.value === null || (a?.value ?? '') === (b?.value ?? '') || !a?.text && !b?.text && !!decimal(a?.value) && !!decimal(b?.value) && Math.abs(a.value - b.value) <= 2 * Number.EPSILON * Math.abs(a.value));  // Another program writes the last digit its own way.
       const former = readXlsx(bytes), now = readXlsx(after);
       if (own.some(one => !now.some(sheet => sheet.name === one))) return null;
       for (const {name: title, cells} of now) {

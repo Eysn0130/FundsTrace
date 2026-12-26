@@ -55,7 +55,7 @@ export function onlyFile(text, orders) {
 }
 // 两张表, and a kind the program does not make, leave something to do. 表 beside them may be the one file.
 /** Whether one file with these endings is all that the request can mean. In doubt it is not. */
-export const allMade = (text, endings, orders) => !severalAsked(text) && !/图|也|分别|单独|(?:[两二三四五六七八九十几多]|\d)\s*[张种]|csv|txt|html|json|markdown|\.md|文本|网页|[各每](?!一?[笔行列])[^，。；\n的]{0,10}(?:做|生成|导出|写成|存|单独|[一1]\s*[个份张])/.test(flat(text))
+export const allMade = (text, endings, orders) => !severalAsked(text) && !/图|也|分别|单独|(?:[两二三四五六七八九十几多]|\d)\s*[张种]|csv|txt|html|json|markdown|\.md|文本|网页|[各每](?!一?[笔行列])[^，。；\n的]{0,10}(?:做|生成|导出|写成|存|单独|[一1]\s*[个份张])/i.test(flat(text))
   && partsOf(text).filter(one => orders(one) && !OF_FILE.test(one)).length < 2 && Object.keys(KINDS).every(one => endings.includes(one) || !kindNamed(text, one));
 /** 付款明细 2.xlsx and 付款明细（2）.xlsx are 付款明细.xlsx written once more. */
 export const plainName = name => flat(name).split(/[\\/]/).at(-1).toLowerCase().replace(/(?:\s+|\s*[(_-]\s*)(?:\d{1,2}|新|修正版?|更正|正确|最终版?|v\d+)\s*\)?(?=\.\w+$)/, '').replace(/\s+/g, '');

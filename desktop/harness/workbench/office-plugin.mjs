@@ -184,7 +184,7 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
       const added = result.carried ? result.holds : null, more = !!(result.changed || told?.more || !fresh && !added && !/\.pdf$/i.test(result.file));
       const holds = fresh ? added : told ? {...told, tables:[...told.tables, ...added?.tables ?? []], said:[...told.said, ...added?.said ?? []], more} : added && {...added, added:true, more:result.changed};
       now.made.set(result.file, {hash, loose, fresh, renamed:!!result.renamed, holds:loose ? null : holds});
-      if (result.carried || old) now.kept.set(result.file, {bytes:await readFile(result.file), hash, last:words(agent).last, loose:!!(loose || old?.loose), own:[...old?.own ?? [], ...result.own ?? []]});
+      if (result.carried || old) now.kept.set(result.file, {bytes:await readFile(result.file), hash, last:words(agent).last, loose:!!(loose || old?.loose), wrote:[...old?.wrote ?? [], ...result.carried ? [{bytes:await readFile(result.file), own:result.own}] : []]});
       if (result.id) doubtful.delete(result.id);
       return {content:[{type:'text', text:result.text}]};
     } catch (error) {
