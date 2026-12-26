@@ -42,25 +42,25 @@ def test_trial_raw_card_text_competitors_keep_both_originals_pending(client, mak
     first = entry("SYN-OUT1", "SYN-A", second_card, first_card, "出")
     shared = ["SYN-B", first_card, second_card, "入"]
     remaining = [
-        entry("SYN-BOUND-LATER", *shared, day="03"),
+        entry("SYN-BOUND-LATER1", *shared, day="03"),
         entry("SYN-IN1", *shared),
         entry("SYN-IN2", *shared),
-        entry("SYN-ALT", "SYN-B", "1234500000000003", second_card, "入"),
-        entry("SYN-ALT-OWN", "SYN-B", first_card, "1234500000000003", "入"),
-        entry("SYN-CLOCK", *shared, clock="03:04:06"),
-        entry("SYN-CLOCK-BEFORE", *shared, clock="03:04:04"),
-        entry("SYN-BEYOND-LATER", *shared, day="03", clock="03:04:06"),
-        entry("SYN-BEYOND-BEFORE", *shared, day="01", clock="03:04:04"),
-        entry("SYN-BEFORE-BOUND", *shared, day="01"),
-        entry("SYN-CCY", *shared, currency="HKD"),
-        entry("SYN-SAME-DIRECTION", first_card, "SYN-STRANGER", second_card, "出"),
-        entry("SYN-OTHER-CLOCK-BASIS", *shared, clock="03:04:05+08:00"),
+        entry("SYN-ALT1", "SYN-B", "1234500000000003", second_card, "入"),
+        entry("SYN-ALT-OWN1", "SYN-B", first_card, "1234500000000003", "入"),
+        entry("SYN-CLOCK1", *shared, clock="03:04:06"),
+        entry("SYN-CLOCK-BEFORE1", *shared, clock="03:04:04"),
+        entry("SYN-BEYOND-LATER1", *shared, day="03", clock="03:04:06"),
+        entry("SYN-BEYOND-BEFORE1", *shared, day="01", clock="03:04:04"),
+        entry("SYN-BEFORE-BOUND1", *shared, day="01"),
+        entry("SYN-CCY1", *shared, currency="HKD"),
+        entry("SYN-SAME-DIRECTION1", first_card, "SYN-STRANGER", second_card, "出"),
+        entry("SYN-OTHER-CLOCK-BASIS1", *shared, clock="03:04:05+08:00"),
     ]
     extra = [f"SYN-COMPETITOR-{index}" for index in range(65)] if crowded else []
     remaining.extend(entry(label, *shared, clock="04:04:05") for label in extra)
     elsewhere = [entry(f"SYN-OTHER-SHEET-{index}", *shared) for index in range(65)]
     raw = encoded([("Independent sheet", [headers, *elsewhere]),
-                   ("Transactions", [headers, first, *remaining, headers, entry("SYN-OTHER-REGION", *shared)])], ".xlsx")
+                   ("Transactions", [headers, first, *remaining, headers, entry("SYN-OTHER-REGION1", *shared)])], ".xlsx")
     view = preview(client, cid, raw, "synthetic-card-mirrors.xlsx")
     assert view["table_summary"]["profile"] == "funds-trace-table-v95"
     job = complete(client, cid, view)
@@ -71,17 +71,17 @@ def test_trial_raw_card_text_competitors_keep_both_originals_pending(client, mak
     left = review(client, cid, anchor)
     card = left["review"]["pair"]
     assert card["status"] == "unknown" and card["reason"] == "source_card_text_pending"
-    expected = ["SYN-IN1", "SYN-IN2", "SYN-CLOCK", "SYN-CLOCK-BEFORE", *extra,
-                "SYN-BOUND-LATER", "SYN-BEFORE-BOUND"]
+    expected = ["SYN-IN1", "SYN-IN2", "SYN-CLOCK1", "SYN-CLOCK-BEFORE1", *extra,
+                "SYN-BOUND-LATER1", "SYN-BEFORE-BOUND1"]
     assert card["candidate_ids"] == [ids[label] for label in expected[:64]]
     assert card["more"] is crowded
-    right = review(client, cid, ids["SYN-CLOCK"])
+    right = review(client, cid, ids["SYN-CLOCK1"])
     assert right["review"]["pair"]["candidate_ids"] == [anchor]
     original = client.get(
-        f"/api/context/{anchor}/record/{ids['SYN-CLOCK']}", params={"case_id": cid},
+        f"/api/context/{anchor}/record/{ids['SYN-CLOCK1']}", params={"case_id": cid},
         headers={"X-FundsTrace-Review": left["review"]["token"]},
     )
-    position = 3 + next(index for index, row in enumerate(remaining) if row[headers.index("交易流水号")] == "SYN-CLOCK")
+    position = 3 + next(index for index, row in enumerate(remaining) if row[headers.index("交易流水号")] == "SYN-CLOCK1")
     assert original.status_code == 200 and original.json()["originals"][0]["source_row"] == position
     assert "同秒" not in original.json()["message"]
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (object(),))
