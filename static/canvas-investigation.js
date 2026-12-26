@@ -76,6 +76,8 @@
   function effectiveWindow() { return normalizeWindow(preview || state.presentation.timeWindow); }
   function active() { return hasWindow(effectiveWindow()); }
   function projectionReady() { return (!active() || cache.has(windowKey(effectiveWindow()))) && (!activeScopeKey || cache.has(activeScopeKey)); }
+  // Being read: not drawn yet, and no read of it has failed.
+  const projectionPending = () => !projectionReady() && !errors.has(windowKey(effectiveWindow())) && !errors.has(activeScopeKey);
   async function waitForOpeningProjection() {
     const context = caseContext(), source = state.lastGraph, key = windowKey(effectiveWindow());
     const current = () => live(context, source) && key === windowKey(effectiveWindow());
@@ -681,6 +683,6 @@
     sync();
   }
   root.FundsInvestigation = Object.freeze({ execute, sync, active, displayGraph, scopeGraph, description, exportWindow, resetPreview,
-    normalizeWindow, hasWindow, windowKey, requestBody, projectionReady, waitForOpeningProjection });
+    normalizeWindow, hasWindow, windowKey, requestBody, projectionReady, projectionPending, waitForOpeningProjection });
   if (document.readyState === 'loading') root.addEventListener('DOMContentLoaded', mount, { once: true }); else mount();
 })(window);

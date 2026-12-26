@@ -24,8 +24,18 @@ export function caseSlots(spare) {
   return found;
 }
 
+/**
+ * What agent-guard said, as an error. When one thing in a case's own files stopped it, the user can help: `advice`
+ * names it and says how. Its path stands nowhere else, so that it does not reach a log.
+ */
+export function unprotected(said) {
+  const at = /^at\t(.*?)\r?$/m.exec(said)?.[1], detail = said.replace(/^at\t.*\r?\n?/gm, '').trim().slice(0, 200);
+  if (!at || !/[\\/]cases-v2[\\/][^\\/]+[\\/]workspace[\\/]./.test(at)) return new DataUnprotected(detail);
+  // STATUS_SHARING_VIOLATION
+  return new DataUnprotected(detail, detail.includes('0xC0000043') ? `“${at}”正在被其他程序使用，请先关闭那个程序` : `“${at}”不能设置访问保护，请把它移到案件文件夹以外，例如桌面`);
+}
 export class DataUnprotected extends Error {
-  constructor(detail) { super('The app data could not be protected: ' + detail); this.code = 'data_unprotected'; }
+  constructor(detail, advice) { super('The app data could not be protected: ' + detail); this.code = 'data_unprotected'; if (advice) this.advice = advice; }
 }
 
 /**
@@ -39,7 +49,7 @@ export function dataGuard({exe, userData, dataDir, scratch, empty = async () => 
   const inTurn = () => { let turn = Promise.resolve(); return work => { const next = turn.then(work); turn = next.catch(() => {}); return next; }; };
   const stamping = inTurn(), entering = inTurn();
   const stamp = lines => stamping(() => call(['stamp'], lines.map(line => line.join('\t') + '\n').join('')));
-  const refused = error => error instanceof DataUnprotected ? error : new DataUnprotected(String(error?.message).slice(0, 200));
+  const refused = error => error instanceof DataUnprotected ? error : unprotected(String(error?.message));
   const own = 'app=' + APP;
   const inside = folder => folder && path.dirname(folder) === userData;
   const shared = async () => { if (speech) { await mkdir(speech, {recursive: true, mode: 0o700}); return [[own + ';read;links', speech]]; } return []; };

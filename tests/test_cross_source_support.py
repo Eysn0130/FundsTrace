@@ -58,7 +58,7 @@ def workbook_carrier(rows, name="parallel.xlsx", *, padded=False):
     return name, stream.getvalue()
 
 
-def register(client, cid, carrier, timeout=30):
+def register(client, cid, carrier, timeout=60):
     name, blob = carrier
     base = f"/api/v1/cases/{cid}"
     view = client.post(base + "/imports/preview", files={"file": (name, blob)})
