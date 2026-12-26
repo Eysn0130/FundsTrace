@@ -51,7 +51,7 @@ def test_latest_explicit_card_missing_card_and_scope_keep_history(client, databa
     assert (fallback["display_account"], fallback["display_basis"]) == ("SYN-A-NEW", "associated_card")
     flows = client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations"}).json()["items"]
     assert {row["trade_no"]: row["payer_display_account"] for row in flows} == {
-        "SYN-OLD": "SYN-Z-OLD", "SYN-NEW": "SYN-A-NEW", "SYN-NO-CARD1": "SYN-A"}
+        "SYN-OLD1": "SYN-Z-OLD", "SYN-NEW1": "SYN-A-NEW", "SYN-NO-CARD1": "SYN-A"}
     for token in ("SYN-A", "SYN-Z-OLD", "SYN-A-NEW"):
         assert client.get(f"/api/v1/cases/{cid}/flows", params={"account": token}).json()["total"] == 3
 

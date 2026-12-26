@@ -34,7 +34,7 @@ def test_v69_uniform35_reviews_the_observed_own_side_without_inventing_a_peer(cl
     case = make_case("Synthetic uniform35 posting directions")
     base = f"/api/v1/cases/{case}"
     contents = []
-    for reference, stamp, direction in (("DEBIT", "20460101080100", "出"), ("CREDIT", "20460101080500", "进")):
+    for reference, stamp, direction in (("DEBIT1", "20460101080100", "出"), ("CREDIT1", "20460101080500", "进")):
         contents.append(row(**{"本方账号": "SYN-OWN", "本方卡号": "", "查询账号": "SYN-OTHER-QUERY",
                                "交易对方账号": "", "交易对方卡号": "", "交易对方名称": "",
                                "交易时间": stamp, "借贷标志": direction, "交易流水号": reference,
@@ -50,8 +50,8 @@ def test_v69_uniform35_reviews_the_observed_own_side_without_inventing_a_peer(cl
         assert job["stage"] == "done" and job["result"]["ok"] == len(source), job
         jobs.append((view["import_id"], job["result"]["batch_id"], raw))
     flows = {row["trade_no"]: row for row in client.get(base + "/flows?granularity=observations").json()["items"]}
-    assert flows["CREDIT"]["raw_payer_account"] == flows["DEBIT"]["raw_payee_account"] == ""
-    credit, debit = (flows[name]["id"] for name in ("CREDIT", "DEBIT"))
+    assert flows["CREDIT1"]["raw_payer_account"] == flows["DEBIT1"]["raw_payee_account"] == ""
+    credit, debit = (flows[name]["id"] for name in ("CREDIT1", "DEBIT1"))
     if scenario == "reversed":
         credit, debit = debit, credit
     token = review(client, case, credit, x=20)["review"]["token"]

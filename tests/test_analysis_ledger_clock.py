@@ -264,7 +264,7 @@ def test_same_second_folded_transfer_is_ordered_by_the_transit_ledger(client, da
     case = make_case("Synthetic same-second mirror")
     stamp = "2026-06-02 10:00:00"
     payer = ("payer.csv", csv_rows([plain("SYN-A", "SYN-A", "SYN-B", stamp, "SYN-A1", "58.93")]))
-    payee = ("payee.csv", csv_rows([plain("SYN-B", "SYN-A", "SYN-B", stamp, "SYN-A1", "141.07", "1"),
+    payee = ("payee.csv", csv_rows([plain("SYN-B", "SYN-A", "SYN-B", stamp, "SYN-B1", "141.07", "1"),
                                     plain("SYN-B", "SYN-B", "SYN-C", stamp, "SYN-B2", "100.00", "2")]))
     for source in ((payee, payer) if payee_first else (payer, payee)):
         accepted(client, case, [source], scope_bank=None)

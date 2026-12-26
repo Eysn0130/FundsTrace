@@ -86,8 +86,8 @@ def test_ordinary_graph_has_no_event_claim_and_case_scope_excludes_foreign_ids(c
     cid, other = make_case("Synthetic ordinary graph"), make_case("Synthetic unrelated graph")
     ordinary = [{key: value for key, value in row.items() if key not in event_resolution.HEADERS.values()}
                 for row in pair("SYN-ORDINARY1")]
-    for row in ordinary:
-        row["交易流水号"] = "SYN-SHARED-001"
+    for number, row in enumerate(ordinary, 1):  # each ledger numbers the transfer its own way
+        row["交易流水号"] = f"SYN-LOCAL-{number:03d}"
     rows = imported(client, cid, ordinary)
     track(client, cid, rows)
     edge = graph(client, cid)["edges"][0]
@@ -101,7 +101,7 @@ def test_ordinary_graph_has_no_event_claim_and_case_scope_excludes_foreign_ids(c
     assert "event_summary" not in projection(client, cid)["edges"][0]
     # A same-case projection now exists, but these selected rows have no
     # declaration. Neither unselected nor foreign confirmed events may leak.
-    imported(client, cid, pair("SYN-UNTRACKED", "3.00", day="02"))
+    imported(client, cid, pair("SYN-UNTRACKED1", "3.00", day="02"))
     foreign = imported(client, other, pair("SYN-E1", "999.00"))
     edge["ids"] += [row["id"] for row in foreign]
     edge["event_summary"] = {"stale": True}

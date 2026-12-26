@@ -81,7 +81,7 @@ def payload(*, archive=False, reverse=False, zero_status="01"):
     rows = []
     for number, stamp, value, balance, counter, label, status in [
         ("SYN-WITNESS1", "2037-02-03 09:00:00", "10.00", "100.00", "000B", "转账", "成功"),
-        ("SYN-NEGATIVE", "2037-02-03 09:00:01", "-5.00", "105.00", "000B", "退费", "成功"),
+        ("SYN-NEGATIVE1", "2037-02-03 09:00:01", "-5.00", "105.00", "000B", "退费", "成功"),
         ("", "2037-02-03 09:00:02", "0.00", "105.00", "", "柜台", zero_status),
     ]:
         values = {"交易账号": "000A", "交易方户名": "SYN owner", "交易时间": stamp,
@@ -123,7 +123,7 @@ def test_nonpositive_source_rows_are_first_class_without_reversing_or_abs_counti
     page = response.json()
     assert page["total"] == 3
     values = {row["trade_no"]: row for row in page["items"]}
-    negative, zero = values["SYN-NEGATIVE"], values[""]
+    negative, zero = values["SYN-NEGATIVE1"], values[""]
     assert (negative["amount"], negative["payer_account"], negative["payee_account"]) == ("-5.00", "000A", "000B")
     assert negative["source_ledger"]["source_direction"] == "出"
     assert negative["source_ledger"]["economic_effect"] == "unknown"
