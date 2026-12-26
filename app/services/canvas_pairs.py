@@ -217,6 +217,40 @@ def left_out(db, question):
             if _EXCEPT.search(part[0]) and any(part.start() <= start < part.end() for _, start, _ in found)]
 
 
+_AND = re.compile("[、，,；;和及与]|以及|还有|并且?")
+
+
+def chain(db, question, whole=False):
+    """[(payer, payee), …] of 甲付给乙、乙付给丙的钱: every payment put whole, with both its people, and nothing else that
+    says who. [] for any other question. `whole`: and nothing that says when, how much or in what money."""
+    question, found, _ = _said(db, question)
+    if len(found) < 4 or len(found) % 2 or _EXCEPT.search(question) or _EITHER.search(question) or _RETURNED.search(question):
+        return []
+    if whole and re.search(rf"{_DATE}|[0-9]|[年月日元]|大额|小额|以[上下内]|超过|不到|不足|[美港欧日]", re.sub("(?:付|转|汇|打|借)[了过]?到", "", "".join(
+            question[left:right] for left, right in zip([0, *(end for _, _, end in found)], [*(start for _, start, _ in found), len(question)])))):
+        return []
+    pairs = [(found[at], found[at + 1]) for at in range(0, len(found), 2)]
+    before, after = re.split(f"[{_STOP}]", question[:found[0][1]])[-1], question[found[-1][2]:]
+    if not re.fullmatch(rf"(?:{_BEFORE.pattern})(?:把|将|列出|导出)?", before) or not re.match(rf"$|[{_STOP}]|的?(?:{_MONEY}|付款|转账|汇款|流水|明细)|各?(?:一共|总共|共)?(?:多少|几)", after) \
+            or _LONGER.match(after) or _ONWARD.search(after) or _ANY_IN.search(after):
+        return []
+    for (one, _, end), (other, start, _) in pairs:
+        if one == other or not re.search("[给到往]了?$", question[end:start]) or not _GAVE.fullmatch(question[end:start]):
+            return []
+    if not all(_AND.fullmatch(question[left[1][2]:right[0][1]]) for left, right in zip(pairs, pairs[1:])):
+        return []
+    return list(dict.fromkeys((one[0], other[0]) for one, other in pairs))
+
+
+# 给甲、乙各做一个 Excel. 各做一张表 may be two sheets of one file.
+_OWN_FILE = re.compile(r"(?:各自?|分别|单独|每[个人]+)[^，,。；;]{0,6}(?:做|建|生成|导出|出|写|存)[^，,。；;]{0,4}(?:excel|word|ppt|pdf|xlsx|docx|文件|文档|报告)", re.I)
+
+
+def own_files(question):
+    """Whether each of those named is to have a file of their own."""
+    return bool(_OWN_FILE.search(re.sub(r"\s", "", question)))
+
+
 def ways(db, question, before=None):
     """{"payer": [names], "payee": [names]} of those the question names, None among them the case's own side, or None
     where it does not say it plainly of each. Sure are one clause, one verb, and at most a list on one of its sides. All

@@ -14,14 +14,14 @@ const wide = text => [...String(text)].reduce((n, char) => n + (char.codePointAt
 
 // ---- Excel ----------------------------------------------------------------
 // cellXfs of `styles`, by name.
-const STYLE = {plain: 0, head: 1, text: 2, integer: 3, amount: 4, long: 5, percent: 6, date: 7, time: 8, integerTotal: 9, amountTotal: 10, longTotal: 11, textTotal: 12, number: 13, numberTotal: 14};
+const STYLE = {plain: 0, head: 1, text: 2, integer: 3, amount: 4, long: 5, percent: 6, date: 7, time: 8, integerTotal: 9, amountTotal: 10, longTotal: 11, textTotal: 12, number: 13, numberTotal: 14, headItalic: 15};
 const styles = () => HEAD + `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="3"><numFmt numFmtId="164" formatCode="yyyy\\-mm\\-dd"/><numFmt numFmtId="165" formatCode="yyyy\\-mm\\-dd\\ hh:mm:ss"/><numFmt numFmtId="166" formatCode="#,##0.00########"/></numFmts>`
-  + `<fonts count="2"><font><sz val="11"/><name val="${FONT}"/></font><font><b/><sz val="11"/><name val="${FONT}"/></font></fonts>`
+  + `<fonts count="3"><font><sz val="11"/><name val="${FONT}"/></font><font><b/><sz val="11"/><name val="${FONT}"/></font><font><b/><i/><sz val="11"/><name val="${FONT}"/></font></fonts>`
   + '<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE8EDF3"/></patternFill></fill></fills>'
   + '<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left/><right/><top style="thin"><color rgb="FF8A94A0"/></top><bottom/><diagonal/></border></borders>'
-  + '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="15">'
-  + [[0, 0, 0, 0], [0, 1, 2, 0], [49, 0, 0, 0], [3, 0, 0, 0], [4, 0, 0, 0], [166, 0, 0, 0], [10, 0, 0, 0], [164, 0, 0, 0], [165, 0, 0, 0], [3, 1, 0, 1], [4, 1, 0, 1], [166, 1, 0, 1], [49, 1, 0, 1], [0, 0, 0, 0], [0, 1, 0, 1]]
-    .map(([format, font, fill, border], at) => `<xf numFmtId="${format}" fontId="${font}" fillId="${fill}" borderId="${border}" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1"${at === 1 || at === 2 ? ` applyAlignment="1"><alignment vertical="top"${at === 2 ? ' wrapText="1"' : ''}/></xf>` : '/>'}`).join('')
+  + '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="16">'
+  + [[0, 0, 0, 0], [0, 1, 2, 0], [49, 0, 0, 0], [3, 0, 0, 0], [4, 0, 0, 0], [166, 0, 0, 0], [10, 0, 0, 0], [164, 0, 0, 0], [165, 0, 0, 0], [3, 1, 0, 1], [4, 1, 0, 1], [166, 1, 0, 1], [49, 1, 0, 1], [0, 0, 0, 0], [0, 1, 0, 1], [0, 2, 2, 0]]
+    .map(([format, font, fill, border], at) => `<xf numFmtId="${format}" fontId="${font}" fillId="${fill}" borderId="${border}" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1"${[1, 2, 15].includes(at) ? ` applyAlignment="1"><alignment vertical="top"${at === 2 ? ' wrapText="1"' : ''}/></xf>` : '/>'}`).join('')
   + '</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>';
 
 function styleOf(cell, type, total) {
@@ -33,9 +33,9 @@ function styleOf(cell, type, total) {
 }
 export const textCell = (ref, style, text) => `<c r="${ref}"${style ? ` s="${style}"` : ''} t="inlineStr"><is><t xml:space="preserve">${xml(text).replace(/_(?=x[\da-f]{4}_)/gi, '_x005F_')}</t></is></c>`;
 
-function sheetXml({columns, rows, totalRow}) {
+function sheetXml({columns, rows, totalRow, italic}) {
   const out = [];
-  out.push(`<row r="1">${columns.map((one, c) => textCell(lettersOf(c) + '1', STYLE.head, one.name)).join('')}</row>`);
+  out.push(`<row r="1">${columns.map((one, c) => textCell(lettersOf(c) + '1', italic ? STYLE.headItalic : STYLE.head, one.name)).join('')}</row>`);
   rows.forEach((row, r) => {
     const total = totalRow && r === rows.length - 1;
     out.push(`<row r="${r + 2}">` + row.map((cell, c) => {
@@ -77,17 +77,17 @@ export function sheetNames(names) {
 }
 
 // ---- Word -----------------------------------------------------------------
-const run = (text, {size = 21, bold = false, color} = {}) => `<w:r><w:rPr><w:rFonts w:ascii="${FONT}" w:hAnsi="${FONT}" w:eastAsia="${FONT}" w:cs="${FONT}"/>${bold ? '<w:b/>' : ''}${color ? `<w:color w:val="${color}"/>` : ''}<w:sz w:val="${size}"/><w:szCs w:val="${size}"/></w:rPr>`
+const run = (text, {size = 21, bold = false, italic = false, color} = {}) => `<w:r><w:rPr><w:rFonts w:ascii="${FONT}" w:hAnsi="${FONT}" w:eastAsia="${FONT}" w:cs="${FONT}"/>${bold ? '<w:b/>' : ''}${italic ? '<w:i/>' : ''}${color ? `<w:color w:val="${color}"/>` : ''}<w:sz w:val="${size}"/><w:szCs w:val="${size}"/></w:rPr>`
   + String(text).split('\n').map(line => `<w:t xml:space="preserve">${xml(line)}</w:t>`).join('<w:br/>') + '</w:r>';
 const para = (text, look = {}) => `<w:p><w:pPr>${look.style ? `<w:pStyle w:val="${look.style}"/>` : ''}${look.keep ? '<w:keepNext/>' : ''}<w:spacing w:before="${look.before ?? 0}" w:after="${look.after ?? 120}" w:line="${look.line ?? 340}" w:lineRule="auto"/>${look.align ? `<w:jc w:val="${look.align}"/>` : ''}</w:pPr>${text === '' ? '' : run(text, look)}</w:p>`;
 
-function wordTable({columns, rows, totalRow}, width) {
+function wordTable({columns, rows, totalRow, italic}, width) {
   const need = columns.map((one, c) => Math.min(40, Math.max(6, wide(one.name), ...rows.slice(0, 200).map(row => wide(shown(row[c], one.type).split('\n')[0])))) + 2);
   const all = need.reduce((a, b) => a + b, 0), widths = need.map(one => Math.floor(width * one / all)), size = columns.length > 8 ? 15 : columns.length > 6 ? 17 : 19;
   const cell = (text, c, look) => `<w:tc><w:tcPr><w:tcW w:w="${widths[c]}" w:type="dxa"/>${look.fill ? `<w:shd w:val="clear" w:color="auto" w:fill="${look.fill}"/>` : ''}<w:vAlign w:val="center"/></w:tcPr>${para(text, {size, after: 40, before: 40, line: 260, ...look})}</w:tc>`;
   const side = name => `<w:${name} w:val="single" w:sz="4" w:space="0" w:color="A6AEB8"/>`;
   return `<w:tbl><w:tblPr><w:tblW w:w="${width}" w:type="dxa"/><w:tblBorders>${['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map(side).join('')}</w:tblBorders><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>${widths.map(one => `<w:gridCol w:w="${one}"/>`).join('')}</w:tblGrid>`
-    + `<w:tr><w:trPr><w:cantSplit/><w:tblHeader/></w:trPr>${columns.map((one, c) => cell(one.name, c, {bold: true, fill: 'E8EDF3', align: NUMERIC.has(one.type) ? 'right' : 'left'})).join('')}</w:tr>`
+    + `<w:tr><w:trPr><w:cantSplit/><w:tblHeader/></w:trPr>${columns.map((one, c) => cell(one.name, c, {bold: true, italic, fill: 'E8EDF3', align: NUMERIC.has(one.type) ? 'right' : 'left'})).join('')}</w:tr>`
     + rows.map((row, r) => `<w:tr><w:trPr><w:cantSplit/></w:trPr>${row.map((one, c) => cell(shown(one, columns[c].type), c, {bold: totalRow && r === rows.length - 1, align: NUMERIC.has(columns[c].type) ? 'right' : 'left'})).join('')}</w:tr>`).join('') + '</w:tbl>' + para('', {after: 60});
 }
 

@@ -178,6 +178,7 @@ class Facts:
     carried: set = field(default_factory=set)  # Results read for a file alone. The file tells them, and the answer does not.
     right: dict = None  # Of a file's conditions that contradict them: what to write instead.
     split: list = field(default_factory=list)  # The two directions of a file whose question names none.
+    chain: list = field(default_factory=list)  # Several payments put whole one after the other (`canvas_pairs.chain`).
     none: bool = False  # Truly nothing in the books, and no question back.
     pair: tuple = ()  # (payer, payee) where the question says outright who paid whom.
     clear: bool = False  # It asks of nothing but what the one paid the other.
@@ -675,6 +676,7 @@ class Flows:
             facts.clear = bool(facts.pair) and canvas_pairs.clear(db, facts.question)
             facts.plain = facts.clear and canvas_pairs.plain(db, facts.question) == facts.pair
             facts.ways = canvas_pairs.ways(db, facts.question, getattr(facts.earlier, "ways", None))
+            facts.chain = canvas_pairs.chain(db, facts.question)
 
     def _fits(self, db, value, name):
         """Whether a condition's person is the one the question names, None being the case's own side."""
@@ -712,6 +714,12 @@ class Flows:
         given = _settled(dict(given), facts.own, facts.parties)
         ways = facts.ways or {side: [name] for side, name in zip(("payer", "payee"), facts.pair)}
         rest = {key: value for key, value in self.target.items() if key not in ("money", "party", "payer", "payee")}
+        if facts.chain:
+            if self.each:
+                return
+            for payer, payee in facts.chain:
+                facts.split.append({"name": _way_named({"payer": payer, "payee": payee}), "conditions": {**rest, "payer": payer, "payee": payee}})
+            raise Refused("用户说了几笔往来，要分别列出。")
         if ways:
             if any(len(names) > 1 for names in ways.values()):
                 # Several on one side: each gets a table, and none of them is left out.
@@ -720,6 +728,7 @@ class Flows:
                         for payee in ways.get("payee", [""]):
                             sides = {side: name or OWN for side, name in (("payer", payer), ("payee", payee)) if name != ""}
                             facts.split.append({"name": _way_named(sides), "conditions": {**rest, **sides}})
+                    self._own_file(db, given, [name for names in ways.values() if len(names) > 1 for name in names])
                     raise Refused("用户说了几个人，要分别列出。")
                 return
             named = [name for names in ways.values() for name in names]
@@ -745,6 +754,8 @@ class Flows:
             for side in swapped:
                 facts.split.append({"name": _way_named({side: one or OWN}), "conditions": {**rest, side: one or OWN}})
         if people:
+            if not between:
+                self._own_file(db, given, people)
             raise Refused("用户没有说清是付还是收。")
         sides = {name: given[name] for name in ("payer", "payee", "party") if given.get(name, OWN) not in OWN_WORDS}
         if len(sides) > 1:
@@ -764,6 +775,15 @@ class Flows:
             facts.split.append({"name": _way_named(sides), "conditions": {**rest, **sides}})
         facts.split.sort(key=lambda one: "payer" not in one["conditions"])
         raise Refused("用户没有说明是付还是收。")
+
+    def _own_file(self, db, given, people):
+        """给甲、乙各做一个 Excel: the file whose conditions name 甲 alone is 甲's. The others are told to be missing in it."""
+        facts = self.facts
+        meant = [one for one in people if one and any(self._fits(db, given[side], one) for side in ("payer", "payee", "party") if given.get(side, OWN) not in OWN_WORDS)]
+        if len(meant) != 1 or len(people) < 2 or not canvas_pairs.own_files(facts.question):
+            return
+        others = [_text(one) if one else OWN for one in people if one != meant[0]]
+        facts.split = [{**one, "others": others} for one in facts.split if meant[0] in (one["conditions"].get("payer"), one["conditions"].get("payee"))]
 
     def against(self, snap, amounts):
         """Which of these amounts, written in the words of a file, are of the direction the question does not ask about."""

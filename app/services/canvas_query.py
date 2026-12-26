@@ -223,7 +223,7 @@ class _Task:
     def _pair(self):
         """What the one paid the other, asked outright and not read by the model: the program reads it itself."""
         try:
-            pair = case_database_review.pair(self.case_id, self.revision, self.facts)
+            pairs = case_database_review.pair(self.case_id, self.revision, self.facts)
         except evidence.Unavailable:
             self.closed.set()
             raise HTTPException(409) from None
@@ -235,7 +235,7 @@ class _Task:
                 self.facts.unfinished.add(canvas_flows.PAIR)
             return
         self.facts.unfinished.discard(canvas_flows.PAIR)
-        if pair:
+        for pair in pairs:
             self._run("case_db_summary", {"payer": pair[0], "payee": pair[1]})
 
     def _run(self, name, arguments):
