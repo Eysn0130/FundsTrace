@@ -93,9 +93,11 @@ def _check(domain, position, binding_sha256, outcome, reason, gate_passed, count
         raise ValueError("model attempt runtime revision must be a code")
 
 
-# How often a question that ended "cannot tell" while a locating tool was unread (`investigate.agent`, stage
-# locating_tool_unread) is asked again. After that it is left with the user like any undecided one: a library
-# that stays unreadable must not have the same question asked for ever.
+# How often a question is asked again whose review a tool left unfinished (`investigate.UNREAD`, stage
+# locating_tool_unread, for any tool): it ended "cannot tell" or with an answer that was not adopted while a call
+# could not be answered, or it was told so too often. After that it is left with the user like any undecided
+# one: a library that stays unreadable, or a call that fails every time, must not have the same question asked
+# for ever.
 UNREAD_ASKS = 2
 _UNREAD_STAGE, _UNREAD_ASKED = "review_stage_locating_tool_unread", "review_locating_unread_asked"
 
@@ -103,7 +105,7 @@ _UNREAD_STAGE, _UNREAD_ASKED = "review_stage_locating_tool_unread", "review_loca
 def _review_outcome(domain, outcome, reason, counts):
     # A tool that failed, or a procedure that was missing, says nothing about the question: in every domain the
     # attempt is unfinished and is asked again, never settled as if the originals could not tell. The gate has
-    # by then tried a passing failure again and gone on without an optional tool
+    # by then tried a passing failure again and gone on without the call that could not be answered
     # (`official_review_gateway._run`); a model's own refusal has another reason and stays settled.
     if outcome == "undecided" and reason == "investigation_tool_failed":
         return outcome if counts.get(_UNREAD_STAGE) and counts.get(_UNREAD_ASKED, 0) > UNREAD_ASKS else "failed"

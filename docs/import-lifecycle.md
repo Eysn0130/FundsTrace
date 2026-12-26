@@ -91,6 +91,8 @@
 
 条目是否办结不另存，由所绑定会话的阶段推算：没有会话或全部停在就绪的为 `missing`；分批压缩包已有批次提交过（含正在重做）、其余批次仍停在就绪的为 `partial`，其余批次在导入记录里继续，重选整包时按新选择登记，原条目由用户移除；没有就绪批次而有会话正在提交的为 `working`；其余交给启动恢复或导入记录。`GET .../imports/selections` 返回本案未导完的条目。页面每进入一个案件检查一次（含同一窗口内换案）：有 `missing`／`partial` 条目就用现有 Toast 提示并自动打开导入面板，逐条列为失败项；若此时有别的导入面板开着（例如正在重开一个被中断的导入），则记为待提示，等该面板关闭、或它被换案撤掉后再次进入该案时提示并打开（面板打开期间的 Toast 会被挂起，画布绑定时还会被清掉）；清单读取失败同样记为待提示。只有真正提示过或确认没有未导完项的案件才不再检查。重新选择相对路径和大小相同的文件即沿用原条目、原检材分组和原顺序继续（修改时间相同者优先）；本窗口内被拒读或被跳过的文件重选时同样沿用原条目；移除则不再提示。未绑定到清单的预览不提交，提交前会先补绑。一次选择超过 1000 项时分段登记。清单不含文件字节和磁盘位置，随删案一并删除，不参与升级重读的快照与退回。
 
+A file that was read but not confirmed when the import was closed is not asked for again. Its session is still `ready` with the retained original, so its line opens on it when selected: the original is read again with the mapping, confirmed columns and answers kept so far, under a new ready revision, and nothing is submitted. Suggestions not yet confirmed belong to the earlier revision and are asked again, so they need the local models. Choosing the same file again replaces the line and discards that session. Only when the original or the preview is gone does the line say that nothing was booked and ask for the file. A second window on the case leaves these files to the first. The notice on entering the case counts the files going on, those waiting to be confirmed and those to be chosen again. An archive read as several batches continues in the import records as before.
+
 ### 暂存原文件与自动接着导
 
 清单登记后，界面按选择顺序把每个文件的原始字节经 `PUT .../imports/selections/{entry_id}/files/{ordinal}` 交服务端另存一份（`FUND_DATA_DIR/import-queue/{entry_id}/`），不等全部存完就开始导第一个。条目的文件全部存好且尚未提交时 `staged` 为真，预览改走 `POST .../selections/{entry_id}/preview`：服务端用暂存的那份走与上传相同的预览，并当场把会话绑到条目上，界面不再上传第二遍。
@@ -171,7 +173,7 @@ v1 重新预览的 `reference_policy` 省略表示沿用当前选择，`null` �
 
 - 原件未留存、已撤回、正在重新入账、或要先按新版本重读的，不能指定，各有错误码（`row_direction_source_missing`、`row_direction_in_progress`、`row_direction_reread_first`）。
 - 所指定的行没有按所选方向读出时，整次不写入（`row_direction_unread`）。
-- 同一流水号的这一笔在这份文件的另一处已写明或指定了相反方向时，整次不写入（`row_direction_opposed`）；在另一份导入里则是 `row_direction_shared`。因另一份的指定而待核的行，也不能指定成相反方向。本行所在的表另有同一时刻、同额、方向相反的行（按流水号认的须同号），行数不少于另一处的，那些行才是另一处的那几笔，本行照常可以指定。后导入的一份用同一流水号写明相反方向的，那一行待核（`direction_answered_elsewhere`）。
+- 同一流水号的这一笔在这份文件的另一处已写明或指定了相反方向时，整次不写入（`row_direction_opposed`）；在另一份导入里则是 `row_direction_shared`。因另一份的指定而待核的行，也不能指定成相反方向。本行所在的表另有同一时刻、同额、方向相反的行（按流水号认的须同号），行数不少于另一处的，那些行才是另一处的那几笔，本行照常可以指定。后导入的一份用同一流水号写明相反方向的，那一行待核（`direction_answered_elsewhere`）。没有流水号时，同一时刻、同额、对方不矛盾、交易后余额相同的，也认作同一笔；有一份没写余额的，须写有时分秒。只写日期的，两份都要写有余额。
 - 升级重读和案件包都带着指定。写入中断的，下次启动按这次的指定重做，程序已更新的也一样；仍不能自动写入的标记中断，原登记不变。
 - 再次指定时，上一次指定留下的登记（原行记录、来源、会话和它那份原件）随新登记写入一起删除，只留首次读法和现行读法两份。全案原行记录超过案件包单个成员的上限（`PACKAGE_SAFE_RECORDS`）时只留现行的一份。对这些原行作过的同笔认定改指新登记里的同一原行。升级重读的快照里记着的登记不删，退回时要放回它们。
 - 代次 65 起，这类行的问题旁另记金额、币种、时间和本方账号（`row_direction_open`），供列出和以后交模型提问用。
@@ -305,11 +307,11 @@ G6 普通文件选择支持多选，逐个执行上传、预览及首次自动�
 
 **第 27 代的冲正依据。** 按 `amount-sign-reading-v5` 认读：摘要、备注、交易类型或冲正标志列写明冲正、撤销、冲销、抹账的行才是冲正，与它冲掉的原交易都不计入；没写的一律照常计入，流水号相同、负号、余额一去一回都不作数，退汇、退款、退货同样照计；同一账号下的不同子账号各算一本账（见[金额读法](automatic-import.md#冲正的统一识别与标记f69)）。同一份原件的一行已按冲正对排除的，换一种读法再导入也不补计这一行，记 `conflicting_field` 待核。旧案冷开重读后，原来多排除的补计，可一键退回。
 
-**第 77 代的副本对方。** 副本另存它自己写的对方（`counterparty_copies`），一笔的对方可取自任何仍有效的副本。方向、金额、笔数不变。
+**第 77 代的副本对方。** 副本另存它自己写的对方（`counterparty_copies`），一笔的对方可取自任何仍有效的副本。方向、金额、笔数不变。同一代按 `amount-sign-reading-v23` 认读：收款常对半转走的账里像是退回的一行，或付款与退回之间夹着查询失败答复的一行，按余额变动的方向计入并出题；只答复“没有查到”的行不再当作可能漏掉的付款；余额与标志相反的行可由用户指定方向。两份文件把同一笔印成一收一付的只计一次，以按余额计入的那一份为准，另一份那一行待核。可一键退回。
 
-**第 78 代的冲正原交易。** 按 `amount-sign-reading-v23` 认读：写明冲正、所写编号对不上任何一行的，按时刻取它之前最近、余额接得上的那笔同一对方同额付款，不按表里的位置（见 [automatic-import.md](automatic-import.md)）。重读后，原来照计的冲正与原交易两行都不计；原来配错的改配。
+**第 77 代的数据库空值。** 按 `table-structure-reading-v21` 认读：数据库导出的文件用 `\N` 表示空字段。整格只写 `\N` 的按空白格读，不当作账号、户名、流水号、币种或状态；原件上的字样照旧保留在原行里。只写 `N`、`\n` 或夹在别的字里的不算。图上不再出现名为 `\N` 的账户，判重和同笔也不再把它当作写明的对方。旧案重读后更正，可一键退回。
 
-**第 79 代的冲正待判。** 按 `amount-sign-reading-v24` 认读：付款没有编号而余额接不上的，不再与写了编号的冲正配对，两条照计并标待判；冲正写明对方却按余额配走没写对方的付款时，旁边付给该对方的同额付款标待判。
+**第 77 代的冲正原交易。** 按 `amount-sign-reading-v23` 认读：写明冲正、所写编号对不上任何一行的，按时刻取它之前最近、余额接得上的那笔同一对方同额付款，不按表里的位置（见 [automatic-import.md](automatic-import.md)）。重读后，原来照计的冲正与原交易两行都不计；原来配错的改配。付款没有编号而余额接不上的，不与写了编号的冲正配对，两条照计并标待判；冲正写明对方却按余额配走没写对方的付款时，旁边付给该对方的同额付款标待判。
 
 **第 71 代的短账、对方账号卡号与单行表。** 按 `amount-sign-reading-v20` 认读：同一张表里已有一本账经余额证明收付标志写反、又没有一本证明写对时，太短的账自己的余额也只按相反方向接得上的，随之更正，没写明是存款的出一题；看不出的照标志计入并出一题。按 `table-structure-reading-v20` 认读：“对方账号卡号”“对方账卡号”一类一列写账号或卡号的，都读作对方账号；只有一行流水而只少了末列备注的表照常计入。原件不变，可一键退回。
 

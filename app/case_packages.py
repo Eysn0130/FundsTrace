@@ -1143,6 +1143,7 @@ def _pdf_text_journals(check, paths):
 
 def _verify_package_reference_fields(details, flow, source_id, known_columns, member_digest):
     from . import table_import
+    from .services.import_posting_overlap import is_placeholder
 
     actual = flow["trade_no"]
     basis = details.get("trade_no_basis")
@@ -1162,7 +1163,10 @@ def _verify_package_reference_fields(details, flow, source_id, known_columns, me
             continue
         if (role in columns or not isinstance(heading, str) or table_import._norm(heading) not in allowed[role]
                 or type(index) is not int or not 1 <= index <= 64 or index in columns.values()
-                or not isinstance(raw, str) or role == "source_transaction_id" and raw.strip() != (actual or "")):
+                or not isinstance(raw, str)
+                # A placeholder in the number's own column is booked as no number.
+                or role == "source_transaction_id" and raw.strip() != (actual or "")
+                and (actual or not is_placeholder(raw))):
             _invalid("编号用途与原列角色或保留交易号不一致")
         columns[role] = index
         if role == "independent_voucher_reference":
@@ -2016,9 +2020,21 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
                         item.get("role") == "independent_voucher_reference"
                         and bank_posting_pairs.independent_reference(item.get("raw")) for item in source_fields):
                     _invalid("独立凭证与银行双侧过账契约不一致")
+                voucher = None
+                if ledger_entry and details.get("trade_no_basis") == "legacy_voucher_fallback":
+                    voucher = next((item["raw"].strip() for item in source_fields if item["role"] == "independent_voucher_reference"), None)
+                    booked = ledger_entry["row"]["trade_no"]
+                    if voucher is None and details.get("source_field_evidence_limited") == "true":
+                        voucher = booked  # The bounded journal can omit the original cell.
+                    else:
+                        # A repeated row is booked under its posting's number and keeps its own beside it, also once
+                        # an upgrade made it the row that imported the posting (upgrade_reread.own_retained_flows).
+                        support = _duplicate_support(details)
+                        if "trade_no" in support["not_adopted"] and support.get("own_number", voucher) == voucher:
+                            voucher = booked
                 if ledger_entry and ledger_entry["kind"] == "financial" and (
-                        not bank_posting_pairs.states_booked_reference(pair_contract, ledger_entry["row"]["trade_no"])
-                        or pair_contract["source_counterparty_bank"] != bank_posting_pairs._identifier(ledger_entry["row"][
+                        not bank_posting_pairs.states_booked_reference(pair_contract, ledger_entry["row"]["trade_no"], voucher)
+                        or not bank_posting_pairs.states_counterparty_bank(pair_contract, ledger_entry["row"][
                             "payee_bank" if ledger_entry["direction"] == "out" else "payer_bank"])):
                     _invalid("银行双侧过账契约与来源事实不一致")
             if ("source_time_evidence" in details and not table_import.table_time_formats.validate_source_time_evidence(details["source_time_evidence"])):
@@ -2388,16 +2404,22 @@ def _not_adopted(record):
     details = record["details"]
     if record["disposition"] != "duplicate" or "cancellation_role" in details:
         return frozenset()
+    return frozenset(_duplicate_support(details)["not_adopted"]) & {"trade_no", "self_account", "currency"}
+
+
+def _duplicate_support(details):
+    """What a repeated row keeps of its own cells (import_reprints.adopt); no fields where that is absent or malformed."""
+    nothing = {"not_adopted": []}
     try:
         basis = json.loads(details.get("table_structure_basis") or "{}")
-    except (TypeError, ValueError):
-        return frozenset()
+    except (TypeError, ValueError, RecursionError):
+        return nothing
     support = basis.get("duplicate_support") if isinstance(basis, dict) else None
     fields = support.get("not_adopted") if isinstance(support, dict) else None
     if (not isinstance(fields, list) or not all(isinstance(field, str) for field in fields)
             or not re.fullmatch(r"[0-9a-f]{64}", str(support.get("observed_sha256")))):
-        return frozenset()
-    return frozenset(fields) & {"trade_no", "self_account", "currency"}
+        return nothing
+    return support
 
 
 def _table_cancellation_flow(details, flow, policy, not_adopted=frozenset()):

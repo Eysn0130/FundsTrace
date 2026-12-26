@@ -614,6 +614,66 @@ def test_a_failed_row_between_the_two_may_be_what_the_ledger_misses(status, cloc
     assert flow == OUT and details.get("amount_sign_question")
 
 
+def _beside_feedback(told, clock="09:00:40", **cells):
+    """How the second payment reads, and whether it asks, with a line between the two that has only the bank's answer
+    and ``cells``."""
+    count, answer = len(_long(100)), [cells.get(name, "") for name in HEADERS]
+    rows = [*_long(100), PAID, answer, _back(clock), *_tail(100)]
+    read = _parse([[*row, told if row is answer else "成功", cells.get("备用", "") if row is answer else ""] for row in rows],
+                  [*HEADERS, "查询反馈结果原因", "备用"])
+    assert read[count + 3][0] == "feedback_only"
+    _, flow, details = read[count + 4]
+    return flow, bool(details.get("amount_sign_question"))
+
+
+@pytest.mark.parametrize("told", ["无交易明细", "账户无交易明细", "该账号无交易记录", "未查询到交易明细", "查询不到交易记录", "查不到明细", "该时间段内没有相关数据",
+                                  "查询成功，无数据", "账号不存在"])
+@pytest.mark.parametrize("own", ["", A, "0000SYNOTHER"])
+def test_a_query_that_found_nothing_is_no_payment_the_ledger_misses(told, own):
+    assert _beside_feedback(told, 本方账号=own) == (BACK, False)
+
+
+@pytest.mark.parametrize("told", ["查询失败", "调用交易失败:查询某行交易明细失败:[6222000000000000999]"])
+def test_past_a_failed_query_the_balances_say_the_way_and_the_row_asks(told):
+    """It may have been about another card of the account, which received 40 in between."""
+    assert _beside_feedback(told) == (BACK, True)
+    assert _beside_feedback(told, "10:30:00") == (OUT, True)
+
+
+def test_a_failed_query_is_named_in_the_question_and_changes_nothing_elsewhere():
+    count, failed = len(_long(100)), ["" for _ in HEADERS]
+
+    def read(rows):
+        found = _parse([[*row, "查询失败" if row is failed else "成功"] for row in rows], [*HEADERS, "查询反馈结果原因"])
+        return {row: (flow, json.loads(details.get("amount_sign_question") or "{}").get("reason", "")) for row, (_, flow, details) in found.items()}
+    beside = read([*_long(100), PAID, failed, _back(), *_tail(100)])[count + 4]
+    assert beside[0] == BACK and "夹着一行查询失败的答复" in beside[1]
+    # The same payment and return with the line at the end of the table: proved, and asks nothing.
+    assert read([*_long(100), PAID, _back(), *_tail(100), failed])[count + 3] == (BACK, "")
+
+
+@pytest.mark.parametrize("told", [
+    "查询超限，只查询20300101至20301231的数据", "仅返回前1000条", "只返回最近1000条记录", "记录过多，已截断", "交易笔数过多，未全部显示", "部分数据未返回",
+    "部分明细缺失", "数据不完整", "中间有交易未导出", "数据量过大，请分段查询", "只提供近一年交易", "超出查询期限", "历史数据请到柜台查询", "查询失败:第2页",
+    "查询失败:还有数据未返回", "无", "没有", "时间不到", "没有查询", "没有查询交易", "没有全部交易", "交易失败", "交易失败:已退款", "成功", "SYN 不认识的说明"])
+def test_an_answer_that_may_have_left_rows_out_keeps_the_row_as_marked(told):
+    assert _beside_feedback(told) == (OUT, True)
+
+
+@pytest.mark.parametrize("cells", [{"余额": "120.00"}, {"备用": "40.00"}, {"备用": "2030-06-10 09:00:20"}, {"对方账号": B}])
+def test_a_line_of_feedback_that_writes_anything_else_may_be_the_payment(cells):
+    assert _beside_feedback("账户无交易明细", **cells) == (OUT, True)
+
+
+def test_a_long_repeated_answer_is_read_at_once():
+    import time
+    from app import feedback_limits
+    start = time.perf_counter()
+    for word in ("卡号", "证件号", "交易", "查询", "该时间段内", "无"):
+        assert feedback_limits.answer(word * (118 // len(word)) + "x") is None
+    assert time.perf_counter() - start < 1
+
+
 @pytest.mark.parametrize("apart", [":20", ":00"])
 @pytest.mark.parametrize("lost", [{100}, {50, 120, 200}])
 def test_an_account_that_passes_receipts_on_in_two_halves_turns_no_payment(lost, apart):
@@ -626,6 +686,32 @@ def test_an_account_that_passes_receipts_on_in_two_halves_turns_no_payment(lost,
         for clock in ("08:03:00", "08:03:20" if apart == ":20" else "08:09:00"):
             level -= 500
             rows.append(_row(f"{day} {clock}", B, "500.00", "出", f"{level}.00", f"{LONG}{n}{clock[-4:]}"))
+    read = _parse(rows)
+    assert all((read[n][1][0] == A) is (row[4] == "出") for n, row in enumerate(rows, 2))
+    assert sum(bool(details.get("amount_sign_question")) for *_, details in read.values()) == len(lost)
+
+
+def test_the_likely_return_of_an_account_that_pays_out_in_halves_counts_as_the_balances_say_and_asks():
+    """Once, the account paid a receipt of 40 out in two halves, ten minutes apart."""
+    halves = [_row(clock, party, amount, flag, f"{left}.00", f"{LONG}{n}") for n, (clock, party, amount, flag, left) in enumerate((
+        ("08:00:00", D, "40.00", "进", 140), ("08:10:00", C, "20.00", "出", 120), ("08:20:00", C, "20.00", "出", 100)), 50)]
+    _, flows, details = _read(100, *halves, PAID, _back("09:01:14"), after=100, pads=_long(100))
+    assert flows[5] == BACK and _asks(details) == {5}
+    assert "已按余额变动的方向计入。按支出，本行之前的余额应为 120.00；按收入，应为 80.00" in details[5]["amount_sign_question"]
+    # Later than that the two are not tied, and the row stays as marked.
+    _, flows, details = _read(100, *halves, PAID, _back("09:03:14"), after=100, pads=_long(100))
+    assert flows[5] == OUT and _asks(details) == {5}
+
+
+@pytest.mark.parametrize("lost", [{100}, {50, 120, 200}])
+def test_a_quick_account_that_passes_receipts_on_in_halves_turns_no_payment(lost):
+    """The half before the lost receipt and the one after it stand 40 seconds apart, as a payment and its return do."""
+    level, rows = 5000, []
+    for n in range(330):
+        for second, party, amount, flag in ((0, D, 1000, "进"), (20, B, 500, "出"), (40, B, 500, "出")):
+            level += amount if flag == "进" else -amount
+            if second or n not in lost:
+                rows.append(_row(f"{9 + n // 60:02d}:{n % 60:02d}:{second:02d}", party, f"{amount}.00", flag, f"{level}.00", f"{LONG}{n}{second:02d}"))
     read = _parse(rows)
     assert all((read[n][1][0] == A) is (row[4] == "出") for n, row in enumerate(rows, 2))
     assert sum(bool(details.get("amount_sign_question")) for *_, details in read.values()) == len(lost)
