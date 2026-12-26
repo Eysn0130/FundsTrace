@@ -43,11 +43,13 @@ NUMBERS_UNKNOWN = object()
 NUMBER_UNKNOWN_REASON = "overlap_number_unknown"
 UNREADABLE_REASON = "registered_original_unreadable"
 ANSWERED_REASON = "direction_answered_elsewhere"
+BALANCED_REASON = "direction_balanced_elsewhere"
 HOLD_REASONS = "_overlap_hold_reasons"
 HOLD_TEXTS = {
     NUMBER_UNKNOWN_REASON: "已登记的同一行缺少编号证据，无法判断是否同一笔。本行待核，不新增资金。",
     UNREADABLE_REASON: "已登记原件按其读法回读失败，无法与本行比对。本行待核，不新增资金。",
     ANSWERED_REASON: "同一笔的另一行已由用户指定相反的收付方向。本行待核，不新增资金；那一行改回或撤回后，请重新导入本文件。",
+    BALANCED_REASON: "另一份文件里也有这一笔，两份的收付方向相反，其中一份是按余额变动计入的。本行待核，不新增资金；撤回其中一份后，请重新导入另一份。",
 }
 
 
@@ -2493,19 +2495,38 @@ def _ruled(told):
     return told == sign.STATED_CONVENTION or (told or "").startswith(sign.REPAID_CONVENTION)
 
 
-def _booked(case, excluded, *, detail=None, numbers=()):
-    """The flows of the case's other active imports whose row's journal holds ``detail``, with that value (``told``), or
-    that carry one of ``numbers``."""
+def _same_print(row, other, *, unwritten=False):
+    """Whether two rows of one posting's facts, but for the way they go, are prints of it: of one second of the clock,
+    with one balance after it. ``unwritten``: a print without a balance will do."""
+    if _told_apart(row, other) or importer._tkey(row["trade_time"]).endswith("00:00:00"):
+        return False
+    left = [other.get("balance"), row.get("balance")]
+    return unwritten if None in left else Decimal(left[0]) == Decimal(left[1])
+
+
+def _booked(case, excluded, *, detail=None, value=None, numbers=(), beside=None):
+    """The flows of the case's other active imports whose row's journal holds ``detail`` (with ``value``, where one is
+    named), with what it holds (``told``), that carry one of ``numbers``, or that stand on an own account at a moment of
+    one of the rows ``beside``."""
     from app.table_cancellation_links import active_support_sql
     told = f"json_extract_string(r.details_json,'$.{detail}')" if detail else "null"
+    if beside is not None:
+        found = "list_contains(?::varchar[],f.self_account) and list_contains(?::timestamp[],f.trade_time)"
+        values = [sorted({row["self_account"] for row in beside}), sorted({importer._tkey(row["trade_time"]) for row in beside})]
+    elif detail:
+        found, values = "contains(r.details_json,?)", [f'"{detail}"']
+        if value is not None:
+            found, values = f"{found} and contains(r.details_json,?) and {told}=?", [*values, f'"{value}"', value]
+    else:
+        found, values = "list_contains(?::varchar[],f.trade_no)", [sorted(numbers)]
     return db.q_raw(f"""select f.*,p.filename,r.source_id,r.member_path,{told} told
             from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
             join flow_sources l on l.case_id=r.case_id and l.source_id=r.source_id and l.source_row=r.record_no
             join flows f on f.case_id=l.case_id and f.id=l.flow_id
-            where r.case_id=? and {"contains(r.details_json,?)" if detail else "list_contains(?::varchar[],f.trade_no)"}
+            where r.case_id=? and {found}
               and r.disposition in ('imported','duplicate')
               and {active_support_sql('p')} and not list_contains(?::varchar[],r.source_id) order by p.filename,r.record_no""",
-                    [case, f'"{detail}"' if detail else sorted(numbers), list(excluded)])
+                    [case, *values, list(excluded)])
 
 
 def _of_plan(plan, rows, detail):
@@ -2546,7 +2567,8 @@ def _opposed(row, own, others, numbered):
 def answered_otherwise(case, plan, rows, excluded=()):
     """The rows whose posting the user gave the other direction in another import. Counted as well, they would be money
     in and out. A row a rule or a column answer directs is known by its facts; one whose original states its direction by
-    its number (``_opposed``), and not where the case counts that direction under the number already."""
+    the balance after it (``_same_print``), or by its number (``_opposed``), and not where the case counts that direction
+    under the number already."""
     from app import table_amount_sign as sign
     given = _by_posting(row for row in _booked(case, excluded, detail=sign.ANSWER) if sign.answered(row["told"]))
     if not given:
@@ -2560,12 +2582,34 @@ def answered_otherwise(case, plan, rows, excluded=()):
             if _ruled(details.get("sign_convention")):
                 if any(not _told_apart(row, other) for other in answers):
                     found.add(row["_source_row"])
-            elif _opposed(row, _beside(plan, row, counted), answers, True):
+            elif _opposed(row, beside := _beside(plan, row, counted), [
+                    other for other in answers if _same_print(row, other, unwritten=True)], False):
+                found.add(row["_source_row"])
+            elif _opposed(row, beside, answers, True):
                 stated.append(row)
     if stated:
         there = _by_posting(_booked(case, excluded, numbers={row["trade_no"] for row in stated}))
         found.update(row["_source_row"] for row in stated if not any(
             _one_number(row, other) and not _told_apart(row, other) for other in there.get(_posting(row, _way(row)), ())))
+    return found
+
+
+def balanced_otherwise(case, plan, rows, excluded=()):
+    """The rows another import prints as well, with the same balance after them, and counts the other way, where either
+    of the two goes by its balances and not by its flag: a shorter export of the same ledger may not bear that out.
+    Counted as well, the one payment would be money in and out."""
+    from app import table_amount_sign as sign
+    counted, found = _by_posting(rows), set()
+    mine = {row["_source_row"] for row, told in _of_plan(plan, rows, "direction_basis") if told == sign.RUNNING_BASIS}
+    theirs = _by_posting(_booked(case, excluded, detail="direction_basis", value=sign.RUNNING_BASIS))
+    turned = [row for row in rows if row["_source_row"] in mine and _way(row)]
+    there = _by_posting(_booked(case, excluded, beside=turned)) if turned else {}
+    for elsewhere, among in ((theirs, None), (there, mine)):
+        for key, others in elsewhere.items():
+            for row in counted.get(_opposite(others[0]), ()):
+                if (among is None or row["_source_row"] in among) and _opposed(
+                        row, _beside(plan, row, counted), [other for other in others if _same_print(row, other)], False):
+                    found.add(row["_source_row"])
     return found
 
 
@@ -2580,7 +2624,8 @@ def counted_otherwise(case, plan, rows, excluded=(), given=()):
     have come since the answer was given.
 
     Against a row a rule or a column answer directs, their facts are enough. Against a direction the original states or
-    the user gave, one number has to name both, printed in two tables or files; or this row waited for that answer."""
+    the user gave, one balance (``_same_print``) or number has to name both, printed in two tables or files; or this row
+    waited for that answer."""
     from app import table_amount_sign as sign
     answered = _by_posting(row for row, told in _of_plan(plan, rows, sign.ANSWER) if sign.answered(told))
     if not answered:
@@ -2598,6 +2643,11 @@ def counted_otherwise(case, plan, rows, excluded=(), given=()):
     waited = {(row["member_path"], int(row["source_row"])) for row in db.q_raw(
         "select member_path,source_row from import_records where case_id=? and reason_code=? and list_contains(?::varchar[],source_id)",
         [case, ANSWERED_REASON, list(excluded)])}
+    printed = _by_posting(_booked(case, excluded, beside=asked)) if asked else {}
+    for row in asked:
+        others = [other for other in printed.get(_opposite(row), ()) if _same_print(row, other, unwritten=True)]
+        if _opposed(row, _beside(plan, row, counted), others, False):
+            return "row_direction_shared", others[0]["filename"]
     numbers = {row["trade_no"] for row in asked if row.get("trade_no")}
     named = _by_posting(_booked(case, excluded, numbers=numbers)) if numbers else {}
     told = _by_posting(_booked(case, excluded, detail=sign.ANSWER)) if waited else {}

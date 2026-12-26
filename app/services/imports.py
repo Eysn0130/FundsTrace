@@ -1689,6 +1689,9 @@ def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), commit=
             if answered := import_posting_overlap.answered_otherwise(case_id, plan, rows, excluded_sources) - fresh:
                 fresh = fresh | answered
                 plan.setdefault(import_posting_overlap.HOLD_REASONS, {}).update(dict.fromkeys(answered, import_posting_overlap.ANSWERED_REASON))
+            if balanced := import_posting_overlap.balanced_otherwise(case_id, plan, rows, excluded_sources) - fresh:
+                fresh = fresh | balanced
+                plan.setdefault(import_posting_overlap.HOLD_REASONS, {}).update(dict.fromkeys(balanced, import_posting_overlap.BALANCED_REASON))
             if commit:
                 # What this reading holds by itself, before a frozen preview's
                 # holds join it: the re-preview gate compares the two readings
@@ -2852,10 +2855,12 @@ def _words_wait(result):
 def _preview_needs_confirmation(result, request, *, reference_basis=None, reference_choice_conflict=False, replacing=False):
     """Whether a preview waits for the user rather than committing on its own."""
     from . import ordinary_posting_review as posting_owner
-    from .import_posting_overlap import ANSWERED_REASON, HOLD
+    from .import_posting_overlap import ANSWERED_REASON, BALANCED_REASON, HOLD
     summary = result.get("table_summary") or {}
-    # Rows an import holds for the user's own answer keep no later reading of its original waiting.
-    held = HOLD in request and not (replacing and summary.get("reason_counts", {}).get(ANSWERED_REASON) == len(request[HOLD]))
+    # Rows an import holds for the user's own answer, or as another print of theirs counts by its balances, keep no
+    # later reading of its original waiting.
+    counts = summary.get("reason_counts", {})
+    held = HOLD in request and not (replacing and counts.get(ANSWERED_REASON, 0) + counts.get(BALANCED_REASON, 0) == len(request[HOLD]))
     deliberate = summary.get("profile") in {
         *table_import.RETAINED_CSV_SOURCE_PROFILES, *table_import.CSV_TAIL_ORDINARY_PROFILES,
         table_import.BANK_FEEDBACK39_WORKBOOK_PROFILE,

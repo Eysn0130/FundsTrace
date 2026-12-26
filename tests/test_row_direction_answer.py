@@ -853,6 +853,72 @@ def test_a_marked_row_in_two_files_can_be_confirmed_and_is_not_turned_in_one_of_
     assert len(source_ledger.open_questions(case)) == 1
 
 
+def _ways(database, case, row_time):
+    """How the active imports count the payment of one moment."""
+    return sorted("in" if row["received"] else "out" for row in database.q_raw("""select distinct f.id,f.payee_account=f.self_account received
+        from flows f join flow_sources l on l.case_id=f.case_id and l.flow_id=f.id
+        join import_records r on r.case_id=l.case_id and r.source_id=l.source_id and r.record_no=l.source_row
+        join import_source_operations o on o.case_id=l.case_id and o.source_id=l.source_id and o.active
+        where f.case_id=? and strftime(f.trade_time,'%H:%M:%S')=? and f.amount=20 and r.disposition in ('imported','duplicate')""", [case, row_time]))
+
+
+def _numberless(data):
+    lines = [line.split(",") for line in data.decode().split("\n")]
+    import test_table_restorations as ledger
+    at = next(n for n, name in enumerate(ledger.HEADERS) if "流水" in name)
+    return "\n".join(",".join("" if n == at and row is not lines[0] else cell for n, cell in enumerate(row)) for row in lines).encode()
+
+
+@pytest.mark.parametrize("numbers", [True, False])
+@pytest.mark.parametrize("build,at,counted", [("_marked_ledger", "09:30:00", "out"), ("_likely_ledger", "09:01:14", "in")])
+def test_a_payment_two_files_hold_never_counts_both_ways_after_an_answer(client, database, opened, build, at, counted, numbers):
+    data = globals()[build]()
+    data = data if numbers else _numberless(data)
+    case, said = opened(data), "in" if counted == "out" else "out"
+    [row] = _marked(database, case)
+    assert _ways(database, case, at) == [counted]
+    settle(client, database, case, said, row=row)
+    assert _ways(database, case, at) == [said]
+    register(client, case, ("b.csv", data + b"\n"))
+    assert _ways(database, case, at) == [said]
+
+
+@pytest.mark.parametrize("numbers", [True, False])
+@pytest.mark.parametrize("short_first", [False, True])
+def test_a_shorter_export_of_the_same_rows_never_counts_a_likely_return_both_ways(client, database, make_case, short_first, numbers):
+    whole = _likely_ledger() if numbers else _numberless(_likely_ledger())
+    lines = whole.decode().split("\n")
+    files = [("a.csv", whole), ("b.csv", "\n".join([lines[0], *lines[-6:]]).encode())]
+    case = int(make_case("SYN 一份整本一份几行"))
+    for file in reversed(files) if short_first else files:
+        register(client, case, file)
+    assert _ways(database, case, "09:01:14") == (["out"] if short_first else ["in"])
+    assert database.q_raw("select count(*) n from import_records where case_id=? and reason_code='direction_balanced_elsewhere'", [case])[0]["n"] == 1
+
+
+def test_answers_among_many_such_rows_are_all_kept(client, database, opened):
+    case = opened(_marked_ledger(many=12))
+
+    def say(ways):
+        started = client.post(f"/api/v1/cases/{case}/imports/{source(database, case)}/row-directions", json={"rows": [
+            {"member_path": "table.csv", "source_row": row, "direction": way} for row, way in ways.items()]})
+        assert started.status_code == 200, started.text
+        assert waited(database, started.json()["import_id"])["stage"] == "done"
+    first = min(_marked(database, case))
+    rows = [row for row in range(first, first + 24, 2)]
+    say({rows[0]: "in"})
+    say({rows[1]: "in"})    # Ten are left, and each asks for itself.
+    say({rows[-1]: "in"})
+    say({row: "out" for row in rows[2:-1]})
+    say({rows[1]: "out"})
+    say({rows[0]: "out"})
+    expected = {row: ("in" if row == rows[-1] else "out",) for row in rows}
+    assert {row: value[:1] for row, value in _marked(database, case).items()} == expected
+    assert all(value[1] is None and value[2] for value in _marked(database, case).values())
+    say({rows[5]: None})
+    assert set(_marked(database, case)) == set(rows) - {rows[5]}
+
+
 def test_one_answer_settles_an_account_with_many_such_rows(client, database, opened):
     case = opened(_marked_ledger(many=12))
     asked = _marked(database, case)
@@ -864,4 +930,5 @@ def test_one_answer_settles_an_account_with_many_such_rows(client, database, ope
     assert _marked(database, case) == asked
     settle(client, database, case, "in", row=row)    # Only this one came back: the account still asks about the rest.
     after = _marked(database, case)
-    assert after.pop(row) == ("in", None, "in") and len(after) >= 1 and all(value[1] for value in after.values())
+    assert after.pop(row) == ("in", None, "in") and list(after) == [row + 2]    # Eleven are left: one speaks for them.
+    assert after[row + 2][1].startswith(table_import.table_amount_sign.ROWS_DOUBT_REASON)

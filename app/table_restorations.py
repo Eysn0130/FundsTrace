@@ -313,17 +313,27 @@ class _Book:
     def likely(self, found):
         """{(path, row): (the way it moved, what the balances beside it say)} of further rows, beside those of ``settle``
         (``found``), that the ledger closes only with them turned, tied to their payment by the seconds alone in a ledger
-        that passes receipts on in halves (``_halved``). They count as the balances say, and ask."""
+        that passes receipts on in halves (``_halved``). They count as the balances say, and ask. Read together with
+        those found or not at all; more than ``ALONE`` are no faults of single rows and stay as marked."""
         try:
-            sure = self.candidates()
-            self.strict = False
-            if self.candidates().keys() == sure.keys():
+            self.candidates()
+            if not any(self.halves.values()):
                 return {}
-            more = {key: way for key, way in self.settle().items() if key not in found}
+            self.strict = False
+            settled = self.settle()
         finally:
             self.strict = True
-        facts = {fact["row"]: fact for fact in self.rows}
-        return {key: (way, self._beside(facts[key[1]])) for key, way in more.items()}
+        facts, more = {fact["row"]: fact for fact in self.rows}, settled.keys() - found.keys()
+        if not found.items() <= settled.items() or len(more) > ALONE or not all(self._soon(facts[row]) for _, row in more):
+            return {}
+        return {key: (settled[key], self._beside(facts[key[1]])) for key in sorted(more)}
+
+    def _soon(self, back):
+        """Whether an equal payment stands at most ``WITHIN`` before the row."""
+        start = _span(back)[0]
+        return not back.get("midnight") and any(
+            not paid.get("midnight") and timedelta(0) <= start - _span(paid)[0] <= WITHIN and signs._one_party(paid, back)
+            for paid in self.alike.get((back["flag"], Decimal(back["amount"])), ()) if paid["row"] != back["row"])
 
     def _explained(self, paid, back):
         """Whether the file prints, outside this ledger, what makes ``back`` a movement as written: a row between the
@@ -544,8 +554,9 @@ class _Book:
         """{(path, row): (whether it asks for the whole ledger, what the balances beside it say)} of the rows that count
         as their flag says although the balances beside them join only the other way. A row may be missing there, so
         nothing is turned and the user is asked: about each row, or once where they are too many to be faults of single
-        rows. ``answers``: a row the user said moved the other way speaks for itself alone; one the user confirmed as
-        written speaks for the whole ledger where that is what is asked."""
+        rows. ``answers``: every row the user spoke of is among them, for its answer to be read again. One said to have
+        moved the other way speaks for itself alone; one confirmed as written, for the whole ledger where that is what
+        is asked."""
         said = {fact["row"]: way == fact["flag"] for fact in self.rows if (way := (answers or {}).get((self.path, fact["row"])))}
         rows = [fact for fact in self.rows if self._usable(fact) and self._balanced(fact) and not fact.get("reversal")
                 and signs._plain_flag(fact) and (self.path, fact["row"]) not in found
@@ -562,7 +573,7 @@ class _Book:
                 at = bisect_left(self.times, end.isoformat(sep=self.times[0][10]))
                 for near in range(max(at - 1, 0), min(at + 2, len(torn))):
                     torn[near] = True
-        denied, moved, uneven = {}, {}, self._uneven_days(turned)
+        answered, denied, uneven = {}, {}, self._uneven_days(turned)
         for fact in sorted(rows, key=lambda fact: fact["row"] not in said):
             at = bisect_left(self.times, fact["time"])
             if not self._starts_from(fact, fact["flag"]) and not self._starts_that_day(fact, fact["flag"]):
@@ -572,11 +583,12 @@ class _Book:
                 read = self._gaps_around(turned, fact) if torn[at] else None
                 against = read is not None and read[0] < read[1] or fact["row"] in uneven
             if against:
-                (denied if said.get(fact["row"], True) else moved)[self.path, fact["row"]] = False, self._beside(fact)
-                if len(denied) > ALONE:
-                    speaks = min(denied, key=lambda key: (key[1] not in said, key))
-                    return {**moved, speaks: (True, denied[speaks][1])}
-        return {**moved, **denied}
+                (answered if fact["row"] in said else denied)[self.path, fact["row"]] = False, self._beside(fact)
+                confirmed = sum(said[row] for _, row in answered)
+                if denied and confirmed + len(denied) > ALONE:
+                    speaks = min(denied)
+                    return answered if confirmed else {**answered, speaks: (True, denied[speaks][1])}
+        return {**answered, **denied}
 
     def _beside(self, fact):
         """Both readings of a row, and the balances its original writes beside it."""

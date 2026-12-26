@@ -38,7 +38,8 @@ def _answerable(case_id, source_id, places, copies=()):
 
 
 def _marked(case_id, source_id, places):
-    """{place: the direction it counts in} of the rows among ``places`` that count as their flag says and ask."""
+    """{place: the direction it counts in} of the rows among ``places`` that count and ask, as the balances beside them
+    contradict their flag."""
     found = {}
     for row in db.q_raw("""select r.member_path,r.source_row,r.disposition,r.details_json,
                 case when f.self_account=f.payer_account then 'out' when f.self_account=f.payee_account then 'in' end way
@@ -50,6 +51,15 @@ def _marked(case_id, source_id, places):
         if place in places and table_amount_sign.marked(row["disposition"], json.loads(row["details_json"])):
             found[place] = row["way"]
     return found
+
+
+def _asking(case_id, source_id, places):
+    """The rows among ``places`` that ask of themselves whether the balances beside them are right, counted or folded."""
+    return {place for row in db.q_raw("""select member_path,source_row,details_json from import_records
+            where case_id=? and source_id=? and source_row in (select unnest(?::bigint[]))""",
+                                      [case_id, source_id, sorted({row for _, row in places})])
+            if (place := (row["member_path"], int(row["source_row"]))) in places
+            and table_amount_sign.marked("imported", json.loads(row["details_json"]))} if places else set()
 
 
 def _shared(case_id, source_id, places):
@@ -117,13 +127,16 @@ def answer(case_id, source_id, answers):
         # A row the balances contradict takes its copies with it: each prints the same flag. To confirm it as it
         # counts leaves every other print of it right.
         marked = _marked(case_id, source_id, given)
+        copies = {copy for place in marked for copy in copied.get(place, ())}
+        asking = _asking(case_id, source_id, copies)
         for place in marked:
             for copy in copied.get(place, ()):
-                before.setdefault(copy, None)
+                if copy[0] == place[0] or copy in asking:
+                    before.setdefault(copy, None)
         confirmed = {at for place, way in marked.items() if given[place] == way for at in (place, *copied.get(place, ()))}
         # A copy whose own print states the direction takes no answer: the payment moves as it says.
         for place, copies in copied.items():
-            if given[place] and place in before and given[place] != before[place] and any(copy not in before for copy in copies):
+            if place not in confirmed and given[place] and place in before and given[place] != before[place] and any(copy not in before for copy in copies):
                 raise ServiceError(409, "row_direction_opposed", imports._errors["row_direction_opposed"])
         given = {place: way for place, way in given.items() if place in before}
         changed = {place: way for place, way in given.items() if way != before[place]}

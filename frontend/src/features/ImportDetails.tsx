@@ -61,6 +61,7 @@ const feedbackReasons: Record<string, string> = {
   missing_identity: '缺少必要的本方或双边身份', conflicting_field: '同一字段的多个候选列不一致',
   overlap_number_unknown: '已登记的同一行缺少编号证据，无法判断是否同一笔，本行待核',
   direction_answered_elsewhere: '同一笔的另一行已由用户指定相反的收付方向，本行待核',
+  direction_balanced_elsewhere: '另一份文件里也有这一笔，两份的收付方向相反，本行待核',
   registered_original_unreadable: '已登记原件按其读法回读失败，无法与本行比对，本行待核',
   pdf_unverified: 'PDF 中的余额、小计或合计不能证明本行',
   row_width: '来源记录列数与表头不同', column_count_mismatch: '来源记录列数与表头不同',
