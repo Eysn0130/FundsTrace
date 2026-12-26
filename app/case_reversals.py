@@ -212,6 +212,7 @@ def _tell_strange(case_id, books, keys):
 
 
 # The rows of the case the journal holds without a posting of their own, or as a repeat of one.
+# Parameters: the case, twice.
 _KEPT_OUT = f"""select r.source_id,r.record_no,json_extract_string(r.details_json,'$.source_field_evidence') cells,
         json_extract_string(r.details_json,'$.source_ledger_evidence') evidence,
         json_extract_string(r.details_json,'$.{balance_chain.PENDING_FIELD}') facts,
@@ -219,8 +220,10 @@ _KEPT_OUT = f"""select r.source_id,r.record_no,json_extract_string(r.details_jso
         json_extract_string(r.details_json,'$.source_time_evidence') clocks,
         json_extract_string(r.details_json,'$.source_time_evidence_limited') limited,
         contains(coalesce(json_extract_string(r.details_json,'$.validation_issues'),''),'missing_amount') blank
-    from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
-    where r.case_id=? and r.disposition not in ('imported','removed') and {active_support_sql('p')}"""
+    from import_records r
+    -- The active files on their own: asked of each row, the engine holds the rows with all their details (tests/test_import_query_memory.py).
+    semi join (select p.source_id from import_sources p where p.case_id=? and {active_support_sql('p')}) p on p.source_id=r.source_id
+    where r.case_id=? and r.disposition not in ('imported','removed')"""
 # The number each states: in the cell kept of it, or in what was read of the row.
 _KEPT_OUT_NUMBERS = f"""select * exclude (cell),json_extract_string(cell,'$.raw') number from (
             select * exclude (cells),unnest(json_extract(cells,'$[*]')) cell from ({_KEPT_OUT}) where json_valid(cells))
@@ -234,7 +237,7 @@ def _named(case_id, forms, parts):
     numbers = f"""with written as materialized (select distinct number from (
             select trade_no number from flows where case_id=? union all select number from ({_KEPT_OUT_NUMBERS})) where coalesce(number,'')<>''),
         plain as (select number,ltrim(regexp_replace(lower(translate(number,'０１２３４５６７８９','0123456789')),'[^0-9a-z]','','g'),'0') bare from written)"""
-    whole, scope = [(bare, form) for bare in forms for form in forms[bare]], [case_id] * 3
+    whole, scope = [(bare, form) for bare in forms for form in forms[bare]], [case_id] * 5
     borne = {row["bare"] for row in db.q_raw(f"""{numbers}
             select distinct c.bare from plain p join (select unnest(?::varchar[]) bare,unnest(?::varchar[]) form) c
               on length(p.bare)>=length(c.form) and contains(p.bare,c.form)""", [*scope, *map(list, zip(*whole))])}
@@ -255,15 +258,18 @@ def _named(case_id, forms, parts):
 def _kept_out(case_id, numbers):
     """``(number, account key, amount, time)`` of the rows without a posting of their own that write one of the numbers,
     None for what is not known: of the posting a repeat goes with, else as read, of a failed payment too, else what the row shows."""
-    for row in db.q_raw(f"""select distinct n.number,n.facts,n.posting,n.clocks,n.limited,n.blank,json_valid(n.evidence) and f.id is null as told,
+    # The few rows that write one are found first, then their postings: all three tables are as long as the case.
+    for row in db.q_raw(f"""with met as materialized (select * from ({_KEPT_OUT_NUMBERS}) where number in (select unnest(?::varchar[]))),
+                linked as materialized (select s.source_id,s.source_row,s.flow_id from flow_sources s
+                    where s.case_id=? and (s.source_id,s.source_row) in (select (source_id,record_no) from met)),
+                posted as materialized (select id,self_account,amount,trade_time from flows where case_id=? and id in (select flow_id from linked))
+            select distinct n.number,n.facts,n.posting,n.clocks,n.limited,n.blank,json_valid(n.evidence) and f.id is null as told,
                 coalesce(f.self_account,case when json_valid(n.evidence) then json_extract_string(n.evidence,'$.row.self_account') end) own,
                 abs(coalesce(f.amount,case when json_valid(n.evidence) then try_cast(json_extract_string(n.evidence,'$.row.amount') as decimal(38,2)) end)) amount,
                 coalesce(f.trade_time,case when json_valid(n.evidence) then try_cast(json_extract_string(n.evidence,'$.row.trade_time') as timestamp) end) trade_time,
                 f.id is not null posted
-            from ({_KEPT_OUT_NUMBERS}) n
-            left join flow_sources s on s.case_id=? and s.source_id=n.source_id and s.source_row=n.record_no
-            left join flows f on f.case_id=s.case_id and f.id=s.flow_id
-            where n.number in (select unnest(?::varchar[]))""", [case_id, case_id, case_id, numbers]):
+            from met n left join linked s on s.source_id=n.source_id and s.source_row=n.record_no left join posted f on f.id=s.flow_id""",
+                        [*[case_id] * 4, numbers, case_id, case_id]):
         if row["posted"] or row["told"]:
             yield row["number"], balance_chain.account_key(row["own"]), row["amount"], row["trade_time"]
         elif stated := sign.read_posting(row["posting"]):

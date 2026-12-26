@@ -8,6 +8,7 @@ import json
 import re
 import sys
 import time
+from datetime import datetime
 
 import duckdb
 import pytest
@@ -101,6 +102,26 @@ def test_a_page_reads_a_few_records_in_a_small_budget(database, wide_case, name,
     database.con().execute(f"set memory_limit='{budget}MiB'")
     with database.import_transaction(single_thread=True):
         assert ask() == said
+
+
+@pytest.mark.parametrize("name,budget", [("numbers written", 128), ("rows that write one", 320)])
+def test_the_rows_that_are_not_booked_are_not_held(database, wide_case, name, budget):
+    """A number a reversal cites is sought in the details of every row kept out of the totals, however many a case has.
+    The second budget is large for one record's fields, each read from its own copy of the details, not for the rows."""
+    from app import balance_chain, case_reversals
+    database.x("insert into batches(id,case_id) values (77,?)", [wide_case])
+    database.x("update import_source_operations set batch_id=77")
+    database.x("""update import_records set disposition='unresolved',details_json=replace(details_json,'"sheet"',
+        '"source_field_evidence":"[{\\"field\\":\\"trade_no\\",\\"raw\\":\\"'||(record_no+1000000)||'\\"}]","sheet"')""")
+    database.con().execute("checkpoint")
+    database.con().execute(f"set memory_limit='{budget}MiB'")
+    with database.import_transaction(single_thread=True):
+        if name == "numbers written":
+            assert case_reversals._named(wide_case, {"1000005": {"1000005"}, "77": {"77"}, "99": {"x99"}}, [("99", "1000006")]) == (
+                {"1000005", "77"}, {"1000006": {"99": False}})
+        else:
+            assert list(case_reversals._kept_out(wide_case, ["1000005"])) == [
+                ("1000005", balance_chain.account_key("SYN-A"), 1, datetime(2024, 1, 1))]
 
 
 def _nodes(plan):
