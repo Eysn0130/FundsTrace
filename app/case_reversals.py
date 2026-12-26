@@ -215,6 +215,7 @@ def _tell_strange(case_id, books, keys):
 _KEPT_OUT = f"""select r.source_id,r.record_no,json_extract_string(r.details_json,'$.source_field_evidence') cells,
         json_extract_string(r.details_json,'$.source_ledger_evidence') evidence,
         json_extract_string(r.details_json,'$.{balance_chain.PENDING_FIELD}') facts,
+        json_extract_string(r.details_json,'$.{sign.POSTING_FIELD}') posting,
         json_extract_string(r.details_json,'$.source_time_evidence') clocks,
         json_extract_string(r.details_json,'$.source_time_evidence_limited') limited,
         contains(coalesce(json_extract_string(r.details_json,'$.validation_issues'),''),'missing_amount') blank
@@ -253,8 +254,8 @@ def _named(case_id, forms, parts):
 
 def _kept_out(case_id, numbers):
     """``(number, account key, amount, time)`` of the rows without a posting of their own that write one of the numbers,
-    None for what is not known: as read, else of the posting a repeat goes with, else what the row shows."""
-    for row in db.q_raw(f"""select distinct n.number,n.facts,n.clocks,n.limited,n.blank,json_valid(n.evidence) and f.id is null as told,
+    None for what is not known: of the posting a repeat goes with, else as read, of a failed payment too, else what the row shows."""
+    for row in db.q_raw(f"""select distinct n.number,n.facts,n.posting,n.clocks,n.limited,n.blank,json_valid(n.evidence) and f.id is null as told,
                 coalesce(f.self_account,case when json_valid(n.evidence) then json_extract_string(n.evidence,'$.row.self_account') end) own,
                 abs(coalesce(f.amount,case when json_valid(n.evidence) then try_cast(json_extract_string(n.evidence,'$.row.amount') as decimal(38,2)) end)) amount,
                 coalesce(f.trade_time,case when json_valid(n.evidence) then try_cast(json_extract_string(n.evidence,'$.row.trade_time') as timestamp) end) trade_time,
@@ -263,8 +264,13 @@ def _kept_out(case_id, numbers):
             left join flow_sources s on s.case_id=? and s.source_id=n.source_id and s.source_row=n.record_no
             left join flows f on f.case_id=s.case_id and f.id=s.flow_id
             where n.number in (select unnest(?::varchar[]))""", [case_id, case_id, case_id, numbers]):
-        shown = (balance_chain.account_key(row["own"]), row["amount"], row["trade_time"]) if row["posted"] or row["told"] else _shown(row)
-        yield row["number"], *shown
+        if row["posted"] or row["told"]:
+            yield row["number"], balance_chain.account_key(row["own"]), row["amount"], row["trade_time"]
+        elif stated := sign.read_posting(row["posting"]):
+            yield (row["number"], balance_chain.account_key(stated["own"]), stated["amount"] and abs(Decimal(stated["amount"])),
+                   stated["time"] and datetime.fromisoformat(stated["time"]))
+        else:
+            yield row["number"], *_shown(row)
 
 
 def _leave_out(left, named, names, account_of, rows):

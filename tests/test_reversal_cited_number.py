@@ -203,6 +203,31 @@ def test_an_unrelated_file_takes_no_proven_pair_apart(client, make_case, why, ro
         assert (len(_gone(client, cid)), _dots(client, cid)) == (_counted(row), 0)
 
 
+@pytest.mark.parametrize("row,taken", [
+    (_bears("12345678", 本方账号=NEW), True), (_bears("12345678", "20.00", 交易时间="2025-12-01 10:00:00"), False)],
+    ids=["unrelated", "of the account and amount"])
+def test_a_failed_payment_is_read_by_what_it_states(client, make_case, row, taken):
+    """It moved nothing and has no posting, but its account, amount and time are known all the same."""
+    for first in (False, True):
+        cid = make_case(f"失败的行 {first}")
+        files = [dict(b=[OPEN, PAID, _back(cited="20300601123456780001999"), LATER]), dict(a=[[*row, "失败"]])]
+        for held in reversed(files) if first else files:
+            for name, rows in held.items():
+                _import(client, cid, f"{name}.csv", _csv([*HEAD, "交易状态"] if name == "a" else HEAD, rows))
+        assert (len(_gone(client, cid)), _dots(client, cid)) == ((0, 0) if taken else (2, 1))
+
+
+def test_a_number_that_names_an_old_payment_takes_that_one_back(client, make_case):
+    """The balances return past the nearest payment whichever of two alike came back: the text alone names the old one."""
+    old = _row("01-02 10:00:00", "出", "20.00", "100.00", B, CITED[-8:])
+    for number, files in enumerate(({"a": [old, OPEN, PAID, _back(), LATER]}, {"a": [old, OPEN], "b": [PAID, _back(), LATER]},
+                                    {"b": [PAID, _back(), LATER], "a": [old, OPEN]})):
+        cid = make_case(f"写明从前的一笔 {number}")
+        _load(client, cid, **files)
+        assert db.q_raw("select trade_no from source_effective_flows where case_id=? and amount=20", [int(cid)]) == [{"trade_no": S(2)}]
+        assert _dots(client, cid) == 0
+
+
 def test_a_repeat_of_an_unrelated_row_takes_no_proven_pair_apart(client, make_case):
     """The second print of a row has no posting of its own: what it was is read from the posting it repeats."""
     cid = make_case("无关的文件，重复导出")
