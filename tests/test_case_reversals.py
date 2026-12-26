@@ -234,14 +234,30 @@ EQUAL = _copied("09:30:00", "", "310020260103093000777")
     ([], _copied(), 0), ([EQUAL], _copied(), 1), ([], _copied(other=""), 0), ([EQUAL], _copied("10:05:09"), 1)],
     ids=["same second", "an equal payment before", "the reversal names nobody", "five minutes later"])
 def test_a_reversal_that_copies_its_payment_is_no_second_print_of_it(client, make_case, before, back, left, word, order):
-    """Alike but for the word, in two files: the pair leaves, and the equal payment beside it stays."""
+    """Alike but for the word, in two files: the pair leaves, and the equal payment beside it stays. Of one second and
+    in two files it is asked about: the 冲正 may have taken that one back, printed again without its word."""
     cid, first = make_case("照抄的冲正"), _row("01-02 09:00:00", "进", "1000.00", "1000.00", C, "", "310020260102090000321")
     last = _row("01-12 11:00:00", "进", "30.00", "1030.00", C, "", "310020260104110000456")
     back = [*back[:9], word, back[10]]
     files = {"a": [first, *before, _copied(word="")], "b": [back, last], "c": [back]}
     _load(client, cid, **({"w": [*files["a"], *files["b"]]} if order == "one file" else {name: files[name] for name in order}))
     flows = _money_flows(client, cid)
-    assert (len([flow for flow in flows if flow[2] == "100.00"]), len(flows), _dots(client, cid)) == (left, left + 2, 0)
+    assert (len([flow for flow in flows if flow[2] == "100.00"]), len(flows), _dots(client, cid)) == (
+        left, left + 2, int(bool(before) and "10:00:08" in back[0] and order != "one file"))
+
+
+@pytest.mark.parametrize("order", ["ab", "ba", "abc", "cba", "bca"])
+@pytest.mark.parametrize("numbered,balance", [(True, "0.00"), (True, ""), (False, "")])
+def test_a_copied_flag_printed_again_without_the_word_leaves_no_payment_unasked(client, make_case, order, numbered, balance):
+    """The same rows are what a 冲正 of the first payment looks like: nothing tells the two apart."""
+    cid = make_case("照抄方向，另一份没写")
+    row = lambda time, word, number: [*_copied(time, word, number)[:7], balance, *_copied(time, word, number if numbered else "")[8:]]
+    first = _row("01-02 09:00:00", "进", "1000.00", balance, C, "", "310020260102090000321" if numbered else "")
+    paid, back = row("10:00:08", "", "310020260110100000777"), row("10:06:00", "冲正", "310020260110100600123")
+    files = {"a": [first, paid, row("10:06:00", "转账", "310020260110100600123")], "b": [back], "c": [first, paid]}
+    _load(client, cid, **{name: files[name] for name in order})
+    left = len([flow for flow in _money_flows(client, cid) if flow[2] == "100.00"])
+    assert left == 0 or _dots(client, cid) >= 1
 
 
 @pytest.mark.parametrize("order", ["".join(order) for order in itertools.permutations("abc")])

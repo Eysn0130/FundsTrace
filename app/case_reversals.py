@@ -505,17 +505,26 @@ def _part_copied_flags(books, copied):
     """Read a payment and its 冲正 apart that two files print alike but for the word (2026-12-26): a bank may repeat
     the flag, the number and the balance of the payment on its 冲正, of the same second even, and the rows then stand as
     one posting. They are two unless the 冲正 has a payment of its own, one that moved the other way: then the file
-    without the word printed the 冲正 itself."""
+    without the word printed the 冲正 itself. A payment before it that moved the same way may be that one as well, for
+    the 冲正 copies the flag: it counts, and is asked about (``rival``)."""
+    copied = [entry for entry in copied if None not in entry[1:]]
+    alike, parted = defaultdict(list), {}
+    if copied:
+        wanted = {(fact["own"], fact["currency"], fact["amount"]) for fact, _, _ in copied}
+        for facts in books.values():
+            for fact in facts:
+                if (key := (fact["own"], fact["currency"], fact["amount"])) in wanted and not sign._says(fact):
+                    alike[key].append(fact)
     for fact, plain, worded in copied:
-        if plain is None or worded is None:
-            continue
-        facts, way = books[fact["own"], fact["currency"]], sign._read(fact, {})
-        if way is not None and not any(
-                other["amount"] == fact["amount"] and not other["reversal"] and not other["offset"]
-                and sign._read(other, {}) not in (None, way) and other["time"] <= fact["time"]
-                and sign._days(other, fact) <= sign.ADJACENT_DAYS and sign._may_be_one(other, fact) for other in facts):
-            at = next(at for at, other in enumerate(facts) if other is fact)
-            facts[at:at + 1] = [plain, worded]
+        way = sign._read(fact, {})
+        before = [other for other in alike[fact["own"], fact["currency"], fact["amount"]]
+                  if (other["time"] <= fact["time"] or other["midnight"] and other["time"][:10] == fact["time"][:10])
+                  and sign._days(other, fact) <= sign.ADJACENT_DAYS and sign._may_be_one(other, fact)]
+        if all(sign._read(other, {}) in (None, way) for other in before):
+            worded["rivals"] = before
+            parted[id(fact)] = [plain, worded]
+    for book in {(fact["own"], fact["currency"]) for fact, _, _ in copied} if parted else ():
+        books[book] = [part for fact in books[book] for part in parted.get(id(fact), (fact,))]
 
 
 def _file(row):
@@ -578,7 +587,7 @@ def _number(text):
 def _fact(**known):
     known["number"] = _number(known.get("number"))
     return {"path": "", "header": 0, "status": sign.DECIDED, "reason": None, "refund": False, "doubt": None,
-            "held": False, "column": None, "witness": None, "original_number": "", "strange": False, "owed": False, "kept": None, "idle": False, "offset": False, "reversed": False, **known}
+            "held": False, "column": None, "witness": None, "original_number": "", "strange": False, "rivals": (), "owed": False, "kept": None, "idle": False, "offset": False, "reversed": False, **known}
 
 
 def _of_flow(flow, link, keys):
@@ -680,6 +689,13 @@ def _pairs(facts):
             if not fact["kept"] and not (_answered(fact, other) and _answered(printed[paired["", row]], other)):
                 for record in fact["rows"]:
                     found.setdefault(record, ("possibly_reversed", False, *other["record"], _flows(fact)))
+        for fact in facts:
+            if fact.get("rivals") and ("", fact["row"]) in paired:
+                # The nearest that still counts may be what came back, and the row its 冲正 repeats a print of it.
+                free = [other for other in fact["rivals"] if ("", other.get("row")) not in paired and id(other) not in gone
+                        and not other["kept"] and not other["idle"]]
+                for record in max(free, key=lambda other: (other["time"], other["row"]))["rows"] if free else ():
+                    found.setdefault(record, ("possibly_reversed", False, *fact["record"], _flows(fact)))
         for mark, row in doubts.items():
             # A 冲账 that only the party speaks against counts, and is asked about with the row it may take back.
             fact, other = printed[mark[1]], printed[row]
