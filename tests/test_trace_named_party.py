@@ -112,7 +112,7 @@ def test_a_name_tied_to_something_else_is_not_asked_about(cell):
 
 
 @pytest.mark.parametrize("text", """{}，所施工项目的材料款 {}，所销售货物的运费 {}，所供应材料的租金 {}，所采购设备的水电费 {}，所维修车辆的维修费 {}，所运输货物的运费
-{}，所租赁场地的租金 工资，{}：所施工项目 汇款：{}，货款""".split())
+{}，所租赁场地的租金 工资，{}：所施工项目 {}，所施工项目的往来款 汇款：{}，货款 转账：{}，货款 电汇：{}，货款""".split())
 def test_a_deed_and_another_kind_of_money_tell_no_way(text):
     cell = text.replace("{}", NAME)
     assert named._ways(cell, _party(cell), [_party(cell)]) == {"in", "out"}

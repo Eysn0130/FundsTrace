@@ -103,11 +103,11 @@ def _ways(cell, named, mentions):
     if deed := _DEED.match(after.lstrip(" ,:")):
         after = after.lstrip(" ,:")[deed.end():]
         way, own_money = _DEEDS.get(deed.lastgroup, (None, None))
-        if not way or re.search("[款费金租资酬息]", re.sub(own_money + "|[收付汇来转交领]款", "", before + "\n" + after)):
+        if not way or re.search("[款费金租资酬息]", re.sub(own_money + "|(?<!往)[收付汇来转交领]款", "", before + "\n" + after)):
             return _BOTH
         found.add(way)
-    # "汇款：甲" names who sent it as often as whom it was sent to.
-    if _DEED.search(before) or _DEED.search(after) or re.search("[汇转]款 *: *$", before):
+    # "汇款：甲" and "转账：甲" name who sent it as often as whom it was sent to.
+    if _DEED.search(before) or _DEED.search(after) or re.search("(?:[汇转]款|转账|电汇) *: *$", before):
         return _BOTH
     if role := _ROLE_BEFORE.search(before):
         found.add("out" if role["out"] else "in")
