@@ -358,11 +358,10 @@ def _serial(leg):
 
 @lru_cache(maxsize=65536)
 def _numbered(text):
-    """What a serial cell states, "" where it holds no number: a cell without a digit ("网银转账", "无") or of zeros
-    alone. Two exports that write one word there have not written one number, nor two that write two words two."""
-    text = text.strip()
-    digits = {unicodedata.digit(character, None) for character in text if character.isdigit()}
-    return text if digits - {0} or digits and any(character.isalpha() for character in text) else ""
+    """What a serial cell states, "" where it holds no number (``is_placeholder``: "网银转账", "无", zeros alone). Two
+    exports that write one word there have not written one number, nor two that write two words two."""
+    from .services.import_posting_overlap import is_placeholder
+    return "" if is_placeholder(text) else text.strip()
 
 
 def _plain(serial):
@@ -703,7 +702,8 @@ def _listed(left, right, same_cells=None):
     if len(pairs) < LISTED_SHARE * shorter:
         return None
     numbered = [one for one, _ in pairs if _serial(one) and one.amount]
-    balances = len({one.balance for one in numbered} - {None, 0})
+    # Balances that move tell the rows apart by themselves, numbered or not.
+    balances = len({one.balance for one, _ in pairs if one.amount} - {None, 0})
     rows = len({(one.clock, _serial(one)) for one in numbered})
     matched, bar = [_fuller(*pair) for pair in pairs], None
     if balances >= CONTAINED_BALANCES:

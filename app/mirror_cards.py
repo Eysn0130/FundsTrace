@@ -45,6 +45,25 @@ def _whole(number):
     return key if key and key.isdigit() and len(key) >= account_keys.ACCOUNT_DIGITS else None
 
 
+def listed_cards(case_id, *, unnamed=False):
+    """[(account, card)]: the card a row lists beside its own account under a heading that does not say whose card it is
+    (卡号, 查询卡号, identity_complement B1), where a record names that card as an end. It folds nothing and names nobody: it is
+    only reason to ask. ``unnamed``: also those no record names yet, after the others."""
+    listed = """(select distinct account_value account,card_value raw from import_identity_cells where case_id=? and side='self'
+            and coalesce(account_value,'')<>'' and coalesce(card_value,'')<>'' and account_value<>card_value
+            and source_id in (select distinct source_id from flow_sources where case_id=?)
+        union select account,card from restored_own_cards where case_id=?)"""
+    if not db.q_raw(f"select 1 from {listed} limit 1", [case_id] * 3):
+        return []
+    key = evidence_resolution.sql_key
+    rows = db.q_raw(f"""with listed as (select account,raw,{key("raw")} card from {listed}),
+            named as (select distinct {key("number")} card from (select unnest([payer_account,payee_account]) number from flows where case_id=?))
+        select account,raw,card in (select card from named) named from listed
+        where regexp_full_match(card,'[0-9]{{8,30}}') {"" if unnamed else "and card in (select card from named)"}""", [case_id] * 4)
+    found = {(row["account"], card): not row["named"] for row in rows if (card := _whole(row["raw"])) and card != row["account"]}
+    return sorted(found, key=lambda pair: (found[pair], pair))
+
+
 class _Links:
     """What the case says of whose each card is."""
 
@@ -60,12 +79,7 @@ class _Links:
         self.books, self.keyed, self.own = {}, {}, set()
         self.printed, self.declared = defaultdict(set), defaultdict(set)
         self.names = defaultdict(set)
-        # The card a row lists beside its own account under a heading that does not say whose card it is (卡号, 查询卡号,
-        # identity_complement B1). It folds nothing and names nobody; it is only reason to ask.
-        listed = db.q_raw(f"""select distinct account_value account,card_value card from import_identity_cells c
-                where case_id=? and side='self' and account_value<>card_value and coalesce(account_value,'')<>'' and coalesce(card_value,'')<>''
-                  and source_id in (select distinct source_id from flow_sources where case_id=?)
-            union select account,card from restored_own_cards where case_id=?""", [case_id] * 3)
+        listed = listed_cards(case_id)
         self.listed = defaultdict(set)
         # Every card something says an account of, with a book here or without.
         self.known = {card for card in map(_whole, [row["own_card"] for row in printed]
@@ -89,9 +103,8 @@ class _Links:
             if (card := _whole(row["card"])) and card != _whole(row["account"]):
                 self.declared[card] |= accounts
 
-        for row in listed:
-            if card := _whole(row["card"]):
-                self.listed[card] |= self.books.get(row["account"], set()) - self.of(card)
+        for account, card in listed:
+            self.listed[card] |= self.books.get(account, set()) - self.of(card)
 
     def of(self, card):
         """The accounts with a book here that may be the card's."""
@@ -203,24 +216,24 @@ def _own_numbers(case_id):
 # A row that names a card nothing here explains (``known``: the cards something does) as its other end, and an opposite row
 # of the amount within two minutes and their written minute whose book names that row's book, by its account or by a card
 # of it (``tied``). Either may be the payment. The check digit is left to _is_card.
-def _naming(rows, book, silent="false"):
+def _naming(rows, book, silent="false", nameless="nameless"):
     return f"""select case when p.paying then p.id else r.id end payer,case when p.paying then r.id else p.id end payee,
-                p.number,p.paying payer_names,p.own own,r.own peer,p.amount,p.currency,r.clock,{silent} silent from {rows} r join nameless p
+                p.number,p.paying payer_names,p.own own,r.own peer,p.amount,p.currency,r.clock,{silent} silent from {rows} r join {nameless} p
             on {book} and r.amount=p.amount and r.currency=p.currency and r.paying<>p.paying and r.own<>p.own
             and r.clock between p.clock-{_AROUND} and p.clock+{_AROUND}"""
 
 
-_MUTE = """(select m.*,l.card from moves m join listed l on l.account=m.own
-                    where not regexp_matches(coalesce(m.number,''),'[0-9]') and coalesce(m.other,'') not in (select own from moves))"""
-# Three joins, each on the book or the card: one that takes any name of it compares every row of an amount.
+# Three joins, each on the book: one that takes any name of it compares every row of an amount. The last is of rows that name
+# nobody at all, in a book that lists the very card.
 _UNKNOWN = f"""nameless as materialized (select * from moves where regexp_full_match(number,'[0-9]{{16,19}}') and {_KEY.format("other")}=number
                 and number not in (select unnest(?::varchar[])) and other not in (select distinct own from moves)),
             listed as (select unnest(?::varchar[]) card,unnest(?::varchar[]) account),
             bearing as (select card,account from tied union select card,account from listed),
+            mute as (select * from moves where not regexp_matches(coalesce(number,''),'[0-9]')
+                and coalesce(other,'') not in (select distinct own from moves)),
             unknown as ({_naming("moves", "r.other=p.own")}
                 union {_naming("(select m.*,t.account from moves m join bearing t on t.card=m.number)", "r.account=p.own")}
-                -- Nobody at all, in a book that lists the very card.
-                union {_naming(_MUTE, "r.card=p.number", "true")})"""
+                union {_naming("mute", "r.own=p.holder", "true", "(select n.*,l.account holder from nameless n join listed l on l.card=n.number)")})"""
 
 
 def _columns(pairs):

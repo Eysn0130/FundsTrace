@@ -234,8 +234,7 @@ def test_a_transfer_to_the_own_card_at_the_time_of_the_next_debit_does_not_depen
 
 
 @pytest.mark.parametrize("raw", [A, " ".join(A[i:i + 4] for i in range(0, len(A), 4))], ids=["plain", "spaced"])
-@pytest.mark.parametrize("shown,receipt", [(("10:30:00", C, "80.00"), False), (("10:30:00", C, "80.00"), True),
-                                           (("11:00:00", D, "120.00"), False)], ids=["other", "receipt", "next_debit"])
+@pytest.mark.parametrize("shown,receipt", [(("10:30:00", C, "80.00"), False), (("10:30:00", C, "80.00"), True)], ids=["other", "receipt"])
 def test_a_payment_in_a_table_with_no_own_column_refuses_however_the_own_file_spells_the_number(client, make_case, raw, shown, receipt):
     cid = make_case("SYN no own column")
     imported(client, cid, _book(*_ROWS).replace(A.encode(), raw.encode()), "a.csv")
@@ -251,6 +250,19 @@ def test_a_payment_in_a_table_with_no_own_column_refuses_however_the_own_file_sp
         imported(client, cid, statement(C, ("2026-05-19 10:30:00", A, "进", "80.00")), "c.csv")
     trace(client, cid, row["id"])
     assert _step(client, cid, row["id"])["rule"] == "window_empty"
+
+
+@pytest.mark.parametrize("raw", [A, " ".join(A[i:i + 4] for i in range(0, len(A), 4))], ids=["plain", "spaced"])
+def test_the_next_debit_in_a_table_with_no_own_column_is_that_debit_however_the_number_is_spelled(client, make_case, raw):
+    """Both tables write both ends whole, one second and one amount: one payment, counted once, and the proof stands."""
+    cid = make_case("SYN next debit again")
+    imported(client, cid, _book(*_ROWS).replace(A.encode(), raw.encode()), "a.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": raw}).raise_for_status()
+    [row] = db.q_raw("select id from effective_flows where case_id=? and payer_account=? and amount=100", [cid, B])
+    imported(client, cid, f"交易时间,付款账号,收款账号,交易金额\n2026-05-19 11:00:00,{A},{D},120.00\n".encode(), "two.csv")
+    trace(client, cid, row["id"])
+    assert _step(client, cid, row["id"]) == _UNTIL
+    assert db.q_raw("select count(*) n,count(distinct kept_id) kept from same_side_folds where case_id=?", [cid]) == [{"n": 2, "kept": 1}]
 
 
 @pytest.mark.parametrize("own,counter,blocked", [(CARD, E, True), (D, CARD, True), (A, E, True), (D, E, False)])

@@ -112,8 +112,8 @@ def test_multicurrency_and_large_cents_never_mix_or_round(database, make_case):
     for number in (3, 4):
         flow(database, cid, number, "0.10", "USD")
     flow(database, cid, 5, "0.03", "USD")
-    event(database, cid, "SYN-CNY", [1, 2], "90071992547409.91")
-    event(database, cid, "SYN-USD", [3, 4], "0.10", "USD")
+    event(database, cid, "SYN-CNY1", [1, 2], "90071992547409.91")
+    event(database, cid, "SYN-USD1", [3, 4], "0.10", "USD")
     _, result = all_paths(database, cid, [1, 2, 3, 4, 5])
     assert result == expected(observations=5, confirmed=2, unresolved=1,
         totals=[total("CNY", "90071992547409.91", "90071992547409.91", "90071992547409.91"), total("USD", "0.10", "0.13")])

@@ -664,7 +664,7 @@ def test_public_analysis_report_and_graph_share_event_projection_and_revoke_old_
     assert '1 笔' in overview and 'CNY 100.00' in overview and '待核' not in overview
     assert '200.00' not in overview
     assert database.q_raw('select id,amount,balance,self_account from flows where case_id=? order by id', [case]) == original
-    extra = transaction('SYN-A', **{'交易流水号':'SYN-NEW-REVISION','跨账簿事件参考号':'SYN-NEW-EVENT','交易金额':'3.00'})
+    extra = transaction('SYN-A', **{'交易流水号':'SYN-NEW-REVISION1','跨账簿事件参考号':'SYN-NEW-EVENT','交易金额':'3.00'})
     accepted(client, case, [('new-observation.csv', csv_rows([extra]))], scope_bank=None)
     for endpoint in ('run','report'):
         stale = client.post('/api/analysis/' + endpoint, json={'case_id':case,'params':params,'expected_revision':result['analysis_revision']})

@@ -21,7 +21,7 @@ def entries():
         row.update({"交易账号": "SYN-SINGLE-A", "交易卡号": "SYN-SINGLE-CARD", "交易对手账卡号": "SYN-SINGLE-B",
             "对手开户银行": "Synthetic counter bank", "收付标志": "出", "交易币种": "CNY",
             "交易时间": f"2039-04-05 09:00:0{index}", "交易金额": amount, "交易余额": balance,
-            "交易流水号": "SYN-PREV" if index == 0 else f"SYN-SINGLE-{index}",
+            "交易流水号": "SYN-PREV1" if index == 0 else f"SYN-SINGLE-{index}",
             "凭证号": f"SYN-VOUCHER-{index}", "日志号": f"SYN-LOG-{index}", "传票号": f"SYN-TICKET-{index}"})
         rows.append(row)
     return rows
@@ -228,14 +228,14 @@ def test_single_conflict_lookup_streams_case_ids_and_preserves_complete_proofs(
     if conflict_field:
         for role in ("payer", "payee"):
             database.x("""insert or replace into resolved_endpoints(case_id,flow_id,role,entity_id,state,reason,card_state)
-                values (?,?,?,'SYN-CONFLICT',?,'synthetic',?)""", [cid, target, role,
+                values (?,?,?,'SYN-CONFLICT1',?,'synthetic',?)""", [cid, target, role,
                 "conflict" if conflict_field == "state" else "missing",
                 "conflict" if conflict_field == "card_state" else "missing"])
     # A local endpoint outside the effective map and an identical foreign ID
     # must not revoke either valid local proof. Multiple roles may conflict.
     outside = 9_000_000_001
     database.x("""insert into resolved_endpoints(case_id,flow_id,role,entity_id,state,reason,card_state)
-        values (?,?,'payer','SYN-OUTSIDE','conflict','synthetic','missing'),
+        values (?,?,'payer','SYN-OUTSIDE1','conflict','synthetic','missing'),
                (?,?,'payer','SYN-FOREIGN','resolved','synthetic','conflict')""", [cid, outside, other, unaffected])
     original_project, original_query, original_rows = bank_single_postings.project, database.q_raw, database.raw_rows
     observed = {"bindings": [], "bulk": 0, "streamed": []}
@@ -378,8 +378,8 @@ def test_late_different_primary_counterbook_candidate_revokes_without_merging(cl
     add_source(client, cid, encoded(entries()))
     assert_exact(client, cid)
     before = dict(entries()[0], **{"交易账号": "SYN-SINGLE-B", "交易卡号": "SYN-OTHER-CARD",
-        "交易对手账卡号": "SYN-SINGLE-A", "收付标志": "进", "交易余额": "500.00", "交易流水号": "SYN-PREV-OTHER"})
-    opposite = dict(before, **{"交易流水号": "SYN-DIFFERENT-PRIMARY", "交易时间": clock,
+        "交易对手账卡号": "SYN-SINGLE-A", "收付标志": "进", "交易余额": "500.00", "交易流水号": "SYN-PREV-OTHER1"})
+    opposite = dict(before, **{"交易流水号": "SYN-DIFFERENT-PRIMARY1", "交易时间": clock,
         "交易金额": "12.34", "交易余额": "512.34"})
     _, late = add_source(client, cid, encoded([before, opposite]), "opposite.csv")
     graph = client.get("/api/graph", params={"case_id": cid}).json()

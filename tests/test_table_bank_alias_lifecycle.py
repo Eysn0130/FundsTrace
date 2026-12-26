@@ -126,7 +126,8 @@ def test_v12_ready_and_history_are_frozen_across_bank_alias_upgrade(
     before_report = source_records(client, cid, first["import_id"])
     second_job = complete(client, cid, second)
     assert second_job["stage"] == "done" and second_job["result"]["ok"] == 0
-    assert second_job["result"]["table_summary"]["unresolved"] == 1
+    # The bank that one reading leaves out does not make the physical row another payment.
+    assert (second_job["result"]["rows_dup"], second_job["result"]["table_summary"]["unresolved"]) == (1, 0)
     assert database.q_raw("select * from flows where case_id=? order by id", [cid]) == before
     for table, rows in original_source_tables.items():
         assert database.q_raw(f"select * from {table} where case_id=? and source_id=? order by all",
@@ -134,8 +135,8 @@ def test_v12_ready_and_history_are_frozen_across_bank_alias_upgrade(
     assert source_records(client, cid, first["import_id"]) == before_report
     assert client.get(f"/api/v1/cases/{cid}/imports/{first['import_id']}").json()["result"] == first_job["result"]
     assert client.get(f"/api/v1/cases/{cid}/sources/{first['import_id']}/file").content == data
-    assert source_records(client, cid, second["import_id"])[0]["details"]["counterparty_basis"] == table_import.HISTORY_CONFLICT_BASIS
-    assert coverage(client, cid)["unresolved_records"] == 1
+    assert source_records(client, cid, second["import_id"])[0]["disposition"] == "duplicate"
+    assert coverage(client, cid)["unresolved_records"] == 0
     restored = case_packages.import_package(case_packages.export_package(cid)[0])["case_id"]
     assert facts(database, restored) == facts(database, cid)
     assert coverage(client, restored) == coverage(client, cid)

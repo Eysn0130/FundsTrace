@@ -71,7 +71,7 @@ def test_streamed_replay_preserves_whole_member_rejection(kind):
     elif kind == "third-reference":
         rows.append(rows[1] | {"交易时间": "2026-01-01 10:03:00"})
     elif kind == "equal-time":
-        rows.append(rows[0] | {"交易时间": rows[1]["交易时间"], "交易流水号": "SYN-EXTRA"})
+        rows.append(rows[0] | {"交易时间": rows[1]["交易时间"], "交易流水号": "SYN-EXTRA1"})
     else:
         rows[1]["交易账号"] = ""
     plan = compare_paths(payload(rows=rows, tail=tail))

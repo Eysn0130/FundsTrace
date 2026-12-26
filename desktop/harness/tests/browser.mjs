@@ -101,8 +101,12 @@ try {
     assert.ok(!names.some(name => name.startsWith('x-fundstrace') || name.startsWith('x-ft-')), 'FundsTrace headers leaked: ' + names);
     assert.ok(!String(request.headers.cookie || '').length, 'cookie sent outside');
   }
-  // 3. An outside link opened as a new window goes to the system browser.
-  await preview.evaluate(() => window.open('https://docs.example.org/guide', '_blank'));
+  // 3. An outside link opened as a new window goes to the system browser, after the user has seen its address and agreed.
+  await preview.evaluate(() => { window.open('https://docs.example.org/guide', '_blank'); });
+  const question = page.locator('dialog.feedback-confirm[open]');
+  assert.equal(await question.locator('p').innerText(), 'https://docs.example.org/guide');
+  assert.equal(await app.evaluate(() => globalThis.ftExternal.length), 0, 'an outside link opened without a yes');
+  await question.getByRole('button', { name: '打开' }).click();
   await until(() => app.evaluate(() => globalThis.ftExternal.length > 0), 'outside link did not go to the system browser', 40);
   // A page that forbids embedding or cannot be reached says so and can be opened in the system browser. A failed frame
   // inside a page that did load says nothing, and the next address starts clean.

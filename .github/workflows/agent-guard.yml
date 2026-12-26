@@ -9,6 +9,13 @@ on:
       - desktop/agent-guard/**
       - desktop/harness/workbench/data-guard.mjs
       - desktop/harness/workbench/share-guard.mjs
+      - desktop/harness/workbench/ask-guard.mjs
+      - desktop/harness/workbench/file-guard.mjs
+      - desktop/harness/workbench/gateway.mjs
+      - desktop/harness/client/embed/**
+      - desktop/host-policy.cjs
+      - desktop/harness/tests/ask-guard*
+      - desktop/harness/tests/nothing-outside.mjs
       - desktop/harness/workbench/host.mjs
       - desktop/harness/workbench/profile-sync.mjs
       - desktop/scratch.cjs
@@ -85,6 +92,15 @@ jobs:
       - name: The real Harness behind the guard
         if: '!cancelled()'
         run: node desktop/harness/tests/guarded-host.mjs desktop/agent-guard/target/release/agent-guard.exe
+      - name: Nothing leaves a case without a yes
+        if: '!cancelled()'
+        run: node desktop/harness/tests/ask-guard.mjs
+      - name: Answers and previews load nothing from outside
+        if: '!cancelled()'
+        run: |
+          npm ci --prefix desktop/harness/tests --no-audit --no-fund
+          $env:FUNDS_TRACE_PYTHON = (Get-Command python).Source
+          node desktop/harness/tests/nothing-outside.mjs
       # Its container works in the data service's own temporary folder, which carries the stamp.
       - name: The background review in a protected folder
         if: '!cancelled()'

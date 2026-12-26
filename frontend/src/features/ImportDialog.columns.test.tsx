@@ -101,6 +101,29 @@ describe('columns the background models suggest', () => {
     expect(screen.getByRole('button', { name: '确认所选（0）' })).toBeTruthy();
   });
 
+  it('names what a table without a counted row still lacks, until its column is chosen', async () => {
+    const client = clientFor([{}]);
+    client.repreview = vi.fn(async () => ({ ...confirmed, table_summary: { ...confirmed.table_summary!, accepted: 2, unresolved: 0 } }) as ImportPreview);
+    show(client);
+    expect(await screen.findByText('尚缺本方账号，整表未计入。请指出所在的列；原件没有写明时不能入账。')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('映射本方账号'), { target: { value: columns[1] } });
+    fireEvent.click(screen.getByRole('button', { name: '按当前映射重新预览' }));
+    await waitFor(() => expect(client.repreview).toHaveBeenCalled());
+    await waitFor(() => expect(screen.queryByText(/^尚缺/)).toBeNull());
+  });
+
+  it.each([['invalid_direction', 0], ['auxiliary_table', 0], ['csv_physical_source_only', 0], ['unknown_table', 1]])(
+    'asks for a column only where the rows wait for one: %s', async (reason, lines) => {
+      const client = clientFor([{}]);
+      client.preview = vi.fn(async () => ({ ...preview, table_summary: { ...preview.table_summary!, reason_counts: { [reason]: 2 } } }) as ImportPreview);
+      show(client);
+      await screen.findByLabelText('映射本方账号');
+      // The line is held back while the models are asked, and the selects are there before their answer.
+      await waitFor(() => expect(client.columnDecisions).toHaveBeenCalled());
+      await waitFor(() => expect(screen.queryByText(/正在识别/)).toBeNull());
+      expect(screen.queryAllByText(/^尚缺/)).toHaveLength(lines);
+    });
+
   it('shows nothing new when the models name no column', async () => {
     const client = clientFor([{ pending: 0 }]);
     show(client);
@@ -492,7 +515,12 @@ it('opens the separate time selector for a suggested time-of-day column', async 
   const client = clientFor([{ planned: true, decisions: [time] }]);
   show(client);
   fireEvent.click(await screen.findByRole('button', { name: '改选交易时刻' }));
-  expect(document.activeElement).toBe(screen.getByLabelText('映射时间补充'));
+  const clock = screen.getByLabelText('映射时间补充');
+  expect(document.activeElement).toBe(clock);
+  fireEvent.change(clock, { target: { value: columns[1] } });
+  fireEvent.click(screen.getByRole('button', { name: '按当前映射重新预览' }));
+  await waitFor(() => expect(client.repreview).toHaveBeenCalledWith(preview.import_id,
+    expect.objectContaining({ mapping: { ...preview.mapping, time_part: columns[1] } }), expect.any(AbortSignal)));
   expect(client.commit).not.toHaveBeenCalled();
 });
 

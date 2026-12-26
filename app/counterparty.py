@@ -16,7 +16,6 @@ Neither is an account: a leaf key is a display key for one own account and one
 name, never an identifier written to the facts.
 """
 import hashlib
-import re
 
 # Words for an absent counterparty, compared on the letters and digits left,
 # ignoring ASCII case: the ruled list, and none/nan/無 identity already read so.
@@ -157,14 +156,17 @@ def terminal_records(source):
           and (f.own_transfer is not null or not {sql_given(absent, name=True)})"""
 
 
-# The mark between the parts of a name (阿里木·买买提), which every bank writes in its own way or not at all, and spaces.
-_NAME_MARKS = "·•・‧･.．"
+# The mark between the parts of a name (阿里木·买买提), which every bank writes in its own way or not at all, and every space.
+_NAME_MARKS = "·•・‧･.．" + "".join(map(chr, (*range(9, 14), *range(28, 33), 0x85, 0xa0, 0x1680, *range(0x2000, 0x200b), 0x2028, 0x2029,
+                                            0x202f, 0x205f, 0x3000)))
+_UNMARKED = str.maketrans("", "", _NAME_MARKS)
 
 
 def unmarked(name):
     """A name without the marks and spaces within it, to compare it with another writing of it."""
-    return re.sub(rf"[\s{_NAME_MARKS}]", "", name or "")
+    return (name or "").translate(_UNMARKED)
 
 
 def sql_unmarked(expression):
-    return rf"regexp_replace(coalesce({expression},''),'[\s\x{{3000}}{_NAME_MARKS}]','','g')"
+    """``unmarked`` as SQL reads it, over the one list."""
+    return f"translate(coalesce({expression},''),'{_NAME_MARKS}','')"

@@ -294,11 +294,17 @@ def export_package(case_id):
                 metadata['materials']=material_metadata
             if has_table_records and (kept := _own_sides_kept(con, case_id)):
                 metadata[OWN_SIDES_KEPT] = kept
-            if listed := _listed_own_cards(con, case_id):
-                metadata[LISTED_OWN_CARDS] = listed
             digests = {}
             # The digest has one length whatever the members hold: the budget counts it before it is known.
             encoded_meta = _encoded_meta({**metadata, CONTENT_DIGEST: _content_digest(metadata, digests)})
+            # They only help to ask, those a record names first: they take what room is left and stop no export.
+            listed = _listed_own_cards(con, case_id)
+            while listed:
+                more = {**metadata, LISTED_OWN_CARDS: listed}
+                if len(encoded := _encoded_meta({**more, CONTENT_DIGEST: _content_digest(more, digests)})) <= MAX_PACKAGE_META_BYTES:
+                    metadata, encoded_meta = more, encoded
+                    break
+                listed = listed[:len(listed) // 2]
             if len(encoded_meta)>MAX_PACKAGE_META_BYTES:
                 raise HTTPException(409,'检材登记元数据超出案件包处理范围，无法生成完整案件包')
             expanded_bytes = len(encoded_meta)
@@ -421,14 +427,18 @@ def _own_sides_kept(con, case_id):
 
 def _listed_own_cards(con, case_id):
     """The pairs of LISTED_OWN_CARDS, those whose card another record names first."""
-    return [[account, card] for account, card in con.execute("""with listed as (
-                select distinct c.account_value account,c.card_value card from import_identity_cells c where c.case_id=? and c.side='self'
-                    and c.source_id in (select distinct source_id from flow_sources where case_id=?)
-                union select account,card from restored_own_cards where case_id=?)
-            select account,card from listed l where account<>card and regexp_full_match(card,'[0-9]{8,30}') and length(account) between 1 and 64
-                and not exists (select 1 from flow_source_cards p where p.case_id=? and p.own_account=l.account and p.own_card=l.card)
-            order by card in (select payer_account from flows where case_id=? union all select payee_account from flows where case_id=?) desc,
-                account,card limit ?""", [*[case_id] * 6, MAX_LISTED_OWN_CARDS]).fetchall()]
+    from . import mirror_cards
+    from .evidence_resolution import sql_key
+    printed = set(con.execute(f"select distinct own_account,{sql_key('own_card')} from flow_source_cards where case_id=? and own_card<>own_account",
+                              [case_id]).fetchall())
+    return [list(pair) for pair in mirror_cards.listed_cards(case_id, unnamed=True)
+            if pair not in printed and _listed_own_card(pair)][:MAX_LISTED_OWN_CARDS]
+
+
+def _listed_own_card(pair):
+    """Whether a pair of LISTED_OWN_CARDS is an account and a whole card."""
+    return (isinstance(pair, (list, tuple)) and len(pair) == 2 and all(isinstance(value, str) for value in pair)
+            and 1 <= len(pair[0]) <= 64 and pair[0].isprintable() and re.fullmatch(r"[0-9]{8,30}", pair[1], re.ASCII) is not None)
 
 
 def _sides_digest(sides):
@@ -1829,6 +1839,10 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
                 if isinstance(details, dict) and any(field in details and not sign.valid_question(details[field])
                                                      for field in (sign.QUESTION, sign.PARTY_FIELD)):
                     _invalid("收付方向待决问题无效")
+                if isinstance(details, dict) and sign.ANSWER in details and not sign.answered(details[sign.ANSWER]):
+                    _invalid("用户指定的收付方向无效")
+                if isinstance(details, dict) and sign.OPEN_ROW in details and sign.open_facts(details[sign.OPEN_ROW]) is None:
+                    _invalid("收付方向未定的原行事实无效")
                 if (isinstance(details, dict) and table_import.table_amount_sign.POSTING_FIELD in details
                         and table_import.table_amount_sign.read_posting(details[table_import.table_amount_sign.POSTING_FIELD]) is None):
                     _invalid("冲正行所写的事实无效")
@@ -1863,7 +1877,7 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
                         client_feedback.MAX_EVIDENCE_BYTES if scoped_client_report and field == client_feedback.FIELD else
                         source_column_use.TEXT_DETAIL_LIMIT if field == source_column_use.TEXT_DETAIL else
                         table_import.table_amount_sign.POSTING_LIMIT if field == table_import.table_amount_sign.POSTING_FIELD else
-                        8192 if field in {evidence_resolution.DETAIL_FIELD, table_import.table_amount_sign.QUESTION, table_import.table_amount_sign.PARTY_FIELD} else 2048 if field in {bank_posting_pairs.FIELD, event_resolution.DETAIL_FIELD, table_import.table_sign_declarations.DETAIL_FIELD, "source_field_evidence", "source_time_evidence", source_column_use.DETAIL, retained_directions.DETAIL} else 1024)
+                        8192 if field in {evidence_resolution.DETAIL_FIELD, table_import.table_amount_sign.QUESTION, table_import.table_amount_sign.PARTY_FIELD, table_import.table_amount_sign.ANSWER} else 2048 if field in {bank_posting_pairs.FIELD, event_resolution.DETAIL_FIELD, table_import.table_sign_declarations.DETAIL_FIELD, "source_field_evidence", "source_time_evidence", source_column_use.DETAIL, retained_directions.DETAIL} else 1024)
                            for field, value in details.items())):
                 _invalid("自动表格语义元数据无效")
             if source_ledger.OWN_CARD_FIELD in details:
@@ -2516,9 +2530,8 @@ def _validate_package(content, directory, unlike=None):
             if not isinstance(meta, dict) or type(meta.get("format")) is not int or meta["format"] not in range(1, LATEST_FORMAT + 1):
                 _invalid("不支持的格式版本")
             listed_cards = meta.pop(LISTED_OWN_CARDS, [])
-            if (not isinstance(listed_cards, list) or len(listed_cards) > MAX_LISTED_OWN_CARDS or not all(
-                    isinstance(pair, list) and len(pair) == 2 and all(isinstance(value, str) for value in pair)
-                    and 1 <= len(pair[0]) <= 64 and re.fullmatch(r"[0-9]{8,30}", pair[1], re.ASCII) for pair in listed_cards)
+            if (not isinstance(listed_cards, list) or len(listed_cards) > MAX_LISTED_OWN_CARDS
+                    or not all(map(_listed_own_card, listed_cards))
                     or len(set(map(tuple, listed_cards))) != len(listed_cards)):
                 _invalid("本方卡号对照无效")
             mirror_members = {f"{table}.parquet" for table in MIRROR_PKG_COLS} & set(names)

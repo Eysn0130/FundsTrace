@@ -24,7 +24,7 @@ def members(cancelled, *, conflicting=False):
     rows = round_trip()
     for row, tail in zip(rows, ('100000', '100001', '100002')):
         row['交易时间'] = '2026-01-01 10:00:00.' + tail
-    ordinary = transaction(**{'交易流水号':'SYN-OTHER', '交易金额':'10.03', '交易余额':'',
+    ordinary = transaction(**{'交易流水号':'SYN-OTHER1', '交易金额':'10.03', '交易余额':'',
         '交易币种':'USD', '收付标志':'入', '交易时间':'2026-01-01 10:00:01.123456'})
     if not cancelled:
         rows = rows[:1]
@@ -106,11 +106,11 @@ def test_pure_cancellation_preview_is_reused_without_case_facts(client,database,
     assert page['total'] == (4 if cancelled else 2)
     assert page['funds']['observation_count'] == 2
     by_no = {r['trade_no']:r for r in page['items'] if not r['source_ledger']}
-    assert set(by_no)=={'SYN-WITNESS','SYN-OTHER'}
-    assert (by_no['SYN-WITNESS']['amount'],by_no['SYN-WITNESS']['currency'],by_no['SYN-WITNESS']['trade_time']) == ('1.00','CNY','2026-01-01 10:00:00.100000')
-    assert (by_no['SYN-OTHER']['amount'],by_no['SYN-OTHER']['currency'],by_no['SYN-OTHER']['trade_time'],by_no['SYN-OTHER']['balance']) == ('10.03','USD','2026-01-01 10:00:01.123456',None)
-    assert (by_no['SYN-WITNESS']['raw_payer_account'],by_no['SYN-WITNESS']['raw_payee_account']) == ('SYN-OWN','SYN-COUNTER')
-    assert (by_no['SYN-OTHER']['raw_payer_account'],by_no['SYN-OTHER']['raw_payee_account']) == ('SYN-COUNTER','SYN-OWN')
+    assert set(by_no)=={'SYN-WITNESS1','SYN-OTHER1'}
+    assert (by_no['SYN-WITNESS1']['amount'],by_no['SYN-WITNESS1']['currency'],by_no['SYN-WITNESS1']['trade_time']) == ('1.00','CNY','2026-01-01 10:00:00.100000')
+    assert (by_no['SYN-OTHER1']['amount'],by_no['SYN-OTHER1']['currency'],by_no['SYN-OTHER1']['trade_time'],by_no['SYN-OTHER1']['balance']) == ('10.03','USD','2026-01-01 10:00:01.123456',None)
+    assert (by_no['SYN-WITNESS1']['raw_payer_account'],by_no['SYN-WITNESS1']['raw_payee_account']) == ('SYN-OWN','SYN-COUNTER')
+    assert (by_no['SYN-OTHER1']['raw_payer_account'],by_no['SYN-OTHER1']['raw_payee_account']) == ('SYN-COUNTER','SYN-OWN')
     print('CACHE_ADMISSION_SAFE '+json.dumps({'zipped':zipped,'cancelled':cancelled,**seen},sort_keys=True))
     assert seen['key_fields_equal'] and all(all(fields) for fields in seen['key_fields_equal'])
     assert seen['retain']==[True]
@@ -323,7 +323,7 @@ def test_holds_rollback_spanning_more_than_the_sqlite_page_cache_drops_all_bound
 
         before = digest()
         plan, stats = {"rows": rows, "records": records}, {"ok": len(rows)}
-        with store.preview_holds(plan, stats, "holds"):
+        with store.preview_holds(plan, stats):
             plan["holds"] = list(range(1, 205))
             for item in records:
                 item["details"]["reason"] = "SYN bound"
@@ -354,7 +354,7 @@ def test_hold_budget_counts_the_larger_replacement_before_writing(database, monk
         records.append(original)
         monkeypatch.setattr(import_staging, "MEMORY_PAYLOAD_BYTES", limit)
         plan = {"records": records}
-        with store.preview_holds(plan, {}, "holds"):
+        with store.preview_holds(plan, {}):
             plan["holds"] = [1]
             records[0]["details"]["reason"] = replacement
         # Over budget: keep the bound preview. No rollback can make it look pristine.
@@ -363,3 +363,49 @@ def test_hold_budget_counts_the_larger_replacement_before_writing(database, monk
         assert store._con.execute("pragma journal_mode").fetchone()[0] == "off"
     finally:
         store.close()
+
+
+def _overlapping(shape):
+    """An upload whose overlap check joins rows without holding them all."""
+    from test_folder_evidence import archive
+    from test_same_ledger_repeat import _file, _row
+
+    rows = [_row("10:00:00", "贷", "1000.00", "1000.00", "SYN-1"), _row("10:01:00", "借", "100.00", "900.00", "SYN-2"),
+            _row("10:02:00", "贷", "50.00", "950.00", "SYN-3")]
+    table = _file(*rows)
+    if shape == "row listed again":
+        return _file(*rows, rows[1]), "SYN.csv", None
+    if shape == "table twice":
+        return archive([("a.csv", table), ("b/a.csv", table)]), "SYN.zip", None
+    if shape == "rows in two files":
+        return archive([("a.csv", table), ("b.csv", _file(*rows[1:], _row("10:03:00", "借", "20.00", "930.00", "SYN-4")))]), "SYN.zip", None
+    return _file(*rows[1:], _row("10:03:00", "借", "20.00", "930.00", "SYN-4")), "SYN-2.csv", table
+
+
+@pytest.mark.parametrize("shape", ["row listed again", "table twice", "rows in two files", "rows already in the case"])
+def test_a_preview_that_joins_rows_is_kept_and_commits_as_a_second_reading(client, database, make_case, monkeypatch, shape):
+    from test_automatic_table_import import preview as upload
+
+    payload, name, earlier = _overlapping(shape)
+
+    def outcome(title, kept):
+        cid = make_case(title)
+        if earlier:
+            assert complete(client, cid, upload(client, cid, earlier, "SYN-1.csv"), ready=True)["stage"] == "done"
+        with monkeypatch.context() as patch:
+            if not kept:
+                patch.setattr(cache, "retain", lambda *_: False)
+            seen = observe(patch)
+            view = upload(client, cid, payload, name)
+            job = complete(client, cid, view, ready=True)
+        assert job["stage"] == "done", job
+        assert (seen["retain"], seen["take"], seen["parse_calls"]) == ([kept], [kept], 1 if kept else 2)
+        records = database.q_raw("""select member_path,source_row,disposition,reason_code,details_json from import_records
+            where case_id=? and source_id=? order by record_no""", [cid, view["import_id"]])
+        links = database.q_raw("""select s.source_row,s.disposition,f.trade_no,f.amount::varchar amount,f.balance::varchar balance
+            from flow_sources s join flows f on f.case_id=s.case_id and f.id=s.flow_id
+            where s.case_id=? order by s.source_id=?,s.source_row""", [cid, view["import_id"]])
+        found = [view["table_summary"], view["stats"], job["result"]["table_summary"], records, links]
+        return json.loads(json.dumps(found, default=str).replace(view["import_id"], "SYN"))
+
+    assert outcome("SYN kept", True) == outcome("SYN read again", False)
