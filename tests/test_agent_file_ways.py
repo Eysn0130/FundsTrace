@@ -269,6 +269,7 @@ def test_of_one_own_person_named_the_answer_has_that_persons_sums(client, make_c
     # One file for all of them.
     ("把林合成、周测试的付款分别导出到一个 Excel", {"payer": "林合成"}, ["林合成付出", "周测试付出"], None),
     ("把林合成和周测试的付款分别列出，做成一个 Excel", {"payer": "林合成"}, ["林合成付出", "周测试付出"], None),
+    ("林合成付给周测试、周测试付给丙测试商行的钱做成 Excel，列出每笔时间和金额，最后一行合计", {"payer": "林合成"}, ["林合成付给周测试", "周测试付给丙测试商行"], None),
     # Nobody in particular filled in, or sheets that may be of one file: everybody is in it.
     ("给林合成、周测试各做一个 Excel，列出付款", {}, ["林合成付出", "林合成收进", "周测试付出", "周测试收进"], None),
     ("把林合成和周测试的付款各做一张表", {"payer": "林合成"}, ["林合成付出", "周测试付出"], None),

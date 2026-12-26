@@ -861,7 +861,7 @@ test('a table with something else to say stays, and what the person did not ask 
   const filled = await make('d.xlsx', [{ heading: '付款', case_flows: flows }, { heading: '明细', table: { columns: ['时间', '收款方', '备注'], rows: [['2025-03-01', '周测试', '待核实']] } }], '把林合成的付款做成 Excel'); assert.deepEqual(filled.holds.missing, ['“备注”列里的内容']);
   for (const no of ['不要加备注列', '不用另加一列备注', '分别做成 Excel']) assert.deepEqual(extrasAsked(no), []);
   assert.deepEqual(extrasAsked('别忘了加一列备注'), ['备注']);
-  for (const [words, format, italic, others] of [['表头不要斜体', 'xlsx', false, []], ['加粗表头，合计行加粗，标题加粗', 'xlsx', false, []], ['表头加底色', 'xlsx', false, []], ['表格加边框', 'docx', false, []], ['表格加边框', 'xlsx', false, ['边框']], ['表头加粗，用斜体', 'xlsx', true, []], ['表头和合计行用斜体', 'xlsx', true, ['表头以外的斜体']], ['金额列加粗', 'xlsx', false, ['表头、合计行以外的加粗']], ['大额的标成红色', 'xlsx', false, ['标成红色']], ['分别加粗表头', 'xlsx', false, []]])
+  for (const [words, format, italic, others] of [['表头不要斜体', 'xlsx', false, []], ['加粗表头，合计行加粗，标题加粗', 'xlsx', false, []], ['表头加底色', 'xlsx', false, []], ['表格加边框', 'docx', false, []], ['表格加边框', 'xlsx', false, ['边框']], ['表头加粗，用斜体', 'xlsx', true, []], ['表头和合计行用斜体', 'xlsx', true, ['表头以外的斜体']], ['金额列加粗', 'xlsx', false, ['表头、合计行以外的加粗']], ['大额的标成红色', 'xlsx', false, ['标成红色']], ['分别加粗表头', 'xlsx', false, []], ['特别大额的标成红色', 'xlsx', false, ['标成红色']], ['标题用斜体', 'xlsx', false, ['斜体']]])
     assert.deepEqual(looksAsked(words, format), { italic, others }, words);
   // Filled in Word, the open column is seen as changed; the program's cells may not be.
   const doc = cells => zip.zip(new Map([['[Content_Types].xml', Buffer.from('<Types/>')], ['word/document.xml', Buffer.from(`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:tbl>${cells.map(row => `<w:tr>${row.map(one => `<w:tc><w:p><w:r><w:t>${one}</w:t></w:r></w:p></w:tc>`).join('')}</w:tr>`).join('')}</w:tbl></w:body></w:document>`)]]));
@@ -891,6 +891,21 @@ test('sums and payments always have their amount, whatever the model calls it', 
   for (const columns of [['收款方', '笔数', '资金规模'], ['收款方', '笔数']]) { const { sheets: [one] } = await make(columns); assert.deepEqual(one.heads, ['收款方', '笔数', '合计']); assert.equal(Number(one.all.at(-1)), 184000); }
   assert.deepEqual((await make(['收款方', '笔数'], '把林合成的付款按收款方汇总做成 Excel，只要收款方和笔数')).sheets[0].heads, ['收款方', '笔数']);
   const mixed = await make(['收款方', '笔数', '合计（CNY）'], SUMMED, undefined, ['CNY', 'USD']); assert.deepEqual(mixed.sheets.slice(0, 2).map(one => one.heads.at(-1)), ['合计（CNY）', '合计（USD）']);
+  for (const kinds of [['CNY', 'USD'], ['CNY']]) assert.equal((await make(['收款方', '笔数', '合计（USD）', '合计（CNY）'], SUMMED, undefined, kinds)).sheets[0].heads.at(-1), '合计');
+  const { onlyCount } = await load('office-asked');
+  for (const words of ['不要漏掉金额', '不要把金额写成文字', '不用给金额加单位', '只看付款笔数最多的收款方']) assert.ok(!onlyCount('把林合成的付款按收款方汇总，做成 Excel，' + words), words);
+  for (const words of ['只要收款方和笔数', '不要金额', '只统计各收款方的付款笔数']) assert.ok(onlyCount('把林合成的付款做成 Excel，' + words), words);
+  // Counted beside the single payments: the program's sums on a sheet of their own.
+  const count = { columns: ['收款方', '笔数'], rows: [['周测试', '2']] }, single = { payer: '林合成', show: 'rows' };
+  for (const sections of [[{ heading: '明细', case_flows: single }, { heading: '笔数', table: count }], [{ heading: '明细', case_flows: single, table: count }]]) {
+    const last = '把林合成的付款明细做成 Excel，另加一张表统计各收款方的付款笔数', made = await createOfficeFile({ file: 'two.xlsx', sections }, deps(last, { last, carry: books(), sources: { given: last, books: '读过', asked: [] } }));
+    const sheets = read.readXlsx(await fs.readFile(path.join(root, 'two.xlsx'))).filter(one => one.name !== '说明');
+    assert.equal(sheets.length, 2); assert.equal(sheets[1].cells.get('C1').value, '合计'); assert.equal(Number(sheets[1].cells.get('C5').value), 184000); assert.deepEqual(made.holds.missing, []);
+  }
+  const typed = (table, words) => make(null, words, { table }), hours = { columns: ['事项', '工时'], rows: [['取证', '3'], ['谈话', '5'], ['整理', '8']] };
+  for (const total of [['合计'], ['总工时']]) assert.equal(Number((await typed({ ...hours, total }, '把取证 3 小时、谈话 5 小时、整理 8 小时做成 Excel，最后一行合计')).sheets[0].all.at(-1)), 16);
+  await assert.rejects(typed({ columns: ['事项', '负责人'], rows: [['一', '甲'], ['二', '乙']], total: ['合计'] }, '做成 Excel'), /不能合计/);
+  assert.match((await typed({ columns: ['姓名', '币种', '金额'], rows: [['甲', 'CNY', '3000.00'], ['乙', 'USD', '5000.00']], total: ['合计'] }, '甲 CNY 3000.00，乙 USD 5000.00，做成 Excel，最后一行合计')).made.text, /没有做到文件里：合计行（有几种币种，没有相加）/);
   // The model's own table of numbers of payments gets the sums of the books.
   const bare = { heading: '汇总', table: { columns: ['收款方', '笔数'], rows: [['周测试', '2'], ['丙测试商行', '2'], ['戊样例', '1']], total: ['笔数'] } };
   const { sheets: [own] } = await make(null, SUMMED, bare); assert.deepEqual(own.heads, ['收款方', '笔数', '合计']); assert.equal(Number(own.all.at(-1)), 184000);

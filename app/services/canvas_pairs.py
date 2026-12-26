@@ -34,7 +34,7 @@ _AFTER = re.compile(
     r"的(?:$|[" + _STOP + rf"]|{_MONEY}|(?:货|运|租|借|退|还|尾|定|首付|预付|工程|服务|咨询|手续|材料|保证|押|往来)(?:款|费|金)|工资|流水|转账|汇款|金额|总额|合计|一共|总共|共|是|有|多少|几|那?笔|最|每|大额|超过|{_DATE})")
 _RETURNED = re.compile("还(?:了|过|回|清|款|钱|多少|没|欠)|归还|退(?:了|过|回|还|款)|返还|收回|要回|借")
 # What follows is asked of the next step the money took, or of what is left: the first step is not the answer.
-_ONWARD = re.compile(rf"后来|然后|接着|随后|之后(?:又|再|他|她|它)|再|最后(?!一?[笔次])|最终|去了|去哪|哪里|哪儿|去向|流向|下落|用途|用[在来去到]|剩|他|她|它|又(?:{_PAY}|给)|{_PAY}{_DONE}(?:给|到|往)|给了?(?:谁|哪)")
+_ONWARD = re.compile(rf"后来|然后|接着|随后|之后(?:又|再|他|她|它)|再|最后(?!一?[笔次行列])|最终|去了|去哪|哪里|哪儿|去向|流向|下落|用途|用[在来去到]|剩|他|她|它|又(?:{_PAY}|给)|{_PAY}{_DONE}(?:给|到|往)|给了?(?:谁|哪)")
 # All that may stand beside the two and the verb where their whole sum is asked for, and nothing narrower.
 _PLAIN = re.compile(rf"(?>请问?|帮我|麻烦|我想知道|想知道|查一?下|看一?下|{_PAY}|借给|给|过|了|到|入|向|往|从|由|钱|款项?|收|取|进|那里?|的|一共|总共|合计|累计|共|都|是|有|没|多少|几|笔|次|总额|金额|吗|呢|啊|元|[{_STOP}和项数])*+")
 # Beside the one own person named, words that make the question another's, everyone's, or everyone else's.

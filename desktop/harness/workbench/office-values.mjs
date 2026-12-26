@@ -155,12 +155,15 @@ export function readTable(table, {formulas = false, label = '表格'} = {}) {
   }));
   // A name that is no column, or no column to add up, does not cost the file: what can be added up is.
   const said = [table.total ?? []].flat().map(one => String(one ?? '').trim()), adds = one => ['amount', 'integer', 'number'].includes(one.type) && !UNSUMMED.test(one.name);
-  let wanted = [...new Set(said)].filter(name => columns.some(one => one.name === name && adds(one)));
+  let wanted = [...new Set(said)].filter(name => columns.some(one => one.name === name && adds(one))), apart = false;
   if (wanted.length < new Set(said.filter(Boolean)).size || said.length && !wanted.length) {
-    const money = columns.findIndex(one => /币种|货币/.test(one.name)), mixed = money >= 0 && new Set(body.map(row => String(row[money] ?? '').trim())).size > 1;
-    wanted = columns.filter(one => wanted.includes(one.name) || adds(one) && (one.type === 'amount' ? !mixed : /笔数|次数/.test(one.name))).map(one => one.name);
+    const money = columns.findIndex(one => /币种|货币/.test(one.name)), mixed = money >= 0 && new Set(body.map(row => String(row[money] ?? '').trim())).size > 1, sums = columns.filter(one => adds(one) && !(mixed && one.type === 'amount'));
+    apart = mixed && columns.some(one => one.type === 'amount' && !wanted.includes(one.name));
+    wanted = columns.filter(one => wanted.includes(one.name) || sums.includes(one) && (one.type === 'amount' || /笔数|次数/.test(one.name) || sums.length === 1)).map(one => one.name);
+    if (!wanted.length && !apart && said.some(Boolean)) throw new OfficeFileError(`${label}没有“${said.find(Boolean)}”这一列可以相加，不能合计。total 只写要相加的列名。是本案流水就不用自己列表：把 table 换成 case_flows，明细和合计由程序写。`);
   }
-  const read = {columns, rows: cells, totalRow: ends, parted: some(body.map(row => isPart(marked(row)) || row.some(one => typeof one === 'string' && /^小计$/.test(one.replace(/\s+/g, '')))))};
+  // `apart`: amounts in several currencies are not added up, though a total was wanted.
+  const read = {columns, rows: cells, totalRow: ends, ...(apart && !ends ? {apart} : {}), parted: some(body.map(row => isPart(marked(row)) || row.some(one => typeof one === 'string' && /^小计$/.test(one.replace(/\s+/g, '')))))};
   if (wanted.length && !ends) {
     if (!cells.length) throw new OfficeFileError(`${label}没有数据行，不能合计。`);
     // The word stands in the first column that is not itself added up.

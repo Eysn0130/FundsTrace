@@ -150,9 +150,9 @@ const cellsIn = table => table.rows.map(row => row.map((cell, c) => shown(cell, 
 /** Whether every line of a short table stands, with all its cells, in another of as many lines. */
 const within = (table, other) => table.rows.length === other.rows.length && table.rows.length <= 200 && (lines => cellsIn(table).every(row => lines.some(line => row.every(cell => line.includes(cell)))))(cellsIn(other));
 /** Table blocks for conditions on the books: the program's sums, its notes and the records themselves. */
-async function flowsBlocks(section, carry, format, last, recent = last, once) {
+async function flowsBlocks(section, carry, format, last, recent = last, once, kind = kindAsked(last)) {
   if (!carry) throw new OfficeFileError('现在读不到本案流水，文件没有生成。请先核对案件已打开、后台核对已结束，再试一次。');
-  const limit = ROWS[format], {show: given, columns: chosen, ...conditions} = section, kind = kindAsked(last), listed = columnsAsked(last);
+  const limit = ROWS[format], {show: given, columns: chosen, ...conditions} = section, listed = columnsAsked(last);
   if (given !== undefined && !['both', 'sums', 'rows'].includes(given)) throw new OfficeFileError('case_flows 的 show 只能是 both、sums、rows。');
   const without = omitted(conditions, recent), left = omitted(conditions, last);
   // Said once. After that the file is made all the same, and says what it was not limited by.
@@ -198,7 +198,7 @@ async function flowsBlocks(section, carry, format, last, recent = last, once) {
         const added = currencies.size === 1 && summed;
         // The word 合计 needs a column that is not added up itself.
         if (added && kept.every(([c]) => sums.includes(c))) add(names.indexOf('收款方'));
-        const title = ([c, word]) => c !== sums.at(-1) || YUAN.test(currency) && currencies.size === 1 ? word : has(at) ? bareHeading(word) : `${bareHeading(word)}（${currency}）`;
+        const title = ([c, word]) => c !== sums.at(-1) || YUAN.test(currency) && currencies.size === 1 && !/[（(](?!元|人民币|CNY|RMB)[^（）()]*[）)]$/i.test(word) ? word : YUAN.test(currency) && currencies.size === 1 ? bareHeading(word) : has(at) ? bareHeading(word) : `${bareHeading(word)}（${currency}）`;
         const table = readTable({
           columns: kept.map(one => ({name: title(one), type: types[one[0]]})), rows: lines.map(row => kept.map(([c]) => row[c])),
           ...(added ? {total: kept.filter(([c]) => sums.includes(c)).map(title)} : {})}, {label: '本案流水'});
@@ -245,7 +245,7 @@ async function readSections(spec, format, {carry, sources, last, recent, said, p
   // Payments that a model writes down without their amounts are not written: the program's table has them.
   const flowing = spec.sections.some(one => one?.case_flows);
   const unwritten = new Set();
-  let dropped = false, apart;
+  let dropped = false, apart, summed;
   const parts = spec.sections.map((one, at) => {
     offer(one?.case_flows?.columns);
     if (carry && one?.table && (flowing || sources?.books && sources.asked?.length && !one.table.columns?.some?.(column => isSum(String(column?.name ?? column)))) && amountless(one.table, !!one.case_flows, flowing, last)) {
@@ -253,6 +253,12 @@ async function readSections(spec, format, {carry, sources, last, recent, said, p
       offer(table.columns);
       dropped = true;
       table.columns.forEach((column, c) => { const name = String(column?.name ?? column).trim(); if (isOpen(name) && table.rows.some(row => String(row[c] ?? '').trim())) unwritten.add(`“${name}”列里的内容`); });
+      // 另加一张表统计笔数, beside single payments: the program's sums, where no section has them.
+      if (flowing && !summed && !table.columns.some(column => knownHeading(column?.name ?? column) === '时间') && !spec.sections.some(other => other?.case_flows && (kindAsked(last) ?? other.case_flows.show ?? 'both') !== 'rows')) {
+        const {columns, ...conditions} = spec.sections.find(other => other?.case_flows).case_flows;
+        summed = {by: '对方', ...conditions, show: 'sums', columns: table.columns};
+        return one.case_flows ? [rest, {heading: '汇总', case_flows: summed}] : {...rest, case_flows: summed};
+      }
       if (one.case_flows) return rest;
       if (flowing) { if (!rest.text) spare.add(at); return rest; }
       return {...rest, case_flows: table.columns.some(column => knownHeading(column?.name ?? column) === '时间') ? {...sources.asked[0], show: 'rows'} : {by: '对方', ...sources.asked[0], show: 'sums', columns: table.columns}};
@@ -262,7 +268,7 @@ async function readSections(spec, format, {carry, sources, last, recent, said, p
     const flows = one.case_flows ?? (next >= 0 ? spec.sections[next].case_flows : sources?.asked?.[0] ?? {});
     if (!one.case_flows && next >= 0) spare.add(next);
     return {...rest, case_flows: {columns: table.columns, ...flows}};
-  }).filter((one, at) => !spare.has(at));
+  }).filter((one, at) => !spare.has(at)).flat();
   // Asked for two pages, the title has none of its own.
   if (title) blocks.push({kind: pages && spec.sections.length >= pages ? 'over' : 'title', text: title});
   for (let [at, section] of parts.entries()) {
@@ -278,7 +284,7 @@ async function readSections(spec, format, {carry, sources, last, recent, said, p
     if (figures?.flows) section = {...section, table: undefined, case_flows: section.case_flows ?? figures.flows};
     let found;
     if (section.case_flows) {
-      found = await flowsBlocks(pages && section.case_flows.show === undefined ? {...section.case_flows, show: 'sums'} : section.case_flows, carry, format, last, recent, once);
+      found = await flowsBlocks(pages && section.case_flows.show === undefined ? {...section.case_flows, show: 'sums'} : section.case_flows, carry, format, last, recent, once, section.case_flows === summed ? 'sums' : undefined);
       // Those that no section of the file is about.
       apart = apart ? apart.filter(one => found.others.includes(one)) : found.others;
       // The same table a second time is none that was asked for.
@@ -312,12 +318,12 @@ async function readSections(spec, format, {carry, sources, last, recent, said, p
       remarks.push(...found.notes);
     }
   }
-  if (apart?.length) { const note = `这份文件没有单独列出${apart.join('、')}的收付。`; blocks.push({kind: 'text', text: note, program: true}); remarks.push(note); }
+  if (apart?.length) { const note = `这份文件没有单独列出${apart.join('、')}的收付。`, over = format === 'pptx' && blocks.findLast(one => one.kind === 'text' && one.program); if (over) over.text += '\n' + note; else blocks.push({kind: 'text', text: note, program: true}); remarks.push(note); }
   const {italic, others} = looksAsked(last, format), tables = blocks.filter(one => one.kind === 'table').map(one => one.table), free = extrasAsked(last).filter(name => tables.some(table => table.columns.some(one => one.free && one.name === name)));
   if (italic && format !== 'pptx') for (const table of tables) table.italic = true;
   // What the model alone wanted is told to it, and not to the person.
   const own = new Set(tables.flatMap(table => table.columns.map(one => one.name)));
-  const missing = [...(italic && format === 'pptx' ? ['表头斜体'] : []), ...others, ...unwritten, ...[...offered, ...extrasAsked(last)].filter((name, at, all) => !own.has(name) && all.indexOf(name) === at).map(name => `“${name}”列`)];
+  const missing = [...(italic && format === 'pptx' ? ['表头斜体'] : []), ...others, ...(tables.some(one => one.apart) ? ['合计行（有几种币种，没有相加）'] : []), ...unwritten, ...[...offered, ...extrasAsked(last)].filter((name, at, all) => !own.has(name) && all.indexOf(name) === at).map(name => `“${name}”列`)];
   return {blocks, sheets, notes: remarks, missing: missing.filter(one => !one.startsWith('“') || unwritten.has(one) || compact(last).includes(compact(one.slice(1, -2)))), told: [dropped ? '另写的一张没有金额的流水表没有写入，流水由程序取数，已经在文件里。' : '', free.length ? `“${free.join('”“')}”列是空的，留给用户填${format === 'xlsx' ? '；用户说了要填什么，就用 edit_office_file 填' : ''}。` : '',
     missing.length ? `这些没有做到文件里：${missing.join('、')}。回答里不能说已经有。` : ''].filter(Boolean)};
 }
