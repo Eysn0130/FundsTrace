@@ -13,7 +13,7 @@ from __future__ import annotations
 from bisect import bisect_left
 from collections import Counter, defaultdict
 from decimal import Decimal
-from itertools import product
+from itertools import chain, islice, product
 from math import prod
 import datetime as dt
 import json
@@ -415,16 +415,23 @@ def circled(plan, incoming, by_position, numbers):
 def restated(plan, incoming, by_position, paid_back=None):
     """``[[position]]``: rows of one table (a sheet of a workbook meets the others in ``between_sheets``) that write one own account, second, amount, side and transaction number.
     A number that the amount also moved back under within the second may have paid it twice: ``paid_back`` takes
-    those rows where the file lists the two sides unequally often, so that no list printed twice explains them."""
-    found = defaultdict(list)
+    those rows where the file lists the two sides unequally often, so that no list printed twice explains them.
+    A row without a transaction number comes together with every row of the balance after it."""
+    found, bare = defaultdict(list), set()
     for key, group in incoming.items():
         for row in group:
             if (number := overlap.stated_trade_no(row)) and key[2] and (side := _own_side(row)):
                 found[key[:4], row["self_account"], side, overlap._number_reading(number)].append(row["_source_row"])
+            elif key[2] and not same_ledger_repeat.moment(row)[1] and (balance := same_ledger_repeat.decimal(row.get("balance"))) and (side := _own_side(row)):
+                bare.add((key[:4], row["self_account"], side, balance))
+    for key, group in incoming.items() if bare else ():
+        for row in group:
+            if key[2] and (balance := same_ledger_repeat.decimal(row.get("balance"))) and (at := (key[:4], row["self_account"], _own_side(row), balance)) in bare:
+                found[at].append(row["_source_row"])
     files = defaultdict(list)
     for group, positions in found.items():
         moment, account, side, number = group
-        back = found.get((moment, account, "payee" if side == "payer" else "payer", number), ())
+        back = () if isinstance(number, Decimal) else found.get((moment, account, "payee" if side == "payer" else "payer", number), ())
         if len(positions) < 2:
             continue
         where = lambda pos: plan["records"][pos - 1]["member_path"]
@@ -437,6 +444,57 @@ def restated(plan, incoming, by_position, paid_back=None):
             if where(pos) not in returned:
                 files[where(pos), group].append(pos)
     return [positions for positions in files.values() if len(positions) > 1]
+
+
+def at_one_moment(plan, incoming):
+    """``[[position]]``: rows of one table that write one own account, moment, amount and side."""
+    found = defaultdict(list)
+    for key, group in incoming.items():
+        for row in group:
+            if key[2] and row.get("self_account") and (side := _own_side(row)):
+                found[plan["records"][row["_source_row"] - 1]["member_path"], key[:4], row["self_account"], side].append(row["_source_row"])
+    return [positions for positions in found.values() if len(positions) > 1]
+
+
+def unproved_beside(groups, by_position, numbers, still, taken, apart):
+    """``{position: [position]}``: rows of ``at_one_moment`` that nothing proves to be one posting, or two: nothing both write
+    differs but texts. Rows of the very same facts are compared, and asked, by their cells. Each is asked beside one row."""
+    asked, stated = {}, {}
+
+    def facts(pos):
+        if pos not in stated:
+            stated[pos] = _facts(by_position[pos])
+        return stated[pos]
+
+    def told_apart(pos, peer, row, other):
+        return (bool(row["digits"] and other["digits"] and row["digits"] != other["digits"])
+                or None not in (row["balance"], other["balance"]) and row["balance"] != other["balance"]
+                or posting_prints.named_apart(row, other) or facts(pos) == facts(peer)
+                or not _told("number", numbers(pos), [numbers(peer)]) or apart(pos, peer) not in (None, "partial")
+                # Rows of one number are told, and asked, by it.
+                or bool(row["digits"] and row["digits"] == other["digits"] and apart(pos, peer) is None))
+
+    for positions in groups:
+        wrote = {pos: _written(by_position[pos], still) for pos in sorted(positions) if pos not in taken}
+        # Looked up by the balance and the counterparty's number, each written alike or not at all, so that a day of
+        # thousands of payments stays a look-up each. Of many that may be the row, the first ones answer for all.
+        places = defaultdict(dict)
+        for pos, row in wrote.items():
+            either = [(balance, account)
+                      for balance in dict.fromkeys((row["balance"], ANY if row["balance"] is None else None))
+                      for account in dict.fromkeys((row["account"], ANY if not row["account"] else ""))]
+            met = next((peer for peer in islice(chain.from_iterable(places.get(key, ()) for key in either), PEERS_TRIED)
+                        if not told_apart(pos, peer, row, wrote[peer])), None)
+            keys = list(product((row["balance"], ANY), (row["account"], ANY)))
+            if met is None:
+                for key in keys:
+                    places[key][pos] = None
+            else:
+                asked[pos] = [met]
+                for key in product((wrote[met]["balance"], ANY), (wrote[met]["account"], ANY)):
+                    # Asked beside once, it stands behind the rows nothing is asked beside yet.
+                    places[key][met] = places[key].pop(met, None)
+    return asked
 
 
 def _open_ends(edges, opening):
@@ -500,6 +558,8 @@ def _several(plan, groups, by_position, numbers):
     another number the bank issued differs."""
     books, wanted = defaultdict(lambda: defaultdict(list)), {by_position[pos]["self_account"] for positions in groups for pos in positions}
     grouped, known = {pos for positions in groups for pos in positions}, {}
+    # Beside a row that writes no number the balance alone names the posting.
+    unnumbered = {pos for positions in groups if any(not overlap.stated_trade_no(by_position[pos]) for pos in positions) for pos in positions}
 
     def moved(row):
         amount, balance = Decimal(str(row["amount"] or 0)), same_ledger_repeat.decimal(row.get("balance"))
@@ -511,7 +571,7 @@ def _several(plan, groups, by_position, numbers):
 
     def posting(pos):
         balance, change = moved(by_position[pos])
-        return overlap._number_reading(overlap.stated_trade_no(by_position[pos])), change, balance
+        return None if pos in unnumbered else overlap._number_reading(overlap.stated_trade_no(by_position[pos])), change, balance
 
     for pos, row in by_position.items():
         if row.get("self_account") in wanted and row.get("trade_time") and moved(row)[1]:
@@ -558,31 +618,48 @@ def _several(plan, groups, by_position, numbers):
     return told
 
 
-def told_twice(case, plan, groups, by_position, records, numbers, taken, moved, apart, excluded):
+def told_twice(case, plan, groups, by_position, records, numbers, taken, moved, apart, by_balance, unproved, excluded):
     """``{position: (position, note)}`` of ``restated``: the number is one, and nothing else both rows write tells
     them apart but names and texts, nor the other account where the balance after both is one. Without a balance
-    both have to write the second. The row that writes most of them is the posting. ``moved`` takes the rows that the
+    both have to write the second. Where a transaction number is missing the balance tells (``by_balance``); where it
+    does not, ``unproved`` takes the row and those it may print, ``{position: [position]}``:
+    each counts, and is asked. The row that writes most of them is the posting. ``moved`` takes the rows that the
     balances around them prove to be postings all the same."""
     found = {}
     still = still_accounts(by_position, {by_position[pos]["self_account"] for positions in groups for pos in positions}, case, excluded)
     clock = lambda pos: second(by_position[pos], plan["records"][pos - 1]["details"])
     # A bank may print a reversal under the number, moment and side of what it takes back: no second print of it.
     takes_back = lambda pos: any(sign.reversal(text) or sign.offset(text) for text in (by_position[pos].get("summary"), by_position[pos].get("channel")) if text)
+    # A balance that never follows its account brings no rows together.
+    groups = [positions for positions in groups if by_position[positions[0]]["self_account"] not in still
+              or all(overlap.stated_trade_no(by_position[pos]) for pos in positions)]
     several = _several(plan, groups, by_position, numbers) if groups else None
     for positions in groups:
-        kept, wrote = [], {pos: _written(by_position[pos], still) for pos in positions if pos not in taken}
+        stands = defaultdict(list)
+        kept, wrote = [], {pos: _written(by_position[pos], still) for pos in positions if pos not in taken and pos not in found}
         full = {pos: sum(map(bool, (row["account"], row["name"], *row["texts"]))) for pos, row in wrote.items()}
         for pos in sorted(wrote, key=lambda pos: (-full[pos], pos)):
-            peer = next((peer for peer in kept if (reason := posting_prints.agree(wrote[pos], wrote[peer])) in ("posting", "number")
+            peer = next((peer for peer in kept if ((reason := posting_prints.agree(wrote[pos], wrote[peer])) in ("posting", "number")
+                                                   or reason == "balance" and by_balance(pos, peer))
                          and (reason == "posting" or None not in (clock(pos), clock(peer)) and takes_back(pos) == takes_back(peer))
                          and (reason == "posting" or _told(reason, numbers(pos), [numbers(peer)])) and not several(pos, peer, kept)
+                         and all(posting_prints.agree(wrote[pos], wrote[at]) and _told(reason, numbers(pos), [numbers(at)]) for at in stands[peer])
                          and not apart(pos, peer)), None)
+            if peer is not None:
+                stands[peer].append(pos)
             if peer is None:
-                if several and any(_facts(by_position[pos]) == _facts(by_position[peer]) and several(pos, peer, kept) for peer in kept):
+                # Rows of one number only: without one the balances around a repeat are read below (``reprint``).
+                if several and overlap.stated_trade_no(by_position[pos]) and any(_facts(by_position[pos]) == _facts(by_position[peer]) and several(pos, peer, kept) for peer in kept):
                     moved |= {pos, *(peer for peer in kept if _facts(by_position[pos]) == _facts(by_position[peer]))}
+                # Rows of the very same facts are compared, and asked, by their cells.
+                if may_be := [peer for peer in kept if posting_prints.agree(wrote[pos], wrote[peer]) == "balance"
+                              and not same_facts(by_position[pos], by_position[peer]) and apart(pos, peer) in (None, "partial")
+                              and _told("balance", numbers(pos), [numbers(peer)]) and not several(pos, peer, kept)]:
+                    unproved[pos] = may_be
                 kept.append(pos)
             elif peer in moved or _facts(by_position[pos]) != _facts(by_position[peer]) or reason == "posting" and _told_apart(numbers(pos), numbers(peer)):
-                shared = "交易流水号" if wrote[pos]["balance"] is None else "交易流水号和交易后余额都"
+                shared = ("交易后余额" if reason == "balance" else
+                          "交易流水号" if wrote[pos]["balance"] is None else "交易流水号和交易后余额都")
                 found[pos] = peer, (f"与同表第{records[peer].number}行同账户、同一时刻、同金额、同方向，{shared}相同，"
                                     "是同一笔，只计一次。")
     return found
@@ -797,6 +874,9 @@ def _written(row, still=frozenset()):
 _SURE = {"posting": 0, "balance": 1, "number": 2, "blank": 3, "text": 4}
 # Rows of one account, second, amount and side compared with one another; beyond it nothing is matched.
 PAIR_LIMIT = 10_000
+# Rows of one moment looked at to find one that a row under another card may print.
+PEERS_TRIED = 64
+ANY = object()
 
 
 def _partly(mine, theirs, reason):
@@ -829,13 +909,17 @@ def candidates(case, incoming, history, replays):
     wanted, found = [], defaultdict(dict)
     for key, group in incoming.items():
         # As many rows as the case holds flows of their very facts are matched by those; a further one is not.
-        known = Counter({entry[0]: _facts(entry[1]) for entry in history.get(key, ())}.values())
+        flows = defaultdict(dict)
+        for entry in history.get(key, ()):
+            flows[_facts(entry[1])][entry[0]] = entry[1]
+        known, stated = Counter({flow: facts for facts, same in flows.items() for flow in same}.values()), {}
         for row in group:
             if known[facts := _facts(row)]:
                 known[facts] -= 1
                 if _own_side(row) and _tells(row):
-                    found[row["_source_row"]] = {entry[0]: {name: entry[1].get(name) for name in FIELDS}
-                                                 for entry in history[key] if _facts(entry[1]) == facts}
+                    if facts not in stated:
+                        stated[facts] = {flow: {name: prior.get(name) for name in FIELDS} for flow, prior in flows[facts].items()}
+                    found[row["_source_row"]] = stated[facts]
                 else:
                     replays.add(row["_source_row"])
             elif _own_side(row):
@@ -848,25 +932,88 @@ def candidates(case, incoming, history, replays):
                [row.get("balance") for row in wanted],
                [row.get("payee_account" if _own_side(row) == "payer" else "payer_account") or "" for row in wanted],
                [_own_side(row) == "payer" for row in wanted], [overlap.stated_trade_no(row) for row in wanted]]
-    for row in db.q_raw(f"""
-            with w as (select unnest(?::bigint[]) pos,unnest(?::boolean[]) utc,unnest(?::timestamp[]) tm,
-                              unnest(?::decimal(38,2)[]) amt,unnest(?::varchar[]) cur,unnest(?::varchar[]) own,
-                              unnest(?::decimal(38,2)[]) bal,unnest(?::varchar[]) other,unnest(?::boolean[]) paid,
-                              unnest(?::varchar[]) number)
-            select w.pos,v.id,{",".join("v." + name for name in FIELDS)}
-            from flows v join w on (v.trade_time_utc is not null)=w.utc and coalesce(v.trade_time_utc,v.trade_time)=w.tm
-              and v.amount=w.amt and v.currency=w.cur and v.self_account=w.own
-            where v.case_id=? and (v.payer_account=v.self_account)=w.paid
-              and (v.balance is null or w.bal is null or v.balance=w.bal)
-              and (w.other='' or (case when w.paid then v.payee_account else v.payer_account end) in ('',w.other)
-                   or w.number<>'' and v.trade_no=w.number and v.balance=w.bal)
-            window same as (partition by w.utc,w.tm,w.amt,w.cur,w.own,w.paid)
-            -- Of a crowd, only the flows of the row's own number or balance.
-            qualify count(*) over same<={PAIR_LIMIT}
-              or w.number<>'' and v.trade_no=w.number and count(*) filter (where w.number<>'' and v.trade_no=w.number) over same<={PAIR_LIMIT}
-              or v.balance=w.bal and count(*) filter (where v.balance=w.bal) over same<={PAIR_LIMIT}""", [*columns, case]):
-        found[row.pop("pos")][row["id"]] = row
+    asked = """w as (select unnest(?::bigint[]) pos,unnest(?::boolean[]) utc,unnest(?::timestamp[]) tm,
+                     unnest(?::decimal(38,2)[]) amt,unnest(?::varchar[]) cur,unnest(?::varchar[]) own,
+                     unnest(?::decimal(38,2)[]) bal,unnest(?::varchar[]) other,unnest(?::boolean[]) paid,
+                     unnest(?::varchar[]) number)"""
+    booked = """(v.trade_time_utc is not null)=w.utc and coalesce(v.trade_time_utc,v.trade_time)=w.tm
+              and v.amount=w.amt and v.currency=w.cur and v.self_account=w.own and (v.payer_account=v.self_account)=w.paid"""
+    there = "case when w.paid then v.payee_account else v.payer_account end"
+    # A crowd: rows and flows of one account, moment, amount and side that could make more pairs than are compared.
+    # They are never paired in the database, whose work would grow with the square of their number.
+    crowds = {row["crowd"]: row["rows_of"] for row in db.q_raw(f"""
+            with {asked}, same as (select utc,tm,amt,cur,own,paid,min(pos) crowd,list(pos) rows_of from w group by all)
+            select w.crowd,any_value(w.rows_of) rows_of from flows v join same w on {booked}
+            where v.case_id=? group by w.crowd having count(*)*len(any_value(w.rows_of))>{PAIR_LIMIT}""", [*columns, case])}
+    crowded = {pos for rows in crowds.values() for pos in rows}
+    if crowded:
+        apart = [[value for pos, value in zip(columns[0], column) if pos in crowded] for column in columns]
+        columns = [[value for pos, value in zip(columns[0], column) if pos not in crowded] for column in columns]
+        pairs = _crowd_pairs(
+            crowds, {row["pos"]: row for row in db.q_raw(f"with {asked} select pos,bal,other,number from w", apart)},
+            db.q_raw(f"""with {asked}, same as (select utc,tm,amt,cur,own,paid,min(pos) crowd from w group by all)
+                         select w.crowd,v.id,v.balance bal,{there} other,v.trade_no number
+                         from flows v join same w on {booked} where v.case_id=? order by v.id""", [*apart, case]))
+        flows = {row["id"]: row for row in db.q_raw(
+            f"select id,{','.join(FIELDS)} from flows where case_id=? and id in (select unnest(?::bigint[]))",
+            [case, sorted({flow for _, flow in pairs})])} if pairs else {}
+        for pos, flow in pairs:
+            found[pos][flow] = dict(flows[flow])
+    if columns[0]:
+        for row in db.q_raw(f"""
+                with {asked}
+                select w.pos,v.id,{",".join("v." + name for name in FIELDS)}
+                from flows v join w on {booked}
+                where v.case_id=? and (v.balance is null or w.bal is null or v.balance=w.bal)
+                  and (w.other='' or {there} in ('',w.other) or w.number<>'' and v.trade_no=w.number and v.balance=w.bal)""",
+                            [*columns, case]):
+            found[row.pop("pos")][row["id"]] = row
     return found
+
+
+def _crowd_pairs(crowds, rows, flows):
+    """``[(position, flow)]`` of the pairs of each crowd that no balance contradicts, nor another end unless number and
+    balance are one: all of them, or where they exceed ``PAIR_LIMIT`` those of one number, and those of one balance, as
+    long as these do not exceed it. Counted by what the rows and flows write, never pair by pair."""
+    members, pairs = defaultdict(list), []
+    for flow in flows:
+        members[flow["crowd"]].append(flow)
+    for crowd, positions in crowds.items():
+        index = defaultdict(list)
+        for flow in members[crowd]:
+            # ``...`` stands for any value.
+            for key in product((flow["bal"], ...), (flow["other"], ...), (flow["number"], ...)):
+                index[key].append(flow["id"])
+
+        def met(balance, other, number, balances, numbers):
+            """The flows, none twice, that agree with a row of these values through one of ``balances``."""
+            ends = ("", other) if other else (...,)
+            same = [flow for found in balances for end in ends for flow in index.get((found, end, numbers), ())]
+            if other and number and balance is not None:
+                # One number and one balance name one posting, whatever other end is written.
+                same += [flow for flow in index.get((balance, ..., number), ()) if ends_of[flow] not in ends]
+            return same
+
+        ends_of = {flow["id"]: flow["other"] for flow in members[crowd]}
+        alike = defaultdict(list)  # Rows that write the same meet the same flows.
+        for pos in positions:
+            alike[rows[pos]["bal"], rows[pos]["other"], rows[pos]["number"]].append(pos)
+        chosen = {}
+        for by_number, by_balance in ((False, False), (True, False), (False, True)):
+            total, some = 0, []
+            for (balance, other, number), those in alike.items():
+                if by_number and not number or by_balance and balance is None:
+                    continue
+                balances = (...,) if balance is None else (balance,) if by_balance else (None, balance)
+                same = met(balance, other, number, balances, number if by_number else ...)
+                total += len(same) * len(those)
+                if total > PAIR_LIMIT:
+                    break
+                some.append((those, same))
+            else:
+                chosen.update(((pos, flow), None) for those, same in some for pos in those for flow in same)
+        pairs += chosen
+    return pairs
 
 
 def also_stated(case, flows, excluded=()):
@@ -1017,7 +1164,16 @@ def _by_facts(case, plan, found, settled, by_position, incoming, numbers, file_o
 
     # The rows whose numbers let them be a flow of their very facts are matched by those, one to each in a file; one
     # beyond them may be a flow whose text alone differs, whichever file came first.
-    met = defaultdict(int)
+    met, grouped = defaultdict(int), {}
+
+    def alike_rows(key, facts):
+        """The rows of the upload under one key that state the same facts, in their order."""
+        if key not in grouped:
+            grouped[key] = defaultdict(list)
+            for row in incoming.get(key, ()):
+                grouped[key][_facts(row)].append(row["_source_row"])
+        return grouped[key].get(facts, ())
+
     for pos in sorted(found):
         same = [flow for flow, prior in found[pos].items() if same_facts(by_position[pos], prior) and not apart(pos, flow)]
         if same and not _tells(by_position[pos]) or any(
@@ -1025,8 +1181,8 @@ def _by_facts(case, plan, found, settled, by_position, incoming, numbers, file_o
             row, path = by_position[pos], file_of(plan["records"][pos - 1]["member_path"])
             kind = path, overlap._key(row), _facts(row)
             if kind not in met:
-                met[kind] = sum(other["_source_row"] not in found for other in incoming.get(kind[1], ())
-                                if _facts(other) == kind[2] and file_of(plan["records"][other["_source_row"] - 1]["member_path"]) == path)
+                met[kind] = sum(other not in found for other in alike_rows(*kind[1:])
+                                if file_of(plan["records"][other - 1]["member_path"]) == path)
             met[kind] += 1
             if met[kind] <= len(same):
                 del found[pos]
@@ -1053,7 +1209,7 @@ def _by_facts(case, plan, found, settled, by_position, incoming, numbers, file_o
     for flow in sorted(texts):
         alike[overlap._key(priors[flow]), _facts(priors[flow])].append(flow)
     files = defaultdict(dict)
-    for pos in found:
+    for pos in sorted(found):
         files[member(pos)][pos] = None
     booked, doubt = {}, _Doubt(case, plan, by_position, found, excluded)
 
@@ -1061,7 +1217,7 @@ def _by_facts(case, plan, found, settled, by_position, incoming, numbers, file_o
         # A row of the very facts of a flow is that posting already, and so is one told by its cells.
         claimed = {entry[0] for pos, entry in settled.items() if member(pos) == path}
         for (key, facts), flows in alike.items():
-            mine = [pos for row in incoming.get(key, ()) if _facts(row) == facts and (pos := row["_source_row"]) not in positions and member(pos) == path]
+            mine = [pos for pos in alike_rows(key, facts) if pos not in positions and member(pos) == path]
             for flow in flows:
                 if (taker := next((pos for pos in mine if not apart(pos, flow)), None)) is not None:
                     claimed.add(flow)
