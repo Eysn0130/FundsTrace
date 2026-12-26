@@ -278,7 +278,13 @@ def test_two_cards_in_one_file_are_one_book(client, make_case, numbered):
     head, *lines = _file("a.csv", ACCOUNT, rows, serial="Z" if numbered else None)[1].decode().splitlines()
     body = [head + ",本方卡号", *(f"{line},{card}" for card in CARDS for line in lines)]
     _import(client, case, ("cards.csv", ("\n".join(body) + "\n").encode()))
-    assert counted(client, case) == (40, _sum(rows))
+    # Without numbers, nothing proves the first row (25.00, no balance stands before it) a copy: it counts under each
+    # card and is asked about (decision table row 4). Every other row counts once.
+    assert counted(client, case) == ((40, _sum(rows)) if numbered else (41, _sum([rows[0], *rows])))
+    asked = db.q_raw("""select f.amount from same_side_group_pairs p
+        join flows f on f.case_id=p.case_id and f.id in (p.left_id,p.right_id) where p.case_id=? and p.judged is null""", [case])
+    assert same_side_pairs.undecided_count(int(case)) == (0 if numbered else 1)
+    assert [row["amount"] for row in asked] == ([] if numbered else [Decimal("25.00")] * 2)
 
 
 @pytest.mark.parametrize("ways,booked,asked", [
@@ -335,12 +341,15 @@ def test_numbers_that_only_leading_zeros_tell_apart_are_no_conflict_and_no_proof
 
 
 def test_a_number_another_source_wrote_counts_whatever_the_order_and_is_gone_with_it(client, make_case):
-    """The book without numbers takes them from the one that writes them, so a table by day finds the posting."""
+    """The book without numbers takes them from the one that writes them, so a table by day finds the posting. Without
+    that book the table writes the day alone and a number the other lacks: nothing proves a copy, and each is asked."""
     rows = _book(4)
     files = [_file("blank.csv", ACCOUNT, rows), _file("numbered.csv", ACCOUNT, rows, serial="Z"),
              _listed(rows, serial="Z", day=True)]
     for order, left in _every_order(client, make_case, files, rows):
-        assert left == (4, _sum(rows)), order
+        case = db.q_raw("select max(id) id from cases")[0]["id"]
+        # Order (1, 2, 0) withdraws the book that writes the numbers.
+        assert (left, _asked(case)) == (((8, _sum(rows * 2)), 4) if order[0] == 1 else ((4, _sum(rows)), 0)), order
 
 
 @pytest.mark.parametrize("turned", [False, True], ids=["table first", "book first"])

@@ -89,10 +89,10 @@ def test_reference_contract_does_not_suppress_same_role_or_financial_conflicts(c
 def test_a_second_transaction_number_keeps_no_payment_out(client, make_case):
     """Two numbers of one payment change none of its money, and the first column names it (F84, 2026-12-24)."""
     cid = make_case("Synthetic second number")
-    raw = payload([row(**{"交易流水号": "SYN-SAME1", "凭证号": "SYN-SAME1", "transaction id": "SYN-OTHER"})], COLUMNS + ("transaction id",))
+    raw = payload([row(**{"交易流水号": "SYN-SAME1", "凭证号": "SYN-SAME1", "transaction id": "SYN-OTHER1"})], COLUMNS + ("transaction id",))
     _, receipt = accepted(client, cid, [("rows.csv", raw)], scope_bank=None)
     assert receipt["ok"] == 1
-    assert client.get(f"/api/v1/cases/{cid}/flows").json()["items"][0]["trade_no"] == "SYN-SAME"
+    assert client.get(f"/api/v1/cases/{cid}/flows").json()["items"][0]["trade_no"] == "SYN-SAME1"
 
 
 @pytest.mark.parametrize("bound", [True, False])
@@ -165,7 +165,7 @@ def test_auxiliary_scope_upgrade_keeps_old_session_receipt_and_package(client, d
     ("--", "SYN-VOUCHER1", "SYN-VOUCHER1", "legacy_voucher_fallback"),
     ("SYN-TRANSACTION1", "N/A", "SYN-TRANSACTION1", "source_transaction_id"),
     ("--", "--", "", "none"),
-    ("000000", "SYN-VOUCHER1", "000000", "source_transaction_id"),
+    ("000000", "SYN-VOUCHER1", "SYN-VOUCHER1", "legacy_voucher_fallback"),
 ])
 def test_closed31_missing_references_use_their_own_roles_without_editing_source(client, make_case, primary, voucher, expected, basis):
     cid = make_case("Synthetic reference missing values")

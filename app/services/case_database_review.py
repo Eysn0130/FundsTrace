@@ -394,7 +394,8 @@ def _bound(scope, active, permitted, *, canvas, text_columns=frozenset()):
             elif canvas and name == SUMMARY_TOOL:
                 result = evidence.Finding(canvas.read(snap, target), {}, (), False)
             elif canvas and name == EXPORT_TOOL:
-                canvas.carried = canvas.rows(snap, target)
+                canvas.carried = {"against": canvas.against(snap, target["against"])} if "against" in target else canvas.rows(
+                    snap, {key: value for key, value in target.items() if key != "each"}, target.get("each") is True)
                 result = evidence.Finding("", {}, (), False)
             else:
                 result = pages.read(snap, target)

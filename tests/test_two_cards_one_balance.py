@@ -349,9 +349,13 @@ def test_a_day_of_thousands_of_equal_amounts_stays_quick(client, database, make_
 
 
 def test_a_long_listing_under_two_cards_without_a_number_stays_quick(client, database, make_case):
-    """1,000 payments printed under both cards: every row was read again for each of them."""
-    paid = [dict(交易时间=f"2026-01-05 {10 + n // 3600}:{n // 60 % 60:02d}:{n % 60:02d}", left=f"{10000 - n}.00") for n in range(1, 1001)]
-    found = [slip(A, **{**OPENING, "交易余额": "10000.00"}), *(slip(card, "1.00", **one) for one in paid for card in CARDS)]
-    started = time.monotonic()
-    assert counted(client, database, make_case, (".csv", found)) == (1001, Decimal(1100), 0)
-    assert time.monotonic() - started < 45
+    """Payments printed under both cards: every row was read again for each of them. Five times as many payments may
+    take five times as long, not twenty-five; the processor time is compared, since a busy machine takes any time."""
+    def took(count):
+        paid = [dict(交易时间=f"2026-01-05 {10 + n // 3600}:{n // 60 % 60:02d}:{n % 60:02d}", left=f"{10000 - n}.00") for n in range(1, count + 1)]
+        found = [slip(A, **{**OPENING, "交易余额": "10000.00"}), *(slip(card, "1.00", **one) for one in paid for card in CARDS)]
+        started = time.process_time()
+        assert counted(client, database, make_case, (".csv", found), name=f"SYN {count}") == (count + 1, Decimal(100 + count), 0)
+        return time.process_time() - started
+
+    assert took(1000) < 10 * took(200)

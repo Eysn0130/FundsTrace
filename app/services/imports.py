@@ -1090,6 +1090,17 @@ def _bind_same_bytes(case_id, plan, rows, stats, excluded=(), reviewed=False):
     _hold_same_bytes(case_id, plan, rows, stats, conflicting, excluded, reviewed)
 
 
+def _numbered_otherwise(read, registered):
+    """Whether two ``(importer._row_key, own account, holder)`` of one physical row state the same clock, amount, currency
+    and ends (docs/automatic-import.md) and another transaction number or holder."""
+    from .import_posting_overlap import stated_trade_no
+    if not isinstance(registered, tuple):
+        return False
+    (key, _, holder), (prior, _, prior_holder) = read, registered
+    return all(key[at] == prior[at] for at in (1, 3, 6, 8, 10)) and (
+        stated_trade_no({"trade_no": key[0]}) != stated_trade_no({"trade_no": prior[0]}) or holder != prior_holder)
+
+
 def _bind_archive_header_history(case_id, plan, rows, stats, source, excluded=(), *, settling=False):
     # The history is read through a cursor on the shared connection, drained under the writers' lock.
     with db._lock:
@@ -1190,9 +1201,14 @@ def _bind_archive_header_history_locked(case_id, plan, rows, stats, source, excl
         physical = (record["member_path"], members[record["member_path"]]["sha256"], record["source_row"])
         bridged = physical[1:]
         has_v4 = plan["profile"] in header_profiles or (physical in v4_exact if archive else bridged in v4_bridge)
-        if not has_v4:
+        if not has_v4 and settling:
             continue
         value = signature(row, default_currency="CNY")
+        if not has_v4:
+            # Readings that compare no other fact here: one physical row under another number or holder is no second payment.
+            if any(_numbered_otherwise(value, found) for found in (exact.get(physical), bridge.get(bridged))):
+                conflicting.add(number)
+            continue
         if (physical in blocked_exact or bridged in blocked_bridge
                 or physical in exact and exact[physical] != value
                 or bridged in bridge and bridge[bridged] != value):
