@@ -135,7 +135,7 @@ describe('columns the background models suggest', () => {
     const earlier = client.preview;
     client.preview = vi.fn(async (...args: Parameters<typeof earlier>) => ({ ...await earlier(...args), columns: ['交易时间', '交易金额(元)'] }) as ImportPreview);
     show(client);
-    await screen.findByText(/^字段映射/);
+    await screen.findAllByText(/^字段映射/);
     expect(screen.queryByText(/^未识别到交易金额列/)).toBeNull();
   });
 
