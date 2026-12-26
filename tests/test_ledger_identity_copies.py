@@ -82,10 +82,14 @@ def _without(book, column):
     return name, "\n".join(",".join(line[:at] + line[at + 1:]) for line in lines).encode()
 
 
+# What fills a column of transaction numbers and is none: counters, a batch, the date of the row.
+FORMS = ("N{:07d}", "{:010d}", "{1}", "BATCH2026", "{2:%Y%m%d}", "{2:%Y%m%d}{0:03d}")
+
+
 @pytest.mark.parametrize("legs,serials", [
-    (_employee(3), "batch"), (_employee(3), "own"), (_employee(3), "none"), (_employee(3), "row {}"), (_employee(3), "N{}"), (_swept(100, 4), "batch"), (_swept(100, 4), "own"),
+    (_employee(3), "batch"), (_employee(3), "own"), (_employee(3), "none"), (_employee(3), "row {}"), (_employee(3), "N{}"), *((_employee(3), form) for form in FORMS), (_swept(100, 4), "batch"), (_swept(100, 4), "own"),
     (_borrower(3), "batch"), (_borrower(3), "own"), (_collects(20, 8), "batch")],
-    ids=["wages", "wages_own", "wages_none", "wages_counted", "wages_counted_by_letter", "swept", "swept_own", "borrower", "borrower_own", "collects"])
+    ids=["wages", "wages_own", "wages_none", "wages_counted", "wages_counted_by_letter", *(f"wages {form}" for form in FORMS), "swept", "swept_own", "borrower", "borrower_own", "collects"])
 def test_accounts_one_batch_pays_and_debits_stay_two(client, make_case, legs, serials):
     """Two accounts that only batches move (wages, deductions and interest, a daily sweep, receipts), alike for
     years to the second and to the cent, whether the sums return or differ every time: every posting counts, and
@@ -95,7 +99,7 @@ def test_accounts_one_batch_pays_and_debits_stay_two(client, make_case, legs, se
     books = []
     for own in (ACCOUNT, THIRD):
         rows = [(leg.clock[1], leg.counter, "贷" if leg.direction > 0 else "借", leg.amount, leg.balance,
-                 leg.serial if serials == "batch" else serials.format(number + 1) if "{" in serials else f"SYN-{own[-3:]}-{number:04d}")
+                 leg.serial if serials == "batch" else serials.format(number + 1, 10000001 + number, leg.clock[1]) if "{" in serials or serials in FORMS else f"SYN-{own[-3:]}-{number:04d}")
                 for number, leg in enumerate(legs)]
         books.append((own, rows))
     register(client, cid, _sheet("batches.csv", books, serial=serials != "none",

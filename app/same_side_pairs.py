@@ -873,10 +873,17 @@ def _two_numbers(case_id):
     if not slots:
         return set(), set(), {}
     order = {flow_id: (_stable(rows[flow_id]), flow_id) for flow_id in set().union(*slots.values())}
+    owns = sorted({row["own"] for row in legs.values()})
     # A balance that never moves proves no posting, zero or not.
     still = {row["own"] for row in db.q_raw("""select self_account own from ledger_book_flows where case_id=?
         and self_account in (select unnest(?::varchar[])) group by self_account
-        having count(balance)>1 and min(balance)=max(balance)""", [case_id, sorted({row["own"] for row in legs.values()})])}
+        having count(balance)>1 and min(balance)=max(balance)""", [case_id, owns])}
+    # What is a transaction number shows in the whole list of its own number.
+    listed_numbers = defaultdict(list)
+    for row in db.q_raw("""select distinct self_account own,trade_time stands,trim(trade_no) number from ledger_book_flows where case_id=?
+            and self_account in (select unnest(?::varchar[])) and coalesce(trim(trade_no),'')<>'' and trade_time is not null""", [case_id, owns]):
+        listed_numbers[row["own"]].append((row["stands"], row["number"]))
+    issued = {own: account_identity.issued_numbers(entries) for own, entries in listed_numbers.items()}
     for lines in lines_of.values():
         for row in lines.values():
             if row["own"] in still:
@@ -894,7 +901,7 @@ def _two_numbers(case_id):
         sure = defaultdict(lambda: defaultdict(list))
         for flow_id in sorted(flows, key=order.get):
             row = lines[flow_id]
-            if flows[flow_id] and row["clocked"] and row["reading"] and account_identity._issued(row["number"]) and row["left"] is not None:
+            if flows[flow_id] and row["clocked"] and row["reading"] and row["number"].strip() in issued.get(row["own"], ()) and row["left"] is not None:
                 sure[flows[flow_id], row["reading"], row["left"]][row["book"]].append(flow_id)
         of_one = []
         for books in sure.values():

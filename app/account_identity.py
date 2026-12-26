@@ -149,6 +149,8 @@ LISTED_SHARE = Decimal("0.88")
 LISTED_ROWS, LISTED_BALANCES = 11, 3
 # Where no balance moves: so many transaction numbers of so many digits at least, or so many rows at as many seconds.
 STILL_SERIALS, ISSUED_DIGITS, STILL_ROWS = 10, 8, 100
+# A running number of the day has fewer digits than this behind the date.
+DAY_NUMBER = 4
 # One number that is the other with a few digits more, as an account and its sequence.
 NUMBER_STEM, NUMBER_TAIL = 12, 4
 # Of rows that two keys state alike but for the number, or but for a balance one leaves out, how many amounts
@@ -364,11 +366,34 @@ def _serial(leg):
     return (leg.serial or "").strip()
 
 
-def _issued(serial):
-    """Whether a serial is a transaction number the bank issued: no word, no zeros, and no counter of the rows,
-    with a letter before it or without."""
-    written = serial.lstrip("0")
-    return len(written) >= ISSUED_DIGITS and re.search(r"\d", written) is not None
+def issued_numbers(rows):
+    """The serials of one own number that are transaction numbers the bank issued, of all its ``(time, serial)``: what
+    proves a posting. Not a word, zeros or a counter of the rows, whatever letters and zeros stand before it; not one
+    that stands at three times or more (a batch, a branch: two may be a posting and its reversal); not the date or
+    the time of its own row, a running number of the day behind it or not; and none where the numbers of the whole
+    list run on one by one (2026-12-26)."""
+    times = {}
+    for at, serial in rows:
+        if serial:
+            times.setdefault(serial, set()).add(at)
+    found = set()
+    for serial, stands in times.items():
+        digits = re.sub(r"\D", "", serial)
+        if len(re.sub(r"^\D*0*", "", serial)) < ISSUED_DIGITS or len(stands) > 2:
+            continue
+        stamps = [at.strftime("%Y%m%d%H%M%S") for at in stands]
+        if any(stamp.startswith(digits) or digits.startswith(stamp[:8]) and (
+                len(digits[8:].lstrip("0")) < DAY_NUMBER or digits.startswith(stamp) and len(digits[14:].lstrip("0")) < DAY_NUMBER)
+               for stamp in stamps):
+            continue
+        found.add(serial)
+    # A counter numbers every row of the list: among other numbers a few that follow each other are no counter.
+    forms = [re.fullmatch(r"(.*?)([0-9]+)", serial) for serial in found] if len(found) == len(times) > 2 else []
+    if forms and all(forms) and len({(form[1], len(form[2])) for form in forms}) == 1:
+        values = [int(form[2]) for form in forms]
+        if max(values) - min(values) == len(values) - 1:
+            return set()
+    return found
 
 
 def _plain(serial):
@@ -771,8 +796,11 @@ def _listed(left, right, same_cells=None, party=lambda leg, side: {(leg.counter,
         same_party(ours, theirs) == "apart" for ours, theirs in product(party(one, 0), party(other, 1))))
     if not pairs or len(pairs) + len(unsure) < LISTED_SHARE * shorter:
         return None
-    numbered = [one for one, _ in pairs if _issued(_serial(one)) and one.amount]
-    balances = len({one.balance for one, _ in pairs if one.amount and (proved or _issued(_serial(one)))} - {None, 0})
+    issued = issued_numbers((leg.clock[1], _serial(leg)) for leg in left) & issued_numbers((leg.clock[1], _serial(leg)) for leg in right)
+    numbered = [one for one, _ in pairs if _serial(one) in issued and one.amount]
+    balances = len({one.balance for one, _ in pairs if one.amount and (proved or _serial(one) in issued)} - {None, 0})
+    if not proved:
+        balances = min(balances, len({_serial(one) for one in numbered}))
     rows = len({(one.clock, _serial(one)) for one in numbered})
     matched, bar = [_fuller(*pair) for pair in pairs], None
     if balances >= CONTAINED_BALANCES:
@@ -790,7 +818,7 @@ def _listed(left, right, same_cells=None, party=lambda leg, side: {(leg.counter,
                 [leg for leg in matched if leg.balance is not None], apart)):
             bar = "listed"
     elif (len(pairs) == shorter and (rows >= LISTED_ROWS and balances >= LISTED_BALANCES or len(left) == len(right) and (
-                len({_serial(one) for one, _ in pairs if _issued(_serial(one))}) >= STILL_SERIALS
+                len({_serial(one) for one, _ in pairs} & issued) >= STILL_SERIALS
                 or len({one.balance for one, _ in pairs} - {None}) < 2
                 and len({one.clock for one, _ in pairs if one.to_second and one.clock[2] is False}) >= STILL_ROWS))
           and all(one.counter == other.counter for one, other in pairs) and (same_cells is None or same_cells())):

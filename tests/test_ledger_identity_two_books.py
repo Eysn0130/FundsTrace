@@ -55,7 +55,7 @@ def _through(count, start=30):
 
 
 def _alike(count, party="", name=""):
-    return [(START + timedelta(days=60, hours=n), party, "贷", Decimal(1000 + n), Decimal(20000 + 7 * n), f"SYN-T-{n + 1:04d}", name) for n in range(count)]
+    return [(START + timedelta(days=60, hours=n), party, "贷", Decimal(1000 + n), Decimal(20000 + 7 * n), f"SYN-T-{20301001 + 7919 * n}", name) for n in range(count)]
 
 
 def _parties(plain, count=100):
@@ -119,6 +119,12 @@ CASES = {
         *(_own(tag) + _renumbered(_alike(5, COUNTERS[0], "王五"), "N{}") for tag in "ab"))], 70, 5, False),
     "two books, five rows under long numbers": (lambda: [_table(
         *(_own(tag) + _renumbered(_alike(5, COUNTERS[0], "王五"), "2030010112{:04d}") for tag in "ab"))], 65, 0, False),
+    **{f"two books, five rows under {name}": (lambda form=form: [_table(
+        *(_own(tag) + _renumbered(_alike(5, COUNTERS[0], "王五"), form) for tag in "ab"))], 70, 5, False)
+       for name, form in (("a padded counter", "N0000{:04d}"), ("a counter with a word", "RECORD-{}"), ("a batch", "BATCH2026"),
+                          ("a branch", "10290001"))},
+    "two books, five rows under their date": (lambda: [_table(
+        *(_own(tag) + [(*row[:5], f"{row[0]:%Y%m%d}", row[6]) for row in _alike(5, COUNTERS[0], "王五")] for tag in "ab"))], 70, 5, False),
     "a later file names another holder": (lambda: [_table(_book(), _book()), _file("later", (THIRD, "李四", _own("b", 20, 90)))], 140, 60, False),
     "minutes alone": (lambda: [_minutes(_table(_book(), _book()))], 60, 0, True),
     "minutes alone, and a transfer after the days both cover": (lambda: [_minutes(_table([*_book(), _paid()], _book()))], 61, 0, False),
@@ -165,7 +171,7 @@ def test_two_files_that_name_two_parties_state_two_postings(client, make_case, l
     assert len(_standing(case)) == 83
 
 
-def _still(count, serial="SYN-S-{:04d}", seconds=True):
+def _still(count, serial="SYN-S-2030{:04d}77", seconds=True):
     """A book whose balance never moves."""
     return [(START.replace(second=0) + timedelta(hours=n, seconds=n % 50 + 1 if seconds else 0), COUNTERS[n % 5], "借" if n % 2 else "贷", Decimal(20 + n % 9), Decimal(0),
              serial.format(n), "王五") for n in range(count)]
