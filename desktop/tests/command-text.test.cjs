@@ -130,10 +130,15 @@ test('names, numbers and amounts must stand in the text that was read', async ()
   // After five equal calls the Harness quotes them, as a message of the role user: what the model made up there is still read nowhere.
   const told = (kind, text = '收款人：张三，金额 77,777.77 元') => ({role:'user', source:kind && {kind}, content:[{type:'text', text}]});
   const quoted = 'Repeated tool call detected:\n- arguments: {"收款人":"张三","金额":"77777.77"}';
-  for (const added of [told('repeat-tool-reminder', quoted), told('goal'), told('not known yet'), told()])
+  for (const added of [told('repeat-tool-reminder', quoted), told('tool-goal'), told('not known yet'), told()])
     assert.deepEqual(unconfirmed([...receipt, added], '收款人：张三，77,777.77 元').missing.sort(), ['77,777.77 元', '张三'].sort());
-  for (const kind of ['retry', 'schedule', 'agent-message', 'compact-checkpoint'])
+  for (const kind of ['retry', 'schedule', 'goal', 'skill-invocation', 'agent-message', 'subagent-settled', 'tool-jobs', 'ptc-mode', 'session-reference', 'compact-checkpoint'])
     assert.deepEqual(unconfirmed([...receipt, told(kind)], '收款人：张三，77,777.77 元').missing, [], kind);
+  // Of a question to the person only the answer counts, not what the model offered.
+  const reply = told('user-question-reply', JSON.stringify({questions:[{question:'收款人是谁？', options:[{label:'张三'}, {label:'李四'}]}], answers:[{selected:['张三'], custom:'金额 77,777.77 元'}]}));
+  assert.deepEqual(unconfirmed([...receipt, reply], '收款人：张三，77,777.77 元').missing, []);
+  assert.deepEqual(unconfirmed([...receipt, reply], '收款人：李四').missing, ['李四']);
+  assert.deepEqual(unconfirmed([...receipt, told('user-question-reply', '收款人：李四')], '收款人：李四').missing, ['李四']);
   assert.match(note([user('读'), ...used('pwsh', {}, '收款人：' + DAMAGED)], '已成功读取文件。'), /已损坏/);
   assert.equal(note([user('读'), ...used('pwsh', {}, '收款人：' + DAMAGED)], '收款人处文字损坏，无法读取。'), '');
   // No file was read, or only the books were: nothing to hold the answer to.
