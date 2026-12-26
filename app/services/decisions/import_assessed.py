@@ -14,7 +14,7 @@ exactly its unit (`calibration`). No cell value, heading text or model reply
 leaves this module, only codes, positions, counts and digests.
 """
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 import datetime as dt
 from decimal import Decimal
 from hashlib import sha256
@@ -823,6 +823,8 @@ class Base(NamedTuple):
     # {member path: [digest, digest without the other party's account, how many rows state one]}: a column that names it
     # may change nothing else of its own table, and nothing at all of another.
     members: Mapping = {}
+    # The directions the user had given rows of the original when it was read: a later one moves a row, not the column.
+    answers: Sequence = ()
 
 
 _CORE = ("currency", "payer_account", "payee_account", "payer_name", "payee_name", "self_account", "self_name")
@@ -868,9 +870,8 @@ def opened(entries):
     return {(entry["member_path"], entry["header_row"]) for entry in entries if entry["field"] in OPENING}
 
 
-def keeps(before, plan, regions, party=frozenset(), given=frozenset()):
-    """Whether `plan` still states everything `before` accepted, and accepts further rows only in `regions` or
-    where the user gave the row its direction since (`given`: {(member, row)}). `party`: the
+def keeps(before, plan, regions, party=frozenset()):
+    """Whether `plan` still states everything `before` accepted, and accepts further rows only in `regions`. `party`: the
     members a choice names the other party's account in; where no accepted row stated one, that alone may be new."""
     core = _core(plan)
     kept = [(member, row) for member, spans in sorted(before["rows"].items())
@@ -878,7 +879,7 @@ def keeps(before, plan, regions, party=frozenset(), given=frozenset()):
     if len(kept) != before["accepted"] or any(key not in core for key in kept):
         return False
     headings = {document["member_path"]: sorted(document.get("header_rows") or ()) for document in plan["documents"]}
-    for member, row in core.keys() - set(kept) - given:
+    for member, row in core.keys() - set(kept):
         heading = max((n for n in headings.get(member, ()) if n < row), default=None)
         if (member, heading) not in regions:
             return False
@@ -929,12 +930,24 @@ def _reader(session, request, profile):
     return read
 
 
+def answered_since(session, request, before, judge):
+    """`judge` on the original read with the answers `before` was read with, or None where none was given or taken
+    back since. An answer can move other rows too (its prints, a reversal), so the two are never told apart by row."""
+    from .. import import_column_decision as decisions, imports
+
+    then = list(before.get("answers") or ())
+    if then == list(request.get(decisions.ROWS) or ()):
+        return None
+    return _reader(session, {**request, decisions.ROWS: then}, imports._table_profile(session))(decisions.frozen(request), judge)
+
+
 def standing(session):
     """The rows this preview accepts as it stands (`Base`)."""
     from .. import import_column_decision as decisions, imports
 
     request = json.loads(session["request_json"] or "{}")
-    return _reader(session, request, imports._table_profile(session))(decisions.frozen(request), base)
+    return _reader(session, request, imports._table_profile(session))(decisions.frozen(request), base)._replace(
+        answers=request.get(decisions.ROWS) or [])
 
 
 def trial(case_id, import_id, revision, scope, field, column):
@@ -956,7 +969,7 @@ def trial(case_id, import_id, revision, scope, field, column):
     earlier, read = decisions.frozen(request), _reader(session, request, imports._table_profile(session))
 
     try:
-        before = read(earlier, base)
+        before = read(earlier, base)._replace(answers=request.get(decisions.ROWS) or [])
         choice = {"member_path": scope["member_path"], "header_row": scope["header_row"],
                   "field": field, "column": column, "basis": decisions.CONFIRMED,
                   "decision": {"agreement": {"second_book": bool(scope.get("second_book"))}}}
