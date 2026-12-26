@@ -20,8 +20,8 @@ from typing import NamedTuple
 from ... import analysis_snapshot, db, mirror_pairs, number_proof
 from .. import model_runtime
 from ..desktop_model_trial import Choice
-from . import calibration, claims, evidence_number, gates, heading_meaning, queue, registry, review
-from .card_queue import question_version
+from . import calibration, claims, evidence_number, gates, heading_meaning, queue, registry, review, review_trace
+from .card_queue import _delivered, question_version
 from .evidence import Unavailable
 
 DOMAIN, KIND = "pair", heading_meaning.OWN_NUMBER
@@ -33,6 +33,8 @@ HEADINGS = 4
 NO_PLACE, NO_PAIR, OTHER, DENIED = (
     "number_unwitnessed", "number_pair_not_offered", "number_heading_other", "number_heading_disputed")
 BOOK = "B1"
+# What the review's look is told about its tool.
+CONTEXT = f"\n这一列里反复写着的号码记作 N，这个账户的账本记作 {BOOK}。工具 {evidence_number.TOOL} 查 N 写在 {BOOK} 自己原件的哪些地方、在什么表头下。\n"
 registry.register_reasons({NO_PLACE, NO_PAIR, OTHER, DENIED, heading_meaning.NOT_ASKED}, kind="improvable")
 claims.register_kinds({"number_place"})
 
@@ -180,6 +182,29 @@ def _verified(case_id, item, places, found=None):
     return claims.Verified("insufficient", claim=CLAIM, reason="proof_failed"), None
 
 
+def _looked(provider, case_id, item, heading, decision, places, active):
+    """(what the review named after it looked for the number in the book's originals, whether the search it was given showed
+    it one of these places)."""
+    def check():
+        if not active():
+            raise Unavailable("stale")
+    tool = evidence_number.tool(case_id, item.number, {BOOK: _own_numbers(case_id, item.book)}, check=check, name="号码 N")
+    reads = []
+
+    def run(binding, target):
+        finding = tool.run(binding, target)
+        reads.append((evidence_number.TOOL, sha256(finding.text.encode()).hexdigest(), finding.cited))
+        return finding
+    looked = heading_meaning.look(
+        provider, KIND, *heading, decision, {evidence_number.TOOL: tool._replace(run=run)}, {evidence_number.TOOL: tool.target_schema},
+        {"case_id": case_id}, active, context=CONTEXT, trace=review_trace.sink("number", active))
+    result = looked.result
+    delivered = _delivered(provider.official_review_receipt["tool_calls"], reads) if reads and result.terminal_matched else None
+    wanted = {evidence_number.place_id(place) for place in places}
+    return looked, (bool(delivered) and result.partial == (len(delivered), len(delivered))
+                    and any(wanted.intersection(shown) for _, _, shown in delivered))
+
+
 def _groups(case_id, payments):
     """{(payment, receipt): the group the case asks about them in} of those it asks about at all, in exactly one."""
     rows = db.q_raw("""select a.flow_id one,b.flow_id other,min(a.group_key) group_key from mirror_group_members a
@@ -325,27 +350,31 @@ def ask(app, case_id, position):
             return replace(ended(None, first, **claims.counts(grant.check)), gate=gates.Gate(True, BOOK, None), payload=grant)
         unsure = all(one.meaning == KIND.yes for _, readings, _ in read for one in readings.values())
         decision = ended("confidence_below_gate" if unsure else "first_disagree", first)
-        gate, said, passed = None, [], []
+        gate, said, passed, counts = None, [], [], dict(decision.counts)
         for place, (heading, _) in zip(read, headings):
-            reviewed = heading_meaning.ask_review(provider, KIND, *heading, active)
+            looked, cited = _looked(provider, case_id, item, heading, replace(decision, first=heading_meaning.formed(KIND, place[1])), place[2], active)
+            if not active():
+                return "stale"
+            reviewed = heading_meaning.ask_review(provider, KIND, *heading, active, looked=looked)
             if reviewed is None or not active():
                 return "stale"
             said.append(reviewed)
-            found = heading_meaning.review_gate(KIND, reviewed, measured=entry is not None and entry.review_threshold is not None, cited=True)
+            found = heading_meaning.review_gate(KIND, reviewed, measured=entry is not None and entry.review_threshold is not None, cited=cited)
+            counts.update({name: counts.get(name, 0) + value for name, value in looked.result.counts.items()})
             if found.passed:
                 passed.append(place)
             elif gate is None or found.reason in review.UNSERVED or found.reason == "review_disagree":
                 gate = found
             if found.reason in review.UNSERVED:
                 break
-        counts = {**decision.counts, "review_headings": len(said), "review_yes": sum(one.yes(KIND) for one in said),
+        counts = {**counts, "review_headings": len(said), "review_yes": sum(one.yes(KIND) for one in said),
                   **{f"review_{order}_yes": sum(getattr(one, order) == KIND.yes for one in said) for order in heading_meaning.ORDERS}}
         # A heading the review could not be asked about, or reads as another number's, leaves the others unproved too.
         grant = None
         if passed and (gate is None or gate.reason not in {*review.UNSERVED, "review_disagree"}):
             grant, refused = granted(passed, reviewed=True)
             gate = gates.Gate(True, BOOK, None) if grant else gates.Gate(False, None, refused or "review_vote_unmeasured")
-        return replace(decision, review=BOOK if passed else OPEN, review_gate=gate, headings_read=BOOK if grant else None, payload=grant,
+        return replace(decision, review=BOOK if passed else OPEN, investigation=Choice(BOOK if grant else OPEN, None), review_gate=gate, payload=grant,
                        counts={**counts, **(claims.counts(grant.check) if grant else {})})
 
     def authorize(decision):

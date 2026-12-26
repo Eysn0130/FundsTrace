@@ -4,8 +4,9 @@ The two first models are stand-ins here: what a heading names is given by the te
 import pytest
 
 from app import analysis_snapshot, db, mirror_pairs
-from app.services.decisions import heading_meaning, number_question
+from app.services.decisions import evidence_number, heading_meaning, number_question
 from app.services.desktop_model_trial import Choice
+from test_official_review_tools import agent_review, calls, gate
 from test_product_card_queue import calibrate, local  # noqa: F401
 from test_proven_destinations import A, B, C, D, E, NAMES, imported, trace
 
@@ -126,35 +127,44 @@ def test_a_heading_the_program_reads_as_no_own_number_reaches_no_model(client, m
     assert _walk(client, cid, ids[A, SHOP, A]) == ([A], "pending") and _open(cid) == 1
 
 
-def _reviewer(runtime, *answers):
-    """The review model, who gives these answers, one per exchange."""
-    runtime.host, seen, left = runtime, [], list(answers)
+_LOOK = calls(evidence_number.TOOL, {"book": number_question.BOOK})
+
+
+def _reviewer(runtime, *rounds):
+    """The review model. A round is one heading: (its turns while it looks, its answers in both orders)."""
+    runtime.host, seen, looks, left = runtime, [], [list(turns) for turns, _ in rounds], [one for _, answers in rounds for one in answers]
     runtime.available = lambda: None
     runtime.status = lambda: {"state": "ready", "reason": None, "review": {"state": "ready"}}
 
     def answer(text, *args, **kwargs):
-        assert not kwargs.get("tools")
         seen.append(text)
-        return {"choice": left.pop(0)}
+        return agent_review(runtime, looks.pop(0), text, *args, **kwargs) if kwargs.get("tools") else {"choice": left.pop(0)}
     runtime.review_counterparty = answer
     return seen
 
 
-@pytest.mark.parametrize("names,answers,outcome", [
+def _look(meaning, *, first=(_LOOK,)):
+    return *first, gate.says({"answer": meaning})
+
+
+@pytest.mark.parametrize("names,rounds,outcome", [
     ({"主卡号码": ("OWN", "OTHER")}, (), ("undecided", number_question.DENIED)),
-    ({"主卡号码": "OWN"}, ("OWN", "OWN"), ("adopted", None)),
-    ({"主卡号码": "OWN"}, ("OWN", "OPEN"), ("undecided", "review_abstained")),
-    ({"主卡号码": "OWN"}, ("OWN", "FORMER"), ("undecided", "review_disagree")),
-    ({"主卡号码": "OWN"}, ("OTHER", "OTHER"), ("undecided", "review_disagree")),
-    ({"主卡号码": "OWN", "户内卡号": "OWN"}, ("OWN", "OWN", "OPEN", "OPEN"), ("adopted", None)),
-    ({"主卡号码": "OWN", "户内卡号": "OWN"}, ("OWN", "OWN", "OTHER", "OTHER"), ("undecided", "review_disagree")),
-], ids=["vetoed", "yes", "open-once", "moved", "other", "one-of-two", "one-against"])
-def test_an_unsure_heading_is_the_reviews(client, make_case, local, monkeypatch, names, answers, outcome):  # noqa: F811
+    ({"主卡号码": "OWN"}, ((_look("OWN"), ("OWN", "OWN")),), ("adopted", None)),
+    ({"主卡号码": "OWN"}, ((_look("OPEN"), ("OWN", "OWN")),), ("undecided", "review_abstained")),
+    ({"主卡号码": "OWN"}, ((_look("OTHER"), ("OWN", "OWN")),), ("undecided", "review_disagree")),
+    ({"主卡号码": "OWN"}, ((_look("OWN", first=()), ("OWN", "OWN")),), ("undecided", "review_evidence_missing")),
+    ({"主卡号码": "OWN"}, ((_look("OWN"), ("OWN", "OPEN")),), ("undecided", "review_abstained")),
+    ({"主卡号码": "OWN"}, ((_look("OWN"), ("OWN", "FORMER")),), ("undecided", "review_disagree")),
+    ({"主卡号码": "OWN", "户内卡号": "OWN"}, ((_look("OWN"), ("OWN", "OWN")), (_look("OPEN"), ("OPEN", "OPEN"))), ("adopted", None)),
+    ({"主卡号码": "OWN", "户内卡号": "OWN"}, ((_look("OWN"), ("OWN", "OWN")), (_look("OTHER"), ("OTHER", "OTHER"))),
+     ("undecided", "review_disagree")),
+], ids=["vetoed", "yes", "look-open", "look-other", "not-looked", "open-once", "moved", "one-of-two", "one-against"])
+def test_an_unsure_heading_is_the_reviews(client, make_case, local, monkeypatch, names, rounds, outcome):  # noqa: F811
     cid, ids = _route(client, make_case, *names)
-    runtime, _ = _models(local, monkeypatch, names, sure=.60 if answers else .99)
-    seen = _reviewer(runtime, *answers)
+    runtime, _ = _models(local, monkeypatch, names, sure=.60 if rounds else .99)
+    seen = _reviewer(runtime, *rounds)
     assert _ask(client, cid) == [outcome]
-    assert len(seen) == len(answers)
+    assert bool(seen) == bool(rounds)
     # What the review reads names no number, no book and nobody.
     assert not any(word in text for text in seen for word in (N, A, B, NAMES[A], NAMES[B]))
     assert (_walk(client, cid, ids[A, SHOP, A])[0] == [A, B, C, D]) == (outcome[0] == "adopted")
@@ -178,7 +188,7 @@ def test_an_opinion_a_little_below_the_gate_still_forbids_a_write(client, make_c
     """The veto of the product stands lower than the gate: another computer may round the same answer above it."""
     cid, _ = _route(client, make_case, "主卡号码")
     runtime, _ = _models(local, monkeypatch, {"主卡号码": ("OWN", "OTHER")}, sure=.60)
-    seen = _reviewer(runtime, "OWN", "OWN")
+    seen = _reviewer(runtime, (_look("OWN"), ("OWN", "OWN")))
     assert _ask(client, cid) == [("undecided", number_question.DENIED)] and seen == []
 
 

@@ -166,9 +166,6 @@ class Decision:
     review: str | None = None
     review_gate: Gate | None = None
     investigation: Choice | None = None
-    # The option the review's readings of headings stand for, each the same in both option orders and with a place in the
-    # originals that the domain proved (`heading_meaning.review_gate`). Never a blind tally.
-    headings_read: str | None = None
 
 
 @dataclass(eq=False)
@@ -903,8 +900,8 @@ class DecisionQueue:
         # A historical blind tally is never a publication grant. Import staging
         # has its own confirmation-only path and cannot publish card decisions.
         if (decision.review_gate is not None and gate.passed and not item.suggestion_only
-                and (not isinstance(gate, Gate) or item.authorize is None or gate.choice is None
-                     or gate.choice != (decision.headings_read if decision.investigation is None else decision.investigation.choice))):
+                and (not isinstance(gate, Gate) or decision.investigation is None
+                     or decision.investigation.choice != gate.choice or item.authorize is None)):
             gate = Gate(False, None, "review_evidence_missing")
             decision = replace(decision, review_gate=gate)
         if not gate.passed:
