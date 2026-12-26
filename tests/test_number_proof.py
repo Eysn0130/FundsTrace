@@ -5,7 +5,7 @@ from app import db, number_proof
 from test_mirror_cards import A, B, CA, CB, D, SHOP, _book, _case, _holders
 
 E, F = "7000000000000404", "7000000000000505"
-N = "6222000099990007"
+N = "6222000099990003"
 # (writing book, clock, amount) of the payments that write N; each has its receipt in B two seconds later.
 PAYMENTS = [(A, "2041-03-01 10:00:00", "300.00"), (E, "2041-03-02 11:00:00", "410.00"), (A, "2041-03-03 12:00:00", "520.00"),
             (E, "2041-03-04 13:00:00", "630.00")]
