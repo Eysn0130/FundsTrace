@@ -99,9 +99,4 @@ def test_withdrawing_a_file_leaves_what_the_others_state(client, make_case, name
     for at in order:
         if at != gone:
             _import(client, fresh, f"SYN-{at}.csv", _csv(*files[at]))
-    if (name, order[0], gone) in {("another-note", 0, 0), ("another-note", 2, 1)}:
-        # Known limit: the row that leaves the cell blank was told to be the payment withdrawn, and not the one that
-        # stays. The two that stay count, and are asked; alone they are one.
-        assert (_paid(client, case), _paid(client, fresh)) == ((2, "200.00", [1]), (1, "100.00", []))
-        return
     assert _paid(client, case) == _paid(client, fresh)
