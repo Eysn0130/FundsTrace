@@ -57,10 +57,9 @@ class Kind(NamedTuple):
 OWN_NUMBER = Kind(
     "own-number",
     "一个账户的银行流水原件里，有一列的表头是{heading}。{fact}",
-    # every_row: every row of the table's ledger writes one and the same number in this column.
-    # some_rows: at least one ledger row writes the asked number in it, and not every row does.
-    {"every_row": "这一列每一行写的都是同一个号码。",
-     "some_rows": "这一列各行写着号码，其中一部分行写的是同一个号码。"},
+    # every_row: every ledger row under this heading writes the asked number in this column, and the search read
+    # the table whole (`evidence_number.Place.rows == Place.of` with `Found.complete`).
+    {"every_row": "这一列每一行写的都是同一个号码。"},
     "这个表头说的是什么号码？只按表头的字面意思选一项。",
     {"OWN": "本账户自己现在使用的卡号或账号",
      "FORMER": "本账户以前的号码：已销户、已更换或曾用的",
@@ -90,8 +89,9 @@ def packet(kind, heading, fact, order="forward"):
     heading that is not asked about. `fact` is a code of `kind.facts`, which the caller has checked on the column.
 
     The heading is the statement's own text. It is quoted as data, with the sentence that says so. It is asked
-    about whole: one longer than `HEADING_CHARS`, an empty one, and one that talks about the review, is a
-    meaning's code or repeats a meaning's wording are not asked about, and their place stays open."""
+    about whole: one longer than `HEADING_CHARS`, an empty one, and one that talks about the review, writes a
+    meaning's code as a word of its own (also beside Chinese text or punctuation) or repeats a meaning's wording
+    are not asked about, and their place stays open."""
     if order not in ORDERS:
         raise ValueError("an order is forward or backward")
     if fact not in kind.facts:
@@ -142,15 +142,18 @@ class Outcome(NamedTuple):
     vetoed: bool
 
 
-def product(first_threshold=GATE):
+def product(first_threshold=None):
     """The two confidences `outcome` goes by in the product, on any computer: {"threshold", "veto"}.
 
     A first answer's confidence may differ between two computers by `calibration.DRIFT`. So that this computer
     writes no more than the one of the held-out run, which counted both at the unraised gate, the first gate is
     raised by the drift (`calibration.carried`) and the veto is lowered by it: an agreement that passes here
-    passed there, and a veto that fired there fires here."""
+    passed there, and a veto that fired there fires here.
+
+    `first_threshold` is the unit's first threshold as `calibration.lookup` gives it, which is already carried to
+    this computer and is not raised a second time. The gate is never below the routing gate carried here."""
     odds = GATE * math.exp(-calibration.DRIFT)
-    return {"threshold": calibration.carried(first_threshold), "veto": odds / (odds + 1 - GATE)}
+    return {"threshold": max(calibration.carried(GATE), first_threshold or 0), "veto": odds / (odds + 1 - GATE)}
 
 
 def outcome(kind, readings, *, threshold=GATE, veto=GATE):
@@ -204,9 +207,10 @@ class Readings(dict):
     receipts: tuple = ()
 
     def receipt(self):
-        """What a domain records of this place with its attempt: the form's version and, per order, the request
-        and both models' transport receipts. The official review receipt names no first request for a formed
-        decision, so this record is the proof that the two models were asked. It holds no text of the case."""
+        """What a domain records of this place with the proof of an answer it writes: the form's version and, per
+        order, the request and both models' transport receipts. The official review receipt names no first
+        request for a formed decision, so this record is the proof that the two models were asked. It holds no
+        text of the case. An attempt that writes nothing keeps counts only, like every other question."""
         return {"heading_meaning": VERSION, "first_formed": 1,
                 "requests": [{"order": order, "request_sha256": digest,
                               **({} if proof is None else {"transport": proof})}
@@ -221,9 +225,9 @@ def ask(provider, kind, places, active):
     All places of a question go in one call, since they are one unit under a queue's kept answers
     (`keeping_first_answers`): both orders of every place are kept, or nothing is. An attempt that is cut before
     the last answer keeps nothing, so that the next one starts with the first models loaded: the queue starts an
-    attempt that has kept answers with the reviewer alone. A second call for the same question replaces what the
-    first kept. After asking, the provider holds no exchange of the first models: the review's question is
-    another one."""
+    attempt that has kept answers with the reviewer alone. A ticket asks one heading question, in one call: a
+    second call, or a plain `first_answers` after it, replaces what was kept. After asking, the provider holds no
+    exchange of the first models: the review's question is another one."""
     places = [(" ".join(str(heading or "").split()), fact) for heading, fact in places]
     if not places:
         raise ValueError("a question has a place")

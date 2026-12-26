@@ -42,9 +42,11 @@ def test_a_number_in_an_unread_column_of_the_books_own_original_is_found_with_it
     assert set(by_heading) == {"查询用卡", "附记"}
     column = by_heading["查询用卡"]
     assert (column.role, column.rows, column.alone, column.with_own, column.first) == ("unread", 5, 5, 0, (2, 3, 4))
+    # Every ledger row under the heading writes it there: the table has five, and the place says so.
+    assert column.of == 5 == column.rows
     note = by_heading["附记"]
-    # In the note the number stands beside the book's own: one row, not alone.
-    assert (note.rows, note.alone, note.with_own) == (1, 0, 1)
+    # In the note the number stands beside the book's own: one row of the five, not alone.
+    assert (note.rows, note.of, note.alone, note.with_own) == (1, 5, 0, 1)
     listed = evidence_number.finding(found)
     assert '表头 "查询用卡"' in listed.text and "未登记用途" in listed.text and "5 行写着它" in listed.text
     # Places, headings and counts: no other cell's text, and not the note's words.
@@ -84,6 +86,8 @@ def test_a_line_above_the_heading_and_a_block_below_the_table_are_read_and_place
     head = next(place for place in found.places if place.header_row == 0)
     # Above the first heading: found, with the book's own number beside it, and no heading of the table.
     assert (head.heading, head.rows, head.with_own) == ("", 1, 1)
+    # Rows that are no ledger rows stand under no heading, so they are "of" none.
+    assert {place.of for place in found.places} == {0}
     foot = next(place for place in found.places if place.header_row != 0)
     # Below the table, under the column the table heads as the own account: it is not reported as an own-account cell.
     assert (foot.heading, foot.column, foot.rows) == ("", 2, 1)
