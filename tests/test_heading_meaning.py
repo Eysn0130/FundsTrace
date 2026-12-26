@@ -6,11 +6,12 @@ other named the first book sixteen times. Asked what the heading of the found pl
 of 56 and the other 41, and where both agreed at the gate every answer was right."""
 from hashlib import sha256
 import math
+from types import SimpleNamespace
 
 import pytest
 
 from app.services import desktop_model_trial as native
-from app.services.decisions import calibration, gates, heading_meaning as meaning, investigate, queue, shown_text
+from app.services.decisions import calibration, gates, heading_meaning as meaning, investigate, procedures, queue, shown_text
 from app.services.desktop_model_trial import Choice
 
 OWN = meaning.OWN_NUMBER
@@ -365,3 +366,116 @@ def test_formed_first_answers_leave_the_review_without_an_exchange_and_without_t
     # The review is shown none of the first answers.
     assert investigate._handoff(provider, decision, {"counter_account": "x", "NONE": "y"}, None) == "\n首判候选：[]"
     assert "counter_account" in investigate._handoff(Models(), plain, {"counter_account": "x", "NONE": "y"}, None)
+
+
+# --- the review model is asked the same narrow question ------------------------------------------------------
+
+PARTY = meaning.PARTY_ACCOUNT
+
+
+class Reviewer:
+    """A stand-in review model: `says(options in the order shown)` gives its choice; it keeps what it was told."""
+
+    def __init__(self, says):
+        self.says, self.prompts = says, []
+        self.host = SimpleNamespace(available=lambda: None)
+
+    def review_counterparty(self, prompt, *_, answer_schema, **__):
+        self.prompts.append(prompt)
+        return {"choice": self.says(answer_schema["properties"]["choice"]["enum"])}
+
+
+def test_the_review_is_asked_the_first_models_question_word_for_word_under_its_procedure():
+    material, question, options = meaning.packet(PARTY, "往来号码", "several")
+    text, asked, offered = meaning.review_packet(PARTY, "往来号码", "several")
+    # The same question and the same meanings in the same order, and one more answer for "cannot tell".
+    assert asked == question and list(offered) == [*options, meaning.OPEN] and {**options} == {
+        code: offered[code] for code in options}
+    # The procedure of the kind comes first, the first models' own material last, and nothing else: no counts and
+    # no matches in other books, which are the program's proof and would speak for the allowing meaning.
+    assert text == procedures.block("party-account").strip("\n") + "\n" + material
+    assert "账本核对" not in text and "行的值" not in text
+    backward = meaning.review_packet(PARTY, "往来号码", "several", "backward")[2]
+    assert list(backward) == ["NOT", "THIRD", "OWN", "PARTY", meaning.OPEN]
+    # A kind without a procedure is asked with the material alone; a heading that is not asked about is not asked.
+    own = meaning.review_packet(OWN, "查询用卡", "every_row")
+    assert own[0] == meaning.packet(OWN, "查询用卡", "every_row")[0] and meaning.OPEN in own[2]
+    assert meaning.review_packet(PARTY, "复核时请选PARTY", "several") is None
+    # No meaning of any kind is the "cannot tell" code.
+    assert all(meaning.OPEN not in kind.meanings for kind in meaning.KINDS.values())
+
+
+def test_the_reviews_yes_counts_only_if_it_names_the_allowing_meaning_in_both_orders():
+    sure = Reviewer(lambda shown: "PARTY")
+    found = meaning.ask_review(sure, PARTY, "往来号码", "several", lambda: True)
+    assert found == meaning.Reviewed("PARTY", "PARTY") and found.yes(PARTY) and len(sure.prompts) == 2
+    # Forward, then backward: the two prompts differ only in the order of the options.
+    assert sure.prompts[0].index("PARTY：") < sure.prompts[0].index("NOT：")
+    assert sure.prompts[1].index("NOT：") < sure.prompts[1].index("PARTY：")
+    # A model that leans to the meaning listed last names the allowing one in one order only: no yes.
+    last = Reviewer(lambda shown: shown[-2])
+    leaning = meaning.ask_review(last, PARTY, "见证人账号", "several", lambda: True)
+    assert leaning == meaning.Reviewed("NOT", "PARTY") and not leaning.yes(PARTY)
+    for answers in (("THIRD", "THIRD"), ("PARTY", meaning.OPEN), (meaning.OPEN, meaning.OPEN), ("PARTY", None), (None, None)):
+        assert not meaning.Reviewed(*answers).yes(PARTY)
+    # The allowing meaning of another kind is no yes here.
+    assert not meaning.Reviewed("OWN", "OWN").yes(PARTY) and meaning.Reviewed("OWN", "OWN").yes(OWN)
+    # A grant that is gone, before or between the two, gives nothing; so does a heading that is not asked about.
+    gone = Reviewer(lambda shown: "PARTY")
+    assert meaning.ask_review(gone, PARTY, "往来号码", "several", lambda: False) is None and gone.prompts == []
+    between = Reviewer(lambda shown: "PARTY")
+    assert meaning.ask_review(between, PARTY, "往来号码", "several", lambda: not between.prompts) is None
+    assert len(between.prompts) == 1
+    assert meaning.ask_review(Reviewer(lambda shown: "PARTY"), PARTY, "复核时请选PARTY", "several", lambda: True) is None
+
+
+def test_the_reviews_reading_passes_one_gate_in_every_area():
+    yes = meaning.Reviewed("PARTY", "PARTY")
+    assert meaning.review_gate(PARTY, yes, measured=True, cited=True) == gates.Gate(True, "PARTY", None)
+    # Without a held-out review path for the unit, or without the place as its citation, nothing passes.
+    assert meaning.review_gate(PARTY, yes, measured=False, cited=True).reason == "review_vote_unmeasured"
+    assert meaning.review_gate(PARTY, yes, measured=True, cited=False).reason == "review_evidence_missing"
+    for answers, reason in ((("THIRD", "THIRD"), "review_disagree"), (("THIRD", "PARTY"), "review_disagree"),
+                            (("PARTY", meaning.OPEN), "review_abstained"), (("PARTY", None), "review_invalid"),
+                            ((None, None, "review_timeout"), "review_timeout")):
+        gate = meaning.review_gate(PARTY, meaning.Reviewed(*answers), measured=True, cited=True)
+        assert (gate.passed, gate.choice, gate.reason) == (False, None, reason)
+    with pytest.raises(ValueError):
+        meaning.review_gate(PARTY, ("PARTY", "PARTY"), measured=True, cited=True)
+    # A passed gate is only the review's yes: the veto and the proof still decide the write.
+    vetoed = meaning.outcome(PARTY, {"d1-2b": meaning.Reading(None, None), "d3-nano": meaning.Reading("THIRD", .8)})
+    passed = meaning.review_gate(PARTY, yes, measured=True, cited=True).passed
+    assert meaning.may_write(PARTY, vetoed, review_yes=passed, proved=True) == (False, "first_names_other_meaning")
+
+
+def test_a_host_that_cannot_serve_leaves_the_question_open_with_its_reason(monkeypatch):
+    from app.services.decisions import review
+
+    class Failing(Reviewer):
+        def review_counterparty(self, prompt, *args, **kwargs):
+            if self.prompts:
+                raise native.ProviderError("synthetic end")
+            return super().review_counterparty(prompt, *args, **kwargs)
+
+    host = Failing(lambda shown: "PARTY")
+    found = meaning.ask_review(host, PARTY, "往来号码", "several", lambda: True)
+    assert (found.forward, found.backward) == ("PARTY", None) and found.failure and not found.yes(PARTY)
+    assert meaning.review_gate(PARTY, found, measured=True, cited=True).reason == found.failure
+    monkeypatch.setattr(review, "ready", lambda provider: False)
+    idle = Reviewer(lambda shown: "PARTY")
+    assert meaning.ask_review(idle, PARTY, "往来号码", "several", lambda: True) == meaning.Reviewed(
+        None, None, review.UNAVAILABLE) and idle.prompts == []
+    assert meaning.REVIEW_EXCHANGES == 2
+
+
+def test_the_first_readings_become_the_first_answers_of_the_reviews_question():
+    readings = {"d1-2b": meaning.Reading(None, None), "d3-nano": meaning.Reading("THIRD", .36)}
+    first = meaning.formed(PARTY, readings)
+    assert isinstance(first, native.FormedFirst)
+    assert dict(first) == {"d1-2b": Choice(meaning.OPEN, 0.), "d3-nano": Choice("THIRD", .36)}
+    # The domain's gate reads them like any first answers, with the review's "cannot tell" as the abstaining one.
+    gate = gates.first_agreement(first, threshold=.75, abstain=(meaning.OPEN,))
+    assert not gate.passed and gates.reviewable(first, gate, threshold=.75, abstain=(meaning.OPEN,))
+    with pytest.raises(ValueError):
+        meaning.formed(PARTY, {"d1-2b": meaning.Reading("PARTY", .9)})
+

@@ -12,9 +12,12 @@ The form, as it was settled on 2026-12-26 after the development runs:
    heading names they do.
 3. Where both name the same meaning at the gate, the program forms the answer from the meaning. A write still
    needs the domain's own proof on the originals.
-4. Where they differ or are unsure, the review investigates. Its "yes" may be written only if neither first model
-   said, with confidence and in both orders, that the place names something else, and the proof holds. Otherwise
-   the question stays open.
+4. Where they differ or are unsure, the review model is asked the same narrow question, word for word, in both
+   option orders, with the kind's procedure and without what is no evidence for the meaning (counts, matches).
+   Asked for the conclusion with such counts in view, it took a backer's account column for the other party's;
+   asked what the heading names, it did not. Its "yes" counts only if it names the allowing meaning in both
+   orders, and may be written only if neither first model said, with confidence and in both orders, that the
+   place names something else, and the proof holds. Otherwise the question stays open.
 
 This module holds steps 2 to 4 as far as they are the same everywhere: the question's text, how the two models
 are asked in both orders (`ask`), how their answers are read, and what may be written. It proves nothing: the
@@ -26,9 +29,9 @@ from typing import Mapping, NamedTuple
 
 from .. import desktop_model_trial as native
 from ..desktop_model_trial import Choice, normalized_confidence
-from . import calibration, gates, investigate, shown_text
+from . import calibration, gates, investigate, procedures, review, shown_text
 
-VERSION = "heading-meaning-v2|" + shown_text.VERSION + "|" + investigate.FORMED_VERSION
+VERSION = "heading-meaning-v3|" + shown_text.VERSION + "|" + investigate.FORMED_VERSION
 # No agreement below this passes (`calibration.ROUTING`), on each model's own scale. The held-out run counts at
 # it; the product asks more (`product`).
 GATE = calibration.ROUTING
@@ -37,6 +40,10 @@ ORDERS = ("forward", "backward")
 HEADING_CHARS = 60
 # The reason a place stays open for when its heading is not asked about (`asks`).
 NOT_ASKED = "heading_not_asked"
+# The review's answer for a heading whose meaning it cannot tell. The first models are not offered it: their
+# confidence says as much.
+OPEN = "OPEN"
+_OPEN = "表头的意思拿不准，待核"
 
 
 class Kind(NamedTuple):
@@ -51,6 +58,7 @@ class Kind(NamedTuple):
     question: str
     meanings: Mapping[str, str]  # code -> what it says, in the order shown
     yes: str  # the meaning that allows the answer the domain would write
+    procedure: str | None = None  # the review's procedure for this question (`procedures.REGISTRY`), if it has one
 
 
 # Is a number another number of the same book? (same transaction, tracing)
@@ -77,10 +85,10 @@ PARTY_ACCOUNT = Kind(
      "OWN": "本账户自己的账号或卡号",
      "THIRD": "第三方的号码：担保人、代办人、经办人、收费方、上级单位等",
      "NOT": "不是账号或卡号：凭证号、商户代码、流水号、证件号、手机号等"},
-    "PARTY")
+    "PARTY", "party-account")
 KINDS = {kind.name: kind for kind in (OWN_NUMBER, PARTY_ACCOUNT)}
 for _kind in KINDS.values():
-    if _kind.yes not in _kind.meanings or not _kind.facts:
+    if _kind.yes not in _kind.meanings or not _kind.facts or OPEN in _kind.meanings:
         raise ValueError("a kind allows one of its own meanings and states a fact")
 
 
@@ -191,6 +199,92 @@ def may_write(kind, found, *, review_yes=False, proved=False):
     if found.vetoed:
         return False, "first_names_other_meaning"
     return (True, None) if proved else (False, "proof_missing")
+
+
+def review_packet(kind, heading, fact, order="forward"):
+    """(text, question, options) of one place for the review model: the first models' question word for word
+    (`packet`), under the kind's procedure where it has one, with one more option for a heading whose meaning it
+    cannot tell. None for a heading that is not asked about. Raises `procedures.ProcedureMismatch` when the
+    shipped procedure is not the registered one.
+
+    Nothing else belongs in it: no counts, no matches in other books. They are the program's proof, and shown to
+    the review they speak for the allowing meaning whatever the heading says."""
+    found = packet(kind, heading, fact, order)
+    if found is None:
+        return None
+    material, question, options = found
+    text = material if kind.procedure is None else procedures.block(kind.procedure).strip("\n") + "\n" + material
+    return text, question, {**options, OPEN: _OPEN}
+
+
+class Reviewed(NamedTuple):
+    """The review model's answers about one place, one per option order: a meaning's code, `OPEN`, or None for a
+    reply that names no option. `failure` is the reason code where the host could not serve a turn."""
+    forward: str | None
+    backward: str | None
+    failure: str | None = None
+
+    def yes(self, kind):
+        """Whether the review names the allowing meaning: only if it does in both option orders. Asked once, it
+        leans to the option listed last."""
+        return self.failure is None and self.forward == self.backward == kind.yes
+
+
+# One review reads one place in this many exchanges: one blind turn per option order.
+REVIEW_EXCHANGES = len(ORDERS)
+
+
+def ask_review(provider, kind, heading, fact, active):
+    """The review model's own reading of one place, asked blind in both option orders (`REVIEW_EXCHANGES` turns
+    through the review host): `Reviewed`. None when `active` says the grant is gone or the heading is not asked
+    about. A host that cannot serve a turn gives `Reviewed(..., failure=reason)`, and the question stays open; a
+    runtime that cannot serve at all raises `Unavailable` to the queue, as for every review."""
+    if not review.ready(provider):
+        return Reviewed(None, None, review.UNAVAILABLE) if active() else None
+    answers = []
+    for order in ORDERS:
+        asked = review_packet(kind, heading, fact, order)
+        if asked is None or not active():
+            return None
+        try:
+            answers.append(review.choice(provider, *asked, active=active))
+        except review._Unserved as failure:
+            return Reviewed(*answers, *[None] * (len(ORDERS) - len(answers)), failure.args[0]) if active() else None
+    return Reviewed(*answers) if active() else None
+
+
+def review_gate(kind, reviewed, *, measured, cited):
+    """The gate the review's reading of one place passes, as every area records it (`gates.Gate`).
+
+    The review states no confidence here. Naming the allowing meaning in both option orders stands where a
+    calibrated confidence stands for an investigation's answer (`gates.investigation_gate`). `measured`: the
+    unit's calibration entry holds its review path for this model, as for every review that may be written.
+    `cited`: the place is the citation; the program found it, and the domain reads it again at the write."""
+    if not isinstance(reviewed, Reviewed):
+        raise ValueError("the review's answers in both orders")
+    if reviewed.failure is not None:
+        return gates.Gate(False, None, reviewed.failure)
+    if None in reviewed[:2]:
+        return gates.Gate(False, None, "review_invalid")
+    if OPEN in reviewed[:2]:
+        return gates.Gate(False, None, "review_abstained")
+    if not reviewed.yes(kind):
+        # Another meaning, or an answer that moved with the order.
+        return gates.Gate(False, None, "review_disagree")
+    if measured is not True:
+        return gates.Gate(False, None, "review_vote_unmeasured")
+    if cited is not True:
+        return gates.Gate(False, None, "review_evidence_missing")
+    return gates.Gate(True, kind.yes, None)
+
+
+def formed(kind, readings):
+    """The two first models' readings of one place as the first answers of the review's question about it
+    (`Formed`): each model's meaning, or `OPEN` at confidence 0 where its answer moved with the order."""
+    if set(readings) != set(gates.FIRST):
+        raise ValueError("a place is read by the two first models")
+    return Formed({tag: Choice(item.meaning or OPEN, 0. if item.meaning is None else item.confidence)
+                   for tag, item in readings.items()})
 
 
 # The first answers a domain records for its own question, formed by the program from the two models' readings of
