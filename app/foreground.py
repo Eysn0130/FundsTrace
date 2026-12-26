@@ -120,12 +120,15 @@ def take_quick_turns():
     the running one is asked to stop: 5 ms as delivered, on Windows up to a tick of its clock, about 15.
     One small file sent to a page takes dozens of turns, so a case took half a minute to open.
     """
-    if sys.platform == "win32":
-        import ctypes
-        ctypes.WinDLL("winmm").timeBeginPeriod(1)  # the clock's tick, for this process, until it ends
     # Not less: Windows counts this wait in whole milliseconds and below one does not wait at all. Two computing
     # threads would then take the turn from each other without end, and each be many times slower.
     sys.setswitchinterval(0.001)
+    if sys.platform == "win32":
+        import ctypes
+        try:
+            ctypes.WinDLL("winmm").timeBeginPeriod(1)  # the clock's tick; the whole system's before Windows 10 2004
+        except (OSError, AttributeError):
+            pass  # turns then come with the usual tick, as before
 
 
 def reset():

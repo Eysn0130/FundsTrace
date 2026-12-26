@@ -82,3 +82,13 @@ def test_windows_still_waits_a_millisecond_and_counts_it_exactly(interval, monke
     # Less than 1 ms is no wait there: two computing threads would slow each other down many times.
     assert sys.getswitchinterval() == pytest.approx(0.001)
     assert calls == [("winmm", 1)]
+
+
+def test_the_application_starts_without_the_finer_tick(interval, monkeypatch):
+    def missing(name):
+        raise OSError(name)
+
+    monkeypatch.setattr(ctypes, "WinDLL", missing, raising=False)
+    monkeypatch.setattr(sys, "platform", "win32")
+    foreground.take_quick_turns()
+    assert sys.getswitchinterval() == pytest.approx(0.001)
