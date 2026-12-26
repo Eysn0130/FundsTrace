@@ -216,7 +216,8 @@ def test_a_space_in_the_name_does_not_make_a_document_missing(ask, filed, name, 
 
 @pytest.mark.parametrize("documents, question, query, wanted", [
     ({"房屋租约.docx": ["违约方应支付相当于两个月租金的违约金。"], "合同.docx": ["钢材采购，数量 5 吨。"]}, "租赁合同的违约责任怎么约定？", "租赁合同违约责任", "两个月租金"),
-    ({"补充协议.docx": ["年利息按百分之六计付。"], "借款合同.docx": ["借款金额 50,000.00 元。"]}, "借款合同利率后来改成多少了？", "借款合同利率变更", "百分之六")])
+    ({"补充协议.docx": ["年利息按百分之六计付。"], "借款合同.docx": ["借款金额 50,000.00 元。"]}, "借款合同利率后来改成多少了？", "借款合同利率变更", "百分之六"),
+    ({"补充协议.docx": ["年利息按百分之六计付。"], "借款合同.docx": ["借款金额 50,000.00 元。"]}, "《借款合同》的利率后来改成多少了？", "借款合同利率变更", "百分之六")])
 def test_a_name_in_the_models_words_alone_hides_no_other_document(ask, filed, monkeypatch, documents, question, query, wanted):  # noqa: F811
     filed(*documents.values(), names=[*documents])
     # The index finds pairs of characters, no whole words.
@@ -226,6 +227,14 @@ def test_a_name_in_the_models_words_alone_hides_no_other_document(ask, filed, mo
     asked.facts.ask(question)
     asked.tools["library_search"].run({"query": query})
     assert wanted in asked.answer("")
+
+
+def test_a_name_without_marks_is_found_with_a_space_too(ask, filed):  # noqa: F811
+    filed(["页眉 YM-7788", "文本框 9,876.00"], names=["W1页眉文本框.docx"])
+    asked = asking(ask, "W1页眉文本框写了什么？")
+    asked.tools["library_search"].run({"query": "W1 页眉文本框"})
+    said = asked.answer("")
+    assert said.count("页眉 YM-7788") == 1 and "没有查到" not in said
 
 
 def test_long_text_takes_no_time():
