@@ -2355,9 +2355,12 @@ class _Ledgers:
 
     def unclosed(self, original, back):
         """Whether the reversal writes a balance that neither returns to before the original nor moves by the amount
-        from the row above it, where one of these two rows writes a balance as well."""
-        return (self.balance(back) is not None and (self.balance(original), self.above(back)) != (None, None)
-                and not self.returned(original, back) and self.step(back) is None)
+        from the row above it, or gives the money back to one of its moment or the moment before (a page need not run
+        by the clock), where the original or the row above writes a balance as well."""
+        left = self.balance(back)
+        return (left is not None and (self.balance(original), self.above(back)) != (None, None)
+                and not self.returned(original, back) and self.step(back) is None
+                and left + self.change(original, self.way(original)) not in self.beside(back))
 
     def refuted(self, original, back):
         """Whether the balances say the original moved the other way, or both rows moved the money one way."""
