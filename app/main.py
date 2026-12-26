@@ -1807,7 +1807,7 @@ def _open_card(case_id, canvas_id, flow_id, x, side, previous_review):
         locked = book_scope.active is not None or attempt >= _CARD_READS
         card = None if locked else _review_card(case_id, canvas_id, flow_id, x, side, product)
         with db._lock:
-            if (books := book_scope.active) and not rule_applied:  # The rule has just changed the revision it is bound to.
+            if books := book_scope.active:
                 books.bind_live(case_id, canvas_id, flow_id)
             if locked:
                 card = _review_card.__wrapped__(case_id, canvas_id, flow_id, x, side, product)
@@ -1819,7 +1819,9 @@ def _open_card(case_id, canvas_id, flow_id, x, side, previous_review):
                 if card_queue.apply_pair_rule(case_id, canvas_id, flow_id, card):
                     trace_review.revoke(card["review"]["token"], case_id, canvas_id)
                     rule_applied = product = True
-                    continue
+                    if not locked:
+                        continue
+                    card = _review_card.__wrapped__(case_id, canvas_id, flow_id, x, side, product)
             _follow_card(case_id, canvas_id, flow_id, card, previous_review)
             return card
     raise AssertionError("a card read under the writers' lock is current")

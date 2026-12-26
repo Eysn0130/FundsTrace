@@ -192,3 +192,29 @@ def test_a_larger_case_is_laid_out_only_where_there_is_room(database, case, monk
         monkeypatch.setattr(ledger_navigation, "_copy_room", lambda: room)
         with database.read_snapshot():
             assert case_book.lay_out(case, case_book.CARD_RECORDS) is laid
+
+
+@pytest.mark.parametrize("held", [False, True], ids=["beside", "under_lock"])
+def test_the_card_after_a_pair_rule_is_the_case_as_the_rule_left_it(client, database, case, monkeypatch, held):
+    from app.services import decisions
+    from app.services.decisions import card_queue
+    flow_id = database.q("select min(id) id from flows where case_id=?", [case])[0]["id"]
+    applied, locks = [], []
+
+    def rule(case_id, _canvas_id, _flow_id, card):
+        applied.append(card["review"]["token"])
+        analysis_snapshot.invalidate(case_id)
+        return True
+
+    monkeypatch.setattr(decisions, "runtime_present", lambda _state: True)
+    monkeypatch.setattr(card_queue, "apply_pair_rule", rule)
+    monkeypatch.setattr(main, "_follow_card", lambda *_: locks.append(database._lock._is_owned()))
+    if held:
+        monkeypatch.setattr(main, "_CARD_READS", 0)
+    response = opened(client, case, flow_id)
+    assert response.status_code == 200, response.text
+    card = response.json()
+    assert len(applied) == 1 and locks == [True]
+    assert card["analysis_revision"] == analysis_snapshot.revision(case)
+    assert trace_review.stands(card["review"]["token"], case, 0, flow_id)
+    assert not trace_review.stands(applied[0], case, 0, flow_id)
