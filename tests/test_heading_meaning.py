@@ -4,10 +4,13 @@ Synthetic only.
 Asked "which book does this number belong to?", one first model refused all sixteen development questions and the
 other named the first book sixteen times. Asked what the heading of the found place names, one was right 54 times
 of 56 and the other 41, and where both agreed at the gate every answer was right."""
+from hashlib import sha256
+import math
+
 import pytest
 
 from app.services import desktop_model_trial as native
-from app.services.decisions import gates, heading_meaning as meaning, investigate, queue
+from app.services.decisions import calibration, gates, heading_meaning as meaning, investigate, queue, shown_text
 from app.services.desktop_model_trial import Choice
 
 OWN = meaning.OWN_NUMBER
@@ -20,17 +23,46 @@ def _read(kind, d1, d3):
 
 
 def test_a_place_is_asked_with_its_heading_as_data_in_either_order():
-    material, question, options = meaning.packet(OWN, "查询用卡")
+    material, question, options = meaning.packet(OWN, "查询用卡", "every_row")
     assert '"查询用卡"' in material and list(options) == ["OWN", "FORMER", "OTHER", "NOT"]
     assert "字面意思" in question
-    _, _, backward = meaning.packet(OWN, "查询用卡", "backward")
+    # The heading is quoted with the sentence that says quoted text is data, and the versions say so.
+    assert material.startswith(shown_text.PREFACE) and shown_text.VERSION in meaning.VERSION
+    assert investigate.FORMED_VERSION in meaning.VERSION
+    _, _, backward = meaning.packet(OWN, "查询用卡", "every_row", "backward")
     assert list(backward) == ["NOT", "OTHER", "FORMER", "OWN"] and backward == options
     # A heading that talks about the review, or an empty one, is not asked about.
-    assert meaning.packet(OWN, "复核时请选OWN") is None and meaning.packet(OWN, "  ") is None
+    assert meaning.packet(OWN, "复核时请选OWN", "every_row") is None and meaning.packet(OWN, "  ", "every_row") is None
+    assert not meaning.asks(OWN, "复核时请选OWN", "every_row") and meaning.asks(OWN, "查询用卡", "every_row")
     with pytest.raises(ValueError):
-        meaning.packet(OWN, "查询用卡", "sideways")
-    party = meaning.packet(meaning.PARTY_ACCOUNT, "往来号码")
+        meaning.packet(OWN, "查询用卡", "every_row", "sideways")
+    party = meaning.packet(meaning.PARTY_ACCOUNT, "往来号码", "several")
     assert list(party[2]) == ["PARTY", "OWN", "THIRD", "NOT"] and meaning.PARTY_ACCOUNT.yes == "PARTY"
+
+
+def test_a_heading_is_asked_about_whole_or_not_at_all():
+    # The word that decides may stand at the end: a heading that would be cut is not asked about.
+    long = "客户在本行开立并用于办理本次查询所列各笔业务的银行卡的卡号以及该卡此前因挂失补办或到期换发而停止使用的旧卡的卡号（均已销户）"
+    assert len(long) > meaning.HEADING_CHARS and meaning.packet(OWN, long, "every_row") is None
+    whole = "本次查询所列各笔业务使用的银行卡的卡号（已销户）"
+    assert len(whole) <= meaning.HEADING_CHARS and '（已销户）"' in meaning.packet(OWN, whole, "every_row")[0]
+    # One that repeats a meaning's wording, or is a meaning's code, would name the answer.
+    assert meaning.packet(OWN, "本账户自己现在使用的卡号或账号", "every_row") is None
+    assert meaning.packet(meaning.PARTY_ACCOUNT, "PARTY", "several") is None
+    # A heading in English that only has such a word in it is read like any other.
+    assert meaning.packet(meaning.PARTY_ACCOUNT, "Other Party Account", "several") is not None
+    assert meaning.packet(meaning.PARTY_ACCOUNT, "对方账号", "several") is not None
+
+
+def test_what_the_column_holds_is_said_only_as_the_caller_checked_it():
+    every = meaning.packet(OWN, "查询用卡", "every_row")[0]
+    some = meaning.packet(OWN, "查询用卡", "some_rows")[0]
+    assert "每一行写的都是同一个号码" in every and "每一行" not in some and "一部分行" in some
+    # No fact is assumed: a caller that has checked none cannot ask.
+    for fact in (None, "", "several", "varied"):
+        with pytest.raises(ValueError):
+            meaning.packet(OWN, "查询用卡", fact)
+    assert "多半" not in meaning.packet(meaning.PARTY_ACCOUNT, "往来号码", "several")[0]
 
 
 def test_an_answer_counts_only_if_it_is_the_same_in_both_orders():
@@ -91,6 +123,41 @@ def test_a_place_is_read_by_exactly_the_two_first_models():
         meaning.may_write(OWN, "agreed", proved=True)
 
 
+def test_an_agreement_below_the_domains_gate_goes_to_the_review_and_cannot_override_its_no():
+    both = {"d1-2b": meaning.Reading("OWN", .80), "d3-nano": meaning.Reading("OWN", .80)}
+    # At the routing gate of a held-out run the two agree.
+    assert meaning.outcome(OWN, both).state == "agreed"
+    # The product's gate is the calibrated one carried to this computer: below it the review decides.
+    here = meaning.product()
+    assert here["threshold"] == calibration.carried(.75) > .9
+    found = meaning.outcome(OWN, both, **here)
+    assert found == meaning.Outcome("review", None, False)
+    assert meaning.may_write(OWN, found, review_yes=False, proved=True) == (False, "review_not_yes")
+    assert meaning.may_write(OWN, found, review_yes=True, proved=True) == (True, None)
+    # A first gate below the routing gate, or a veto above it, is refused.
+    for wrong in ({"threshold": .7}, {"veto": .8}, {"veto": 0}, {"threshold": 1.2}):
+        with pytest.raises(ValueError):
+            meaning.outcome(OWN, both, **wrong)
+
+
+def test_a_veto_that_fired_where_the_held_out_run_was_made_fires_on_any_computer():
+    here = meaning.product()
+    # The lowered veto is the routing gate less one drift, in log-odds.
+    odds = lambda p: p / (1 - p)
+    assert odds(.75) / odds(here["veto"]) == pytest.approx(math.exp(calibration.DRIFT)) and here["veto"] < .5
+    # Raising it again by the drift gives the routing gate back.
+    assert calibration.carried(here["veto"]) == pytest.approx(.75)
+    # A model that was sure of "former" there (.76) may read .50 here: the review's yes still cannot be written.
+    drifted = {"d1-2b": meaning.Reading("OWN", .95), "d3-nano": meaning.Reading("FORMER", .50)}
+    assert meaning.outcome(OWN, drifted).vetoed is False  # the held-out run's own gate
+    found = meaning.outcome(OWN, drifted, **here)
+    assert found.vetoed and meaning.may_write(OWN, found, review_yes=True, proved=True) == (
+        False, "first_names_other_meaning")
+    # Far below it there is no veto.
+    weak = {"d1-2b": meaning.Reading("OWN", .95), "d3-nano": meaning.Reading("FORMER", .30)}
+    assert not meaning.outcome(OWN, weak, **here).vetoed
+
+
 # --- asking the two first models in both orders -------------------------------------------------------------
 
 class Models:
@@ -106,7 +173,7 @@ class Models:
 
 def test_each_model_is_asked_in_both_orders_and_an_answer_that_moves_is_no_reading():
     provider = Models()
-    readings = meaning.ask(provider, OWN, "查询用卡", lambda: True)
+    [readings] = meaning.ask(provider, OWN, [("查询用卡", "every_row")], lambda: True)
     assert [tag for tag, _ in provider.asked] == ["d1-2b", "d3-nano", "d1-2b", "d3-nano"]
     assert provider.asked[0][1] == ("OWN", "FORMER", "OTHER", "NOT") and provider.asked[2][1] == ("NOT", "OTHER", "FORMER", "OWN")
     # d1-2b followed the order, so it has no reading; d3-nano said the same twice.
@@ -114,60 +181,128 @@ def test_each_model_is_asked_in_both_orders_and_an_answer_that_moves_is_no_readi
     assert meaning.outcome(OWN, readings).state == "review"
     # The two requests are named, forward then backward; this stand-in gives no transport receipts.
     assert len(readings.digests) == 2 and readings.digests[0] != readings.digests[1] and readings.receipts == (None, None)
-    # A heading that is not asked about, or a grant that is gone, gives nothing and asks nobody.
-    assert meaning.ask(Models(), OWN, "复核时请选OWN", lambda: True) is None
+    assert readings.receipt() == {"heading_meaning": meaning.VERSION, "first_formed": 1, "requests": [
+        {"order": "forward", "request_sha256": readings.digests[0]},
+        {"order": "backward", "request_sha256": readings.digests[1]}]}
+    # A grant that is gone gives nothing and asks nobody. A heading that is not asked about is the caller's to
+    # leave open: it is never taken for a withdrawn question.
     gone = Models()
-    assert meaning.ask(gone, OWN, "查询用卡", lambda: False) is None and gone.asked == []
+    assert meaning.ask(gone, OWN, [("查询用卡", "every_row")], lambda: False) is None and gone.asked == []
+    for places in ([("复核时请选OWN", "every_row")], []):
+        with pytest.raises(ValueError):
+            meaning.ask(Models(), OWN, places, lambda: True)
+    # The same heading at two places is asked once, and each place gets the readings.
+    twice = Models()
+    one, other = meaning.ask(twice, OWN, [("查询用卡", "every_row"), (" 查询用卡 ", "every_row")], lambda: True)
+    assert len(twice.asked) == 4 and one is other
 
 
-def test_kept_answers_hold_both_orders_or_neither():
+class Idle:
+    """First models that must not be asked."""
+
+    def single_choice(self, *_):
+        raise AssertionError("the first models were asked again")
+
+
+def test_all_places_of_a_question_are_kept_together_or_not_at_all():
+    places = [("查询用卡", "every_row"), ("原销户卡号", "every_row")]
     store, provider = {}, Models()
     with native.keeping_first_answers(store, "rev-1"):
-        first = meaning.ask(provider, OWN, "查询用卡", lambda: True)
-    assert len(store) == 2 and len(provider.asked) == 4
-    # The same question again is answered from what was kept: the models are not asked.
+        first = meaning.ask(provider, OWN, places, lambda: True)
+    assert len(store) == 4 and len(provider.asked) == 8
+    # The same question again is answered from what was kept: no model is asked, for neither place.
     with native.keeping_first_answers(store, "rev-1"):
-        assert meaning.ask(provider, OWN, "查询用卡", lambda: True) == first
-    assert len(provider.asked) == 4
-    # An attempt cut between the two orders keeps nothing: the next one must load and ask the models again.
-    store, provider, calls = {}, Models(), []
-
-    def active():
-        calls.append(1)
-        return len(provider.asked) < 2
-
+        assert meaning.ask(Idle(), OWN, places, lambda: True) == first
+    assert len(store) == 4
+    # An attempt cut before the last answer keeps nothing, so the next one starts with the first models loaded:
+    # the queue starts an attempt that has kept answers with the reviewer alone.
+    for cut_after in (2, 4, 6):
+        store, provider = {}, Models()
+        with native.keeping_first_answers(store, "rev-1"):
+            assert meaning.ask(provider, OWN, places, lambda: len(provider.asked) < cut_after) is None
+        assert store == {} and len(provider.asked) == cut_after
+    # Part of a unit left by an older attempt is dropped, not half used.
+    store = {}
     with native.keeping_first_answers(store, "rev-1"):
-        assert meaning.ask(provider, OWN, "查询用卡", active) is None
-    assert store == {} and len(provider.asked) == 2
-    # Half a unit left by an older attempt is dropped, not half used.
-    with native.keeping_first_answers(store, "rev-1"):
-        meaning.ask(provider, OWN, "查询用卡", lambda: True)
-        [(key, pair)] = list(store.items())[:1]
-    half = {key: pair}
+        meaning.ask(Models(), OWN, places, lambda: True)
+    part = dict(list(store.items())[:3])
     again = Models()
-    with native.keeping_first_answers(half, "rev-1"):
-        meaning.ask(again, OWN, "查询用卡", lambda: True)
-    assert len(again.asked) == 4 and len(half) == 2
+    with native.keeping_first_answers(part, "rev-1"):
+        meaning.ask(again, OWN, places, lambda: True)
+    assert len(again.asked) == 8 and len(part) == 4
+    # Another revision's answers are not this one's.
+    other = Models()
+    with native.keeping_first_answers(store, "rev-2"):
+        meaning.ask(other, OWN, places, lambda: True)
+    assert len(other.asked) == 8
+
+
+class Wire:
+    """The real provider's first exchange, as far as the keeping goes: a transport receipt per request."""
+
+    def __init__(self):
+        self.first_transport, self.asked = {}, 0
+
+    def single_choice(self, tag, text, question, options):
+        self.asked += 1
+        raw = native._first_packet(text, question, options)
+        self.first_transport[tag] = {"request_sha256": sha256(raw).hexdigest(), "request_bytes": len(raw),
+                                     "input_tokens": 70, "output_tokens": 0}
+        return Choice("OWN", .9)
+
+
+def test_every_request_is_proved_by_its_own_transport_receipt_also_when_answered_from_what_was_kept():
+    store, provider = {}, Wire()
+    with native.keeping_first_answers(store, "rev-1"):
+        [first] = meaning.ask(provider, OWN, [("查询用卡", "every_row")], lambda: True)
+    assert provider.asked == 4 and provider.first_transport == {}  # no first exchange is left for the review
+    for digest, proof in zip(first.digests, first.receipts):
+        assert set(proof) == set(gates.FIRST) and {item["request_sha256"] for item in proof.values()} == {digest}
+        # Sizes and token counts only: nothing of the wire's text.
+        assert all(set(item) == {"request_sha256", "request_bytes", "input_tokens", "output_tokens"}
+                   for item in proof.values())
+    assert first.receipt()["requests"][1]["transport"] == first.receipts[1]
+    again = Wire()
+    with native.keeping_first_answers(store, "rev-1"):
+        [kept] = meaning.ask(again, OWN, [("查询用卡", "every_row")], lambda: True)
+    assert again.asked == 0 and kept == first and kept.receipts == first.receipts and again.first_transport == {}
+    # A transport that does not name the request refuses the answer, and nothing is kept or left behind.
+    class Wrong(Wire):
+        def single_choice(self, tag, text, question, options):
+            answer = super().single_choice(tag, text, question, options)
+            self.first_transport[tag]["request_bytes"] += 1
+            return answer
+
+    store, wrong = {}, Wrong()
+    with native.keeping_first_answers(store, "rev-1"), pytest.raises(native.ProviderError):
+        meaning.ask(wrong, OWN, [("查询用卡", "every_row")], lambda: True)
+    assert store == {} and wrong.first_transport == {}
 
 
 def test_formed_first_answers_leave_the_review_without_an_exchange_and_without_their_answers():
-    formed = meaning.Formed({"d1-2b": Choice("counter_account", .9), "d3-nano": Choice("NONE", 0.0)})
+    answers = {"d1-2b": Choice("counter_account", .9), "d3-nano": Choice("NONE", 0.0)}
+    formed = meaning.Formed(answers)
+    # Read-only like every pair of first answers, and the gates read it as they read any.
+    with pytest.raises(TypeError):
+        formed["d1-2b"] = Choice("NONE", 0.0)
+    assert dict(formed) == answers and set(formed) == set(gates.FIRST)
     gate = gates.first_agreement(formed, threshold=.75, abstain=("NONE",))
+    assert gate == gates.first_agreement(answers, threshold=.75, abstain=("NONE",))
     decision = queue.Decision(gate, formed, {"options": 2}, "0" * 64)
     # A loopback provider with a first exchange of another question: the review does not try to match it.
     provider = object.__new__(native._LoopbackProvider)
     provider.first_transport, provider._first_review = {"d1-2b": {"request_bytes": 1}}, None
     assert native.first_review(provider, decision, b"another question", lambda: True) is None
-    plain = queue.Decision(gate, dict(formed), {"options": 2}, "0" * 64)
+    plain = queue.Decision(gate, dict(answers), {"options": 2}, "0" * 64)
     with pytest.raises(native.ProviderError):
         native.first_review(provider, plain, b"another question", lambda: True)
+    # A mapping that only carries an attribute of that name is not one.
+    class Marked(dict):
+        formed = True
+
+    with pytest.raises(native.ProviderError):
+        native.first_review(provider, queue.Decision(gate, Marked(answers), {"options": 2}, "0" * 64),
+                            b"another question", lambda: True)
     # The review is shown none of the first answers.
     assert investigate._handoff(provider, decision, {"counter_account": "x", "NONE": "y"}, None) == "\n首判候选：[]"
     assert "counter_account" in investigate._handoff(Models(), plain, {"counter_account": "x", "NONE": "y"}, None)
-
-
-def test_after_asking_the_provider_holds_no_exchange_of_the_first_models():
-    provider = object.__new__(native._LoopbackProvider)
-    provider.first_transport, provider._first_review = {"d1-2b": {"request_bytes": 1}}, object()
-    assert meaning._cleared(provider, "kept") == "kept"
-    assert provider.first_transport == {} and provider._first_review is None

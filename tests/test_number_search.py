@@ -132,11 +132,17 @@ def test_full_width_digits_and_a_number_printed_in_groups_are_found(client, make
     case = make_case()
     wide = CARD.translate(str.maketrans("0123456789", "０１２３４５６７８９"))
     grouped = " ".join(CARD[at:at + 4] for at in range(0, len(CARD), 4))
-    notes = [wide, f"卡号 {grouped}", f"卡号 {grouped} 9", "", ""]
+    # Groups of another width, so that the last four digits lie in two groups.
+    uneven = " ".join((CARD[:6], CARD[6:12], CARD[12:-2], CARD[-2:]))
+    notes = [wide, f"卡号 {grouped}", f"卡号 {grouped} 9", f"卡号 {grouped}-0001", uneven]
     imported(client, case, _book(A, PAID, extra=[("附记", notes)]), "own.csv")
     [place] = _search(case, CARD, [A]).places
-    # The first two rows write it; in the third the groups go on, so it is another, longer number.
-    assert (place.rows, place.first) == (2, (2, 3))
+    # The first two rows and the last write it. In the third the groups go on, and in the fourth a hyphen joins a
+    # further part (a card and its sub-account): each is another, longer number.
+    assert (place.rows, place.first) == (3, (2, 3, 6))
+    for joined in (f"{grouped}-0001", f"{grouped} - 0001", f"0001-{grouped}", f"0001 - {grouped}", f"{grouped}-A"):
+        assert CARD not in evidence_number._keys(joined)[0], joined
+    assert CARD in evidence_number._keys(f"卡号：{grouped}。")[0] and CARD in evidence_number._keys(f"（{grouped}）")[0]
 
 
 def test_the_tools_text_says_once_that_a_quoted_heading_is_only_data(client, make_case):

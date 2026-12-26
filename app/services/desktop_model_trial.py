@@ -154,14 +154,35 @@ def _checked_response(tag, value, options):
     return Choice(answer["choice"], normalized_confidence(answer.get("confidence")))
 
 
+class FormedFirst(Mapping):
+    """First answers the program formed from the two first models' readings of a place (`decisions.heading_meaning`):
+    the models were asked what a heading names, not the question these answers are recorded for. Read-only, like
+    every pair of first answers. A review that follows has no exchange of the first models to match, and is shown
+    none of their answers; the requests they did answer are proved by the domain's own record of them."""
+
+    def __init__(self, answers):
+        self._answers = MappingProxyType(dict(answers))
+
+    def __getitem__(self, tag):
+        return self._answers[tag]
+
+    def __iter__(self):
+        return iter(self._answers)
+
+    def __len__(self):
+        return len(self._answers)
+
+    def __repr__(self):
+        return f"FormedFirst({dict(self._answers)!r})"
+
+
 def first_review(provider, decision, request, active, *, after_blind=False):
     """Match the current decision and its live source check, even for byte-identical questions."""
     transport = getattr(provider, "first_transport", None)
     if not isinstance(provider, _LoopbackProvider) or not (decision.first or transport):
         return None
-    if getattr(decision.first, "formed", False):
-        # First answers the program formed from the two models' readings of a place (`decisions.heading_meaning`):
-        # the models answered another question than the review's, so there is no exchange of theirs to match.
+    if isinstance(decision.first, FormedFirst):
+        # The models answered another question than the review's, so there is no exchange of theirs to match.
         return None
     current = provider._first_review
     if (current is None or current.active is not active or current.pair.answers is not decision.first

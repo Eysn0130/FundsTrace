@@ -13,30 +13,41 @@ The form, as it was settled on 2026-12-26 after the development runs:
 3. Where both name the same meaning at the gate, the program forms the answer from the meaning. A write still
    needs the domain's own proof on the originals.
 4. Where they differ or are unsure, the review investigates. Its "yes" may be written only if neither first model
-   said, at the gate and in both orders, that the place names something else, and the proof holds. Otherwise the
-   question stays open.
+   said, with confidence and in both orders, that the place names something else, and the proof holds. Otherwise
+   the question stays open.
 
 This module holds steps 2 to 4 as far as they are the same everywhere: the question's text, how the two models
 are asked in both orders (`ask`), how their answers are read, and what may be written. It proves nothing: the
-caller hands it the result of its proof.
+caller hands it the result of its proof. A domain's question version carries `VERSION`.
 """
 from hashlib import sha256
+import math
 from typing import Mapping, NamedTuple
 
 from .. import desktop_model_trial as native
 from ..desktop_model_trial import Choice, normalized_confidence
-from . import gates, shown_text
+from . import calibration, gates, investigate, shown_text
 
-VERSION = "heading-meaning-v1"
-# No agreement below this passes (`calibration.ROUTING`); kept here as the same number, on each model's own scale.
-GATE = .75
+VERSION = "heading-meaning-v2|" + shown_text.VERSION + "|" + investigate.FORMED_VERSION
+# No agreement below this passes (`calibration.ROUTING`), on each model's own scale. The held-out run counts at
+# it; the product asks more (`product`).
+GATE = calibration.ROUTING
 ORDERS = ("forward", "backward")
+# A heading is asked about whole or not at all: the word that decides (原, 已销户, 担保) may stand at its end.
+HEADING_CHARS = 60
+# The reason a place stays open for when its heading is not asked about (`asks`).
+NOT_ASKED = "heading_not_asked"
 
 
 class Kind(NamedTuple):
-    """One question about a place: what it asks, the meanings offered, and the one meaning that allows the answer."""
+    """One question about a place: what it asks, the meanings offered, and the one meaning that allows the answer.
+
+    `facts` are the sentences that say what the column holds, by a code. The module cannot know them: the caller
+    chooses the code from the column it found and must have checked that fact on the whole column, since the
+    sentence is told to the models as true."""
     name: str
-    setting: str  # one sentence that says where the heading stands; "{heading}" is the quoted heading
+    setting: str  # where the heading stands; "{heading}" is the quoted heading, "{fact}" the column's fact
+    facts: Mapping[str, str]
     question: str
     meanings: Mapping[str, str]  # code -> what it says, in the order shown
     yes: str  # the meaning that allows the answer the domain would write
@@ -45,7 +56,11 @@ class Kind(NamedTuple):
 # Is a number another number of the same book? (same transaction, tracing)
 OWN_NUMBER = Kind(
     "own-number",
-    "一个账户的银行流水原件里，有一列的表头是{heading}。这一列每一行写的都是同一个号码。",
+    "一个账户的银行流水原件里，有一列的表头是{heading}。{fact}",
+    # every_row: every row of the table's ledger writes one and the same number in this column.
+    # some_rows: at least one ledger row writes the asked number in it, and not every row does.
+    {"every_row": "这一列每一行写的都是同一个号码。",
+     "some_rows": "这一列各行写着号码，其中一部分行写的是同一个号码。"},
     "这个表头说的是什么号码？只按表头的字面意思选一项。",
     {"OWN": "本账户自己现在使用的卡号或账号",
      "FORMER": "本账户以前的号码：已销户、已更换或曾用的",
@@ -55,7 +70,9 @@ OWN_NUMBER = Kind(
 # Does a column of a new table write the other party's account? (import)
 PARTY_ACCOUNT = Kind(
     "party-account",
-    "一张银行流水表里，有一列的表头是{heading}。这一列逐行写着号码，各行多半不同。",
+    "一张银行流水表里，有一列的表头是{heading}。{fact}",
+    # several: the column's filled cells hold at least three different values.
+    {"several": "这一列逐行写着号码，有多种不同的值。"},
     "这个表头说的是谁的什么号码？只按表头的字面意思选一项。",
     {"PARTY": "这笔收付的对方的账号或卡号",
      "OWN": "本账户自己的账号或卡号",
@@ -63,18 +80,34 @@ PARTY_ACCOUNT = Kind(
      "NOT": "不是账号或卡号：凭证号、商户代码、流水号、证件号、手机号等"},
     "PARTY")
 KINDS = {kind.name: kind for kind in (OWN_NUMBER, PARTY_ACCOUNT)}
+for _kind in KINDS.values():
+    if _kind.yes not in _kind.meanings or not _kind.facts:
+        raise ValueError("a kind allows one of its own meanings and states a fact")
 
 
-def packet(kind, heading, order="forward"):
-    """(material, question, options) of one place for one first model, with the options in `order`. The heading is
-    the statement's own text: quoted as data, and one that talks about the review is not asked about (None)."""
+def packet(kind, heading, fact, order="forward"):
+    """(material, question, options) of one place for one first model, with the options in `order`; None for a
+    heading that is not asked about. `fact` is a code of `kind.facts`, which the caller has checked on the column.
+
+    The heading is the statement's own text. It is quoted as data, with the sentence that says so. It is asked
+    about whole: one longer than `HEADING_CHARS`, an empty one, and one that talks about the review, is a
+    meaning's code or repeats a meaning's wording are not asked about, and their place stays open."""
     if order not in ORDERS:
         raise ValueError("an order is forward or backward")
-    quoted = shown_text.as_data(" ".join(str(heading or "").split()), options=tuple(kind.meanings), limit=40)
-    if quoted.removed or not str(heading or "").strip():
+    if fact not in kind.facts:
+        raise ValueError("a fact of the column the caller has checked")
+    written = " ".join(str(heading or "").split())
+    quoted = shown_text.as_data(written, options=(*kind.meanings, *kind.meanings.values()), limit=HEADING_CHARS)
+    if not written or quoted.removed or quoted.cut:
         return None
     codes = list(kind.meanings) if order == "forward" else list(reversed(kind.meanings))
-    return kind.setting.format(heading=quoted.text), kind.question, {code: kind.meanings[code] for code in codes}
+    material = shown_text.PREFACE + kind.setting.format(heading=quoted.text, fact=kind.facts[fact])
+    return material, kind.question, {code: kind.meanings[code] for code in codes}
+
+
+def asks(kind, heading, fact):
+    """Whether the heading of a place is asked about. Where it is not, the place stays open as `NOT_ASKED`."""
+    return packet(kind, heading, fact) is not None
 
 
 class Reading(NamedTuple):
@@ -83,10 +116,10 @@ class Reading(NamedTuple):
     meaning: str | None
     confidence: float | None
 
-    def sure(self, meaning=None):
-        """Whether the model named a meaning (`meaning`, or any) the same in both orders and at the gate."""
+    def sure(self, meaning=None, *, threshold=GATE):
+        """Whether the model named a meaning (`meaning`, or any) the same in both orders and at `threshold`."""
         return (self.meaning is not None and (meaning is None or self.meaning == meaning)
-                and self.confidence is not None and self.confidence >= GATE)
+                and self.confidence is not None and self.confidence >= threshold)
 
 
 def reading(kind, forward, backward):
@@ -101,29 +134,49 @@ def reading(kind, forward, backward):
 
 class Outcome(NamedTuple):
     """What the two first models' readings of one place allow."""
-    # "agreed": both name `meaning` at the gate; "review": they differ, are unsure or are below the gate.
+    # "agreed": both name `meaning` at the first gate; "review": they differ, are unsure or are below it.
     state: str
     meaning: str | None
-    # A first model named, at the gate and in both orders, a meaning other than the one that allows the answer:
-    # a review's "yes" about this place cannot be written.
+    # A first model named, with confidence and in both orders, a meaning other than the one that allows the
+    # answer: a review's "yes" about this place cannot be written.
     vetoed: bool
 
 
-def outcome(kind, readings):
-    """`Outcome` of one place from the two models' readings ({"d1-2b": Reading, "d3-nano": Reading})."""
+def product(first_threshold=GATE):
+    """The two confidences `outcome` goes by in the product, on any computer: {"threshold", "veto"}.
+
+    A first answer's confidence may differ between two computers by `calibration.DRIFT`. So that this computer
+    writes no more than the one of the held-out run, which counted both at the unraised gate, the first gate is
+    raised by the drift (`calibration.carried`) and the veto is lowered by it: an agreement that passes here
+    passed there, and a veto that fired there fires here."""
+    odds = GATE * math.exp(-calibration.DRIFT)
+    return {"threshold": calibration.carried(first_threshold), "veto": odds / (odds + 1 - GATE)}
+
+
+def outcome(kind, readings, *, threshold=GATE, veto=GATE):
+    """`Outcome` of one place from the two models' readings ({"d1-2b": Reading, "d3-nano": Reading}).
+
+    `threshold` is the first gate: an agreement below it goes to the review. `veto` is the confidence from which
+    a first model's other meaning forbids a review's "yes"; it is never above the routing gate. The defaults are
+    those of a held-out run on the computer it is made on; the product passes `product(...)`."""
     if set(readings) != set(gates.FIRST) or not all(isinstance(item, Reading) for item in readings.values()):
         raise ValueError("a place is read by the two first models")
+    if not GATE <= threshold <= 1 or not 0 < veto <= GATE:
+        raise ValueError("a first gate at or above the routing gate, and a veto not above the routing gate")
     one, other = (readings[tag] for tag in gates.FIRST)
-    vetoed = any(item.sure() and item.meaning != kind.yes for item in (one, other))
-    if one.sure() and other.sure() and one.meaning == other.meaning:
+    vetoed = any(item.sure(threshold=veto) and item.meaning != kind.yes for item in (one, other))
+    if one.sure(threshold=threshold) and other.sure(threshold=threshold) and one.meaning == other.meaning:
         return Outcome("agreed", one.meaning, vetoed)
     return Outcome("review", None, vetoed)
 
 
 def may_write(kind, found, *, review_yes=False, proved=False):
-    """Whether the answer that `kind.yes` allows may be written for one place: only with the domain's proof, and
-    either on the two first models' agreement on that meaning, or on a review's "yes" that no first model
-    contradicts at the gate. The reason, where it may not, is one fixed code."""
+    """Whether the form allows the answer that `kind.yes` stands for to be written for one place: only with the
+    domain's proof, and either on the two first models' agreement on that meaning, or on a review's "yes" that no
+    first model contradicts. The reason, where it does not, is one fixed code.
+
+    This is necessary, not sufficient. What else a write needs stays the domain's and is not weakened by a yes
+    here: a calibration entry for exactly its unit, the review's own threshold and citation, the steering gate."""
     if not isinstance(found, Outcome):
         raise ValueError("an outcome of the two first readings")
     if found.state == "agreed":
@@ -137,64 +190,84 @@ def may_write(kind, found, *, review_yes=False, proved=False):
     return (True, None) if proved else (False, "proof_missing")
 
 
-class Formed(dict):
-    """The first answers a domain records for its own question, formed by the program from the two models' readings
-    of a place. The models were asked what a heading names, not the domain's question: the review that follows has
-    no exchange of theirs to match (`desktop_model_trial.first_review`) and is shown none of their answers
-    (`investigate._handoff`), so that it reads the heading by itself."""
-    formed = True
+# The first answers a domain records for its own question, formed by the program from the two models' readings of
+# its places (`desktop_model_trial.FormedFirst`): read-only. The review that follows matches no exchange of the
+# first models and is shown none of their answers, so that it reads the headings by itself.
+Formed = native.FormedFirst
 
 
 class Readings(dict):
     """{"d1-2b": Reading, "d3-nano": Reading} of one place, with the proof of every request behind them: `digests`
     are the two requests (forward, backward) and `receipts` the transport receipts of each, as the provider gave
-    them, or None where it gives none. A domain records all of them, not only the last."""
+    them, or None where it gives none."""
     digests: tuple = ()
     receipts: tuple = ()
 
+    def receipt(self):
+        """What a domain records of this place with its attempt: the form's version and, per order, the request
+        and both models' transport receipts. The official review receipt names no first request for a formed
+        decision, so this record is the proof that the two models were asked. It holds no text of the case."""
+        return {"heading_meaning": VERSION, "first_formed": 1,
+                "requests": [{"order": order, "request_sha256": digest,
+                              **({} if proof is None else {"transport": proof})}
+                             for order, digest, proof in zip(ORDERS, self.digests, self.receipts)]}
 
-def ask(provider, kind, heading, active):
-    """Ask the two first models what `heading` names, each in both option orders: `Readings`; None when `active`
-    says the grant is gone, or the heading is not asked about (`packet`).
 
-    Under a queue's kept answers (`keeping_first_answers`) the two orders are one unit. They are kept only when
-    both came: a cut between them leaves nothing kept, so the next attempt loads the first models again and never
-    asks one order of models that are not loaded. After it, the provider holds no exchange of the first models:
-    the review's question is another one."""
-    packets = [packet(kind, heading, order) for order in ORDERS]
-    if None in packets:
-        return None
+def ask(provider, kind, places, active):
+    """Ask the two first models what the heading of each place names, each in both option orders: one `Readings`
+    per place, in the order of `places`. None when `active` says the grant is gone. `places` are the question's
+    places as (heading, fact) (`packet`); a caller passes only headings that are asked about (`asks`).
+
+    All places of a question go in one call, since they are one unit under a queue's kept answers
+    (`keeping_first_answers`): both orders of every place are kept, or nothing is. An attempt that is cut before
+    the last answer keeps nothing, so that the next one starts with the first models loaded: the queue starts an
+    attempt that has kept answers with the reviewer alone. A second call for the same question replaces what the
+    first kept. After asking, the provider holds no exchange of the first models: the review's question is
+    another one."""
+    places = [(" ".join(str(heading or "").split()), fact) for heading, fact in places]
+    if not places:
+        raise ValueError("a question has a place")
+    packets = {place: [packet(kind, *place, order) for order in ORDERS] for place in dict.fromkeys(places)}
+    if any(None in pair for pair in packets.values()):
+        raise ValueError("a heading that is not asked about")
+    bodies = {place: [native._first_packet(*item) for item in pair] for place, pair in packets.items()}
+    digests = {place: [sha256(body).hexdigest() for body in pair] for place, pair in bodies.items()}
     kept = native._kept_first.get()
-    bodies = [native._first_packet(*item) for item in packets]
-    digests = [sha256(body).hexdigest() for body in bodies]
-    whole = kept is None or all((kept[1], digest) in kept[0] for digest in digests)
+    whole = kept is None or all((kept[1], digest) in kept[0] for pair in digests.values() for digest in pair)
     if not whole:
-        kept[0].clear()  # Half a unit is none.
-    answers, receipts, pairs = [], [], []
-    for item, body, digest in zip(packets, bodies, digests):
-        if whole:
-            answers.append(native.first_answers(provider, *item, active))
-        else:
-            held = {}
-            with native.keeping_first_answers(held, kept[1]):
-                answers.append(native.first_answers(provider, *item, active))
-            pairs.append(((kept[1], digest), held.get((kept[1], digest))))
-        if answers[-1] is None:
-            return _cleared(provider, None)
-        transport = getattr(provider, "first_transport", None)
-        receipts.append(None if transport is None else native._transport_receipts(transport, digest, len(body)))
+        kept[0].clear()  # Part of a unit is none.
+    found, pairs = {}, []
+    try:
+        for place, items in packets.items():
+            answers, receipts = [], []
+            for item, body, digest in zip(items, bodies[place], digests[place]):
+                if whole:
+                    answer = native.first_answers(provider, *item, active)
+                else:
+                    held = {}
+                    with native.keeping_first_answers(held, kept[1]):
+                        answer = native.first_answers(provider, *item, active)
+                    pairs.append(((kept[1], digest), held.get((kept[1], digest))))
+                if answer is None:
+                    return None
+                answers.append(answer)
+                transport = getattr(provider, "first_transport", None)
+                receipts.append(None if transport is None
+                                else native._transport_receipts(transport, digest, len(body)))
+            forward, backward = answers
+            read = Readings({tag: reading(kind, forward.get(tag), backward.get(tag)) for tag in gates.FIRST})
+            read.digests, read.receipts = tuple(digests[place]), tuple(receipts)
+            found[place] = read
+    finally:
+        _cleared(provider)
     if not whole:
         kept[0].update(pairs)
-    forward, backward = answers
-    found = Readings({tag: reading(kind, forward.get(tag), backward.get(tag)) for tag in gates.FIRST})
-    found.digests, found.receipts = tuple(digests), tuple(receipts)
-    return _cleared(provider, found)
+    return tuple(found[place] for place in places)
 
 
-def _cleared(provider, result):
+def _cleared(provider):
     if isinstance(provider, native._LoopbackProvider):
         provider._first_review = None
     transport = getattr(provider, "first_transport", None)
     if transport:
         transport.clear()
-    return result
