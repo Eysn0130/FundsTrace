@@ -9,6 +9,13 @@ const vm = require('node:vm');
 const live = fs.readFileSync(path.join(__dirname, '../../docs/prototypes/agent-workbench/live.js'), 'utf8');
 const bridge = fs.readFileSync(path.join(__dirname, '../harness/client/embed/client.js'), 'utf8');
 
+test('a panel that cannot start names what the user can move, or keeps the general words', () => {
+  const say = vm.runInNewContext(live.slice(live.indexOf('const RUNTIME_REASONS'), live.indexOf('export function connectLive')) + ';unavailable');
+  assert.equal(say({ reason: 'data_unprotected', advice: '“C:\\案\\甲”不能设置访问保护，请把它移到案件文件夹以外，例如桌面' }, '会话未能启动'), 'Agent 暂不可用：“C:\\案\\甲”不能设置访问保护，请把它移到案件文件夹以外，例如桌面，再重新打开应用。');
+  assert.equal(say({ reason: 'data_unprotected', advice: '' }, '会话未能启动'), 'Agent 暂不可用：案件数据未能设置访问保护。重新打开应用会再试一次。');
+  assert.equal(say(Error('x'), '会话未能启动'), 'Agent 暂不可用：会话未能启动。重新打开应用会再试一次。');
+});
+
 test('replacing the main Session waits for the previous sidebar and rechecks navigation', async () => {
   const code = bridge.slice(bridge.indexOf('let selection = 0;'), bridge.indexOf('async function workspace()'));
   for (const change of ['none', 'superseded', 'detached', 'upstream', 'disposed']) {

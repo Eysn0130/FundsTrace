@@ -873,8 +873,9 @@ def test_a_reversal_pair_written_as_no_transaction_breaks_the_proof(client, make
     records = _records(case_id, view["import_id"])
     assert {(number, row["disposition"]) for number, row in records.items() if number in (3, 4)} == {
         (3, "non_transaction"), (4, "non_transaction")}
-    # I7 stops there. The 1000 left before the pair and the 1050 after it leave room for one posting (v14).
-    assert receipt["rows_dup"] == 1 and _paid(client, case_id)[:2] == (3, "1150.00")
+    # I7 stops there, and the reversal states no side: balances that do not follow through every row in its place prove
+    # no repeat, so both rows count and are asked (ruling of 2026-12-26).
+    assert receipt["rows_dup"] == 0 and _paid(client, case_id) == (4, "1250.00", [1])
     assert not any(repeat.DETAIL_FIELD in json.loads(row["details_json"]) for row in records.values())
 
 

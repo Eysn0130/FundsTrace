@@ -51,6 +51,10 @@ window.__ModuleLoader__.load({
   factory(require) {
     const source = 'controllerOperation';
     const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+    // The Host's own list of its terminals, read anew, or null where it does not answer.
+    const runningTerminals = (ctx, sessionId) => Promise.race([wait(3000).then(() => null), (async () => {
+      try { return new Set((await ctx.get('webTerminals').inventory(sessionId).read(true)).keys()); } catch { return null; }
+    })()]);
     const failure = result => Error(result?.error?.message || result?.error?.code || '操作未受理');
     return {
       inject: ['slots', 'sessions', 'workspaces', 'uiWorkspace', 'theme', 'locale', 'modelDirectories', 'remote', 'remote.permissionPresets', 'sidebarRight', 'conversation'],
@@ -567,6 +571,12 @@ window.__ModuleLoader__.load({
         } else {
           let openingBrowser, requestedTab;
           const terminalFolders = new Map();
+          // Upstream saves a tab's terminal before the Host has started it, and the Host does not list one that is
+          // still starting. Only a terminal saved before this page was loaded can have ended with an earlier Host.
+          const earlierTerminals = new Set();
+          try {
+            for (const key of Object.keys(localStorage)) if (key.startsWith('dsh.terminal.binding.')) earlierTerminals.add(JSON.parse(localStorage.getItem(key)));
+          } catch { /* Without the saved terminals no tab is closed. */ }
           const show = async (target, hash) => {
             const page = ['files', 'terminal', 'browser'].includes(target?.tab) ? target.tab : null;
             if (!target || (!page && !String(target.address).startsWith('dsh-resource://'))) return;
@@ -596,7 +606,17 @@ window.__ModuleLoader__.load({
               if (location.hash !== hash) return;
               // Which case it would belong to is not certain: none is opened, and none of another case is shown.
               if (page === 'terminal' && folder === null) throw Error('终端暂时无法打开');
-              const terminals = page === 'terminal' ? (ctx.sidebarRight.tabsIn?.(target.sessionId) || []).filter(record => record.kind === 'terminal') : [];
+              const listed = page === 'terminal' ? (ctx.sidebarRight.tabsIn?.(target.sessionId) || []).filter(record => record.kind === 'terminal') : [];
+              // The strip brings back the tabs of a Host that has ended, whose terminals are gone with it. A tab is
+              // closed only where the Host itself answers that it no longer has the terminal.
+              const running = listed.length ? await runningTerminals(ctx, target.sessionId) : null;
+              if (location.hash !== hash) return;
+              const terminals = listed.filter(record => {
+                const id = running && ctx.get('webTerminals').boundTerminal(target.sessionId, record.contentId);
+                if (!id || !earlierTerminals.has(id) || running.has(id)) return true;
+                terminalFolders.delete(record.id); ctx.sidebarRight.closeIn(target.sessionId, record.id);
+                return false;
+              });
               const open = terminals.find(record => terminalFolders.get(record.id) === folder);
               const url = page === 'browser' && typeof target.url === 'string' && /^https?:\/\//i.test(target.url) && target.url.length <= 2048 ? target.url : null;
               openingBrowser = url ? {url, href: new URL(url).href, n: target.n} : null;

@@ -1,6 +1,6 @@
 import { useId } from 'react';
 import type { ColumnQuestionState, ColumnUseDecision, DirectionValues } from '../../../contracts/api-v1';
-import { fieldNames, missingItems, openField } from './import-fields';
+import { fieldNames, headingWithoutMoney, missingItems, openField } from './import-fields';
 import { adoptedColumn, amountUnread, namesAmount, canWithdrawColumn, type ImportItem, type ImportWorkflow } from './import-workflow.mjs';
 import { ImportCellValue, ImportTable } from './ImportTable';
 import { ImportIcon } from './ImportTree';
@@ -76,8 +76,12 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
         return { ...document, header_row: row, columns: labels === 'same_as_first' ? document.columns : labels };
       })];
   });
-  const rows = regions.flatMap(document => Array.isArray(document.columns)
+  const rows = regions.flatMap(document => headingWithoutMoney(document)
+    ? document.heading_without_money.columns.flatMap((column, index) => column
+      ? [{ document: { ...document, header_row: document.heading_without_money.row }, column, index: index + 1 }] : [])
+    : Array.isArray(document.columns)
     ? document.columns.flatMap((column, index) => typeof column === 'string' ? [{ document, column, index: index + 1 }] : []) : []);
+  const unpaid = documents.filter(headingWithoutMoney).length;
   if (!rows.length && !classified) {
     item.preview?.columns.forEach((column, index) => rows.push({ document: {}, column, index: index + 1 }));
   }
@@ -192,7 +196,8 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
     <div className="ft-section-heading">
       <h4>字段映射</h4>
       <p className="ft-header-detection">{documents.length ? documents.map((document, index) =>
-        <span key={index}>{document.header_row != null ? `表头第 ${String(document.header_row)} 行` : '表头未能唯一识别'}{index < documents.length - 1 ? '；' : ''}</span>)
+        <span key={index}>{document.header_row != null ? `表头第 ${String(document.header_row)} 行`
+          : headingWithoutMoney(document) ? `表头第 ${document.heading_without_money.row} 行` : '表头未能唯一识别'}{index < documents.length - 1 ? '；' : ''}</span>)
         : classified ? '表头未识别' : '表头行未确定'}
         {fields.length > 0 && <> · 已识别 {fields.filter(row => row.entries.length).length} / {fields.length} 个字段</>}</p>
       {item.dirty && <span>映射已修改</span>}
@@ -209,6 +214,7 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
     </div>
     {!complete && !!checked.length && <p role="status">{selected.length === checked.length
       ? '请先确认所选建议，或取消勾选后按原映射导入。' : '其他工作表有已勾选的建议，请分别确认或取消勾选。'}</p>}
+    {unpaid > 0 && <p role="status" data-tone="warning">{documents.length > 1 ? `${unpaid} 张表` : ''}未识别到交易金额列，整表未计入，这类表暂不能手工指定列。</p>}
     {editable && amountUnread(summary) && !namesAmount(item.preview?.columns ?? []) && <p role="status" data-tone="warning">未识别到交易金额列，整表未计入，这类表暂不能手工指定列。</p>}
     {!!lacking.length && <p role="status" data-tone="warning">尚缺{lacking.join('、')}，整表未计入。请指出所在的列；原件没有写明时不能入账。</p>}
     {item.columnError && <p role="alert">{item.columnError}</p>}

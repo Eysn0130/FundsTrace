@@ -1090,6 +1090,17 @@ def _bind_same_bytes(case_id, plan, rows, stats, excluded=(), reviewed=False):
     _hold_same_bytes(case_id, plan, rows, stats, conflicting, excluded, reviewed)
 
 
+def _numbered_otherwise(read, registered):
+    """Whether two ``(importer._row_key, own account, holder)`` of one physical row state the same clock, amount, currency
+    and ends (docs/automatic-import.md) and another transaction number or holder."""
+    from .import_posting_overlap import stated_trade_no
+    if not isinstance(registered, tuple):
+        return False
+    (key, _, holder), (prior, _, prior_holder) = read, registered
+    return all(key[at] == prior[at] for at in (1, 3, 6, 8, 10)) and (
+        stated_trade_no({"trade_no": key[0]}) != stated_trade_no({"trade_no": prior[0]}) or holder != prior_holder)
+
+
 def _bind_archive_header_history(case_id, plan, rows, stats, source, excluded=(), *, settling=False):
     # The history is read through a cursor on the shared connection, drained under the writers' lock.
     with db._lock:
@@ -1190,9 +1201,14 @@ def _bind_archive_header_history_locked(case_id, plan, rows, stats, source, excl
         physical = (record["member_path"], members[record["member_path"]]["sha256"], record["source_row"])
         bridged = physical[1:]
         has_v4 = plan["profile"] in header_profiles or (physical in v4_exact if archive else bridged in v4_bridge)
-        if not has_v4:
+        if not has_v4 and settling:
             continue
         value = signature(row, default_currency="CNY")
+        if not has_v4:
+            # Readings that compare no other fact here: one physical row under another number or holder is no second payment.
+            if any(_numbered_otherwise(value, found) for found in (exact.get(physical), bridge.get(bridged))):
+                conflicting.add(number)
+            continue
         if (physical in blocked_exact or bridged in blocked_bridge
                 or physical in exact and exact[physical] != value
                 or bridged in bridge and bridge[bridged] != value):
@@ -1936,7 +1952,7 @@ def _table_summary(plan, filename=None):
             kept += table_archive.member_kept(detail)
     # A sheet or table without a header the ordinary rules recognise, whose
     # rows were all left as an unknown table, is listed as not imported.
-    headerless = {document["member_path"]: document["sheet"] for document in plan["documents"]
+    headerless = {document["member_path"]: document for document in plan["documents"]
                   if document.get("sheet") and "role" not in document and document.get("header_row") is None}
     # Rows counted with a question attached (a total its rows do not make, F75).
     questions = plan.get(table_import.table_structure_reading.TOTAL_QUESTION_COUNT, 0)
@@ -1954,10 +1970,11 @@ def _table_summary(plan, filename=None):
                     headerless.pop(record["member_path"])
                 else:
                     counts[record["member_path"]] += 1
-        for path, sheet in headerless.items():
+        for path, document in headerless.items():
             workbook = table_import.archive_workbook_path(path) or filename or "工作簿"
             failures.append({"member_path": path, "rows": counts[path],
-                             "reason": table_archive.headerless_sheet_reason(workbook, int(path[-4:]), sheet)})
+                             "reason": table_archive.headerless_sheet_reason(workbook, int(path[-4:]), document["sheet"],
+                                 money_missing=table_import.HEADING_WITHOUT_MONEY in document)})
             kept += 1
     return {"profile": plan["profile"], "record_total": len(plan["records"]),
             "accepted": len(plan["rows"]),
@@ -3172,7 +3189,9 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
                                    and bool(json.loads(session["mapping_json"] or "{}").keys() & _MONEY_MAPPING_FIELDS))
         # These historical readers did not understand transaction unit columns.
         # Refresh on the original upload with today's reader before any write.
-        previous_generic_archive = (profile == table_archive.HEADER_PROFILE
+        # The two before the header reader also count a posting again whose stored number was altered.
+        previous_generic_archive = (profile in {table_archive.HEADER_PROFILE, table_archive.CANCELLATION_PROFILE,
+                                                table_archive.REFERENCE_PROFILE}
                                     and request.get(SOURCE_CURRENCY_INTERPRETATION_KEY) in (None, 1))
         if previous_ordinary_money and profile in _PRE_FINANCIAL_TABLE_PROFILES:
             profile = table_import.VOUCHER_REFERENCE_PROFILE
@@ -4661,7 +4680,8 @@ def _equivalent_endpoint_ready(original, session, stored, profile, updated, mani
     old, new = plans
     for plan in plans:
         for document in plan["documents"]:
-            for key in (table_import.COLUMN_QUESTIONS, table_import.COLUMN_QUESTIONS + "_omitted"):
+            for key in (table_import.COLUMN_QUESTIONS, table_import.COLUMN_QUESTIONS + "_omitted",
+                        table_import.HEADING_WITHOUT_MONEY):
                 document.pop(key, None)  # where to look, not what was read
     return (all(old[field] == new[field] for field in ("mode", "mapping", "columns", "documents", "rows"))
             and list(recorded_outcomes(old)) == list(recorded_outcomes(new)))

@@ -58,7 +58,8 @@ CASES = {
                                                              3, "300.00", 1),
     "one-number-and-two-moves-of-the-balance": ([(HEAD, [_row()]), (HEAD, [
         ["2026-03-04 09:59:00", *BEFORE[1:]], _row(), _row(), NEXT])], 4, "257.00", 1),
-    "one-number-on-two-postings": ([(HEAD, [_row(number="PAY-9"), LATER]), (HEAD, [_row(number="PAY-1")])], 2, "107.00", 0),
+    # Two different real numbers are never joined by a balance: both count, and are asked (row 1 of the decision table).
+    "one-number-on-two-postings": ([(HEAD, [_row(number="PAY-9"), LATER]), (HEAD, [_row(number="PAY-1")])], 3, "207.00", 1),
     # Two cards of one account that each go on by themselves, and a row that names no card.
     "a-row-without-its-card": ([(CARD, [[*_row("30", "30.00", "470.00", "S2"), ""], *TWO_CARDS])], 4, "230.00", 0),
     "a-row-without-its-card-at-the-end": ([(CARD, [*TWO_CARDS, [*_row("30", "30.00", "470.00", "S2"), ""]])], 4, "230.00", 0),
@@ -71,7 +72,7 @@ CASES = {
                                       3, "250.00", 1),
     "under-the-card-proving-nothing": ([(CARD, [[*_row(), CARDS[0]], [*NEXT, CARDS[0]]]), (HEAD, [_row(number="", balance="", own=(CARDS[0], "合成甲"))])],
                                        3, "250.00", 1),
-    "a-number-between-two-others": ([(HEAD, [_row(number="1")]), (HEAD, [_row(number="")]), (HEAD, [_row(number="9")])], 2, "200.00", 0),
+    "a-number-between-two-others": ([(HEAD, [_row(number="1")]), (HEAD, [_row(number="")]), (HEAD, [_row(number="9")])], 2, "200.00", 1),
     "another-holder": ([(HEAD, [_row()]), (HEAD, [_row(own=(C, "合成丙"))])], 2, "200.00", 0),
 }
 
@@ -98,13 +99,7 @@ def test_withdrawing_a_file_leaves_what_the_others_state(client, make_case, name
     for at in order:
         if at != gone:
             _import(client, fresh, f"SYN-{at}.csv", _csv(*files[at]))
-    if (name, order[0], gone) == ("number-balance-and-both", 2, 2):
-        # Known limit: the payment was booked from the row that writes both, which proved the other two one payment.
-        # They stay that one record when it goes; alone, one with the number and one with the balance are asked.
-        assert (_paid(client, case)[:2], _paid(client, fresh)) == ((2, "150.00"), (3, "250.00", [1]))
-        return
-    if (name, order[0], gone) in {("another-note", 0, 0), ("another-note", 2, 1), ("a-number-between-two-others", 0, 0),
-                                  ("a-number-between-two-others", 2, 2)}:
+    if (name, order[0], gone) in {("another-note", 0, 0), ("another-note", 2, 1)}:
         # Known limit: the row that leaves the cell blank was told to be the payment withdrawn, and not the one that
         # stays. The two that stay count, and are asked; alone they are one.
         assert (_paid(client, case), _paid(client, fresh)) == ((2, "200.00", [1]), (1, "100.00", []))

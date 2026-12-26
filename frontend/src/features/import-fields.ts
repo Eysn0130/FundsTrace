@@ -43,3 +43,10 @@ export function importFieldRequirement(field: string, mode: 'A' | 'B', mapping: 
   if (field === 'income_amt' || field === 'expense_amt') return { required: !mapping.amount, note: '收入与支出列共同替代交易金额' };
   return { required: false, note: '选填' };
 }
+
+// A table that names no money is not read at all, but its headings are shown. See _heading_without_money.
+type WithoutMoney = Record<string, unknown> & { heading_without_money: { row: number; columns: string[] } };
+export function headingWithoutMoney(document: Record<string, unknown>): document is WithoutMoney {
+  const heading = document.heading_without_money as WithoutMoney['heading_without_money'] | undefined;
+  return document.header_row == null && Number.isInteger(heading?.row) && Array.isArray(heading?.columns);
+}

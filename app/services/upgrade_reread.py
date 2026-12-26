@@ -314,16 +314,19 @@ from .cases import ServiceError
 #      table-structure-reading-v21: the literal \N a database export writes for an empty field is a blank cell: no own
 #      account, party, number, currency or status.
 #      A written reversal that names a number no row bears takes back the payment directly before it by the clock, of
-#      the same party and with the balance returned exactly, not the one nearest on the page.
+#      the same party and with the balance returned exactly, not the one nearest on the page; none without a number where
+#      the balances do not close; a payment to the party it names is asked about where it took back one that names nobody.
+#      posting-identity-v17: one transaction number and one balance of one complete own account are one payment under
+#      two cards with two holder names of one file as well; formerly each row counted without a question.
 #      What one table lists under two numbers is counted by its counterparties (ledger-identity-v5,
-#      same-side-pending-v16): no original is read otherwise, and cases kept from before are counted again.
+#      same-side-pending-v17): no original is read otherwise, and cases kept from before are counted again.
 REREAD_GENERATION = 77
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {77: "4c4d7ebab5d6e9530ff9aa88dc5430d3"}
+READINGS_PINNED = {77: "8c54bcda4419124e4f9192befcb36034"}
 
 
 def readings_digest():
@@ -436,7 +439,7 @@ UPDATED_AGAIN = "程序在重读之后又更新过，上一修订不能一键退
 NOTHING_TO_REVERT = "当前没有可以退回的升级重读"
 # User data that is not part of a revision: canvases keep their layout, main
 # marks and identity notes stay as the user left them, receipts are history.
-_KEPT = {"account_ids", "account_photos", "analysis_state", "canvases", "focus_nodes", "import_sessions",
+_KEPT = {"account_ids", "account_photos", "analysis_state", "canvases", "default_canvas_layouts", "focus_nodes", "import_sessions",
          "import_intake_entries", "import_intake_files", "import_intake_sessions",
          "main_accounts", "tracked_flows", "case_rereads"}
 _SAMPLES = 100

@@ -16,7 +16,7 @@ import { ImportReview } from './ImportReview';
 import { ImportModelTrial, layoutReviewIssueMessage } from './ImportModelTrial';
 import { ImportIntake } from './ImportIntake';
 import { ImportFundsReport, type ImportReportChapter } from './ImportFundsReport';
-import { fieldNames, fieldsA, fieldsB, modeFields, importFieldRequirement } from './import-fields';
+import { fieldNames, fieldsA, fieldsB, headingWithoutMoney, modeFields, importFieldRequirement } from './import-fields';
 import { ImportFileName } from './ImportFileName';
 import { ImportAppendControl, ImportFileMenu, type ImportFileAction, type ImportMenuAnchor } from './ImportFileMenu';
 import { ImportColumnMappings } from './ImportColumnMappings';
@@ -448,7 +448,8 @@ export function ImportDialog({ target, client, scopeSignal, resume, actions, onC
                 const control = editor.querySelector<HTMLSelectElement>(`select[data-field="${key}"]`);
                 (control ?? editor.querySelector('select'))?.focus();
               }} />
-            {!complete && (preview?.automatic !== true || !!item.resume || item.phase === 'ready') && !preview?.feedback && !amountUnread(preview?.table_summary) && <details ref={mappingEditor} className="ft-mapping-edit"><summary>调整字段映射</summary><label className="mode-field">文件类型<select aria-label="流水文件类型" disabled={readonly} value={item.mode} onChange={event => { const mode = event.target.value as 'A' | 'B'; flow?.edit(item.id, { mode, mapping: Object.fromEntries(Object.entries(item.mapping).filter(([field]) => modeFields[mode].has(field))) }); }}><option value="A">双边流水（付款方 → 收款方）</option><option value="B">单账户流水（本方与交易对手）</option></select></label><div className="ft-mapping-scroll ft-mapping-controls" role="region" tabIndex={0} aria-label="调整映射，可上下左右滚动">{(item.mode === 'A' ? fieldsA : fieldsB).map(field => field === '_time2' ? clockField : field).map(field => <label key={field}>{field === clockField ? fieldNames._time2 : fieldNames[field]}<small>{importFieldRequirement(field, item.mode, item.mapping).note}</small><select data-field={field} aria-label={`映射${field === clockField ? fieldNames._time2 : fieldNames[field]}`} disabled={readonly} value={item.mapping[field] || ''} onChange={event => {
+            {!complete && (preview?.automatic !== true || !!item.resume || item.phase === 'ready') && !preview?.feedback && !amountUnread(preview?.table_summary)
+              && !(!preview?.columns.length && preview?.table_summary?.documents?.some(headingWithoutMoney)) && <details ref={mappingEditor} className="ft-mapping-edit"><summary>调整字段映射</summary><label className="mode-field">文件类型<select aria-label="流水文件类型" disabled={readonly} value={item.mode} onChange={event => { const mode = event.target.value as 'A' | 'B'; flow?.edit(item.id, { mode, mapping: Object.fromEntries(Object.entries(item.mapping).filter(([field]) => modeFields[mode].has(field))) }); }}><option value="A">双边流水（付款方 → 收款方）</option><option value="B">单账户流水（本方与交易对手）</option></select></label><div className="ft-mapping-scroll ft-mapping-controls" role="region" tabIndex={0} aria-label="调整映射，可上下左右滚动">{(item.mode === 'A' ? fieldsA : fieldsB).map(field => field === '_time2' ? clockField : field).map(field => <label key={field}>{field === clockField ? fieldNames._time2 : fieldNames[field]}<small>{importFieldRequirement(field, item.mode, item.mapping).note}</small><select data-field={field} aria-label={`映射${field === clockField ? fieldNames._time2 : fieldNames[field]}`} disabled={readonly} value={item.mapping[field] || ''} onChange={event => {
               const mapping = { ...item.mapping };
               if (event.target.value || !preview?.ready_evidence) mapping[field] = event.target.value;
               else delete mapping[field];

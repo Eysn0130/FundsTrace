@@ -6,7 +6,7 @@ import { linkAbortSignal } from '../panel/cancellation';
 import { SourceFieldEvidence } from './SourceFieldEvidence';
 import { ImportDataPreview } from './ImportDataPreview';
 
-import { fieldNames } from './import-fields';
+import { fieldNames, headingWithoutMoney } from './import-fields';
 const feedbackReasons: Record<string, string> = {
   field_note_wrong_header_row: '说明指向数据行，请核对原表头位置',
   signed_leg_outside_scope: '符号说明仅适用于本方腿，此行保留待核',
@@ -112,7 +112,8 @@ export const mappingExplanation = (item: Record<string, string>, shown: (path: s
 ].filter(Boolean).join(' · ');
 const documentExplanation = (item: Record<string, unknown>, isAttachment: boolean, shown: (path: string) => string) => isAttachment ? `${shown(String(item.member_path))} · 附件原件已保留` : [
   item.member_path ? shown(String(item.member_path)) : '来源表格', item.sheet ? `工作表：${String(item.sheet)}` : '',
-  item.header_row != null ? `表头第 ${String(item.header_row)} 行` : '未能唯一识别表头',
+  item.header_row != null ? `表头第 ${String(item.header_row)} 行`
+    : headingWithoutMoney(item) ? `表头第 ${item.heading_without_money.row} 行` : '未能唯一识别表头',
   item.row_count != null ? `来源记录 ${String(item.row_count)} 条` : '',
   item.pages_without_rows ? `第 ${String(item.pages_without_rows)} 页没有流水` : '',
 ].filter(Boolean).join(' · ');
@@ -163,7 +164,7 @@ export function TableSummary({ summary, complete = false, uncertain = false, dup
   // document always lists no columns: it is not a table and never takes this hint.
   const tables = documents.filter(document => !('pdf_status' in document) && document.role !== 'pdf');
   const headerless = summary.accepted === 0 && tables.length > 0 && tables.every(document =>
-    document.header_row == null && (!Array.isArray(document.columns) || document.columns.length === 0));
+    document.header_row == null && !headingWithoutMoney(document) && (!Array.isArray(document.columns) || document.columns.length === 0));
   return <section className="resume-summary" aria-label="表格自动识别与全量校验汇总">
     <p><strong>表格自动识别 · 全量校验</strong></p>
     <ReconcileFigures summary={summary} duplicates={duplicates} />

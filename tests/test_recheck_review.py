@@ -73,7 +73,7 @@ REMARKS_APART = _table([[*PAYMENT_HEAD, "备注", "备注"], [*PAYMENT_ROW, "合
 @pytest.mark.parametrize("carrier", ["table", "zip", "directory", "legacy"])
 @pytest.mark.parametrize("blob", [UNNAMED, REPEATED, REMARKS, REMARKS_APART],
                          ids=["unnamed", "repeated-name", "repeated-remark", "repeated-remark-apart"])
-def test_an_unnamed_cell_that_differs_makes_two_payments_inside_a_file(client, make_case, carrier, blob):
+def test_rows_beside_an_unnamed_cell_are_two_payments_inside_a_file(client, make_case, carrier, blob):
     from test_recheck_routes import _legacy
     case_id = make_case(f"Synthetic unnamed {carrier} {len(blob)}")
     if carrier == "legacy":
@@ -84,7 +84,8 @@ def test_an_unnamed_cell_that_differs_makes_two_payments_inside_a_file(client, m
         accepted(client, case_id, [("SYN-U.csv", blob)], scope_bank=None)
     else:
         _upload(client, case_id, "SYN-U.csv", blob)
-    assert _paid(client, case_id) == (2, "200.00", [])
+    # The repeated-remark rows differ nowhere and write no balance: both count and are asked (decision table row 6).
+    assert _paid(client, case_id) == (2, "200.00", [1] if blob is REMARKS else [])
 
 
 def test_an_unnamed_cell_beside_a_registered_row_is_possibly_one_number(client, make_case):

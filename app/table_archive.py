@@ -2285,15 +2285,15 @@ UNADAPTED_MEMBER_REASON = "格式尚未适配，原件已保留"
 _PLAIN_MEMBER_REASONS = frozenset((EMPTY_MEMBER_REASON, DAMAGED_CONTAINER_REASON, ENCRYPTED_MEMBER_REASON, UNADAPTED_MEMBER_REASON))
 
 
-def headerless_sheet_reason(workbook, number, sheet):
+def headerless_sheet_reason(workbook, number, sheet, *, money_missing=False):
     """「网银.xls 第1张表（交易明细）：未识别表头」: the workbook, the sheet's place, and its own name when it has one."""
     named = f"（{sheet}）" if sheet and not re.fullmatch(r"表格\d+", sheet) else ""
-    return f"{PurePosixPath(workbook).name} 第{number}张表{named}：未识别表头"
+    return f"{PurePosixPath(workbook).name} 第{number}张表{named}：{'未识别到交易金额列' if money_missing else '未识别表头'}"
 
 
 def plain_member_reason(reason):
     """Plain wording for why a member was not imported; the reader's own message stays the detail."""
-    if reason in _PLAIN_MEMBER_REASONS or reason.endswith("：未识别表头"):
+    if reason in _PLAIN_MEMBER_REASONS or reason.endswith(("：未识别表头", "：未识别到交易金额列")):
         return reason
     if pdf_tables.NOT_IMPORTED in reason and reason != pdf_glyphs.DAMAGED:
         return reason.replace(pdf_tables.NOT_IMPORTED, "")

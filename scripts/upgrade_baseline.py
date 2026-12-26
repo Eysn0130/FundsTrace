@@ -252,7 +252,7 @@ def passed_report(report, name, *, current=True):
                 f"Inconsistent lifecycle diagnostic: {name}")
         if installer:
             require(all(report.get(key) is None for key in (
-                "helperFailedCheck", "helperFailedStep", "helperFailureKind", "failureType", "failureId",
+                "helperFailedCheck", "helperFailedStep", "helperFailureKind", "helperFailedLine", "failureType", "failureId",
                 "failedNativeStep", "nativeErrorCode", "failureReason", "nativeDiagnostic",
             )), "Installer retained a failure diagnostic")
         elif name in ("native-installed-app-smoke.json", "fresh-startup-smoke.json",

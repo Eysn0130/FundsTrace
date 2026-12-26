@@ -115,7 +115,7 @@
   }
   function updateMembership(status = member()) {
     if (!mounted) return;
-    const blocked = state.screenFailed || state.firstScreen || window.FundsInvestigation?.projectionReady?.() === false;
+    const blocked = state.screenFailed || state.firstScreen || (window.FundsInvestigation?.projectionReady?.() === false && !status.available);
     const desired = membershipLookup(status.desiredIds), pending = new Set(status.pendingIds.map(id));
     const confirmed = membershipLookup(status.confirmedIds);
     for (const tr of $$('#flowTbody tr[data-id]')) {
@@ -137,7 +137,7 @@
       const context = tr.querySelector('.act-ctx');
       if (context) context.disabled = !!blocked || !!state.graphLoading;
       if (action) {
-        action.textContent = waiting ? '处理中' : confirmedCount ? (confirmedCount < ids.length ? '部分·移出' : '移出') : '上图';
+        action.textContent = waiting ? '处理中' : error ? '失败·重试' : confirmedCount ? (confirmedCount < ids.length ? '部分·移出' : '移出') : '上图';
         action.classList.toggle('primary', !confirmedCount);
         action.disabled = !!blocked || waiting || !status.available;
         action.setAttribute('aria-pressed', confirmedCount === ids.length ? 'true' : confirmedCount ? 'mixed' : 'false');
@@ -204,6 +204,23 @@
       prefix.textContent = text.slice(0, -4);
       account.replaceChildren(prefix, text.slice(-4));
     }
+  }
+  // Replacing the rows between press and release loses the click: the pressed button is gone. A result waits for
+  // the release, and for the click that follows it.
+  let press = null;
+  function holdPress(ends) {
+    let release;
+    const held = { ended: new Promise(resolve => { release = resolve; }) };
+    const end = event => {
+      // The press itself takes the focus from another element, whose blur passes here too.
+      if (event?.type === 'blur' && event.target !== window || event?.type === 'keyup' && event.key !== ' ') return;
+      for (const type of ends) window.removeEventListener(type, end, true);
+      clearTimeout(limit);
+      setTimeout(() => { if (press === held) press = null; release(); }, 0);
+    };
+    const limit = setTimeout(() => end(), 2000);
+    for (const type of ends) window.addEventListener(type, end, true);
+    press = held;
   }
   const originalRender = renderFlows;
   renderFlows = function (values) {
@@ -747,13 +764,16 @@
     const flight = { context, binding: generation, sequence, page, parameters: new URLSearchParams(parameters),
       filters, resolution: state.lastGraph?.resolution_revision ?? null, membership: state.lastGraph?.membership_digest, position };
     const live = () => generation === binding && sequence === request && isCurrentCase(context) && validResolution(flight);
+    flight.quiet = !!options.refresh && rows.length > 0 && (!prepared || prepared.quiet === true);
     pendingQuery = flight;
     if (window.FundsCanvasEditor?.membership?.awaitingGraph) {
       flight.membershipChanged = true;
       status('正在更新画布，稍后查询…');
       return false;
     }
-    if (mounted) { $('#flowTableScroll').setAttribute('aria-busy', 'true'); status('查询中…'); }
+    // The status takes a line above the table. A refresh of the
+    // rows shown must not move them under the pointer; aria-busy still says that it runs.
+    if (mounted) { $('#flowTableScroll').setAttribute('aria-busy', 'true'); status(flight.quiet ? '' : '查询中…'); }
     try {
       let result, clampedReads = 0;
       for (;;) {
@@ -780,6 +800,11 @@
         screen.graph = state.lastGraph;
         screen.stats = state.stats;
       }
+      if (press) {
+        await press.ended;
+        if (!live() || supersededPage(flight, result)) return false;
+        if (!screenMatches(result, filters)) return screenChanged();
+      }
       rememberAnchors(); parameters.set('size', String(result.size));
       query = { context, binding: generation, sequence, parameters, filters, resolution: flight.resolution,
         revision: result.analysis_revision, membership: result.membership_digest,
@@ -797,7 +822,7 @@
       // A failed new query keeps the old readable result, with a fresh epoch so
       // its retired scroll request can never append into that retained result.
       if (previous && isCurrentCase(previous.context)) query = { ...previous, sequence, loading: null, failedPage: null };
-      const saved = { ...flight, parameters: new URLSearchParams(parameters) };
+      const saved = { ...flight, quiet: false, parameters: new URLSearchParams(parameters) };
       updateQueryState();
       status(rows.length ? '查询失败 · 保留上次结果' : '查询失败 · 请重试', () => search(page, { ...options, locate: false }, saved));
       $('#resultInfo').title += '：' + String(error?.message || '请求未完成').slice(0, 300);
@@ -845,6 +870,7 @@
             || result.membership_digest !== value.membership) return screenChanged();
         if (result.size !== value.size) throw new Error('流水查询范围已变化，请重新查询');
         if (result.total !== value.total) return doSearch(state.search.page || pages[0], { refresh: true });
+        if (press) { await press.ended; if (!currentQuery(value) || supersededPage(flight, result)) return false; }
         const existing = new Set(rows.map(row => id(row.id)));
         if (result.rows.some(row => existing.has(id(row.id)))) throw new Error('流水顺序已更新，请重新查询');
         const position = capturePosition();
@@ -1247,6 +1273,9 @@
         onSubmit: submitFilters });
       if (picker) entityPickers.push(picker);
     }
+    $('#flowTbody').addEventListener('pointerdown', event => { if (event.button === 0 && !press) holdPress(['pointerup', 'pointercancel', 'blur']); }, true);
+    // Space clicks a button or a checkbox when it is released.
+    $('#flowTbody').addEventListener('keydown', event => { if (event.key === ' ' && event.target.closest('button,input') && !press) holdPress(['keyup', 'blur']); }, true);
     $('#flowTbody').addEventListener('click', event => {
       const tr = event.target.closest('tr[data-id]'); if (!tr) return;
       if (event.target.matches('.flow-ck') || event.target.closest('.flow-anchor')) {

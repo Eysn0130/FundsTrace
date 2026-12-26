@@ -651,16 +651,27 @@ mod imp {
         inside.retain(|name| !stamp.skip.contains(&String::from_utf16_lossy(name).to_lowercase().encode_utf16().collect::<Vec<u16>>()));
         // Folders still to do, each with the names left in it. Not a recursion: an Agent may nest folders very deep.
         let (mut count, mut open_folders) = ((1, 0), vec![(first, inside)]);
+        // The names on the way to the last one of them, for a message.
+        let mut way: Vec<Vec<u16>> = Vec::new();
         while let Some((folder, left)) = open_folders.last_mut() {
             let Some(name) = left.pop() else {
                 open_folders.pop();
+                way.pop();
                 continue;
             };
-            match stamp_one(folder, &name, stamp)? {
+            let done = stamp_one(folder, &name, stamp).inspect_err(|_| {
+                let place = way.iter().chain([&name]).fold(root.to_path_buf(), |path, name| path.join(String::from_utf16_lossy(name)));
+                // The caller can tell the user which thing it was.
+                eprintln!("at\t{}", place.display());
+            })?;
+            match done {
                 None => count.1 += 1,
                 Some(deeper) => {
                     count.0 += 1;
-                    open_folders.extend(deeper);
+                    if let Some(deeper) = deeper {
+                        open_folders.push(deeper);
+                        way.push(name);
+                    }
                 }
             }
         }
