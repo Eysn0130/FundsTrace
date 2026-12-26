@@ -275,7 +275,7 @@ export function ImportFileMenu({ id, anchor, node, original, physicalFile, item,
       <p id={impactId} className="ft-withdraw-impact">
         {!isOriginal && isArchive && '包含全部成员。'}原件、历史回执和有其他来源支持的流水会保留。
       </p>
-      <p className="ft-withdraw-impact" role="status" hidden={!step}>{step}</p>
+      <p className="ft-withdraw-impact" role="status">{step}</p>
       {failure && <p role="alert">{failure}</p>}
       <div className="ft-withdraw-actions">
         <button type="button" onClick={() => onClose()} disabled={deleting}>取消</button>

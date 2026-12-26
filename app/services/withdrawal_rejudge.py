@@ -13,6 +13,7 @@ rows as they do after a re-read (``upgrade_reread``).
 from __future__ import annotations
 
 import json
+import threading
 import time
 
 from .. import analysis_snapshot, db, diagnostics, foreground, import_progress, table_import
@@ -50,11 +51,14 @@ class Unread(Exception):
         self.sources = sources
 
 
+WAIT_ALONE = 30  # Seconds a withdrawal waits for an import that no worker carries on.
+
+
 class Originals:
     """The originals a withdrawal reads again, read before it holds the write lock, and what it is doing now."""
 
     def __init__(self):
-        self._read, self._at = {}, None
+        self._read, self._at, self._alone = {}, None, 0
 
     def read(self, again):
         """Read these files ({source: (session, request)}); returns those that cannot be read."""
@@ -90,7 +94,10 @@ class Originals:
 
     def wait(self):
         """Wait a moment for another import of the case, if anything was read that would be lost."""
-        if not self._read:
+        # An import whose worker is gone and could not write that it failed stays open until the next start.
+        working = any(thread.name.startswith(("import-", "upgrade-reread")) for thread in threading.enumerate())
+        self._alone = 0 if working else self._alone + 1
+        if not self._read or self._alone > WAIT_ALONE:
             return False
         self._at = lambda: "等待当前案件的导入结算"
         time.sleep(1)

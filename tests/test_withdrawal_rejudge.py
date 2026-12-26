@@ -4,6 +4,7 @@ A file imported beside the withdrawn one took a balance, a number or a direction
 values are synthetic.
 """
 import json
+import threading
 import time
 from itertools import permutations
 from types import SimpleNamespace
@@ -267,6 +268,36 @@ def test_an_import_under_way_when_the_originals_are_read_is_waited_for(client, d
     assert "import_again" not in withdraw(client, database, case, "wrong")
     assert waited[1:] == [1]
     assert shown(client, database, case) == shown(client, database, imported(client, make_case, ("bare", "back")))
+
+
+@pytest.mark.parametrize("committed", [True, False])
+def test_an_import_whose_worker_is_gone_is_not_waited_for_without_end(client, database, make_case, monkeypatch, committed):
+    """It wrote its rows but not that it is done: the withdrawal says so for it. It wrote nothing: refused, and all stays."""
+    case, read, waited = imported(client, make_case, ("wrong", "bare", "back")), imports._parse_committed, []
+    begun = []
+    [back] = [source for name, source in sources(database, case).items() if name == "back.csv"]
+    first, gone = shown(client, database, case), threading.Thread(target=lambda: None)
+    gone.start(), gone.join()
+
+    def meanwhile(session, request):
+        if not begun:
+            begun.append(back)
+            database.x("update import_sessions set stage='importing' where import_id=?", [back])
+            if committed:
+                monkeypatch.setitem(imports._unreported, back, gone)
+        return read(session, request)
+    monkeypatch.setattr(imports, "_parse_committed", meanwhile)
+    monkeypatch.setattr(withdrawal_rejudge, "time", SimpleNamespace(sleep=waited.append))
+    [batch] = [row["batch"] for row in database.q_raw("""select o.batch_id::varchar batch from import_source_operations o
+        join import_sources i using(case_id,source_id) where o.case_id=? and o.active and i.filename='wrong.csv'""", [case])]
+    answer = client.delete(f"/api/v1/cases/{case}/sources/{sources(database, case)['wrong.csv']}/operation",
+                           params={"expected_batch_id": batch})
+    if committed:
+        assert answer.status_code == 200 and len(waited) <= 1, answer.text
+        assert shown(client, database, case) == shown(client, database, imported(client, make_case, ("bare", "back")))
+    else:
+        assert answer.status_code == 409 and len(waited) == withdrawal_rejudge.WAIT_ALONE, answer.text
+        assert shown(client, database, case) == first
 
 
 def test_a_canvas_saved_meanwhile_waits_for_the_withdrawal(client, database, make_case, monkeypatch):

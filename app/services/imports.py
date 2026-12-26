@@ -5303,8 +5303,9 @@ def _withdraw(operation_id, case_id, batch_id, source_id, chosen):
         if operation_id and originals:
             with _withdrawal_lock:
                 _withdrawal_steps[key] = originals.step
-        _report_committed()
         while True:
+            # Each time: an import waited for may have ended without writing that it did.
+            _report_committed()
             try:
                 with upgrade_reread._rolled_back_cleanly(), _withdrawal(case_id) as (cid, canvases_beside):
                     batch = chosen(cid)

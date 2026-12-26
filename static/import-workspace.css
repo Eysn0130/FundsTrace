@@ -394,6 +394,7 @@
 .funds-trace .ft-withdraw-target small { color:var(--ft-muted); font-size:12px; }
 .funds-trace .ft-withdraw-content p { margin:0; font-size:13px; line-height:1.5; }
 .funds-trace .ft-withdraw-impact { color:var(--ft-muted); }
+.funds-trace .ft-withdraw-impact:empty { margin-top:-12px; }
 .funds-trace .ft-withdraw-content [role="alert"] { color:var(--ft-danger); }
 .funds-trace .ft-withdraw-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; }
 .funds-trace .ft-withdraw-actions > button { width:auto; min-height:36px; padding-inline:12px; }
