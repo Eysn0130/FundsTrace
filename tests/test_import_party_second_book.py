@@ -11,6 +11,7 @@ from test_automatic_table_import import preview
 from test_decisions_import_queue import asked_column, models, staged  # noqa: F401
 from test_folder_evidence import complete
 from test_import_assessed_fields import _adopt, _calibrate
+from test_import_column_decision import repreview
 
 HEAD = "交易时间,本方账号,本方户名,{},对方户名,收付标志,交易金额,币种,交易流水号,摘要{}\n"
 OWN, ASKED = "6222000000000018", "资金去向号码"

@@ -855,9 +855,9 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             return "stale"
         yes = heading_meaning.PARTY_ACCOUNT.yes
         found = heading_meaning.outcome(heading_meaning.PARTY_ACCOUNT, readings)
-        first = {tag: Choice(PARTY_FIELD if reading.meaning == yes else import_columns.ABSTAIN,
-                             0. if reading.meaning is None else reading.confidence)
-                 for tag, reading in readings.items()}
+        first = heading_meaning.Formed(
+            (tag, Choice(PARTY_FIELD if reading.meaning == yes else import_columns.ABSTAIN,
+                         0. if reading.meaning is None else reading.confidence)) for tag, reading in readings.items())
         if found.state == "agreed" and found.meaning == yes:
             gate = gates.Gate(True, PARTY_FIELD, None)
         elif found.state == "agreed" or found.vetoed:
