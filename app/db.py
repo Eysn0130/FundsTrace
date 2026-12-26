@@ -6,7 +6,7 @@ import json
 import os
 import sys
 import threading
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 
 import duckdb
 
@@ -193,6 +193,11 @@ def brief_snapshot():
 
     Only for a few rows of small tables (the list of cases): it is outside the budget the turns keep."""
     return read_snapshot(_brief_admission)
+
+
+def brief_reading():
+    """The caller's own reading (a snapshot, or the writers' lock with what it wrote so far), otherwise a brief snapshot."""
+    return nullcontext() if in_read_snapshot() or _lock._is_owned() else brief_snapshot()
 
 
 @contextmanager

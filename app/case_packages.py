@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import shutil
 import tempfile
+import threading
 import uuid
 import zipfile
 import zlib
@@ -138,6 +139,12 @@ MAX_PACKAGE_ROWS = 10_000_000
 # journal strings can exceed a database budget that may not spill. Members
 # are zstd-compressed: a large case's journals exceed the member limit as snappy.
 PACKAGE_ROW_GROUP = 2048
+
+
+# Photos are read without the writers' lock, and Windows neither removes nor replaces a file that is being read.
+# Held for one file by a reader, and around their changes by the writers, who hold the writers' lock already;
+# nobody waits for that one within it.
+photo_files = threading.Lock()
 
 
 def photo_name(value):
@@ -3228,7 +3235,8 @@ def delete_package_case(case_id):
                 if photo_dir.exists():
                     shutil.copytree(photo_dir, backup)
                     had_photos = True
-                    shutil.rmtree(photo_dir)
+                    with photo_files:
+                        shutil.rmtree(photo_dir)
                 deleted = con.execute("select count(*) from flows where case_id=?", [case_id]).fetchone()[0]
                 con.execute("insert into import_file_gc(import_id,suffix,sha256,delete_after) select import_id,suffix,sha256,current_timestamp at time zone 'UTC' from import_sessions where case_id=? and source_state='retained' on conflict(import_id) do nothing", [case_id])
                 for table in ("import_intake_entries", "import_intake_files", "import_intake_sessions", "trace_pending", "trace_verifications", "untracked_flows", "trace_judgments", "trace_party_refusals", "trace_requests", "trace_status", "trace_unfinished", "own_transfers", "own_transfer_marks", "source_ledger_index", "source_index_marks", "flow_source_cards", "import_identity_cells", "analysis_state", "event_projection_cache_state", "event_observation_cache", "event_state", "resolved_events", "event_members", "mirror_pairs", "mirror_fold_groups", "mirror_state", "mirror_card_aliases", "mirror_card_ends", "mirror_card_doubts", "account_spellings", "account_spelling_matches", "account_partials", "account_partial_matches", "ledger_identities", "ledger_identity_pairs", "ledger_leg_folds", "ledger_identity_state", "mirror_groups", "mirror_group_members", "mirror_decisions", "mirror_decision_members", "source_number_cells", "source_number_members", "source_number_unnamed", "same_side_state", "same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds", "case_reversals", "same_side_decisions", "same_side_decision_members", "evidence_sources", "import_source_operations", "import_materials", "import_material_groups", "resolution_state", "resolution_revisions", "resolution_entities", "resolved_endpoints", "resolution_subject_aliases", "card_accounts", "import_records", "import_members", "flow_sources", "import_sources", "import_sessions"):
@@ -3243,7 +3251,8 @@ def delete_package_case(case_id):
                 con.execute("delete from cases where id=?", [case_id])
         except BaseException:
             if had_photos:
-                shutil.copytree(backup, photo_dir, dirs_exist_ok=True)
+                with photo_files:
+                    shutil.copytree(backup, photo_dir, dirs_exist_ok=True)
             raise
         # The case is gone; remove its original uploads now rather than leave
         # them for a global run the desktop never makes. Outside the restore

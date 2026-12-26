@@ -111,7 +111,9 @@ class ProductModels:
 
 def _case(case_id):
     # created_at as /api/cases gives it: the Agent's case incarnation key (id-created_at) must match the library's.
-    rows = db.q("SELECT id, created_at FROM cases WHERE id = ?", [int(case_id)])
+    # The service asks under its own lock, so this must not wait for an import, which holds the writer for minutes.
+    with db.brief_reading():
+        rows = db.q("SELECT id, created_at FROM cases WHERE id = ?", [int(case_id)])
     return (rows[0]["id"], rows[0]["created_at"]) if rows else None
 
 
