@@ -8,6 +8,7 @@ import itertools
 
 import pytest
 
+from app import db
 from test_amount_direction_rules import A, B, C, _csv, _import, _money_flows
 from test_case_reversals import HEAD, _dots, _load, _pack
 
@@ -68,6 +69,7 @@ def test_the_balances_prove_the_payment_a_number_no_row_can_bear_does_not_name(c
     ("two like payments, back past the later", [PAID, _row("01-10 10:01:00", "出", "20.00", "65.00", B, S(11)), _back(balance="85.00")], 1),
     ("two like payments, both back", [PAID, _row("01-10 10:01:00", "出", "20.00", "65.00", B, S(11)), _back(balance="85.00"),
                                     _back("01-10 10:08:00", number=S(13))], 0),
+    ("back past both of two payments, the nearest is taken", [PAID, _row("01-10 10:01:00", "进", "20.00", "105.00", C, S(11)), _row("01-10 10:02:00", "出", "20.00", "85.00", B, S(12)), _back()], 2),
     ("a label before the number", [PAID, _back(cited="NO." + CITED)], 0),
     ("a row nobody could read, of another amount", [PAID, _unread(交易金额="21.00", 收付标志="", 余额=""), _back()], 0),
     ("a row nobody could read, eight days before", [_unread(交易时间="2026-01-01 10:00:00", 收付标志="", 余额=""), PAID, _back()], 0),
@@ -78,12 +80,11 @@ def test_what_the_balances_prove_is_taken_back(client, make_case, why, rows, lef
 
 
 @pytest.mark.parametrize("why,rows,left", [
-    ("back past both of two payments", [PAID, _row("01-10 10:01:00", "进", "20.00", "105.00", C, S(11)), _row("01-10 10:02:00", "出", "20.00", "85.00", B, S(12)), _back()], 2),
     ("no balance", [[*PAID[:7], "", *PAID[8:]], _back(balance="")], 0),
     ("the payment writes no balance", [[*PAID[:7], "", *PAID[8:]], _back()], 0),
     ("a second payment writes no balance", [PAID, _row("01-10 10:01:00", "进", "20.00", "105.00", C, S(11)), _row("01-10 10:02:00", "出", "20.00", "", B, S(12)),
                                             _row("01-10 10:03:00", "进", "1.00", "86.00", C, S(13)), _row("01-10 10:04:00", "出", "1.00", "85.00", C, S(14)), _back()], 2),
-    ("the balance does not return", [PAID, _row("01-10 10:01:00", "出", "7.00", "78.00", C, S(11)), _back(balance="98.00")], 0),
+    ("the balance does not return", [PAID, _row("01-10 10:01:00", "出", "7.00", "78.00", C, S(11)), _back(balance="99.00")], 0),
     ("another party", [_row("01-10 10:00:00", "出", "20.00", "85.00", C, S(2)), _back()], 0),
     ("eight days before", [PAID, _back("01-18 10:06:00")], 0),
     ("as long as the serials", [PAID, _back(cited=S(7777))], 0),
@@ -202,3 +203,209 @@ def test_a_row_nobody_could_read_is_weighed_in_whatever_form_it_writes_its_time(
 def test_a_date_alone_may_stand_for_any_moment_of_its_day(client, make_case):
     back = _back(time="01-10")
     _reads(client, make_case, {"a": [OPEN, PAID, _unread(收付标志="", 余额=""), back]}, False)
+
+
+def _paid(time, number, balance="85.00", other=B):
+    return _row(f"01-10 {time}", "出", "20.00", balance, other, S(number))
+
+
+def _came(time, number, **changed):
+    return _back(f"01-10 {time}", number=S(number), **changed)
+
+
+# Its day holds a row without a clock, so the page orders the day, and the page does not run by the clock.
+UNDATED = _row("01-10", "进", "3.00", "108.00", C, S(30))
+DIRECT = {
+    "a like payment earlier": ([_paid("10:00:00", 11), _row("01-10 10:00:20", "进", "20.00", "105.00", C, S(15)), _paid("10:00:44", 13),
+                                _came("10:00:45", 14)], ["10:00:00", "10:00:20"]),
+    "a like payment later": ([_paid("10:03:00", 13), _came("10:00:01", 12), _paid("10:00:00", 11)], ["10:03:00"]),
+    "two and two in one minute": ([_came("10:00:03", 12), _paid("10:00:50", 13), _came("10:00:52", 14), _paid("10:00:00", 11)], []),
+    "the first alone came back": ([_paid("10:00:50", 13), _came("10:00:03", 12), _paid("10:00:00", 11)], ["10:00:50"]),
+}
+
+
+@pytest.mark.parametrize("numbered", [True, False], ids=["numbers", "no numbers"])
+@pytest.mark.parametrize("rows,left", list(DIRECT.values()), ids=list(DIRECT))
+def test_the_payment_directly_before_by_the_clock_came_back(client, make_case, rows, left, numbered):
+    """However many like it stand further away, and wherever the page prints them."""
+    for at, order in enumerate((rows, rows[::-1])):
+        cid = make_case(f"紧挨着的一笔 {at}")
+        held = [OPEN, *order, UNDATED]
+        _load(client, cid, a=held if numbered else [[*row[:-1], ""] for row in held])
+        taken = db.q_raw("select trade_time from flows where case_id=? and amount=20 and id in (select flow_id from case_reversals "
+                         "where case_id=? and paired)", [cid, cid])
+        standing = db.q_raw("select trade_time from flows where case_id=? and amount=20", [cid])
+        assert sorted(row["trade_time"].strftime("%H:%M:%S") for row in standing if row not in taken) == left
+        assert _dots(client, cid) == 0
+
+
+@pytest.mark.parametrize("rows", [
+    [_paid("10:00:00", 11), _row("01-10 10:00:20", "进", "20.00", "105.00", C, S(15)), _paid("10:00:40", 13),
+     _row("01-10 10:00:42", "进", "7.00", "92.00", C, S(16)), _row("01-10 10:00:43", "出", "7.00", "", C, S(17)), _came("10:00:45", 14)],
+    [_paid("10:00:00", 11), _row("01-10 10:00:20", "进", "20.00", "105.00", C, S(15)), _paid("10:00:44", 13), [*_came("10:00:45", 14, other="")[:4], "", *_came("10:00:45", 14)[5:]]],
+    [_row("01-10", "出", "20.00", "85.00", B, S(18)), _row("01-10 10:00:20", "进", "20.00", "105.00", C, S(15)), _paid("10:00:44", 13),
+     _came("10:00:45", 14)]],
+    ids=["a row without a balance between", "the reversal names nobody", "a like payment without a clock"])
+def test_what_is_not_certain_to_be_directly_before_is_asked(client, make_case, rows):
+    cid = make_case("不紧挨着")
+    _load(client, cid, a=[OPEN, *rows])
+    assert len(_gone(client, cid)) == sum(row[HEAD.index("交易金额")] == "20.00" for row in rows)
+    # A row that names nobody has no line on the canvas to carry the dot.
+    assert _dots(client, cid) == bool(rows[-1][4])
+
+
+def test_a_payment_to_another_party_directly_before_did_not_come_back(client, make_case):
+    cid = make_case("别人的一笔")
+    _load(client, cid, a=[OPEN, _paid("10:00:00", 11), [*_paid("10:00:44", 13, other=C)[:4], "丙", *_paid("10:00:44", 13)[5:]], _came("10:00:45", 14)])
+    assert [flow[1] for flow in _gone(client, cid)] == [C]
+
+
+def _unnamed(row):
+    return [*row[:3], "", "", *row[5:]]
+
+
+@pytest.mark.parametrize("rows", [
+    [_came("10:00:01", 14, balance="125.00"), _paid("10:00:01", 13, "105.00")],
+    [_unnamed(_paid("10:00:00", 11)), _came("10:00:01", 14), _paid("10:00:01", 13)],
+    [_unnamed(_row("01-10", "出", "20.00", "85.00", B, S(18))), _row("01-10 10:00:20", "进", "20.00", "105.00", C, S(15)), _paid("10:00:44", 13),
+     _came("10:00:45", 14)],
+    [_unnamed(_row("01-10", "出", "20.00", "", B, S(18))), _row("01-10 10:00:20", "进", "20.00", "105.00", C, S(15)), _paid("10:00:44", 13),
+     _came("10:00:45", 14)],
+    [_paid("10:00:00", 11), _row("01-10 10:00:20", "进", "20.00", "105.00", C, S(15)), _paid("10:00:44", 13), _came("10:00:45", 11)]],
+    ids=["paid in the same second, the original missing", "paid in the same second after an unnamed one", "undated and unnamed",
+         "undated without a balance", "the number of an earlier one"])
+def test_a_payment_that_may_have_stood_is_not_taken_away_unasked(client, make_case, rows):
+    cid = make_case("可能没有退回")
+    _load(client, cid, a=[OPEN, *rows])
+    paid = [row for row in rows if row[5] == "出"]
+    assert _dots(client, cid) and sum(flow[2] == "20.00" and flow[0] == A for flow in _gone(client, cid)) == len(paid)
+
+
+BETWEEN = _row("01-10 10:00:44", "出", "7.00", "78.00", C, S(16))
+RUNS = {
+    "another payment in the same second": ([_paid("10:00:44", 13), BETWEEN, _came("10:00:44", 14, balance="98.00")], 0),
+    "two rows between that cancel out": ([_paid("10:00:40", 13), _row("01-10 10:00:42", "进", "7.00", "92.00", C, S(16)),
+                                         _row("01-10 10:00:43", "出", "7.00", "85.00", C, S(17)), _came("10:00:45", 14)], 0),
+    "nothing but the two in one second": ([_paid("10:00:44", 13), _came("10:00:44", 14)], 0),
+    "another payment between": ([_paid("10:00:40", 13), BETWEEN, _came("10:00:46", 14, balance="98.00")], 0),
+    "a balance the rows between do not lead to": ([_paid("10:00:40", 13), BETWEEN, _came("10:00:46", 14, balance="99.00")], 4),
+}
+
+
+@pytest.mark.parametrize("rows,standing", list(RUNS.values()), ids=list(RUNS))
+def test_rows_between_are_followed_by_their_balances(client, make_case, rows, standing):
+    """The balances run on without a gap from the row before the payment through every row to the reversal, whatever
+    the page order and however many like payments stand further away."""
+    for at, order in enumerate((rows, rows[::-1])):
+        cid = make_case(f"中间隔着 {at}")
+        _load(client, cid, a=[OPEN, _paid("10:00:00", 11), _row("01-10 10:00:20", "进", "20.00", "105.00", C, S(15)), *order, UNDATED])
+        twenty = [flow for flow in _gone(client, cid) if flow[2] == "20.00"]
+        assert (len(twenty), bool(_dots(client, cid))) == ((2, False) if not standing else (4, True))
+
+
+@pytest.mark.parametrize("numbered", [True, False], ids=["numbers", "no numbers"])
+def test_a_table_with_a_mark_column_is_read(client, make_case, numbered):
+    """The marked payment is no longer free when the payment directly before the reversal is looked for."""
+    cid = make_case("已冲正一列")
+    rows = [OPEN, _paid("10:00:00", 11), _row("01-10 10:00:20", "进", "20.00", "105.00", C, S(15)), _paid("10:00:44", 13), _came("10:00:45", 14)]
+    marks = ["", "已冲正", "", "", ""]
+    _import(client, cid, "a.csv", _csv([*HEAD, "冲正状态"], [[*(row if numbered else [*row[:-1], ""]), mark] for row, mark in zip(rows, marks)]))
+    # Without numbers the reversal takes the marked payment, both kept out while the table is read.
+    assert db.q_raw("select count(*) n from flows where case_id=?", [cid])[0]["n"] == (5 if numbered else 3)
+
+
+def test_a_reversal_first_in_its_second_is_no_reversal_of_the_payment_after_it(client, make_case):
+    cid = make_case("先冲正后付款")
+    _load(client, cid, a=[OPEN, _came("10:00:44", 14, balance="125.00"), _paid("10:00:44", 13, "105.00"), _row("01-10 10:00:44", "出", "7.00", "98.00", C, S(16))])
+    assert len([flow for flow in _gone(client, cid) if flow[2] == "20.00"]) == 2 and _dots(client, cid)
+
+
+def test_of_two_payments_alike_directly_before_either_came_back(client, make_case):
+    cid = make_case("两笔一样")
+    _load(client, cid, a=[OPEN, _paid("10:00:44", 13), _paid("10:00:44", 15, "65.00"), _came("10:00:45", 14, balance="85.00")])
+    assert len([flow for flow in _gone(client, cid) if flow[2] == "20.00"]) == 1 and _dots(client, cid) == 0
+
+
+@pytest.mark.parametrize("numbered", [True, False], ids=["numbers", "no numbers"])
+@pytest.mark.parametrize("backwards", [False, True], ids=["", "second print first"])
+@pytest.mark.parametrize("second", ["whole", "without the payment", "without the reversal"])
+def test_a_second_print_of_a_reversal_follows_the_first(client, make_case, second, backwards, numbered):
+    """However much of the pair the second file prints, and whichever file comes first, the pair counts nowhere."""
+    rows = [OPEN, _paid("10:00:00", 11), _row("01-10 10:00:20", "进", "20.00", "105.00", C, S(15)), _paid("10:00:44", 13), _came("10:00:45", 14), UNDATED]
+    first = rows if numbered else [[*row[:-1], ""] for row in rows]
+    copy = [row for n, row in enumerate(first) if n != {"whole": None, "without the payment": 3, "without the reversal": 4}[second]][::-1]
+    files = {"a": first, "b": copy}
+    cid = make_case("第二份")
+    _load(client, cid, **dict(sorted(files.items(), reverse=backwards)))
+    taken = db.q_raw("select flow_id from case_reversals where case_id=? and paired and flow_id is not null union "
+                     "select flow_id from same_side_folds where case_id=? and flow_id<>kept_id", [cid, cid])
+    standing = db.q_raw("select id,trade_time from flows where case_id=? and amount=20", [cid])
+    left = [row["trade_time"].strftime("%H:%M:%S") for row in standing if row["id"] not in {flow["flow_id"] for flow in taken}]
+    assert (sorted(left), _dots(client, cid)) == (["10:00:00", "10:00:20"], 0)
+
+
+def _marked(rows, marked, numbered):
+    rows = rows if numbered else [[*row[:-1], ""] for row in rows]
+    return _csv([*HEAD, "冲正状态"], [[*row, "已冲正" if at == marked else ""] for at, row in enumerate(rows)])
+
+
+@pytest.mark.parametrize("numbered", [True, False], ids=["numbers", "no numbers"])
+@pytest.mark.parametrize("backwards", [False, True], ids=["", "page turned"])
+def test_two_payments_of_one_second_one_marked_are_read(client, make_case, backwards, numbered):
+    """The payment taken is one of those being paired, whichever of the two the balances put first."""
+    rows = [OPEN, _row("01-10", "出", "3.00", "102.00", C, S(30)), _paid("10:00:44", 13, "65.00"), _paid("10:00:44", 15), _came("10:00:45", 14)]
+    marked = 3
+    if backwards:
+        rows, marked = rows[::-1], 1
+    cid = make_case("同一秒两笔，一笔已冲正")
+    _import(client, cid, "a.csv", _marked(rows, marked, numbered))
+    assert db.q_raw("select count(*) n from import_sources where case_id=?", [cid])[0]["n"] == 1
+
+
+@pytest.mark.parametrize("rows", [
+    [_paid("10:00:40", 13), _unnamed(_paid("10:00:43", 15, "65.00")), _came("10:00:45", 14, balance="85.00")],
+    [_row("01-10 10:00:43", "进", "5.00", "110.00", C, S(16)), _unnamed(_paid("10:00:43", 15, "")), _came("10:00:44", 14, balance="110.00"),
+     _paid("10:00:44", 13, "90.00")]], ids=["an unnamed one nearer", "one without a balance before"])
+def test_the_named_payment_is_not_taken_where_an_unnamed_one_may_have_come_back(client, make_case, rows):
+    cid = make_case("没写对方的一笔更近")
+    _load(client, cid, a=[OPEN, *rows])
+    # In the first case the balances return to before the unnamed one, which goes with the reversal.
+    assert (A, B, "20.00") in _gone(client, cid) and bool(_dots(client, cid)) == (rows[-1][5] == "出")
+
+
+@pytest.mark.parametrize("rows", [
+    [_paid("10:00:44", 13, "105.00"), _came("10:00:44", 14, balance="125.00"), _row("01-10 10:00:44", "出", "7.00", "98.00", C, S(16))],
+    [_paid("10:00:44", 13, "105.00"), _came("10:00:44", 14, balance="125.00")]], ids=["a third row", "only the two"])
+def test_a_payment_the_balances_put_after_the_reversal_stays_on_a_day_with_an_undated_row(client, make_case, rows):
+    cid = make_case("当日有一行没有时刻")
+    _load(client, cid, a=[OPEN, *rows, _row("01-10", "进", "3.00", "", C, S(30))])
+    assert len([flow for flow in _gone(client, cid) if flow[2] == "20.00"]) == 2 and _dots(client, cid)
+
+
+PLAIN = "冲正"
+WHOLE = {
+    "no amount in the second of the reversal": [_paid("10:00:40", 13), _row("01-10 10:00:44", "出", "", "85.00", C, S(16)), _came("10:00:44", 14)],
+    "no amount in the second of the payment": [_paid("10:00:40", 13), _row("01-10 10:00:40", "出", "", "85.00", C, S(16)), _came("10:00:44", 14)],
+    "all three in one second": [_paid("10:00:44", 13), _row("01-10 10:00:44", "出", "", "85.00", C, S(16)), _came("10:00:44", 14)],
+    "a reversal that cites nothing": [_paid("10:00:44", 13), _row("01-10 10:00:44", "出", "", "85.00", C, S(16)),
+                                      _row("01-10 10:00:44", "进", "20.00", "105.00", B, S(14), PLAIN)],
+}
+
+
+@pytest.mark.parametrize("numbered", [True, False], ids=["numbers", "no numbers"])
+@pytest.mark.parametrize("rows", list(WHOLE.values()), ids=list(WHOLE))
+def test_a_row_without_an_amount_beside_a_reversal_stops_no_import(client, make_case, rows, numbered):
+    cid = make_case("同一秒有一行没写金额")
+    _load(client, cid, a=[OPEN, *rows] if numbered else [[*row[:-1], ""] for row in [OPEN, *rows]])
+    assert db.q_raw("select count(*) n from import_sources where case_id=?", [cid])[0]["n"] == 1
+
+
+@pytest.mark.parametrize("numbered", [True, False], ids=["numbers", "no numbers"])
+def test_a_pair_marked_on_both_rows_is_read(client, make_case, numbered):
+    cid = make_case("两行都标已冲正")
+    rows = [OPEN, _paid("10:00:40", 13), BETWEEN, _row("01-10 10:00:46", "进", "20.00", "98.00", B, S(14), f"转账，原流水号{CITED}")]
+    rows = rows if numbered else [[*row[:-1], ""] for row in rows]
+    _import(client, cid, "a.csv", _csv([*HEAD, "冲正状态"], [[*row, mark] for row, mark in zip(rows, ["", "已冲正", "", "已冲正"])]))
+    # The cited number is on no row and a marked row is no reversal of its own: with numbers both count and are asked.
+    left = [flow for flow in _gone(client, cid) if flow[2] == "20.00"]
+    assert (len(left), bool(_dots(client, cid))) == ((2, True) if numbered else (0, False))
