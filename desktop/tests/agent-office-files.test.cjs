@@ -590,6 +590,14 @@ test('only what this answer made is told of, and no file of a person is ever rem
   const note = async () => { const exec = { name: 'write', arguments: { file_path: '说明.txt', content: 'x' }, agent, signal }; await hooks['tools/pre-execute'](exec, async () => null); await fs.writeFile(file('说明.txt'), 'x'); await hooks['tools/post-execute'](exec, { content: [], isError: false }, async () => ({ kind: 'accept' })); };
   await ask('新建文件 说明.txt'); await note(); assert.equal(await turnFiles.get('s9').missing(), null); assert.equal(await answer('已创建文件。'), '');
   await ask('把付款做成 Excel 表'); await note(); assert.match(await turnFiles.get('s9').missing(), /还没有做出来/); assert.match(await answer('好的。'), /这次没有做成 Word、Excel、PPT 或 PDF 文件。/);
+  // So is a script that was asked for; what was to be deleted is gone; a folder is no file.
+  await ask('写一个 Python 脚本文件 统计.py'); await run(async () => { await fs.writeFile(file('统计.py'), 'print(1)'); }); assert.equal(await turnFiles.get('s9').missing(), null); assert.equal(await answer('已创建文件。'), '');
+  await fs.writeFile(file('旧.docx'), docx('旧'));
+  await ask('把 旧.docx 删掉'); await run(async () => { await fs.rm(file('旧.docx')); }); assert.equal(await turnFiles.get('s9').missing(), null); assert.equal(await answer('已删除。'), '');
+  await fs.writeFile(file('旧.docx'), docx('旧'));
+  await ask('把 旧.docx 转成 PDF，再删掉 Word'); await run(async () => { await fs.rm(file('旧.docx')); }); assert.match(await answer('好的。'), /这次没有做成 Word/);
+  await ask('新建一个文件夹 资料'); assert.equal(await turnFiles.get('s9').missing(), null);
+  await ask('把付款做成 Excel 表'); await run(async () => { await fs.writeFile(file('做表.py'), 'print(1)'); }); assert.match(await answer('好的。'), /这次没有做成 Word/);
   // A word added while the turn runs takes nothing back.
   await ask('做一份 Excel 表'); await sheet('表一.xlsx'); messages = [...messages, { ...messages[0], id: 'later', content: [{ type: 'text', text: '保存为 Excel 就好' }] }]; await answer(null);
   assert.equal(await answer('已保存 表一.xlsx。'), '');

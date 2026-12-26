@@ -105,7 +105,7 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
   const made = new WeakMap(), saved = new WeakMap(), before = new WeakMap(), doubtful = new Map(), scripts = new Map();
   // Session -> when its turn began, the Office files that came of it, each with its content before and now, and the
   // names of those that were to be turned into another.
-  const turns = new Map(), turn = id => { if (!turns.has(id)) turns.set(id, {since:Date.now() - TICK, files:false, made:new Map(), turned:new Set()}); return turns.get(id); };
+  const turns = new Map(), turn = id => { if (!turns.has(id)) turns.set(id, {since:Date.now() - TICK, files:false, made:new Map(), turned:new Set(), other:new Set()}); return turns.get(id); };
   ctx.effect?.(() => () => turnFiles.clear());
 
   // The knowledge base's reader, reached over Main.
@@ -224,24 +224,28 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
     if (decision.kind !== 'accept' || decision.value !== undefined) return decision;
     const notes = [];
     if (exec.name === 'skill' && exec.arguments?.name === 'office' && !result.isError) notes.push(skillNote);
-    if (exec.agent && !result.isError && WRITERS.test(exec.name) && !SCRIPT.test(String(exec.arguments?.file_path ?? exec.arguments?.path ?? ''))) turn(exec.agent.session.id).other = true;
+    if (exec.agent && !result.isError && WRITERS.test(exec.name)) turn(exec.agent.session.id).other.add(path.basename(String(exec.arguments?.file_path ?? exec.arguments?.path ?? '')));
     if (known && exec.name === 'write' && !result.isError) {
       const {file_path:name, content} = exec.arguments ?? {}, id = typeof name === 'string' && path.relative(root, path.resolve(root, name)).split(path.sep).join('/');
       if (!known.has(id) || scripts.get(exec.agent.session.id)?.has(path.resolve(root, name))) helper(exec.agent, name, content);
-    } else if (known) for (const one of await listOutputs(root).catch(() => [])) {
-      if (known.get(one.id) === one.mtime + ':' + one.size) continue;
-      const file = path.join(root, one.id);
-      if (!known.has(one.id) && SCRIPT.test(one.name) && one.size < 1024 * 1024) { const made = helper(exec.agent, one.id, await readFile(file, 'utf8').catch(() => '')); if (made) made.ran = true; }
-      if (!isOffice(one)) { if (!SCRIPT.test(one.name)) turn(exec.agent.session.id).other = true; continue; }
-      if (COPY.test(one.name)) continue;
-      const now = turn(exec.agent.session.id);
-      now.files = true;
-      const bytes = one.size <= 50 * 1024 * 1024 && await readFile(file).catch(() => null);
-      now.made.set(file, {was:now.made.get(file) ? now.made.get(file).was : known.sums.get(one.id), loose:!bytes || !checked.has(digest(bytes)) && holdsAmounts(one.name, bytes)});
-      if (one.size > 50 * 1024 * 1024) continue;
-      const wrong = auditOfficeFile(one.name, await readFile(file).catch(() => Buffer.alloc(0)));
-      if (wrong.length) { doubtful.set(one.id, exec.agent?.session.id); notes.push(`程序核对：${one.id} ${wrong.join('')}` + (/存成了文字/.test(wrong.join('')) || /没有计算结果/.test(wrong.join('')) ? `请用 ${EDIT}，写 file 和 fix:true。` : '')); }
-      else doubtful.delete(one.id);
+    } else if (known) {
+      const now = await listOutputs(root).catch(() => null);
+      if (now && [...known.keys()].some(id => !now.some(one => one.id === id))) turn(exec.agent.session.id).removed = true;
+      for (const one of now ?? []) {
+        if (known.get(one.id) === one.mtime + ':' + one.size) continue;
+        const file = path.join(root, one.id);
+        if (!known.has(one.id) && SCRIPT.test(one.name) && one.size < 1024 * 1024) { const made = helper(exec.agent, one.id, await readFile(file, 'utf8').catch(() => '')); if (made) made.ran = true; }
+        if (!isOffice(one)) { turn(exec.agent.session.id).other.add(one.name); continue; }
+        if (COPY.test(one.name)) continue;
+        const now = turn(exec.agent.session.id);
+        now.files = true;
+        const bytes = one.size <= 50 * 1024 * 1024 && await readFile(file).catch(() => null);
+        now.made.set(file, {was:now.made.get(file) ? now.made.get(file).was : known.sums.get(one.id), loose:!bytes || !checked.has(digest(bytes)) && holdsAmounts(one.name, bytes)});
+        if (one.size > 50 * 1024 * 1024) continue;
+        const wrong = auditOfficeFile(one.name, await readFile(file).catch(() => Buffer.alloc(0)));
+        if (wrong.length) { doubtful.set(one.id, exec.agent?.session.id); notes.push(`程序核对：${one.id} ${wrong.join('')}` + (/存成了文字/.test(wrong.join('')) || /没有计算结果/.test(wrong.join('')) ? `请用 ${EDIT}，写 file 和 fix:true。` : '')); }
+        else doubtful.delete(one.id);
+      }
     }
     return notes.length ? {...decision, content:[...(decision.content ?? result.content), {type:'text', text:notes.join('\n')}]} : decision;
   });
@@ -283,11 +287,16 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
     });
     return next();
   });
-  const OFFICE = /word|excel|ppt|powerpoint|pdf|docx|xlsx|表格|报表|工作簿|幻灯|演示/i, NONE = '这次没有生成或改动任何文件。', NOT_YET = `用户要的文件还没有做出来。现在就调用 ${MAKE} 做，一次写全内容，本案流水用 case_flows 由程序取数。修改已有文件或转成 PDF 用 ${EDIT}。做不了就用一句话说明原因。`;
+  const OFFICE = /word|excel|ppt|powerpoint|pdf|docx|xlsx|(?<!文本)文档|表格|报表|工作簿|幻灯|演示/i, NONE = '这次没有生成或改动任何文件。', NOT_YET = `用户要的文件还没有做出来。现在就调用 ${MAKE} 做，一次写全内容，本案流水用 case_flows 由程序取数。修改已有文件或转成 PDF 用 ${EDIT}。做不了就用一句话说明原因。`;
   /** Whether another tool left a file outside the case folder in this turn, as file-results.mjs saw it. */
   const elsewhere = (agent, since) => savedOutside.get(agent.session) >= since;
-  /** What can be said when no Office file came of a turn: a text file or one saved elsewhere is a file, too. */
-  const nothing = (agent, {since, other}) => elsewhere(agent, since) ? '' : !other ? NONE : OFFICE.test(words(agent).last) ? '这次没有做成 Word、Excel、PPT 或 PDF 文件。' : '';
+  /** What can be said when no Office file came of a turn, or '': a script, a text file or one saved elsewhere is a file,
+   * too, and what was to be deleted is gone. */
+  const nothing = (agent, {since, other, removed, open}) => {
+    const {last} = words(agent);
+    if (elsewhere(agent, since) || removed && /删|去掉|移|改名|重命名/.test(last) && !/转|另存|[做存写]成|生成|导出|制作/.test(last) || [...other].some(name => name && last.includes(name))) return '';
+    return !other.size && !removed && !open ? NONE : OFFICE.test(last) ? '这次没有做成 Word、Excel、PPT 或 PDF 文件。' : '';
+  };
   /** The files of this turn, as they are on the disk now. */
   async function present(id) {
     const {since, made:mine, open} = turn(id), found = [];

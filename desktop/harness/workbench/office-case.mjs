@@ -5,7 +5,7 @@ export const caseRows = new WeakMap();
 export const asksForFile = question => /word|excel|ppt|powerpoint|pdf|docx|xlsx|文档|文件|表格|报表|报告|幻灯|演示稿|导出|存成|存为|保存|另存|生成一[份个]|做一[份个张]|写一份/i.test(question);
 /** Session -> what the program knows of the files of the turn that is under way; set by the office plugin. */
 export const turnFiles = new Map();
-const KIND = '(?:word|excel|pptx?|powerpoint|pdf|docx?|xlsx?|文档|文件|表格|报表|工作簿|幻灯片?|演示文?稿|[^\\s，。；、“”]+\\.(?:docx?|xlsx?|pptx?|pdf))';
+const KIND = '(?:word|excel|pptx?|powerpoint|pdf|docx?|xlsx?|文档|文件(?!夹)|表格|报表|工作簿|幻灯片?|演示文?稿|[^\\s，。；、“”]+\\.(?:docx?|xlsx?|pptx?|pdf))';
 const A = '一?[份个张篇]', NEAR = `(?!过|了|的)[^的。？?！!\\n]{0,4}?(?:的)?[^。？?！!\\n]{0,12}?${KIND}`;
 const MADE = new RegExp(`(?:(?:做|写|整理|汇总|合并)(?:一下)?(?:成|为|到|出|进|${A})|制作|生成|新建|创建|导出|输出|另存|保存|存(?:成|为|到|进|一)|转(?:换)?(?:成|为|到)|换成|改成|(?:给我|要|来|列|出|弄|搞)(?:一下)?${A})${NEAR}|(?:用|做|存|转|放(?:到|进))\\s*(?:一下|个)?\\s*(?:word|excel|pptx?|powerpoint|pdf)(?!\\s*(?:文件|文档|表格?)?\\s*(?:的|中|上|里(?!\\s*$)|[^\\s，。]{1,8}里))`, 'i');
 const CHANGED = new RegExp(`${KIND}[^。？?！!\\n]{0,30}?(?:改[成为]|替换[成为]|换成|删[掉去除]|转[成为换]|另存|保存[成为])|(?:把|将|在|给)[^。？?！!\\n]{0,20}${KIND}[^。？?！!\\n]{0,30}?(?:改一?下|修改|更新|加上|加一|补上)(?!过|了)`, 'i');
