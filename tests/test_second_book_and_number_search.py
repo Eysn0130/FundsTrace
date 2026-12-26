@@ -8,7 +8,7 @@ writes the book's second number, in a column the import left unread, ties that n
 import pytest
 
 from app import db
-from app.services.decisions import evidence_import, evidence_number, second_book
+from app.services.decisions import evidence_import, evidence_number, import_columns, second_book
 from test_proven_destinations import A, B, C, D, E, NAMES, imported
 
 G = "6222000090000009"  # a guarantor: never the other party
@@ -159,6 +159,10 @@ def test_a_number_in_an_unread_column_of_the_books_own_original_is_found_with_it
     assert (note.rows, note.alone, note.with_own) == (1, 0, 1)
     text = evidence_number.finding(found).text
     assert "查询用卡" in text and "未登记用途" in text and "5 行写着它" in text
+    # Each place has a code an answer can name, in the order of `cited`.
+    listed = evidence_number.finding(found)
+    assert text.count("P1：") == text.count("P2：") == 1 and len(listed.cited) == 2
+    assert listed.cited[0] == (column.source_id, column.member_path, column.header_row, column.column)
     # Places, headings and counts: no other cell's text, and not the note's words.
     assert "对应卡号" not in text and NAMES[B] not in text and B not in text
 
@@ -190,3 +194,58 @@ def test_a_search_cut_by_its_row_limit_says_that_it_did_not_read_everything(clie
     found = evidence_number.search(case, CARD, [A], row_limit=3)
     assert not found.complete and found.rows == 3
     assert "没有读全" in evidence_number.finding(found).text
+
+
+def test_the_reviews_tool_takes_a_books_code_and_never_a_number(client, make_case):
+    case = make_case()
+    imported(client, case, _book(A, PAID, extra=[("查询用卡", [CARD] * 5)]), "own.csv")
+    checked = []
+    tool = evidence_number.tool(case, CARD, {"B1": [A], "B2": [C]}, check=lambda: checked.append(1))
+    assert tool.target_schema["properties"]["book"]["enum"] == ["B1", "B2"]
+    found = tool.run({}, {"book": "B1"})
+    # The question's own check runs before the originals are read and again before the answer goes back.
+    assert len(checked) == 2 and found.numbers["places"] == 1 and found.numbers["as_unread"] == 1
+    assert "候选账本 B1" in found.text and "查询用卡" in found.text and A not in found.text
+    assert tool.run({}, {"book": "B2"}).numbers["members"] == 0
+    for target in ({"book": A}, {"book": "B3"}, {}, {"book": "B1", "number": G}):
+        with pytest.raises(evidence_number.Unavailable):
+            tool.run({}, target)
+    with pytest.raises(ValueError):
+        evidence_number.tool(case, CARD, {A: [A]})
+
+
+def test_a_question_that_is_withdrawn_while_the_originals_are_read_returns_nothing(client, make_case):
+    case = make_case()
+    imported(client, case, _book(A, PAID, extra=[("查询用卡", [CARD] * 5)]), "own.csv")
+    calls = []
+
+    def check():
+        calls.append(1)
+        if len(calls) == 2:
+            raise evidence_number.Unavailable("stale")
+
+    with pytest.raises(evidence_number.Unavailable):
+        evidence_number.tool(case, CARD, {"B1": [A]}, check=check).run({}, {"book": "B1"})
+
+
+def test_the_import_question_states_the_two_counts_of_the_second_books():
+    line = import_columns.second_book_line(7, {"rows": 5, "parties": 4})
+    assert "第7列有5行" in line and "4个不同的对方" in line and "不能单独认定" in line
+    for counted in ({"rows": 3, "parties": 4}, {"rows": -1, "parties": 0}, {"rows": "5", "parties": 4}):
+        with pytest.raises(ValueError):
+            import_columns.second_book_line(7, counted)
+
+
+def test_the_counts_are_part_of_the_question_and_of_its_digest():
+    Column = import_columns.Column
+    columns = [Column(1, "交易时间", ("2026-03-01 10:00:00",), "trade_time"), Column(2, "往来号码", (B,), None)]
+    options = dict(header_row=1, sample_rows=[2])
+    plain = import_columns.column_material(2, columns, ["counter_account"], **options)
+    counted = import_columns.column_material(2, columns, ["counter_account"], second_book={"rows": 5, "parties": 4},
+                                             **options)
+    assert plain.text in counted.text and "本案其他账本核对" in counted.text and "本案其他账本核对" not in plain.text
+    assert counted.sha256 != plain.sha256 and counted.options == plain.options
+    # Only the present question may carry them.
+    with pytest.raises(ValueError):
+        import_columns.column_material(2, columns, ["counter_account"], second_book={"rows": 5, "parties": 4},
+                                       version=import_columns.EXPANDED_COLUMN_VERSION, **options)

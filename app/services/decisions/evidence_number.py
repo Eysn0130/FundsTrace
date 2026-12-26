@@ -25,7 +25,7 @@ from ... import account_keys, db, import_originals
 from .. import imports, trace_review
 from ..cases import ServiceError
 from . import shown_text
-from .evidence import Finding, Unavailable
+from .evidence import Finding, Tool, Unavailable
 
 VERSION = "evidence-number-v1"
 TOOL = "number_in_original"
@@ -169,14 +169,15 @@ def search(case_id, number, accounts, *, row_limit=ROWS):
 
 
 def finding(found, *, name="这个号码", book="候选账本", limit=1500):
-    """`found` as a review reads it: one line per column, most rows first. Places, headings and counts only."""
+    """`found` as a review reads it: one line per column, most rows first, each under a code (P1, P2, …) by which
+    an answer names the place it rests on; `cited` holds the places in that order. Places, headings and counts only."""
     head = (f"{name}在{book}自己的原件里：读了 {found.members} 个表、{found.rows} 行，"
             + (f"写着它的列有 {len(found.places)} 处" if found.places else "没有哪一格写着它")
             + ("" if found.complete else "；有的原件读不回或行数超限，没有读全，不能据此说没有") + "。")
     lines, shown = [], 0
     for place in found.places[:PLACES]:
         heading = shown_text.kept(re.sub(r"\s+", " ", place.heading).strip()[:20])[0]
-        line = (f"来源{place.source_id[:8]} 表头行{place.header_row} 第{place.column}列「{heading}」（{_ROLE[place.role]}）："
+        line = (f"P{shown + 1}：来源{place.source_id[:8]} 表头行{place.header_row} 第{place.column}列「{heading}」（{_ROLE[place.role]}）："
                 f"{place.rows} 行写着它，其中整格只有它的 {place.alone} 行、同格还写着本账本账号的 {place.with_own} 行，"
                 f"首见物理行 {'、'.join(map(str, place.first))}。")
         if len(head) + sum(map(len, lines)) + len(line) + 16 > limit:
@@ -190,3 +191,26 @@ def finding(found, *, name="这个号码", book="候选账本", limit=1500):
                **{f"as_{role}": sum(1 for place in found.places if place.role == role) for role in _ROLE}}
     cited = tuple((place.source_id, place.member_path, place.header_row, place.column) for place in found.places[:shown])
     return Finding(text, numbers, cited, bool(rest) or not found.complete)
+
+
+def tool(case_id, number, books, *, check=lambda: None, name="标出的号码"):
+    """The review's tool for one question about `number`. `books` maps the question's own code of each candidate
+    book to the spellings of that book's numbers as the case registers them: the model names a code, never a
+    number. `check` is the question's own test that it is still the current one (the case, its revision, the
+    grant); it is called before the originals are read and again before anything is returned."""
+    codes = sorted(books)
+    if not codes or any(type(code) is not str or not re.fullmatch(r"[A-Z][A-Z0-9]{0,7}", code) for code in codes):
+        raise ValueError("candidate books are named by short codes")
+    schema = {"type": "object", "additionalProperties": False, "required": ["book"],
+              "properties": {"book": {"type": "string", "enum": codes}}}
+
+    def run(binding, target):
+        if type(target) is not dict or set(target) != {"book"} or target["book"] not in books:
+            raise Unavailable("target_invalid")
+        check()
+        found = search(case_id, number, books[target["book"]])
+        check()
+        return finding(found, name=name, book=f"候选账本 {target['book']} ")
+
+    return Tool(1500, run, f"查{name}在所选候选账本自己的原件里写在哪些列：原表头、导入怎样读这一列、写着它的行数。"
+                           "只给位置和计数，不给别的格的内容。未登记用途的列也查。", schema)
