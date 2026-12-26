@@ -76,6 +76,9 @@ class Feed(NamedTuple):
     pending: Callable[[int, "int | None"], "list[str]"]
     ask: Callable[[Any, int, str], Any]
     questions: Callable[[], "tuple[str, ...]"]
+    # `shown(case_id, position)`: the positions a canvas marks while this one is asked, where the question stands for
+    # others. Called under the queue's lock: it reads no database and answers from what `pending` has listed.
+    shown: "Callable[[int, str], tuple[str, ...]] | None" = None
 
 
 @dataclass(eq=False)
@@ -115,11 +118,17 @@ def _measured(domain, runtime):
                for entry in calibration.unit_entries(domain, question, model))
 
 
-def register_feed(domain, pending, ask, questions):
+def register_feed(domain, pending, ask, questions, shown=None):
     """A domain's own feed, registered when its module loads. Domains are listed in `registry.DOMAINS` order."""
     if domain not in registry.DOMAINS:
         raise ValueError("unregistered decision domain")
-    _feeds[domain] = Feed(pending, ask, questions)
+    _feeds[domain] = Feed(pending, ask, questions, shown)
+
+
+def _shown(case_id, domain, position):
+    """Where a question at work is displayed: at its own position, or where its domain says."""
+    feed = _feeds.get(domain)
+    return (feed.shown(case_id, position) if feed is not None and feed.shown is not None else None) or (position,)
 
 
 def _load_domains():
@@ -157,6 +166,9 @@ class Decision:
     review: str | None = None
     review_gate: Gate | None = None
     investigation: Choice | None = None
+    # The option the review's readings of headings stand for, each the same in both option orders and with a place in the
+    # originals that the domain proved (`heading_meaning.review_gate`). Never a blind tally.
+    headings_read: str | None = None
 
 
 @dataclass(eq=False)
@@ -522,6 +534,7 @@ class DecisionQueue:
             if self._asking is not None and fed is not None and self._asking_for is fed:
                 pending.append(self._asking[1:])
             pending = list(dict.fromkeys([*pending, *(fed.positions if fed is not None and fed.positions else ())]))
+            pending = list(dict.fromkeys((domain, place) for domain, position in pending for place in _shown(case_id, domain, position)))
             listing = fed is not None and fed.positions is None and bool({"pair", "trace"} & {*_feeds} - self._idle)
         waiting = None
         if pending:
@@ -890,8 +903,8 @@ class DecisionQueue:
         # A historical blind tally is never a publication grant. Import staging
         # has its own confirmation-only path and cannot publish card decisions.
         if (decision.review_gate is not None and gate.passed and not item.suggestion_only
-                and (not isinstance(gate, Gate) or decision.investigation is None
-                     or decision.investigation.choice != gate.choice or item.authorize is None)):
+                and (not isinstance(gate, Gate) or item.authorize is None or gate.choice is None
+                     or gate.choice != (decision.headings_read if decision.investigation is None else decision.investigation.choice))):
             gate = Gate(False, None, "review_evidence_missing")
             decision = replace(decision, review_gate=gate)
         if not gate.passed:
