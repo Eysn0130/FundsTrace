@@ -144,8 +144,11 @@ def _accounts(case_id, keys, alone, kept, idle):
 
 def _tell_strange(case_id, books, keys):
     """Mark each 冲正 whose text names a long number no row of the case can bear (``strange``): longer by two digits or
-    more than every serial its own book writes, and in no other row of the case, whole, in part,
-    masked or as a spreadsheet shortens it. A bank may name its own trace number there, not the serial it prints: that
+    more than every serial its own book writes, and in no other row of the case. A row that writes it whole speaks
+    against the pair whatever its amount. One that writes a part of it, or shows it masked or as a spreadsheet shortens
+    it, does only where it may be the payment itself, of the same amount and at a time the reversal could find it, or
+    where a row of the same account bears ten digits of it. A date inside the number is no number of a row (2026-12-26).
+    A bank may name its own trace number there, not the serial it prints: that
     speaks neither for a payment nor against one (2026-12-26). A row nobody could read bears its number all the same,
     and where it may be the payment itself the balances prove no other (``_unread``)."""
     citing, forms, account_of, unnumbered = {}, {}, {}, set()
@@ -179,33 +182,47 @@ def _tell_strange(case_id, books, keys):
     parts = {(bare, bare[start:end]) for bare in citing for start in range(len(bare)) for end in range(start + 7, len(bare) + 1)}
     common = Counter(part for _, part in parts)
     parts = [(bare, part) for bare, part in parts
-             if len(part) >= 10 or any(form.startswith(part) or form.endswith(part) for form in forms[bare])
-             or common[part] < COMMON_PART or 2 * common[part] < len(citing)]
+             if not _is_date(part) and (len(part) >= 10 or any(form.startswith(part) or form.endswith(part) for form in forms[bare])
+             or common[part] < COMMON_PART or 2 * common[part] < len(citing))]
     whole = [(bare, form) for bare in citing for form in forms[bare]]
-    borne = set()
+    borne, amounts = set(), sorted({fact["amount"] for facts in citing.values() for fact in facts})
     numbers = f"""with kept_out as (select r.details_json from import_records r
             join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
             where r.case_id=? and r.disposition not in ('imported','removed') and {active_support_sql('p')}),
-        written as materialized (select distinct number from (
-            select trade_no number from flows where case_id=?
-            union all select json_extract_string(cell,'$.raw') from (
+        numbered as (
+            select trade_no number,abs(amount) amount,trade_time moment,self_account own from flows where case_id=?
+            union all select json_extract_string(cell,'$.raw'),null,null,null from (
                 select unnest(json_extract(json_extract_string(details_json,'$.source_field_evidence'),'$[*]')) cell
                 from kept_out where json_valid(json_extract_string(details_json,'$.source_field_evidence')))
                 where json_extract_string(cell,'$.field')='trade_no'
-            union all select json_extract_string(json_extract_string(details_json,'$.source_ledger_evidence'),'$.row.trade_no')
-                from kept_out where json_valid(json_extract_string(details_json,'$.source_ledger_evidence'))) where coalesce(number,'')<>''),
-        plain as (select number,ltrim(regexp_replace(lower(translate(number,'０１２３４５６７８９','0123456789')),'[^0-9a-z]','','g'),'0') bare from written)"""
-    for row in db.q_raw(f"""{numbers}
-            select distinct c.bare from plain p join (select unnest(?::varchar[]) bare,unnest(?::varchar[]) part) c on c.part=p.bare
-            union select c.bare from plain p join (select unnest(?::varchar[]) bare,unnest(?::varchar[]) form) c
-              on length(p.bare)>length(c.form) and contains(p.bare,c.form)""",
-                        [case_id] * 2 + [*map(list, zip(*parts)), *map(list, zip(*whole))]):
+            union all select json_extract_string(evidence,'$.row.trade_no'),abs(try_cast(json_extract_string(evidence,'$.row.amount') as decimal(38,2))),
+                    try_cast(json_extract_string(evidence,'$.row.trade_time') as timestamp),json_extract_string(evidence,'$.row.self_account')
+                from (select json_extract_string(details_json,'$.source_ledger_evidence') evidence from kept_out) where json_valid(evidence))"""
+    bared = "ltrim(regexp_replace(lower(translate(number,'０１２３４５６７８９','0123456789')),'[^0-9a-z]','','g'),'0')"
+    for row in db.q_raw(f"""{numbers}, plain as (select distinct {bared} bare from numbered where coalesce(number,'')<>'')
+            select distinct c.bare from plain p join (select unnest(?::varchar[]) bare,unnest(?::varchar[]) form) c
+              on length(p.bare)>=length(c.form) and contains(p.bare,c.form)""",
+                        [case_id] * 2 + [*map(list, zip(*whole))]):
         borne.add(row["bare"])
-    shortened = [row["number"] for row in db.q_raw(f"{numbers} select number from written where regexp_matches(number,?)",
-                                                   [case_id] * 2 + [_SHORTENED.pattern])]
-    shown = {tuple(piece for part in _SHORTENED.split(unicodedata.normalize("NFKC", number)) if (piece := sign._bare_number(part))) for number in shortened} - {()}
-    strange = [fact for bare, facts in citing.items()
-               if bare not in borne and not any(_shows(pieces, form) for pieces in shown for form in forms[bare]) for fact in facts]
+    partly = defaultdict(set)
+    if parts:
+        for row in db.q_raw(f"""{numbers}, plain as (select {bared} bare,amount,moment,own from numbered where coalesce(number,'')<>'')
+                select distinct c.bare,c.part,p.amount,p.moment,p.own from plain p
+                join (select unnest(?::varchar[]) bare,unnest(?::varchar[]) part) c on c.part=p.bare
+                where length(c.part)>=10 or p.amount is null or p.amount in (select unnest(?::varchar[])::decimal(38,2))""",
+                            [case_id] * 2 + [*map(list, zip(*parts)), amounts]):
+            partly[row["bare"]].add((row["amount"], row["moment"], keys.get(row["own"], row["own"]) if len(row["part"]) >= 10 else None))
+    # An account that writes shortened numbers is left out above: here only the amount can tell.
+    for row in db.q_raw(f"""{numbers} select distinct number,amount,moment from numbered where regexp_matches(number,?)
+            and (amount is null or amount in (select unnest(?::varchar[])::decimal(38,2)))""",
+                        [case_id] * 2 + [_SHORTENED.pattern, amounts]):
+        pieces = [piece for part in _SHORTENED.split(unicodedata.normalize("NFKC", row["number"])) if (piece := sign._bare_number(part))]
+        for bare in citing if pieces else ():
+            if any(_shows(pieces, form) for form in forms[bare]):
+                partly[bare].add((row["amount"], row["moment"], None))
+    strange = [fact for bare, facts in citing.items() if bare not in borne for fact in facts
+               if not any(own == account_of[id(fact)] or (amount is None or amount == Decimal(fact["amount"])) and (at is None or _found_by(fact, at))
+                          for amount, at, own in partly[bare])]
     if not strange:
         return
     unread, raws = _unread(case_id), defaultdict(set)
@@ -217,17 +234,29 @@ def _tell_strange(case_id, books, keys):
             unread += [(balance_chain.account_key(account), Decimal(fact["amount"]), datetime.fromisoformat(fact["time"]))
                        for fact in facts if fact["time"] and not fact["reversal"]]
     for fact in strange:
-        account, back = account_of[id(fact)], datetime.fromisoformat(fact["time"]).replace(tzinfo=None)
+        account = account_of[id(fact)]
         names = raws[account] | {balance_chain.account_key(account)}
 
-        def before(at):
-            """Whether a moment is one at which the reversal could find a payment; a date alone may be any of its day."""
-            timed = not fact["midnight"] and at.time() != time.min
-            return at.date() <= back.date() <= at.date() + timedelta(days=sign.ADJACENT_DAYS) and (not timed or at <= back)
-
         fact["strange"] = not any(
-            (own is None or own in names) and (amount is None or amount == Decimal(fact["amount"])) and (at is None or before(at))
+            (own is None or own in names) and (amount is None or amount == Decimal(fact["amount"])) and (at is None or _found_by(fact, at))
             for own, amount, at in unread) and ("unnumbered" if id(fact) in unnumbered else True)
+
+
+def _found_by(fact, at):
+    """Whether a moment is one at which the reversal could find a payment; a date alone may be any of its day."""
+    back = datetime.fromisoformat(fact["time"]).replace(tzinfo=None)
+    timed = not fact["midnight"] and at.time() != time.min
+    return at.date() <= back.date() <= at.date() + timedelta(days=sign.ADJACENT_DAYS) and (not timed or at <= back)
+
+
+def _is_date(part):
+    """Whether eight digits are a day a bank writes into its numbers (20260105): it tells no row from another."""
+    if len(part) != 8 or part[:2] not in ("19", "20"):
+        return False
+    try:
+        return bool(datetime.strptime(part, "%Y%m%d"))
+    except ValueError:
+        return False
 
 
 def _object(text):

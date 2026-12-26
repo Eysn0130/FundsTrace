@@ -133,11 +133,14 @@ def _bears(number, amount="3.00", other=C, **changed):
     ("cut, of a number that begins with letters", _bears("TRN20300601"), "TRN" + CITED),
     ("masked, of a number that begins with letters", _bears("TRN2030****5555"), "TRN" + CITED),
     ("digits of full width", _bears("".join(chr(ord(digit) + 0xFEE0) for digit in CITED)), CITED),
-    ("a short serial in the middle", _bears("12345678"), "20300601123456780001999"),
+    ("a short serial in the middle", _bears("12345678", "20.00", 交易时间="2026-01-09 10:00:00"), "20300601123456780001999"),
+    ("its last digits in another account", _bears(CITED[-12:], "20.00", 本方账号=NEW, 交易时间="2026-01-09 10:00:00"), CITED),
+    ("masked in another account", _bears("203006****5555", "20.00", 本方账号=NEW, 交易时间="2026-01-09 10:00:00"), CITED),
 ], ids=lambda value: value if isinstance(value, str) and " " in value else "")
 def test_a_number_some_row_of_the_case_may_bear_speaks_against_the_payment(client, make_case, why, bearer, cited):
     """Wherever that row stands, and though nobody could read it."""
-    _reads(client, make_case, {"a": [bearer], "b": [OPEN, PAID, _back(cited=cited), LATER]}, False)
+    _reads(client, make_case, {"a": [bearer], "b": [OPEN, PAID, _back(cited=cited), LATER]}, False,
+           left=int(bearer[HEAD.index("交易金额")] == "20.00"))
 
 
 @pytest.mark.parametrize("bearer", [_bears(CITED), _bears(CITED, 交易时间=""), _bears(CITED, 交易金额="abc"), _bears(CITED, 本方账号="")],
@@ -158,6 +161,34 @@ def test_a_file_that_bears_the_number_reopens_the_pair_and_its_withdrawal_ends_t
     notes = [source_ledger.direction_question_note(int(cid), row["flow_id"]) for row in db.q_raw(
         "select flow_id from case_reversals where case_id=? and paired", [int(cid)])]
     assert len(notes) == 2 and all("同一份文件第" in note and "按余额" in note for note in notes)
+
+
+DAY = "9001202601100000777766665555"  # a day stands inside the number the text names
+
+
+@pytest.mark.parametrize("why,row,cited", [
+    ("a day inside it", _bears("20260110", 本方账号=NEW), DAY),
+    ("a day inside it, of the same account, amount and time", _bears("20260110", "20.00", 交易时间="2026-01-09 10:00:00"), DAY),
+    ("the day it begins with", _bears("20300601", 本方账号=NEW), "20300601" + CITED[8:]),
+    ("a short serial, another amount", _bears("12345678", 本方账号=NEW, 交易时间="2026-01-09 10:00:00"), "20300601123456780001999"),
+    ("a short serial, weeks before", _bears("12345678", "20.00", 本方账号=NEW, 交易时间="2025-12-01 10:00:00"), "20300601123456780001999"),
+    ("a short serial, after the reversal", _bears("12345678", "20.00", 本方账号=NEW, 交易时间="2026-01-12 10:00:00"), "20300601123456780001999"),
+    ("its last digits, another account and amount", _bears(CITED[-12:], 本方账号=NEW), CITED),
+    ("masked, another account and amount", _bears("203006****5555", 本方账号=NEW), CITED),
+], ids=lambda value: value if isinstance(value, str) and " " in value else "")
+@pytest.mark.parametrize("files", ["one file", "two files"])
+def test_an_unrelated_file_takes_no_proven_pair_apart(client, make_case, why, row, cited, files):
+    """A row that is not the payment and shares a part of the named number says nothing, whenever its file comes."""
+    pair = {"b": [OPEN, PAID, _back(cited=cited), LATER]} if files == "one file" else {"b": [OPEN, PAID], "c": [_back(cited=cited), LATER]}
+    for first in (False, True):
+        cid = make_case(f"无关的文件 {first}")
+        if first:
+            _load(client, cid, a=[row])
+        _load(client, cid, **pair)
+        assert (_gone(client, cid)[1 if row[HEAD.index("交易金额")] == "20.00" and first else 0:], _dots(client, cid)) == ([], 0)
+        if not first:
+            _load(client, cid, a=[row])
+        assert (len(_gone(client, cid)), _dots(client, cid)) == (row[HEAD.index("交易金额")] == "20.00", 0)
 
 
 def _dated(form, rows, *, two=False):
