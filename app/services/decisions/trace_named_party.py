@@ -20,7 +20,7 @@ from typing import NamedTuple
 
 from ... import analysis_snapshot, db
 from ..cases import ServiceError
-from . import claims, evidence, party_mentions, registry, shown_text, trace_counterparty, trace_route  # noqa: F401 (its refusal reasons are used here)
+from . import claims, counterparty_numbers, evidence, party_mentions, party_text, registry, shown_text, trace_counterparty, trace_route  # noqa: F401 (its refusal reasons are used here)
 
 
 CLAIM = "TRACE-NAMED-PARTY" + claims.ASSESSED
@@ -171,6 +171,22 @@ def _plain(cell, mentions):
         if not all(map(_payment_words, _PLAIN_MARKS.split(re.sub("[A-Za-z0-9-]*[0-9][A-Za-z0-9-]*", " ", part)))):
             return False
     return True
+
+
+def labelled_number(heading, value, way):
+    """The one complete number this cell writes as the other end's account, beside nothing but what was paid
+    ("货款，收款账号：6222…"), or None. Nothing in it is left to judge: the column is headed as the other end, the label
+    says that it is an account and whose, every other word is one of the closed list, and all fit the row's direction."""
+    found = party_mentions.mentions(value) or []
+    if len(found) != 1 or found[0].kind != "number" or not party_text.headed(heading, way):
+        return None
+    [mention] = found
+    number, before = value[mention.start:mention.end], unicodedata.normalize("NFKC", value[:mention.start])
+    if (not party_mentions._ACCOUNT_BEFORE.search(before) or party_mentions.between(value, mention, found) or _steers(value, heading)
+            or not _ways(value, mention, found) <= {way} or party_text.is_other_number(heading, before, number)
+            or counterparty_numbers.multiple_accounts(number)):
+        return None
+    return number
 
 
 def _steers(cell, *beside):

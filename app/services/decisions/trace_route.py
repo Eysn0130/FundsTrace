@@ -518,9 +518,12 @@ def _written_party(case_id, row, header, line, own, *, source_row, incoming):
     A text does not show where a company's name begins: a remark may have grown together with it ("收款人：急办甲公司").
     Such a name counts only where a name column of the case writes the very same one, or where the heading itself asks
     for a name and the cell holds nothing else. Beside a complete number the step rests on the number, without the name."""
-    found = {}
+    from . import trace_named_party
+    found, way = {}, "in" if incoming else "out"
     for _, heading, value in _party_cells(row, header, line, own, incoming=incoming):
-        party = party_text.read(heading, value, "in" if incoming else "out")
+        party = party_text.read(heading, value, way)
+        if not party and (number := trace_named_party.labelled_number(heading, value, way)):
+            party = party_text.Party(number, None)
         if not party:
             return None
         found.setdefault((account_keys.spelling_key(party.number or ""), party.name), []).append((heading, value, party.number))
@@ -531,7 +534,6 @@ def _written_party(case_id, row, header, line, own, *, source_row, incoming):
     heading, value, number = next((cell for cell in cells if name and party_text.is_whole_cell(*cell[:2], name)), cells[0])
     if not _may_be_party(case_id, row, own, name, number, incoming=incoming):
         return None
-    from .. import tracing
     if any(tracing.text_refused(case_id, row["id"], _cell_hash(*cell[:2])) for cell in cells):
         return None  # The user did not follow what a judgment read here; a name learned later does not outrank that.
     where = f"原第 {source_row} 行“{heading.strip()}”列"

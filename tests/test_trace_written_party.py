@@ -184,5 +184,22 @@ def test_a_heading_that_asks_for_a_name_says_what_a_cell_holds_that_is_nothing_b
     assert party_text.read(heading, value, "out").name == NAME and party_text.is_whole_cell(heading, value, NAME) == fixed
 
 
+@pytest.mark.parametrize("value,settled", [
+    (f"货款，收款账号：{C}", True), (f"设备款 账号:{C}", True), (f"合同D69912528，货款，卡号：{C}。", True), (f"收款账号：{C}，货款", True),
+    # Whose account it is does not fit the row, or something is said that is no payment word.
+    (f"货款，付款账号：{C}", False), (f"货款，经办人账号：{C}", False), (f"货款，原收款账号：{C}", False), (f"货款，本人账号：{C}", False),
+    (f"货款，收款账号：{C}，已停用", False), (f"急办，收款账号：{C}", False), (f"货款，收款账号：{C}，{D}", False), (f"货款，{C}", False),
+    (f"货款，收款账号：{A}", False), (f"货款，收款账号：{C[:-3]}***", False), (f"货款，退款账号：{C}", False)])
+def test_a_labelled_account_number_beside_what_was_paid_settles_the_step_by_rule(client, make_case, value, settled):
+    cid, ids, _ = _case(client, make_case, _written(value))
+    anchor = ids[B, A, "100.03"]
+    out, _ = _ends(ids, anchor)
+    assert trace(client, cid, anchor, x=1)["picked_ids"] == (out if settled else [])
+    step = _step(client, cid, anchor)
+    assert step["status"] == ("proven" if settled else "pending")
+    if settled:
+        assert f"列写明对方：{value}。" in step["proof"]["sentence"] and not graph(client, cid)["trace_pending"]
+
+
 def test_a_number_a_bank_uses_for_itself_counts_only_where_the_original_calls_it_an_account():
     assert party_text.read("对方信息", "收款账号：102100099996", "out") == party_text.read("对方账号", "102100099996", "out") == ("102100099996", None)

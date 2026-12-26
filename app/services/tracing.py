@@ -56,7 +56,7 @@ BATCH_STEP_LIMIT = 10
 # v29: an unread column headed as the other end names the party where its whole cell is a complete number or company name.
 # v30: and only where the cell shows both ends of that name; a word glued to it may be the name's own.
 # v31: and only a company name that a name column of the case writes too, or that fills a cell headed as a name.
-# v32: nor one that begins with a word of the sentence such as 误 or 冲正.
+# v32: nor one that begins with a word of the sentence such as 误 or 冲正. A labelled account number counts beside what was paid too.
 TRACE_POLICY = "trace-window-v32"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
