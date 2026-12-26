@@ -178,13 +178,24 @@ def _plain(cell, mentions):
 
 # Money the named company itself is paid or pays. Rent, wages, freight, a fee or a deposit may go to somebody else.
 _ITS_OWN_MONEY = re.compile("货款|设备款|材料款|工程款|往来款|定金|订金|尾款|余款|预付款|进度款|结算款|款项|[收付汇转交缴领]款")
+# All that may stand between the last mark and the party: nothing, or whose name or number it is, in one form for each way.
+# Any other word there may name the account's own side ("到账账号", "应付款单位", "支付账户", "货款由") or whoever handed the
+# money in ("交款人"), and no list of such words is complete.
+_SIDE = {"out": "收款", "in": "付款"}
+_NAMED_AS = {way: re.compile(f"(?:户名|{side}(?:人|方|单位))?") for way, side in _SIDE.items()}
+_NUMBERED_AS = {way: re.compile(f"(?:{side})?(?:账号|账户|卡号)") for way, side in _SIDE.items()}
+# Elsewhere in the cell: where the money arrived, who has yet to pay or be paid, another instalment, the holder in person,
+# and a clause that breaks off before the one it speaks of.
+_NOT_THIS = re.compile("[到入]账|应[收付]款|剩余|余下|下个?月|下期|本人|[由应向给至到]\\s*(?=[,。、;:|()]|$)")
+# The number beside these is the customer's with the supplier, no bank account.
+_METERED = re.compile("水电|物业|户号")
 
 
 def plain_party(heading, value, way):
     """The party this cell writes beside nothing but what was paid, or None: one complete number labelled as an account
-    ("货款，收款账号：6222…"), or one name ("收款单位：甲公司，货款"). The column is headed as the other end, every other word
-    is one of the closed list, and all fit the row's direction. Whether a name is whole the text cannot show: the caller
-    has to know it from the case."""
+    ("货款，收款账号：6222…"), or one name ("收款单位：甲公司，货款"). The column is headed as the other end, what stands
+    directly before the party has one of a few forms (``_NAMED_AS``), every other word is one of the closed list, and all fit
+    the row's direction. Whether a name is whole the text cannot show: the caller has to know it from the case."""
     found = party_mentions.mentions(value) or []
     if len(found) != 1 or not party_text.headed(heading, way):
         return None
@@ -192,10 +203,13 @@ def plain_party(heading, value, way):
     text, before = value[mention.start:mention.end], unicodedata.normalize("NFKC", value[:mention.start])
     if party_mentions.between(value, mention, found) or _steers(value, heading) or not _ways(value, mention, found) <= {way}:
         return None
+    led = re.split(f"[{party_text._MARKS})]", re.sub("[ :(]+$", "", before))[-1].strip()
+    if (not (_NUMBERED_AS if mention.kind == "number" else _NAMED_AS)[way].fullmatch(led)
+            or _NOT_THIS.search(before + "|" + unicodedata.normalize("NFKC", value[mention.end:]))):
+        return None
     if mention.kind == "number":
         return party_text.Party(text, None) if (
-            party_mentions._ACCOUNT_BEFORE.search(before) and not party_text.is_other_number(heading, before, text)
-            and not counterparty_numbers.multiple_accounts(text)) else None
+            not _METERED.search(value) and not party_text.is_other_number(heading, before, text) and not counterparty_numbers.multiple_accounts(text)) else None
     beside = before + "\n" + unicodedata.normalize("NFKC", value[mention.end:])
     if (party_text.may_be_another(text) or re.search("[款费金租资酬息]", _ITS_OWN_MONEY.sub("", beside))
             or mention.kind == "person" and not party_mentions.is_placed(value, mention)):

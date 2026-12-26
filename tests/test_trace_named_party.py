@@ -1,5 +1,6 @@
 """The other party a sentence names in its own column: what may be asked, what the check proves, and the write-back."""
 import json
+import re
 import time
 
 import pytest
@@ -434,3 +435,24 @@ def test_the_name_of_a_ledger_of_the_case_reopens_a_judged_step(client, make_cas
     book = statement(C, ("2026-05-20 11:00:00", E, "进", "7.00")).decode().replace(",丙,", f",{NAME},").encode()
     imported(client, cid, book, "other.csv")
     assert _step(client, cid, anchor)["status"] == "pending" and graph(client, cid)["trace_pending"]
+
+
+# (the row it is taken on, the cell). On the other row, and with any other word in front, it stays open.
+_TAKEN = {"out": """账号：{n}，货款|货款，收款账号：{n}|收款账户 {n}，设备款|户名：{c}，货款|收款单位：{c}，货款|货款，收款人：李仿练|{c}，货款""",
+          "in": """账号：{n}，货款|货款，付款账号：{n}|付款卡号：{n}，货款|付款单位：{c}，货款|货款，付款人：李仿练|货款，{c}"""}
+_LEFT_OPEN = """到账账号：{n}，货款|入账账户：{n}，货款|货款已到账，账号：{n}|货款，应收款账号：{n}|应收款单位：{c}，货款|应付款账号：{n}，货款|应付款单位：{c}，货款|
+支付账号：{n}，货款|支付账户：{n}，货款|支付户名：{c}，货款|已付账号：{n}，货款|转账账号：{n}，货款|电汇账号：{n}，货款|货款由账号：{n}|货款由：{c}|货款由，{c}|货款至账号：{n}|货款到账号：{n}|货款给：{c}|货款向：{c}|
+水电费，户号：{n}|货款，户号：{n}|水电费，账号：{n}|物业费，收款账号：{n}|交款人：李仿练，货款|缴款人：李仿练，货款|领款人：李仿练，工程款|李仿练（本人），货款|
+合同D69912528：{c}，货款|剩余货款收款单位：{c}|货款，下月收款单位：{c}|部分货款，剩余，收款单位：{c}"""
+
+
+@pytest.mark.parametrize("way", ["in", "out"])
+def test_only_a_few_forms_in_front_of_the_party_let_a_rule_take_it(way):
+    """What stands there otherwise may name the account's own side, whoever brought the money, or another payment."""
+    fill = lambda cells: [cell.strip().format(n="6222020000000000018", c="仿真青云贸易有限公司") for cell in cells.split("|")]
+    read = lambda cell: named.plain_party("对方信息", cell, way)
+    other = "in" if way == "out" else "out"
+    assert [cell for cell in fill(_TAKEN[way]) if not read(cell)] == []
+    assert [cell for cell in fill(_LEFT_OPEN) if read(cell)] == []
+    # A cell that says who is paid is no reading of a receipt, and the reverse.
+    assert [cell for cell in fill(_TAKEN[other]) if re.search("[收付汇]款", cell) and read(cell)] == []
