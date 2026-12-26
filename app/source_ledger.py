@@ -1644,6 +1644,9 @@ def _answered_rows(case_id):
 
 
 def _open_rows(case_id):
+    """``open_rows``. A payment the table prints twice waits once, at its first print: the answer given there settles the
+    others too (table_restorations.copies). A print is told by its transaction number, second, account, amount and every
+    cell its question names; a row without a number or a clock stands for itself."""
     from .table_amount_sign import OPEN_ROW, QUESTION, open_facts
     asked = [item for item in open_questions(case_id) if item["field"] == "direction" and item["state"] == "pending"]
     if not asked:
@@ -1653,6 +1656,7 @@ def _open_rows(case_id):
             select r.source_id,r.record_no,r.member_path,r.source_row,s.filename,a.currency,
                 json_extract_string(r.details_json,'$.{QUESTION}') question,
                 json_extract_string(r.details_json,'$.source_time_evidence') clocks,
+                json_extract_string(r.details_json,'$.source_field_evidence') cells,
                 json_extract_string(r.details_json,'$.{OPEN_ROW}') facts
             from asked a join import_records r on r.case_id=? and r.source_id=a.source_id and r.record_no=a.record_no
             join import_sources s on s.case_id=r.case_id and s.source_id=r.source_id
@@ -1662,10 +1666,17 @@ def _open_rows(case_id):
     # A row read before these facts were written, or whose facts do not read, is listed without an amount.
     facts = [open_facts(row["facts"]) or {"amount": None, "account": None} for row in found]
     owners = _stream_owners(case_id, {row["account"] for row in facts} - {None})
-    items = []
+    items, printed = [], set()
     for row, stated in zip(found, facts):
         question, clocks = json.loads(row["question"]), json.loads(row["clocks"] or "{}").get("values", ())
         times = {clock["wall_clock"] or clock["raw"] for clock in clocks if clock["role"] in ("transaction", "unspecified")}
+        numbers = {cell["raw"] for cell in json.loads(row["cells"] or "[]") if cell["field"] == "trade_no" and cell["raw"]}
+        if len(numbers) == len(times) == 1 and ":" in min(times) and stated["account"] and stated["amount"] is not None:
+            posting = (row["source_id"], row["member_path"], row["currency"], *numbers, *times, stated["account"], stated["amount"],
+                       stated["balance"], json.dumps(question, sort_keys=True))
+            if posting in printed:
+                continue
+            printed.add(posting)
         items.append({**{key: row[key] for key in ("source_id", "record_no", "member_path", "source_row", "filename", "currency")},
                       "amount": None if stated["amount"] is None else format(Decimal(stated["amount"]), ".2f"),
                       "account": owners.get(stated["account"]), "trade_time": times.pop() if len(times) == 1 else None,
