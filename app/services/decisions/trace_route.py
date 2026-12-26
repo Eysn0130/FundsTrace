@@ -52,8 +52,9 @@ _PARTY_HEADING = re.compile(
     "对方|对手|对端|对象|相对(?=[户账])|对应(?=[户账单名])|来款|收款|付款|受款|收方|付方|收票|出票人|交易方|往来|来往|商户|受益|汇款|汇入|汇出"
     "|转入|转出|转账(?=户名|人|方)|他行|[入出进]账方|[借贷]方(?=[户账卡姓名开行客银]|单位(?!元|万|人民币))|counter(?=part|account|name|card|bank)"
     "|otherparty|opponent|pay(?:ee|er|or(?!der))|receiver|recipient|benefici|remit|sender|originator|transfer(?:ee|or(?!der))|creditor|debtor|merchant")
-# "查询卡号": the number the data were asked by, one of the holder's own, as the import reads it (importer.py, F48).
-_OWN_HEADING = re.compile("本[方人端]|主端|[我己]方|我行|调单|查询(?=[账卡户])|反查(?=[账卡户])|^(?:own|self|our|my)")
+_OWN_HEADING = re.compile("本[方人端]|主端|[我己]方|我行|调单|^(?:own|self|our|my)")
+# The number the data were asked by is the holder's own, by its heading alone (F85). Any word more may name another account.
+_QUERIED_HEADING = re.compile("查询(?:账[号户]|卡号)")
 _ACCOUNT_HEADING = re.compile("账[号户]|卡号|[方款]卡|账卡|account|acct|card|iban")
 _MEMO_HEADING = re.compile("摘要|备注|附言|用途|说明|留言|remark|memo|note|purpose|narrat|descri|summary")
 _FIGURE_HEADING = re.compile("(?<![大小定全差])额(?!外)|手续费|利率|币种|时间|日期|日$|有效期|amount|balance|currency|date|time|fee")
@@ -439,7 +440,7 @@ def _party_digits(heading):
     found = []
     for part in parts:
         party, account = _PARTY_HEADING.search(part), _ACCOUNT_HEADING.search(part)
-        if (_FIGURE_HEADING.search(part) or not party and _OWN_HEADING.search(part) or _PAPER_HEADING.search(part) and not account
+        if (_FIGURE_HEADING.search(part) or not party and (_OWN_HEADING.search(part) or _QUERIED_HEADING.fullmatch(part)) or _PAPER_HEADING.search(part) and not account
                 or _MEMO_HEADING.search(part) and not (account or re.search("户名|名称|全称|姓名|信息|name", part))):
             continue
         coded = _KIND_HEADING.search(part) or _MEMO_HEADING.search(part)

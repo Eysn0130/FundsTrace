@@ -229,7 +229,7 @@ def test_a_number_written_in_a_column_of_the_party_is_the_party(written):
 
 
 @pytest.mark.parametrize("heading", ["证件号码(查询条件)", "对方账号（查询条件）", "查询对象名称", "本方账户标识", "Account Balance", "账户余额 Account Balance", "己方账号", "账户有效期", "Pay Order No", "transfer_order_no", "借方（单位：元）", "收付标志",
-    "查询卡号", "查询账号", "查询帐号", "被查询账户", "反查账号", "待核列", "", "交易类型", "渠道标识", "证件号码", "客户信息", "交易地点"])
+    "查询卡号", "查询账号", "查询帐号", "查询账户", "待核列", "", "交易类型", "渠道标识", "证件号码", "客户信息", "交易地点"])
 def test_a_heading_that_names_no_party_means_none_whatever_the_cells_look_like(heading):
     for value in (C, "转账至" + C, "110101199001010011", "6222****0003"):
         assert _reads(value, heading=heading) is None and _reads(value, fields=["channel"], heading=heading) is None
@@ -248,7 +248,9 @@ def test_a_heading_that_may_mean_the_party_keeps_it_open_and_no_rule_takes_it():
     neither the import nor tracing reads them as its account."""
     from app import table_import
     from app.services.decisions import party_text
-    for heading in ("商户号", "对手身份证号", "对方原账号", "对方行号", "乙方账号", "代理账号", "查询对方账号", "对方查询账号"):
+    for heading in ("商户号", "对手身份证号", "对方原账号", "对方行号", "乙方账号", "代理账号", "查询对方账号", "对方查询账号",
+                    "查询账号关联账号", "查询账号去向账户", "查询账户资金去向账号", "查询账号来源账户", "查询账号上级账户", "查询账户转账账号",
+                    "查询账号（另一方）", "他人查询账号", "第三方查询账号", "代理查询账号", "反查账号", "被查询账号", "查询卡号/账号"):
         assert _reads(C, heading=heading) == "peer_in_unread_column", heading
         assert not table_import.party_account_heading(heading), heading
         assert party_text.read(heading, C, "out") is party_text.read(heading, C, "in") is None, heading

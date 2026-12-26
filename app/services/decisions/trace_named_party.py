@@ -203,7 +203,7 @@ def plain_party(heading, value, way):
     text, before = value[mention.start:mention.end], unicodedata.normalize("NFKC", value[:mention.start])
     if party_mentions.between(value, mention, found) or _steers(value, heading) or not _ways(value, mention, found) <= {way}:
         return None
-    led = re.split(f"[{party_text._MARKS})]", re.sub("[ :(]+$", "", before))[-1].strip()
+    led = re.split("[,。、;|]", re.sub("[ :(]+$", "", before))[-1].strip()
     if (not (_NUMBERED_AS if mention.kind == "number" else _NAMED_AS)[way].fullmatch(led)
             or _NOT_THIS.search(before + "|" + unicodedata.normalize("NFKC", value[mention.end:]))):
         return None
