@@ -147,7 +147,7 @@ def test_a_third_file_with_another_balance_leaves_it_open_in_every_order(client,
     other = [bare[26][:]]
     other[0][8] = "955.00"
     files, found = {"p.csv": table(proof), "n.csv": table(bare), "x.csv": table(other)}, set()
-    for turn, order in enumerate((("n.csv", "x.csv", "p.csv"), ("x.csv", "n.csv", "p.csv"))):
+    for turn, order in enumerate(itertools.permutations(files)):
         case = make_case(f"SYN third file {turn}")
         for name in order:
             load(client, case, (name, files[name]))

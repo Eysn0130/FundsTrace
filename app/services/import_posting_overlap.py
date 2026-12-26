@@ -3068,20 +3068,21 @@ def balanced_otherwise(case, plan, rows, excluded=(), held=()):
             if against and all(same[table] >= own for table in against):
                 found.discard(row["_source_row"])
         # Balances that prove the direction of one of the two decide it, whichever file came first (ruling of 2026-12-26):
-        # both are booked, and are one payment where the row of its number proves nothing (``same_side_pairs._marked_otherwise``).
+        # both are booked, and are one payment where the row of its number proves nothing, else asked (``same_side_pairs._marked_otherwise``).
         # So the payment still counts when either file is withdrawn.
         answers = {row["id"] for row in _booked(case, excluded, beside=doubted, detail=sign.ANSWER) if sign.answered(row["told"])}
         proved = {row["id"] for group in theirs.values() for row in group}
 
         def settles(row, other):
-            return (_way(other) != _way(row) and other["id"] not in answers and (other["id"] in proved) != (row["_source_row"] in mine)
-                    and (None in (row["balance"], other["balance"]) or row["balance"] == other["balance"]))
+            """Two balances that differ, or two proofs, leave it to the question; a print that agrees with the row says no more."""
+            mark = other["id"] in proved, row["_source_row"] in mine
+            return other["id"] not in answers and (mark[0] != mark[1] if _way(other) != _way(row) else mark != (True, False))
         for row in doubted:
             if row["_source_row"] not in found or not (stated_trade_no(row) or "").strip("0") or sign.answered(
                     plan["records"][row["_source_row"] - 1]["details"].get(sign.ANSWER)):
                 continue
             named = [other for key in (_posting(row, _way(row)), _opposite(row)) for other in alike.get(key, ()) if _one_number(row, other)]
-            if named and all(settles(row, other) for other in named) and not any(
+            if any(_way(other) != _way(row) for other in named) and all(settles(row, other) for other in named) and not any(
                     _one_number(row, other) for other in _beside(plan, row, counted)):
                 found.discard(row["_source_row"])
     if found & mine:
