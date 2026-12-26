@@ -5082,6 +5082,7 @@ def rebuild(case_id):
     together = [{row["cls"] for pair in group for row in pair} for group in mutual if len(group) > 1]
     # One number, amount and second, where a book leaves the other end blank (v54).
     from . import mirror_blank_end
+    answered = mirror_cards._held(case_id)
     settled = {classes.rep(flow_id) for pair in found for flow_id in pair[:2]} | held | classes.retired
     found += _keeping([(mirror_blank_end.RULE, *((row["cls"], _clock(row)) for row in pair)) for pair in mirror_blank_end.folds(
         case_id, classes, settled, classes.expand(frozenset(apart)), balance_conflicts)], classes)
@@ -5094,6 +5095,12 @@ def rebuild(case_id):
         disputed = disputed.union(*(group for group in together if not disputed.isdisjoint(group)))
         together = [group for group in together if disputed.isdisjoint(group)]
         found = [pair for pair in found if disputed.isdisjoint(pair[:2])]
+        # What mirror_blank_end read of a pair put back is read no longer; the user's answers stay.
+        ends, standing = mirror_cards._held(case_id), {classes.rep(flow_id) for pair in found for flow_id in pair[:2]}
+        if withdrawn := {key for key in ends if key not in answered and classes.rep(key[0]) not in standing}:
+            mirror_cards._write(case_id, {key: end for key, end in ends.items() if key not in withdrawn})
+            for cached in ("pending_rows", "pending_coverage"):
+                classes.__dict__.pop(cached, None)
         three, groups = _pending(case_id, (used - disputed) | held, set(), frozenset(apart), classes,
                                  serials, withheld | disputed)
     # Last, the records no rule above folds: a card paid here, its account's own book there.

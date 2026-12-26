@@ -17,7 +17,7 @@ from __future__ import annotations
 import unicodedata
 from collections import defaultdict
 
-from . import account_identity, counterparty, db, mirror_cards, mirror_doubts, mirror_pairs, mirror_relations, mirror_same_number
+from . import account_identity, account_keys, counterparty, db, mirror_cards, mirror_doubts, mirror_pairs, mirror_relations, mirror_same_number
 
 RULE = "serial"
 # Shorter ones are codes and row counts that repeat.
@@ -117,7 +117,7 @@ def _one_moment(payer, payee, dated):
 
 def _batching(case_id, pairs, classes):
     """The (book, other book) of these pairs whose first one writes some number on several different records of one way that
-    name the other book or nobody: it numbers batches, and its number tells of no one transfer."""
+    name the other book or nobody (a masked number names nobody): it numbers batches, and its number tells of no one transfer."""
     books = {(one["self_account"], other["self_account"]) for pair in pairs for one, other in (pair, pair[::-1])}
     rows = db.q_raw(f"""with n as materialized (
             select id,self_account own,trim(trade_no) number,self_account=payer_account paying,
@@ -128,7 +128,7 @@ def _batching(case_id, pairs, classes):
     towards, nobody = defaultdict(set), defaultdict(set)
     for row in rows:
         if mirror_pairs._plain_serial({"trade_no": row["number"]}) is not None:
-            blank = not row["other"] or counterparty.is_placeholder(row["other"])
+            blank = not row["other"] or counterparty.is_placeholder(row["other"]) or account_keys.masked(row["other"])
             (nobody[row["own"], row["number"], row["paying"]] if blank else
              towards[row["own"], row["other"], row["number"], row["paying"]]).add(classes.rep(row["id"]))
     found = {own for (own, *_), records in nobody.items() if len(records) > 1}
@@ -152,7 +152,7 @@ def _names(row, other, links):
              if counterparty.given(one, name=True)}
     named = counterparty.given(name, name=True)  # a bank's or a payment house's name too: it is not the other book's holder
     if account:
-        return account == other["self_account"] and not (named and known and mirror_cards._strange(name, known))
+        return account == other["self_account"] and not (named and (held := mirror_cards._holders(known)) and mirror_cards._strange(name, held))
     if written and not counterparty.is_placeholder(written):
         return False  # A number the case cannot read whole.
     return not named or mirror_cards._unmarked(name) in known
@@ -164,8 +164,8 @@ def _two_banks(one, other):
     if not (one[1] and other[1]):
         return False
     one, other = sorted((one[0], other[0]), key=len)
-    # 中国银行 is one bank, and no short form of 中国工商银行.
-    return one != other and ("中国" in (one, other) or not one or not account_identity._abridges(one, other))
+    # 中国银行 is one bank, and no short form of 中国工商银行; nor is 农业银行 one of 农业发展银行, as 浦发银行 is of 浦东发展银行.
+    return one != other and ("中国" in (one, other) or not one or "发展" in other and "发" not in one or ("村镇" in one) != ("村镇" in other) or not account_identity._abridges(one, other))
 
 
 def _ends(pairs):
