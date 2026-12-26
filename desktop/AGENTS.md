@@ -2,7 +2,7 @@
 
 Inherits the [root rules](../AGENTS.md). This file also applies to [desktop_backend.py](../desktop_backend.py) in the root directory. The app keeps its own appId, data directory, update source, and upgrade and signing identity, and does not borrow Analytix permissions. The Issuer runs offline and does not read cases. Carry licences according to the [licensing notes](../docs/licensing.md) and keep the [historical issuing material](../docs/activation-history.md).
 
-Use Rust for new parsing, conversion and calculation with settled rules where that does not delay the version in progress; connecting code in Electron stays as it is. See the [Rust rule](../AGENTS.md#rust).
+Use Rust for new parsing, conversion and calculation with settled rules where that does not delay the version in progress. This does not ask for the Electron connecting code to be rewritten in Rust. See the [Rust rule](../AGENTS.md#rust).
 
 ## Code Review Rules
 

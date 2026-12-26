@@ -41,8 +41,8 @@ Read the relevant rules and contracts by file path. Do not assume that starting 
 
 Use Rust wherever possible without delaying delivery. When it does not affect the schedule of the version in progress, write new parsing, conversion and calculation with settled rules in Rust. Rules still being corrected stay in Python until final. If Rust work would delay delivery, keep the current working implementation and defer that refactor to a later version. The purpose is to reduce future refactoring and maintenance cost, not to delay a release. This applies to 0.2.1 and to every later version.
 
-- Existing modules whose rules are settled may be converted under the same limit. What SQL can express stays in SQL.
-- A Rust part that replaces Python ships only when every result, errors included, matches Python on synthetic and real data, and the switch back to Python is kept.
+- New includes a full rewrite; inputs, outputs and boundaries must be clear. Existing modules whose rules are settled may be converted under the same limit. What SQL can express stays in SQL.
+- A Rust part that replaces Python ships only when every result, errors included, matches Python on synthetic and real data, the switch back to Python is kept, and Python still works when the module is missing or switched off.
 - A new function without a Python version is checked against independent ground truth and reports a clear error if the module cannot load.
 - Amounts are always exact decimals. Rust work never delays a correctness fix.
 - Scope and further conditions are in the [evolution notes](docs/evolution.md#2026-12-24-优先用-rust).

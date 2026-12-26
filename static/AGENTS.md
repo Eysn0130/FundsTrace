@@ -2,7 +2,7 @@
 
 Inherits the [root rules](../AGENTS.md). The graph, tables and exports consume the exact values, ranges, unknowns and calculation definitions the back end gives. In the interface, ordinary fund displays count in “笔”, and source observations and audits in “条”.
 
-The [Rust rule](../AGENTS.md#rust) covers back-end parsing, conversion and calculation with settled rules, in Rust wherever that does not delay the version in progress. Interface code stays in JavaScript.
+The [Rust rule](../AGENTS.md#rust) covers back-end parsing, conversion and calculation with settled rules, in Rust wherever that does not delay the version in progress. It does not ask for interface code to be rewritten in Rust.
 
 ## Entry points and state
 
