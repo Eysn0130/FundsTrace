@@ -190,10 +190,11 @@ def _find(connection, case_id=None):
                     count(distinct coalesce(j.kept_id,m.flow_id)) over twin=2 and count(distinct m.direction) over twin=2
                         and count(distinct m.account) over twin=1 and count(distinct {far}) over twin=1
                         and f.trade_time::time<>time '00:00:00' twinned,
-                    case when n.side=case m.direction when 'out' then 'payee' when 'in' then 'payer' end then trim(n.name) else {far} end other_name
+                    case when n.side is not null then trim(n.name) else {far} end other_name
                 from flows f join settled m on m.case_id=f.case_id and m.flow_id=f.id
                 left join same_side_folds j on j.case_id=m.case_id and j.flow_id=m.flow_id
                 left join counterparty_copies n on n.case_id=m.case_id and n.flow_id=m.flow_id
+                    and n.side=case m.direction when 'out' then 'payee' when 'in' then 'payer' end
                 window twin as (partition by m.case_id,f.amount,f.currency,f.trade_time)""")
         # The names the case's records give each of these accounts: that there are any, and those a record above bears.
         connection.execute(f"""create or replace temp table _own_holders as

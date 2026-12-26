@@ -632,7 +632,7 @@ G6数据工具复用顶栏二级菜单；导入确认面板位于原生顶层，
     - Known limit: a single row with neither number nor balance, printed by two files of which one has no summary column, counts once and raises no question, even where no other row supports that the two files are one ledger.
     - Known limit: the word for a reversal that only one of two files writes beside one number does not make a second payment.
     - 对方从仍有效的几份原件一起读（`app/counterparty_copies.py`）：先导入的一份没写对方，后来的副本写了的，画布、追踪、统计和导出都按写明的那份显示，并指到那份的行和格；那份撤回即恢复空白。入账记录本身不改，笔数和金额不变，补出来的对方也不作为与对方账本同一笔的证明。
-      - 另一份已登记为自己的一笔、后来与这一笔认作同一笔的（`same_side_folds`），计入的那一笔同样读它写的对方。不再认作同一笔时，各自恢复原样。
+      - 另一份已登记为自己的一笔、后来与这一笔认作同一笔的（`same_side_folds`），这几条都读几份合起来写明的同一个对方；只写付款方、收款方而没有本方账号的表，付款和收款两端各自这样读。币种读不出、由另一份写明的同一笔也一样。不再认作同一笔时，各自恢复原样。
       - 遮蔽、截短、带币种后缀或分段写的号码与全号相容时取全号。同一行写了账号和卡号的，是这一端的同一个对方。
       - 本方一侧已证明是同一笔、几份写了不同全号而户名是同一个完整户名的，对方是同一收款人，只对这一笔成立，不把两个号码连成一个账户。画哪个号码与导入次序无关：先取本案已有账本的号码，再取账号而不是卡号，最后按固定次序。没画出的号码写在来源说明里，按它也能搜到。
       - 户名不同、有遮蔽或缺写，本案另有记录写明其中一个号码属于别人，或两个号码都是本案的本方账号的，两边都不连，该笔照常计入本方的无对方小计并亮小黄点。

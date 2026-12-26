@@ -181,8 +181,9 @@ def test_a_print_booked_as_its_own_record_names_the_party_too(client, make_case,
 
 def verdict(client, case, answer):
     from app import analysis_snapshot
-    [group] = db.q_raw("select distinct group_key from same_side_group_members where case_id=?", [case])
-    ids = [str(row["flow_id"]) for row in db.q_raw("select flow_id from same_side_group_members where case_id=? order by 1", [case])]
+    group = db.q_raw("""select group_key,left_id,right_id from same_side_group_pairs where case_id=?
+        order by judged is not null,left_id,right_id""", [case])[0]
+    ids = [str(group["left_id"]), str(group["right_id"])]
     said = client.post(f"/api/v1/cases/{case}/same-side-decisions", json={"group_key": group["group_key"], "member_ids": ids, "verdict": answer,
                        "analysis_revision": analysis_snapshot.revision(case)})
     assert said.status_code == 200, said.text
@@ -240,6 +241,23 @@ def test_a_table_of_payers_and_payees_names_the_party_too(client, make_case, own
     assert shown(client, case) == before
 
 
+@pytest.mark.parametrize("order", [*permutations(range(2)), *permutations(range(3))], ids=str)
+def test_tables_that_each_leave_out_another_end_name_both(client, make_case, order):
+    """One file writes only who paid, one only who was paid; a third may write both."""
+    case = int(make_case("SYN ends"))
+    head = ["交易时间", "付款方账号", "付款方户名", "收款方账号", "收款方户名", "交易金额", "币种", "交易流水号"]
+    ends = [((OWN, "合成甲"), ("", "")), (("", ""), (C, "合成丙")), ((OWN, "合成甲"), (C, "合成丙"))]
+    prints = [(head, [["2026-03-01 11:00:00", *payer, *payee, "50.00", "CNY", "SYN-88"]]) for payer, payee in ends]
+    for upload in carried("csv", [prints[place] for place in order]):
+        load(client, case, upload)
+    while db.q_raw("select 1 from same_side_group_pairs where case_id=? and judged is null", [case]):
+        verdict(client, case, "same")
+    assert [(item["payer"], item["payee"], item["cnt"], item["total"]) for item in canvas_totals.all_relation_totals(case)] == [(OWN, C, 1, "50.00")]
+    assert not counterparty_copies.held_flows(case)
+    assert {(row["payer_account"], row["payee_account"]) for row in db.q_raw(
+        "select payer_account,payee_account from effective_flows where case_id=?", [case])} == {(OWN, C)}
+
+
 @pytest.mark.parametrize("unread,expected", [("blank", (C, "合成丙")), ("D", ("", ""))])
 @pytest.mark.parametrize("turned", [False, True])
 def test_a_print_in_an_unknown_currency_names_the_party_too(client, make_case, unread, expected, turned):
@@ -248,6 +266,9 @@ def test_a_print_in_an_unknown_currency_names_the_party_too(client, make_case, u
     prints = [(head, [[*row[:6], "01", *row[7:]] for row in rows]), print_of("C")]
     receipts = [load(client, case, upload) for upload in carried("csv", prints[::-1 if turned else 1])]
     assert party(case) == (*expected, unread == "D")
+    assert shown(client, case)[1] == [expected]
+    from app.services import case_database
+    assert {row for row in case_database.snapshot(case).connection.execute("select currency,fact_currency from ledger_rows").fetchall()} == {("CNY", "CNY")}
     _withdraw(client, case, receipts[0 if turned else 1])
     assert shown(client, case)[1] == [PARTIES[unread]]
 

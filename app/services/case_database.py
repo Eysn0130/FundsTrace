@@ -49,9 +49,8 @@ _SIDES_SQL = f"""select id,{_NAME_ONLY['payer']},{_NAME_ONLY['payee']},self_acco
     """select case_id,id,payer_account,payee_account,payer_account payer,payee_account payee,self_account,payer_name,payee_name,own_transfer
     from effective_flows where case_id={case}""") + ")"
 _CARDS_SQL = "select id,self_source_card,payer_bank,payee_bank from effective_flows where case_id={case}"
-# With the other party as the copies of the payment name it, as the canvas draws it (counterparty_copies).
-_WRITTEN_SQL = f"""select id,coalesce(trade_time,trade_time_utc) "time",trade_time_utc utc_time,amount,balance,currency,self_account own_account,
-    self_name own_name,payer_account,payer_name,payer_bank,payee_account,payee_name,payee_bank,summary,channel,trade_no,trade_time from {counterparty_copies.filled('flows')} where case_id={{case}}"""
+_WRITTEN_SQL = """select id,coalesce(trade_time,trade_time_utc) "time",trade_time_utc utc_time,amount,balance,currency,self_account own_account,
+    self_name own_name,payer_account,payer_name,payer_bank,payee_account,payee_name,payee_bank,summary,channel,trade_no,trade_time from flows where case_id={case}"""
 # Reuse the product's per-observation fact partition: only records in an event, a fold or a pending link come out of
 # it, every other one is a payment of its own.
 _FACTS_SQL = funds_projection.cte("select case_id,id,amount,currency,balance from flows where case_id={case}", unique=True, totals=True) + (
@@ -468,11 +467,12 @@ def _take(folder, case_id):
     # The reader of the open read, else the shared connection its lock is held for (db.read_snapshot).
     reader = getattr(db._read_state, "connection", None) or db.con()
     parts = {}
-    # A posting another original names the currency of is read in that currency, as every page of the product does.
+    # A posting another original names the currency of is read in that currency, and the other party
+    # is the one the copies of the payment name (counterparty_copies), as on every page of the product.
     book = source_ledger.settled_flows_sql(case_id, every=True)
     for name, sql in _PARTS.items():
         if name in ("written", "facts"):
-            sql = sql.replace(" from flows where", f" from {book} where", 1)
+            sql = sql.replace(" from flows where", f" from {counterparty_copies.filled(book) if name == 'written' else book} where", 1)
         path = (folder / f"{name}.parquet").as_posix().replace("'", "''")
         reader.execute(f"copy ({sql.replace('{case}', str(int(case_id)))}) to '{path}' (format parquet)")
         parts[name] = f"read_parquet('{path}')"
