@@ -95,6 +95,32 @@ def matched_chunks(documents, evidence):
     return list(seen.values())
 
 
+def _whole_text(doc):
+    """What a document reads as, passage by passage with what is hidden or a note, or None when it cannot stand for
+    another one: withheld, or recognized from an image."""
+    if doc.get("scans") or not doc.get("chunks"):
+        return None
+    return (tuple(chunk["content"] for chunk in doc["chunks"]),
+            tuple((block["text"], block.get("aside"), tuple(map(tuple, block.get("veiled", ()))))
+                  for block in doc.get("locations", ())))
+
+
+def with_equal_text(documents, pairs, folder):
+    """The retrieved chunks, and the same ones of every other document that reads the same from beginning to end.
+
+    The search returns one of several equal chunks, so an answer resting on it rests on each of these documents.
+    A shared passage is not enough: the rest of the other document may say something else, or take it back."""
+    read = {}
+    for doc, chunk in pairs:
+        if text := _whole_text(doc):
+            read.setdefault(text, set()).add(next(i for i, c in enumerate(doc["chunks"]) if c["id"] == chunk["id"]))
+    found = {chunk["id"] for _, chunk in pairs}
+    equal = [(doc, doc["chunks"][i]) for doc in documents for i in sorted(read.get(_whole_text(doc), ()))
+             if doc["chunks"][i]["id"] not in found]
+    gone = lost(folder, {doc["id"]: doc for doc, _ in equal}.values())
+    return [*pairs, *(pair for pair in equal if pair[0]["id"] not in gone)]
+
+
 def amounts_in_yuan(text):
     return {fact.value for fact in amount_binding.facts(text) if fact.currency == "CNY" and fact.value is not None}
 
@@ -1562,6 +1588,12 @@ def verified_answer(folder, documents, proof, question, answer, *, diagnostics=N
             diagnostics["guard_reason"] = reason
         return message, refs, True
     stored = matched_chunks(documents, proof)
+    if missing := lost(folder, {doc["id"]: doc for doc, _ in stored}.values()):
+        # The model has read text that nobody can check now, so nothing of the answer is shown.
+        gone = "》、《".join(dict.fromkeys(doc["name"] for doc, _ in stored if doc["id"] in missing))
+        return hold("source_unavailable", f"本次查到的《{gone}》原件已损坏或缺失，无法核对，暂不答复。请在知识库的原始文档中补回原件后再问。",
+                    list(dict.fromkeys(doc["id"] for doc, _ in stored if doc["id"] not in missing)))
+    stored = with_equal_text(documents, stored, folder)
     documents = [{**doc, "locations": without(doc["locations"], "apart")} if doc.get("locations") else doc for doc in documents]
     reading = {doc["id"]: doc for doc in documents}
     pairs = [(reading[doc["id"]], chunk) for doc, chunk in stored]
@@ -1570,11 +1602,6 @@ def verified_answer(folder, documents, proof, question, answer, *, diagnostics=N
     original_question = question
     requested = names.select(question, retrieved_parts)
     question = names.pattern.sub(" ", question)
-    if missing := lost(folder, {doc["id"]: doc for doc, _ in pairs}.values()):
-        # The model has read text that nobody can check now, so nothing of the answer is shown.
-        gone = "》、《".join(dict.fromkeys(doc["name"] for doc, _ in pairs if doc["id"] in missing))
-        return hold("source_unavailable", f"本次查到的《{gone}》原件已损坏或缺失，无法核对，暂不答复。请在知识库的原始文档中补回原件后再问。",
-                    list(dict.fromkeys(doc["id"] for doc, _ in pairs if doc["id"] not in missing)))
     available = {value.casefold() for _, c in pairs for value in CODE.findall(c["content"])}
     missing = [value for value in sorted(set(CODE.findall(question))) if value.casefold() not in available]
     refs = list(dict.fromkeys(d["id"] for d, c in pairs))
@@ -1679,6 +1706,8 @@ def reference_links(documents, answer):
     """A name in prose cannot identify one of multiple same-named attachments."""
     seen, citations = [], []
     _, mentions = SourceNames(documents).display(answer["text"], set(answer["ids"]))
+    # Of documents that read the same, the answer may name only one.
+    texts = {_whole_text(doc) for doc in documents if doc["id"] in mentions} - {None}
     for ordinal, doc in enumerate(documents):
         if doc["id"] not in answer["ids"]:
             continue
@@ -1691,6 +1720,7 @@ def reference_links(documents, answer):
             location = re.sub(r"第 (\d+) 至 \1 行$", r"第 \1 行", where.removeprefix("原文 · "))
             row.update(position=[block, start, end], name=label + " · " + location)
         seen.append(row)
-        if not shared and not answer["blocked"] and doc["id"] in mentions:
+        if not shared and not answer["blocked"] and (
+                doc["id"] in mentions or _whole_text(doc) in texts):
             citations.append(row)
     return seen, citations

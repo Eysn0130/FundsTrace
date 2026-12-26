@@ -121,6 +121,10 @@ const api=http.createServer(async (req,res)=>{
     }
     if(b.method==='revoke'){grants.delete(b.grant);return json({});}
     if(!valid||!grants.has(b.grant))return res.writeHead(409).end('{}');
+    if(b.params?.arguments.first){
+      assert.deepEqual(b.params.arguments,{text:'',first:true});
+      return json({content:[{type:'text',text:b.params.question==='what do the papers say'?'no papers yet':''}]});
+    }
     if(b.params?.arguments.late)return json({content:[{type:'text',text:requests.length?'found so far':''}]});
     if(b.params?.name==='case_db_answer')return json(b.params.arguments.text==='not read'?{content:[{type:'text',text:''}],again:'look again'}:
       {content:[{type:'text',text:b.params.arguments.text}]});
@@ -229,6 +233,17 @@ try{
       assert.equal(requests.length,Number(lent));
       if(!lent)assert.match(await lastWords(),notReady);
     }
+  });
+  await scenario('what needs no model is answered without it, and the next question goes on',async()=>{
+    await ask('what do the papers say');await drain();
+    assert.equal(observed.length,0);
+    assert.equal(await lastWords(),'no papers yet');
+    let events=await agent.session.readEvents();
+    assert.deepEqual(events.filter(e=>e.type==='turn/end').map(e=>e.data.reason.kind),['completed']);
+    assert.ok(!events.some(e=>e.type==='user/message'&&e.surfaceOp?.op==='replace'));
+    await ask('ask 一共花了多少');await drain();
+    assert.equal(requests.length,1);
+    assert.deepEqual(observed[0].users,['what do the papers say','ask 一共花了多少']);
   });
   await scenario('a title asks the model nothing',async()=>{
     for(const [text,title] of [['Generate:\n'+JSON.stringify([{seq:1,text:'  他一共\n花了多少钱？'}]),'他一共 花了多少钱？'],['unreadable','案件问答']]){

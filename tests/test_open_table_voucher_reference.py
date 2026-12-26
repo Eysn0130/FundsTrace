@@ -87,7 +87,7 @@ def test_missing_one_label_stays_conservative():
 
 def test_extra_label_stays_conservative():
     headers = COLUMNS + ("交易单号",)
-    plan = parse([source_row(**{"交易单号": "SYN-OTHER"})], headers=headers)
+    plan = parse([source_row(**{"交易单号": "SYN-OTHER1"})], headers=headers)
     assert [record["reason_code"] for record in plan["records"]] == ["conflicting_field"]
     assert not plan["rows"]
 
@@ -116,7 +116,7 @@ def test_complete39_does_not_reinterpret_historical_profiles(profile):
 def test_opt_in_keeps_other_transaction_id_columns_as_validators():
     headers = ("交易时间", "付款方账号", "收款方账号", "交易金额", "交易流水号", "凭证号", "交易单号")
     values = {"交易时间": "2026-01-02 03:04:05", "付款方账号": "SYN-A", "收款方账号": "SYN-B",
-              "交易金额": "12.34", "交易流水号": "SYN-T1", "凭证号": "SYN-V1", "交易单号": "SYN-V"}
+              "交易金额": "12.34", "交易流水号": "SYN-T1", "凭证号": "SYN-V1", "交易单号": "SYN-V1"}
     plan = parse([values], headers, voucher_reference=True)
     assert not plan["rows"]
     assert plan["records"][0]["reason_code"] == "conflicting_field"

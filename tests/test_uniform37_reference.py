@@ -71,7 +71,7 @@ def test_standalone_exact37_uses_source_reference_roles_without_changing_pinned_
     base = f"/api/v1/cases/{cid}"
     flows = sorted(client.get(base + "/flows").json()["items"], key=lambda flow: flow["trade_no"])
     assert [(flow["trade_no"], flow["raw_self_account"], flow["amount"]) for flow in flows] == [
-        ("SYN-PADDING1", "SYN-A", "12.34"), ("SYN-PRIMARY1", "SYN-A", "12.34"), ("SYN-QUERY", "SYN-A", "12.34")]
+        ("SYN-PADDING1", "SYN-A", "12.34"), ("SYN-PRIMARY1", "SYN-A", "12.34"), ("SYN-QUERY1", "SYN-A", "12.34")]
     journal = client.get(base + f"/sources/{sid}/report").json()["items"]
     assert [r["reason_code"] for r in journal] == ["transaction_valid"] * 3
     assert client.get(base + f"/sources/{sid}/file").content == raw
@@ -176,7 +176,7 @@ def test_another_number_beside_the_same_payment_counts_it_once(client, make_case
         row(**{"交易流水号": "SYN-SAME1", "凭证号": "SYN-SAME1", "transaction id": "SYN-DIFFERENT1"})], COLUMNS + ("transaction id",)))],
         scope_bank=None)
     assert receipt["ok"] == 1 and receipt["table_summary"]["unresolved"] == 0
-    assert counted(client, cid) == [("SYN-SAME", "SYN-A", "12.34", "out")]
+    assert counted(client, cid) == [("SYN-SAME1", "SYN-A", "12.34", "out")]
 
 
 @pytest.mark.parametrize("column,value", [("amount", "19.99"),
