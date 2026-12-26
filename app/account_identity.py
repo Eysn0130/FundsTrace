@@ -1,4 +1,4 @@
-"""Which identifiers name one ledger (``ledger-identity-v3``).
+"""Which identifiers name one ledger (``ledger-identity-v4``).
 
 A node of the canvas is one ledger: one running balance. An account number
 and a card number are identifiers of it. A ledger may carry several (a
@@ -42,7 +42,8 @@ from . import balance_chain, counterparty
 
 # v2: the identities are read by effective_flows and the repeated legs counted once in
 # same_side_folds; a case read under v1 (stored only) is read again.
-POLICY = "ledger-identity-v3"
+# v4: every coinciding pair is compared. Under v3 a look at the original rows ended the reading of the case early.
+POLICY = "ledger-identity-v4"
 
 
 class Bar(NamedTuple):
@@ -1885,32 +1886,42 @@ def _joined(case_id, withheld):
     minutes = time_precision.whole_minutes(case_id, whole)
     del whole
     taken = _taken_back(case_id)
-    # One pass reads the records of every coinciding key, a component at a time.
-    with db.raw_rows(f"""select o.* exclude(payer,payee),c.part from ({_OWN}) o
-            join (select unnest(?::varchar[]) k,unnest(?::integer[]) part) c using (k)
-            order by c.part""",
-                     [case_id, keys, [parts[find(key)] for key in keys]]) as rows:
-        part, legs, names, unread, flows = None, {}, {}, {}, {}
-        for row in rows:
-            if row["part"] != part:
-                if legs:
-                    settle(legs, names, unread, compared[part], flows)
-                part, legs, names, unread, flows = row["part"], {}, {}, {}, {}
-            if row["own_name"]:
-                names.setdefault(row["k"], set()).add(row["own_name"])
-            if row["trade_time"] is None:
-                continue
-            if row["dir"]:
-                legs.setdefault(row["k"], []).append(leg := _leg(row, minutes))
-                flows.setdefault(row["k"], {}).setdefault(leg.posting(), []).append(row["id"])
-            else:
-                # Both ends under the own key: the direction is not written, and the row is left out
-                # of the comparison as a row the export lacks.
-                unread.setdefault(row["currency"], {}).setdefault(row["k"], set()).add(_slot(
-                    row["trade_time_utc"] or row["trade_time"], row["trade_time_utc"] is not None,
-                    row["amount"], row["balance"]))
-        if legs:
-            settle(legs, names, unread, compared[part], flows)
+
+    def components(numbers):
+        """``(number, legs, names, unread, flows)`` of each of these components, one at a time."""
+        with db.raw_rows(f"""select o.* exclude(payer,payee),c.part from ({_OWN}) o
+                join (select unnest(?::varchar[]) k,unnest(?::integer[]) part) c using (k)
+                where c.part in (select unnest(?::integer[])) order by c.part""",
+                         [case_id, keys, [parts[find(key)] for key in keys], sorted(numbers)]) as rows:
+            part, legs, names, unread, flows = None, {}, {}, {}, {}
+            for row in rows:
+                if row["part"] != part:
+                    if legs:
+                        yield part, legs, names, unread, flows
+                    part, legs, names, unread, flows = row["part"], {}, {}, {}, {}
+                if row["own_name"]:
+                    names.setdefault(row["k"], set()).add(row["own_name"])
+                if row["trade_time"] is None:
+                    continue
+                if row["dir"]:
+                    legs.setdefault(row["k"], []).append(leg := _leg(row, minutes))
+                    flows.setdefault(row["k"], {}).setdefault(leg.posting(), []).append(row["id"])
+                else:
+                    # Both ends under the own key: the direction is not written, and the row is left out
+                    # of the comparison as a row the export lacks.
+                    unread.setdefault(row["currency"], {}).setdefault(row["k"], set()).add(_slot(
+                        row["trade_time_utc"] or row["trade_time"], row["trade_time_utc"] is not None,
+                        row["amount"], row["balance"]))
+            if legs:
+                yield part, legs, names, unread, flows
+
+    # A pair one table lists may need its original rows (``same_cells``), and another statement on the connection
+    # ends an open stream without an error: such a component is read to its end first, the others in one pass.
+    looks = {number for number, group in compared.items() if any(one_table(*pair) for pair in group)}
+    for reading in ([compared.keys() - looks] if compared.keys() - looks else []) + [{number} for number in sorted(looks)]:
+        found_here = components(reading)
+        for number, legs, names, unread, flows in found_here if looks.isdisjoint(reading) else list(found_here):
+            settle(legs, names, unread, compared[number], flows)
     return found, held, links
 
 
