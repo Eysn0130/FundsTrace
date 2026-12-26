@@ -1162,6 +1162,7 @@ def test_a_waiting_payment_printed_twice_is_listed_once_and_one_answer_settles_i
     client.post("/api/track", json={"case_id": case, "flow_ids": [
         str(row["id"]) for row in database.q_raw("select id from effective_flows where case_id=?", [case])]}).raise_for_status()
     stated, _, sheet, node, _ = shown(client, case)
+    assert "本案 6 条原行收付方向未能认定" in source_ledger.question_export_note(case)
     assert stated == once and len(sheet) == 6 and node == (6, [{"currency": "CNY", "amount": "633.00"}])
     settle(client, database, case, "out", row=3)
     assert source_ledger.open_row_totals(source_ledger.open_rows(case)) == [{"currency": "CNY", "count": 5, "amount": "532.00"}]
@@ -1176,6 +1177,17 @@ def test_waiting_rows_that_are_not_one_payment_stay_apart(client, opened, other)
     case = opened("\n".join((HEAD, rows[0], first, twin, *rows[2:], "")).encode())
     assert [row["source_row"] for row in source_ledger.open_rows(case)][:2] == [3, 4]
     assert source_ledger.open_row_totals(source_ledger.open_rows(case))[0]["count"] == 7
+
+
+@pytest.mark.parametrize("lines", [
+    # One batch pays three people under one number; two rows alike within one moment, side by side and apart.
+    [f"2026-03-01 09:00:00,{OWN},合成甲,SYN-P{n},合成{n},,50.00,,CNY,SYN-B1,代发" for n in range(3)],
+    [f"2026-03-01 09:00:00,{OWN},合成甲,{OTHER},合成乙,,50.00,,CNY,SYN-B1,代发"] * 2,
+    [f"2026-03-01 09:00:00,{OWN},合成甲,{OTHER},合成乙,,{amount}.00,,CNY,SYN-B1,代发" for amount in (50, 70, 50)]],
+    ids=["three payees", "side by side", "apart"])
+def test_payments_under_one_number_that_no_second_print_explains_are_all_listed(client, opened, lines):
+    case = opened("\n".join((HEAD, *card_book(flags=("出", "进"), again=False), *lines, "")).encode())
+    assert [row["source_row"] for row in source_ledger.open_rows(case)] == [14 + n for n in range(len(lines))]
 
 
 def test_waiting_rows_that_write_only_a_day_stand_for_themselves(client, opened):

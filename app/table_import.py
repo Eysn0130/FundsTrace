@@ -9300,15 +9300,15 @@ def _pending_row_facts(row, candidates, headers, candidate):
     return _open_row_facts(row, candidates, headers, candidate) if _chain_columns(candidates, headers) else None
 
 
-def _open_row_facts(row, candidates, headers, candidate):
+def _open_row_facts(row, candidates, headers, candidate, again=None):
     """Account, currency, amount and balance a pending row shows. A blank or
     unreadable balance or amount is None: the row then only breaks its own
-    stream."""
+    stream. ``again``: the row that prints it first, where the table prints it twice."""
     from . import balance_chain
     balance = _chain_balance(row, candidates.get("balance", ()), headers)
     if candidate is not None:
         result = candidate["result"]
-        return balance_chain.pending_facts(result["self_account"], result["currency"], result["amount"], balance)
+        return balance_chain.pending_facts(result["self_account"], result["currency"], result["amount"], balance, again)
     owners = candidates.get("self_account", ())
     if _ranked(candidates):
         # By tier, as the row's own identity is read (identity_complement).
@@ -9328,7 +9328,7 @@ def _open_row_facts(row, candidates, headers, candidate):
     amounts = {abs(value) for value in read if value is not None and value != 0}
     amount = (None if any(value is None for value in read) or len(amounts) > 1
               else next(iter(amounts)) if amounts else Decimal(0))
-    return balance_chain.pending_facts(account, currency, amount, balance)
+    return balance_chain.pending_facts(account, currency, amount, balance, again)
 
 
 def _alert_key(value):
@@ -18011,7 +18011,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             if (disposition == "unresolved" and interpreted and (asked := details.get(table_amount_sign.QUESTION))
                     and json.loads(asked)["field"] == "direction"):
                 details[table_amount_sign.OPEN_ROW] = _open_row_facts(
-                    money_row, row_candidates, headers, precision_candidates.get((sheet["path"], index)))
+                    money_row, row_candidates, headers, precision_candidates.get((sheet["path"], index)),
+                    ((amount_sign_overrides or {}).get("again") or {}).get((sheet["path"], index)))
             if disposition == "accepted" and one_code and (asked := details.get(table_amount_sign.QUESTION)) and not json.loads(asked)["reason"].startswith(
                     table_amount_sign.UNREACHED_REASON):
                 asked_codes[one_code] = None
@@ -18240,7 +18241,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                             "extra": fallback or {}, "marks": held_marks or {},
                             "rescue": rescue or {}, "postings": postings or {}}
             if overrides and (overrides["direction"] or overrides["status"] or overrides.get("marks") or overrides.get("asked")
-                              or overrides.get("unread")):
+                              or overrides.get("unread") or overrides.get("again")):
                 plan["rows"].clear()
                 plan["records"].clear()
                 note_rows.clear()

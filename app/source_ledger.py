@@ -1495,7 +1495,7 @@ def _currency_twins(case_id):
 
 def _asking_rows(case_id, flow_ids=None):
     """The active rows holding a registered question, answered or not. ``flow_ids``: only these records."""
-    from .table_amount_sign import CURRENCY_FIELD, QUESTION
+    from .table_amount_sign import CURRENCY_FIELD, OPEN_ROW, QUESTION
     from .table_cancellation_links import active_support_sql
     # What one print of a posting asks is asked of the print that is kept, whichever was read first.
     if flow_ids is not None and not flow_ids:
@@ -1510,7 +1510,9 @@ def _asking_rows(case_id, flow_ids=None):
     return db.q_raw(f"""with asked as materialized (
             select source_id,record_no,member_path,source_row,disposition,
                 json_extract_string(json_extract_string(details_json,'$.{QUESTION}'),'$.field') field,
-                json_extract_string(details_json,'$.{CURRENCY_FIELD}') currency
+                json_extract_string(details_json,'$.{CURRENCY_FIELD}') currency,
+                case when disposition='unresolved' then
+                    try_cast(json_extract_string(json_extract_string(details_json,'$.{OPEN_ROW}'),'$.again') as bigint) end again
             from import_records r where case_id=? and contains(details_json,'"{QUESTION}"')
                 and disposition in ('unresolved','imported','duplicate','non_transaction')
                 and {_UNPAIRED} {scope}
@@ -1527,7 +1529,7 @@ def _asking_rows(case_id, flow_ids=None):
             select id from case_source_effective_flows(?)
             where id in (select flow_id from standing where disposition in ('imported','duplicate'))
         )
-        select s.source_id,s.record_no,s.member_path,s.source_row,s.sha256,s.field,s.flow_id,
+        select s.source_id,s.record_no,s.member_path,s.source_row,s.sha256,s.field,s.flow_id,s.again,
             coalesce(s.named,nullif(f.currency,''),s.currency,'') currency,
             case s.disposition when 'unresolved' then 'pending' when 'non_transaction' then 'left_out' else 'counted' end state
         from standing s left join flows f on f.case_id=? and f.id=s.flow_id
@@ -1579,7 +1581,9 @@ def open_questions(case_id, flow_ids=None):
     of the counterparty's own ledger that asks nothing itself states the same
     payment (a two-ledger pair, a confirmed event). The counted records of one
     payment share their ``fact`` and are one question. A row that does not count
-    is matched with nothing, so every original row of it is its own question.
+    is matched with nothing, so every original row of it is its own question; only
+    where the table prints a waiting row twice (table_restorations.copies) is it
+    the question of its first print while that waits: one answer settles both.
     ``flow_ids``: only these records.
     """
     rows = _asking_rows(case_id, None if flow_ids is None else {int(value) for value in flow_ids})
@@ -1587,9 +1591,12 @@ def open_questions(case_id, flow_ids=None):
     # The counterpart is asked about whether or not it is among ``flow_ids``.
     others = frozenset().union(*(others for _, others in payments.values()))
     asking = {row["flow_id"] for row in (rows if flow_ids is None else _asking_rows(case_id, others))}
+    waiting = {(row["source_id"], row["member_path"], row["source_row"]) for row in rows
+               if row["state"] == "pending" and row["field"] == "direction"}
     found = []
     for row in rows:
-        fact = row["sha256"], row["member_path"], row["source_row"]
+        first = row["again"] if (row["source_id"], row["member_path"], row["again"]) in waiting else row["source_row"]
+        fact = row["sha256"], row["member_path"], first
         if row["state"] == "counted":
             fact, others = payments[row["flow_id"]]
             if others - asking:
@@ -1644,11 +1651,10 @@ def _answered_rows(case_id):
 
 
 def _open_rows(case_id):
-    """``open_rows``. A payment the table prints twice waits once, at its first print: the answer given there settles the
-    others too (table_restorations.copies). A print is told by its transaction number, second, account, amount and every
-    cell its question names; a row without a number or a clock stands for itself."""
     from .table_amount_sign import OPEN_ROW, QUESTION, open_facts
-    asked = [item for item in open_questions(case_id) if item["field"] == "direction" and item["state"] == "pending"]
+    # A payment the table prints twice waits once, at its first print.
+    asked = list({(item["source_id"], item["fact"]): item for item in reversed(open_questions(case_id))
+                  if item["field"] == "direction" and item["state"] == "pending"}.values())
     if not asked:
         return []
     found = db.q_raw(f"""with asked as (select unnest(?::varchar[]) source_id,unnest(?::bigint[]) record_no,unnest(?::varchar[]) currency),
@@ -1656,7 +1662,6 @@ def _open_rows(case_id):
             select r.source_id,r.record_no,r.member_path,r.source_row,s.filename,a.currency,
                 json_extract_string(r.details_json,'$.{QUESTION}') question,
                 json_extract_string(r.details_json,'$.source_time_evidence') clocks,
-                json_extract_string(r.details_json,'$.source_field_evidence') cells,
                 json_extract_string(r.details_json,'$.{OPEN_ROW}') facts
             from asked a join import_records r on r.case_id=? and r.source_id=a.source_id and r.record_no=a.record_no
             join import_sources s on s.case_id=r.case_id and s.source_id=r.source_id
@@ -1666,17 +1671,10 @@ def _open_rows(case_id):
     # A row read before these facts were written, or whose facts do not read, is listed without an amount.
     facts = [open_facts(row["facts"]) or {"amount": None, "account": None} for row in found]
     owners = _stream_owners(case_id, {row["account"] for row in facts} - {None})
-    items, printed = [], set()
+    items = []
     for row, stated in zip(found, facts):
         question, clocks = json.loads(row["question"]), json.loads(row["clocks"] or "{}").get("values", ())
         times = {clock["wall_clock"] or clock["raw"] for clock in clocks if clock["role"] in ("transaction", "unspecified")}
-        numbers = {cell["raw"] for cell in json.loads(row["cells"] or "[]") if cell["field"] == "trade_no" and cell["raw"]}
-        if len(numbers) == len(times) == 1 and ":" in min(times) and stated["account"] and stated["amount"] is not None:
-            posting = (row["source_id"], row["member_path"], row["currency"], *numbers, *times, stated["account"], stated["amount"],
-                       stated["balance"], json.dumps(question, sort_keys=True))
-            if posting in printed:
-                continue
-            printed.add(posting)
         items.append({**{key: row[key] for key in ("source_id", "record_no", "member_path", "source_row", "filename", "currency")},
                       "amount": None if stated["amount"] is None else format(Decimal(stated["amount"]), ".2f"),
                       "account": owners.get(stated["account"]), "trade_time": times.pop() if len(times) == 1 else None,
