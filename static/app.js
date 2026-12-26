@@ -10096,6 +10096,8 @@ async function deleteBatch(batch, context) {
     // Automatically drawn steps the withdrawal took off the canvas are said, as on import.
     const withdrawnSteps = Number(answer?.trace_withdrawn?.steps || 0);
     if (withdrawnSteps) toast(`有 ${withdrawnSteps} 条自动追踪的去向因新数据不再唯一，已撤下。`, 'info');
+    const again = answer?.import_again?.filenames || [];
+    if (again.length) toast(`“${again[0]}”${again.length > 1 ? `等 ${again.length} 份文件` : ''}曾与它一起核对，无法自动重新核对，请撤回后重新导入。`, 'warn');
     try { if(window.FundsAppNavigation) await window.FundsAppNavigation.dataChanged(); else await refreshAll(); }
     catch (_) {
       if (current()) showBatchFeedback('批次已删除，工作区刷新未完成。', async () => {

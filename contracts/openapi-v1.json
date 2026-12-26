@@ -3242,6 +3242,24 @@
         "title": "FundsProjection",
         "type": "object"
       },
+      "ImportAgain": {
+        "additionalProperties": false,
+        "description": "Files judged beside a withdrawn one that could not be judged again: they count as before until imported again.",
+        "properties": {
+          "filenames": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Filenames",
+            "type": "array"
+          }
+        },
+        "required": [
+          "filenames"
+        ],
+        "title": "ImportAgain",
+        "type": "object"
+      },
       "ImportAssistanceRequest": {
         "additionalProperties": false,
         "properties": {
@@ -14135,6 +14153,16 @@
             "pattern": "^[1-9][0-9]*$",
             "title": "Case Id",
             "type": "string"
+          },
+          "import_again": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImportAgain"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "source_id": {
             "title": "Source Id",

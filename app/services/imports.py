@@ -5257,35 +5257,50 @@ _withdrawal_lock = threading.Lock()
 _withdrawal_results = {}
 
 
-@contextlib.contextmanager
-def _withdrawal_attempt(operation_id, case_id, batch_id, source_id=None):
-    if not operation_id:
-        _report_committed()
-        with _withdrawal(case_id) as cid:
-            yield cid
-        return
-    if not re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", operation_id):
-        raise ServiceError(422, "invalid_request", "撤回操作标识无效")
+def _withdraw(operation_id, case_id, batch_id, source_id, chosen):
+    """Withdraw the batch ``chosen(case)`` names and judge again what was judged beside it (``withdrawal_rejudge``).
+
+    Returns (case, batch, steps taken off the canvases, the names of the files that stay as they were judged)."""
     key = (operation_id, str(case_id), str(batch_id), source_id)
-    with _withdrawal_lock:
-        if key in _withdrawal_results:
-            raise ServiceError(409, "withdrawal_repeated", "请先核对原撤回结果")
-        _withdrawal_results[key] = None
-    outcome = "not_applied"
+    if operation_id:
+        if not re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", operation_id):
+            raise ServiceError(422, "invalid_request", "撤回操作标识无效")
+        with _withdrawal_lock:
+            if key in _withdrawal_results:
+                raise ServiceError(409, "withdrawal_repeated", "请先核对原撤回结果")
+            _withdrawal_results[key] = None
+    from . import tracing, upgrade_reread, withdrawal_rejudge
+    outcome, left = "not_applied", set()
     try:
         _report_committed()
-        with _withdrawal(case_id) as cid:
-            yield cid
-            # A failure while leaving the transaction is not proof of
-            # rollback. Publication to the decision queue is post-commit.
-            outcome = "unknown"
-        outcome = "withdrawn"
+        while True:
+            try:
+                with upgrade_reread._rolled_back_cleanly(), _withdrawal(case_id) as cid:
+                    batch = chosen(cid)
+                    upgrade_reread.preserve_pending_copies(cid, batch)
+                    steps, kept = withdrawal_rejudge.withdraw(cid, batch, left)
+                    names = [row["filename"] for row in db.q_raw("""select filename from import_sources
+                        where case_id=? and source_id in (select unnest(?::varchar[])) order by imported_at,source_id""", [cid, kept])] if kept else []
+                    # A failure while leaving the transaction is not proof of
+                    # rollback. Publication to the decision queue is post-commit.
+                    outcome = "unknown"
+                outcome = "withdrawn"
+                break
+            except withdrawal_rejudge.Refused as refused:
+                left.add(refused.args[0])
     finally:
-        with _withdrawal_lock:
-            _withdrawal_results[key] = outcome
-            if len(_withdrawal_results) > 1024:
-                oldest = next(k for k, value in _withdrawal_results.items() if value is not None)
-                del _withdrawal_results[oldest]
+        if operation_id:
+            with _withdrawal_lock:
+                _withdrawal_results[key] = outcome
+                if len(_withdrawal_results) > 1024:
+                    oldest = next(k for k, value in _withdrawal_results.items() if value is not None)
+                    del _withdrawal_results[oldest]
+    # Committed: the case's running background decision is cut and asked again.
+    from .decisions import queue as decision_queue
+    decision_queue.source_changed(cid)
+    if tracing.needs_refresh(cid):
+        tracing.refresh_later(cid)
+    return cid, batch, steps, names
 
 
 def withdrawal_status(operation_id, case_id, batch_id, source_id):
@@ -5310,42 +5325,58 @@ def withdrawal_status(operation_id, case_id, batch_id, source_id):
 
 
 def withdraw_source(case_id, source_id, expected_batch_id, *, operation_id=None):
-    with _withdrawal_attempt(operation_id, case_id, expected_batch_id, source_id) as cid:
-        original = _registered_original(cid, source_id)
-        batch_id = original["active_batch_id"]
+    def chosen(cid):
+        batch_id = _registered_original(cid, source_id)["active_batch_id"]
         if batch_id is None or str(batch_id) != expected_batch_id:
             raise ServiceError(409, "source_operation_changed", "该原件的导入状态已变化，请重新核对文件信息。")
         if db.q_raw("select 1 from import_sessions where case_id=? and stage in ('parsing','importing') limit 1", [cid]):
             raise ServiceError(409, "import_in_progress", "请在当前案件的导入结算后撤回。")
-        from . import upgrade_reread
-        upgrade_reread.preserve_pending_copies(cid, batch_id)
-        withdrawn = _withdraw_batch(cid, batch_id)
-        result = {"case_id": str(cid), "source_id": source_id, "batch_id": str(batch_id),
-                  **({"trace_withdrawn": {"steps": withdrawn}} if withdrawn else {})}
-    # Committed: the case's running background decision is cut and asked again.
-    from .decisions import queue as decision_queue
-    decision_queue.source_changed(cid)
-    return result
+        return batch_id
+
+    cid, batch_id, steps, kept = _withdraw(operation_id, case_id, expected_batch_id, source_id, chosen)
+    return {"case_id": str(cid), "source_id": source_id, "batch_id": str(batch_id), **_withdrawal_notes(steps, kept)}
 
 
 def withdraw_batch(case_id, batch_id, *, operation_id=None):
-    with _withdrawal_attempt(operation_id, case_id, batch_id) as cid:
-        from . import upgrade_reread
-        upgrade_reread.preserve_pending_copies(cid, batch_id)
-        withdrawn = _withdraw_batch(cid, batch_id)
-    # Committed: the case's running background decision is cut and asked again.
-    from .decisions import queue as decision_queue
-    decision_queue.source_changed(cid)
-    # Automatically drawn steps the withdrawal took off the canvas are said, as on import (Mid 1).
-    return {"ok": True, **({"trace_withdrawn": {"steps": withdrawn}} if withdrawn else {})}
+    _, _, steps, kept = _withdraw(operation_id, case_id, batch_id, None, lambda cid: batch_id)
+    return {"ok": True, **_withdrawal_notes(steps, kept)}
+
+
+def _withdrawal_notes(steps, kept):
+    # Automatically drawn steps the withdrawal took off the canvas are said, as on import (Mid 1). So are the files that
+    # still count as they were judged beside the withdrawn one: only importing them again can change that.
+    return {**({"trace_withdrawn": {"steps": steps}} if steps else {}), **({"import_again": {"filenames": kept}} if kept else {})}
 
 
 def _withdraw_batch(case_id, batch_id, *, defer_projection=False):
+    return _withdraw_batches(case_id, [batch_id], defer_projection=defer_projection)
+
+
+def _withdraw_batches(case_id, batches, *, defer_projection=False):
+    """Withdraw the batches in turn, and derive the case again once."""
+    from . import tracing
+    watched = None if defer_projection else tracing.watch(case_id)
+    gone = [_withdraw_facts(case_id, batch_id, defer_projection=defer_projection) for batch_id in batches]
+    if defer_projection:
+        return 0
+    from app import analysis_snapshot, event_resolution, source_ledger
+    # The cards the remaining rows write beside their accounts decide whose number each is.
+    source_ledger.refresh_index(db.con(), case_id)
+    evidence_resolution.rebuild(case_id)
+    event_resolution.rebuild(case_id, changed_sources=sorted({source for sources, *_ in gone for source in sources}))
+    analysis_snapshot.invalidate(case_id, refresh_source_index=False)
+    # The dots and receipts that name a withdrawn record go with it; the
+    # anchors they left are decided again on the remaining ledger (F31, F32).
+    return (sum(tracing.forget_flows(case_id, *named) for _, *named in gone)
+            + tracing.follow_rest(case_id, watched))
+
+
+def _withdraw_facts(case_id, batch_id, *, defer_projection):
+    """Take a batch's own facts out of the case. Unless deferred: its sources, and what its tracing is forgotten by."""
     if not db.q("select id from batches where id=? and case_id=?", [batch_id, case_id]):
         raise ServiceError(404, "batch_not_found", "批次不存在")
     if not defer_projection:
         from . import tracing
-        watched = tracing.watch(case_id)
         changed_sources = [row["source_id"] for row in db.q_raw("""
             select s.source_id from flow_sources s join flows f on f.id=s.flow_id and f.case_id=s.case_id
               where s.case_id=? and f.batch_id=?
@@ -5393,18 +5424,7 @@ def _withdraw_batch(case_id, batch_id, *, defer_projection=False):
          [case_id, batch_id, case_id, case_id, batch_id])
     db.x("delete from flows where batch_id=? and case_id=?", [batch_id, case_id])
     db.x("delete from batches where id=? and case_id=?", [batch_id, case_id])
-    if defer_projection:
-        return 0
-    # The cards the remaining rows write beside their accounts decide whose number each is.
-    source_ledger.refresh_index(db.con(), case_id)
-    evidence_resolution.rebuild(case_id)
-    from app import event_resolution, analysis_snapshot
-    event_resolution.rebuild(case_id, changed_sources=changed_sources)
-    analysis_snapshot.invalidate(case_id, refresh_source_index=False)
-    # The dots and receipts that name a withdrawn record go with it; the
-    # anchors they left are decided again on the remaining ledger (F31, F32).
-    return (tracing.forget_flows(case_id, removed, touched, changed, batch_id, ties)
-            + tracing.follow_rest(case_id, watched))
+    return None if defer_projection else (changed_sources, removed, touched, changed, batch_id, ties)
 
 
 def get_source_file(case_id, source_id):
