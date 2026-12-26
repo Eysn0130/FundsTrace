@@ -387,7 +387,7 @@ def may_list_postings(case_id, source_id, member_path):
     found = db.q_raw("""select m.member_path,m.encoding,m.role,m.sha256 member_sha256,m.size_bytes,s.parser_version,t.suffix,
             (select max(source_row) from import_records r where r.case_id=m.case_id and r.source_id=m.source_id and r.member_path=m.member_path) as last_row
         from import_members m join import_sources s on s.case_id=m.case_id and s.source_id=m.source_id
-        left join import_sessions t on t.case_id=m.case_id and t.import_id=m.source_id and t.stage='done'
+        left join import_sessions t on t.case_id=m.case_id and t.import_id=m.source_id and (t.stage='done' or t.result_json is not null)
         where m.case_id=? and m.source_id=? and m.member_path=?""", [case_id, source_id, member_path])
     if len(found) != 1 or not found[0]["suffix"] or found[0]["size_bytes"] > MAX_BYTES or not 0 < (found[0]["last_row"] or 0) <= MAX_ROWS:
         return True
