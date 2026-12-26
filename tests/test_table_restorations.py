@@ -2,9 +2,8 @@
 the money moved, where a whole ledger proves it. Only a row that names a reversal is one."""
 
 from decimal import Decimal
-import random
-
 import json
+import random
 
 import pytest
 
@@ -531,6 +530,92 @@ def _facts(rows, headers=HEADERS):
         table_amount_sign.decide = decide
     table_amount_sign._by_subaccount(taken)
     return taken
+
+
+def _asks(details):
+    return {row for row, found in details.items() if found.get("amount_sign_question")}
+
+
+@pytest.mark.parametrize("why,first,second", [
+    ("neither names a party", ("", LONG + "1"), ("", LONG + "2")),
+    ("the first names one", (C, LONG + "1"), ("", LONG + "2")),
+    ("the second names one", ("", LONG + "1"), (C, LONG + "2")),
+])
+def test_a_late_row_that_names_no_party_where_its_payment_does_is_asked_about(why, first, second):
+    rows = [_row("09:00:00", first[0], "20.00", "出", "80.00", first[1]), _back("09:30:00", second[0], number=second[1])]
+    _, flows, details = _read(100, *rows, after=100, pads=_long(100))
+    alike = first[0] == second[0]
+    assert (flows[2][0] != A) is alike, why
+    assert (2 in _asks(details)) is not alike, why
+
+
+def test_a_late_row_after_more_than_an_hour_counts_as_marked():
+    _, flows, details = _read(100, PAID, _back("10:00:01"), after=100, pads=_long(100))
+    assert flows[2] == OUT and 2 in _asks(details)
+
+
+@pytest.mark.parametrize("days", [2, 5, 20])
+def test_an_export_without_its_top_ups_turns_no_payment(days):
+    """A receipt of 40 is missing between the two payments of each day: every one of them closes the other way."""
+    rows = [_row(f"2030-06-{day:02d} {clock}", B, "20.00", "出", left, f"{LONG}{day}{clock[:5]}")
+            for day in range(1, days + 1) for clock, left in (("09:00:00", "80.00"), ("09:30:00", "100.00"))]
+    first = len(_long(100)) + 2
+    read = _parse([*_long(100), *rows, _row("2030-06-28 08:00:00", D, "1.00", "出", "99.00", "SYN-T1"),
+                   _row("2030-06-29 08:00:00", D, "1.00", "出", "98.00", "SYN-T2")])
+    mine = [read[first + n] for n in range(len(rows))]
+    assert [flow for _, flow, _ in mine] == [OUT] * len(mine)
+    asked = sum(bool(details.get("amount_sign_question")) for *_, details in mine)
+    assert asked == (days if days <= table_restorations.ALONE else 1)
+
+
+@pytest.mark.parametrize("why,rows", [
+    ("two orders", [("08:59:30", "20.00", "出", "80.00"), ("09:00:00", "20.00", "出", "80.00"),
+                    ("09:00:00", "20.00", "进", "100.00"), ("09:00:00", "20.00", "出", "100.00")]),
+    ("two sets of directions", [("09:00:00", "20.00", "进", "80.00"), ("09:00:00", "20.00", "出", "60.00"),
+                                ("09:00:00", "20.00", "出", "100.00"), ("09:00:00", "20.00", "出", "80.00")]),
+])
+def test_rows_of_one_second_that_close_in_more_than_one_way_stay_as_marked(why, rows):
+    _, flows, _ = _read(100, *(_row(clock, B, amount, flag, left, f"{LONG}{n}") for n, (clock, amount, flag, left) in enumerate(rows)),
+                        after=100)
+    assert [flows[n][0] == A for n in range(1, 5)] == [flag == "出" for _, _, flag, _ in rows], why
+
+
+def test_a_balance_only_passed_through_does_not_silence_a_contradicted_row():
+    rows = [_row("09:00:00", C, "20.00", "进", "120.00", LONG + "1"), _row("09:00:00", C, "20.00", "出", "100.00", LONG + "2"),
+            _row("09:00:00", B, "20.00", "出", "80.00", LONG + "3"), _back(number=LONG + "4")]
+    _, flows, details = _read(100, *rows, after=100, pads=_long(100))
+    assert flows[4] == BACK or 4 in _asks(details)
+
+
+def test_a_ledger_without_its_receipts_asks_once():
+    level, rows = 0, []
+    for n in range(400):
+        if not level:
+            level = 20
+        level -= 10
+        rows.append(_row(f"2030-{1 + n // 28 % 12:02d}-{1 + n % 28:02d} 09:00:{n // 336:02d}", B, "10.00", "出", f"{level}.00", f"{LONG}{n}"))
+    read = _parse(sorted(rows))
+    assert all(flow == (A, B, "10.00") for _, flow, _ in read.values() if flow)
+    assert sum(bool(details.get("amount_sign_question")) for *_, details in read.values()) <= 1
+
+
+@pytest.mark.parametrize("a_day", [1000, 100, None])
+def test_a_long_ledger_is_read_again_only_around_a_few_rows(monkeypatch, a_day):
+    """Rows of one day have no order; reading a day again for each of its rows does not end."""
+    rnd, [paid] = random.Random(1), _facts([PAID])
+    facts, level = [], 100000
+    for n in range(3000):
+        amount, flag = rnd.choice((7, 13, 58, 101, 333)), rnd.choice(("in", "out"))
+        level += amount if (flag == "in") != (n % 50 == 49) else -amount
+        day = n // a_day if a_day else n // 288
+        facts.append({**paid, "row": n + 2, "number": f"SYN-{n:09d}", "amount": f"{amount}.00", "flag": flag, "direction": flag,
+                      "balance": f"{level}.00", "cells": (n,), "midnight": bool(a_day), "time": f"2030-01-{1 + day:02d}T" + (
+                          "00:00:00" if a_day else f"{n % 288 // 12:02d}:{n % 12 * 5:02d}:00")})
+    read, rebuild = [], table_restorations.sequences.rebuild
+    monkeypatch.setattr(table_restorations.sequences, "rebuild", lambda rows, **more: read.append(len(rows)) or rebuild(rows, **more))
+    denied = {}
+    table_restorations.find(facts, {}, contradicted=denied)
+    assert sum(read) < 60 * len(facts) and len(denied) <= table_restorations.ALONE
 
 
 def test_a_long_ledger_of_one_amount_looks_at_a_few_rows_before_each(monkeypatch):
