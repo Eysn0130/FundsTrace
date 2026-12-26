@@ -146,7 +146,7 @@ NEAR = "2026-05-19 10:30:00"
     ([(NEAR, "3.00", "CNY"), (NEAR, "", "CNY")], A, True),                    # an amount nobody can read
     ([(NEAR, "3.00", "CNY"), ("2026-07-01 10:30:00", "3.00", "CNY")], A, False),
     ([(NEAR, "3.00", "CNY"), (NEAR, "3.00", "USD")], A, False),
-    ([(NEAR, "3.00", "CNY"), (NEAR, "3.00", "CNY")], D, True),                # an unread direction names no account
+    ([(NEAR, "3.00", "CNY"), (NEAR, "3.00", "CNY")], D, False),               # whichever way they went, they stand in the book of D
 ])
 def test_waiting_rows_block_only_when_they_could_cancel_out(client, make_case, rows, own, blocked):
     cid = make_case("SYN waiting rows")
