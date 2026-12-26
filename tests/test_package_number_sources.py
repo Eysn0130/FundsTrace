@@ -12,6 +12,7 @@ from test_cases import import_package
 from test_feedback31_reference import payload
 from test_folder_evidence import transaction
 from test_import_reference_trial import _PAYLOAD, _RIGHT, frozen_model_upload, original, trial  # noqa: F401
+from test_package_round_trip import _forged
 from test_trial_pair_comparison import complete, preview
 from test_uniform35_reference import row, workbook
 
@@ -21,6 +22,8 @@ SOURCES = {
     "serial": {SERIAL: "SYN-S1"},
     "serial and voucher": {SERIAL: "SYN-S2", VOUCHER: "SYN-V2"},
     "voucher": {VOUCHER: "SYN-V3"},
+    "voucher in spaces": {VOUCHER: " SYN-V4 "},
+    "voucher in full width": {VOUCHER: "ＳＹＮ－Ｖ５"},
     "journal": {JOURNAL: "7001"},
     "business serial": {"业务流水号": "SYN-B5"},
     "blank": {},
@@ -54,6 +57,10 @@ def _rows():
 
 FACTS = """select trade_no,amount,balance,currency,payer_account,payee_account,trade_time
     from {} where case_id=? order by all"""
+RECORDS = """select r.record_no,f.trade_no,json_extract_string(r.details_json,'$.trade_no_basis') basis,
+        json_extract_string(r.details_json,'$.source_field_evidence') cells,json_extract_string(r.details_json,'$.bank_posting_pair_evidence') pair
+    from import_records r join flow_sources l on l.source_id=r.source_id and l.source_row=r.record_no
+    join flows f on f.case_id=l.case_id and f.id=l.flow_id where f.case_id=? order by all"""
 
 
 def _assert_restores(client, case):
@@ -64,6 +71,27 @@ def _assert_restores(client, case):
     copy = restored.json()["case_id"]
     for relation in ("flows", "effective_flows"):
         assert db.q_raw(FACTS.format(relation), [copy]) == db.q_raw(FACTS.format(relation), [case])
+    records = db.q_raw(RECORDS, [case])
+    assert records and db.q_raw(RECORDS, [copy]) == records
+
+
+@pytest.mark.parametrize("serial", ["", "0000"])
+def test_a_number_that_is_not_the_rows_own_voucher_is_refused(client, make_case, serial):
+    """Refused though every digest in the package was worked out again: the original cell still says the voucher."""
+    case = make_case("Synthetic forged voucher")
+    line = {**next(_rows()), SERIAL: serial, VOUCHER: "SYN-V9", "交易金额": "10.00"}
+    view = preview(client, case, payload([line], BANK31, "csv"), "book.csv")
+    assert complete(client, case, view)["stage"] == "done"
+    assert db.q_raw("select trade_no from flows where case_id=?", [case]) == [{"trade_no": "SYN-V9"}]
+    content = client.get(f"/api/cases/{case}/export").content
+    booked, other = r'\"trade_no\":\"SYN-V9\"', r'\"trade_no\":\"SYN-X9\"'
+
+    def record(text):
+        assert text.count(booked) == 1
+        return text.replace(booked, other)
+    answer = import_package(client, _forged(content, "trade_no='SYN-X9'", sealed=True, record=record))
+    assert answer.status_code == 400 and "银行双侧过账契约与来源事实不一致" in answer.text, answer.text
+    assert import_package(client, _forged(content, "amount=amount", sealed=True)).status_code == 200
 
 
 @pytest.mark.parametrize("suffix", ["csv", "xlsx"])
@@ -76,11 +104,11 @@ def test_every_number_source_survives_export_and_restore(client, make_case, layo
     _assert_restores(client, case)
 
 
-@pytest.mark.parametrize("headings", ["uniform35", "columns proved by the rows"])
+@pytest.mark.parametrize("headings", ["uniform35", "columns named apart"])
 @pytest.mark.parametrize("number", ["", *PLACEHOLDERS])
-def test_a_workbook_with_verified_number_columns_survives_export_and_restore(client, make_case, monkeypatch, headings, number):
+def test_a_workbook_of_another_heading_survives_export_and_restore(client, make_case, monkeypatch, headings, number):
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
-    case = make_case("Synthetic verified number columns")
+    case = make_case("Synthetic headings")
     rows = [row(), row(**{SERIAL: number, VOUCHER: "SYN-ONLY-VOUCHER1", "交易时间": "2041-01-02 01:02:03"}),
             row(**{SERIAL: "", VOUCHER: "SYN-ONLY-VOUCHER2", "交易时间": "2041-01-03 01:02:03"})]
     raw = workbook(rows) if headings == "uniform35" else payload(rows, table_source_roles._TRANSACTION_EXPLICIT, "xlsx")
