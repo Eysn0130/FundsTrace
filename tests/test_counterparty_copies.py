@@ -289,6 +289,20 @@ def test_an_open_row_waits_on_the_account_that_only_a_copy_names(client, make_ca
     assert [(row["account"], row["amount"]) for row in source_ledger.open_rows(case)] == [(C, "70.00")]
 
 
+@pytest.mark.parametrize("other", ["another number", "D"])
+@pytest.mark.parametrize("turned", [False, True])
+def test_a_number_that_is_not_drawn_is_still_known(client, make_case, other, turned):
+    """Two copies name two numbers: an open row waits on either, and its holder tells it from another's number."""
+    from app.services.decisions import counterparty_numbers
+    case, (number, name) = int(make_case("SYN undrawn")), PARTIES[other]
+    rest = HEAD, [["2026-03-05 09:00:00", number, B, "合成乙", "70.00", "", "CNY", "SYN-301", ""]]
+    for upload in carried("csv", [print_of("C"), print_of(other)][::-1 if turned else 1] + [rest]):
+        load(client, case, upload)
+    assert [(row["account"], row["amount"]) for row in source_ledger.open_rows(case)] == [(number, "70.00")]
+    assert counterparty_numbers.reused(case, counterparty_numbers._key(number), holder="合成贸易有限公司")
+    assert not counterparty_numbers.reused(case, counterparty_numbers._key(number), holder=name)
+
+
 @pytest.mark.parametrize("unread,expected", [("blank", (C, "合成丙")), ("D", ("", ""))])
 @pytest.mark.parametrize("turned", [False, True])
 def test_a_print_in_an_unknown_currency_names_the_party_too(client, make_case, unread, expected, turned):

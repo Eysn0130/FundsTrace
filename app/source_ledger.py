@@ -1678,10 +1678,11 @@ def _stream_owners(case_id, streams):
     """{the stored key of a number (balance_chain.account_key): the case's account it is read as}."""
     if not streams:
         return {}
+    from . import counterparty_copies
     from .balance_chain import account_key
-    return {key: row["account"] for row in db.q_raw("""with numbers as (
+    return {key: row["account"] for row in db.q_raw(f"""with numbers as (
             select distinct unnest([payer_account,payee_account,self_account]) raw from flows where case_id=?
-            union select account from counterparty_copies where case_id=?  -- named by a copy alone
+            union select account from {counterparty_copies.STATED} where case_id=?  -- named by a copy alone
         ) select n.raw,coalesce(s.account,l.ledger,n.raw) account from numbers n
         left join effective_account_subjects s on s.case_id=? and s.raw_account=n.raw
         left join standing_ledger_identities l on l.case_id=? and l.member=n.raw

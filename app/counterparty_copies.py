@@ -34,6 +34,13 @@ OTHER_NUMBERS = """create or replace view counterparty_other_numbers as
     left join standing_ledger_identities l on l.case_id=n.case_id and l.member=coalesce(a.account,s.account,n.account)"""
 
 
+# (case_id, account, name): every number that a print writes for a party, the drawn ones and those that are not.
+STATED = """(select case_id,account,"name" from counterparty_copies where account<>''
+    union select case_id,unnest(from_json(others,'["VARCHAR"]')),"name" from counterparty_copies where others is not null
+    union select case_id,party[1],party[2] from (
+        select case_id,unnest(from_json(held,'[["VARCHAR"]]')) party from counterparty_copies where held is not null) where party[1]<>'')"""
+
+
 def card_of(identity_rows):
     """``{CARD: card}`` of one row's identity cells (``table_import.identity_cell_rows``) that write a card for the other party."""
     for side, _, account, _, card, _, _, _, key_from, _ in identity_rows:
