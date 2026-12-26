@@ -464,6 +464,23 @@ def test_equal_sha_and_position_with_advanced_mapping_cannot_reuse_changed_full_
 
 @pytest.mark.parametrize("archive_profile", ["funds-trace-table-archive-v3", "funds-trace-table-archive-v4"],
                          ids=["frozen-v3", "default-v4"])
+def test_one_physical_row_under_another_number_and_own_account_waits(client, database, make_case, monkeypatch, archive_profile):
+    from test_archive_profile_upgrade import frozen_preview
+
+    cid = make_case("Synthetic number and own account")
+    payload = csv_bytes([transaction("SYN-FULL-FACTS1", "SYN-FULL-FACTS1", "1.23")])
+    ingest(client, cid, payload, "standalone.csv")
+    database.x("update flows set trade_no='SYN-CHANGED2',self_account='SYN-THIRD-PARTY' where case_id=?", [cid])
+    before = case_flows(database, cid)
+    view = frozen_preview(client, cid, archive_bytes([("bank/full-facts.csv", payload)]), monkeypatch, archive_profile)
+    second = complete(client, cid, view)
+    assert (second["result"]["ok"], second["result"]["rows_dup"]) == (0, 0)
+    assert case_flows(database, cid) == before
+    assert [record["disposition"] for record in source_records(client, cid, view["import_id"])] == ["unresolved"]
+
+
+@pytest.mark.parametrize("archive_profile", ["funds-trace-table-archive-v3", "funds-trace-table-archive-v4"],
+                         ids=["frozen-v3", "default-v4"])
 @pytest.mark.parametrize("field,value", [
     ("trade_no", "SYN-CHANGED2"), ("trade_time", datetime(2026, 1, 1, 10, 0, 1)),
     ("payer_name", "Synthetic changed payer"), ("payer_account", "SYN-CHANGED-PAYER"),
