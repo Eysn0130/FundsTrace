@@ -211,13 +211,17 @@ _FILE_FOR = re.compile(rf"(?:请|麻烦|帮我|再|也|现在)*(?:给|为|替|�
 
 # What else may stand beside it, said of the look, the order or the limits of the table. Any other clause may be a second
 # wish, 回款也要 or 另附全部流水, and then nothing is settled.
-_LAYOUT = re.compile(rf"(?:表头|标题|首行|字体|字号|斜体|加粗|粗体|黑体|宋体|红色|蓝色|灰色|底色|颜色|居中|对齐|列宽|边框|横向|纵向|公式|格式|文字|数字|千分位|小数|保留|打印|谢谢|一下|设[为成]|不要|不用|只要|需要|分别|所有|全部|并且|"
+_LAYOUT = re.compile(rf"(?:按照?别人|每组|写明|列明|注明|标明|表头|标题|首行|字体|字号|斜体|加粗|粗体|黑体|宋体|红色|蓝色|灰色|底色|颜色|居中|对齐|列宽|边框|横向|纵向|公式|格式|文字|数字|千分位|小数|保留|打印|谢谢|一下|设[为成]|不要|不用|只要|需要|分别|所有|全部|并且|"
                      rf"最后|末尾|最下面|按照|对方|时间|日期|月份|金额|数额|笔数|币种|摘要|备注|账号|卡号|序号|流水号|合计|总计|小计|总额|汇总|统计|分组|排序|排列|倒序|升序|降序|以及|大额|单笔|超过|大于|小于|不到|不足|以[上下]|人民币|美元|港[币元]|欧元|"
                      rf"{_FILE_WORD}|{_DATE}|每一?[张份个页行笔列]?|第?[一1二两三3-9][张份个页行列]?|[\d.]+万?元?|各自?|要有?|加上?|写上?|[的请把将标用是为成有都也再并按分日排从由到大小早晚高低多少新旧先后和及与、（）()“”\"])*+", re.I)
-_SAVED_AS = re.compile("(?:并且?|再|都|分别|各自|文件)*(?:另?保?存[为成到在入]|放[到在]|命名|取名|叫做?|文件名)")
-_REFUSED = re.compile(rf"(?:不要|不用|不含|不算|不包括|不列|(?<!分)别列|去掉|剔除)(?:列出?|写|放|包括)?(?:(?P<payer>{_SAID_ALONE['payer']})|(?P<payee>{_SAID_ALONE['payee']}))(?:的?(?:钱|明细|流水|记录))?(?=$|[{_STOP}])")
-# 付款和全部流水, 与他们的付款: more than the payments of those named, or perhaps another's.
-_MORE = re.compile(rf"[和与跟及][他她]们|(?:流水|明细|记录)(?:和|及|与|以及|、).*(?:{'|'.join(_SAID_ALONE.values())})|(?:和|及|与|以及|、|再|也|并).{{0,4}}(?:流水|明细|记录)")
+_SAVED_AS = re.compile("(?:并且?|再|都|分别|各自|文件)*(?:另?保?存(?:[一1]?份)?[为成到在入]|放[到在]|命名|取名|叫做?|文件名)")
+# At the head of its clause or right behind what is wanted: 不要去掉收款 wants it.
+_REFUSED = re.compile(rf"(?:^|(?<=[{_STOP}款出账进到入]))(?:不要|不用|不含|不算|不包括|不列|(?<!分)别列|去掉|剔除)(?:列出?|写|放|包括)?(?:(?P<payer>{_SAID_ALONE['payer']})|(?P<payee>{_SAID_ALONE['payee']}))(?:的?(?:钱|明细|流水|记录))?(?=$|[{_STOP}])")
+# 付款和全部流水, 付款（包括全部流水）, 与他们的付款: more than the payments of those named, or perhaps another's.
+_MORE = re.compile(rf"[和与跟及][他她]们|(?:流水|明细|记录)(?:和|及|与|以及|、).*(?:{'|'.join(_SAID_ALONE.values())})|(?:和|及|与|以及|、|再|也|并).{{0,4}}(?:流水|明细|记录)|"
+                   r"(?:包括|包含|[（(]).*(?:流水|明细|记录)|(?:流水|明细|记录).*(?:包括|包含|[（(])")
+# Behind the name or the place of a file another wish may begin.
+_FURTHER = re.compile("[并也再把将列附写加要]|同时|包括|包含|流水|明细|交易|[来回进]款|到账|钱")
 
 
 def _for_whom(text):
@@ -234,7 +238,7 @@ def _for_whom(text):
             files.append((at, one[1]))
             part = rest
         elif _SAVED_AS.match(part):
-            if re.search("流水|明细|[来回进]款|到账|附|另加", part):
+            if _FURTHER.search(re.sub(rf"({'|'.join(_SAID_ALONE.values())})明细", r"\1", part[_SAVED_AS.match(part).end():])):
                 return ""
             names.append(at)  # 分别保存为 甲付款.xlsx 和 乙付款.xlsx: what the files are called, with or without their endings.
             continue
