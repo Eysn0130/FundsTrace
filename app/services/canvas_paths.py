@@ -133,7 +133,7 @@ def split(text):
 
     def named(found):
         name, stem = found[0], _base(found[0])
-        own = re.search(rf"({_CODE})(?:\s*[(（]\d+[)）])?$", stem)
+        own = re.search(rf"[(（]?({_CODE})[)）]?(?:\s*[(（]\d+[)）])?$", stem)
         if own and re.search(r"\d", own[1]) and _PAPER.search(
                 text[:found.start()] + stem[:own.start()]) and not re.search("[一-鿿]", _WORD.split(stem[:own.start()])[-1].removeprefix("合同").removeprefix("协议").removeprefix("编号")):
             files.append(own[1])
@@ -142,7 +142,7 @@ def split(text):
         if ahead and (_PAPER.search(text[:found.start()]) or (word := _JOINS.match(stem, ahead.end())) and word.end() < len(stem)):
             files.append(stem[ahead.end():])
             return name[:ahead.end()] + gone(name[ahead.end():])  # 合同 QH-HT-21 和收据.pdf speaks of both.
-        if ahead and re.search(r"\d", ahead[1]) and not _ASKING.search(stem) and not _JOINS.search(stem, ahead.end()):
+        if ahead and re.search(r"\d", ahead[1]) and not _ASKING.search(stem) and not _JOINS.search(stem.replace("的", " "), ahead.end()):
             return gone(name)  # HT-2026-001 中国银行回单.pdf
         if stem.isdecimal():
             return name  # The file of an account, by its number: that is the account asked about.
@@ -164,7 +164,7 @@ def split(text):
     return text.replace(mark, " "), list(dict.fromkeys(filter(None, files))), pieces, apart.replace(mark, " ")
 
 
-_LINKS = "[和与跟及按]|对照|核对|对比|比较|符合|依照|根据|[再另并]"
+_LINKS = "[和与跟及按]|对照|核对|对比|比较|符合|依照|根据|[再另并](?:去)?(?:查|找|看|核实)"
 
 
 def _apart(text, mark):
@@ -175,6 +175,7 @@ def _apart(text, mark):
             # Joined to the file by a word of the sentence, it is something else than the file.
             # 合同 C:\\a.docx and C:\\a.docx 里的合同 are that file. 合同的违约金和 C:\\a.pdf 一致吗 has a contract of its own.
             one = re.sub(rf"(?:合同|协议|笔录)(?:文件)?[\s：:（(]*{mark}|{mark}[\s）)]*(?:(?!{_LINKS})[^{mark}]){{0,8}}?(?:合同|协议|笔录)", mark, one)
+            one = re.sub(rf"({mark}.*?)[这该此][份个]?(?:合同|协议|笔录)", r"\1", one)
             one = "、".join(re.findall("合同(?!款)|协议|笔录", one)) if re.search(_LINKS, one) else ""
         said.append(one)
     return "，".join(said)

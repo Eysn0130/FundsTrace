@@ -56,7 +56,7 @@ def test_a_name_beside_a_path_is_not_lost(question, kept):
 
 @pytest.mark.parametrize("path", [
     PATHS[0], PATHS[1], PATHS[7], PATHS[12], PATHS[14], "文件夹 LINED-4D54CA 里的收据", "LINED-4D54CA的收据.pdf", r"D:\案件\付款明细 LINED-4D54CA (1).pdf", r"D:\案件\用户协议 LINED-4D54CA 签字版.pdf",
-    "中国银行 LINED-4D54CA 回单.pdf", "收据 LINED-4D54CA (1).pdf", "资料 LINED-4D54CA.pdf", "LINED-4D54CA 中国银行回单.pdf", "LINED-4D54CA 转账回单.pdf", "采购合同LINED-4D54CA.pdf", "租赁合同 (LINED-4D54CA).pdf", "文件夹名叫 LINED-4D54CA 里的收据", "LINED-4D54CA子文件夹", "http://example.com/ 和 案件/LINED-4D54CA/收据.pdf"])
+    "中国银行 LINED-4D54CA 回单.pdf", "收据 LINED-4D54CA (1).pdf", "资料 LINED-4D54CA.pdf", "LINED-4D54CA 中国银行回单.pdf", "LINED-4D54CA 转账回单.pdf", "LINED-4D54CA 合成丁的收据.pdf", "采购合同LINED-4D54CA.pdf", "租赁合同 (LINED-4D54CA).pdf", "文件夹名叫 LINED-4D54CA 里的收据", "LINED-4D54CA子文件夹", "http://example.com/ 和 案件/LINED-4D54CA/收据.pdf"])
 @pytest.mark.parametrize("empty", [True, False])
 def test_nothing_is_said_to_be_missing_for_a_file_that_is_read(ask, filed, path, empty):  # noqa: F811
     filed(*([] if empty else [[HEAD, PRICE]]))
@@ -94,13 +94,14 @@ def test_a_document_of_the_case_is_found_by_the_name_of_its_file(ask, filed):  #
 
 def test_a_contract_asked_for_by_its_file_is_said_to_be_missing(ask, filed):  # noqa: F811
     filed([HEAD, PRICE])
-    for question in ("合同 QH-HT-99.pdf 约定价款多少？", "合同QH-HT-99.pdf 约定价款多少？", "知识库里的 QH-HT-99.pdf 约定价款多少？"):
+    for question in ("合同 QH-HT-99.pdf 约定价款多少？", "合同QH-HT-99.pdf 约定价款多少？", "合同(QH-HT-99).pdf 约定价款多少？", "知识库里的 QH-HT-99.pdf 约定价款多少？"):
         asked = asking(ask, question)
         asked.tools["library_search"].run({"query": "QH-HT-99 价款"})
         said = asked.answer("")
         assert "没有出现 QH-HT-99" in said and "50,000.00" not in said, question
     # The contract that is the file itself is not looked for among the case's papers.
-    for question in (r"看看 C:\x\a.docx 这份借款合同的利率是多少？", r"帮我看下合同（C:\x\a.docx）的利率是多少？", r"C:\x\a.docx 是什么合同？"):
+    for question in (r"看看 C:\x\a.docx 这份借款合同的利率是多少？", r"帮我看下合同（C:\x\a.docx）的利率是多少？", r"C:\x\a.docx 是什么合同？",
+                     r"读一下 C:\x\a.docx 并总结这份合同的利率", r"读 C:\x\a.docx 再总结一下这份合同", r"请看 C:\x\a.docx 并说明合同的利率"):
         asked = asking(ask, question)
         asked.tools["library_search"].run({"query": "借款利率"})
         assert not asked.facts.blocks and not asked.facts.used, question
