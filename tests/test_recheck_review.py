@@ -84,7 +84,8 @@ def test_an_unnamed_cell_that_differs_makes_two_payments_inside_a_file(client, m
         accepted(client, case_id, [("SYN-U.csv", blob)], scope_bank=None)
     else:
         _upload(client, case_id, "SYN-U.csv", blob)
-    assert _paid(client, case_id) == (2, "200.00", [])
+    # Alike in every cell and without a balance, the two count and are asked (decision table row 6).
+    assert _paid(client, case_id) == (2, "200.00", [1] if blob is REMARKS else [])
 
 
 def test_an_unnamed_cell_beside_a_registered_row_is_possibly_one_number(client, make_case):

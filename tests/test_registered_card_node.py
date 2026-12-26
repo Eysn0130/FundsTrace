@@ -26,11 +26,14 @@ def _ledger(name, own, *rows):
 
 
 def _payer(number, time="10:00:00"):
-    """LEFT's ledger: one payment to ``number``."""
-    return _ledger("left.csv", LEFT, ("09:00:00", RIGHT, "贷", "100.00", "100.00"), (time, number, "借", "10.25", "89.75"))
+    """LEFT's ledger: one payment to ``number``. Both books go on before and after the transfer, so their balances
+    prove it one, whether the payment writes the account or the card."""
+    return _ledger("left.csv", LEFT, ("09:00:00", RIGHT, "贷", "100.00", "100.00"), (time, number, "借", "10.25", "89.75"),
+                   ("12:00:00", RIGHT, "贷", "1.00", "90.75"))
 
 
-BOOK = _ledger("own.csv", OWN, ("10:00:20", LEFT, "贷", "10.25", "10.25"), ("10:05:00", RIGHT, "借", "10.25", "0.00"))
+BOOK = _ledger("own.csv", OWN, ("08:00:00", RIGHT, "贷", "5.00", "5.00"), ("10:00:20", LEFT, "贷", "10.25", "15.25"),
+               ("10:05:00", RIGHT, "借", "10.25", "5.00"), ("12:00:00", RIGHT, "借", "1.00", "4.00"))
 
 
 def _registered(client, cid, *cards):
@@ -70,31 +73,40 @@ def test_every_view_reads_the_card_as_the_account(client, database, make_case, c
 
 
 @pytest.mark.parametrize("carrier", CARRIERS)
-def test_the_card_is_its_own_node_while_nothing_or_two_accounts_claim_it(client, make_case, carrier):
+def test_the_card_is_its_own_node_while_nothing_or_another_account_claims_it(client, make_case, carrier):
     cid = make_case("SYN card apart " + carrier)
     CARRIERS[carrier](client, cid, _payer(CARD), BOOK)
     apart = _facts(client, cid)
     assert CARD in apart[0]
     held = _registered(client, cid)
     folded = _facts(client, cid)
-    assert CARD not in folded[0] and folded[2] == apart[2]  # the node moves, the amounts stay
+    # The node moves. A payment to a card no register explains waits beside the receipt on the account, and both count;
+    # the register proves whose card it is, and the transfer counts once (PR 649).
+    assert CARD not in folded[0]
+    assert (apart[2], folded[2]) == ([{"currency": "CNY", "amount": "137.75"}], [{"currency": "CNY", "amount": "127.50"}])
     # A ledger headed by the card is the account's too, whichever way it comes in, and gone again.
     for load in CARRIERS.values():
-        [ledger] = load(client, cid, _ledger("card.csv", CARD, ("11:00:00", RIGHT, "借", "3.00", "7.00")))
+        [ledger] = load(client, cid, _ledger("card.csv", CARD, ("11:00:00", RIGHT, "贷", "3.00", "3.00")))
         headed = _facts(client, cid)
         assert CARD not in headed[0] and headed[2] == [{"currency": "CNY", "amount": str(Decimal(folded[2][0]["amount"]) + 3)}]
         assert withdraw(client, cid, ledger) == 200
         assert _facts(client, cid) == folded
+    # Registered to two accounts, of which only one has a book with this receipt: it is that one (docs/money-contract.md,
+    # card rule). Registered to the other alone, the card is no account of that book, and both count and are asked.
     another = _registered(client, cid, (RIGHT, CARD))
-    assert _facts(client, cid) == apart
+    assert _facts(client, cid) == folded
+    assert withdraw(client, cid, held) == 200
+    contradicted = _facts(client, cid)
+    assert contradicted[1:3] == apart[1:3]
+    held = _registered(client, cid)
     assert withdraw(client, cid, another) == 200 and _facts(client, cid) == folded
     assert withdraw(client, cid, held) == 200 and _facts(client, cid) == apart
 
 
 def test_a_register_that_comes_after_the_trace_decides_the_step_again(client, database, make_case):
-    """The step stopped at the card: nothing left it. The register names the ledger that paid on, so the step asks
-    about that payment, as it does where the payment writes the account; the register's withdrawal takes it back."""
-    asked = {}
+    """The step stopped at the card: nothing left it. The register names the ledger that paid on, so the step follows
+    that payment, as it does where the payment writes the account; the register's withdrawal takes it back."""
+    drawn = {}
     for number in (OWN, CARD):
         cid = make_case(f"SYN card traced {number}")
         for book in (_payer(number), BOOK):
@@ -103,10 +115,14 @@ def test_a_register_that_comes_after_the_trace_decides_the_step_again(client, da
         client.post("/api/main-accounts", json={"case_id": cid, "account": number})
         trace(client, cid, rows["10:00:00"])
 
-        def pending():
-            return [row["reason"] for row in database.q_raw("select reason from trace_pending where case_id=?", [cid])]
-        before = pending()
+        def state():
+            """What the step asks, and the relations drawn."""
+            graph = client.get("/api/graph", params={"case_id": cid}).json()
+            return ([row["reason"] for row in database.q_raw("select reason from trace_pending where case_id=?", [cid])],
+                    sorted((edge["cnt"], edge["total"]) for edge in graph["edges"]))
+        before = state()
         held = _registered(client, cid)
-        asked[number] = pending()
-        assert withdraw(client, cid, held) == 200 and pending() == before
-    assert before == [] and asked[CARD] == asked[OWN] == ["order_unknown"]
+        drawn[number] = state()
+        assert withdraw(client, cid, held) == 200 and state() == before
+    assert before == ([], [(1, "10.25")])
+    assert drawn[CARD] == drawn[OWN] == ([], [(1, "10.25"), (1, "10.25")])

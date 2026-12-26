@@ -61,9 +61,13 @@ def test_five_pairs_of_the_same_table_state_what_one_of_each_does(client, make_c
             single(client, case, name, body)
         results.append((counted(client, case), asked(client, case)))
     assert results[1:] == results[:1] * 2
-    if writes in ("all", "no number", "days"):
-        # In one table and without a number, five accounts of one holder that move alike to the balance are asked about (18:17).
-        assert results[0] == ((30, [("CNY", "375.00")]), 6 if (kind, writes) == ("one sheet", "no number") else 0)
+    if writes in ("all", "days"):
+        assert results[0] == ((30, [("CNY", "375.00")]), 0)
+    if writes == "no number":
+        # The first posting of each table stands under both cards and no balance stands before it, so its one balance
+        # proves nothing: both count and are asked (decision table row 4, 2026-12-26). In one table the five accounts of
+        # one holder that move alike to the balance are asked about too (18:17).
+        assert results[0] == ((35, [("CNY", "425.00")]), 6 if kind == "one sheet" else 5)
 
 
 @pytest.mark.parametrize("turned", [False, True], ids=["pairs first", "one of each first"])
@@ -112,7 +116,8 @@ def _zipped(*files):
 @pytest.mark.parametrize("other", [{"end": "\r\n"}, {"quoted": True, "bom": False}], ids=["line ends", "quotes and no mark"])
 @pytest.mark.parametrize("numbered", [True, False])
 def test_one_table_saved_twice_in_an_archive_counts_once_whatever_its_bytes(client, make_case, other, numbered):
-    """Five tables, each saved a second time with other bytes and the same cells, some rows under both cards."""
+    """Five tables, each saved a second time with other bytes and the same cells, some rows under both cards. Without
+    numbers the first posting of each, with no balance before it, counts under both cards and is asked (row 4)."""
     once = [rows for _, rows in _tables(19, () if numbered else ("交易流水号",))]
     first = [_exports(rows, name=f"a{part}") for part, rows in enumerate(once)]
     second = [_exports(rows, name=f"b{part}", **other) for part, rows in enumerate(once)]
@@ -121,18 +126,19 @@ def test_one_table_saved_twice_in_an_archive_counts_once_whatever_its_bytes(clie
         case = make_case(f"SYN archive {len(results)}")
         single(client, case, *_zipped(*files))
         results.append((counted(client, case), asked(client, case)))
-    assert results == [((30, [("CNY", "375.00")]), 0)] * 3
+    assert results == [((30, [("CNY", "375.00")]), 0) if numbered else ((35, [("CNY", "425.00")]), 5)] * 3
 
 
 @pytest.mark.parametrize("turned", [False, True])
 @pytest.mark.parametrize("change", [{}, {"交易摘要": "往来"}, {"日志号": "LOG9"}], ids=["the same", "another summary", "another number"])
 def test_what_two_files_of_an_archive_both_list_counts_once(client, make_case, turned, change):
-    """One second, number and balance are one posting, whatever another column writes."""
+    """One second, number and balance are one posting, whatever text another column writes. Another log number in the
+    other file tells two postings, and each of the four is asked about (decision table row 2)."""
     rows = ledger(12)
     files = [_exports(rows[:8], name="a", 日志号="LOG1"), _exports(rows[4:], name="b", **{"日志号": "LOG1", **change})]
     case = make_case("SYN archive overlap")
     single(client, case, *_zipped(*(files[::-1] if turned else files)))
-    assert (counted(client, case)[0], asked(client, case)) == (12, 0)
+    assert (counted(client, case)[0], asked(client, case)) == ((16, 4) if "日志号" in change else (12, 0))
 
 
 @pytest.mark.parametrize("stamp", [10, 16])

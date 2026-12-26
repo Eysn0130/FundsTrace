@@ -30,7 +30,7 @@ def _payment(client, cid, label, peer, reference, *, opening=False, holder="åˆæ
 @pytest.mark.parametrize("scope", ["pair", "group"])
 def test_a_later_export_cannot_bridge_payments_judged_apart(client, database, make_case, scope):
     cid = make_case()
-    _payment(client, cid, "first", COUNTERS[0], "PAY-1-23", opening=True)
+    _payment(client, cid, "first", COUNTERS[0], "PAY-456", opening=True)
     _payment(client, cid, "second", COUNTERS[0], "PAY123")
     before = _check(client, cid, 3, 3, "1200.00")
     graph = client.get("/api/graph", params={"case_id": cid}).json()

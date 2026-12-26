@@ -471,11 +471,13 @@ def test_two_fees_no_balance_tells_apart_both_count_and_are_asked(client, make_c
 
 
 def test_a_voucher_in_another_column_too_is_no_transaction_number(client, make_case):
+    """Read as a number, 777 would tell two payments apart without a question. One row states a number and the other
+    neither a number nor a balance that proves anything: both count, and are asked (decision table row 10)."""
     cid = make_case("Synthetic voucher twice")
     register(client, cid, csv_carrier([posting("PAY-9", "2032-06-07 09:00:00", "50.00", "支", 凭证号="777")]))
     second = register(client, cid, workbook_carrier([
         posting("", "2032-06-07 09:00:00", "50.00", "支", 凭证号="777", 传票号="777", 日志号="777")]))
-    assert funds(client, cid)[0] == 1, second["rows"]
+    assert (funds(client, cid)[0], same_side(client, cid)) == (2, [2]), second["rows"]
 
 
 def test_a_fee_named_by_its_own_file_is_asked_about_with_the_other_file_only(client, make_case):

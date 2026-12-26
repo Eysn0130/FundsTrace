@@ -335,12 +335,15 @@ def test_numbers_that_only_leading_zeros_tell_apart_are_no_conflict_and_no_proof
 
 
 def test_a_number_another_source_wrote_counts_whatever_the_order_and_is_gone_with_it(client, make_case):
-    """The book without numbers takes them from the one that writes them, so a table by day finds the posting."""
+    """The book without numbers takes them from the one that writes them, so a table by day finds the posting. Without
+    that book the table writes the day alone and a number the other lacks: nothing proves a copy, and each is asked."""
     rows = _book(4)
     files = [_file("blank.csv", ACCOUNT, rows), _file("numbered.csv", ACCOUNT, rows, serial="Z"),
              _listed(rows, serial="Z", day=True)]
     for order, left in _every_order(client, make_case, files, rows):
-        assert left == (4, _sum(rows)), order
+        case = db.q_raw("select max(id) id from cases")[0]["id"]
+        # Order (1, 2, 0) withdraws the book that writes the numbers.
+        assert (left, _asked(case)) == (((8, _sum(rows * 2)), 4) if order[0] == 1 else ((4, _sum(rows)), 0)), order
 
 
 @pytest.mark.parametrize("turned", [False, True], ids=["table first", "book first"])
