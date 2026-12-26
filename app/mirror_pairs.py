@@ -4067,7 +4067,10 @@ def _with_meetings(case_id, classes, settled, apart, groups):
     met = [(waits.get(payer, payer), waits.get(payee, payee), number) for payer, payee, number in met]
     told = [(payer, payee) for payer, payee, _ in met if frozenset((payer, payee)) in apart]
     links = [(payer, payee) for payer, payee, number in met if frozenset((payer, payee)) not in apart
-             and (number or not asked.intersection((payer, payee)))]
+             and (number or not asked.intersection((payer, payee)))
+             # Two that wait in one group because an account may be several keep that question: it suggests no pair.
+             and not (payer in place and place[payer] == place.get(payee)
+                      and groups[place[payer]]["facts"].get("ambiguous_accounts"))]
     # A pair told apart is shown as answered while neither waits elsewhere.
     linked = {flow_id for pair in links for flow_id in pair}
     links += [pair for pair in told if not linked.intersection(pair) and place.keys().isdisjoint(pair)]
