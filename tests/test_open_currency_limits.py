@@ -256,7 +256,7 @@ TWICE = ["交易时间", "本方账号", "本方户名", "对方账号", "对方
 
 
 def _posting(own, currency):
-    return ["2026-01-06 10:00:02", own, "合成甲", OTHER, "合成乙", "进", "500.00", "550.00", currency, "SYN7001"]
+    return ["2026-01-06 10:00:02", own, "合成甲", OTHER, "合成乙", "进", "500.00", "550.00", currency, "SYN-L-20308920"]
 
 
 @pytest.mark.parametrize("order", ["two", "two one", "one two"])
