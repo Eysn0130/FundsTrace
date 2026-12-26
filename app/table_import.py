@@ -2852,8 +2852,9 @@ def _ordinary_role_columns(headers, profile, found, region_rows):
     # by the endpoint layout; only query, history and undetermined instruments still block.
     blocking = ({"query", "history", "possible"} if table_structure_reading.own_identity_headings()
                 else {"card", "mixed", "query", "history", "possible"})
+    joint = _joint_counterparty(headers)
     if not (found.get("self_account") or found.get("self_card")) and any(
-            _instrument_role(name) in blocking and name not in _ORDINARY_ROLES for name in names):
+            _instrument_role(name) in blocking and name not in _ORDINARY_ROLES and index != joint for index, name in enumerate(names)):
         return
     rows, first = region_rows[:2]
     seen = set()
@@ -3048,7 +3049,8 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
         _late_headings(headers, profile, found)
     if reading and region_rows is not None and table_structure_reading.plain_headings():
         if table_structure_reading.joint_counterparty_and_single_records():
-            _late_fields(headers, profile, found, _JOINT_COUNTERPARTY)
+            joint = _joint_counterparty(headers)
+            _late_fields(headers, profile, found, _JOINT_COUNTERPARTY if joint is not None else {})
         _late_fields(headers, profile, found, {base: field for header in headers
                                                if (field := _PLAIN_FIELDS.get(base := _header_parts(header, profile)[0])) and not found.get(field)})
     if reading and region_rows is not None and table_structure_reading.party_accounts() and not query_owner:
@@ -3272,7 +3274,7 @@ _LATE_TIME_ROLES = {**dict.fromkeys(("交易时间戳", "交易时点", "本笔�
                     **dict.fromkeys(("发生日", "业务日期时间"), "unspecified")}
 # One column for the other party's account or card number, whichever the bank knows: 对方账卡号 in full.
 _JOINT_COUNTERPARTY = {_norm(side + kind): "counter_account" for side in ("对方", "对手", "交易对方", "交易对手")
-                       for kind in ("账号卡号", "帐号卡号", "卡号账号", "卡号帐号", "卡号/账号", "卡号/帐号")}
+                       for kind in ("账卡号", "帐卡号", "账号/卡号", "帐号/卡号", "账号卡号", "帐号卡号", "卡号账号", "卡号帐号", "卡号/账号", "卡号/帐号")}
 _LATE_TAKEN = {"counter_account": ("counter_account", "counter_card", "payer_account", "payer_card", "payee_account", "payee_card"),
                "trade_time": ("trade_time",), "amount": ("amount", "income_amt", "expense_amt"),
                "counter_name": ("counter_name", "payer_name", "payee_name"),
@@ -3309,6 +3311,18 @@ def _late_headings(headers, profile, found):
     _late_fields(headers, profile, found, fields | _ONLY_ORIGINAL_FIELDS if currency else fields)
     if table_structure_reading.near_headings():
         _late_fields(headers, profile, found, fields | _NEAR_FIELDS, near=True)
+
+
+def _joint_counterparty(headers):
+    """The one column for the other party's account or card, where no other column names either; else None."""
+    if not table_structure_reading.joint_counterparty_and_single_records():
+        return None
+    names = [_norm(_text(header)) for header in headers]
+    at = [index for index, name in enumerate(names) if name in _JOINT_COUNTERPARTY]
+    if len(at) != 1 or any(index != at[0] and re.search("对方|对手", name) and re.search("[账帐卡]", name)
+                           and not re.search("名|行|余额|证件|身份", name) for index, name in enumerate(names)):
+        return None
+    return at[0]
 
 
 def _late_fields(headers, profile, found, fields, near=False):
@@ -6140,8 +6154,9 @@ def _single_record_lost_its_note(rows, start, last, candidates):
     """Whether the only record of a table lacks one cell, that of a note in the last column, and no cell further left.
 
     No other record shows how its columns are written. But a word that only its own column holds (人民币 under 币种, 是 under
-    交易是否成功) stands there, and would stand one column further right were a cell missing before it. So the last such
-    word shows everything up to it in place. What counts must stand there, or be blank wherever the cells may belong."""
+    交易是否成功) stands there, and would stand one column further right were a cell missing before it. A direction is no
+    such word: 转入 may be a kind of business too. So the last such word shows everything up to it in place. What counts must
+    stand there, or be blank wherever the cells may belong."""
     row, headings = rows[last], rows[start]
     end = len(row) - 1
     if (last != start + 1 or len(row) != len(headings) - 1 or not row[end].strip() or not all(map(str.strip, headings))
@@ -6154,7 +6169,6 @@ def _single_record_lost_its_note(rows, start, last, candidates):
         return {item["index"] for field in fields for item in candidates.get(field, ()) if "index" in item}
     statuses = columns("status") | {column for column, _ in _status_columns(headings)[0]}
     words = {column for column in columns("currency") if column < end and _source_currency(row[column].strip()) in _ISO_CURRENCIES}
-    words |= {column for column in columns("direction") if column < end and _enum(row[column]) in _IN | _OUT}
     words |= {column for column in statuses if column < end and _enum(row[column]) in {"是", "成功", "交易成功"}}
     told = max((column for column in words if not re.search(
         f"{_TELLS_HOW_TO_TAKE.pattern}|{_NOTE_HEADING.pattern}|{_CURRENCY_HEADING_LIKE.pattern}", headings[column + 1], re.I)), default=0)
@@ -14356,8 +14370,6 @@ def _instrument_role(name):
     交易对方账卡号(对手方账号): both halves say whose number the column holds and
     nothing else, so together they leave nothing open (F91)."""
     role = counter_instrument_role(name)
-    if role == "possible" and name in _JOINT_COUNTERPARTY and table_structure_reading.joint_counterparty_and_single_records():
-        return "mixed"
     if role == "possible" and table_structure_reading.exported_codes() and (twice := re.fullmatch(r"([^()]+)\(([^()]+)\)", name)):
         kinds = set(map(counter_instrument_role, twice.groups()))
         if kinds <= {"account", "card", "mixed"}:
@@ -14386,6 +14398,9 @@ def _counter_scope(candidates, headers):
         role = _instrument_role(_norm(title))
         if pair and (index in pair or _norm(title) in _COUNTER_PAIR_NAMES):
             role = "other"
+        elif (role == "possible" and _norm(title) in _JOINT_COUNTERPARTY
+              and table_structure_reading.joint_counterparty_and_single_records()):
+            role = "mixed"  # Beside another number of that party it is compared, and asked about where they differ.
         elif role == "possible" and table_structure_reading.active():
             # A heading with 账户 and 名 (对方账户名) is a name, not an account;
             # a counterparty-account spelling (对方账户账号) is the account (F21).

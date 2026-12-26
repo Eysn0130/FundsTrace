@@ -1476,9 +1476,23 @@ def test_the_only_record_of_a_table_counts_without_the_cell_of_its_note(client, 
 
 @pytest.mark.parametrize("missing", ONE_HEAD[:-1])
 def test_the_only_record_of_a_table_waits_where_a_cell_further_left_is_missing(client, make_case, missing):
-    row = _one(备注="合成备注")
+    row = _one(备注="87654321")
     del row[ONE_HEAD.index(missing)]
-    view = preview(client, make_case(), tsv(ONE_HEAD, row))
+    case = make_case()
+    view = preview(client, case, tsv(ONE_HEAD, row))
+    if (view.get("table_summary") or {}).get("accepted"):  # Only the teller's number may be taken from the note.
+        assert missing == "交易柜员号"
+        [flow] = booked(client, case, view).values()
+        assert (str(flow["amount"]), flow["payee_account"], flow["payer_account"]) == ("50.00", "SYN-OWN-1", "")
+
+
+@pytest.mark.parametrize("kind", ["转入", "转出", "存入"])
+@pytest.mark.parametrize("missing", ["本方账号", "对方账号", "交易金额", "余额", "收付标志", "业务种类"])
+def test_a_direction_does_not_show_the_cells_before_it_in_place(client, make_case, missing, kind):
+    head = "交易时间 本方账号 对方账号 交易金额 余额 收付标志 业务种类 交易渠道 柜员号 备注".split()
+    row = ["2030-01-01 10:11:12", "SYN-OWN-1", "SYN-B-1", "50.00", "70.00", "进", kind, "柜台", "1234567", "12345678"]
+    del row[head.index(missing)]
+    view = preview(client, make_case(), tsv(head, row))
     assert not (view.get("table_summary") or {}).get("accepted")
 
 

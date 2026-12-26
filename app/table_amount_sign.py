@@ -579,6 +579,9 @@ BOOK_CONVENTION = "本账户收付标志整本与余额变动相反，按余额�
 BOOK_CONFLICT = "balance_direction_conflict"
 BOOK_REASON = "收付标志与本账户余额变动相反，原表不足以认定哪一边正确"
 # The written flag counts all the same, with this question (user ruling of 2026-12-24).
+TURNED_BOOKS = frozenset(("reversed", "reversed_beside"))
+BESIDE_REASON = ("同一张表另一本账的余额证明收付标志写反了，本账余额也只按相反方向接得上，已按相反方向计入；"
+                 "原表没有写明本账是存款还是欠款，若是欠款账则应照标志计入")
 BOOK_DOUBT_REASON = "本账户整本的余额变动与原表写明的收付相反，看不出是存款账还是欠款账，已按原表写明的收付计入"
 ROW_DOUBT_REASON = "本行余额变动的金额相符，方向却与原表写明的收付相反，已按原表写明的收付计入"
 # Spending lowers money held and raises money owed (a card, a loan). Interest
@@ -2726,9 +2729,10 @@ def _turned_beside(ledger, meaning):
 
     That proof tells how the table writes its flags; the book must then say so itself. Every balance follows from the
     one before it with the flags turned, and not all do with the flags as written, whether the balance stands after
-    each posting or before it, or the clock runs backwards. What may be a debt says nothing: flags written right move
-    its balance so too. A word of debt, a repayment, or spending under 出 is enough for that."""
-    if (len(ledger) < 2 or meaning == "owed" or len({bool(fact.get("utc")) for fact in ledger}) > 1 or not all(
+    each posting or before it, or the clock runs backwards. A sign of debt (a word, a repayment, spending under 出)
+    keeps the flags, which written right move a debt so too; without one the turned book still asks. Only a book below
+    the six rows any full proof may need is read so (flagged_books)."""
+    if (not 2 <= len(ledger) < 6 or meaning == "owed" or len({bool(fact.get("utc")) for fact in ledger}) > 1 or not all(
             _plain_flag(fact) and not fact.get("reversal") and not fact["refund"] and fact["time"] and Decimal(fact["amount"])
             and fact.get("balance") is not None and fact.get("chain_balance", True) and Decimal(fact["balance"]) >= 0
             and not (fact["flag"] == "out" and "spend" in (fact.get("wording"), fact.get("kind_wording"))) for fact in ledger)
@@ -2764,8 +2768,10 @@ def flagged_books(facts):
       one party leaves rows out by rule, which can turn every row of one
       flag. One flag is enough only where every balance closes and most rows
       name interest received, at a deposit's yearly rate. The balances decide
-      the whole ledger, the rows they do not reach included. A book too short
-      for that is reversed with another of its table (_turned_beside).
+      the whole ledger, the rows they do not reach included.
+    - "reversed_beside": a book too short for that, whose own balances say the
+      same as another "reversed" book of its table (_turned_beside), where no
+      book of the table proves its flags right. It is turned and asks once.
     - "rows": one or two rows are against, or most agree. A row left out of
       the export explains each row against its flag, so the flag stands with
       its breakpoint; only the row's own balances before and after, which
@@ -2825,8 +2831,10 @@ def flagged_books(facts):
         # Minuses these balances read as received are as much against the ledger as its flags.
         raised = sum(fact["flag"] == "out" and bool(fact.get("flagged_negative")) and not fact["held"]
                      and fact["row"] not in witnessed and moved.get(fact["row"]) == {"in"} for fact in ledger)
-        starting = _stands_before(ledger) if len(against) + raised >= 3 else 0
-        if starting >= same + len(against) + raised and starting >= 3:
+        before = _stands_before(ledger)
+        before_posting = before >= same + len(against) + raised and before >= 3
+        starting = before if len(against) + raised >= 3 else 0
+        if starting and before_posting:
             moved, against = {row: allowed for row, allowed in moved.items() if row in witnessed}, against & witnessed
             whole = False
         meaning, shown = _balance_meaning(ledger, moved)
@@ -2879,14 +2887,15 @@ def flagged_books(facts):
             wrong.add(_account(ledger[0]))
             tables.add((ledger[0]["path"], ledger[0].get("columns")))
         table = ledger[0]["path"], ledger[0].get("table", ledger[0]["header"])
-        shown_ways[table].add("wrong" if verdict == "reversed" else "right" if same or verdict in {"owing", "unshown"} else None)
-        if verdict in {"stand", "rows", "question"} and not same:
+        shown_ways[table].add("wrong" if verdict == "reversed" else "right" if same or minus or before_posting or verdict in {"owing", "unshown"} else None)
+        if verdict in {"stand", "rows", "question"} and not same and not any(fact.get("flagged_negative") for fact in ledger):
             short[len(books)] = table, meaning
         books.append((ledger, moved, verdict, against, bool(same)))
     for place, (table, meaning) in short.items():
         # Where every book that tells reads its flags the wrong way round, one that does not tell is asked about.
         if "wrong" in shown_ways[table] and "right" not in shown_ways[table]:
-            books[place] = (*books[place][:2], "reversed" if _turned_beside(books[place][0], meaning) else "question", *books[place][3:])
+            books[place] = (*books[place][:2], ("reversed" if meaning == "held" else "reversed_beside")
+                            if _turned_beside(books[place][0], meaning) else "question", *books[place][3:])
 
     def beside_wrong(ledger, moved, verdict, against, same):
         # One table written wrong makes two rows against their flags, and none for them, enough to wait:
@@ -3092,8 +3101,9 @@ def flag_outcomes(books, proven, paired, taken, spent=(), folded=(), ledgers=Non
             allowed = moved.get(fact["row"], set())
             chain, basis = chain_direction(fact, proven)
             if _plain_flag(fact) or fact["basis"] == BOOK_BASIS:
-                if verdict == "reversed":
-                    outcomes[key] = ("direction", fact["direction"], BOOK_BASIS)
+                if verdict in TURNED_BOOKS:
+                    first = verdict == "reversed_beside" and fact is ledger[0]
+                    outcomes[key] = ("direction", fact["direction"], BOOK_BASIS, False, BESIDE_REASON if first else None)
                 elif kept and fact["row"] in contra and not (fact.get("witness") and fact["row"] in against):
                     kept = False
                     outcomes[key] = "direction", fact["direction"], fact["basis"], True, CONSTANT_KEPT_REASON
@@ -3717,7 +3727,7 @@ def decide(facts, unlocated, failed=()):
     # A ledger whose flags all stand against its balances is turned first, so
     # that every step below (reversal pairs too) reads its rows as they moved.
     books, as_written = _printed_once(facts, table_restorations.copies(facts)), facts
-    turned = {(fact["path"], fact["row"]) for ledger, _, verdict, _ in books if verdict == "reversed"
+    turned = {(fact["path"], fact["row"]) for ledger, _, verdict, _ in books if verdict in TURNED_BOOKS
               for fact in ledger if _plain_flag(fact)}
     if turned:
         def turn(fact):
@@ -3753,7 +3763,7 @@ def decide(facts, unlocated, failed=()):
     if PAIRS and failed:
         # The flags of a failed row are written as those of its ledger are.
         reversed_books = {(fact["path"], fact.get("table", fact["header"]), *_ledger(fact)[2:])
-                          for ledger, _, verdict, _ in books if verdict == "reversed" for fact in ledger[:1]}
+                          for ledger, _, verdict, _ in books if verdict in TURNED_BOOKS for fact in ledger[:1]}
         failed = [{**fact, "flag": _turned(fact["flag"])} if fact["flag"] and (
                       fact["path"], fact.get("table", fact["header"]), *_ledger(fact)[2:]) in reversed_books else fact
                   for fact in failed]

@@ -249,7 +249,7 @@ def test_two_rows_against_their_flags_count_as_written_unless_their_table_is_sho
     if one_second:
         rows[1][0] = rows[0][0]
     case_id, records = _read(client, make_case, rows + other)
-    assert not _undecided(records) and not _asked(records)
+    assert not _undecided(records) and _asked(records) == [2] * beside_wrong
     assert _money_flows(client, case_id) == sorted(_flows(C, movements) + _flows(A, SAVINGS) if beside_wrong else _as_written(C, movements))
 
 
@@ -284,13 +284,15 @@ def _short(kind):
 @pytest.mark.parametrize("kind", ["turned", "one row", "one second", "equal amounts", "a balance missing", "a step open",
                                   "a purchase that raises it", "a repayment", "balances before each posting"])
 def test_a_short_book_beside_a_reversed_one_is_turned_only_where_its_own_balances_say_so(client, make_case, kind, first):
-    """Else it counts as written, and asks once."""
+    """Else it counts as written. It asks once either way: nothing tells money held from a debt."""
     short, turned = _short(kind)
     long = _book(A, SAVINGS, wrong=True)
     case_id, records = _read(client, make_case, short + long if first else long + short)
     written = sorted((B, C, row[3]) if (row[4] == "进") != turned else (C, B, row[3]) for row in short)
     assert _money_flows(client, case_id) == sorted(written + _flows(A, SAVINGS)) and not _undecided(records)
-    assert len(_asked(records)) == (not turned)
+    assert len(_asked(records)) == 1
+    if turned:
+        assert _asked(records) == [2 if first else len(long) + 2] and "欠款" in _question(records[_asked(records)[0]])["reason"]
 
 
 def test_a_short_book_keeps_its_flags_where_the_books_of_its_table_differ(client, make_case):
@@ -300,6 +302,31 @@ def test_a_short_book_keeps_its_flags_where_the_books_of_its_table_differ(client
     case_id, records = _read(client, make_case, rows)
     assert _money_flows(client, case_id) == sorted(_as_written(C, SHORT) + _flows(A, SAVINGS) + _flows("SYN-OTHER", SAVINGS))
     assert _asked(records) == [3] and not _undecided(records)
+
+
+@pytest.mark.parametrize("proof", ["a minus under 出", "balances before each posting"])
+def test_a_book_that_proves_its_flags_right_in_another_way_keeps_a_short_one_as_written(client, make_case, proof):
+    movements = [("out", "20.00", "转账"), ("out", "5.00", "转账"), ("out", "9.00", "转账"), ("out", "2.50", "转账"),
+                 ("in", "3.10", "转账"), ("out", "4.20", "转账")]
+    right = _book("SYN-OTHER", movements[:4] if proof.startswith("a minus") else movements, start="90.00", day=9)
+    if proof.startswith("a minus"):
+        for row in right:
+            row[3] = "-" + row[3]
+    else:
+        for row, balance in zip(right, ["90.00", *(row[5] for row in right)]):
+            row[5] = balance
+    short = _book(C, SHORT, start="40.00", wrong=True, day=5)
+    case_id, records = _read(client, make_case, [*short, *_book(A, SAVINGS, wrong=True), *right])
+    flows = _money_flows(client, case_id)
+    assert all(flow in flows for flow in _as_written(C, SHORT)) and _asked(records) == [3]
+    assert sorted(flows) == sorted(_as_written(C, SHORT) + _flows(A, SAVINGS) + _flows("SYN-OTHER", movements[:len(right)]))
+
+
+def test_a_book_of_six_rows_is_not_short(client, make_case):
+    """Long enough for a proof of its own, it is not turned by its neighbour's."""
+    movements = [("in", f"{amount}.00", "合成商户") for amount in (7, 8, 9, 10, 11, 12)]
+    case_id, records = _read(client, make_case, [*_book(C, movements, owed=True, start="600.00", day=5), *_book(A, SAVINGS, wrong=True)])
+    assert _money_flows(client, case_id) == sorted(_flows(C, movements) + _flows(A, SAVINGS)) and len(_asked(records)) == 1
 
 
 def test_a_short_book_written_right_stays_beside_a_reversed_one(client, make_case):

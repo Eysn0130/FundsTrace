@@ -69,7 +69,7 @@ def test_ordinary_preview_only_recognizes_explicit_roles(client, make_case):
 
 
 @pytest.mark.parametrize("own", ["本人账号", "查询账号"])
-@pytest.mark.parametrize("heading", ["对方账号卡号", "交易对方账号卡号", "对手卡号/账号"])
+@pytest.mark.parametrize("heading", ["对方账号卡号", "交易对方账号卡号", "对手卡号/账号", "对方账卡号"])
 def test_one_column_for_the_other_partys_account_or_card_keeps_each_number_as_written(client, make_case, own, heading):
     """对方账号卡号 says the same as 对方账卡号. No number is cut, joined or taken for another one."""
     written = ["12345678901234567", "12-123456789012345", "12345678 a", ""]
@@ -87,6 +87,14 @@ def test_a_joined_column_never_replaces_the_other_partys_own_account_column(clie
     view = preview(client, make_case("Synthetic joined heading beside"), lines([*HEAD, heading], [*ROW, "009999999999"], [*ROW, ROW[2]]))
     assert [row["payee_account"] for row in view["preview"]] == [ROW[2]] * 2
     assert view["table_summary"]["question_counts"] == {"identity_conflict": 1}
+
+
+@pytest.mark.parametrize("other,number", [("对方账号", "009123450002"), ("对方账号", ""), ("对方卡号", "009123450002"), ("交易对方账号卡号", "009123450002")])
+def test_a_joined_column_beside_another_number_waits_where_the_own_column_is_no_plain_one(client, make_case, other, number):
+    """Under 本人账号 the two are not compared, so none is dropped in silence."""
+    header = ["交易时间", "本人账号", other, "对方账号卡号", "收支标志", "交易金额", "交易网点名称"]
+    view = preview(client, make_case("Synthetic joined heading waits"), lines(header, [ROW[0], ROW[1], number, "009999999999", "借", "5.00", "合成网点"]))
+    assert not view["table_summary"].get("accepted")
 
 
 def test_one_odd_cell_never_takes_its_role_from_a_heading(client, make_case):
