@@ -42,7 +42,8 @@ _CHECK_EVERY = 5000
 _RUN = re.compile(r"[0-9A-Za-z][0-9A-Za-z\-]{4,}[0-9A-Za-z]")
 # A number written in groups parted by single blanks, as a card is printed: read as one number as well.
 # Groups that go on before or after it, of any length, make it another number: then nothing is read from it.
-_GROUPED = re.compile(r"(?<![0-9A-Za-z])(?<!\d )\d{2,6}(?: \d{2,6}){2,}(?! ?[0-9A-Za-z])")
+# A hyphen joins the parts of one number (a card and its sub-account), so it goes on like a blank.
+_GROUPED = re.compile(r"(?<![0-9A-Za-z\-])(?<![\d\-] )\d{2,6}(?: \d{2,6}){2,}(?!(?: ?- ?| )?[0-9A-Za-z])")
 _OWN = frozenset({"self_account", "self_card"})
 _OTHER = frozenset({"counter_account", "counter_card"})
 _ROLE = {"own": "登记为本方账号或卡号", "other": "登记为对方账号或卡号", "read": "登记为其他用途",
@@ -180,8 +181,10 @@ def search(case_id, number, accounts, *, check, row_limit=ROWS):
                     for column, (_kind, text) in cells.items():
                         # A cheap test before the cell is read as numbers, on the same normal form the reading
                         # uses and without the blanks of a number written in groups.
-                        if not text or len(str(text)) < account_keys.FULL_DIGITS or asked[-4:] not in (
-                                unicodedata.normalize("NFKC", str(text)).replace(" ", "")):
+                        if not text or len(str(text)) < account_keys.FULL_DIGITS:
+                            continue
+                        plain = str(text) if str(text).isascii() else unicodedata.normalize("NFKC", str(text))
+                        if asked[-4:] not in plain.replace(" ", ""):
                             continue
                         keys, whole = _keys(text)
                         if asked not in keys:
@@ -230,6 +233,7 @@ def finding(found, *, name="这个号码", book="候选账本", limit=1500, opti
             + (f"写着它的地方有 {len(found.places)} 处" if found.places else "没有哪一格写着它")
             + ("" if found.complete else "；有的原件读不回或行数超限，没有读全，不能据此说没有") + "。")
     lines, shown, removed = [], 0, 0
+    limit -= len(shown_text.PREFACE)  # Said once ahead of the first quoted heading, and counted.
     for place in found.places[:PLACES]:
         counts = (f"{place.rows} 行写着它，其中整格只有它的 {place.alone} 行、同格还写着本账本账号的 {place.with_own} 行，"
                   f"首见物理行 {'、'.join(map(str, place.first))}。")
