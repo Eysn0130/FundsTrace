@@ -101,7 +101,7 @@ SESSION_KEY = "_amount_sign_interpretation"
 # direction after the first row of its ledger is read where that one's own open direction makes no difference.
 # 22: money that came back later than two minutes, or among several returns of its amount, moves as the balances of a
 # complete ledger show, and a flag they contradict without that proof is asked about (table_restorations).
-VERSION = 22
+VERSION = 23
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
 READING = "amount-sign-reading-v22"
@@ -1444,6 +1444,31 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None):
         return (ledgers.balance(original) is not None and ledgers.returned(original, back)
                 and returned_by[key] == {_printed(original)})
 
+    def just_before(back):
+        """The payment whose clock stands directly before that of a reversal naming a number no row bears, where it
+        states no other number itself (or the case shows that the named one tells nothing: ``strange``), names the
+        same party and the balance returns exactly to what it was: that one came back, however many like it stand
+        further away (2026-12-26). Read by the clock alone: on a day that has a row without one the page orders the
+        rows, and a page need not run by the clock."""
+        if back.get("midnight"):
+            return None
+        earlier = [fact for fact in ledgers.rows[_book(back)]
+                   if fact is not back and not fact.get("midnight") and fact["time"] <= back["time"]]
+        last = max((fact["time"] for fact in earlier), default=None)
+        beside = [fact for fact in earlier if fact["time"] == last]
+        if len(beside) != 1 or (beside[0]["path"], beside[0]["row"]) in taken:
+            return None
+        original = beside[0]
+
+        def fits(fact):
+            return (fact["amount"] == back["amount"] and not _says(fact) and _pairable(fact) and _same_party(fact, back)
+                    and ledgers.balance(fact) is not None and ledgers.returned(fact, back) and not ledgers.refuted(fact, back))
+        # A like payment of that day without a clock may stand between the two.
+        unclocked = [fact for fact in books[_book(back), back["amount"]] if fact.get("midnight")
+                     and fact["time"][:10] == back["time"][:10] and (fact["path"], fact["row"]) not in taken]
+        told_apart = not back.get("strange") and another(original, back)
+        return None if told_apart or _days(original, back) > 1 or not fits(original) or any(map(fits, unclocked)) else original
+
     def tied(original, back):
         return (original["number"] and original["number"] == named(back)
                 or numbered(original) and numbered(original) == numbered(back))
@@ -1577,6 +1602,10 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None):
         rows.sort(key=lambda fact: (ledgers.moment(fact), fact["row"]))
         for fact in rows:
             copies[_book(fact), _says(fact), _printed(fact)].append(fact)
+        cites = [fact for fact in rows if fact.get("reversal") and fact.get("original_number") and not named(fact)]
+        for back in sorted(cites, key=lambda fact: fact["time"]):
+            if (back["path"], back["row"]) not in taken and (original := just_before(back)):
+                pair(back, original)
         sweep(rows, lambda fact: (fact["number"],), lambda back: (named(back),) if named(back) else ())
         for worded in (False, True):
             sweep(rows, lambda fact: (numbered(fact),), lambda back: (numbered(back),) if numbered(back) and not named(back) else (),

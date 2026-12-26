@@ -308,7 +308,9 @@ from .cases import ServiceError
 #      about.
 #  77  a copy of a payment also keeps the other party it writes itself (import_reprints.PARTY, counterparty_copies), so that
 #      the party can be named from any copy that stands; no direction, amount or count changes.
-REREAD_GENERATION = 77
+#  78  amount-sign-reading-v23: a written reversal that names a number no row bears takes back the payment directly
+#      before it by the clock, of the same party and with the balance returned exactly, not the one nearest on the page.
+REREAD_GENERATION = 78
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
