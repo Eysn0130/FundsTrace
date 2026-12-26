@@ -267,10 +267,10 @@ def test_an_answer_stands_when_what_tied_the_card_is_withdrawn(client, make_case
 def _chained(own, card, *moves):
     """A book that writes its balances; an amount of ``lost`` moves them and has no row."""
     balance, rows = 1000, []
-    for clock, flag, peer, amount, *lost in (("2041-03-05 09:00:00", "进", SHOP, 1), *moves, ("2041-03-25 09:00:00", "进", SHOP, 1)):
+    for clock, flag, peer, amount, *more in (("2041-03-05 09:00:00", "进", SHOP, 1), *moves, ("2041-03-25 09:00:00", "进", SHOP, 1)):
         balance += amount if flag == "进" else -amount
-        if not lost:
-            rows.append((clock, flag, peer, f"{amount}.00", {"交易余额": f"{balance}.00"}))
+        if more != ["lost"]:
+            rows.append((clock, flag, peer, f"{amount}.00", {"交易余额": f"{balance}.00", **(more[0] if more else {})}))
     return _book(own, card, *rows)
 
 
@@ -293,7 +293,19 @@ BACK = "2041-03-15 15:00:00"
     # The same, written by the card: a return, and one more payment the next day.
     ([MISSED, OUT, (BACK, "进", CB, 300)], [IN], ([], 3, 1)),
     ([MISSED, OUT, ("2041-03-16 15:00:00", "出", CB, 300)], [IN], ([], 3, 1)),
-], ids=["payee-gap", "payer-gap", "both-gaps", "lacks-a-return", "writes-more", "both-write-the-return", "returned-by-card", "paid-by-card"])
+    # A row back that gives only the name, a masked number or nothing, in the book with the gap or in the whole one.
+    ([OUT], [MISSED, IN, (BACK, "出", "", 300, {"对手户名": "合成甲"})], ([], 3, 1)),
+    ([OUT], [MISSED, IN, (BACK, "出", "", 300)], ([], 3, 1)),
+    ([OUT], [MISSED, IN, (BACK, "出", "7000****0101", 300)], ([], 3, 1)),
+    ([MISSED, OUT, (BACK, "进", "", 300, {"对手户名": "合成乙"})], [IN], ([], 3, 1)),
+    ([OUT, (BACK, "进", "", 300)], [MISSED, IN], ([], 3, 1)),
+    # Certainly somebody else's, or more than three days off.
+    ([MISSED, OUT, (BACK, "进", "", 300, {"对手户名": "张三丰"})], [IN], (["card"], 2, 0)),
+    ([MISSED, OUT, (BACK, "进", UNKNOWN, 300, {"对手户名": "张三丰"})], [IN], (["card"], 2, 0)),
+    ([MISSED, OUT, (BACK, "进", UNKNOWN, 300)], [IN], ([], 3, 1)),
+    ([OUT], [MISSED, IN, ("2041-03-19 15:00:00", "出", "", 300)], (["card"], 2, 0)),
+], ids=["payee-gap", "payer-gap", "both-gaps", "lacks-a-return", "writes-more", "both-write-the-return", "returned-by-card", "paid-by-card",
+        "returned-by-name", "returned-to-nobody", "returned-masked", "mirrored-by-name", "whole-one-by-nobody", "a-stranger", "a-strangers-card", "returned-by-unknown-card", "later"])
 def test_a_gap_in_one_book_does_not_hide_a_pair_the_other_proves(client, make_case, ours, theirs, after):
     # The table gives the card two accounts, so it stays a card.
     cid = _case(client, make_case, _chained(A, CA, *ours), _chained(B, CB, *theirs), SEVERAL)

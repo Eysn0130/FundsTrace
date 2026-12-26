@@ -62,7 +62,8 @@ def _books(case_id, pairs, classes):
     accounts, amounts, currencies = map(list, zip(*wanted))
     rows = db.q_raw(f"""with w as (select unnest(?::varchar[]) account,unnest(?::varchar[])::decimal(38,6) amount,
                 unnest(?::varchar[]) currency)
-        select id,payer_account,payee_account,self_account,payer_name,payee_name,amount,currency,balance,trade_no,
+        select id,payer_account,payee_account,self_account,payer_name,payee_name,raw_payer_account,raw_payee_account,
+               amount,currency,balance,trade_no,
                trade_time,trade_time_utc,summary,coalesce(trade_time_utc,trade_time) clock,
                case when trade_time_utc is not null then 'utc' else 'unqualified' end basis
         from {source} f where case_id=? and trade_time is not null and exists (select 1 from w
@@ -178,8 +179,25 @@ class _Around:
                 return True
             left.remove(met)
         # Of payments sent back, the missing rows may include one each way, which leave no trace in the balances: once the
-        # amount went both ways between the two, one whole book no longer shows which row answers which.
-        return len({_paying(row) for row in few} | {not _paying(row) for row in full}) > 1
+        # amount went both ways between the two, one whole book no longer shows which row answers which. A row back that
+        # gives no number the case can tie to anybody may be the other's too, unless its name is certainly somebody else's.
+        return len({_paying(row) for row in few} | {not _paying(row) for row in full}) > 1 or any(
+            _paying(row) != (not side) and self._unplaced(row, self.ends[1 - side], cards)
+            for side in (0, 1) for row in self._own(side, mirror_pairs.WHOLE_REACH))
+
+    def _unplaced(self, row, account, cards):
+        """Whether the row's other end may be this account though it does not give its number: it writes none that can be read,
+        or one the case ties to nobody, and no name that is certainly another holder's."""
+        from . import mirror_cards
+        side = "payee" if _paying(row) else "payer"
+        number, name = row[f"raw_{side}_account"], row[f"{side}_name"]
+        if (number and not counterparty.is_placeholder(number) and not account_keys.unusable_identifier(number)
+                and not account_keys.partial_number(number)):
+            key = mirror_cards._whole(number)
+            if key is None or key in cards.known or number in cards.accounts():
+                return False
+        held = mirror_cards._holders(cards.holders(account) | self.names.get(account, set()))
+        return not (counterparty.given(name, name=True) and held and mirror_cards._strange(name, held))
 
     def out_of_step(self):
         """Whether the two books write what went to and fro between them in different orders or numbers."""

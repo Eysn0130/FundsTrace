@@ -57,7 +57,7 @@ class _Links:
                   join evidence_sources b on b.case_id=f.case_id and b.source_id=f.source_id and b.active
                   where f.case_id=? and f.disposition='auxiliary' and contains(f.details_json,'"resolution_evidence"'))
             where said->>'$.role'='account' and coalesce(said->>'$.account','')<>''""", [case_id])
-        self.case_id, self._held = case_id, None
+        self.case_id, self._held, self._written = case_id, None, None
         self.books, self.keyed, self.own = {}, {}, set()
         self.printed, self.declared = defaultdict(set), defaultdict(set)
         self.names = defaultdict(set)
@@ -97,6 +97,12 @@ class _Links:
                 for one in books.get(row["self_account"], ()):
                     self._held[one].add(row["name"])
         return self.names[account] | self._held[account]
+
+    def accounts(self):
+        """The numbers the books of the case write as their own."""
+        if self._written is None:
+            self._written = (self.books or _books(self.case_id)).keys()
+        return self._written
 
     def pairs(self):
         """[(card, account)] of every card tied to a book."""
