@@ -5,7 +5,7 @@ from decimal import Decimal
 
 import pytest
 
-from app import table_archive, table_import
+from app import table_archive, table_import, table_structure_reading
 from app.services import imports
 from test_automatic_table_import import preview
 from test_direction_values import reread
@@ -510,7 +510,7 @@ def test_a_unit_beside_a_heading_for_the_day_opens_nothing():
 
 def test_the_user_names_the_amount_written_in_ten_thousands_and_it_is_booked_in_yuan(client, make_case):
     text = io.StringIO()
-    csv.writer(text).writerows(_rows(_head(发生额="款项多少(万元)"))[:4])
+    csv.writer(text).writerows(_rows(_head("凭证号1", 发生额="款项多少(万元)"), lambda i: ("9",))[:4])
     case = make_case()
     view = preview(client, case, text.getvalue().encode())
     # Nothing is counted before the column is named, and the known columns are recognized.
@@ -521,3 +521,29 @@ def test_the_user_names_the_amount_written_in_ten_thousands_and_it_is_booked_in_
     rows = client.get(f"/api/v1/cases/{case}/flows?granularity=observations").raise_for_status().json()["items"]
     assert sorted((row["amount"], row["currency"]) for row in rows) == [
         ("1000000.00", "CNY"), ("1070000.00", "CNY"), ("1140000.00", "CNY")]
+
+
+@pytest.mark.parametrize("name", [
+    "美元款项(万元)", "款项(港币)多少(元)", "款项$多少(元)", "日元款项(分)", "万元款项多少(元)", "款项多少(万元)(元)", "款项多少(元)(万元)",
+    "款项多少/万元(元)", "款项万元(元)", "款项多少(元/万元)"])
+def test_a_heading_that_also_says_another_currency_or_unit_is_never_read_in_yuan(name):
+    plan = _read(_head(发生额=name))
+    assert not plan["rows"] and _held(plan) == _held(_read(_head(发生额=name), version=21))
+    # Another column of the table may open it: also then the column is named in vain.
+    with table_structure_reading.reading(True):
+        assert table_import._chosen_money(name, imports.TABLE_PROFILE)[1]["factor"] is None
+
+
+@pytest.mark.parametrize("name", ["折人民币款项(元)", "人民币款项(元)", "款项(人民币)(元)"])
+def test_a_heading_that_also_says_yuan_keeps_its_unit(name):
+    with table_structure_reading.reading(True):
+        assert table_import._chosen_money(name, imports.TABLE_PROFILE)[1]["factor"] == 1
+
+
+def test_beside_another_sheet_a_sum_that_writes_its_unit_opens_nothing():
+    # The dollars of the unknown table are a note on the file: the ledger beside it is not taken for yuan.
+    dollars = _rows(_head("币种", 发生额="款项多少(元)"), lambda i: ("USD",))
+    plans = [table_import.parse(io.BytesIO(_workbook(_rows(HEAD), dollars)), _structure_reading=version, _source_name="syn.xlsx",
+                                suffix=".xlsx", _amount_sign=True) for version in (21, True)]
+    assert _booked(plans[0]) == _booked(plans[1]) and len(plans[1]["rows"]) == 40
+    assert plans[1]["stats"]["reason_counts"] == plans[0]["stats"]["reason_counts"]

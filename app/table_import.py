@@ -3807,12 +3807,12 @@ _OTHER_ITEM = {"trade_time": re.compile(
 _OTHER_LIST = re.compile(r"合同|协议编号|订单(?!号)|发票|笔数|次数|审批|报销|采购|供应商|单价|数量|持仓|授信|日均")
 
 
-def unfamiliar_use(heading, decided, profile, *, written=False):
+def unfamiliar_use(heading, decided, profile, *, written=False, unit_written=False):
     """The use a heading no rule knows may still have in a region that states no time, or no money, at all (F93).
 
     `decided` holds the region's fields. It only lets the column be asked about; what it holds never decides it.
     `written`: every posting writes a day in this column. Then its heading (DONGZHANGSJ, TRF_TS) needs no word for one,
-    as long as it names no other event."""
+    as long as it names no other event. `unit_written`: a sum's heading may write the unit of its amounts."""
     fields = set(decided)
     timed, paid = "trade_time" in fields, bool(fields.intersection((*_POSTED_MONEY, *_MODEL_COVERS["amount"])))
     if timed == paid or _model_confirm_headings(heading, profile, READING_PROFILES):
@@ -3823,8 +3823,8 @@ def unfamiliar_use(heading, decided, profile, *, written=False):
             or not _ITEM_WORD[field].search(base) and not (
                 field == "trade_time" and written and table_structure_reading.days_under_any_heading())
             or unit != "元/默认基础单位" and not (
-                field == "amount" and table_structure_reading.units_under_any_heading()
-                and _unit_as_written(heading, factor, unit))):
+                field == "amount" and unit_written and table_structure_reading.units_under_any_heading()
+                and _unit_as_written(heading, factor, unit) and _chosen_money_parts(heading, profile)[1] is not None)):
         return None
     return field
 
@@ -3832,7 +3832,7 @@ def unfamiliar_use(heading, decided, profile, *, written=False):
 def _open_header(rows, profile, *, wordless=False):
     """The heading row that names an account and either the time or the money of a posting, beside a column that can
     hold the other under a heading no rule registers (F93), else None. The rows below stay held for that column.
-    `wordless`: a column of days may head itself without a word for one."""
+    `wordless`: a column of days may head itself without a word for one, and a sum may write its unit."""
     if not table_structure_reading.near_headings() or profile not in READING_PROFILES:
         return None
     for index, row in enumerate(rows[:_OPEN_HEADER_ROWS]):
@@ -3867,7 +3867,8 @@ def _can_state(heading, column, postings, candidates, profile, wordless):
     lacking = _POSTED_MONEY if candidates.get("trade_time") else ("trade_time",)
     cells = [line[column] if column < len(line) else None for line in postings]
     timed = lacking == ("trade_time",) and all(_time(cell) is not None for cell in cells)
-    if not set(lacking).intersection(hints) and unfamiliar_use(heading, candidates, profile, written=timed and wordless) is None:
+    if not set(lacking).intersection(hints) and unfamiliar_use(heading, candidates, profile, written=timed and wordless,
+                                                                         unit_written=wordless) is None:
         return False
     if lacking == ("trade_time",):
         return timed
@@ -13514,6 +13515,15 @@ def _chosen_money(heading, profile, *, currency=False, alone=False):
     return base, item
 
 
+def _says_another_unit(rest, profile, currency):
+    """Whether a money heading without its last unit still says one, or a currency: 美元款项(万元), 款项(港币)多少(元),
+    万元款项(元), 款项(元/万元). Then neither is read."""
+    if not table_structure_reading.units_under_any_heading():
+        return False
+    _, factor, unit = _chosen_money_parts(rest, profile, currency=currency)
+    return factor is None or unit not in ("元/默认基础单位", "人民币元", "cny")
+
+
 def _chosen_money_parts(heading, profile, *, currency=False):
     """``_header_parts`` for a money column named by the user or a decision, whose words the unit rules may not know.
 
@@ -13522,6 +13532,11 @@ def _chosen_money_parts(heading, profile, *, currency=False):
     are held unless ``currency`` says that a column does, or that none is needed (``_original_alone``)."""
     base, factor, unit = _header_parts(heading, profile)
     if unit != "元/默认基础单位":
+        if factor is not None:
+            text = unicodedata.normalize("NFKC", _text(_header_value(heading, profile))).strip()
+            parts = re.fullmatch(r"(.*?)\s*[(\[【/]\s*[^()\[\]【】/]+?\s*[)\]】]?", text)
+            if _says_another_unit(parts[1] if parts else base, profile, currency):
+                return base, None, unit
         return base, factor, unit
     text = unicodedata.normalize("NFKC", _text(_header_value(heading, profile))).strip()
     token = _unit_token(text)
@@ -13533,7 +13548,7 @@ def _chosen_money_parts(heading, profile, *, currency=False):
         declared = re.sub(r"^(?:单位|币种)\s*:?\s*", "", parts[2])
         token = _unit_token(declared)
         if token in _UNIT:
-            return _norm(parts[1]), _UNIT[token], token
+            return _norm(parts[1]), None if _says_another_unit(parts[1], profile, currency) else _UNIT[token], token
         if re.fullmatch("本位?[币幣]|[¥￥]", declared):
             return _norm(parts[1]), Decimal(1), "人民币元"
         if not declared or _CHOSEN_UNIT.search(declared) or re.fullmatch("[kmw]", declared, re.I) or _names_currency(declared):
@@ -13617,7 +13632,7 @@ def _inject_model_columns(candidates, headers, labels, chosen, profile, query_ow
         if field in _MODEL_CONFIRM_HEADINGS and not by_chain and (
                 field not in _model_confirm_headings(_text(headers[index]), profile, READING_PROFILES)
                 and field != unfamiliar_use(  # What the column writes is checked before a model's choice, and the user may name any.
-                    _text(headers[index]), candidates, profile, written=True)
+                    _text(headers[index]), candidates, profile, written=True, unit_written=True)
                 # The user may name the time or the amount of a table that has none, whatever its heading says.
                 and not (basis == "manual_override" and field in ("trade_time", "amount"))
                 or field == "trade_no" and query_owner):
@@ -16323,8 +16338,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         isinstance(cell, str) and _norm(cell) == table_amount_sign.REPORT_FLAG
         for sheet in sheets for row in sheet["rows"] for cell in row or () if cell and "付" in str(cell)) and table_amount_sign.turns_report_codes(
         list(filter(None, map(_text, row))) for sheet in sheets for row in _beside_payments(sheet["rows"]))
-    # A time column whose heading has no word for one opens its table only where no other table can be: the codes and the
-    # currency notes of one file or archive are read together, so opening it could change how another table is read.
+    # A time column whose heading has no word for one, or a sum whose heading writes its unit, opens its table only where
+    # no other table can be: the codes and the currency notes of one file or archive are read together, so opening it
+    # could change how another table is read.
     alone = (not archive_member and table_structure_reading.days_under_any_heading()
              and sum(any(_cell_present(cell) for row in sheet["rows"] for cell in row or ()) for sheet in sheets) == 1)
     for sheet in sheets:
