@@ -37,6 +37,8 @@ def _flows(cid):
 
 
 LATER = {"_0": "2041-03-15 10:01:30", "_9": "SYN-Z105"}
+# Of one number and one second the two are one transfer (test_mirror_blank_end); a second apart they wait.
+SECOND_LATER = {"_0": "2041-03-15 10:00:01"}
 
 
 def _waiting(nodes):
@@ -46,10 +48,10 @@ def _waiting(nodes):
 
 
 @pytest.mark.parametrize("ours,theirs", [
-    ([BEFORE, _blank(PAID), AFTER], [GOT, SPENT]),
-    ([BEFORE, PAID, AFTER], [_blank(GOT), SPENT]),
+    ([BEFORE, _blank(PAID, _0="2041-03-15 09:59:59"), AFTER], [GOT, SPENT]),
+    ([BEFORE, PAID, AFTER], [_blank(GOT, **SECOND_LATER), SPENT]),
     ([BEFORE, PAID, AFTER], [_blank(GOT, **LATER), SPENT]),
-    ([BEFORE, PAID, AFTER], [_blank(GOT, NAMES[A]), SPENT]),
+    ([BEFORE, PAID, AFTER], [_blank(GOT, NAMES[A], **SECOND_LATER), SPENT]),
     ([BEFORE, PAID, AFTER], [_blank(GOT, "合成别人"), SPENT]),  # One serial, whatever name.
 ])
 @pytest.mark.parametrize("answer", [None, "same", "separate"])
@@ -96,7 +98,7 @@ def test_records_that_do_not_meet_ask_nothing(client, make_case, ours, theirs):
 
 @pytest.mark.parametrize("answer", [None, "same", "separate"])
 def test_two_that_name_nobody_wait_by_one_bank_number(client, make_case, answer):
-    cid = _case(client, make_case, [BEFORE, _blank(PAID), AFTER], [_blank(GOT), SPENT])
+    cid = _case(client, make_case, [BEFORE, _blank(PAID), AFTER], [_blank(GOT, **SECOND_LATER), SPENT])
     pair = _flows(cid)
     assert _rules(cid) == [] and _groups(cid) == [pair]
     flows = lambda: client.get(f"/api/v1/cases/{cid}/stats").json()["flows"]
@@ -145,7 +147,7 @@ def test_two_that_name_a_third_account_wait_by_a_number_each_book_writes_once(cl
     (PAID[9], "00005", "one_number"),
 ])
 def test_the_question_says_whether_two_that_name_nobody_share_a_number(client, make_case, ours, theirs, stated):
-    cid = _case(client, make_case, [BEFORE, _blank(PAID, _9=ours), AFTER], [_blank(GOT, _9=theirs), SPENT])
+    cid = _case(client, make_case, [BEFORE, _blank(PAID, _9=ours), AFTER], [_blank(GOT, _9=theirs, **SECOND_LATER), SPENT])
     assert _rules(cid) == [] and _groups(cid) == [_flows(cid)]
     [group] = track_all(client, cid)["mirror_pending"]
     assert group["facts"]["unnamed"] == stated
@@ -198,7 +200,7 @@ def test_one_whose_counterpart_is_settled_asks_nothing(client, make_case):
 @pytest.mark.parametrize("anchor", [0, 1])
 def test_the_background_check_asks_about_the_pair_and_folds_nothing_unproved(client, make_case, local, monkeypatch, anchor):
     monkeypatch.setattr(pair_group, "MODEL_PATH", True)
-    cid = _case(client, make_case, [BEFORE, PAID, AFTER], [_blank(GOT), SPENT])
+    cid = _case(client, make_case, [BEFORE, PAID, AFTER], [_blank(GOT, **SECOND_LATER), SPENT])
     [position] = pair_group.feed(cid)
     runtime = local()
     card = review(client, cid, _flows(cid)[anchor])
@@ -263,7 +265,8 @@ def test_the_number_of_a_payment_may_stand_on_either_of_its_prints(client, make_
 
 @pytest.mark.parametrize("written", ["不详", "-", ""])
 def test_a_placeholder_never_becomes_a_card_of_the_account(client, make_case, written):
-    cid = _case(client, make_case, [BEFORE, PAID, AFTER], [_blank(GOT, NAMES[A], _3=written), SPENT])
+    # A second apart: at one second the shared number would settle the pair, and nobody would be asked.
+    cid = _case(client, make_case, [BEFORE, PAID, AFTER], [_blank(GOT, NAMES[A], _3=written, **SECOND_LATER), SPENT])
     [group] = track_all(client, cid)["mirror_pending"]
     assert decide(client, cid, group, "same").status_code == 200
     assert db.q_raw("select * from mirror_card_aliases where case_id=?", [cid]) == []
