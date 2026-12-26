@@ -1,11 +1,16 @@
 """A traced step follows the ledgers: exports joined after it was drawn, or withdrawn again, decide it anew."""
+from datetime import timedelta
+from decimal import Decimal
 import json
 from time import monotonic, sleep
+
+import pytest
 
 from app import account_identity, db
 from app.services import tracing
 from test_cross_source_support import register, withdraw
-from test_ledger_identity import ACCOUNT, CARD, _book, _busy
+from test_ledger_identity import ACCOUNT, CARD, THIRD, _book, _busy
+from test_ledger_identity_copies import _sheet
 from test_proven_destinations import graph, trace
 
 
@@ -52,4 +57,27 @@ def test_a_step_drawn_before_the_card_export_arrives_reads_the_joined_ledger(cli
     tracing.mark_stale(cid)
     assert tracing.refresh(cid) and _settled(client, cid) == joined
     assert withdraw(client, cid, card) == 200
+    assert _settled(client, cid) == before
+
+
+@pytest.mark.parametrize("short", [False, True], ids=["one account", "still two accounts"])
+def test_a_step_stays_with_its_payment_when_a_table_prints_the_book_under_a_second_number(client, make_case, short):
+    """The table arrives after the step was drawn: the step follows the payment, not the row printed again."""
+    busy, payer, on = _busy(), "6217000000000099", "6217000000000777"
+    stamp, _, side, first, balance, _ = busy[0]
+    left, stamp, amount, number = balance - first * (1 if side == "贷" else -1), stamp - timedelta(hours=1), Decimal("777.77"), "SYN-IN-1"
+    rows = [(stamp, payer, "贷", amount, left + amount, number), (stamp + timedelta(minutes=2), on, "借", amount, left, "SYN-ON-1"), *busy]
+    cid, _ = _traced(client, make_case, _book("acc.csv", "本方账号", ACCOUNT, rows),
+                     _book("payer.csv", "本方账号", payer, [(stamp, ACCOUNT, "借", amount, 5000 - amount, number)]))
+    [anchor] = db.q_raw("select id from flows where case_id=? and self_account=?", [cid, payer])
+    trace(client, cid, anchor["id"])
+    before = _settled(client, cid)
+    listed = register(client, cid, _sheet("listed.csv", [(ACCOUNT, rows), (THIRD, rows[:30] + rows[31:] if short else rows)]))
+    after = _settled(client, cid)
+    verdicts = {row["verdict"] for row in db.q_raw("select verdict from standing_ledger_identity_pairs where case_id=?", [cid])}
+    assert ("counted_once" if short else "same") in verdicts
+
+    assert (payer, ACCOUNT, 1) in before[0] and (ACCOUNT, on, 1) in before[0]
+    assert after == before
+    assert withdraw(client, cid, listed) == 200
     assert _settled(client, cid) == before
