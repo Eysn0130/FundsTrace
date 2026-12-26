@@ -91,26 +91,39 @@ class Case:
 
     def _read(self, wanted):
         case_id, tied = self.case_id, self.links.pairs()
+        chosen = "m.number in (select unnest(?::varchar[]))" if wanted is not None else (
+            f"regexp_full_match(m.number,'[0-9]{{{account_keys.ACCOUNT_DIGITS},}}') and m.number not in (select unnest(?::varchar[]))")
+        # A busy book moves one amount thousands of times, so the clocks are joined by the piece they lie in and its
+        # neighbours; and of a large case only the rows of the amounts met are held.
+        piece = f"cast(floor(epoch({{}})/{int(mirror_pairs.TOLERANCE.total_seconds())}) as bigint)"
         rows = db.q_raw(f"""with {mirror_cards._MOVES},
                 copies as materialized (select flow_id from same_side_folds where case_id=? and flow_id<>kept_id),
-                standing as materialized (select * from moves where not inside and id not in (select flow_id from copies)),
                 tied as (select unnest(?::varchar[]) card,unnest(?::varchar[]) account),
-                writes as materialized (select * from standing where {'number in (select unnest(?::varchar[]))' if wanted is not None
-                    else "regexp_full_match(number,'[0-9]{" + str(account_keys.ACCOUNT_DIGITS) + ",}') and number not in (select unnest(?::varchar[]))"}),
-                named as (select id,own,other named,paying,amount,currency,clock from standing where coalesce(other,'')<>''
-                    union select m.id,m.own,t.account,m.paying,m.amount,m.currency,m.clock from standing m join tied t on t.card=m.number),
-                met as materialized (select distinct w.number,w.id writer,n.id other,w.own,n.own book,w.amount,w.currency,w.clock,w.paying,
-                        n.clock other_clock
-                    from named n join writes w on n.named=w.own and n.amount=w.amount and n.currency=w.currency and n.paying<>w.paying
-                        and n.own<>w.own and n.clock between w.clock-{_WITHIN} and w.clock+{_WITHIN}),
+                own as materialized (select distinct own from moves),
+                named as materialized (select m.id,m.own,m.other named,m.paying,m.amount,m.currency,m.clock from moves m
+                        where not m.inside and m.other in (select own from own)
+                    union select m.id,m.own,t.account,m.paying,m.amount,m.currency,m.clock from moves m join tied t on t.card=m.number
+                        where not m.inside and t.account in (select own from own)),
+                writes as materialized (select m.id,m.number,m.own,m.paying,m.amount,m.currency,m.clock,{piece.format("m.clock")} piece
+                    from moves m where not m.inside and {chosen} and m.own in (select named from named)),
+                met as materialized (select distinct w.number,w.id writer,r.id other,w.own,r.own book,w.amount,w.currency,w.clock,w.paying,
+                        r.clock other_clock
+                    from (select *,unnest([-1,0,1])+{piece.format("clock")} piece from named) r join writes w on w.own=r.named
+                        and w.amount=r.amount and w.currency=r.currency and w.piece=r.piece and w.paying<>r.paying and w.own<>r.own
+                        and r.clock between w.clock-{_WITHIN} and w.clock+{_WITHIN}
+                    where w.id not in (select flow_id from copies) and r.id not in (select flow_id from copies)),
+                around as materialized (select m.id,m.own,m.paying,m.amount,m.currency,m.clock from moves m
+                    join (select own,amount,currency from met union select book,amount,currency from met) e
+                      on e.own=m.own and e.amount=m.amount and e.currency=m.currency
+                    where not m.inside and m.id not in (select flow_id from copies)),
                 -- A row that names a book of the case, by its account or by a card of it.
-                says as (select id,named from named where named in (select own from moves)),
+                says as materialized (select id,named from named where id in (select id from around)),
                 near as (
-                    select m.writer,m.other,s.id from met m join standing s on s.own=m.own and s.amount=m.amount and s.currency=m.currency
+                    select m.writer,m.other,s.id from met m join around s on s.own=m.own and s.amount=m.amount and s.currency=m.currency
                         and s.paying=m.paying and s.id<>m.writer and s.clock between m.other_clock-{_WITHIN} and m.other_clock+{_WITHIN}
                     where not exists (select 1 from says x where x.id=s.id and x.named<>m.book)
                     union all
-                    select m.writer,m.other,s.id from met m join standing s on s.own=m.book and s.amount=m.amount and s.currency=m.currency
+                    select m.writer,m.other,s.id from met m join around s on s.own=m.book and s.amount=m.amount and s.currency=m.currency
                         and s.paying<>m.paying and s.id<>m.other and s.clock between m.clock-{_WITHIN} and m.clock+{_WITHIN}
                     where not exists (select 1 from says x where x.id=s.id and x.named<>m.own))
             select m.*,coalesce(k.rivals,0) rivals from met m
