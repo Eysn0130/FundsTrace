@@ -46,23 +46,26 @@ def test_a_heading_is_asked_about_whole_or_not_at_all():
     assert len(long) > meaning.HEADING_CHARS and meaning.packet(OWN, long, "every_row") is None
     whole = "本次查询所列各笔业务使用的银行卡的卡号（已销户）"
     assert len(whole) <= meaning.HEADING_CHARS and '（已销户）"' in meaning.packet(OWN, whole, "every_row")[0]
-    # One that repeats a meaning's wording, or is a meaning's code, would name the answer.
+    # One that repeats a meaning's wording, or writes a meaning's code as a word of its own (also beside Chinese
+    # text or punctuation), would name the answer.
     assert meaning.packet(OWN, "本账户自己现在使用的卡号或账号", "every_row") is None
-    assert meaning.packet(meaning.PARTY_ACCOUNT, "PARTY", "several") is None
-    # A heading in English that only has such a word in it is read like any other.
+    for coded in ("PARTY", "对方(PARTY)", "PARTY账号", "NOT 用"):
+        assert meaning.packet(meaning.PARTY_ACCOUNT, coded, "several") is None, coded
+    # English words that run together once the blanks are folded away are no code: such a heading is read.
     assert meaning.packet(meaning.PARTY_ACCOUNT, "Other Party Account", "several") is not None
     assert meaning.packet(meaning.PARTY_ACCOUNT, "对方账号", "several") is not None
 
 
 def test_what_the_column_holds_is_said_only_as_the_caller_checked_it():
-    every = meaning.packet(OWN, "查询用卡", "every_row")[0]
-    some = meaning.packet(OWN, "查询用卡", "some_rows")[0]
-    assert "每一行写的都是同一个号码" in every and "每一行" not in some and "一部分行" in some
-    # No fact is assumed: a caller that has checked none cannot ask.
-    for fact in (None, "", "several", "varied"):
+    assert "每一行写的都是同一个号码" in meaning.packet(OWN, "查询用卡", "every_row")[0]
+    # No fact is assumed, and none is offered that no caller can check yet.
+    for fact in (None, "", "several", "some_rows", "varied"):
         with pytest.raises(ValueError):
             meaning.packet(OWN, "查询用卡", fact)
-    assert "多半" not in meaning.packet(meaning.PARTY_ACCOUNT, "往来号码", "several")[0]
+    party = meaning.packet(meaning.PARTY_ACCOUNT, "往来号码", "several")[0]
+    assert "有多种不同的值" in party and "多半" not in party
+    with pytest.raises(ValueError):
+        meaning.packet(meaning.PARTY_ACCOUNT, "往来号码", "every_row")
 
 
 def test_an_answer_counts_only_if_it_is_the_same_in_both_orders():
@@ -130,6 +133,10 @@ def test_an_agreement_below_the_domains_gate_goes_to_the_review_and_cannot_overr
     # The product's gate is the calibrated one carried to this computer: below it the review decides.
     here = meaning.product()
     assert here["threshold"] == calibration.carried(.75) > .9
+    # A unit's own threshold comes from the calibration table already carried to this computer: it is used as
+    # it is, not raised a second time, and never undercuts the routing gate carried here.
+    assert meaning.product(.97)["threshold"] == .97 and meaning.product(.80)["threshold"] == here["threshold"]
+    assert meaning.product(.97)["veto"] == here["veto"]
     found = meaning.outcome(OWN, both, **here)
     assert found == meaning.Outcome("review", None, False)
     assert meaning.may_write(OWN, found, review_yes=False, proved=True) == (False, "review_not_yes")
@@ -156,6 +163,58 @@ def test_a_veto_that_fired_where_the_held_out_run_was_made_fires_on_any_computer
     # Far below it there is no veto.
     weak = {"d1-2b": meaning.Reading("OWN", .95), "d3-nano": meaning.Reading("FORMER", .30)}
     assert not meaning.outcome(OWN, weak, **here).vetoed
+
+
+def test_whatever_the_product_writes_the_held_out_setting_would_write_too():
+    """The held-out run counts the gate and the veto at 0.75. The product raises the gate and lowers the veto by
+    the drift. So for any two first answers, any review answer and any proof, the product writes only what the
+    held-out setting writes: on the same readings, and on readings whose confidences differ by up to the drift."""
+    here, drift = meaning.product(), math.exp(calibration.DRIFT)
+
+    def moved(confidence, factor):
+        odds = confidence / (1 - confidence) * factor
+        return odds / (1 + odds)
+
+    def writes(readings, review_yes, proved, **gates_):
+        return meaning.may_write(OWN, meaning.outcome(OWN, readings, **gates_), review_yes=review_yes, proved=proved)[0]
+
+    edge = 1e-9  # Beside each line, not on it, where the moved confidence is compared.
+    levels = (.05, .30, here["veto"] - edge, here["veto"], here["veto"] + edge, .60, .75 - edge, .75, .75 + edge,
+              .85, here["threshold"] - edge, here["threshold"], here["threshold"] + edge, .99)
+    one = [meaning.Reading(None, None), *(meaning.Reading(name, level) for name in OWN.meanings for level in levels)]
+    checked = written = 0
+    for d1 in one:
+        for d3 in one:
+            for review_yes in (False, True):
+                for proved in (False, True):
+                    there = {"d1-2b": d1, "d3-nano": d3}
+                    product = writes(there, review_yes, proved, **here)
+                    checked += 1
+                    written += product
+                    # The same readings under the held-out setting.
+                    assert not product or writes(there, review_yes, proved), (d1, d3, review_yes, proved)
+                    if not product or not proved:
+                        continue
+                    # The same answers as the computer of the held-out run may have read them: each confidence
+                    # up to one drift higher or lower.
+                    for up1 in (1 / drift, drift):
+                        for up3 in (1 / drift, drift):
+                            elsewhere = {
+                                "d1-2b": d1 if d1.meaning is None else d1._replace(confidence=moved(d1.confidence, up1)),
+                                "d3-nano": d3 if d3.meaning is None else d3._replace(confidence=moved(d3.confidence, up3))}
+                            # A confidence that sits on the product's own line lands on the held-out line there;
+                            # one float step must not decide the comparison.
+                            on_a_line = any(item.meaning is not None and (
+                                abs(item.confidence - here["veto"]) < edge / 2 or abs(item.confidence - here["threshold"]) < edge / 2)
+                                for item in (d1, d3))
+                            if on_a_line:
+                                continue
+                            assert writes(elsewhere, review_yes, True), (d1, d3, review_yes, up1, up3)
+    # The comparison is not empty: the product does write, on agreement and on an unopposed review.
+    assert checked == len(one) ** 2 * 4 and written > 100
+    # And the product is strictly more careful somewhere: the held-out setting writes what the product leaves.
+    apart = {"d1-2b": meaning.Reading("OWN", .80), "d3-nano": meaning.Reading("OWN", .80)}
+    assert writes(apart, False, True) and not writes(apart, False, True, **here)
 
 
 # --- asking the two first models in both orders -------------------------------------------------------------

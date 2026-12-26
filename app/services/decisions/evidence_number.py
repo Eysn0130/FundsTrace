@@ -15,6 +15,7 @@ else of a row is shown. It reads one case, under the revision the caller bound, 
 What a place proves is the caller's to decide (the pairing line's proof function): a heading that names the book's
 own account or card, or the book's full number in the same cell. A place alone is no proof.
 """
+from collections import Counter
 from contextlib import closing
 import csv
 from hashlib import sha256
@@ -29,7 +30,7 @@ from ..cases import ServiceError
 from . import evidence_import, shown_text
 from .evidence import Finding, Tool, Unavailable
 
-VERSION = "evidence-number-v3"
+VERSION = "evidence-number-v4"
 TOOL = "number_in_original"
 # The most physical rows of a book's originals one search reads, and the most places it lists.
 ROWS = 400_000
@@ -60,6 +61,7 @@ class Place(NamedTuple):
     heading: str  # as written; "" for rows that are no ledger rows: the table's heading does not speak for them
     role: str  # a key of `_ROLE`: how the import read the column, or "outside"
     rows: int  # physical rows whose cell holds the number in full
+    of: int  # the ledger rows read under this heading row in the member; 0 for rows that are no ledger rows
     alone: int  # of them, cells that hold nothing else
     with_own: int  # of them, cells that also hold one of the book's own numbers in full
     first: tuple  # the first physical rows
@@ -139,7 +141,7 @@ def search(case_id, number, accounts, *, check, row_limit=ROWS):
     if asked is None or account_keys.masked(str(number)) or len(asked) < account_keys.FULL_DIGITS:
         raise Unavailable("target_invalid")
     own = {key for account in accounts if (key := _key(account)) is not None} - {asked}
-    places, read, members, complete = {}, 0, 0, True
+    places, under, read, members, complete = {}, Counter(), 0, 0, True
     check()
     for member in book_members(case_id, accounts):
         if read >= row_limit:
@@ -167,6 +169,7 @@ def search(case_id, number, accounts, *, check, row_limit=ROWS):
                     stream, member["suffix"], member, document, member["parser_version"], 1,
                     max(int(member["last_row"] or 0), headers[-1]) + _BELOW)) as physical:
                 heading, header, ended = {}, 0, True
+                member_at = (member["source_id"], member["member_path"])
                 for row, cells in physical:
                     if read >= row_limit:
                         complete = ended = False
@@ -178,6 +181,7 @@ def search(case_id, number, accounts, *, check, row_limit=ROWS):
                         heading, header = cells, row
                         continue
                     inside = row in ledger
+                    under[(*member_at, header)] += inside
                     for column, (_kind, text) in cells.items():
                         # A cheap test before the cell is read as numbers, on the same normal form the reading
                         # uses and without the blanks of a number written in groups.
@@ -210,7 +214,7 @@ def search(case_id, number, accounts, *, check, row_limit=ROWS):
                 import_originals.ET.ParseError):
             complete = False
     check()
-    listed = tuple(Place(*at[:4], heading, role, rows, alone, with_own, tuple(first))
+    listed = tuple(Place(*at[:4], heading, role, rows, under[at[:3]] if at[4] else 0, alone, with_own, tuple(first))
                    for at, (heading, role, rows, alone, with_own, first) in places.items())
     return Found(tuple(sorted(listed, key=lambda place: (place.role == "outside", -place.rows, place.source_id,
                                                          place.member_path, place.header_row, place.column))),
@@ -233,7 +237,8 @@ def finding(found, *, name="这个号码", book="候选账本", limit=1500, opti
             + (f"写着它的地方有 {len(found.places)} 处" if found.places else "没有哪一格写着它")
             + ("" if found.complete else "；有的原件读不回或行数超限，没有读全，不能据此说没有") + "。")
     lines, shown, removed = [], 0, 0
-    limit -= len(shown_text.PREFACE)  # Said once ahead of the first quoted heading, and counted.
+    if any(place.role != "outside" for place in found.places[:PLACES]):
+        limit -= len(shown_text.PREFACE)  # Said once ahead of the first quoted heading, and counted.
     for place in found.places[:PLACES]:
         counts = (f"{place.rows} 行写着它，其中整格只有它的 {place.alone} 行、同格还写着本账本账号的 {place.with_own} 行，"
                   f"首见物理行 {'、'.join(map(str, place.first))}。")
