@@ -904,7 +904,7 @@ def test_withdrawing_the_older_batch_keeps_only_agreeing_description_support(
     client.delete(base + f"/sources/{original['source_id']}/operation",
                   params={"expected_batch_id": original["batch_id"]}).raise_for_status()
     cold_reopen(database)
-    assert observations(cid) == observations(restored()) == ([] if description else [("", "10.01")])
+    assert observations(cid) == observations(restored()) == [(description, "10.01")]  # It waited because of the older file alone.
     expanded = lines(head, first, ["2041-02-01 08:00:10", *ROW[1:], "合成说明乙"])
     later = _commit(client, cid, preview(client, cid, expanded, "later.csv"))
     assert later["stage"] == "done"
@@ -984,9 +984,12 @@ def test_v4_record_and_changed_v5_manual_mapping_cannot_support_one_flow(
     client.delete(base + f"/sources/{original['source_id']}/operation",
                   params={"expected_batch_id": original["batch_id"]}).raise_for_status()
     cold_reopen(database)
-    assert client.get(base + "/flows").json()["total"] == 0
+    # It waited because of the withdrawn file alone: now it counts, as it is mapped.
     _, restored = export_import(client, cid)
-    assert client.get(f"/api/v1/cases/{restored}/flows").json()["total"] == 0
+    for case in (cid, restored):
+        [entry] = client.get(f"/api/v1/cases/{case}/flows").json()["items"]
+        assert entry["amount"] == "10.01"
+        assert str(entry[{"counter_name": "payee_name", "primary": "summary"}.get(field, field)]) == (value or "合成乙项")
 
 
 @pytest.mark.parametrize("carrier", ["alone", "zip", "directory"])
