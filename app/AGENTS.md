@@ -2,6 +2,8 @@
 
 Inherits the [root rules](../AGENTS.md). Find existing use cases through the [domain entry](../CONTRIBUTING.md#来源基础与三类领域判断). The HTTP layer checks the case and adapts, services orchestrate the business, db and paths manage transactions and runtime locations. Main-account candidates, automatic recognition and manual marks belong to `services/main_accounts.py`. Keep the transactions in the routes and the legacy `CaseIdIn` that sample-data reuses.
 
+Write new parsing, conversion and calculation with settled rules in Rust where that does not delay the version in progress; otherwise keep the working Python and defer the refactor. See the [Rust rule](../AGENTS.md#rust).
+
 ## Evidence and write-back
 
 - Parsing keeps source rows, field roles and versions. A pure parser does not write to the database; `importer.commit_rows` is the write adapter inside the import transaction. On commit, rebuild identities before events. Withdrawal, conflicts and case-package recovery update derived state along the rebuild chain and invalidate old revisions, while keeping facts that still have an independent basis.

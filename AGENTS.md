@@ -37,6 +37,16 @@ Read the relevant rules and contracts by file path. Do not assume that starting 
 - FundsTrace manages its identity, processes and data independently and does not borrow Analytix permissions. The bootstrap token is passed only through the parent process's stdin and Main's request header for the exact origin; it never enters a URL, the renderer, IPC, logs or exports. Distribution refuses source synthetic mode and carries no seed or business data.
 - v0.1.x and v0.2.x start normally without activation; keep desktop authentication, update integrity and the [historical keys](docs/activation-history.md). The client carries only SPKI public keys and has no built-in trust in any test key. Under the Chinese [LICENSE](LICENSE), the [licensing notes](docs/licensing.md) and the [third-party notices](THIRD_PARTY_NOTICES.md), keep the historical MIT grant and existing special grants, and do not widen the licence.
 
+## Rust
+
+Use Rust wherever possible without delaying delivery. When it does not affect the schedule of the version in progress, write new parsing, conversion and calculation with settled rules in Rust. Rules still being corrected stay in Python until final. If Rust work would delay delivery, keep the current working implementation and defer that refactor to a later version. The purpose is to reduce future refactoring and maintenance cost, not to delay a release. This applies to 0.2.1 and to every later version.
+
+- New includes a full rewrite; inputs, outputs and boundaries must be clear. Existing modules whose rules are settled may be converted under the same limit. What SQL can express stays in SQL.
+- A Rust part that replaces Python ships only when every result, errors included, matches Python on synthetic and real data, the switch back to Python is kept, and Python still works when the module is missing or switched off.
+- A new function without a Python version is checked against independent ground truth and reports a clear error if the module cannot load.
+- Amounts are always exact decimals. Rust work never delays a correctness fix.
+- Scope and further conditions are in the [evolution notes](docs/evolution.md#2026-12-24-优先用-rust).
+
 ## Verification and delivery
 
 Run from the root of the checkout, with Python 3.11 and Node 22.22.1 as the baseline. Choose checks by [scope of impact](CONTRIBUTING.md#按影响选择最小充分验证). Rule files are execution input: check their loading chain, their references and the CI selection.
