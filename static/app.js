@@ -7663,6 +7663,7 @@ function mirrorGroupBasis(group) {
     facts.order_conflict && (multi ? '含摘要单号不同的记录' : '两侧摘要单号不同'),
     facts.ambiguous_accounts && '号码可能对应多个本方账户，不折叠也不配对',
     facts.serial_conflict && `时间最近的是第 ${esc(facts.serial_conflict.nearest_row ?? '—')} 行，流水号相同的是第 ${esc(facts.serial_conflict.same_serial_row ?? '—')} 行`,
+    facts.answer_contradicted && '此前答过“同一笔”，后来导入的另一本账也有对应的一笔，请重新认定',
     facts.same_serial && '流水号相同'].filter(Boolean).map(text => ` · ${text}`).join('');
   if (multi) return `付款方 ${fmtCount(facts.payer_count)} 条 · 收款方 ${fmtCount(facts.payee_count)} 条 · 每条 ${money}${conflicts}`;
   // A pair a rule folded, or one the user answered, names its two records'
