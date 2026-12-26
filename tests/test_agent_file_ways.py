@@ -187,7 +187,7 @@ def test_what_is_not_there_and_what_was_not_left_out_is_said(case, client, deskt
     assert any("“不含付给周测试的”没有作为条件" in one for one in found["notes"]), found
 
 
-@pytest.mark.parametrize("question", ["把林合成的付款和周测试的收款做成 Excel", "把林合成的付款做成 Excel，除了付给周测试的", "林合成付给周测试、周测试付给丙测试商行的钱做成表"])
+@pytest.mark.parametrize("question", ["把林合成的付款和周测试的收款做成 Excel", "把林合成的付款做成 Excel，除了付给周测试的", "林合成付给周测试、周测试付给丙测试商行的钱做成表，另加本方的付款"])
 def test_what_is_not_surely_read_shows_everyone_named_both_ways(question, case, client, desktop):  # noqa: F811
     for conditions in ({"payer": "林合成"}, {"payee": "周测试"}, {"payer": "本方"}, {}, {"payer": "林合成", "payee": "周测试"}, {"payer": "林合成", "party": "周测试"}):
         found = export(desktop, register(desktop, binding(client, case)), question, conditions=conditions)
@@ -273,7 +273,8 @@ def test_of_one_own_person_named_the_answer_has_that_persons_sums(client, make_c
     # Nobody in particular filled in, or sheets that may be of one file: everybody is in it.
     ("给林合成、周测试各做一个 Excel，列出付款", {}, ["林合成付出", "林合成收进", "周测试付出", "周测试收进"], None),
     ("把林合成和周测试的付款各做一张表", {"payer": "林合成"}, ["林合成付出", "周测试付出"], None),
-    ("林合成付给周测试、周测试付给丙测试商行的钱做成表", {"payer": "林合成"}, ["林合成付给周测试", "周测试付给丙测试商行"], None)])
+    *(("林合成付给周测试、周测试付给丙测试商行的钱做成表", conditions, ["林合成付给周测试", "周测试付给丙测试商行"], None)
+      for conditions in ({"payer": "林合成"}, {"payee": "周测试"}, {"payer": "本方"}, {}, {"payer": "林合成", "payee": "周测试"}, {"payer": "林合成", "party": "周测试"}))])
 def test_each_file_holds_whom_it_is_for_and_each_payment_put_whole(question, conditions, names, others, case, client, desktop):  # noqa: F811
     split = export(desktop, register(desktop, binding(client, case)), question, conditions=conditions)["split"]
     assert [one["name"] for one in split] == names and all(one.get("others") == others for one in split)

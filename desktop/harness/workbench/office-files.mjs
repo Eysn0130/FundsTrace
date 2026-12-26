@@ -286,7 +286,7 @@ async function readSections(spec, format, {carry, sources, last, recent, said, p
     if (figures?.flows) offer(section.table.columns);
     if (figures?.flows) section = {...section, table: undefined, case_flows: section.case_flows ?? figures.flows};
     let found;
-    const limits = JSON.stringify(['when', 'over', 'at_least', 'under', 'at_most'].map(name => section.case_flows?.[name] ?? null));
+    const limits = JSON.stringify(Object.entries(conditionsOf(section.case_flows ?? {})).filter(([name, value]) => value !== undefined && !['by', 'party', 'payer', 'payee'].includes(name)).sort());
     if (section.case_flows) {
       found = await flowsBlocks(pages && section.case_flows.show === undefined ? {...section.case_flows, show: 'sums'} : section.case_flows, carry, format, last, recent, once, summed.has(section.case_flows) ? 'sums' : undefined);
       // Those that no section of the file is about.
@@ -295,7 +295,7 @@ async function readSections(spec, format, {carry, sources, last, recent, said, p
       const same = JSON.stringify([found.said, found.blocks.map(one => [one.table.columns, one.table.rows.length])]);
       if (used.has(same) && !text && !section.table && format !== 'pptx') continue;
       used.add(same);
-      // Nor are sums that an earlier section has with all their cells. Equal sums of another month are its own.
+      // Nor are sums that an earlier section has with all their cells. Equal sums of another month or purpose are its own.
       if (format !== 'pptx' && found.blocks.every(one => !one.way)) {
         found.blocks = found.blocks.filter(one => !written.some(other => (other.limits ?? limits) === limits && within(one.table, other.table)));
         if (!found.blocks.length && !text && !section.table) continue;
