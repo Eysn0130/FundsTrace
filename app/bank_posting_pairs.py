@@ -227,11 +227,17 @@ def validate(value):
     return data
 
 
-def states_booked_reference(contract, trade_no):
-    """Whether a contract's original number is the one booked. A placeholder, such as zeros or a word, is booked as none."""
+def states_booked_reference(contract, trade_no, voucher=None):
+    """Whether a contract's original number agrees with the one booked.
+
+    A placeholder, such as zeros or a word, states no number: the posting has none, or the row's own ``voucher``
+    where the import booked that instead.
+    """
     from .services.import_posting_overlap import is_placeholder
-    stated, booked = contract["source_primary_reference"], _identifier(trade_no)
-    return stated == booked or not booked and is_placeholder(stated)
+    stated = contract["source_primary_reference"]
+    if stated == _identifier(trade_no):
+        return True
+    return is_placeholder(stated) and (not trade_no or contract["independent_references"] and trade_no == voucher)
 
 
 def has_sources(case_id):
