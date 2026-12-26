@@ -142,7 +142,7 @@ function pageHeading(heading, text, title) {
   throw new OfficeFileError(`“${heading}”不是标题。heading 请写这一页的内容，如 付款概况。`);
 }
 
-async function readSections(spec, format, {carry, sources, said, pages}) {
+async function readSections(spec, format, {carry, sources, last, pages}) {
   if (!Array.isArray(spec.sections) || !spec.sections.length) throw new OfficeFileError('缺少 sections。每节写 heading、text、table 或 case_flows。');
   if (spec.sections.length > 60) throw new OfficeFileError('最多 60 节。');
   const blocks = [], sheets = [], remarks = [];
@@ -161,7 +161,7 @@ async function readSections(spec, format, {carry, sources, said, pages}) {
     if (heading || format === 'pptx') blocks.push({kind: 'heading', text: heading});
     if (text) blocks.push({kind: 'text', text});
     if (section.table) {
-      const {table: filled, from} = await withFigures(section.table, {asked, given: given && (value => given.has(same(value).replace('-', ''))), books: !!sources?.books, said, carry});
+      const {table: filled, from} = await withFigures(section.table, {asked, given: given && (value => given.has(same(value).replace('-', ''))), books: !!sources?.books, last, carry});
       const table = readTable(filled, {formulas: format === 'xlsx', label: heading ? `“${heading}”表` : '表格'});
       if (from) { blocks.push({kind: 'text', text: saidOf(from), program: true}); remarks.push(...from.notes); }
       blocks.push({kind: 'table', table, ...(from ? {carried: true} : {})});
@@ -314,14 +314,17 @@ async function save(place, bytes, {root, former, edited = false}) {
   return {file, id, renamed};
 }
 
+/** Whether amounts stand here that the program did not take from the books itself. */
+const loose = blocks => blocks.some(one => one.kind === 'table' ? !one.carried && one.table.columns.some(column => column.type === 'amount') : !one.program && amountsOf(one.text).length > 0);
 const cellsOf = sheets => sheets.flatMap(one => one.table.rows.flat());
 const located = saved => saved.id ? `已存入本案文件夹，本案文件里可以看到：${saved.id}` : `已存到用户点名的位置：${saved.file}`;
 
 /** How many slides the person asks for, or null. */
 export function pagesAsked(text) {
-  const words = String(text ?? '').normalize('NFKC'), many = '(\\d{1,2}|[一二两三四五六七八九]|十[一二三四五六七八九]?|[二三]十)', show = '(?:PPTX?|PowerPoint|幻灯片?|演示文?稿)';
-  const found = new RegExp(`(?<![第\\d.一二三四五六七八九十])${many}\\s*[页张]\\s*(?:的)?\\s*${show}`, 'i').exec(words) ?? new RegExp(`${show}[^。；\\n]{0,30}?(?<![第\\d.一二三四五六七八九十])${many}\\s*[页张]`, 'i').exec(words);
-  if (!found || /(?:以内|左右|以上|以下|多)/.test(words.slice(found.index + found[0].length, found.index + found[0].length + 3)) || /(?:至少|最多|不超过|大约|约)\s*$/.test(words.slice(0, words.indexOf(found[1], found.index)))) return null;
+  const words = String(text ?? '').normalize('NFKC'), many = '(?<![第前后\\d.一二三四五六七八九十])(\\d{1,2}|[一二两三四五六七八九]|十[一二三四五六七八九]?|[二三]十)\\s*', show = '(?:PPTX?|PowerPoint|幻灯片?|演示文?稿)';
+  // 两页 PowerPoint, 三张幻灯片, PPT 做 3 页. 里面放两张表 and 合同前 3 页的内容 say nothing of the deck.
+  const found = new RegExp(`${many}(?:页|张)(?:的)?\\s*${show}`, 'i').exec(words) ?? new RegExp(`${show}[^。；\\n]{0,30}?(?:做|共|总共|一共|分|分成|控制在|要|，|,|\\s)\\s*(?:成|为)?\\s*${many}页(?!的|之|内容)`, 'i').exec(words);
+  if (!found || /以内|左右|以上|以下|多/.test(words.slice(found.index + found[0].length, found.index + found[0].length + 3)) || /(?:至少|最多|不超过|大约|约)\s*$/.test(words.slice(0, words.indexOf(found[1], found.index)))) return null;
   const [one] = found.slice(1), at = '零一二三四五六七八九'.indexOf(one.at(-1));
   return /^\d/.test(one) ? +one || null : one === '两' ? 2 : one.startsWith('十') ? 10 + Math.max(0, at) : one.endsWith('十') ? 10 * '零一二三'.indexOf(one[0]) : at;
 }
@@ -392,7 +395,7 @@ export async function createOfficeFile(spec, deps) {
   // The same conversation may write its own file again; anyone else's stays, and the new one gets a number.
   const saved = await save(place, bytes, {root: deps.root, former: deps.own?.get(place.file)});
   deps.own?.set(saved.file, hash(bytes));
-  return {...saved, loose: tables.some(one => !one.carried), text: `${located(saved)}\n${saved.renamed ? '同名文件已经存在，没有覆盖，新文件用了带编号的名字。\n' : ''}${summary}${notes.length ? '\n文件里已写明：' + notes.join('') : ''}`};
+  return {...saved, loose: loose(blocks), text: `${located(saved)}\n${saved.renamed ? '同名文件已经存在，没有覆盖，新文件用了带编号的名字。\n' : ''}${summary}${notes.length ? '\n文件里已写明：' + notes.join('') : ''}`};
 }
 
 /** Splitting over slides leaves nothing out. */
@@ -770,7 +773,7 @@ export async function editOfficeFile(spec, deps) {
   const edited = target.file === place.file, mine = deps.own?.get(target.file), saved = await save(target, bytes, {root: deps.root, former: edited ? hash(original) : mine, edited});
   // The person's own file stays theirs after a change to it. What was made here, or saved under a new name, may be made again.
   if (!edited || mine === hash(original)) deps.own?.set(saved.file, hash(bytes));
-  return {...saved, text: `${located(saved)}\n${saved.renamed ? '同名文件已经存在，没有覆盖，新文件用了带编号的名字。\n' : ''}${summary}`};
+  return {...saved, edited, loose: true, text: `${located(saved)}\n${saved.renamed ? '同名文件已经存在，没有覆盖，新文件用了带编号的名字。\n' : ''}${summary}`};
 }
 
 // ---- a look at files made another way ---------------------------------------

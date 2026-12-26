@@ -118,7 +118,7 @@ try {
   lines.forEach((line, at) => assert.deepEqual([sheet.get('B' + (at + 2)).value, Number(sheet.get('C' + (at + 2)).value)], [line[3], Number(line[4])]));
   assert.ok(Math.abs(Number(sheet.get('C' + end).value) - lines.reduce((all, line) => all + Number(line[4]), 0)) < 0.001);
   const wrongRows = await ask('写一份 Word 往来说明，保存为 往来说明.docx', [summary, call('make_office_file', {file:'往来说明.docx', sections:[{heading:'往来', table:{...listed, rows:[['SYN-NOBODY','','']]}}]}), '已保存。', '做不了。']);
-  assert.equal(wrongRows.results[1].error, true); assert.match(wrongRows.results[1].text, /是空的，合计会得 0[\s\S]*case_flows/);
+  assert.equal(wrongRows.results[1].error, true); assert.match(wrongRows.results[1].text, /没有写数，合计会得 0[\s\S]*case_flows/);
   assert.ok(!existsSync(path.join(cwd, '往来说明.docx'))); assert.match(wrongRows.answer, /这次没有生成或改动任何文件/);
   // Asked for a file and answered in words only: one more step makes it, and otherwise the person is told.
   const late = await ask('用 office 技能新建 付款明细.xlsx，列出 SYN-A 的付款', ['我来为您整理。', call('make_office_file', {file:'付款明细.xlsx', sections:[{heading:'付款明细', case_flows:{show:'rows'}}]}), '已保存 付款明细.xlsx。']);

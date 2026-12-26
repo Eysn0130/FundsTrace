@@ -18,8 +18,6 @@ export const isTotal = text => /^(?:本页|全部|全案|各项|金额|总)?(?:�
 /** The sum of a table named by its time: 本月合计. 转入合计 at the end of a summary is a line of its own. */
 const isSpan = text => /^(?:(?:本|当|全|上)(?:页|日|周|月|季度?|年度?|期|次|表)|(?:\d{2,4}年)?(?:\d{1,2}|十?[一二三四五六七八九十])月份?|\d{4}年度?)?(?:合计|总计|共计|小计)(?:金额|数|额)?$|^subtotal$/i.test(label(text));
 const isPart = text => /^(?:合计|总计|共计|小计|subtotal|total)|(?:合计|总计|共计|小计|subtotal)$/i.test(label(text));
-/** Whether the person wants a form to fill in by hand. */
-export const isBlankForm = said => /空白|空表|模板|样表|留空|空着|待填/.test(said ?? '');
 /** An amount by its own look: thousands set apart, or written to the cent. */
 const looksMoney = value => typeof value === 'string' && /^[-+]?(?:[¥￥$€£]\s*)?[-+]?(?:\d{1,3}(?:[,，]\d{3})+(?:\.\d+)?|\d+\.\d{2})\s*元?$/.test(value.trim());
 export { looksMoney };

@@ -6,11 +6,16 @@ export const asksForFile = question => /word|excel|ppt|powerpoint|pdf|docx|xlsx|
 /** Session -> what the program knows of the files of the turn that is under way; set by the office plugin. */
 export const turnFiles = new Map();
 const KIND = '(?:word|excel|pptx?|powerpoint|pdf|docx?|xlsx?|文档|文件|表格|报表|工作簿|幻灯片?|演示文?稿|[^\\s，。；、“”]+\\.(?:docx?|xlsx?|pptx?|pdf))';
-const MADE = new RegExp(`(?:做|制作|生成|新建|创建|导出|输出|整理|汇总|写|另存|保存|存|转换?|换|改|合并|打印)(?:一下|好|成|为|到|出|进|在|个|一?[份个张篇])*[^。？?！!\\n]{0,14}?${KIND}`, 'i');
-const CHANGED = new RegExp(`${KIND}[^。？?！!\\n]{0,30}?(?:改[成为]|改一?下|修改|替换|换成|删[掉去除]|加上|加一|补上|更新|转[成为换]|另存|保存[成为]|导出)`, 'i');
-const ASKS = /(?:怎么|如何|怎样|为什么|哪些|哪个|哪份|是不是|有没有|多少|什么)|(?:里|中|里面)(?:写|说|提|有|是)|(?:读|看|总结|概括|介绍)(?:一下|一?遍)?[^。\n]{0,12}(?:文件|文档|\.\w{3,4})/;
-/** Whether the words order a file to be made, changed or turned into another, and do not merely speak of one. */
-export const ordersFile = question => {
-  const each = String(question ?? '').normalize('NFKC').split(/[。？?！!；;\n]/);
-  return each.some(one => (MADE.test(one) || CHANGED.test(one)) && !(ASKS.test(one) && !/(?:存成|存为|保存[成为]|另存|导出[成为到]|做成|写成|生成)/.test(one)));
-};
+const A = '一?[份个张篇]', NEAR = `(?!过|了|的)[^的。？?！!\\n]{0,4}?(?:的)?[^。？?！!\\n]{0,12}?${KIND}`;
+const MADE = new RegExp(`(?:(?:做|写|整理|汇总|合并)(?:一下)?(?:成|为|到|出|进|${A})|制作|生成|新建|创建|导出|输出|另存|保存|存(?:成|为|到|进|一)|转(?:换)?(?:成|为|到)|换成|改成|(?:给我|要|来|列|出|弄|搞)(?:一下)?${A})${NEAR}|用\\s*(?:word|excel|pptx?|powerpoint)\\s*[^\\s，。]`, 'i');
+const CHANGED = new RegExp(`${KIND}[^。？?！!\\n]{0,30}?(?:改[成为]|替换[成为]|换成|删[掉去除]|转[成为换]|另存|保存[成为])|(?:把|将|在|给)[^。？?！!\\n]{0,20}${KIND}[^。？?！!\\n]{0,30}?(?:改一?下|修改|更新|加上|加一|补上)(?!过|了)`, 'i');
+const NOT = /(?:不用|不要|不必|不需要?|无需|别|先不|勿|不想)[^，。,]{0,8}(?:做|制作|生成|新建|创建|导出|输出|存|写|转|改|文件)/;
+const ASKS = /怎么|如何|怎样|为什么|哪[些个份一]|是不是|是否|有没有|对得上|多少|什么|吗\s*$|(?:里|中|里面)(?:写|说|提|有|是)/, PLEASE = /能不能|能否|可以|可否|帮|请/;
+/**
+ * Whether the words order a file to be made, changed or turned into another, and do not merely speak of one. Part by
+ * part: 不用做文件，直接告诉我 orders none.
+ */
+export const ordersFile = question => String(question ?? '').normalize('NFKC').split(/(?<=[。？?！!；;\n，,])/).some(part => {
+  const one = part.replace(/[。？?！!；;\n，,]+$/, '');
+  return (MADE.test(one) || CHANGED.test(one)) && !NOT.test(one) && !(ASKS.test(one) && !PLEASE.test(one));
+});
