@@ -1,5 +1,6 @@
 """A request stays quick while another thread of the process computes (foreground.take_quick_turns)."""
 import asyncio
+import ctypes
 import sys
 import threading
 import time
@@ -34,15 +35,17 @@ def test_small_steps_beside_a_computing_thread_do_not_wait_out_the_usual_interva
 
     reader = threading.Thread(target=compute, daemon=True)
     reader.start()
+    quick, usual = [], []
     try:
-        sys.setswitchinterval(0.005)
-        usual = _turns(100)
-        foreground.take_quick_turns()
-        quick = _turns(100)
+        for _ in range(5):  # the best of several: another process may take the processor at any time
+            sys.setswitchinterval(0.005)
+            usual.append(_turns(40))
+            foreground.take_quick_turns()
+            quick.append(_turns(40))
     finally:
         over.set()
         reader.join()
-    assert quick < usual / 2
+    assert min(quick) < min(usual) / 2
 
 
 def test_the_application_starts_with_quick_turns(interval, monkeypatch):
@@ -60,5 +63,22 @@ def test_the_application_starts_with_quick_turns(interval, monkeypatch):
     sys.setswitchinterval(0.005)
     with pytest.raises(Stop):
         asyncio.run(start())
-    # Below 1 ms: Windows cuts the wait to whole milliseconds, and stretches what is left to its clock's tick.
-    assert sys.getswitchinterval() < 0.001
+    assert sys.getswitchinterval() == pytest.approx(0.001)
+
+
+def test_windows_still_waits_a_millisecond_and_counts_it_exactly(interval, monkeypatch):
+    calls = []
+
+    class Library:
+        def __init__(self, name):
+            self.name = name
+
+        def timeBeginPeriod(self, milliseconds):
+            calls.append((self.name, milliseconds))
+
+    monkeypatch.setattr(ctypes, "WinDLL", Library, raising=False)
+    monkeypatch.setattr(sys, "platform", "win32")
+    foreground.take_quick_turns()
+    # Less than 1 ms is no wait there: two computing threads would slow each other down many times.
+    assert sys.getswitchinterval() == pytest.approx(0.001)
+    assert calls == [("winmm", 1)]

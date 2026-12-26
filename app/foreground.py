@@ -117,11 +117,15 @@ def take_quick_turns():
     """Requests stay quick while a thread of this process computes, as the reading of an original does for minutes.
 
     Python runs one thread at a time. A thread that wants its turn waits for the switch interval before
-    the running one is asked to stop: 5 ms as delivered, 15 on Windows, whose waits end with a tick of the
-    clock. One small file sent to a page takes dozens of turns, so a case took half a minute to open. Below
-    1 ms Windows does not wait before it asks. The reading itself takes as long as before.
+    the running one is asked to stop: 5 ms as delivered, on Windows up to a tick of its clock, about 15.
+    One small file sent to a page takes dozens of turns, so a case took half a minute to open.
     """
-    sys.setswitchinterval(0.0005)
+    if sys.platform == "win32":
+        import ctypes
+        ctypes.WinDLL("winmm").timeBeginPeriod(1)  # the clock's tick, for this process, until it ends
+    # Not less: Windows counts this wait in whole milliseconds and below one does not wait at all. Two computing
+    # threads would then take the turn from each other without end, and each be many times slower.
+    sys.setswitchinterval(0.001)
 
 
 def reset():
