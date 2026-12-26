@@ -41,7 +41,7 @@ retrievable and neither counts. No number, minus or balance makes a reversal
 of a row that does not say so. The registered archives' strict pairing keeps
 its own rule for the rows it proves.
 """
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from datetime import date, datetime
 from decimal import Decimal
@@ -101,10 +101,11 @@ SESSION_KEY = "_amount_sign_interpretation"
 # direction after the first row of its ledger is read where that one's own open direction makes no difference.
 # 22: money that came back later than two minutes, or among several returns of its amount, moves as the balances of a
 # complete ledger show, and a flag they contradict without that proof is asked about (table_restorations).
+# 23: a reversal that names a number no row bears takes back the payment directly before it by the clock (_reversal_pairs).
 VERSION = 23
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
-READING = "amount-sign-reading-v22"
+READING = "amount-sign-reading-v23"
 # The name a committed source and a session's readings dictionary give it.
 RECEIPT_KEY = "amount_sign"
 # The readings that run the strict cancellation pairing on every complete
@@ -116,7 +117,8 @@ STRICT_READINGS = frozenset(("amount-sign-reading-v2", "amount-sign-reading-v3",
                              "amount-sign-reading-v13", "amount-sign-reading-v14", "amount-sign-reading-v15",
                              "amount-sign-reading-v16", "amount-sign-reading-v17", "amount-sign-reading-v18",
                              "amount-sign-reading-v19", "amount-sign-reading-v20",
-                             "amount-sign-reading-v21", "amount-sign-reading-v22"))
+                             "amount-sign-reading-v21", "amount-sign-reading-v22",
+                             "amount-sign-reading-v23"))
 
 
 def session_read(request):
@@ -1444,30 +1446,36 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None):
         return (ledgers.balance(original) is not None and ledgers.returned(original, back)
                 and returned_by[key] == {_printed(original)})
 
+    clocked = {}
+
     def just_before(back):
         """The payment whose clock stands directly before that of a reversal naming a number no row bears, where it
         states no other number itself (or the case shows that the named one tells nothing: ``strange``), names the
         same party and the balance returns exactly to what it was: that one came back, however many like it stand
         further away (2026-12-26). Read by the clock alone: on a day that has a row without one the page orders the
-        rows, and a page need not run by the clock."""
-        if back.get("midnight"):
+        rows, and a page need not run by the clock. Not where another row bears the reversal's own number or shares
+        its moment, nor where a like payment without a clock may stand between the two."""
+        book = _book(back)
+        if book not in clocked:
+            rows, bearing = sorted((fact for fact in ledgers.rows[book] if not fact.get("midnight")), key=lambda fact: fact["time"]), defaultdict(list)
+            for fact in ledgers.rows[book]:
+                if not fact.get("reversal") and not placeholder_number(fact["number"]):
+                    bearing[fact["number"]].append(fact)
+            clocked[book] = rows, [fact["time"] for fact in rows], bearing
+        rows, times, bearing = clocked[book]
+        at = bisect_left(times, back["time"])
+        if back.get("midnight") or not at or bisect_right(times, back["time"]) - at > 1 or at > 1 and times[at - 2] == times[at - 1]:
             return None
-        earlier = [fact for fact in ledgers.rows[_book(back)]
-                   if fact is not back and not fact.get("midnight") and fact["time"] <= back["time"]]
-        last = max((fact["time"] for fact in earlier), default=None)
-        beside = [fact for fact in earlier if fact["time"] == last]
-        if len(beside) != 1 or (beside[0]["path"], beside[0]["row"]) in taken:
+        original = rows[at - 1]
+        if ((original["path"], original["row"]) in taken or _days(original, back) > 1 or not back.get("strange") and another(original, back)
+                or any(fact is not original for fact in bearing.get(back["number"], ()))
+                or original["amount"] != back["amount"] or _says(original) or not _pairable(original) or not _same_party(original, back)
+                or ledgers.balance(original) is None or not ledgers.returned(original, back) or ledgers.refuted(original, back)):
             return None
-        original = beside[0]
-
-        def fits(fact):
-            return (fact["amount"] == back["amount"] and not _says(fact) and _pairable(fact) and _same_party(fact, back)
-                    and ledgers.balance(fact) is not None and ledgers.returned(fact, back) and not ledgers.refuted(fact, back))
-        # A like payment of that day without a clock may stand between the two.
-        unclocked = [fact for fact in books[_book(back), back["amount"]] if fact.get("midnight")
-                     and fact["time"][:10] == back["time"][:10] and (fact["path"], fact["row"]) not in taken]
-        told_apart = not back.get("strange") and another(original, back)
-        return None if told_apart or _days(original, back) > 1 or not fits(original) or any(map(fits, unclocked)) else original
+        return None if any(
+            fact.get("midnight") and original["time"][:10] <= fact["time"][:10] <= back["time"][:10] and (fact["path"], fact["row"]) not in taken
+            and _may_be_one(fact, back) and (ledgers.balance(fact) is None or ledgers.returned(fact, back))
+            for fact in books[book, back["amount"]]) else original
 
     def tied(original, back):
         return (original["number"] and original["number"] == named(back)

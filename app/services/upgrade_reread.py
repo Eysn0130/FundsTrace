@@ -316,7 +316,7 @@ REREAD_GENERATION = 78
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {77: "9977dcce29826627956dd660d450f70e"}
+READINGS_PINNED = {78: "0bbec2db2c6b4f024a9052f2a1258bbd"}
 
 
 def readings_digest():

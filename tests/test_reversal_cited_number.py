@@ -258,3 +258,31 @@ def test_a_payment_to_another_party_directly_before_did_not_come_back(client, ma
     cid = make_case("别人的一笔")
     _load(client, cid, a=[OPEN, _paid("10:00:00", 11), [*_paid("10:00:44", 13, other=C)[:4], "丙", *_paid("10:00:44", 13)[5:]], _came("10:00:45", 14)])
     assert [flow[1] for flow in _gone(client, cid)] == [C]
+
+
+def _unnamed(row):
+    return [*row[:3], "", "", *row[5:]]
+
+
+@pytest.mark.parametrize("rows", [
+    [_came("10:00:01", 14, balance="125.00"), _paid("10:00:01", 13, "105.00")],
+    [_unnamed(_paid("10:00:00", 11)), _came("10:00:01", 14), _paid("10:00:01", 13)],
+    [_unnamed(_row("01-10", "出", "20.00", "85.00", B, S(18))), _row("01-10 10:00:20", "进", "20.00", "105.00", C, S(15)), _paid("10:00:44", 13),
+     _came("10:00:45", 14)],
+    [_unnamed(_row("01-10", "出", "20.00", "", B, S(18))), _row("01-10 10:00:20", "进", "20.00", "105.00", C, S(15)), _paid("10:00:44", 13),
+     _came("10:00:45", 14)],
+    [_paid("10:00:00", 11), _row("01-10 10:00:20", "进", "20.00", "105.00", C, S(15)), _paid("10:00:44", 13), _came("10:00:45", 11)]],
+    ids=["paid in the same second, the original missing", "paid in the same second after an unnamed one", "undated and unnamed",
+         "undated without a balance", "the number of an earlier one"])
+def test_a_payment_that_may_have_stood_is_not_taken_away_unasked(client, make_case, rows):
+    cid = make_case("可能没有退回")
+    _load(client, cid, a=[OPEN, *rows])
+    paid = [row for row in rows if row[5] == "出"]
+    assert _dots(client, cid) and sum(flow[2] == "20.00" and flow[0] == A for flow in _gone(client, cid)) == len(paid)
+
+
+def test_a_payment_and_its_reversal_in_one_second_beside_a_like_one_are_asked(client, make_case):
+    """The clock does not tell which of the two rows was first."""
+    cid = make_case("同一秒")
+    _load(client, cid, a=[OPEN, _paid("10:00:00", 11), _row("01-10 10:00:20", "进", "20.00", "105.00", C, S(15)), _paid("10:00:44", 13), _came("10:00:44", 14)])
+    assert len(_gone(client, cid)) == 4 and _dots(client, cid) == 1
