@@ -8,6 +8,7 @@ from test_cross_source_support import cold_reopen, register, withdraw
 from test_ledger_identity import ACCOUNT, CARD, COUNTERS
 
 HEAD = "交易时间,本方账号,本方户名,对方账号,对方户名,借贷标志,交易金额,余额,交易流水号"
+OTHER_CARD = "6217000000000107"
 STATES = {"number": ("PAY-456", ""), "balance": ("", "900"), "both": ("PAY-456", "900")}
 
 
@@ -72,18 +73,19 @@ def test_the_question_asked_again_can_be_answered_one(client, database, make_cas
 
 
 @pytest.mark.parametrize("scope", ["pair", "group"])
-@pytest.mark.parametrize("third", [ACCOUNT, CARD])
+@pytest.mark.parametrize("third", [ACCOUNT, CARD, OTHER_CARD], ids=["account", "card", "another card"])
 def test_the_answer_stands_between_the_card_and_the_account_too(client, database, make_case, third, scope):
     """One payment printed under the account and under its card, answered as two before a third file proves it one."""
     case = make_case()
     link = "交易时间,本方账号,本方户名,本方卡号,对方账号,对方户名,借贷标志,交易金额,余额,交易流水号"
-    register(client, case, ("link.csv", (link + f"\n2026-01-01 08:00:00,{ACCOUNT},合成甲,{CARD},{COUNTERS[4]},合成丁,贷,10,10,LINK1\n").encode()))
+    register(client, case, ("link.csv", (link + f"\n2026-01-01 08:00:00,{ACCOUNT},合成甲,{CARD},{COUNTERS[4]},合成丁,贷,10,10,LINK1"
+                                             f"\n2026-01-01 08:01:00,{ACCOUNT},合成甲,{OTHER_CARD},{COUNTERS[4]},合成丁,贷,10,20,LINK2\n").encode()))
     _file(client, case, "number")
     _file(client, case, "balance", CARD)
-    assert _state(client, case) == ("1210.00", 1)
+    assert _state(client, case) == ("1220.00", 1)
     _answer(client, database, case, "separate", scope)
-    assert _state(client, case) == ("1210.00", 0)
+    assert _state(client, case) == ("1220.00", 0)
     _file(client, case, "both", third)
-    assert _state(client, case) == ("1210.00", 1)
+    assert _state(client, case) == ("1220.00", 1)
     _answer(client, database, case, "separate", scope)
-    assert _state(client, case) == ("1210.00", 0)
+    assert _state(client, case) == ("1220.00", 0)

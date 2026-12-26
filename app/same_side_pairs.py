@@ -2141,8 +2141,8 @@ def _groups(case_id, printed=None):
 
 
 def _copies_told_two(case_id, copies, rows):
-    """The pairs of records printed under several numbers of one account (``_one_account``) that the user answered as
-    two: ``_resolve`` weighs them as any pair a rule joins, so that the answer stands and is asked again."""
+    """The pairs of each record printed under several numbers of one account (``_one_account``) of which the user answered
+    two rows as two: ``_resolve`` weighs them as any pair a rule joins, so that the answer stands and is asked again."""
     if not copies or not db.q_raw("select 1 from same_side_decisions where case_id=? and verdict='separate' limit 1", [case_id]):
         return set()
     record_of = {flow_id: index for index, record in enumerate(copies) for flow_id, _ in record}
@@ -2150,7 +2150,8 @@ def _copies_told_two(case_id, copies, rows):
     apart = {tuple(sorted(pair)) for pair, (verdict, _, _) in standing.items() if verdict == "separate"}
     for _, _, flows in cliques:
         apart.update(combinations(sorted(flows), 2))
-    return {(left, right) for left, right in apart if record_of[left] == record_of[right]}
+    told = {record_of[left] for left, right in apart if record_of[left] == record_of[right]}
+    return {pair for index in told for pair in combinations(sorted(flow_id for flow_id, _ in copies[index]), 2)}
 
 
 def _with_links(groups, full, partial, rows):
@@ -2377,8 +2378,12 @@ def _told_two(case_id, rows, standing, cliques, pairs):
     balances = {row["id"]: row["balance"] for row in db.q_raw(
         "select id,balance from flows where case_id=? and id in (select unnest(?::bigint[]))", [case_id, sorted({flow for pair in pairs for flow in pair})])}
 
-    def fresh(decision_id, x, y):
-        return any(row["identity"] not in known[decision_id] for flow in (x, y) for row in rows[flow])
+    joined = _Classes()
+    for left, right in pairs:
+        joined.union(left, right)
+
+    def fresh(decision_id, *flows):
+        return any(row["identity"] not in known[decision_id] for flow in flows for row in rows[flow])
 
     def proved_then(decision_id, x, y):
         """Whether the rows of a group answer showed one number and one balance: a rule had joined the two before it."""
@@ -2391,7 +2396,8 @@ def _told_two(case_id, rows, standing, cliques, pairs):
 
     def told(x, y):
         return frozenset((x, y)) in apart or any(
-            fresh(found, x, y) and not proved_then(found, x, y) for found in answers(x, y))
+            # The new row may be a flow of its own that the rule joins with both.
+            fresh(found, *joined.members(x), *joined.members(y)) and not proved_then(found, x, y) for found in answers(x, y))
     # Answered again after the later file, by the pair or by its group, it is settled: that answer knew every row.
     return told, lambda x, y: all(fresh(found, x, y) for found in answers(x, y))
 
