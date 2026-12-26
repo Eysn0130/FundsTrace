@@ -167,9 +167,9 @@ def test_a_different_instant_under_the_same_number_remains_a_second_flow(client,
 BOOK_HEAD = ["本方账号", "本方户名", "对方账号", "对方户名", "借贷标志", "交易金额", "余额", "交易时间", "交易流水号", "币种", "摘要"]
 
 
-def _book(own, own_name, other, other_name, direction):
+def _book(own, own_name, other, other_name, direction, serial="SYN-SHARED-0001"):
     return _table([BOOK_HEAD, [own, own_name, other, other_name, direction, "100.00", "500.00",
-                               "2026-02-03 11:12:13", "SYN-SHARED-0001", "CNY", "synthetic transfer"]], "csv")
+                               "2026-02-03 11:12:13", serial, "CNY", "synthetic transfer"]], "csv")
 
 
 def _bookends(client, case_id, day, balances):
@@ -184,12 +184,15 @@ def _bookends(client, case_id, day, balances):
     return result
 
 
+@pytest.mark.parametrize("shared", [False, True], ids=["own-numbers", "one-number"])
 @pytest.mark.parametrize("payer_first", [True, False])
-def test_each_ledger_keeps_its_own_observation_after_the_other_is_withdrawn(client, make_case, payer_first):
-    """Payer's book and payee's book state the same number, second, amount and a coincidentally equal balance."""
+def test_each_ledger_keeps_its_own_observation_after_the_other_is_withdrawn(client, make_case, payer_first, shared):
+    """Payer's book and payee's book state the same second, amount and a coincidentally equal balance. Under one number
+    the two are one transfer at once; under a number of each bank's own they wait for the balances."""
     case_id = make_case()
-    books = [("payer.csv", _book("SYN-L-A", "SYN payer", "SYN-L-B", "SYN payee", "借"), "SYN-L-A"),
-             ("payee.csv", _book("SYN-L-B", "SYN payee", "SYN-L-A", "SYN payer", "贷"), "SYN-L-B")]
+    payer, payee = ("SYN-SHARED-0001",) * 2 if shared else ("SYN-PAYER-0001", "SYN-PAYEE-0002")
+    books = [("payer.csv", _book("SYN-L-A", "SYN payer", "SYN-L-B", "SYN payee", "借", payer), "SYN-L-A"),
+             ("payee.csv", _book("SYN-L-B", "SYN payee", "SYN-L-A", "SYN payer", "贷", payee), "SYN-L-B")]
     if not payer_first:
         books.reverse()
     receipts = [_import(client, case_id, name, blob) for name, blob, _ in books]
@@ -200,8 +203,8 @@ def test_each_ledger_keeps_its_own_observation_after_the_other_is_withdrawn(clie
     ids = [item["id"] for item in items]
     pending = _graph(client, case_id, ids)
     [edge] = pending["edges"]
-    assert (edge["cnt"], edge["total"], len(edge["ids"])) == (2, "200.00", 2)
-    assert len(pending["mirror_pending"]) == 1
+    assert (edge["cnt"], edge["total"], len(edge["ids"])) == ((1, "100.00", 2) if shared else (2, "200.00", 2))
+    assert len(pending["mirror_pending"]) == (0 if shared else 1)
     # 600 - 100 = 500 and 400 + 100 = 500. Only the two original entries are selected.
     context = _bookends(client, case_id, "2026-02-03", [
         ("SYN-L-A", "SYN payer", "600.00", "501.00"), ("SYN-L-B", "SYN payee", "400.00", "501.00")])
@@ -232,8 +235,8 @@ def test_an_own_ledger_and_its_counterparties_ledgers_fold_once_on_one_node(clie
     _import(client, case_id, "other.csv", book([
         ["SYN-O-C", "SYN other", "009922", "SYN own", "建设银行", "借", "30.00", "70.00", "2026-04-10 10:00:00", "SYN-O-2", "CNY"]]))
     _import(client, case_id, "own.csv", book([
-        ["009922", "SYN own", "SYN-O-A", "SYN payer", "", "贷", "100.00", "600.00", "2026-04-10 09:00:00", "SYN-O-1", "CNY"],
-        ["009922", "SYN own", "SYN-O-C", "SYN other", "", "贷", "30.00", "630.00", "2026-04-10 10:00:00", "SYN-O-2", "CNY"]]))
+        ["009922", "SYN own", "SYN-O-A", "SYN payer", "", "贷", "100.00", "600.00", "2026-04-10 09:00:00", "SYN-O-3", "CNY"],
+        ["009922", "SYN own", "SYN-O-C", "SYN other", "", "贷", "30.00", "630.00", "2026-04-10 10:00:00", "SYN-O-4", "CNY"]]))
     items = _flows(client, case_id)
     assert len(items) == 4 and {item["payee_account"] for item in items} == {"009922"}
     ids = [item["id"] for item in items]
