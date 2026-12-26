@@ -22,6 +22,8 @@ import threading
 import time
 import uuid
 
+import duckdb
+
 from .. import analysis_snapshot, db, diagnostics, foreground, import_progress
 from . import tracing
 from .cases import ServiceError
@@ -282,13 +284,22 @@ from .cases import ServiceError
 #      balance after the posting prove one, else each, with a question; an export that a wrong or shared number
 #      parted from the registered posting follows it, and stands for it once that is withdrawn. A number's cell without
 #      a digit, whatever its word, or of zeros alone states no number.
-REREAD_GENERATION = 65
+#  67  table-structure-reading-v17: a file with a time, a direction and a balance whose own account no heading names
+#      keeps its columns open to a choice instead of being kept as a source only (table-v175). 66 was never used.
+#  68  table-structure-reading-v18: 原币类型 is read as the currency of 原币金额 where that is the only sum; a chosen 原币
+#      column without a stated currency is yuan.
+#  69  table-structure-reading-v19: a table without a transaction time whose column of days has a heading without a word
+#      for a day (DONGZHANGSJ) keeps its columns open to a choice instead of being an unknown table. A posting day the user names beside
+#      a clock column the user names is the day of that clock.
+#  70  a row whose direction its original leaves open writes its amount, currency, time and account beside the question
+#      (row_direction_open), so that it is listed with them and can be given a direction; no other row reads otherwise.
+REREAD_GENERATION = 70
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {65: "1bf674517cb775a5f1acefb099b21d88"}
+READINGS_PINNED = {70: "68b4cdb42c50fbb6dfca0aa237c688fc"}
 
 
 def readings_digest():
@@ -1537,6 +1548,25 @@ def serial_write(case_id, limit, *, incoming=0):
 def _large(case_id):
     """Too large to re-read without the user's word until case packages split large tables (F61)."""
     return 2 * _record_count(case_id) > PACKAGE_SAFE_RECORDS
+
+
+def snapshot_sources(case_id):
+    """The registrations the case's snapshot can put back; None where it cannot be read."""
+    rows = db.q_raw("select snapshot_dir from case_rereads where case_id=? and snapshot_dir is not null", [case_id])
+    if not rows:
+        return set()
+    # A failed read ends the transaction it is made in, which here is the user's own write.
+    with db.con().cursor() as beside:
+        try:
+            return {source for source, in beside.execute(
+                f"select source_id from read_parquet({_quoted(Path(rows[0]['snapshot_dir']) / 'import_sources.parquet')})").fetchall()}
+        except duckdb.Error:
+            return None
+
+
+def over_package_limit(case_id):
+    """Whether the case's journals, as they stand, are more than one package member holds."""
+    return _record_count(case_id) > PACKAGE_SAFE_RECORDS
 
 
 def _memory_failure(row):

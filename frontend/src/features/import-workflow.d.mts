@@ -46,6 +46,8 @@ export interface ImportWorkflow {
   withdraw(id: string, batchId: string): Promise<boolean>;
   select(id: string): void; stop(message?: string): void; dispose(): void;
   acceptAssisted(id: string, revision: string, value: ImportPreview): void;
+  /** A finished import that replaced the one this item shows. */
+  replaced(id: string, job: ImportJob): void;
   checkColumns(id: string, checked: string[]): void;
   reviewMapping(id: string): Promise<void>;
   confirmColumns(id: string, receipts: string[]): Promise<void>;
