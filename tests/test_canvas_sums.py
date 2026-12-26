@@ -1184,30 +1184,30 @@ def test_a_query_of_the_models_own_that_ran_out_of_time_is_told_of(two, client, 
     assert "没有算出来" not in asked("case_db_answer", text="[[R1]]")
 
 
-A, B = ("6200000000000201", "合成甲"), ("6200000000000202", "合成乙")
-D1, D2, NONAME, LIKE_A, A2 = ("6200000000000203", "合成丁"), ("6200000000000204", "合成丁"), ("", ""), ("", "合成甲"), ("6200000000000205", "合成甲")
+JIA, YI = ("6200000000000201", "合成甲"), ("6200000000000202", "合成乙")
+DING1, DING2, NONAME, LIKE_JIA, JIA2 = ("6200000000000203", "合成丁"), ("6200000000000204", "合成丁"), ("", ""), ("", "合成甲"), ("6200000000000205", "合成甲")
 NOT_SURE = "不能确定谁付出最多，因为"
 
 
 @pytest.mark.parametrize("paid, wanted", [
-    ([(A, B, 100), (B, A, 300), (D1, A, 200)], "付出最多的是 **合成乙，CNY 300.00**。本方中付出最多的是 合成甲，CNY 100.00。"),
+    ([(JIA, YI, 100), (YI, JIA, 300), (DING1, JIA, 200)], "付出最多的是 **合成乙，CNY 300.00**。本方中付出最多的是 合成甲，CNY 100.00。"),
     # One name on two accounts may be one person or two.
-    ([(A, B, 100000), (D1, A, 60000), (D2, A, 70000)], NOT_SURE),
-    ([(A, B, 200000), (D1, A, 60000), (D2, A, 70000)], "付出最多的是 **合成甲，CNY 200,000.00**。对方中付出最多的是 合成丁，CNY 70,000.00（同名另有账户，没有合并）。"),
-    ([(A, B, 100000), (D1, A, 150000), (D2, A, 70000)], "付出最多的是 **合成丁，CNY 150,000.00（同名另有账户，没有合并）**。本方中付出最多的是 合成甲，CNY 100,000.00。"),
+    ([(JIA, YI, 100000), (DING1, JIA, 60000), (DING2, JIA, 70000)], NOT_SURE),
+    ([(JIA, YI, 200000), (DING1, JIA, 60000), (DING2, JIA, 70000)], "付出最多的是 **合成甲，CNY 200,000.00**。对方中付出最多的是 合成丁，CNY 70,000.00（同名另有账户，没有合并）。"),
+    ([(JIA, YI, 100000), (DING1, JIA, 150000), (DING2, JIA, 70000)], "付出最多的是 **合成丁，CNY 150,000.00（同名另有账户，没有合并）**。本方中付出最多的是 合成甲，CNY 100,000.00。"),
     # Whoever has no name may be any of them.
-    ([(A, B, 100000), (NONAME, A, 50000), (B, A, 10000)], "付出最多的是 **合成甲，CNY 100,000.00**。"),
-    ([(A, B, 100000), (NONAME, A, 95000), (B, A, 10000)], NOT_SURE),
+    ([(JIA, YI, 100000), (NONAME, JIA, 50000), (YI, JIA, 10000)], "付出最多的是 **合成甲，CNY 100,000.00**。"),
+    ([(JIA, YI, 100000), (NONAME, JIA, 95000), (YI, JIA, 10000)], NOT_SURE),
     # The own name without an account, or on one whose statement is not there, may be the own side or somebody else.
-    ([(A, B, 30000), (LIKE_A, A, 50000), (B, A, 20000)], NOT_SURE),
-    ([(A, B, 100), (A2, B, 50), (B, A, 120)], NOT_SURE),
-    ([(A, B, 200), (A2, B, 90), (B, A, 80)], "付出最多的是 **合成甲，CNY 200.00（同名另有账户，没有合并）**。"),
-    ([(A, A2, 500), (A, B, 10), (B, A, 80)], NOT_SURE),
+    ([(JIA, YI, 30000), (LIKE_JIA, JIA, 50000), (YI, JIA, 20000)], NOT_SURE),
+    ([(JIA, YI, 100), (JIA2, YI, 50), (YI, JIA, 120)], NOT_SURE),
+    ([(JIA, YI, 200), (JIA2, YI, 90), (YI, JIA, 80)], "付出最多的是 **合成甲，CNY 200.00（同名另有账户，没有合并）**。"),
+    ([(JIA, JIA2, 500), (JIA, YI, 10), (YI, JIA, 80)], NOT_SURE),
     # Equal sums, and one party alone.
-    ([(A, B, 50), (B, A, 80), (D1, A, 80)], "CNY 80.00**。本方中付出最多的是 合成甲，CNY 50.00。"),
-    ([(A, B, 50)], "付出最多的是 **合成甲，CNY 50.00**。")])
+    ([(JIA, YI, 50), (YI, JIA, 80), (DING1, JIA, 80)], "CNY 80.00**。本方中付出最多的是 合成甲，CNY 50.00。"),
+    ([(JIA, YI, 50)], "付出最多的是 **合成甲，CNY 50.00**。")])
 def test_who_paid_the_most_is_named_only_where_nothing_open_could_change_it(client, make_case, paid, wanted):
-    cid = load(client, make_case, [(A, f"2026-03-{day:02} 09:00:00", payer, payee, f"{amount}.00", "CNY") for day, (payer, payee, amount) in enumerate(paid, 1)])
+    cid = load(client, make_case, [(JIA, f"2026-03-{day:02} 09:00:00", payer, payee, f"{amount}.00", "CNY") for day, (payer, payee, amount) in enumerate(paid, 1)])
     try:
         asked = asker(cid, "谁付出的钱最多？")
         asked(payer="本方", by="对方")
@@ -1220,8 +1220,8 @@ def test_who_paid_the_most_is_named_only_where_nothing_open_could_change_it(clie
 
 @pytest.mark.parametrize("months", [(None, "2026-03"), ("2026-03", None)])
 def test_each_set_of_conditions_has_its_own_answer_to_who_paid_the_most(client, make_case, months):
-    cid = load(client, make_case, [(A, "2026-02-01 09:00:00", B, A, "90000.00", "CNY"), (A, "2026-03-01 09:00:00", D1, A, "60000.00", "CNY"), (A, "2026-03-02 09:00:00", A, B, "10.00", "CNY"),
-                                   (A, "2026-03-03 09:00:00", D1, A, "50.00", "USD")])
+    cid = load(client, make_case, [(JIA, "2026-02-01 09:00:00", YI, JIA, "90000.00", "CNY"), (JIA, "2026-03-01 09:00:00", DING1, JIA, "60000.00", "CNY"), (JIA, "2026-03-02 09:00:00", JIA, YI, "10.00", "CNY"),
+                                   (JIA, "2026-03-03 09:00:00", DING1, JIA, "50.00", "USD")])
     try:
         asked = asker(cid, "谁付出的钱最多？")
         for month in months:
@@ -1248,7 +1248,7 @@ def test_a_payment_that_may_be_recorded_twice_makes_nobody_the_largest(client, m
 
 
 def test_who_paid_the_most_on_the_canvas_is_told_of_the_canvas(client, make_case):
-    cid = load(client, make_case, [(A, "2026-03-01 09:00:00", A, B, "100.00", "CNY"), (A, "2026-03-02 09:00:00", D1, A, "60000.00", "CNY"), (A, "2026-03-03 09:00:00", B, A, "30.00", "CNY")])
+    cid = load(client, make_case, [(JIA, "2026-03-01 09:00:00", JIA, YI, "100.00", "CNY"), (JIA, "2026-03-02 09:00:00", DING1, JIA, "60000.00", "CNY"), (JIA, "2026-03-03 09:00:00", YI, JIA, "30.00", "CNY")])
     try:
         shown = [row["id"] for row in db.q_raw("select id from effective_flows where case_id=? and amount<1000", [cid])]
         assert len(shown) == 2
