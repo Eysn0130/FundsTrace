@@ -267,6 +267,9 @@ class Copies(NamedTuple):
     parted: bool = False
     # Each holds money alone that came and went (``_passed_through``), whatever the reason names.
     passed: bool = False
+    # Of a book one table lists under two numbers (``_listed``): whether either number states, over the days both
+    # cover, a row the other does not, or one that is not surely the other's.
+    own: bool = False
 
 
 def _before(leg):
@@ -672,13 +675,65 @@ def _identical(left, right, related):
 
 # How ``_listed`` names its verdicts in their detail.
 _LISTED_BARS = "bar=listed", "bar=row_for_row"
+# The verdict of two numbers whose common rows count once and that are two accounts all the same (``_joined``).
+ONCE = "counted_once"
 
 
-def _listed(left, right, same_cells=None):
-    """Whether one table lists one book under two own numbers: the verdict, or None where this does not show it.
+# A number with fewer digits is an end or a beginning of one: it names nobody by itself.
+COMPLETE_NUMBER = 8
+_MASK = re.compile(r"[*＊×xX●•·.…#?？]")
 
-    Two rows are one where the time, direction, amount, balance and transaction number are the same as written; a
-    counterparty, a text or a place written otherwise, or on one of them only, tells nothing apart. Where the balances
+
+def _party_number(text):
+    """A counterparty number as compared: without blanks, dashes and leading zeros. Blank where none is given."""
+    if not counterparty.given(text):
+        return ""
+    text = re.sub(r"[\s\-‐-―_/]+", "", unicodedata.normalize("NFKC", text)).upper()
+    return text.lstrip("0") or text
+
+
+def same_party(one, other):
+    """What two rows alike in all else say of their counterparty, each ``(number, name)``: ``same``, ``apart``, or
+    ``unsure`` where neither is shown. The rule of 2026-12-26 for one table that lists a book under two numbers:
+
+    ================================================  ======  ========================
+    Counterparty of the two rows                      Result  The two rows
+    ================================================  ======  ========================
+    Numbers equal, but for blanks, dashes and zeros   same    count once
+    Neither has a number, and the names are equal     same    count once
+    Nothing is written on either                      same    count once
+    Two complete numbers that differ                  apart   both count
+    Names that are clearly two parties                apart   both count
+    Number or name on one of the two only             unsure  both count, and are asked
+    One number masked, shortened or part of the other unsure  both count, and are asked
+    ================================================  ======  ========================
+
+    Money that passes through two accounts of one holder in one second leaves rows alike in time, amount, balance and
+    transaction number on both, and only the counterparty tells that they are two postings.
+    """
+    (number, name), (peer, other_name) = one, other
+    number, peer = _party_number(number), _party_number(peer)
+    name, other_name = (text if counterparty.given(text, name=True) else "" for text in (name, other_name))
+    if name and other_name and strangers({name}, {other_name}):
+        return "apart"
+    if number and peer:
+        if number == peer:
+            return "same"
+        whole = all(len(text) >= COMPLETE_NUMBER and not _MASK.search(text if text.isdigit() else re.sub(r"[A-W-Z]", "", text))
+                    for text in (number, peer))
+        return "apart" if whole and number not in peer and peer not in number else "unsure"
+    if number or peer or bool(name) != bool(other_name):
+        return "unsure"
+    return "same" if holder(name) == holder(other_name) else "unsure"
+
+
+def _listed(left, right, same_cells=None, party=lambda leg, side: {(leg.counter, "")}):
+    """Whether one table lists one book under two own numbers, so that a row both state counts once: the verdict, or
+    None where this does not show it. Whether the two numbers are one account as well is another question (``Copies.own``).
+
+    Two rows are one where the time, direction, amount, balance, transaction number and counterparty are the same
+    (``same_party``; ``party``: what a leg's records write of theirs). A text or a place written otherwise tells nothing
+    apart. Where the balances
     move, one listing has to hold ``LISTED_SHARE`` of the shorter one's rows; what either holds alone counts, and the
     two are two books where each holds money alone that came and went, or that no one book holds. Where they do not
     move, or so few are left, nothing but the own number may differ in any row (``same_cells``: whether the original
@@ -687,9 +742,12 @@ def _listed(left, right, same_cells=None):
     def slot(leg):
         return leg.currency, leg.clock, leg.direction, leg.amount, leg.balance, _serial(leg)
 
+    def agree(one, other):
+        return all(same_party(ours, theirs) == "same" for ours, theirs in product(party(one, 0), party(other, 1)))
+
     only = [list(left), list(right)]
-    pairs = _pair_up(only, lambda leg: (slot(leg), leg.counter), lambda one, other: True)
-    pairs += _pair_up(only, slot, lambda one, other: True)
+    pairs = _pair_up(only, lambda leg: (slot(leg), leg.counter), agree)
+    pairs += _pair_up(only, slot, agree)
     shorter = min(len(left), len(right))
     if len(pairs) < LISTED_SHARE * shorter:
         return None
@@ -700,6 +758,8 @@ def _listed(left, right, same_cells=None):
     if balances >= CONTAINED_BALANCES:
         # One posting read with either direction is written alike and speaks for no second book.
         apart = [list(side) for side in only]
+        # Rows alike in all but the counterparty count twice, and leave the balances as they are.
+        _pair_up(apart, slot, lambda one, other: True)
         # Nor does a posting the two date a day apart, all else equal: neither holds it alone. It counts for nothing above,
         # and whether it is one is read from the balances around it below (``_one_date``).
         _pair_up(apart, _undated, lambda one, other: one.balance is not None and _one_dating(one, other))
@@ -714,12 +774,20 @@ def _listed(left, right, same_cells=None):
         return None
     written = [Counter(map(_serial, side)) for side in (left, right)]
     alone = [{leg for leg in side if _serial(leg) and count[_serial(leg)] == 1} for side, count in zip((left, right), written)]
-    shifted = _pair_up(only, _undated, lambda one, other: one.balance is not None and _one_dating(one, other))
-    found = (*((one, other, None) for one, other in pairs if one != other or one.balance is None or not one.amount),
-             *(_one_date(matched, shifted, alone) if shifted else ()))
+    held = [list(side) for side in only]
+    shifted = _pair_up(only, _undated, lambda one, other: one.balance is not None and _one_dating(one, other) and agree(one, other))
+    dated = _one_date(matched, shifted, alone) if shifted else []
+    found = (*((one, other, None) for one, other in pairs if one != other or one.balance is None or not one.amount), *dated)
+    # What is left to one number alone, over the days both cover: a row outside them may be cut off, not another's.
+    for side, legs in enumerate(held):
+        for pair in dated:
+            legs.remove(pair[side])
+    first, last = (outer(inner(leg.clock[1] for leg in side) for side in (left, right)) for outer, inner in ((max, min), (min, max)))
+    # Nor does a date alone tell on which side of the cut a row of that day stands.
+    own = any(first < leg.clock[1] < last if leg.clock[2] else first <= leg.clock[1] <= last for legs in held for leg in legs)
     return Copies("same", None, len(pairs), len(left) - len(pairs), len(right) - len(pairs),
-                  f"rows={len(pairs)} numbered={rows} balances={balances} shifted={len(shifted)} bar={bar}", found,
-                  alike=len(pairs))
+                  f"rows={len(pairs)} numbered={rows} balances={balances} shifted={len(shifted)} own={int(own)} bar={bar}", found,
+                  alike=len(pairs), own=own)
 
 
 def copies(left, right, *, bar=BAR, sourced=False, related=False):
@@ -1610,15 +1678,31 @@ def _copies_unpaired(ours, theirs, printed, related=False):
 
 
 def _joined(case_id, withheld):
-    """``({member: (ledger, basis)}, {(left, right): (verdict, records, detail)}, [(flow, flow, aside)])``:
-    the keys two exports prove one ledger, every coinciding pair with ``same`` or the reason no rule
+    """``({member: (ledger, basis)}, {(left, right): (verdict, records, detail)}, [(flow, flow, aside)],
+    {member: (book, basis)})``: the keys two exports prove one ledger, every coinciding pair with ``same`` or the reason no rule
     joins it, and the records of joined keys that are one posting the exports do not write alike, with
     the one of the two whose time the ledger is not read by (or None) and whether the two exports number
-    all their rows otherwise."""
+    all their rows otherwise. Last the keys whose common rows count once, the first of them and more.
+
+    What one table lists under two numbers is judged in two steps (2026-12-26):
+
+    ==================================================  =================  ================
+    The two numbers of one table                        Rows both state    The two numbers
+    ==================================================  =================  ================
+    Too few rows in common, or something speaks against count twice, asked two accounts
+    One book, and either names the other in any row     count once         two accounts
+    One book, and either states a row of its own over   count once         two accounts
+    the days both cover
+    One book, and neither                               count once         one account
+    ==================================================  =================  ================
+
+    A row that names its own number is no transfer, and a row dated a day apart is none of its own. The rows of
+    two accounts stay on the number that states the most (then the one an account would be named by), so that one
+    whole book stands there whatever was imported first."""
     from . import db, time_precision
     pairs, faint, bare = _coinciding(case_id)
     if not pairs:
-        return {}, {}, []
+        return {}, {}, [], {}
     parent = {}
 
     def find(key):
@@ -1673,7 +1757,7 @@ def _joined(case_id, withheld):
         for other, *leg in zip(row["others"], row["stamps"], row["amounts"], row["balances"]):
             named.setdefault(other, []).append(tuple(leg))
         posted.setdefault((row["currency"], row["serial"]), []).append(named)
-    found, held, links = {}, {}, []
+    found, held, links, counted = {}, {}, [], {}
     tables, written, cells_read = _tables(case_id, keys), {}, set()
 
     def one_table(left, right):
@@ -1703,7 +1787,7 @@ def _joined(case_id, withheld):
                 free.remove(peer)
         return True
 
-    def settle(legs, names, unread, compared, flows):
+    def settle(legs, names, unread, compared, flows, parties):
         """One component of coinciding keys: its classes into ``found``, each of its pairs into ``held``."""
         slots, blocked, books = {}, set(), {}
         for key, side in flows.items():
@@ -1760,6 +1844,8 @@ def _joined(case_id, withheld):
 
         # ``held_in``: {number: {another that one table lists its book under as well: rows that one lacks}}.
         verdicts, paired, parted, held_in = {}, {}, set(), {}
+        # Pairs one table lists as one book; those of them by which the two numbers are no one account.
+        by_table, not_one = set(), set()
 
         for left, right in compared:
             _step()
@@ -1767,7 +1853,12 @@ def _joined(case_id, withheld):
             reason, verdict = apart(left, right), None
             if reason in (None, "number_differs"):
                 ours, theirs = legs.get(left, ()), legs.get(right, ())
-                if one_table(left, right) and (verdict := _listed(ours, theirs, lambda: same_cells(flows, left, right))):
+                if one_table(left, right) and (verdict := _listed(
+                        ours, theirs, lambda: same_cells(flows, left, right),
+                        lambda leg, side: parties[(left, right)[side]][leg.posting()])):
+                    by_table.add((left, right))
+                    if verdict.own:
+                        not_one.add((left, right))
                     for key, other, side, lacks in ((left, right, ours, verdict.only_left), (right, left, theirs, verdict.only_right)):
                         if lacks <= (1 - LISTED_SHARE) * len(side):
                             held_in.setdefault(key, {})[other] = lacks
@@ -1841,6 +1932,22 @@ def _joined(case_id, withheld):
                     return reason or "copy_rows_apart"
             return None
 
+        def accounts(members, inside):
+            """The members of one book that are one account together, as sets of two or more."""
+            barred = not_one | {pair for pair in combinations(sorted(members), 2)
+                                if between.get(frozenset(pair)) and one_table(*pair)}
+            for edges in ([pair for pair in inside if pair not in barred], [pair for pair in inside if pair not in by_table]):
+                joined = {key: {key} for key in members}
+                for left, right in edges:
+                    if joined[left] is not joined[right]:
+                        both = joined[left] | joined[right]
+                        joined.update(dict.fromkeys(both, both))
+                groups = [set(group) for group in {frozenset(group) for group in joined.values()} if len(group) > 1]
+                # One that something speaks against leaves only what two files of their own prove.
+                if not any(left in group and right in group for left, right in barred for group in groups):
+                    break
+            return groups
+
         classes = {}
         for key in legs:
             classes.setdefault(find_class(key), set()).add(key)
@@ -1859,8 +1966,26 @@ def _joined(case_id, withheld):
             # The ledger is named by an account number where one is written, before a card and
             # before a key the import made up for a ledger that states none.
             made_up = {member for member in members if member.startswith("fte_")}
-            ledger = min(members - cards - made_up or members - made_up or members)
-            records = sum(verdicts[pair][1] for pair in inside)
+
+            def name(group):
+                return min(group - cards - made_up or group - made_up or group)
+
+            for group in accounts(members, inside):
+                ledger = name(group)
+                records = sum(verdicts[pair][1] for pair in inside if group.issuperset(pair))
+                for member in group - {ledger}:
+                    found[member] = (ledger, f"与 {ledger} 的明细是同一本账的两份导出：共同时段内 {records} 笔的时刻、方向、"
+                                             "金额、余额、对方逐笔相同（写了流水号的流水号也相同），其余各行不与它矛盾（规则）")
+            most = max(len(legs[member]) for member in members)
+            ledger = name({member for member in members if len(legs[member]) == most})
+            ledger = found.get(ledger, (ledger,))[0]
+            if all(found.get(member, (member,))[0] == ledger for member in members):
+                ledger = name(members)
+            for member in members - {ledger}:
+                counted[member] = (ledger, "")
+            for pair in inside:
+                if len({found.get(member, (member,))[0] for member in pair}) > 1:
+                    verdicts[pair] = (ONCE, *verdicts[pair][1:])
             for pair in inside:
                 # Equal legs of one key are taken in the order of their records.
                 turn = Counter()
@@ -1873,9 +1998,6 @@ def _joined(case_id, withheld):
                         link.append(stated[turn[side, posting] % len(stated)])
                         turn[side, posting] += 1
                     links.append((*link, None if aside is None else link[aside], renumbered))
-            for member in members - {ledger}:
-                found[member] = (ledger, f"与 {ledger} 的明细是同一本账的两份导出：共同时段内 {records} 笔的时刻、方向、"
-                                         "金额、余额、对方逐笔相同（写了流水号的流水号也相同），其余各行不与它矛盾（规则）")
         held.update({pair: (verdict[0] or "same", *verdict[1:]) for pair, verdict in verdicts.items()})
 
     classed = {}
@@ -1897,17 +2019,17 @@ def _joined(case_id, withheld):
     taken = _taken_back(case_id)
 
     def components(numbers):
-        """``(number, legs, names, unread, flows)`` of each of these components, one at a time."""
-        with db.raw_rows(f"""select o.* exclude(payer,payee),c.part from ({_OWN}) o
+        """``(number, legs, names, unread, flows, parties)`` of each of these components, one at a time."""
+        with db.raw_rows(f"""select o.* exclude(payer,payee),case when dir=1 then payer else payee end peer,c.part from ({_OWN}) o
                 join (select unnest(?::varchar[]) k,unnest(?::integer[]) part) c using (k)
                 where c.part in (select unnest(?::integer[])) order by c.part""",
                          [case_id, keys, [parts[find(key)] for key in keys], sorted(numbers)]) as rows:
-            part, legs, names, unread, flows = None, {}, {}, {}, {}
+            part, legs, names, unread, flows, parties = None, {}, {}, {}, {}, {}
             for row in rows:
                 if row["part"] != part:
                     if legs:
-                        yield part, legs, names, unread, flows
-                    part, legs, names, unread, flows = row["part"], {}, {}, {}, {}
+                        yield part, legs, names, unread, flows, parties
+                    part, legs, names, unread, flows, parties = row["part"], {}, {}, {}, {}, {}
                 if row["own_name"]:
                     names.setdefault(row["k"], set()).add(row["own_name"])
                 if row["trade_time"] is None:
@@ -1915,6 +2037,9 @@ def _joined(case_id, withheld):
                 if row["dir"]:
                     legs.setdefault(row["k"], []).append(leg := _leg(row, minutes))
                     flows.setdefault(row["k"], {}).setdefault(leg.posting(), []).append(row["id"])
+                    if part in looks:
+                        parties.setdefault(row["k"], {}).setdefault(leg.posting(), set()).add(
+                            (row["peer"] if leg.counter else "", row["counter_name"] or ""))
                 else:
                     # Both ends under the own key: the direction is not written, and the row is left out
                     # of the comparison as a row the export lacks.
@@ -1922,16 +2047,16 @@ def _joined(case_id, withheld):
                         row["trade_time_utc"] or row["trade_time"], row["trade_time_utc"] is not None,
                         row["amount"], row["balance"]))
             if legs:
-                yield part, legs, names, unread, flows
+                yield part, legs, names, unread, flows, parties
 
     # A pair one table lists may need its original rows (``same_cells``), and another statement on the connection
     # ends an open stream without an error: such a component is read to its end first, the others in one pass.
     looks = {number for number, group in compared.items() if any(one_table(*pair) for pair in group)}
     for reading in ([compared.keys() - looks] if compared.keys() - looks else []) + [{number} for number in sorted(looks)]:
         found_here = components(reading)
-        for number, legs, names, unread, flows in found_here if looks.isdisjoint(reading) else list(found_here):
-            settle(legs, names, unread, compared[number], flows)
-    return found, held, links
+        for number, legs, names, unread, flows, parties in found_here if looks.isdisjoint(reading) else list(found_here):
+            settle(legs, names, unread, compared[number], flows, parties)
+    return found, held, links, counted
 
 
 class _Movement(NamedTuple):
@@ -1944,7 +2069,7 @@ class _Movement(NamedTuple):
     clock: tuple
 
 
-def _leg_folds(case_id, joined, links=(), *, withheld=frozenset(), listed=frozenset()):
+def _leg_folds(case_id, joined, links=(), *, withheld=frozenset(), listed=frozenset(), nodes=None):
     """``{flow: (leg, held, ledger, payer, payee, beside)}``: records of one ledger that state one leg more
     than once, for a record counted with another the ends that leg is read by (``_ends``), and for one of
     several legs alike in an export the group they stand in (``_apart_in_each``).
@@ -1970,8 +2095,8 @@ def _leg_folds(case_id, joined, links=(), *, withheld=frozenset(), listed=frozen
       number stating the leg once in each table: one posting. The
       comparison took the legs both exports state once each and closed the
       one chain with them. Contrary numbers, counterparties and existing
-      same-side judgments still apply; a counterparty does not to the
-      numbers of ``listed``, whose rows one table lists under each (``_listed``). Numbers that differ as
+      same-side judgments still apply; the rows of the numbers of ``listed``, which one table lists under
+      each (``_listed``), are parted by their counterparty first (``_by_party``). Numbers that differ as
       written and were one key before the comparison (two spellings, a card
       bound to its account, a completed masked number, an answered alias)
       were not compared, and are read by the last case below.
@@ -1987,10 +2112,14 @@ def _leg_folds(case_id, joined, links=(), *, withheld=frozenset(), listed=frozen
       instant, a record of the next one starts from the balance it left
       (``leg_no_prior_balance``).
 
+    ``nodes``: of ``joined`` the keys that are one account, where not all are: the others state one book and
+    keep their own ends.
+
     First find repeated legs. Read original minute precision only on the
     affected books, then stream them one ledger and currency at a time.
     """
     from . import db, same_side_pairs, time_precision
+    nodes = joined if nodes is None else nodes
     members = sorted(joined)
     own = f"""select o.* replace(coalesce(l.ledger,o.k) as k),o.k member from ({_OWN}) o
         left join (select unnest(?::varchar[]) member,unnest(?::varchar[]) ledger) l on l.member=o.k"""
@@ -1998,13 +2127,13 @@ def _leg_folds(case_id, joined, links=(), *, withheld=frozenset(), listed=frozen
     # Look for possible repeats even when a number differs. _Movement still
     # includes the serial: a candidate slot grants no authority to fold it.
     posting = "k,trade_time,trade_time_utc,amount,currency,balance,dir"
-    disputed, beside = [], {}
+    disputed, beside, node_of = [], {}, {}
     repeated = _query(f"""select hash({posting}) h,any_value(hash(k,currency)) book from ({own}) where {_COUNTED}
         group by h having count(*)>1
             and (min(hash(raw_k,member))<>max(hash(raw_k,member)) or min(hash(counter))<>max(hash(counter)))""", scope)
 
     def finish(found, written, stands, peers):
-        _own_named(case_id, own, scope, joined, found, written, stands)
+        _own_named(case_id, own, scope, joined, nodes, found, written, stands, node_of)
         linked = _linked(found, links, written)
         # Never overwrite a proved spelling, a manual constraint or a group
         # that already has its own hold. This is only a read-back mark.
@@ -2031,8 +2160,9 @@ def _leg_folds(case_id, joined, links=(), *, withheld=frozenset(), listed=frozen
                 held = "leg_balance_withheld"
             elif leg in blocked:
                 held = "leg_number_conflict"
+            # A row that stays another account's is read by its own ends: a receipt may name that one (mirror_pairs).
             ends = (stands.get(named.get(leg, leg), (None, None)) if held is None and (leg != flow or leg in named)
-                    else (None, None))
+                    and node_of.get(flow) == node_of.get(leg) else (None, None))
             result[flow] = (leg, held, ledger, *ends, beside.get(flow, (None,))[0])
         return result
 
@@ -2153,7 +2283,8 @@ def _leg_folds(case_id, joined, links=(), *, withheld=frozenset(), listed=frozen
                     starts.add(row["balance"] - row["dir"] * row["amount"])
             if row["member"] is not None:
                 written[row["id"]] = _fullness(row, minutes)
-                stands[row["id"]] = _ends(row, joined)
+                node_of[row["id"]] = nodes.get(row["member"], (row["member"],))[0]
+                stands[row["id"]] = _ends(row, nodes)
                 peers[row["id"]] = (row["payer"] if row["dir"] == 1 else row["payee"], row["counter_name"])
             if row["hit"]:
                 stated.setdefault((block, leg), []).append((row["id"], row["raw_k"], row["counter"], row["member"]))
@@ -2209,7 +2340,7 @@ def _leg_folds(case_id, joined, links=(), *, withheld=frozenset(), listed=frozen
     # one key before _joined. The alias cannot clear a holder conflict.
     conflicted = {key for key, names in holders.items() if _holder_conflict(names)}
     found = {}
-    for records, opening, continues, continued, ledger, serial, several in _apart_in_each(groups, tables, peers):
+    for records, opening, continues, continued, ledger, serial, several in _by_party(_apart_in_each(groups, tables, peers), peers, listed):
         if several is not None:
             beside.update(dict.fromkeys(records, (several, ledger)))
             if len(records) == 1:
@@ -2220,8 +2351,8 @@ def _leg_folds(case_id, joined, links=(), *, withheld=frozenset(), listed=frozen
                        if counterparty.given(peer := peers[flow][0])}
         names = {holder(peers[flow][1]) for flow in records if counterparty.given(peers[flow][1], name=True)}
         members = {member for _, member in records.values()}
-        if serial and len(members) > 1 and members <= listed:
-            # One book listed under several numbers: a row that names its counterparty otherwise is the same row.
+        if len(members) > 1 and members <= listed:
+            # Their counterparties are the same however written (``_by_party``).
             identifiers = names = frozenset()
         if not ambiguous.isdisjoint(records):
             held = "leg_clock_competition"
@@ -2242,6 +2373,26 @@ def _leg_folds(case_id, joined, links=(), *, withheld=frozenset(), listed=frozen
             held = None if continues or opening and continued else "leg_no_prior_balance"
         found.update({flow_id: (min(records), held, ledger) for flow_id in records})
     return finish(found, written, stands, peers)
+
+
+def _by_party(groups, peers, listed):
+    """``groups`` with each that numbers of ``listed`` state parted by counterparty (``same_party``): the rows of one
+    party are one posting, those of two parties are two, and where that is unsure each counts and all are asked."""
+    for records, *rest, several in groups:
+        members = {member for _, member in records.values()}
+        if len(members) < 2 or not members <= listed:
+            yield (records, *rest, several)
+            continue
+        parts = []
+        for flow in sorted(records):
+            at = next((part for part in parts if all(same_party(peers[flow], peers[one]) == "same" for one in part)), None)
+            parts.append([flow]) if at is None else at.append(flow)
+        for part in parts:
+            asked = several if several is not None else min(records) if any(
+                same_party(peers[one], peers[other]) == "unsure"
+                for rest_ in parts if rest_ is not part for one, other in product(part, rest_)) else None
+            if len(part) > 1 or asked is not None:
+                yield ({flow: records[flow] for flow in part}, *rest, asked)
 
 
 def _apart_in_each(groups, tables, peers):
@@ -2351,7 +2502,7 @@ def _ends(row, joined):
     return payer, payee
 
 
-def _own_named(case_id, own, scope, joined, found, written, ends):
+def _own_named(case_id, own, scope, joined, nodes, found, written, ends, node_of):
     """Add to ``found`` the records of joined ledgers that name their own number on both ends.
 
     Such a record states no direction (the account export of a ledger
@@ -2366,7 +2517,7 @@ def _own_named(case_id, own, scope, joined, found, written, ends):
         return
     posting = "k,serial,trade_time,trade_time_utc,amount,currency,balance"
     ledgers = sorted({ledger for ledger, _ in joined.values()})
-    named = _query(f"""select id,hash({posting}) h,{posting} from ({own})
+    named = _query(f"""select id,member,hash({posting}) h,{posting} from ({own})
         where dir is null and payer=payee and payer=member and trade_time is not null and balance is not null
             and amount>0 and k in (select unnest(?::varchar[]))""", [*scope, ledgers])
     if not named:
@@ -2375,11 +2526,12 @@ def _own_named(case_id, own, scope, joined, found, written, ends):
     for row in _query(f"""select id,member,payer,payee,{posting} from ({own})
             where {_COUNTED} and hash({posting}) in (select unnest(?::ubigint[]))""",
                         [*scope, sorted({row["h"] for row in named})]):
-        payer, payee = _ends(row, joined)
-        if "" in (payer, payee):
-            ends[row["id"]] = payer, payee
+        if "" in _ends(row, joined):
+            ends[row["id"]] = _ends(row, nodes)
+            node_of[row["id"]] = nodes.get(row["member"], (row["member"],))[0]
             stated.setdefault(tuple(row[name] for name in posting.split(",")), []).append(row["id"])
     for row in named:
+        node_of[row["id"]] = nodes.get(row["member"], (row["member"],))[0]
         records = stated.get(tuple(row[name] for name in posting.split(",")), ())
         legs = {found[flow_id][0] if flow_id in found else flow_id for flow_id in records}
         if len(legs) == 1:
@@ -2496,11 +2648,11 @@ def _compared(case_id):
         _, places, _, segments = balance_chain._ledger_segments(case_id, withheld)
         for segment in {scope for pairs, _ in places.values() for scope, _ in pairs}:
             withheld.update(flow for _, _, flow in segments[segment][2])
-    found, held, links = _joined(case_id, withheld)
+    found, held, links, counted = _joined(case_id, withheld)
     _step()
-    listed = {key for pair, (status, *_, detail) in held.items() if status == "same" and detail.endswith(_LISTED_BARS)
+    listed = {key for pair, (status, *_, detail) in held.items() if status in ("same", ONCE) and detail.endswith(_LISTED_BARS)
               for key in pair}
-    return found, held, _leg_folds(case_id, found, links, withheld=withheld, listed=listed)
+    return found, held, _leg_folds(case_id, counted, links, withheld=withheld, listed=listed, nodes=found)
 
 
 def refresh(case_id, compared=None):
@@ -2546,6 +2698,7 @@ def _print(case_id):
             select member number from ledger_identities where case_id=?
             union select ledger from ledger_identities where case_id=?
             union select ledger from ledger_leg_folds where case_id=? and ledger is not null
+            union select unnest([left_key,right_key]) from ledger_identity_pairs where case_id=? and verdict='counted_once'
             union select unnest(case when f.self_account=f.payer_account then [f.payee_account,l.payee]
                                      else [f.payer_account,l.payer] end)
             from ledger_leg_folds l join flows f on f.case_id=l.case_id and f.id=l.flow_id
@@ -2560,13 +2713,15 @@ def _print(case_id):
         left join flow_sources fs on fs.case_id=f.case_id and fs.flow_id=f.id
         where f.case_id=? and (f.self_account in (select number from marked)
           or f.payer_account in (select number from marked) or f.payee_account in (select number from marked))""",
-        [case_id, case_id, case_id, case_id, sorted(_covered_balances(case_id)), case_id])
+        [*[case_id] * 5, sorted(_covered_balances(case_id)), case_id])
     # What a file pairs off speaks for a joined pair too (``_taken_back``).
     [taken] = db.q_raw(f"""with taken as ({_pairs_off()})
         select count(*) records,sum(hash(source_id,member_path,source_row,posting,partner)::hugeint) digest from taken
         where json_extract_string(posting,'$.own') in (select raw_self_account from ledger_book_flows where case_id=?
             and self_account in (select member from ledger_identities where case_id=?
-                union select ledger from ledger_identities where case_id=?))""", [case_id] * 4)
+                union select ledger from ledger_identities where case_id=?
+                union select unnest([left_key,right_key]) from ledger_identity_pairs where case_id=? and verdict='counted_once'))""",
+                         [case_id] * 5)
     return f"{rows[0]['records']}:{rows[0]['digest']}" + (f":{taken['records']}:{taken['digest']}" if taken["records"] else "")
 
 
@@ -2705,8 +2860,9 @@ def _marked(case_id):
     return {row["number"] for row in db.q_raw("""
         select member number from ledger_identities where case_id=?
         union select ledger from ledger_identities where case_id=?
-        union select ledger from ledger_leg_folds where case_id=? and ledger is not null""",
-        [case_id, case_id, case_id])}
+        union select ledger from ledger_leg_folds where case_id=? and ledger is not null
+        union select unnest([left_key,right_key]) from ledger_identity_pairs where case_id=? and verdict='counted_once'""",
+        [case_id] * 4)}
 
 
 def _sources(case_id, numbers):
@@ -2998,13 +3154,19 @@ def node_marks(case_id, accounts):
                 from standing_ledger_identity_pairs p
                 left join standing_ledger_identities l on l.case_id=p.case_id and l.member=p.left_key
                 left join standing_ledger_identities r on r.case_id=p.case_id and r.member=p.right_key
-                where p.case_id=? and p.verdict<>'same')
+                where p.case_id=? and p.verdict not in ('same','counted_once'))
             where one<>other and (one in (select unnest(?::varchar[])) or other in (select unnest(?::varchar[])))
             group by one,other order by one,other""", [*scope, scope[1]]):
         for account, other in ((row["one"], row["other"]), (row["other"], row["one"])):
             if account in accounts:
                 of(account)["accounts"].append({"account": other, "records": int(row["records"])})
                 of(account)["basis"].append(f"与号码 {other} 有 {int(row['records'])} 笔逐笔相同，未能确认是同一账户，可能重复")
+    for row in db.q_raw("""select left_key one,right_key other,shared records from standing_ledger_identity_pairs
+            where case_id=? and verdict='counted_once' and (left_key in (select unnest(?::varchar[]))
+              or right_key in (select unnest(?::varchar[]))) order by left_key,right_key""", [*scope, scope[1]]):
+        for account, other in ((row["one"], row["other"]), (row["other"], row["one"])):
+            if account in accounts:
+                of(account)["basis"].append(f"与号码 {other} 有 {int(row['records'])} 笔是同一批流水，在表里写了两遍，各按一笔计（规则）")
     for row in db.q_raw("""select ledger,count(distinct coalesce(beside,leg)) legs from standing_ledger_leg_folds
             where case_id=? and (held is not null or beside is not null) and ledger in (select unnest(?::varchar[])) group by ledger""", scope):
         of(row["ledger"])["legs"] = int(row["legs"])
