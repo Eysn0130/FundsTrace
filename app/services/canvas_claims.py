@@ -67,7 +67,7 @@ _FILE = r"PDF|Word|Excel|PPT|docx?|xlsx?|pptx?|csv|txt|文件|附件|图片"
 def file_work(facts):
     """Whether only something done to a file is asked for, as 把这份 Word 转成 PDF, and nothing of the books or the papers.
     The file must be named as the thing that is changed: 把收支明细导出成 Excel asks for the books."""
-    question = re.sub(r"[^\s，。、把将]+\.(?:pdf|docx?|xlsx?|pptx?|csv|txt)(?![A-Za-z])", "文件", facts.question, flags=re.I)
+    question = re.sub(r"[^\s，。、把将]+\.(?:pdf|docx?|xlsx?|pptx?|csv|txt)(?![A-Za-z])", "文件", facts.worded or facts.question, flags=re.I)
     changed = re.search(rf"(?:转换?|换|改|另存|导出|保存|存)(?:成|为|到|出)?\s*(?:一[份个])?\s*(?:{_FILE}|文本)|合并|拆分|拆开|压缩|重命名|改名", question, re.I)
     if not changed:
         return False
@@ -292,7 +292,9 @@ def settle(case, facts, run, sides, stands):
     question = facts.question
     if not question or not asks_books(question) or re.search("摘要|备注|附言", question):
         return
-    papers = asks_papers(question) or bool(facts.read)
+    papers = asks_papers(facts.apart if facts.pieces else question) or bool(facts.read)
+    if facts.pieces and not papers:
+        return  # 流水和 C:\\收据.pdf 写的一致吗 is of that file, not of the case's papers.
     if not papers and not _CLAIM.search(question):
         return
     known = library.documents(case)

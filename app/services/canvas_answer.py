@@ -21,7 +21,7 @@ _NOISE = re.compile(r"\d{4}\s*年(?:\s*\d{1,2}\s*月(?:份)?)?|\d{1,2}\s*月份?
 _CHAT = re.compile(r"(?:你好|您好|嗨|hi|hello|早上好|下午好|晚上好|谢谢|多谢|感谢|辛苦|好的?|嗯+|行|知道了|明白|再见|没事|没有了|不用|不必|可以|对|我|的|ok|你|您|了|啊|呀|哈|吧|[\s，,。.！!～~])+", re.I)
 SHOWN, LARGEST = 3, 100_000
 NOTHING = "这次没有得到能与流水核对的结果，请换个说法再问。"
-WORDLESS = "这次没有写文字说明，做过的操作和结果见上面的步骤。以上不是查账结果。"
+WORDLESS = "这次没有写文字说明。如果做过操作，结果见上面的步骤。以上不是查账结果，要查账请再问一次。"
 _CITED = re.compile(r"\[{1,2}\s*R(\d{1,3})\s*\]{1,2}")
 
 
@@ -54,8 +54,14 @@ _PAID = re.compile(r"实付|(?:转|付|打|汇|收)(?:给|了|到|过|款)|多�
 _ASKS = re.compile(r"请问|请提供|请告[知诉]|请确认|哪一?[个年位家]|是指|您想|需要我")
 
 
-def _of_documents(facts):
-    return bool(set(canvas_library.contracts(facts.question)) - facts.trades or canvas_library.ABOUT.search(facts.question))
+def of_documents(facts):
+    if set(canvas_library.contracts(facts.question)) - facts.trades or "知识库" in facts.question:
+        return True
+    if not facts.pieces:
+        return bool(canvas_library.ABOUT.search(facts.question))
+    # Beside 合同.docx on the disk, the contract is that file.
+    return any(word not in "".join(facts.files) for word in canvas_library.ABOUT.findall(facts.apart)) or "本案" in facts.apart and bool(
+        canvas_library.ABOUT.search(facts.apart))
 
 
 def again(facts, text, described=False):
@@ -63,7 +69,7 @@ def again(facts, text, described=False):
     if facts.unread == case_database.BUSY:
         return None
     text = _CITED.sub("", text).strip()
-    if _of_documents(facts) and not facts.documents and (facts.used or described):
+    if of_documents(facts) and not facts.documents and (facts.used or described):
         return "用户还问到合同等资料。用 case_library_search 查原文。"
     if facts.documents and not facts.found() and not facts.flows and not facts.empties and _PAID.search(facts.question) and (
             canvas_claims.asks_books(facts.question) or not any("**资料《" in one for one in facts.documents)):
@@ -111,7 +117,7 @@ def answer(facts, text, other=False):
     if not text:
         # A file was worked on or a tool used, and the model closed without a word. What came of it stands in its steps.
         return WORDLESS if other else NOTHING
-    if _CHAT.fullmatch(facts.question):
+    if _CHAT.fullmatch(facts.question) and not facts.pieces:
         return text
     if facts.earlier and not other:
         return "这一问没有重新查账，没有得到新的答复。下面是上一次查到的结果。\n\n" + _results(facts.earlier, set())
@@ -175,7 +181,7 @@ def _results(facts, cited):
     if (absent := facts.absent - facts.trades) and _PAID.search(facts.question):
         said.append(f"没有找到写有 {'、'.join(sorted(absent))} 的合同，" + (
             "以上流水没有和这份合同核对。" if found or facts.flows else "这份合同实际付了多少没有核对。"))
-    if _of_documents(facts) and not facts.documents:
+    if of_documents(facts) and not facts.documents:
         said.append("合同等资料这次没有查。")
     if facts.unread == case_database.BUSY:
         said.append("后台正在核对流水，" + ("这一问没有查完，以上结果不全。" if blocks else "这一问还没有查账。") + "请稍后再问一次。")

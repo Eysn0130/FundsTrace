@@ -92,12 +92,13 @@ class _Task:
                     or not isinstance(params["name"], str) or params["name"] not in (*self.tools, canvas_answer.ANSWER_TOOL, case_database_review.EXPORT_TOOL)
                     or not isinstance(params["arguments"], dict)):
                 raise HTTPException(400)
-            self.facts.question = params.get("question", self.facts.question)[:2000]
+            if "question" in params:
+                self.facts.ask(params["question"][:2000])
             if params["name"] == case_database_review.EXPORT_TOOL:
                 return {"content": [{"type": "text", "text": json.dumps(self._export(params["arguments"]), ensure_ascii=False)}]}
             if params["name"] == canvas_answer.ANSWER_TOOL and params["arguments"] == {"text": "", "first": True}:
                 # Before the model is asked at all: what the program can tell without it.
-                return {"content": [{"type": "text", "text": canvas_claims.nothing_there(self.case_id, self.facts.question)}]}
+                return {"content": [{"type": "text", "text": canvas_claims.nothing_there(self.case_id, self.facts.worded)}]}
             first = "" if params["arguments"].get("late") is True else self._ahead()
             if params["name"] == canvas_answer.ANSWER_TOOL:
                 # Never offered to the model: the host hands in the answer before it is shown.

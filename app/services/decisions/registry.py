@@ -27,7 +27,8 @@ _REASONS = {
     "review_disagree", "review_abstained", "review_invalid", "review_vote_unmeasured", "first_vote_unmeasured",
     "run_budget_exhausted",
 }
-# A final pending item carries one of three classes (AGENTS「三域后台模型决策与验收」):
+# A final pending item carries one of three classes (AGENTS.md, "Background
+# model decisions in the three domains, and their acceptance"):
 # improvable (a rule, tool or material is missing), undecidable (the original cannot
 # settle it, or it has no unique answer) and unfinished (models unavailable, out of
 # time or budget, or not yet investigated to the end). Every reason is unfinished

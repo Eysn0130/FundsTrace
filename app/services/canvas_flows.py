@@ -4,6 +4,7 @@ The local model fills in the conditions. The amounts, currencies, sides and coun
 from the ledger, never by the model: `canvas_answer` puts the answer together from these results.
 """
 from collections import defaultdict
+from copy import copy
 from dataclasses import dataclass, field, replace
 from datetime import time
 from decimal import Decimal, InvalidOperation
@@ -11,7 +12,7 @@ import json
 import re
 
 from .. import counterparty, db as books
-from . import canvas_dates, canvas_pairs, canvas_sums, case_database as database, case_database_drill as drill
+from . import canvas_dates, canvas_pairs, canvas_paths, canvas_sums, case_database as database, case_database_drill as drill
 
 OWN = "本方"
 OWN_WORDS = ("本方账户", "全部本方账户", "这个账户", "该账户", "本账户", "账户本人", "本方", "本人", "他", "她", "我")
@@ -149,6 +150,10 @@ class Facts:
     parties: list = field(default_factory=list)
     # The person's own words, and what the program has already objected to in reading them.
     question: str = ""
+    files: list = field(default_factory=list)  # What the files it speaks of are called. The question itself is without them.
+    pieces: set = field(default_factory=set)  # The parts of their paths.
+    worded: str = ""  # The question with 文件 where it names one, for what looks at the work asked for.
+    apart: str = ""  # Its clauses that speak of no file.
     objected: set = field(default_factory=set)
     # {(payer, payee): [whole sums]}, None among them where records had to be left out. With the documents' side
     # it is what canvas_library sets side by side.
@@ -176,6 +181,17 @@ class Facts:
     # What was read for the last question of the same session that read anything.
     earlier: object = None
     carry: object = None  # Reads a result for a file the Agent makes (case_database_review.for_canvas).
+
+    def ask(self, question):
+        """Takes the person's words. Where a file lies is no word to look up in the case."""
+        self.question, self.files, self.pieces, self.apart, self.worded = canvas_paths.split(question)
+
+    def kept(self):
+        """What was read so far, to `back` out of a search that asked for nothing of the person's."""
+        return {name: copy(value) if isinstance(value, (list, set, dict)) else value for name, value in vars(self).items()}
+
+    def back(self, kept):
+        vars(self).update(kept)
 
     def found(self):
         return [one for one in self.blocks if one not in self.documents and not one.startswith(NONE)]
