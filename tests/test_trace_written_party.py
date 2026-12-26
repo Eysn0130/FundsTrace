@@ -185,7 +185,9 @@ def test_a_heading_that_asks_for_a_name_says_what_a_cell_holds_that_is_nothing_b
 
 
 @pytest.mark.parametrize("value,settled", [
-    (f"货款，收款账号：{C}", True), (f"设备款 账号:{C}", True), (f"合同D69912528，货款，卡号：{C}。", True), (f"收款账号：{C}，货款", True),
+    (f"货款，收款账号：{C}", True), (f"设备款，账号:{C}", True), (f"合同D69912528，货款，卡号：{C}。", True), (f"收款账号：{C}，货款", True),
+    # A blank separates nothing: "付 账号" may be one phrase, so the words before it would belong to the label.
+    (f"设备款 账号:{C}", False), (f"付 账号:{C}", False),
     # Whose account it is does not fit the row, or something is said that is no payment word.
     (f"货款，付款账号：{C}", False), (f"货款，经办人账号：{C}", False), (f"货款，原收款账号：{C}", False), (f"货款，本人账号：{C}", False),
     (f"货款，收款账号：{C}，已停用", False), (f"急办，收款账号：{C}", False), (f"货款，收款账号：{C}，{D}", False), (f"货款，{C}", False),
