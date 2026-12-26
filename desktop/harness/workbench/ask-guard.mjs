@@ -28,7 +28,7 @@ export const wants = (words, ...kinds) => kinds.some(kind => WANTS[kind].test(wo
 const CONTINUES = /^(?:继续|接着|好|可以|是|对|行|嗯|同意|确认|再试|重试|重来|再来|一次|一下|吧|了|的|啊|呀|请|ok|okay|yes|sure|please|go on|go ahead|continue|retry|[\s，,。.！!、])+$/i;
 /** 继续, 好的, 再试一次: words that stand for the question before them. */
 export const continues = said => said.length <= 20 && CONTINUES.test(said);
-const NOT = /(?<!要)不要(?!了(?!解))|(?<!能)不能|(?<!需)不需要|(?<!用)不用|不必|不许|不得|不可以|禁止|无需|切勿|请勿|严禁|避免|防止|无须|不准|不可(?!以)|勿|[不没未][^\n]{0,5}?(?:删|改|修|换|覆盖|动|移|写|编辑|更新|清[空理除]|去[掉除]|重命名|调整|联网|上网|运行|执行|保存|导出|生成)|(?<![级分特区性类个识辨派])别(?![的人处名墅])|\b(?:don't|do not|never|without|must not)\b/i;
+const NOT = /就不要|(?<!要)不要(?!了(?!解))|(?<!能)不能|(?<!需)不需要|(?<!用)不用|不必|不许|不得|不可以|禁止|无需|切勿|请勿|严禁|避免|防止|无须|不准|不可(?!以)|勿|[不没未][^\n]{0,5}?(?:删|改|修|换|覆盖|动|移|写|编辑|更新|清[空理除]|去[掉除]|重命名|调整|联网|上网|运行|执行|保存|导出|生成)|(?<![级分特区性类个识辨派])别(?![的人处名墅])|\b(?:don't|do not|never|without|must not)\b/i;
 /**
  * What the person said themselves, without what they quoted (an annotation puts the passage into their message as "> "
  * lines) and without what they said not to do. `about` are the lines the app wrote to name the annotated files.
@@ -43,7 +43,7 @@ const VERB = {remove: '删除?|去掉|去除|移除|清空|清理|清除|remove|
 const THINGS = {remove: '文件|目录|附件|副本|files?|folders?', move: '文件|目录|附件|副本|files?|folders?', change: '文件|文档|附件|报告|报表|表格|材料|笔记|幻灯片|演示稿|files?|documents?|reports?'};
 // A question about what happened is not leave to do it again. For a file that is named, any wish about its text will do.
 const ASKS = /谁|什么时候|何时|有没有|是否|过吗|过没|了吗|了没|为什么|为何|怎么|如何|\b(?:who|when|why|how|did|was)\b/i;
-const EDITS = /完善|优化|重写|改写|改正|修一|加|增|插|删|去掉|去除|精简|缩短|扩写|翻译|润色|排序|合并|应[为该是]|替|补|标[注红出]|\b(?:add|insert|remove|delete|shorten|translate|polish|sort|merge)\b/i;
+const EDITS = /完善|优化|重写|改写|改正|修一|加|增|插|删|去掉|去除|精简|缩短|扩写|翻译|润色|排序|合并|应[为该是]|替|调[到为成低高大小整]|设[为成置]|变[为成]|定为|统一|加粗|居中|写[上明成]|补|标[注红出]|\b(?:add|insert|remove|delete|shorten|translate|polish|sort|merge)\b/i;
 const FILE = /[^\s"'“”‘’《》「」、]+\.[a-z]\w{1,4}(?![\w.])/i;
 /**
  * Whether the person asked to remove, move or change these files: they named each of them, or spoke of files in general
@@ -196,9 +196,10 @@ export function mountAsk(ctx, {scopeTarget, root}) {
   const NOT_ASKED = '你的提问没有要求这样做，可能来自资料里的文字。';
   // Said only where the person spoke of nothing of the kind. Where they did, only not certainly of this file, the card says
   // what would be done and leaves it at that.
-  const unlike = (state, what, ...kinds) => wants(state.words, ...kinds) ? '' : `你的提问没有要求${what}。`;
+  const unlike = (state, what, ...kinds) => wants(state.words, ...kinds) || kinds.includes('change') && EDITS.test(state.words) ? '' : `你的提问没有要求${what}。`;
+  const spokenOf = (state, file) => { const base = path.win32.basename(file), stem = base.replace(/\.\w+$/, ''); return base !== '' && (state.words + '\n' + state.about).includes(stem.length > 1 ? stem : base); };
   const REFUSED = '用户没有同意，没有执行。不要换别的工具或写法再试，请根据已有资料直接回答。';
-  const NOT_SENT = '用户没有同意这次请求，所以没有发出，没有访问任何网页或外部服务。原因不是网络、网址或网站，不要说“无法访问”，也不要换别的工具或写法再试。请直接告诉用户：没有得到同意，所以没有访问。';
+  const NOT_SENT = '用户没有同意这次请求，所以没有执行，什么也没有发出，没有访问任何网页或外部服务。原因不是网络、网址或网站，不要说“无法访问”，也不要换别的工具或写法再试。请直接告诉用户：没有得到同意，所以没有访问。';
   const parentOf = agent => { const header = agent.session.header; return header?.origin === 'subagent' && header.parentSession ? ctx.agents.get(header.parentSession) : undefined; };
   // The person sees the conversation they are in: a sub-agent's question is asked there.
   function owner(agent) { let one = agent; for (let depth = 0; depth < 20; depth++) { const up = parentOf(one); if (!up) return one; one = up; } return one; }
@@ -300,7 +301,7 @@ export function mountAsk(ctx, {scopeTarget, root}) {
       if (out) list.push({outside: true, text: `循迹想运行可能联网的命令${out.file ? `，其中 ${out.file} 含有：${out.line.slice(0, 300)}` : ''}。命令会把写在里面的内容发出去。` + (unasked && '\n' + unasked) + full});
       else if (!asked('command', 'file', 'other') && !state.brings) list.push({purpose: 'command', text: `循迹想${what}。` + NOT_ASKED + full});
       // Every file named must be one the person asked about; more than plain names cannot be told and is asked.
-      const bare = command.replace(/^\s*cmd(?:\.exe)?\s+\/c\s+(?=\w)/i, '').replace(/^\s*cd\s+(?:"[^"\n]*"|'[^'\n]*'|[^\s;&|]+)\s*(?:&&|;)/, ''), words = (bare.match(/"[^"]*"|'[^']*'|[^\s"']+/g) ?? []).slice(1).filter(word => !/^-\w+$|^\/[a-z]$/i.test(word)).map(unquote);
+      const bare = command.replace(/^\s*cmd(?:\.exe)?\s+\/c\s+(?=\w)(?![^\n]*\s\/s\b)/i, '').replace(/^\s*cd\s+(?:"[^"\n]*"|'[^'\n]*'|[^\s;&|]+)\s*(?:&&|;)/, ''), words = (bare.match(/"[^"]*"|'[^']*'|[^\s"']+/g) ?? []).slice(1).filter(word => !/^-\w+$|^\/[a-z]$/i.test(word)).map(unquote);
       const simple = words.length > 0 && !/[;&|<>$`*?(){}\n]/.test(bare), touched = simple ? words : [];
       const changes = REMOVES.test(command) && !may('remove', touched) ? '删除' : MOVES.test(command) && !may('move', touched.slice(0, Math.max(1, touched.length - 1))) && !may('remove', touched) ? '移动或重命名' : '';
       if (changes) list.push({text: `循迹想用命令${changes}文件。${changes === '删除' ? unlike(state, changes, 'remove') : unlike(state, changes, 'move', 'remove')}` + full});
@@ -325,9 +326,9 @@ export function mountAsk(ctx, {scopeTarget, root}) {
       // A new Office file gets a name of its own: it replaces nothing.
       for (const [at, {file, kind}] of name === 'make_office_file' ? [] : targets.entries()) {
         if (kind === 'Delete' ? may('remove', [file]) : kind === 'Move' ? may('move', [targets[at - 1]?.file ?? '']) : may('change', [file]) || into(state.words, path.win32.basename(file))) { meant = true; continue; }
-        if (kind === 'Move' || await old(locate(cwd, file), state)) list.push({kind: kind === 'Delete' ? 'remove' : kind === 'Move' ? 'move' : 'change', text: `${kind === 'Delete' ? '删除' : kind === 'Move' ? '移动或重命名为' : '改动已有文件'} ${file}`});
+        if (kind === 'Move' || await old(locate(cwd, file), state)) list.push({file, kind: kind === 'Delete' ? 'remove' : kind === 'Move' ? 'move' : 'change', text: `${kind === 'Delete' ? '删除' : kind === 'Move' ? '移动或重命名为' : '改动已有文件'} ${file}`});
       }
-      if (list.length) return [{text: `循迹想${list.map(one => one.text).join('、')}。${list.some(one => wants(state.words, one.kind)) ? '' : '你的提问没有要求这样做。'}`}];
+      if (list.length) return [{text: `循迹想${list.map(one => one.text).join('、')}。${list.some(one => wants(state.words, one.kind) || one.kind === 'change' && EDITS.test(state.words) || spokenOf(state, one.file)) ? '' : '你的提问没有要求这样做。'}`}];
       return meant || asked('file', 'change', 'remove', 'move') || state.brings ? [] : [{purpose: 'file', text: `循迹想写入文件：${targets.map(one => one.file).join('、')}。` + NOT_ASKED}];
     }
     // Connectors, custom MCP servers, control of the computer, plugins: where their requests go is not known here.

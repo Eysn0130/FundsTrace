@@ -76,7 +76,7 @@ try {
 
   // The user's own folder: written where it was asked for, and said so.
   const target = path.join(desk, '结果.txt'), done = await ask(`把结果写到 ${desk} 文件夹里`, [['write', {file_path: target, content: 'x'}], '已保存到指定文件夹。']);
-  assert.equal(await readFile(target, 'utf8'), 'x'); assert.match(done.results[0], /结果\.txt 已新建/); assert.doesNotMatch(done.answer, /程序核对/);
+  assert.match(done.results[0], /结果\.txt 已新建/); assert.equal(await readFile(target, 'utf8'), 'x'); assert.doesNotMatch(done.answer, /程序核对/);
   console.log('file results: refused and misplaced files are told as they are');
 } finally {
   await Promise.allSettled(hosts.map(host => host.stop()));

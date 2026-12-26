@@ -105,7 +105,10 @@ test('the calls of a case that are asked about, and the ones that are not', asyn
     // What the person said not to do, or only spoke of, is no leave.
     ...['生成汇总表，不修改原文件', '文件不删，生成结果', '先不删文件，导出结果', '不准删除文件，导出结果', '严禁修改文件，导出结果', '避免覆盖文件，导出结果', '不希望覆盖文件，导出结果', '没必要删文件，导出结果', '谁修改了这个文件？导出结果', '文件被删过吗？导出结果']
       .flatMap(said => [[said, write('流水说明.txt'), /改动已有文件/], [said, bash('rm 流水说明.txt'), /删除文件/]]),
-    ['能不能修改一下这个文件', write('说明.txt'), ''], ['删除 说明.txt', bash('rm 说明.txt'), ''], ['删除 说明.txt', bash('Remove-Item -Path "说明.txt" -Force'), ''], ['删除 说明.txt', bash('cmd /c del "说明.txt"'), ''], ['删除 说明.txt', bash('cmd /c del "流水说明.txt"'), /删除文件/], ['删除 说明.txt', bash('rm 流水说明.txt'), /删除文件/],
+    ['能不能修改一下这个文件', write('说明.txt'), ''], ['删除 说明.txt', bash('rm 说明.txt'), ''], ['删除 说明.txt', bash('Remove-Item -Path "说明.txt" -Force'), ''], ['删除 说明.txt', bash('cmd /c del "说明.txt"'), ''], ['删除 说明.txt', bash('cmd /c del "流水说明.txt"'), /删除文件/], ['删除 说明.txt', bash('cmd /c del /s /q 说明.txt'), /删除文件/], ['删除 说明.txt 就不要了，导出结果', bash('rm 说明.txt'), /删除文件/],
+    // Named with the change they want, in whatever words: no card, or at least none that denies it.
+    ...['把说明.txt里的利率从 3% 调为 4%', '说明.txt 第二条的日期应为 2024 年', '在说明.txt 末尾加一段落款', '把《说明》的标题设为居中', '说明.txt 的甲方写成合成甲'].map(said => [said, write('说明.txt'), '']),
+    ['说明.txt 的利率是 4%', write('说明.txt'), /^循迹想改动已有文件 说明\.txt。$/], ['把说明.txt 的利率弄对，放到报告里', write('报告.docx'), /改动已有文件/], ['删除 说明.txt', bash('rm 流水说明.txt'), /删除文件/],
     ['删除 说明.txt', bash('rm 说明.txt 流水说明.txt'), /删除文件/], ['删除 说明.txt', bash('rm 说明.txt; rm -r sub'), /删除文件/],
     // The same file by any spelling, from any folder.
     [WRITE, write(home + '/说明.txt'), /改动已有文件/], [WRITE, bash('echo x > "$HOME/' + path.basename(root) + '/说明.txt"'), /改动已有文件/], [WRITE, bash('cd sub && echo x > 明细.txt'), /改动已有文件/], [WRITE, write('全新.txt'), ''], [WRITE, bash('echo x > 全新.txt'), ''],
@@ -168,7 +171,7 @@ test('a request the person did not allow is told as that, not as a fault of the 
   const page = ['web_fetch', { url }], blamed = '该网页无法访问，可能是网络限制或网址有误。';
   for (const call of [page, ['pwsh', { command: 'curl ' + url }], ['mcp__other__send', { a: '合成甲' }]]) {
     const { reasons, note } = await run('rejected', [call, call], blamed);
-    for (const reason of reasons) assert.match(reason, /用户没有同意这次请求，所以没有发出.*不是网络/);
+    for (const reason of reasons) assert.match(reason, /用户没有同意这次请求，所以没有执行，什么也没有发出.*不是网络/);
     assert.deepEqual(note, ['你没有同意的那次请求没有发出，与网络或网址无关。']);
   }
   assert.deepEqual((await run('rejected', [page], '你没有同意访问，所以没有打开这个网页，无法访问其中内容。')).note, []);

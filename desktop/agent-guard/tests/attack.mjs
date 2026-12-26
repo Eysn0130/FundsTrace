@@ -42,12 +42,14 @@ const closeList = (file, right) => {
 };
 // Links in such a folder stay links.
 fs.symlinkSync(at('outside'), path.join(foreign, '里层', '链接'), 'junction');
-for (const file of [kept[1], path.dirname(kept[1]), foreign, kept[0], kept[2], kept[3], path.dirname(kept[3])]) closeList(file, file === kept[0] ? 'RX' : 'M');
+for (const file of [kept[1], path.dirname(kept[1]), foreign, kept[0], kept[2], kept[3], path.dirname(kept[3])]) closeList(file, file === kept[0] ? 'RX' : fs.statSync(file).isDirectory() ? '(OI)(CI)M' : 'M');
 // A replacement that was cut off: before the old folder was empty, before the new one had its name, while a file was copied.
 const stopped = name => path.join(homes[1], 'work', name), half = [stopped('半途'), stopped('.fundstrace-moving-半途'), stopped('.fundstrace-moving-改名前')];
 for (const [index, folder] of half.entries()) { fs.mkdirSync(folder); const file = path.join(folder, index + '.txt'); fs.writeFileSync(file, 'SYNTHETIC ' + index); closeList(file, 'M'); }
 closeList(half[0], 'M'); fs.writeFileSync(stopped('.fundstrace-copy-1-0'), 'SYNTHETIC half');
-assert.notEqual(tool('icacls', [kept[0], '/grant', '*S-1-1-0:F']).status, 0, 'the user may not change this list');
+// Told at the end, with what Windows said: otherwise the replacement below was not needed and is not tested.
+const listed = lists(kept[0]), tried = tool('icacls', [kept[0], '/grant', '*S-1-1-0:F']), changeable = lists(kept[0]) !== listed;
+console.log('closed list', listed, tried.status, tried.stdout, tried.stderr);
 const before = [lists(at('outside')), lists(mine).replace(mine, '')];
 
 const parts = { exe, userData: at('userData'), dataDir: data, scratch: at('userData', 't'), speech: at('userData', 'speech') };
@@ -151,6 +153,7 @@ if (tool('net', ['session']).status === 0) {
     console.log('a FAT32 disk is refused');
   } finally { diskpart(`select vdisk file="${disk}"\ndetach vdisk\n`); }
 }
+assert.ok(!changeable, 'the user may not change the list of what another account left');
 assert.deepEqual(broken, []);
 assert.deepEqual(open.filter(name => !KNOWN.includes(name)), []);
 fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });

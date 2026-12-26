@@ -491,10 +491,12 @@ mod imp {
     }
     /// All that is directly in a folder into another one on the same disk, each in one step, with its content untouched.
     fn move_all(from: &Handle, to: &Handle) -> Outcome<()> {
+        let mut all = Vec::new();
+        // One that may not be moved stops this before anything is.
         for name in names(from)? {
-            rename(&open_at(from, &name, DELETE | FILE_READ_ATTRIBUTES, NT_OPEN, 0).map_err(code_text)?, to, &name, false)?;
+            all.push((open_at(from, &name, DELETE | FILE_READ_ATTRIBUTES, NT_OPEN, 0).map_err(code_text)?, name));
         }
-        Ok(())
+        all.iter().try_for_each(|(file, name)| rename(file, to, name, false))
     }
     /// A new folder beside the old one takes what is in it, then its name. What was moved is stamped like the rest, one by
     /// one. Every thing is always in one of the two, whose name says which folder it is: a stop at any point loses nothing,
