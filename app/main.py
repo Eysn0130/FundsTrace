@@ -896,9 +896,10 @@ def _terminal_dots(source, params, anchor_ids):
             for row in rows}
 
 
-def _decorate_terminals(nodes, source, params, dots=None, traced=()):
+def _decorate_terminals(nodes, source, params, dots=None, traced=(), waiting=None):
     """Records with no counterparty at all: exact subtotals on their own node, no node of their own.
-    A line's dot opens its first anchor: an undecided traced step (``traced``) before a row with an open question."""
+    A line's dot opens its first anchor: an undecided traced step (``traced``) before a row with an open question.
+    ``waiting``: where the rows of open pair questions stand; the canvas decides which of them it asks about."""
     from . import funds_projection
     terminals = counterparty.terminal_records(source)
     keys = ("_terminal_own", "_terminal_direction", "_terminal_kind")
@@ -914,6 +915,9 @@ def _decorate_terminals(nodes, source, params, dots=None, traced=()):
                               if (dot["account"], dot["label"]) == (own, label)),
                              key=lambda anchor: (anchor not in traced, int(anchor))):
             lines[own][-1]["trace_anchors"] = anchors
+        if members := sorted((flow_id for flow_id, dot in (waiting or {}).items()
+                              if (dot["account"], dot["label"]) == (own, label)), key=int):
+            lines[own][-1]["pair_members"] = members
     order = list(counterparty.TERMINAL_LABELS)
     unsettled = defaultdict(list)
     for row in db.q_raw(f"select id,_terminal_own own from ({terminals}) t where own_transfer='unknown' order by id", params):
@@ -1148,14 +1152,18 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
     # A partial (delta) read never has one: graph_transfer keeps a frame's
     # members only when every tracked record lies on an edge, and a delta only
     # admits two-sided records (test_one_sided_members_keep_every_read_complete).
-    if delta is None and sum(len(edge["ids"]) for edge in edges) < rollups[(3, None, None)]["observation_count"]:
+    from . import mirror_pairs
+    one_sided = delta is None and sum(len(edge["ids"]) for edge in edges) < rollups[(3, None, None)]["observation_count"]
+    if one_sided:
         traced = {item["anchor_id"] for item in trace_pending}
         from . import counterparty_copies
         dots = _terminal_dots(source, params, traced | asked | counterparty_copies.held_flows(case_id, tracked))
         for item in trace_pending:
             if item["anchor_id"] in dots:
                 item["subtotal"] = dots[item["anchor_id"]]
-        _decorate_terminals(nodes, source, params, dots, traced)
+        # In a time window too: a line marks only the rows this drawing counts.
+        waiting = _terminal_dots(source, params, mirror_pairs.waiting_members(case_id, canvas_id))
+        _decorate_terminals(nodes, source, params, dots, traced, waiting)
     _decorate_open_rows(case_id, nodes)
     mains = [r["account"] for r in db.q("select account from effective_main_accounts where case_id=?", [case_id])]
     focus = [{"account": r["account"], "scale": r.get("scale") or 1.6}
@@ -1205,7 +1213,6 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
         result["ledger_summary"] = ledger
     if note:
         edges[0]["source_observation_notice"] = result["source_observation_notice"] = note
-    from . import mirror_pairs
     if not figures_only:
         source_ledger.attach_graph(case_id, canvas_id, result, view)
         # Pending same-pair groups with both sides on this canvas (ticket P0-2).
