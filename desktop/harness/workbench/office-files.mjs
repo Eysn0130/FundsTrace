@@ -7,7 +7,7 @@ import path from 'node:path';
 import { listOutputs, resolveOutput } from './outputs.mjs';
 import { OfficeFileError, placeFile } from './office-paths.mjs';
 import { buildDocx, buildPptx, buildXlsx, sheetNames, slidesOf, textCell, wordBody, xml } from './office-build.mjs';
-import { conditionsOf, saidOf, withFigures } from './office-books.mjs';
+import { conditionsOf, isSum, saidOf, withFigures } from './office-books.mjs';
 import { attribute, columnOf, decoded, readBlocks, readDocx, readPdf, readPptx, readXlsx, tagged } from './office-read.mjs';
 import { date, decimal, equal, isAmount, isCount, isDigits, isMoney, lettersOf, looksMoney, plain, readTable, shown } from './office-values.mjs';
 import { unzip, zip } from './office-zip.mjs';
@@ -142,7 +142,7 @@ function pageHeading(heading, text, title) {
   throw new OfficeFileError(`“${heading}”不是标题。heading 请写这一页的内容，如 付款概况。`);
 }
 
-async function readSections(spec, format, {carry, sources, last, said, pages}) {
+async function readSections(spec, format, {carry, sources, last, recent, said, pages}) {
   if (!Array.isArray(spec.sections) || !spec.sections.length) throw new OfficeFileError('缺少 sections。每节写 heading、text、table 或 case_flows。');
   if (spec.sections.length > 60) throw new OfficeFileError('最多 60 节。');
   const blocks = [], sheets = [], remarks = [];
@@ -161,7 +161,7 @@ async function readSections(spec, format, {carry, sources, last, said, pages}) {
     if (heading || format === 'pptx') blocks.push({kind: 'heading', text: heading});
     if (text) blocks.push({kind: 'text', text});
     if (section.table) {
-      const {table: filled, from} = await withFigures(section.table, {asked, given: given && (value => given.has(same(value).replace('-', ''))), books: !!sources?.books, last, said, carry});
+      const {table: filled, from} = await withFigures(section.table, {asked, given: given && (value => given.has(same(value).replace('-', ''))), books: !!sources?.books, last, recent, told: sources ? sources.given : said, carry});
       const table = readTable(filled, {formulas: format === 'xlsx', label: heading ? `“${heading}”表` : '表格'});
       if (from) { blocks.push({kind: 'text', text: saidOf(from), program: true}); remarks.push(...from.notes); }
       blocks.push({kind: 'table', table, ...(from ? {carried: true} : {})});
@@ -324,8 +324,8 @@ export function pagesAsked(text) {
   const words = String(text ?? '').normalize('NFKC'), many = '(?<![第前后\\d.一二三四五六七八九十])(\\d{1,2}|[一二两三四五六七八九]|十[一二三四五六七八九]?|[二三]十)\\s*', show = '(?:PPTX?|PowerPoint|幻灯片?|演示文?稿)';
   // 两页 PowerPoint, 三张幻灯片, PPT 做 3 页. 里面放两张表 and 合同前 3 页的内容 say nothing of the deck.
   const found = new RegExp(`(?<!(?:到|至|-|~)\\s*)${many}(?:页|张)(?:的)?\\s*${show}`, 'i').exec(words)
-    ?? new RegExp(`${show}\\s*[，,]?\\s*(?:(?:请|只)?(?:做|做成|共|总共|一共|分成|分为|控制在)\\s*)?${many}页(?!的|之|内容|要)`, 'i').exec(words)
-    ?? new RegExp(`${show}[^。；\\n]{0,30}?(?:总共|一共|[，,]共|控制在|分成|做成)\\s*${many}页(?!的|之|内容|要|\\s*(?:word|excel|pdf))`, 'i').exec(words);
+    ?? new RegExp(`${show}\\s*[，,]?\\s*(?:(?:请|只)?(?:做|做成|要|共|总共|一共|分成|分为|控制在)\\s*)?${many}页(?!的|之|内容|要)`, 'i').exec(words)
+    ?? new RegExp(`${show}[^。；\\n]{0,30}?(?:总共|一共|[，,]\\s*共|控制在|要|(?<!部)分成?|做成)\\s*${many}页(?!的|之|内容|要|\\s*(?:word|excel|pdf))`, 'i').exec(words);
   if (!found || /以内|左右|以上|以下|多/.test(words.slice(found.index + found[0].length, found.index + found[0].length + 3)) || /(?:至少|最多|不超过|大约|约)\s*$/.test(words.slice(0, words.indexOf(found[1], found.index)))) return null;
   const [one] = found.slice(1), at = '零一二三四五六七八九'.indexOf(one.at(-1));
   return /^\d/.test(one) ? +one || null : one === '两' ? 2 : one.startsWith('十') ? 10 + Math.max(0, at) : one.endsWith('十') ? 10 * '零一二三'.indexOf(one[0]) : at;
@@ -397,7 +397,7 @@ export async function createOfficeFile(spec, deps) {
   // The same conversation may write its own file again; anyone else's stays, and the new one gets a number.
   const saved = await save(place, bytes, {root: deps.root, former: deps.own?.get(place.file)});
   deps.own?.set(saved.file, hash(bytes));
-  return {...saved, loose: loose(blocks), text: `${located(saved)}\n${saved.renamed ? '同名文件已经存在，没有覆盖，新文件用了带编号的名字。\n' : ''}${summary}${notes.length ? '\n文件里已写明：' + notes.join('') : ''}`};
+  return {...saved, loose: loose(blocks), carried: blocks.some(one => one.carried), text: `${located(saved)}\n${saved.renamed ? '同名文件已经存在，没有覆盖，新文件用了带编号的名字。\n' : ''}${summary}${notes.length ? '\n文件里已写明：' + notes.join('') : ''}`};
 }
 
 /** Splitting over slides leaves nothing out. */
@@ -648,6 +648,8 @@ function checkParts(files, before) {
 /** Where the settings of the last section begin; an older version of them kept by a tracked change is not it. */
 const lastSection = source => [...source.matchAll(/<w:sectPr[\s/>]/g)].map(one => one.index).filter(at => source.lastIndexOf('<w:sectPrChange', at) <= source.lastIndexOf('</w:sectPrChange>', at)).at(-1) ?? -1;
 
+/** Whether words of a change may be an amount: 4300 and 五万元 are, 2025年3月 is not. */
+const speaksOfAmount = value => /\d{3,}|\d[.,]\d|[\d〇零一二两三四五六七八九十百千万亿]\s*[元万亿]|^=/.test(String(value ?? '').normalize('NFKC').replace(/(?:19|20)\d{2}(?=\s*(?:年|[-/.]\d))|\d{1,2}(?:[-/.]\d{1,2})?\s*[月日号]/g, ''));
 /** A change of format the program does not make: there is no use in trying again. */
 export class CannotTurn extends OfficeFileError {}
 
@@ -690,7 +692,7 @@ export async function editOfficeFile(spec, deps) {
   let files;
   try { files = unzip(original); } catch { throw new OfficeFileError('这个文件打不开，可能已损坏或有密码。'); }
   const before = new Map(files);
-  let summary, bytes;
+  let summary, bytes, addedLoose = false, addedCarried = false;
   if (format === 'xlsx') {
     if (spec.add?.length) throw new OfficeFileError('add 只用于 Word。Excel 用 changes 写到空白单元格。');
     const sheets = readXlsx(original), checks = new Map(), touched = new Set(), wanted = new Map(sheets.map(one => [one, new Map()])), now = new Map(sheets.map(one => [one, new Map(one.cells)]));
@@ -757,6 +759,7 @@ export async function editOfficeFile(spec, deps) {
     if (spec.add?.length) {
       if (format !== 'docx') throw new OfficeFileError('add 只用于 Word。');
       const {blocks} = await readSections({sections: spec.add}, 'docx', deps);
+      addedLoose = loose(blocks); addedCarried = blocks.some(one => one.carried);
       checkSources(blocks.filter(one => !one.program), deps.sources);
       const source = files.get('word/document.xml').toString('utf8'), last = lastSection(source), end = source.lastIndexOf('</w:body>');
       if (end < 0) throw new OfficeFileError('这个 Word 文件的结构读不出来，不能追加。');
@@ -775,8 +778,7 @@ export async function editOfficeFile(spec, deps) {
   const edited = target.file === place.file, mine = deps.own?.get(target.file), saved = await save(target, bytes, {root: deps.root, former: edited ? hash(original) : mine, edited});
   // The person's own file stays theirs after a change to it. What was made here, or saved under a new name, may be made again.
   if (!edited || mine === hash(original)) deps.own?.set(saved.file, hash(bytes));
-  const written = [...changes.map(one => one?.replace ?? one?.value ?? ''), ...(spec.add?.length ? ['0.00'] : [])];
-  return {...saved, former: hash(original), amounts: holdsAmounts(place.file, bytes), touched: written.some(one => /\d/.test(String(one))), text: `${located(saved)}\n${saved.renamed ? '同名文件已经存在，没有覆盖，新文件用了带编号的名字。\n' : ''}${summary}`};
+  return {...saved, former: hash(original), amounts: holdsAmounts(place.file, bytes), touched: addedLoose || changes.some(one => [one?.find, one?.replace, one?.value].some(speaksOfAmount)), carried: addedCarried, text: `${located(saved)}\n${saved.renamed ? '同名文件已经存在，没有覆盖，新文件用了带编号的名字。\n' : ''}${summary}`};
 }
 
 // ---- a look at files made another way ---------------------------------------
@@ -792,10 +794,11 @@ function textNumbers(sheets) {
 export function holdsAmounts(name, bytes) {
   try {
     const format = formatOf(name);
-    if (format === 'xlsx') return readXlsx(bytes, 40 * 1024 * 1024).some(sheet => [...headed(sheet.cells)].some(([, cell, heading]) => cell.value && isMoney(heading) && decimal(cell.value)));
+    if (format === 'xlsx') return readXlsx(bytes, 40 * 1024 * 1024).some(sheet => [...headed(sheet.cells)].some(([, cell, heading]) => cell.value && (isMoney(heading) || isSum(heading)) && decimal(cell.value)) || [...sheet.cells.values()].some(cell => cell.text && amountsOf(cell.value).length > 0));
     if (!['docx', 'pptx'].includes(format)) return true;
-    const texts = (format === 'docx' ? flatten(readDocx(bytes)) : readPptx(bytes).flatMap(flatten)).flatMap(one => one.table ? one.table.flat() : [one.text]);
-    return texts.some(text => amountsOf(text).length > 0);
+    const tables = found => found.some(({table}) => table?.[0]?.some((heading, c) => (isMoney(heading) || isSum(heading)) && table.slice(1).some(row => decimal(row[c] ?? ''))));
+    const all = format === 'docx' ? flatten(readDocx(bytes)) : readPptx(bytes).flatMap(flatten), texts = all.flatMap(one => one.table ? one.table.flat() : [one.text]);
+    return tables(all) || texts.some(text => amountsOf(text).length > 0);
   } catch { return true; }
 }
 export function auditSheets(sheets, known = new Set()) {

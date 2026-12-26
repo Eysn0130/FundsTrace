@@ -46,10 +46,12 @@ const skillNote = '在循迹里，新建 Word、Excel、PowerPoint、PDF 直接�
 const DRIVES = /(?:New-Object\s+-Com|CreateObject|GetActiveObject|Dispatch(?:Ex)?|ActiveXObject|EnsureDispatch)[^\n]{0,40}?(?:Word|Excel|PowerPoint|KWPS|KWPP|KET|WPS|WPP|ET)\.Application/i;
 const SCRIPT = /\.(?:py|ps1|js|mjs|cjs|vbs|bat|cmd|sh)$/i, ABOUT = /docx|pptx|xlsx|openpyxl|reportlab|\.pdf\b/i;
 // 合同临时.docx, made on the way to 合同.pdf: the same name with a mark behind it. 临时用电合同.docx is a contract.
-const stem = file => path.basename(file, path.extname(file)), PASSING = /[-_ （(]*(?:临时|中间|过渡|te?mp)(?:版本?|文件|稿)?[)）]?$/i;
+const stem = file => path.basename(file, path.extname(file)), PASSING = /[-_ （(]*(?:临时|中间|过渡|te?mp)(?:版本?|文件|稿)?[)）]?$/i, MARKED = /临时|中间|过渡|草稿|te?mp/i;
 // 与流水核对一致, 核对无误, 经核对数据准确: said to be checked. Asked to check it themselves, the person is told nothing wrong.
 const CHECKED = /(?:核对|核实|校验|比对)[^。；\n]{0,14}(?:一致|无误|准确|相符|吻合)|与[^。；\n]{0,12}流水[^。；\n]{0,8}(?:一致|相符|吻合)/, OF_MONEY = /金额|合计|总额|数额|笔数|数据|流水|账/;
-const UNCHECKED = /请\s*(?:您|你)?(?:自行|再|先|对照|打开)?\s*(?:核对|核实)|自行|建议|是否|(?:没有|没|未|尚未)[^，。]{0,8}(?:核对|核实|校验|比对|一致)|不一致/;
+// Held against the books by name, with other words around it.
+const BOOKS = /(?:金额|合计|数据)[^，。；]{0,6}(?:与|和)[^，。；]{0,6}流水[^，。；]{0,8}(?:一致|相符|吻合)/;
+const UNCHECKED = /请\s*(?:您|你)?(?:自行|再|先|对照|打开)?\s*(?:核对|核实)|自行|建议|是否|(?:没有|没|未|尚未)[^，。]{0,8}(?:核对|核实|校验|比对|一致)|不一致|原(?:来|件|稿|表)?(?:文件|文档|\s*(?:word|excel|ppt|pdf))|(?:其他|其余)[^，。]{0,12}(?:一致|相符)/i;
 const COPY = /（保存前-[0-9a-f]{6,}）/;
 // Times of files move in steps.
 const TICK = 50;
@@ -82,7 +84,7 @@ export function wordsOf(messages) {
       else if (!own.has(name)) given.push(textOf(message.content));
     }
   }
-  return {said:said.join('\n'), last:said.findLast(one => one.trim()) ?? '', sources:pictures ? null : {given:given.join('\n'), books:books.join('\n'), asked}};
+  return {said:said.join('\n'), last:said.findLast(one => one.trim()) ?? '', recent:said.slice(-2).join('\n'), sources:pictures ? null : {given:given.join('\n'), books:books.join('\n'), asked}};
 }
 
 export async function apply(ctx) {
@@ -155,8 +157,8 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
       if (!fresh && /\.pdf$/i.test(result.file)) now.turned.add(stem(result.file));
       // What the program took from the books stays so in a PDF, and through a change to other words.
       const loose = fresh ? result.loose : result.amounts && (result.touched || !checked.has(result.former));
-      if (!loose) checked.add(hash);
-      if (!PASSING.test(stem(result.file)) || words(agent).said.includes(stem(result.file))) saved.set(exec, result.file);
+      if (!loose && (fresh ? result.carried : result.amounts)) checked.add(hash);
+      if (!PASSING.test(stem(result.file)) || MARKED.test(words(agent).said)) saved.set(exec, result.file);
       now.files = true;
       now.made.set(result.file, {hash, loose, fresh});
       if (result.id) doubtful.delete(result.id);
@@ -190,7 +192,7 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
     if (!agent) return;
     for (const [file, {hash, fresh}] of mine) {
       const name = stem(file);
-      if (fresh && PASSING.test(name) && turned.has(name.replace(PASSING, '')) && !(answer + words(agent).said).includes(name) && digest(await readFile(file).catch(() => '')) === hash) { await unlink(file).catch(() => {}); mine.delete(file); }
+      if (fresh && PASSING.test(name) && !MARKED.test(words(agent).said) && turned.has(name.replace(PASSING, '')) && !answer.includes(name) && digest(await readFile(file).catch(() => '')) === hash) { await unlink(file).catch(() => {}); mine.delete(file); }
     }
   }
   const agentOf = id => ctx.agents.list?.().find(one => one.session.id === id);
@@ -304,7 +306,7 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
     const said = missing.map(({name, elsewhere}) => elsewhere ? `本案文件夹里没有“${name}”，程序也没有存到别处的记录，请到所说的位置核对。` : `本案文件里没有“${name}”，这个文件没有存成。`);
     const orders = agent && ordersFile(words(agent).last);
     if (!came.length && !told && !said.length && (orders || nameless && agent && asksForFile(words(agent).said))) said.push(NONE);
-    if (came.length && loose && text.split(/[。；\n]/).some(one => CHECKED.test(one) && OF_MONEY.test(one) && !UNCHECKED.test(one))) said.push('文件里的金额没有和本案流水核对，核对一致的说法不是程序核对的结果。');
+    if (came.length && loose && text.split(/[。；\n]/).some(one => CHECKED.test(one) && OF_MONEY.test(one) && (!UNCHECKED.test(one) || BOOKS.test(one)))) said.push('文件里的金额没有和本案流水核对，核对一致的说法不是程序核对的结果。');
     for (const [id, owner] of doubtful) {
       if (owner !== sessionId) continue;
       doubtful.delete(id);

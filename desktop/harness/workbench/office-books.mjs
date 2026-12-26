@@ -12,19 +12,24 @@ const empty = value => value === null || value === undefined || compact(value) =
 const nameOf = column => String(typeof column === 'string' ? column : column?.name ?? '').trim();
 const isFormula = value => typeof value === 'string' && /^\s*=/.test(value);
 const label = row => row.find(one => typeof one === 'string' && !empty(one) && !decimal(one)) ?? '';
+// 收入来源 and 费用承担 begin with a word of money and hold words.
+const QUANTITY = /(?:额|款|款项|合计|小计|总计|总数|收入|支出|费用?|价款|单价|本金|利息|付出|收到|支付|付|收|转账|汇出|人民币|借方|贷方|金额\d*)(?:\([^()]*\))?$/;
 /** A column of payments, however it is headed: 付款数额, 累计付款, 款项. */
-const isSum = name => !UNSUMMED.test(name) && (isMoney(name) || /^(?:累计|已|实|共|总)?(?:付出|收到|支付|付|收|转账|汇出)$|^人民币$|总数$|款项|数额|(?:付|收|还|借|汇|转|打|欠|货|贷)款(?:总?额)?(?:[（(].*)?$|[付收转汇账水]额|[（(]万?元[）)]$/.test(name) && !/方|人(?!民币)|[账帐]号|卡|日|时间|式|状态|行|说明|备注|用途|单位|事由|原因|次|笔/.test(name));
-const isTimes = name => /^(?:付款|收款|交易|转账|往来|流水|转入|转出|累计|合计|总)*(?:笔数|次数|交易数)$|^(?:付|收|转)[款账]数$/.test(name);
+export const isSum = name => !UNSUMMED.test(name) && QUANTITY.test(compact(name)) && (isMoney(name) || /^(?:累计|已|实|共|总)?(?:付出|收到|支付|付|收|转账|汇出)$|^人民币$|总数$|款项|数额|(?:付|收|还|借|汇|转|打|欠|货|贷)款(?:总?额)?(?:[（(].*)?$|[付收转汇账水]额|[（(]万?元[）)]$/.test(name) && !/方|人(?!民币)|[账帐]号|卡|日|时间|式|状态|行|说明|备注|用途|单位|事由|原因|次|笔/.test(name));
+const isTimes = name => /^(?:付款|收款|交易|转账|往来|流水|转入|转出|累计|合计|总)*(?:笔数|次数|交易数)(?:合计)?$|^(?:付|收|转)[款账]数$/.test(name);
 /** The headings the program's sums can stand under. 万元 and any other unit are not among them. */
 const PLAIN = /^(?:累计|合计|总)?(?:付款|收款|交易|转账|支付|往来|发生|转出|转入|支出|收入|付出|收到)?(?:总金额|金额|总额|合计|总计|额)(?:合计)?(?:\((?:元|人民币)\))?$/;
-const TIMED = /[\d〇零一二两三四五六七八九十]\s*(?:年|月|日|号|季)|季度|半年|[今去前本上当][年月周]|[年月][初底末]|最近|近\s*[\d一二两三四五六七八九十半几]/;
+const TIMED = /[\d〇零一二两三四五六七八九十]\s*(?:年|月|日|号|季)|季度|半年|[今去前本上当][年月周]|[年月][初底末]|最近|过去|以来|[以之][前后]|前后|期间|Q[1-4]|(?:19|20)\d{2}(?!\d*(?:\.\d+)?\s*[元万笔])|(?<![\d.,])\d{1,2}[/-]\d{1,2}(?!\d)|近\s*[\d一二两三四五六七八九十半几]/;
 const BLANK = /空白|空表|留空|空着|先不填|待填|以后再?填|手填|自己填|登记表|(?:做|要|建|制作|设计|来|给我)[^，。]{0,16}(?:模板|样表)/, NOT_BLANK = /(?:不要|不能|不得|别|没有|无)[^，。]{0,4}(?:空|留)|(?:按|照|套|(?<![费信])用)[^，。]{0,12}(?:模板|样表)/;
 // 待补充 or a dash in place of an amount.
 const HOLDER = /^(?:待.{0,4}|见.{0,6}|[-—–_\/.…]+|暂无|暂缺|未填|n\/?a|x{2,}|[?？]+)$/i;
-const NOUGHT = /(?<![\d.,:：])0(?:\.0+)?(?![\d.,:：])|零/;
+// Said to be nothing: 金额为 0, 0 元, 不欠. 二零二五年, 大于 0 and 避免 are not.
+const NIL = /(?:为|是|按|写|填|记)\s*(?:0(?![\d.,:：%]*[\d%])|零(?![\d〇一二两三四五六七八九十星售散]))|(?<![\d.,〇一二三四五六七八九十百千万])(?:0(?:\.0+)?|零)\s*元(?!以上|以下|起)|不欠|没欠|没有欠|免费|结清|还清了/;
 
 /** What a case_flows section says, without what is no condition. */
 export const conditionsOf = ({show, order, limit, original, ...rest} = {}) => rest;
+// Words where an amount should stand.
+const worded = value => typeof value === 'string' && !isFormula(value) && !decimal(value) && !/\d/.test(value);
 
 /**
  * The rows of the model's table against the program's lines: the table with every figure from the program, or null.
@@ -53,7 +58,7 @@ function matched(table, {head, sums}) {
       && said.every(([text, c]) => { const at = line.slice(0, KIND).flatMap((name, n) => text === compact(name) || text === bare(name) ? [n] : []); return place[c] >= 0 ? at.includes(place[c]) : at.length > 0; }));
     // Of two that fit, or one that stands there twice, nobody can say which is meant.
     if (fits.length !== 1 || used.has(fits[0]) || fits[0][SUM] === null) return null;
-    const [line] = fits, agrees = (at, value) => blank(row[at]) || isFormula(row[at]) || !!decimal(row[at]) && equal(decimal(row[at]), decimal(value));
+    const [line] = fits, agrees = (at, value) => blank(row[at]) || worded(row[at]) || isFormula(row[at]) || !!decimal(row[at]) && equal(decimal(row[at]), decimal(value));
     if (!agrees(money, line[SUM]) || counts >= 0 && !agrees(counts, line[COUNT])) return null;
     for (const [text, c] of said) if (place[c] < 0) place[c] = line.slice(0, KIND).findIndex(name => text === compact(name) || text === bare(name));
     used.add(line);
@@ -72,22 +77,20 @@ const blank = value => empty(value) || decimal(value)?.units === 0n || HOLDER.te
 
 /**
  * The table of a section, its figures taken from the books where they are the books' to give. `asked`: conditions the
- * model has read by for this question; `last`: the question. Returns {table, from}: `from` is the program's result, or
+ * model has read by for this question; `last`: the question, `recent`: with the one
+ * before it, whose time still holds. Returns {table, from}: `from` is the program's result, or
  * null where the table is the model's.
  */
-export async function withFigures(table, {asked, given, books, last = '', said = '', carry}) {
+export async function withFigures(table, {asked, given, books, last = '', recent = last, told = '', carry}) {
   const whole = table && Array.isArray(table.columns) && Array.isArray(table.rows) && table.rows.length && table.rows.every(row => Array.isArray(row) && row.length === table.columns.length);
   if (!whole) return {table, from: null};
   const names = table.columns.map(nameOf);
   const total = [table.total ?? []].flat().map(one => String(one).trim()), ended = table.rows.length > 1 && isTotal(label(table.rows.at(-1)));
   const body = (ended ? table.rows.slice(0, -1) : table.rows).filter(row => row.some(one => !empty(one)));
-  // Under 收入来源 or 费用承担 stand words, and under 金额 免费 is one: no column of figures.
-  const worded = at => body.some(row => typeof row[at] === 'string' && !blank(row[at]) && !isFormula(row[at]) && !decimal(row[at]) && !/\d/.test(row[at]));
-  const of = test => names.flatMap((name, at) => test(name) && !worded(at) ? [at] : []), money = of(isSum), counts = of(isTimes);
+  const of = test => names.flatMap((name, at) => test(name) ? [at] : []), money = of(isSum), counts = of(isTimes);
   if (!money.length && !counts.length || !body.length) return {table, from: null};
-  // A nought is an amount when it was said to be one. Once the books are in play, only the person's own 0 counts.
-  const nought = books || asked.length ? NOUGHT.test(said) : NOUGHT.test(said) || /没有|不欠|免|结清|还清|未/.test(last);
-  const none = (row, at) => blank(row[at]) && !(nought && !empty(row[at]) && decimal(row[at]));
+  // 免费 is what the person said, 由程序填写 is the model's own. What was read has words of its own as well.
+  const none = (row, at) => blank(row[at]) || worded(row[at]) && !compact(told).includes(compact(row[at]));
   // Of amounts the person gave, one may be unknown to them: only the books have them all.
   // 收入 and 支出 side by side leave one of the two empty; a row with neither has no amount.
   const hollow = row => money.length > 0 && money.every(at => none(row, at)) || counts.some(at => none(row, at));
@@ -95,7 +98,7 @@ export async function withFigures(table, {asked, given, books, last = '', said =
   const nothing = [...money, ...counts].find(at => body.every(row => none(row, at)) && (ended || total.includes(names[at]))), missing = nothing !== undefined || (books || asked.length ? body.some(hollow) : body.every(hollow));
   if (!typed && !missing) return {table, from: null};
   if (!typed && !asked.length && BLANK.test(last) && !NOT_BLANK.test(last)) return {table, from: null};
-  const refused = new Set(), untimed = one => TIMED.test(last) && !one.when;
+  const refused = new Set(), untimed = one => TIMED.test(recent) && !one.when;
   if (carry) {
     const found = [];
     for (const one of asked) {
@@ -113,7 +116,9 @@ export async function withFigures(table, {asked, given, books, last = '', said =
     // Two questions with two answers: the table does not say which it means.
     if (found.length && found.every(one => JSON.stringify(one.table) === JSON.stringify(found[0].table))) return found[0];
   }
-  if (!missing) return {table, from: null};
+  // Only now, with nothing in the books that fits, may a nought be one the person spoke of.
+  const nil = (row, at) => !empty(row[at]) && !!decimal(row[at]) && NIL.test(last);
+  if (!missing || body.every(row => [...(money.length && money.every(at => none(row, at) && !nil(row, at)) ? [1] : []), ...counts.filter(at => none(row, at) && !nil(row, at))].length === 0)) return {table, from: null};
   const at = nothing ?? [...money, ...counts].find(one => body.some(row => none(row, one)));
   // What was refused, or nothing asked at all, gives no example: without conditions it would be the whole case.
   const example = asked.find(one => !refused.has(one) && !untimed(one)), wanted = example ? JSON.stringify({case_flows: {...example, show: 'sums'}}) : 'case_flows';
