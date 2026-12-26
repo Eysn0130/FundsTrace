@@ -289,6 +289,12 @@ def party_refused(case_id, judged):
         "select identity from trace_party_refusals where case_id=? and cell=?", [case_id, _party_cell(judged)]))
 
 
+def text_refused(case_id, row_id, cell_sha256):
+    """Whether the user took back a judgment made on this cell of this original row: no rule reads the party from it either."""
+    return any(_holds(case_id, row_id, json.loads(row["identity"])) for row in db.q_raw(
+        "select identity from trace_party_refusals where case_id=? and starts_with(cell,?)", [case_id, cell_sha256 + ":"]))
+
+
 def _party_cell(judged):
     return f"{judged['cell_sha256']}:{judged['start']}-{judged['end']}"
 

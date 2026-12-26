@@ -10,7 +10,7 @@ from test_proven_destinations import A, B, C, graph, trace
 from test_trace_answer import _answer
 from test_trace_route import _reopen
 from test_trace_settled_routes import _case, _drawn, _ends, _step, _unnamed, _withdraw, local  # noqa: F401
-from test_trace_written_party import NAME, OTHER, OWN, _written
+from test_trace_written_party import NAME, OTHER, OWN, _elsewhere, _written
 
 SAID = f"货款，{NAME}，合同D69912528"
 PERSON = "收款人：李仿练，订单H78969194，运费"
@@ -366,6 +366,24 @@ def test_a_judgment_taken_back_goes_from_a_copied_canvas_too_and_does_not_return
     anchor = rows_by(client, cid)[B, A, "100.03"]
     trace(client, cid, anchor, x=1)
     assert _question(cid, anchor).reason == "named_party_taken_back"
+
+
+def test_a_name_the_case_learns_settles_the_judged_step_by_rule_and_opens_it_again_when_withdrawn(client, make_case):
+    cid, ids, _, anchor, _ = _judged(client, make_case, f"收款人：{NAME}")
+    assert "据此判断对方是" in _step(client, cid, anchor)["proof"]["sentence"]
+    known = _elsewhere(client, cid)
+    step = _step(client, cid, anchor)
+    assert step["status"] == "proven" and "列写明对方" in step["proof"]["sentence"] and _question(cid, anchor).reason
+    _withdraw(client, cid, known)
+    assert _step(client, cid, anchor)["status"] == "pending" and not _question(cid, anchor).reason
+
+
+def test_a_party_the_user_took_back_does_not_return_by_rule_with_a_name_the_case_learns(client, make_case):
+    cid, ids, _, anchor, _ = _judged(client, make_case, f"收款人：{NAME}")
+    _answer(client, cid, anchor, "open")
+    _elsewhere(client, cid)
+    assert _step(client, cid, anchor)["status"] == "pending" and _question(cid, anchor).reason == "named_party_taken_back"
+    assert db.q_raw("select 1 from trace_pending where case_id=?", [cid])
 
 
 def test_a_judgment_taken_back_travels_with_the_case(client, make_case):

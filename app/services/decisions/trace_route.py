@@ -531,6 +531,9 @@ def _written_party(case_id, row, header, line, own, *, source_row, incoming):
     heading, value, number = next((cell for cell in cells if name and party_text.is_whole_cell(*cell[:2], name)), cells[0])
     if not _may_be_party(case_id, row, own, name, number, incoming=incoming):
         return None
+    from .. import tracing
+    if any(tracing.text_refused(case_id, row["id"], _cell_hash(*cell[:2])) for cell in cells):
+        return None  # The user did not follow what a judgment read here; a name learned later does not outrank that.
     where = f"原第 {source_row} 行“{heading.strip()}”列"
     if name and not party_text.is_whole_cell(heading, value, name) and party_text.name_key(name) not in ledger_navigation._once(
             ("company names", case_id), lambda: _known_names(case_id)):
@@ -591,7 +594,11 @@ def judgment_of(named):
     """What a judgment is bound to: the row, the place in its cell and the whole cell as written."""
     return {"row_id": str(named.row_id), "source_row": named.source_row, "column": named.column,
             "start": named.start, "end": named.end,
-            "cell_sha256": sha256(card_queue._json([named.heading, named.value]).encode()).hexdigest()}
+            "cell_sha256": _cell_hash(named.heading, named.value)}
+
+
+def _cell_hash(heading, value):
+    return sha256(card_queue._json([heading, value]).encode()).hexdigest()
 
 
 def _opposite(case_id, ids):
