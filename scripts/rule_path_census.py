@@ -54,7 +54,7 @@ import time
 import warnings
 import zipfile
 
-SUFFIXES = {".csv", ".txt", ".tsv", ".xlsx", ".xls", ".zip"}
+SUFFIXES = {".csv", ".txt", ".tsv", ".xlsx", ".xls", ".zip", ".rar", ".7z"}
 # 每个用途两三种核证认得、规则还不直接认的表头。
 HEADINGS = {
     "amount": ("本笔发生额", "账面金额", "实际金额"),

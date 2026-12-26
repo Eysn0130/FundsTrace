@@ -17,7 +17,7 @@ import zlib
 import duckdb
 from fastapi import HTTPException
 
-from . import db, diagnostics, duckdb_engine, balance_chain, feedback_import, feedback_limits, importer, evidence_resolution, import_attachments, event_resolution, table_direction_recheck, table_tiered_headers, table_status
+from . import db, diagnostics, duckdb_engine, balance_chain, feedback_import, feedback_limits, importer, evidence_resolution, import_attachments, event_resolution, rar_archive, table_direction_recheck, table_tiered_headers, table_status
 
 CASE_PKG_COLS = {
     "flows": "id, batch_id, trade_no, trade_time, payer_name, payer_account, payer_bank, "
@@ -2814,7 +2814,7 @@ def _validate_package(content, directory, unlike=None):
                                                and (parser_version not in {table_tiered_headers.PROFILE, *table_import.TRIAL_XLSX_PROFILES}
                                                     or suffix == ".xlsx")
                                                and (parser_version != table_import.CODED_BANK_CSV_TRIAL_PROFILE or suffix == ".csv")
-                                               and ((suffix in (".zip", ".rar", ".7z") and parser_version in table_archive.SUPPORTED_PROFILES and sheet == ""
+                                               and ((suffix in rar_archive.ARCHIVE_SUFFIXES and parser_version in table_archive.SUPPORTED_PROFILES and sheet == ""
                                                      and (suffix == ".zip" or parser_version in table_import.NATIVE_OBSERVATION_PROFILES))
                                                     or (suffix in (".csv", ".tsv", ".txt", ".xlsx", ".xls")
                                                         and parser_version in table_import.SUPPORTED_PROFILES

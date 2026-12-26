@@ -1928,12 +1928,12 @@ def declared_auxiliary_family(source):
     import csv
     import io
     import zipfile
-    from . import table_archive, feedback_import
+    from . import table_archive, feedback_import, rar_archive
     evidence, declarations = [], set()
     total = 0
     try:
         source.seek(0)
-        with zipfile.ZipFile(source) as archive:
+        with rar_archive.open_archive(source) as archive:
             infos = archive.infolist()
             if not infos or len(infos) > table_archive.EVIDENCE_MAX_MEMBERS:
                 return False
@@ -2297,6 +2297,9 @@ def reject_historical_overlap(case_id, plan, excluded=()):
     return copied
 
 
+PRINTED_AGAIN = "本行与已登记来源的同一原行相同，是另一行所写那一笔的重印，不新增资金。"
+
+
 def registered_copies(case_id, plan, copied, excluded=(), *, sources=None, known=False):
     """The flows the ``copied`` rows are already registered on, as ``(links, conflicting)``.
 
@@ -2306,12 +2309,14 @@ def registered_copies(case_id, plan, copied, excluded=(), *, sources=None, known
     when it joined a flow stated otherwise (a placeholder number, ``T`` in a
     time). ``conflicting``: the other ones, registered under other facts:
     neither a second payment nor that one. A row that sources registered as
-    different money is one of them, whichever it reads as.
+    different money is one of them, whichever it reads as. A row registered as a print of a posting that another row
+    states, and read now as it was then, is linked under the facts of that posting again.
     ``sources``: only the sources of these profiles. ``known``: a row none of
     them registered is in neither.
     """
     from . import importer, table_import
     from .import_staging import record_map
+    from .services import import_reprints
     fields = (*table_import.STORED_FLOW_FIELDS, "self_account", "self_name")
     store = plan.get("_plan_store")
     members = {member["member_path"]: member["sha256"] for member in plan["members"]}
@@ -2327,7 +2332,7 @@ def registered_copies(case_id, plan, copied, excluded=(), *, sources=None, known
             record = records[number]
             key = members[record["member_path"]], record["source_row"]
             wanted[key] = [*wanted.get(key, ()), (number, facts(row, default_currency="CNY"), table_import.flow_digest(row))]
-    links, met, other = {}, set(), set()
+    links, met, other, printed = {}, set(), set(), {}
     cursor = db.con().execute(f"""
         with wanted as materialized (
             select m.source_id,m.member_path,m.sha256 from import_members m
@@ -2337,26 +2342,35 @@ def registered_copies(case_id, plan, copied, excluded=(), *, sources=None, known
               and m.source_id not in (select unnest($excluded::varchar[]))
               and ($sources::varchar[] is null or s.parser_version in (select unnest($sources::varchar[])))
         ), linked as materialized (
-            select w.sha256,r.source_row,json_extract_string(r.details_json,'$.flow_sha256') observed,f.flow_id
+            select w.sha256,r.source_row,json_extract_string(r.details_json,'$.flow_sha256') observed,f.flow_id,
+                   case when contains(r.details_json,'observed_sha256') then json_extract_string(json_extract_string(
+                     r.details_json,'$.{table_import.table_structure_reading.DETAIL_FIELD}'),'$.duplicate_support.observed_sha256') end own_reading
             from import_records r join wanted w using(source_id,member_path)
             join flow_sources f on f.case_id=r.case_id and f.source_id=r.source_id and f.source_row=r.record_no
             where r.case_id=$cid and r.disposition in ('imported','duplicate')
         )
-        select l.sha256,l.source_row,l.observed,l.flow_id,{",".join("v." + field for field in fields)}
+        select l.sha256,l.source_row,l.observed,l.own_reading,l.flow_id,{",".join("v." + field for field in fields)}
         from flows v join linked l on v.id=l.flow_id where v.case_id=$cid""",
         {"cid": case_id, "digests": sorted(set(members.values())), "excluded": sorted(excluded),
          "sources": None if sources is None else sorted(sources)})
     while batch := cursor.fetchmany(1024):
-        for digest, position, observed, flow_id, *values in batch:
+        for digest, position, observed, own_reading, flow_id, *values in batch:
             stored = None
             for number, own, reading in wanted.get((digest, position), ()):
                 met.add(number)
                 stored = stored or facts(dict(zip(fields, values)))
                 if own == stored or own[1:] == stored[1:] and reading == observed:
                     links[number] = min(flow_id, links.get(number, flow_id))
+                elif reading == own_reading:
+                    if number not in printed or flow_id < printed[number][0]:
+                        printed[number] = flow_id, dict(zip(fields, values))
                 elif own[1:] != stored[1:]:
                     other.add(number)
     links = {number: flow_id for number, flow_id in links.items() if number not in other}
+    rows = {row["_source_row"]: row for row in plan["rows"] if row["_source_row"] in printed} if printed else {}
+    for number, (flow_id, booked) in printed.items():
+        if number not in links and number not in other and import_reprints.adopt(plan, rows, number, booked, PRINTED_AGAIN):
+            links[number] = flow_id
     return links, (met if known else set(copied)) - links.keys()
 
 

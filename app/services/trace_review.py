@@ -14,7 +14,7 @@ import zipfile
 from fastapi import HTTPException
 
 from .. import account_keys, analysis_snapshot, bank_posting_pairs, canvas_totals, counterparty, db, event_resolution, feedback_import, funds_projection
-from .. import import_originals, ledger_navigation, principal_evidence, source_ledger, source_transaction_status
+from .. import import_originals, ledger_navigation, principal_evidence, rar_archive, source_ledger, source_transaction_status
 from .. import table_amount_sign, table_contracts, table_import, time_precision, transaction_time
 from ..table_mapping import ACCOUNT_CARD_FIELDS, identity_field
 from . import import_layout_trial, import_report, imports, trace_group_evidence
@@ -991,7 +991,7 @@ def _scan_bank_csv_destination(stream, locator, document, dispositions, columns,
 def _bank_csv_source_destination(case_id, own, locator, rows):
     from . import book_scope, trial_pair_comparison as bank
 
-    archive = locator["suffix"] == ".zip"
+    archive = locator["suffix"] in rar_archive.ARCHIVE_SUFFIXES
     if archive:
         if (locator["parser_version"] != table_import.BANK_SOURCE_EVIDENCE_ARCHIVE_PROFILE
                 or not locator["member_path"].lower().endswith(".csv")):
@@ -1151,7 +1151,7 @@ def _recorded_destination_in_source(case_id, own, rows, *, allow_absence, source
         return {}
     [locator] = locators
     workbook = locator["suffix"] == ".xlsx"
-    if not source_navigation and (locator["suffix"] == ".csv" or not ordinary and locator["suffix"] == ".zip"):
+    if not source_navigation and (locator["suffix"] == ".csv" or not ordinary and locator["suffix"] in rar_archive.ARCHIVE_SUFFIXES):
         if destination := _bank_csv_source_destination(case_id, own, locator, rows):
             return destination
     if source_navigation and not workbook:

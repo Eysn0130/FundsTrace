@@ -293,13 +293,16 @@ from .cases import ServiceError
 #      a clock column the user names is the day of that clock.
 #  70  a row whose direction its original leaves open writes its amount, currency, time and account beside the question
 #      (row_direction_open), so that it is listed with them and can be given a direction; no other row reads otherwise.
-REREAD_GENERATION = 70
+#  75  the rows of a RAR or a 7z are compared for repeats, in the file and with the rest of the case, as those of a ZIP;
+#      before, each of them counted, however often it was printed. posting-identity-v16: one balance after two rows of
+#      one file, account, second, amount and side with one other party or one log number is one payment. 71 to 74 are taken by work not merged yet.
+REREAD_GENERATION = 75
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {70: "68b4cdb42c50fbb6dfca0aa237c688fc"}
+READINGS_PINNED = {75: "68b4cdb42c50fbb6dfca0aa237c688fc"}
 
 
 def readings_digest():

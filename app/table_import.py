@@ -568,6 +568,7 @@ REASONS = {
     "conflicting_field": "同一字段的多个候选列不一致，未计入资金统计",
     "overlap_number_unknown": "已登记的同一行缺少编号证据，无法判断是否同一笔，未计入资金统计",
     "registered_original_unreadable": "已登记原件按其读法回读失败，无法比对，未计入资金统计",
+    "repeat_check_unavailable": "本格式的原件尚不能核对是否重复计入，未计入资金统计",
     "invalid_currency": "币种不能唯一识别，未计入资金统计",
     "invalid_balance": "余额不能精确解释，未计入资金统计",
     "balance_amount_conflict": "本笔交易前后账面余额差与金额不一致，未计入资金统计",
