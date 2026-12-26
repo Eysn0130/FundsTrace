@@ -23,8 +23,10 @@ const TIMED = /[\d〇零一二两三四五六七八九十]\s*(?:年|月|日|号|
 const BLANK = /空白|空表|留空|空着|先不填|待填|以后再?填|手填|自己填|登记表|(?:做|要|建|制作|设计|来|给我)[^，。]{0,16}(?:模板|样表)/, NOT_BLANK = /(?:不要|不能|不得|别|没有|无)[^，。]{0,4}(?:空|留)|(?:按|照|套|(?<![费信])用)[^，。]{0,12}(?:模板|样表)/;
 // 待补充 or a dash in place of an amount.
 const HOLDER = /^(?:待.{0,4}|见.{0,6}|[-—–_\/.…]+|暂无|暂缺|未填|n\/?a|x{2,}|[?？]+)$/i;
-// Said to be nothing: 金额为 0, 0 元, 不欠. 二零二五年, 大于 0 and 避免 are not.
-const NIL = /(?:为|是|按|写|填|记)\s*(?:0(?![\d.,:：%]*[\d%])|零(?![\d〇一二两三四五六七八九十星售散]))|(?<![\d.,〇一二三四五六七八九十百千万])(?:0(?:\.0+)?|零)\s*元(?!以上|以下|起)|不欠|没欠|没有欠|免费|结清|还清了/;
+// Said to be nothing: 都不欠钱了, 张三 0 元. A complaint about noughts, a limit and a question say no such thing.
+const NIL = /(?:不欠|没有?欠|不用[付还])(?![^，。]{0,8}[吗么])|(?<![\d.,〇一二三四五六七八九十百千万])(?:0(?:\.0+)?|零)\s*元/, NOT_NIL = /不要|别|不能|重新|重做|错|大于|高于|超过|不[为是]|都是|全是|以上|以下/;
+// 5 万元以上, 超过三千; not 大于 0, 一起 or 至少三笔.
+const LIMITED = /[\d一二两三四五六七八九十百千万亿]\s*元?\s*(?:[（(]含[）)])?\s*(?:以上|以下|以内)|(?:超过|大于|高于|不到|不足|不低于|低于|小于|少于|至少|最多)\s*(?:人民币)?\s*(?!0(?:\.0+)?(?![\d.]))[\d,.]*[\d一二两三四五六七八九十百千万亿]+(?![\d,.一二两三四五六七八九十百千万亿])(?!\s*(?:[笔个次天日月年人家页张份倍行条%]|小时|分钟|星期|季度))/;
 
 /** What a case_flows section says, without what is no condition. */
 export const conditionsOf = ({show, order, limit, original, ...rest} = {}) => rest;
@@ -99,11 +101,12 @@ export async function withFigures(table, {asked, given, books, last = '', recent
   if (!typed && !missing) return {table, from: null};
   if (!typed && !asked.length && BLANK.test(last) && !NOT_BLANK.test(last)) return {table, from: null};
   const refused = new Set(), untimed = one => TIMED.test(recent) && !one.when;
+  const unlimited = one => LIMITED.test(last) && !['over', 'at_least', 'under', 'at_most'].some(name => one[name] !== undefined), wider = one => untimed(one) || unlimited(one);
   if (carry) {
     const found = [];
     for (const one of asked) {
-      // Asked about a time and read without one: these are other sums.
-      if (untimed(one)) continue;
+      // Asked about a time or a limit and read without one: these are other sums.
+      if (wider(one)) continue;
       for (const conditions of one.by ? [one] : [one, {...one, by: '对方'}]) {
         const result = await carry({conditions});
         if (result.refused) { refused.add(one); continue; }
@@ -116,14 +119,14 @@ export async function withFigures(table, {asked, given, books, last = '', recent
     // Two questions with two answers: the table does not say which it means.
     if (found.length && found.every(one => JSON.stringify(one.table) === JSON.stringify(found[0].table))) return found[0];
   }
-  // Only now, with nothing in the books that fits, may a nought be one the person spoke of.
-  const nil = (row, at) => !empty(row[at]) && !!decimal(row[at]) && NIL.test(last);
+  // A nought may be one the person spoke of, as long as this question has not turned to the books.
+  const nil = (row, at) => !empty(row[at]) && !!decimal(row[at]) && !asked.length && NIL.test(last) && !NOT_NIL.test(last);
   if (!missing || body.every(row => [...(money.length && money.every(at => none(row, at) && !nil(row, at)) ? [1] : []), ...counts.filter(at => none(row, at) && !nil(row, at))].length === 0)) return {table, from: null};
   const at = nothing ?? [...money, ...counts].find(one => body.some(row => none(row, one)));
   // What was refused, or nothing asked at all, gives no example: without conditions it would be the whole case.
-  const example = asked.find(one => !refused.has(one) && !untimed(one)), wanted = example ? JSON.stringify({case_flows: {...example, show: 'sums'}}) : 'case_flows';
+  const example = asked.find(one => !refused.has(one) && !wider(one)), wanted = example ? JSON.stringify({case_flows: {...example, show: 'sums'}}) : 'case_flows';
   throw new OfficeFileError(`表格的“${names[at]}”没有写数${nothing === undefined ? '' : '，合计会得 0'}。`
-    + `本案流水的数不要留空，也不要自己填：把这一节的 table 删掉，换成 ${wanted}，条件照 case_db_summary 写${asked.some(untimed) ? '，用户说的时间写进 when' : ''}，姓名、笔数、金额和合计都由程序写。要逐笔明细就把 show 写成 rows。不是本案流水的，写上用户给的数，没有就去掉这一列。`);
+    + `本案流水的数不要留空，也不要自己填：把这一节的 table 删掉，换成 ${wanted}，条件照 case_db_summary 写${asked.some(untimed) ? '，用户说的时间写进 when' : ''}${asked.some(unlimited) ? '，用户说的金额界限写进 at_least、over、at_most 或 under' : ''}，姓名、笔数、金额和合计都由程序写。要逐笔明细就把 show 写成 rows。不是本案流水的，写上用户给的数，没有就去掉这一列。`);
 }
 
 /** What the program can say of a table whose figures it took from the books. */
