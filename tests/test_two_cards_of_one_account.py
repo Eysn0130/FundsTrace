@@ -159,6 +159,34 @@ def test_two_holders_of_one_whole_account_without_a_number_in_two_files(client, 
     assert counted(client, case) == (3, [("CNY", "135.00")]) and asked(client, case) == 0
 
 
+@pytest.mark.parametrize("order", [(0, 1, 2), (0, 2, 1), (1, 0, 2), (1, 2, 0)])
+@pytest.mark.parametrize("bridge", ["张**", ""], ids=["masked", "blank"])
+@pytest.mark.parametrize("carrier", ["one file", "files", "zip", "two and one", "two and one, zip"])
+def test_a_row_that_may_name_either_holder_joins_no_two(client, make_case, order, bridge, carrier):
+    """A masked or blank holder may be either of the two: it is a copy of one of them, and the other counts and is asked."""
+    case = make_case("Synthetic three prints")
+    names = (bridge, "张三丰", "张四丰")
+    files = [("\n".join([",".join([*HEAD, "本方户名"]), *(_row("", *LEDGER[1], 日志号="", 交易账号="30004") + f",{names[at]}" for at in listed), ""])).encode()
+             for listed in ([order] if carrier == "one file" else [order[:2], order[2:]] if "two" in carrier else [[at] for at in order])]
+    if "zip" in carrier:
+        box = io.BytesIO()
+        with zipfile.ZipFile(box, "w") as archive:
+            for turn, data in enumerate(files):
+                archive.writestr(f"part{turn}.csv", data)
+        uploads = [("parts.zip", box.getvalue())]
+    else:
+        uploads = [(f"part{turn}.csv", data) for turn, data in enumerate(files)]
+    for name, data in uploads:
+        view = preview(client, case, data, name)
+        assert complete(client, case, view, ready=bool(view.get("ready_evidence") or view.get("layout_review")))["stage"] == "done"
+    assert (counted(client, case), asked(client, case)) == ((2, [("CNY", "60.00")]), 1)
+
+
+def test_a_masked_writing_of_the_holder_is_no_second_one(client, database, make_case):
+    case = _two_holders(client, make_case, accounts=("30004",) * 2, holders=("张三丰", "张*丰"))
+    assert _found(database, case) == (["100.00", "30.00", "5.00"], 0, 0)
+
+
 def test_the_question_can_be_answered(client, database, make_case):
     case = make_case("Synthetic answered")
     when, flag, amount, _, number = LEDGER[1]

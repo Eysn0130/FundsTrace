@@ -3502,12 +3502,21 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
 
     pages_of, slots_of, unread_in, read_so = {}, {}, {}, {}
 
+    left_out = None
+
+    def aside():
+        nonlocal left_out
+        if left_out is None:
+            left_out = import_reprints.left_out(plan, by_position)
+        return left_out
+
     def page_of(pos):
-        """The rows of the own account and currency in the file of a row, by their time: ``(times in order, {time: [row]},
+        """The rows of the own account and currency in the file of a row, those that count nothing with them
+        (``import_reprints.left_out``), by their time: ``(times in order, {time: [row]},
         their positions in order)``."""
         row = by_position[pos]
         if not pages_of:
-            for entry in by_position.values():
+            for entry in (*by_position.values(), *aside().values()):
                 if entry.get("self_account") and entry.get("trade_time") and _own_side(entry) is not None:
                     pages_of.setdefault((file_of(plan["records"][entry["_source_row"] - 1]["member_path"]), entry["self_account"],
                                          entry.get("currency") or ""), defaultdict(list))[same_ledger_repeat.moment(entry)].append(entry)
@@ -3564,6 +3573,29 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     def by_the_balances(pos):
         return balances_around(pos)[0]
 
+    def leads(starts, end, rows):
+        """Whether the balances that the rows of one second print fit: ``(movement, balance)`` of each leads from one of
+        ``starts`` through every row to ``end`` (None: wherever it leads), or each prints the balance after all of them.
+        A row that is read the wrong way round breaks it."""
+        if len({balance for _, balance in rows}) == 1 and end in (None, rows[0][1]) and rows[0][1] - sum(moved for moved, _ in rows) in starts:
+            return True
+        # Each row leads from the balance before it to the one it states: a walk over all of them needs one start, one
+        # end and no part of its own. Rows that move back and forth alone (100, -10, +10) belong to it by a balance.
+        steps = [(balance - moved, balance) for moved, balance in rows]
+        surplus = Counter(before for before, _ in steps)
+        surplus.subtract(after for _, after in steps)
+        ends = Counter({balance: -more for balance, more in surplus.items() if more})
+        for start in starts:
+            walked = Counter([end if end is not None else start + sum(moved for moved, _ in rows)])
+            walked.subtract([start])
+            reached, met = {start}, set()
+            while met != reached:
+                met = set(reached)
+                reached |= {after for before, after in steps if before in met}
+            if ends == Counter({balance: more for balance, more in walked.items() if more}) and all(before in reached for before, _ in steps):
+                return True
+        return False
+
     def all_paid(pos):
         """Whether the balances before and after the second of a row count every row of its account that the file lists
         in it, and would not if any of those alike were listed again: then each is a payment, and nothing is asked. Both
@@ -3599,18 +3631,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                     sums[total + moved * times_paid] += ways
         if sums[change] != 1 or change != sum(map(moves, here)):
             return False
-        # Each row leads from the balance before it to the one it states: a walk over all of them needs one start, one
-        # end and no part of its own. Rows that move back and forth alone (100, -10, +10) belong to it by a balance.
-        steps = [(same_ledger_repeat.decimal(entry["balance"]) - moves(entry), same_ledger_repeat.decimal(entry["balance"])) for entry in here]
-        if {after for _, after in steps} == {entry_balance + change}:
-            return True
-        surplus = Counter([entry_balance + change, *(before for before, _ in steps)])
-        surplus.subtract([entry_balance, *(after for _, after in steps)])
-        reached, met = {entry_balance}, set()
-        while met != reached:
-            met = set(reached)
-            reached |= {after for before, after in steps if before in met}
-        return not any(surplus.values()) and all(before in reached for before, _ in steps)
+        return leads({entry_balance}, entry_balance + change, [(moves(entry), same_ledger_repeat.decimal(entry["balance"])) for entry in here])
 
     def balances_around(pos):
         """``read_balances`` of a row, once for all that write its second, amount, side and balance."""
@@ -3663,8 +3684,11 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         once = left - change in before | beside or left - change - sum(single) in before
         if each:
             return None if once else "each", unbooked
+        # Paid once, the rows of the second have to close with what they print (ruling of 2026-12-26).
+        printed = [(change, left), *(entry[:2] for entry in {entry for entry in here if entry[1] is not None} if entry[:2] != (change, left))]
         sure = not unbooked and returned < abs(change) and not any(
-            same_ledger_repeat.decimal(entry.get("balance")) is None and moves(entry) for entry in passed)
+            same_ledger_repeat.decimal(entry.get("balance")) is None and moves(entry) for entry in passed) and (
+            any(entry[1] is None for entry in here) or leads(before or {balance - moved for moved, balance in printed}, None, printed))
         return "once" if once and sure else None, unbooked
 
     def readings_at(pos):
@@ -3747,6 +3771,21 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             still_known = import_reprints.still_accounts(by_position, {entry.get("self_account") for entry in by_position.values()} - {None, ""}, case, excluded)
         return still_known
 
+    printed_on = defaultdict(set)
+
+    def holders_of(pos):
+        """The own accounts and holders that a row and those told so far to print it write."""
+        return {import_reprints.own_of(by_position[pos])} | printed_on.get(pos, set())
+
+    def keep_holders(found):
+        """Remember what holder each row of ``found`` (``prints``) writes beside the row it prints."""
+        for at, (kept, _) in found.items():
+            passed = {at}
+            while kept in found and kept not in passed:
+                passed.add(kept)
+                kept = found[kept][0]
+            printed_on[kept].add(import_reprints.own_of(by_position[at]))
+
     def booked_apart(pos, peer_pos):
         """Why two rows of one file on two cards of one account (or on one card and none) are not one posting on their
         own: ``partial`` (no number or no balance to prove it; a whole listing may), ``books``, ``holder``. Else None.
@@ -3754,17 +3793,16 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         transaction number and one balance prove one payment (ruling of 2026-12-26)."""
         if file_of(collision_records[pos].member) != file_of(collision_records[peer_pos].member):
             return None
-        row, peer = by_position[pos], by_position[peer_pos]
-        if import_reprints.two_holders(*((entry.get("self_account") or "", entry.get("self_name") or "") for entry in (row, peer))):
+        if import_reprints.meet_two_holders(holders_of(pos), holders_of(peer_pos)):
             return "holder"
+        row, peer = by_position[pos], by_position[peer_pos]
         cards = own_card(pos), own_card(peer_pos)
         if None in cards or cards[0][0] == cards[1][0]:
             return None
         if None not in (row.get("balance"), peer.get("balance")) and own_books(pos, peer_pos, (cards[0][0], cards[1][0])):
             return "books"
-        if row.get("self_name") and peer.get("self_name") and row["self_name"] != peer["self_name"]:
-            return None if (evidence_resolution._whole_number(row.get("self_account")) and row["self_account"] == peer.get("self_account")
-                            and stated_trade_no(row) == stated_trade_no(peer)
+        if import_reprints.two_names(row.get("self_name") or "", peer.get("self_name") or ""):
+            return None if (stated_trade_no(row) == stated_trade_no(peer)
                             and slot_of(row) == slot_of(peer) and one_number(pos, peer_pos)) else "holder"
         return None if one_number(pos, peer_pos) or by_balance(pos, peer_pos) else "partial"
 
@@ -3782,25 +3820,28 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     prints = import_reprints.within(case, plan, compared, by_position, actual, collision_records, roles, file_of, booked_apart, excluded)
     prints.update(circled)
     prints.update(twice)
+    keep_holders(prints)
     prints.update(import_reprints.told_twice(
         case, plan, restated, by_position, collision_records, numbers_of, prints.keys() | barred, moved, booked_apart, by_balance, unproved_rows, excluded))
+    keep_holders(prints)
     for pos, peers in import_reprints.unproved_beside(moment_groups, by_position, numbers_of, still_here() if moment_groups else (),
                                                      prints.keys() | barred, booked_apart).items():
         unproved_rows.setdefault(pos, peers)
     prints.update(import_reprints.between_sheets(
-        case, plan, sheets, by_position, numbers_of, prints.keys() | barred, moved, booked_apart, parted, excluded, unproved_sheets))
+        case, plan, sheets, by_position, numbers_of, prints.keys() | barred, moved, booked_apart, parted, excluded, unproved_sheets, holders_of))
+    keep_holders(prints)
     for pos, (kept, _) in prints.items():
         if (card := own_card(kept)) is not None and not card[0] and (named := own_card(pos)) is not None and named[0]:
             carded[kept] = named
     compared = {key: [row for row in group if row["_source_row"] not in prints] for key, group in compared.items()}
-    relisted = import_reprints.relisted(plan, compared, by_position, actual, collision_records, roles, prints, moved, numbers_of)
+    relisted = import_reprints.relisted(plan, compared, by_position, actual, collision_records, roles, prints, moved, numbers_of, aside() if compared else None)
     # A row the import could not book may be what the ledger misses: only equal cells tell a repeat then.
     relisted = {pos: kept for pos, kept in relisted.items() if not unread(pos) or not balances_around(pos)[1] or len({import_reprints.original_cells(
         actual[collision_records[at].member, collision_records[at].number]) for at in (pos, kept)}) == 1}
     compared = {key: [row for row in group if row["_source_row"] not in relisted] for key, group in compared.items()}
     booked, others = import_reprints.across(
         case, plan, compared, by_position, similar, shared, numbers_of,
-        lambda pos: actual.get((collision_records[pos].member, collision_records[pos].number)) if pos in collision_records else None, file_of, session, snapshot, excluded, moved, booked_apart, parted, replays_here)
+        lambda pos: actual.get((collision_records[pos].member, collision_records[pos].number)) if pos in collision_records else None, file_of, session, snapshot, excluded, moved, booked_apart, parted, replays_here, holders_of)
     prints.update(others)
     for pos, kept in list(relisted.items()):
         if pos in moved or kept in prints or kept in booked or not import_reprints.same_facts(by_position[pos], by_position[kept]):
