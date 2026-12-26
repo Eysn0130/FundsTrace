@@ -73,6 +73,8 @@ OPEN_PAIR_LIMIT = 4096
 CROWD_LIMIT = 2 * GROUP_LIMIT
 # How often one ``_Lineup`` looks at a trait before it stops: some seconds. The rows it then leaves are asked about.
 LOOK_LIMIT = 6_000_000
+# How many rows in line one ``_Lineup`` remembers for those who ask again.
+KEPT_LIMIT = 200_000
 VERDICTS = ("same", "separate", "open")
 # v6 (ruling D3): "ordinal", "same_number" and "historical" are gone; rows
 # of one number are one payment or align as multisets, never a dot. v7
@@ -985,7 +987,7 @@ class _Lineup:
         # ``log``: the traits in the order rows came; ``asked``: by the asking trait, the rows next in line, which
         # row of each trait is there, how much of the log they cover and how many traits were near.
         self.queues, self.index, self.log, self.asked = {}, defaultdict(lambda: defaultdict(dict)), [], {}
-        self.answers, self.looks, self.spent, self.head, self.turns = {}, 0, False, None, count()
+        self.kept, self.answers, self.looks, self.spent, self.head, self.turns = 0, {}, 0, False, None, count()
 
     def add(self, place, row):
         trait, self.head = self.trait(row), self.head or row
@@ -1056,8 +1058,10 @@ class _Lineup:
                 break
             else:
                 heapq.heappop(line)
-        # Kept from the second time on: most rows that state a number of their own ask once.
-        self.asked[mine] = (line, listed, seen, size) if mine in self.asked else None
+        # Kept from the second time on, up to a size: most rows that state a number of their own ask once.
+        if self.asked.get(mine) is None and mine in self.asked:
+            self.kept += len(line)
+        self.asked[mine] = (line, listed, seen, size) if mine in self.asked and self.kept <= KEPT_LIMIT else None
         return None if self.spent or not line else (head[0], head[2])
 
     def fitting(self, row):
@@ -1220,7 +1224,8 @@ def _two_ended(case_id):
     readings = {number: number and not blank(number) and reading(number) for number in {flow["number"] for flow in facts.values()}}
     numbered = lambda row: readings[row["number"]]
     said = lambda row: frozenset(part.strip() for part in (row["summary"] or "").split("；")) - {""}
-    stating, torn = {}, set()
+    # ``left``: the rows a line too long to be looked through left.
+    stating, torn, left = {}, set(), set()
 
     def states(flow_id):
         """All that ``one`` and ``even`` read of a row."""
@@ -1283,7 +1288,8 @@ def _two_ended(case_id):
                         used += 1
                         bind(row, found[1])
                 if free.spent:
-                    torn |= {row["id"] for row in listed if not stands(row)}
+                    left |= {row["id"] for row in listed if not stands(row)}
+                    torn |= left
     # A time only one of the two writes needs one transaction number: of the payer's book, the payee's, another table.
     # Two rows whose ends are whole and alike: ``near`` holds none of them.
     told = {}
@@ -1299,6 +1305,8 @@ def _two_ended(case_id):
             bind(row, found[1])
             if found[1]["own"]:
                 break
+        if peers and peers.spent and not stands(row):
+            left.add(row["id"])
     # Tables of one case are exports of one another, matched the same way: by the second, by the number, or where a
     # summary only has the text of one more column.
     # A row that may be one of several payments other files tell apart by number is none of them by rule (``torn``), nor
@@ -1340,6 +1348,7 @@ def _two_ended(case_id):
                     for one_file, other_file in combinations(may, 2))
             if kinds[mine]:
                 torn.add(row["id"])
+                left |= {row["id"]} if line.spent else set()
 
     def by_the_second(row):
         return not row["undated"] and (row["trade_time"].second or row["trade_time"].microsecond)
@@ -1392,6 +1401,7 @@ def _two_ended(case_id):
             before.add(turn, row)
             if before.spent:
                 torn.add(row["id"])
+                left.add(row["id"])
 
     def open_at_one_time(row, other):
         return (not torn.isdisjoint((row["id"], other["id"])) or not proved(row, other)
@@ -1418,7 +1428,8 @@ def _two_ended(case_id):
                     crowds[id(some)][tuple(sorted(files[other["id"]], key=str)), other["own"]].add(place, other)
             lines = crowds[id(some)]
             for held, line in sorted(lines.items(), key=lambda item: str(item[0])):
-                if not files[row["id"]].isdisjoint(held[0]):
+                # A file that states this payment already has no other row for it.
+                if not _files(rows, joined.members(row["id"])).isdisjoint(held[0]):
                     continue
                 if found := line.first(row):
                     line.drop(found[1])
@@ -1426,50 +1437,18 @@ def _two_ended(case_id):
                     partial.add(pair(row, found[1]))
                 elif line.spent:
                     partial.add(pair(row, line.head))
+    # A row left without an answer whose one partner is another's by now is asked about as well.
+    asked, beside = {flow_id for two in partial for flow_id in two}, {}
+    for row, alike, _, crossing in met:
+        if row["id"] in left and row["id"] not in asked and not stands(row):
+            place = id(crossing), id(alike), frozenset(_files(rows, joined.members(row["id"])))
+            if place not in beside:
+                beside[place] = heapq.nsmallest(CROWD_LIMIT, (other for other in chain(crossing, alike) if other["id"] in usable
+                                                              and files[other["id"]].isdisjoint(place[2])), key=stated)
+            if others := beside[place]:
+                partial.add(pair(row, min(others, key=lambda other: (not agrees(row, other), stated(other)))))
     full = {pair(facts[members[0]], facts[flow_id]) for members in joined.sets.values() for flow_id in members[1:]}
     return full, partial, read, {row["id"] for row, _, _, _ in met}
-
-
-def _named_rows(case_id, mark, dispositions, ends):
-    """``{(flow, flow)}``: a flow whose row names, under ``mark``, the original row of another, and that other; of the
-    own number the name gives as well, where it gives one."""
-    marked = db.q_raw("""
-            select distinct fs.flow_id,json_extract_string(r.details_json,?) said from import_records r
-            join flow_sources fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
-            join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
-            where r.case_id=? and r.disposition in (select unnest(?::varchar[])) and contains(r.details_json,?)""",
-                      [f"$.{mark}", case_id, list(dispositions), f'"{mark}"'])
-    asked = {(row["flow_id"], item[0], int(item[1]), item[2], "".join(item[3:])) for row in marked for said in (row["said"] or "").split()
-             for item in (said.split(":"),) if len(item) in (3, 4) and item[1].isascii() and item[1].isdigit() and len(item[1]) < 10}
-    if not asked:
-        return set()
-    book = _book(case_id)
-    found = db.q_raw(f"""
-            with asked as materialized (select unnest(?::bigint[]) id,unnest(?::varchar[]) sha,unnest(?::bigint[]) source_row,
-                unnest(?::varchar[]) number,unnest(?::varchar[]) own),
-            named as (select distinct k.id as asked,k.sha,k.source_row,k.own,fs.flow_id from asked k
-                join import_members m on m.case_id=? and m.sha256=k.sha
-                join import_records r on r.case_id=m.case_id and r.source_id=m.source_id and r.member_path=m.member_path
-                  and r.source_row=k.source_row
-                join flow_sources fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
-                join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active),
-            -- A named row whose material was withdrawn: another file may still state its flow, found by its facts and number.
-            placed as (select asked,flow_id,own from named
-                union select k.id,f.id,k.own from asked k join {book} a on a.case_id=? and a.id=k.id
-                join {book} f on f.case_id=a.case_id and f.amount=a.amount and f.currency=a.currency
-                  and coalesce(f.trade_time_utc,f.trade_time)=coalesce(a.trade_time_utc,a.trade_time)
-                  and left(sha256(coalesce(f.trade_no,'')),12)=k.number
-                where not exists (select 1 from named n where n.asked=k.id and n.sha=k.sha and n.source_row=k.source_row))
-            select a.id as asked,f.id from placed p join {book} a on a.case_id=? and a.id=p.asked
-            join {book} f on f.case_id=a.case_id and f.id=p.flow_id and f.id<>a.id
-              and f.amount=a.amount and f.currency=a.currency
-              and (f.trade_time_utc is not null)=(a.trade_time_utc is not null)
-              and coalesce(f.trade_time_utc,f.trade_time)=coalesce(a.trade_time_utc,a.trade_time)
-              and {ends} and (p.own='' or left(sha256(coalesce(f.self_account,'')),12)=p.own)
-            where f.id in (select id from {_standing_flows(case_id)} where case_id=?)
-              and a.id in (select id from {_standing_flows(case_id)} where case_id=?)""",
-                    [*map(list, zip(*sorted(asked))), case_id, case_id, case_id, case_id, case_id])
-    return {(row["asked"], row["id"]) for row in found}
 
 
 def _shared_numbers(case_id):

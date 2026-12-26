@@ -108,9 +108,9 @@ def test_pure_cancellation_preview_is_reused_without_case_facts(client,database,
     by_no = {r['trade_no']:r for r in page['items'] if not r['source_ledger']}
     assert set(by_no)=={'SYN-WITNESS1','SYN-OTHER1'}
     assert (by_no['SYN-WITNESS1']['amount'],by_no['SYN-WITNESS1']['currency'],by_no['SYN-WITNESS1']['trade_time']) == ('1.00','CNY','2026-01-01 10:00:00.100000')
-    assert (by_no['SYN-OTHER1']['amount'],by_no['SYN-OTHER']['currency'],by_no['SYN-OTHER']['trade_time'],by_no['SYN-OTHER']['balance']) == ('10.03','USD','2026-01-01 10:00:01.123456',None)
+    assert (by_no['SYN-OTHER1']['amount'],by_no['SYN-OTHER1']['currency'],by_no['SYN-OTHER1']['trade_time'],by_no['SYN-OTHER1']['balance']) == ('10.03','USD','2026-01-01 10:00:01.123456',None)
     assert (by_no['SYN-WITNESS1']['raw_payer_account'],by_no['SYN-WITNESS1']['raw_payee_account']) == ('SYN-OWN','SYN-COUNTER')
-    assert (by_no['SYN-OTHER1']['raw_payer_account'],by_no['SYN-OTHER']['raw_payee_account']) == ('SYN-COUNTER','SYN-OWN')
+    assert (by_no['SYN-OTHER1']['raw_payer_account'],by_no['SYN-OTHER1']['raw_payee_account']) == ('SYN-COUNTER','SYN-OWN')
     print('CACHE_ADMISSION_SAFE '+json.dumps({'zipped':zipped,'cancelled':cancelled,**seen},sort_keys=True))
     assert seen['key_fields_equal'] and all(all(fields) for fields in seen['key_fields_equal'])
     assert seen['retain']==[True]
