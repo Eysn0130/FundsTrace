@@ -213,7 +213,9 @@ def main():
     try:
         window = _open_window(client, prefix, paths.web_assets())
         bound = call("bind", {"window": window, "generation": 0, "request": 1, "case": "7", "scope": "case"})
-        sources = {**{name: text.encode() for name, text in DOCUMENTS.items()}, **_office()}
+        # The last one reads the same as the second: another encoding, so another file. The engine must keep both.
+        sources = {**{name: text.encode() for name, text in DOCUMENTS.items()}, **_office(),
+                   "往来记录（另存）.txt": DOCUMENTS["往来记录.txt"].encode("gb18030")}
         files = [("documents", (name, data, "application/octet-stream")) for name, data in sources.items()]
         plan = client.post(prefix + "/plan", data={"case": "7", "session": bound["session"], "seq": "0"},
                            files=files)
@@ -264,13 +266,15 @@ def main():
         keyword_relay = Relay(open_upstream(Models().upstream_spec("foreground"), "foreground"), keys["key"],
                               keys["port"], model="qwen35-9b", embedding=None, generation=False,
                               priority="foreground")
+        # The engine folds equal texts into one hit and the lookup lists them all, so each chunk stands for its text.
+        said = {chunk["id"]: chunk["content"] for doc in documents for chunk in doc["chunks"]}
         engine_hits, live_hits = {}, {}
         with keyword_relay, library.serve(root, library.state(root)["head"], engine=engine) as store:
             for query in queries:
                 reply = json.dumps(engine_files.mcp(store, "search_knowledge", {"query": query}), ensure_ascii=False)
-                engine_hits[query] = sorted(set(re.findall(r'chunk_id=\\?"([^"\\]+)', reply)))
-                live_hits[query] = sorted(hit["chunk"] for hit in lookup.search("7", query))
-        stopped_hits = {query: sorted(hit["chunk"] for hit in lookup.search("7", query)) for query in queries}
+                engine_hits[query] = sorted({said[key] for key in re.findall(r'chunk_id=\\?"([^"\\]+)', reply)})
+                live_hits[query] = sorted({said[hit["chunk"]] for hit in lookup.search("7", query)})
+        stopped_hits = {query: sorted({said[hit["chunk"]] for hit in lookup.search("7", query)}) for query in queries}
         report["lookup"] = {"hits": [len(engine_hits[q]) for q in queries], "embeddings": models.embedded() - before}
         if (not all(engine_hits.values()) or engine_hits != live_hits or engine_hits != stopped_hits
                 or report["lookup"]["embeddings"]):
