@@ -332,6 +332,8 @@ _REVOKE = ("撤销", "撤銷")
 REACH = 512
 # The days a 冲正 may stand after the row just before it, whose balance it returns.
 ADJACENT_DAYS = 7
+# The rows from a payment to its reversal whose balances are followed one by one where others stand between.
+RUN_ROWS = 6
 _REVERSAL = re.compile("|".join(word for word in REVERSAL_WORDS if word not in _REVOKE))
 NON_TRANSACTION_REVOCATIONS = ("预约", "委托", "账户", "帐户", "挂失", "授权", "止付", "圈存", "冻结", "签约", "绑定",
                                "申请", "登记", "协议", "合同", "额度", "限额", "授信")
@@ -1453,8 +1455,9 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None):
         states no other number itself (or the case shows that the named one tells nothing: ``strange``), names the
         same party and the balance returns exactly to what it was: that one came back, however many like it stand
         further away (2026-12-26). Read by the clock alone: on a day that has a row without one the page orders the
-        rows, and a page need not run by the clock. Not where another row bears the reversal's own number or shares
-        its moment, nor where a like payment without a clock may stand between the two."""
+        rows, and a page need not run by the clock. A few other rows may stand between or share a moment where the
+        balances run on without a gap from the row before the payment to the reversal (``runs``). Not where another
+        row bears the reversal's own number, nor where a like payment without a clock may stand between."""
         book = _book(back)
         if book not in clocked:
             rows, bearing = sorted((fact for fact in ledgers.rows[book] if not fact.get("midnight")), key=lambda fact: fact["time"]), defaultdict(list)
@@ -1463,19 +1466,45 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None):
                     bearing[fact["number"]].append(fact)
             clocked[book] = rows, [fact["time"] for fact in rows], bearing
         rows, times, bearing = clocked[book]
-        at = bisect_left(times, back["time"])
-        if back.get("midnight") or not at or bisect_right(times, back["time"]) - at > 1 or at > 1 and times[at - 2] == times[at - 1]:
+        if back.get("midnight"):
             return None
-        original = rows[at - 1]
-        if ((original["path"], original["row"]) in taken or _days(original, back) > 1 or not back.get("strange") and another(original, back)
-                or any(fact is not original for fact in bearing.get(back["number"], ()))
-                or original["amount"] != back["amount"] or _says(original) or not _pairable(original) or not _same_party(original, back)
-                or ledgers.balance(original) is None or not ledgers.returned(original, back) or ledgers.refuted(original, back)):
+        last = bisect_right(times, back["time"])
+
+        def like(fact):
+            return (fact is not back and (fact["path"], fact["row"]) not in taken and fact["amount"] == back["amount"] and not _says(fact)
+                    and _pairable(fact) and _same_party(fact, back) and ledgers.balance(fact) is not None and not ledgers.refuted(fact, back))
+        original = next(filter(like, reversed(rows[max(last - RUN_ROWS, 0):last])), None)
+        if (original is None or _days(original, back) > 1 or not any(fact is original for fact in books[book, back["amount"]])
+                or not back.get("strange") and another(original, back) or any(fact is not original for fact in bearing.get(back["number"], ()))):
+            return None
+        first = bisect_left(times, original["time"])
+        run = rows[first:last]
+        if len(run) == 2 and original["time"] < back["time"]:
+            proved = ledgers.returned(original, back)
+        else:
+            earlier = rows[bisect_left(times, rows[first - 1]["time"]):first] if first else []
+            proved = len(run) <= RUN_ROWS and sum(map(like, run)) == 1 and runs(earlier, run, original, back)
+        if not proved:
             return None
         return None if any(
             fact.get("midnight") and original["time"][:10] <= fact["time"][:10] <= back["time"][:10] and (fact["path"], fact["row"]) not in taken
             and _may_be_one(fact, back) and (ledgers.balance(fact) is None or ledgers.returned(fact, back))
             for fact in books[book, back["amount"]]) else original
+
+    def runs(earlier, run, original, back):
+        """Whether the balances follow from a row ``earlier`` through the whole run, in an order its clocks allow, and
+        the payment stands before the reversal in every such order."""
+        if any(ledgers.balance(fact) is None for fact in run):
+            return False
+        found, paid = False, ledgers.change(original, ledgers.way(original))
+        for order in permutations(run):
+            if all(one["time"] <= two["time"] for one, two in zip(order, order[1:])) and any(
+                    ledgers.follows([before, *order]) == len(order) for before in earlier):
+                at = next(index for index, fact in enumerate(order) if fact is back)
+                if not any(fact is original for fact in order[:at]) or ledgers.balance(back) - ledgers.balance(order[at - 1]) != -paid:
+                    return False
+                found = True
+        return found
 
     def tied(original, back):
         return (original["number"] and original["number"] == named(back)
