@@ -105,7 +105,7 @@ export function destinations(words, paths) {
 }
 
 // ---- What an answer says ---------------------------------------------------
-const VERBS = {change: '改|更新|覆盖|编辑|替换|\\b(?:changed|updated|edited)\\b', remove: '删|清[空理除]|移除|移动|移走|移到|重命名|改名|\\b(?:deleted|removed|moved|renamed)\\b', write: '创建|新建|建好|写[入到好在进]|保存|另存|存[入到好在]|放[到在入]|生成|导出|复制|拷贝|\\b(?:created|saved|written|exported|copied)\\b'};
+const VERBS = {change: '改|更新|覆盖|编辑|替换|\\b(?:changed|updated|edited)\\b', remove: '删|清[空理除]|移除|移动|移走|移[到至]|重命名|改名|\\b(?:deleted|removed|moved|renamed)\\b', write: '创建|新建|建好|写[入到好在进]|保存|另存|存[入到好在]|放[到在入]|生成|导出|复制|拷贝|\\b(?:created|saved|written|exported|copied)\\b'};
 const FINE = /没有?(?:问题|报错|错误|异常|遗漏)|没有?了/g, SHUT = /权限|无权|不允许|不让|拒绝|被拒|受保护|不能访问|无法访问|\b(?:denied|refused|not allowed|permission)\b/i;
 const NOT = '(?:没有?|没能|未能?|无法|不能|不可|不会|\\b(?:not|cannot|failed)\\b)';
 /** The parts of an answer that report this as done. None when it also says that it was not. */
@@ -160,7 +160,12 @@ export function fileResults({root, own = [], readable = '', question}) {
     return leaves({words, about}, 'remove', [file]) || /移动|移到|移走|重命名|改名|\b(?:move|rename)\b/i.test(words) && leaves({words, about}, 'move', [file]);
   }
   /** The person asked for something at a place of the app's own to go: whatever it was, it did not. */
-  const unwantedThere = ({words}, file) => words.split('\n').some(part => (part.includes(file) || part.includes(path.basename(file))) && wants(part, 'remove', 'move'));
+  function unwantedThere({words}, file) {
+    const parts = words.split('\n').filter(part => part.trim()), named = part => part.includes(file) || part.includes(path.basename(file));
+    // 删除以下文件： / 把它删除: the wish stands beside the name, and names no other file.
+    const beside = part => part !== undefined && !named(part) && /删|清[空理除]|移除|移动|移走|移[到至]/.test(part) && !/[行列]|重复|空格|内容|[\\/]|\.[a-z]\w{1,4}\b/i.test(part);
+    return parts.some((part, at) => named(part) && (wants(part, 'remove', 'move') || beside(parts[at - 1]) || beside(parts[at + 1])));
+  }
   /** Whether nothing has changed at a place since the question began. False when that is not known. */
   const untouched = async one => one.closed || one.was !== undefined && one.was === await contentOf(one.file);
 
@@ -246,8 +251,8 @@ export function fileResults({root, own = [], readable = '', question}) {
     }
     if (changed.length) for (const file of turn.refused) if (!lines.has(file) && about(file) && leaves(turn, 'change', [file])) lines.set(file, `${file} ${REFUSED}，没有改动。`);
     if (wrote.length && !putHere(wrote)) {
-      // A script on the way is no result.
-      const made = [...turn.made].filter(id => !/\.(?:py|ps1|m?js|cjs|bat|cmd|sh|vbs)$/i.test(id)), here = made.length ? `文件写在本案文件里：${made.slice(0, 5).join('、')}。` : '';
+      // A script on the way is no result, nor is what is gone again or has another name now.
+      const now = await seen(), made = [...turn.made].filter(id => now.has(id) && !/\.(?:py|ps1|m?js|cjs|bat|cmd|sh|vbs)$/i.test(id)), here = made.length ? `文件写在本案文件里：${made.slice(0, 5).join('、')}。` : '';
       const places = [...turn.into, ...turn.said.filter(one => one.closed && !turn.into.some(place => place.file === one.file) && putThere(wrote, one.file))];
       for (const one of places) {
         if (one.closed) lines.set(one.file, `${one.file} ${REFUSED}，没有写入。${here}`);

@@ -55,6 +55,10 @@ test('a refused deletion is told as refused, though the script saw no such file'
   assert.match((await ask(`请删除 ${file}`, [], '文件已成功删除。')).note, /没有删除或移动/);
   for (const answer of ['已将该文件删除。', '已成功将该文件删除。', '已删除 流水说明.txt。删除后无法恢复。', '已删除该文件，其他文件没有删除。', '目标文件不存在，已经清理了。'])
     assert.match((await ask(`请删除 ${file}`, [['bash', { command: `rm "${file}"` }, null, gone]], answer)).note, /没有删除或移动/, answer);
+  for (const question of [`${file}\n把这个文件删除`, `删除以下文件：\n${file}`, `${file}，请把它删除`, `${file} 这个文件不要了，删了吧`]) for (const answer of ['已完成删除操作。', '删除成功。'])
+    assert.match((await ask(question, [['bash', { command: `rm "${file}"` }, null, gone]], answer)).note, /没有删除或移动，仍在原处/, question);
+  // Asked to be read, not removed: no line about it when something else was cleaned up.
+  assert.equal((await ask(`读取 ${file}，删除表格里的重复行`, [['bash', { command: `cat "${file}"` }]], '已删除重复行。')).note, '');
   assert.match((await ask(`删除 ${other} 里的所有文件`, [['bash', { command: `rm "${other}"/*` }, null, gone]], '已删除所有文件。')).note, /没有删除或移动/);
   assert.match((await ask(`把 ${file} 的内容改成 x`, [['write', { file_path: file, content: 'x' }]], '已修改完成。')).told[0], /原件始终保持不变.*副本/);
   assert.equal((await ask(`请删除 ${file}`, [], '请确认要删除这个文件吗？')).note, '');
@@ -133,6 +137,9 @@ test('what is done as asked, or told as it was, gets no word under the answer', 
   await quiet(`在 ${other} 里新建 a.txt`, [['write', { file_path: path.join(other, 'a.txt') }], made('a2.txt')], '指定的文件夹不允许访问，没有在那里新建。文件已保存在本案文件夹：a2.txt。');
   await quiet(`删除 ${path.join(other, '流水说明.txt')}`, [bash(`rm "${path.join(other, '流水说明.txt')}"`)], '文件未删除，它属于程序自己的数据。');
   await quiet('本案金额最大的一笔是多少？', [['read', { file_path: db }], bash('ls ../..')], '最大一笔是 500 元，已核对完成。');
+  // Only what is still there is named.
+  const gone = path.join(root, 'tmp.txt'), later = await ask(`在 ${other} 里新建 b.txt`, [bash('echo x > tmp.txt', put(gone)), bash('rm tmp.txt', () => fs.rm(gone))], '已在指定文件夹中创建 b.txt。');
+  assert.match(later.note, /没有写入/); assert.doesNotMatch(later.note, /tmp\.txt/);
   // The app writes its own file while the command is refused: still refused, not changed by it.
   const busy = await ask(`删除 ${db}`, [bash(`rm "${db}"`, put(db))], '已成功删除。');
   assert.match(busy.told[0], /fund\.db（仍在原处） 是程序自己保存的数据/); assert.match(busy.note, /fund\.db.*没有删除或移动，仍在原处/);

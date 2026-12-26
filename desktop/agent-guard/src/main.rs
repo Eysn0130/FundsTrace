@@ -409,12 +409,15 @@ mod imp {
     /// The thing of this name in an open folder. No other path leads to it, so a folder on the way that is swapped for
     /// a link meanwhile cannot send the stamp elsewhere.
     fn open_at(folder: &Handle, name: &[u16], access: u32, how: u32, options: u32) -> Result<Handle, u32> {
+        open_as(folder, name, access, SHARE_ALL, how, options)
+    }
+    fn open_as(folder: &Handle, name: &[u16], access: u32, share: u32, how: u32, options: u32) -> Result<Handle, u32> {
         let bytes = (name.len() * 2) as u16;
         let name = NtName { length: bytes, room: bytes, text: name.as_ptr() };
         let object = NtObject { size: size_of::<NtObject>() as u32, folder: folder.0, name: &name, attributes: 0, security: null(), quality: null() };
         let (mut file, mut status) = (null_mut(), [0usize; 2]);
         let code = unsafe {
-            NtCreateFile(&mut file, access | SYNCHRONIZE, &object, &mut status, null(), 0, SHARE_ALL, how, NT_OPEN_AS_IS | options, null(), 0)
+            NtCreateFile(&mut file, access | SYNCHRONIZE, &object, &mut status, null(), 0, share, how, NT_OPEN_AS_IS | options, null(), 0)
         } as u32;
         if code == 0 { Ok(Handle(file)) } else { Err(code) }
     }
@@ -422,8 +425,7 @@ mod imp {
     fn open_in(folder: &Handle, name: &[u16], access: u32) -> Result<Option<Handle>, u32> {
         match open_at(folder, name, access, NT_OPEN, 0) {
             Ok(file) => Ok(Some(file)),
-            // OBJECT_NAME_NOT_FOUND, DELETE_PENDING
-            Err(0xC000_0034 | 0xC000_0056) => Ok(None),
+            Err(NAME_NOT_FOUND | DELETE_PENDING) => Ok(None),
             Err(code) => Err(code),
         }
     }
@@ -433,80 +435,100 @@ mod imp {
 
     // --- Things whose access list the app may not change
 
-    fn inform(file: &Handle, (class, _): (u32, u32), info: &[u8]) -> Outcome<()> {
+    /// Names only this program gives, and 本案文件 does not show. What a stop left under them is dealt with by the next stamp.
+    const COPY: &str = ".fundstrace-copy-";
+    const MOVING: &str = ".fundstrace-moving-";
+    fn units(text: &str) -> Vec<u16> {
+        text.encode_utf16().collect()
+    }
+
+    fn inform(file: &Handle, class: u32, info: &[u8]) -> Outcome<()> {
         let mut status = [0usize; 2];
         let code = unsafe { NtSetInformationFile(file.0, &mut status, info.as_ptr().cast(), info.len() as u32, class) } as u32;
         if code == 0 { Ok(()) } else { Err(format!("Replacing a file of another account failed (0x{code:08X})")) }
     }
     fn remove(file: &Handle) -> Outcome<()> {
-        inform(file, NT_REMOVE, &NT_REMOVE.1.to_le_bytes())
+        // The flags are read as a number: aligned like one.
+        let flags = [NT_REMOVE.1];
+        inform(file, NT_REMOVE.0, unsafe { std::slice::from_raw_parts(flags.as_ptr().cast(), 4) })
     }
-    /// Within the folder. A file of the new name is replaced in one step.
-    fn rename(file: &Handle, folder: &Handle, name: &[u16]) -> Outcome<()> {
-        // FILE_RENAME_INFORMATION: the flags at 0, the folder at 8, the name's length at 16, the name at 20.
-        let mut info = vec![0u8; 20];
-        info[..4].copy_from_slice(&NT_RENAME.1.to_le_bytes());
-        info[8..16].copy_from_slice(&(folder.0 as u64).to_le_bytes());
-        info[16..20].copy_from_slice(&((name.len() * 2) as u32).to_le_bytes());
-        info.extend(name.iter().flat_map(|unit| unit.to_le_bytes()));
-        inform(file, NT_RENAME, &info)
-    }
-    /// A new thing beside the others, under a name 本案文件 does not show. It takes its access list from the folder.
-    fn create_in(folder: &Handle, word: &str, options: u32) -> Outcome<(Handle, Vec<u16>)> {
-        for turn in 0..1000 {
-            let name: Vec<u16> = format!(".fundstrace-{word}-{}-{turn}", std::process::id()).encode_utf16().collect();
-            let access = DELETE | FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES;
-            match open_at(folder, &name, access, NT_CREATE, options) {
-                Ok(file) => return Ok((file, name)),
-                Err(NAME_COLLISION) => {}
-                Err(code) => return Err(code_text(code)),
-            }
+    /// Into the folder under this name. `over`: a file of that name is replaced in one step; otherwise that is an error.
+    fn rename(file: &Handle, folder: &Handle, name: &[u16], over: bool) -> Outcome<()> {
+        // FILE_RENAME_INFORMATION: the flags at 0, the folder at 8, the name's length at 16, the name at 20. The structure
+        // is 24 long, and nothing shorter is taken.
+        let mut info = vec![0u64; (20 + name.len() * 2).div_ceil(8).max(3)];
+        let bytes = unsafe { std::slice::from_raw_parts_mut(info.as_mut_ptr().cast::<u8>(), info.len() * 8) };
+        bytes[..4].copy_from_slice(&(NT_RENAME.1 | u32::from(over)).to_le_bytes());
+        bytes[8..16].copy_from_slice(&(folder.0 as u64).to_le_bytes());
+        bytes[16..20].copy_from_slice(&((name.len() * 2) as u32).to_le_bytes());
+        for (at, unit) in name.iter().enumerate() {
+            bytes[20 + at * 2..22 + at * 2].copy_from_slice(&unit.to_le_bytes());
         }
-        Err("no free name".into())
+        inform(file, NT_RENAME.0, bytes)
     }
-    fn copy_file(from: &Handle, to: &Handle) -> Outcome<()> {
+
+    /// The file in a new one, which takes its access list from the folder, then in one step in the old one's place.
+    fn replace_file(folder: &Handle, name: &[u16]) -> Outcome<()> {
+        // No one writes to it meanwhile: what they wrote would be lost.
+        let file = open_as(folder, name, FILE_READ_DATA | FILE_READ_ATTRIBUTES, SHARE_READ_DELETE, NT_OPEN, 0).map_err(code_text)?;
+        let access = DELETE | FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES;
+        let new = (0..1000).find_map(|turn| match open_as(folder, &units(&format!("{COPY}{}-{turn}", std::process::id())), access, 0, NT_CREATE, 0) {
+            Err(NAME_COLLISION) => None,
+            other => Some(other.map_err(code_text)),
+        }).unwrap_or_else(|| Err("no free name".into()))?;
         let borrowed = |file: &Handle| ManuallyDrop::new(unsafe { File::from_raw_handle(file.0.cast()) });
-        let (from, to) = (borrowed(from), borrowed(to));
         let copied = || -> std::io::Result<()> {
+            let (from, to) = (borrowed(&file), borrowed(&new));
             std::io::copy(&mut &*from, &mut &*to)?;
             to.set_times(FileTimes::new().set_modified(from.metadata()?.modified()?))?;
             to.sync_all()
         };
-        copied().map_err(|error| format!("Copying a file of another account failed ({error})"))
-    }
-    /// The content of a folder into a new one. Every thing is open for removal before anything is done, so what cannot be
-    /// removed afterwards stops this in time. Comes back with those handles, the innermost last.
-    fn copy_folder(from: &Handle, to: &Handle, left: &mut Vec<Handle>, depth: u32) -> Outcome<()> {
-        if depth > 60 {
-            return Err("folders of another account are nested too deep".into());
+        let done = copied().map_err(|error| format!("Copying a file of another account failed ({error})")).and_then(|()| rename(&new, folder, name, true));
+        if done.is_err() {
+            let _ = remove(&new);
         }
+        done
+    }
+    /// All that is directly in a folder into another one on the same disk, each in one step, with its content untouched.
+    fn move_all(from: &Handle, to: &Handle) -> Outcome<()> {
         for name in names(from)? {
-            let file = open_at(from, &name, DELETE | FILE_READ_DATA | FILE_READ_ATTRIBUTES, NT_OPEN, 0).map_err(code_text)?;
-            let info = facts(&file)?;
-            if info.attributes & ATTRIBUTE_REPARSE_POINT != 0 {
-                return Err("a folder of another account holds a link".into());
-            }
-            let inside = info.attributes & ATTRIBUTE_DIRECTORY != 0;
-            let new = open_at(to, &name, DELETE | FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES, NT_CREATE,
-                if inside { NT_DIRECTORY } else { 0 }).map_err(code_text)?;
-            if inside {
-                let at = left.len();
-                left.push(file);
-                let from = Handle(left[at].0);
-                let done = copy_folder(&from, &new, left, depth + 1);
-                std::mem::forget(from);
-                done?;
-            } else {
-                copy_file(&file, &new)?;
-                left.push(file);
-            }
+            rename(&open_at(from, &name, DELETE | FILE_READ_ATTRIBUTES, NT_OPEN, 0).map_err(code_text)?, to, &name, false)?;
         }
         Ok(())
     }
+    /// A new folder beside the old one takes what is in it, then its name. What was moved is stamped like the rest, one by
+    /// one. Every thing is always in one of the two, whose name says which folder it is: a stop at any point loses nothing,
+    /// and the next stamp goes on from there. `old` is None when only the new one is left.
+    fn replace_folder(folder: &Handle, name: &[u16], old: Option<Handle>) -> Outcome<()> {
+        let access = DELETE | FILE_READ_DATA | FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_READ_ATTRIBUTES;
+        let how = if old.is_some() { NT_OPEN_IF } else { NT_OPEN };
+        let new = open_at(folder, &[units(MOVING), name.to_vec()].concat(), access, how, NT_DIRECTORY).map_err(code_text)?;
+        if facts(&new)?.attributes & ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err("a link has the name of a new folder".into());
+        }
+        if let Some(old) = old {
+            if let Err(error) = move_all(&old, &new).and_then(|()| remove(&old)) {
+                if move_all(&new, &old).is_ok() {
+                    let _ = remove(&new);
+                }
+                return Err(error);
+            }
+        }
+        // A program that looks into the folder just then (a virus scanner) holds this up for a moment.
+        let mut done = rename(&new, folder, name, false);
+        for _ in 0..20 {
+            if done.is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            done = rename(&new, folder, name, false);
+        }
+        done
+    }
     /// Another account may have put a thing here (a program run as administrator, a folder moved in from elsewhere) whose
-    /// access list the user may not change, while a Host, which is the same user, could open it. It is copied into a new
-    /// one, which takes the folder's own list, and the old one goes: the folder's rights allow that. False: no one with
-    /// this sign-in can open it, so neither can a Host.
+    /// access list the user may not change, while a Host, which is the same user, could open it. A new one takes its place,
+    /// with the folder's own list: the folder's rights allow that. False: no one with this sign-in can open it, so neither
+    /// can a Host.
     fn replace(folder: &Handle, name: &[u16]) -> Outcome<bool> {
         let file = match open_at(folder, name, DELETE | FILE_READ_DATA | FILE_READ_ATTRIBUTES, NT_OPEN, 0) {
             Ok(file) => file,
@@ -524,6 +546,8 @@ mod imp {
                     _ => Err("a folder of another account in a case folder cannot be protected".into()),
                 };
             }
+            // Gone meanwhile.
+            Err(NAME_NOT_FOUND | DELETE_PENDING) => return Ok(false),
             Err(code) => return Err(code_text(code)),
         };
         let info = facts(&file)?;
@@ -531,28 +555,41 @@ mod imp {
             return Ok(false);
         }
         if info.attributes & ATTRIBUTE_DIRECTORY == 0 {
-            let (new, _) = create_in(folder, "copy", 0)?;
-            let done = copy_file(&file, &new).and_then(|()| rename(&new, folder, name));
-            if done.is_err() {
-                let _ = remove(&new);
-            }
-            return done.map(|()| true);
+            drop(file);
+            replace_file(folder, name)?;
+        } else {
+            replace_folder(folder, name, Some(file))?;
         }
-        let (new, new_name) = create_in(folder, "copy", NT_DIRECTORY)?;
-        let mut left = Vec::new();
-        copy_folder(&file, &new, &mut left, 0)?;
-        // The new one has all of it from here on: whatever stops this now loses nothing.
-        let aside: Vec<u16> = String::from_utf16_lossy(&new_name).replace("-copy-", "-old-").encode_utf16().collect();
-        rename(&file, folder, &aside)?;
-        if let Err(error) = rename(&new, folder, name) {
-            let _ = rename(&file, folder, name);
-            return Err(error);
-        }
-        while let Some(one) = left.pop() {
-            remove(&one)?;
-        }
-        remove(&file)?;
         Ok(true)
+    }
+    /// The names in a folder, after what an earlier stamp that was stopped left there is dealt with. What cannot be is
+    /// stamped like any other thing.
+    fn settled(folder: &Handle, stamp: &Stamp) -> Outcome<Vec<Vec<u16>>> {
+        let found = names(folder)?;
+        let (copy, moving) = (units(COPY), units(MOVING));
+        if stamp.linked || !found.iter().any(|name| name.starts_with(&copy) || name.starts_with(&moving)) {
+            return Ok(found);
+        }
+        for name in &found {
+            if name.starts_with(&copy) {
+                // The original is still in its place. One that is being written is another stamp's, and cannot be opened.
+                if let Ok(left) = open_at(folder, name, DELETE | FILE_READ_ATTRIBUTES, NT_OPEN, 0) {
+                    if facts(&left)?.attributes & ATTRIBUTE_DIRECTORY == 0 {
+                        let _ = remove(&left);
+                    }
+                }
+            } else if name.len() > moving.len() && name.starts_with(&moving) {
+                let old = &name[moving.len()..];
+                let _ = match open_at(folder, old, DELETE | FILE_READ_DATA | FILE_READ_ATTRIBUTES, NT_OPEN, 0) {
+                    Err(NAME_NOT_FOUND) => replace_folder(folder, old, None),
+                    Ok(old_folder) if facts(&old_folder)?.attributes & (ATTRIBUTE_DIRECTORY | ATTRIBUTE_REPARSE_POINT) == ATTRIBUTE_DIRECTORY => {
+                        replace_folder(folder, old, Some(old_folder))
+                    }
+                    _ => Ok(()),
+                };
+            }
+        }
+        names(folder)
     }
 
     /// Whether the thing already carries a stamp: only stamps have conditional entries here.
@@ -608,7 +645,7 @@ mod imp {
         if !ours(&first)? {
             return Err("this disk keeps no access lists".into());
         }
-        let mut inside: Vec<Vec<u16>> = names(&first)?;
+        let mut inside: Vec<Vec<u16>> = settled(&first, stamp)?;
         inside.retain(|name| !stamp.skip.contains(&String::from_utf16_lossy(name).to_lowercase().encode_utf16().collect::<Vec<u16>>()));
         // Folders still to do, each with the names left in it. Not a recursion: an Agent may nest folders very deep.
         let (mut count, mut open_folders) = ((1, 0), vec![(first, inside)]);
@@ -656,7 +693,7 @@ mod imp {
         if facts(&again)?.attributes & ATTRIBUTE_REPARSE_POINT != 0 {
             return Ok(Some(None));
         }
-        let found = names(&again)?;
+        let found = settled(&again, stamp)?;
         Ok(Some(Some((again, found))))
     }
 

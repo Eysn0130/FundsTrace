@@ -64,14 +64,15 @@ export async function apply(ctx, {guarded = false, own = [], readable = ''} = {}
   const load = name => import(pathToFileURL(createRequire(process.argv[1]).resolve(name)).href);
   const {isAgentLoopRequest} = await load('@deepseek-ai/dsh-llm'), {scopeTarget} = await load('@deepseek-ai/dsh-scope');
   const root = await realpath(process.cwd());
-  await mountFileGuard(ctx, {isAgentLoopRequest, root, store:path.join(path.dirname(root), 'file-copies'), own:guarded ? own : [], readable});
+  let declined = () => [];
+  await mountFileGuard(ctx, {declined:(...given) => declined(...given), isAgentLoopRequest, root, store:path.join(path.dirname(root), 'file-copies'), own:guarded ? own : [], readable});
   // Mounted here, one after another: the last is asked first. A way around the data guard is refused before anything
   // opens the file, and the person is asked before copies are taken.
-  mountAsk(ctx, {scopeTarget, root});
+  declined = mountAsk(ctx, {scopeTarget, root});
   if (guarded) shareGuard.apply(ctx);
 }
 
-export async function mountFileGuard(ctx, {isAgentLoopRequest, root, store, own = [], readable = ''}) {
+export async function mountFileGuard(ctx, {isAgentLoopRequest, root, store, own = [], readable = '', declined = () => []}) {
   // The Harness's own LibreOffice, by its public service: false only when it takes the file and cannot open it.
   async function opens(name, bytes) {
     const kit = ctx.get('officeKit'), version = createHash('sha256').update(bytes).digest('hex');
@@ -172,6 +173,7 @@ export async function mountFileGuard(ctx, {isAgentLoopRequest, root, store, own 
     if (key(agent) === '') return '';
     const lines = [...notes.get(id) ?? [], ...notes.get('') ?? []];
     if (agent) lines.push(...await results.closing(agent, answer).catch(error => { report('An answer could not be held to the files', error); return []; }));
+    if (agent) lines.push(...declined(agent, answer));
     notes.delete(id); notes.delete('');
     return lines.length ? '\n\n**程序核对**：' + [...new Set(lines)].join('\n') : '';
   });

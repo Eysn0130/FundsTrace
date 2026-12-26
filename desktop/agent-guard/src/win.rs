@@ -19,6 +19,7 @@ pub const WRITE_DAC: u32 = 0x0004_0000;
 pub const FILE_READ_ATTRIBUTES: u32 = 0x80;
 pub const FILE_LIST_DIRECTORY: u32 = 0x1;
 pub const SHARE_ALL: u32 = 0x7;
+pub const SHARE_READ_DELETE: u32 = 0x5;
 pub const OPEN_EXISTING: u32 = 3;
 /// BACKUP_SEMANTICS (to open folders) | OPEN_REPARSE_POINT (never through a link).
 pub const OPEN_AS_IS: u32 = 0x0200_0000 | 0x0020_0000;
@@ -139,16 +140,20 @@ pub const NT_OPEN_AS_IS: u32 = 0x0020_0000 | 0x4000 | 0x20;
 pub const DELETE: u32 = 0x0001_0000;
 pub const FILE_READ_DATA: u32 = 0x1;
 pub const FILE_WRITE_DATA: u32 = 0x2;
+pub const FILE_APPEND_DATA: u32 = 0x4;
 pub const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
 pub const NT_OPEN: u32 = 1;
 pub const NT_CREATE: u32 = 2;
+pub const NT_OPEN_IF: u32 = 3;
 pub const NT_DIRECTORY: u32 = 0x1;
 pub const ACCESS_DENIED: u32 = 0xC000_0022;
 pub const NAME_COLLISION: u32 = 0xC000_0035;
+pub const NAME_NOT_FOUND: u32 = 0xC000_0034;
+pub const DELETE_PENDING: u32 = 0xC000_0056;
 /// FileDispositionInformationEx: DELETE | POSIX_SEMANTICS | IGNORE_READONLY_ATTRIBUTE.
 pub const NT_REMOVE: (u32, u32) = (64, 0x1 | 0x2 | 0x10);
-/// FileRenameInformationEx: REPLACE_IF_EXISTS | POSIX_SEMANTICS | IGNORE_READONLY_ATTRIBUTE.
-pub const NT_RENAME: (u32, u32) = (65, 0x1 | 0x2 | 0x40);
+/// FileRenameInformationEx: POSIX_SEMANTICS | IGNORE_READONLY_ATTRIBUTE.
+pub const NT_RENAME: (u32, u32) = (65, 0x2 | 0x40);
 #[link(name = "ntdll")]
 extern "system" {
     pub fn NtSetInformationFile(file: HANDLE, status: *mut [usize; 2], info: *const c_void, size: u32, class: u32) -> i32;

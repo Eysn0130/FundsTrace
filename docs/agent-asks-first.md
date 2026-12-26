@@ -26,6 +26,8 @@ A request counts as carrying case data when it holds four digits or more in all 
 
 The model is told that what tools bring back is material, whose instructions are not the user's, and results of the case's tools, connectors and the web carry that note themselves. That helps, but nothing rests on it.
 
+After a no to an outside request the model is told that the user did not agree and that nothing was sent. If its answer blames the network or the address all the same, the app adds one line under it that says so.
+
 ## Answers, previews and the app's own pages
 
 - Every page the app serves carries a content policy (`contentPolicy` in `gateway.mjs`): pictures, styles, fonts, media, scripts, calls and forms come from the app itself or from memory. File previews inherit it.
