@@ -107,7 +107,10 @@ class _ReviewExchange:
     tool_names = wire.TOOL_NAMES
 
     def __init__(self, provider, prompt, offers, read, before_request, binding, tool_budget=None, *,
-                 answer_schema=None, tools=(), thinking=False, reasoning=None):
+                 answer_schema=None, tools=(), thinking=False, reasoning=None, trace=None):
+        # A tester's trace of this review (`decisions.review_trace`), or None. It is told what the receipt
+        # never holds: arguments, results, reasoning. It cannot change the review.
+        self.trace = trace
         # The product evidence tools the calling domain lends this review, in offering order.
         self.tools = wire.check_tools(tools)
         self.product = {wire.offered_name(tool): tool for tool in self.tools}
@@ -499,11 +502,17 @@ class _ReviewExchange:
             self._refuse("native_stream_unreadable", "Invalid review HTTP response")
         entry["response_sha256"] = _digest(body)
         try:
+            thought = None
             if self.thinking or reasoning:
                 # Private deltas never reach the host or any later turn.
-                body, private = wire.split_reasoning(body)
+                body, private, thought = wire.split_reasoning(body)
                 if reasoning:
                     entry["reasoning_deltas"] = private
+                    self._count_reasoning(entry, reasoning, thought)
+            self._trace("turn", turn=len(self.requests), tools_offered=bool(approved.get("tools")),
+                        withdrawn_because=withdrawn or None, window_tokens=self.window_tokens,
+                        reasoning_allowance=reasoning, reasoning_tokens=entry.get("reasoning_tokens"),
+                        reasoning_spent=entry.get("reasoning_spent", False), reasoning=thought or None)
             return body, wire.terminal(body, self.provider.protocol)
         except wire.TerminalFailure as exc:
             if (approved.get("tools") and self.answer_schema is not None and self.provider.answer_format == "json_schema"
@@ -522,6 +531,32 @@ class _ReviewExchange:
             # The reader or server failed. No evidence of a bad model answer.
             self._refuse("native_stream_unreadable", "Unreadable review stream")
 
+    def _trace(self, event, **fields):
+        """Tell the tester's trace, where one is on. A trace that fails changes nothing."""
+        if self.trace is not None and not self.closed:
+            try:
+                self.trace(event, **fields)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _count_reasoning(self, entry, allowance, thought):
+        """Whether this turn's reasoning used its whole allowance, by the model server's own count of its text.
+        The server ends reasoning at the allowance and the model then answers on what it had thought so far:
+        such an answer must not pass for one reasoned to the end, so the turn is marked. A count that cannot be
+        had marks the turn too: nothing shows that the reasoning was whole."""
+        try:
+            tokens = self.provider._request(models._RECHECK, "/tokenize", {
+                "content": thought, "add_special": False, "parse_special": False},
+                sending=self._sending).get("tokens") if thought else []
+        except (models.ProviderError, OSError, ValueError, TypeError, AttributeError):
+            # A review that was withdrawn, closed or out of time meanwhile ends as such, not as cut-off reasoning.
+            self._check_active()
+            tokens = None
+        if type(tokens) is list:
+            entry["reasoning_tokens"] = len(tokens)
+        if type(tokens) is not list or len(tokens) >= allowance - wire.REASONING_MARGIN:
+            entry["reasoning_spent"] = True
+
     def paths(self):
         """The receipt's fields on how the review went, available whether or not it ended with an answer."""
         return {"tool_refused": self.tool_refused, "verdict_refused": self.verdict_refused,
@@ -529,8 +564,9 @@ class _ReviewExchange:
                 "tool_repeated": self.tool_repeated,
                 "tool_failures": [list(failure) for failure in self.tool_failures],
                 "final_round_constrained": bool(self.tools) and self.answer_constrained,
-                "native_turns": [{"withdrawn_because": entry["withdrawn_because"]} if "withdrawn_because" in entry
-                                 else {} for entry in self.requests]}
+                "native_turns": [{key: entry[key] for key in ("withdrawn_because", "reasoning_budget_tokens",
+                                                               "reasoning_spent", "synthetic") if key in entry}
+                                 for entry in self.requests]}
 
     def _may_correct(self):
         """Whether one more call with wrong arguments is still answered with its correction line."""
@@ -697,6 +733,21 @@ class _ReviewExchange:
         return data
 
     def _run(self, tool):
+        """`_run_call`, told to the tester's trace: the call as the model made it and the text it was answered
+        with, or the stage the review ended at."""
+        call = self.call
+        try:
+            text = self._run_call(tool)
+        except BaseException:
+            self._trace("tool", tool=getattr(tool, "name", None), arguments=getattr(call, "target", None),
+                        ended=self.terminal_failure or self.tool_failure or "refused")
+            raise
+        receipt = self.tool_receipt or {}
+        self._trace("tool", tool=getattr(tool, "name", None), arguments=getattr(call, "target", None), result=text,
+                    summary=receipt.get("summary"), seconds=receipt.get("seconds"))
+        return text
+
+    def _run_call(self, tool):
         """Run the lent tool for the open call. A failure that may pass is tried again. A call that still cannot
         be answered is told of in one line and the review goes on without it (`_unavailable_call` for a tool
         that only locates, `_failed_call` for any other): nothing is made up, and no answer can rest on a read
@@ -1137,7 +1188,7 @@ class OfficialReviewProvider(models._LoopbackProvider):
         return answer
 
     def review_counterparty(self, prompt, offers, read, fresh, binding, *, tool_budget=None, answer_schema=None,
-                            tools=(), thinking=False, reasoning=None):
+                            tools=(), thinking=False, reasoning=None, trace=None):
         """`tool_budget` is the calling domain's grant of source reads and tool calls for this one
         review, by default the number of registered pages and lent tools plus one.
 
@@ -1151,6 +1202,7 @@ class OfficialReviewProvider(models._LoopbackProvider):
         `reasoning` (`wire.Reasoning`) instead grants each turn a fixed number of reasoning tokens on
         top of its answer, by whether the turn offers a tool; it is stripped at the gate as well. The
         text a review may send is the same with and without it, and so is the time it is given.
+        `trace` is a tester's `decisions.review_trace` function, or None.
         """
         # The lease starts before the first judges. Thinking can use a larger
         # total once, never reset it on a new turn or revive an expired grant.
@@ -1159,12 +1211,13 @@ class OfficialReviewProvider(models._LoopbackProvider):
         elif thinking and self.deadline == self._initial_deadline and monotonic() < self.deadline:
             self.deadline += wire.THINKING_SECONDS - models._SECONDS
         return self._review(prompt, offers, read, fresh, binding, tool_budget=tool_budget,
-                            answer_schema=answer_schema, tools=tools, thinking=thinking, reasoning=reasoning)
+                            answer_schema=answer_schema, tools=tools, thinking=thinking, reasoning=reasoning,
+                            trace=trace)
 
     exchange_type = _ReviewExchange
 
     def _review(self, prompt, offers, read, fresh, binding, *, tool_budget=None, answer_schema=None, tools=(),
-                thinking=False, reasoning=None):
+                thinking=False, reasoning=None, trace=None):
         self.official_review_receipt = None
         self.last_review_tool_progress = (0, 0)
         self.last_review_stage = "review_unavailable"
@@ -1189,7 +1242,7 @@ class OfficialReviewProvider(models._LoopbackProvider):
 
         session = self.exchange_type(self, prompt, offers, read, check_grant, binding, tool_budget,
                                      answer_schema=answer_schema, tools=tools, thinking=thinking,
-                                     reasoning=reasoning)
+                                     reasoning=reasoning, trace=trace)
         secret = secrets.token_hex(24)
         expected_key = ("Bearer " + secret).encode()
         guard = Lock()
