@@ -1139,3 +1139,76 @@ def test_one_answer_settles_an_account_with_many_such_rows(client, database, ope
     after = _marked(database, case)
     assert after.pop(row) == ("in", None, "in") and list(after) == [row + 2]    # Eleven are left: one speaks for them.
     assert after[row + 2][1].startswith(table_import.table_amount_sign.ROWS_DOUBT_REASON)
+
+
+def card_book(*, flags, block=4, days=False, again=True, **changed):
+    """Twelve payments of a card without balances, each block of rows printed twice where ``again``. ``flags``: by row."""
+    rows = []
+    for n in range(12):
+        clock = "" if days else f" {8 + n:02d}:07:{13 + n}"
+        cells = {"number": f"SYN{n:04d}", "amount": f"{100 + n}.00", **changed.get(f"row{n}", {})}
+        rows.append(f"2026-03-0{1 + n // 4}{clock},{OWN},合成甲,{OTHER},合成乙,{flags[n % len(flags)]},{cells['amount']},,CNY,{cells['number']},消费")
+    return rows if not again else [row for start in range(0, 12, block) for row in rows[start:start + block] * 2]
+
+
+WAITING = ("出", "", "", "进")  # rows 1, 2, 5, 6, 9 and 10 of twelve
+
+
+def test_a_waiting_payment_printed_twice_is_listed_once_and_one_answer_settles_it(client, database, opened):
+    once = source_ledger.open_row_totals(source_ledger.open_rows(opened("\n".join((HEAD, *card_book(flags=WAITING, again=False), "")).encode())))
+    case = opened("\n".join((HEAD, *card_book(flags=WAITING), "")).encode())
+    assert source_ledger.open_row_totals(source_ledger.open_rows(case)) == once == [{"currency": "CNY", "count": 6, "amount": "633.00"}]
+    assert [item["source_row"] for item in client.get(f"/api/v1/cases/{case}/row-directions").json()["items"]] == [3, 4, 11, 12, 19, 20]
+    # The canvas node, the case's statistics and the workbook say the same.
+    client.post("/api/track", json={"case_id": case, "flow_ids": [
+        str(row["id"]) for row in database.q_raw("select id from effective_flows where case_id=?", [case])]}).raise_for_status()
+    stated, _, sheet, node, _ = shown(client, case)
+    assert "本案 6 条原行收付方向未能认定" in source_ledger.question_export_note(case)
+    assert stated == once and len(sheet) == 6 and node == (6, [{"currency": "CNY", "amount": "633.00"}])
+    settle(client, database, case, "out", row=3)
+    assert source_ledger.open_row_totals(source_ledger.open_rows(case)) == [{"currency": "CNY", "count": 5, "amount": "532.00"}]
+    assert [str(row["amount"]) for row in database.q_raw("select amount from effective_flows where case_id=?", [case])].count("101.00") == 1
+
+
+@pytest.mark.parametrize("other", [{"number": "SYN9999"}, {"amount": "101.50"}, {"number": ""}], ids=["number", "amount", "no number"])
+def test_waiting_rows_that_are_not_one_payment_stay_apart(client, opened, other):
+    rows = card_book(flags=WAITING, again=False)
+    twin = rows[1].replace("SYN0001", other.get("number", "SYN0001")).replace("101.00", other.get("amount", "101.00"))
+    first = rows[1].replace("SYN0001", "") if other.get("number") == "" else rows[1]
+    case = opened("\n".join((HEAD, rows[0], first, twin, *rows[2:], "")).encode())
+    assert [row["source_row"] for row in source_ledger.open_rows(case)][:2] == [3, 4]
+    assert source_ledger.open_row_totals(source_ledger.open_rows(case))[0]["count"] == 7
+
+
+@pytest.mark.parametrize("lines", [
+    # One batch pays three people under one number; two rows alike within one moment, side by side and apart.
+    [f"2026-03-01 09:00:00,{OWN},合成甲,SYN-P{n},合成{n},,50.00,,CNY,SYN-B1,代发" for n in range(3)],
+    [f"2026-03-01 09:00:00,{OWN},合成甲,{OTHER},合成乙,,50.00,,CNY,SYN-B1,代发"] * 2,
+    [f"2026-03-01 09:00:00,{OWN},合成甲,{OTHER},合成乙,,{amount}.00,,CNY,SYN-B1,代发" for amount in (50, 70, 50)]],
+    ids=["three payees", "side by side", "apart"])
+def test_payments_under_one_number_that_no_second_print_explains_are_all_listed(client, opened, lines):
+    case = opened("\n".join((HEAD, *card_book(flags=("出", "进"), again=False), *lines, "")).encode())
+    assert [row["source_row"] for row in source_ledger.open_rows(case)] == [14 + n for n in range(len(lines))]
+
+
+def test_rows_under_a_mere_count_of_the_rows_are_listed_each(client, opened):
+    """No transaction number makes the two prints one payment, so the user is shown both."""
+    counted = {f"row{n}": {"number": str(n + 1)} for n in range(12)}
+    case = opened("\n".join((HEAD, *card_book(flags=WAITING, **counted), "")).encode())
+    assert source_ledger.open_row_totals(source_ledger.open_rows(case)) == [{"currency": "CNY", "count": 12, "amount": "1266.00"}]
+
+
+def test_the_same_rows_of_a_second_own_account_are_payments_of_their_own(client, database, opened):
+    second = "6222000000000034"
+    heading = HEAD.replace("本方账号,本方户名,", "")
+    rows = [line.replace(f"{OWN},合成甲,", "") for line in card_book(flags=WAITING, again=False)]
+    case = opened("\n".join((*(line for own in (OWN, second) for line in (f"账号：{own}" + "," * heading.count(","), heading, *rows, "")), "")).encode())
+    assert source_ledger.open_row_totals(source_ledger.open_rows(case)) == [{"currency": "CNY", "count": 12, "amount": "1266.00"}]
+    settle(client, database, case, "out", row=source_ledger.open_rows(case)[0]["source_row"])
+    assert source_ledger.open_row_totals(source_ledger.open_rows(case)) == [{"currency": "CNY", "count": 11, "amount": "1165.00"}]
+
+
+def test_waiting_rows_that_write_only_a_day_stand_for_themselves(client, opened):
+    """One answer does not settle the other print there, so both are listed."""
+    case = opened("\n".join((HEAD, *card_book(flags=WAITING, days=True), "")).encode())
+    assert source_ledger.open_row_totals(source_ledger.open_rows(case))[0]["count"] == 12

@@ -154,6 +154,9 @@ def main(argv=None):
         # Public synthetic fixture configuration, never an inherited real key.
         env["FUNDS_TRACE_LICENSE_SECRET"] = "synthetic-regression-key-not-for-use"
         env.pop("FUNDS_TRACE_LICENSE_PUBLIC_KEY_FILE", None)
+        # A tester's own settings for the review never reach the suite.
+        env.pop("FUNDS_TRACE_REVIEW_TRACE_DIR", None)
+        env.pop("FUNDS_TRACE_REVIEW_REASONING", None)
         env["PYTHONDONTWRITEBYTECODE"] = "1"
 
         def run(extra):

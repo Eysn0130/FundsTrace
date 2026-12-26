@@ -62,7 +62,7 @@ def assert_source_model(value, source, target, bounds):
 @pytest.mark.parametrize("missing_revision", [False, True])
 def test_payer_context_reuses_own_entry_and_preserves_complete_book(client, database, book, own_calls, missing_revision):
     cid, rows = book
-    anchor = rows["SYN-B-TARGET"]
+    anchor = rows["SYN-B1-TARGET"]
     account = anchor["payer_account"]
     if missing_revision:
         with database.transaction():
@@ -77,7 +77,7 @@ def test_payer_context_reuses_own_entry_and_preserves_complete_book(client, data
     assert (value["total"], value["pos"]) == (5, 5)
     assert value["ordering"] == {"status": "ok", "reasons": []}
     assert [row["trade_no"] for row in value["rows"]] == [
-        "SYN-B-FIRST", "SYN-B-SECOND", "SYN-B-USD", "SYN-B-COMPETITOR", "SYN-B-TARGET"]
+        "SYN-B1-FIRST", "SYN-B1-SECOND", "SYN-B1-USD", "SYN-B1-COMPETITOR", "SYN-B1-TARGET"]
     assert [row["amount"] for row in value["rows"]] == ["100.01", "20.02", "7.13", "50.03", "110.00"]
     assert [row["balance"] for row in value["rows"]] == ["140.01", "160.03", "7.13", "110.00", "0.00"]
     assert [row["currency"] for row in value["rows"]] == ["CNY", "CNY", "USD", "CNY", "CNY"]
@@ -87,18 +87,18 @@ def test_payer_context_reuses_own_entry_and_preserves_complete_book(client, data
                and row["context_group"] == "record:" + str(row["id"]) for row in value["rows"])
     assert_unresolved_funds(value["funds"], 5, [("CNY", "280.06"), ("USD", "7.13")])
     assert {str(key) for item in value["suggestions"]["sources"] for key in item["ids"]} == {
-        rows["SYN-B-FIRST"]["id"], rows["SYN-B-SECOND"]["id"]}
+        rows["SYN-B1-FIRST"]["id"], rows["SYN-B1-SECOND"]["id"]}
     assert value["suggestions"]["targets"] == []
     principal = value["principal"]
     assert principal["status"] == "ok" and principal["revision"] == value["analysis_revision"]
     assert principal["candidate_semantics"] == "independent_conditional_source_shares"
     assert principal["targets"] == [] and principal["reasons"] == []
     assert [item["source_flow_id"] for item in principal["source_candidates"]] == [
-        rows["SYN-B-SECOND"]["id"], rows["SYN-B-FIRST"]["id"]]
+        rows["SYN-B1-SECOND"]["id"], rows["SYN-B1-FIRST"]["id"]]
     # Opening 40.00 and both credits compete with an untracked 50.03 debit.
-    assert_source_model(principal["source_candidates"][0], rows["SYN-B-SECOND"], anchor,
+    assert_source_model(principal["source_candidates"][0], rows["SYN-B1-SECOND"], anchor,
                         ("0.00", "20.02", "20.02"))
-    assert_source_model(principal["source_candidates"][1], rows["SYN-B-FIRST"], anchor,
+    assert_source_model(principal["source_candidates"][1], rows["SYN-B1-FIRST"], anchor,
                         ("49.98", "100.01", "89.98"))
     assert own_calls == [(cid, account, anchor["id"], anchor["id"])]
 
@@ -106,7 +106,7 @@ def test_payer_context_reuses_own_entry_and_preserves_complete_book(client, data
 @pytest.mark.parametrize("direction", ["source", "target"])
 def test_payee_context_and_default_bulk_keep_independent_lookups(client, book, own_calls, direction):
     cid, rows = book
-    anchor = rows["SYN-B-TARGET" if direction == "source" else "SYN-B-FIRST"]
+    anchor = rows["SYN-B1-TARGET" if direction == "source" else "SYN-B1-FIRST"]
     side = "payer" if direction == "source" else "payee"
     account = anchor[side + "_account"]
     value = context(client, cid, anchor, side)
@@ -115,15 +115,15 @@ def test_payee_context_and_default_bulk_keep_independent_lookups(client, book, o
         assert value["principal"]["ledger_count"] == 4
         target = value["principal"]["targets"][-1]
         assert tuple(target[key] for key in ("id", "min", "max", "fifo")) == (
-            rows["SYN-B-TARGET"]["id"], "49.98", "100.01", "89.98")
+            rows["SYN-B1-TARGET"]["id"], "49.98", "100.01", "89.98")
     assert client.post("/api/main-accounts", json={"case_id": cid, "account": account}).status_code == 200
     own_calls.clear()
     response = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(anchor["id"])],
                                                   "direction": direction, "x": 5})
     assert response.status_code == 200, response.text
     result = response.json()
-    candidates = [rows["SYN-B-SECOND"]["id"], rows["SYN-B-FIRST"]["id"]] if direction == "source" else [
-        rows["SYN-B-COMPETITOR"]["id"], rows["SYN-B-TARGET"]["id"]]
+    candidates = [rows["SYN-B1-SECOND"]["id"], rows["SYN-B1-FIRST"]["id"]] if direction == "source" else [
+        rows["SYN-B1-COMPETITOR"]["id"], rows["SYN-B1-TARGET"]["id"]]
     # The ledger's nearest candidates; only those the rule proves are drawn (F31).
     assert result["detail"][0]["candidate_ids"] == candidates
     assert {str(key) for key in result["tracked_ids"]} == {anchor["id"], *result["detail"][0]["picked_ids"]}

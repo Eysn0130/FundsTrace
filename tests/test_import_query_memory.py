@@ -8,6 +8,7 @@ import json
 import re
 import sys
 import time
+from datetime import datetime
 
 import duckdb
 import pytest
@@ -72,6 +73,64 @@ def test_a_few_records_are_read_in_a_small_budget(database, wide_case, name):
     # The budget is a real one: the journal, held as the join did the other way round, does not fit.
     with pytest.raises(duckdb.OutOfMemoryException), database.import_transaction(single_thread=True) as c:
         c.execute("create temp table held as select details_json from import_records")
+
+
+@pytest.mark.parametrize("name,budget", [("rows to review", 48), ("every row, all marked", 160), ("why a row is reviewed", 48), ("a reversal", 64),
+                                         ("a party a copy names", 16), ("parties the copies name apart", 48)])
+def test_a_page_reads_a_few_records_in_a_small_budget(database, wide_case, name, budget):
+    """A page is read while an import runs, in the import's own budget: it must not make the import fail.
+    The journal's own columns are wide here (a long path), as those of a million records are."""
+    from app import case_reversals, counterparty_copies, source_ledger
+    case, flow, x = wide_case, 1_000_005, database.x
+    x("insert into batches(id,case_id) values (77,?)", [case])
+    x("update import_source_operations set batch_id=77")
+    x("""update import_records set member_path=case when record_no in (5,6,7,9) then 'table.csv' else repeat(md5(record_no::varchar),64) end""")
+    x("""update import_records set details_json=replace(details_json,'"sheet"',case when record_no=7 then '"party_account_question":"9","sheet"'
+        else '"possible_reversal_pair":"16","reversal_role":"possibly_reversed","sheet"' end) where record_no in (5,6,7)""")
+    if name == "every row, all marked":
+        x("""update import_records set member_path='table.csv',details_json=replace(details_json,'"sheet"','"possible_reversal_pair":"16","sheet"')
+            where record_no not in (5,6,7)""")
+    x("""insert into case_reversals(case_id,source_id,record_no,flow_id,role,paired,partner_source,partner_record)
+        values (?,'SYN-wide',5,?,'reversal',true,'SYN-wide',9)""", [case, flow])
+    x("""insert into counterparty_copies by name select ? case_id,? flow_id,'payee' side,'62' account,'合成' "name",'SYN-wide' source_id,5 record_no""", [case, flow])
+    x("""insert into import_identity_cells by name select ? case_id,'SYN-wide' source_id,i record_no,'counter' side,
+        case when i=5 then '62' else repeat(md5(i::varchar),20) end account_value,3 account_column from range(1,?) t(i)""", [case, RECORDS + 1])
+    if name == "parties the copies name apart":
+        x("update import_records set member_path='table.csv'")
+        x("update flows set payee_account='62',payee_name='合成' where id=?", [flow])
+        x("""update counterparty_copies set account='',name='',held='[["62","合成"],["63","合成"]]'""")
+    ask, said = {
+        "rows to review": (lambda: source_ledger.reversal_suspects(case, [flow + i for i in range(4)]), {"1000006", "1000007"}),
+        "every row, all marked": (lambda: len(source_ledger.reversal_suspects(case, range(1_000_001, 1_000_001 + RECORDS))), RECORDS - 1),
+        "why a row is reviewed": (lambda: "第 13 行" in source_ledger.reversal_suspect_note(case, flow + 1), True),
+        "a reversal": (lambda: "第 16 行是同一对冲正" in case_reversals.note(case, flow), True),
+        "a party a copy names": (lambda: counterparty_copies.note(case, flow), "对方「62 合成」取自这一笔的原件 SYN-wide.csv 第 12 行第 3 列。"),
+        "parties the copies name apart": (lambda: "62 合成，见《SYN-wide.csv》第 12 行、63 合成）" in counterparty_copies.note(case, flow), True),
+    }[name]
+    database.con().execute("checkpoint")
+    database.con().execute(f"set memory_limit='{budget}MiB'")
+    with database.import_transaction(single_thread=True):
+        assert ask() == said
+
+
+@pytest.mark.parametrize("name,budget", [("numbers written", 128), ("rows that write one", 320)])
+def test_the_rows_that_are_not_booked_are_not_held(database, wide_case, name, budget):
+    """A number a reversal cites is sought in the details of every row kept out of the totals, however many a case has.
+    The second budget is large for one record's fields, each read from its own copy of the details, not for the rows."""
+    from app import balance_chain, case_reversals
+    database.x("insert into batches(id,case_id) values (77,?)", [wide_case])
+    database.x("update import_source_operations set batch_id=77")
+    database.x("""update import_records set disposition='unresolved',details_json=replace(details_json,'"sheet"',
+        '"source_field_evidence":"[{\\"field\\":\\"trade_no\\",\\"raw\\":\\"'||(record_no+1000000)||'\\"}]","sheet"')""")
+    database.con().execute("checkpoint")
+    database.con().execute(f"set memory_limit='{budget}MiB'")
+    with database.import_transaction(single_thread=True):
+        if name == "numbers written":
+            assert case_reversals._named(wide_case, {"1000005": {"1000005"}, "77": {"77"}, "99": {"x99"}}, [("99", "1000006")]) == (
+                {"1000005", "77"}, {"1000006": {"99": False}})
+        else:
+            assert list(case_reversals._kept_out(wide_case, ["1000005"])) == [
+                ("1000005", balance_chain.account_key("SYN-A"), 1, datetime(2024, 1, 1))]
 
 
 def _nodes(plan):

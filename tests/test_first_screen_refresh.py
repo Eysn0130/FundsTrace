@@ -18,7 +18,7 @@ def named_swap(client, make_case):
     """The same 100 remains visible. Two different 20s outside the window trade places."""
     cid = make_case("SYN hidden membership")
     imported(client, cid, ["交易时间", "交易流水号", "付款方账号", "收款方账号", "金额", "币种"], [
-        [f"2026-03-01 {hour}:00:00", name, "SYN-A", name, value, "CNY"]
+        [f"2026-03-01 {hour}:00:00", f"{name}1", "SYN-A", name, value, "CNY"]
         for hour, name, value in [(10, "SYN-B", "100.00"), (11, "SYN-C", "20.00"), (12, "SYN-D", "20.00")]])
     end = "2026-03-01T10:30:00"
     canvas = create_canvas(client, cid, "Existing", {
@@ -26,7 +26,7 @@ def named_swap(client, make_case):
     binding = dict(case_id=cid, canvas_id=canvas)
     default = client.get("/api/flows", params={"case_id": cid}).raise_for_status().json()
     rows = default["rows"]
-    b, c, d = [next(row["id"] for row in rows if row["trade_no"] == f"SYN-{name}") for name in "BCD"]
+    b, c, d = [next(row["id"] for row in rows if row["trade_no"] == f"SYN-{name}1") for name in "BCD"]
 
     def read(expected, desired):
         client.put("/api/track/state", json=dict(binding, expected_ids=expected, desired_ids=desired)).raise_for_status()

@@ -299,10 +299,10 @@ def test_context_uses_utc_ties_and_does_not_order_mixed_ledger(client, make_case
     for row, stamp in zip(rows, TIMES):
         row["交易时间"] = stamp
     flows = import_books(client, cid, rows)
-    anchor = flows["SYN-B-IN"]
+    anchor = flows["SYN-B1-IN"]
     context = client.get(f"/api/context/{anchor['id']}", params={"case_id": cid, "x": 4}).json()
     assert {row["trade_no"]: row["context_relation"] for row in context["rows"]} == {
-        "SYN-B-IN": "anchor", "SYN-B-TIE": "after" if chained else "same_time", "SYN-B-LATER": "after"}
+        "SYN-B1-IN": "anchor", "SYN-B1-TIE": "after" if chained else "same_time", "SYN-B1-LATER": "after"}
     assert ("posting_order_unknown" in context["ordering"]["reasons"]) is not chained
     bare = book_row("B", "B", "E", "1.00", "9.00", 3, "", "BARE")
     bare["交易时间"] = "2026-04-06 01:02:03.456789"

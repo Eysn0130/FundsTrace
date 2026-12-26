@@ -479,3 +479,28 @@ test('looking around for a document of the library is no other work, and a file 
   assert.equal(await ask(looking), true);
   assert.equal(libraryFirst.has(one.agent), false);
 });
+
+test('what the program says of a stored file is not held to what the model has read, and the model\'s own figure is', async t => {
+  const {turnFiles} = await import('../harness/workbench/office-case.mjs'), {mountText, TITLE} = await import('../harness/workbench/command-text.mjs');
+  const told = '文件已存好：付款.xlsx。合计 128,000.00 元。';
+  const {open,hosts} = await setup(t, {isAgentLoopRequest:() => true, reply:params => params?.name === 'case_db_answer' ? {content:[{type:'text',text:params.arguments.first ? '' : params.arguments.text}]} : undefined});
+  const win = await open(1,'s1'), host = hosts[0], hooks = {};
+  host.canvas.enable(address);
+  mountText({subprocess:{spawn(){}}, effect:work => work(), on:(name,work) => { hooks[name] = work; }}, {isAgentLoopRequest:() => true});
+  const one = session(host,'s1');
+  t.after(() => turnFiles.delete('s1'));
+  // The check of the model's words stands outside the canvas plugin's own handler, as in the Host.
+  const answer = async words => {
+    const request = {...local, sessionId:'s1', messages:one.agent.session.deriveMessages()}, inner = host.ctx.listeners('llm/stream').find(one => String(one).includes('case_db_answer'));
+    let text = '';
+    for await (const chunk of hooks['llm/stream'](request, () => inner(request, async function* () { yield {type:'block-end', index:0, block:{type:'text', text:words}}; yield {type:'finish', reason:{kind:'stop'}}; }))) if (chunk.type === 'text-delta') text += chunk.text;
+    return text;
+  };
+  one.claim(await win.prompt());
+  one.route();
+  one.agent.session.deriveMessages().push({role:'assistant', content:[{type:'tool-call', id:'r', name:'read', arguments:'{"file_path":"说明.txt"}'}]}, {role:'tool', toolCallId:'r', content:[{type:'text', text:'这份说明写着合计 5,000.00 元。'}]});
+  turnFiles.set('s1', {finished:async () => ({holds:told, note:''}), missing:async () => null, words:async () => '', holds:async () => ''});
+  assert.equal(await answer('不会用到'), told);
+  turnFiles.set('s1', {finished:async () => null, missing:async () => null, words:async () => '', holds:async () => ''});
+  assert.ok((await answer('合计 987,654.32 元。')).includes(TITLE));
+});

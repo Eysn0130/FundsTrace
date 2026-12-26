@@ -462,9 +462,24 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
       if (known && current(task) && !request.signal?.aborted) {
         // Answered: nothing of it waits to be sent any more.
         if (undelivered.get(task.sessionId) === task) undelivered.delete(task.sessionId);
+        // The program's own words are not held to what the model has read.
+        noted(task.sessionId, [], '');
         yield {type:'block-start', index:0, blockType:'text'};
         yield {type:'text-delta', index:0, text:known};
         yield {type:'block-end', index:0, block:{type:'text', text:known}};
+        yield {type:'finish', reason:{kind:'stop'}};
+        return;
+      }
+      // The file that was asked for is stored: no further step of the model's.
+      const done = !request.signal?.aborted && current(task) && await turnFiles.get(task.sessionId)?.finished?.(task.question);
+      if (done) {
+        const result = await exchange(task, 'ftdb.call', {name:'case_db_answer', arguments:done.note ? {text:'', other:true, holds:done.holds} : {text:done.holds, other:true, file:true}, question:task.question}, request.signal);
+        if (!current(task) || result?.isError) throw unavailable();
+        const text = [result.content[0].text, done.note].filter(Boolean).join('\n\n');
+        noted(task.sessionId, [], '');
+        yield {type:'block-start', index:0, blockType:'text'};
+        yield {type:'text-delta', index:0, text};
+        yield {type:'block-end', index:0, block:{type:'text', text}};
         yield {type:'finish', reason:{kind:'stop'}};
         return;
       }
@@ -477,7 +492,8 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
           // The request itself ends with the turn, which is stopped as soon as this is shown.
           void source.return?.().catch(() => {});
           if (!current(task)) throw unavailable();
-          const checked = await exchange(task, 'ftdb.call', {name:'case_db_answer', arguments:{text:'', late:true}}, request.signal);
+          const holds = await turnFiles.get(task.sessionId)?.holds?.();
+          const checked = await exchange(task, 'ftdb.call', {name:'case_db_answer', arguments:{text:'', late:true, ...(holds ? {holds} : {})}}, request.signal);
           if (!current(task) || checked?.isError) throw unavailable();
           const {text} = checked.content[0];
           noted(task.sessionId, [], '');
@@ -527,10 +543,10 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
           if (present) { said = present; task.other = true; }
           // Files filled from the books speak for themselves. Asked something beside the file, the answer has both.
           const holds = await files?.holds?.(), alone = holds && onlyFile(task.question, ordersFile);
-          if (holds) { said = alone ? holds : [holds, said.includes('文件已存好：') ? '' : said].filter(Boolean).join('\n\n'); task.other = true; }
+          if (holds) { said = alone ? holds : said.includes('文件已存好：') ? '' : said; task.other = true; }
           const check = async () => {
             const result = await exchange(task, 'ftdb.call',
-              {name:'case_db_answer', arguments:{text:said, other:!!task.other, ...(alone ? {file:true} : {})}, question:task.question}, request.signal);
+              {name:'case_db_answer', arguments:{text:said, other:!!task.other, ...(alone ? {file:true} : holds ? {holds} : {})}, question:task.question}, request.signal);
             if (!current(task) || result?.isError) throw unavailable();
             return result;
           };

@@ -665,7 +665,7 @@ else {
             const adapter = path.join(process.resourcesPath, 'harness-adapter', 'workbench', 'data-guard.mjs');
             const userData = await fs.realpath(app.getPath('userData')), folder = path.join(userData, 't');
             const { dataGuard } = await import(pathToFileURL(adapter).href);
-            guard = dataGuard({ exe: path.join(process.resourcesPath, 'agent-guard.exe'), userData, dataDir: await fs.realpath(dataDir),
+            guard = dataGuard({ exe: path.join(process.resourcesPath, 'agent-guard.exe'), userData, dataDir: await fs.realpath(dataDir), cases: path.join(userData, 'agent-workbench', AGENT_CASES_FOLDER),
               scratch: folder, empty: scratchFolder.emptyScratch, speech: path.join(userData, 'agent-workbench-settings', 'speech-to-text') });
             // Held up by something on the computer, it must not hold up the app.
             let late;

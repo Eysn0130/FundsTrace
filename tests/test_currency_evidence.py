@@ -703,4 +703,6 @@ def test_a_source_booked_by_the_old_reading_keeps_its_receipt_until_withdrawn(cl
     assert [row["reason_code"] for row in _movements(again)] == ["conflicting_field"]
     assert funds(client, cid) == CNY_1234
     assert withdraw(client, cid, prior) == 200
-    assert funds(client, cid)[0] == 0
+    # The second copy counts as it does in a case that never held the first: one payment, its currency still open.
+    count, rows = funds(client, cid)[:2]
+    assert (count, [row["currency"] for row in rows]) == (1, [""])
