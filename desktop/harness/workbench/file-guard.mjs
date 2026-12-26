@@ -8,11 +8,14 @@ import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {binaryKind, fileCopies} from './file-copies.mjs';
 import {caseRelative} from './outputs.mjs';
+import {mountAsk} from './ask-guard.mjs';
+import {fileResults, questions, withNote} from './file-results.mjs';
+import * as shareGuard from './share-guard.mjs';
 
-export const inject = ['tools', 'llm', 'agents'];
+export const inject = ['tools', 'llm', 'agents', 'systemPrompt'];
 // Tools that change no file of the case, or whose own calls pass here one by one. All others are looked after, also
 // the ones a later version or a plugin brings.
-const HARMLESS = /^(?:mcp__fundstrace__.*|read|read_image|glob|grep|skill|todo_write|ask_user_question|present|web_\w+|job_\w+|terminal_(?:list|read|close|signal)|schedule_\w+|session_\w+|team_\w+|\w*goal|list_\w+|send_message|wait_agent|interrupt_agent|load_workspace_dependencies|cordis_inspect|(?:sub)?agent\w*|spawn_\w+|workflow\w*|ralph)$/;
+const HARMLESS = /^(?:mcp__fundstrace__.*|read|read_image|read_office_file|glob|grep|skill|todo_write|ask_user_question|present|web_\w+|job_\w+|terminal_(?:list|read|close|signal)|schedule_\w+|session_\w+|team_\w+|\w*goal|list_\w+|send_message|wait_agent|interrupt_agent|load_workspace_dependencies|cordis_inspect|(?:sub)?agent\w*|spawn_\w+|workflow\w*|ralph)$/;
 const TEXT = new Set(['write', 'edit', 'str_replace_editor', 'apply_patch']);
 const REMOVES = /删|去掉|去除|移除|清空|清除|合并|[只仅]\s*(?:保留|留|要)|不要(?!.{0,4}[动改变碰影])|remove|delete/i;
 
@@ -30,17 +33,20 @@ async function holdsNoText(file) {
   finally { await handle?.close(); }
 }
 
-/** Let `words(sessionId)` add a last block of text to an answer, once it is known to be the last step of a turn. */
+/** Let `words(sessionId, answer)` add a last block of text to an answer, once it is known to be the last step of a turn. */
 export function atTheEnd(ctx, isAgentLoopRequest, words) {
   ctx.on('llm/stream', (request, next) => {
     if (request.purpose || !isAgentLoopRequest(request)) return next();
     return (async function* () {
       let last = -1, calls = false;
+      const parts = new Map();
       for await (const chunk of next()) {
         if (chunk.index > last) last = chunk.index;
+        if (chunk.type === 'text-delta') parts.set(chunk.index, (parts.get(chunk.index) ?? '') + chunk.text);
+        if (chunk.type === 'block-end' && chunk.block.type === 'text') parts.set(chunk.index, chunk.block.text);
         if (chunk.type === 'tool-call-delta' || (chunk.block?.type ?? chunk.blockType) === 'tool-call') calls = true;
         if (chunk.type === 'finish' && !calls && ['stop', 'max-tokens'].includes(chunk.reason.kind)) {
-          const text = await words(request.sessionId);
+          const text = await words(request.sessionId, [...parts.values()].join('\n'));
           if (text) {
             const index = last + 1;
             yield {type:'block-start', index, blockType:'text'};
@@ -54,13 +60,19 @@ export function atTheEnd(ctx, isAgentLoopRequest, words) {
   }, {prepend:true});
 }
 
-export async function apply(ctx) {
-  const {isAgentLoopRequest} = await import(pathToFileURL(createRequire(process.argv[1]).resolve('@deepseek-ai/dsh-llm')).href);
+export async function apply(ctx, {guarded = false, own = [], readable = ''} = {}) {
+  const load = name => import(pathToFileURL(createRequire(process.argv[1]).resolve(name)).href);
+  const {isAgentLoopRequest} = await load('@deepseek-ai/dsh-llm'), {scopeTarget} = await load('@deepseek-ai/dsh-scope');
   const root = await realpath(process.cwd());
-  await mountFileGuard(ctx, {isAgentLoopRequest, root, store:path.join(path.dirname(root), 'file-copies')});
+  let declined = () => [];
+  await mountFileGuard(ctx, {declined:(...given) => declined(...given), isAgentLoopRequest, root, store:path.join(path.dirname(root), 'file-copies'), own:guarded ? own : [], readable});
+  // Mounted here, one after another: the last is asked first. A way around the data guard is refused before anything
+  // opens the file, and the person is asked before copies are taken.
+  declined = mountAsk(ctx, {scopeTarget, root});
+  if (guarded) shareGuard.apply(ctx);
 }
 
-export async function mountFileGuard(ctx, {isAgentLoopRequest, root, store}) {
+export async function mountFileGuard(ctx, {isAgentLoopRequest, root, store, own = [], readable = '', declined = () => []}) {
   // The Harness's own LibreOffice, by its public service: false only when it takes the file and cannot open it.
   async function opens(name, bytes) {
     const kit = ctx.get('officeKit'), version = createHash('sha256').update(bytes).digest('hex');
@@ -71,7 +83,7 @@ export async function mountFileGuard(ctx, {isAgentLoopRequest, root, store}) {
       return true;
     } catch (error) { return ['invalid-document', 'failed'].includes(error?.code) ? false : null; }
   }
-  const copies = fileCopies(root, store, {opens}), running = new Set(), terminals = new Set(), notes = new Map();
+  const copies = fileCopies(root, store, {opens}), results = fileResults({root, own, readable, question:questions(ctx)}), plans = new WeakMap(), running = new Set(), terminals = new Set(), notes = new Map();
   const report = (what, error) => ctx.logger?.warn?.(what + ': ' + String(error?.code ?? error?.message).slice(0, 100));
   // A command can go on after its call has ended: what changes until it stops may be its work or the person's.
   const working = () => {
@@ -103,8 +115,13 @@ export async function mountFileGuard(ctx, {isAgentLoopRequest, root, store}) {
   if (open) await look().catch(error => report('Files could not be checked at the start', error));
 
   ctx.on('tools/pre-execute', async (exec, next) => {
+    const targets = textTargets(exec.name, exec.arguments);
+    // A look at the files that fails never stops a call.
+    const plan = await results.before(exec, targets).catch(error => { report('The files a call names could not be looked at', error); return {}; });
+    if (plan.refused) return {kind:'deny', reason:plan.refused};
     if (HARMLESS.test(exec.name)) return next();
-    const targets = textTargets(exec.name, exec.arguments), named = JSON.stringify(exec.arguments ?? '').normalize('NFC');
+    plans.set(exec, plan);
+    const named = JSON.stringify(exec.arguments ?? '').normalize('NFC');
     const cwd = exec.agent?.session.header?.cwd ?? root, more = [];
     for (const {file, removes} of targets ?? []) {
       if (!file) continue;
@@ -115,7 +132,7 @@ export async function mountFileGuard(ctx, {isAgentLoopRequest, root, store}) {
       if (removes) continue;
       const name = path.basename(file.replaceAll('\\', '/')), kind = binaryKind(name) ?? binaryKind(real) ?? (await holdsNoText(real) ? '二进制文件' : null);
       if (kind) return {kind:'deny', reason:`${name} 是${kind}，${exec.name} 只能写纯文本，会毁掉这个文件，没有执行。`
-        + (/Word|Excel|PowerPoint/.test(kind) ? '请先加载 office 技能，用它说明的 Python 库打开原文件，只改要改的地方，另存成新文件，核对后再替换。' : '请用能处理这种文件的程序，另存成新文件。')};
+        + (/Word|Excel|PowerPoint/.test(kind) ? '新建用 make_office_file，修改用 edit_office_file。' : '请用能处理这种文件的程序，另存成新文件。')};
     }
     const mentions = id => more.includes(id) || named.includes(path.posix.basename(id).normalize('NFC'));
     try {
@@ -141,20 +158,25 @@ export async function mountFileGuard(ctx, {isAgentLoopRequest, root, store}) {
     try { decision = await next(); } catch (error) { running.delete(exec); throw error; }
     if (!running.delete(exec)) return decision;
     const named = JSON.stringify(exec.arguments ?? '').normalize('NFC');
+    const facts = await results.after(plans.get(exec), {going:working()}).catch(error => { report('The files a call named could not be looked at', error); return []; });
     const lines = await look(exec.agent, {certain:!loose && !working(), mentions:id => named.includes(path.posix.basename(id).normalize('NFC'))})
       .catch(error => { report('Files could not be checked after a tool', error); return ['程序没能核对本案文件，不能告诉用户已改好。']; });
+    lines.push(...facts);
     if (!lines.length || decision.kind !== 'accept' || decision.value !== undefined) return decision;
-    return {...decision, content:[...(decision.content ?? result.content), {type:'text', text:'程序核对：' + lines.join('\n')}]};
+    return {...decision, content:withNote(decision.content ?? result.content, '程序核对：' + lines.join('\n'))};
   });
   // A call that was cut off has no second hook.
   ctx.on('tools/result', exec => { running.delete(exec); });
-  atTheEnd(ctx, isAgentLoopRequest, async id => {
+  atTheEnd(ctx, isAgentLoopRequest, async (id, answer) => {
     const agent = ctx.agents.list().find(one => one.session.id === id);
     await look(agent).catch(() => {});
     if (key(agent) === '') return '';
     const lines = [...notes.get(id) ?? [], ...notes.get('') ?? []];
+    if (agent) lines.push(...await results.closing(agent, answer).catch(error => { report('An answer could not be held to the files', error); return []; }));
+    if (agent) lines.push(...declined(agent, answer));
     notes.delete(id); notes.delete('');
     return lines.length ? '\n\n**程序核对**：' + [...new Set(lines)].join('\n') : '';
   });
+  ctx.on('agent/disposed', ({agent}) => { results.forget(agent.session.id); });
   ctx.on('agent/status', ({agent, status}) => { if (status === 'idle') void look(agent).catch(() => {}); });
 }

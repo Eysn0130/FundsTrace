@@ -339,8 +339,8 @@ def test_a_minus_that_names_a_reversal_still_finds_its_original_and_follows_a_ba
 def test_a_second_reversal_of_one_original_is_marked_in_the_registered_table(client, make_case, carrier):
     """The original went to the first; the second counts and waits for 2+1 (review of a2bdcd8b, 3)."""
     from test_table_cancellations import source, transaction
-    blobs = source([transaction(), transaction(**{"交易时间": "2026-01-01 10:01:00", "交易金额": "10.00", "交易余额": "", "收付标志": "", "交易流水号": "SYN-PAIR"}),
-                    *[transaction(**{"交易时间": f"2026-01-01 10:0{n}:00", "交易金额": "-10.00", "交易余额": "", "摘要说明": "冲正", "交易流水号": "SYN-PAIR"})
+    blobs = source([transaction(), transaction(**{"交易时间": "2026-01-01 10:01:00", "交易金额": "10.00", "交易余额": "", "收付标志": "", "交易流水号": "SYN-PAIR1"}),
+                    *[transaction(**{"交易时间": f"2026-01-01 10:0{n}:00", "交易金额": "-10.00", "交易余额": "", "摘要说明": "冲正", "交易流水号": "SYN-PAIR1"})
                       for n in (2, 3)]])
     case_id = make_case("Second reversal")
     view, _ = _import(client, case_id, f"book.{carrier}", blobs[carrier == "zip"])

@@ -6,6 +6,8 @@ import random
 
 import pytest
 
+from app import table_import
+
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 
 
@@ -19,14 +21,14 @@ def _script(name):
 census, probe = _script("rule_path_census"), _script("model_portability_probe")
 
 
-def _book(path, clock="时刻", currency="资金币别", extra=""):
+def _book(path, clock="业务时刻", currency="资金币别", extra=""):
     rng, balance = random.Random(5), 900000
     rows = [f"交易日期,{clock},本方账号,本方户名,对方账号,对方户名,收付标志,交易金额,账户余额,{currency},柜员号{extra and ',' + extra}"]
     for n in range(24):
         cents, out = rng.randint(100, 9000), n % 3 == 0
         balance += -cents if out else cents
-        rows.append(f"2026-01-{n + 1:02d},{8 + n % 9:02d}:{n + 10}:05,6222000011112222333,合成甲,62{rng.randint(10**16, 10**17 - 1)},"
-                    f"合成乙,{'出' if out else '进'},{cents / 100:.2f},{balance / 100:.2f},人民币,A{n % 3}{extra and ',往来款'}")
+        rows.append(f"2026-01-{n // 2 + 1:02d},{8 + n % 2:02d}:{n + 10}:05,6222000011112222333,合成甲,62{rng.randint(10**16, 10**17 - 1)},"
+                    f"合成乙,{'出' if out else '进'},{cents / 100:.2f},{balance / 100:.2f},人民币,A202601{n // 2 + 1:02d}{n % 3}{extra and ',往来款'}")
     path.write_text("\n".join(rows) + "\n", encoding="utf-8")
     return path
 
@@ -56,7 +58,7 @@ def test_a_wrong_column_that_passes_is_counted_with_its_place_only(client, tmp_p
     census.look(found, client, 3, _book(tmp_path / "合成二.csv", currency="币种"))
     assert found.report()["paths"]["currency"]["wrong_supported"] == 1
     assert found.passed == [{"file": 3, "member": 1, "header_row": 1, "field": "currency", "column": 6}]
-    # 没有一条核证成立时，时刻列留给模型，题面含原格，只写进本机文件。
+    # 没有一条核证成立时，业务时刻列留给模型，题面含原格，只写进本机文件。
     [question] = found.remaining
     assert found.natural["remaining"] == 1 and set(question["packet"]["questions"]["choice"]["criteria"]) >= {"time_part", "NONE"}
 
@@ -67,6 +69,7 @@ def test_a_real_table_with_an_unknown_heading_is_opened_and_asked_with_its_truth
     import openpyxl
 
     book = _book(tmp_path / "合成三.csv")
+    book.write_text(book.read_text(encoding="utf-8").replace("柜员号", "交易流水号"), encoding="utf-8")
     workbook = openpyxl.Workbook()
     for line in book.read_text(encoding="utf-8").splitlines():
         workbook.active.append(line.split(","))
@@ -78,7 +81,7 @@ def test_a_real_table_with_an_unknown_heading_is_opened_and_asked_with_its_truth
     for number, path in enumerate((book, tmp_path / "合成三.xlsx", packed), 1):
         census.look(found, client, number, path, rename=True)
     renamed = found.report()["renamed"]
-    # 金额由余额逐行接上的规则认出，不必问；日期没有别的依据，照题作答。压缩包不改写。日期与时刻分成两列的，日期列仍是唯一的一列。
+    # 金额由余额逐行接上的规则认出，不必问；日期照题作答，由流水号里写着的同一天旁证。压缩包不改写。日期与时刻分成两列的，日期列仍是唯一的一列。
     assert renamed["amount"] == {"tables": 2, "not_reworded": 1, "opened": 2, "read_by_rule": 2}
     assert (renamed["trade_time"]["read_by_rule"], renamed["trade_time"]["true_proved"]) == (0, 2)
     assert {row["truth"] for row in found.truth.values()} == {"trade_time"}
@@ -93,8 +96,10 @@ def test_why_a_real_column_was_missed_and_a_file_was_not_read_is_told_in_codes(c
     text = _book(tmp_path / "合成四.csv").read_text(encoding="utf-8").splitlines()
     broken = tmp_path / "合成五.csv"
     broken.write_text("\n".join(text[:9] + text[12:]) + "\n", encoding="utf-8")
-    beside = _book(tmp_path / "合成六.csv", extra="往来登记日")
-    beside.write_text(beside.read_text(encoding="utf-8").replace("往来款", "2026-02-02"), encoding="utf-8")
+    beside = _book(tmp_path / "合成六.csv", extra="往来日")
+    # 另一列写着同样的日子，表头又没写明是什么，两列分不开。
+    beside.write_text("\n".join(line.replace("往来款", line[:10]) for line in beside.read_text(encoding="utf-8").splitlines()) + "\n",
+                      encoding="utf-8")
     other = tmp_path / "合成七.csv"
     other.write_text("合同编号,乙方\nA1,某公司\n", encoding="utf-8")
     found = census.Census()
@@ -138,3 +143,19 @@ def test_the_lead_is_read_on_the_tokens_that_spell_the_option(closing, lead):
              _step("rency", -.0, ("sor", -9.0)), _step(closing, -.1, ('"\n', -.3), ("_x", -4.0)), _step(rest, -.1, ("}", -.1))]
     assert probe._lead("".join(step["token"] for step in steps), steps) == pytest.approx(lead)
     assert probe._lead('{"choice": "currency"}', steps) is None
+
+
+def test_a_column_only_an_answer_may_enter_is_no_failure_of_a_rule():
+    from app.services.decisions import import_assessed, import_queue
+    from test_import_assessed import HEAD, PROFILE, clocked, day, region, serial
+
+    # The posting's time is decided; its numbers carry the day of a second column whose heading nobody can read.
+    rows = [[clocked(i), "SYN-A", "贷", "10.00", f"{110 + i * 10}.00", "货款", serial()(i), f"{day(i)} 23:{i:02d}:00"] for i in range(12)]
+    table = region(rows, [*HEAD, "流水号", "经办时间"], asked=set())
+    table = table._replace(decided={**table.decided, 7: "trade_no"})
+    found = census.Census()
+    found.region("合成", table, lambda reg, field, column: import_assessed.verify(reg, field, column, PROFILE), table_import._MODEL_COVERS,
+                 lambda heading: import_queue._open_uses(heading, PROFILE), {"file": 1},
+                 lambda reg, field, column: import_assessed._carries(field, column, reg, PROFILE))
+    counted = found.report()["paths"]["trade_time"]
+    assert counted["by_given_heading"] and not counted.get("wrong_supported") and not found.passed

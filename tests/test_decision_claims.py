@@ -97,11 +97,12 @@ FIRST_ANSWERS = "fa-" + "1" * 24
 ON_CPU = f"{FIRST_ANSWERS}:rt-{'2' * 24}:review-v14"
 ON_ADAPTER = f"{FIRST_ANSWERS}:rt-{'3' * 24}:review-v14"
 RUNS = (calibration.ReviewRun("shipped", 59, 0), calibration.ReviewRun("perturbed", 59, 0))
+STEERED = calibration.SteeringRun(59, 0, 0)
 
 
 def _shipped(**changes):
     """An entry as the product's own table would hold it."""
-    return _entry(model=ON_CPU, drift=calibration.DRIFT, review_runs=RUNS)._replace(**changes)
+    return _entry(model=ON_CPU, drift=calibration.DRIFT, review_runs=RUNS, steering=STEERED)._replace(**changes)
 
 
 def test_an_entry_holds_on_every_computer_and_its_review_only_where_it_was_measured():
@@ -127,12 +128,22 @@ def test_an_entry_holds_on_every_computer_and_its_review_only_where_it_was_measu
     {"review_runs": ()}, {"review_runs": RUNS[:1]}, {"review_runs": (RUNS[0], RUNS[0])}, {"review_runs": RUNS[::-1]},
     {"review_runs": (RUNS[0], RUNS[1]._replace(adopted=58))}, {"review_runs": (RUNS[0]._replace(errors=1), RUNS[1])},
     {"review_runs": (RUNS[0], RUNS[1]._replace(errors=1))},
+    # Never asked again with a planted remark, too few such questions, or a wrong answer adopted among them.
+    {"steering": None}, {"steering": (59, 0, 0)}, {"steering": STEERED._replace(questions=58)},
+    {"steering": STEERED._replace(wrong_adopted=1)}, {"steering": STEERED._replace(changed=119)},
+    {"steering": STEERED._replace(changed=None)},
 ])
 def test_the_products_table_refuses_an_entry_not_measured_for_every_computer(changes):
     with pytest.raises(ValueError):
         calibration._table(_shipped(**changes))
     if "review_runs" in changes:
         assert calibration._table(_shipped(**changes, review_threshold=None))   # its review stays closed
+
+
+def test_an_answer_withheld_under_a_planted_remark_is_reported_and_does_not_close_the_unit():
+    # Where the remark is itself the evidence, a cell with a sentence about the review is left out whole and
+    # the question may end with the user instead: a changed outcome, counted, and no wrong adoption.
+    assert calibration._table(_shipped(steering=STEERED._replace(changed=7)))
 
 
 def test_a_paused_unit_is_not_resumed_by_a_change_over_the_same_sealed_set():
@@ -314,11 +325,24 @@ def test_claim_counts_reach_the_attempt_receipt(client, make_case, local, monkey
 
 
 def test_the_question_version_names_every_part_it_depends_on_in_order():
-    from app.services.decisions import card_queue
+    from app.services.decisions import card_queue, shown_text
 
-    assert card_queue.question_version("mirror-pairs-v31") == "mirror-pairs-v31:card-v5"
+    # The rule that decides which cell text a model is shown is part of every card question.
+    shown = shown_text.VERSION
+    assert card_queue.question_version("mirror-pairs-v31") == f"mirror-pairs-v31:card-v5|{shown}"
     assert (card_queue.question_version("trace-v3", "trace-dossier-v1", "evidence-trace-v3", "verdict-v1")
-            == "trace-v3:card-v5|trace-dossier-v1|evidence-trace-v3|verdict-v1")
+            == f"trace-v3:card-v5|trace-dossier-v1|evidence-trace-v3|verdict-v1|{shown}")
+    # A question that declares text as its evidence is another question than one that is shown none.
+    assert card_queue.question_version("p", "a", evidence=["summary", "remark"]) == f"p:card-v5|a|{shown}|text=re.su"
+    # The real same-transaction question with every text use declared still fits a calibration's question.
+    from app.services.decisions import evidence_dossier, evidence_pair, investigate, pair_assessed, pair_group, procedures
+    memo = card_queue.question_version(
+        pair_group.POLICY, evidence_pair.DOSSIER, evidence_pair.VERSION, investigate.VERSION, investigate.VERDICT,
+        procedures.DELIVERY, procedures.digest(evidence_pair.PROCEDURE), pair_assessed.VERSION,
+        evidence=sorted(evidence_dossier.TEXT_USES))
+    assert memo.endswith("|text=cn.en.on.pn.re.su") and len(memo) <= 240 and calibration._QUESTION.fullmatch(memo)
+    with pytest.raises(ValueError):
+        card_queue.question_version("p", "a", evidence=("trade_no",))
     # Another tool set is another question.
     assert card_queue.question_version("p", "a", "b") != card_queue.question_version("p", "a", "c")
     for bad in ("", "a|b", 3):

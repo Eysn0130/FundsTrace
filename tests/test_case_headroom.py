@@ -93,7 +93,8 @@ def _stale_card_projection(cid):
 def test_a_large_cases_rebuild_runs_as_an_imports_does(client, make_case, monkeypatch, policies, operation, large):
     cid, sources = setup(client, make_case, "Synthetic large rebuild", ["2026-01-02 10:00:00"], [LATER])
     [group] = pending(client, cid)["mirror_pending"]
-    resting = db.con().execute("select current_setting('threads')::varchar").fetchone()[0]
+    with db._lock:  # A background reading of ledger identities may use the connection.
+        resting = db.con().execute("select current_setting('threads')::varchar").fetchone()[0]
     assert resting != LARGE_CASE[0]
     if large:
         monkeypatch.setattr(upgrade_reread, "_record_count", lambda case_id: 10**7)
@@ -112,7 +113,8 @@ def test_a_large_cases_rebuild_runs_as_an_imports_does(client, make_case, monkey
         assert policies == [LARGE_CASE] * len(policies)
     else:
         assert policies == [(resting, LARGE_CASE[1] if operation == "withdrawal" else set())] * len(policies)
-    assert db.con().execute("select current_setting('threads')::varchar").fetchone()[0] == resting
+    with db._lock:  # A background reading of ledger identities may use the connection.
+        assert db.con().execute("select current_setting('threads')::varchar").fetchone()[0] == resting
 
 
 @pytest.mark.parametrize("records,borrowed,alone", [(300_000, True, False), (300_000, False, True), (1_000_000, True, True)])

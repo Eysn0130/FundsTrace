@@ -41,7 +41,10 @@ def read(case, facts, run, sides):
     `sides` fills in who the case's own side is and returns the names of all others. Returns whether time ran out."""
     whole, short, loose = numbers(facts.question)
     known = library.documents(case)
-    if not (whole or short or known and (loose or library.titled(known, facts.question)[1])):
+    # A file on the disk may be one of the case's documents: by its name, or by a number in it that a document has.
+    filed = library.filed(known, facts.files)
+    whole += [one for one in library.also(known, facts.files) if one not in whole]
+    if not (whole or short or filed or known and (loose or library.titled(known, facts.question)[1])):
         return  # Most questions: the books are not opened for them.
     others = sides()
     found, whole = library.ahead(case, known, facts, whole, short, loose, others)
@@ -73,7 +76,7 @@ def read(case, facts, run, sides):
         late = facts.late = monotonic() >= until
         if known is not None and not (found or seen or parties or late) and sum(
                 bool(_MONEY.search(one)) for one in re.split("[？?。；;！!]|另外|顺便|还有|同时|以及|，再", facts.question)) < 2:
-            facts.nowhere = ("知识库里没有这个编号，" + ("流水的流水号和摘要里也没有，" if whole else "") + "换写法再找也没有。"
+            facts.nowhere = (("知识库里有原件损坏的资料，能读的资料里没有这个编号，" if library._gone(doc for doc, _ in known.all) else "知识库里没有这个编号，") + ("流水的流水号和摘要里也没有，" if whole else "") + "换写法再找也没有。"
                              "用户另外点名了对方，就按这个对方查一次流水。没点名就现在结束，不要去查全案。")
     finally:
         facts.objected = asked

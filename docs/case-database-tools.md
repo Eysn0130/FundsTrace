@@ -21,6 +21,18 @@
 - 同一次提问从首轮起即可申请推理票，后续各轮复用本题已算过的前文。提问之间、会话之间和案件之间不复用。
 - 升级时核对[运行包契约](../desktop/harness/runtime/README.md)、Web 的 RPC 结构、收件箱事件顺序、工具作用域、模型路由和回送。仓库根运行 `npm --prefix desktop test`，再用 `FT_HARNESS_STAGE=<本机锁定的运行树> FT_HARNESS_NODE=<对应 Node> .venv/bin/python scripts/test.py -q -s tests/test_canvas_query.py`。后者用[合成客户端](../desktop/harness/tests/canvas-query.mjs)和本机脚本化应答核查真实工具注册、连续查询和原件回送。[生命周期用例](../desktop/harness/tests/canvas-lifecycle.mjs)以锁定版会话命令、真实压缩与内存接收端核对切换、拒绝和回收，不调用外部模型或上传日志。未提供运行树时仅跳过需要 DSH 模块的用例。安装入口和本机真模型需另验。
 
+## Agent 生成的 Office 文件
+
+- [文件插件](../desktop/harness/workbench/office-plugin.mjs)在案件 Host 注册 `make_office_file`、`edit_office_file` 和 `read_office_file`，处理 Word、Excel、PowerPoint 和 PDF。不依赖用户电脑上的 Python、WPS 或 Microsoft Office，计算和转换用随包的 LibreOffice Kit。
+- 模型只写文件名。[路径解析](../desktop/harness/workbench/office-paths.mjs)把文件名落到本案文件夹，抄错空格的完整路径改回本案文件夹。用户的话要求存到某处时才用外部位置，不新建文件夹。其他文件和命令工具用到形似本案文件夹的路径时，调用在执行前被拒绝并说明写法。
+- 金额、笔数和日期按数字和日期写入，账号、卡号和流水号按文字写入。合计由程序逐行相加，再与引擎独立重算的结果比对，不符不存。空格、括号等写法不同的合计行照样认出，已有小计行的表不再合计。模型写的金额和公式里的数字须能在用户的话或已读资料里找到。
+- 本案流水用 `case_flows` 填条件，条件与 `case_db_summary` 相同。Host 经原管道调用 `case_db_export`，由[画布服务](../app/services/canvas_query.py)按同一快照返回合计、说明和逐笔明细，一次最多 20,000 笔。此工具不在模型的工具清单里，授权、修订和撤销沿用本题的规则。
+- 写好的文件先存临时名，重新读出并与要写的内容逐格、逐段比对，再改成正式名，并确认“本案文件”能列出。已有文件不覆盖，另取带编号的名字。同一会话自己生成、之后没有别人改过的文件可以重写。
+- 修改工作簿时只写点名的单元格，其他内容逐格核对。合并单元格、共用公式和特殊写法不能安全修改的，不改并说明。引擎算不了的公式去掉旧结果，由 Excel 打开时重算，并写明是哪几格。
+- `read_office_file` 分段返回文字、表格和单元格。Word、PowerPoint 和 PDF 由[知识库读法](../app/services/knowledge/reading.py)在独立进程里读，字节经 Electron Main 交给 `/__desktop/read-document`，不落盘、不打开案件库。Excel 在案件 Host 里读，旧格式先由引擎转成副本。读不出的页、图片、图表工作表和无法辨认的字符都在结果里写明。单份 Word、PowerPoint 和 PDF 不超过 12 MB。
+- 命令生成的 Office 文件也会检查真实格式、文字形式的金额和没有结果的公式。最后的答复若说已保存而文件不在，程序在答复末尾写明。为做文件写下的脚本，运行过、文件已生成、用户没有要且答复没有提到的，答复结束时删除。
+- 核对用 `node --test desktop/tests/agent-office-files.test.cjs`，再设 `FT_HARNESS_STAGE` 和 `FT_HARNESS_NODE` 运行 `.venv/bin/python scripts/test.py tests/test_agent_file_host.py`。阅读接口的用例在 `tests/test_file_reading.py`。
+
 ## 本案文件的保护
 
 - [保护插件](../desktop/harness/workbench/file-guard.mjs)只管案件工作文件夹里“本案文件”能列出的文件。导入原件和应用数据目录不在它的范围内。
@@ -92,6 +104,7 @@
 - 默认按整个案件答。当前画布上的数与它不同时，补一句“当前画布上显示多少”。画布上还没有流水时不写。
 - 事件判定有冲突的流水照画布计入合计，第一句后写明条数和可能重复。自由查询中 `fact_key` 为空的口径不变。
 - 摘要、备注是线索：可以按其中的字查，也原样显示。答复写明多由办理转账的人自行填写，不能证明实际用途。金额、币种和收付方向只取流水登记的列，摘要里写的数额、“万元”和“收到”“还款”等字样都不改变它们。原件里单独的备注列目前不在可查的列里，按摘要查不到时答复会写明备注列未检索。
+- [路径与文件名](../app/services/canvas_paths.py)：问话里的路径、文件夹名、盘符和文件名先取出来，不当作要在流水或知识库里查的词，其余的话照常查全。文件名与本案某份资料同名，或文件名里的编号在本案资料里有时，仍查那份资料。只是要读某个文件时，回答不提知识库里没有什么。
 - [资料查找](../app/services/canvas_library.py)用 `case_library_search` 读本案知识库已发布的资料，原文由程序摘出并标资料名，图像识别稿另行注明。这个编号只有一份非图像识别的资料、价款唯一且币种明确，流水是合同双方之间未加筛选、不限单个账户的合计且没有待核或未计入的记录时，程序把两个数并列，写明是否相等、相差多少。合同里另有分期、变更、作废、折扣等字样或别的金额时一并提示。程序只比数字，不判断是不是同一笔款，也不解释条款。其余情况说明没有比对的原因。
 - 提问只带查账工具，其余工具收在 `open_other_tools` 之后，带附件的问题除外。查过的内容再查时只告知已查过，同一工具连续三次如此就不再执行。
 - 查到的数不能显示、反问用户，或问题提到合同却只查了一边时，退回模型再查一次。看过表结构却没有查时，由程序补全案收付合计。

@@ -32,6 +32,12 @@ UNORIENTED_POLICY = source_ledger.UNORIENTED_POLICY
 SOURCE_OBSERVATION_POLICY = source_ledger.SOURCE_OBSERVATION_POLICY
 
 
+def frozen_evidence(text):
+    """A blank currency counts as RMB (the user's rule of 2026-12-25); what a row writes stays as written."""
+    evidence = validate(text)
+    return {**evidence, "currency": evidence["source_currency"] or "CNY"}
+
+
 def frozen_records(case_id, ids):
     """Load selected observations and their required source context, per read.
 
@@ -53,9 +59,9 @@ def frozen_records(case_id, ids):
     rows = db.q_raw(query + selected + order, [case_id, ids])
     members, originals = set(), set()
     for row in rows:
-        evidence = row["evidence"] = validate(row.pop("ledger_evidence"))
+        evidence = row["evidence"] = frozen_evidence(row.pop("ledger_evidence"))
         if (evidence["direction"] != "unknown" and evidence["kind"] != "context"
-                and evidence["source_currency"] and evidence["row"]["balance"] is not None
+                and evidence["currency"] and evidence["row"]["balance"] is not None
                 and evidence["row"]["trade_time"] and evidence["balance_before"] is None):
             members.add((row["source_id"], row["member_path"]))
         if row["disposition"] == "cancelled" and row["reason_code"] == "matched_cancellation":
@@ -73,7 +79,7 @@ def frozen_records(case_id, ids):
         [case_id, ids, [item[0] for item in members], [item[1] for item in members],
          [item[0] for item in originals], [item[1] for item in originals]])
     for row in rows:
-        row["evidence"] = validate(row.pop("ledger_evidence"))
+        row["evidence"] = frozen_evidence(row.pop("ledger_evidence"))
     return rows
 
 
@@ -179,7 +185,7 @@ def many_payload(count=60):
                   '交易金额': '0.00' if index % 3 == 0 else '-9999999999999999.99' if index == count - 1 else '-0.01',
                   '交易余额': '1000.00', '收付标志': '出', '交易对手账卡号': 'SYN-COUNTER',
                   '交易币种': ('CNY', 'USD', '')[index % 3], '交易是否成功': '01',
-                  '凭证号': 'SYN independent voucher', '摘要说明': 'SYN retained text ' + 'x' * 4096}
+                  '凭证号': 'SYN independent voucher1', '摘要说明': 'SYN retained text ' + 'x' * 4096}
         writer.writerow([values.get(header, '') for header in HEADERS])
     return stream.getvalue().encode('utf-8-sig')
 
@@ -207,7 +213,7 @@ def many_case(client, database, make_case, *, repeated=False, paged=False):
     return cid, sid, first, tail
 
 
-@pytest.mark.parametrize('account', [None, 'SYN-OWNER-A', 'SYN-MISSING'])
+@pytest.mark.parametrize('account', [None, 'SYN-OWNER-A', 'SYN-MISSING1'])
 @pytest.mark.parametrize('include_rows', [False, True])
 def test_complete_summary_dto_matches_frozen_z(client, database, make_case, account, include_rows):
     cid, _, _, _ = many_case(client, database, make_case, repeated=True)
@@ -326,7 +332,7 @@ def test_cancellation_authority_and_full_dto_keep_frozen_semantics(client, datab
                    [cid, cid])
     elif state == 'withdrawn':
         assert client.delete(f"/api/batches/{proof['result']['batch_id']}", params={'case_id': cid}).status_code == 200
-    for account in (None, 'SYN-A', 'SYN-MISSING'):
+    for account in (None, 'SYN-A', 'SYN-MISSING1'):
         for include_rows in (False, True):
             assert source_ledger.summary(cid, account=account, include_rows=include_rows) == frozen_summary(
                 cid, account=account, include_rows=include_rows)
@@ -427,7 +433,7 @@ def test_small_visible_selection_does_not_materialize_the_full_wide_book():
         conn.execute("""create table source_ledger_index(case_id integer, flow_id bigint,
             counter_account varchar, counter_name varchar, counter_bank varchar, primary key(case_id, flow_id))""")
         conn.execute("""insert into source_ledger_index values
-            (1, 1, 'SYN-both', '', ''), (1, 2, 'SYN-ledger', '', ''), (2, 3, 'SYN-other', '', '')""")
+            (1, 1, 'SYN-both', '', ''), (1, 2, 'SYN-ledger', '', ''), (2, 3, 'SYN-other1', '', '')""")
         conn.execute("create table flow_source_card_projection(case_id integer, flow_id bigint, self_card varchar)")
         conn.execute("create table resolved_endpoints(case_id integer, flow_id bigint, role varchar, entity_id varchar)")
         conn.execute("create table case_reversals(case_id integer, flow_id bigint, paired boolean)")

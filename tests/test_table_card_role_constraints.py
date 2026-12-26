@@ -193,7 +193,7 @@ def test_self_transfer_keeps_explicit_parties_when_card_is_a_different_identifie
 @pytest.mark.parametrize("direction", ["out", "in", ""])
 def test_self_transfer_cannot_hide_a_conflicting_actual_counterparty(direction):
     result = parse(["date", "本方卡号", "交易对方账号", "payer_account", "payee_account", "direction", "amount"],
-                   ["2026-01-01", "SYN-CARD", "SYN-DIFFERENT", "SYN-SAME-ACCOUNT",
+                   ["2026-01-01", "SYN-CARD", "SYN-DIFFERENT1", "SYN-SAME-ACCOUNT",
                     "SYN-SAME-ACCOUNT", direction, "1.23"])
     assert not result["rows"]
     assert result["records"][0]["reason_code"] == "conflicting_field"
@@ -257,7 +257,7 @@ def test_actual_owner_and_card_difference_does_not_hide_same_account_kind_confli
 @pytest.mark.parametrize("version", range(5, 12))
 def test_frozen_profiles_keep_historical_card_alias_results(version):
     headers = ["date", "本方卡号", "交易对方账号", "payee_account", "direction", "amount"]
-    result = parse(headers, ["2026-01-01", "SYN-CARD", "SYN-OTHER", "SYN-DIFFERENT", "out", "1.23"],
+    result = parse(headers, ["2026-01-01", "SYN-CARD", "SYN-OTHER", "SYN-DIFFERENT1", "out", "1.23"],
                    profile=f"funds-trace-table-v{version}")
     assert result["stats"]["accepted"] == (1 if version == 5 else 0)
     assert result["records"][0]["reason_code"] == ("transaction_valid" if version == 5 else "conflicting_field")
@@ -277,7 +277,7 @@ def test_card_role_conflicts_complete_automatically_with_source_report_and_packa
     headers = ["date", "本方卡号", "交易对方账号", "payer_account", "付款人卡号", "payee_account", "direction", "amount", "trade_no"]
     data = encoded(headers, [
         ["2026-01-01", "SYN-CARD", "SYN-OTHER", "", "SYN-CARD", "SYN-OTHER", "out", "1.23", "SYN-T1"],
-        ["2026-01-02", "SYN-CARD", "SYN-OTHER", "", "SYN-CARD", "SYN-DIFFERENT", "out", "2.34", "SYN-T2"],
+        ["2026-01-02", "SYN-CARD", "SYN-OTHER", "", "SYN-CARD", "SYN-DIFFERENT1", "out", "2.34", "SYN-T2"],
         ["2026-01-03", "SYN-CARD", "SYN-OTHER", "SYN-OWN-ACCOUNT", "SYN-CARD", "SYN-OTHER", "out", "3.45", "SYN-T3"],
         ["2026-01-04", "SYN-CARD", "SYN-OTHER", "SYN-OWN-ACCOUNT", "SYN-DIFFERENT-CARD", "SYN-OTHER", "out", "4.56", "SYN-T4"],
     ])

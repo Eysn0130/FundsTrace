@@ -27,7 +27,8 @@ _REASONS = {
     "review_disagree", "review_abstained", "review_invalid", "review_vote_unmeasured", "first_vote_unmeasured",
     "run_budget_exhausted",
 }
-# A final pending item carries one of three classes (AGENTS「三域后台模型决策与验收」):
+# A final pending item carries one of three classes (AGENTS.md, "Background
+# model decisions in the three domains, and their acceptance"):
 # improvable (a rule, tool or material is missing), undecidable (the original cannot
 # settle it, or it has no unique answer) and unfinished (models unavailable, out of
 # time or budget, or not yet investigated to the end). Every reason is unfinished
@@ -92,12 +93,20 @@ def _check(domain, position, binding_sha256, outcome, reason, gate_passed, count
         raise ValueError("model attempt runtime revision must be a code")
 
 
+# How often a question that ended "cannot tell" while a locating tool was unread (`investigate.agent`, stage
+# locating_tool_unread) is asked again. After that it is left with the user like any undecided one: a library
+# that stays unreadable must not have the same question asked for ever.
+UNREAD_ASKS = 2
+_UNREAD_STAGE, _UNREAD_ASKED = "review_stage_locating_tool_unread", "review_locating_unread_asked"
+
+
 def _review_outcome(domain, outcome, reason, counts):
-    # A missing procedure never reached investigation. A failed tool alone
-    # is not enough to reopen a trace verdict or a completed refusal.
-    if (outcome == "undecided" and reason == "investigation_tool_failed"
-            and (domain == "import" or domain == "trace" and counts.get("review_stage_procedure_mismatch") == 1)):
-        return "failed"
+    # A tool that failed, or a procedure that was missing, says nothing about the question: in every domain the
+    # attempt is unfinished and is asked again, never settled as if the originals could not tell. The gate has
+    # by then tried a passing failure again and gone on without an optional tool
+    # (`official_review_gateway._run`); a model's own refusal has another reason and stays settled.
+    if outcome == "undecided" and reason == "investigation_tool_failed":
+        return outcome if counts.get(_UNREAD_STAGE) and counts.get(_UNREAD_ASKED, 0) > UNREAD_ASKS else "failed"
     return outcome
 
 
@@ -105,13 +114,25 @@ def record(case_id, domain, position, *, binding_sha256, outcome, reason=None, g
            material_sha256=None, runtime_revision=None):
     """Record the terminal outcome of one attempt; a later one for the same binding replaces it."""
     counts = {} if counts is None else counts
-    outcome = _review_outcome(domain, outcome, reason, counts)
-    _check(domain, position, binding_sha256, outcome, reason, gate_passed, counts, material_sha256,
-           runtime_revision)
+    _check(domain, position, binding_sha256, _review_outcome(domain, outcome, reason, counts), reason, gate_passed,
+           counts, material_sha256, runtime_revision)
     with db.transaction() as con:
         # A deleted case keeps no receipts, even of an item that was running.
         if not con.execute("select 1 from cases where id=?", [int(case_id)]).fetchall():
             return
+        if outcome in ("undecided", "failed"):
+            # The same question ending with a locating tool unread again: counted, so that it is asked again
+            # only so often. The count stays with the binding through any other unfinished end in between,
+            # so it is carried in every undecided or failed receipt of the binding once it exists (also one
+            # that is no review's): harmless there, and read only by `_review_outcome`.
+            before = con.execute("""select counts_json from model_attempts
+                where case_id=? and domain=? and position=? and binding_sha256=?""",
+                [int(case_id), domain, position, binding_sha256]).fetchall()
+            asked = json.loads(before[0][0]).get(_UNREAD_ASKED, 0) if before else 0
+            unread = reason == "investigation_tool_failed" and bool(counts.get(_UNREAD_STAGE))
+            if asked or unread:
+                counts = {**counts, _UNREAD_ASKED: asked + unread}
+        outcome = _review_outcome(domain, outcome, reason, counts)
         con.execute("""insert into model_attempts(case_id, domain, position, binding_sha256, outcome, reason, gate_passed,
                 counts_json, material_sha256, runtime_revision, recorded_at)
             values (?,?,?,?,?,?,?,?,?,?,?)

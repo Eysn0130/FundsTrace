@@ -1,4 +1,4 @@
-"""Which identifiers name one ledger (``ledger-identity-v3``).
+"""Which identifiers name one ledger (``ledger-identity-v4``).
 
 A node of the canvas is one ledger: one running balance. An account number
 and a card number are identifiers of it. A ledger may carry several (a
@@ -28,6 +28,7 @@ from collections import Counter
 from contextlib import contextmanager, nullcontext, suppress
 from datetime import datetime, time
 from decimal import Decimal
+from functools import lru_cache
 from itertools import combinations, islice, product
 import json
 from operator import ge
@@ -42,7 +43,7 @@ from . import balance_chain, counterparty
 
 # v2: the identities are read by effective_flows and the repeated legs counted once in
 # same_side_folds; a case read under v1 (stored only) is read again.
-POLICY = "ledger-identity-v3"
+POLICY = "ledger-identity-v4"
 
 
 class Bar(NamedTuple):
@@ -352,7 +353,15 @@ def _posting_order(rows):
 
 
 def _serial(leg):
-    return (leg.serial or "").strip()
+    return _numbered(leg.serial or "")
+
+
+@lru_cache(maxsize=65536)
+def _numbered(text):
+    """What a serial cell states, "" where it holds no number (``is_placeholder``: "网银转账", "无", zeros alone). Two
+    exports that write one word there have not written one number, nor two that write two words two."""
+    from .services.import_posting_overlap import is_placeholder
+    return "" if is_placeholder(text) else text.strip()
 
 
 def _plain(serial):
@@ -452,7 +461,8 @@ def _one_dating(one, other):
 def _fuller(one, other):
     """The leg that states the most of one posting written two ways."""
     clock = min((one, other), key=lambda leg: (leg.clock[2], not leg.to_second))
-    return clock._replace(serial=one.serial or other.serial, counter=one.counter.strip() or other.counter)
+    numbered = next((leg.serial for leg in (one, other) if _serial(leg)), None) or one.serial or other.serial
+    return clock._replace(serial=numbered, counter=one.counter.strip() or other.counter)
 
 
 def _pair_up(only, slot, alike):
@@ -683,8 +693,12 @@ def _listed(left, right, same_cells=None):
     move, or so few are left, nothing but the own number may differ in any row (``same_cells``: whether the original
     rows of the shorter stand in the other cell for cell).
     """
+    # The cell as the table writes it, a word too: here it is one table's, and ``posted_apart`` reads it so.
+    def written(leg):
+        return (leg.serial or "").strip()
+
     def slot(leg):
-        return leg.currency, leg.clock, leg.direction, leg.amount, leg.balance, _serial(leg)
+        return leg.currency, leg.clock, leg.direction, leg.amount, leg.balance, written(leg)
 
     only = [list(left), list(right)]
     pairs = _pair_up(only, lambda leg: (slot(leg), leg.counter), lambda one, other: True)
@@ -692,14 +706,14 @@ def _listed(left, right, same_cells=None):
     shorter = min(len(left), len(right))
     if len(pairs) < LISTED_SHARE * shorter:
         return None
-    numbered = [one for one, _ in pairs if _serial(one) and one.amount]
+    numbered = [one for one, _ in pairs if written(one) and one.amount]
     balances = len({one.balance for one in numbered} - {None, 0})
-    rows = len({(one.clock, _serial(one)) for one in numbered})
+    rows = len({(one.clock, written(one)) for one in numbered})
     matched, bar = [_fuller(*pair) for pair in pairs], None
     if balances >= CONTAINED_BALANCES:
         # One posting read with either direction is written alike and speaks for no second book.
         apart = [list(side) for side in only]
-        _pair_up(apart, lambda leg: slot(leg)[:2] + slot(leg)[3:], lambda one, other: bool(_serial(one)))
+        _pair_up(apart, lambda leg: slot(leg)[:2] + slot(leg)[3:], lambda one, other: bool(written(one)))
         if not all(apart) or not (_passed_through(matched, apart) or _parted(
                 [leg for leg in matched if leg.balance is not None], apart)):
             bar = "listed"
@@ -708,8 +722,8 @@ def _listed(left, right, same_cells=None):
         bar = "row_for_row"
     if bar is None:
         return None
-    written = [Counter(map(_serial, side)) for side in (left, right)]
-    alone = [{leg for leg in side if _serial(leg) and count[_serial(leg)] == 1} for side, count in zip((left, right), written)]
+    texts = [Counter(map(written, side)) for side in (left, right)]
+    alone = [{leg for leg in side if written(leg) and count[written(leg)] == 1} for side, count in zip((left, right), texts)]
     shifted = _pair_up(only, _undated, lambda one, other: one.balance is not None and _one_dating(one, other))
     found = (*((one, other, None) for one, other in pairs if one != other or one.balance is None or not one.amount),
              *(_one_date(matched, shifted, alone) if shifted else ()))
@@ -1299,7 +1313,7 @@ def _coinciding(case_id):
         cells = {}
         for cell in row["written"] or ():
             cells.setdefault(cell["k"], set()).add(
-                (cell["serial"], cell["counter"] if counterparty.given(cell["counter"]) else ""))
+                (_numbered(cell["serial"]), cell["counter"] if counterparty.given(cell["counter"]) else ""))
         for left, right in combinations(row["ks"], 2):
             if not cells or _compatible(cells[left], cells[right]):
                 pairs[(left, right)] += row["shared"]
@@ -1317,7 +1331,7 @@ def _coinciding(case_id):
         cells = {}
         for cell in row["written"]:
             cells.setdefault(cell["k"], ({}, {}))[cell["blank"]][
-                cell["serial"], cell["counter"] if counterparty.given(cell["counter"]) else ""] = True
+                _numbered(cell["serial"]), cell["counter"] if counterparty.given(cell["counter"]) else ""] = True
         if len(cells) > PAIR_FAN:
             continue
         for left, right in combinations(sorted(cells), 2):

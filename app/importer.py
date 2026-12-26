@@ -119,6 +119,13 @@ NEAR_SYNONYMS = {
     "expense_amt": ["取出数额", "转出数额", "支出数额", "出账数额", "借方数额", "取出额", "支取数额", "支取额", "支出额", "转出额"],
 }
 
+# 同样只在本表区没有该项的其他列名时才读（table-structure-reading-v16）：表头已写明是本笔的余额，不必再问模型。
+# “业务流水、系统流水”一类可能只是逐行编的号，读作流水号会把两份导出里的同一笔算成两笔；“当前余额、账面余额”可能是导出当日的余额。
+# 这些仍须询问，不在此列。
+PLAIN_SYNONYMS = {
+    "balance": ["本次余额", "结存余额"],
+}
+
 # 本方身份列的整格表头（table-structure-reading-v6，用户 12-16 口径）：账号列与卡号列同一性质，
 # 任一有值即可定主端。只在该读法下、且本表区没有其他本方、付款方、收款方列时读取；
 # 前面带“对方、对端、对手”的写法不在此列；查询条件仍按原规则（F48）；
@@ -859,20 +866,25 @@ def _ledger_key(books, r, default_currency=""):
     book already holds where it writes both ends whole; a book's row that
     meets a stored one that declares none is kept with its own account, and
     the statistics read the two as one payment, whatever came first
-    (``same_side_pairs._two_ended``).
+    (``same_side_pairs._two_ended``). One that names an own side that is
+    neither end stands in no book of an end and keeps the former reuse.
     ``books`` holds the own accounts of each posting key in arrival order: the
     one string of the usual single ledger, or a tuple once a second appears.
     """
     from . import account_keys
     facts, own = _posting_key(r, default_currency), r.get("self_account") or ""
+    elsewhere = own not in ("", r.get("payer_account"), r.get("payee_account"))
     if own not in (r.get("payer_account"), r.get("payee_account")):
         own = ""
     known = books.get(facts)
     if known is None:
         books[facts] = own
+        if elsewhere:
+            books["elsewhere", facts] = True
     elif own != known and (type(known) is str or own not in known):
         first = known if type(known) is str else known[0]
-        if not own and all(map(account_keys.whole_number, (r.get("payer_account"), r.get("payee_account")))):
+        if (not own or ("elsewhere", facts) in books) and all(
+                map(account_keys.whole_number, (r.get("payer_account"), r.get("payee_account")))):
             own = first
         else:
             books[facts] = (known, own) if type(known) is str else (*known, own)
@@ -900,7 +912,9 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                                             "table-structure-reading-v9", "table-structure-reading-v10",
                                             "table-structure-reading-v11", "table-structure-reading-v12",
                                             "table-structure-reading-v13", "table-structure-reading-v14",
-                                            "table-structure-reading-v15"}),
+                                            "table-structure-reading-v15", "table-structure-reading-v16", "table-structure-reading-v17",
+                                            "table-structure-reading-v18", "table-structure-reading-v19",
+                                            "table-structure-reading-v20"}),
                    "cell_reading": frozenset({"cell-reading-v7"}),
                    # v7 (F77): a placeholder transaction number states no number.
                    "posting_identity": frozenset({"posting-identity-v6+unmapped-source-reference-v5",
@@ -911,7 +925,8 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                                                   "posting-identity-v11+unmapped-source-reference-v5",
                                                   "posting-identity-v12+unmapped-source-reference-v5",
                                                   "posting-identity-v13+unmapped-source-reference-v5",
-                                                  "posting-identity-v14+unmapped-source-reference-v5"}),
+                                                  "posting-identity-v14+unmapped-source-reference-v5",
+                                                  "posting-identity-v15+unmapped-source-reference-v5"}),
                    # v2 (F69) adds the reversal marks; v3 (T3) reads the shared
                    # balance chain; earlier sources keep their record.
                    "amount_sign": frozenset({"amount-sign-reading-v1", "amount-sign-reading-v2",
@@ -921,7 +936,8 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                                              "amount-sign-reading-v10", "amount-sign-reading-v11", "amount-sign-reading-v12",
                                              "amount-sign-reading-v13", "amount-sign-reading-v14", "amount-sign-reading-v15",
                                              "amount-sign-reading-v16", "amount-sign-reading-v17",
-                                             "amount-sign-reading-v18"}),
+                                             "amount-sign-reading-v18", "amount-sign-reading-v19",
+                                             "amount-sign-reading-v20"}),
                    # table_import.BALANCE_READING (F11, F13, D4 step 3).
                    "balance_reading": frozenset({"balance-reading-v1"}),
                    # How a registered description's “余额” sentence was read
@@ -1374,11 +1390,10 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
                        unnest(?::varchar[]) wanted_payee_account
                 ) wanted on (coalesce(flows.trade_no,'')=wanted.wanted_trade_no
                   -- A blank or placeholder number meets stored blank and
-                  -- placeholder numbers (F77). A placeholder never holds a
-                  -- digit (is_placeholder reads NFKC text: a digit there is
-                  -- alphanumeric), so a stored number with an ASCII digit is
-                  -- never one: the history stays bounded (review of 80d22fda).
-                  or wanted.wanted_trade_no='' and not regexp_matches(coalesce(flows.trade_no,''), '[0-9]'))
+                  -- placeholder numbers (F77). A placeholder holds no
+                  -- digit but zeros (is_placeholder), so a stored number with
+                  -- another ASCII digit is never one: the history stays bounded (review of 80d22fda).
+                  or wanted.wanted_trade_no='' and not regexp_matches(coalesce(flows.trade_no,''), '[1-9]'))
                   and coalesce(flows.payer_account,'')=wanted.wanted_payer_account
                   and coalesce(flows.payee_account,'')=wanted.wanted_payee_account
                 where case_id = ? {trial_guard}

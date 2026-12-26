@@ -106,6 +106,16 @@ def test_the_original_amount_is_the_only_amount(client, make_case, currency, cod
     assert sorted(booked(client, case, view)) == [("in", "50.00"), ("out", "100.00")]
 
 
+@pytest.mark.parametrize("heading", ["原币类型", "原币种类"])
+@pytest.mark.parametrize("cell, code", [("美元", "USD"), ("CNY", "CNY"), ("", "CNY")])
+def test_the_original_currency_type_names_the_currency_of_the_only_amount(heading, cell, code):
+    head = [heading if name == "币种" else name for name in ORIGINAL]
+    row = [OWN, "20240103", "出", cell, "100.00", "900.00", OTHER, "转"]
+    assert _money(_read(head, row)) == [(code, "100.00", "out")]
+    # Beside another sum it is not known to be that one's.
+    assert _money(_read([*head, "折人民币金额"], [*row, "720.00"])) == []
+
+
 @pytest.mark.parametrize("beside", ["入账金额", "人民币金额", "手续费金额", "折算金额"])
 def test_beside_another_amount_or_without_a_currency_the_original_amount_is_left_alone(beside):
     both = _read([*ORIGINAL, beside], [OWN, "20240103", "出", "美元", "100.00", "900.00", OTHER, "转", "720.00"])

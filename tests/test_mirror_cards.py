@@ -9,7 +9,7 @@ import pytest
 from app import analysis_snapshot, db, mirror_cards, mirror_pairs
 from test_folder_evidence import accepted, account, table, transaction
 from test_cross_source_support import register
-from test_mirror_pending_groups import export_import
+from test_mirror_pending_groups import export_import, package_meta
 from test_own_account_transfers import _feedback
 
 A, B, D, SHOP = "7000000000000101", "7000000000000202", "7000000000000303", "7000000000000909"
@@ -534,3 +534,349 @@ def test_two_accounts_of_a_card_still_wait_when_the_user_gives_the_third_record_
     [group] = db.q_raw("select distinct group_key from mirror_group_members where case_id=?", [cid])
     mirror_pairs.decide(cid, group["group_key"], ids, "same", analysis_snapshot.revision(cid), scope="pair")
     assert (_state(client, cid), [books for books, _ in _waiting(cid)]) == ((["decided_same"], 3, 1), [[A, B]])
+
+
+def test_a_card_nobody_explains_waits_whichever_row_names_it_and_however_the_other_names_its_book(client, make_case):
+    """Either the payment or the receipt names the unknown card, the other names that row's book by its account or its card,
+    0 to 120 seconds later, or a second before."""
+    from app import account_keys
+    rows, wanted = [], {}
+    for at, (names, by_card, gap) in enumerate((names, by_card, gap) for names in ("出", "进") for by_card in (False, True)
+                                               for gap in (0, 1, 59, 60, 119, 120)):
+        one, two, card = f"70000001{at:04d}0001", f"70000001{at:04d}0002", f"62220001{at:04d}0001"
+        unknown = next(number for last in range(10) if account_keys.luhn(number := f"62220001{at:04d}777{last}"))
+        payer, payee = (one, two) if names == "出" else (two, one)
+        wanted[one] = f"{names} {'card' if by_card else 'account'} {gap}"
+        for own, flag, second in ((payer, "出", 0), (payee, "进", gap)):
+            naming = own == one
+            rows += [[f"2041-03-15 10:{second // 60:02d}:{second % 60:02d}", own, card if naming else "", unknown if naming else card if by_card else one,
+                      flag, f"{500 + at}.00", "CNY", f"SYN{own}"], ["2041-02-15 10:00:00", own, card if naming else "", SHOP, "进", "1.00", "CNY", f"SYF{own}"]]
+    cid = make_case("SYN unknown card both ways")
+    register(client, cid, ("流水.csv", "\n".join(["交易时间,本方账号,本方卡号,对方账号,收付标志,交易金额,币种,交易流水号", *map(",".join, rows), ""]).encode()), timeout=200)
+    waits = {row["own"] for row in db.q_raw("""select f.self_account own from mirror_groups g join mirror_group_members m
+        on m.case_id=g.case_id and m.group_key=g.group_key join flows f on f.id=m.flow_id where g.case_id=? and g.verdict is null""", [cid])}
+    assert [what for one, what in wanted.items() if one not in waits] == []
+
+
+def _plain(cid, client, name, rows):
+    """(account, card printed, clock, flag, counterparty, its name, amount, own name) a row, with business of its own before."""
+    lines = ["交易时间,本方账号,本方卡号,本方户名,对方账号,对方户名,收付标志,交易金额,币种,交易流水号"]
+    for at, (own, card, clock, flag, peer, peer_name, amount, own_name) in enumerate(rows):
+        lines += [f"2041-02-15 10:00:00,{own},{card},{own_name},{SHOP},,进,1.00,CNY,SYF{name}{at}",
+                  f"2041-03-15 {clock},{own},{card},{own_name},{peer},{peer_name},{flag},{amount}.00,CNY,SYN{name}{at}"]
+    register(client, cid, (f"{name}.csv", "\n".join([*lines, ""]).encode()), timeout=200)
+
+
+def _nobodys(at):
+    from app import account_keys
+    return next(number for last in range(10) if account_keys.luhn(number := f"62220001{at:04d}777{last}"))
+
+
+def _groups(cid):
+    """{amount: [(accounts, verdict, asked again, pairs suggested)]}."""
+    found = {}
+    for row in db.q_raw("""select f.amount::int amount,g.group_key,g.verdict,any_value(g.facts_json) facts,
+            list(right(f.self_account,1) order by f.self_account) own from mirror_groups g join mirror_group_members m on m.case_id=g.case_id
+            and m.group_key=g.group_key join flows f on f.id=m.flow_id where g.case_id=? group by all order by g.group_key""", [cid]):
+        facts = json.loads(row["facts"])
+        found.setdefault(row["amount"], []).append(("".join(row["own"]), row["verdict"], bool(facts.get("answer_contradicted")), len(facts.get("pairs", ()))))
+    return found
+
+
+def _judge(cid, amount, verdict, scope, two=(1, 2)):
+    ids = [row["id"] for own in two for row in db.q_raw(
+        "select id from flows where case_id=? and amount=? and right(self_account,1)=? order by id limit 1", [cid, amount, str(own)])]
+    keys = db.q_raw("select group_key from mirror_group_members where case_id=? and flow_id in (?,?) group by group_key having count(*)=2", [cid, *ids])
+    key = keys[0]["group_key"] if keys else next(item["group_key"] for item in (
+        *mirror_pairs.rule_groups(cid, ids), *mirror_pairs.fact_groups(cid, ids)) if set(map(int, item["member_ids"])) == set(ids))
+    mirror_pairs.decide(cid, key, ids, verdict, analysis_snapshot.revision(cid), scope=scope)
+
+
+def test_a_later_book_reopens_the_answer_only_where_the_number_may_be_its_own(client, make_case):
+    """1 pays, 2 has the receipt, the user says they are one. Then 3's book comes, with the same receipt."""
+    own = lambda at, which: f"70000003{at:04d}000{which}"
+    card = lambda at, which: f"62220003{at:04d}000{which}"
+    first, late, holders, wanted = [], [], [], {}
+
+    def scene(says, peer, *, name="", late_peer=None, clock="10:00:20", reopens=True, tied=(), late_name="", more=()):
+        at, amount = len(wanted), 700 + len(wanted)
+        fill = lambda value: value(at) if callable(value) else value
+        holders.extend((own(at, account), card(at, number), holder) for account, number, holder in tied)
+        first.extend([(own(at, 1), card(at, 1), "10:00:00", "出", fill(peer), name, amount, ""),
+                      (own(at, 2), card(at, 2), "10:00:05", "进", own(at, 1), "", amount, name)])
+        late.append((own(at, 3), "", clock, "进", fill(late_peer) if late_peer else own(at, 1), "", amount, late_name))
+        late.extend((own(at, 1), card(at, 1), "10:00:18", "出", fill(peer) if peer else own(at, 3), "", amount, "") for peer in more)
+        wanted[amount] = says, reopens
+    others = ((3, 2, "合成丙"),)
+    scene("the table gives the card to 3", lambda at: card(at, 2), tied=others)
+    scene("3 names 1 by a card of two accounts", lambda at: card(at, 2), tied=(*others, (1, 1, "合成甲"), (4, 1, "合成甲")), late_peer=lambda at: card(at, 1))
+    scene("a card nobody explains", _nobodys)
+    scene("no counterparty at all", "")
+    scene("a masked number that 3's fits", lambda at: own(at, 3)[:12] + "****")
+    scene("a masked number that is not 3's", lambda at: f"70000003****{own(at, 2)[-4:]}", reopens=False)
+    scene("a name that is not 3's holder", "", name="合成乙", late_name="李小明", reopens=False)
+    scene("another payment names 3", lambda at: card(at, 2), tied=others, more=("",), reopens=False)
+    scene("another payment names a card of 3 and another", _nobodys, tied=(*others, (4, 2, "合成丙")),
+          more=(lambda at: card(at, 2),), reopens=False)
+    scene("three minutes later", lambda at: card(at, 2), tied=others, clock="10:03:30", reopens=False)
+    cid = make_case("SYN later book")
+    accepted(client, cid, [_holders(*holders)], scope_bank=None)
+    _plain(cid, client, "first", first)
+    asked = _groups(cid)
+    assert [says for amount, (says, _) in wanted.items() if [group[:2] for group in asked.get(amount, ())] != [("12", None)]] == []
+    for amount in wanted:
+        _judge(cid, amount, "same", "pair")
+    _plain(cid, client, "late", late)
+    now = _groups(cid)
+    assert {says: any(group[:3] == ("12", None, True) for group in now.get(amount, ())) for amount, (says, _) in wanted.items()} == {
+        says: reopens for says, reopens in wanted.values()}
+    # The same answer again, by either scope, then any other and back.
+    for amount, says, turns in ((700, "card", (("same", "pair"), ("separate", "group"), ("same", "pair"))),
+                                (701, "shared card", (("same", "group"),)), (702, "nobody's card", (("same", "group"),))):
+        for verdict, scope in turns:
+            _judge(cid, amount, verdict, scope)
+            folded = db.q_raw("""select count(*) n from mirror_pairs p join flows f on f.id=p.flow_id
+                where p.case_id=? and p.flow_id<>p.kept_id and f.amount=? and p.rule='decided_same'""", [cid, amount])[0]["n"]
+            assert folded == (verdict == "same"), (says, verdict, scope)
+
+
+def test_a_card_nobody_explains_is_asked_about_with_every_record_it_may_belong_to(client, make_case):
+    """Two records may be the other half of one that names an unknown card: one names its book by the account, one by a card."""
+    own = lambda at, which: f"70000004{at:04d}000{which}"
+    card = lambda at, which: f"62220004{at:04d}000{which}"
+    rows = [(own(0, 1), card(0, 1), "10:00:00", "出", _nobodys(8000), "", 800, ""), (own(0, 2), "", "10:00:05", "进", own(0, 1), "", 800, ""),
+            (own(0, 3), "", "10:00:20", "进", card(0, 1), "", 800, ""),
+            (own(1, 2), card(1, 2), "10:00:05", "进", _nobodys(8001), "", 801, ""), (own(1, 1), "", "10:00:00", "出", own(1, 2), "", 801, ""),
+            (own(1, 3), "", "10:00:02", "出", card(1, 2), "", 801, "")]
+    cid = make_case("SYN every candidate")
+    _plain(cid, client, "all", rows)
+    assert {amount: [(group[0], group[1], group[3]) for group in groups] for amount, groups in _groups(cid).items()} == {
+        800: [("123", None, 0)], 801: [("123", None, 0)]}
+
+
+def test_near_misses_of_names_cards_and_candidates(client, make_case):
+    """1 pays the card 2's rows print, five seconds before 2's receipt from 1, but for what each scene changes."""
+    own = lambda at, which: f"70000005{at:04d}000{which}"
+    card = lambda at, which: f"62220005{at:04d}000{which}"
+    rows, holders, wanted = [], [], {}
+
+    def scene(folds, asked, name="", holder="", *, payments=(("10:00:00", None),), payer=True, printed=True, tied=(), book=""):
+        at, amount = len(wanted), 850 + len(wanted)
+        holders.extend((own(at, account), card(at, 2), said) for account, said in tied)
+        for clock, peer in payments:
+            rows.append((own(at, 1), card(at, 1), clock, "出", card(at, 2) if peer is None else peer, name, amount, ""))
+        rows.append((own(at, 2), card(at, 2) if printed else "", "10:00:05", "进", own(at, 1) if payer else "", "", amount, holder))
+        if book:
+            rows.append((own(at, 2), card(at, 2), "11:00:00", "进", SHOP, "", 2, book))
+        wanted[amount] = folds, asked
+    # The holder's name stands on other rows of the book, or in the account table.
+    scene(0, "12", "张三", "", book="张三丰")
+    scene(0, "12", "张三", "-", book="张三丰")
+    scene(0, "12", "张三", "张三", tied=((2, "李四光"),))
+    # No other person's name.
+    for name, holder in (("支付宝", "张三"), ("阿里木·买买提", "阿里木买买提"), ("阿里木•买买提", "阿里木·买买提"), ("ZHANG SAN", "张三"), ("张三（工资）", "张三")):
+        scene(1, "", name, holder)
+    # The table gives the card to an account without a ledger too: only a receipt that names the payer says it was paid here.
+    both = ((2, "合成乙"), (4, "合成乙"))
+    scene(1, "", printed=False, tied=both)
+    scene(0, "12", printed=False, tied=both, payer=False)
+    # A payment to a card nobody explains is as good as one to nobody, or one of six hours before.
+    scene(0, "112", payments=(("10:00:00", _nobodys(8100)), ("10:00:03", "")))
+    scene(0, "112", payments=(("04:01:00", None), ("10:00:00", _nobodys(8101))))
+    # The mark within a name does not silence the question about an unknown card either.
+    scene(0, "12", "阿里木•买买提", "阿里木·买买提", payments=(("10:00:00", _nobodys(8102)),))
+    # The payer names 2's holder, who has another book here: the two wait with one suggestion already, and keep it.
+    scene(0, "12", "合成王五", "合成王五", payments=(("10:00:00", _nobodys(8103)),))
+    rows.append((own(len(wanted) - 1, 5), "", "11:00:00", "进", SHOP, "", 2, "合成王五"))
+    cid = make_case("SYN near misses")
+    accepted(client, cid, [_holders(*holders)], scope_bank=None)
+    _plain(cid, client, "all", rows)
+    groups = _groups(cid)
+    folded = {row["amount"]: row["n"] for row in db.q_raw("""select f.amount::int amount,count(*) n from mirror_pairs p join flows f on f.id=p.flow_id
+        where p.case_id=? and p.flow_id<>p.kept_id and p.rule='card' group by all""", [cid])}
+    assert {amount: (folded.get(amount, 0), "".join(group[0] for group in groups.get(amount, ()))) for amount in wanted} == wanted
+    assert groups[max(wanted)][0][3] == 1
+
+
+def test_a_long_run_to_a_card_nobody_explains_is_read_in_a_small_memory(client, make_case):
+    """A payment a second for twenty minutes, and as many receipts that name the payer: each may be any of those near it."""
+    def book(own, card, flag, peer):
+        lines = ["交易时间,本方账号,本方卡号,对方账号,收付标志,交易金额,币种,交易流水号"]
+        lines += [f"2041-03-15 10:{at // 60:02d}:{at % 60:02d},{own},{card},{peer},{flag},100.00,CNY,SYN{own}{at}" for at in range(1200)]
+        return f"{own}.csv", "\n".join([*lines, ""]).encode()
+    cid = make_case("SYN dense run")
+    before = db.q_raw("select current_setting('memory_limit') n")[0]["n"]
+    db.x("set memory_limit='2GB'")
+    try:
+        for member in (book(A, CA, "出", _nobodys(8200)), book(B, CB, "进", A)):
+            register(client, cid, member, timeout=200)
+    finally:
+        db.x(f"set memory_limit='{before}'")
+    assert db.q_raw("select count(*) n from mirror_groups where case_id=? and verdict is null", [cid])[0]["n"] == 1
+
+
+# A card listed beside the own account under a heading that does not say whose it is, and names written with other marks.
+
+def _sheet(own, card, *moves, heading="卡号", start="本方账号"):
+    """(clock, flag, counterparty, its name, amount) a row; the card under ``heading``, with business of its own before."""
+    lines = [f"交易时间,{start},{heading},对方账号,对方户名,收付标志,交易金额,币种,交易流水号",
+             f"2041-02-15 10:00:00,{own},{card},{SHOP},,进,1.00,CNY,SYF{own}"]
+    lines += [f"2041-03-15 {clock},{own},{card},{peer},{name},{flag},{amount}.00,CNY,SYN{own}{at}"
+              for at, (clock, flag, peer, name, amount) in enumerate(moves)]
+    return f"{own}{card[-3:]}.csv", "\n".join([*lines, ""]).encode()
+
+
+def test_a_card_only_listed_beside_the_account_is_reason_to_ask_and_never_to_fold(client, make_case):
+    """A pays the card B's own rows list under 卡号: with A named back, with nobody named, and near misses. The cards fail
+    the check digit, so nothing but the list speaks for them."""
+    cid = make_case("SYN listed card")
+    card = lambda at: f"62220009{at:04d}0000"
+    scenes = {  # {amount: (the receipt's clock, flag, counterparty, its name), whether the two wait}
+        501: (("10:00:05", "进", A, ""), True), 502: (("10:00:05", "进", "", ""), True), 503: (("10:00:05", "进", "", "合成戊"), True),
+        504: (("10:09:05", "进", A, ""), False), 505: (("10:00:05", "出", A, ""), False), 506: (("10:00:05", "进", D, ""), False)}
+    register(client, cid, _sheet(A, CA, *(("10:00:00", "出", card(at), "", at) for at in scenes)))
+    for at, ((clock, flag, peer, name), _) in scenes.items():  # the card with spaces in it once
+        register(client, cid, _sheet(f"70000002{at:04d}0001", card(at) if at != 502 else "6222 0009 0502 0000", (clock, flag, peer, name, at),
+                                     heading=("卡号", "查询卡号")[at % 2]))
+    groups = _groups(cid)
+    assert {at for at in scenes if any(verdict is None for _, verdict, *_ in groups.get(at, ()))} == {at for at, (_, waits) in scenes.items() if waits}
+    assert db.q_raw("select count(*) n from mirror_pairs where case_id=?", [cid])[0]["n"] == 0
+    _, restored = export_import(client, cid)
+    assert _groups(restored).keys() == groups.keys()
+    _, again = export_import(client, restored)
+    assert _groups(again).keys() == groups.keys()
+
+
+def test_a_name_with_another_mark_is_the_same_name(client, make_case):
+    """A pays 阿里木·买买提 and writes no account; B's book writes the name with another mark. Another name is another person."""
+    cid = make_case("SYN middle dot")
+    rows = [(f"70000003{at:04d}0001", f"70000003{at:04d}0002", 600 + at, paid, own) for at, (paid, own) in enumerate((
+        ("阿里木·买买提", "阿里木·买买提"), ("阿里木•买买提", "阿里木·买买提"), ("阿里木买买提", "阿里木・买买提"),
+        ("阿里木 买买提", "阿里木．买买提"), ("阿里木·买买", "阿里木·买买提"), ("合成戊", "阿里木·买买提")))]
+    _plain(cid, client, "付", [(one, "", "10:00:00", "出", "", paid, amount, "合成甲") for one, _, amount, paid, _ in rows])
+    _plain(cid, client, "收", [(two, "", "10:00:05", "进", one, "", amount, own) for one, two, amount, _, own in rows])
+    met = _groups(cid).keys() | {row["amount"] for row in db.q_raw(
+        "select f.amount::int amount from mirror_pairs p join flows f on f.id=p.flow_id where p.case_id=?", [cid])}
+    assert met == {600, 601, 602, 603}
+
+
+def test_python_and_sql_leave_the_same_of_a_name():
+    from app import counterparty
+    names = [f"合成{chr(code)}甲" for code in range(1, 0x10000) if not 0xD800 <= code < 0xE000 and (
+        chr(code).isspace() or chr(code) in counterparty._NAME_MARKS)] + ["John Smith", "", None, "a\\b'c"]
+    rows = db.q_raw(f"select {counterparty.sql_unmarked('name')} read from (select unnest(?::varchar[]) name)", [names])
+    assert [row["read"] for row in rows] == list(map(counterparty.unmarked, names)) == ["合成甲"] * (len(names) - 4) + ["JohnSmith", "", "", "a\\b'c"]
+
+
+def test_the_listed_cards_take_the_room_the_package_leaves_and_stop_no_export(client, make_case):
+    cid = make_case("SYN many listed cards")
+    register(client, cid, _sheet(B, "6222000988880000", ("10:00:05", "进", "", "", 500)))
+    register(client, cid, _sheet(A, CA, ("10:00:00", "出", "6222000988880000", "", 500)))
+    db.x("""insert into restored_own_cards select ?,'SYN' || repeat('合成',28) || lpad(i::varchar,5,'0'),
+        '6222' || lpad(i::varchar,15,'0') from range(10000) r(i)""", [cid])
+    content, restored = export_import(client, cid)
+    kept = package_meta(content)[0]["listed_own_cards"]
+    assert [B, "6222000988880000"] in kept[:2] and 1000 < len(kept) < 10000
+    assert _groups(restored).keys() == _groups(cid).keys() == {500}
+
+
+# One bank number, written time and amount in two books, where a row names a number without a book here.
+
+MAIN, MAIN2 = "7000000000000505", "7000000000000606"
+
+
+def _numbered(own, card, flag, peer, name="", clock="10:00:00", number="SYNSAME1", *more):
+    """A book whose one payment of 300 bears ``number``; ``card`` stands on its every row."""
+    return _book(own, card, (clock, flag, peer, "300.00", {"交易流水号": number, "对手户名": name}), *more)
+
+
+@pytest.mark.parametrize("names,number,register", [
+    ("a card nobody explains, its check digit wrong", CB, ()),
+    ("a card registered to an account without a book", CB, ((MAIN, CB, "合成乙"),)),
+    ("a card registered to several, none with a book", CB, ((MAIN, CB, "合成乙"), (MAIN2, CB, "合成乙"))),
+    ("19 digits where the register has 16", CB + "001", ((B, CB, "合成乙"),)),
+    ("something behind the card", CB + "_0", ((B, CB, "合成乙"),)),
+    ("something behind the account", B + "-1", ()),
+])
+def test_two_rows_of_one_bank_number_are_never_counted_twice_unasked(client, make_case, names, number, register):
+    cid = _case(client, make_case, _numbered(A, CA, "出", number), _numbered(B, "", "进", A), *([_holders(*register)] if register else []))
+    assert _state(client, cid) == ([], 2, 1)
+    _answer(client, cid, "same")
+    assert _state(client, cid) == (["decided_same"], 1, 0)
+
+
+@pytest.mark.parametrize("payer,payee,after", [
+    # Each names the card the other's own rows print, registered to a main account whose book is not here.
+    ((CB, ""), (CA, ""), (["card"], 1, 0)), ((CB, "合成乙"), (CA, "合成甲"), (["card"], 1, 0)), ((CB, ""), (A, ""), (["card"], 1, 0)),
+    # Near misses: another person's name, and a card neither prints.
+    ((CB, "合成戊己"), (CA, ""), ([], 2, 1)), ((CB2, ""), (CA, ""), ([], 2, 1)),
+])
+def test_the_card_a_book_prints_settles_whose_the_number_is_beside_one_bank_number(client, make_case, payer, payee, after):
+    cid = _case(client, make_case, _numbered(A, CA, "出", *payer), _numbered(B, CB, "进", *payee),
+                _holders((MAIN, CB, "合成乙"), (MAIN2, CA, "合成甲"), (A, "", "合成甲"), (B, "", "合成乙")))
+    assert _state(client, cid) == after
+    if after[0]:
+        [kept] = db.q_raw("""select payer_account,payee_account from effective_flows f where case_id=? and amount=300
+            and id in (select kept_id from mirror_pairs where case_id=f.case_id)""", [cid])
+        assert (kept["payer_account"], kept["payee_account"]) == (A, B)
+        _, restored = export_import(client, cid)
+        assert _state(client, restored) == after
+
+
+@pytest.mark.parametrize("change", ["printed for two books", "registered to another book", "registered to another person",
+                                    "numbers whole batches", "numbers whole batches to the account",
+                                    "listed for another book", "a third row bears the number", "the minute alone"])
+def test_a_printed_card_settles_nothing_where_something_speaks_against_it(client, make_case, change):
+    clock, more, accounts = "10:00:00", [], [(MAIN, CB, "合成乙"), (MAIN2, CA, "合成甲"), (B, "", "合成乙")]
+    batch = []
+    if change == "printed for two books":
+        more = [_book(D, CB)]
+    elif change == "registered to another book":
+        more, accounts = [_book(D, "")], [(D, CB, "合成乙"), *accounts[1:]]
+    elif change == "registered to another person":
+        accounts[0] = (MAIN, CB, "合成戊己")
+    elif change.startswith("numbers whole batches"):
+        batch = [("2041-03-18 10:00:00", "出", B if "account" in change else CB, amount, {"交易流水号": "SYNBATCH1"}) for amount in ("11.00", "12.00")]
+    elif change == "a third row bears the number":
+        more = [_book(D, "", ("2041-03-19 10:00:00", "出", SHOP, "5.00", {"交易流水号": "SYNSAME1"}))]
+    elif change == "the minute alone":
+        clock = "2041-03-15 10:00"
+    cid = _case(client, make_case, _numbered(A, CA, "出", CB, "", clock, "SYNSAME1", *batch), _numbered(B, CB, "进", CA, "", clock),
+                *more, _holders(*accounts))
+    if change == "listed for another book":
+        assert _state(client, cid) == (["card"], 1, 0)
+        register(client, cid, _sheet(D, CB))
+    rules, _, waiting = _state(client, cid)
+    assert (rules, waiting) == ([], 1)
+
+
+@pytest.mark.parametrize("change", ["a fee bears the number", "sent back by the balances", "the receipt names its own account",
+                                    "the receipt names its own registered card"])
+def test_what_keeps_one_bank_number_from_proving_keeps_no_question_away(client, make_case, change):
+    """The payment names a number nothing explains; each book's rows are counted, and somebody is asked."""
+    peer, paid, got, fee, accounts = A, "", "", (), []
+    if change == "a fee bears the number":
+        fee = [("10:00:00", "出", SHOP, "0.50", {"交易流水号": "SYNSAME1"})]
+    elif change == "sent back by the balances":
+        paid, got = "700.00", "1000.00"
+    elif "card" in change:
+        peer, accounts = CB, [_holders((B, CB, "合成乙"))]
+    else:
+        peer = B
+    same = {"交易流水号": "SYNSAME1"}
+    cid = _case(client, make_case, _book(A, CA, ("10:00:00", "出", CB2, "300.00", {**same, "交易余额": paid}), *fee),
+                _book(B, "", ("10:00:00", "进", peer, "300.00", {**same, "交易余额": got})), *accounts)
+    assert _state(client, cid) == ([], 2 + len(fee), 1)
+    _answer(client, cid, "same")
+    assert _state(client, cid) == (["decided_same"], 1 + len(fee), 0)
+
+
+def test_a_fold_by_the_printed_card_leaves_the_next_payment_to_the_card_rule(client, make_case):
+    """Two payments of one amount; the books tell the second by the card, with the first read as the transfer it is."""
+    paid = [(clock, flag, peer, amount, {"交易余额": left, "交易流水号": number}) for clock, flag, peer, amount, left, number in (
+        ("2041-03-10 09:00:00", "进", SHOP, "1.00", "1001.00", "SYNOWN1"), ("10:00:00", "出", CB, "300.00", "701.00", "SYNSAME1"),
+        ("10:05:00", "出", CB, "300.00", "401.00", "SYNOWN2"), ("2041-03-20 09:00:00", "进", SHOP, "1.00", "402.00", "SYNOWN3"))]
+    cid = _case(client, make_case, _book(A, CA, *paid),
+                _book(B, CB, ("10:00:00", "进", A, "300.00", {"交易流水号": "SYNSAME1"}), ("10:05:00", "进", A, "300.00")),
+                _holders((B, CB, "合成乙"), (MAIN, CB, "合成乙"), (A, CA, "合成甲")))
+    assert _state(client, cid) == (["card", "card"], 2, 0)
