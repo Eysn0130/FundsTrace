@@ -114,7 +114,7 @@ def test_unallocated_later_target_original_explains_the_principal_boundary(
     flows = client.get(base + "/flows?granularity=observations").raise_for_status().json()["items"]
     positions = {row["trade_no"]: row for row in flows}
     anchor, funded, other, zero, hidden, pending = (
-        positions[f"SYN-B-{key}"] for key in ("ANCHOR", "FUNDED", "OTHER-CREDIT", "TARGET-0", "TARGET-10", "TARGET-11")
+        positions[f"SYN-B1-{key}"] for key in ("ANCHOR", "FUNDED", "OTHER-CREDIT", "TARGET-0", "TARGET-10", "TARGET-11")
     )
 
     opened = review(client, cid, anchor["id"], canvas=canvas, x=50)
@@ -143,7 +143,7 @@ def test_unallocated_later_target_original_explains_the_principal_boundary(
     assert card["message"] == message
     [witness] = card["originals"]
     assert witness["source_row"] == 16
-    assert witness["cells"][0]["value"] == "SYN-B-TARGET-11"
+    assert witness["cells"][0]["value"] == "SYN-B1-TARGET-11"
     for excluded in (anchor, funded, other, zero, hidden):
         assert message not in original(excluded).raise_for_status().json()["message"]
     assert original(pending, canvas_id=0).status_code == 409
@@ -198,7 +198,7 @@ def test_existing_source_card_uses_same_book_and_untracked_other_entries(client,
             payer, payee = ("SYN-COMPETING-PAYER", "B") if direction == "in" else ("B", "SYN-COMPETING-PAYEE")
         rows.append(book_row("B", payer, payee, f"{amount}.00", f"{balance}.00", len(rows), len(rows) + 1, key))
         if selected:
-            names.append(f"SYN-B-{key}")
+            names.append(f"SYN-B1-{key}")
 
     for i, value in enumerate(credits):
         append("in", value, f"CREDIT{i}", True)
@@ -211,7 +211,7 @@ def test_existing_source_card_uses_same_book_and_untracked_other_entries(client,
                                 len(rows), i + 1, f"DEBIT{i}"))
         append("out", value, f"DEBIT{i}", True)
     observed = import_books(client, cid, rows + mirrors)
-    debits_tracked = [observed[f"SYN-B-DEBIT{i}"] for i in range(len(debits))]
+    debits_tracked = [observed[f"SYN-B1-DEBIT{i}"] for i in range(len(debits))]
     track(client, cid, debits_tracked)
     current = graph(client, cid)
     edge, = current["edges"]
@@ -287,7 +287,7 @@ def test_evidence_reports_conflicts_and_date_only_boundary(client, make_case, co
         boundary["交易时间"] = "2026-01-01"
         rows.append(boundary)
     observed = import_books(client, cid, rows)
-    ids = [observed[key]["id"] for key in ("SYN-B-CREDIT", "SYN-B-DEBIT")]
+    ids = [observed[key]["id"] for key in ("SYN-B1-CREDIT", "SYN-B1-DEBIT")]
     details = evaluate_book(cid, ids)
     assert reason in details["reasons"]
     assert not details["checks"]["order"] or complication == "mixed"
@@ -307,7 +307,7 @@ def test_end_day_date_only_models_no_range_with_other_same_day_entries(client, m
     other_out = book_row("B", "B", "E", "100.00", competing_balances[1], 2, 4, "OTHER-OUT")
     other_in["交易时间"], other_out["交易时间"] = "2026-01-02 09:00:00", "2026-01-02 10:00:00"
     observed = import_books(client, cid, [credit, debit, other_in, other_out])
-    ids = [observed[key]["id"] for key in ("SYN-B-CREDIT", "SYN-B-DEBIT")]
+    ids = [observed[key]["id"] for key in ("SYN-B1-CREDIT", "SYN-B1-DEBIT")]
     details = evaluate_book(cid, ids)
     assert "boundary_date_precision_unknown" in details["reasons"]
     assert details["conditional_group_share"] is None and not details["checks"]["interval_records"]
@@ -341,8 +341,8 @@ def test_unread_currency_competitor_is_scoped_to_its_possible_time(client, datab
     database.x("""update import_records r set details_json=json_merge_patch(r.details_json,?)
         where r.case_id=? and exists (select 1 from flow_sources f
           where f.case_id=r.case_id and f.source_id=r.source_id and f.source_row=r.record_no and f.flow_id=?)""",
-        [json.dumps({"currency_basis": UNBOUND_CURRENCY_BASIS}), cid, observed["SYN-B-ASSUMED"]["id"]])
-    ids = [observed[key]["id"] for key in ("SYN-B-CREDIT", "SYN-B-DEBIT")]
+        [json.dumps({"currency_basis": UNBOUND_CURRENCY_BASIS}), cid, observed["SYN-B1-ASSUMED"]["id"]])
+    ids = [observed[key]["id"] for key in ("SYN-B1-CREDIT", "SYN-B1-DEBIT")]
     view = review(client, cid, ids[1])
     item, = view["suggestions"]["sources"]
     details = item["evidence"]
