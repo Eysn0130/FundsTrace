@@ -19,8 +19,8 @@ def filed(monkeypatch):
     """The published edition's documents, as the reader hands them over."""
     grant = SimpleNamespace(root=Path("root"), head="edition")
 
-    def put(*documents, scans=False):
-        view = {"documents": [{"id": str(n), "name": f"资料{n}.docx", "scans": {"0": "x"} if scans else {}, "chunks": [
+    def put(*documents, scans=False, names=()):
+        view = {"documents": [{"id": str(n), "name": names[n - 1] if names else f"资料{n}.docx", "scans": {"0": "x"} if scans else {}, "chunks": [
             {"id": f"{n}-{at}", "content": text, "chunk_index": at} for at, text in enumerate(chunks)]}
             for n, chunks in enumerate(documents, 1)], "pages": []}
         monkeypatch.setattr(lookup, "bind", lambda case: grant)
@@ -247,7 +247,7 @@ def test_a_damaged_original_is_neither_absent_nor_left_out_of_the_price(ask, fil
     asked, text = _asked(ask)
     said = asked.answer("")
     known = canvas_library.documents("7")
-    ahead = SimpleNamespace(question=ASKED, files=[], own=["合成甲"], used=False, blocks=[], documents=[], agreed=None, absent=set())
+    ahead = SimpleNamespace(question=ASKED, read=set(), files=[], own=["合成甲"], used=False, blocks=[], documents=[], agreed=None, absent=set())
     canvas_library.ahead("7", known, ahead, ["QH-HT-21"], [], [], ["合成丙物流"])
     for shown in (text, said, ahead.blocks[0]):
         assert "资料2.docx》" in shown and "已损坏或缺失" in shown

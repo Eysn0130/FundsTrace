@@ -211,6 +211,8 @@ class KnowledgeService:
         self.held = {}
         self.workspaces = {"case": None, "general": general}
         self.recovered = {"general": staging_files.reconcile(general)}
+        # How the last import of a library ended if something was left out, until a page has shown it (`status`).
+        self.ended = {}
         self.root = None
         # Window tokens of pages that loaded the entry script, newest last; only these can bind.
         self.issued = collections.OrderedDict()
@@ -436,6 +438,7 @@ class KnowledgeService:
             elif (self.task.get("case") or {}).get("id") == str(case_id):
                 self.stop_task("case_deleted")
             self.recovered.pop(str(case_id), None)
+            self.ended.pop(str(case_id), None)
             self.release()
             return self.retire_deleted()
 
@@ -731,6 +734,12 @@ class KnowledgeService:
                 result = {k: v for k, v in task.items() if k not in ("case", "answer", "session", "process", "started")}
                 if task["busy"]:
                     result["seconds"] = int(time.monotonic() - task["started"])
+            library_key = self.active["case"]["id"] if self.active["scope"] == "case" else self.active["scope"]
+            ended = self.ended.get(library_key)
+            if ended and body.get("shown") == ended["id"]:
+                self.ended.pop(library_key)
+            elif ended:
+                result["ended"] = ended
             # The page waits for the embedding model's download and opens adding as soon as it is in.
             result["embedding"] = bool(self.models.embedding_model_id)
             if version["sequence"] != body.get("seq"):
@@ -835,6 +844,22 @@ class KnowledgeService:
                 raise HTTPException(503, "本机未能启动处理任务，当前版本未变。") from None
             return {"started": True}
 
+    def left_out(self, work, message):
+        """The files a batch went on without: their names for the page, only their causes for the journal."""
+        files = message.get("rejected") or []
+        if files:
+            work["rejected"] = [{"name": row["name"], "reason": row["code"]} for row in files]
+            self.record("files_left_out", total=work["total"],
+                        files=[{key: row[key] for key in ("code", "kind", "answer")} for row in files])
+
+    def keep_ending(self, work):
+        if work["action"] not in ("upload", "compile"):
+            return
+        key = work["case"]["id"] if work["scope"] == "case" else work["scope"]
+        self.ended.pop(key, None)
+        if work["event"] == "failed" or work.get("rejected"):
+            self.ended[key] = {"id": work["run"], **{k: work.get(k) for k in ("event", "total", "rejected", "reason")}}
+
     def execute(self, session, payload, work, desk=None):
         started = time.monotonic()
         result = None
@@ -856,16 +881,18 @@ class KnowledgeService:
                         if event == "uploaded":
                             work.update(part=message.get("part"), parts=message.get("parts"))
                         work["waiting"] = message.get("waiting") is True
-                        if event == "chunks":
+                        if event in ("chunks", "skipped"):
                             work["finished"] += 1
                             work.update(part=None, parts=None)
                         if "calls" in message:
                             work["calls"] = message["calls"].get("wiki")
                         if event == "failed":
                             work["reason"] = message.get("code")
+                            self.left_out(work, message)
                             # Exception messages and engine output may quote paths or originals.
                             self.record("worker_error", kind=message.get("reason"), stage=message.get("stage"),
-                                        reason_code=message.get("code"), requests=message.get("requests"),
+                                        reason_code=message.get("code"), answer=message.get("answer"),
+                                        requests=message.get("requests"),
                                         harness=message.get("harness"))
                 if proc.wait() or not result:
                     raise RuntimeError("Child failed")
@@ -884,6 +911,7 @@ class KnowledgeService:
                     library.activate(workspace, payload["base"], result["head"])
                     work["event"] = "published"
                     work["mode"] = result.get("mode")
+                    self.left_out(work, result)
                     if "change" in result:
                         work["change"] = result["change"]
                     self.record("published", action=payload["action"], scope=payload["scope"],
@@ -913,6 +941,8 @@ class KnowledgeService:
                         work["cleanup"] = cleanup
                 work.pop("process", None)
                 work["busy"] = False
+                if work is self.task:  # not of a case that was deleted meanwhile
+                    self.keep_ending(work)
                 self.release()
                 work["elapsed"] = round(time.monotonic() - started, 1)
 

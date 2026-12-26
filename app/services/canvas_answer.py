@@ -7,7 +7,7 @@ month, side or "largest" reads as well as a right one, and checking free text fo
 from decimal import Decimal
 import re
 
-from . import canvas_flows, canvas_library, case_database
+from . import canvas_claims, canvas_flows, canvas_library, case_database
 from .canvas_flows import CURRENCIES
 
 ANSWER_TOOL = "case_db_answer"
@@ -21,6 +21,7 @@ _NOISE = re.compile(r"\d{4}\s*年(?:\s*\d{1,2}\s*月(?:份)?)?|\d{1,2}\s*月份?
 _CHAT = re.compile(r"(?:你好|您好|嗨|hi|hello|早上好|下午好|晚上好|谢谢|多谢|感谢|辛苦|好的?|嗯+|行|知道了|明白|再见|没事|没有了|不用|不必|可以|对|我|的|ok|你|您|了|啊|呀|哈|吧|[\s，,。.！!～~])+", re.I)
 SHOWN, LARGEST = 3, 100_000
 NOTHING = "这次没有得到能与流水核对的结果，请换个说法再问。"
+WORDLESS = "这次没有写文字说明。如果做过操作，结果见上面的步骤。以上不是查账结果，要查账请再问一次。"
 _CITED = re.compile(r"\[{1,2}\s*R(\d{1,3})\s*\]{1,2}")
 
 
@@ -70,7 +71,8 @@ def again(facts, text, described=False):
     text = _CITED.sub("", text).strip()
     if of_documents(facts) and not facts.documents and (facts.used or described):
         return "用户还问到合同等资料。用 case_library_search 查原文。"
-    if facts.documents and not facts.found() and not facts.flows and not facts.empties and _PAID.search(facts.question):
+    if facts.documents and not facts.found() and not facts.flows and not facts.empties and _PAID.search(facts.question) and (
+            canvas_claims.asks_books(facts.question) or not any("**资料《" in one for one in facts.documents)):
         return "用户还问了实际转了多少钱。" + ("用户点名了对方，就用 case_db_summary 按这个对方查流水。编号像流水号，就填 trade_no 查。都不是就直接结束，不要拿全案流水去凑。"
                                          if facts.absent - facts.trades else "用 case_db_summary 查流水。")
     if not facts.used:
@@ -107,13 +109,17 @@ def _carries(other, one, facts):
 def answer(facts, text, other=False):
     """`other`: the person asked for more than the books, or the model did more, such as a file or a reminder."""
     cited, text = {int(number) for number in _CITED.findall(text)}, canvas_flows.unlinked(_CITED.sub("", text)).strip()
+    if other and text and canvas_claims.file_work(facts):
+        # The books were looked at on the way, for nothing the person asked.
+        return text + "\n\n以上不是查账结果。" + ("另外查到的流水和资料没有列出，可以单独再问。" if facts.used else "")
     if facts.used or facts.unfinished or facts.unread:
         results = _results(facts, cited)
         if other and text and results == NOTHING:
             return text + "\n\n以上内容没有和本案流水核对，不能当作查账结果。"  # What was done to a file stands without a word on the books.
         return results + (f"\n\n**其他部分**（不是查账结果）\n\n{text}" if other and text else "")
     if not text:
-        return NOTHING
+        # A file was worked on or a tool used, and the model closed without a word. What came of it stands in its steps.
+        return WORDLESS if other else NOTHING
     if _CHAT.fullmatch(facts.question) and not facts.pieces:
         return text
     if facts.earlier and not other:
@@ -140,17 +146,21 @@ def _results(facts, cited):
     first = {one for one in every if facts.first and (facts.first in one or _carries(one, facts.first, facts))}
     cited = {facts.blocks[number - 1] for number in cited if 0 < number <= len(facts.blocks)}
     cited = set().union(*map(told, cited))
+    aside = [one for one in every if one not in facts.documents and canvas_claims.unasked(facts, one)]
+    every = [one for one in every if one not in aside]
     found = [one for one in every if one in facts.found()]
     empty = [one for one in every if one not in found and one not in facts.documents]
     kept = {*facts.documents, *(found if len(found) <= SHOWN else cited & {*found} or found[-SHOWN:]), *(set().union(*map(told, facts.ahead)) & {*found}), *(() if found else empty[-SHOWN:]),
             *first}
     shown = [one for one in every if one in kept]
-    if listed := canvas_flows.listing(facts):
+    if (listed := canvas_flows.listing(facts)) and canvas_claims.unasked(facts, listed):
+        aside, listed = [*aside, listed], ""
+    if listed:
         shown = ([] if not found else [one for one in shown if one not in facts.documents]) + [listed] + [
             one for one in shown if one in facts.documents]
     # The two people the question names, and the way it asks about, come before all else.
     shown.sort(key=lambda one: one not in first)
-    room, blocks, left = LARGEST, [], [one for one in found if one not in kept]
+    room, blocks, left = LARGEST, [], [one for one in found if one not in kept] + [one for one in aside if one in facts.found() or one not in facts.blocks]
     for one in shown:
         room -= len(one.encode())
         if room < 0:
@@ -187,4 +197,4 @@ def _results(facts, cited):
     if facts.nothing:
         said.append("另有一次查询没有查到流水，那次的条件可能与问题不符。" if shown else
                     "这次查询没有查到流水，但查询的条件可能与问题不符，不能说明没有这样的流水。请换个说法再问。")
-    return "\n\n".join(filter(None, [*blocks, canvas_library.compared(facts), *said])) or NOTHING
+    return "\n\n".join(filter(None, [facts.against, *blocks, canvas_library.compared(facts), *said])) or NOTHING

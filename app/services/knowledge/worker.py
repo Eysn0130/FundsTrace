@@ -14,6 +14,7 @@ import sys
 
 from .. import model_runtime
 from . import agent, library, materials, notes, paths
+from .engine import ApiFailure
 from .models import fixed_params, open_upstream
 from .relay import Relay
 
@@ -24,7 +25,9 @@ KNOWN = {"Insufficient space": "capacity", "Stale review": "stale", "Changed sou
          "Incomplete model request": "model_budget", "Unanswered model request": "model_unanswered", "Ungraceful shutdown": "shutdown",
          "Source exceeds trial context": "length", "PDF needs OCR": "ocr",
          "Backlink not saved": "dangling_link", "Unexpected stored note": "note_changed",
-         "Local model failed repeatedly": "model_failed"}
+         "Local model failed repeatedly": "model_failed", "Document failed": "not_indexed",
+         "Wiki ingest timeout": "timeout", "Unexpected chunk count": "sections",
+         "Not tried": "not_tried", "database or disk is full": "capacity", "[Errno 28]": "capacity"}
 
 phase = "starting"
 requests = []
@@ -48,6 +51,27 @@ def timeline(calls, last):
             row["cut"] = True
         result.append(row)
     return result
+
+
+def cause(error):
+    """The code of a failure for the page, and for the journal what the engine answered (codes only)."""
+    code = next((key for text, key in KNOWN.items() if str(error).startswith(text)), "other")
+    if isinstance(error, materials.SourceUnavailable):
+        code = "source"
+    elif isinstance(error, ApiFailure):
+        code = "engine"
+    elif code == "other" and getattr(error, "unreadable", False):
+        code = "unreadable"
+    return code, error.answer if isinstance(error, ApiFailure) else None
+
+
+def left_out(rejected):
+    """The files of a batch that could not be added. The service shows the names and keeps them out of the journal."""
+    rows = []
+    for name, error in rejected:
+        code, answer = cause(error)
+        rows.append({"name": name, "code": code, "kind": type(error).__name__, "answer": answer})
+    return rows
 
 
 def send(event, **info):
@@ -84,10 +108,18 @@ def upload(payload, root, engine, before):
     with _relay(payload, generation=not fast) as provider:
         data = [(item["name"], base64.b64decode(item["data"], validate=True)) for item in payload["inputs"]]
         scans = {item["sha256"]: item["scans"] for item in payload["inputs"]}
-        head = library.add(root, data, provider, send, before, publish=False, engine=engine,
-                           embedding=payload.get("embedding_model"), transcripts=scans, index_only=fast,
-                           operation=payload.get("operation"))
+        rejected = []
+        try:
+            head = library.add(root, data, provider, send, before, publish=False, engine=engine,
+                               embedding=payload.get("embedding_model"), transcripts=scans, index_only=fast,
+                               operation=payload.get("operation"), rejected=rejected)
+        except Exception as error:
+            if len(data) == 1:
+                rejected.append((data[0][0], RuntimeError(library.MODEL_FAILED) if provider.model_failed else error))
+            error.rejected = left_out(rejected)
+            raise
         send("candidate_done", head=head, counts=provider.summarize(), mode="index" if fast else "wiki",
+             rejected=left_out(rejected),
              requests=timeline(provider.calls, 60))
 
 
@@ -132,16 +164,18 @@ def main():
     try:
         run(json.loads(sys.stdin.buffer.read()))
     except Exception as error:
-        code = next((key for text, key in KNOWN.items() if str(error).startswith(text)), "other")
-        if isinstance(error, materials.SourceUnavailable):
-            code = "source"
-        elif relay is not None and relay.model_failed:
+        code, answer = cause(error)
+        if relay is not None and relay.model_failed:
             # Whatever the engine made of the refused request, the cause is the model process.
             code = "model_failed"
         # Private IPC diagnostics. The service filters them before writing the journal.
         log = {"engine_log": error.engine_log} if getattr(error, "engine_log", None) else {}
         if isinstance(error, agent.HarnessExit):
             log["harness"] = error.diagnostic
+        if answer:
+            log["answer"] = answer
+        if getattr(error, "rejected", None):
+            log["rejected"] = error.rejected
         send("failed", reason=type(error).__name__, stage=phase, code=code, detail=str(error)[:300], **log,
              requests=timeline(requests, 6))
         raise SystemExit(1)

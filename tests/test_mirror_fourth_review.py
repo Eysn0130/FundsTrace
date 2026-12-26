@@ -116,19 +116,19 @@ def test_two_records_of_two_transfers_are_two_on_the_canvas(client, make_case, c
 
 # (case, anchor, direction) -> (status, score, certain)
 TRACE = {
-    ("T1-target-near", "SYN-ANCHOR", "target"): ("pending", None, None),
-    ("T1-source-near", "SYN-ANCHOR", "source"): ("pending", None, None),
+    ("T1-target-near", "SYN-ANCHOR1", "target"): ("pending", None, None),
+    ("T1-source-near", "SYN-ANCHOR1", "source"): ("pending", None, None),
     # The account's own ledger holds no record of the anchor, only another's does: not three minutes, nor any time
     # between the two, tell when its money came or went (trace-window-v22).
-    ("T1-target-far", "SYN-ANCHOR", "target"): ("pending", None, None),
-    ("T1-source-far", "SYN-ANCHOR", "source"): ("pending", None, None),
+    ("T1-target-far", "SYN-ANCHOR1", "target"): ("pending", None, None),
+    ("T1-source-far", "SYN-ANCHOR1", "source"): ("pending", None, None),
     **{(case, anchor, direction): expected
        for case, expected in (("T2-minute", ("pending", None, None)), ("T2-inside", ("pending", None, None)),
                               ("T2-precise", ("proven", 100, "100.00")), ("T3-empty", ("pending", None, None)),
                               ("T3-dated", ("pending", None, None)), ("T3-elsewhere", ("proven", 100, "100.00")),
                               ("T4-bilateral", ("pending", None, None)), ("T4-identified", ("pending", None, None)),
                               ("T4-outside", ("proven", 100, "100.00")))
-       for anchor, direction in (("SYN-IN", "target"), ("SYN-OUT1", "source"))},
+       for anchor, direction in (("SYN-IN1", "target"), ("SYN-OUT1", "source"))},
 }
 
 

@@ -109,7 +109,7 @@ def update(client, case, token, desired, *, canvas=0, expected=()):
 
 def test_review_rechecks_reference_competitors_outside_window_and_preserves_bounds(client, make_case):
     cid = make_case("SYN trace review proof")
-    rows = imported(client, cid, pair("SYN-ANCHOR", "37.41"))
+    rows = imported(client, cid, pair("SYN-ANCHOR1", "37.41"))
     anchor = next(row["id"] for row in rows if row["raw_self_account"] == "SYN-A")
     value = review(client, cid, anchor)
     assert value["review"]["pair"]["status"] == "confirmed"
@@ -119,8 +119,8 @@ def test_review_rechecks_reference_competitors_outside_window_and_preserves_boun
         "cnt": 1, "total": "37.41", "amount_totals": [{"currency": "CNY", "amount": "37.41"}]}
     assert {row["balance"] for row in value["rows"]} == {"200.00", "50.00"}
 
-    rows = imported(client, cid, pair("SYN-OTHER-ONE", day="02")
-                    + pair("SYN-OTHER-TWO", day="03") + pair("SYN-ANCHOR", "38.42", day="04")[:1])
+    rows = imported(client, cid, pair("SYN-OTHER-ONE1", day="02")
+                    + pair("SYN-OTHER-TWO2", day="03") + pair("SYN-ANCHOR1", "38.42", day="04")[:1])
     far = next(row["id"] for row in rows if row["amount"] == "38.42")
     response = update(client, cid, value["review"]["token"], [anchor])
     assert response.status_code == 409, response.text
@@ -141,11 +141,11 @@ def test_review_manual_append_is_limited_to_current_canvas_window_and_original(c
     canvas = client.post("/api/canvases/save", json={
         "case_id": cid, "name": "SYN separate canvas", "snapshot": {},
     }).json()["canvas_id"]
-    rows = imported(client, cid, pair("SYN-BIND") + pair("SYN-ADJACENT", day="02")
-                    + pair("SYN-DISTANT", day="12"))
-    anchor = next(row["id"] for row in rows if row["trade_no"] == "SYN-BIND-SYN-A")
-    allowed = next(row["id"] for row in rows if row["trade_no"] == "SYN-BIND-SYN-B")
-    outside = next(row["id"] for row in rows if row["trade_no"] == "SYN-DISTANT-SYN-A")
+    rows = imported(client, cid, pair("SYN-BIND1") + pair("SYN-ADJACENT1", day="02")
+                    + pair("SYN-DISTANT1", day="12"))
+    anchor = next(row["id"] for row in rows if row["trade_no"] == "SYN-BIND1-SYN-A")
+    allowed = next(row["id"] for row in rows if row["trade_no"] == "SYN-BIND1-SYN-B")
+    outside = next(row["id"] for row in rows if row["trade_no"] == "SYN-DISTANT1-SYN-A")
     value = review(client, cid, anchor, canvas)
     token = value["review"]["token"]
     link = f"/api/context/{anchor}/record/{allowed}"
@@ -156,7 +156,7 @@ def test_review_manual_append_is_limited_to_current_canvas_window_and_original(c
     record = original.json()["originals"][0]
     assert record["source_row"] == 3
     assert record["cells"][0] == {
-        "column": 1, "header": "交易流水号", "value": "SYN-BIND-SYN-B", "fields": ["trade_no"], "kind": "text",
+        "column": 1, "header": "交易流水号", "value": "SYN-BIND1-SYN-B", "fields": ["trade_no"], "kind": "text",
     }
     assert client.get(record["download_url"]).status_code == 200
     assert client.get(link, params={**params, "case_id": other}, headers=headers).status_code == 409
@@ -179,10 +179,10 @@ def ledger_row(database, case, payer, payee, own, stamp, reference, amount="25.0
 
 def test_only_own_ledger_and_proved_anchor_confer_clue_order(client, database, make_case):
     cid = make_case("SYN own ledger recheck")
-    anchor = ledger_row(database, cid, "A", "B", "A", "2026-01-01 10:00:00", "SYN-ANCHOR")
-    credit = ledger_row(database, cid, "C", "A", "A", "2026-01-01 09:59:00", "SYN-A-CREDIT")
-    other_book = ledger_row(database, cid, "B", "D", "D", "2026-01-01 10:01:00", "SYN-OTHER-BOOK")
-    undated = ledger_row(database, cid, "B", "F", "B", None, "SYN-NO-TIME")
+    anchor = ledger_row(database, cid, "A", "B", "A", "2026-01-01 10:00:00", "SYN-ANCHOR1")
+    credit = ledger_row(database, cid, "C", "A", "A", "2026-01-01 09:59:00", "SYN-A-CREDIT1")
+    other_book = ledger_row(database, cid, "B", "D", "D", "2026-01-01 10:01:00", "SYN-OTHER-BOOK1")
+    undated = ledger_row(database, cid, "B", "F", "B", None, "SYN-NO-TIME1")
     value = review(client, cid, anchor, x=5)
     assert value["suggestions"]["sources"][0]["ids"] == [str(credit)]
     assert value["suggestions"]["targets"] == []
@@ -196,7 +196,7 @@ def test_only_own_ledger_and_proved_anchor_confer_clue_order(client, database, m
     assert roles[str(undated)]["review_roles"] == []
 
     mirror = ledger_row(database, cid, "A", "B", "B", "2026-01-01 10:00:00", "SYN-MIRROR1")
-    actual_debit = ledger_row(database, cid, "B", "E", "B", "2026-01-01 10:02:00", "SYN-B-DEBIT")
+    actual_debit = ledger_row(database, cid, "B", "E", "B", "2026-01-01 10:02:00", "SYN-B-DEBIT1")
     after = review(client, cid, anchor, x=5)
     assert after["review"]["pair"]["status"] == "unknown"
     assert after["review"]["pair"]["candidate_ids"] == [str(mirror)]

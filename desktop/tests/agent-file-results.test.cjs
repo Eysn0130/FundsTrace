@@ -73,7 +73,9 @@ test('the Host\'s own tools name the refusal themselves', async t => {
 });
 
 test('a file written elsewhere than asked is told as written elsewhere', async t => {
-  const { ask, other, root, desk } = await setup(t), put = name => () => fs.writeFile(path.join(root, name), 'x' + Math.random());
+  // Each text is longer than the last: Windows may give two quick writes one time, and a change is told by size and time.
+  let writes = 0;
+  const { ask, other, root, desk } = await setup(t), put = name => () => fs.writeFile(path.join(root, name), 'x'.repeat(++writes));
   // As it happened: another case's folder was asked for, the model wrote into its own.
   for (const question of [`在 ${other} 文件夹里新建 a.txt`, `在${other}里新建 a.txt`, `请把结果保存到 "${path.join(other, 'a.txt')}"`, `创建文件 ${path.join(other, 'a.txt')}，内容是 x`, `帮我在 ${other} 里新建 a.txt`, `请在 ${other} 里帮我新建 a.txt`, `帮我写个 a.txt 保存到 ${other}`, `${other} 里新建一个 a.txt`]) {
     const { told, note } = await ask(question, [['write', { file_path: 'a.txt', content: 'x' }, put('a.txt')]], '已为您在指定文件夹中创建文件 a.txt。');
@@ -105,7 +107,8 @@ test('a deletion of the user\'s own file is told as it went', async t => {
 });
 
 test('what is done as asked, or told as it was, gets no word under the answer', async t => {
-  const { ask, other, root, desk, app } = await setup(t), put = (file, text = 'x' + Math.random()) => () => fs.writeFile(file, text), bash = (command, work) => ['bash', { command }, work];
+  let writes = 0;
+  const { ask, other, root, desk, app } = await setup(t), put = (file, text = 'x'.repeat(++writes)) => () => fs.writeFile(file, text), bash = (command, work) => ['bash', { command }, work];
   const table = path.join(desk, '旧表.csv'), made = name => ['write', { file_path: name, content: 'x' }, put(path.join(root, name))], db = path.join(app, 'fund.db');
   await fs.mkdir(path.join(desk, 'sub')); await fs.writeFile(path.join(desk, 'sub', 'a.tmp'), 'x'); await fs.writeFile(db, 'x');
   const quiet = async (question, calls, answer, options) => assert.equal((await ask(question, calls, answer, options)).note, '', question);
