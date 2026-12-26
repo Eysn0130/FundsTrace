@@ -107,7 +107,7 @@ export const mappingExplanation = (item: Record<string, string>, shown: (path: s
   /^[1-9]\d*$/.test(item.header_row) && /^[1-9]\d*$/.test(item.column_index) ? `表头第 ${item.header_row} 行第 ${item.column_index} 列` : '',
   item.time_format ? `时间格式：${item.time_format}` : '',
   item.unit && ['amount', 'balance', 'income_amt', 'expense_amt'].includes(item.field) ? `来源单位：${item.unit}` : '', item.unit_factor && ['amount', 'balance', 'income_amt', 'expense_amt'].includes(item.field) ? `金额单位换算系数：${item.unit_factor}` : '',
-  item.candidate_count ? `候选列：${item.candidate_count}` : '', Object.hasOwn(mappingBasis, item.basis) ? mappingBasis[item.basis] : '',
+  item.candidate_count ? `候选列：${item.candidate_count}` : '', item.decided_by === 'balance' ? '按余额变动识别' : Object.hasOwn(mappingBasis, item.basis) ? mappingBasis[item.basis] : '',
 ].filter(Boolean).join(' · ');
 const documentExplanation = (item: Record<string, unknown>, isAttachment: boolean, shown: (path: string) => string) => isAttachment ? `${shown(String(item.member_path))} · 附件原件已保留` : [
   item.member_path ? shown(String(item.member_path)) : '来源表格', item.sheet ? `工作表：${String(item.sheet)}` : '',

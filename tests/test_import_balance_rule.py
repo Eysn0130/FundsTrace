@@ -108,6 +108,7 @@ def _booked(client, case, data):
 def test_ten_steps_are_enough_for_the_direction_and_the_row_no_step_reaches_asks(client, make_case, reverse):
     view = _booked(client, make_case("short direction"), ledger(OPEN_DIRECTION, rows=11, reverse=reverse))
     assert frozen(view) == [("direction", 3, "rule_verified", "rule")]
+    assert [item.get("decided_by") for item in view["table_summary"]["mapping_evidence"] if item["field"] == "direction"] == ["balance"]
     [(row, way, reason, given)] = _asked(view["case_id"])
     assert (row, way, given) == (12 if reverse else 2, "in", None) and "有 1 行前后没有余额可核对" in reason
 
@@ -397,3 +398,34 @@ def test_the_currency_of_another_amount_never_fills_a_blank_account_currency(cli
     assert view["table_summary"]["accepted"] == 22
     assert view["table_summary"]["currency_totals"] == {
         "USD": str(sum(amounts[:12]) - amounts[3]), "HKD": str(sum(amounts[12:]) - amounts[15])}
+
+
+def test_what_an_answer_moved_never_counts_both_ways_with_another_file(client, make_case):
+    from test_row_direction_answer import settle, waited
+    lone = [f"2026-01-02 09:0{n}:00,{20 + n}.00,{'收付'[n % 2]},SYN-L{n},SYN-9,500.00" for n in range(4)]
+    data = ledger(OPEN_DIRECTION, rows=16) + ("\n".join(lone) + "\n").encode()
+    known = ("\n".join([OPEN_DIRECTION.replace("标记", "收付标志"), *lone]) + "\n").encode()
+
+    def lone_ways(case):
+        return sorted((row["self_account"], row["paid"]) for row in db.q_raw("""select f.self_account,f.self_account=f.payer_account paid
+            from case_source_effective_flows(?) f where f.self_account like 'SYN-L%'""", [case]))
+    # The other file comes after the answer: its prints of the payments wait.
+    case = _booked(client, make_case("answered first"), data)["case_id"]
+    settle(client, db, case, "out", row=2)
+    moved = lone_ways(case)
+    _booked(client, case, known)
+    assert lone_ways(case) == moved and len(moved) == 4
+    # It is there before: the answer is refused, for the payments would count both ways.
+    case = _booked(client, make_case("other file first"), known)["case_id"]
+    view, before = _booked(client, case, data), lone_ways(case)
+    started = client.post(f"/api/v1/cases/{case}/imports/{view['import_id']}/row-directions",
+                          json={"rows": [{"member_path": "table.csv", "source_row": 2, "direction": "out"}]})
+    if started.status_code == 200:
+        assert waited(db, started.json()["import_id"])["error_code"] == "row_direction_shared"
+    assert lone_ways(case) == before
+
+
+@pytest.mark.parametrize("heading", ["交易对手姓名/名称", "对方记账账号名"])
+def test_two_plain_headings_name_the_other_party(client, make_case, heading):
+    data = f"交易时间,交易金额,收付标志,账号,对方账号,{heading},余额\n2026-01-01 10:00:00,5.00,收,SYN-A,SYN-B,合成甲,105.00\n".encode()
+    assert evidence(preview(client, make_case("party name"), data), "counter_name") == [(6, "reading_header_alias")]

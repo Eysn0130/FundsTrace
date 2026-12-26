@@ -12016,7 +12016,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "card_named": bool(book.get("card")), "kind_way": table_amount_sign.kind_way(book.get("kinds", ())), "balance_kind": book.get("kind"),
         "by_card": _card_heading(notes.get("source_account_column")) if fields.get("self_account") else bool(card_number), "table": book.get("table"), "columns": book.get("names"),
         "action_word": "还款" if table_amount_sign.repayment_only(text) else None,
-        "by_balance": any(item.get("basis") == RULE_COLUMN_BASIS for item in candidates.get("direction", ())),
+        "by_balance": any(item.get("by_balance") for item in candidates.get("direction", ())),
         "column": sign["column"] if sign else None, "witness": sign.get("witness") if sign else None,
         "coded": coded, "sign": "-" if negative else "+" if amount else "0", "doubt": doubt, "state": state, "success": success,
         "limit_type": limit_type,
@@ -13633,7 +13633,8 @@ def _inject_model_columns(candidates, headers, labels, chosen, profile, query_ow
         candidates[field] = [{"index": index, "factor": factor, "unit": unit, "signed": base in _SIGNED,
                               "source_name": _text(headers[index]),
                               "unit_currency": "CNY" if unit in {"人民币元", "cny"} else "",
-                              "basis": basis, "mapping_evidence_basis": basis, **chosen}]
+                              "basis": basis, "mapping_evidence_basis": basis,
+                              **({"by_balance": True} if by_chain and field == "direction" else {}), **chosen}]
         if field in {"trade_time", "time_part"}:
             candidates[field][0].update(time_role=_source_time_role(base),
                                         time_corroborates=base in _TIME_CORROBORATION_HEADERS,
@@ -13661,6 +13662,7 @@ def _region_evidence(headers, candidates, labels, path, header_row):
              "basis": item.get("mapping_evidence_basis") or _mapping_basis(item), "member_path": path,
              "header_row": header_row,
              **({"time_format": item["time_format"]} if "time_format" in item else {}),
+             **({"decided_by": "balance"} if item.get("by_balance") else {}),
              **({"query_account_column": item["query_account_column"], "own_account_column": item["own_account_column"]}
                 if "query_account_column" in item else {}),
              **({"parent_row": item["region_parent_row"], "source_role": item["region_source_role"]}
