@@ -56,7 +56,7 @@ def test_a_name_beside_a_path_is_not_lost(question, kept):
 
 @pytest.mark.parametrize("before, name, after", [
     ("把合成丁的付款做成 Excel，保存为 ", "合成丙付款", "，最后一行合计"), ("把合成丁的付款做成 Excel，保存为", "合成丙付款", ""), ("合成丁的付款，文件名用 ", "合成丙转账明细", ""),
-    ("合成丁的付款另存为“", "合成丙和合成乙收了多少", "”"), ("把合成丁的付款命名为", "合成丙付了多少", " 存好"), ("合成丁的付款保存为 ", "合成丙的收款", "，按月汇总"), ("看看 ", "合成丙付款", " 里写了什么"),
+    ("合成丁的付款另存为“", "合成丙和合成乙收了多少", "”"), ("把合成丁的付款命名为", "合成丙付款统计", " 存好"), ("合成丁的付款保存为 ", "合成丙的收款", "，按月汇总"), ("看看 ", "合成丙付款", " 里写了什么"),
     ("合成丁的付款保存为：", "合成丙的付款", ""), ("合成丁的付款，文件名：", "合成丙的付款", ""), ("合成丁的付款保存为「", "合成丙的付款", "」"), ("合成丁的付款，生成 ", "合成丙的付款", "")])
 def test_the_name_of_a_file_to_be_made_orders_nothing(before, name, after):
     question, files, *_ = canvas_paths.split(f"{before}{name}.xlsx{after}")
@@ -64,6 +64,9 @@ def test_the_name_of_a_file_to_be_made_orders_nothing(before, name, after):
 
 
 @pytest.mark.parametrize("question, kept", [
+    ("把付款整理成清单并附上合成丁的收据.xlsx", "合成丁"), ("把流水整理成明细核对合成丁的收据.xlsx", "合成丁"), ("把流水做成图表对照合成丁的收据.xlsx", "合成丁"),
+    ("文件名里有合成丁的收据.xlsx有几份", "合成丁"), ("把流水汇总成总数和合成丁的流水.xlsx比一比", "合成丁"), ("周生成付给合成丁的收据.xlsx", "合成丁"),
+    ("把流水保存为明细表对照合成丁的收据.xlsx", "合成丁"), ("把流水保存为清单和合成丁的收据.xlsx核对", "合成丁"), ("把合成丁付款导成表.xlsx", "合成丁"),
     ("把合成丁付款整理成明细.xlsx", "合成丁"), ("把合成丁三月付款整理成明细.xlsx", "合成丁三月"), ("把合成丁付款生成明细.xlsx", "合成丁"), ("查合成丁付款对应流水.xlsx里哪一笔", "合成丁"),
     ("导出成Excel再核对合成丁的收据.xlsx", "合成丁"), ("把流水存为表格并核对合成丁的回单.pdf", "合成丁"), ("导出到Excel并对照合同QH-HT-21.pdf", "QH-HT-21"),
     ("保存到桌面后查合成丁三月的付款对照收据.xlsx", "合成丁三月"), ("现金存到合成丁卡里的有几笔对照存款单.pdf", "合成丁"), ("合成丁存到合成乙账户的钱和收据.xlsx对得上吗", "合成乙"),
@@ -78,7 +81,7 @@ def test_the_number_of_a_contract_is_still_found_in_its_name():
 
 
 def test_an_order_for_a_file_is_answered_for_its_person(ask):  # noqa: F811
-    for question in ("把合成丁付款整理成明细.xlsx", "导出成Excel再核对合成丁的收据.xlsx"):
+    for question in ("把合成丁付款整理成明细.xlsx", "把付款整理成清单并附上合成丁的收据.xlsx", "导出成Excel再核对合成丁的收据.xlsx"):
         assert "合成丁" in asking(ask, question)().split("（本案")[0], question
 
 
