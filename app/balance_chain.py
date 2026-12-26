@@ -1412,10 +1412,14 @@ def _moves(row):
 def read_from_balances(case_id, flow_ids=None):
     """The records whose direction, or amount, only the balances of their ledger tell: following those balances they
     prove no ledger whole. A row the ledger lacks may have turned the record's way, or hidden its amount.
+    A flag turned with all the others of its ledger is none of them: one missing row turns no whole ledger, and
+    each flag still states its row's way. But beside a reversal it may name the payment taken back.
     Of these ``flow_ids`` only, when they are given: a large case's journal is slow to read through."""
     from . import db, own_transfers
     told = """(contains(r.details_json,'"balance_chain_basis"') or regexp_matches(r.details_json,
-            '"direction_basis": ?"(source_running_balance|balance_chain|source_flagged_negative_balance_chain)"'))"""
+            '"direction_basis": ?"(source_running_balance|balance_chain|source_flagged_negative_balance_chain)"')
+        or regexp_matches(r.details_json,'"direction_basis": ?"source_flag_reversed_by_balances"')
+            and regexp_matches(r.details_json,'"(""" + "|".join(REVERSAL_DETAILS) + """)"'))"""
     if flow_ids is None:
         found = db.q_raw(f"""select distinct s.flow_id from import_records r
             join flow_sources s on s.case_id=r.case_id and s.source_id=r.source_id and s.source_row=r.record_no
