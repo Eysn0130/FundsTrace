@@ -215,11 +215,15 @@ class KnowledgeService:
         self.ended = {}
         self.root = None
         # Window tokens of pages that loaded the entry script, newest last; only these can bind.
+        # Every workbench page waits for its entry script, so noting a token has a lock of its own, held for that alone.
         self.issued = collections.OrderedDict()
+        self.issuing = threading.Lock()
         # A draft can change (including save then discard) without a publication.
         self.draft_changes = collections.Counter()
         self.home_key = secrets.token_bytes(32)
         self.harness_check = None
+        # Held through whole requests, so nothing done under it may wait for the database's writer (an import holds
+        # that for minutes): `case_lookup` reads what is committed. A thread that needs both takes the writer first.
         self.lock = threading.RLock()
         self.active = {"generation": -1, "session": "", "request": 0, "window": None, "scope": "case",
                        "case": None, "seen": 0.0, "left": False}
@@ -333,12 +337,18 @@ class KnowledgeService:
         source = (paths.web_assets() / "rail.js").read_text("utf8")
         if source.count("__FTKB_WINDOW__") != 1:
             raise RuntimeError("The knowledge entry needs exactly one window binding")
-        with self.lock:
-            window = secrets.token_hex(16)
+        window = secrets.token_hex(16)
+        with self.issuing:
             self.issued[window] = ((-1, -1), None)
             if len(self.issued) > 32:
                 self.issued.popitem(last=False)
         return source.replace("__FTKB_WINDOW__", window)
+
+    def note_order(self, window, order, target):
+        """Remember a window's last request, unless its token has been retired meanwhile."""
+        with self.issuing:
+            if window in self.issued:
+                self.issued[window] = (order, target)
 
     def leave(self, body):
         """A page is going away (a reload, a closed window). Its session stands until another page binds, but a
@@ -620,13 +630,15 @@ class KnowledgeService:
             generation = body.get("generation")
             seq = body.get("request")
             window = body.get("window")
-            if not isinstance(window, str) or window not in self.issued:
+            with self.issuing:
+                last = self.issued.get(window) if isinstance(window, str) else None
+            if last is None:
                 raise HTTPException(409, "原页面已关闭。")
             if type(generation) is not int or type(seq) is not int or generation < 0 or seq < 0:
                 raise HTTPException(400, "无效会话")
             # A peer takeover must not reset the previous window's ordering.
             order = (generation, seq)
-            seen, retry = self.issued[window]
+            seen, retry = last
             if order < seen or (order == seen and retry is None):
                 raise HTTPException(409, "旧会话已失效")
             if "citation" in body:
@@ -651,7 +663,7 @@ class KnowledgeService:
             target = (case, requested, body.get("background") is True, body.get("citation"))
             if order == seen and target != retry:
                 raise HTTPException(409, OTHER_WINDOW_BUSY if busy else "旧会话已失效")
-            self.issued[window] = (order, target)
+            self.note_order(window, order, target)
             if window != self.active["window"]:
                 # Another page (a reload or another window). A background bind never takes over a library that
                 # a page has bound, unless that page has said it is gone (`leave`). A running task is never taken
@@ -659,13 +671,13 @@ class KnowledgeService:
                 # can take over the task.
                 if body.get("background") is True and self.active["session"]:
                     if not self.active["left"]:
-                        self.issued[window] = (order, None)
+                        self.note_order(window, order, None)
                         return {"allowed": False, "busy": True}
                     if (self.active.get("page_binding") and case and case == self.active["case"]
                             and requested == self.active["scope"] and self.valid()):
                         # The same library after a reload: the new page carries the binding on, and with it
                         # the background lookups that are using it.
-                        self.issued[window] = (order, None)
+                        self.note_order(window, order, None)
                         self.active.update(window=window, generation=generation, request=seq, draft_stamp=-1,
                                            left=False)
                         return {"allowed": True, "page_binding": self.active["page_binding"]}
@@ -677,7 +689,7 @@ class KnowledgeService:
             elif (valid and generation == self.active["generation"] and case == self.active["case"]
                     and requested != self.active["scope"] and busy):
                 raise HTTPException(409, "当前任务尚未结束，请稍后再切换知识库。")
-            self.issued[window] = (order, None)
+            self.note_order(window, order, None)
             self.invalidate()
             self.active.update(window=window, generation=generation, request=seq, draft_stamp=-1, scope=requested,
                                left=False)
