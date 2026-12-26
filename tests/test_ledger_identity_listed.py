@@ -317,7 +317,7 @@ def test_a_listing_that_names_the_counterparty_otherwise_adds_no_row(client, mak
                 else payer_account end number,case when payer_account=self_account then payee_name else payer_name end "name"
                 from {view} where case_id=? and id in (select unnest(?::bigint[]))""", [case, sorted(map(int, held))])} <= {("", "")}
     canvas = _canvas(client, case)
-    assert canvas["nodes"] == sorted({ACCOUNT, *COUNTERS}) or "对方账号" not in change
+    assert set(canvas["nodes"]) - set(NUMBERS) == set(COUNTERS) or "对方账号" not in change
     assert all(edge[2] for edge in canvas["edges"]) or "对方账号" not in change
 
 
@@ -334,6 +334,16 @@ def test_every_record_of_a_leg_names_the_party_that_one_more_export_writes(clien
         ends = db.q_raw("""select payer_account,payee_account,payer_name,payee_name from effective_flows
             where case_id=? and trade_no=?""", [case, rows[7][5]])
         assert len(ends) == 2 and ends[0] == ends[1] and rows[7][1] in ends[0].values(), order
+
+
+@pytest.mark.parametrize("masked", [0, 1])
+def test_every_record_of_a_leg_names_the_whole_number_that_one_book_masks(client, make_case, masked):
+    rows = _busy(60)
+    hidden = [[*row[:3], row[3][:6] + "******" + row[3][-4:], *row[4:]] if at % 7 == 0 else row for at, row in enumerate(_rows(rows))]
+    case = make_case()
+    register(client, case, _table("listed.csv", [(own, hidden if turn == masked else _rows(rows)) for turn, own in enumerate(NUMBERS[:2])]))
+    canvas = _check(client, case, 60, 120, _total(rows))
+    assert set(canvas["nodes"]) - set(NUMBERS) == set(COUNTERS) and all(edge[2] for edge in canvas["edges"])
 
 
 @pytest.mark.parametrize("change", [{"交易流水号": ""}, {"余额": ""}, {"本方户名": ""}], ids=["no number", "no balance", "no holder"])
