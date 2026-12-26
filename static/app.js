@@ -10300,13 +10300,19 @@ async function refreshManagedCases(canSwitch) {
 }
 
 async function openManagedCase(id, context, options = {}) {
-  const current = () => isCurrentCase(context) && (!options.canSwitch || options.canSwitch());
+  // The last case chosen is the one that opens. An earlier choice still waiting here gives way to it.
+  const choice = options.choice ?? (state.caseChoice = (state.caseChoice || 0) + 1);
+  // The case may still be opening, and that opening settles on a canvas of its own. The choice is for the case
+  // and holds through it, but not through a canvas the user picks.
+  const opening = state.firstScreen;
+  const current = () => choice === state.caseChoice && (!options.canSwitch || options.canSwitch())
+    && (isCurrentCase(context) || !!opening && isCurrentCase(context, false) && isCurrentCase(opening.context));
   if (!current()) return false;
   const startup = state.firstScreen?.startup;
   if (startup) {
     // The opening settles on a canvas of its own (the one the case last showed, a link's) after the case was
     // chosen. The choice is for the case: it holds while the case does, and goes on from that canvas.
-    if (!await startup || !isCurrentCase(context, false) || options.canSwitch && !options.canSwitch()) return false;
+    if (!await startup || choice !== state.caseChoice || !isCurrentCase(context, false) || options.canSwitch && !options.canSwitch()) return false;
     context = caseContext();
   }
   if (window.FundsImportWorkflow) {

@@ -1450,3 +1450,89 @@ def test_a_blank_cell_does_not_show_that_no_number_moved(tail):
                               _retain_physical_csv=True, _ordinary_source_posting=True)
     assert [str(row["amount"]) for row in plan["rows"]] == ["10.00", "10.00", "10.00", "59.00"]
     assert plan["rows"][-1]["payer_account"] == "" and "对方账号" in plan["records"][-1]["details"]["table_structure_basis"]
+
+
+# A table of one record (table-structure-reading-v20)
+ONE_HEAD = ("交易账卡号 交易账号 交易户名 交易证件号码 交易日期 交易金额 交易余额 收付标志 对手账号 对手卡号 现转标志 对手户名 对手身份证号 "
+            "对手开户银行 摘要说明 交易币种 交易网点名称 交易场所 交易发生地 交易是否成功 传票号 IP地址 设别编号 对手交易余额 交易流水号 "
+            "对手余额 渠道 日志号 凭证种类 凭证号 交易柜员号 备注").split()
+ONE = {"交易账卡号": "SYN-CARD-1", "交易账号": "SYN-OWN-1", "交易户名": "合成甲", "交易日期": "20300101 10:11:12", "交易金额": "50",
+       "交易余额": "70", "收付标志": "进", "现转标志": "现金", "交易币种": "人民币", "交易网点名称": "合成网点", "交易场所": "柜台",
+       "交易发生地": "合成市", "交易是否成功": "是", "传票号": "1234567890123456", "渠道": "柜台", "日志号": "12345678", "交易柜员号": "1234567"}
+
+
+def _one(**other):
+    return [{**ONE, **other}.get(name, "") for name in ONE_HEAD]
+
+
+@pytest.mark.parametrize("end", ["", "\n"])
+def test_the_only_record_of_a_table_counts_without_the_cell_of_its_note(client, make_case, end):
+    case = make_case()
+    view = preview(client, case, tsv(ONE_HEAD, _one(), cut=1, end=end))
+    assert view["table_summary"]["accepted"] == 1 and view["table_summary"]["unresolved"] == 0
+    [flow] = booked(client, case, view).values()
+    assert (str(flow["amount"]), flow["payee_account"], flow["payer_account"]) == ("50.00", "SYN-OWN-1", "")
+
+
+@pytest.mark.parametrize("missing", ONE_HEAD[:-1])
+def test_the_only_record_of_a_table_waits_where_a_cell_further_left_is_missing(client, make_case, missing):
+    row = _one(备注="87654321")
+    del row[ONE_HEAD.index(missing)]
+    case = make_case()
+    view = preview(client, case, tsv(ONE_HEAD, row))
+    if (view.get("table_summary") or {}).get("accepted"):  # Only the teller's number may be taken from the note.
+        assert missing == "交易柜员号"
+        [flow] = booked(client, case, view).values()
+        assert (str(flow["amount"]), flow["payee_account"], flow["payer_account"]) == ("50.00", "SYN-OWN-1", "")
+
+
+@pytest.mark.parametrize("kind", ["转入", "转出", "存入"])
+@pytest.mark.parametrize("missing", ["本方账号", "对方账号", "交易金额", "余额", "收付标志", "业务种类"])
+def test_a_direction_does_not_show_the_cells_before_it_in_place(client, make_case, missing, kind):
+    head = "交易时间 本方账号 对方账号 交易金额 余额 收付标志 业务种类 交易渠道 柜员号 备注".split()
+    row = ["2030-01-01 10:11:12", "SYN-OWN-1", "SYN-B-1", "50.00", "70.00", "进", kind, "柜台", "1234567", "12345678"]
+    del row[head.index(missing)]
+    view = preview(client, make_case(), tsv(head, row))
+    assert not (view.get("table_summary") or {}).get("accepted")
+
+
+@pytest.mark.parametrize("telling,beside,word", [("交易币种", "国家代码", "156"), ("交易币种", "交易国别", "CNY"), ("交易是否成功", "本行交易", "是")])
+@pytest.mark.parametrize("missing", ["本方账号", "对方账号", "收付标志", "交易金额", "余额", "telling"])
+def test_a_word_two_columns_may_hold_does_not_show_the_cells_before_it_in_place(client, make_case, telling, beside, word, missing):
+    head = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "余额", telling, beside, "柜员号", "备注"]
+    row = ["2030-01-01 10:11:12", "SYN-OWN-1", "SYN-B-1", "进", "50.00", "70.00", word, word, "1234567", "12345678"]
+    del row[head.index(telling if missing == "telling" else missing)]
+    case = make_case()
+    view = preview(client, case, tsv(head, row))
+    if (view.get("table_summary") or {}).get("accepted"):  # Without the telling cell itself nothing that counts has moved.
+        assert missing == "telling"
+        [flow] = booked(client, case, view).values()
+        assert (str(flow["amount"]), flow["payee_account"], flow["payer_account"]) == ("50.00", "SYN-OWN-1", "SYN-B-1")
+
+
+@pytest.mark.parametrize("status", ["是", "", "交易成功", "-", "无", "0000", "SUCCESS"])
+@pytest.mark.parametrize("branch", ["8001", None])
+@pytest.mark.parametrize("missing", ["对方账号", "交易金额", "余额", "网点号", "交易是否成功", None])
+def test_a_word_repeated_after_a_number_never_takes_the_balance_for_the_amount(client, make_case, status, branch, missing):
+    record = {"交易时间": "2030-01-01 10:11:12", "本方账号": "SYN-OWN-1", "对方账号": "SYN-B-1", "收付标志": "进", "交易金额": "50.00",
+              "余额": "70.00", "网点号": branch, "交易是否成功": status, "本行交易": "是", "柜员号": "1234567", "备注": "12345678"}
+    record = {name: cell for name, cell in record.items() if cell is not None}
+    case = make_case()
+    view = preview(client, case, tsv(list(record), [cell for name, cell in record.items() if name != (missing or "备注")]))
+    counted = (view.get("table_summary") or {}).get("accepted")
+    if missing is None:  # Only the note is missing: a word of success beside a number shows it, no other value does.
+        assert bool(counted) == (status in {"是", "交易成功"})
+    if counted:
+        [flow] = booked(client, case, view).values()
+        assert (str(flow["amount"]), flow["payee_account"], flow["payer_account"]) == ("50.00", "SYN-OWN-1", "SYN-B-1")
+        assert missing not in {"对方账号", "交易金额", "余额"}
+
+
+@pytest.mark.parametrize("head,change", [
+    (ONE_HEAD, {"交易是否成功": "", "交易币种": ""}),   # Nothing shows the number of the last cell in its own column.
+    (ONE_HEAD, {"交易流水号": "SYN-7"}),               # A serial after the last telling word may be another column's.
+    ([*ONE_HEAD[:-1], "冲正标志"], {}),               # What is missing may tell how to take the record.
+    ([*ONE_HEAD[:-1], "对手账户余额"], {})])
+def test_the_only_record_of_a_table_waits_where_its_cells_cannot_be_told(client, make_case, head, change):
+    view = preview(client, make_case(), tsv(head, _one(**change), cut=1))
+    assert not (view.get("table_summary") or {}).get("accepted")

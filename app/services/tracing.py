@@ -55,8 +55,9 @@ BATCH_STEP_LIMIT = 10
 # v28: a table without a currency column and a blank currency cell are in CNY, as the maintainer rules: no open currency.
 # v29: an unread column headed as the other end names the party where its whole cell is a complete number or company name.
 # v30: and only where the cell shows both ends of that name; a word glued to it may be the name's own.
-# v31: nor one that begins with a word of the sentence such as 误 or 冲正.
-TRACE_POLICY = "trace-window-v31"
+# v31: and only a company name that a name column of the case writes too, or that fills a cell headed as a name.
+# v32: nor one that begins with a word of the sentence such as 误 or 冲正.
+TRACE_POLICY = "trace-window-v32"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 
@@ -656,6 +657,56 @@ def _anchor(row):
     return row
 
 
+# The next steps an owed drawing takes, found once for many chunks: every chunk decides REFRESH_CHUNK of them, and
+# finding them reads the whole ledger of each main account. {case: (what they were found from, registered, steps, all)}
+_found = {}
+FOUND_STEPS = 2000
+
+
+def _found_from(case_id, batch_id, named, mains):
+    return _generation(case_id), batch_id, tuple(named), tuple(mains)
+
+
+def _keep_steps(case_id, batch_id, named, mains, registered, ordered):
+    _found[case_id] = _found_from(case_id, batch_id, named, mains), frozenset(registered), ordered[:FOUND_STEPS], len(ordered)
+
+
+def _found_steps(case_id, batch_id, named, mains, registered):
+    """``(steps, number)`` still to register of those an earlier chunk found, or None where they are found anew: the
+    ledger or the main accounts changed, a registered step was given up, or the steps kept are used up. It rests on
+    every write that changes what ``_new_steps`` reads issuing a new revision or changing the main accounts."""
+    source, before, steps, number = _found.get(case_id, (None, frozenset(), (), 0))
+    waiting = [row for row in steps if int(row["id"]) not in registered]
+    if not waiting or not before <= registered or source != _found_from(case_id, batch_id, named, mains):
+        _found.pop(case_id, None)
+        return None
+    return waiting, number - len(steps) + len(waiting)
+
+
+def _new_steps(case_id, batch_id, named, mains, registered):
+    """The inflows that touch the batch (``between_mains``) and could start a step not registered yet, in the order of
+    their content."""
+    considered = _fold_mates(case_id, [row["id"] for row in db.q(
+        f"""select id from flows where case_id=? and batch_id=? union select id from {scoped_flows.of(case_id, named)}
+           where payer_account in (select unnest(?::varchar[])) or payee_account in (select unnest(?::varchar[]))""",
+        [case_id, batch_id, named, named])])
+    if not considered:
+        return []
+    related = [_anchor(row) for row in db.q("""select f.*,cast(trade_time as varchar) _precise_time from effective_flows_among(?,?) f
+        where f.payee_account in (select unnest(?::varchar[]))
+          and f.payer_account is distinct from f.payee_account""", [case_id, sorted(considered), mains])]
+    credits = {int(row["id"]): row for row in related
+               if row["self_account"] == row["payee_account"] or not row["self_account"]}
+    # A payment between main accounts, in whichever ledger it is read: the step
+    # that may carry it starts at the payer's last inflow before it.
+    credits.update(_last_inflows(case_id, [row for row in related if row["payer_account"] in mains]))
+    possible = _possible_steps(case_id, credits, mains)
+    # Content order, never import IDs: every step is decided on its own anyway.
+    return sorted((row for key, row in credits.items() if key in possible and key not in registered), key=lambda row: (
+        str(row["trade_time"]), str(row["amount"]), row["payer_account"] or "", row["payee_account"] or "",
+        row.get("trade_no") or "", int(row["id"])))
+
+
 def between_mains(case_id, batch_id, accounts=(), *, limit=None, owe=False, import_id=None):
     """Register and draw on the default canvas the automatic steps between main accounts that touch the batch.
 
@@ -682,32 +733,25 @@ def between_mains(case_id, batch_id, accounts=(), *, limit=None, owe=False, impo
     if len(mains) < 2:
         return nothing
     named = sorted(set(accounts) & set(mains))
-    considered = _fold_mates(case_id, [row["id"] for row in db.q(
-        f"""select id from flows where case_id=? and batch_id=? union select id from {scoped_flows.of(case_id, named)}
-           where payer_account in (select unnest(?::varchar[])) or payee_account in (select unnest(?::varchar[]))""",
-        [case_id, batch_id, named, named])])
-    if not considered:
-        return nothing
-    related = [_anchor(row) for row in db.q("""select f.*,cast(trade_time as varchar) _precise_time from effective_flows_among(?,?) f
-        where f.payee_account in (select unnest(?::varchar[]))
-          and f.payer_account is distinct from f.payee_account""", [case_id, sorted(considered), mains])]
-    credits = {int(row["id"]): row for row in related
-               if row["self_account"] == row["payee_account"] or not row["self_account"]}
-    # A payment between main accounts, in whichever ledger it is read: the step
-    # that may carry it starts at the payer's last inflow before it.
-    credits.update(_last_inflows(case_id, [row for row in related if row["payer_account"] in mains]))
-    possible = _possible_steps(case_id, credits, mains)
     registered = {row["anchor_id"] for row in db.q(
         "select anchor_id from trace_requests where case_id=? and canvas_id=0 and direction='target'", [case_id])}
-    # Content order, never import IDs: every step is decided on its own anyway.
-    ordered = sorted((row for key, row in credits.items() if key in possible and key not in registered), key=lambda row: (
-        str(row["trade_time"]), str(row["amount"]), row["payer_account"] or "", row["payee_account"] or "",
-        row.get("trade_no") or "", int(row["id"])))
-    if owe and len(ordered) > limit:
+    found = None if owe else _found_steps(case_id, batch_id, named, mains, registered)
+    if found is None:
+        ordered = _new_steps(case_id, batch_id, named, mains, registered)
+        waiting = len(ordered)
+        if not owe and waiting > limit and _generation(case_id) is not None:
+            _keep_steps(case_id, batch_id, named, mains, registered, ordered)
+    else:
+        ordered, waiting = found
+    if not ordered:
+        return nothing
+    if owe and waiting > limit:
         # Owed, never dropped: the refresh completes it in chunks (High 1).
         _owe(case_id, batch_id, import_id, accounts)
-        return {"added": [], "skipped": len(ordered), "remaining": len(ordered)}
-    chunk = ordered[:limit]
+        return {"added": [], "skipped": waiting, "remaining": waiting}
+    chunk = [dict(credit) for credit in ordered[:limit]]
+    if waiting <= limit:
+        _found.pop(case_id, None)
     removed = _removed(case_id, 0)
     main_set = set(mains)
     with ledger_navigation.one_reading():
@@ -722,7 +766,7 @@ def between_mains(case_id, batch_id, accounts=(), *, limit=None, owe=False, impo
             record(case_id, 0, credit["id"], "target", decision)
     if added:
         reconsider(case_id, 0, added)
-    return {"added": sorted(added), "skipped": None, "remaining": len(ordered) - len(chunk)}
+    return {"added": sorted(added), "skipped": None, "remaining": waiting - len(chunk)}
 
 
 # Drawing owed by a change that is no import (a withdrawal, a main account marked or unmarked):
@@ -1103,17 +1147,25 @@ def following(case_id):
         try:
             if _generation(case_id) == former:
                 return
-            if reach is not None:
-                changed, moved = _differ(case_id, watched)
-                reach["changed"] += changed
-                reach["moved"] |= moved
-                reach["after"] = _generation(case_id)
-                _reach[case_id] = reach
-                from . import upgrade_reread
-                # The user does not wait for the steps of a large case.
-                if not upgrade_reread.large_write(case_id) and _catch_up(case_id, report=False):
-                    return
-            refresh_later(case_id)
+            moved = None
+            try:
+                if reach is not None:
+                    changed, ends = _differ(case_id, watched)
+                    reach["changed"] += changed
+                    reach["moved"] |= ends
+                    reach["after"] = _generation(case_id)
+                    _reach[case_id] = reach
+                    moved = reach["moved"]
+                    from . import upgrade_reread
+                    # The user does not wait for the steps of a large case.
+                    if not upgrade_reread.large_write(case_id) and _catch_up(case_id, report=False):
+                        return
+            except _Ending:
+                pass
+            except Exception as error:
+                moved = None
+                _follow_failed(case_id, error)
+            _leave(case_id, moved)
         except Exception as error:
             _follow_failed(case_id, error)
         finally:
@@ -1259,6 +1311,18 @@ def _follow(case_id, changed, moved):
     return withdrawn
 
 
+def _leave(case_id, moved):
+    """The background decides what an answer reaches. A case without a traced step says nowhere that it waits, and what
+    is known here (``_reach``) ends with the next import or the program: the steps that may start are written down as
+    owed, those of the accounts ``moved``, or of every main account where these are not known."""
+    if (moved is None or moved) and not _traced(case_id):
+        mains = main_accounts(case_id)
+        if len(mains) > 1:
+            with db.transaction():
+                _owe(case_id, ACCOUNTS_ONLY, None, mains if moved is None else moved)
+    refresh_later(case_id)
+
+
 def _follow_failed(case_id, error):
     from app import diagnostics
     diagnostics.record("trace_refresh_failed", error=error, case_id=case_id)
@@ -1364,6 +1428,8 @@ def mark_stale(case_id, batch_id=None, import_id=None, accounts=()):
 
 # A refresh commits this many steps at a time and lets other writers in between (Mid 1 of the review of 2a9c0a7).
 REFRESH_CHUNK = 5
+# Seconds between two looks whether an import is still being written.
+GIVE_WAY_EVERY = 0.2
 # A refresh whose case changes under it starts over at most this often; then it waits for the next opening.
 REFRESH_ATTEMPTS = 3
 # How long an asked-for refresh waits for one under way before it answers that the case still waits.
@@ -1374,6 +1440,7 @@ def _owed_drawing(case_id):
     """Complete one chunk of the drawing an import owes, in import order; False when nothing is owed."""
     rows = db.q("select batch_id,accounts from trace_unfinished where case_id=? order by batch_id limit 1", [case_id])
     if not rows:
+        _found.pop(case_id, None)
         return False
     traced = between_mains(case_id, rows[0]["batch_id"], json.loads(rows[0]["accounts"]), limit=REFRESH_CHUNK)
     if not traced["remaining"]:
@@ -1436,7 +1503,8 @@ _running = 0  # refreshes under way or waiting for another one of their case; gu
 
 
 class _Ending(Exception):
-    """The program ends: the case keeps waiting, and the next start decides it again."""
+    """The program ends, or an import is written that this may not wait for: the case keeps waiting, and is decided
+    after the next start or the import."""
 
 
 def begin():
@@ -1472,8 +1540,16 @@ def _refreshing():
 
 @contextlib.contextmanager
 def _redrawing(case_id, end=None):
-    """One transaction of a refresh, or none once ``end`` is set."""
+    """One transaction of a refresh, or none once ``end`` is set.
+
+    It begins once no import is being written: the two would share the memory, and an import that runs out of
+    it is rolled back. A request does not wait for that: its case keeps waiting, and the page asks again. What an
+    answer reaches (``following``) is decided at once: the writers' lock is in hand, and the import waits for it."""
+    from app import foreground
     from . import upgrade_reread
+    while foreground.importing() and not db._lock._is_owned():
+        if foreground.answering() or (end or _ending).wait(GIVE_WAY_EVERY):
+            raise _Ending
     # Asked with the writers' lock in hand: the program may have ended while another writer was waited for.
     with db._lock:
         if end is not None and end.is_set():
@@ -1513,6 +1589,9 @@ def refresh(case_id, wait=None, *, end=None):
 
     With ``wait`` (seconds), a caller gives up waiting after that and finds the case still waiting (Low 2).
     ``end``: what stops it (``begin``), by default the present one."""
+    from app import foreground
+    if foreground.answering() and foreground.importing():
+        return False  # the one under way may hold the case for the whole import (``_redrawing``)
     end, lock = end or _ending, _case_lock(case_id)
     with _refreshing():
         if not lock.acquire(timeout=-1 if wait is None else wait):
@@ -1524,7 +1603,7 @@ def refresh(case_id, wait=None, *, end=None):
 
 
 def _refresh(case_id, end):
-    """``_pass``, or False where the program ends before it is through."""
+    """``_pass``, or False where the program ends, or an import begins during a request, before it is through."""
     try:
         return _pass(case_id, end)
     except _Ending:

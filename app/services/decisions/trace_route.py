@@ -504,21 +504,38 @@ def _simplified_only(text):
         return False
 
 
+def _known_names(case_id):
+    """Every company name that stands on its own in a name column of the case, the other end's or the account holder's."""
+    return {key for row in db.q_raw(f"""select distinct unnest([self_name,payer_name,payee_name]) as name
+                from {db.case_flows(case_id)} where case_id=?""", [case_id])
+            if party_text.is_company(key := party_text.name_key(row["name"]))}
+
+
 def _written_party(case_id, row, header, line, own, *, source_row, incoming):
     """The other party an unread column of this row writes in full (`party_text.read`), as (party, where), or None.
-    Every column headed as the other end must say the same (`_may_be_party`)."""
+    Every column headed as the other end must say the same (`_may_be_party`).
+
+    A text does not show where a company's name begins: a remark may have grown together with it ("收款人：急办甲公司").
+    Such a name counts only where a name column of the case writes the very same one, or where the heading itself asks
+    for a name and the cell holds nothing else. Beside a complete number the step rests on the number, without the name."""
     found = {}
     for _, heading, value in _party_cells(row, header, line, own, incoming=incoming):
         party = party_text.read(heading, value, "in" if incoming else "out")
         if not party:
             return None
-        found.setdefault((account_keys.spelling_key(party.number or ""), party.name), (heading, value, party.number))
+        found.setdefault((account_keys.spelling_key(party.number or ""), party.name), []).append((heading, value, party.number))
     if len(found) != 1:
         return None
-    [((key, name), (heading, value, number))] = found.items()
+    [((key, name), cells)] = found.items()
+    # Of several cells that say the same, one whose heading asks for a name speaks for all.
+    heading, value, number = next((cell for cell in cells if name and party_text.is_whole_cell(*cell[:2], name)), cells[0])
     if not _may_be_party(case_id, row, own, name, number, incoming=incoming):
         return None
-    return (key, name), f"原第 {source_row} 行“{heading.strip()}”列写明对方：{value.strip()}。"
+    where = f"原第 {source_row} 行“{heading.strip()}”列"
+    if name and not party_text.is_whole_cell(heading, value, name) and party_text.name_key(name) not in ledger_navigation._once(
+            ("company names", case_id), lambda: _known_names(case_id)):
+        return ((key, None), f"{where}写着：{value.strip()}。按其中的账号认定对方，名称未经核实。") if number else None
+    return (key, name), f"{where}写明对方：{value.strip()}。"
 
 
 class _Named(NamedTuple):
@@ -1185,6 +1202,8 @@ def known_parties(case_id):
                  "select endpoint_card from resolved_endpoints where case_id=? and card_state='conflict'",
                  "select member,ledger from ledger_identities where case_id=?",
                  "select member from standing_ledger_identities where case_id=?"))]
+    # A name a text writes counts by what the name columns hold (`_written_party`).
+    known.append(sorted(_known_names(case_id)))
     known = sha256(card_queue._json(known).encode()).hexdigest()
     holders = {number: sorted(counterparty_numbers._holders(case_id, number)) for number in set(told.values()) - {""}}
     return {key: sha256(card_queue._json([known, holders.get(told.get(key, ""), [])]).encode()).hexdigest() for key in rows}
