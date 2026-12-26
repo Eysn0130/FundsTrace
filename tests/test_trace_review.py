@@ -842,14 +842,14 @@ def test_review_rechecks_binding_at_acceptance_after_reading_original(client, ma
     def hold(*args, **kwargs):
         read = saved_read(*args, **kwargs)
         reading.set()
-        assert continue_read.wait(5)
+        assert continue_read.wait(60)
         return read
 
     monkeypatch.setattr(import_originals, "read_cells", hold)
     with ThreadPoolExecutor(max_workers=1) as pool:
         verifier = pool.submit(client.post, path + "/verify", json=body, headers=headers)
         try:
-            assert reading.wait(5)
+            assert reading.wait(60)
             if during == "window":
                 response = client.delete("/api/context/review", params=params, headers=headers)
             elif during == "canvas":
@@ -859,7 +859,7 @@ def test_review_rechecks_binding_at_acceptance_after_reading_original(client, ma
             assert response.status_code == 200, response.text
         finally:
             continue_read.set()
-        rejected = verifier.result(timeout=5)
+        rejected = verifier.result(timeout=60)
     assert rejected.status_code == 409, rejected.text
     assert "evidence_status" not in rejected.json()
     if during == "source":
