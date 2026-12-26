@@ -580,9 +580,10 @@ mod imp {
         }
         Ok(true)
     }
-    /// Windows itself refused: another try changes nothing. A program that has the thing open, or a full disk, does pass.
+    /// The lists refuse, so another try changes nothing. Anything else passes, a program that has something open in the
+    /// folder among it: that stops a rename with the same code, which `inform` tells in other words.
     fn for_good(message: &str) -> bool {
-        message.contains("cannot be protected") || message.contains(&format!("0x{ACCESS_DENIED:08X}"))
+        message.contains("cannot be protected") || message == code_text(ACCESS_DENIED)
     }
     /// Eight letters or digits, a point, `!` and two more: at once the long name and the short one. Any other name would
     /// get a second, short one from Windows that can be guessed.
@@ -592,6 +593,10 @@ mod imp {
             9 => *unit == b'!' as u16,
             _ => u8::try_from(*unit).is_ok_and(|byte| byte.is_ascii_digit() || byte.is_ascii_uppercase()),
         })
+    }
+    fn is_folder(folder: &Handle, name: &[u16]) -> bool {
+        open_at(folder, name, FILE_READ_ATTRIBUTES, NT_OPEN, 0).ok().and_then(|thing| facts(&thing).ok())
+            .is_some_and(|info| info.attributes & (ATTRIBUTE_DIRECTORY | ATTRIBUTE_REPARSE_POINT) == ATTRIBUTE_DIRECTORY)
     }
     /// A thing that cannot be protected, into a folder of its own directly in its case. Its list still lets the user in, and
     /// so every Host, but only by its whole path: no other case's Host can list this case's folder, and the name is a
@@ -624,7 +629,8 @@ mod imp {
         let _ = remove(&all);
         done.map(|()| Vec::new())
     }
-    /// The way to what an earlier stamp set apart under this name; None when the user has moved it all away.
+    /// The way to what an earlier stamp set apart under this name; None when the user has moved it all away. A file of such
+    /// a name is not from here and no concern of this.
     fn still_apart(case: &Handle, name: &[u16], stamp: &Stamp) -> Outcome<Option<Vec<Vec<u16>>>> {
         let open = |folder: &Handle, name: &[u16]| -> Outcome<Handle> {
             let place = open_at(folder, name, DELETE | READ_CONTROL | WRITE_DAC | FILE_READ_DATA | FILE_READ_ATTRIBUTES, NT_OPEN, 0).map_err(code_text)?;
@@ -639,11 +645,12 @@ mod imp {
             let own = open(&all, &number)?;
             match names(&own)?.into_iter().next() {
                 Some(thing) => left = Some(vec![name.to_vec(), number, thing]),
-                None => remove(&own)?,
+                // An empty one that a program stands in goes another time.
+                None => drop(remove(&own)),
             }
         }
         if left.is_none() {
-            remove(&all)?;
+            let _ = remove(&all);
         }
         Ok(left)
     }
@@ -748,8 +755,9 @@ mod imp {
             let case = stamp.cases.as_ref().map(|cases| (cases, if cases.is_empty() { 0 } else { cases.len() + 1 })).filter(|(cases, depth)| {
                 way.len() >= *depth && cases.iter().zip(&way).all(|(case, name)| String::from_utf16_lossy(name).to_lowercase().encode_utf16().eq(case.iter().copied()))
             }).map(|(_, depth)| depth);
-            if case == Some(way.len()) && is_apart(&name) {
-                if let Some(left) = still_apart(folder, &name, stamp)? {
+            if case == Some(way.len()) && is_apart(&name) && is_folder(folder, &name) {
+                let left = still_apart(folder, &name, stamp).inspect_err(|_| eprintln!("at\t{}", path(&way, std::slice::from_ref(&name)).display()))?;
+                if let Some(left) = left {
                     println!("apart\t{}\t{}", path(&way, &[]).display(), path(&way, &left).display());
                 }
                 continue;

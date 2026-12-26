@@ -161,6 +161,19 @@ fs.mkdirSync(path.join(third, 'workspace'), { recursive: true }); fs.mkdirSync(p
 for (const file of held) fs.writeFileSync(file, 'SYNTHETIC ORIGINAL of another account');
 for (const file of held) closeList(file, 'RX', []);
 closeList(path.dirname(held[1]), '(OI)(CI)RX', []); closeList(strange, '(OI)(CI)RX');
+// A folder that can be replaced, but holds an open file: nothing starts, and nothing is moved away for a passing reason.
+{
+  const busy = stopped('占用'), deep = path.join(busy, '里层'); fs.mkdirSync(deep, { recursive: true });
+  for (const file of [path.join(busy, 'a.txt'), path.join(deep, 'b.txt')]) { fs.writeFileSync(file, 'SYNTHETIC ORIGINAL'); closeList(file, 'M'); }
+  closeList(deep, '(OI)(CI)M'); closeList(busy, '(OI)(CI)M');
+  const using = fs.openSync(path.join(deep, 'b.txt'), 'r');
+  await assert.rejects(dataGuard({ ...parts, cases: at('userData', 'cases-v2') }).protect(), error => { console.log('busy', error.message); return error.advice?.includes('占用”正在被其他程序使用'); });
+  assert.deepEqual([fs.readdirSync(busy).sort(), fs.readdirSync(deep)], [['a.txt', '里层'].sort(), ['b.txt']]);
+  fs.closeSync(using);
+}
+// A file with a name of that form is no folder set apart, and 终端 opens although its own folder holds such a thing.
+const tools = at('userData', 'cases-v2', 't-1'), stranger = path.join(tools, '他人'), planted = path.join(homes[1], 'ABCDEFGH.!IJ');
+fs.writeFileSync(planted, 'SYNTHETIC'); fs.mkdirSync(stranger); fs.writeFileSync(path.join(stranger, 'c.txt'), 'SYNTHETIC'); closeList(path.join(stranger, 'c.txt'), 'RX', []); closeList(stranger, '(OI)(CI)RX');
 const started = dataGuard({ ...parts, cases: at('userData', 'cases-v2') });
 await started.protect();
 let way;
@@ -169,6 +182,8 @@ for (let turn = 0; turn < 8; turn++) await assert.rejects(started.enter(homes[1]
 assert.match(way, /\\two\\[0-9A-Z]{8}\.![0-9A-Z]{2}\\0\\只读 他人$/); assert.ok(!fs.existsSync(strange));
 const secret = path.dirname(path.dirname(way)), moved = [path.join(way, 'a.txt'), path.join(way, '里层', 'b.txt')];
 assert.equal(cmd('for %I in ("' + secret + '") do @echo %~sI').stdout.trim().split('\\').at(-1), path.basename(secret), 'no second name that can be guessed');
+assert.ok(fs.existsSync(path.join(stopped('占用'), '里层', 'b.txt'))); assert.ok(fs.existsSync(planted)); fs.unlinkSync(planted);
+assert.ok(!fs.existsSync(stranger)); await started.outside(tools);
 const free = await started.enter(third);
 for (const file of [...held, moved[0].replace(path.basename(secret), 'AAAAAAAA.!AA')]) assert.ok(!probe(free, file));
 assert.equal(fs.readFileSync(moved[1], 'utf8'), 'SYNTHETIC ORIGINAL of another account', 'the user still reads it');
@@ -188,6 +203,10 @@ assert.ok(!fs.existsSync(secret), 'nothing is left of it');
 // Their owner may still open them again, so that the test can remove them.
 for (const one of [path.join(taken, '里层'), path.join(taken, '里层', 'b.txt'), path.join(taken, 'a.txt')]) assert.equal(tool('icacls', [one, '/grant', '*S-1-1-0:F']).status, 0);
 fs.unlinkSync(path.join(taken, '里层', 'b.txt')); fs.unlinkSync(path.join(taken, 'a.txt')); fs.rmdirSync(path.join(taken, '里层')); cmd('rd "' + taken + '"'); assert.ok(!fs.existsSync(taken));
+{
+  const [name] = fs.readdirSync(tools).filter(name => name.includes('.!')), last = path.join(tools, name, '0', '他人');
+  assert.equal(tool('icacls', [path.join(last, 'c.txt'), '/grant', '*S-1-1-0:F']).status, 0); fs.unlinkSync(path.join(last, 'c.txt')); cmd('rd "' + last + '"'); assert.ok(!fs.existsSync(last));
+}
 
 assert.equal(fs.readFileSync(original, 'utf8'), 'SYNTHETIC ORIGINAL');
 assert.equal(fs.readFileSync(book, 'utf8'), 'SYNTHETIC ORIGINAL');

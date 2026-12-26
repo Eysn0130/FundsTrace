@@ -31,9 +31,9 @@ export function caseSlots(spare) {
  */
 export function unprotected(said) {
   const at = /^at\t(.*?)\r?$/m.exec(said)?.[1], detail = said.replace(/^at\t.*\r?\n?/gm, '').trim().slice(0, 200);
-  if (!at || !/[\\/]cases-v2[\\/][^\\/]+[\\/]workspace[\\/]./.test(at)) return new DataUnprotected(detail);
-  // STATUS_SHARING_VIOLATION
-  return detail.includes('0xC0000043') ? new DataUnprotected(detail, `“${at}”正在被其他程序使用，请先关闭那个程序`) : unprotectable(at, detail);
+  if (!at || !/[\\/]cases-v2[\\/][^\\/]+[\\/](?:workspace[\\/].|[0-9A-Z]{8}\.![0-9A-Z]{2}$)/.test(at)) return new DataUnprotected(detail);
+  // STATUS_SHARING_VIOLATION, or a rename that something open in the folder holds up.
+  return /0xC0000043|^agent-guard: Replacing .*0xC0000022/.test(detail) ? new DataUnprotected(detail, `“${at}”正在被其他程序使用，请先关闭那个程序`) : unprotectable(at, detail);
 }
 const unprotectable = (at, detail) => new DataUnprotected(detail, `“${at}”不能设置访问保护，请把它移到案件文件夹以外，例如桌面`);
 export class DataUnprotected extends Error {
@@ -114,7 +114,7 @@ export function dataGuard({exe, userData, dataDir, cases, scratch, empty = async
     /** 浏览器 and 终端 belong to no case: a plain folder, and no way into any other. */
     async outside(home) {
       await protect();
-      await stamp([[own + ';open', home]]);
+      await stamp([[own + ';open;case=' + secret(), home]]);
       return {wrap: wrap([...app, ...spare]), leave: async () => {}};
     },
     /** The speech files after a case added one. */

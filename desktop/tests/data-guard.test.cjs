@@ -123,6 +123,7 @@ test('one thing in a case that cannot be protected is named, for the user and no
   const error = unprotected(`at\t${place}\r\nagent-guard: Opening a protected file failed (0xC0000022)`);
   assert.equal(error.code, 'data_unprotected'); assert.match(error.advice, /只读 文件夹”不能设置访问保护，请把它移到/); assert.doesNotMatch(error.message, /只读|workspace/); assert.match(error.message, /0xC0000022/);
   assert.match(unprotected(`at\t${place}\nagent-guard: failed (0xC0000043)`).advice, /正在被其他程序使用/);
+  assert.match(unprotected(`at\t${place}\nagent-guard: Replacing a file of another account failed (0xC0000022)`).advice, /正在被其他程序使用/);
   // The app's own files are nothing the user should move.
   const own = unprotected('at\tC:\\U\\Local State\nagent-guard: failed (0xC0000022)');
   assert.equal(own.advice, undefined); assert.doesNotMatch(own.message, /Local State/);
