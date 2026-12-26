@@ -9,7 +9,7 @@ or named as the peer; and what went back is booked by both alike.
 Two different transfers would look the same only if the payer's book lacked this receipt's payment and the payee's
 book this payment's receipt. So the payer's book must be proved by its balances to lack no row up to
 ``mirror_pairs.WHOLE_REACH`` before the pair, or the payee's up to as long after it; the other may write no
-balances, but not balances that prove a gap; and no other row of the case may speak against the pair
+balances, or balances that prove a gap where the pair is the only one possible (v55); and no other row of the case may speak against the pair
 (``mirror_doubts``). Of several pairs that could have each other's receipts, folded or not, it is one book that is
 whole around them all. No remark is read, and a pair a user told apart is never folded.
 
@@ -60,12 +60,15 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset()):
             seen.add(key)
             found += _Relation(key, books, names, dated, reach).pairs(settled, apart, marked, references, serials, around)
     claims = {"account_claims": classes.ledger_claims[1], "owed": classes.owed}
-    doubted = mirror_doubts.doubted(case_id, found, classes)
-    found = [group for group in found if group[0][0]["id"] not in doubted]
     pairs = [pair for group in found for pair in group]
-    broken = {payer["id"] for (payer, _), lacking in
+    broken = {payer["id"]: lacking for (payer, _), lacking in
               zip(pairs, mirror_pairs._broken(case_id, pairs, dated, classes.unposted, **claims)) if any(lacking)}
-    found = [group for group in found if not any(payer["id"] in broken for payer, _ in group)]
+    # Two transfers leave a row out of each book: a gap in one tells nothing of a pair that nothing else could be, where
+    # the other is whole, as _one_whole asks of every pair below (v55).
+    found = [group for group in found if not any(payer["id"] in broken for payer, _ in group)
+             or len(group) == 1 and not all(broken[group[0][0]["id"]])]
+    doubted = mirror_doubts.doubted(case_id, found, classes, {payer: lacking.index(True) for payer, lacking in broken.items()})
+    found = [group for group in found if group[0][0]["id"] not in doubted]
     left = {payer["id"] for group in found for payer, _ in group}
     beside = [pair for number, pair in around.items() if number not in left]
     found = mirror_pairs._one_whole(case_id, found, dated, classes.unposted, beside=beside, **claims)

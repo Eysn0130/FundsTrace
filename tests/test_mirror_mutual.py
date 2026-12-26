@@ -108,8 +108,8 @@ def test_two_books_neither_of_them_proved_whole_keep_the_pair_waiting(client, ma
     (B, "10:00:01", (B,), 0), (B, "2041-03-17 12:00:00", (B,), 0),
     # On the other side of the pair it could not be the missing payment, or receipt, of these two.
     (A, "2041-03-17 12:00:00", (A,), 1), (B, "2041-03-13 12:00:00", (B,), 1),
-    # Further off; and missing from one book while the other is whole: that book is known to lack rows.
-    (A, "2041-03-10 10:00:00", (A,), 1), (A, "10:00:01", (A, B), 0),
+    # Further off; and missing from one book while the other is whole: two transfers would leave a row out of each.
+    (A, "2041-03-10 10:00:00", (A,), 1), (A, "10:00:01", (A, B), 1), (B, "10:00:01", (A, B), 1),
 ])
 def test_one_book_that_lacks_no_row_is_enough(client, make_case, own, lost, whole, folded):
     around = [("2041-03-11 09:00:00", C, 4), ("2041-03-14 09:00:00", C, -5), ("10:01:30", C, 6),
@@ -117,6 +117,19 @@ def test_one_book_that_lacks_no_row_is_enough(client, make_case, own, lost, whol
     books = {A: [P], B: [R]}
     books[own] += [*around, (lost, C, -7, LOST)]
     assert _rules(_case(client, make_case, books[A], books[B], whole=whole)) == [mirror_mutual.RULE] * folded
+
+
+@pytest.mark.parametrize("ours,theirs,folded", [
+    # B's book lacks a row beside the pair, and A's is whole.
+    ([P], [("10:00:03", C, -7, LOST), R], 1),
+    # Each lacks one.
+    ([("09:59:58", C, -7, LOST), P], [("10:00:03", C, -7, LOST), R], 0),
+    # What B's lacks went back to A, as A's writes; or A's, whole, does not write what B's does.
+    ([P, ("2041-03-16 10:00:00", B, 43)], [R, ("2041-03-16 10:00:00", A, -43, LOST)], 0),
+    ([P], [("10:00:03", C, -7, LOST), R, ("2041-03-16 10:00:00", A, -43)], 0),
+])
+def test_a_gap_in_one_book_does_not_hide_a_pair_the_other_proves(client, make_case, ours, theirs, folded):
+    assert _rules(_case(client, make_case, ours, theirs, whole=(A, B))) == [mirror_mutual.RULE] * folded
 
 
 @pytest.mark.parametrize("day", ["2041-03-12", "2041-03-10"])

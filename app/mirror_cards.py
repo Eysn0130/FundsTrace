@@ -653,11 +653,18 @@ class _Step:
         # The rows around are read with the pairs on their own relation, as those of any other pair are.
         _write(self.case_id, {**self._ends(found), **self.held})
         read = [self._read(*pair) for pair in found]
-        against = mirror_doubts.doubted(self.case_id, [[pair] for pair in read], self.classes)
-        broken = mirror_pairs._broken(self.case_id, read, self.dated, self.classes.unposted,
-                                      account_claims=self.classes.ledger_claims[1], owed=self.classes.owed)
-        # A card says less than an account: either book known to lack such a row speaks against the pair.
-        against |= {payer["id"] for (payer, _), lacking in zip(found, broken) if any(lacking)}
+        proof = {"account_claims": self.classes.ledger_claims[1], "owed": self.classes.owed}
+        broken = mirror_pairs._broken(self.case_id, read, self.dated, self.classes.unposted, **proof)
+        # A card says less than an account: either book known to lack such a row speaks against the pair, unless each
+        # row surely names the other's book and the other book is whole (v55): two transfers leave a row out of each.
+        gaps = {pair[0]["id"]: lacking.index(True) for pair, lacking in zip(found, broken)
+                if any(lacking) and not all(lacking) and not self._one_card(*pair) and self._tied(*pair) and self._tied(*pair[::-1])}
+        whole = {payer["id"] for ((payer, _),) in mirror_pairs._one_whole(
+            self.case_id, [[pair] for pair in read if pair[0]["id"] in gaps], self.dated, self.classes.unposted,
+            beside=[pair for pair in read if pair[0]["id"] not in gaps], **proof)}
+        gaps = {payer: side for payer, side in gaps.items() if payer in whole}
+        against = {payer["id"] for (payer, _), lacking in zip(found, broken) if any(lacking) and payer["id"] not in gaps}
+        against |= mirror_doubts.doubted(self.case_id, [[pair] for pair in read], self.classes, gaps)
         against |= self._booked(found, read)
         # A run of one amount at regular intervals may stand one off throughout, as in any rule of two minutes.
         against |= mirror_pairs._shifted(self.case_id, read, self._relations(read), _relation,

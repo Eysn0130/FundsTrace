@@ -19,20 +19,27 @@ from . import account_identity, account_keys, counterparty, db, mirror_pairs, mi
 BACK_REACH = timedelta(days=31)
 
 
-def doubted(case_id, groups, classes):
+def doubted(case_id, groups, classes, lacking={}):
     """The payer record IDs of the groups [(payer row, payee row)] these rows speak against. A group is one pair, or
-    pairs whose receipts could be exchanged: what speaks against one of them speaks against all."""
+    pairs whose receipts could be exchanged: what speaks against one of them speaks against all.
+
+    ``lacking``: {payer record: 0 or 1}, the one book of a pair, the payer's or the payee's, known to lack a row where
+    the caller has the other proved whole: what the whole one writes and it does not is no doubt then."""
     pairs = [pair for group in groups for pair in group]
     if not pairs:
         return set()
     books, names, joint = _books(case_id, pairs, classes)
     extents = _extents(case_id, {row["self_account"] for pair in pairs for row in pair})
+    cards = None
+    if lacking:
+        from . import mirror_cards
+        cards = mirror_cards._Links(case_id)
     found = set()
     for group in groups:
         clocks = [mirror_pairs._clock(row) for pair in group for row in pair]
         around = (_Around(*({**row, "clock": mirror_pairs._clock(row)} for row in pair), books, names, joint,
                           (min(clocks), max(clocks))) for pair in group)
-        if any(one.third_book() or one.out_of_step() or one.older_return() or one.paid_again()
+        if any(one.third_book() or (one.writes_more(lacking[one.payer["id"]], cards) if one.payer["id"] in lacking else one.out_of_step()) or one.older_return() or one.paid_again()
                or one.other_card() or one.beside_ends(extents) for one in around):
             found.update(payer["id"] for payer, _ in group)
     return found
@@ -151,6 +158,30 @@ class _Around:
         number, name = _other(row)
         return (number == account or account_keys.unusable_identifier(number) or counterparty.is_placeholder(number)
                 or name in self.names.get(account, ()))
+
+    def writes_more(self, lacking, cards):
+        """Whether the book known to lack a row (0: the payer's, 1: the payee's) writes a movement between the two that the
+        whole one does not, or in another order. Either may write the other by its account or by a card that may be its."""
+        from . import mirror_cards
+
+        def between(side, reach):
+            for row in self._own(side, reach):
+                number = _other(row)[0]
+                if number == self.ends[1 - side] or self.ends[1 - side] in cards.of(mirror_cards._whole(number)):
+                    yield row
+        few = list(between(lacking, mirror_pairs.WHOLE_REACH))
+        left = list(enumerate(between(1 - lacking, mirror_pairs.WHOLE_REACH + mirror_pairs.TOLERANCE)))
+        places = []
+        for row in few:
+            met = next((one for one in left if _paying(row) != _paying(one[1]) and _meet(row, one[1])), None)
+            if met is None:
+                return True
+            left.remove(met)
+            places.append(met)
+        # Rows of one written time, or with no time of day, may stand in either order.
+        return any(before[0] > after[0] and before[1]["clock"] != after[1]["clock"] and row["clock"] != other["clock"]
+                   and not any(one["dated"] for one in (before[1], after[1], row, other))
+                   for (row, before), (other, after) in zip(zip(few, places), zip(few[1:], places[1:])))
 
     def out_of_step(self):
         """Whether the two books write what went to and fro between them in different orders or numbers."""
