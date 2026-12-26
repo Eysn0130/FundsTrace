@@ -176,6 +176,22 @@ test('a character of the next word taken into a name is pointed out', async () =
     ['付给王永和。', '收款人 王 永 和 金额'], ['| 收款人 |\n|---|\n| 王永和 |', '收款人 王 永 和 金额'], ['收款人：孙玉领', '收款人 孙玉 领']]) assert.deepEqual(missing(said, text), [], said);
 });
 
+test('the verb after a name is not taken into it: 今收到林合成交来借款', async () => {
+  const {unconfirmed} = await load();
+  const missing = (said, text) => unconfirmed([user('读一下 收据.pdf，里面有哪些人名？'), ...used('pwsh', {command:'python read.py'}, text)], said).missing;
+  const receipt = '收据编号：SJ-01\n今收到林合成交来借款 600.00 元\n收款人 周测试';
+  for (const said of ['人名：\n- 林合成交（交来借款的人）\n- 周测试（收款人）', '- **林合成交**（交来借款的人）', '- 林合成交 — 交来借款的人', '| 序号 | 人名 |\n|---|---|\n| 1 | 林合成交 |', '1. 林合成交', '人名：林合成交、周测试', '人名：周测试、林合成交', '付款人：林合成交', '| 付款人 |\n|---|\n| 林合成交 |'])
+    assert.deepEqual(missing(said, receipt), ['林合成交'], said);
+  for (const [verb, wrong] of [['交回', '交'], ['转来', '转'], ['付来', '付'], ['还来', '还'], ['退回', '退'], ['送来', '送'], ['借到', '借'], ['领取', '领']])
+    assert.deepEqual(missing(`- 林合成${wrong}（付款人）`, `今 林合成${verb}现金`), ['林合成' + wrong], verb);
+  for (const [said, text] of [['- 林合成（交来借款的人）\n- 周测试（收款人）', receipt], ['林合成交来借款 600.00 元', receipt], ['今收到林合成交来借款', receipt], ['- 林合成交来借款：600.00 元', receipt],
+    ['- 林合成交（付款人）', '付款人 林合成交\n今收到林合成交交来借款'], ['- 林合成交（付款人）', receipt + '\n付款人：林合成交'], ['- 高额支出（见表）\n- 余额变动：无\n- 付款方式：现金', receipt], ['- 张明还（出借人）', '出借人 张明还'],
+    ['- 余款支付：600.00 元', '余款支付给合成甲 600.00 元'], ['1. 余款交付：600.00 元', '余款交付给合成甲 600.00 元'], ['- 余额退还：600.00 元', '余额退还给合成甲 600.00 元'], ['付款方式：余额支付', '以余额支付款项 600.00 元'],
+    ['- 付款人：周测试', '周测试付款 人民币 600.00 元，已付款。'], ['- 张立开（出具人）', '本收据由张立开出具'], ['经办人：张立开', '本收据由张立开出具'], ['- 李文汇（出借人）', '李文汇出借 600.00 元'],
+    ['- 孙玉领（证人）', '孙玉领到庭作证'], ['- 王守经（联系人）', '联系人王守经手机13900000000']])
+    assert.deepEqual(missing(said, text), [], said);
+});
+
 test('the ways an invention is put, the ways a correct answer is put', async () => {
   const {unconfirmed, note, DAMAGED} = await load();
   const file = text => [user('读一下 收据.pdf'), ...used('pwsh', {command:'python read.py'}, text)];
