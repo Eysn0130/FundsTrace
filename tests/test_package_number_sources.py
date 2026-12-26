@@ -117,6 +117,11 @@ def test_a_row_repeated_with_its_number_written_another_way_survives_export_and_
         assert complete(client, case, view)["stage"] == "done"
     assert client.get(f"/api/v1/cases/{case}/stats").json()["flows"] == 1
     _assert_restores(client, case)
+    # As upgrade_reread.own_retained_flows leaves them: the repeated row is the one that imported the posting.
+    for relation in ("flow_sources", "import_records"):
+        db.x(f"""update {relation} set disposition=case disposition when 'imported' then 'duplicate' else 'imported' end
+            where case_id=? and disposition in ('imported','duplicate')""", [case])
+    _assert_restores(client, case)
 
 
 @pytest.mark.parametrize("headings", ["uniform35", "columns named apart"])
