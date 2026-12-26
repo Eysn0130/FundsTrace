@@ -123,7 +123,7 @@ def test_a_standalone_original_that_no_longer_decodes_holds_no_money_back(client
 # Review of bf38c8a ---------------------------------------------------------
 
 @pytest.mark.parametrize("first,second", [("alone", "alone"), ("zip", "alone"), ("alone", "zip")])
-def test_a_joined_back_line_meeting_another_spelling_of_its_text_is_a_duplicate(client, make_case, first, second):
+def test_a_joined_back_line_meeting_another_spelling_of_its_text_adds_no_payment(client, make_case, first, second):
     # 高: R4's summary was split by a bare comma (货款,首付) and joined back on import; a clean copy writes
     # 货款，首付. The copy is not a new payment: still 6 flows, 210.00, and nothing is asked. A text tells no payments
     # apart; the balance proves R4 one with the row registered, which the case decides after the import (ruling of

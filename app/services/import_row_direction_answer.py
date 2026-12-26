@@ -7,7 +7,7 @@ again as it was, every other choice of its import unchanged, and replaces that r
 row's journal then holds the answer (``table_amount_sign.ANSWER``) in place of the question, and a new answer
 or none replaces it the same way. The answer goes before what the user said of a flag of the whole column.
 A row whose original settles its direction takes no answer, but for a minus read as the spelling of a repayment
-(``table_amount_sign.REPAID_CONVENTION``), which counts and may be overruled; and one the original comes to settle, as under a later reading, goes by the original.
+(``table_amount_sign.REPAID_CONVENTION``) and a flag the balances beside it contradict (``table_amount_sign.doubted_flag``), which count and may be overruled; and one the original comes to settle, as under a later reading, goes by the original.
 An answer is about the payment, not about one print of it: every row of the import that is one posting with the
 answered one takes it too, and gives it back with it, so that the copies always read alike and stay one posting.
 """
@@ -31,10 +31,42 @@ def _answerable(case_id, source_id, places, copies=()):
         details = json.loads(row["details_json"])
         # A copy, and an answered row that joined a print before it, stand as the payment they are.
         standing = "imported" if row["disposition"] == "duplicate" and (
-            place in copies or table_amount_sign.answered(details.get(table_amount_sign.ANSWER))) else row["disposition"]
+            place in copies or _for_its_table(details) or table_amount_sign.answered(details.get(table_amount_sign.ANSWER))) else row["disposition"]
         if (choice := table_amount_sign.choice(standing, details)) is not None:
             found[place] = choice["direction"] if choice["answered"] else None
     return {place: way for place, way in found.items() if place in places}
+
+
+def _for_its_table(details):
+    """Whether a row asks for all of its table that no balance reaches: there is no other row to ask, a copy or not."""
+    question = details.get(table_amount_sign.QUESTION)
+    return table_amount_sign.valid_question(question) and str(json.loads(question)["reason"]).startswith(table_amount_sign.UNREACHED_REASON)
+
+
+def _marked(case_id, source_id, places):
+    """{place: the direction it counts in} of the rows among ``places`` that count and ask, as the balances beside them
+    contradict their flag."""
+    found = {}
+    for row in db.q_raw("""select r.member_path,r.source_row,r.disposition,r.details_json,
+                case when f.self_account=f.payer_account then 'out' when f.self_account=f.payee_account then 'in' end way
+            from import_records r join flow_sources l on l.case_id=r.case_id and l.source_id=r.source_id and l.source_row=r.record_no
+            join flows f on f.case_id=l.case_id and f.id=l.flow_id and f.payer_account is distinct from f.payee_account
+            where r.case_id=? and r.source_id=? and r.source_row in (select unnest(?::bigint[]))""",
+                        [case_id, source_id, sorted({row for _, row in places})]):
+        place = row["member_path"], int(row["source_row"])
+        details = json.loads(row["details_json"])
+        if place in places and table_amount_sign.doubted_flag("imported" if _for_its_table(details) else row["disposition"], details):
+            found[place] = row["way"]
+    return found
+
+
+def _asking(case_id, source_id, places):
+    """The rows among ``places`` that ask of themselves whether the balances beside them are right, counted or folded."""
+    return {place for row in db.q_raw("""select member_path,source_row,details_json from import_records
+            where case_id=? and source_id=? and source_row in (select unnest(?::bigint[]))""",
+                                      [case_id, source_id, sorted({row for _, row in places})])
+            if (place := (row["member_path"], int(row["source_row"]))) in places
+            and table_amount_sign.doubted_flag("imported", json.loads(row["details_json"]))} if places else set()
 
 
 def _shared(case_id, source_id, places):
@@ -99,21 +131,32 @@ def answer(case_id, source_id, answers):
         before = _answerable(case_id, source_id, given, {copy for copies in copied.values() for copy in copies})
         if any((item["member_path"], item["source_row"]) not in before for item in answers):
             raise ServiceError(409, "row_direction_settled", "所选原行的收付方向已由原件认定，或不在这份导入中，请刷新后核对")
+        # A row the balances contradict takes its copies with it: each prints the same flag. To confirm it as it
+        # counts leaves every other print of it right.
+        marked = _marked(case_id, source_id, given)
+        copies = {copy for place in marked for copy in copied.get(place, ())}
+        asking = _asking(case_id, source_id, copies)
+        for place in marked:
+            for copy in copied.get(place, ()):
+                if copy[0] == place[0] or copy in asking:
+                    before.setdefault(copy, None)
+        confirmed = {at for place, way in marked.items() if given[place] == way for at in (place, *copied.get(place, ()))}
         # A copy whose own print states the direction takes no answer: the payment moves as it says.
         for place, copies in copied.items():
-            if given[place] and place in before and given[place] != before[place] and any(copy not in before for copy in copies):
+            if place not in confirmed and given[place] and place in before and given[place] != before[place] and any(copy not in before for copy in copies):
                 raise ServiceError(409, "row_direction_opposed", imports._errors["row_direction_opposed"])
         given = {place: way for place, way in given.items() if place in before}
         changed = {place: way for place, way in given.items() if way != before[place]}
         if not changed:
             raise ServiceError(409, "row_direction_unchanged", "所选收付方向与现有记录相同")
-        if shared := _shared(case_id, source_id, {place for place, way in changed.items() if way}):
+        if shared := _shared(case_id, source_id, {place for place, way in changed.items() if way and place not in confirmed}):
             raise ServiceError(409, "row_direction_shared", f"“{shared}”里也有这一笔。请先收回那一份里对它的指定，或撤回其中一份导入，再指定收付方向")
         kept = {(item["member_path"], item["source_row"]): item["direction"]
                 for item in request.get(import_column_decision.ROWS, ())}
         kept = {place: way for place, way in {**kept, **changed}.items() if way}
         for key in (imports.UPGRADE_REREAD_KEY, imports._REPLACEMENT_BINDING, imports._RESUMED_AFTER_RESTART,
-                    imports._RESUMED_UPDATED, import_column_decision.ROWS, import_posting_overlap.HOLD):  # what waits is worked out again
+                    imports._RESUMED_UPDATED, import_column_decision.ROWS, import_posting_overlap.HOLD,
+                    import_posting_overlap.HOLD_REASONS, import_posting_overlap.BALANCED_HERE):  # what waits is worked out again
             request.pop(key, None)
         if kept:
             request[import_column_decision.ROWS] = [

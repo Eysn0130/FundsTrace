@@ -131,14 +131,16 @@ def test_one_table_saved_twice_in_an_archive_counts_once_whatever_its_bytes(clie
 
 @pytest.mark.parametrize("turned", [False, True])
 @pytest.mark.parametrize("change", [{}, {"交易摘要": "往来"}, {"日志号": "LOG9"}], ids=["the same", "another summary", "another number"])
-def test_what_two_files_of_an_archive_both_list_counts_once(client, make_case, turned, change):
+def test_what_two_files_of_an_archive_both_list_counts_once_unless_an_issued_number_differs(client, make_case, turned, change):
     """One second, number and balance are one posting, whatever text another column writes. Another log number in the
     other file tells two postings, and each of the four is asked about (decision table row 2)."""
     rows = ledger(12)
     files = [_exports(rows[:8], name="a", 日志号="LOG1"), _exports(rows[4:], name="b", **{"日志号": "LOG1", **change})]
     case = make_case("SYN archive overlap")
     single(client, case, *_zipped(*(files[::-1] if turned else files)))
-    assert (counted(client, case)[0], asked(client, case)) == ((16, 4) if "日志号" in change else (12, 0))
+    # 10.00 to 21.00 once each; the four both files list are 14.00 to 17.00.
+    expected = (16, [("CNY", "248.00")]), 4
+    assert (counted(client, case), asked(client, case)) == (expected if "日志号" in change else ((12, [("CNY", "186.00")]), 0))
 
 
 @pytest.mark.parametrize("stamp", [10, 16])

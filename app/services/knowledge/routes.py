@@ -12,7 +12,8 @@ def mount_entry(app):
     (knowledge.ENTRY_OPEN), else an empty script.
     Always mounted, so a page never asks for a missing resource (web mode, an installation without the engine)."""
     @app.get(PREFIX + "/rail.js", include_in_schema=False)
-    def rail():
+    async def rail():
+        # Every page waits for this script, so it does not queue behind requests that keep the worker threads busy.
         service = getattr(app.state, "knowledge", None)
         page = ""
         if knowledge.ENTRY_OPEN and service is not None and service.engine_installed():

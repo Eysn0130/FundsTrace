@@ -99,7 +99,7 @@ def test_two_refunds_of_one_order_in_one_file_are_two_payments_without_review(cl
 # Rule 3: only a parent number shared (the generic 交易单号 states the
 # original order, as 原订单号 does), no number of the rows' own: it makes two physical
 # rows of one file no payment. On 7ed1b2a: one payment. Alike in every cell and without a
-# balance, the two are asked about (posting-identity-v15, row 6 of the decision table).
+# balance, the two are asked about (row 6 of the decision table in docs/money-contract.md).
 PARENT_HEAD = ["本方账号", "对方账号", "收付标志", "交易金额", "交易时间", "币种", "交易单号", "原订单号"]
 
 

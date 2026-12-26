@@ -185,10 +185,11 @@ def test_a_late_holder_conflict_retracts_only_the_unsupported_spelling(client, d
     assert ACCOUNT in before["nodes"] and alias not in before["nodes"]
     # An extra 115.00 credit on the decorated number names another holder.
     last = register(client, cid, _book("late.csv", "本方账号", alias, _busy(7)[6:], holder="合成乙"))
-    split = _check(client, cid, 13, 13, "969.00")
+    # One complete account, number and balance: the six stay one payment each though the numbers no longer join.
+    split = _check(client, cid, 7, 13, "542.00")
     assert {number: mark["legs"] for number, mark in split["marks"].items()} == {ACCOUNT: 6}
     cold_reopen(database)
     account_identity.ensure_all()
-    assert _check(client, cid, 13, 13, "969.00") == split
+    assert _check(client, cid, 7, 13, "542.00") == split
     assert withdraw(client, cid, last) == 200
     assert _check(client, cid, 6, 12, "427.00") == before

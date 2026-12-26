@@ -303,8 +303,8 @@ def test_a_printed_line_waits_with_the_row_registered_under_other_facts(client, 
     before = total(database, cid)
     database.x("update flows set payee_bank='另一读法' where case_id=? and amount=12", [cid])
     result = imported(client, cid, ("zip", [(f"甲.{kind}", raw), OTHER]))
-    # The row and its reprint are the file's own rows registered under other facts. Where they write a balance they wait,
-    # as a workbook's do, and add no money: the balance is held against what the case holds, after the import.
+    # The row and its reprint are the file's own rows registered under other facts: they wait and add no money
+    # (docs/import-lifecycle.md, the same file inside an archive).
     waits = 2 if kind == "xlsx" or balance else 0
     assert counts(result) == (3, 4 - waits) and result["table_summary"]["unresolved"] == waits
     assert total(database, cid) == (before[0] + 3, before[1] + 333)

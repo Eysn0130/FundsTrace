@@ -103,9 +103,9 @@ def test_a_verdict_dropped_under_the_previous_policy_is_restored_at_startup(clie
 
 # A "same" verdict joined two records on one payer/payee key through account
 # evidence (a bank's account list tying each own account to its card). With
-# that evidence withdrawn the two records sit on two different relations
-# again: the verdict waits, still standing and still carried by a package,
-# and applies again once the evidence returns. Synthetic records only.
+# that evidence withdrawn the answer still says whose the two cards are
+# (mirror_cards), so the verdict stands on one relation, alone and in a
+# package, and the evidence changes nothing when it returns. Synthetic only.
 def account_joined_case(client, make_case):
     from test_folder_evidence import account, table, transaction as feedback
     cid = make_case("Synthetic verdict across account evidence")

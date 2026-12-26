@@ -247,7 +247,7 @@ def trial_directory(client, case, files):
     return response.json()
 
 
-def test_trial_directory_workbook_keeps_original_positions_and_counts_equal_rows_once(client, make_case, monkeypatch):
+def test_trial_directory_workbook_keeps_original_positions_and_counts_identical_ledgers_once(client, make_case, monkeypatch):
     case = make_case("Synthetic trial directory copies")
     enable(client, monkeypatch)
     original, changed = trial_workbook(), trial_workbook(variant=True)
@@ -258,8 +258,6 @@ def test_trial_directory_workbook_keeps_original_positions_and_counts_equal_rows
     assert (summary["accepted"], summary["non_monetary"], summary["auxiliary"], summary["unresolved"]) == (6, 3, 6, 0)
     result = complete(client, case, view)
     assert result["stage"] == "done", result
-    # The third workbook differs in its account inquiry only. Its ledger rows write the balances of the others, not
-    # zero and seconds apart: the same two postings (posting-identity-v15, row 4; formerly two more).
     assert (result["result"]["ok"], result["result"]["rows_dup"]) == (2, 4)
     items = material(client, case, view["import_id"])["items"]
     ledger = {item["member_path"]: item for item in items if item["role"] == "transaction"}
@@ -271,11 +269,15 @@ def test_trial_directory_workbook_keeps_original_positions_and_counts_equal_rows
         assert [row["source_row"] for row in rows] == [2, 3, 4]
         records[name] = {row["flow_id"] for row in rows if row["disposition"] in {"imported", "duplicate"}}
     assert records["a/first.xlsx"] == records["b/copy.xlsx"]
-    assert records["a/first.xlsx"] == records["c/other.xlsx"] and len(records["c/other.xlsx"]) == 2
+    # Its inquiry sheet differs, its ledger does not: rows with every cell equal, balance included, are one posting.
+    assert records["a/first.xlsx"] == records["c/other.xlsx"]
     assert all(item["status"] == "registered" and item["auxiliary"] == 2 for item in items if item["role"] == "account")
-    repeated = complete(client, case, trial_directory(client, case, [(f"again/{name}", raw) for name, raw in leaves]))
-    assert repeated["stage"] == "done", repeated
-    assert (repeated["result"]["ok"], repeated["result"]["rows_dup"]) == (0, 6)
+    before = client.get(f"/api/v1/cases/{case}/stats").json()["amount_totals"]
+    # Two different originals share the payments now, so a directory that lists them again is refused, as before for
+    # originals imported one by one (test_trial_directory_rejects_shared_history_from_different_originals).
+    repeated = client.post(f"/api/v1/cases/{case}/imports/directory/preview", files=[("files", (f"again/{name}", raw)) for name, raw in leaves])
+    assert (repeated.status_code, repeated.json()["error"]["code"]) == (409, "trial_occurrence_conflict")
+    assert client.get(f"/api/v1/cases/{case}/stats").json()["amount_totals"] == before
 
 
 @pytest.mark.parametrize("directory_first", [False, True])

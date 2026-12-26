@@ -62,6 +62,7 @@ const feedbackReasons: Record<string, string> = {
   overlap_number_unknown: '已登记的同一行缺少编号证据，无法判断是否同一笔，本行待核',
   direction_answered_elsewhere: '同一笔的另一行已由用户指定相反的收付方向，本行待核',
   repeat_check_unavailable: '本格式的原件尚不能核对是否重复计入，原件已保留，本行待核',
+  direction_balanced_elsewhere: '另一份文件里也有这一笔，两份的收付方向相反，本行待核',
   registered_original_unreadable: '已登记原件按其读法回读失败，无法与本行比对，本行待核',
   pdf_unverified: 'PDF 中的余额、小计或合计不能证明本行',
   row_width: '来源记录列数与表头不同', column_count_mismatch: '来源记录列数与表头不同',
@@ -107,7 +108,7 @@ export const mappingExplanation = (item: Record<string, string>, shown: (path: s
   /^[1-9]\d*$/.test(item.header_row) && /^[1-9]\d*$/.test(item.column_index) ? `表头第 ${item.header_row} 行第 ${item.column_index} 列` : '',
   item.time_format ? `时间格式：${item.time_format}` : '',
   item.unit && ['amount', 'balance', 'income_amt', 'expense_amt'].includes(item.field) ? `来源单位：${item.unit}` : '', item.unit_factor && ['amount', 'balance', 'income_amt', 'expense_amt'].includes(item.field) ? `金额单位换算系数：${item.unit_factor}` : '',
-  item.candidate_count ? `候选列：${item.candidate_count}` : '', Object.hasOwn(mappingBasis, item.basis) ? mappingBasis[item.basis] : '',
+  item.candidate_count ? `候选列：${item.candidate_count}` : '', item.decided_by === 'balance' ? '按余额变动识别' : Object.hasOwn(mappingBasis, item.basis) ? mappingBasis[item.basis] : '',
 ].filter(Boolean).join(' · ');
 const documentExplanation = (item: Record<string, unknown>, isAttachment: boolean, shown: (path: string) => string) => isAttachment ? `${shown(String(item.member_path))} · 附件原件已保留` : [
   item.member_path ? shown(String(item.member_path)) : '来源表格', item.sheet ? `工作表：${String(item.sheet)}` : '',

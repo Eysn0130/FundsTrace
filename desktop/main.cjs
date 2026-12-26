@@ -627,7 +627,7 @@ else {
       const modelDirectory = models.modelDirectory({ platform: process.platform, env: process.env,
         userData: app.getPath('userData'), appData: app.getPath('appData') });
       // The Harness tree's preparation (see harnessRuntime) and a start failure after it.
-      let harnessRuntimes = null, hostsFailure = null, guard, scratch;
+      let harnessRuntimes = null, hostsFailure = null, hostsAdvice, guard, scratch;
       const REASONS = ['tar_missing', 'disk_full', 'verify_failed', 'unpack_failed', 'path_too_long', 'data_unprotected', 'harness_start_failed'];
       let hostsPrepared = false, runtimeStateTimer = null, lastRuntimeState = '';
       // The Agent's part of the startup page (startup.cjs agentStartup): its real steps, shown once the data line is done,
@@ -742,7 +742,7 @@ else {
               : localPort ? {port:localPort, model:process.env.FT_AGENT_LOCAL_MODEL || 'qwen35-9b'} : undefined,
             fixture}));
           // An unpack failure reports its own reason; a tree that unpacked but cannot start reports harness_start_failed.
-          hostsReady.then(() => { hostsPrepared = true; broadcastRuntimeState(); }, error => { const unpacked = runtimes.state()?.harness?.state; if (error?.code === 'data_unprotected') hostsFailure = 'data_unprotected'; else if (unpacked === 'ready') hostsFailure = 'harness_start_failed'; else if (unpacked !== 'failed') hostsFailure = 'unpack_failed'; console.error('[agent-workbench] Harness unavailable:', error?.message); broadcastRuntimeState(); });
+          hostsReady.then(() => { hostsPrepared = true; broadcastRuntimeState(); }, error => { const unpacked = runtimes.state()?.harness?.state; if (error?.code === 'data_unprotected') { hostsFailure = 'data_unprotected'; hostsAdvice = error.advice; } else if (unpacked === 'ready') hostsFailure = 'harness_start_failed'; else if (unpacked !== 'failed') hostsFailure = 'unpack_failed'; console.error('[agent-workbench] Harness unavailable:', error?.message); broadcastRuntimeState(); });
           // A case Host also offers 知识库查证 when this installation has the knowledge engine. Nothing is asked at the
           // Host start: each question asks the data service, with Main's own token, whether the case's library is bound.
           const { homeRoute } = KNOWLEDGE_ENTRY && knowledgeInstalled && !fixture
@@ -844,7 +844,10 @@ else {
           // An open that gave way to a newer request is no failure: it answers null and logs nothing.
           return agentGateway.open(event.sender.id, caseId).catch(error => {
             if (error?.message === 'Superseded') return null;
-            console.error('[agent-workbench] open failed:', error?.message); throw Error(error?.code === 'too_many_cases' ? '打开的案件过多，请先关闭一个案件窗口' : '隔离会话未能启动');
+            console.error('[agent-workbench] open failed:', error?.message);
+            // As an answer: Electron writes what a handler throws to the log, and this names a file of the case.
+            if (error?.code === 'data_unprotected') return { unprotected: error.advice ?? '' };
+            throw Error(error?.code === 'too_many_cases' ? '打开的案件过多，请先关闭一个案件窗口' : '隔离会话未能启动');
           });
         });
         ipcMain.on('fundstrace:agent-canvas', (event, selection) => {
@@ -959,11 +962,12 @@ else {
         return { ready: async () => ({ runtimeDir: app.isPackaged ? path.join(process.resourcesPath, 'harness-runtime') : process.env.FT_HARNESS_STAGE }),
           state: () => ({ harness: { state: 'ready', done: 1, total: 1 } }) };
       }
-      // What a window may see: state, progress and a reason code; never a path.
+      // What a window may see: state, progress and a reason code; never a path, but for the one thing in a case's files
+      // that the user has to move or close themselves (data-guard.mjs).
       // Ready only once the Hosts can start on the tree (hostsReady settled), so a failure there still shows its reason.
       function runtimeState() {
         if (!agentWorkbench || !harnessRuntimes) return { state: 'off' };
-        if (hostsFailure) return { state: 'failed', reason: hostsFailure };
+        if (hostsFailure) return { state: 'failed', reason: hostsFailure, ...(hostsAdvice ? { advice: hostsAdvice } : {}) };
         const harness = harnessRuntimes.state()?.harness || {};
         let state = ['idle', 'preparing', 'ready', 'failed'].includes(harness.state) ? harness.state : 'preparing';
         if (state === 'ready' && !hostsPrepared) state = 'preparing';

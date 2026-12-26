@@ -217,7 +217,8 @@ def _release(cid):
 
 def pending(case_id):
     """What earlier selections of this case still owe, oldest selection first."""
-    with (db.read_lock() if db.in_read_snapshot() else db.transaction()):
+    # Asked for each time a case is opened: it must not wait for an import, which holds the writer for minutes.
+    with db.brief_reading():
         cid = int(imports._cid(case_id))
         return _view(cid, "true", [], finished=False)
 
@@ -444,9 +445,9 @@ def claim(case_id, entry_id):
     return entry, kept
 
 
-def unclaim(case_id, entry_id):
-    """The preview begun from the copy came to an end in this process: the copy may be previewed from again."""
-    imports._cid(case_id)
+def unclaim(entry_id):
+    """The preview begun from the copy (``claim`` checked its case) came to an end in this process: the copy may be
+    previewed from again. A page that went away calls this on the event loop: it reads no database."""
     try:
         (_kept(entry_id) / "claimed").unlink(missing_ok=True)
     except OSError:

@@ -97,7 +97,7 @@ def test_the_card_is_its_own_node_while_nothing_or_another_account_claims_it(cli
     assert _facts(client, cid) == folded
     assert withdraw(client, cid, held) == 200
     contradicted = _facts(client, cid)
-    assert contradicted[1:3] == apart[1:3]
+    assert contradicted[1:3] == apart[1:3] and apart[1] == 1
     held = _registered(client, cid)
     assert withdraw(client, cid, another) == 200 and _facts(client, cid) == folded
     assert withdraw(client, cid, held) == 200 and _facts(client, cid) == apart

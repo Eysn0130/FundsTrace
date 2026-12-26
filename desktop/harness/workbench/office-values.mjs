@@ -6,7 +6,7 @@ export const TYPES = ['text', 'amount', 'integer', 'number', 'percent', 'date'];
 const DIGITS = /账号|帐号|卡号|账户|帐户|证件|身份证|电话|手机|联系方式|编号|代码|邮编|号码|\bIP\b|\bMAC\b|^(?:account|card|id)\b|(?<!序)号(?:[（(].*)?$|[^打刷贺]卡(?:[（(].*)?$/i;
 const MONEY = /金额|余额|收入|支出|发生额|借方|贷方|合计|小计|总额|总计|价款|单价|费用|本金|利息|(?:转出|转入|存入|支取)(?:额|数)?(?:[（(].*)?$|(?:付款|收款|交易|欠款|借款|还款)额/;
 const COUNT = /笔数|次数|人数|户数|天数|数量|件数|个数|序号/, YEAR = /^(?:年|月|年份|年度|月份|.*(?:年份|年度|月份))$/;
-const UNSUMMED = /余额|单价|汇率|利率|比例|占比|序号/;
+export const UNSUMMED = /余额|单价|汇率|利率|比例|占比|序号/;
 /** A column of account, card or serial numbers. 账户余额 is an amount all the same. */
 export const isDigits = name => DIGITS.test(name) && !(MONEY.test(name) && !/号/.test(name));
 export const isMoney = name => MONEY.test(name) && !isDigits(name) && !COUNT.test(name) && !/日期|时间|大写|说明|备注/.test(name);
@@ -14,7 +14,7 @@ export const isAmount = name => MONEY_WORD.test(name) && isMoney(name);
 export const isCount = name => COUNT.test(name) || YEAR.test(name);
 // A label that says its row adds others up. Written with blanks between, before or behind other words it is one too.
 const label = text => text.replace(/\s+/g, '').replace(/[：:]$/, '').replace(/[（(][^（()）]*[)）]$/, '');
-const isTotal = text => /^(?:本页|全部|全案|各项|金额|总)?(?:合计|总计|共计|总额)(?:金额|数|额)?$|^(?:grand)?total$/i.test(label(text));
+export const isTotal = text => /^(?:本页|全部|全案|各项|金额|总)?(?:合计|总计|共计|总额)(?:金额|数|额)?$|^(?:grand)?total$/i.test(label(text));
 /** The sum of a table named by its time: 本月合计. 转入合计 at the end of a summary is a line of its own. */
 const isSpan = text => /^(?:(?:本|当|全|上)(?:页|日|周|月|季度?|年度?|期|次|表)|(?:\d{2,4}年)?(?:\d{1,2}|十?[一二三四五六七八九十])月份?|\d{4}年度?)?(?:合计|总计|共计|小计)(?:金额|数|额)?$|^subtotal$/i.test(label(text));
 const isPart = text => /^(?:合计|总计|共计|小计|subtotal|total)|(?:合计|总计|共计|小计|subtotal)$/i.test(label(text));

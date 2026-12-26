@@ -469,7 +469,7 @@ def test_the_two_sides_of_a_transfer_count_whatever_each_writes_for_its_text(cli
 def test_a_longer_export_books_no_row_again_for_a_summary_the_earlier_reading_left_unread(
         client, database, make_case, monkeypatch, heading, version, switch, numbered):
     """Review of 0b8ab7f1: three rows recorded without their text stood beside the same three of the longer export."""
-    from app import table_structure_reading
+    from app import table_import, table_structure_reading
     from app.services import imports, upgrade_reread
 
     def export(count):

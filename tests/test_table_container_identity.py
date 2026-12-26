@@ -215,7 +215,7 @@ def test_archive_never_adds_money_that_the_balance_column_of_the_same_rows_refut
 def test_rows_promoted_before_the_posting_guard_stay_replayable_in_both_carriers(
         client, database, make_case, monkeypatch):
     cid = make_case("Synthetic promotion registered before the posting guard")
-    row = transaction("SYN-PROMOTED1", "SYN-PROMOTED1", "1.23")
+    row = transaction("SYN-PROMOTED", "SYN-PROMOTED", "1.23")
     payload = csv_bytes([row, dict(row)])
     content = archive_bytes([("bank/two-physical-rows.csv", payload)], nested=True)
     with monkeypatch.context() as earlier:
@@ -248,7 +248,7 @@ def test_rows_promoted_before_the_posting_guard_stay_replayable_in_both_carriers
 def test_archive_rows_registered_before_the_posting_guard_replay_their_own_flows(
         client, database, make_case, monkeypatch):
     cid = make_case("Synthetic archive registered before the posting guard")
-    row = transaction("SYN-EARLIER1", "SYN-EARLIER1", "1.23")
+    row = transaction("SYN-EARLIER", "SYN-EARLIER", "1.23")
     payload = csv_bytes([row, dict(row)])
     content = archive_bytes([("bank/earlier.csv", payload)])
     with monkeypatch.context() as earlier:
@@ -495,11 +495,15 @@ def test_standalone_fallback_compares_every_stored_fact_and_both_self_identity_f
     after = case_flows(database, cid)
     records = source_records(client, cid, view["import_id"])
     assert len(records) == 1 and records[0]["source_row"] == 2
-    # The clock, amount, currency and the account's own side say which money moved: a stored fact changed there leaves
-    # nothing for frozen v3 to compare with. Another real number is another payment (decision table row 1). The balance
-    # and the own account are what proves one payment, so a conflict there waits. Every other fact is what one bank prints and another leaves out: the row, with the
-    # number, second and balance of the registered payment, is that payment again (ruling of 2026-12-24).
-    comparable = field not in {"trade_no", "trade_time", "payer_account", "amount", "currency"}
+    # The changed value stands in this test's storage alone, never in the stored original, so no question can show it here;
+    # frozen v3 only replays older archives and takes no new import.
+    # The clock, amount, currency and the account's own side say which money moved, another real number is another payment
+    # (decision table row 1), and two holder names on an own account that is no complete number are two books
+    # (`two_holders`): a stored fact changed there leaves nothing for frozen v3 to compare with, and v4 waits. The balance
+    # and the own account are what proves one payment, so a conflict there waits too. Every other fact is what one bank
+    # prints and another leaves out: the row, with the number, second and balance of the registered payment, is that
+    # payment again (ruling of 2026-12-24).
+    comparable = field not in {"trade_no", "trade_time", "payer_account", "amount", "currency", "self_name"}
     proves = field in {"balance", "self_account"}
     if archive_profile == "funds-trace-table-archive-v3" and not comparable:
         assert (second["result"]["ok"], second["result"]["rows_dup"]) == (1, 0)

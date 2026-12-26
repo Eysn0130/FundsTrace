@@ -45,10 +45,6 @@ def test_a_reversal_pairs_by_party_amount_and_balance_where_no_row_has_a_number(
     later = [*LATER[:7], f"{float(rows[-1][7]) + 1:.2f}", *LATER[8:]]
     _load(client, case, a=[[*row[:-2], row[-2] + (cited if row[-2] == "冲正" else ""), word] for row in [OPEN, *rows, later]])
     gone = _gone(client, case)
-    if cited and word == WORD and why == "paid again to someone else before the reversal":
-        # The balance returns past the payment to the other, not past the one to this party: both count, and it is asked.
-        assert (len(gone), _dots(client, case)) == (3, 1)
-        return
     assert (len(gone), _dots(client, case)) == (left, 0)
     if why in SOMEONE_ELSE:
         assert C in gone[0] and B not in gone[0]
@@ -70,7 +66,7 @@ UNPROVEN = {
     "no row writes a balance": {"a": _bare(OPEN, PAID, BACK, LATER)},
     "no balances, six days before": {"a": _bare(OPEN, ["2026-01-04 10:00:00", *PAID[1:]], BACK, LATER)},
     "no balances, two payments": {"a": _bare(OPEN, PAID, _out("10:03:00", ""), BACK, LATER)},
-    "the balance returns elsewhere": {"a": [OPEN, PAID, _row("01-10 10:02:00", "出", "7.00", "78.00", C, WORD), _back("10:06:00", "98.00", text="冲正" + NAMED)]},
+    "the balance returns elsewhere": {"a": [OPEN, PAID, _row("01-10 10:02:00", "出", "7.00", "78.00", C, WORD), _back("10:06:00", "99.00", text="冲正" + NAMED)]},
     "the balance contradicts": {"a": [OPEN, PAID, _back("10:06:00", "200.00", text="冲正" + NAMED)]},
     "another file bears the number": {"a": [OPEN, PAID, BACK], "b": [_other(CITED)]},
     "another file bears it on a payment of the amount": {"a": [OPEN, PAID, BACK], "b": [_other(CITED, "20.00", "85.00")]},

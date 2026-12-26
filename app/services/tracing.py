@@ -56,7 +56,9 @@ BATCH_STEP_LIMIT = 10
 # v29: an unread column headed as the other end names the party where its whole cell is a complete number or company name.
 # v30: and only where the cell shows both ends of that name; a word glued to it may be the name's own.
 # v31: and only a company name that a name column of the case writes too, or that fills a cell headed as a name.
-TRACE_POLICY = "trace-window-v31"
+# v32: nor one that begins with a word of the sentence such as 误 or 冲正. A labelled account number, or a
+# name the case knows, counts beside what was paid too. A column headed 查询账号 holds the holder's own number.
+TRACE_POLICY = "trace-window-v32"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 
@@ -286,6 +288,12 @@ def party_refused(case_id, judged):
     original row is the party is not written again, on any canvas, nor after a new reading of the original."""
     return any(_holds(case_id, judged["row_id"], json.loads(row["identity"])) for row in db.q_raw(
         "select identity from trace_party_refusals where case_id=? and cell=?", [case_id, _party_cell(judged)]))
+
+
+def text_refused(case_id, row_id, cell_sha256):
+    """Whether the user took back a judgment made on this cell of this original row: no rule reads the party from it either."""
+    return any(_holds(case_id, row_id, json.loads(row["identity"])) for row in db.q_raw(
+        "select identity from trace_party_refusals where case_id=? and starts_with(cell,?)", [case_id, cell_sha256 + ":"]))
 
 
 def _party_cell(judged):
