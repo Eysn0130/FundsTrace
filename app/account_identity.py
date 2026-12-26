@@ -700,6 +700,9 @@ def _listed(left, right, same_cells=None):
     if balances >= CONTAINED_BALANCES:
         # One posting read with either direction is written alike and speaks for no second book.
         apart = [list(side) for side in only]
+        # Nor does a posting the two date a day apart, all else equal: neither holds it alone. It counts for nothing above,
+        # and whether it is one is read from the balances around it below (``_one_date``).
+        _pair_up(apart, _undated, lambda one, other: one.balance is not None and _one_dating(one, other))
         _pair_up(apart, lambda leg: slot(leg)[:2] + slot(leg)[3:], lambda one, other: bool(_serial(one)))
         if not all(apart) or not (_passed_through(matched, apart) or _parted(
                 [leg for leg in matched if leg.balance is not None], apart)):
@@ -1630,6 +1633,11 @@ def _joined(case_id, withheld):
     entities = {row["entity_id"]: row for row in _query("""
         select entity_id,kind,bank,json_extract_string(details_json,'$.status') status
         from resolution_entities where case_id=? and entity_id in (select unnest(?::varchar[]))""", [case_id, keys])}
+    # What rows of other books write of a number (one cell for card or account, say) puts the number in conflict, and
+    # says nothing of the book its own rows state: they do, where every one of them names it without a doubt.
+    sound = {row["entity_id"] for row in _query("""select entity_id from resolved_endpoints where case_id=? and role='self'
+        and entity_id in (select unnest(?::varchar[])) group by entity_id
+        having bool_and(state='resolved' and card_state<>'conflict')""", [case_id, keys])}
     for key, item in entities.items():
         if item["bank"]:
             issuers.setdefault(key, set()).add(balance_chain._issuer(item["bank"]))
@@ -1721,7 +1729,8 @@ def _joined(case_id, withheld):
             # A card and an account may be two exports. Separate subaccounts,
             # an unresolved carrier and a conflicting attribution are not.
             typed = [entities[key] for key in (left, right) if key in entities]
-            if (any(item["kind"] not in ("account", "card") or item["status"] == "conflict" for item in typed)
+            if (any(item["kind"] not in ("account", "card") or item["status"] == "conflict" and item["entity_id"] not in sound
+                    for item in typed)
                     or len(issuers.get(left, set()) | issuers.get(right, set())) > 1):
                 return "ledger_scope_differs"
             if any((key, unit) in blocked and other in slots[unit]
