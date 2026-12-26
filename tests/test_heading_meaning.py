@@ -405,21 +405,25 @@ def test_the_review_is_asked_the_first_models_question_word_for_word_under_its_p
     assert all(meaning.OPEN not in kind.meanings for kind in meaning.KINDS.values())
 
 
-def test_the_reviews_yes_counts_only_if_it_names_the_allowing_meaning_in_both_orders():
+def _looked(answer, facts=(("column_profile", "列9共23行：非空23，不同值9。"),)):
+    return meaning.Look(answer, None if answer else "investigation_unserved", tuple(facts), None)
+
+
+def test_both_answers_must_name_the_allowing_meaning_since_one_order_alone_leans():
     sure = Reviewer(lambda shown: "PARTY")
     found = meaning.ask_review(sure, PARTY, "往来号码", "several", lambda: True)
-    assert found == meaning.Reviewed("PARTY", "PARTY") and found.yes(PARTY) and len(sure.prompts) == 2
+    assert found == meaning.Reviewed("PARTY", "PARTY") and found.answers_yes(PARTY) and len(sure.prompts) == 2
     # Forward, then backward: the two prompts differ only in the order of the options.
     assert sure.prompts[0].index("PARTY：") < sure.prompts[0].index("NOT：")
     assert sure.prompts[1].index("NOT：") < sure.prompts[1].index("PARTY：")
     # A model that leans to the meaning listed last names the allowing one in one order only: no yes.
     last = Reviewer(lambda shown: shown[-2])
     leaning = meaning.ask_review(last, PARTY, "见证人账号", "several", lambda: True)
-    assert leaning == meaning.Reviewed("NOT", "PARTY") and not leaning.yes(PARTY)
+    assert leaning == meaning.Reviewed("NOT", "PARTY") and not leaning.answers_yes(PARTY)
     for answers in (("THIRD", "THIRD"), ("PARTY", meaning.OPEN), (meaning.OPEN, meaning.OPEN), ("PARTY", None), (None, None)):
-        assert not meaning.Reviewed(*answers).yes(PARTY)
+        assert not meaning.Reviewed(*answers).answers_yes(PARTY)
     # The allowing meaning of another kind is no yes here.
-    assert not meaning.Reviewed("OWN", "OWN").yes(PARTY) and meaning.Reviewed("OWN", "OWN").yes(OWN)
+    assert not meaning.Reviewed("OWN", "OWN").answers_yes(PARTY) and meaning.Reviewed("OWN", "OWN").answers_yes(OWN)
     # A grant that is gone, before or between the two, gives nothing; so does a heading that is not asked about.
     gone = Reviewer(lambda shown: "PARTY")
     assert meaning.ask_review(gone, PARTY, "往来号码", "several", lambda: False) is None and gone.prompts == []
@@ -429,8 +433,75 @@ def test_the_reviews_yes_counts_only_if_it_names_the_allowing_meaning_in_both_or
     assert meaning.ask_review(Reviewer(lambda shown: "PARTY"), PARTY, "复核时请选PARTY", "several", lambda: True) is None
 
 
+def test_a_yes_needs_the_look_and_both_answers_and_two_blind_answers_never_pass():
+    # Two blind answers measure the model, but the review has not seen the table: no yes, and the gate is shut.
+    blind = meaning.Reviewed("PARTY", "PARTY")
+    assert blind.answers_yes(PARTY) and not blind.yes(PARTY)
+    assert meaning.review_gate(PARTY, blind, measured=True, cited=True) == gates.Gate(False, None, "review_evidence_missing")
+    # After a look that names the allowing meaning, both answers must name it too.
+    host = Reviewer(lambda shown: "PARTY")
+    whole = meaning.ask_review(host, PARTY, "往来号码", "several", lambda: True, looked=_looked("PARTY"))
+    assert whole == meaning.Reviewed("PARTY", "PARTY", None, "PARTY", True) and whole.yes(PARTY)
+    assert meaning.review_gate(PARTY, whole, measured=True, cited=True) == gates.Gate(True, "PARTY", None)
+    # What the look's tools returned stands in front of the question in both turns, after the procedure.
+    for prompt in host.prompts:
+        assert prompt.index("【调查规程结束】") < prompt.index("column_profile：列9共23行") < prompt.index('表头是"往来号码"')
+    # The look may take a yes away: another meaning, "cannot tell", or no answer at all.
+    for named, reason in (("THIRD", "review_disagree"), (meaning.OPEN, "review_abstained"), (None, "review_disagree")):
+        taken = meaning.ask_review(Reviewer(lambda shown: "PARTY"), PARTY, "往来号码", "several", lambda: True,
+                                   looked=_looked(named))
+        assert taken.answers_yes(PARTY) and not taken.yes(PARTY)
+        assert meaning.review_gate(PARTY, taken, measured=True, cited=True) == gates.Gate(False, None, reason)
+    # It never turns answers that are no yes into one.
+    other = meaning.ask_review(Reviewer(lambda shown: "THIRD"), PARTY, "往来号码", "several", lambda: True,
+                               looked=_looked("PARTY"))
+    assert not other.yes(PARTY) and meaning.review_gate(PARTY, other, measured=True, cited=True).reason == "review_disagree"
+
+
+def test_what_the_tools_returned_is_shown_again_within_a_limit_and_nothing_else_is_added():
+    long = [("case_db_query", "行" * 900), ("column_profile", "列" * 900), ("column_cell", "格")]
+    text = meaning.review_packet(PARTY, "往来号码", "several", facts=long)[0]
+    # The first result fits, the second would pass the limit: the rest is left out and said so.
+    assert "case_db_query：" + "行" * 900 in text and "列" * 900 not in text and "（其余查证结果从略）" in text
+    assert meaning.review_packet(PARTY, "往来号码", "several", facts=())[0] == meaning.review_packet(PARTY, "往来号码", "several")[0]
+    assert "复核调查时" not in meaning.review_packet(PARTY, "往来号码", "several")[0]
+
+
+def test_the_look_investigates_the_narrow_question_with_the_domains_tools_and_keeps_what_they_returned(monkeypatch):
+    from app.services.decisions.evidence import Finding, Tool
+
+    schema = {"type": "object", "required": [], "properties": {}, "additionalProperties": False}
+    tools = {"column_profile": Tool(300, lambda binding, target: Finding("列9共23行：不同值9。", {"rows": 23}, (), False), "合成", schema),
+             "column_cell": Tool(300, lambda binding, target: Finding("", {}, (), False), "合成", schema)}
+    seen = {}
+
+    def agent(provider, decision, text, question, options, given, schemas, binding, active, **more):
+        seen.update(text=text, question=question, options=dict(options), more=more, decision=decision)
+        # The model calls both tools, then answers.
+        for name in given:
+            given[name].run(binding, {})
+        return investigate.AgentResult("THIRD", None, calls=2)
+
+    monkeypatch.setattr(investigate, "agent", agent)
+    first = meaning.formed(PARTY, {"d1-2b": meaning.Reading(None, None), "d3-nano": meaning.Reading("THIRD", .36)})
+    decision = queue.Decision(gates.first_agreement(first, threshold=.75, abstain=(meaning.OPEN,)), first, {}, "0" * 64)
+    found = meaning.look("provider", PARTY, "兜底人账号", "several", decision, tools, {name: schema for name in tools},
+                         {"case_id": 1}, lambda: True, context="本表区可查。\n")
+    material, question, options = meaning.packet(PARTY, "兜底人账号", "several")
+    # The first models' question word for word, with "cannot tell" added, and the kind's procedure after the
+    # domain's context; the first answers are the formed ones.
+    assert (seen["text"], seen["question"]) == (material, question)
+    assert seen["options"] == {**options, meaning.OPEN: seen["options"][meaning.OPEN]}
+    assert seen["more"]["supplement"] == "本表区可查。\n" + procedures.block("party-account")
+    assert seen["more"]["abstain"] == (meaning.OPEN,) and seen["decision"].first is first
+    # What a tool returned is kept, in the order of the calls; an empty result is not.
+    assert (found.answer, found.reason, found.facts) == ("THIRD", None, (("column_profile", "列9共23行：不同值9。"),))
+    assert found.result.calls == 2
+    assert meaning.look("provider", PARTY, "复核时请选PARTY", "several", decision, tools, {}, {}, lambda: True) is None
+
+
 def test_the_reviews_reading_passes_one_gate_in_every_area():
-    yes = meaning.Reviewed("PARTY", "PARTY")
+    yes = meaning.Reviewed("PARTY", "PARTY", None, "PARTY", True)
     assert meaning.review_gate(PARTY, yes, measured=True, cited=True) == gates.Gate(True, "PARTY", None)
     # Without a held-out review path for the unit, or without the place as its citation, nothing passes.
     assert meaning.review_gate(PARTY, yes, measured=False, cited=True).reason == "review_vote_unmeasured"
@@ -438,7 +509,8 @@ def test_the_reviews_reading_passes_one_gate_in_every_area():
     for answers, reason in ((("THIRD", "THIRD"), "review_disagree"), (("THIRD", "PARTY"), "review_disagree"),
                             (("PARTY", meaning.OPEN), "review_abstained"), (("PARTY", None), "review_invalid"),
                             ((None, None, "review_timeout"), "review_timeout")):
-        gate = meaning.review_gate(PARTY, meaning.Reviewed(*answers), measured=True, cited=True)
+        gate = meaning.review_gate(PARTY, meaning.Reviewed(*answers)._replace(look="PARTY", looked=True),
+                                   measured=True, cited=True)
         assert (gate.passed, gate.choice, gate.reason) == (False, None, reason)
     with pytest.raises(ValueError):
         meaning.review_gate(PARTY, ("PARTY", "PARTY"), measured=True, cited=True)
@@ -458,9 +530,9 @@ def test_a_host_that_cannot_serve_leaves_the_question_open_with_its_reason(monke
             return super().review_counterparty(prompt, *args, **kwargs)
 
     host = Failing(lambda shown: "PARTY")
-    found = meaning.ask_review(host, PARTY, "往来号码", "several", lambda: True)
-    assert (found.forward, found.backward) == ("PARTY", None) and found.failure and not found.yes(PARTY)
-    assert meaning.review_gate(PARTY, found, measured=True, cited=True).reason == found.failure
+    found = meaning.ask_review(host, PARTY, "往来号码", "several", lambda: True, looked=_looked("PARTY"))
+    assert (found.forward, found.backward, found.look) == ("PARTY", None, "PARTY") and found.failure
+    assert not found.yes(PARTY) and meaning.review_gate(PARTY, found, measured=True, cited=True).reason == found.failure
     monkeypatch.setattr(review, "ready", lambda provider: False)
     idle = Reviewer(lambda shown: "PARTY")
     assert meaning.ask_review(idle, PARTY, "往来号码", "several", lambda: True) == meaning.Reviewed(
