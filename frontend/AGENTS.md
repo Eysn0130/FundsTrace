@@ -1,19 +1,19 @@
-# React 工作区与共享面板
+# React workspace and shared panels
 
-继承[根规则](../AGENTS.md)。`/workspace/` 与 G6 并存。[面板契约](../docs/frontend-host-adaptation.md#当前模块与契约)由 [panel/index.ts](src/panel/index.ts) 导出。面板只消费宿主绑定的案件会话，选案、路由、HTTP 和文件导航由外壳、standalone 和 adapters 负责。UI 接口不授予宿主数据或受保护显示权限，也不代表已接入 Analytix。
+Inherits the [root rules](../AGENTS.md). `/workspace/` exists alongside G6. The [panel contract](../docs/frontend-host-adaptation.md#当前模块与契约) is exported by [panel/index.ts](src/panel/index.ts). A panel only consumes the case session its host has bound; case selection, routing, HTTP and file navigation belong to the shell, standalone and adapters. The UI interface does not grant access to host data or to protected display, and does not mean Analytix is connected.
 
-- 共享面板样式限于 `.funds-trace`，按容器宽度响应，不重置宿主页。独立页面的全局布局放在 standalone。[开发宿主预览](../docs/frontend-host-adaptation.md#开发期合成宿主)只用内存合成数据，不接业务 API 或业务库。核对[共享资源](src/vite.config.test.ts)可独立加载，生产产物不得含演示夹具。
-- 案件页与画布共用导入流程。改共享导入时核对 [React 挂载](src/standalone/import-entry.tsx) 和 [G6 调用](../static/unified-import.js)。先构建再从两端验证，防止画布仍在用旧产物。
+- Styles of shared panels stay within `.funds-trace`, respond to the container width and do not reset the host page. Global layout for the standalone page goes in standalone. The [development host preview](../docs/frontend-host-adaptation.md#开发期合成宿主) uses only in-memory synthetic data and does not connect to the business API or database. Check that [shared assets](src/vite.config.test.ts) load on their own; production output must not contain demo fixtures.
+- The case page and the canvas share the import workflow. When changing the shared import, check the [React mount](src/standalone/import-entry.tsx) and the [G6 call](../static/unified-import.js). Build first, then verify from both ends, so that the canvas is not still using old output.
 
 ## Code Review Rules
 
-- 同案重绑、换案和撤销后，旧请求、已捕获的动作和迟到错误不得影响新界面。核对 caseId、scopeKey、generation 和撤销信号。仅改变导航等待提示时不得误撤销有效会话。
-- 嵌入页先验直接父窗口、精确同源和协议。允许初次绑定和合法新代次，拒绝代次倒退或同代冲突。回包须匹配当前绑定的请求，案内通知须匹配当前上下文。切案要等目标上下文到达，不能仅凭成功应答。
-- 宿主缺少可选动作时禁用或隐藏，不得绕过宿主另拼 HTTP 或导航。金额、ID 和计算口径按服务原值传递，不从显示文本重算金额、身份、事件或本金。过期预览、未决建议不得冒充已提交。
+- After the same case is rebound, switched or withdrawn, old requests, captured actions and late errors must not affect the new interface. Check caseId, scopeKey, generation and the revocation signal. Changing only a navigation waiting hint must not revoke a valid session.
+- An embedded page first verifies the direct parent window, the exact same origin and the protocol. It allows the first binding and a valid new generation, and refuses a generation that goes backwards or conflicts within the same generation. A reply must match a request of the current binding, and a notification within a case must match the current context. Switching case waits for the target context to arrive; a success reply alone is not enough.
+- When the host lacks an optional action, disable or hide it; do not go around the host and build HTTP or navigation separately. Pass amounts, IDs and calculation definitions on as the service gives them; do not recalculate amounts, identities, events or principal from display text. An expired preview or an undecided suggestion must not pass for committed.
 
-## 按影响验证
+## Verification by impact
 
-保留本目录 `.npmrc` 和锁文件。新环境或锁变化时从仓库根运行 `npm --prefix frontend ci`，再按根规则构建和测试。
+Keep this directory's `.npmrc` and lock file. In a new environment, or when the lock changes, run `npm --prefix frontend ci` from the repository root, then build and test according to the root rules.
 
-- 宿主边界看[面板](src/panel/FundsPanel.test.tsx)、[桥接](src/standalone/workspaceBridge.test.ts)和 [HTTP 适配](src/adapters/http.test.ts)。覆盖同案重绑、A → B → A、缺失动作和窄分栏。
-- 共享导入看[画布入口](src/standalone/import-entry.test.tsx)和[工作流回归](../tests/test_import_workflow.py)。核对预览修订、提交回执和失败重试。组件测试、内存宿主与实际浏览器操作分别取证。
+- For the host boundary, see the [panel](src/panel/FundsPanel.test.tsx), the [bridge](src/standalone/workspaceBridge.test.ts) and the [HTTP adapter](src/adapters/http.test.ts). Cover rebinding of the same case, A → B → A, missing actions and narrow columns.
+- For the shared import, see the [canvas entry](src/standalone/import-entry.test.tsx) and the [workflow regression](../tests/test_import_workflow.py). Check preview revisions, commit receipts and retry after failure. Component tests, the in-memory host and real browser operation are evidenced separately.
