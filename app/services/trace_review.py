@@ -7,6 +7,7 @@ from hashlib import file_digest
 import csv
 import io
 import json
+import threading
 import unicodedata
 from uuid import uuid4
 import zipfile
@@ -35,8 +36,9 @@ class Review:
     pair_receipt: dict = field(default_factory=dict, compare=False)
 
 
-# All callers that issue, use or revoke a review hold the existing DB lock.
+# A review is used under the writers' lock. It may be issued without it, by a card read beside the writers.
 _reviews: dict[str, Review] = {}
+_opening = threading.Lock()
 _MAX_OPEN = 128
 _EDGE_RELATED_LIMIT = 500
 _PAIR_REVIEW_LIMIT = 64
@@ -52,14 +54,15 @@ def canvas_membership(case_id, canvas_id):
 
 def _issue(case_id, canvas_id, anchor_id, revision, rows, forward, reverse, *, membership, trace_cards=None,
            limited_principal_targets=()):
-    while len(_reviews) >= _MAX_OPEN:
-        del _reviews[next(iter(_reviews))]
     token = uuid4().hex
-    _reviews[token] = Review(case_id, canvas_id, anchor_id, revision, frozenset(rows), membership,
-                             tuple(frozenset(row["id"] for row in direction) for direction in (forward, reverse)),
-                             {key: tuple(item["evidence"] for item in items)
-                              for key, items in (trace_cards or {}).items()},
-                             frozenset(limited_principal_targets))
+    review = Review(case_id, canvas_id, anchor_id, revision, frozenset(rows), membership,
+                    tuple(frozenset(row["id"] for row in direction) for direction in (forward, reverse)),
+                    {key: tuple(item["evidence"] for item in items) for key, items in (trace_cards or {}).items()},
+                    frozenset(limited_principal_targets))
+    with _opening:
+        while len(_reviews) >= _MAX_OPEN:
+            del _reviews[next(iter(_reviews))]
+        _reviews[token] = review
     return token
 
 
@@ -79,6 +82,15 @@ def _require(token, case_id, canvas_id, *, anchor_id=None):
     # Any change above rejects it, as does closing it or its eviction past
     # _MAX_OPEN open reviews.
     return review
+
+
+def stands(token, case_id, canvas_id, anchor_id):
+    """Whether the case and the canvas are still as this review read them."""
+    try:
+        _require(token, case_id, canvas_id, anchor_id=anchor_id)
+    except HTTPException:
+        return False
+    return True
 
 
 def verify_selection(token, case_id, canvas_id, removed, added):
@@ -117,9 +129,10 @@ def pair_receipt(token, case_id, canvas_id, anchor_id, card):
 
 
 def revoke(token, case_id, canvas_id):
-    review = _reviews.get(token)
-    if review is not None and (review.case_id, review.canvas_id) == (case_id, canvas_id):
-        del _reviews[token]
+    with _opening:
+        review = _reviews.get(token)
+        if review is not None and (review.case_id, review.canvas_id) == (case_id, canvas_id):
+            del _reviews[token]
 
 
 def summary(token, case_id, canvas_id, flow_ids):
@@ -2174,7 +2187,7 @@ def _stored(case_id, flow_ids):
     revision = analysis_snapshot.revision(case_id)
     found = {}
     for row in db.q("""select flow_id,analysis_revision,receipt_json from trace_verifications
-            where case_id=? and flow_id in (select unnest(?::bigint[]))""", [case_id, ids]):
+            where case_id=? and flow_id in (select unnest(?::bigint[])) order by flow_id""", [case_id, ids]):
         receipt = json.loads(row["receipt_json"])
         record = receipt.get("record")
         if record and holds_identity(case_id, row["flow_id"], record) or not record and row["analysis_revision"] == revision:
