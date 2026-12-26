@@ -1431,6 +1431,7 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None):
         if _pairable(fact):
             books[_book(fact), fact["amount"]].append(fact)
     numbers = {(fact["path"], fact["number"]) for fact in facts if fact["number"]}
+    vague = [fact for fact in facts if not (fact["time"] and fact["amount"] and fact["own"]) and fact["status"] != "other" and not _says(fact)]
 
     def named(fact):
         number = fact.get("original_number")
@@ -1454,10 +1455,13 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None):
 
     def lone(original, back):
         """Whether the balances do not run at the payment either, and of all payments of the week it alone fits the
-        party, the amount and the account of the reversal."""
-        return (_same_party(original, back) and ledgers.adrift(original) and not any(
+        party, the amount and the account of the reversal. A row whose time, amount or account nobody can read may
+        fit as well."""
+        return (_same_party(original, back) and _days(original, back) <= ADJACENT_DAYS and ledgers.adrift(original) and not any(
             fact is not original and not _says(fact) and _days(fact, back) <= ADJACENT_DAYS and ledgers.moment(fact) <= ledgers.moment(back)
-            and ledgers.way(fact) in (None, ledgers.way(original)) and _may_be_one(fact, back) for fact in books[_book(back), back["amount"]]))
+            and ledgers.way(fact) in (None, ledgers.way(original)) and _may_be_one(fact, back) for fact in books[_book(back), back["amount"]])
+            and not any(fact["own"] in (None, "", back["own"]) and fact["amount"] in (None, "", back["amount"]) and _may_be_one(fact, back)
+                        and (not fact["time"] or fact["time"] <= back["time"] and _days(fact, back) <= ADJACENT_DAYS) for fact in vague))
 
     def proven(original, back):
         """Whether the balances say that the money of this row, and of no other row still free, came back. A row that
@@ -2396,15 +2400,22 @@ class _Ledgers:
         return {self.balance(fact) for fact in [*(rows[bisect_left(times, times[first - 1]):first] if first else ()), *beside]} - {None}
 
     def adrift(self, fact):
-        """Whether a row writes a balance that neither follows from a row before it, on the page or by the clock, nor
-        leads to the row below: the balances of the page do not run there."""
-        balance, rows, place = self.balance(fact), self.rows[_book(fact)], self.place(fact)
-        return (balance is not None and self.step(fact) is None and balance - self.change(fact, self.way(fact)) not in self.beside(fact)
-                and not (place + 1 < len(rows) and self.step(rows[place + 1]) is not None))
+        """Whether a row writes a balance that neither follows from one before it nor leads to one after it, on the page
+        or by the clock: the balances do not run there. Not told of a row without a clock, nor where none stands before."""
+        balance, rows, place, before = self.balance(fact), self.rows[_book(fact)], self.place(fact), self.beside(fact)
+        if (balance is None or fact.get("midnight") or not before or balance - self.change(fact, self.way(fact)) in before
+                or self.step(fact) is not None or place + 1 < len(rows) and self.step(rows[place + 1]) is not None):
+            return False
+        clocked, times, _ = self.clocks(_book(fact))
+        first, last = bisect_left(times, fact["time"]), bisect_right(times, fact["time"])
+        later = clocked[first:bisect_right(times, times[last]) if last < len(times) else last]
+        return not any(row["amount"] and (row["path"], row["row"]) != (fact["path"], fact["row"])
+                       and self.balance(row) is not None and self.balance(row) - self.change(row, self.way(row)) == balance for row in later)
 
     def unclosed(self, original, back):
         """Whether the reversal writes a balance that neither returns to before the original nor moves by the amount
-        from the row above it, or gives the money back to one it may follow by the clock (``led``), where the original or the row above writes a balance as well."""
+        from the row above it, or gives the money back to one it may follow by the clock (``led``), where the original
+        or the row above writes a balance as well."""
         left = self.balance(back)
         return (left is not None and (self.balance(original), self.above(back)) != (None, None)
                 and not self.returned(original, back) and self.step(back) is None

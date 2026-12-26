@@ -513,3 +513,33 @@ def test_a_row_after_the_reversal_proves_no_balance(client, make_case, after, nu
     rows = [OPEN, _paid("10:00:40", 13), BETWEEN, _came("10:00:46", 14, balance="99.00"), *after]
     _load(client, cid, a=rows if numbered else [[*row[:-1], ""] for row in rows])
     assert (len(_gone(client, cid)), _dots(client, cid)) == (3 if after else 2, 1)
+
+
+NEAR, PAST = _paid("10:00:40", 13, "300.00"), _came("10:00:46", 14, balance="700.00")
+
+
+@pytest.mark.parametrize("rows,left,dots", [
+    ([_unread(交易时间="见附件", 余额=""), NEAR, PAST], 2, 1),
+    ([_unread(交易时间="2026-01-10 10:00:20", 交易金额="2O.0O", 余额=""), NEAR, PAST], 2, 1),
+    ([_unread(交易时间="2026-01-10 10:00:20", 本方账号="", 余额=""), NEAR, PAST], 2, 1),
+    ([_unread(交易时间="2026-01-10 10:03:00", 本方账号="", 余额=""), NEAR, PAST], 0, 0),
+    ([_unread(交易时间="见附件", 交易金额="21.00", 余额=""), NEAR, PAST], 0, 0),
+    ([_row("01-10", "进", "3.00", "650.00", C, S(30)), _row("01-10 10:00:43", "出", "7.00", "293.00", C, S(16)), NEAR, PAST], 2, 1),
+], ids=["no time", "no amount", "no account", "no account, after the reversal", "no time, another amount", "a fee after it, printed above it"])
+def test_balances_that_do_not_run_take_no_payment_where_another_may_fit_or_they_do_run(client, make_case, rows, left, dots):
+    cid = make_case("余额不连续而另有可能")
+    _load(client, cid, a=_adrift(*rows))
+    assert (len(_gone(client, cid)), _dots(client, cid)) == (left, dots)
+
+
+CLOSE = [_paid("10:00:40", 13), _came("10:00:46", 14, balance="99.00")]
+
+
+@pytest.mark.parametrize("rows,left", [
+    ([["2025-12-11 10:00:00", *NEAR[1:7], "200.00", *NEAR[8:]], ["2025-12-21 10:00:00", *NEAR[1:]], PAST], 3),
+    (CLOSE, 2), ([[*OPEN[:7], "", *OPEN[8:]], *CLOSE], 2),
+], ids=["two payments weeks before", "nothing before the payment", "no balance before the payment"])
+def test_payments_of_weeks_ago_or_no_balance_to_compare_prove_nothing(client, make_case, rows, left):
+    cid = make_case("没有可比的余额")
+    _load(client, cid, a=[[*row[:-1], ""] for row in rows])
+    assert (len(_gone(client, cid)), _dots(client, cid)) == (left, 1)
