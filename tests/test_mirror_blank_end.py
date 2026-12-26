@@ -62,6 +62,11 @@ def test_one_number_and_second_fold_the_pair(client, make_case, ours, theirs):
       _row(A, B, -1, "2041-03-17 09:00:00", "8.00", number="SYN-M100")], [_blank(GOT), SPENT], True),
     ([BEFORE, _blank(PAID), *(_blank(_row(A, OTHER, -1, f"2041-03-1{day} 09:00:00", "7.00", number="SYN-M100"), _3="6222****0002") for day in (6, 7))],
      [_blank(GOT), SPENT], True),
+    # A row that names its own account moved money inside it: one batch number on two such rows, or on one and a blank one.
+    ([BEFORE, _blank(PAID, _3=A), AFTER], [_blank(GOT, _3=B), SPENT], True),
+    ([BEFORE, _blank(PAID, NAMES[A], _3=A), AFTER], [_blank(GOT, NAMES[B], _3=B), SPENT], True),
+    ([BEFORE, _blank(PAID, _3=A), AFTER], [_blank(GOT), SPENT], True),
+    ([BEFORE, _blank(PAID), AFTER], [_blank(GOT, _3=B), SPENT], True),
     # A number of the other end that cannot be read whole.
     ([BEFORE, _blank(PAID, _3="6222****0002"), AFTER], [_blank(GOT), SPENT], None),
     # A short code, a word, zeros.

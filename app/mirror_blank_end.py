@@ -4,8 +4,8 @@
 number, the amount and the second then tell: a payment and a receipt of two books, of one amount and currency, written
 at one instant to the second, under a serial that nothing else in the case bears. What a row does write of the other
 end must be the other book's: its account in full, or the name of its known holder, and no other bank's name. A name
-beside a holder the case does not know, a masked or unknown number, a book that numbers batches, and anything the balances
-or another row say against the pair leave it waiting. Where neither row writes anything of the other end, two transfers
+beside a holder the case does not know, a masked or unknown number, a row that names its own account, a book that
+numbers batches, and anything the balances or another row say against the pair leave it waiting. Where neither row writes anything of the other end, two transfers
 with outsiders under one number, amount and second look the same; nothing in the records tells them apart.
 Measured on real books of 2026-12-26: 601 such pairs name each other, and none of the two that name a third book folds.
 
@@ -103,9 +103,11 @@ def _rows(case_id, classes):
         rank = not _other(row)[0], classes.rank(row["id"])
         if row["cls"] not in chosen or rank < chosen[row["cls"]][0]:
             chosen[row["cls"]] = rank, row
-    events = {row["cls"] for row in rows if row["event"]}
+    closed = {row["cls"] for row in rows if row["event"]}
+    # A row that names its own account is a move inside it (own_transfers) and the other end of nothing, though it bears the number.
+    closed |= {classes.rep(row["flow_id"]) for row in db.q_raw("select flow_id from own_transfers where case_id=?", [case_id])}
     reused = classes.reused_numbers
-    return [row for _, row in chosen.values() if row["cls"] not in events and row["id"] not in reused]
+    return [row for _, row in chosen.values() if row["cls"] not in closed and row["id"] not in reused]
 
 
 def _one_moment(payer, payee, dated):
