@@ -256,7 +256,8 @@ def test_a_crowd_two_files_state_half_of_each_is_one_where_a_third_states_both(c
 
 
 def test_every_row_of_a_crowd_is_asked_beside_one_it_may_be(client, make_case):
-    """Whichever rows sort first, the 70 with a balance are asked beside the other file's, not beside numbered rows of their own."""
+    """Whichever rows sort first, the 70 with a balance are asked. So are the 70 numbered rows of their own file beside
+    them, since neither writes what the other does (decision table, row 10), and those of the other file."""
     own = _crowd(70, number=False)[0][1] + _change(_crowd(140, balance=False)[0][1][70:], range(70), 摘要="另一批")
     case = make_case()
     register(client, case, _table("mine.csv", [(ACCOUNT, own)]))
@@ -265,7 +266,7 @@ def test_every_row_of_a_crowd_is_asked_beside_one_it_may_be(client, make_case):
     from app import db
     asked = db.q("""select count(*) filter (where balance is not null) told,count(*) filter (where balance is null) bare from flows
                     where case_id=? and id in (select flow_id from same_side_group_members where case_id=?)""", [case, case])[0]
-    assert (asked["told"], asked["bare"]) == (70, 70)
+    assert (asked["told"], asked["bare"]) == (70, 140)
 
 
 def test_a_crowd_of_payments_to_as_many_parties_is_asked_party_by_party(client, make_case):
@@ -343,7 +344,7 @@ def test_a_number_another_file_writes_tells_the_rows_whatever_the_order(client, 
              _table("blank.csv", [(ACCOUNT, _change(cells, range(14), 交易流水号=""))])]
     case = make_case()
     batches = [register(client, case, file)["batch_id"] for file in (files if numbers_first else files[::-1])]
-    _check(client, case, 14, 17, _total(rows))
+    _check(client, case, 14, 31, _total(rows))  # Every row of both files is an observation.
     assert not undecided_count(case)
     assert client.delete(f"/api/batches/{batches[numbers_first]}", params={"case_id": case}).status_code == 200
     _check(client, case, 14, 17, _total(rows))

@@ -1,5 +1,6 @@
 """Who paid whom, told by the program alone. Synthetic books with independent sums."""
 from datetime import date
+from decimal import Decimal
 import io
 import re
 import zipfile
@@ -746,3 +747,40 @@ def test_a_sum_by_the_summary_is_told_for_what_it_is(ask, given):
     asked = ask()
     assert "没有查到" not in asked(**given)
     assert "只作线索" in asked.answer("[[R1]]") and "没有写这些字的流水不在内" in asked.answer("[[R1]]")
+
+
+@pytest.mark.parametrize("question, sides", [
+    ("画布上谁付出的钱最多", ["payer"]), ("谁付出最多？", ["payer"]), ("付款最多的是谁？", ["payer"]), ("谁花的钱最多？", ["payer"]), ("帮我看看谁付出最多", ["payer"]),
+    ("谁出的钱最多", ["payer"]), ("谁转账最多", ["payer"]), ("谁打的钱最多", ["payer"]), ("谁付出的总额最高", ["payer"]), ("从画布上看，谁付出的钱最多？", ["payer"]), ("哪些人付出的钱最多？", ["payer"]), ("哪个收款方收到的钱最多？", ["payee"]), ("哪个付款方转出的钱最多？", ["payer"]), ("哪个收款人转入的钱最多？", ["payee"]), ("钱付给哪个收款方最多？", []), ("3月谁付出的钱最多？", ["payer"]),
+    ("谁收到的钱最多？", ["payee"]), ("收款最多的是哪家？", ["payee"]), ("谁收了最多的钱？", ["payee"]), ("谁拿到的钱最多", ["payee"]), ("谁付出最多，谁收到最多？", ["payer", "payee"]),
+    ("谁付给他的钱最多？", []), ("他付出最多的是谁？", []), ("合成甲付出最多的是谁？", []), ("谁付款笔数最多？", []), ("哪个月付出最多？", []), ("钱付给谁最多？", []),
+    ("本方付出去的钱，谁收到的最多？", []), ("合成甲付出去的钱，谁收到的最多？", []), ("我们付出去的钱里，谁收到的最多？", []), ("对方里面，谁付出最多？", []), ("哪个账户转出的钱最多？", []),
+    ("谁付款最多不超过5000？", []), ("谁花的时间最多？", []), ("哪个对方付的钱最多？", []), ("最大的一笔是谁付的？", []), ("一共付出多少？", [])])
+def test_who_paid_the_most_of_all_is_told_from_whom_one_side_paid(question, sides):
+    assert canvas_flows._asks_most(question, {"合成甲", "合成丁"}) == sides
+
+
+@pytest.mark.parametrize("money", [{"payer": "本方"}, {"payee": "本方"}, {}])
+def test_who_paid_the_most_is_answered_first_and_over_both_sides(ask, money):
+    asked = ask()
+    asked.facts.ask("画布上谁付出的钱最多？")
+    asked(**money, by="对方")
+    asked(**money, by="对方")
+    for peer in ("合成丁", "合成戊咨询", "合成乙商贸"):
+        asked(party=peer)
+    sums = {}
+    for _, _, way, peer, amount, currency, _ in ROWS:
+        who = OWN[1] if way == "出" else PEERS[peer][1]
+        sums.setdefault(currency, {})
+        sums[currency][who] = sums[currency].get(who, 0) + Decimal(amount)
+    (first, most), (second, less) = sorted(sums["CNY"].items(), key=lambda one: -one[1])[:2]
+    dollars = max(sums["USD"].items(), key=lambda one: one[1])
+    assert second == OWN[1] == dollars[0]
+    for cited in ("", "[[R3]]"):
+        said = asked.answer(cited)
+        assert said.startswith(f"不分本方对方，本案全部流水里付出最多的是 **{first}，CNY {most:,.2f}；{OWN[1]}，USD {dollars[1]:,.2f}**。本方中付出最多的是 {second}，CNY {less:,.2f}；")
+        assert said.count("付出最多的是 **") == 1
+    asked = ask()
+    asked.facts.ask("谁付给他的钱最多？")
+    asked(**money, by="对方")
+    assert "付出最多的是" not in asked.answer("")

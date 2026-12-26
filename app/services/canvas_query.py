@@ -104,10 +104,14 @@ class _Task:
             if params["name"] == canvas_answer.ANSWER_TOOL:
                 # Never offered to the model: the host hands in the answer before it is shown.
                 said = params["arguments"].get("text")
-                late, other = (params["arguments"].get(name, False) for name in ("late", "other"))
-                if (set(params["arguments"]) - {"late", "other"} != {"text"} or type(said) is not str
-                        or type(late) is not bool or type(other) is not bool):
+                late, other, file = (params["arguments"].get(name, False) for name in ("late", "other", "file"))
+                if (set(params["arguments"]) - {"late", "other", "file"} != {"text"} or type(said) is not str
+                        or type(late) is not bool or type(other) is not bool or type(file) is not bool):
                     raise HTTPException(400)
+                if file:
+                    # What the program filled into a file and read back from it answers a request for nothing but the file.
+                    self._still_current()
+                    return {"content": [{"type": "text", "text": said}]}
                 if late and not (self.facts.blocks or self.facts.unfinished or self.facts.unread):
                     return {"content": [{"type": "text", "text": ""}]}
                 if self.facts.used or self.facts.earlier:
@@ -134,20 +138,31 @@ class _Task:
             return {"content": [{"type": "text", "text": first + self._run(params["name"], params["arguments"])}]}
 
     def _export(self, arguments):
-        """Records and sums for a file, part by part: {"conditions": …} reads them, {"next": true} goes on."""
+        """Records and sums for a file, part by part: {"conditions": …} reads them, {"next": true} goes on. "each" with
+        the conditions: one of the two directions told apart in `split`. {"against": [amounts]}: those of the wrong way."""
         if arguments == {"next": True} and self.carried:
             self._still_current()
             return self.carried.pop(0)
-        if set(arguments) != {"conditions"} or not isinstance(arguments["conditions"], dict):
+        against = arguments.get("against")
+        if set(arguments) == {"against"}:
+            if not isinstance(against, list) or len(against) > 1000 or not all(
+                    isinstance(one, str) and re.fullmatch(r"\d{1,15}(?:\.\d{1,4})?", one) for one in against):
+                raise HTTPException(400)
+        elif set(arguments) - {"each"} != {"conditions"} or not isinstance(arguments["conditions"], dict) or arguments.get("each", True) is not True \
+                or {"each", "against"} & arguments["conditions"].keys():
             raise HTTPException(400)
         self.carried = []
+        self.facts.right, self.facts.split, self.facts.none = None, [], False
         try:
-            found, refused = self.facts.carry(arguments["conditions"])
+            found, refused = self.facts.carry({"against": against} if against is not None else {**arguments["conditions"], **({"each": True} if "each" in arguments else {})})
         except ReviewToolFailure:
             self.closed.set()
             raise HTTPException(409) from None
         if not found:
-            return {"refused": refused or "没有读到流水。"}
+            return {"refused": refused or "没有读到流水。", **({"empty": True} if self.facts.none else {}), **({"right": self.facts.right} if self.facts.right else {}),
+                    **({"split": self.facts.split} if self.facts.split else {})}
+        if "against" in found:
+            return found
         # A payment both ledgers state is one row, with where it stands in each.
         places = canvas_flows.located(self.case_id, [(one["source_id"], one["record_no"]) for row in found["rows"] for one in row[10]])
         rows = []

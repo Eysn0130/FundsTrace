@@ -127,8 +127,9 @@ def test_a_repeated_bank_number_in_two_spellings_is_not_two_unique_debits(client
 
 @pytest.mark.parametrize("reverse", [False, True])
 def test_a_spelling_alias_must_not_fold_conflicting_holders(client, database, make_case, reverse):
-    """One whole number is one account however it is split (2026-12-03). Its two books name two holders: every row
-    counts, and the account asks about them."""
+    """One whole number is one account however it is split (2026-12-03). Its two books name two holders on five rows:
+    those count in both, and the account asks about them. The sixth names one holder, one number and one balance: it is
+    one payment (ruling of 2026-12-26), so 11 rows of 12 count."""
     cid = make_case()
     alias = "6230-0000-0000-0101"
     first = _book("a.csv", "本方账号", ACCOUNT, _busy(6), holder="合成甲")
@@ -140,7 +141,7 @@ def test_a_spelling_alias_must_not_fold_conflicting_holders(client, database, ma
         if reopen:
             cold_reopen(database)
             account_identity.ensure_all()
-        canvas = _check(client, cid, 12, 12, "854.00")
+        canvas = _check(client, cid, 11, 12, "752.00")
         assert ACCOUNT in canvas["nodes"] and alias not in canvas["nodes"]
         assert {number: mark["legs"] for number, mark in canvas["marks"].items()} == {ACCOUNT: 6}
         assert db.q_raw("select raw,account from account_spellings where case_id=?", [cid]) == [{"raw": alias, "account": ACCOUNT}]
@@ -184,10 +185,11 @@ def test_a_late_holder_conflict_retracts_only_the_unsupported_spelling(client, d
     assert ACCOUNT in before["nodes"] and alias not in before["nodes"]
     # An extra 115.00 credit on the decorated number names another holder.
     last = register(client, cid, _book("late.csv", "本方账号", alias, _busy(7)[6:], holder="合成乙"))
-    split = _check(client, cid, 13, 13, "969.00")
+    # One complete account, number and balance: the six stay one payment each though the numbers no longer join.
+    split = _check(client, cid, 7, 13, "542.00")
     assert {number: mark["legs"] for number, mark in split["marks"].items()} == {ACCOUNT: 6}
     cold_reopen(database)
     account_identity.ensure_all()
-    assert _check(client, cid, 13, 13, "969.00") == split
+    assert _check(client, cid, 7, 13, "542.00") == split
     assert withdraw(client, cid, last) == 200
     assert _check(client, cid, 6, 12, "427.00") == before
