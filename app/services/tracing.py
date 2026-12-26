@@ -1049,17 +1049,25 @@ def following(case_id):
         try:
             if _generation(case_id) == former:
                 return
-            if reach is not None:
-                changed, moved = _differ(case_id, watched)
-                reach["changed"] += changed
-                reach["moved"] |= moved
-                reach["after"] = _generation(case_id)
-                _reach[case_id] = reach
-                from . import upgrade_reread
-                # The user does not wait for the steps of a large case.
-                if not upgrade_reread.large_write(case_id) and _catch_up(case_id, report=False):
-                    return
-            refresh_later(case_id)
+            moved = None
+            try:
+                if reach is not None:
+                    changed, ends = _differ(case_id, watched)
+                    reach["changed"] += changed
+                    reach["moved"] |= ends
+                    reach["after"] = _generation(case_id)
+                    _reach[case_id] = reach
+                    moved = reach["moved"]
+                    from . import upgrade_reread
+                    # The user does not wait for the steps of a large case.
+                    if not upgrade_reread.large_write(case_id) and _catch_up(case_id, report=False):
+                        return
+            except _Ending:
+                pass
+            except Exception as error:
+                moved = None
+                _follow_failed(case_id, error)
+            _leave(case_id, moved)
         except Exception as error:
             _follow_failed(case_id, error)
         finally:
@@ -1202,6 +1210,18 @@ def _follow(case_id, changed, moved):
     return withdrawn
 
 
+def _leave(case_id, moved):
+    """The background decides what an answer reaches. A case without a traced step says nowhere that it waits, and what
+    is known here (``_reach``) ends with the next import or the program: the steps that may start are written down as
+    owed, those of the accounts ``moved``, or of every main account where these are not known."""
+    if (moved is None or moved) and not _traced(case_id):
+        mains = main_accounts(case_id)
+        if len(mains) > 1:
+            with db.transaction():
+                _owe(case_id, ACCOUNTS_ONLY, None, mains if moved is None else moved)
+    refresh_later(case_id)
+
+
 def _follow_failed(case_id, error):
     from app import diagnostics
     diagnostics.record("trace_refresh_failed", error=error, case_id=case_id)
@@ -1307,6 +1327,8 @@ def mark_stale(case_id, batch_id=None, import_id=None, accounts=()):
 
 # A refresh commits this many steps at a time and lets other writers in between (Mid 1 of the review of 2a9c0a7).
 REFRESH_CHUNK = 5
+# Seconds between two looks whether an import is still being written.
+GIVE_WAY_EVERY = 0.2
 # A refresh whose case changes under it starts over at most this often; then it waits for the next opening.
 REFRESH_ATTEMPTS = 3
 # How long an asked-for refresh waits for one under way before it answers that the case still waits.
@@ -1380,7 +1402,8 @@ _running = 0  # refreshes under way or waiting for another one of their case; gu
 
 
 class _Ending(Exception):
-    """The program ends: the case keeps waiting, and the next start decides it again."""
+    """The program ends, or an import is written that this may not wait for: the case keeps waiting, and is decided
+    after the next start or the import."""
 
 
 def begin():
@@ -1416,8 +1439,16 @@ def _refreshing():
 
 @contextlib.contextmanager
 def _redrawing(case_id, end=None):
-    """One transaction of a refresh, or none once ``end`` is set."""
+    """One transaction of a refresh, or none once ``end`` is set.
+
+    It begins once no import is being written: the two would share the memory, and an import that runs out of
+    it is rolled back. A request does not wait for that: its case keeps waiting, and the page asks again. What an
+    answer reaches (``following``) is decided at once: the writers' lock is in hand, and the import waits for it."""
+    from app import foreground
     from . import upgrade_reread
+    while foreground.importing() and not db._lock._is_owned():
+        if foreground.answering() or (end or _ending).wait(GIVE_WAY_EVERY):
+            raise _Ending
     # Asked with the writers' lock in hand: the program may have ended while another writer was waited for.
     with db._lock:
         if end is not None and end.is_set():
@@ -1457,6 +1488,9 @@ def refresh(case_id, wait=None, *, end=None):
 
     With ``wait`` (seconds), a caller gives up waiting after that and finds the case still waiting (Low 2).
     ``end``: what stops it (``begin``), by default the present one."""
+    from app import foreground
+    if foreground.answering() and foreground.importing():
+        return False  # the one under way may hold the case for the whole import (``_redrawing``)
     end, lock = end or _ending, _case_lock(case_id)
     with _refreshing():
         if not lock.acquire(timeout=-1 if wait is None else wait):
@@ -1468,7 +1502,7 @@ def refresh(case_id, wait=None, *, end=None):
 
 
 def _refresh(case_id, end):
-    """``_pass``, or False where the program ends before it is through."""
+    """``_pass``, or False where the program ends, or an import begins during a request, before it is through."""
     try:
         return _pass(case_id, end)
     except _Ending:
