@@ -8979,7 +8979,8 @@
               "three_day",
               "mutual",
               "serial",
-              "card"
+              "card",
+              "number"
             ],
             "title": "Rule",
             "type": "string"
