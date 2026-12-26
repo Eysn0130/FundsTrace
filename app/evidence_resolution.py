@@ -1754,7 +1754,7 @@ def ensure_card_projection():
         [_FORMER_INSTITUTION_REASON, *_FORMER_INSTITUTION_STATUSES])}
     cases = sorted({row["case_id"] for row in stale} | former)
     if cases:
-        from . import analysis_snapshot, event_resolution, mirror_pairs, same_side_pairs
+        from . import account_keys, analysis_snapshot, counterparty_copies, event_resolution, mirror_pairs, same_side_pairs
         # One case per transaction: a startup stopped midway keeps the cases
         # already done (their version mark commits with them).
         for case_id in cases:
@@ -1777,6 +1777,9 @@ def ensure_card_projection():
                 # So do other nodes for the same records (a repaired split, one number now one account).
                 # The event rebuild has already replayed both folds.
                 same_side = not renamed and same_side_pairs.rebuild(case_id)
+                if not renamed and counterparty_copies.follow_folds(case_id):
+                    account_keys.refresh(case_id)
+                    same_side = True
                 if renamed or mirror_pairs.rebuild(case_id) or same_side or case_id in former:
                     analysis_snapshot.invalidate(case_id, refresh_source_index=False)
         with db._lock:
