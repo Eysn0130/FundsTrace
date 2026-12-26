@@ -1,11 +1,15 @@
 """Headings read only where nothing else of the table names the item (F83, F93). Synthetic rows."""
 import csv
 import io
+from decimal import Decimal
 
 import pytest
 
 from app import table_archive, table_import
 from app.services import imports
+from test_automatic_table_import import preview
+from test_direction_values import reread
+from test_folder_evidence import complete
 
 HEAD = ["交易日期", "本方账号", "本方户名", "对方账号", "对方户名", "借贷标志", "发生额", "结余", "摘要", "凭证号"]
 
@@ -465,3 +469,55 @@ def test_it_does_not_compete_with_a_registered_heading_nor_with_its_own_kind():
     # Two of them, and nothing says which: neither is taken.
     twins = _read(_head("结存余额", 结余="本次余额"), lambda i: ("9.00",))
     assert len(twins["rows"]) == len(known["rows"]) and not any(row["balance"] for row in twins["rows"])
+
+
+# table-structure-reading-v22
+
+def _chosen(name):
+    text = io.StringIO()
+    csv.writer(text).writerows(_rows(_head(发生额=name)))
+    parsed = imports._parse(io.BytesIO(text.getvalue().encode()), suffix=".csv", table_profile=imports.TABLE_PROFILE,
+                            model_columns={("table.csv", 1): {"amount": (7, table_import.ADMITTED_COLUMN)}})
+    return parsed[0].attrs["table_plan"]["rows"]
+
+
+@pytest.mark.parametrize("name, factor", [
+    ("款项多少(元)", 1), ("款项多少（元）", 1), ("款项多少[人民币元]", 1), ("款项多少(单位：元)", 1), ("款项多少(千元)", 1000),
+    ("款项多少(万元)", 10000), ("款项多少(角)", "0.1"), ("款项多少(分)", "0.01")])
+def test_an_unknown_amount_heading_that_writes_its_unit_waits_and_is_then_read_in_that_unit(name, factor):
+    plan = _read(_head(发生额=name))
+    assert not plan["rows"] and _held(plan) == ([1], {"missing_amount": 40})
+    # The headings it does know are read, as beside an unknown one without a unit.
+    fields = {entry["field"] for entry in plan["mapping_evidence"]}
+    assert fields == {entry["field"] for entry in _read(_head(发生额="款项多少"))["mapping_evidence"]} >= {
+        "direction", "summary", "self_account"}
+    assert [row["amount"] for row in _chosen(name)] == [Decimal(100 + i * 7) * Decimal(factor) for i in range(40)]
+    # What was read before is replayed as it was.
+    assert _held(_read(_head(发生额=name), version=21)) == ([], {"unknown_table": 41})
+
+
+@pytest.mark.parametrize("name", [
+    "款项多少(元]", "款项多少(-元)", "款项多少(万元", "款项多少(美元)", "款项多少(百万元)", "款项多少(件)", "甲乙(元)", "授信金额(元)",
+    "交易笔数(元)"])
+def test_a_unit_that_is_malformed_or_unknown_or_beside_another_item_opens_nothing(name):
+    plan = _read(_head(发生额=name))
+    assert not plan["rows"] and _held(plan) == _held(_read(_head(发生额=name), version=21))
+
+
+def test_a_unit_beside_a_heading_for_the_day_opens_nothing():
+    assert _held(_read(_head(交易日期="办理日期(元)"))) == ([], {"unknown_table": 41})
+
+
+def test_the_user_names_the_amount_written_in_ten_thousands_and_it_is_booked_in_yuan(client, make_case):
+    text = io.StringIO()
+    csv.writer(text).writerows(_rows(_head(发生额="款项多少(万元)"))[:4])
+    case = make_case()
+    view = preview(client, case, text.getvalue().encode())
+    # Nothing is counted before the column is named, and the known columns are recognized.
+    assert view["stats"]["accepted"] == 0 and view["stats"]["reason_counts"] == {"missing_amount": 3}
+    assert "amount" not in view["mapping"] and {"trade_time", "direction", "self_account", "summary"} <= set(view["mapping"])
+    ready = reread(client, case, view, {**view["mapping"], "amount": "款项多少(万元)"}).raise_for_status().json()
+    assert complete(client, case, ready, ready=True)["result"]["ok"] == 3
+    rows = client.get(f"/api/v1/cases/{case}/flows?granularity=observations").raise_for_status().json()["items"]
+    assert sorted((row["amount"], row["currency"]) for row in rows) == [
+        ("1000000.00", "CNY"), ("1070000.00", "CNY"), ("1140000.00", "CNY")]

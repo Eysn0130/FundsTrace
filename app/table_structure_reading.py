@@ -117,8 +117,8 @@ import re
 import unicodedata
 
 
-VERSION = 21
-POLICY = "table-structure-reading-v21"
+VERSION = 22
+POLICY = "table-structure-reading-v22"
 SESSION_KEY = "_table_structure_reading"
 # The name under which a committed source records this reading (its receipt
 # and provenance), with POLICY as its version.
@@ -159,9 +159,11 @@ PLAN_FLAG = "_table_structure_read"
 # word for a day (DONGZHANGSJ, TRF_TS). It books nothing by itself.
 # v21 reads a number column that only counts the rows of its table (1, 2, 3 …) as a row number, whatever it is headed,
 # and a number's cell without a digit as blank.
+# v22 keeps a table without a known amount open to a choice also where the unknown heading of its amounts writes its
+# unit (款项多少(元), 款项多少(万元)). It books nothing by itself; the chosen column is read in that unit.
 # Decoding is unchanged.
 # Earlier versions a replay reads under their own number.
-_REPLAYED = tuple(range(2, 21))
+_REPLAYED = tuple(range(2, 22))
 # A version's place is its number: a gap made originals recorded under v12 be read as if by none, and what they
 # print again counted twice.
 POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-structure-reading-v3",
@@ -170,7 +172,7 @@ POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-s
             "table-structure-reading-v10", "table-structure-reading-v11", "table-structure-reading-v12",
             "table-structure-reading-v13", "table-structure-reading-v14", "table-structure-reading-v15", "table-structure-reading-v16",
             "table-structure-reading-v17", "table-structure-reading-v18", "table-structure-reading-v19", "table-structure-reading-v20",
-            POLICY)
+            "table-structure-reading-v21", POLICY)
 
 
 # Set on a plan whose original this reading decoded under a profile it then
@@ -279,6 +281,11 @@ def plain_headings():
 def counted_rows():
     """Whether a number column that only counts the rows of its table is a row number, whatever it is headed."""
     return _since(21)
+
+
+def units_under_any_heading():
+    """Whether an unknown heading that writes a known unit may still be asked about as the amount."""
+    return _since(22)
 
 
 def mappable_when_unread():

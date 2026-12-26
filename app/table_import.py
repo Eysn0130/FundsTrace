@@ -3817,11 +3817,14 @@ def unfamiliar_use(heading, decided, profile, *, written=False):
     timed, paid = "trade_time" in fields, bool(fields.intersection((*_POSTED_MONEY, *_MODEL_COVERS["amount"])))
     if timed == paid or _model_confirm_headings(heading, profile, READING_PROFILES):
         return None
-    field, base = "amount" if timed else "trade_time", _header_parts(heading, profile)[0]
+    field, (base, factor, unit) = "amount" if timed else "trade_time", _header_parts(heading, profile)
     if (not base or table_source_roles.query_condition(heading) or _OTHER_ITEM[field].search(
             base.replace("发生日", "") if field == "trade_time" and table_structure_reading.plain_headings() else base)
             or not _ITEM_WORD[field].search(base) and not (
-                field == "trade_time" and written and table_structure_reading.days_under_any_heading()) or _header_parts(heading, profile)[2] != "元/默认基础单位"):
+                field == "trade_time" and written and table_structure_reading.days_under_any_heading())
+            or unit != "元/默认基础单位" and not (
+                field == "amount" and table_structure_reading.units_under_any_heading()
+                and _unit_as_written(heading, factor, unit))):
         return None
     return field
 
@@ -13553,21 +13556,23 @@ def _chosen_money_parts(heading, profile, *, currency=False):
     return base, factor, unit
 
 
+def _unit_as_written(heading, factor, unit):
+    """Whether the heading ends in exactly this unit, one the program applies, in a closed pair of brackets.
+
+    The legacy fallback folds punctuation in unregistered aliases: malformed "(分]" or "(-分)" is no explicit scale."""
+    parts = re.fullmatch(r"(.*?)\s*(?:\(([^()\[\]]+)\)|\[([^()\[\]]+)\])", unicodedata.normalize("NFKC", heading).strip())
+    if not parts or factor is None:
+        return False
+    return _unit_token(re.sub(r"^单位\s*:\s*", "", (parts[2] or parts[3]).strip())) == unit and _UNIT.get(unit) == factor
+
+
 def _model_confirm_headings(heading, profile, profiles=STRUCTURE_PROFILES):
     """Only roles compatible with the raw heading and its exact declared scale."""
     if profile not in profiles or table_source_roles.query_condition(heading):
         return ()
     base, factor, unit = _header_parts(heading, profile)
-    if unit != "元/默认基础单位":
-        # The legacy fallback folds punctuation in unregistered aliases.
-        # Do not treat malformed "(分]" or "(-分)" as an explicit scale.
-        text = unicodedata.normalize("NFKC", heading).strip()
-        parts = re.fullmatch(r"(.*?)\s*(?:\(([^()\[\]]+)\)|\[([^()\[\]]+)\])", text)
-        if not parts or factor is None:
-            return ()
-        declared = re.sub(r"^单位\s*:\s*", "", (parts[2] or parts[3]).strip())
-        if _unit_token(declared) != unit or _UNIT.get(unit) != factor:
-            return ()
+    if unit != "元/默认基础单位" and not _unit_as_written(heading, factor, unit):
+        return ()
     return tuple(field for field, pattern in _MODEL_CONFIRM_HEADINGS.items()
                  if (unit == "元/默认基础单位" or field in table_financial.MONEY_FIELDS) and pattern.fullmatch(base))
 
