@@ -176,23 +176,28 @@ PARTIES = ("付款账号", "付款户名", "收款账号", "收款户名", "交�
     (OWN_AND_COUNTER, ("本方账号", "本方户名", "收付标志", *PARTIES)),
     (("本方账号", "本方户名", "对方账号", "对方户名", "收入金额", "支出金额", "余额", "币种"), ("本方账号", "收付标志", *PARTIES))])
 @pytest.mark.parametrize("order", [1, -1])
-def test_a_payment_two_kinds_of_table_brought_in_restores_as_it_was(client, database, make_case, heads, order):
+@pytest.mark.parametrize("numbered", [True, False], ids=["numbers", "no numbers"])
+def test_a_payment_two_kinds_of_table_brought_in_restores_as_it_was(client, database, make_case, heads, order, numbered):
     """The second table's row links the payment the first one brought in, whose own account or holder the first
-    left out or wrote otherwise."""
+    left out or wrote otherwise. Without a number the balance alone joins them, after the import (decision table row 4)."""
     case = make_case("SYN two tables")
     for at, head in enumerate(heads[::order]):
         facts = {**FACTS, "本方户名": ("合成甲（对公）",) * 2} if at and "付款账号" in head else FACTS
-        rows = [f"2026-01-01 10:0{side}:00," + ",".join(facts[name][side] for name in head) for side in (0, 1)]
-        result = _imported(client, case, "file", "\n".join([",".join(("交易时间", *head)), *rows, ""]).encode("utf-8-sig"))
+        rows = [f"2026-01-01 10:0{side}:00,{f'SYN-T{side}' if numbered else ''}," + ",".join(facts[name][side] for name in head) for side in (0, 1)]
+        result = _imported(client, case, "file", "\n".join([",".join(("交易时间", "交易流水号", *head)), *rows, ""]).encode("utf-8-sig"))
         # The account's own table after one of payers and payees books its own rows, and the two are folded: two payments
         # in either order.
         own_later = at and heads[::order] == (PARTIES, OWN_AND_COUNTER)
-        assert (result["ok"], result["rows_dup"]) == ((0, 2) if at and not own_later else (2, 0))
+        if numbered or not at:
+            assert (result["ok"], result["rows_dup"]) == ((0, 2) if at and not own_later else (2, 0))
+        assert result["ok"] + result["rows_dup"] == 2
+        booked = result["ok"] + (booked if at else 0)
         assert client.get(f"/api/v1/cases/{case}/stats").json()["flows"] == 2
     before = _facts(client, case)
     restored = _restore(client, _package(client, case))
     assert restored.status_code == 200, restored.text
-    assert _facts(client, restored.json()["case_id"]) == before and before[0]["total"] == (4 if own_later else 2)
+    assert _facts(client, restored.json()["case_id"]) == before and before[0]["total"] == booked
+    assert not numbered or booked == (4 if own_later else 2)
 
 
 @pytest.mark.parametrize("how", ["file", "folder"])
@@ -231,8 +236,8 @@ def test_numbers_a_workbook_shows_with_leading_zeros_restore_as_they_were(client
     assert _facts(client, restored.json()["case_id"]) == before
 
 
-def _forged(content, change, *, sealed):
-    """The package with its 10.00 payment changed and every digest naming that payment worked out again, the
+def _forged(content, change, *, sealed, record=lambda text: text):
+    """The package with its 10.00 payment and its ``record`` changed and every digest naming that payment worked out again, the
     package's own (``sealed``) or that one left out."""
     from app import case_packages, duckdb_engine, table_import
     from package_formats import resealed
@@ -250,7 +255,7 @@ def _forged(content, change, *, sealed):
         flow.update(zip([column[0] for column in found.description], found.fetchone()))
         for source, row, text in con.execute("""select r.source_id,r.record_no,r.details_json from import_records r
                 join flow_sources l on l.source_id=r.source_id and l.source_row=r.record_no where l.flow_id=?""", [flow["id"]]).fetchall():
-            details = {**json.loads(text), "flow_sha256": table_import.flow_digest(flow)}
+            details = {**json.loads(record(text)), "flow_sha256": table_import.flow_digest(flow)}
             con.execute("update import_records set details_json=? where source_id=? and record_no=?",
                         [json.dumps(details, ensure_ascii=False, sort_keys=True, separators=(",", ":")), source, row])
         for name in ("flows", "import_records"):

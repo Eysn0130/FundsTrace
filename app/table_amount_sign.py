@@ -101,10 +101,13 @@ SESSION_KEY = "_amount_sign_interpretation"
 # direction after the first row of its ledger is read where that one's own open direction makes no difference.
 # 22: money that came back later than two minutes, or among several returns of its amount, moves as the balances of a
 # complete ledger show, and a flag they contradict without that proof is asked about (table_restorations).
-VERSION = 22
+# 23: a likely return in a ledger that passes receipts on in halves, or past a failed query, counts as the balances say
+# and asks; a line that only says a query found nothing hides no payment (feedback_limits.answer); a flag the balances
+# contradict can be answered.
+VERSION = 23
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
-READING = "amount-sign-reading-v22"
+READING = "amount-sign-reading-v23"
 # The name a committed source and a session's readings dictionary give it.
 RECEIPT_KEY = "amount_sign"
 # The readings that run the strict cancellation pairing on every complete
@@ -116,7 +119,7 @@ STRICT_READINGS = frozenset(("amount-sign-reading-v2", "amount-sign-reading-v3",
                              "amount-sign-reading-v13", "amount-sign-reading-v14", "amount-sign-reading-v15",
                              "amount-sign-reading-v16", "amount-sign-reading-v17", "amount-sign-reading-v18",
                              "amount-sign-reading-v19", "amount-sign-reading-v20",
-                             "amount-sign-reading-v21", "amount-sign-reading-v22"))
+                             "amount-sign-reading-v21", "amount-sign-reading-v22", "amount-sign-reading-v23"))
 
 
 def session_read(request):
@@ -1416,7 +1419,7 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None):
     before the reversal, at most a week, and the balance returns to what it was, or where both rows name that party, and of more than a day before only where every row of the amount does. Where none can be told, the
     reversal counts and is marked for 2+1. ``doubts`` receives {(path, row): the row it may take back} of each 冲账
     whose original only the party speaks against."""
-    found, taken, apart_from = {}, set(taken), {}
+    found, taken, apart_from, returned_by = {}, set(taken), {}, {}
     books, copies = defaultdict(list), defaultdict(list)
     for fact in facts:
         if _pairable(fact):
@@ -1433,8 +1436,34 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None):
         return None if placeholder_number(number) else (number, None if _serial(number) else fact["time"][:10])
 
     def another(original, back):
-        """Whether the text of the reversal names the number of another row, in the table or not (2026-12-24)."""
-        return bool(back.get("original_number") and _another_number(back["original_number"], original["number"]))
+        """Whether the text of the reversal names the number of another row, in the table or not (2026-12-24). A number
+        no row of the case can bear (``strange``, case_reversals) speaks neither way, so there the balances must prove
+        the row, and that row alone (2026-12-26)."""
+        return bool(back.get("original_number") and _another_number(back["original_number"], original["number"])
+                    and not (back.get("strange") and proven(original, back)))
+
+    def proven(original, back):
+        """Whether the balances say that the money of this row, and of no other row still free, came back. A row that
+        writes no balance may be the one as well, and one whose way nobody can read. In a book that states no serial
+        (``strange`` is "unnumbered") the nearest of several that the balances fit is the one (2026-12-26)."""
+        key = back["path"], back["row"], len(taken)
+        if key not in returned_by:
+            way = ledgers.went(back)
+            fits = [fact for fact in books[_book(back), back["amount"]]
+                                if way and fact is not back and (fact["path"], fact["row"]) not in taken
+                                and not _says(fact) and ledgers.way(fact) != way
+                                and ledgers.moment(fact) <= ledgers.moment(back) and _days(fact, back) <= ADJACENT_DAYS
+                                and _may_be_one(fact, back)
+                                and (None in (ledgers.balance(fact), ledgers.way(fact)) or ledgers.returned(fact, back))]
+            if fits and back["strange"] == "unnumbered" and not any(None in (ledgers.balance(fact), ledgers.way(fact)) for fact in fits):
+                nearest = max(fits, key=lambda fact: (ledgers.moment(fact), ledgers.place(fact)))
+                # A date alone may be any time of its day: beside a clock of that day neither row is the nearer.
+                if not any(bool(fact.get("midnight")) != bool(nearest.get("midnight")) and fact["time"][:10] == nearest["time"][:10]
+                           for fact in fits):
+                    fits = [nearest]
+            returned_by[key] = {_printed(fact) for fact in fits}
+        return (ledgers.balance(original) is not None and ledgers.returned(original, back)
+                and returned_by[key] == {_printed(original)})
 
     def tied(original, back):
         return (original["number"] and original["number"] == named(back)
@@ -3891,7 +3920,7 @@ def _undone(facts, refused, paired, left, owing=frozenset()):
     return _reversal_pairs([*backs, *(fact for fact in refused if not fact.get("reversal"))], ledgers) if backs else {}
 
 
-def decide(facts, unlocated, failed=(), answers=None):
+def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
     """Pass-two decisions from pass one's facts, or None when nothing changes.
 
     A fact: path, header, row, status, direction, basis, candidates, flag,
@@ -3903,7 +3932,8 @@ def decide(facts, unlocated, failed=(), answers=None):
     cell says they failed, as they would read had they happened. strict: a row of a registered 32-column
     archive member whose strict reversal pairing reads its held rows first;
     their decisions are returned apart ("fallback") for the rows that
-    pairing leaves unpaired. flagged_negative, wording, kind_wording,
+    pairing leaves unpaired. no_payment: {(path, row): "nothing" or
+    "failed"} of the bank's answers to a query (feedback_limits.answer). flagged_negative, wording, kind_wording,
     balance_kind, table: what flagged_books reads a written flag by.
     """
     from . import table_restorations
@@ -4002,7 +4032,7 @@ def decide(facts, unlocated, failed=(), answers=None):
     against_flag, likely = {}, {}
     returned = table_restorations.spread(table_restorations.find(
         once, majorities, paired=paired, fixed=_strict_reach(once, watched), unlocated=unlocated, folded=folded,
-        refused=(*refused, *failed), contradicted=against_flag, answers=answers, likely=likely), folded)
+        refused=(*refused, *failed), contradicted=against_flag, answers=answers, likely=likely, no_payment=no_payment), folded)
     # The balances about a row close over each posting once, however often the table prints it.
     single = (_Ledgers([fact for fact in once if (fact["path"], fact["row"]) in ledgers.line], majorities, owing, constant)
               if folded else ledgers)

@@ -118,7 +118,7 @@ _PDF_TEXT_READERS = {
     pdf_text_import.PROFILE: pdf_text_import, **dict.fromkeys(pdf_text_observations.PROFILES, pdf_text_observations),
 }
 _PDF_PROFILES = (pdf_import.PROFILE, *_PDF_TEXT_READERS)
-_extensions = {".csv", ".txt", ".tsv", ".xlsx", ".xls", ".zip", ".rar", ".7z"}
+_extensions = {".csv", ".txt", ".tsv", ".xlsx", ".xls"} | rar_archive.ARCHIVE_SUFFIXES
 # Spreadsheet names whose reader is chosen by the leading bytes (table_xls.detected_suffix).
 _workbook_names = {".xlsm", ".et", ".html", ".htm", ".docx", ".dat", ".pdf"}
 _max_upload = 300 * 1024 * 1024
@@ -547,8 +547,8 @@ def _parse_read(source, mode=None, mapping=None, *, suffix=None, feedback_profil
                           upload_notes=upload_notes, defer_unreadable=defer_unreadable,
                           amount_sign=amount_sign, structure_reading=structure_reading, source_name=source_name,
                           long_numbers=long_numbers)
-    # Never retain a previous large preview beside a newly parsed plan.
-    import_preview_cache.discard()
+    # A previous large preview stays beside a newly parsed plan only where the computer has room for both.
+    import_preview_cache.make_way()
     if amount_sign is None:
         amount_sign = AMOUNT_SIGN_READING
     status_option = {"transaction_status_policy": transaction_status_policy} if transaction_status_policy else {}
@@ -2245,6 +2245,8 @@ def _write_feedback_journal(cid, source_id, plan):
     columns = ["case_id", "source_id", "record_no", "member_path", "source_row", "record_key", "disposition", "reason_code", "details_json"]
     values, encoded_bytes = [], 0
     identity_rows = []
+    from .. import counterparty_copies
+    disposition_of = lambda record: refs.get(record["record_no"], record["disposition"])
 
     def write_batch():
         frame = importer.pd.DataFrame(values, columns=columns)
@@ -2270,7 +2272,11 @@ def _write_feedback_journal(cid, source_id, plan):
         # A staged record hands out copies: take the cells from one copy and encode that copy.
         record_details = dict(record["details"])
         if (cells := record_details.pop(table_import.IDENTITY_CELLS_FIELD, None)) is not None:
-            identity_rows.extend([cid, source_id, record["record_no"], *row] for row in table_import.identity_cell_rows(cells))
+            found = table_import.identity_cell_rows(cells)
+            identity_rows.extend([cid, source_id, record["record_no"], *row] for row in found)
+            # The narrow table stays with the case; what the counterparty's copies are read by goes with its journal.
+            if disposition_of(record) in ("imported", "duplicate"):
+                record_details.update(counterparty_copies.card_of(found))
         details = _json(record_details)
         size = len(details.encode("utf-8"))
         if size > JOURNAL_CHUNK_BYTES:
@@ -2566,7 +2572,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
     extension = Path(filename).suffix
     suffix = extension.lower() or ".csv"
     is_pdf = suffix == ".pdf" and intake_trial and surface == "v1"
-    pdf_member_observations = intake_trial and suffix in {".zip", ".rar", ".7z"}
+    pdf_member_observations = intake_trial and suffix in rar_archive.ARCHIVE_SUFFIXES
     if suffix not in _extensions | _workbook_names and not is_pdf:
         raise ServiceError(400, "unsupported_file_type", "请上传 CSV、TXT、TSV、DAT、Excel、WPS 表格、网页或 Word 表格、文字型 PDF、ZIP、RAR 或 7z 文件")
     # A workbook is read by its leading bytes: HTML or XML saved as .xls, a
@@ -2580,7 +2586,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
     elif suffix == ".pdf" and not is_pdf:
         raise ServiceError(400, "table_invalid", "这不是 PDF 文件，未导入")
     else:
-        reading = None if suffix in {".zip", ".rar", ".7z", ".pdf"} else table_xls.reading_kind(source, suffix)
+        reading = None if suffix in rar_archive.ARCHIVE_SUFFIXES | {".pdf"} else table_xls.reading_kind(source, suffix)
         suffix = table_xls.detected_suffix(head, suffix)
     source.seek(0)
     if is_pdf and cid is None:
@@ -2628,7 +2634,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
             if books:
                 archive_profile = table_archive.BANK_SOURCE_EVIDENCE_PROFILE
                 resolve_evidence = True
-            elif suffix in {".zip", ".rar", ".7z"} and batch is None:
+            elif suffix in rar_archive.ARCHIVE_SUFFIXES and batch is None:
                 resolve_evidence = (resolve_evidence or intake_trial or evidence_resolution.complete_family(source)
                                     or evidence_resolution.declared_auxiliary_family(source))
                 readings = table_archive.leaf_readings(source)
@@ -2643,8 +2649,8 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
             table_profile = batch["profile"] if batch is not None else (((archive_profile if resolve_evidence or archive_profile in table_archive.XLS_EVIDENCE_PROFILES
                                or table_archive.needs_directory_rules(source, readings) else table_archive.PROFILE)
                               if books or suffix in {".rar", ".7z"} or table_archive.should_parse(source, native_observations=True, retain_opaque=intake_trial) else None)
-                             if suffix in {".zip", ".rar", ".7z"} else table_import.VOUCHER_REFERENCE_XLS_PROFILE if suffix == ".xls" else table_import.VOUCHER_REFERENCE_EVIDENCE_PROFILE if resolve_evidence else TABLE_PROFILE)
-            if suffix in {".zip", ".rar", ".7z"} and table_profile in table_archive.SUPPORTED_PROFILES and not books:
+                             if suffix in rar_archive.ARCHIVE_SUFFIXES else table_import.VOUCHER_REFERENCE_XLS_PROFILE if suffix == ".xls" else table_import.VOUCHER_REFERENCE_EVIDENCE_PROFILE if resolve_evidence else TABLE_PROFILE)
+            if suffix in rar_archive.ARCHIVE_SUFFIXES and table_profile in table_archive.SUPPORTED_PROFILES and not books:
                 member_isolation = table_archive.MEMBER_ISOLATION_POLICY
             try:
                 with pdf_glyphs.cancellable(cancelled):
@@ -2816,7 +2822,8 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
             if pure_stamp is not None:
                 preview_changes.close()  # Keep the bound response and request, then verify the pure plan again.
                 cache_session = db.q_raw("select * from import_sessions where import_id=?", [import_id])[0]
-                if import_preview_cache.retain(
+                # A PDF not read to its end this time may be read whole at the commit.
+                if not pdf_cut_short(request) and import_preview_cache.retain(
                         import_preview_cache.key(cache_session, _table_profile(cache_session), _table_overrides(cache_session)),
                         parsed, pure_stamp):
                     parsed = None  # The finite cache now owns this one original plan.
@@ -4265,7 +4272,8 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 phase("核对账户")
                 receipt["resolution"] = evidence_resolution.rebuild(session["case_id"])
                 if defer_events:
-                    from .. import account_keys
+                    from .. import account_keys, counterparty_copies
+                    counterparty_copies.refresh(session["case_id"])
                     account_keys.refresh(session["case_id"])
                 else:
                     from .. import event_resolution
@@ -5511,7 +5519,7 @@ def intake(case_id, import_id, *, allow_trial=True):
 
 def get_source_member_file(case_id, source_id, member_path, *, allow_trial=True):
     """Open only a known material position and verify any archive leaf bytes."""
-    with db.read_snapshot():
+    with nullcontext() if db.in_read_snapshot() else db.read_snapshot():
         session = _session(case_id, source_id)
         _require_intake_profile(_table_profile(session), allow_trial)
         request = json.loads(session["request_json"] or "{}")
@@ -5529,7 +5537,7 @@ def _open_registered_member(session, member):
 
     member_path = member["member_path"]
     original = _source(session, snapshot=True)
-    if session["suffix"] not in (".zip", ".rar", ".7z"):
+    if session["suffix"] not in rar_archive.ARCHIVE_SUFFIXES:
         return original, session["filename"]
     worksheet = (table_import.archive_workbook_path(member_path)
                  if member.get("sheet") and member["size_bytes"] == 0 else None)
@@ -6015,6 +6023,8 @@ def recover_interrupted():
     A committed receipt only has its completion reported.
     """
     import_preview_cache.discard()
+    from app.import_staging import remove_left_scratch
+    remove_left_scratch()
     queue = []
     with db.transaction():
         now = _now()

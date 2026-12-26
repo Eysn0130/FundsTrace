@@ -1183,3 +1183,71 @@ def test_saved_document_link_needs_a_new_click_and_cannot_move_to_another_case(k
     assert kb.post(P + "/bind", json={**click, "generation": 1, "request": 5,
                    "page_binding": recreated["page_binding"]}).status_code == 409
     assert not kb.post(P + "/home", headers=headers, json={**ticket, "op": "catalog"}).json()["enabled"]
+
+
+def left_out_import(kb, monkeypatch, bound, ending="failed", linger=0):
+    """Start an import of one synthetic file that ends without it."""
+    left = [{"name": "合成甲.txt", "code": "engine", "kind": "ApiFailure", "answer": {"http": 409, "code": "duplicate_file"}}]
+    monkeypatch.setattr(service_module.library, "activate", lambda *_: None)
+
+    def spawn(payload):
+        last = ({"event": "failed", "code": "engine", "reason": "ApiFailure", "stage": "ready", "rejected": left}
+                if ending == "failed" else {"event": "candidate_done", "head": "edition-" + payload["operation"][:12],
+                                            "counts": {}, "mode": "index", "rejected": left})
+        script = f"import time; print({json.dumps(json.dumps(last))}, flush=True); time.sleep({linger})"
+        proc = subprocess.Popen([sys.executable, "-c", script], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                start_new_session=True)
+        proc.stdin.close()
+        return proc
+
+    monkeypatch.setattr(service_module, "spawn_worker", spawn)
+    ticket = plan(kb, bound).json()["ticket"]
+    assert kb.post(P + "/upload", json=upload_body(bound, ticket)).json() == {"started": True}
+
+
+def ending_of(kb, bound, case="7", **more):
+    return kb.post(P + "/status", json={"case": case, "session": bound["session"], "seq": 0, **more}).json().get("ended")
+
+
+@pytest.mark.parametrize("ending", ["published", "failed"])
+@pytest.mark.parametrize("scope", ["case", "general"])
+@pytest.mark.parametrize("new_window", [False, True])
+def test_what_an_import_left_out_is_kept_until_a_page_has_shown_it(kb, monkeypatch, ending, scope, new_window):
+    window, bound = opened(kb, scope=scope)
+    left_out_import(kb, monkeypatch, bound, ending)
+    settle(kb)
+    if scope == "case":
+        assert ending_of(kb, bind(kb, window, case="8", request=2).json(), "8") is None
+    page = open_page(kb) if new_window else window
+    # Opened, and opened again before anything was shown (a refused citation), then while a question runs.
+    bind(kb, page, request=3, scope=scope)
+    bound = bind(kb, page, request=4, scope=scope).json()
+    kb.service.task = {"busy": True, "event": "loading", "home_id": "q", "scope": scope, "session": None}
+    seen = ending_of(kb, bound)
+    kb.service.task = {"busy": False, "event": None}
+    assert {k: seen[k] for k in ("event", "total", "rejected", "reason")} == {
+        "event": ending, "total": 1, "rejected": [{"name": "合成甲.txt", "reason": "engine"}],
+        "reason": "engine" if ending == "failed" else None}
+    assert ending_of(kb, bound, shown="another") == seen
+    assert ending_of(kb, bound, shown=seen["id"]) is None and ending_of(kb, bound) is None
+    assert "合成甲" not in kb.service.journal.read_text("utf8")
+
+
+def test_an_import_that_ends_between_opening_and_the_first_poll_is_still_told(kb, monkeypatch):
+    window, bound = opened(kb)
+    left_out_import(kb, monkeypatch, bound, linger=.5)
+    bound = bind(kb, window, request=2).json()
+    settle(kb)
+    assert ending_of(kb, bound)["event"] == "failed"
+
+
+def test_a_deleted_case_leaves_no_ending_to_a_new_one(kb, monkeypatch):
+    _, bound = opened(kb)
+    left_out_import(kb, monkeypatch, bound, linger=.5)
+    task = kb.service.task
+    while task["event"] != "failed":
+        time.sleep(.01)
+    kb.service.case_deleted("7")
+    while task["busy"]:
+        time.sleep(.01)
+    assert kb.service.ended == {}

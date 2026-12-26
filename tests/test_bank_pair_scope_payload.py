@@ -1723,7 +1723,7 @@ def test_member_reference_order_keeps_full_namespace_and_equal_key_input_order(m
 def test_pair_group_order_and_original_candidates_match_complete_old_projection(client, database, make_case, monkeypatch):
     cid = make_case("SYN complete stable pair groups")
     rows = []
-    for index, (bank, reference) in enumerate((("200", "a"), ("100", "中"), ("100", "A"), ("", "z"))):
+    for index, (bank, reference) in enumerate((("200", "a1"), ("100", "中1"), ("100", "A1"), ("", "z1"))):
         group = native_entries()
         for row in group:
             for field in ("交易账号", "交易卡号", "交易对手账卡号"):
@@ -2019,18 +2019,18 @@ def test_reused_primary_references_saturate_only_after_distinct_physical_positio
         return {"reference": reference, "position_path": None if direct else "table.csv",
                 "member_sha256": direct_digest if direct else digest, "source_row": position}
 
-    candidates = [candidate("SYN-CANDIDATE-REUSED", 2), candidate("SYN-CANDIDATE-REUSED", 2),
-                  candidate("SYN-CANDIDATE-REUSED", 3), candidate("SYN-LATE-REUSED", 4)]
+    candidates = [candidate("SYN-CANDIDATE-REUSED1", 2), candidate("SYN-CANDIDATE-REUSED1", 2),
+                  candidate("SYN-CANDIDATE-REUSED1", 3), candidate("SYN-LATE-REUSED1", 4)]
     if not all_reused:
         candidates += [candidate("SYN-UNIQUE1", 5), candidate("SYN-UNIQUE1", 5),
-                       candidate("SYN-DIRECT", 6, direct=True)]
+                       candidate("SYN-DIRECT1", 6, direct=True)]
     else:
-        candidates.append(candidate("SYN-LATE-REUSED", 7))
+        candidates.append(candidate("SYN-LATE-REUSED1", 7))
     batches = [
-        [("table.csv", 4, digest, "交易流水号", "SYN-LATE-REUSED")] * 4,
-        [("table.csv", 7, digest, "交\\t易流水号", "SYN-LATE-REUSED"),
+        [("table.csv", 4, digest, "交易流水号", "SYN-LATE-REUSED1")] * 4,
+        [("table.csv", 7, digest, "交\\t易流水号", "SYN-LATE-REUSED1"),
          ("table.csv", 5, digest, "交易流水号", "SYN-UNIQUE1"),
-         ("other-copy.csv", 6, direct_digest, "交易流水号", "SYN-DIRECT")],
+         ("other-copy.csv", 6, direct_digest, "交易流水号", "SYN-DIRECT1")],
         [("elsewhere.csv", 100, digest, "交易流水号", "SYN-UNRELATED"),
          ("table.csv", 8, digest, "prefix交易流水号suffix", "SYN-UNIQUE1"),
          ("table.csv", 9, digest, 17, "SYN-UNIQUE1")],
@@ -2093,7 +2093,7 @@ def test_reused_primary_references_saturate_only_after_distinct_physical_positio
     actual = bank_single_postings._reused_primary_references(17, candidates)
     assert type(actual) is set
     assert actual == {reference for reference, positions in expected.items() if len(positions) != 1}
-    assert actual == {"SYN-CANDIDATE-REUSED", "SYN-LATE-REUSED"}
+    assert actual == {"SYN-CANDIDATE-REUSED1", "SYN-LATE-REUSED1"}
     assert scans == [[4, 3, 3, 0]]
     assert page_rows == [4, 3, 3]
     assert lower_bounds == [("SYN-A", None), ("SYN-A", 1), ("SYN-B", None), ("SYN-B", 1), ("SYN-B", 2)]
@@ -2106,7 +2106,7 @@ def test_single_group_order_and_complete_old_projection_stay_independent(client,
     from test_bank_single_postings import entries as single_entries
     cid = make_case("SYN stable Single grouping and independent oracle")
     rows = single_entries()
-    rows[1]["交易流水号"], rows[2]["交易流水号"] = "z-SYN-SINGLE1", "A-SYN-SINGLE"
+    rows[1]["交易流水号"], rows[2]["交易流水号"] = "z-SYN-SINGLE1", "A-SYN-SINGLE1"
     raw = encoded(rows)
     add_source(client, cid, raw)
     add_source(client, cid, raw)
@@ -2312,7 +2312,7 @@ def test_current_facts_mapping_is_complete_read_only_and_preserves_original_obje
         row.update({"id": 1})
     assert not hasattr(row, "__dict__")
     assert all(original[key] is value for key, value in before.items())
-    original.update(trade_no="SYN-REASSIGNED", amount=Decimal("1.13"))
+    original.update(trade_no="SYN-REASSIGNED1", amount=Decimal("1.13"))
     assert all(row[key] is value for key, value in before.items())
 
 
@@ -2440,7 +2440,7 @@ def test_current_maps_share_only_equal_builtin_source_strings(client, database, 
             row = deepcopy(next(row for book in books.values() for row in book if row["flow_id"] == target))
             row["evidence"]["header_scope"] = 2
             row["evidence"]["own_card"] = "SYN-FIRST-CARD"
-            row["evidence"]["row"].update(trade_no="SYN-FIRST-REFERENCE",
+            row["evidence"]["row"].update(trade_no="SYN-FIRST-REFERENCE1",
                 payer_account="SYN-FIRST-OWNER", self_account="SYN-FIRST-OWNER")
             books = {source_ledger._scope(row): [row], **books}
         return candidates, books, unlocated
@@ -2502,7 +2502,7 @@ def test_current_maps_share_only_equal_builtin_source_strings(client, database, 
     if variant == "zero-id":
         assert 0 in captured["donors"] and "0" in captured["current"]
     if variant == "first-conflict":
-        assert captured["donors"][target]["trade_no"] == "SYN-FIRST-REFERENCE"
+        assert captured["donors"][target]["trade_no"] == "SYN-FIRST-REFERENCE1"
         assert captured["current"][str(target)]["trade_no"] is fetched[str(target)]["trade_no"]
     assert exact_value(actual[:2]) == exact_value(expected[:2])
     assert proof_inputs((actual[2], {}, set())) == proof_inputs((expected[2], {}, set()))
@@ -3312,7 +3312,7 @@ def test_input_pages_drain_empty_payloads_and_keep_complete_source_pk_scope(clie
                                             [cid, source_id, tail[0]])[0]['details_json'])
         evidence = json.loads(details[source_ledger.FIELD])
         evidence.update(kind='context', issues=['balance_amount_conflict'])
-        evidence['row'].update(trade_no='SYN-PREFIX', trade_time='2038-02-04T08:59:59')
+        evidence['row'].update(trade_no='SYN-PREFIX1', trade_time='2038-02-04T08:59:59')
         details[source_ledger.FIELD] = json.dumps(evidence)
         details.pop(pairs.FIELD)
         database.x("update import_records set details_json=?,disposition='unresolved' where case_id=? and source_id=? and record_no=?",
@@ -3624,7 +3624,7 @@ def label_rows(count, *, bases=None, dispositions=None, directions=None, banks=N
     for index in range(count):
         bank = chosen(banks, index, 'SYN-BANK-LABEL')
         source = dict.fromkeys(source_ledger.FLOW_FIELDS, '')
-        source.update(trade_no='SYN-LABEL-REF', payer_account='SYN-A', payee_account='SYN-B',
+        source.update(trade_no='SYN-LABEL-REF1', payer_account='SYN-A', payee_account='SYN-B',
                       payee_bank=bank, self_account='SYN-A', amount='1.00', balance='999.00',
                       currency='CNY', trade_time='2038-02-04T09:00:01',
                       trade_time_utc=None, trade_time_original=None, trade_time_offset=None)
@@ -3633,7 +3633,7 @@ def label_rows(count, *, bases=None, dispositions=None, directions=None, banks=N
                     'source_direction': chosen(directions, index, '出'), 'direction': 'out',
                     'own_card': 'SYN-A', 'reported_status': '01', 'issues': [], 'balance_before': None}
         authorized = authority(index) if authority is not None else True
-        contract = {'policy': pairs.POLICY, 'source_primary_reference': 'SYN-LABEL-REF',
+        contract = {'policy': pairs.POLICY, 'source_primary_reference': 'SYN-LABEL-REF1',
                     'source_counterparty_bank': bank, 'independent_references': False}
         # Simulate independently decoded storage strings, without changing values.
         disposition = chosen(dispositions, index, 'duplicate')

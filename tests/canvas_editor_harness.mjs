@@ -1610,7 +1610,9 @@ test('shared trace reveals exactly returned neighbors already tracked outside th
     if(path.startsWith('/api/graph?'))return response(data);
     return null;
   });
-  assert.equal(await f.env.window.FundsCanvasEditor.traceAnchors(['1'],{direction:'target',x:5}),true);
+  const shown=[];f.env.window.revealGraphAdditions=async before=>{shown.push([...before].sort());throw Error('view unavailable')};
+  assert.equal(await f.env.window.FundsCanvasEditor.traceAnchors(['1'],{direction:'target',x:5}),true,'the view never decides whether a trace succeeded');
+  assert.deepEqual(shown,[['SYN-A','SYN-B']],'the accounts drawn before the trace tell what it added');
   assert.deepEqual([...f.state.graphView.visibleIds].sort(),['SYN-A','SYN-B','SYN-C']);
   assert.equal(JSON.stringify(f.state.positions),positions);assert.equal(JSON.stringify(f.matrix),camera);
   assert.deepEqual(f.boxes.map(box=>box.checked),boxes);assert.equal(f.history.status().count,1);

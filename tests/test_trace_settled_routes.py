@@ -229,7 +229,7 @@ def test_a_number_written_in_a_column_of_the_party_is_the_party(written):
 
 
 @pytest.mark.parametrize("heading", ["证件号码(查询条件)", "对方账号（查询条件）", "查询对象名称", "本方账户标识", "Account Balance", "账户余额 Account Balance", "己方账号", "账户有效期", "Pay Order No", "transfer_order_no", "借方（单位：元）", "收付标志",
-    "待核列", "", "交易类型", "渠道标识", "证件号码", "客户信息", "交易地点"])
+    "查询卡号", "查询账号", "查询帐号", "查询账户", "待核列", "", "交易类型", "渠道标识", "证件号码", "客户信息", "交易地点"])
 def test_a_heading_that_names_no_party_means_none_whatever_the_cells_look_like(heading):
     for value in (C, "转账至" + C, "110101199001010011", "6222****0003"):
         assert _reads(value, heading=heading) is None and _reads(value, fields=["channel"], heading=heading) is None
@@ -241,6 +241,19 @@ def test_a_heading_that_names_no_party_means_none_whatever_the_cells_look_like(h
     "大额对方账号", "交易流水对方户名", "汇款凭证收款人", "收款卡流水", "对方账号\\摘要"])
 def test_each_part_of_a_joint_heading_is_read(heading):
     assert _reads("丙" + C, heading=heading) == "peer_in_unread_column"
+
+
+def test_a_heading_that_may_mean_the_party_keeps_it_open_and_no_rule_takes_it():
+    """The number the data were asked by is the holder's own. These may be the party's or lead to it: the step waits, and
+    neither the import nor tracing reads them as its account."""
+    from app import table_import
+    from app.services.decisions import party_text
+    for heading in ("商户号", "对手身份证号", "对方原账号", "对方行号", "乙方账号", "代理账号", "查询对方账号", "对方查询账号",
+                    "查询账号关联账号", "查询账号去向账户", "查询账户资金去向账号", "查询账号来源账户", "查询账号上级账户", "查询账户转账账号",
+                    "查询账号（另一方）", "他人查询账号", "第三方查询账号", "代理查询账号", "反查账号", "被查询账号", "查询卡号/账号"):
+        assert _reads(C, heading=heading) == "peer_in_unread_column", heading
+        assert not table_import.party_account_heading(heading), heading
+        assert party_text.read(heading, C, "out") is party_text.read(heading, C, "in") is None, heading
 
 
 def test_every_heading_the_import_knows_the_other_end_by_is_read_in_a_second_column_too():
@@ -627,7 +640,7 @@ def test_a_record_of_no_settled_account_decides_the_step_again(client, make_case
     assert found == (["no_exact_amount"], set()) != before and not graph(client, cid)["trace_stale"]
     tracing.mark_stale(cid)
     assert tracing.refresh(cid) and _kept(client, cid, anchor) == found
-    [batch] = db.q_raw("select batch_id from flows where case_id=? and trade_no='SYN-CARD'", [cid])
+    [batch] = db.q_raw("select batch_id from flows where case_id=? and trade_no='SYN-CARD1'", [cid])
     client.delete(f"/api/batches/{batch['batch_id']}", params={"case_id": cid}).raise_for_status()
     assert _kept(client, cid, anchor) == before
 

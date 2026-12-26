@@ -60,7 +60,7 @@ class _WritersLock:
     def acquire(self, blocking=True, timeout=-1):
         if in_read_snapshot():
             _violation("writers_lock_in_read_snapshot")
-        elif _read_admission._is_owned() and not self._inner._is_owned():
+        elif (_read_admission._is_owned() or _brief_admission._is_owned()) and not self._inner._is_owned():
             _violation("writers_lock_after_read_admission")
         return self._take(blocking, timeout)
 
@@ -127,6 +127,15 @@ _transaction_state = threading.local()
 _read_state = threading.local()
 _read_ready = None
 _read_admission = threading.RLock()
+# Readers of a few rows (``brief_snapshot``). Taken after read admission and held for milliseconds.
+_brief_admission = threading.RLock()
+
+
+@contextmanager
+def _between_readers():
+    """No private reader is open within the block: settings of the shared instance change here."""
+    with _read_admission, _brief_admission:
+        yield
 
 
 def _connect(path):
@@ -179,8 +188,15 @@ def after_db_scope(callback, *args):
         callback(*args)
 
 
+def brief_snapshot():
+    """A read snapshot that does not wait for the pages' reads, which take turns and may each last seconds.
+
+    Only for a few rows of small tables (the list of cases): it is outside the budget the turns keep."""
+    return read_snapshot(_brief_admission)
+
+
 @contextmanager
-def read_snapshot():
+def read_snapshot(admission=None):
     """One request-owned committed reader, or the complete old locked path.
 
     Only unsupported READ ONLY syntax falls back. No writable private
@@ -194,7 +210,7 @@ def read_snapshot():
         ready = _read_ready
     if ready is None or ready[0] is not _con or ready[1] != DB_PATH:
         raise RuntimeError("Database initialization has not completed")
-    with ExitStack() as after, _read_admission:
+    with ExitStack() as after, admission or _read_admission:
         if ready is not _read_ready or ready[0] is not _con or ready[1] != DB_PATH:
             raise RuntimeError("Database binding changed while entering a read snapshot")
         reader = _connect(ready[1])
@@ -235,6 +251,11 @@ def snapshot_table(name, sql, params=None):
         raise RuntimeError("Only one SELECT is allowed in a read snapshot")
     reader.execute(f'create temp table "{name}" as ' + sql, params or [])
     _read_state.tables[name] = (sql, list(params or []))
+
+
+def snapshot_macro(signature, sql):
+    """A table macro of this private read snapshot, found before the database's macro of the same name (``case_book``)."""
+    _read_state.connection.execute(f"create temp macro {signature} as table " + sql)
 
 
 def snapshot_tables():
@@ -438,7 +459,8 @@ def _headroom(reason, *, wait=True):
                     # A previous reset failed: put back the budget from before first. While the
                     # engine still refuses, nothing is raised further and nothing is reset after.
                     try:
-                        _set_memory_limit(c, previous)
+                        with _brief_admission:
+                            _set_memory_limit(c, previous)
                         _headroom_text = None
                         text = _limit_text(c)
                     except Exception as error:  # noqa: BLE001 - retried by the next loan
@@ -457,7 +479,8 @@ def _headroom(reason, *, wait=True):
                     # physical headroom and the unoccupied part of the DuckDB budget.
                     workers = max(1, min(growth, target - used) // (512 * 1024**2))
                     if target != previous:
-                        c.execute(f"set memory_limit='{int(target)}B'")
+                        with _brief_admission:
+                            c.execute(f"set memory_limit='{int(target)}B'")
                 # Set before a snapshot can open: a page beside this write reads it (analysis_snapshot.beside_writes).
                 _active_headroom, _headroom_thread = (target, workers), threading.get_ident()
             finally:
@@ -472,7 +495,7 @@ def _headroom(reason, *, wait=True):
         if target != previous:
             raised_text = None
             try:
-                with _lock, _read_admission:
+                with _lock, _between_readers():
                     c = con()
                     raised_text = _limit_text(c)
                     _set_memory_limit(c, previous)
@@ -521,18 +544,18 @@ def import_transaction(*, single_thread=False):
                 workers = min(workers, write_resources.idle_cpus())
         # Both settings are global to the instance. Mutate them only between
         # complete private-reader lifetimes, not during optimization.
-        with _read_admission:
+        with _between_readers():
             previous, threads = c.execute(
                 "select current_setting('disabled_optimizers'),current_setting('threads')").fetchone()
             c.execute("set disabled_optimizers=?", [duckdb_engine.policy(previous, "join_order", "build_side_probe_side")])
         try:
             if threads > workers:
-                with _read_admission:
+                with _between_readers():
                     c.execute("set threads=?", [workers])
             with transaction() as c:
                 yield c
         finally:
-            with _read_admission:
+            with _between_readers():
                 c.execute("set disabled_optimizers=?", [previous])
                 if threads > workers:
                     c.execute("set threads=?", [threads])
@@ -568,7 +591,7 @@ def single_thread_transaction():
         if getattr(_transaction_state, "depth", 0):
             raise RuntimeError("thread count is set outside a transaction")
         c = con()
-        with _read_admission:
+        with _between_readers():
             threads = c.execute("select current_setting('threads')").fetchone()[0]
             if threads > 1:
                 c.execute("set threads=1")
@@ -577,7 +600,7 @@ def single_thread_transaction():
                 yield c
         finally:
             if threads > 1:
-                with _read_admission:
+                with _between_readers():
                     c.execute("set threads=?", [threads])
 
 
@@ -888,6 +911,15 @@ create table if not exists trace_judgments (
     judged_at timestamp not null,
     state varchar not null default 'active',
     primary key (case_id, anchor_id, direction, chosen_id)
+);
+
+-- That a sentence of an original names the other party was judged, and the user took it back or answered the step
+-- otherwise: the place in the cell and the original row, so that it is written on no canvas and after no new reading.
+create table if not exists trace_party_refusals (
+    case_id integer not null,
+    cell varchar not null,
+    identity varchar not null,
+    primary key (case_id, cell, identity)
 );
 
 -- The original-row check of a record's counterparty, written back to the
@@ -1578,7 +1610,8 @@ def con():
                 # Materialize each lookup before joining the next table: new
                 # rows in this transaction can have zero cardinality estimates,
                 # otherwise the optimizer joins every flow by case first.
-                from . import table_cancellation_links, table_archive, source_ledger, counterparty, scoped_flows
+                from . import table_cancellation_links, table_archive, source_ledger, counterparty, counterparty_copies, scoped_flows
+                candidate.execute(counterparty_copies.SCHEMA)
                 source_ledger.install_source_views(candidate)
                 def source_effective_sql(case=None, rows="flows", *, cancellations=True, paired=False):
                     """The source-effective flows; with ``case`` (a SQL expression) only that case's,
@@ -1702,14 +1735,17 @@ def con():
                     anti join feedback_cancelled_flows b on b.case_id=f.case_id and b.id=f.id
                     anti join table_cancelled_flows t on t.case_id=f.case_id and t.flow_id=f.id
                     {chosen}"""
-                candidate.execute("create or replace view source_effective_flows as " + source_effective_sql())
+                # With the other party as the prints of the posting that stand name it (counterparty_copies).
+                def counted_sql(*args, **choices):
+                    return f"select * from {counterparty_copies.filled(f'({source_effective_sql(*args, **choices)})')}"
+                candidate.execute("create or replace view source_effective_flows as " + counted_sql())
                 # The rows of a ledger as it was kept: those a reversal of another file takes back stand in its
                 # balances, though they leave the totals.
-                candidate.execute("create or replace view source_ledger_flows as " + source_effective_sql(paired=True))
+                candidate.execute("create or replace view source_ledger_flows as " + counted_sql(paired=True))
                 candidate.execute("create or replace macro case_source_effective_flows(cid) as table "
-                                  + scoped_flows.qualified(candidate, source_effective_sql("cid")))
+                                  + scoped_flows.qualified(candidate, counted_sql("cid")))
                 candidate.execute("create or replace macro case_uncancelled_flows(cid) as table "
-                                  + scoped_flows.qualified(candidate, source_effective_sql("cid", cancellations=False)))
+                                  + scoped_flows.qualified(candidate, counted_sql("cid", cancellations=False)))
                 # A placeholder counterparty (counterparty.py) names no account:
                 # the key is blank, the original cell stays in raw_* and display.
                 # An own account written like a placeholder (000000) keeps its key;
@@ -1864,6 +1900,7 @@ def con():
                 candidate.execute("create or replace macro case_visible_flows(cid,effective) as table " + scoped_flows.qualified(
                     candidate, source_ledger.with_counter_sql(case_projection.replace(text, f"from ({seen}) f"))))
                 source_ledger.install_visible_view(candidate, effective_projection)
+                candidate.execute(counterparty_copies.OTHER_NUMBERS)
                 scoped_flows.install(candidate, effective_projection, source_effective_sql)
                 candidate.execute("""create or replace view effective_account_subjects as
                     with aliases as (

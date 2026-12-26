@@ -158,14 +158,17 @@ def test_import_and_ledger_pairing_keep_the_same_evidence_at_both_thread_limits(
         monkeypatch.setattr(write_resources, "available_bytes", lambda: available)
         seen.clear()
         cid, sources = pair_case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-02 10:00:03"], numbered=True)
-        assert seen == [expected, expected] and _settings(database) == before
+        assert seen == [expected, expected]
+        with database._loans:  # What runs in the background after an import may still hold a loan of its own.
+            assert _settings(database) == before
         assert counted(client, cid) == (1, [{"currency": "CNY", "amount": "100.00"}], 1)
         assert roles(client, cid) == [("2026-01-02 10:00:00", "SYN-A-0001", "kept"),
                                       ("2026-01-02 10:00:03", "SYN-B-0002", "folded")]
         rows = database.q_raw("select source_id,source_row from flow_sources where case_id=? order by source_id", [cid])
         assert rows == sorted([{"source_id": s["source_id"], "source_row": 1} for s in sources],
                               key=lambda row: row["source_id"])
-        assert _settings(database) == before
+        with database._loans:
+            assert _settings(database) == before
 
 
 def test_a_single_thread_transaction_runs_on_one_thread_and_restores_the_count(database):

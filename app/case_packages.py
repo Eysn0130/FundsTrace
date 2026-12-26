@@ -17,7 +17,7 @@ import zlib
 import duckdb
 from fastapi import HTTPException
 
-from . import db, diagnostics, duckdb_engine, balance_chain, feedback_import, feedback_limits, importer, evidence_resolution, import_attachments, event_resolution, table_direction_recheck, table_tiered_headers, table_status
+from . import db, diagnostics, duckdb_engine, balance_chain, counterparty_copies, feedback_import, feedback_limits, importer, evidence_resolution, import_attachments, event_resolution, rar_archive, table_direction_recheck, table_tiered_headers, table_status
 
 CASE_PKG_COLS = {
     "flows": "id, batch_id, trade_no, trade_time, payer_name, payer_account, payer_bank, "
@@ -96,8 +96,11 @@ TRACE_PKG_COLS = {
     # re-review). A package without them restores as waiting.
     "trace_status": "policy, stale",
     "trace_unfinished": "batch_id, accounts",
+    # Judgments of another party the user took back, by the place in the cell and the original row. A package without
+    # them restores without.
+    "trace_party_refusals": "cell, identity",
 }
-TRACE_OPTIONAL = {"trace_status", "trace_unfinished"}
+TRACE_OPTIONAL = {"trace_status", "trace_unfinished", "trace_party_refusals"}
 # The tracing state is the "trace_state" layer, introduced by format 11,
 # after the readings layer.
 TRACE_FORMAT = 11
@@ -257,6 +260,8 @@ def export_package(case_id):
                       "untracked_flows": tracing.packaged_removals(case_id),
                       "trace_judgments": tracing.packaged_judgments(case_id),
                       "trace_requests": tracing.packaged_requests(case_id)}
+            if refused := tracing.packaged_refusals(case_id):
+                traced["trace_party_refusals"] = refused
             status, unfinished = tracing.packaged_status(case_id), tracing.packaged_unfinished(case_id)
             verifications = any(traced.values()) or bool(unfinished) or any(row["stale"] for row in status)
             traced.update(trace_status=status, trace_unfinished=unfinished)
@@ -329,7 +334,7 @@ def export_package(case_id):
                     continue
                 if table in UNNAMED_PKG_COLS and not has_unnamed:
                     continue
-                if table in TRACE_PKG_COLS and not verifications:
+                if table in TRACE_PKG_COLS and (not verifications or table not in traced):
                     continue
                 path = Path(tmp) / f"{table}.parquet"
                 if table in TRACE_PKG_COLS:
@@ -1138,6 +1143,7 @@ def _pdf_text_journals(check, paths):
 
 def _verify_package_reference_fields(details, flow, source_id, known_columns, member_digest):
     from . import table_import
+    from .services.import_posting_overlap import is_placeholder
 
     actual = flow["trade_no"]
     basis = details.get("trade_no_basis")
@@ -1157,7 +1163,10 @@ def _verify_package_reference_fields(details, flow, source_id, known_columns, me
             continue
         if (role in columns or not isinstance(heading, str) or table_import._norm(heading) not in allowed[role]
                 or type(index) is not int or not 1 <= index <= 64 or index in columns.values()
-                or not isinstance(raw, str) or role == "source_transaction_id" and raw.strip() != (actual or "")):
+                or not isinstance(raw, str)
+                # A placeholder in the number's own column is booked as no number.
+                or role == "source_transaction_id" and raw.strip() != (actual or "")
+                and (actual or not is_placeholder(raw))):
             _invalid("编号用途与原列角色或保留交易号不一致")
         columns[role] = index
         if role == "independent_voucher_reference":
@@ -1839,6 +1848,8 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
                 detail_fields |= {"evidence_family", "family_member_sha256"}
             if source_profiles[source_id] in event_resolution.PROFILES:
                 detail_fields |= {event_resolution.DETAIL_FIELD, event_resolution.LEDGER_FIELD}
+            if disposition in ("imported", "duplicate", "removed"):  # A withdrawn row keeps its journal.
+                detail_fields |= {counterparty_copies.CARD}
             if (not isinstance(details, dict) or not set(details).issubset(detail_fields)
                     or any(not isinstance(value, str) or len(value.encode("utf-8")) > (
                         source_ledger.MAX_BYTES if field == source_ledger.FIELD else
@@ -2009,8 +2020,20 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
                         item.get("role") == "independent_voucher_reference"
                         and bank_posting_pairs.independent_reference(item.get("raw")) for item in source_fields):
                     _invalid("独立凭证与银行双侧过账契约不一致")
+                voucher = None
+                if ledger_entry and details.get("trade_no_basis") == "legacy_voucher_fallback":
+                    voucher = next((item["raw"].strip() for item in source_fields if item["role"] == "independent_voucher_reference"), None)
+                    booked = ledger_entry["row"]["trade_no"]
+                    if voucher is None and details.get("source_field_evidence_limited") == "true":
+                        voucher = booked  # The bounded journal can omit the original cell.
+                    else:
+                        # A repeated row is booked under its posting's number and keeps its own beside it, also once
+                        # an upgrade made it the row that imported the posting (upgrade_reread.own_retained_flows).
+                        support = _duplicate_support(details)
+                        if "trade_no" in support["not_adopted"] and support.get("own_number", voucher) == voucher:
+                            voucher = booked
                 if ledger_entry and ledger_entry["kind"] == "financial" and (
-                        pair_contract["source_primary_reference"] != bank_posting_pairs._identifier(ledger_entry["row"]["trade_no"])
+                        not bank_posting_pairs.states_booked_reference(pair_contract, ledger_entry["row"]["trade_no"], voucher)
                         or pair_contract["source_counterparty_bank"] != bank_posting_pairs._identifier(ledger_entry["row"][
                             "payee_bank" if ledger_entry["direction"] == "out" else "payer_bank"])):
                     _invalid("银行双侧过账契约与来源事实不一致")
@@ -2381,16 +2404,22 @@ def _not_adopted(record):
     details = record["details"]
     if record["disposition"] != "duplicate" or "cancellation_role" in details:
         return frozenset()
+    return frozenset(_duplicate_support(details)["not_adopted"]) & {"trade_no", "self_account", "currency"}
+
+
+def _duplicate_support(details):
+    """What a repeated row keeps of its own cells (import_reprints.adopt); no fields where that is absent or malformed."""
+    nothing = {"not_adopted": []}
     try:
         basis = json.loads(details.get("table_structure_basis") or "{}")
-    except (TypeError, ValueError):
-        return frozenset()
+    except (TypeError, ValueError, RecursionError):
+        return nothing
     support = basis.get("duplicate_support") if isinstance(basis, dict) else None
     fields = support.get("not_adopted") if isinstance(support, dict) else None
     if (not isinstance(fields, list) or not all(isinstance(field, str) for field in fields)
             or not re.fullmatch(r"[0-9a-f]{64}", str(support.get("observed_sha256")))):
-        return frozenset()
-    return frozenset(fields) & {"trade_no", "self_account", "currency"}
+        return nothing
+    return support
 
 
 def _table_cancellation_flow(details, flow, policy, not_adopted=frozenset()):
@@ -2621,7 +2650,8 @@ def _validate_package(content, directory, unlike=None):
                        else "canvas_id,flow_id" if table == "untracked_flows"
                        else "anchor_id,direction,chosen_id" if table == "trace_judgments"
                        else "canvas_id,anchor_id,direction" if table == "trace_requests"
-                       else "policy" if table == "trace_status" else "batch_id" if table == "trace_unfinished" else "account")
+                       else "policy" if table == "trace_status" else "batch_id" if table == "trace_unfinished"
+                       else "cell,identity" if table == "trace_party_refusals" else "account")
                 if check.execute(f"select 1 from {table} group by {key} having count(*) > 1 limit 1").fetchone():
                     _invalid(f"{table} 标识重复")
                 required = key.split(",")
@@ -2656,6 +2686,9 @@ def _validate_package(content, directory, unlike=None):
                     or not json_valid(accounts) or json_type(accounts) <> 'ARRAY'
                     or batch_id <> 0 and batch_id not in {"(select id from batches)" if "batches" in paths else "(select 0 where false)"}
                     limit 1""",
+                "trace_party_refusals": """select 1 from trace_party_refusals where not regexp_full_match(cell,'[0-9a-f]{64}:[0-9]+-[0-9]+')
+                    or not json_valid(identity) or json_type(identity) <> 'ARRAY' or json_array_length(identity) <> 5
+                    or json_extract_string(identity,'$[0]') <> 'row' limit 1""",
                 "trace_requests": f"""select 1 from trace_requests where direction not in ('source','target')
                     or origin not in ('user','auto')
                     or drawn_ids is null or not json_valid(drawn_ids) or json_type(drawn_ids) <> 'ARRAY'
@@ -2814,7 +2847,7 @@ def _validate_package(content, directory, unlike=None):
                                                and (parser_version not in {table_tiered_headers.PROFILE, *table_import.TRIAL_XLSX_PROFILES}
                                                     or suffix == ".xlsx")
                                                and (parser_version != table_import.CODED_BANK_CSV_TRIAL_PROFILE or suffix == ".csv")
-                                               and ((suffix in (".zip", ".rar", ".7z") and parser_version in table_archive.SUPPORTED_PROFILES and sheet == ""
+                                               and ((suffix in rar_archive.ARCHIVE_SUFFIXES and parser_version in table_archive.SUPPORTED_PROFILES and sheet == ""
                                                      and (suffix == ".zip" or parser_version in table_import.NATIVE_OBSERVATION_PROFILES))
                                                     or (suffix in (".csv", ".tsv", ".txt", ".xlsx", ".xls")
                                                         and parser_version in table_import.SUPPORTED_PROFILES
@@ -3162,6 +3195,8 @@ def _import_package(content, progress):
                         trace_review.restore_verifications(con, new_cid, paths["trace_verifications"], mappings["flows"])
                     if "trace_judgments" in paths:
                         tracing.restore_judgments(con, new_cid, paths["trace_judgments"], mappings["flows"])
+                    if "trace_party_refusals" in paths:
+                        tracing.restore_refusals(con, new_cid, paths["trace_party_refusals"])
                     if "trace_requests" in paths:
                         tracing.restore_requests(con, new_cid, paths["trace_requests"], mappings["flows"], mappings["canvases"])
                     if "trace_pending" in paths:
@@ -3220,7 +3255,7 @@ def delete_package_case(case_id):
                     shutil.rmtree(photo_dir)
                 deleted = con.execute("select count(*) from flows where case_id=?", [case_id]).fetchone()[0]
                 con.execute("insert into import_file_gc(import_id,suffix,sha256,delete_after) select import_id,suffix,sha256,current_timestamp at time zone 'UTC' from import_sessions where case_id=? and source_state='retained' on conflict(import_id) do nothing", [case_id])
-                for table in ("import_intake_entries", "import_intake_files", "import_intake_sessions", "trace_pending", "trace_verifications", "untracked_flows", "trace_judgments", "trace_requests", "trace_status", "trace_unfinished", "own_transfers", "own_transfer_marks", "source_ledger_index", "source_index_marks", "flow_source_cards", "import_identity_cells", "analysis_state", "event_projection_cache_state", "event_observation_cache", "event_state", "resolved_events", "event_members", "mirror_pairs", "mirror_fold_groups", "mirror_state", "mirror_card_aliases", "mirror_card_ends", "mirror_card_doubts", "account_spellings", "account_spelling_matches", "account_partials", "account_partial_matches", "ledger_identities", "ledger_identity_pairs", "ledger_leg_folds", "ledger_identity_state", "mirror_groups", "mirror_group_members", "mirror_decisions", "mirror_decision_members", "source_number_cells", "source_number_members", "source_number_unnamed", "same_side_state", "same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds", "case_reversals", "same_side_decisions", "same_side_decision_members", "evidence_sources", "import_source_operations", "import_materials", "import_material_groups", "resolution_state", "resolution_revisions", "resolution_entities", "resolved_endpoints", "resolution_subject_aliases", "card_accounts", "import_records", "import_members", "flow_sources", "import_sources", "import_sessions"):
+                for table in ("import_intake_entries", "import_intake_files", "import_intake_sessions", "trace_pending", "trace_verifications", "untracked_flows", "trace_judgments", "trace_party_refusals", "counterparty_copies", "trace_requests", "trace_status", "trace_unfinished", "own_transfers", "own_transfer_marks", "source_ledger_index", "source_index_marks", "flow_source_cards", "import_identity_cells", "analysis_state", "event_projection_cache_state", "event_observation_cache", "event_state", "resolved_events", "event_members", "mirror_pairs", "mirror_fold_groups", "mirror_state", "mirror_card_aliases", "mirror_card_ends", "mirror_card_doubts", "account_spellings", "account_spelling_matches", "account_partials", "account_partial_matches", "ledger_identities", "ledger_identity_pairs", "ledger_leg_folds", "ledger_identity_state", "mirror_groups", "mirror_group_members", "mirror_decisions", "mirror_decision_members", "source_number_cells", "source_number_members", "source_number_unnamed", "same_side_state", "same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds", "case_reversals", "same_side_decisions", "same_side_decision_members", "evidence_sources", "import_source_operations", "import_materials", "import_material_groups", "resolution_state", "resolution_revisions", "resolution_entities", "resolved_endpoints", "resolution_subject_aliases", "card_accounts", "import_records", "import_members", "flow_sources", "import_sources", "import_sessions"):
                     con.execute(f"delete from {table} where case_id=?", [case_id])
                 for table in CASE_PKG_TABLES:
                     con.execute(f"delete from {table} where case_id=?", [case_id])

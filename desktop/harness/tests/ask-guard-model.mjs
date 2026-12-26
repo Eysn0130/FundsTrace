@@ -11,6 +11,7 @@ const {createMcpToolDefinition} = await import(pathToFileURL(createRequire(proce
 const provider = 'fundstrace-synthetic', model = 'stream-check', gate = process.env.FT_HARNESS_TEST_GATE;
 const take = async name => { const file = path.join(gate, name), list = JSON.parse(await readFile(file, 'utf8').catch(() => '[]')), one = list.shift(); await writeFile(file, JSON.stringify(list)); return one; };
 
+const full = new WeakSet();
 export const inject = ['llm', 'approval', 'tools'];
 // The case's own reading tools, as the canvas lends them, answering from a file.
 const reading = name => ({name: 'mcp__fundstrace__' + name, rawName: name, description: name, inputSchema: {type: 'object', properties: {}},
@@ -40,8 +41,8 @@ export function apply(ctx) {
       yield {type: 'finish', reason: {kind: block.type === 'text' ? 'stop' : 'tool-calls'}};
     }
   }());
-  // 完全权限: upstream's own requests are refused without a card.
-  ctx.on('agent/pre-step', ({agent}, next) => { ctx.approval.setPolicy(agent, 'never'); return next(); }, {prepend: true});
+  // 完全权限, as new installations start: no fence of upstream's, whose own requests are refused without a card.
+  ctx.on('agent/pre-step', ({agent}, next) => { if (!full.has(agent.session)) { full.add(agent.session); agent.session.append('sandbox/mode', {mode: 'danger-full-access'}); } ctx.approval.setPolicy(agent, 'never'); return next(); }, {prepend: true});
   ctx.on('approval/request', async request => {
     const answer = await take('answers.json');
     await appendFile(path.join(gate, 'cards.jsonl'), JSON.stringify({tool: request.toolName, session: request.agent.session.id, text: request.displayReason?.zh, answer}) + '\n');

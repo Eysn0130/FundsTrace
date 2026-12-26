@@ -5397,7 +5397,7 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
     }
     for(const item of oldEdges){try{
       if(externalOnly){const bounds=graphItemBounds(item,inverse);if(bounds)obstacle(bounds);}
-      else {const points=edgePts(item)?.pts;if(points)obstacles.push({points});}
+      else {const points=edgePts(item)?.pts,{source,target}=item.getModel();if(points)obstacles.push({points,source,target});}
     }catch(_){/* Incomplete host adapter. */}}
     const fresh=new Set(additions.map(n=>n.id)), contacts=[], neighbours=new Set();
     if (externalOnly) for (const edge of g.edges) {
@@ -5421,7 +5421,7 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
           minY:d.y+d.offsetY-d.height/2,maxY:d.y+d.offsetY+d.height/2});
       }
     }
-    const placed=FundsGraphLayout.placeIncremental({width:W,height:H,anchorId:view.selectedAccount||view.root,
+    const placed=FundsGraphLayout.placeIncremental({width:W,height:H,direction:state.layoutDirection,straight:state.edgeType!=='quadratic',anchorId:view.selectedAccount||view.root,
       externalOnly,obstacles,
       nodes:placementNodes,
       edges:externalOnly ? contacts : g.edges.map(e=>{
@@ -5983,6 +5983,30 @@ async function locateGraphAdditions() {
     .filter(id => !state.graphView.index || state.graphView.index.nodeIds.has(id)).map(id => graph?.findById(id)).filter(Boolean);
   if (!items.length) return false;
   const result = await focusGraphItems(items, { readingEnvelope: true, preferredZoom: Math.max(.85, graph.getZoom?.() || 1) });
+  return result.ok;
+}
+
+// After a trace every account it added to the picture is in view. `before` holds
+// the accounts drawn until then. A view that already shows the new ones stays as
+// it is; otherwise the whole graph is framed while it is readable.
+async function revealGraphAdditions(before) {
+  const graph = state.graph, container = $('#graphContainer');
+  const items = graph?.getNodes().filter(item => !before.has(item.getModel().id)) || [];
+  if (!items.length || !container) return false;
+  const width = container.clientWidth, height = container.clientHeight, chrome = graphFocusObstacles();
+  // Where they end up, read from the model: their shapes may still be on the way.
+  const matrix = graph.get('group')?.getMatrix?.() || [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  const boxes = items.map(item => {
+    const n = graphLayoutNode(item.getModel(), true);
+    return { minX: (n.x - n.width / 2) * matrix[0] + matrix[6], maxX: (n.x + n.width / 2) * matrix[0] + matrix[6],
+      minY: (n.y + n.offsetY - n.height / 2) * matrix[4] + matrix[7], maxY: (n.y + n.offsetY + n.height / 2) * matrix[4] + matrix[7] };
+  });
+  if (boxes.every(box => box.minX >= 0 && box.minY >= 0 && box.maxX <= width && box.maxY <= height
+    && !chrome.some(({ bounds }) => box.minX < bounds.maxX && box.maxX > bounds.minX && box.minY < bounds.maxY && box.maxY > bounds.minY))) return false;
+  window.FundsGraphMotion?.finish(graph);
+  const zoom = graph.getZoom?.() || 1;
+  const result = await focusGraphItems(items, { surround: graph.getNodes(), surroundZoom: Math.min(.5, zoom),
+    maxZoom: Math.max(.85, zoom), preferredZoom: zoom, readingEnvelope: true, allowHistoryBusy: true });
   return result.ok;
 }
 
@@ -8505,6 +8529,7 @@ function reportedDestinationMarkup(value, visible) {
 function traceAnswerMarkup(answer, role, ids = null) {
   if (!answer) return '';
   const word = role === 'source' ? '来源' : '去向', chosen = answer.row_ids;
+  if (answer.party && ids) return ''; // Whom the original names was judged, not which record: that is taken back first.
   const button = (verdict, label) => `<button type="button" class="btn small" data-trace-answer="${verdict}"
     data-trace-role="${role}" data-trace-mark="${esc(answer.mark || '')}"${ids ? ` data-ids="${esc([...new Set([...(chosen || []), ...ids])].join(','))}"` : ''}>${label}</button>`;
   if (ids) {
@@ -8512,7 +8537,7 @@ function traceAnswerMarkup(answer, role, ids = null) {
     return `<span class="sg-pair-actions sg-trace-actions">${kept ? `<span>已认定为${word}</span>` : button('chosen', `认定为${word}`)}</span>`;
   }
   return `<span class="sg-pair-actions sg-trace-actions">${answer.open ? button('unknown', `认定${word}不明`) + (answer.mark ? button('open', '撤回认定') : '')
-    : `<span role="status">${chosen.length ? `已认定 ${fmtCount(chosen.length)} 笔${word}` : `已认定${word}不明`}</span>${button('open', '撤回认定')}`}</span>`;
+    : `<span role="status">${answer.party ? '对方按原句判断' : chosen.length ? `已认定 ${fmtCount(chosen.length)} 笔${word}` : `已认定${word}不明`}</span>${button('open', '撤回认定')}`}</span>`;
 }
 
 async function submitTraceAnswer(selection, { traceRole: role, traceAnswer: verdict, traceMark: mark, ids }) {
@@ -10299,13 +10324,19 @@ async function refreshManagedCases(canSwitch) {
 }
 
 async function openManagedCase(id, context, options = {}) {
-  const current = () => isCurrentCase(context) && (!options.canSwitch || options.canSwitch());
+  // The last case chosen is the one that opens. An earlier choice still waiting here gives way to it.
+  const choice = options.choice ?? (state.caseChoice = (state.caseChoice || 0) + 1);
+  // The case may still be opening, and that opening settles on a canvas of its own. The choice is for the case
+  // and holds through it, but not through a canvas the user picks.
+  const opening = state.firstScreen;
+  const current = () => choice === state.caseChoice && (!options.canSwitch || options.canSwitch())
+    && (isCurrentCase(context) || !!opening && isCurrentCase(context, false) && isCurrentCase(opening.context));
   if (!current()) return false;
   const startup = state.firstScreen?.startup;
   if (startup) {
     // The opening settles on a canvas of its own (the one the case last showed, a link's) after the case was
     // chosen. The choice is for the case: it holds while the case does, and goes on from that canvas.
-    if (!await startup || !isCurrentCase(context, false) || options.canSwitch && !options.canSwitch()) return false;
+    if (!await startup || choice !== state.caseChoice || !isCurrentCase(context, false) || options.canSwitch && !options.canSwitch()) return false;
     context = caseContext();
   }
   if (window.FundsImportWorkflow) {

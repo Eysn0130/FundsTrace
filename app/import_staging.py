@@ -425,6 +425,47 @@ def _dispose_plan(connection, directory):
         connection.close()
     finally:
         directory.cleanup()
+        _in_use.discard(os.path.basename(directory.name))
+
+
+# The scratch of this process, and what each kind of scratch directory holds.
+_in_use = set()
+_SCRATCH = {"funds-trace-plan-": "plan.sqlite", "funds-trace-binding-": "lookup.sqlite"}
+
+
+def _scratch_directory(prefix):
+    from . import db
+    directory = tempfile.TemporaryDirectory(prefix=prefix, dir=db.DATA_DIR)
+    _in_use.add(os.path.basename(directory.name))
+    return directory
+
+
+def remove_left_scratch():
+    """Remove the scratch a process that ended without cleaning up left in the data folder.
+
+    For the one owner of the data folder, at its start. Only a directory of the exact name and content of such scratch
+    goes; anything else stays, and so does what cannot be removed.
+    """
+    from . import db, diagnostics
+    try:
+        entries = list(os.scandir(db.DATA_DIR))
+    except OSError as error:
+        diagnostics.record("import_scratch_left", error=error)
+        return
+    for entry in entries:
+        name = next((held for prefix, held in _SCRATCH.items() if entry.name.startswith(prefix)), None)
+        if name is None or entry.name in _in_use:
+            continue
+        try:
+            if not entry.is_dir(follow_symlinks=False):
+                continue
+            held = list(os.scandir(entry.path))
+            if all(item.name in (name, name + "-journal") and item.is_file(follow_symlinks=False) for item in held):
+                for item in held:
+                    os.unlink(item.path)
+                os.rmdir(entry.path)
+        except OSError as error:
+            diagnostics.record("import_scratch_left", error=error)
 
 
 class PlanStore:
@@ -435,8 +476,7 @@ class PlanStore:
     even if a caller holds one beyond the read cache's lifetime.
     """
     def __init__(self):
-        from . import db
-        directory = tempfile.TemporaryDirectory(prefix="funds-trace-plan-", dir=db.DATA_DIR)
+        directory = _scratch_directory("funds-trace-plan-")
         connection = None
         try:
             path = os.path.join(directory.name, "plan.sqlite")
@@ -765,6 +805,58 @@ class PlanStore:
                 "read_queries": self.read_queries, "write_batches": self.write_batches}
 
 
+class RowFacts(Mapping):
+    """One staged row to compare, at a fifth of the memory of the live record.
+
+    An upload's comparison needs every row at once. The rows of one table share
+    their field names, and rows near one another their accounts and names.
+    ``update`` writes the plan's own row and is the only way to change one.
+    """
+    __slots__ = "_rows", "_position", "_places", "_values"
+
+    def __init__(self, rows, position, places, values):
+        self._rows, self._position, self._places, self._values = rows, position, places, values
+
+    def update(self, values):
+        row = self._rows.at(self._position)
+        row.update(values)
+        self._places = {name: place for place, name in enumerate(row)}
+        self._values = tuple(dict.values(row))
+
+    def __getitem__(self, key):
+        return self._values[self._places[key]]
+
+    def get(self, key, default=None):
+        place = self._places.get(key)
+        return default if place is None else self._values[place]
+
+    def __contains__(self, key):
+        return key in self._places
+
+    def __iter__(self):
+        return iter(self._places)
+
+    def __len__(self):
+        return len(self._places)
+
+
+def row_facts(rows):
+    """Every staged row as ``RowFacts``; a plan held in memory stays as it is."""
+    if not isinstance(rows, StagedSequence):
+        return rows
+    shapes, met, facts = {}, {}, []
+    for row in rows:
+        names = tuple(row)
+        places = shapes.get(names)
+        if places is None:
+            places = shapes[names] = {name: place for place, name in enumerate(names)}
+        if len(met) > 4096:
+            met.clear()
+        facts.append(RowFacts(rows, row._staged_identity[1], places, tuple([met.setdefault(value, value) if type(value) is str else value
+                                                             for value in dict.values(row)])))
+    return facts
+
+
 class StagedSequence(Sequence):
     def __init__(self, store, kind):
         self.store, self.kind = store, kind
@@ -831,6 +923,19 @@ class StagedSequence(Sequence):
             "select position,payload,details_version,binding from items where kind=? order by position limit 1 offset ?",
             (self.kind, index)).fetchone()
         return store._track(self.kind, position, payload, version, binding)
+
+    def at(self, position):
+        """The live row stored at a position, whatever was removed before it."""
+        store, identity = self.store, (self.kind, position)
+        store._check()
+        if (live := store._live.get(identity)) is not None:
+            return live
+        store.flush()
+        store.read_queries += 1
+        found = store._con.execute("select payload,details_version,binding from items where kind=? and position=?", identity).fetchone()
+        if found is None:
+            raise KeyError(position)
+        return store._track(self.kind, position, *found)
 
     def select(self, *, member=None, lower=None, upper=None, disposition=None):
         store = self.store
@@ -995,13 +1100,12 @@ def _limit_pages(connection, limit):
 class _WorkingMaps:
     """One binding owns its scratch; both SQLite files share the plan budget."""
     def __init__(self, plan):
-        from . import db
         self.plan = plan
         self._closed = False
         self._namespace = 0
         self.plan_limit_changed = False
         self.read_queries = self.write_batches = self.index_encoded_bytes = 0
-        directory = tempfile.TemporaryDirectory(prefix="funds-trace-binding-", dir=db.DATA_DIR)
+        directory = _scratch_directory("funds-trace-binding-")
         connection = None
         try:
             path = os.path.join(directory.name, "lookup.sqlite")

@@ -1,4 +1,4 @@
-"""The decision table of ``docs/money-contract.md`` (posting-identity-v15): when two rows of one own account are one payment.
+"""The decision table of ``docs/money-contract.md`` (posting-identity-v16): when two rows of one own account are one payment.
 
 Every situation holds accounts and a day of its own, so one case reads them all. Each way of handing the files in, and
 every order of them, has to count the same payments and ask the same questions. All rows are synthetic.
