@@ -634,7 +634,8 @@ def _fee_counts(client, cid):
     ({}, (4, "111.00", 1)), ({"owns": ("000810", "000811", "000812")}, (4, "111.00", 1)),
     ({"balance": ""}, (4, "111.00", 1)), ({"at": "2032-06-07"}, (5, "111.50", 1)), ({"at": "2032-06-07 09:05"}, (5, "111.50", 1)),
     ({"number": "0000"}, (4, "111.00", 1)), ({"led": True}, (6, "141.50", 1)), ({"names": ("李四", "王五")}, (5, "111.50", 1)),
-], ids=["one", "three accounts", "no balance", "day only", "whole minute", "zeros", "two by the balances", "two holders"])
+    ({"number": "PAY-1"}, (5, "111.50", 1)),
+], ids=["one", "three accounts", "no balance", "day only", "whole minute", "zeros", "two by the balances", "two holders", "a number of one digit"])
 def test_a_fee_listed_under_two_accounts_meets_the_shared_number_of_another_file_alike(
         client, make_case, fee_headings, change, counts, order):
     """The first file lists the fee under both accounts of one holder, one posting by its five facts; short of the
