@@ -56,14 +56,30 @@ def test_a_name_beside_a_path_is_not_lost(question, kept):
 
 @pytest.mark.parametrize("before, name, after", [
     ("把合成丁的付款做成 Excel，保存为 ", "合成丙付款", "，最后一行合计"), ("把合成丁的付款做成 Excel，保存为", "合成丙付款", ""), ("合成丁的付款，文件名用 ", "合成丙转账明细", ""),
-    ("合成丁的付款另存为“", "合成丙和合成乙收了多少", "”"), ("把合成丁的付款命名为", "合成丙付了多少", " 存好"), ("合成丁的付款保存为 ", "合成丙的收款", "，按月汇总"), ("看看 ", "合成丙付款", " 里写了什么")])
+    ("合成丁的付款另存为“", "合成丙和合成乙收了多少", "”"), ("把合成丁的付款命名为", "合成丙付了多少", " 存好"), ("合成丁的付款保存为 ", "合成丙的收款", "，按月汇总"), ("看看 ", "合成丙付款", " 里写了什么"),
+    ("合成丁的付款保存为：", "合成丙的付款", ""), ("合成丁的付款，文件名：", "合成丙的付款", ""), ("合成丁的付款保存为「", "合成丙的付款", "」"), ("合成丁的付款，生成 ", "合成丙的付款", "")])
 def test_the_name_of_a_file_to_be_made_orders_nothing(before, name, after):
     question, files, *_ = canvas_paths.split(f"{before}{name}.xlsx{after}")
     assert "合成丙" not in question and "合成乙" not in question and question.startswith(before) and question.endswith(after) and name in files
 
 
-def test_a_person_said_to_be_the_holder_is_no_name_of_a_file():
-    assert "合成丁" in canvas_paths.split("查付款户名为合成丁的流水并对照收据.xlsx")[0]
+@pytest.mark.parametrize("question, kept", [
+    ("把合成丁付款整理成明细.xlsx", "合成丁"), ("把合成丁三月付款整理成明细.xlsx", "合成丁三月"), ("把合成丁付款生成明细.xlsx", "合成丁"), ("查合成丁付款对应流水.xlsx里哪一笔", "合成丁"),
+    ("导出成Excel再核对合成丁的收据.xlsx", "合成丁"), ("把流水存为表格并核对合成丁的回单.pdf", "合成丁"), ("导出到Excel并对照合同QH-HT-21.pdf", "QH-HT-21"),
+    ("保存到桌面后查合成丁三月的付款对照收据.xlsx", "合成丁三月"), ("现金存到合成丁卡里的有几笔对照存款单.pdf", "合成丁"), ("合成丁存到合成乙账户的钱和收据.xlsx对得上吗", "合成乙"),
+    ("查付款户名为合成丁的流水并对照收据.xlsx", "合成丁"), ("收款人名为合成丁的付款对照收据.xlsx", "合成丁"), ("对方名称是合成丁的付款对照收据.xlsx", "合成丁"),
+    ("名叫合成丁的人付了多少对照收据.xlsx", "合成丁"), ("核对名为 6200000000000101.xlsx 的流水", "6200000000000101")])
+def test_who_is_asked_about_beside_a_file_stays(question, kept):
+    assert kept in canvas_paths.split(question)[0]
+
+
+def test_the_number_of_a_contract_is_still_found_in_its_name():
+    assert "QH-HT-21" in canvas_paths.split("合同名称为借款合同QH-HT-21.pdf约定多少")[1]
+
+
+def test_an_order_for_a_file_is_answered_for_its_person(ask):  # noqa: F811
+    for question in ("把合成丁付款整理成明细.xlsx", "导出成Excel再核对合成丁的收据.xlsx"):
+        assert "合成丁" in asking(ask, question)().split("（本案")[0], question
 
 
 @pytest.mark.parametrize("path", [

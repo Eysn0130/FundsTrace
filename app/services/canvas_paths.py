@@ -14,14 +14,17 @@ _ROOT = re.compile(
     rf"(?:file:[\\/]*)?(?<![A-Za-z0-9])[A-Za-z]:[\\/]+|file:/+|(?<!\\)\\\\+|%\w+%[\\/]+|(?<![A-Za-z0-9_/:.])~[\\/]+"
     rf"|(?<![\w./\\])\.{{1,2}}[\\/]+|(?<![A-Za-z0-9_/:.])/+(?={_KNOWN}/)|(?:^|(?<=\s))/+(?=[A-Za-z0-9_.-]+/)", re.I)
 # Words of a sentence. The strong ones stand in no name of a file; 付款凭证 and 查封清单 are names, though.
-_ASKING = re.compile("多少|谁|吗|呢|什么|哪|几笔|对照|对比|核对|比较|参考|详见|是否|是不是|等于|一致|付给|转给|汇给|打给|付了|转了|收了|收到|之间|一共|总共|约定")
+_ASKING = re.compile("多少|谁|吗|呢|什么|哪|几笔|对照|对应|对比|核对|比较|参考|详见|是否|是不是|等于|一致|付给|转给|汇给|打给|付了|转了|收了|收到|之间|一共|总共|约定")
 _WORD = re.compile(_ASKING.pattern + "|打开|根据|附件|文件夹?|目录|转换|导入|上传|一下|请|先|再|[把将的和与跟及读看查在从用到按见里中内下上给了并]|[付转汇](?!款|账)|收(?!据|款|条|入证)|[有是]|[一-鿿](?=[A-Za-z0-9_-]*[A-Za-z])")
 _JOINS = re.compile("[和与跟及并的]|对照|核对|对比|比较|约定|对应|是否|有没有")
 _VERB = re.compile(_ASKING.pattern + "|打开|[查看读并再]")
 _BREAK = re.compile(r"[\s，。？！；、“”‘’「」《》（）()]")
 _NEVER = ':*?"<>|\n\r'
 # What comes behind these is the name of a file to be made, whole: 保存为 周测试付款.xlsx orders nothing more of 周测试.
-_SAVED = re.compile(r"(?:(?:保存|另存|存|命名|取名|导出)[为成到]|(?<![户姓])名(?:字|称)?(?:用|为|是|叫做?))\s*[“\"《]?\s*")
+_SAVED = re.compile(r"(?:(?:保存|另存|命名|取名|导出)[为成到]|存[为成]|(?:做|整理|汇总|写|生|制|输出)成|文件的?名(?:字|称)?(?:用|为|是|叫做?)?)\s*[：:]?\s*[“\"《「『‘']?\s*")
+# Unless it is what kind of file, or where, or the next thing asked: 导出成Excel再核对周测试的收据.xlsx.
+_NO_NAME = re.compile(r"(?:一[份个张])?(?:Excel|Word|PDF|CSV|电子表格?|表格?(?!$)|文件|文档|桌面)(?![A-Za-z])(?!\.)"
+                      r"|.*(?:再|并|然后|之后|以后|后)(?:[和与跟]|再|去|查|看|核|对|比)", re.I)
 _CODE = r"[A-Za-z0-9_-]*[A-Za-z][A-Za-z0-9_-]*"
 _FOLDER = re.compile(
     rf"(?<![合同协议])(?:文件夹(?:名?叫|名为|名|是)?|目录|(?<![A-Za-z0-9])[A-Za-z]盘(?:里的?|中的?|上的?|下的?|的)?)\s*[“\"'‘「]?({_CODE})[”\"'’」]?(?!\.?[A-Za-z0-9])"
@@ -148,7 +151,7 @@ def split(text):
         name, stem = found[0], _base(found[0])
         if saved := [*_SAVED.finditer(text, max(0, found.start() - 20), found.end())]:
             begin = saved[-1].end() - found.start()
-            if 0 <= begin < len(stem):
+            if 0 <= begin < len(stem) and not _NO_NAME.match(stem[begin:]):  # It ends directly before the name or inside it.
                 return name[:begin] + gone(name[begin:])
         own = re.search(rf"[(（]?({_CODE})[)）]?(?:\s*[(（]\d+[)）])?$", stem)
         if own and re.search(r"\d", own[1]) and _PAPER.search(
