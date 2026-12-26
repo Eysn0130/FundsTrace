@@ -3103,6 +3103,12 @@ def _party_number(text):
     return bool(_PARTY_ACCOUNT.fullmatch(key) and not _PERSON_NUMBER.fullmatch(key) and not _company_number(key))
 
 
+def whole_party_number(text):
+    """Whether a cell writes one whole account number: no mask, no tail of one, no word."""
+    text = _text(text)
+    return "*" not in unicodedata.normalize("NFKC", text) and _party_number(text)
+
+
 def _shared_account(first, second):
     """Whether two columns' texts hold one account: spaced, with a sub-account, or masked otherwise."""
     def base(text):
@@ -8155,6 +8161,8 @@ def _value(row, candidate):
             traded = _text(row[yields[0]]) if yields[0] < len(row) else ""
             return written[booked] or ("" if traded and not _identity_placeholder(traded) else written[not booked])
         index = yields[booked]
+    if "whole_numbers" in candidate and (index >= len(row) or not whole_party_number(row[index])):
+        return ""
     return row[index] if index < len(row) else ""
 
 
@@ -13216,6 +13224,9 @@ ADMITTED_COLUMN = object()
 # The same for a use the whole-column check decided by itself (decisions/import_verified.py); the evidence
 # reads RULE_COLUMN_BASIS. Unlike the balance-chain rule's columns, its heading must name the use.
 ADMITTED_RULE_COLUMN = object()
+# The other party's account told by a second book of the case, taken by the check or confirmed by the user: only a cell
+# that writes a whole account number gives its row one. The evidence reads MODEL_COLUMN_BASIS or the user's own.
+ADMITTED_PARTY, CONFIRMED_PARTY = object(), object()
 _MODEL_COLUMNS = contextvars.ContextVar("model_columns", default=None)
 
 
@@ -13767,6 +13778,9 @@ def _inject_model_columns(candidates, headers, labels, chosen, profile, query_ow
     names = [_norm(_text(header)) for header in headers]
     for field, (column, basis) in sorted(chosen.items()):
         index, by_chain = column - 1, basis == RULE_COLUMN_BASIS
+        whole = basis is ADMITTED_PARTY or basis is CONFIRMED_PARTY
+        if whole and field != "counter_account":
+            raise ModelColumnError("所选列用途与已核对的原列冲突")
         if field not in _MODEL_COVERS or not 0 <= index < len(headers) or not labels[index]:
             raise ModelColumnError("所选列超出本表区")
         if by_chain:
@@ -13778,8 +13792,10 @@ def _inject_model_columns(candidates, headers, labels, chosen, profile, query_ow
             elif (field not in ("amount", "income_amt", "expense_amt", "balance")
                     or _chosen_money_parts(headers[index], profile)[2] != "元/默认基础单位"):
                 raise ModelColumnError("余额链认定只用于本方金额、余额与方向列")
-        elif basis is ADMITTED_COLUMN:
+        elif basis is ADMITTED_COLUMN or basis is ADMITTED_PARTY:
             basis = MODEL_COLUMN_BASIS
+        elif basis is CONFIRMED_PARTY:
+            basis = "manual_override"
         elif basis is ADMITTED_RULE_COLUMN:
             basis = RULE_COLUMN_BASIS
         elif field in _MODEL_CONFIRM_HEADINGS and basis != "manual_override":
@@ -13823,7 +13839,8 @@ def _inject_model_columns(candidates, headers, labels, chosen, profile, query_ow
                               "source_name": _text(headers[index]),
                               "unit_currency": "CNY" if unit in {"人民币元", "cny"} else "",
                               "basis": basis, "mapping_evidence_basis": basis,
-                              **({"by_balance": True} if by_chain and field == "direction" else {}), **chosen}]
+                              **({"by_balance": True} if by_chain and field == "direction" else {}),
+                              **({"whole_numbers": True} if whole else {}), **chosen}]
         if field in {"trade_time", "time_part"}:
             candidates[field][0].update(time_role=_source_time_role(base),
                                         time_corroborates=base in _TIME_CORROBORATION_HEADERS,

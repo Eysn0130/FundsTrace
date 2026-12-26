@@ -1010,7 +1010,7 @@ class RegionRows:
                 return self._built[1]
             self._close()
             columns = [column for column in self.columns
-                       if column in region.cells and not self._withheld(region.headings.get(column) or "")]
+                       if column in region.cells and (column == self.asked or not self._withheld(region.headings.get(column) or ""))]
             connection = duckdb_engine.connect()
             try:
                 case_database._bound(connection, min(case_database._memory_budget(), _ROWS_MEMORY))
