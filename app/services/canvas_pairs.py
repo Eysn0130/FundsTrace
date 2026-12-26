@@ -213,15 +213,18 @@ _FILE_FOR = re.compile(rf"(?:请|麻烦|帮我|再|也|现在)*(?:给|为|替|�
 # wish, 回款也要 or 另附全部流水, and then nothing is settled.
 _LAYOUT = re.compile(rf"(?:按照?别人|每组|写明|列明|注明|标明|表头|标题|首行|字体|字号|斜体|加粗|粗体|黑体|宋体|红色|蓝色|灰色|底色|颜色|居中|对齐|列宽|边框|横向|纵向|公式|格式|文字|数字|千分位|小数|保留|打印|谢谢|一下|设[为成]|不要|不用|只要|需要|分别|所有|全部|并且|"
                      rf"最后|末尾|最下面|按照|对方|时间|日期|月份|金额|数额|笔数|币种|摘要|备注|账号|卡号|序号|流水号|合计|总计|小计|总额|汇总|统计|分组|排序|排列|倒序|升序|降序|以及|大额|单笔|超过|大于|小于|不到|不足|以[上下]|人民币|美元|港[币元]|欧元|"
-                     rf"{_FILE_WORD}|{_DATE}|每一?[张份个页行笔列]?|第?[一1二两三3-9][张份个页行列]?|[\d.]+万?元?|各自?|要有?|加上?|写上?|[的请把将标用是为成有都也再并按分日排从由到大小早晚高低多少新旧先后和及与、（）()“”\"])*+", re.I)
-_SAVED_AS = re.compile("(?:并且?|再|都|分别|各自|文件)*(?:另?保?存(?:[一1]?份)?[为成到在入]|放[到在]|命名|取名|叫做?|文件名)")
+                     rf"{_FILE_WORD}|{_DATE}|[\d.]+(?:[张份个页行笔列位]|万?元?)|每一?[张份个页行笔列]?|第?[一二两三][张份个页行列位]?|各自?|要有?|加上?|写上?|[的请把将标用是为成有都也再并按分月日排从由到大小早晚高低多少新旧先后和及与、（）()“”\"])*+", re.I)
+_SAVED_AS = re.compile("(?:并且?|再|都|分别|各自|文件)*(?:另?保?存(?:[一1]?份)?[为成到在入]?|放[到在]|[命取]名[为成叫]?|叫做?|文件名为?)")
 # At the head of its clause or right behind what is wanted: 不要去掉收款 wants it.
 _REFUSED = re.compile(rf"(?:^|(?<=[{_STOP}款出账进到入]))(?:不要|不用|不含|不算|不包括|不列|(?<!分)别列|去掉|剔除)(?:列出?|写|放|包括)?(?:(?P<payer>{_SAID_ALONE['payer']})|(?P<payee>{_SAID_ALONE['payee']}))(?:的?(?:钱|明细|流水|记录))?(?=$|[{_STOP}])")
 # 付款和全部流水, 付款（包括全部流水）, 与他们的付款: more than the payments of those named, or perhaps another's.
 _MORE = re.compile(rf"[和与跟及][他她]们|(?:流水|明细|记录)(?:和|及|与|以及|、).*(?:{'|'.join(_SAID_ALONE.values())})|(?:和|及|与|以及|、|再|也|并).{{0,4}}(?:流水|明细|记录)|"
-                   r"(?:包括|包含|[（(]).*(?:流水|明细|记录)|(?:流水|明细|记录).*(?:包括|包含|[（(])")
-# Behind the name or the place of a file another wish may begin.
-_FURTHER = re.compile("[并也再把将列附写加要]|同时|包括|包含|流水|明细|交易|[来回进]款|到账|钱")
+                   r"(?:包括|包含|[（(]).*(?:流水|明细|记录)|(?:流水|明细|记录).*(?:包括|包含|[（(])|"
+                   r"(?:以及|[和及与]|加上?|包括|包含)(?:全部|所有)|(?:全部|所有)的?[也都]?要?$")
+# Where and as what the files are kept, 林合成付款 和 周测试付款 or 本案文件夹, and nothing else: 付款和进项两张表 is a second wish.
+_WAY_NAME = rf"(?:{'|'.join(_SAID_ALONE.values())})(?:明细|汇总|记录|情况|报告|表)*"
+_FILE_NAME = rf"{_UNIT}(?:的)?(?:{_WAY_NAME}|[付收]款?)?(?:{_FILE_WORD})?"
+_KEPT = re.compile(rf"(?:[和、及与]?{_FILE_NAME}(?:[和、及与]{_FILE_NAME})*|{_WAY_NAME}(?:{_FILE_WORD})?|(?:本案|案件|这个|桌面|电脑|文件夹|目录|里面?|中|上|下|到|各自的?|[一1]?[张份个]|姓名|名字|{_FILE_WORD})*)", re.I)
 
 
 def _for_whom(text):
@@ -238,7 +241,7 @@ def _for_whom(text):
             files.append((at, one[1]))
             part = rest
         elif _SAVED_AS.match(part):
-            if _FURTHER.search(re.sub(rf"({'|'.join(_SAID_ALONE.values())})明细", r"\1", part[_SAVED_AS.match(part).end():])):
+            if not _KEPT.fullmatch(part, _SAVED_AS.match(part).end()):
                 return ""
             names.append(at)  # 分别保存为 甲付款.xlsx 和 乙付款.xlsx: what the files are called, with or without their endings.
             continue
@@ -246,7 +249,7 @@ def _for_whom(text):
             continue  # Whoever is named there is read with the words beside them.
         told = [side for side, way in _ALONE_WAY.items() if way.fullmatch(part)]
         # 给林合成做一张付款表 may be a table of what was paid to them.
-        if told and (_MORE.search(part) or part is rest and not re.match("并|列|写|只|内容|里|包", part)) or not told and not _LAYOUT.fullmatch(part):
+        if _MORE.search(part) or told and (part is rest and not re.match("并|列|写|只|内容|里|包", part)) or not told and not _LAYOUT.fullmatch(part):
             return ""
         sides.update(told)
     if not files or len(sides) != 1 or sides & refused or any((_ANY_IN if sides == {"payer"} else _ANY_OUT).search(parts[at]) for at in names):
