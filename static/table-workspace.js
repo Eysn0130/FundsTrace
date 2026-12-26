@@ -208,13 +208,12 @@
   // Replacing the rows between press and release loses the click: the pressed button is gone. A result waits for
   // the release, and for the click that follows it.
   let press = null;
-  function holdPress() {
+  function holdPress(ends) {
     let release;
     const held = { ended: new Promise(resolve => { release = resolve; }) };
-    const ends = ['pointerup', 'pointercancel', 'keyup', 'blur'];
     const end = event => {
       // The press itself takes the focus from another element, whose blur passes here too.
-      if (event?.type === 'blur' && event.target !== window) return;
+      if (event?.type === 'blur' && event.target !== window || event?.type === 'keyup' && event.key !== ' ') return;
       for (const type of ends) window.removeEventListener(type, end, true);
       clearTimeout(limit);
       setTimeout(() => { if (press === held) press = null; release(); }, 0);
@@ -1274,9 +1273,9 @@
         onSubmit: submitFilters });
       if (picker) entityPickers.push(picker);
     }
-    $('#flowTbody').addEventListener('pointerdown', event => { if (event.button === 0 && !press) holdPress(); }, true);
-    // Space clicks a button when it is released.
-    $('#flowTbody').addEventListener('keydown', event => { if (event.key === ' ' && event.target.closest('button') && !press) holdPress(); }, true);
+    $('#flowTbody').addEventListener('pointerdown', event => { if (event.button === 0 && !press) holdPress(['pointerup', 'pointercancel', 'blur']); }, true);
+    // Space clicks a button or a checkbox when it is released.
+    $('#flowTbody').addEventListener('keydown', event => { if (event.key === ' ' && event.target.closest('button,input') && !press) holdPress(['keyup', 'blur']); }, true);
     $('#flowTbody').addEventListener('click', event => {
       const tr = event.target.closest('tr[data-id]'); if (!tr) return;
       if (event.target.matches('.flow-ck') || event.target.closest('.flow-anchor')) {

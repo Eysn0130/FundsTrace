@@ -795,7 +795,24 @@ test('a failure ends once another command has put the row on the canvas', async 
   await f.membership.set([2], true, { announce: true }); assert.ok(f.membership.snapshot().failures['2']);
   reject = false; await f.env.trackFlows([2]);
   assert.deepEqual(f.tracked.get('1:0'), [1, 2]); assert.equal(f.membership.snapshot().failures['2'], undefined);
+  await f.h.element('#btnUndo').onclick();
+  assert.deepEqual(f.tracked.get('1:0'), [1]); assert.equal(f.membership.snapshot().failures['2'], undefined, 'an undo does not bring it back');
 });
+
+for (const [name, then, expected] of [
+  ['undone', async f => { await f.h.element('#btnUndo').onclick(); f.view.ready = true; }, []],
+  ['kept while the view fails', async f => { f.view.pending = false; }, ['已上图 1 条记录']],
+  ['kept on a canvas that is left', async f => { f.env.activateCanvas(7); }, ['原画布已上图 1 条记录']]]) {
+  test('a written row click is reported as it stands: ' + name, async () => {
+    const f = editor(), pause = () => new Promise(resolve => setTimeout(resolve, 120)); f.view = { ready: true, pending: true };
+    f.env.window.FundsInvestigation = { projectionReady: () => f.view.ready, projectionPending: () => f.view.pending };
+    f.intercept(path => { if (path === '/api/track/state') f.view.ready = false; return null; });
+    const click = f.membership.set([2], true, { announce: true }); await pause();
+    assert.deepEqual(f.tracked.get('1:0'), [1, 2]); assert.deepEqual(f.messages, []);
+    await then(f); await pause(); await click;
+    assert.deepEqual(f.messages.map(item => item.message).filter(text => /上图/.test(text)), expected);
+  });
+}
 
 test('a write shared with the overview counts only the clicked rows in its message', async () => {
   const f = editor(), gate = deferred();

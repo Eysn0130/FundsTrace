@@ -1569,14 +1569,16 @@ test('a refresh neither moves the rows nor replaces them while a button is press
 });
 
 for (const [name, press, end] of [['a cancelled pointer', ['pointerdown', {button:0}], ['pointercancel', {}]],
-  ['a window left', ['pointerdown', {button:0}], null], ['Space', ['keydown', {key:' '}], ['keyup', {}]]]) {
+  ['a window left', ['pointerdown', {button:0}], null], ['Space', ['keydown', {key:' '}], ['keyup', {key:' '}]]]) {
   test('a held press ends with ' + name, async () => {
     const f = harness(); await f.search();
     const before = f.rows().map(row => row.dataset.id); f.network(() => ({ ...pageResult(1, 1), rows: [flow(3)] }));
-    const button = f.rows()[0].querySelector('.act-track'); button.closest = selector => selector === 'button' ? button : null;
+    const button = f.rows()[0].querySelector('.act-track'); button.closest = selector => selector.startsWith('button') ? button : null;
     f.element('flowTbody').fire(press[0], {target:button, ...press[1]});
     const refresh = f.search(1, {refresh:true}); await flush();
     assert.deepEqual(f.rows().map(row => row.dataset.id), before);
+    f.windowEvent('keyup', {key:'Shift'}); await flush();
+    assert.deepEqual(f.rows().map(row => row.dataset.id), before, 'another key does not end the press');
     end ? f.windowEvent(...end) : f.windowEvent('blur', {target:f.context.window});
     assert.equal(await refresh, true); assert.deepEqual(f.rows().map(row => row.dataset.id), ['3']);
   });
@@ -1599,6 +1601,10 @@ test('a refresh that takes over an unanswered query, or a retry, still says that
   gate.resolve(pageResult(1, 2)); await Promise.all([query, refresh]); assert.equal(f.element('resultInfo').hidden, true);
   f.network(() => Promise.reject(new Error('Synthetic refresh failure')));
   assert.equal(await f.search(1, {refresh:true}), false); assert.match(f.element('resultInfo').textContent, /查询失败/);
+  const again = deferred(); f.network(() => again.promise);
+  f.element('flowTableScroll').fire('keydown', {key:'ArrowUp'}); await flush();
+  assert.equal(f.element('resultInfo').textContent, '查询中…');
+  again.resolve(pageResult(1, 2)); await flush(); assert.equal(f.element('resultInfo').hidden, true);
 });
 
 test('overview page-all and keyboard membership use selected observation sets without expanding a filtered event', async () => {

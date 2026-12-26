@@ -744,13 +744,12 @@
       await new Promise(resolve => setTimeout(resolve, 50));
     }
   }
-  // Written rows are on the canvas once the view in force (a time window, a scope) has been read with them.
+  // Written rows are drawn once the view in force (a time window, a scope) has been read with them.
   async function waitMembershipDrawn(current) {
     const view = window.FundsInvestigation, deadline = Date.now() + 30000;
     while (current() && view?.projectionReady?.() === false && view.projectionPending?.() === true && Date.now() < deadline) {
       await new Promise(resolve => setTimeout(resolve, 50));
     }
-    return view?.projectionReady?.() !== false;
   }
   function membershipSnapshot() {
     const current = isCurrentCase(membershipContext);
@@ -765,9 +764,10 @@
       }
     }
     const failures = {};
-    // Another command may have done since what failed here.
     if (current) for (const [id, failure] of membershipFailures) {
-      if (state.tracked.has(Number(id)) !== failure.included) failures[id] = failure.message;
+      // Another command has done since what failed here: the failure is over, also after an undo.
+      if (state.tracked.has(Number(id)) === failure.included) membershipFailures.delete(id);
+      else failures[id] = failure.message;
     }
     return Object.freeze({ token: membershipToken, bindingToken: membershipToken,
       context: Object.freeze({ ...membershipContext }),
@@ -822,14 +822,16 @@
     membershipFailures = new Map(); membershipWaiters = []; membershipDraining = false;
   }
 
-  function announceMembership(added, removed, result) {
-    if (removed) closeDrawer();
+  // `holds` leaves out what was taken back before the message, `left` names a canvas no longer shown.
+  function announceMembership(added, removed, result, holds = () => true, left = false) {
     // Left out: records with no account at either end are counted, not drawn (L6); those
     // taken back by a reversal of another file count nowhere. The write may hold other rows too.
-    const tracked = new Set(result.tracked_ids.map(String)), drawn = added.filter(id => tracked.has(String(id))).length;
-    const undrawable = Math.min(added.length - drawn, Number(result.undrawable?.count || 0));
-    toast([added.length ? `已上图 ${drawn} 条记录` : '', removed ? `已移除 ${removed} 条记录` : '',
-      undrawable ? `${undrawable} 条两端都没有可显示的账号，未上图（原始流水仍在明细中）` : ''].filter(Boolean).join('；'), undrawable ? 'warn' : 'ok');
+    const tracked = new Set(result.tracked_ids.map(String)), written = added.filter(id => tracked.has(String(id)));
+    const undrawable = Math.min(added.length - written.length, Number(result.undrawable?.count || 0));
+    const drawn = written.filter(id => holds(id, true)).length, gone = removed.filter(id => holds(id, false)).length;
+    const text = [drawn || written.length < added.length ? `已上图 ${drawn} 条记录` : '', gone ? `已移除 ${gone} 条记录` : '',
+      undrawable ? `${undrawable} 条两端都没有可显示的账号，未上图（原始流水仍在明细中）` : ''].filter(Boolean).join('；');
+    if (text) toast((left ? '原画布' : '') + text, undrawable ? 'warn' : 'ok');
   }
 
   async function drainMembership() {
@@ -885,10 +887,15 @@
               if (membershipDesired.get(id) === intent) membershipDesired.delete(id);
               membershipFailures.delete(id);
             }
-            if (announced.length) announce = () => announceMembership([...added], announced.length - added.size, result);
+            const removed = announced.filter(([, intent]) => !intent.included).map(([id]) => id);
+            if (removed.length) closeDrawer();
+            if (announced.length) announce = () => announceMembership([...added], removed, result,
+              (id, included) => !current() || state.tracked.has(Number(id)) === included, !isCurrentCase(context));
           });
           // Outside the lock: the rows stay waiting, other commands go on.
-          if (await waitMembershipDrawn(current) && current()) announce?.();
+          // The write stands even if that view fails or the canvas is left, so it is always said.
+          await waitMembershipDrawn(current);
+          announce?.();
         } catch (error) {
           if (token !== membershipToken || !isCurrentCase(context)) {
             // Refused because this canvas changed elsewhere: it was read again, which ended the queue.
@@ -1165,7 +1172,8 @@
         state.justAdded = new Set(result.tracked_ids.filter(id => added.has(String(id)))); state.forceFit = false;
       } });
       if (result && isCurrentCase(context)) {
-        announceMembership(remove ? [] : ids, remove ? ids.length : 0, result);
+        if (remove) closeDrawer();
+        announceMembership(remove ? [] : ids, remove ? ids : [], result);
       }
     });
   }
