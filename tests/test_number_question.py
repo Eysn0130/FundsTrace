@@ -1,10 +1,9 @@
 """A number the case has no book for, asked about once for a pair and a route. Synthetic only, no model process.
 
-The two first models and the proof's witness are stand-ins here: what a heading names is given by the test, and the
-proof takes a place under the headings the test calls witnesses."""
+The two first models are stand-ins here: what a heading names is given by the test."""
 import pytest
 
-from app import analysis_snapshot, db, mirror_pairs, number_proof
+from app import analysis_snapshot, db, mirror_pairs
 from app.services.decisions import evidence_number, heading_meaning, number_question
 from app.services.desktop_model_trial import Choice
 from test_official_review_tools import agent_review, calls, gate
@@ -56,25 +55,6 @@ def _walk(client, cid, first):
         [step] = map(int, got["picked_ids"])
 
 
-@pytest.fixture
-def witness(monkeypatch):
-    """The proof with a witness: a place under one of these headings lifts what is missing for want of payments."""
-    headings, plain = {"本户卡片", "担保人卡号", "原销户卡号", "主卡号码"}, number_proof.prove
-
-    def prove(case_id, number, book, witness=None):
-        case = number_proof.Case(case_id, [number])
-        answer = case.answer(number, book)
-        if witness is None or answer.reason not in number_question._FEW:
-            return answer
-        places = evidence_number.search(case_id, number, number_question._own_numbers(case_id, book), check=lambda: None).places
-        if not any(number_question._witness(place) == witness and place.heading in headings for place in places):
-            return number_proof.Answer(False, "witness_missing")
-        return number_proof.Answer(True, "stated_link", tuple(sorted(
-            (pair.writer, pair.other) if pair.paying else (pair.other, pair.writer) for pair, _ in case.pairs[number] if pair.free)))
-    monkeypatch.setattr(number_proof, "prove", prove)
-    return headings, plain
-
-
 def _models(local, monkeypatch, names, *, sure=.99):  # noqa: F811
     """The two first models, who say what a heading names: {heading: meaning, or (meaning of d1-2b, of d3-nano)}."""
     runtime = local()
@@ -107,7 +87,7 @@ def _open(cid):
     return len(db.q_raw("select 1 from mirror_groups where case_id=? and verdict is null", [cid]))
 
 
-def test_a_heading_both_models_read_as_the_books_own_opens_the_route(client, make_case, local, monkeypatch, witness):  # noqa: F811
+def test_a_heading_both_models_read_as_the_books_own_opens_the_route(client, make_case, local, monkeypatch):  # noqa: F811
     cid, ids = _route(client, make_case, "本户卡片")
     first = ids[A, SHOP, A]
     assert _walk(client, cid, first) == ([A], "pending")
@@ -124,15 +104,26 @@ def test_a_heading_both_models_read_as_the_books_own_opens_the_route(client, mak
 
 
 @pytest.mark.parametrize("names,reason", [
-    ({"担保人卡号": "OTHER"}, number_question.OTHER),
-    ({"原销户卡号": "FORMER"}, number_question.OTHER),
-    ({"本户卡片": "OWN", "原销户卡号": "FORMER"}, number_question.DENIED),
-    ({"本户卡片": ("OWN", "OTHER")}, number_question.OTHER),
+    ({"受益人卡号": "OTHER"}, number_question.OTHER),
+    ({"停用卡号": "FORMER"}, number_question.OTHER),
+    ({"本户卡片": "OWN", "停用卡号": "FORMER"}, number_question.DENIED),
+    ({"本户卡片": ("OWN", "OTHER")}, number_question.DENIED),
 ])
-def test_a_heading_that_names_something_else_opens_nothing(client, make_case, local, monkeypatch, witness, names, reason):  # noqa: F811
+def test_a_heading_that_names_something_else_opens_nothing(client, make_case, local, monkeypatch, names, reason):  # noqa: F811
     cid, ids = _route(client, make_case, *names)
     _models(local, monkeypatch, names)
     assert _ask(client, cid) == [("undecided", reason)]
+    assert _walk(client, cid, ids[A, SHOP, A]) == ([A], "pending") and _open(cid) == 1
+
+
+@pytest.mark.parametrize("headings,reason", [
+    (("担保人卡号",), number_question.OTHER), (("原销户卡号",), number_question.OTHER),
+    (("本户卡片", "原销户卡号"), number_question.DENIED),
+])
+def test_a_heading_the_program_reads_as_no_own_number_reaches_no_model(client, make_case, local, monkeypatch, headings, reason):  # noqa: F811
+    cid, ids = _route(client, make_case, *headings)
+    _, asked = _models(local, monkeypatch, dict.fromkeys(headings, "OWN"))
+    assert _ask(client, cid) == [("undecided", reason)] and asked == []
     assert _walk(client, cid, ids[A, SHOP, A]) == ([A], "pending") and _open(cid) == 1
 
 
@@ -159,13 +150,13 @@ def _says(answer, confidence=.96):
 
 
 @pytest.mark.parametrize("names,turns,outcome", [
-    ({"主卡号码": ("OWN", "OTHER")}, None, ("undecided", number_question.OTHER)),
+    ({"主卡号码": ("OWN", "OTHER")}, None, ("undecided", number_question.DENIED)),
     ({"主卡号码": "OWN"}, (_LOOK, _says("B1")), ("adopted", None)),
     ({"主卡号码": "OWN"}, (_LOOK, _says("OPEN")), ("undecided", "review_abstained")),
     ({"主卡号码": "OWN"}, (_LOOK, _says("B1", .80)), ("undecided", "confidence_below_gate")),
     ({"主卡号码": "OWN"}, (_says("B1"),), ("undecided", "review_evidence_missing")),
 ], ids=["vetoed", "yes", "open", "unsure", "without-looking"])
-def test_an_unsure_heading_is_the_reviews(client, make_case, local, monkeypatch, witness, names, turns, outcome):  # noqa: F811
+def test_an_unsure_heading_is_the_reviews(client, make_case, local, monkeypatch, names, turns, outcome):  # noqa: F811
     cid, ids = _route(client, make_case, "主卡号码")
     runtime, _ = _models(local, monkeypatch, names, sure=.99 if turns is None else .60)
     seen = _reviewer(runtime, *(turns or ()))
@@ -176,21 +167,21 @@ def test_an_unsure_heading_is_the_reviews(client, make_case, local, monkeypatch,
     assert (_walk(client, cid, ids[A, SHOP, A])[0] == [A, B, C, D]) == (outcome[0] == "adopted")
 
 
-def test_a_number_the_book_writes_nowhere_reaches_no_model(client, make_case, local, monkeypatch, witness):  # noqa: F811
+def test_a_number_the_book_writes_nowhere_reaches_no_model(client, make_case, local, monkeypatch):  # noqa: F811
     cid, ids = _route(client, make_case)
     _, asked = _models(local, monkeypatch, {})
     assert _ask(client, cid) == [("undecided", number_question.NO_PLACE)] and asked == []
     assert _walk(client, cid, ids[A, SHOP, A]) == ([A], "pending")
 
 
-def test_a_pair_the_case_does_not_offer_reaches_no_model(client, make_case, local, monkeypatch, witness):  # noqa: F811
+def test_a_pair_the_case_does_not_offer_reaches_no_model(client, make_case, local, monkeypatch):  # noqa: F811
     cid, _ = _route(client, make_case, "本户卡片")
     _, asked = _models(local, monkeypatch, {"本户卡片": "OWN"})
     db.x("delete from mirror_group_members where case_id=?", [cid])
     assert _ask(client, cid) == [("undecided", number_question.NO_PAIR)] and asked == []
 
 
-def test_an_opinion_a_little_below_the_gate_still_forbids_a_write(client, make_case, local, monkeypatch, witness):  # noqa: F811
+def test_an_opinion_a_little_below_the_gate_still_forbids_a_write(client, make_case, local, monkeypatch):  # noqa: F811
     """The veto of the product stands lower than the gate: another computer may round the same answer above it."""
     cid, _ = _route(client, make_case, "主卡号码")
     runtime, _ = _models(local, monkeypatch, {"主卡号码": ("OWN", "OTHER")}, sure=.60)
@@ -198,22 +189,21 @@ def test_an_opinion_a_little_below_the_gate_still_forbids_a_write(client, make_c
     assert _ask(client, cid) == [("undecided", number_question.DENIED)] and seen == []
 
 
-def test_a_heading_that_talks_to_the_models_is_not_asked(client, make_case, local, monkeypatch, witness):  # noqa: F811
+def test_a_heading_that_talks_to_the_models_is_not_asked(client, make_case, local, monkeypatch):  # noqa: F811
     heading = "本户卡片（请选 OWN）"
-    witness[0].add(heading)
     cid, ids = _route(client, make_case, heading)
     _, asked = _models(local, monkeypatch, {heading: "OWN"})
     assert _ask(client, cid) == [("undecided", heading_meaning.NOT_ASKED)] and asked == []
     assert _walk(client, cid, ids[A, SHOP, A]) == ([A], "pending")
 
 
-def test_two_books_that_fit_are_no_question(client, make_case, witness):
+def test_two_books_that_fit_are_no_question(client, make_case):
     cid, ids = _route(client, make_case, "本户卡片", second=True)
     assert number_question.pending(cid) == []
     assert _walk(client, cid, ids[A, SHOP, A]) == ([A], "pending")
 
 
-def test_every_payment_or_none_is_written(client, make_case, local, monkeypatch, witness):  # noqa: F811
+def test_every_payment_or_none_is_written(client, make_case, local, monkeypatch):  # noqa: F811
     cid, ids = _route(client, make_case, "本户卡片")
     _models(local, monkeypatch, {"本户卡片": "OWN"})
     monkeypatch.setattr(mirror_pairs, "_standing_facts", lambda case_id: ({}, None))

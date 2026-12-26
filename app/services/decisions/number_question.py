@@ -4,7 +4,7 @@ A payment to such a number waits in both: as a pair that may be one transfer, an
 nobody can open. It is asked once, by case, revision, number and book, and answered for both: ``number_proof`` says which
 records are then one transfer, ``mirror_pairs.decide`` writes each of them, and the steps that rest on them are decided again.
 
-Asked is only what the rule could not close for want of figures (``_FEW``), and only where an original of the book writes
+Asked is only what the rule could not close for want of figures (``number_proof.FEW``), and only where an original of the book writes
 the number in a place the proof would take as a witness. What the place's heading names is all the models are asked
 (``heading_meaning``). Where the two first models do not settle a heading, the review looks for itself, with the search of
 the book's originals as its only tool. No model ever names a number or an amount, a heading that a first model reads as
@@ -19,18 +19,16 @@ import threading
 from typing import NamedTuple
 
 from ... import analysis_snapshot, db, mirror_pairs, number_proof
-from .. import model_runtime, trace_review
+from .. import model_runtime
 from ..desktop_model_trial import Choice
-from . import calibration, claims, evidence_import, evidence_number, gates, heading_meaning, investigate, procedures, queue, registry, review, review_trace
+from . import calibration, claims, evidence_number, gates, heading_meaning, investigate, procedures, queue, registry, review, review_trace
 from .card_queue import _delivered, question_version
 from .evidence import Unavailable
 
 DOMAIN, KIND = "pair", heading_meaning.OWN_NUMBER
 VERSION = "number-question-v1"
-CLAIM, WITNESSED = "NUMBER-SAME", "stated_link"
+CLAIM, WITNESSED = "NUMBER-SAME", number_proof.STATED
 OPEN = "OPEN"
-# What more payments would settle, and a place that states the link settles too. Any other refusal of the proof stands.
-_FEW = frozenset({"few_books", "few_days", "few_amounts"})
 # The most different headings one question asks about.
 HEADINGS = 4
 NO_PLACE, NO_PAIR, OTHER, DENIED = (
@@ -72,7 +70,7 @@ def candidates(case_id, revision):
     for number, met in case.pairs.items():
         books = {pair.book for pair, _ in met}
         for book in sorted(books):
-            if case.answer(number, book).reason in _FEW:
+            if case.answer(number, book).reason in number_proof.FEW:
                 found.append(Candidate("number:" + _digest(int(case_id), number, book)[:32], number, book,
                                        tuple(sorted({pair.writer for pair, _ in met if pair.book == book})),
                                        len({pair.writer for pair, _ in met if pair.book == book})))
@@ -105,7 +103,7 @@ def pending(case_id, _canvas_id=None):
 
 
 def questions():
-    return (question_version(VERSION, heading_meaning.VERSION, KIND.name, evidence_number.VERSION, investigate.VERSION,
+    return (question_version(VERSION, *heading_meaning.VERSION.split("|"), KIND.name, evidence_number.VERSION, investigate.VERSION,
                              procedures.DELIVERY, procedures.digest(PROCEDURE)),)
 
 
@@ -119,35 +117,33 @@ def _own_numbers(case_id, book):
                                              [case_id, book]) for value in row.values() if value})
 
 
-def _fact(case_id, place):
-    """What the column holds, read on every ledger row of its table (``heading_meaning.OWN_NUMBER``): a code, or None
-    where neither sentence would be true. The rows are those the search counts."""
-    document, _ = trace_review._original_layout(case_id, {"source_id": place.source_id, "member_path": place.member_path,
-                                                          "parser_version": None})
-    later = [row for row in (document.get("header_row"), *document.get("header_rows", ())) if type(row) is int and row > place.header_row]
-    [table] = db.q_raw("""select count(distinct source_row) n from import_records where case_id=? and source_id=? and member_path=?
-            and disposition<>'removed' and not coalesce(reason_code,'')=any(?) and source_row>? and (? is null or source_row<?)""",
-                       [case_id, place.source_id, place.member_path, list(evidence_import._NOT_LEDGER), place.header_row,
-                        *[min(later, default=None)] * 2])
-    if place.alone != place.rows or place.rows > table["n"]:
-        return None
-    return "every_row" if place.rows == table["n"] else "some_rows"
+def _stated(case_id, item, place, found=None):
+    """The proof with this place, only where it is the place that makes it: what the rule proves alone is the rule's."""
+    answer = number_proof.prove(case_id, item.number, item.book, witness=_witness(place), found=found)
+    return answer if answer.reason == number_proof.STATED else answer._replace(proved=False)
 
 
 def _places(case_id, item, check):
-    """What the search found, {(heading, fact): [place, ...]} of the places the proof takes as a witness and a model can be
-    asked about, and how many of the proof's places are left out because their heading is not asked about."""
+    """What the search found; {(heading, fact): [place, ...]} of the places the proof takes and a model can be asked about; and
+    why there is no question, or None. A column of the book that writes the number under a heading the proof refuses speaks
+    against every other place."""
     found = evidence_number.search(case_id, item.number, _own_numbers(case_id, item.book), check=check)
-    headings, unasked = OrderedDict(), 0
+    headings, unasked, against = OrderedDict(), False, False
     for place in found.places:
-        if place.role == "outside" or not number_proof.prove(case_id, item.number, item.book, witness=_witness(place)).proved:
+        if place.role == "outside":
             continue
-        asked = " ".join(place.heading.split()), _fact(case_id, place)
-        if asked[1] is not None and heading_meaning.asks(KIND, *asked):
+        answer = _stated(case_id, item, place, found)
+        # The sentence told to the models is checked on every ledger row of the table.
+        asked = " ".join(place.heading.split()), "every_row"
+        if not answer.proved:
+            against |= answer.reason == "witness_heading" and place.alone > 0
+        elif found.complete and place.alone == place.rows == place.of and heading_meaning.asks(KIND, *asked):
             headings.setdefault(asked, []).append(place)
         else:
-            unasked += 1
-    return found, headings, unasked
+            unasked = True
+    if against:
+        return found, {}, DENIED if headings or unasked else OTHER
+    return found, headings, None if headings else heading_meaning.NOT_ASKED if unasked else NO_PLACE
 
 
 def _facts(case_id, item, found):
@@ -165,10 +161,11 @@ def _facts(case_id, item, found):
         "说明：某一笔在候选账本里没有对应记录，不算反对的证据；有对应记录也不能单独认定。"))
 
 
-def _verified(case_id, item, places):
-    """The proof as the domain's check, by the first place that still holds."""
+def _verified(case_id, item, places, found=None):
+    """The proof as the domain's check, by the first place that still holds. ``found``: the search of this revision; without
+    it the originals are read again."""
     for place in places:
-        answer = number_proof.prove(case_id, item.number, item.book, witness=_witness(place))
+        answer = _stated(case_id, item, place, found)
         if answer.proved:
             where = evidence_number.place_id(place)
             fact = claims.Fact("number_place", (where,), {"payments": len(answer.payments), "rows": place.rows},
@@ -215,14 +212,19 @@ def _groups(case_id, payments):
 
 
 def _write(case_id, item, grant, revision):
-    """Write every payment the proof holds now as one transfer with its receipt. All of them, or nothing."""
+    """Write the payments that stand against their surroundings too as one transfer each with its receipt. All of these, or
+    nothing."""
     with db._lock, db.case_transaction(case_id):
         if analysis_snapshot.revision(case_id) != revision:
             return False
         check, answer = _verified(case_id, item, grant.places)
         if not claims.same_ground(grant.check, check):
             return False
-        for payment, receipt in sorted(answer.payments):
+        payments = next((sure.payments for place in grant.places if (sure := number_proof.confirm(
+            case_id, item.number, item.book, witness=_witness(place))).proved and sure.reason == number_proof.STATED), ())
+        if not payments or not set(payments) <= set(answer.payments):
+            raise _Unwritten
+        for payment, receipt in sorted(payments):
             # Each answer builds the groups again.
             group = _groups(case_id, [(payment, receipt)]).get((payment, receipt))
             if group is None:
@@ -235,7 +237,7 @@ def _write(case_id, item, grant, revision):
             mirror_pairs.decide(case_id, group, (payment, receipt), "same", analysis_snapshot.revision(case_id),
                                 scope="pair", actor="model", model_proof=proof)
         standing, _ = mirror_pairs._standing_facts(case_id)
-        if any(standing.get(frozenset(pair), ("",))[0] != "same" for pair in answer.payments):
+        if any(standing.get(frozenset(pair), ("",))[0] != "same" for pair in payments):
             raise _Unwritten
         return True
 
@@ -262,7 +264,7 @@ def ask(app, case_id, position):
         return None
     [version] = questions()
     digest = _digest(VERSION, version, item.number, item.book, source)
-    headings, material, unit, binding = [], [], None, None
+    headings, material, searched, unit, binding = [], [], [], None, None
 
     def rebind():
         nonlocal unit, binding
@@ -288,15 +290,15 @@ def ask(app, case_id, position):
             if stop() or evidence() == "stale":
                 raise Unavailable("stale")
         try:
-            found, held, unasked = _places(case_id, item, check)
-            headings[:] = held.items()
+            found, held, reason = _places(case_id, item, check)
+            headings[:], searched[:] = held.items(), [found]
             material[:] = [_facts(case_id, item, found)]
         except Unavailable as gone:
             return gone.args[0] if gone.args and gone.args[0] in registry.reasons() else "stale"
-        if not headings:
-            return heading_meaning.NOT_ASKED if unasked else NO_PLACE
+        if reason is not None:
+            return reason
         # What could not be written is not asked.
-        _, answer = _verified(case_id, item, [place for _, places in headings for place in places])
+        _, answer = _verified(case_id, item, [place for _, places in headings for place in places], found)
         return None if answer and _groups(case_id, answer.payments).keys() == set(answer.payments) else NO_PAIR
 
     def answer(provider, snapshot):
@@ -317,11 +319,9 @@ def ask(app, case_id, position):
         if asked is None or not active():
             return "stale"
         # The gates of this computer. An entry's first threshold comes carried to it already (calibration.lookup).
-        check, _ = _verified(case_id, item, [place for _, places in headings for place in places])
+        check, _ = _verified(case_id, item, [place for _, places in headings for place in places], *searched)
         entry = calibration.checked_unit(DOMAIN, claims.checked(check), version, unit[2]) if check.supported else None
-        gate = heading_meaning.product()
-        if entry is not None:
-            gate["threshold"] = max(gate["threshold"], entry.first_threshold)
+        gate = heading_meaning.product(entry.first_threshold if entry else None)
         read = [(heading_meaning.outcome(KIND, readings, **gate), readings, places) for readings, (_, places) in zip(asked, headings)]
         agreed = [one for one in read if one[0].state == "agreed" and one[0].meaning == KIND.yes]
         first = formed((agreed or read)[0][1])
@@ -332,7 +332,7 @@ def ask(app, case_id, position):
         def granted(entries, *, reviewed):
             """(the grant of these places, why there is none)."""
             places = tuple(place for _, _, held in entries for place in held)
-            check, _ = _verified(case_id, item, places)
+            check, _ = _verified(case_id, item, places, *searched)
             check = claims.checked(check)
             requests = tuple(digest for _, readings, _ in entries for digest in readings.digests)
             if not all(heading_meaning.may_write(KIND, outcome, review_yes=reviewed, proved=check.supported)[0]
