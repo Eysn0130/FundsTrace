@@ -263,3 +263,11 @@ def test_zeros_beside_another_party_ask_nothing(client, database, make_case):
     load(client, case, ("real.csv", _second(("", 100, 900))))
     load(client, case, ("zeros.csv", _second(("", 100, 0, "6222000000000042"), credit=False)))
     assert (len(payments(database, client, case)), asked(client, case)) == (3, 0)
+
+
+@pytest.mark.parametrize("masked", [OTHER[:4] + "*" * (len(OTHER) - 8) + OTHER[-4:], "0" * len(OTHER)], ids=["masked", "zeros"])
+def test_zeros_beside_a_number_that_names_nobody_are_asked(client, database, make_case, masked):
+    case = make_case("SYN zeros, masked party")
+    load(client, case, ("real.csv", _second(("", 100, 900))))
+    load(client, case, ("zeros.csv", _second(("", 100, 0, masked), credit=False)))
+    assert (len(payments(database, client, case)), asked(client, case)) == (3, 1)

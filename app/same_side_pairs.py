@@ -53,7 +53,7 @@ from itertools import chain, combinations, count, islice, product
 import json
 import re
 
-from . import counterparty, db, importer, posting_prints, table_import
+from . import counterparty, db, evidence_resolution, importer, posting_prints, table_import
 from .principal_ledger import KNOWN_CURRENCIES
 from .services import import_posting_overlap
 from .services.import_posting_overlap import vector_relation
@@ -1724,6 +1724,11 @@ def _vouched(case_id, flow_ids):
     return {flow_id for flow_id, told in found.items() if all(told)}
 
 
+def _named_whole(row):
+    """A row's counterparty without a masked number, one of zeros or one cut short: such a one names nobody."""
+    return row if evidence_resolution._whole_number(row["account"]) else {**row, "account": ""}
+
+
 def _numbers_apart(case_id):
     """``(full, partial, rows)`` of flows of one own account, moment, amount and side that no file states both of.
 
@@ -1841,7 +1846,7 @@ def _numbers_apart(case_id):
                 full.add(pair)
         if pair not in full and told and (one["id"] in zeros) != (other["id"] in zeros) and (
                 one["number"] and one["number"] == other["number"]
-                or not all(posting_prints.named_apart(left, right) for left in here for right in there)):
+                or not all(posting_prints.named_apart(left, right) for left in map(_named_whole, here) for right in map(_named_whole, there))):
             # As beside a blank balance: one number is one payment, unless a file writes it beside a different payment too.
             again = any((row["source_id"], row["trade"]) in repeated for flow in pair for row in rows[flow] if row["trade"])
             (partial if again or told != {"number"} else full).add(pair)
