@@ -793,6 +793,9 @@ def graph(case_id: int, canvas_id: int = 0, response: Response = None,
                       and not result.get("_frame", {}).get("base"))
         else:
             result = _graph(case_id, canvas_id)
+        if books is None and not canvas_id and "base" not in result.get("_frame", {}):
+            for row in db.q_raw("select layout from default_canvas_layouts where case_id=?", [case_id]):
+                result["default_layout"] = json.loads(row["layout"])
     if books is None and decisions.runtime_present(app.state):
         from .services.decisions import queue
         queue.opened(app, case_id, canvas_id, (result.get("analysis_revision"), result.get("membership_digest")))
@@ -1311,6 +1314,26 @@ def canvas_save(body: CanvasSaveIn):
                                        [body.case_id, name, snap]).fetchone()
         return {"ok": True, "canvas_id": created, "name": name}
     return db.canvas_write(save, len(snap))
+
+
+class DefaultLayoutIn(BaseModel):
+    case_id: int = Field(gt=0)
+    layout: dict
+
+
+@app.post("/api/canvases/default-layout")
+def default_canvas_layout(body: DefaultLayoutIn):
+    """Keep how the default canvas looks, so that it opens again as it was left."""
+    text = json.dumps(body.layout, ensure_ascii=False)
+    if len(text) > 4 * 1024 ** 2:
+        raise HTTPException(413, "画布形态过大")
+
+    def save(connection):
+        _stored_case(connection, body.case_id)
+        connection.execute("insert or replace into default_canvas_layouts(case_id,layout,updated_at) "
+                           "values (?,?,current_timestamp)", [body.case_id, text])
+        return {"ok": True}
+    return db.canvas_write(save, len(text))
 
 
 def _stored_case(connection, case_id):
