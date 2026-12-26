@@ -28,8 +28,11 @@ def _answerable(case_id, source_id, places, copies=()):
             where case_id=? and source_id=? and source_row in (select unnest(?::bigint[]))""",
                         [case_id, source_id, sorted({row for _, row in places})]):
         place = row["member_path"], int(row["source_row"])
-        standing = "imported" if place in copies and row["disposition"] == "duplicate" else row["disposition"]
-        if (choice := table_amount_sign.choice(standing, json.loads(row["details_json"]))) is not None:
+        details = json.loads(row["details_json"])
+        # A copy, and an answered row that joined a print before it, stand as the payment they are.
+        standing = "imported" if row["disposition"] == "duplicate" and (
+            place in copies or table_amount_sign.answered(details.get(table_amount_sign.ANSWER))) else row["disposition"]
+        if (choice := table_amount_sign.choice(standing, details)) is not None:
             found[place] = choice["direction"] if choice["answered"] else None
     return {place: way for place, way in found.items() if place in places}
 
@@ -97,9 +100,10 @@ def answer(case_id, source_id, answers):
         if any((item["member_path"], item["source_row"]) not in before for item in answers):
             raise ServiceError(409, "row_direction_settled", "所选原行的收付方向已由原件认定，或不在这份导入中，请刷新后核对")
         # A copy whose own print states the direction takes no answer: the payment moves as it says.
-        for place in [place for place in given if place not in before]:
-            if given.pop(place):
+        for place, copies in copied.items():
+            if given[place] and place in before and given[place] != before[place] and any(copy not in before for copy in copies):
                 raise ServiceError(409, "row_direction_opposed", imports._errors["row_direction_opposed"])
+        given = {place: way for place, way in given.items() if place in before}
         changed = {place: way for place, way in given.items() if way != before[place]}
         if not changed:
             raise ServiceError(409, "row_direction_unchanged", "所选收付方向与现有记录相同")

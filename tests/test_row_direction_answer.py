@@ -296,6 +296,101 @@ def test_an_answer_that_joined_a_stated_print_can_be_taken_back_and_not_turned(c
     assert ways() == [False]
 
 
+def _one_answer(client, database, case, name, row, way):
+    held = database.q_raw("""select p.source_id from import_sources p join import_source_operations o on o.case_id=p.case_id
+        and o.source_id=p.source_id and o.active where p.case_id=? and p.filename=?""", [case, name])[0]["source_id"]
+    started = client.post(f"/api/v1/cases/{case}/imports/{held}/row-directions",
+                          json={"rows": [{"member_path": "table.csv", "source_row": row, "direction": way}]})
+    return started if started.status_code != 200 else waited(database, started.json()["import_id"])
+
+
+def test_a_payment_and_its_return_under_one_number_are_both_answered_in_an_archive(client, database, make_case):
+    case = int(make_case("SYN 一个流水号两笔"))
+    leg = line(5, "", "50.00")
+    _packed([line(1, "进", "100.00"), line(2, "出", "20.00"), line(5, "出", "50.00"), leg], line(8, "出", "9.13"),
+            client=client, database=database, case=case)
+
+    def ways():
+        return sorted(way for way, amount in state(client, database, case)[0] if amount == "50.00")
+    assert ways() == [True]
+    assert _several(client, database, case, ("a.csv", 5, "in"))["stage"] == "done" and ways() == [False, True]
+    assert _several(client, database, case, ("b.csv", 5, "in"))["stage"] == "done" and ways() == [False, True]
+
+
+def test_a_second_payment_waiting_beside_the_answered_one_is_released(client, database, make_case):
+    """Days alone, no numbers. b.csv holds the payment of a.csv and another of its day and amount."""
+    case = int(make_case("SYN 另有一笔同额"))
+    plain = lambda day, flag, amount: line(day, flag, amount).replace(" 10:00:00", "").replace(f"SYN{day}", "")
+    for name, more in (("a.csv", []), ("b.csv", [plain(2, "甲", "50.00")])):
+        rows = [plain(2, "甲", "50.00"), *more, plain(3, "乙", "70.00")]
+        view = preview(client, case, "\n".join((HEAD, *rows, "")).encode(), name)
+        complete(client, case, reread(client, case, view, direction_values=values(
+            {"甲": "in", "乙": "out"}, column=6)).raise_for_status().json(), ready=True)
+        if name == "a.csv":
+            settle(client, database, case, "out", row=2)
+
+    def ways():
+        return sorted(way for way, amount in state(client, database, case)[0] if amount == "50.00")
+    assert ways() == [True]
+    assert _one_answer(client, database, case, "b.csv", 2, "out")["stage"] == "done" and ways() == [True]
+    assert _one_answer(client, database, case, "b.csv", 3, "in")["stage"] == "done" and ways() == [False, True]
+
+
+def test_the_second_of_two_answered_payments_is_not_told_the_opposite_in_a_later_file(client, database, make_case):
+    case = int(make_case("SYN 两笔都改判"))
+    rows = [line(day, flag, amount).replace(" 10:00:00", "").replace(f"SYN{day}", "") for day, flag, amount in (
+        (2, "甲", "50.00"), (2, "甲", "50.00"), (3, "乙", "70.00"))]
+    for name, more in (("a.csv", []), ("b.csv", [line(8, "乙", "9.13")])):
+        view = preview(client, case, "\n".join((HEAD, *rows, *more, "")).encode(), name)
+        complete(client, case, reread(client, case, view, direction_values=values(
+            {"甲": "in", "乙": "out"}, column=6)).raise_for_status().json(), ready=True)
+        if name == "a.csv":
+            settle(client, database, case, "out", row=2)
+            settle(client, database, case, "out", row=3)
+
+    def ways():
+        return sorted(way for way, amount in state(client, database, case)[0] if amount == "50.00")
+    assert ways() == [True, True]
+    assert _one_answer(client, database, case, "b.csv", 2, "out")["stage"] == "done" and ways() == [True, True]
+    assert _one_answer(client, database, case, "b.csv", 3, "in") == {"stage": "error", "error_code": "row_direction_shared"}
+    assert ways() == [True, True]
+
+
+def test_a_receipt_without_a_number_does_not_stand_for_the_numbered_print(client, database, make_case):
+    case = int(make_case("SYN 另一行没有流水号"))
+    bare = line(5, "进", "50.00").replace("SYN5", "")
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w") as archive:
+        archive.writestr("a.csv", "\n".join((HEAD, line(1, "进", "100.00"), line(5, "", "50.00"), bare, "")))
+        archive.writestr("b.csv", "\n".join((HEAD, line(1, "进", "100.00"), line(5, "进", "50.00"), line(8, "出", "9.13"), "")))
+    complete(client, case, preview(client, case, packed.getvalue(), "a.zip"), ready=True)
+    before = state(client, database, case)
+    assert _several(client, database, case, ("a.csv", 3, "out")) == {"stage": "error", "error_code": "row_direction_opposed"}
+    assert state(client, database, case) == before
+
+
+@pytest.mark.parametrize("stated_first", [True, False])
+def test_a_direction_another_file_states_under_the_same_number_never_counts_beside_the_opposite_answer(
+        client, database, make_case, stated_first):
+    case = int(make_case("SYN 另一份写明"))
+    rows = [line(1, "进", "100.00"), line(2, "出", "20.00")]
+    stated = ("b.csv", "\n".join((HEAD, *rows, line(5, "进", "50.00"), line(8, "出", "9.13"), "")).encode())
+    register(client, case, ("a.csv", "\n".join((HEAD, *rows, line(5, "", "50.00"), "")).encode()))
+
+    def ways():
+        return [way for way, amount in state(client, database, case)[0] if amount == "50.00"]
+    if stated_first:
+        register(client, case, stated)
+        assert _one_answer(client, database, case, "a.csv", 4, "out") == {"stage": "error", "error_code": "row_direction_shared"}
+        assert ways() == [False]
+        return
+    assert _one_answer(client, database, case, "a.csv", 4, "out")["stage"] == "done"
+    register(client, case, stated)
+    assert ways() == [True]
+    assert database.q_raw("select source_row from import_records where case_id=? and reason_code='direction_answered_elsewhere'",
+                          [case]) == [{"source_row": 4}]
+
+
 def test_a_row_waiting_for_an_answer_elsewhere_is_not_told_the_opposite(client, database, make_case):
     case = int(make_case("SYN 待核的一份"))
     for name, more in (("a.csv", []), ("b.csv", [line(8, "乙", "9.13")])):
