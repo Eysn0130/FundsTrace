@@ -1035,7 +1035,7 @@ def test_confirmed_pair_exposes_a_separate_book_entry_without_confirming_another
     assert value["receipt"]["observations"] == 2
     assert set(value["receipt"]["refs"]) == {f"F{anchor}", f"F{peer}"}
     [pending] = value["packet"]["facts"]["open_book_postings"]
-    assert pending == {"ref": f"F{distinct}", "witness_ref": f"F{peer}", "reference": "SECOND",
+    assert pending == {"ref": f"F{distinct}", "witness_ref": f"F{peer}", "reference": "SECOND1",
                        "reason": "book_posting_needs_opposite_ledger"}
     row = next(item for item in value["packet"]["records"] if item["id"] == pending["ref"])
     assert row["locator"]["source_row"] == 4

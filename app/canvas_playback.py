@@ -158,6 +158,9 @@ class _Playback:
     def __init__(self, body, draw, binding):
         self.body, self.binding = body, binding
         *_, self.anchors = binding
+        from . import mirror_pairs
+        # The binding holds the case's revision, which every rebuild and answer of the pairs moves.
+        self.waiting = mirror_pairs.waiting_members(body.case_id, body.canvas_id)
         rows, selected, mirrors, self.summary, date_only = canvas_investigation._load(body, drawing=True)
         drawn = draw(body.case_id, body.canvas_id, body)
         self.policy, self.date_only = canvas_investigation._resolution_metadata(body), date_only
@@ -446,7 +449,7 @@ class _View:
 
     def _account(self, account, facts, reached):
         playback, incoming, outgoing, lines = self.playback, _Tally(), _Tally(), defaultdict(_Tally)
-        marks, present = defaultdict(list), account in self.kept
+        marks, waiting, present = defaultdict(list), defaultdict(list), account in self.kept
 
         def alone(row):
             return row["_terminal_kind"] is not None and reached(row)
@@ -471,6 +474,8 @@ class _View:
                     # A move inside the account with no way stated always carries the dot that opens it.
                     if row["_terminal_own"] == account and (row["_terminal_direction"] == "unknown" or str(row["id"]) in playback.anchors):
                         marks[line(row)].append(str(row["id"]))
+                    if row["_terminal_own"] == account and row["id"] in playback.waiting:
+                        waiting[line(row)].append(str(row["id"]))
         if not present:
             return None
         node = {**playback.labels[account], **funds_projection.directional_fields(incoming.funds, outgoing.funds)}
@@ -478,7 +483,8 @@ class _View:
         if lines:
             node["terminal_subtotals"] = [
                 {"kind": kind, "direction": way, "label": label, **lines[kind, way].transactions,
-                 **({"trace_anchors": sorted(marks[kind, way], key=int)} if marks[kind, way] else {})}
+                 **({"trace_anchors": sorted(marks[kind, way], key=int)} if marks[kind, way] else {}),
+                 **({"pair_members": sorted(waiting[kind, way], key=int)} if waiting[kind, way] else {})}
                 for (kind, way), label in counterparty.TERMINAL_LABELS.items() if (kind, way) in lines]
         return node
 

@@ -345,7 +345,7 @@ def prove(case_id, group, *, horizon=HORIZON, skew=SKEW, scan=SCAN, established=
         for row, rivals in ((payer, payees), (payee, payers)):
             if any(other["id"] not in (payer_id, payee_id)
                    and (mirror_pairs._shares(group.references, row["id"], other["id"])
-                        or other["trade_no"] and other["trade_no"] in (row["summary"] or "")) for other in rivals):
+                        or not mirror_pairs._numberless(other["trade_no"]) and other["trade_no"] in (row["summary"] or "")) for other in rivals):
                 return "names_another"
         return None
 
