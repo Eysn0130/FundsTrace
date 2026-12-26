@@ -21,7 +21,7 @@ moments on both sides of it close without a gap only with it turned. In one seco
 that second must also close in one order and one set of directions only; of one date without a clock, the row must move
 against its flag in every order that closes. Where only the seconds tie the two and the ledger passes receipts on in
 halves, but never received twice the amount between two such payments, the row counts as the balances say and is asked
-about as well (``likely``). A row the balances contradict without this proof counts as marked and is asked about; where a ledger has more than ``ALONE`` of them, one question speaks for all (``contradicted``).
+about as well (``likely``); so does one with a line between the two in which the bank says that a query failed. A row the balances contradict without this proof counts as marked and is asked about; where a ledger has more than ``ALONE`` of them, one question speaks for all (``contradicted``).
 
 出 -20.00 in a ledger that writes its payments 出 20.00 says nothing the balances would have to deny. Where they join on
 both sides of it, no row like it moved as its flag says and ``TORN`` of the ledger at most joins nothing, it is read by
@@ -61,6 +61,7 @@ ROUNDS = 6
 # Rows a ledger must join as written, how many of them each way, and the share of its rows, the first aside, that may
 # join nothing.
 LEAST, EITHER, BROKEN = 20, 5, Decimal("0.01")
+FAILED_BETWEEN = "；两行之间夹着一行查询失败的答复，也可能是同一账户另一张卡的收款没有查到"
 # How soon two equal halves of a movement follow it in a ledger that passes money on (``_halved``).
 HALVES = timedelta(hours=1)
 # The same share where the only rows in question bear a minus that the ledger's own payments go without.
@@ -313,11 +314,13 @@ class _Book:
     def likely(self, found):
         """{(path, row): (the way it moved, what the balances beside it say)} of further rows, beside those of ``settle``
         (``found``), that the ledger closes only with them turned, tied to their payment by the seconds alone in a ledger
-        that passes receipts on in halves (``_halved``), or with a failed query printed between the two. They count as the balances say, and ask. Read together with
-        those found or not at all; more than ``ALONE`` are no faults of single rows and stay as marked."""
+        that passes receipts on in halves (``_halved``), or with a failed query printed between the two. They count as
+        the balances say, and ask. Read together with those found or not at all; more than ``ALONE`` are no faults of
+        single rows and stay as marked."""
         try:
+            self.numbers.held_by_failed = False
             self.candidates()
-            if not any(self.halves.values()) and "failed" not in self.numbers.no_payment.values():
+            if not any(self.halves.values()) and not self.numbers.held_by_failed:
                 return {}
             self.strict = False
             settled = self.settle()
@@ -326,7 +329,14 @@ class _Book:
         facts, more = {fact["row"]: fact for fact in self.rows}, settled.keys() - found.keys()
         if not found.items() <= settled.items() or len(more) > ALONE or not all(self._soon(facts[row]) for _, row in more):
             return {}
-        return {key: (settled[key], self._beside(facts[key[1]])) for key in sorted(more)}
+        return {key: (settled[key], self._beside(facts[key[1]]) + (FAILED_BETWEEN if self._past_failed(facts[key[1]]) else ""))
+                for key in sorted(more)}
+
+    def _past_failed(self, back):
+        """Whether a failed query is printed between the row and the equal payment before it."""
+        paid = next((fact for fact in self._earlier(back) if signs._one_party(fact, back)), None)
+        low, high = sorted((paid["row"], back["row"])) if paid is not None else (0, 0)
+        return any(self.numbers.no_payment.get((self.path, row)) == "failed" for row in range(low + 1, high))
 
     def _soon(self, back):
         """Whether an equal payment stands at most ``WITHIN`` before the row."""
@@ -678,7 +688,7 @@ class _Numbers:
     """Which rows of a table bear a number on a day, and which rows of it were read at all, copies included."""
 
     def __init__(self, facts, unlocated, folded, no_payment=None):
-        self.no_payment = no_payment or {}
+        self.no_payment, self.held_by_failed = no_payment or {}, False
         self.borne, self.rows, self.unlocated = defaultdict(set), defaultdict(set), unlocated
         for path, row in folded:
             self.rows[path].add(row)
@@ -689,7 +699,10 @@ class _Numbers:
 
     def _lost(self, path, row, strict):
         """Whether the row was not read and may be a payment."""
-        return row not in self.rows[path] and self.no_payment.get((path, row)) not in (("nothing",) if strict else ("nothing", "failed"))
+        if row in self.rows[path] or (told := self.no_payment.get((path, row))) == "nothing":
+            return False
+        self.held_by_failed |= told == "failed"
+        return strict or told != "failed"
 
     def unread(self, fact, low, high, strict):
         return ((fact["path"], fact["header"]) in self.unlocated

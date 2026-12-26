@@ -626,7 +626,7 @@ def _beside_feedback(told, clock="09:00:40", **cells):
     return flow, bool(details.get("amount_sign_question"))
 
 
-@pytest.mark.parametrize("told", ["无交易明细", "账户无交易明细", "该账号无交易记录", "未查询到交易明细", "查询不到交易记录", "该时间段内没有相关数据",
+@pytest.mark.parametrize("told", ["无交易明细", "账户无交易明细", "该账号无交易记录", "未查询到交易明细", "查询不到交易记录", "查不到明细", "该时间段内没有相关数据",
                                   "查询成功，无数据", "账号不存在"])
 @pytest.mark.parametrize("own", ["", A, "0000SYNOTHER"])
 def test_a_query_that_found_nothing_is_no_payment_the_ledger_misses(told, own):
@@ -640,10 +640,22 @@ def test_past_a_failed_query_the_balances_say_the_way_and_the_row_asks(told):
     assert _beside_feedback(told, "10:30:00") == (OUT, True)
 
 
+def test_a_failed_query_is_named_in_the_question_and_changes_nothing_elsewhere():
+    count, failed = len(_long(100)), ["" for _ in HEADERS]
+
+    def read(rows):
+        found = _parse([[*row, "查询失败" if row is failed else "成功"] for row in rows], [*HEADERS, "查询反馈结果原因"])
+        return {row: (flow, json.loads(details.get("amount_sign_question") or "{}").get("reason", "")) for row, (_, flow, details) in found.items()}
+    beside = read([*_long(100), PAID, failed, _back(), *_tail(100)])[count + 4]
+    assert beside[0] == BACK and "夹着一行查询失败的答复" in beside[1]
+    # The same payment and return with the line at the end of the table: proved, and asks nothing.
+    assert read([*_long(100), PAID, _back(), *_tail(100), failed])[count + 3] == (BACK, "")
+
+
 @pytest.mark.parametrize("told", [
     "查询超限，只查询20300101至20301231的数据", "仅返回前1000条", "只返回最近1000条记录", "记录过多，已截断", "交易笔数过多，未全部显示", "部分数据未返回",
     "部分明细缺失", "数据不完整", "中间有交易未导出", "数据量过大，请分段查询", "只提供近一年交易", "超出查询期限", "历史数据请到柜台查询", "查询失败:第2页",
-    "查询失败:还有数据未返回", "没有查询", "没有查询交易", "没有全部交易", "交易失败", "交易失败:已退款", "成功", "SYN 不认识的说明"])
+    "查询失败:还有数据未返回", "无", "没有", "时间不到", "没有查询", "没有查询交易", "没有全部交易", "交易失败", "交易失败:已退款", "成功", "SYN 不认识的说明"])
 def test_an_answer_that_may_have_left_rows_out_keeps_the_row_as_marked(told):
     assert _beside_feedback(told) == (OUT, True)
 
