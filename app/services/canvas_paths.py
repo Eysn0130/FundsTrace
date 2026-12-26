@@ -20,7 +20,9 @@ _JOINS = re.compile("[和与跟及并的]|对照|核对|对比|比较|约定|对
 _VERB = re.compile(_ASKING.pattern + "|打开|[查看读并再]")
 _BREAK = re.compile(r"[\s，。？！；、“”‘’「」《》（）()]")
 _NEVER = ':*?"<>|\n\r'
+_SAVED = re.compile(r"(?:(?:保存|另存|命名|取名|导出)[为成到]|存[为成]|(?:做|整理|汇总|写|生|制|输出)成|文件的?名(?:字|称)?(?:用|为|是|叫做?)?)[\s：:“\"《「『‘']*")
 _CODE = r"[A-Za-z0-9_-]*[A-Za-z][A-Za-z0-9_-]*"
+_A_FILE = rf"(?:(?<![A-Za-z0-9_-])(?=[A-Za-z_-]*\d){_CODE}[ ]+)?(?:(?!{_KIND})[^\s\\/:：,;()（），。？！；、“”‘’「」《》\"'<>|*?\0]){{1,80}}(?:[ ]?[(（][A-Za-z0-9_-]{{1,40}}[)）])?{_KIND}"
 _FOLDER = re.compile(
     rf"(?<![合同协议])(?:文件夹(?:名?叫|名为|名|是)?|目录|(?<![A-Za-z0-9])[A-Za-z]盘(?:里的?|中的?|上的?|下的?|的)?)\s*[“\"'‘「]?({_CODE})[”\"'’」]?(?!\.?[A-Za-z0-9])"
     rf"|(?<![A-Za-z0-9_.-])({_CODE})[”\"'’」]?\s*(?=(?:这个|的)?子?(?:文件夹|目录))")
@@ -167,9 +169,17 @@ def split(text):
         if code and not _PAPER.search(stem[:code.start()] or text[:found.start()]):
             begin = code.start()
             pieces.add(code[0][:-1].upper())
+        said = [one.end() - found.start() for one in _SAVED.finditer(text, max(0, found.start() - 20), found.start() + begin)]
+        if said and 0 <= said[-1] < begin:
+            # 把周测试的付款做成 Excel，保存为 周测试付款.xlsx names 周测试 once, and once more in the name of the file. The second goes
+            # only where the very same words stand in the question besides, so that nobody and nothing asked about is lost.
+            again = re.sub("(?:付|收|转|汇|的)+$", "", name[said[-1]:begin])
+            besides = re.sub(_A_FILE, mark, text[:found.start() + said[-1]] + mark + text[found.end():], flags=re.I)
+            if len(again) > 1 and again in _FOLDER.sub(mark, besides):  # Not in another name that is taken out as well.
+                begin = said[-1]
         return name[:begin] + gone(name[begin:])
 
-    text = re.sub(rf"(?:(?<![A-Za-z0-9_-])(?=[A-Za-z_-]*\d){_CODE}[ ]+)?(?:(?!{_KIND})[^\s\\/:：,;()（），。？！；、“”‘’「」《》\"'<>|*?\0]){{1,80}}(?:[ ]?[(（][A-Za-z0-9_-]{{1,40}}[)）])?{_KIND}", named, text, flags=re.I)
+    text = re.sub(_A_FILE, named, text, flags=re.I)
     text = _FOLDER.sub(lambda found: found[0].replace(found[1] or found[2], gone(found[1] or found[2])), text)
     apart = _apart(text, mark) if pieces else text
     return text.replace(mark, " "), list(dict.fromkeys(filter(None, files))), pieces, apart.replace(mark, " "), text.replace(mark, "文件")

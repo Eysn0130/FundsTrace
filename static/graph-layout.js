@@ -1515,6 +1515,64 @@
     return { nodes: graph.source.map((node, i) => ({ id: node.id, ...positions.get(i) })), interactions,
       layout: { method: 'incremental', quality: 'scored-sectors', fixedCount: fixed.length, addedCount: order.length, outsideCount, disconnectedCount, protectedBounds: oldBounds } };
   }
+  // Accounts that come back to the canvas with the place they had. ``nodes``: every account with a place, with
+  // ``returning`` on those that come back. One whose place is free, or fixed by the user, keeps it; the others get the
+  // nearest free place. ``reserved``: centres of fixed accounts that are off the canvas for now. Gives only the accounts
+  // that move: the rest of the picture stays as it is. More than ``most`` of them come without a place: they are for
+  // placeIncremental to put down together, as accounts new to the canvas.
+  function returnPlaces(input = {}) {
+    const gap = 24, touch = 6, most = 32, taken = geometryIndex(), boxes = [], moved = [];
+    const usable = node => Number.isFinite(node?.x) && Number.isFinite(node?.y);
+    const take = box => { taken.add(box); boxes.push(box); };
+    const back = [];
+    for (const node of input.nodes || []) if (usable(node)) {
+      if (node.returning === true && node.fixed !== true) back.push(node); else take(nodeBounds(node, dimensions(node)));
+    }
+    // The size of a reserved account is not known here. Its middle keeps others from staying, its full width from coming.
+    const reserved = (input.reserved || []).filter(usable);
+    const middle = geometryIndex();
+    for (const { x, y } of reserved) middle.add({ minX: x - 48, maxX: x + 48, minY: y - 20, maxY: y + 45 });
+    // Names that only touch were left so by the user or by a layout.
+    back.sort((a, b) => compareId(a.id, b.id));
+    const left = back.filter(node => {
+      const box = nodeBounds(node, dimensions(node));
+      const inner = nodeBounds(node, dimensions(node), -touch);
+      if (taken.query(inner).length || middle.query(inner).length) return true;
+      take(box); return false;
+    });
+    if (left.length > most) return left.map(node => ({ id: node.id }));
+    for (const { x, y } of reserved) take({ minX: x - 100, maxX: x + 100, minY: y - 30, maxY: y + 110 });
+    // An amount covers no account, yet an account that moves anyway is not put on one.
+    if (left.length) for (const box of input.amounts || []) if (box && [box.minX, box.minY, box.maxX, box.maxY].every(Number.isFinite)) take(box);
+    for (const node of left) {
+      const dim = dimensions(node), free = point => !taken.query(nodeBounds(point, dim, gap - 1e-6)).length;
+      const own = nodeBounds(node, dim), halfW = dim.width / 2, halfH = dim.height / 2;
+      const away = box => Math.max(box.minX - own.maxX, own.minX - box.maxX, box.minY - own.maxY, own.minY - box.maxY);
+      const near = boxes.map(box => ({ box, away: away(box) })).sort((a, b) => a.away - b.away);
+      let best = null;
+      // The nearest free place touches, at the gap, the sides of what is in the way.
+      for (let count = 24; !best && count <= 96; count *= 2) {
+        const some = near.slice(0, count).map(entry => entry.box), points = [];
+        const xs = [node.x], ys = [node.y];
+        for (const box of some) {
+          xs.push(box.minX - gap - halfW - dim.offsetX, box.maxX + gap + halfW - dim.offsetX);
+          ys.push(box.minY - gap - halfH - dim.offsetY, box.maxY + gap + halfH - dim.offsetY);
+        }
+        for (const x of new Set(xs)) for (const y of new Set(ys)) points.push({ x, y, d: (x - node.x) ** 2 + (y - node.y) ** 2 });
+        best = points.sort((a, b) => a.d - b.d || a.x - b.x || a.y - b.y).find(free) || null;
+        if (count >= near.length) break;
+      }
+      if (!best) {
+        const all = unionBounds(boxes);
+        const sides = [{ x: all.minX - gap - halfW - dim.offsetX, y: node.y }, { x: all.maxX + gap + halfW - dim.offsetX, y: node.y },
+          { x: node.x, y: all.minY - gap - halfH - dim.offsetY }, { x: node.x, y: all.maxY + gap + halfH - dim.offsetY }];
+        best = sides.sort((a, b) => Math.hypot(a.x - node.x, a.y - node.y) - Math.hypot(b.x - node.x, b.y - node.y))[0];
+      }
+      const point = { x: best.x, y: best.y };
+      take(nodeBounds(point, dim)); moved.push({ id: node.id, ...point });
+    }
+    return moved;
+  }
   function generatorSimulation(iterator) {
     let result = null, steps = 0;
     return { step() { if (result) return false; steps++; const next = iterator.next(); if (!next.done) return true; result = { ...next.value, iterations: steps }; return false; },
@@ -1698,7 +1756,7 @@
   }
   // Only these arrangements read along the direction of payments.
   const directed = kind => kind === 'auto' || kind === 'dagre';
-  root.FundsGraphLayout = Object.freeze({ directed, seed, simulation, run, fitViewport, placeIncremental, largeOverview, openingOverview });
+  root.FundsGraphLayout = Object.freeze({ directed, seed, simulation, run, fitViewport, placeIncremental, returnPlaces, largeOverview, openingOverview });
   if (typeof document === 'undefined' && typeof root.postMessage === 'function' && typeof root.importScripts === 'function') {
     root.onmessage = event => { const { requestId, input } = event.data; try { const model = simulation(input); while (model.step()) { /* worker can be terminated between requests */ } root.postMessage({ requestId, result: model.result() }); } catch (error) { root.postMessage({ requestId, error: String(error.message || error) }); } };
   }
