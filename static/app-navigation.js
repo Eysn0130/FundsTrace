@@ -394,7 +394,9 @@
     const mayAcquire = () => !busyOwner || choosing && busyOwner.switching;
     // A choice made just before the page heard of the switch it had itself asked for still names the case before it.
     // No other old binding is accepted.
-    const from = choosing && busyOwner?.source === source && busyOwner.target === String(state.caseId) ? busyOwner.from : null;
+    const prior = choosing && busyOwner?.source === source ? busyOwner : null;
+    const from = prior?.target === String(state.caseId) ? prior.from
+      : prior?.landed?.generation === state.caseGeneration ? prior.landed.from : null;
     const bound = message.caseId === String(state.caseId) && message.generation === state.caseGeneration
       || !!from && message.caseId === String(from.caseId) && message.generation === from.generation
         && state.caseGeneration === from.generation + 1;
@@ -408,6 +410,8 @@
       if (busyOwner) busyOwner.superseded = true;
       if (choosing) {
         owner.choice = state.caseChoice = (state.caseChoice || 0) + 1;
+        // Several choices may be on their way before the page hears of that one switch.
+        owner.landed = from && { from, generation: state.caseGeneration };
         owner.from = original; owner.target = message.payload.caseId;
       }
       busyOwner = owner; sync();

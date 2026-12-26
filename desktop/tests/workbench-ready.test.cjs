@@ -272,6 +272,17 @@ test('a choice sent before the page heard of its own switch counts, one from any
   assert.equal(h.sent.find(item => item.requestId === 'old').ok, false);
 });
 
+test('several choices sent before the page heard of its own switch: still the last one opens', async () => {
+  const h = await threeCases(), slow = h.hold(2), list = Promise.withResolvers(), read = h.c.caseRequest;
+  const first = h.choose('b', '2'); await flush();
+  h.c.caseRequest = async path => { await list.promise; return read(path); };
+  const all = [h.choose('c', '3', h.from), h.choose('back', '1', h.from), h.choose('last', '2', h.from)];
+  await flush(); list.resolve(); slow.resolve(); await Promise.all([first, ...all]);
+  assert.equal(h.c.caseContext().caseId, 2);
+  assert.equal(h.sent.find(item => item.requestId === 'last').ok, true);
+  assert.equal(h.sent.find(item => item.requestId === 'c').superseded, true);
+});
+
 test('a case chosen while the earlier one settles on its last canvas still opens', async () => {
   const h = await threeCases(), slow = h.hold(2), list = Promise.withResolvers(), read = h.c.caseRequest;
   const first = h.choose('b', '2'); await flush();

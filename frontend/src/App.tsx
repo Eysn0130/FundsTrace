@@ -76,6 +76,7 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
   const operationBusy = actionBusy || choosingCase;
   const wantedCase = useRef<{ id: string } | null>(null);
   const caseChoice = useRef(0);
+  const listFailure = useRef('');
   const [openImportRequest, setOpenImportRequest] = useState<{ caseId: string; generation: number; importId: string; sequence: number }>();
   const [importSettlement, setImportSettlement] = useState<{ caseId: string; generation: number; importId: string; sequence: number }>();
   const nextImportSettlement = useRef(0);
@@ -350,10 +351,12 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
         const requested = new URLSearchParams(window.location.search).get('case_id');
         return result.items.find(item => item.id === requested)?.id || result.items[0]?.id || '';
       });
-      setError('');
+      // Only its own failure: a refused case choice stays readable.
+      const failure = listFailure.current; listFailure.current = '';
+      if (failure) setError(current => current === failure ? '' : current);
     }).catch(reason => {
       if (!active || reason.name === 'AbortError') return;
-      setError(reason.message);
+      listFailure.current = reason.message; setError(reason.message);
     }).finally(() => { if (active) setCasesLoading(false); });
     return () => { active = false; controller.abort(); };
   }, [api, listReload, embedded]);
@@ -562,7 +565,7 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
       </div>
     </aside>
     <main className="standalone-main">
-      {error && <div role="alert" className="error-banner">{error}<button onClick={() => setListReload(value => value + 1)}>重新加载案件</button></div>}
+      {error && <div role="alert" className="error-banner">{error}<button onClick={() => { setError(''); setListReload(value => value + 1); }}>重新加载案件</button></div>}
       {pendingWithdrawal && <section className="warning-banner" aria-label="待核对撤回">
         <p role="status">本案撤回结果尚未确认，核对期间只可查看。</p>
         <button type="button" disabled={checkingWithdrawals.has(pendingWithdrawal)} onClick={() => void checkWithdrawal()}>核对撤回结果</button>

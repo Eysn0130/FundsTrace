@@ -140,6 +140,23 @@ describe('FundsTrace case workspace', () => {
     } finally { h.close(); }
   });
 
+  it('keeps a refused case choice readable after the list it caused is read again', async () => {
+    const h = embeddedHost(), api = fakeApi(), read = api.cases;
+    try {
+      render(<App api={api} embedded />); h.bind();
+      await screen.findByRole('button', { name: '核对流水 SYN-1' });
+      fireEvent.click(screen.getByRole('button', { name: '合成案件乙' }));
+      let answer = () => {};
+      api.cases = vi.fn(signal => new Promise<void>(done => { answer = done; }).then(() => read(signal)));
+      await act(async () => h.send({ type: 'cases-changed' }));
+      await act(async () => h.send({ type: 'result', requestId: h.requests().at(-1)!.requestId, ok: false, error: '合成案件已不存在' }));
+      await act(async () => answer());
+      expect(screen.getByRole('alert').textContent).toContain('合成案件已不存在');
+      api.cases = read; fireEvent.click(screen.getByRole('button', { name: '重新加载案件' }));
+      expect(screen.queryByRole('alert')).toBeNull();
+    } finally { h.close(); }
+  });
+
   it('keeps a current operation error visible when the idle context precedes its result', async () => {
     const h = embeddedHost();
     try {
