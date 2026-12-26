@@ -1,4 +1,5 @@
 """Payrolls and fees book hundreds of equal payments in one second: comparing them must not grow with the square."""
+import cProfile
 import csv
 import datetime as dt
 import io
@@ -24,15 +25,16 @@ ROWS = 600
 SECONDS = 10
 
 
-def _batch(numbers, balances, start=10_000_000):
+def _batch(numbers, balances, start=10_000_000, log=None, summary=True, memo=False):
     text = io.StringIO()
     writer = csv.writer(text)
-    writer.writerow(HEADERS)
+    writer.writerow((*(HEADERS if summary else HEADERS[:-1]), *(("日志号",) if log else ()), *(("备注",) if memo else ())))
     for index in range(ROWS):
         start -= 100
         writer.writerow(("6222000000000000011", "合成甲", "2024-01-05 10:00:00", "出", "100.00",
                          f"{start}.00" if balances else "", "6222000000000000022", "合成乙",
-                         f"{numbers}{index:06d}" if numbers else "", "代发"))
+                         f"{numbers}{index:06d}" if numbers else "", *(("代发",) if summary else ()),
+                         *((f"{log}{index:06d}",) if log else ()), *(("合成备注",) if memo else ())))
     return text.getvalue().encode("utf-8-sig")
 
 
@@ -60,6 +62,43 @@ def test_a_second_file_of_equal_payments_is_compared_in_linear_time(client, data
     counted = database.q_raw("select count(*) n from import_records where case_id=? and source_id=? and disposition='imported'",
                              [cid, view["import_id"]])
     assert counted[0]["n"] == kept
+
+
+@pytest.mark.parametrize("first,second", [
+    pytest.param(("", False), ("", False), id="neither"),
+    pytest.param(("", False), ("A", True), id="only the second writes both"),
+    pytest.param(("A", True), ("", False), id="only the first writes both"),
+    pytest.param(("", True), ("", True, 20_000_000), id="balances"),
+    pytest.param(("", False, 0, "9"), ("", False, 0, "8"), id="a number that no field reads"),
+    pytest.param(("", False), ("", False, 0, None, False), id="the second without summaries"),
+    pytest.param(("A", True, 10_000_000, None, True, True), ("B", True, 20_000_000, None, True, True), id="a summary and a note"),
+    pytest.param(("", False, 0, "9", True, True), ("", False, 0, "9", True, True), id="a summary, a note and a number that no field reads")])
+def test_six_times_the_rows_take_six_times_the_steps(client, database, make_case, monkeypatch, first, second):
+    """Counted in calls, not seconds: a comparison of each row with every other shows in both files."""
+    held, find = import_posting_overlap.held_rows, import_posting_overlap._find_same_ledger_repeats
+
+    def counted(*args, **kwargs):
+        profile = cProfile.Profile()
+        try:
+            return profile.runcall(held, *args, **kwargs)
+        finally:
+            steps.append(sum(entry.callcount for entry in profile.getstats()))
+
+    def one_set(*args):
+        found, content, peers = find(*args)
+        assert len({id(alike) for alike in peers.values()}) <= 1  # One for the table, not one for each of its rows.
+        return found, content, peers
+    monkeypatch.setattr(import_posting_overlap, "held_rows", counted)
+    monkeypatch.setattr(import_posting_overlap, "_find_same_ledger_repeats", one_set)
+    taken = []
+    for rows in (100, 600):
+        monkeypatch.setitem(globals(), "ROWS", rows)
+        cid = make_case(f"SYN {rows} equal payments")
+        for name, content in (("a.csv", _batch(*first)), ("b.csv", _batch(*second))):
+            steps = []
+            upload(client, cid, content, name) if name == "b.csv" else complete(client, cid, upload(client, cid, content, name), ready=True)
+            taken.append(steps[0])
+    assert taken[2] < 8 * taken[0] and taken[3] < 8 * taken[1], taken
 
 
 @pytest.mark.parametrize("seed", range(6))
@@ -144,6 +183,19 @@ def test_cells_that_python_calls_equal_are_read_as_they_are_written(client, make
     assert job["stage"] == "done" and job["result"]["ok"] == kept
 
 
+def test_rows_of_two_books_meet_a_file_whose_original_is_gone(client, database, make_case):
+    """What one registered row states does not take the place of the numbers stored for all of them."""
+    rows = [_paid(own, number, "代发") for own, number in ((True, 9002), (True, 9001), (False, 9001), (False, 9002), (True, 9003))]
+    cid = make_case("SYN original gone")
+    view = upload(client, cid, _two_texts([(*row[:-1], "") for row in rows]), "a.csv")
+    assert complete(client, cid, view, ready=True)["stage"] == "done"
+    with database._lock:
+        database.con().execute("update import_sessions set source_state='cleaned' where case_id=? and import_id=?", [cid, view["import_id"]])
+    view = upload(client, cid, _two_texts([(*row[:-1], "") for row in rows[::-1]]), "b.csv")
+    assert complete(client, cid, view, ready=True)["stage"] == "done"
+    assert database.q_raw("select count(*) n from flows where case_id=?", [cid])[0]["n"] == 5
+
+
 def _mixed(seed, rows=60):
     """One second and amount; numbers, balances, names and summaries differ, are blank or cannot be read."""
     draw, text = random.Random(seed), io.StringIO()
@@ -156,6 +208,38 @@ def _mixed(seed, rows=60):
                          draw.choice(("代发", "工资", "")), draw.choice(("", f"{index % 9:04d}", str(index % 9), "合成号")),
                          draw.choice(("", "", "P1"))))
     return text.getvalue().encode("utf-8-sig")
+
+
+def _two_texts(rows):
+    text = io.StringIO()
+    csv.writer(text).writerows([(*HEADERS[:5], "对方账号", "对方户名", "日志号", "摘要", "备注"), *rows])
+    return text.getvalue().encode("utf-8-sig")
+
+
+def _paid(paid, number, summary):
+    book, other = ("6222000000000000011", "合成甲"), ("6222000000000000022", "合成乙")
+    return (*(book if paid else other), "2024-01-05 10:00:00", "出" if paid else "进", "100.00", *(other if paid else book), number, summary, "合成备注")
+
+
+@pytest.mark.parametrize("content,name", [
+    pytest.param(_two_texts([_paid(True, 900000 + index, ("代发", "退款")[index % 2]) for index in range(8)]), "a.csv", id="two summaries"),
+    pytest.param(_two_texts([_paid(index < 3, 900000 + index, "代发") for index in range(6)]), "a.csv", id="both books"),
+    pytest.param(_workbook(("2002", "1001", "1001.0")), "a.xlsx", id="one number written twice")])
+def test_a_row_keeps_its_note_beside_rows_that_say_nothing(client, make_case, monkeypatch, content, name):
+    """A row of other facts, or of cells that Python calls equal, is not the last row that this one is told apart from."""
+    held, noted = import_posting_overlap.held_rows, []
+
+    def read(case, plan, *args, **kwargs):
+        result = held(case, plan, *args, **kwargs)
+        noted.append((sorted(result), {name: plan.get(name) for name in ("_source_reference_notes", "_card_posting_keys", "_card_conflict_notes")},
+                      sorted(plan.get("_former_fold_rows", ())), [record["details"].get("reason") for record in plan["records"]]))
+        return result
+    monkeypatch.setattr(import_posting_overlap, "held_rows", read)
+    upload(client, make_case("SYN by kind"), content, name)
+    monkeypatch.setattr(import_posting_overlap._Alike, "meeting", lambda self, _own, others: sorted({*self._places, *others}))
+    monkeypatch.setattr(import_posting_overlap._OtherFacts, "beside", lambda self, _entry: list(self._places))
+    upload(client, make_case("SYN one by one"), content, name)
+    assert noted[0] == noted[-1] and all(noted[0][3])
 
 
 @pytest.mark.parametrize("seed", range(2))
@@ -176,5 +260,7 @@ def test_leaving_rows_out_by_group_changes_no_outcome(client, database, make_cas
     grouped = outcome("SYN grouped")
     assert len({row[0] for source in grouped for row in source}) > 1
     monkeypatch.setattr(import_posting_overlap._Competitors, "of", lambda self, *_row: list(self._entries))
+    monkeypatch.setattr(import_posting_overlap._Alike, "meeting", lambda self, _own, others: sorted({*self._places, *others}))
+    monkeypatch.setattr(import_posting_overlap._OtherFacts, "beside", lambda self, _entry: list(self._places))
     monkeypatch.setattr(import_posting_overlap._Standing, "meeting", lambda self, _numbers: range(len(self.classes)))
     assert grouped == outcome("SYN one by one")

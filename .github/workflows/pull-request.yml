@@ -51,12 +51,12 @@ jobs:
     needs: plan
     if: needs.plan.outputs.python == 'true' && needs.plan.outputs.full == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 100
     strategy:
       fail-fast: false
       matrix:
         # Keep in step with PYTHON_SHARDS in scripts/test.py and scripts/ci.py.
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40]
     outputs:
       shard_1: ${{ steps.complete.outputs.shard_1 }}
       shard_2: ${{ steps.complete.outputs.shard_2 }}
@@ -90,6 +90,14 @@ jobs:
       shard_30: ${{ steps.complete.outputs.shard_30 }}
       shard_31: ${{ steps.complete.outputs.shard_31 }}
       shard_32: ${{ steps.complete.outputs.shard_32 }}
+      shard_33: ${{ steps.complete.outputs.shard_33 }}
+      shard_34: ${{ steps.complete.outputs.shard_34 }}
+      shard_35: ${{ steps.complete.outputs.shard_35 }}
+      shard_36: ${{ steps.complete.outputs.shard_36 }}
+      shard_37: ${{ steps.complete.outputs.shard_37 }}
+      shard_38: ${{ steps.complete.outputs.shard_38 }}
+      shard_39: ${{ steps.complete.outputs.shard_39 }}
+      shard_40: ${{ steps.complete.outputs.shard_40 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -132,13 +140,14 @@ jobs:
   affected:
     needs: plan
     if: needs.plan.outputs.python == 'true' && needs.plan.outputs.full == 'false'
-    # Changes to widely tested modules select over half an hour of tests on one machine.
+    # Changes to widely tested modules select over five hours of tests in all:
+    # four machines were cut off after 75 minutes with up to a third left (2026-12-26).
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4]
+        part: [1, 2, 3, 4, 5, 6]
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -179,7 +188,7 @@ jobs:
             # 5: fewer tests than machines left this one none. The first machine always has one.
             if [ "$code" -ne 0 ] && { [ "$code" -ne 5 ] || [ "$PART" -eq 1 ]; }; then exit "$code"; fi
           else
-            echo "::notice title=未选中用例::没有测试文件按名称对应本次改动，只检查了接口契约和固定 G6。"
+            echo "::notice title=No tests selected::No test file matches this change by name; only the API contract and the pinned G6 were checked."
           fi
 
   # A library made by the prior release, opened by this code: every fact must read the same.
@@ -272,7 +281,7 @@ jobs:
     # it as waiting, and the PR cannot merge. scripts/ci.py rejects a name that does not fit.
     # A PR into a train branch always reports under the other name: a check belongs to the commit,
     # and that commit holds the train's changes, which no full run has seen yet.
-    name: ${{ (github.base_ref != 'main' || needs.plan.outputs.python == 'true' && needs.plan.outputs.full == 'false') && '自身检查（全量待车次）' || 'PR required' }}
+    name: ${{ (github.base_ref != 'main' || needs.plan.outputs.python == 'true' && needs.plan.outputs.full == 'false') && 'Own checks (full run pending)' || 'PR required' }}
     if: ${{ always() }}
     needs: [plan, python, affected, upgrade, react, desktop]
     runs-on: ubuntu-latest
@@ -287,6 +296,6 @@ jobs:
       - name: Require every selected check to succeed
         env:
           CI_NEEDS: ${{ toJSON(needs) }}
-          CHECK_NAME: ${{ (github.base_ref != 'main' || needs.plan.outputs.python == 'true' && needs.plan.outputs.full == 'false') && '自身检查（全量待车次）' || 'PR required' }}
+          CHECK_NAME: ${{ (github.base_ref != 'main' || needs.plan.outputs.python == 'true' && needs.plan.outputs.full == 'false') && 'Own checks (full run pending)' || 'PR required' }}
           BASE_REF: ${{ github.base_ref }}
         run: python scripts/ci.py gate --check-name "$CHECK_NAME" --base-ref "$BASE_REF"

@@ -23,7 +23,7 @@ const signal=()=>new AbortController().signal;
 it('takes a direction only on the rows of the review table whose original leaves it open',async()=>{
   const rows=[record(2,'imported'),record(3,'unresolved',open),
     record(4,'imported',{direction:'out',answered:true}),
-    record(5,'unresolved'),record(6,'imported',{direction:'in',answered:false})];
+    record(5,'unresolved'),{...record(6,'imported',{direction:'in',answered:false}),details:{sign_convention:'第 6 行等于第 2、3 行付款的合计'}}];
   const own=client({importReview:vi.fn(async(source:string)=>review(source,rows))}),replaced=vi.fn();
   render(<ImportReview client={own} scopeSignal={signal()} sourceId="SYN-SOURCE" memberPath="table.csv" onReplaced={replaced}/>);
   const waiting=await screen.findByRole('combobox',{name:'原始第 3 行收付方向'}) as HTMLSelectElement;
@@ -31,6 +31,8 @@ it('takes a direction only on the rows of the review table whose original leaves
   expect([waiting.value,(screen.getByRole('combobox',{name:'原始第 4 行收付方向'}) as HTMLSelectElement).value]).toEqual(['','out']);
   // A direction read from the whole column can be turned for the row, not taken back.
   expect([...(screen.getByRole('combobox',{name:'原始第 6 行收付方向'}) as HTMLSelectElement).options].map(item=>item.value)).toEqual(['in','out']);
+  // It says what the direction rests on.
+  expect(screen.getByTitle('第 6 行等于第 2、3 行付款的合计')).toBe(screen.getByRole('combobox',{name:'原始第 6 行收付方向'}));
   fireEvent.change(waiting,{target:{value:'in'}});
   expect(waiting.disabled).toBe(true);
   await waitFor(()=>expect(replaced).toHaveBeenCalledWith(expect.objectContaining({import_id:NEXT,stage:'done'})));

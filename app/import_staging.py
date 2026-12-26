@@ -425,6 +425,47 @@ def _dispose_plan(connection, directory):
         connection.close()
     finally:
         directory.cleanup()
+        _in_use.discard(os.path.basename(directory.name))
+
+
+# The scratch of this process, and what each kind of scratch directory holds.
+_in_use = set()
+_SCRATCH = {"funds-trace-plan-": "plan.sqlite", "funds-trace-binding-": "lookup.sqlite"}
+
+
+def _scratch_directory(prefix):
+    from . import db
+    directory = tempfile.TemporaryDirectory(prefix=prefix, dir=db.DATA_DIR)
+    _in_use.add(os.path.basename(directory.name))
+    return directory
+
+
+def remove_left_scratch():
+    """Remove the scratch a process that ended without cleaning up left in the data folder.
+
+    For the one owner of the data folder, at its start. Only a directory of the exact name and content of such scratch
+    goes; anything else stays, and so does what cannot be removed.
+    """
+    from . import db, diagnostics
+    try:
+        entries = list(os.scandir(db.DATA_DIR))
+    except OSError as error:
+        diagnostics.record("import_scratch_left", error=error)
+        return
+    for entry in entries:
+        name = next((held for prefix, held in _SCRATCH.items() if entry.name.startswith(prefix)), None)
+        if name is None or entry.name in _in_use:
+            continue
+        try:
+            if not entry.is_dir(follow_symlinks=False):
+                continue
+            held = list(os.scandir(entry.path))
+            if all(item.name in (name, name + "-journal") and item.is_file(follow_symlinks=False) for item in held):
+                for item in held:
+                    os.unlink(item.path)
+                os.rmdir(entry.path)
+        except OSError as error:
+            diagnostics.record("import_scratch_left", error=error)
 
 
 class PlanStore:
@@ -435,8 +476,7 @@ class PlanStore:
     even if a caller holds one beyond the read cache's lifetime.
     """
     def __init__(self):
-        from . import db
-        directory = tempfile.TemporaryDirectory(prefix="funds-trace-plan-", dir=db.DATA_DIR)
+        directory = _scratch_directory("funds-trace-plan-")
         connection = None
         try:
             path = os.path.join(directory.name, "plan.sqlite")
@@ -1060,13 +1100,12 @@ def _limit_pages(connection, limit):
 class _WorkingMaps:
     """One binding owns its scratch; both SQLite files share the plan budget."""
     def __init__(self, plan):
-        from . import db
         self.plan = plan
         self._closed = False
         self._namespace = 0
         self.plan_limit_changed = False
         self.read_queries = self.write_batches = self.index_encoded_bytes = 0
-        directory = tempfile.TemporaryDirectory(prefix="funds-trace-binding-", dir=db.DATA_DIR)
+        directory = _scratch_directory("funds-trace-binding-")
         connection = None
         try:
             path = os.path.join(directory.name, "lookup.sqlite")

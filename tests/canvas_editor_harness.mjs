@@ -1049,6 +1049,15 @@ test('late compensation completion cannot restore old facts or geometry into a n
   assert.deepEqual([...f.state.tracked], [90]); assert.equal(f.history.status().count, 0);
 });
 
+test('the first graph of the default canvas is drawn as it was left, and a later read is an ordinary one', async () => {
+  const f = editor(), drawn = [], draw = f.env.renderGraph; let kept = true, fits = 0;
+  f.env.window.FundsDefaultCanvasLayout = { apply: graph => { assert.ok(graph.nodes.length); const was = kept; kept = false; return was; } };
+  f.env.renderGraph = (...args) => { drawn.push(!!args[2]?.restoringCanvas); return draw(...args); };
+  f.env.scheduleCanvasOpeningFit = () => { fits++; };
+  await f.h.run('loadGraph(false)'); await f.h.run('loadGraph(false)');
+  assert.deepEqual([drawn, fits], [[true, false], 1]);
+});
+
 test('a concurrent tracked-set change observed by graph refresh is never admitted as this command', async () => {
   const f = editor();
   f.intercept(path => {
@@ -1610,7 +1619,9 @@ test('shared trace reveals exactly returned neighbors already tracked outside th
     if(path.startsWith('/api/graph?'))return response(data);
     return null;
   });
-  assert.equal(await f.env.window.FundsCanvasEditor.traceAnchors(['1'],{direction:'target',x:5}),true);
+  const shown=[];f.env.window.revealGraphAdditions=async before=>{shown.push([...before].sort());throw Error('view unavailable')};
+  assert.equal(await f.env.window.FundsCanvasEditor.traceAnchors(['1'],{direction:'target',x:5}),true,'the view never decides whether a trace succeeded');
+  assert.deepEqual(shown,[['SYN-A','SYN-B']],'the accounts drawn before the trace tell what it added');
   assert.deepEqual([...f.state.graphView.visibleIds].sort(),['SYN-A','SYN-B','SYN-C']);
   assert.equal(JSON.stringify(f.state.positions),positions);assert.equal(JSON.stringify(f.matrix),camera);
   assert.deepEqual(f.boxes.map(box=>box.checked),boxes);assert.equal(f.history.status().count,1);

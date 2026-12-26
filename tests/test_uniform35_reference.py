@@ -159,14 +159,14 @@ def test_new_trial_upload_persists_source_reference_choice_before_confirming(
     job = complete(client, cid, view)
     assert job["stage"] == "done" and job["result"]["ok"] == 2
     journal = client.get(session + "/records").raise_for_status().json()["items"]
-    for record, ref in zip(journal, ("SYN-PRIMARY1", "SYN-SECOND"), strict=True):
+    for record, ref in zip(journal, ("SYN-PRIMARY1", "SYN-SECOND1"), strict=True):
         evidence = {entry["role"]: entry for entry in json.loads(record["details"]["source_field_evidence"])}
         assert evidence["source_transaction_id"]["raw"] == ref
         assert evidence["source_transaction_id"]["column_index"] == headers.index("交易流水号") + 1
         assert evidence["independent_voucher_reference"]["raw"] == "SYN-VOUCHER1"
         assert evidence["independent_voucher_reference"]["column_index"] == headers.index("凭证号") + 1
     flows = client.get(base + "/flows").raise_for_status().json()
-    assert {flow["trade_no"] for flow in flows["items"]} == {"SYN-PRIMARY1", "SYN-SECOND"}
+    assert {flow["trade_no"] for flow in flows["items"]} == {"SYN-PRIMARY1", "SYN-SECOND1"}
     assert flows["funds"]["confirmed_event_count"] == 0
     assert client.get(base + f"/sources/{view['import_id']}/file").content == raw
     [finished] = client.get(base + "/imports", params={"import_id": view["import_id"]}).raise_for_status().json()["items"]
@@ -175,7 +175,7 @@ def test_new_trial_upload_persists_source_reference_choice_before_confirming(
         package = client.get(f"/api/cases/{cid}/export").raise_for_status().content
         reopened = client.post("/api/cases/import", files={"file": ("synthetic.fundcase", package)}).raise_for_status().json()
         readback = client.get(f"/api/v1/cases/{reopened['case_id']}/flows").raise_for_status().json()
-        assert {flow["trade_no"] for flow in readback["items"]} == {"SYN-PRIMARY1", "SYN-SECOND"}
+        assert {flow["trade_no"] for flow in readback["items"]} == {"SYN-PRIMARY1", "SYN-SECOND1"}
         assert readback["funds"]["confirmed_event_count"] == 0
 
 

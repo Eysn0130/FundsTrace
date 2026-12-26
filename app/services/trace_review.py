@@ -7,6 +7,7 @@ from hashlib import file_digest
 import csv
 import io
 import json
+import threading
 import unicodedata
 from uuid import uuid4
 import zipfile
@@ -14,7 +15,7 @@ import zipfile
 from fastapi import HTTPException
 
 from .. import account_keys, analysis_snapshot, bank_posting_pairs, canvas_totals, counterparty, db, event_resolution, feedback_import, funds_projection
-from .. import import_originals, ledger_navigation, principal_evidence, source_ledger, source_transaction_status
+from .. import import_originals, ledger_navigation, principal_evidence, rar_archive, source_ledger, source_transaction_status
 from .. import table_amount_sign, table_contracts, table_import, time_precision, transaction_time
 from ..table_mapping import ACCOUNT_CARD_FIELDS, identity_field
 from . import import_layout_trial, import_report, imports, trace_group_evidence
@@ -35,8 +36,9 @@ class Review:
     pair_receipt: dict = field(default_factory=dict, compare=False)
 
 
-# All callers that issue, use or revoke a review hold the existing DB lock.
+# A review is used under the writers' lock. It may be issued without it, by a card read beside the writers.
 _reviews: dict[str, Review] = {}
+_opening = threading.Lock()
 _MAX_OPEN = 128
 _EDGE_RELATED_LIMIT = 500
 _PAIR_REVIEW_LIMIT = 64
@@ -52,14 +54,15 @@ def canvas_membership(case_id, canvas_id):
 
 def _issue(case_id, canvas_id, anchor_id, revision, rows, forward, reverse, *, membership, trace_cards=None,
            limited_principal_targets=()):
-    while len(_reviews) >= _MAX_OPEN:
-        del _reviews[next(iter(_reviews))]
     token = uuid4().hex
-    _reviews[token] = Review(case_id, canvas_id, anchor_id, revision, frozenset(rows), membership,
-                             tuple(frozenset(row["id"] for row in direction) for direction in (forward, reverse)),
-                             {key: tuple(item["evidence"] for item in items)
-                              for key, items in (trace_cards or {}).items()},
-                             frozenset(limited_principal_targets))
+    review = Review(case_id, canvas_id, anchor_id, revision, frozenset(rows), membership,
+                    tuple(frozenset(row["id"] for row in direction) for direction in (forward, reverse)),
+                    {key: tuple(item["evidence"] for item in items) for key, items in (trace_cards or {}).items()},
+                    frozenset(limited_principal_targets))
+    with _opening:
+        while len(_reviews) >= _MAX_OPEN:
+            del _reviews[next(iter(_reviews))]
+        _reviews[token] = review
     return token
 
 
@@ -79,6 +82,15 @@ def _require(token, case_id, canvas_id, *, anchor_id=None):
     # Any change above rejects it, as does closing it or its eviction past
     # _MAX_OPEN open reviews.
     return review
+
+
+def stands(token, case_id, canvas_id, anchor_id):
+    """Whether the case and the canvas are still as this review read them."""
+    try:
+        _require(token, case_id, canvas_id, anchor_id=anchor_id)
+    except HTTPException:
+        return False
+    return True
 
 
 def verify_selection(token, case_id, canvas_id, removed, added):
@@ -117,9 +129,10 @@ def pair_receipt(token, case_id, canvas_id, anchor_id, card):
 
 
 def revoke(token, case_id, canvas_id):
-    review = _reviews.get(token)
-    if review is not None and (review.case_id, review.canvas_id) == (case_id, canvas_id):
-        del _reviews[token]
+    with _opening:
+        review = _reviews.get(token)
+        if review is not None and (review.case_id, review.canvas_id) == (case_id, canvas_id):
+            del _reviews[token]
 
 
 def summary(token, case_id, canvas_id, flow_ids):
@@ -991,7 +1004,7 @@ def _scan_bank_csv_destination(stream, locator, document, dispositions, columns,
 def _bank_csv_source_destination(case_id, own, locator, rows):
     from . import book_scope, trial_pair_comparison as bank
 
-    archive = locator["suffix"] == ".zip"
+    archive = locator["suffix"] in rar_archive.ARCHIVE_SUFFIXES
     if archive:
         if (locator["parser_version"] != table_import.BANK_SOURCE_EVIDENCE_ARCHIVE_PROFILE
                 or not locator["member_path"].lower().endswith(".csv")):
@@ -1151,7 +1164,7 @@ def _recorded_destination_in_source(case_id, own, rows, *, allow_absence, source
         return {}
     [locator] = locators
     workbook = locator["suffix"] == ".xlsx"
-    if not source_navigation and (locator["suffix"] == ".csv" or not ordinary and locator["suffix"] == ".zip"):
+    if not source_navigation and (locator["suffix"] == ".csv" or not ordinary and locator["suffix"] in rar_archive.ARCHIVE_SUFFIXES):
         if destination := _bank_csv_source_destination(case_id, own, locator, rows):
             return destination
     if source_navigation and not workbook:
@@ -2127,22 +2140,24 @@ def _verification_receipt(revision, flow_id, status, reason, candidate=None, cit
             "anchor_id": str(anchor_id) if anchor_id else None, **({"verified_by": "automatic"} if automatic else {})}
 
 
-def flow_identities(case_id, flow_ids):
+def flow_identities(case_id, flow_ids, *, every=False):
     """Each record's original-row identity: (source digest, member path, member digest, physical row).
 
     One row per record, chosen by content (an imported row first), never by
-    source IDs, so a restored case names the same row."""
+    source IDs, so a restored case names the same row. ``every``: all of them, as a list."""
     ids = sorted({int(flow_id) for flow_id in flow_ids})
     if not ids:
         return {}
-    return {row["flow_id"]: (row["sha256"], row["member_path"], row["member_sha256"], int(row["source_row"]))
-            for row in db.q("""select fs.flow_id,s.sha256,r.member_path,m.sha256 member_sha256,r.source_row
+    found = {}
+    for row in db.q("""select fs.flow_id,s.sha256,r.member_path,m.sha256 member_sha256,r.source_row
                 from flow_sources fs join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
                 join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
                 join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
                 where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[])) and r.disposition<>'removed'
-                qualify row_number() over (partition by fs.flow_id order by (r.disposition='imported') desc,
-                    s.sha256,r.member_path,r.source_row)=1""", [case_id, ids])}
+                order by fs.flow_id,(r.disposition='imported') desc,s.sha256,r.member_path,r.source_row""", [case_id, ids]):
+        found.setdefault(row["flow_id"], []).append(
+            (row["sha256"], row["member_path"], row["member_sha256"], int(row["source_row"])))
+    return found if every else {flow: identities[0] for flow, identities in found.items()}
 
 
 def holds_identity(case_id, flow_id, identity):
@@ -2174,7 +2189,7 @@ def _stored(case_id, flow_ids):
     revision = analysis_snapshot.revision(case_id)
     found = {}
     for row in db.q("""select flow_id,analysis_revision,receipt_json from trace_verifications
-            where case_id=? and flow_id in (select unnest(?::bigint[]))""", [case_id, ids]):
+            where case_id=? and flow_id in (select unnest(?::bigint[])) order by flow_id""", [case_id, ids]):
         receipt = json.loads(row["receipt_json"])
         record = receipt.get("record")
         if record and holds_identity(case_id, row["flow_id"], record) or not record and row["analysis_revision"] == revision:

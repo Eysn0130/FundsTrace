@@ -48,8 +48,11 @@ fn main() {
 #[cfg(windows)]
 mod imp {
     use super::win::*;
+    use std::fs::{File, FileTimes};
     use std::io::Read;
+    use std::mem::ManuallyDrop;
     use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::FromRawHandle;
     use std::path::Path;
     use std::ptr::{null, null_mut};
 
@@ -331,6 +334,9 @@ mod imp {
             if read {
                 list += &format!("(A;{flags};0x1200a9;;;{user})");
             }
+            // That a thing is there may be asked by its exact name, with its size and time. A program that was refused is
+            // then told so, and not "no such file", which reads as if a deletion had worked.
+            list += &format!("(A;{flags};0x100080;;;{user})");
             if folder {
                 // A path through the folder resolves (attributes, traverse); its content is not listed.
                 let own = flags.replace("OI", "");
@@ -401,24 +407,191 @@ mod imp {
     }
 
     /// The thing of this name in an open folder. No other path leads to it, so a folder on the way that is swapped for
-    /// a link meanwhile cannot send the stamp elsewhere. None: gone, or held by a program that shares it with nobody.
-    fn open_in(folder: &Handle, name: &[u16], access: u32, strict: bool) -> Outcome<Option<Handle>> {
+    /// a link meanwhile cannot send the stamp elsewhere.
+    fn open_at(folder: &Handle, name: &[u16], access: u32, how: u32, options: u32) -> Result<Handle, u32> {
+        open_as(folder, name, access, SHARE_ALL, how, options)
+    }
+    fn open_as(folder: &Handle, name: &[u16], access: u32, share: u32, how: u32, options: u32) -> Result<Handle, u32> {
         let bytes = (name.len() * 2) as u16;
         let name = NtName { length: bytes, room: bytes, text: name.as_ptr() };
         let object = NtObject { size: size_of::<NtObject>() as u32, folder: folder.0, name: &name, attributes: 0, security: null(), quality: null() };
         let (mut file, mut status) = (null_mut(), [0usize; 2]);
         let code = unsafe {
-            NtCreateFile(&mut file, access | SYNCHRONIZE, &object, &mut status, null(), 0, SHARE_ALL, 1, NT_OPEN_AS_IS, null(), 0)
+            NtCreateFile(&mut file, access | SYNCHRONIZE, &object, &mut status, null(), 0, share, how, NT_OPEN_AS_IS | options, null(), 0)
         } as u32;
-        match code {
-            0 => Ok(Some(Handle(file))),
-            // OBJECT_NAME_NOT_FOUND, DELETE_PENDING
-            0xC000_0034 | 0xC000_0056 => Ok(None),
-            // SHARING_VIOLATION, ACCESS_DENIED: a case folder may hold what the Agent itself made hard to open. That one
-            // thing stays as it is; the app's own files (`links`) must all take the stamp.
-            0xC000_0043 | 0xC000_0022 if !strict => Ok(None),
-            _ => Err(format!("Opening a protected file failed (0x{code:08X})")),
+        if code == 0 { Ok(Handle(file)) } else { Err(code) }
+    }
+    /// None: gone meanwhile.
+    fn open_in(folder: &Handle, name: &[u16], access: u32) -> Result<Option<Handle>, u32> {
+        match open_at(folder, name, access, NT_OPEN, 0) {
+            Ok(file) => Ok(Some(file)),
+            Err(NAME_NOT_FOUND | DELETE_PENDING) => Ok(None),
+            Err(code) => Err(code),
         }
+    }
+    fn code_text(code: u32) -> String {
+        format!("Opening a protected file failed (0x{code:08X})")
+    }
+
+    // --- Things whose access list the app may not change
+
+    /// Names only this program gives, and 本案文件 does not show. What a stop left under them is dealt with by the next stamp.
+    const COPY: &str = ".fundstrace-copy-";
+    const MOVING: &str = ".fundstrace-moving-";
+    fn units(text: &str) -> Vec<u16> {
+        text.encode_utf16().collect()
+    }
+
+    fn inform(file: &Handle, class: u32, info: &[u8]) -> Outcome<()> {
+        let mut status = [0usize; 2];
+        let code = unsafe { NtSetInformationFile(file.0, &mut status, info.as_ptr().cast(), info.len() as u32, class) } as u32;
+        if code == 0 { Ok(()) } else { Err(format!("Replacing a file of another account failed (0x{code:08X})")) }
+    }
+    fn remove(file: &Handle) -> Outcome<()> {
+        // The flags are read as a number: aligned like one.
+        let flags = [NT_REMOVE.1];
+        inform(file, NT_REMOVE.0, unsafe { std::slice::from_raw_parts(flags.as_ptr().cast(), 4) })
+    }
+    /// Into the folder under this name. `over`: a file of that name is replaced in one step; otherwise that is an error.
+    fn rename(file: &Handle, folder: &Handle, name: &[u16], over: bool) -> Outcome<()> {
+        // FILE_RENAME_INFORMATION: the flags at 0, the folder at 8, the name's length at 16, the name at 20. The structure
+        // is 24 long, and nothing shorter is taken.
+        let mut info = vec![0u64; (20 + name.len() * 2).div_ceil(8).max(3)];
+        let bytes = unsafe { std::slice::from_raw_parts_mut(info.as_mut_ptr().cast::<u8>(), info.len() * 8) };
+        bytes[..4].copy_from_slice(&(NT_RENAME.1 | u32::from(over)).to_le_bytes());
+        bytes[8..16].copy_from_slice(&(folder.0 as u64).to_le_bytes());
+        bytes[16..20].copy_from_slice(&((name.len() * 2) as u32).to_le_bytes());
+        for (at, unit) in name.iter().enumerate() {
+            bytes[20 + at * 2..22 + at * 2].copy_from_slice(&unit.to_le_bytes());
+        }
+        inform(file, NT_RENAME.0, bytes)
+    }
+
+    /// The file in a new one, which takes its access list from the folder, then in one step in the old one's place.
+    fn replace_file(folder: &Handle, name: &[u16]) -> Outcome<()> {
+        // No one writes to it meanwhile: what they wrote would be lost.
+        let file = open_as(folder, name, FILE_READ_DATA | FILE_READ_ATTRIBUTES, SHARE_READ_DELETE, NT_OPEN, 0).map_err(code_text)?;
+        let access = DELETE | FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES;
+        let new = (0..1000).find_map(|turn| match open_as(folder, &units(&format!("{COPY}{}-{turn}", std::process::id())), access, 0, NT_CREATE, 0) {
+            Err(NAME_COLLISION) => None,
+            other => Some(other.map_err(code_text)),
+        }).unwrap_or_else(|| Err("no free name".into()))?;
+        let borrowed = |file: &Handle| ManuallyDrop::new(unsafe { File::from_raw_handle(file.0.cast()) });
+        let copied = || -> std::io::Result<()> {
+            let (from, to) = (borrowed(&file), borrowed(&new));
+            std::io::copy(&mut &*from, &mut &*to)?;
+            to.set_times(FileTimes::new().set_modified(from.metadata()?.modified()?))?;
+            to.sync_all()
+        };
+        let done = copied().map_err(|error| format!("Copying a file of another account failed ({error})")).and_then(|()| rename(&new, folder, name, true));
+        if done.is_err() {
+            let _ = remove(&new);
+        }
+        done
+    }
+    /// All that is directly in a folder into another one on the same disk, each in one step, with its content untouched.
+    fn move_all(from: &Handle, to: &Handle) -> Outcome<()> {
+        let mut all = Vec::new();
+        // One that may not be moved stops this before anything is.
+        for name in names(from)? {
+            all.push((open_at(from, &name, DELETE | FILE_READ_ATTRIBUTES, NT_OPEN, 0).map_err(code_text)?, name));
+        }
+        all.iter().try_for_each(|(file, name)| rename(file, to, name, false))
+    }
+    /// A new folder beside the old one takes what is in it, then its name. What was moved is stamped like the rest, one by
+    /// one. Every thing is always in one of the two, whose name says which folder it is: a stop at any point loses nothing,
+    /// and the next stamp goes on from there. `old` is None when only the new one is left.
+    fn replace_folder(folder: &Handle, name: &[u16], old: Option<Handle>) -> Outcome<()> {
+        let access = DELETE | FILE_READ_DATA | FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_READ_ATTRIBUTES;
+        let how = if old.is_some() { NT_OPEN_IF } else { NT_OPEN };
+        let new = open_at(folder, &[units(MOVING), name.to_vec()].concat(), access, how, NT_DIRECTORY).map_err(code_text)?;
+        if facts(&new)?.attributes & ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err("a link has the name of a new folder".into());
+        }
+        if let Some(old) = old {
+            if let Err(error) = move_all(&old, &new).and_then(|()| remove(&old)) {
+                if move_all(&new, &old).is_ok() {
+                    let _ = remove(&new);
+                }
+                return Err(error);
+            }
+        }
+        // A program that looks into the folder just then (a virus scanner) holds this up for a moment.
+        let mut done = rename(&new, folder, name, false);
+        for _ in 0..20 {
+            if done.is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            done = rename(&new, folder, name, false);
+        }
+        done
+    }
+    /// Another account may have put a thing here (a program run as administrator, a folder moved in from elsewhere) whose
+    /// access list the user may not change, while a Host, which is the same user, could open it. A new one takes its place,
+    /// with the folder's own list: the folder's rights allow that. False: no one with this sign-in can open it, so neither
+    /// can a Host.
+    fn replace(folder: &Handle, name: &[u16]) -> Outcome<bool> {
+        let file = match open_at(folder, name, DELETE | FILE_READ_DATA | FILE_READ_ATTRIBUTES, NT_OPEN, 0) {
+            Ok(file) => file,
+            Err(ACCESS_DENIED) => {
+                for access in [FILE_READ_DATA, FILE_WRITE_DATA] {
+                    match open_at(folder, name, access, NT_OPEN, 0) {
+                        Err(ACCESS_DENIED) => {}
+                        _ => return Err("a file of another account in a case folder cannot be protected".into()),
+                    }
+                }
+                // What a closed folder holds cannot be seen from here, and may be open by its exact name.
+                let known = open_at(folder, name, FILE_READ_ATTRIBUTES, NT_OPEN, 0).ok().and_then(|file| facts(&file).ok());
+                return match known {
+                    Some(info) if info.attributes & ATTRIBUTE_DIRECTORY == 0 => Ok(false),
+                    _ => Err("a folder of another account in a case folder cannot be protected".into()),
+                };
+            }
+            // Gone meanwhile.
+            Err(NAME_NOT_FOUND | DELETE_PENDING) => return Ok(false),
+            Err(code) => return Err(code_text(code)),
+        };
+        let info = facts(&file)?;
+        if info.attributes & ATTRIBUTE_REPARSE_POINT != 0 {
+            return Ok(false);
+        }
+        if info.attributes & ATTRIBUTE_DIRECTORY == 0 {
+            drop(file);
+            replace_file(folder, name)?;
+        } else {
+            replace_folder(folder, name, Some(file))?;
+        }
+        Ok(true)
+    }
+    /// The names in a folder, after what an earlier stamp that was stopped left there is dealt with. What cannot be is
+    /// stamped like any other thing.
+    fn settled(folder: &Handle, stamp: &Stamp) -> Outcome<Vec<Vec<u16>>> {
+        let found = names(folder)?;
+        let (copy, moving) = (units(COPY), units(MOVING));
+        if stamp.linked || !found.iter().any(|name| name.starts_with(&copy) || name.starts_with(&moving)) {
+            return Ok(found);
+        }
+        for name in &found {
+            if name.starts_with(&copy) {
+                // The original is still in its place. One that is being written is another stamp's, and cannot be opened.
+                if let Ok(left) = open_at(folder, name, DELETE | FILE_READ_ATTRIBUTES, NT_OPEN, 0) {
+                    if facts(&left)?.attributes & ATTRIBUTE_DIRECTORY == 0 {
+                        let _ = remove(&left);
+                    }
+                }
+            } else if name.len() > moving.len() && name.starts_with(&moving) {
+                let old = &name[moving.len()..];
+                let _ = match open_at(folder, old, DELETE | FILE_READ_DATA | FILE_READ_ATTRIBUTES, NT_OPEN, 0) {
+                    Err(NAME_NOT_FOUND) => replace_folder(folder, old, None),
+                    Ok(old_folder) if facts(&old_folder)?.attributes & (ATTRIBUTE_DIRECTORY | ATTRIBUTE_REPARSE_POINT) == ATTRIBUTE_DIRECTORY => {
+                        replace_folder(folder, old, Some(old_folder))
+                    }
+                    _ => Ok(()),
+                };
+            }
+        }
+        names(folder)
     }
 
     /// Whether the thing already carries a stamp: only stamps have conditional entries here.
@@ -474,20 +647,31 @@ mod imp {
         if !ours(&first)? {
             return Err("this disk keeps no access lists".into());
         }
-        let mut inside: Vec<Vec<u16>> = names(&first)?;
+        let mut inside: Vec<Vec<u16>> = settled(&first, stamp)?;
         inside.retain(|name| !stamp.skip.contains(&String::from_utf16_lossy(name).to_lowercase().encode_utf16().collect::<Vec<u16>>()));
         // Folders still to do, each with the names left in it. Not a recursion: an Agent may nest folders very deep.
         let (mut count, mut open_folders) = ((1, 0), vec![(first, inside)]);
+        // The names on the way to the last one of them, for a message.
+        let mut way: Vec<Vec<u16>> = Vec::new();
         while let Some((folder, left)) = open_folders.last_mut() {
             let Some(name) = left.pop() else {
                 open_folders.pop();
+                way.pop();
                 continue;
             };
-            match stamp_one(folder, &name, stamp)? {
+            let done = stamp_one(folder, &name, stamp).inspect_err(|_| {
+                let place = way.iter().chain([&name]).fold(root.to_path_buf(), |path, name| path.join(String::from_utf16_lossy(name)));
+                // The caller can tell the user which thing it was.
+                eprintln!("at\t{}", place.display());
+            })?;
+            match done {
                 None => count.1 += 1,
                 Some(deeper) => {
                     count.0 += 1;
-                    open_folders.extend(deeper);
+                    if let Some(deeper) = deeper {
+                        open_folders.push(deeper);
+                        way.push(name);
+                    }
                 }
             }
         }
@@ -496,7 +680,18 @@ mod imp {
     /// None: left as it is. A folder comes back open, with the names in it.
     #[allow(clippy::type_complexity)]
     fn stamp_one(folder: &Handle, name: &[u16], stamp: &Stamp) -> Outcome<Option<Option<(Handle, Vec<Vec<u16>>)>>> {
-        let Some(item) = open_in(folder, name, READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES, stamp.linked)? else { return Ok(None) };
+        let access = READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES;
+        let found = match open_in(folder, name, access) {
+            // The app's own data is never exchanged under it: there this is an error like any other.
+            Err(ACCESS_DENIED) if !stamp.linked => {
+                if !replace(folder, name)? {
+                    return Ok(None);
+                }
+                open_in(folder, name, access)
+            }
+            found => found,
+        };
+        let Some(item) = found.map_err(code_text)? else { return Ok(None) };
         let info = facts(&item)?;
         let inside = info.attributes & ATTRIBUTE_DIRECTORY != 0;
         if info.attributes & ATTRIBUTE_REPARSE_POINT != 0 || !inside && info.links > 1 && !stamp.linked && !ours(&item)? {
@@ -507,11 +702,11 @@ mod imp {
             return Ok(Some(None));
         }
         // The same folder, opened again to list it; still the folder, not a link put in its place.
-        let Some(again) = open_in(folder, name, FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY, stamp.linked)? else { return Ok(Some(None)) };
+        let Some(again) = open_in(folder, name, FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY).map_err(code_text)? else { return Ok(Some(None)) };
         if facts(&again)?.attributes & ATTRIBUTE_REPARSE_POINT != 0 {
             return Ok(Some(None));
         }
-        let found = names(&again)?;
+        let found = settled(&again, stamp)?;
         Ok(Some(Some((again, found))))
     }
 

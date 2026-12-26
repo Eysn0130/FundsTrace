@@ -117,6 +117,18 @@ export function canvasBridge(port, bootstrap, caseKey, signal, patience = 20_000
           send({type:'ftdb.ticket', id, call, ticket});
           return;
         }
+        // Asked before the model is. The words are the program's own and hold nothing of the case.
+        // No reply in time, or any other failure, leaves the question to the model as before.
+        if (type === 'ftdb.before' && typeof call === 'string' && call.length <= 64) {
+          const bound = task.messageId && message.messageId === task.messageId && message.sessionId === task.owner.sessionId
+            && message.requestId === task.requestId && message.address === address && typeof params === 'string';
+          const reply = bound && await ask({method:'tools/call', grant:task.grant, params:{name:'case_db_answer',
+            arguments:{text:'', first:true}, question:params}}).catch(() => null);
+          if (tasks.get(id) !== task) return;
+          const text = reply?.status === 200 && reply.result?.content?.[0]?.text;
+          send({type:'ftdb.said', id, call, text:typeof text === 'string' ? text : '', library:reply?.status === 200 && reply.result?.library === true});
+          return;
+        }
         if (!['ftdb.call','ftdb.verify'].includes(type) || !task.claimed || typeof call !== 'string' || call.length > 64) return;
         const verify = type === 'ftdb.verify';
         const response = await ask(verify ? {method:'verify', grant:task.grant}

@@ -1,4 +1,4 @@
-"""Ordinary statement structures read by rule (table-structure-reading-v19).
+"""Ordinary statement structures read by rule (table-structure-reading-v22).
 
 Maintainer rulings of 2026-12-04: what a statement states plainly is read by
 rule, without further interpretation; what a rule cannot decide is left for a
@@ -117,8 +117,8 @@ import re
 import unicodedata
 
 
-VERSION = 21
-POLICY = "table-structure-reading-v21"
+VERSION = 22
+POLICY = "table-structure-reading-v22"
 SESSION_KEY = "_table_structure_reading"
 # The name under which a committed source records this reading (its receipt
 # and provenance), with POLICY as its version.
@@ -157,11 +157,14 @@ PLAN_FLAG = "_table_structure_read"
 # states no currency, or leaves it blank, as yuan like any other sum.
 # v19 keeps a table without a transaction time open to a choice also where the column of days has a heading without any
 # word for a day (DONGZHANGSJ, TRF_TS). It books nothing by itself.
-# v21 reads a number column that only counts the rows of its table (1, 2, 3 …) as a row number, whatever it is headed,
+# v20 reads the counterparty's account or card number under 对方账号卡号, as under 对方账卡号, and the one record of a
+# table that lost no more than its note (joint_counterparty_and_single_records).
+# v21 reads the literal \N a database export writes for an empty field as a blank cell (exported_nulls).
+# v22 reads a number column that only counts the rows of its table (1, 2, 3 …) as a row number, whatever it is headed,
 # and a number's cell without a digit as blank.
 # Decoding is unchanged.
 # Earlier versions a replay reads under their own number.
-_REPLAYED = tuple(range(2, 21))
+_REPLAYED = tuple(range(2, 22))
 # A version's place is its number: a gap made originals recorded under v12 be read as if by none, and what they
 # print again counted twice.
 POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-structure-reading-v3",
@@ -169,8 +172,8 @@ POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-s
             "table-structure-reading-v7", "table-structure-reading-v8", "table-structure-reading-v9",
             "table-structure-reading-v10", "table-structure-reading-v11", "table-structure-reading-v12",
             "table-structure-reading-v13", "table-structure-reading-v14", "table-structure-reading-v15", "table-structure-reading-v16",
-            "table-structure-reading-v17", "table-structure-reading-v18", "table-structure-reading-v19", "table-structure-reading-v20",
-            POLICY)
+            "table-structure-reading-v17", "table-structure-reading-v18", "table-structure-reading-v19",
+            "table-structure-reading-v20", "table-structure-reading-v21", POLICY)
 
 
 # Set on a plan whose original this reading decoded under a profile it then
@@ -278,7 +281,7 @@ def plain_headings():
 
 def counted_rows():
     """Whether a number column that only counts the rows of its table is a row number, whatever it is headed."""
-    return _since(21)
+    return _since(22)
 
 
 def mappable_when_unread():
@@ -298,7 +301,17 @@ def days_under_any_heading():
 
 def fixed_headings():
     """F84 and F85 (user ruling of 2026-12-24), read from v12 on, closed bank layouts included."""
-    return _FIXED.get()
+    return bool(_FIXED.get())
+
+
+def joint_counterparty_and_single_records():
+    """对方账号卡号, and a table of one record that lost its note."""
+    return _since(20)
+
+
+def exported_nulls():
+    """Whether a cell of the literal \\N is blank (counterparty.export_null); a replay of an earlier version keeps it."""
+    return _FIXED.get() is True or _FIXED.get() >= 21
 
 
 def dashed_stamps():
@@ -409,7 +422,7 @@ _ACTIVE = ContextVar("table_structure_reading", default=False)
 _SOURCE_NAME = ContextVar("table_structure_source_name", default="")
 # F84 and F85 hold for a closed bank layout too, which keeps its own reading
 # of headers, totals and notes: a source of one records them with the
-# amount-sign reading (table_amount_sign), which reads the same layouts.
+# amount-sign reading (table_amount_sign), which reads the same layouts. False, or the version read: True, 12-20.
 _FIXED = ContextVar("table_fixed_headings", default=False)
 
 
@@ -419,7 +432,7 @@ def reading(enabled, source_name="", fixed=None):
 
     ``fixed`` states F84 and F85 apart from the rest, for a profile that keeps its own reading."""
     tokens = ((_ACTIVE, _ACTIVE.set(enabled)), (_SOURCE_NAME, _SOURCE_NAME.set(source_name or "")),
-              (_FIXED, _FIXED.set(fixes_headings(enabled) if fixed is None else fixed)))
+              (_FIXED, _FIXED.set(fixes_headings(enabled) and enabled if fixed is None else fixed)))
     try:
         yield
     finally:

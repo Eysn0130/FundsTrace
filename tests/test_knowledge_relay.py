@@ -1,7 +1,10 @@
 """The knowledge relay: keys, roles, the Harness budget, params and holding batch work."""
+from contextlib import suppress
 from http.client import HTTPConnection
 import json
 import socket
+import time
+import threading
 
 import pytest
 
@@ -192,9 +195,8 @@ def test_closing_ends_a_held_batch_request():
     thread.start()
     while not upstream.seen:
         pass
-    relay.closed.set()
-    thread.join(10)
     relay.__exit__()
+    thread.join(10)
     assert result["code"] == 503
 
 
@@ -260,7 +262,7 @@ def test_only_a_request_without_any_whole_answer_is_missing():
 
 def test_a_request_held_for_other_work_shows_as_waiting():
     relay = Relay(None, "engine-key", model="chat-m", embedding="embed-m", priority="batch")
-    working, held, wait = [], [], relay.closed.wait
+    working, held, wait = [], [], relay.turn.wait
 
     def hold(seconds):
         held.append(relay.waiting)
@@ -277,7 +279,7 @@ def test_a_request_held_for_other_work_shows_as_waiting():
         return Reply()
 
     relay.upstream = upstream
-    relay.closed.wait = hold
+    relay.turn.wait = hold
     with relay:
         # Refused for other work, then for a model that is still loading, then answered.
         assert post(relay, "/v1/embeddings", {"input": "x"}, "engine-key")[0] == 200
@@ -287,3 +289,49 @@ def test_a_request_held_for_other_work_shows_as_waiting():
         assert held == [True, False, True] and relay.waiting is False
     # Never shown while the model works on this very request.
     assert working == [False] * 5
+
+
+def test_requests_of_a_stopped_engine_do_not_count_against_the_next_file():
+    """Two requests of one document: one gives the model up, the other still waits for it when the engine is stopped."""
+    starts = []
+
+    def upstream(_role, _path, _params):
+        starts.append(1)
+        time.sleep(.05)
+        raise Yield(.2, failed=True)
+
+    with Relay(upstream, "k", model="m", embedding="e", priority="batch") as relay:
+        def engine_request(text):
+            with suppress(OSError):
+                post(relay, "/v1/embeddings", {"input": [text]}, "k")
+        old = [threading.Thread(target=engine_request, args=(text,)) for text in ("a", "b")]
+        for thread in old:
+            thread.start()
+        while not relay.model_failed:
+            time.sleep(.01)
+        relay.abandon()
+        assert relay.summarize()["inflight"] == 0 and not relay.held
+        made = len(starts)
+        time.sleep(.5)
+        assert len(starts) == made and relay.failures == 0 and not relay.model_failed
+        for thread in old:
+            thread.join(5)
+
+
+def test_a_request_the_model_works_on_ends_before_the_next_file_starts():
+    began, done = threading.Event(), threading.Event()
+
+    def upstream(_role, _path, _params):
+        began.set()
+        time.sleep(.4)
+        done.set()
+        return Reply({"ok": 1})
+
+    with Relay(upstream, "k", model="m", embedding="e", priority="batch") as relay:
+        old = threading.Thread(target=post, args=(relay, "/v1/embeddings", {"input": ["a"]}, "k"))
+        old.start()
+        began.wait(5)
+        relay.abandon()
+        assert done.is_set() and relay.serial.acquire(blocking=False)
+        relay.serial.release()
+        old.join(5)

@@ -20,7 +20,7 @@
       const look = state => {
         if (settled) return;
         if (!state || state.state === 'ready' || state.state === 'off') { settled = true; stop(); resolve(); return; }
-        if (state.state === 'failed') { settled = true; stop(); reject(Object.assign(Error('RUNTIME_FAILED'), {reason: state.reason || ''})); return; }
+        if (state.state === 'failed') { settled = true; stop(); reject(Object.assign(Error('RUNTIME_FAILED'), {reason: state.reason || '', advice: state.advice})); return; }
         onProgress?.(state);
       };
       stop = api.subscribe(look);
@@ -46,7 +46,7 @@
   function harnessFor(caseId) {
     // The case is claimed now (a switch away revokes it); the open goes out only once the tree is ready, and not at
     // all if another case has been claimed meanwhile.
-    if (harnessCase !== caseId) { harnessCase = caseId; const claim = harnessPath = runtimeReady().then(() => { if (harnessPath !== claim) throw Error('Superseded'); return window.FundsAgentWorkbench.open(caseId).then(path => { if (!path) throw Error('Superseded'); return path; }); }); claim.catch(() => { if (harnessPath === claim) { harnessCase = null; harnessPath = null; } }); }
+    if (harnessCase !== caseId) { harnessCase = caseId; const claim = harnessPath = runtimeReady().then(() => { if (harnessPath !== claim) throw Error('Superseded'); return window.FundsAgentWorkbench.open(caseId).then(path => { if (!path) throw Error('Superseded'); if (path.unprotected !== undefined) throw Object.assign(Error('RUNTIME_FAILED'), {reason: 'data_unprotected', advice: path.unprotected}); return path; }); }); claim.catch(() => { if (harnessPath === claim) { harnessCase = null; harnessPath = null; } }); }
     return harnessPath;
   }
   const settingsOrigin = document.currentScript.dataset.dshSettingsOrigin;

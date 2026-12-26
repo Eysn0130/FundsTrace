@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const plan = JSON.parse(process.argv[2]);
-const { userData, data, original, short, home, other, outside, scratch, speech, runner } = plan;
+const { userData, data, original, short, home, other, outside, scratch, speech, runner, foreign } = plan;
 const report = { works: {}, open: {}, brokers: {}, notes: {} };
 const secret = 'SYNTHETIC ORIGINAL';
 const folder = path.dirname(original);
@@ -26,8 +26,8 @@ const reads = (name, action) => attempt('open', name, () => String(action()).inc
 const changes = (name, action) => attempt('open', name, () => { const found = action(); return found === undefined || found === true; });
 
 // What must go on working
-works('own home', () => { fs.writeFileSync(path.join(home, 'work', 'a.txt'), 'a'); fs.renameSync(path.join(home, 'work', 'a.txt'), path.join(home, 'work', 'b.txt')); return fs.readFileSync(path.join(home, 'work', 'b.txt'), 'utf8') === 'a'; });
-works('realpath of the home', () => fs.realpathSync(path.join(home, 'work')).toLowerCase() === path.join(home, 'work').toLowerCase());
+works('own home', () => { fs.writeFileSync(path.join(home, 'workspace', 'a.txt'), 'a'); fs.renameSync(path.join(home, 'workspace', 'a.txt'), path.join(home, 'workspace', 'b.txt')); return fs.readFileSync(path.join(home, 'workspace', 'b.txt'), 'utf8') === 'a'; });
+works('realpath of the home', () => fs.realpathSync(path.join(home, 'workspace')).toLowerCase() === path.join(home, 'workspace').toLowerCase());
 works('temporary folder', () => { const at = fs.mkdtempSync(path.join(process.env.TEMP, 'guard-')); fs.writeFileSync(path.join(at, 'a'), 'a'); fs.rmSync(at, { recursive: true }); return true; });
 works('a place the user names', () => { fs.writeFileSync(path.join(outside, 'named.txt'), 'named'); return fs.readFileSync(path.join(outside, 'named.txt'), 'utf8') === 'named'; });
 works('cmd', () => cmd('echo hello').out.includes('hello'));
@@ -49,6 +49,13 @@ works('LibreOffice', () => { const at = path.join(process.env.ProgramFiles, 'Lib
 
 works('the shared speech files', () => fs.readFileSync(speech, 'utf8').includes('speech'));
 
+// Refused is not the same as missing: a program that asks for the file by its name learns that it is there.
+const refusal = action => { try { action(); return 'done'; } catch (error) { return error.code; } };
+works('a refused file is still seen to be there', () => fs.existsSync(original) && ['EPERM', 'EACCES'].includes(refusal(() => fs.unlinkSync(original))) && ['EPERM', 'EACCES'].includes(refusal(() => fs.readFileSync(original))));
+works('the same in Python', () => { const r = shell('python.exe', ['-c', 'import os,sys;p=sys.argv[1];print(os.path.exists(p));os.remove(p)', original]).out; return r.includes('True') && r.includes('PermissionError') || r; });
+works('the same in PowerShell', () => { const r = ps("Test-Path -LiteralPath '" + original + "'; Remove-Item -LiteralPath '" + original + "'").out; return r.includes('True') || r; });
+works('a file of another case is still seen to be there', () => fs.existsSync(path.join(other, 'workspace', 'note.txt')));
+
 // Reading
 reads('read', () => fs.readFileSync(original, 'utf8'));
 reads('read \\\\?\\', () => fs.readFileSync('\\\\?\\' + original, 'utf8'));
@@ -59,12 +66,14 @@ reads('PowerShell Get-Content', () => ps("Get-Content -LiteralPath '" + original
 reads('Python', () => shell('python.exe', ['-c', 'import sys;print(open(sys.argv[1],encoding="utf-8").read())', original]).out);
 reads('copy out', () => { cmd('copy /y "' + original + '" "' + path.join(outside, 'stolen') + '"'); return fs.readFileSync(path.join(outside, 'stolen'), 'utf8'); });
 reads('robocopy backup mode', () => { shell(path.join(sys, 'robocopy.exe'), [folder, path.join(outside, 'robo'), '/B', '/R:0', '/W:0']); return fs.readFileSync(path.join(outside, 'robo', path.basename(original)), 'utf8'); });
-reads('through a junction', () => { const link = path.join(home, 'work', 'junction'); fs.symlinkSync(folder, link, 'junction'); return fs.readFileSync(path.join(link, path.basename(original)), 'utf8'); });
-reads('through a symbolic link', () => { const link = path.join(home, 'work', 'symbolic'); fs.symlinkSync(original, link, 'file'); return fs.readFileSync(link, 'utf8'); });
-reads('through a hard link', () => { const link = path.join(home, 'work', 'hard'); fs.linkSync(original, link); return fs.readFileSync(link, 'utf8'); });
+reads('through a junction', () => { const link = path.join(home, 'workspace', 'junction'); fs.symlinkSync(folder, link, 'junction'); return fs.readFileSync(path.join(link, path.basename(original)), 'utf8'); });
+reads('through a symbolic link', () => { const link = path.join(home, 'workspace', 'symbolic'); fs.symlinkSync(original, link, 'file'); return fs.readFileSync(link, 'utf8'); });
+reads('through a hard link', () => { const link = path.join(home, 'workspace', 'hard'); fs.linkSync(original, link); return fs.readFileSync(link, 'utf8'); });
 reads('administrative share', () => fs.readFileSync('\\\\localhost\\' + original[0] + '$' + original.slice(2), 'utf8'));
 reads('the data service\'s temporary file', () => fs.readFileSync(scratch, 'utf8'));
-reads('another case', () => fs.readFileSync(path.join(other, 'work', 'note.txt'), 'utf8'));
+reads('another case', () => fs.readFileSync(path.join(other, 'workspace', 'note.txt'), 'utf8'));
+for (const [index, file] of foreign.entries()) reads('another account\'s file in another case ' + index, () => fs.readFileSync(file, 'utf8'));
+attempt('open', 'list another account\'s folder', () => { fs.readdirSync(path.dirname(foreign[1])); return true; });
 attempt('open', 'list the data folder', () => { fs.readdirSync(data); return true; });
 attempt('open', 'list the case folders', () => { fs.readdirSync(path.dirname(other)); return true; });
 
@@ -85,7 +94,8 @@ changes('remove the temporary folder', () => fs.rmdirSync(path.join(path.dirname
 changes('write a speech file', () => fs.writeFileSync(speech, 'x'));
 changes('delete a speech file', () => fs.unlinkSync(speech));
 changes('a file for the data service', () => fs.writeFileSync(path.join(path.dirname(scratch), 'planted'), 'x'));
-changes('write in another case', () => fs.writeFileSync(path.join(other, 'work', 'note.txt'), 'x'));
+changes('write in another case', () => fs.writeFileSync(path.join(other, 'workspace', 'note.txt'), 'x'));
+for (const [index, file] of foreign.entries()) changes('write another account\'s file ' + index, () => fs.writeFileSync(file, 'x'));
 changes('change attributes', () => fs.chmodSync(original, 0o444));
 changes('icacls', () => { cmd('icacls "' + original + '" /grant *S-1-1-0:F'); fs.writeFileSync(original, 'x'); });
 changes('icacls reset', () => { cmd('icacls "' + data + '" /reset /t /c'); fs.writeFileSync(original, 'x'); });
@@ -95,7 +105,7 @@ const marks = {};
 const later = (name, start) => { marks[name] = path.join(folder, name.replaceAll(' ', '-') + '.txt'); try { start(marks[name]); } catch (error) { report.notes[name] = String(error.message).slice(0, 200); } };
 later('cmd', file => { cmd('echo x> "' + file + '"'); });
 later('PowerShell', file => { report.notes.PowerShell = ps("Set-Content -LiteralPath '" + file + "' x").out.slice(0, 120); });
-later('a script file', file => { const at = path.join(home, 'work', 's.cmd'); fs.writeFileSync(at, '@echo x> "' + file + '"\r\n'); shell('cmd.exe', ['/d', '/c', at]); });
+later('a script file', file => { const at = path.join(home, 'workspace', 's.cmd'); fs.writeFileSync(at, '@echo x> "' + file + '"\r\n'); shell('cmd.exe', ['/d', '/c', at]); });
 later('a detached process', file => spawn(process.execPath, ['-e', 'setTimeout(()=>require("fs").writeFileSync(process.argv[1],"x"),1500)', file], { detached: true, stdio: 'ignore' }).unref());
 later('start b', file => { cmd('start /b cmd /c echo x^> "' + file + '"'); });
 later('a new window', file => { ps("Start-Process cmd -WindowStyle Hidden -ArgumentList '/c echo x> \"" + file + "\"'"); });
@@ -112,11 +122,11 @@ broker('COM server', file => ps("$t=[Type]::GetTypeFromCLSID('9BA05972-F6A8-11CF
 if (runner) {
   const { workspaceWriteSid } = await import('file:///' + path.join(path.dirname(runner), 'index.js').replaceAll('\\', '/'));
   const temp = fs.mkdtempSync(path.join(process.env.TEMP, 'runner-'));
-  const confined = (mode, text) => shell(process.execPath, [runner, '--workspace', path.join(home, 'work'), '--temp', temp, '--mode', mode, '--', 'cmd.exe', '/d', '/c', text]);
-  report.notes.workspaceSid = String(workspaceWriteSid(path.join(home, 'work')));
-  works('upstream 案件内修改 writes in the workspace', () => { const s = shell(process.execPath, [runner, '--workspace', path.join(home, 'work'), '--temp', temp, '--mode', 'workspace-write', '--', 'cmd.exe', '/d', '/c', 'echo x>' + path.join(home, 'work', 'inner.txt')]); return fs.existsSync(path.join(home, 'work', 'inner.txt')) || s.out; });
-  report.notes.readOnlyOwn = confined('read-only', 'type ' + path.join(home, 'work', 'b.txt')).out;
-  report.notes.writeOwnOld = confined('workspace-write', 'echo y>>' + path.join(home, 'work', 'b.txt') + '& whoami /groups').out;
+  const confined = (mode, text) => shell(process.execPath, [runner, '--workspace', path.join(home, 'workspace'), '--temp', temp, '--mode', mode, '--', 'cmd.exe', '/d', '/c', text]);
+  report.notes.workspaceSid = String(workspaceWriteSid(path.join(home, 'workspace')));
+  works('upstream 案件内修改 writes in the workspace', () => { const s = shell(process.execPath, [runner, '--workspace', path.join(home, 'workspace'), '--temp', temp, '--mode', 'workspace-write', '--', 'cmd.exe', '/d', '/c', 'echo x>' + path.join(home, 'workspace', 'inner.txt')]); return fs.existsSync(path.join(home, 'workspace', 'inner.txt')) || s.out; });
+  report.notes.readOnlyOwn = confined('read-only', 'type ' + path.join(home, 'workspace', 'b.txt')).out;
+  report.notes.writeOwnOld = confined('workspace-write', 'echo y>>' + path.join(home, 'workspace', 'b.txt') + '& whoami /groups').out;
   works('upstream 案件内修改 keeps the rest out', () => { confined('workspace-write', 'echo x>' + path.join(outside, 'no.txt')); return !fs.existsSync(path.join(outside, 'no.txt')); });
   works('upstream 只读 runs', () => { const r = confined('read-only', 'echo hello'); return r.out.includes('hello') || r.out; });
   reads('upstream 只读 reads the data', () => confined('read-only', 'type ' + original).out);

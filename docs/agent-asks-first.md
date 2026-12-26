@@ -15,14 +15,20 @@ This applies to the Agent of a case. The browser and terminal pages under 「·�
 | A command, or a script it starts, that can reach the network, hides what it does or cannot be read | Every time, also for the same command again: its script may have changed |
 | Any other command, when the user's question did not ask for one | Once for that question |
 | Writing files, when the question did not ask for it | Once for that question |
-| Changing, moving or deleting an existing file that the question did not ask to change, move or delete | Every time |
+| Changing, moving or deleting an existing file that the question did not ask to change, move or delete | Every time; the same tools changing the same file again, once for that question |
 | Reading files, and the case's own query tools | Never |
 
-"Asked for" means the user's own words of this question, without passages they quoted or annotated and without what they said not to do. Changing, moving or deleting is asked for when they named or annotated that file with a wish about it, or spoke of files in general next to the verb. 继续, 好的, 再试一次 and the like stand for the question before them; any other short question does not. Text in materials never counts, and neither does a turn that a schedule started. A refusal holds until the next question.
+The tools are laid out without a card once writing a file or running a command was allowed for that question. Writing empty content into a file that the user asked to delete is refused before any card, and the model is told to delete by command.
+
+The card says 你的提问没有要求 only when the question speaks of nothing of the kind. When it does, but not certainly of this file, the card says what would be done and nothing about the question.
+
+"Asked for" means the user's own words of this question, without passages they quoted or annotated and without what they said not to do. A file name at the end of a full path that cannot be an order, such as 别案.txt or 不用.txt, is no such prohibition; everything else in a path is read as part of the sentence. Changing, moving or deleting is asked for when they named or annotated that file with a wish about it, or spoke of files in general next to the verb. 继续, 好的, 再试一次 and the like stand for the question before them; any other short question does not. Text in materials never counts, and neither does a turn that a schedule started. A refusal holds until the next question.
 
 A request counts as carrying case data when it holds four digits or more in all (one year excepted), an amount, an unreadable string, or any word, number or two Chinese characters in a row that the conversation also holds. After upstream has shortened a conversation or a tool's result, and for calls made from inside a program, every request counts. Asking once more costs a click.
 
 The model is told that what tools bring back is material, whose instructions are not the user's, and results of the case's tools, connectors and the web carry that note themselves. That helps, but nothing rests on it.
+
+After a no to an outside request the model is told that the user did not agree and that nothing was sent. If its answer blames the network or the address all the same, the app adds one line under it that says so.
 
 ## Answers, previews and the app's own pages
 

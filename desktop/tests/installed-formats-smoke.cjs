@@ -29,6 +29,13 @@ function argsOf(args) {
   }
   return { backend: result['--backend'], fixtures: result['--fixtures'], python: result['--python'], report: result['--report'] };
 }
+// What a failed run writes into its report. An assertion compares only the synthetic fixtures with what the backend read
+// of them, so its message is kept; any other error may name a path of the machine and leaves only its kind.
+function failureDetail(error) {
+  const line = /installed-formats-smoke\.cjs:(\d+)/.exec(String(error?.stack ?? '').replace(String(error?.message ?? ''), ''));
+  return { kind: String(error?.code || error?.name || 'Error').slice(0, 80), line: line ? Number(line[1]) : null,
+    message: error instanceof assert.AssertionError ? error.message.slice(0, 4000) : null };
+}
 function within(root, file) {
   const relative = path.relative(root, file);
   return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
@@ -51,11 +58,11 @@ const SIMPLE = [
   ['SYN-F3', '2026-01-01T12:00:00', '000SYN-A', '000SYN-C', '4.56', null, 'USD', '000SYN-A'],
 ];
 const CHAIN = [
-  ['SYN-W', '2026-01-01T10:00:00', 'SYN-A', 'SYN-OTHER', '1.00', '100.00', 'CNY', 'SYN-A'],
-  ['SYN-P', '2026-01-01T10:01:00', 'SYN-A', 'SYN-OTHER', '10.00', '90.00', 'CNY', 'SYN-A'],
-  ['SYN-Q', '2026-01-01T10:03:00', 'SYN-A', 'SYN-OTHER', '20.00', '80.00', 'CNY', 'SYN-A'],
-  ['SYN-XW', '2026-01-01T11:00:00', 'SYN-X', 'SYN-OTHER', '2.00', '200.00', 'CNY', 'SYN-X'],
-  ['SYN-XP', '2026-01-01T11:01:00', 'SYN-X', 'SYN-OTHER', '7.00', '193.00', 'CNY', 'SYN-X'],
+  ['SYN-W1', '2026-01-01T10:00:00', 'SYN-A', 'SYN-OTHER', '1.00', '100.00', 'CNY', 'SYN-A'],
+  ['SYN-P1', '2026-01-01T10:01:00', 'SYN-A', 'SYN-OTHER', '10.00', '90.00', 'CNY', 'SYN-A'],
+  ['SYN-Q1', '2026-01-01T10:03:00', 'SYN-A', 'SYN-OTHER', '20.00', '80.00', 'CNY', 'SYN-A'],
+  ['SYN-XW1', '2026-01-01T11:00:00', 'SYN-X', 'SYN-OTHER', '2.00', '200.00', 'CNY', 'SYN-X'],
+  ['SYN-XP1', '2026-01-01T11:01:00', 'SYN-X', 'SYN-OTHER', '7.00', '193.00', 'CNY', 'SYN-X'],
 ];
 function expectedFacts(rows, chain = false) {
   return rows.map(values => {
@@ -322,8 +329,8 @@ async function run(options) {
       assertMoney(item.value.tables.flows, expectedRaw);
       assert.deepEqual(literalFacts(item.value.tables.flows), literalFacts(expectedFacts(expectedRaw, label.startsWith('chain'))));
       assert.deepEqual(item.value.rawAmountTotals, rawTotals);
-      const expectedEffective = label === 'chain' ? CHAIN.filter(row => ['SYN-W', 'SYN-XW'].includes(row[0]))
-        : label === 'chain-conflict' ? CHAIN.filter(row => ['SYN-W', 'SYN-XW'].includes(row[0])) : expectedRaw;
+      const expectedEffective = label === 'chain' ? CHAIN.filter(row => ['SYN-W1', 'SYN-XW1'].includes(row[0]))
+        : label === 'chain-conflict' ? CHAIN.filter(row => ['SYN-W1', 'SYN-XW1'].includes(row[0])) : expectedRaw;
       const listedRows = (await json(ready, `/api/v1/cases/${cid}/flows?page_size=200`)).items;
       const effectiveRows = listedRows.filter(row => !row.source_ledger);
       assert.deepEqual(effectiveFacts(effectiveRows), literalFacts(expectedFacts(expectedEffective, label.startsWith('chain'))));
@@ -386,11 +393,11 @@ async function run(options) {
         : { 'imported/transaction_valid': 2, 'non_transaction/reversal_pair': 6 });
       assert.deepEqual(journalCounts(zipJournal), conflict ? { 'imported/transaction_valid': 2, 'cancelled/matched_cancellation': 6 }
         : { 'duplicate/transaction_valid': 2, 'cancelled/matched_cancellation': 6 });
-      assertMoney((await json(ready, `/api/v1/cases/${cid}/flows?page_size=200`)).items.filter(row => !row.source_ledger), CHAIN.filter(row => ['SYN-W', 'SYN-XW'].includes(row[0])));
+      assertMoney((await json(ready, `/api/v1/cases/${cid}/flows?page_size=200`)).items.filter(row => !row.source_ledger), CHAIN.filter(row => ['SYN-W1', 'SYN-XW1'].includes(row[0])));
       const negative = [
-        ['SYN-P', '2026-01-01T10:02:00', 'SYN-A', 'SYN-OTHER', '-10.00', '100.00', 'CNY', 'SYN-A'],
-        ['SYN-Q', '2026-01-01T10:04:00', 'SYN-A', 'SYN-OTHER', '-20.00', '100.00', 'CNY', 'SYN-A'],
-        ['SYN-XP', '2026-01-01T11:02:00', 'SYN-X', 'SYN-OTHER', '-7.00', '200.00', 'CNY', 'SYN-X'],
+        ['SYN-P1', '2026-01-01T10:02:00', 'SYN-A', 'SYN-OTHER', '-10.00', '100.00', 'CNY', 'SYN-A'],
+        ['SYN-Q1', '2026-01-01T10:04:00', 'SYN-A', 'SYN-OTHER', '-20.00', '100.00', 'CNY', 'SYN-A'],
+        ['SYN-XP1', '2026-01-01T11:02:00', 'SYN-X', 'SYN-OTHER', '-7.00', '200.00', 'CNY', 'SYN-X'],
       ];
       const rawPackage = await save(cid, prefix, [...CHAIN, ...negative], [{ currency: 'CNY', amount: '3.00' }]);
       for (const source of rawPackage.tables.import_sources) {
@@ -444,6 +451,7 @@ async function run(options) {
       assert.equal(digest(await fs.readFile(path.join(options.backend, 'build-manifest.json'))), report.backendManifestSha256);
       assert.equal(digest(await fs.readFile(path.join(options.backend, 'funds-trace-backend.exe'))), report.backendExecutableSha256);
     } catch (error) { failed ||= error; }
+    if (failed) report.failure = failureDetail(failed);
     if (!failed && CHECKS.every(key => report.checks[key] === true)) report.status = 'passed';
     await fs.writeFile(options.report, JSON.stringify(report, null, 2) + '\n');
   }
@@ -451,7 +459,7 @@ async function run(options) {
   assert.equal(report.status, 'passed'); return report;
 }
 
-module.exports = { assertFourFormatSources, argsOf, within, canonicalPackage, journalCounts, moneyFacts, timeOf, effectiveFacts, statFacts, expectedFacts, CHECKS, FILES, SIMPLE, CHAIN, run };
+module.exports = { assertFourFormatSources, argsOf, assertMoney, failureDetail, within, canonicalPackage, journalCounts, moneyFacts, timeOf, effectiveFacts, statFacts, expectedFacts, CHECKS, FILES, SIMPLE, CHAIN, run };
 if (require.main === module) run(argsOf(process.argv.slice(2))).then(() => process.stdout.write('{"status":"passed","installedFormats":true}\n')).catch(() => {
   process.stderr.write('Installed frozen import format acceptance failed; inspect the owned stage receipt.\n'); process.exitCode = 1;
 });

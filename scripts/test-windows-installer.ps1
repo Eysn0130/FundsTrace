@@ -44,7 +44,7 @@ $Report = [ordered]@{
     upgradeBaseline = $null; priorInstallerSha256 = $null; priorInstallerBytes = $null
     currentInstallerSha256 = $null; currentInstallerBytes = $null
     failureType = $null; failureId = $null; failedNativeStep = $null; nativeErrorCode = $null
-    helperFailedCheck = $null; helperFailedStep = $null; helperFailureKind = $null; failureReason = $null; nativeDiagnostic = $null; agentHostStarts = @(); agentHostStartsNote = $null
+    helperFailedCheck = $null; helperFailedStep = $null; helperFailureKind = $null; helperFailedLine = $null; failureReason = $null; nativeDiagnostic = $null; agentHostStarts = @(); agentHostStartsNote = $null
     checks = [ordered]@{
         upgradeBaseline = 'not-run'; ciFreshUser = 'not-run'; priorInstallerDigest = 'not-run'; priorInstalled = 'not-run'
         syntheticDataSeeded = 'not-run'; priorCaseDataWrittenByInstalledBackend = 'not-run'
@@ -1642,9 +1642,15 @@ except Exception:
             $Value = & $HelperField $Helper @('failedCheck')
             if ($Value -cmatch '\A[A-Za-z0-9_]{1,80}\z') { $Report.helperFailedCheck = $Value }
             $Value = & $HelperField $Helper @('failureDetail', 'step')
+            if (-not $Value -and $Report.helperFailedCheck -ceq 'installedReactWorkspaceOpened') { $Value = & $HelperField $Helper @('workspaceEntryStep') }
             if ($Value -cmatch '\A[a-z0-9-]{1,40}\z') { $Report.helperFailedStep = $Value }
             $Value = & $HelperField $Helper @('failure', 'kind')
             if ($Value -cmatch '\A[A-Za-z0-9_]{1,40}\z') { $Report.helperFailureKind = $Value }
+            # The journey classifies its own failures and names the line of the assertion that failed.
+            $Value = & $HelperField $Helper @('failureDetail', 'kind')
+            if ($Value -cmatch '\A[A-Za-z0-9_]{1,40}\z') { $Report.helperFailureKind = $Value }
+            $Value = & $HelperField $Helper @('failureDetail', 'assertionLocation', 'line')
+            if ($Value -cmatch '\A[0-9]{1,6}\z') { $Report.helperFailedLine = $Value }
         } catch {
             if (-not $Report.helperFailedCheck) { $Report.helperFailedCheck = 'unreadable-helper-report' }
         }
@@ -1698,7 +1704,7 @@ except Exception:
     }
 }
 if ($Failed) {
-    $HelperNote = if ($Report.helperFailedCheck) { ", helper check $($Report.helperFailedCheck)$(if ($Report.helperFailedStep) { " step $($Report.helperFailedStep)" }) kind $($Report.helperFailureKind)" } else { '' }
+    $HelperNote = if ($Report.helperFailedCheck) { ", helper check $($Report.helperFailedCheck)$(if ($Report.helperFailedStep) { " step $($Report.helperFailedStep)" }) kind $($Report.helperFailureKind)$(if ($Report.helperFailedLine) { " at installed-graph-journey.cjs line $($Report.helperFailedLine)" })" } else { '' }
     [Console]::Error.WriteLine("Installer lifecycle failed at $($Report.failedCheck): $($Report.failureReason)$(if ($Report.nativeDiagnostic) { " [$($Report.nativeDiagnostic)]" })$HelperNote, native step $($Report.failedNativeStep), type $($Report.failureType), id $($Report.failureId), native error $($Report.nativeErrorCode).")
     exit 1
 }

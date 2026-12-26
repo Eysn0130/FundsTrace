@@ -372,7 +372,7 @@ async def intake_preview(case_id: CaseId, entry_id: IntakeEntryId, request: Requ
         if failure.status == 400:
             await run_in_threadpool(import_intake_queue.refused, case_id, entry_id, _failure_kind(failure) == "file")
         else:
-            await run_in_threadpool(import_intake_queue.unclaim, case_id, entry_id)
+            await run_in_threadpool(import_intake_queue.unclaim, entry_id)
         raise
     except OSError:
         await run_in_threadpool(import_intake_queue.refused, case_id, entry_id)
@@ -382,7 +382,7 @@ async def intake_preview(case_id: CaseId, entry_id: IntakeEntryId, request: Requ
         await run_in_threadpool(import_intake_queue.refused, case_id, entry_id)
         raise
     except BaseException:
-        import_intake_queue.unclaim(case_id, entry_id)  # the page went away; the copy stays for the next opening
+        import_intake_queue.unclaim(entry_id)  # the page went away; the copy stays for the next opening
         raise
     made = [value["import_id"], *(batch["import_id"] for batch in value.get("next_batches") or [])]
     try:
@@ -392,7 +392,7 @@ async def intake_preview(case_id: CaseId, entry_id: IntakeEntryId, request: Requ
         await run_in_threadpool(imports._discard_ready, made)
         raise
     finally:
-        await run_in_threadpool(import_intake_queue.unclaim, case_id, entry_id)
+        await run_in_threadpool(import_intake_queue.unclaim, entry_id)
     return value
 
 
@@ -446,10 +446,10 @@ def resolution(case_id: CaseId):
 async def directory_upload(case_id: CaseId, request: Request, files: list[UploadFile] = File(...)):
     preview_id = request.headers.get("X-FundsTrace-Preview-Id")
     if getattr(request.app.state, "desktop_model_trial", None) is not None:
-        return _mark_trial_preview(await imports.upload_directory(case_id, files, intake_trial=True, receive=request.receive,
-                                                                  preview_id=preview_id), request)
+        value = await imports.upload_directory(case_id, files, intake_trial=True, receive=request.receive, preview_id=preview_id)
+        return await run_in_threadpool(_mark_trial_preview, value, request)
     value = await _rules_first(await imports.upload_directory(case_id, files, receive=request.receive, preview_id=preview_id))
-    return _ask_columns(request, value)
+    return await run_in_threadpool(_ask_columns, request, value)
 
 
 async def _rules_first(value):
@@ -468,7 +468,8 @@ async def _rules_first(value):
 
 def _ask_columns(request, value):
     """Product path: after a ready preview, ask the background 2+1 about the
-    columns the rules left open. Runs off the request and never changes the preview."""
+    columns the rules left open. Runs off the request and never changes the preview.
+    It reads the database: an async route calls it in a worker thread, or every request waits for a writer with it."""
     from app.services import decisions
 
     if decisions.runtime_present(request.app.state) and value.get("ready_evidence"):
@@ -532,16 +533,17 @@ async def upload(case_id: CaseId, request: Request, file: UploadFile = File(...)
             value=await run_in_threadpool(ordinary_posting_review.active.observe,case_id,value)
         from app.services.ordinary_book_review import active
         value = await _rules_first(value)
-        return _ask_columns(request, await run_in_threadpool(active.observe,case_id,value) if active is not None else value)
-    value = _mark_trial_preview(await imports.upload(case_id, file, intake_trial=True, receive=request.receive,
-                                                     preview_id=preview_id), request)
+        value = await run_in_threadpool(active.observe,case_id,value) if active is not None else value
+        return await run_in_threadpool(_ask_columns, request, value)
+    value = await imports.upload(case_id, file, intake_trial=True, receive=request.receive, preview_id=preview_id)
+    value = await run_in_threadpool(_mark_trial_preview, value, request)
     prepared = value
     if value.get("layout_review") and not value.get("layout_model_trial_conflict"):
         from app.services import import_reference_trial
 
         prepared = await run_in_threadpool(import_reference_trial.prepare_upload, value)
     if prepared is not value:
-        value = _mark_trial_preview(prepared, request)
+        value = await run_in_threadpool(_mark_trial_preview, prepared, request)
     elif value.get("layout_model_trial") and not value.get("layout_model_trial_conflict"):
         from app.services import import_trial_rules
         value = await run_in_threadpool(import_trial_rules.prepare_upload, value)
@@ -715,7 +717,7 @@ async def apply_column_use(case_id: CaseId, import_id: ImportId, body: ColumnApp
         result = await imports._execute_preview(import_column_apply.apply_sync, case_id, import_id,
                                                 choices, body.preview_only, body.ready_revision)
     if not result["committed"]:
-        _ask_columns(request, result["preview"])
+        await run_in_threadpool(_ask_columns, request, result["preview"])
     return result
 
 

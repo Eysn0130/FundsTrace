@@ -78,12 +78,19 @@ def test_unadopted_summary_cannot_book_the_same_export_twice(
     view = _preview(client, case, later, carrier)
     assert "summary" not in view["mapping"]
     second = _complete(client, case, view)
-    _assert_book(database, case, 4, "11.00")
-    assert (second["ok"], second["rows_dup"], second["table_summary"]["unresolved"]) == (0, 4, 0)
+    if archive:
+        # A restored package carries no original to compare with: the later rows are stored beside its own and joined,
+        # and every page counts them once (test_counted_alike_everywhere).
+        assert (second["ok"], second["rows_dup"], second["table_summary"]["unresolved"]) == (4, 0, 0)
+        assert (counted(client, case), asked(client, case)) == ((4, [("USD", "11.00")]), 0)
+    else:
+        _assert_book(database, case, 4, "11.00")
+        assert (second["ok"], second["rows_dup"], second["table_summary"]["unresolved"]) == (0, 4, 0)
+    # The rows stored beside a package's carry none: their summary column was not adopted.
     assert {r["summary"] for r in database.q_raw("select summary from flows where case_id=?", [case])} == {
-        "货款", "代发工资", "水电费", "交通费"}
+        "货款", "代发工资", "水电费", "交通费"} | ({""} if archive else set())
     _, restored = export_import(client, case)
-    _assert_book(database, restored, 4, "11.00")
+    assert (counted(client, restored), asked(client, restored)) == ((4, [("USD", "11.00")]), 0)
     if not archive:
         # The later export states each payment as well: they stay until it is withdrawn too.
         _withdraw(client, case, first)
@@ -259,8 +266,9 @@ def test_missing_number_spellings_cannot_hide_an_omitted_summary(
             [decision] = _offers(client, cid, view)
             view = _submit(client, cid, view, decision, confirmed_by_user=True).raise_for_status().json()
         result = _complete(client, cid, view)
-        assert (result["ok"], result["rows_dup"], result["table_summary"]["unresolved"]) == (0, 4, 0)
-        _assert_book(database, cid, 4, "11.00")
+        # The rows are stored once more and joined by their balances; each page counts them once.
+        assert (result["ok"], result["rows_dup"], result["table_summary"]["unresolved"]) == (4, 0, 0)
+        assert (counted(client, cid), asked(client, cid)) == ((4, [("USD", "11.00")]), 0)
 
 
 def _optional_row(heading, *, number_heading=None, number="", text="交通费", tail=""):
@@ -461,7 +469,7 @@ def test_the_two_sides_of_a_transfer_count_whatever_each_writes_for_its_text(cli
 def test_a_longer_export_books_no_row_again_for_a_summary_the_earlier_reading_left_unread(
         client, database, make_case, monkeypatch, heading, version, switch, numbered):
     """Review of 0b8ab7f1: three rows recorded without their text stood beside the same three of the longer export."""
-    from app import table_structure_reading
+    from app import table_import, table_structure_reading
     from app.services import imports, upgrade_reread
 
     def export(count):

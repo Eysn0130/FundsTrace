@@ -36,7 +36,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from . import analysis_snapshot, db, diagnostics, foreground, importer, sample_data, table_import
 from . import canvas_investigation, counterparty, evidence_resolution
-from .case_packages import CASE_PKG_TABLES, CASE_PKG_COLS, delete_package_case, export_package, import_package, require_case, photo_name
+from .case_packages import CASE_PKG_TABLES, CASE_PKG_COLS, delete_package_case, export_package, import_package, photo_files, photo_name, require_case
 from . import license as lic
 from .services import imports as import_service
 from .services import accounts as account_service
@@ -238,6 +238,8 @@ def stats(case_id: int = 1):
     try:
         with db.read_snapshot():
             if not db.q_raw(_CASES_WITHOUT_REVISION + " and c.id=?", [case_id]):
+                from . import case_book
+                case_book.lay_out(case_id)
                 return _stats(case_id)
         # Release reader admission before taking the writer lock to initialize.
         with db.transaction():
@@ -284,10 +286,10 @@ def list_cases():
     from .services import book_scope
 
     if books := book_scope.active:
-        with db.read_snapshot():
+        with db.brief_snapshot():
             return db.q("select id, name, created_at, ?::bigint as scoped_canvas_id from cases where id=?",
                         [books.canvas_id, books.case_id])
-    with db.read_snapshot():
+    with db.brief_snapshot():
         return db.q("select id, name, created_at from cases order by id")
 
 
@@ -352,7 +354,9 @@ def create_case(body: CaseIn):
         raise HTTPException(400, "案件名不能为空")
     try:
         with db.transaction():
-            return db.q("insert into cases(name) values (?) returning id,name,created_at", [name])[0]
+            created = db.q("insert into cases(name) values (?) returning id,name,created_at", [name])[0]
+            analysis_snapshot.revision(created["id"])  # as the start does: its first opening waits for no writer
+            return created
     except duckdb.ConstraintException as exc:
         raise HTTPException(400, "案件名已存在") from exc
 
@@ -536,8 +540,9 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
         entities = entity_condition(("payer_account", "payee_account", "self_account"), "{} ilike ?", like(account), case_id)
         conds.append("(payer_account = ? or payee_account = ? or self_account = ? or raw_self_account = ?)" if account_exact else """(payer_account ilike ? or payee_account ilike ? or self_account ilike ? or raw_self_account ilike ? or payer_display_account ilike ? or payee_display_account ilike ?
             or id in (select c.flow_id from flow_source_card_aliases c where c.case_id=? and c.own_card ilike ?)
+            or id in (select o.flow_id from counterparty_other_numbers o where o.case_id=? and o.other ilike ?)
             or """ + entities[0] + ")")
-        params += [account.strip()] * 4 if account_exact else [like(account)] * 6 + [case_id, like(account)] + entities[1]
+        params += [account.strip()] * 4 if account_exact else [like(account)] * 6 + [case_id, like(account)] * 2 + entities[1]
         conds[-1] = "(" + conds[-1] + (" or source_counter_account = ? or source_counter_id = ?)" if account_exact else " or source_counter_account ilike ? or source_counter_id ilike ?)")
         params += [account.strip() if account_exact else like(account)] * 2
     entity_query = unicodedata.normalize("NFKC", entity).strip().lower()
@@ -551,10 +556,11 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
             or contains(lower(coalesce(payer_name,'')), ?) or contains(lower(coalesce(payee_name,'')), ?)
             or contains(lower(coalesce(payer_display_account,'')), ?) or contains(lower(coalesce(payee_display_account,'')), ?)
             or id in (select c.flow_id from flow_source_card_aliases c where c.case_id=? and contains(lower(c.own_card), ?))
+            or id in (select o.flow_id from counterparty_other_numbers o where o.case_id=? and contains(lower(o.other), ?))
             or {entities[0]}
             or payer_account in {identities} or payee_account in {identities}
         )""")
-        params += [entity_query] * 6 + [case_id, entity_query] + entities[1] + [case_id, entity_query] * 2
+        params += [entity_query] * 6 + [case_id, entity_query] * 2 + entities[1] + [case_id, entity_query] * 2
     if name.strip():
         conds.append("(payer_name ilike ? or payee_name ilike ?)")
         params += [like(name)] * 2
@@ -566,9 +572,10 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
             wanted = unicodedata.normalize("NFKC", counter).strip().lower()
             entities = entity_condition(("payer_account", "payee_account"), "contains(lower({}),?)", wanted, case_id)
             conds.append(f"""(payer_name ilike ? or payer_account ilike ? or payee_name ilike ? or payee_account ilike ?
+                or id in (select o.flow_id from counterparty_other_numbers o where o.case_id=? and contains(lower(o.other), ?))
                 or {entities[0]}
                 or payer_account in {identities} or payee_account in {identities})""")
-            params += [like(counter)] * 4 + entities[1] + [case_id, wanted] * 2
+            params += [like(counter)] * 4 + [case_id, wanted] + entities[1] + [case_id, wanted] * 2
         conds[-1] = "(" + conds[-1] + (" or source_counter_account = ? or source_counter_id = ?)" if counter_exact else " or source_counter_account ilike ? or source_counter_id ilike ?)")
         params += [counter.strip() if counter_exact else like(counter)] * 2
     if kw.strip():
@@ -586,7 +593,7 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
         raise HTTPException(422, "时间格式无效，或时间边界混用了来源壁钟与显式偏移") from None
     from . import analysis_snapshot
     from .services import book_scope
-    with analysis_snapshot.case_read_snapshot(case_id):
+    with analysis_snapshot.case_read_snapshot(case_id, book=True):
         if books := book_scope.active:
             books.require_projection(case_id, canvas_id)
             if canvas_id is None:
@@ -676,7 +683,7 @@ def profile(account: str, case_id: int = 1):
     return _profile(case_id, account)
 
 
-@analysis_snapshot.beside_writes("account_profile")
+@analysis_snapshot.beside_writes("account_profile", book=True)
 def _profile(case_id: int, account: str):
     from . import funds_projection, analysis_snapshot
     # The account's own records, one inside it that states no way (own_transfers) included.
@@ -791,6 +798,9 @@ def graph(case_id: int, canvas_id: int = 0, response: Response = None,
                       and not result.get("_frame", {}).get("base"))
         else:
             result = _graph(case_id, canvas_id)
+        if books is None and not canvas_id:
+            for row in db.q_raw("select layout from default_canvas_layouts where case_id=?", [case_id]):
+                result["default_layout"] = json.loads(row["layout"])
     if books is None and decisions.runtime_present(app.state):
         from .services.decisions import queue
         queue.opened(app, case_id, canvas_id, (result.get("analysis_revision"), result.get("membership_digest")))
@@ -1145,7 +1155,8 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
     # admits two-sided records (test_one_sided_members_keep_every_read_complete).
     if delta is None and sum(len(edge["ids"]) for edge in edges) < rollups[(3, None, None)]["observation_count"]:
         traced = {item["anchor_id"] for item in trace_pending}
-        dots = _terminal_dots(source, params, traced | asked)
+        from . import counterparty_copies
+        dots = _terminal_dots(source, params, traced | asked | counterparty_copies.held_flows(case_id, tracked))
         for item in trace_pending:
             if item["anchor_id"] in dots:
                 item["subtotal"] = dots[item["anchor_id"]]
@@ -1309,6 +1320,32 @@ def canvas_save(body: CanvasSaveIn):
                                        [body.case_id, name, snap]).fetchone()
         return {"ok": True, "canvas_id": created, "name": name}
     return db.canvas_write(save, len(snap))
+
+
+class DefaultLayoutIn(BaseModel):
+    case_id: int = Field(gt=0)
+    layout: dict
+
+
+@app.post("/api/canvases/default-layout")
+def default_canvas_layout(body: DefaultLayoutIn):
+    """Keep how the default canvas looks, so that it opens again as it was left. An empty layout keeps nothing."""
+    try:
+        text = json.dumps(body.layout, ensure_ascii=False, allow_nan=False)
+    except ValueError:
+        raise HTTPException(422, "画布形态无效") from None
+    if len(text) > 4 * 1024 ** 2:
+        raise HTTPException(413, "画布形态过大")
+
+    def save(connection):
+        _stored_case(connection, body.case_id)
+        if body.layout:
+            connection.execute("insert or replace into default_canvas_layouts(case_id,layout,updated_at) "
+                               "values (?,?,current_timestamp)", [body.case_id, text])
+        else:
+            connection.execute("delete from default_canvas_layouts where case_id=?", [body.case_id])
+        return {"ok": True}
+    return db.canvas_write(save, len(text))
 
 
 def _stored_case(connection, case_id):
@@ -1774,7 +1811,7 @@ class TraceAnswerIn(BaseModel):
     direction: Literal["source", "target"]
     verdict: Literal["chosen", "unknown", "open"]
     # The answer the review showed ("" for none): one given since is not replaced unseen.
-    mark: str = Field(max_length=25_000, pattern=r"^((active|dormant):[0-9]+(,[0-9]+)*)?$")
+    mark: str = Field(max_length=25_000, pattern=r"^((active|dormant|judged):[0-9]+(,[0-9]+)*)?$")
     flow_ids: list[int] = Field(default_factory=list, max_length=1000)
     review_token: str = Field(pattern=r"^[0-9a-f]{32}$")
 
@@ -1823,51 +1860,92 @@ def track_refresh(body: CaseIdIn):
     return {"ok": True, "trace_stale": not current, **({"trace_withdrawn": {"steps": withdrawn}} if withdrawn else {})}
 
 
+@analysis_snapshot.beside_writes("context_card")
+def _review_card(case_id, canvas_id, flow_id, x, side, product):
+    """The card as the case stands: everything read, nothing written. In a snapshot no writer is kept waiting
+    and none waited for; ``__wrapped__`` reads it under the writers' lock its caller holds."""
+    from . import case_book, ledger_navigation
+    from .services import tracing
+    if db.in_read_snapshot():
+        case_book.lay_out(case_id, case_book.CARD_RECORDS)
+    _require_canvas(case_id, canvas_id)
+    with ledger_navigation.one_reading(copies_in_snapshot=True):
+        value = _context(flow_id, x, side, case_id, for_review=True)
+        card = trace_review.read(case_id, canvas_id, flow_id, x, value, _context, product=product)
+        # The current answer of the steps traced from this anchor, with the basis of one that has nothing to decide.
+        card["review"]["trace_steps"] = tracing.traced_steps(case_id, canvas_id, flow_id)
+    return card
+
+
+# A card the case has moved on from is read again so many times beside the writers, then once under their lock.
+_CARD_READS = 3
+
+
+def _open_card(case_id, canvas_id, flow_id, x, side, previous_review):
+    """Read the card, then under the writers' lock what opening it may write: only for the case as it was read."""
+    from .services import book_scope
+    product = decisions.product_cards(app.state)
+    rule_applied = False
+    for attempt in range(_CARD_READS + 1):
+        locked = book_scope.active is not None or attempt >= _CARD_READS
+        card = None if locked else _review_card(case_id, canvas_id, flow_id, x, side, product)
+        with db._lock:
+            if books := book_scope.active:
+                books.bind_live(case_id, canvas_id, flow_id)
+            if locked:
+                card = _review_card.__wrapped__(case_id, canvas_id, flow_id, x, side, product)
+            elif not trace_review.stands(card["review"]["token"], case_id, canvas_id, flow_id):
+                trace_review.revoke(card["review"]["token"], case_id, canvas_id)
+                continue
+            if decisions.runtime_present(app.state) and previous_review is None and not rule_applied:
+                from .services.decisions import card_queue
+                if card_queue.apply_pair_rule(case_id, canvas_id, flow_id, card):
+                    trace_review.revoke(card["review"]["token"], case_id, canvas_id)
+                    rule_applied = product = True
+                    if not locked:
+                        continue
+                    card = _review_card.__wrapped__(case_id, canvas_id, flow_id, x, side, product)
+            _follow_card(case_id, canvas_id, flow_id, card, previous_review)
+            return card
+    raise AssertionError("a card read under the writers' lock is current")
+
+
+def _follow_card(case_id, canvas_id, flow_id, card, previous_review):
+    """What follows from opening this card, under the writers' lock it was found current in."""
+    if previous_review is not None:
+        # Only a receipt of this very review can bridge a revision change.
+        if receipt := trace_review.pair_receipt(previous_review, case_id, canvas_id, flow_id, card):
+            card["review"]["pair_check_receipt"] = receipt
+        else:
+            try:
+                trace_review._require(previous_review, case_id, canvas_id, anchor_id=flow_id)
+            except HTTPException:
+                trace_review.revoke(card["review"]["token"], case_id, canvas_id)
+                raise
+    if decisions.runtime_present(app.state):
+        from .services.decisions import card_queue, trace_route
+        # Bind both questions to the same live card before a fast answer can
+        # change the revision. The existing single status follows the pair first.
+        polling = previous_review is not None
+        pair = card_queue.pairing(app, case_id, canvas_id, flow_id, card, check_only=polling)
+        route = trace_route.schedule(app, case_id, canvas_id, flow_id, card, check_only=polling)
+        if check := pair or route:
+            card["review"]["model_check"] = check
+        if pair and route:
+            card["review"]["model_checks"] = [pair, route]
+
+
 @app.get("/api/context/{flow_id}")
 def context(flow_id: int, x: int = Query(5, ge=1, le=50), side: str = "payee", case_id: int = 1,
             review: bool = False, canvas_id: int = 0,
             previous_review: str | None = Header(None, alias="X-FundsTrace-Review", pattern=r"^[0-9a-f]{32}$")):
-    with db._lock:
-        from .services import book_scope
-        if books := book_scope.active:
-            books.bind_live(case_id, canvas_id, flow_id)
-        if review:
-            _require_canvas(case_id, canvas_id)
-        value = _context(flow_id, x, side, case_id, for_review=review)
-        if not review:
-            return value
-        card = trace_review.read(case_id, canvas_id, flow_id, x, value, _context,
-                                 product=decisions.product_cards(app.state))
-        # The current answer of the steps traced from this anchor, with the basis of one that has nothing to decide.
-        from .services import tracing
-        if decisions.runtime_present(app.state):
-            from .services.decisions import card_queue
-            if previous_review is None and card_queue.apply_pair_rule(case_id, canvas_id, flow_id, card):
-                trace_review.revoke(card["review"]["token"], case_id, canvas_id)
-                value = _context(flow_id, x, side, case_id, for_review=True)
-                card = trace_review.read(case_id, canvas_id, flow_id, x, value, _context, product=True)
-        card["review"]["trace_steps"] = tracing.traced_steps(case_id, canvas_id, flow_id)
-        if previous_review is not None:
-            # Only a receipt of this very review can bridge a revision change.
-            if receipt := trace_review.pair_receipt(previous_review, case_id, canvas_id, flow_id, card):
-                card["review"]["pair_check_receipt"] = receipt
-            else:
-                try:
-                    trace_review._require(previous_review, case_id, canvas_id, anchor_id=flow_id)
-                except HTTPException:
-                    trace_review.revoke(card["review"]["token"], case_id, canvas_id)
-                    raise
-        if decisions.runtime_present(app.state):
-            from .services.decisions import trace_route
-            # Bind both questions to the same live card before a fast answer can
-            # change the revision. The existing single status follows the pair first.
-            polling = previous_review is not None
-            pair = card_queue.pairing(app, case_id, canvas_id, flow_id, card, check_only=polling)
-            route = trace_route.schedule(app, case_id, canvas_id, flow_id, card, check_only=polling)
-            if check := pair or route:
-                card["review"]["model_check"] = check
-            if pair and route:
-                card["review"]["model_checks"] = [pair, route]
+    if not review:
+        with db._lock:
+            from .services import book_scope
+            if books := book_scope.active:
+                books.bind_live(case_id, canvas_id, flow_id)
+            return _context(flow_id, x, side, case_id)
+    card = _open_card(case_id, canvas_id, flow_id, x, side, previous_review)
     if previous_review is not None:
         return card
     scope = getattr(app.state, "desktop_official_trace_scope", None)
@@ -2269,13 +2347,13 @@ def account_ids_template():
 
 
 @app.post("/api/account-ids/import")
-async def account_ids_import(case_id: int = Form(...), file: UploadFile = File(...)):
+def account_ids_import(case_id: int = Form(...), file: UploadFile = File(...)):
     """批量导入账号-身份证对照表（xlsx/csv，自动识别「账号」「身份证」列）"""
     require_case(case_id)
     suffix = Path(file.filename or "").suffix.lower() or ".csv"
     if suffix == ".xls":
         raise HTTPException(400, "旧版 .xls 请另存为 .xlsx 后导入")
-    content = await file.read(importer.ID_TABLE_MAX_BYTES + 1)
+    content = file.file.read(importer.ID_TABLE_MAX_BYTES + 1)
     if len(content) > importer.ID_TABLE_MAX_BYTES:
         raise HTTPException(400, "账号身份证表不能超过 16MiB")
     try:
@@ -2326,7 +2404,7 @@ def _photo_dir(case_id: int) -> Path:
 @contextmanager
 def _photo_transaction(case_id):
     """Keep a filesystem backup until the matching database change commits."""
-    with db._lock, tempfile.TemporaryDirectory(prefix="funds-trace-photo-") as tmp:
+    with db._lock, photo_files, tempfile.TemporaryDirectory(prefix="funds-trace-photo-") as tmp:
         directory = _photo_dir(case_id)
         backup = Path(tmp) / "photos"
         had_photos = False
@@ -2341,10 +2419,10 @@ def _photo_transaction(case_id):
         except BaseException:
             # A failed backup has not authorized any mutation of the source.
             if prepared:
-                if directory.exists():
-                    shutil.rmtree(directory)
+                # A file that cannot be removed (a virus scanner reads it) must not keep the others from coming back.
+                shutil.rmtree(directory, ignore_errors=True)
                 if had_photos:
-                    shutil.copytree(backup, directory)
+                    shutil.copytree(backup, directory, dirs_exist_ok=True)
             raise
 
 
@@ -2374,10 +2452,10 @@ def _circle_avatar(src: bytes, ring: str, cx: float = 0.5, cy: float = 0.5, r: f
 
 
 @app.post("/api/account-photos/set")
-async def account_photo_set(case_id: int = Form(...), account: str = Form(...),
-                            file: UploadFile = File(...),
-                            crop_cx: float = Form(0.5), crop_cy: float = Form(0.5),
-                            crop_r: float = Form(0.5)):
+def account_photo_set(case_id: int = Form(...), account: str = Form(...),
+                      file: UploadFile = File(...),
+                      crop_cx: float = Form(0.5), crop_cy: float = Form(0.5),
+                      crop_r: float = Form(0.5)):
     """上传节点照片（存原图与裁剪参数，展示时按需生成圆形头像）"""
     require_case(case_id)
     acct = account.strip()
@@ -2386,7 +2464,7 @@ async def account_photo_set(case_id: int = Form(...), account: str = Form(...),
     ext = Path(file.filename or "").suffix.lower()
     if ext not in _PHOTO_EXTS:
         raise HTTPException(400, "仅支持 jpg/png/webp/bmp 图片")
-    content = await file.read(MAX_PHOTO_BYTES + 1)
+    content = file.file.read(MAX_PHOTO_BYTES + 1)
     if len(content) > MAX_PHOTO_BYTES:
         raise HTTPException(400, "图片不能超过 8MB")
     from PIL import Image
@@ -2429,52 +2507,71 @@ def account_photo_clear(body: AccountIdIn):
     return {"ok": True, "cleared": True}
 
 
+def _photo_original(case_id, account):
+    """The account's photo as committed: its row and its file's bytes. An opened canvas asks for every photo it
+    draws, so this waits for no writer; a photo replaced or cleared meanwhile is missing."""
+    with db.read_snapshot():
+        require_case(case_id)
+        row = db.q("select fname, updated_at, crop_cx, crop_cy, crop_r "
+                   "from effective_account_photos where case_id = ? and account = ?", [case_id, account])
+    if not row:
+        raise HTTPException(404, "无照片")
+    if not photo_name(row[0]["fname"]):
+        raise HTTPException(409, "照片文件名无效")
+    path = _photo_dir(case_id) / row[0]["fname"]
+    try:
+        with photo_files:
+            return row[0], path, path.read_bytes()
+    except FileNotFoundError:
+        raise HTTPException(404, "照片文件缺失") from None
+
+
+def _keep_avatar(cache, original, content):
+    """Only the writer changes the photo folder: while another holds it, the picture is drawn again next time."""
+    if not db._lock.acquire(blocking=False):
+        return
+    try:
+        with photo_files:
+            if original.exists():
+                try:
+                    cache.write_bytes(content)
+                except OSError:
+                    cache.unlink(missing_ok=True)  # never half a picture
+    except OSError:
+        pass
+    finally:
+        db._lock.release()
+
+
 @app.get("/api/account-photos/orig")
 def account_photo_orig(case_id: int, account: str):
     """原图（重新裁剪用）"""
-    with _case_transaction(case_id):
-        row = db.q("select fname from effective_account_photos where case_id = ? and account = ?",
-                   [case_id, account])
-        if not row:
-            raise HTTPException(404, "无照片")
-        if not photo_name(row[0]["fname"]):
-            raise HTTPException(409, "照片文件名无效")
-        p = _photo_dir(case_id) / row[0]["fname"]
-        if not p.exists():
-            raise HTTPException(404, "照片文件缺失")
-        media = {".png": "image/png", ".webp": "image/webp", ".bmp": "image/bmp"}.get(p.suffix.lower(), "image/jpeg")
-        return Response(p.read_bytes(), media_type=media)
+    _, path, content = _photo_original(case_id, account)
+    media = {".png": "image/png", ".webp": "image/webp", ".bmp": "image/bmp"}.get(path.suffix.lower(), "image/jpeg")
+    return Response(content, media_type=media)
+
 
 @app.get("/api/account-photos/img")
 def account_photo_img(case_id: int, account: str, ring: str = "#4caf7d"):
     """圆形头像（ring=描边色；按存的裁剪参数生成，重新裁剪后自动更新）"""
-    with _case_transaction(case_id):
-        if not re.match(r"^#[0-9a-fA-F]{6}$", ring):
-            ring = "#4caf7d"
-        row = db.q("select fname, updated_at, crop_cx, crop_cy, crop_r "
-                   "from effective_account_photos where case_id = ? and account = ?", [case_id, account])
-        if not row:
-            raise HTTPException(404, "无照片")
-        d = _photo_dir(case_id)
-        if not photo_name(row[0]["fname"]):
-            raise HTTPException(409, "照片文件名无效")
-        orig = d / row[0]["fname"]
-        if not orig.exists():
-            raise HTTPException(404, "照片文件缺失")
-        cx = 0.5 if row[0].get("crop_cx") is None else row[0]["crop_cx"]
-        cy = 0.5 if row[0].get("crop_cy") is None else row[0]["crop_cy"]
-        cr = 0.5 if row[0].get("crop_r") is None else row[0]["crop_r"]
-        h = _photo_hash(account)
-        stamp = str(row[0].get("updated_at") or "").replace("-", "").replace(":", "").replace(" ", "")
-        stamp += _photo_hash(row[0]["fname"] + "|" + repr((cx, cy, cr)))
-        cache = d / f"{h}.{stamp}.{ring.lstrip('#')}.png"
-        if not cache.exists():
-            try:
-                cache.write_bytes(_circle_avatar(orig.read_bytes(), ring.upper(), cx, cy, cr))
-            except Exception as e:
-                raise HTTPException(500, f"头像生成失败: {e}")
-        return Response(cache.read_bytes(), media_type="image/png",
-                        headers={"Cache-Control": "max-age=3600"})
+    if not re.match(r"^#[0-9a-fA-F]{6}$", ring):
+        ring = "#4caf7d"
+    row, original, content = _photo_original(case_id, account)
+    cx, cy, cr = (0.5 if row.get(key) is None else row[key] for key in ("crop_cx", "crop_cy", "crop_r"))
+    stamp = str(row.get("updated_at") or "").replace("-", "").replace(":", "").replace(" ", "")
+    stamp += _photo_hash(row["fname"] + "|" + repr((cx, cy, cr)))
+    cache = original.with_name(f"{_photo_hash(account)}.{stamp}.{ring.lstrip('#')}.png")
+    try:
+        with photo_files:
+            avatar = cache.read_bytes()
+    except OSError:
+        try:
+            avatar = _circle_avatar(content, ring.upper(), cx, cy, cr)
+        except Exception as e:
+            raise HTTPException(500, f"头像生成失败: {e}")
+        _keep_avatar(cache, original, avatar)
+    return Response(avatar, media_type="image/png", headers={"Cache-Control": "max-age=3600"})
+
 
 # ---------------- 导出 ----------------
 

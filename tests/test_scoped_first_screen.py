@@ -88,7 +88,7 @@ def test_queued_scoped_read_rechecks_the_original_after_withdrawal(scoped, monke
     snapshot = db.read_snapshot
 
     @contextmanager
-    def queued():
+    def queued(admission=None):
         entered.set()
         with snapshot() as active:
             yield active

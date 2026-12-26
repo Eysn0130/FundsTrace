@@ -697,11 +697,12 @@ def settled_flows_sql(case_id, *, every=False):
 def source_visible_sql(flows="flows", ledger="source_ledger_index", effective="source_effective_flows", case=None):
     # The own card is the one the projection reads anyway (self_source_card, with_counter_sql);
     # joined here too, every reader of either view would derive it twice.
+    from . import counterparty_copies
     return f"""
         select f.* replace(coalesce(twin.currency,f.currency) as currency),coalesce(l.counter_account,'') source_counter_account,
             coalesce(l.counter_name,'') source_counter_name,coalesce(l.counter_bank,'') source_counter_bank,
             ''::varchar source_own_card
-        from {flows} f left join {ledger} l on l.case_id=f.case_id and l.flow_id=f.id
+        from {counterparty_copies.filled(flows)} f left join {ledger} l on l.case_id=f.case_id and l.flow_id=f.id
         left join ({open_currency_twins_sql(case)}) twin on twin.case_id=f.case_id and twin.flow_id=f.id and twin.flow_id=twin.kept_id
         where l.flow_id is not null or exists (
             select 1 from {effective} a where a.case_id=f.case_id and a.id=f.id)
@@ -1638,7 +1639,7 @@ def _answered_rows(case_id):
             from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
             left join flow_sources l on l.case_id=r.case_id and l.source_id=r.source_id and l.source_row=r.record_no
             left join flows f on f.case_id=l.case_id and f.id=l.flow_id
-            where r.case_id=? and contains(r.details_json,'"{ANSWER}"') and r.disposition<>'removed' and {active_support_sql('p')}
+            where r.case_id=? and contains(r.details_json,'"{ANSWER}"') and r.disposition not in ('removed','duplicate') and {active_support_sql('p')}
             order by p.filename,r.source_id,r.record_no""", [case_id])]
 
 
@@ -1677,13 +1678,15 @@ def _stream_owners(case_id, streams):
     """{the stored key of a number (balance_chain.account_key): the case's account it is read as}."""
     if not streams:
         return {}
+    from . import counterparty_copies
     from .balance_chain import account_key
-    return {key: row["account"] for row in db.q_raw("""with numbers as (
+    return {key: row["account"] for row in db.q_raw(f"""with numbers as (
             select distinct unnest([payer_account,payee_account,self_account]) raw from flows where case_id=?
+            union select account from {counterparty_copies.STATED} where case_id=?  -- named by a copy alone
         ) select n.raw,coalesce(s.account,l.ledger,n.raw) account from numbers n
         left join effective_account_subjects s on s.case_id=? and s.raw_account=n.raw
         left join standing_ledger_identities l on l.case_id=? and l.member=n.raw
-        where coalesce(n.raw,'')<>'' order by n.raw""", [case_id] * 3) if (key := account_key(row["raw"])) in streams}
+        where coalesce(n.raw,'')<>'' order by n.raw""", [case_id] * 4) if (key := account_key(row["raw"])) in streams}
 
 
 def open_row_totals(rows):
@@ -1718,7 +1721,9 @@ def attach_questions(result, asked):
 def reversal_suspects(case_id, flow_ids):
     """Counted money observations marked for review: rows the strict reversal pairing refused to pair
     (review H1), rows whose columns write different numbers for the other party, and those between an account
-    and a card registered to it where the holder of either is contradictory (doubtful_cards)."""
+    and a card registered to it where the holder of either is contradictory (doubtful_cards), and those whose
+    other prints name different parties (counterparty_copies)."""
+    from . import counterparty_copies
     ids = sorted({int(value) for value in flow_ids})
     if not ids:
         return set()
@@ -1732,7 +1737,7 @@ def reversal_suspects(case_id, flow_ids):
           and {active_support_sql('p')}
           and (contains(r.details_json,'"{SUSPECT_FIELD}"') and {_STILL_SUSPECT} or contains(r.details_json,'"{PARTY_FIELD}"'))
         union select flow_id from case_reversals where case_id=? and not paired and flow_id in (select unnest(?::bigint[]))""",
-        [case_id, ids, case_id, ids])} | {str(flow_id) for flow_id in doubtful_cards(case_id, ids)}
+        [case_id, ids, case_id, ids])} | {str(flow_id) for flow_id in doubtful_cards(case_id, ids)} | counterparty_copies.held_flows(case_id, ids)
 
 
 def doubtful_cards(case_id, flow_ids):
@@ -1848,10 +1853,15 @@ _QUESTION_ROLES = {"status": "状态格", "amount": "金额格", "income": "收�
 
 def direction_question_note(case_id, flow_id):
     """The explanation the yellow dot opens: the original row, its cells and why, and a possible reversal besides."""
-    from .table_amount_sign import QUESTION, valid_question
-    from . import case_reversals
+    from . import case_reversals, counterparty_copies
     if across := case_reversals.note(case_id, flow_id):
         return across
+    named = counterparty_copies.note(case_id, flow_id)
+    return " ".join(filter(None, (_question_note(case_id, flow_id), named))) or None
+
+
+def _question_note(case_id, flow_id):
+    from .table_amount_sign import QUESTION, valid_question
     asked = open_questions(case_id, [flow_id])
     suspect = reversal_suspect_note(case_id, flow_id) or _doubtful_card_note(case_id, flow_id)
     own = own_transfer_note(case_id, flow_id)

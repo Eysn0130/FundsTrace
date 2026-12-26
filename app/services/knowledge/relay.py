@@ -56,7 +56,7 @@ class Relay:
         self.excerpts = None
         self.pages = []
         self.serial = threading.Lock()
-        self.closed = threading.Event()
+        self.turn = threading.Event()  # set once the engine that sent the requests in hand is gone: abandon, or closing
         self.server = LoopbackHTTPServer((LOOP, listen), _Handler)
         self.server.daemon_threads = True
         self.server.owner = self
@@ -87,8 +87,19 @@ class Relay:
         self.thread.start()
         return self
 
+    def abandon(self):
+        """Settle every request of an engine that has been stopped, before another one starts.
+
+        A request that waits for the model is given up. One the model is working on has to end first: it would hold up
+        the next file and count against it."""
+        turn, self.turn = self.turn, threading.Event()
+        turn.set()
+        while any("ms" not in call for call in list(self.calls)):
+            time.sleep(.05)
+        self.failures, self.model_failed = 0, False
+
     def __exit__(self, *_):
-        self.closed.set()
+        self.turn.set()
         self.server.shutdown()
         self.server.server_close()
         self.thread.join()
@@ -150,6 +161,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         owner = self.server.owner
+        turn = owner.turn
         auth = self.headers.get("Authorization", "")
         dsh = secrets.compare_digest(auth, "Bearer " + owner.dsh_key)
         if not dsh and not secrets.compare_digest(auth, "Bearer " + owner.key):
@@ -200,7 +212,7 @@ class _Handler(BaseHTTPRequestHandler):
                     if len([x for x in owner.calls[owner.question_start:] if x["role"] == "dsh"]) > DSH_REQUESTS:
                         event["code"] = 422
                         return self.send_error(422, "Retrieval budget exceeded")
-            self._forward(owner, role, params, event)
+            self._forward(owner, role, params, event, turn)
         except (OSError, HTTPException) as exc:
             event["transport"] = type(exc).__name__
             if "code" not in event:
@@ -209,7 +221,7 @@ class _Handler(BaseHTTPRequestHandler):
         finally:
             event["ms"] = round(1000 * (time.monotonic() - start))
 
-    def _forward(self, owner, role, params, event):
+    def _forward(self, owner, role, params, event, turn):
         batch = owner.priority == "batch"
         began = time.monotonic()
         if owner.model_failed:
@@ -223,6 +235,9 @@ class _Handler(BaseHTTPRequestHandler):
             return
         while True:
             with owner.serial:
+                if turn.is_set():
+                    event["code"] = 503
+                    return self.send_error(503)
                 try:
                     res = owner.upstream(role, self.path, params)
                     try:
@@ -259,7 +274,7 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             owner.hold(busy)
             try:
-                ended = not batch and time.monotonic() - began + wait > FOREGROUND_WAIT or owner.closed.wait(wait)
+                ended = not batch and time.monotonic() - began + wait > FOREGROUND_WAIT or turn.wait(wait)
             finally:
                 owner.hold(-busy)
             if ended:
