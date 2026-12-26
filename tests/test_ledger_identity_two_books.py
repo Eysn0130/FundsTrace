@@ -268,3 +268,33 @@ def test_a_withdrawn_contradiction_leaves_no_trace(client, make_case, before):
     assert (len(_standing(case)), undecided_count(case)) == (90, 5)
     assert withdraw(client, case, sources["other"]) == 200
     assert (len(_standing(case)), undecided_count(case)) == (65, 0)
+
+
+@pytest.mark.parametrize("before", [False, True], ids=["the table first", "the reprint first"])
+@pytest.mark.parametrize("written,again,asked", [
+    (("SYN-P", "SYN-Q"), ("SYN-P2", "SYN-Q2"), None), (("SYN-P", "SYN-Q"), ("SYN-P2", ""), None),
+    (("SYN-P", ""), ("SYN-P2", None), 1)], ids=["both named otherwise", "one named otherwise", "one names nobody"])
+def test_a_reprint_that_names_others_does_not_join_two_payments(client, make_case, written, again, asked, before):
+    """A row names another party under each number: two payments. A file that names yet others leaves the party of
+    each open; the two do not become one by that. ``again`` None: the reprint has no row under that number."""
+    from test_cross_source_support import withdraw
+    case, sources = make_case(), {}
+    row = lambda party: _write(_book(), {10}, party, party and f"合成{party[4:]}")
+    books = [(own, H, [row(party)[10]]) for own, party in zip((ACCOUNT, THIRD), again) if party is not None]
+    files = {"table": _table(*map(row, written)), "reprint": _file("again", *books)}
+    for name in ("reprint", "table") if before else ("table", "reprint"):
+        sources[name] = register(client, case, files[name])
+    assert len(_standing(case)) == 61
+    assert asked is None or undecided_count(case) == asked
+    assert withdraw(client, case, sources["reprint"]) == 200
+    assert len(_standing(case)) == 61 and (asked is None or undecided_count(case) == asked)
+
+
+@pytest.mark.parametrize("before", [False, True], ids=["the table first", "the reprint first"])
+def test_a_reprint_that_names_the_blank_party_leaves_one_payment(client, make_case, before):
+    case = make_case()
+    named, blank = _write(_book(), {10}, "SYN-P", "合成P"), _blank(_book(), {10})
+    files = [_table(named, blank), _file("again", (THIRD, H, [named[10]]))]
+    for file in files[::-1] if before else files:
+        register(client, case, file)
+    assert (len(_standing(case)), undecided_count(case)) == (60, 0)

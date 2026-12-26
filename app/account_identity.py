@@ -1170,6 +1170,8 @@ _SET_APART = "set_apart_"
 # number, many payees): its ledgers are not compared for it.
 PAIR_FAN = 16
 
+# The other party is the one the prints of a row name (counterparty_copies). Where they name different ones that end is
+# blank for the reader; here it is the party the row was booked with, or two rows of two payments would look alike.
 _OWN = """select id,self_account k,raw_self_account raw_k,coalesce(trim(trade_no),'') serial,trade_time,trade_time_utc,
         amount,currency,balance,payer_account payer,payee_account payee,
         case when payee_account=self_account and payer_account<>self_account then 1
@@ -1177,7 +1179,19 @@ _OWN = """select id,self_account k,raw_self_account raw_k,coalesce(trim(trade_no
         coalesce(case when payee_account=self_account then raw_payer_account else raw_payee_account end,'') counter,
         case when payee_account=self_account then payer_name else payee_name end counter_name,
         trim(coalesce(self_name,'')) own_name
-    from ledger_book_flows where case_id=? and coalesce(self_account,'')<>''"""
+    from (select b.* replace(
+            case when payer.id is null then b.payer_account else payer.payer_account end as payer_account,
+            case when payer.id is null then b.raw_payer_account else payer.payer_account end as raw_payer_account,
+            case when payer.id is null then b.payer_name else payer.payer_name end as payer_name,
+            case when payee.id is null then b.payee_account else payee.payee_account end as payee_account,
+            case when payee.id is null then b.raw_payee_account else payee.payee_account end as raw_payee_account,
+            case when payee.id is null then b.payee_name else payee.payee_name end as payee_name)
+        from ledger_book_flows b
+        left join (select f.* from flows f join counterparty_copies c on c.case_id=f.case_id and c.flow_id=f.id
+            and c.side='payer' and c.held is not null) payer on payer.id=b.id and payer.case_id=b.case_id
+        left join (select f.* from flows f join counterparty_copies c on c.case_id=f.case_id and c.flow_id=f.id
+            and c.side='payee' and c.held is not null) payee on payee.id=b.id and payee.case_id=b.case_id)
+    where case_id=? and coalesce(self_account,'')<>''"""
 # What makes two records one leg, and a compact key of it for the first pass over a case.
 _SLOT = "trade_time,trade_time_utc,amount,currency,balance,dir"
 _COUNTED = "trade_time is not null and balance is not null and amount>0 and dir is not null"
