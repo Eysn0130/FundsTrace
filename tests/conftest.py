@@ -15,7 +15,7 @@ os.environ.pop("FUNDS_TRACE_LICENSE_PUBLIC_KEY_FILE", None)
 # A database use that can wait on itself fails the test that made it, in whichever thread (app/db.py).
 os.environ["FUND_DB_LOCK_CHECKS"] = "raise"
 
-from app import db, license as licensing  # noqa: E402
+from app import db, duckdb_engine, license as licensing  # noqa: E402
 from app.main import app  # noqa: E402
 # Define provider subclasses (official_review_gateway subclasses
 # desktop_model_trial._LoopbackProvider) before any test replaces the base
@@ -23,6 +23,9 @@ from app.main import app  # noqa: E402
 # would depend on which test imported the module first.
 from app.services import ordinary_posting_review  # noqa: E402,F401
 from fastapi.testclient import TestClient  # noqa: E402
+
+# A loop that asks the database between two parts of a result fails with a single row (app/duckdb_engine.py).
+duckdb_engine.strict = True
 
 
 _SURVEY = {}

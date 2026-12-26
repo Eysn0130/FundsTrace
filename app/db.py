@@ -2019,13 +2019,12 @@ def insert_dataframe(table, df, columns):
         cols = ",".join(columns)
         # A registered view dropped inside this transaction keeps its pandas
         # dependency in catalog undo until commit, accumulating every chunk.
-        # The replacement scan uses this local frame without a catalog entry.
+        # The replacement scan uses the frame itself without a catalog entry.
         # Catalog objects resolve first, so reject any colliding table/view.
         if c.execute("select 1 from information_schema.tables where lower(table_name)=? limit 1",
                      ["_funds_trace_insert_frame"]).fetchone():
             raise ValueError("Bulk scan name is already in use")
-        _funds_trace_insert_frame = df[columns]
-        c.execute(f"insert into {table} ({cols}) select {cols} from _funds_trace_insert_frame")
+        c.execute_on_frame(f"insert into {table} ({cols}) select {cols} from _funds_trace_insert_frame", df[columns])
 
 
 def _start_ckpt():
