@@ -139,7 +139,7 @@ def test_exact_bytes_container_orders_and_replays_do_not_readd_money(
 def test_folded_csv_physical_rows_each_replay_their_flow_in_an_archive(
         client, database, make_case):
     cid = make_case("Synthetic folded standalone physical rows")
-    row = transaction("SYN-TWICE", "SYN-TWICE", "1.23")
+    row = transaction("SYN-TWICE1", "SYN-TWICE1", "1.23")
     payload = csv_bytes([row, dict(row)])
     first, initial = ingest(client, cid, payload, "standalone.csv")
     assert (initial["result"]["ok"], initial["result"]["rows_dup"]) == (1, 1)
@@ -279,7 +279,7 @@ def test_archive_rows_registered_before_the_posting_guard_replay_their_own_flows
 def test_two_archive_paths_with_identical_bytes_reuse_each_old_flow_at_most_once_without_new_money(
         client, database, make_case):
     cid = make_case("Synthetic same bytes in two archive paths")
-    payload = csv_bytes([transaction("SYN-PATHS", "SYN-PATHS", "1.23")])
+    payload = csv_bytes([transaction("SYN-PATHS1", "SYN-PATHS1", "1.23")])
     first, _ = ingest(client, cid, payload, "standalone.csv")
     old_flow = case_flows(database, cid)[0]
     frozen = source_snapshot(database, cid, first["import_id"])
@@ -310,7 +310,7 @@ def test_two_archive_paths_with_identical_bytes_reuse_each_old_flow_at_most_once
 def test_equal_facts_from_different_csv_bytes_support_one_observation_by_their_own_cells(
         client, database, make_case):
     cid = make_case("Synthetic different bytes equal fields")
-    payload = csv_bytes([transaction("SYN-EQUAL", "SYN-EQUAL", "1.23")])
+    payload = csv_bytes([transaction("SYN-EQUAL1", "SYN-EQUAL1", "1.23")])
     changed = payload.replace(b"\r\n", b"\n")
     assert changed != payload
     first, _ = ingest(client, cid, payload, "standalone.csv")
@@ -465,7 +465,7 @@ def test_equal_sha_and_position_with_advanced_mapping_cannot_reuse_changed_full_
 @pytest.mark.parametrize("archive_profile", ["funds-trace-table-archive-v3", "funds-trace-table-archive-v4"],
                          ids=["frozen-v3", "default-v4"])
 @pytest.mark.parametrize("field,value", [
-    ("trade_no", "SYN-CHANGED"), ("trade_time", datetime(2026, 1, 1, 10, 0, 1)),
+    ("trade_no", "SYN-CHANGED1"), ("trade_time", datetime(2026, 1, 1, 10, 0, 1)),
     ("payer_name", "Synthetic changed payer"), ("payer_account", "SYN-CHANGED-PAYER"),
     ("payer_bank", "Synthetic changed payer bank"), ("payee_name", "Synthetic changed payee"),
     ("payee_account", "SYN-CHANGED-PAYEE"), ("payee_bank", "Synthetic changed payee bank"),
@@ -479,7 +479,7 @@ def test_standalone_fallback_compares_every_stored_fact_and_both_self_identity_f
     from test_table_mapping_coverage import coverage
 
     cid = make_case("Synthetic controlled historical fact boundary")
-    payload = csv_bytes([transaction("SYN-FULL-FACTS", "SYN-FULL-FACTS", "1.23")])
+    payload = csv_bytes([transaction("SYN-FULL-FACTS1", "SYN-FULL-FACTS1", "1.23")])
     first, initial = ingest(client, cid, payload, "standalone.csv")
     old_id = case_flows(database, cid)[0]["id"]
     # Controlled historical storage isolates the fallback comparison. The
@@ -501,7 +501,9 @@ def test_standalone_fallback_compares_every_stored_fact_and_both_self_identity_f
     # number, second and balance of the registered payment, is that payment again (ruling of 2026-12-24).
     comparable = field not in {"trade_time", "payer_account", "amount", "currency"}
     proves = field in {"trade_no", "balance", "self_account"}
-    if archive_profile == "funds-trace-table-archive-v3" and not comparable:
+    # Two different stated numbers are two payments to frozen v3 (posting identity v12). No upload, re-read or restored
+    # package of 0.2.1 reads by it: a new archive takes a current profile, and only a session an older version made pins v3.
+    if archive_profile == "funds-trace-table-archive-v3" and (not comparable or field == "trade_no"):
         assert (second["result"]["ok"], second["result"]["rows_dup"]) == (1, 0)
         assert len(after) == 2 and after[0] == before[0]
         assert int(records[0]["flow_id"]) != old_id
@@ -516,7 +518,7 @@ def test_standalone_fallback_compares_every_stored_fact_and_both_self_identity_f
         assert (records[0]["disposition"], records[0]["reason_code"], records[0]["flow_id"]) == (
             "unresolved", "conflicting_field", None)
         assert records[0]["details"]["counterparty_basis"] == (
-            import_posting_overlap.BASIS if archive_profile == "funds-trace-table-archive-v3" or field in ("trade_no", "balance")
+            import_posting_overlap.BASIS if archive_profile == "funds-trace-table-archive-v3" or field == "balance"
             else table_import.ARCHIVE_HISTORY_CONFLICT_BASIS)
         assert records[0]["details"]["financial_effect"] == "undetermined"
         assert "conflicting_field" in records[0]["details"]["validation_issues"].split(",")
@@ -524,6 +526,19 @@ def test_standalone_fallback_compares_every_stored_fact_and_both_self_identity_f
         assert gap["unresolved_records"] > 0 and gap["financial_interpretation_complete"] is False
     assert source_snapshot(database, cid, first["import_id"]) == frozen
     assert receipt(client, cid, first["import_id"]) == initial["result"]
+
+
+@pytest.mark.parametrize("stored", ["SYN-CHANGED1", "SYN-CHANGED", ""])
+def test_a_new_archive_of_an_original_whose_stored_number_was_altered_waits(client, database, make_case, stored):
+    cid = make_case("Synthetic altered number, current reading")
+    payload = csv_bytes([transaction("SYN-FULL-FACTS1", "SYN-FULL-FACTS1", "1.23")])
+    ingest(client, cid, payload, "standalone.csv")
+    database.x("update flows set trade_no=? where case_id=?", [stored, cid])
+    before = case_flows(database, cid)
+    view, second = ingest(client, cid, archive_bytes([("bank/full-facts.csv", payload)]), "archive.zip")
+    [record] = source_records(client, cid, view["import_id"])
+    assert view["table_summary"]["profile"] == table_archive.PROFILE and case_flows(database, cid) == before
+    assert (second["result"]["ok"], record["disposition"], record["reason_code"]) == (0, "unresolved", "conflicting_field")
 
 
 def test_exact_archive_identity_reserves_its_old_flow_before_earlier_fallback_candidate(
@@ -585,7 +600,7 @@ def test_standalone_fallback_allocates_shared_old_flow_in_current_member_order(
 
 def test_standalone_identity_is_case_bound_and_never_links_to_another_case(client, database, make_case):
     first_case, other = make_case("Synthetic identity origin"), make_case("Synthetic isolated envelope")
-    payload = csv_bytes([transaction("SYN-CASE", "SYN-CASE", "1.23")])
+    payload = csv_bytes([transaction("SYN-CASE1", "SYN-CASE1", "1.23")])
     first, _ = ingest(client, first_case, payload, "standalone.csv")
     before = case_flows(database, first_case)
     content = archive_bytes([("bank/reply.csv", payload)])
@@ -757,7 +772,7 @@ db.close()
 def test_container_identity_survives_format4_restore_in_new_process_and_clean_database(
         client, database, make_case, tmp_path):
     cid = make_case("Synthetic container identity clean process restore")
-    row = transaction("SYN-PORTABLE", "SYN-PORTABLE", "1.23")
+    row = transaction("SYN-PORTABLE1", "SYN-PORTABLE1", "1.23")
     payload = csv_bytes([row, dict(row)])
     _, first = ingest(client, cid, payload, "standalone.csv")
     assert (first["result"]["ok"], first["result"]["rows_dup"]) == (1, 1)

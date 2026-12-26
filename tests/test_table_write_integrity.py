@@ -20,7 +20,7 @@ FIELDS = (
 TABLES = ("flows", "batches", "import_sources", "flow_sources", "import_members", "import_records", "main_accounts")
 
 
-def row(number="SYN-NEW", **changes):
+def row(number="SYN-NEW1", **changes):
     result = {
         "trade_no": number, "trade_time": "2026-02-01 12:30:45.123456",
         "payer_name": "Synthetic payer", "payer_account": "000SYN-PAYER", "payer_bank": "Synthetic payer bank",
