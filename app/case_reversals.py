@@ -155,6 +155,9 @@ def _tell_strange(case_id, books, keys):
             continue
         written = [bare for fact in facts if not sign.placeholder_number(fact["number"]) and not _SHORTENED.search(fact["number"])
                    and (bare := sign._bare_number(fact["number"]))]
+        if not written and any(not sign.placeholder_number(fact["number"]) for fact in facts):
+            # Its numbers are all masked or cut: how long they are is not known, nor whether the named one is of them.
+            continue
         # A book that states no number for any row (one word, zeros or nothing in every cell) has no form of its own.
         longest = max(map(len, written), default=0)
         for fact in backs:
@@ -251,14 +254,17 @@ def _unread(case_id):
               and {active_support_sql('p')}""", [case_id]):
         facts = _object(row["facts"])
         # As written, whatever the form, the date and the time of day perhaps in two columns (balance_chain.reversed_apart).
-        clocks = [str(item.get("wall_clock") or "") for item in _object(row["clocks"]).get("values") or ()
+        values = _object(row["clocks"]).get("values")
+        clocks = [str(item.get("wall_clock") or "") for item in (values if isinstance(values, list) else ())
                   if isinstance(item, dict) and item.get("role") in ("transaction", "unspecified")]
         at = table_import._time(" ".join(clocks)) if clocks and not row["limited"] else None
         try:
             amount = None if row["blank"] or facts.get("amount") is None else abs(Decimal(str(facts["amount"])))
         except InvalidOperation:
             amount = None
-        found.append((own if isinstance(own := facts.get("account"), str) else None, amount, at and at.replace(tzinfo=None)))
+        if amount is not None and not amount.is_finite():
+            amount = None
+        found.append((own if isinstance(own := facts.get("account"), str) and own else None, amount, at and at.replace(tzinfo=None)))
     return found
 
 

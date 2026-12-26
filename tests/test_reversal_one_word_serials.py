@@ -78,7 +78,21 @@ UNPROVEN = {
     "a row bears its end": {"a": [OPEN, PAID, BACK, _other("66665555")]},
     "the other rows state serials, and it names one of theirs": {"a": [
         [*OPEN[:-1], S(1)], PAID, [*_back("10:06:00", "105.00", text="冲正原交易流水号" + S(7777))[:-1], S(3)], [*LATER[:-1], S(4)]]},
+    "every serial is masked, and it names one of that form": {"a": [
+        [*row[:-1], f"A03006****888{n}"] for n, row in enumerate((OPEN, PAID, [*_back("10:06:00", "105.00", text="冲正原交易流水号" + S(7777))], LATER))]},
+    "every serial is masked, and two payments fit": {"a": [[*row[:-1], f"A03006****888{n}"] for n, row in enumerate((
+        OPEN, PAID, _row("01-10 10:02:00", "进", "20.00", "105.00", C, WORD), _row("01-10 10:04:00", "出", "20.00", "85.00", C, WORD),
+        _row("01-10 10:06:00", "进", "20.00", "105.00", "", WORD, "冲正" + NAMED), LATER))]},
 }
+DATED = [_row("01-10", "进", "20.00", "105.00", C, WORD), _row("01-10", "出", "20.00", "85.00", C, WORD)]
+CLOCKED = [_row("01-05 10:00:00", "进", "5.00", "105.00", C, WORD), PAID, _row("01-10 10:06:00", "进", "20.00", "105.00", "", WORD, "冲正" + NAMED), LATER]
+
+
+@pytest.mark.parametrize("files", [{"a": DATED + CLOCKED}, {"a": CLOCKED + DATED}, {"a": DATED, "b": CLOCKED}], ids=["dates first", "dates last", "two files"])
+def test_a_date_alone_tells_no_order_beside_a_clock(client, make_case, files):
+    case = make_case("dated")
+    _load(client, case, **files)
+    assert (len(_gone(client, case)), _dots(client, case)) == (4, 1)  # Both to C, the one to B and the reversal.
 
 
 @pytest.mark.parametrize("why", UNPROVEN)
@@ -103,7 +117,7 @@ def test_of_several_payments_the_balances_fit_the_nearest_is_taken_back(client, 
     assert taken["trade_time"].minute == 4
 
 
-@pytest.mark.parametrize("facts", ["", "not json", "[]", '{"amount":"x"}', '{"amount":null,"account":5}'])
+@pytest.mark.parametrize("facts", ["", "not json", "[]", '{"amount":"x"}', '{"amount":"NaN","account":""}', '{"amount":null,"account":5}'])
 def test_a_damaged_stored_fact_says_nothing_and_stops_nothing(client, make_case, facts):
     from app import case_reversals, db
     case = make_case("damaged")
