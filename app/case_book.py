@@ -2,7 +2,8 @@
 
 ``effective_flows`` and ``effective_visible_flows`` are views over every rule that decides which records count
 and whose they are. Preparing such a statement takes 0.1 to 0.2 seconds whatever the case holds, and the canvas
-issues nine: a case of twenty records opened in a second and a half. Inside its private read snapshot the case's
+issues nine: a case of twenty records opened in a second and a half. The case's totals, its lists and an account's
+page ask several times too. Inside its private read snapshot the case's
 rows are read once into temporary tables of the views' own names, which that connection finds first; the
 statements stay as they are. The macros that compute chosen records alone (``scoped_flows``) read the tables too. The tables hold the snapshot's rows and go with its connection: nothing is written
 to the case, shared with another reader or kept for the next one.
@@ -46,6 +47,7 @@ def lay_out(case_id, most=None):
             for name in names:
                 db.snapshot_macro(f"{name}(cid,ids)",
                                   f"select * from {view} where case_id=cid and id in (select unnest(ids::bigint[]))")
+        db.snapshot_macro("case_source_effective_flows(cid)", "select * from source_effective_flows where case_id=cid")
         db.snapshot_table("effective_main_accounts", "select * from effective_main_accounts where case_id=?", [case_id])
     except duckdb.OutOfMemoryException:
         db.restart_snapshot()

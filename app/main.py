@@ -238,6 +238,8 @@ def stats(case_id: int = 1):
     try:
         with db.read_snapshot():
             if not db.q_raw(_CASES_WITHOUT_REVISION + " and c.id=?", [case_id]):
+                from . import case_book
+                case_book.lay_out(case_id)
                 return _stats(case_id)
         # Release reader admission before taking the writer lock to initialize.
         with db.transaction():
@@ -586,7 +588,7 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
         raise HTTPException(422, "时间格式无效，或时间边界混用了来源壁钟与显式偏移") from None
     from . import analysis_snapshot
     from .services import book_scope
-    with analysis_snapshot.case_read_snapshot(case_id):
+    with analysis_snapshot.case_read_snapshot(case_id, book=True):
         if books := book_scope.active:
             books.require_projection(case_id, canvas_id)
             if canvas_id is None:
@@ -676,7 +678,7 @@ def profile(account: str, case_id: int = 1):
     return _profile(case_id, account)
 
 
-@analysis_snapshot.beside_writes("account_profile")
+@analysis_snapshot.beside_writes("account_profile", book=True)
 def _profile(case_id: int, account: str):
     from . import funds_projection, analysis_snapshot
     # The account's own records, one inside it that states no way (own_transfers) included.
