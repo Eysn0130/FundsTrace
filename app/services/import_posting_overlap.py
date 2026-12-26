@@ -827,7 +827,7 @@ POSTING_IDENTITY_KEY = "_posting_identity_interpretation"
 # and the balance after it, unless each card keeps a running balance of its own; the rest count and are asked.
 # v16 (rulings of 2026-12-26): every archive format is compared as a ZIP is. Beside one account, second, amount and side the
 # balance after two rows of one file proves one payment where they write one other party or another number of their own.
-POSTING_IDENTITY_VERSION = 16
+POSTING_IDENTITY_VERSION = 17
 # The reading a committed table source records (importer.SOURCE_READINGS,
 # "posting_identity"): the duplicate reading and the unmapped-cell rule.
 POSTING_IDENTITY_READING = f"posting-identity-v{POSTING_IDENTITY_VERSION}+{SOURCE_REFERENCE_POLICY}"
@@ -3171,8 +3171,10 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         """Whether the balances before and after the second of a row count every row of its account that the file lists
         in it, and would not if any of those alike were listed again: then each is a payment, and nothing is asked. Both
         neighbours in time have to state one balance, and every time between them the second."""
-        row, (times, moments, _) = by_position[pos], page_of(pos)
-        when = same_ledger_repeat.moment(row)
+        row = by_position[pos]
+        if not row.get("self_account") or not row.get("trade_time") or _own_side(row) is None:
+            return False
+        (times, moments, _), when = page_of(pos), same_ledger_repeat.moment(row)
         at = bisect_left(times, when)
         if not 0 < at < len(times) - 1 or unread(pos) or row["self_account"] in still_here():
             return False
@@ -3485,6 +3487,17 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         card_questions[max(pos, peer_pos)][f"{members[first.member]}:{first.number}:{SAME_FILE}"] = None
         card_asked.update((pos, peer_pos))
 
+    def of_its_own(pos, why, root):
+        """Write a row that counts under a key of its own. An archive writes every row so but those of a trial table,
+        whose rows of the same facts are one (``evidence_resolution.trial_leaf_occurrence_key``): the first import of
+        them writes each, and a later one finds them registered."""
+        key = by_position[pos].get("_occurrence_key") or ""
+        if not container and not evidence or (evidence and key.startswith(evidence_resolution.TRIAL_LEAF_OCCURRENCE_PREFIX)
+                                              and not history.get(_key(by_position[pos]))):
+            plan.setdefault("_card_posting_keys", {})[pos] = (
+                DISTINCT_REFERENCE, hashlib.sha256(json.dumps([why, root]).encode()).hexdigest(),
+                by_position[pos].get("_occurrence_scope") if evidence else None, pos)
+
     def stand_alone(pos, peer_pos):
         """Count a row on its own beside a row of another card (``booked_apart``), and ask where nothing tells them apart."""
         why = booked_apart(pos, peer_pos) if peer_pos is not None else None
@@ -3493,9 +3506,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         elif why in ("partial", "holder"):
             ask_of_cards(pos, peer_pos)
         held.discard(pos)
-        if not container and not evidence:
-            plan.setdefault("_card_posting_keys", {})[pos] = (
-                DISTINCT_REFERENCE, hashlib.sha256(json.dumps(["v15-card", by_position[pos]["_record_key"]]).encode()).hexdigest(), None, pos)
+        of_its_own(pos, "v15-card", by_position[pos]["_record_key"])
 
     def settled(relation, pos, peer_pos):
         """A within-file relation with its balance question answered: None (one posting) or the fallback.
@@ -4675,9 +4686,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         if pos not in held:
             continue
         held.discard(pos)
-        if not container and not evidence:
-            plan.setdefault("_card_posting_keys", {})[pos] = (
-                DISTINCT_REFERENCE, hashlib.sha256(json.dumps(["d3-unproved", root]).encode()).hexdigest(), None, pos)
+        of_its_own(pos, "d3-unproved", root)
         note = (f"本案已登记来源（或本行来源）按原件判重，规范字段相同的原行所载编号相同，原件比对未能证明本行是那一行的副本："
                 f"本行按原行另行登记，与那一行同侧待核（{SOURCE_REFERENCE_POLICY}）。")
         details = plan["records"][pos - 1]["details"]
@@ -4766,10 +4775,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             answered.add((path, peer))
             prints[pos] = peer, "同一次导入的另一份文件有一行各栏全部相同，是同一笔的另一份导出，不新增资金。"
             continue
-        if not container and not evidence:
-            plan.setdefault("_card_posting_keys", {})[pos] = (
-                DISTINCT_REFERENCE, hashlib.sha256(json.dumps(["v14-open", by_position[pos]["_record_key"]]).encode()).hexdigest(),
-                None, pos)
+        of_its_own(pos, "v14-open", by_position[pos]["_record_key"])
         still_open.append(pos)
     # Rows of one own ledger at one moment the balance proves repeats of one
     # posting follow their kept row (I7), before copies follow theirs.

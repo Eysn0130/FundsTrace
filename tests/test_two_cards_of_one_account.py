@@ -92,15 +92,41 @@ def test_a_print_is_met_again_by_a_later_upload(client, database, make_case, car
     assert _found(database, case)[:2] == (["100.00", "30.00", "5.00"], 0)
 
 
-def test_rows_under_two_holder_names_are_never_one(client, database, make_case):
+def _two_holders(client, make_case, numbers=("S1", "S2", "S3"), accounts=("9990001000200030004",) * 2, cards=CARDS, holders=("拟甲", "拟丙")):
     case = make_case("Synthetic two holders")
-    rows = [_row(card, *line) + f",{name}" for card, name in zip(CARDS, ("拟甲", "拟丙")) for line in LEDGER]
+    rows = [_row(card, when, flag, amount, balance, number, 日志号="", 交易账号=account) + f",{name}"
+            for card, name, account in zip(cards, holders, accounts) for (when, flag, amount, balance, _), number in zip(LEDGER, numbers)]
     data = "\n".join([",".join([*HEAD, "本方户名"]), *rows, ""]).encode()
     view = preview(client, case, data, "ledger.csv")
     job = complete(client, case, view, ready=bool(view.get("ready_evidence") or view.get("layout_review")))
     assert job["stage"] == "done", job
-    amounts, held, _ = _found(database, case)
-    assert held == 0 and sorted(amounts) == ["100.00", "100.00", "30.00", "30.00", "5.00", "5.00"]
+    return case
+
+
+def test_one_account_under_two_holder_names_counts_a_proved_payment_once(client, database, make_case):
+    """One complete account number is one account, and one transaction number with one balance is one payment of it,
+    whatever holder a row writes (ruling of 2026-12-26). Two files already counted it once; one file counted all six,
+    and asked nothing. The two names stay in the rows, and the account says that they differ."""
+    case = _two_holders(client, make_case)
+    assert _found(database, case) == (["100.00", "30.00", "5.00"], 0, 0)
+    names = {row["name"] for row in database.q_raw("""select json_extract_string(json_extract_string(details_json,'$.table_structure_basis'),
+        '$.duplicate_support.own_name') name from import_records where case_id=? and disposition='duplicate'""", [case])}
+    assert names == {"拟丙"}
+
+
+def test_two_holder_names_without_a_number_count_and_are_asked(client, database, make_case):
+    """The balance alone proves nothing under two cards and two holders: every row counts, none of them silently."""
+    case = _two_holders(client, make_case, numbers=("", "", ""))
+    assert _found(database, case) == (["100.00", "100.00", "30.00", "30.00", "5.00", "5.00"], 0, 3)
+
+
+@pytest.mark.parametrize("accounts,cards", [(("99900010****30004",) * 2, CARDS), (("9990001000200030004", "9990001000200030077"), CARDS[:1] * 2),
+                                            (("30004", "9990001000200030004"), CARDS[:1] * 2)], ids=["masked", "one card", "short"])
+def test_books_that_share_a_card_or_a_masked_account_are_never_joined_under_two_holders(client, database, make_case, accounts, cards):
+    """The other side of that rule: the two rows do not write one complete account number, and two holders. Neither a
+    shared card nor a masked or short account joins them, though number and balance are one."""
+    case = _two_holders(client, make_case, accounts=accounts, cards=cards)
+    assert _found(database, case)[:2] == (["100.00", "100.00", "30.00", "30.00", "5.00", "5.00"], 0)
 
 
 def test_the_question_can_be_answered(client, database, make_case):

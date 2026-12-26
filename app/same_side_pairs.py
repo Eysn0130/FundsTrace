@@ -62,7 +62,9 @@ from .services.import_posting_overlap import vector_relation
 # v11: the currency another original names (``_book``). v12 (the same day): an export that writes the day alone beside one that writes the time (``_dated``).
 # v13 (2026-12-25): two cards of one account in one file, asked where the import could not tell; ``_two_numbers`` goes by the
 # number each table itself writes. v14 (2026-12-26): rows that write the day or 00:00:00 are asked as rows of any other time.
-POLICY = "same-side-pending-v14"
+# v15 (the same day): a row that writes the day or the minute alone beside one of the same day or minute that writes more
+# (``_half_timed``); a balance of zero that no row of a table changes states nothing (``_zeros_alone``).
+POLICY = "same-side-pending-v15"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
 NUMBERS_VERSION = "3"
@@ -768,6 +770,99 @@ def _moved_in_both(case_id, groups, asked):
 
     reach([step for step in waiting if free(step)])
     return twice
+
+
+def _half_timed(case_id):
+    """``(pairs, rows)``: rows of one own account, side and amount of which one writes the day alone and another of the same
+    file a time of that day, or one the minute alone and another, of any file, a second of that minute. They may be one
+    payment printed twice or two: where they write one transaction number or one balance that is not zero, or one of
+    them neither and both the same counterparty, each counts and is asked (ruling of 2026-12-26). ``_dated`` compares
+    the day alone between files. Each row is asked beside one other, in an order no import decides."""
+    from . import time_precision
+    book = _book(case_id)
+    found = db.q_raw(f"""
+            with keys as materialized (
+              select self_account own,currency,trade_time::date as day,payer_account=self_account paid,amount from {book}
+              where case_id=? and trade_time_utc is null and trade_time is not null and amount<>0 and coalesce(self_account,'')<>''
+              group by all having min(trade_time)<>max(trade_time) and bool_or(second(trade_time)=0)
+            )
+            select f.id,f.self_account own,f.currency,f.payer_account=f.self_account paid,f.amount,f.trade_time as at,f.balance,
+                   coalesce(trim(f.trade_no),'') number,
+                   coalesce(case when f.payer_account=f.self_account then f.payee_account else f.payer_account end,'') other
+            from {book} f semi join keys k on k.own=f.self_account and k.currency is not distinct from f.currency
+              and k.day=f.trade_time::date and k.paid=(f.payer_account=f.self_account) and k.amount=f.amount
+            where f.case_id=? and f.trade_time_utc is null and (f.payer_account=f.self_account)<>coalesce(f.payee_account=f.self_account,false)
+              and f.id in (select id from {_standing_flows(case_id)} where case_id=?)""", [case_id] * 3)
+    if not found:
+        return set(), {}
+    _filled(case_id, found)
+    zeros = _zeros_alone(case_id, {row["id"] for row in found if row["balance"] == 0})
+    slots = defaultdict(lambda: ([], []))
+    for row in found:
+        row["number"] = import_posting_overlap.stated_trade_no({"trade_no": row["number"]}) or ""
+        row["number"] = row["number"] if row["number"].strip("0") else ""
+        row["left"] = None if row["id"] in zeros else row["balance"]
+        key, at = (row["own"], row["currency"], row["paid"], row["amount"]), row["at"]
+        day, minute = at.replace(hour=0, minute=0, second=0, microsecond=0), at.replace(second=0, microsecond=0)
+        if at == day:
+            slots[key, day, "day"][0].append(row)
+        else:
+            slots[key, day, "day"][1].append(row)
+            slots[key, minute, "minute"][at != minute].append(row)
+
+    def traits(row):
+        """What another row has to write alike to be this one."""
+        if row["number"]:
+            yield "number", row["number"].lstrip("0")
+        if row["left"]:
+            yield "balance", row["left"]
+        if row["other"]:
+            yield "other", row["other"]
+
+    near = set()
+    for vague, timed in slots.values():
+        looked = defaultdict(list)
+        for row in timed if vague else ():
+            for trait in traits(row):
+                looked[trait].append(row)
+        for row in vague:
+            for kind, value in traits(row):
+                for peer in looked.get((kind, value), ())[:CROWD_LIMIT]:
+                    if (row["number"] and peer["number"] and row["number"].lstrip("0") != peer["number"].lstrip("0")
+                            or None not in (row["left"], peer["left"]) and row["left"] != peer["left"]):
+                        continue
+                    neither = any(not entry["number"] and entry["left"] is None for entry in (row, peer))
+                    apart = row["other"] and peer["other"] and row["other"] != peer["other"]
+                    if kind == "number" or not apart and (kind == "balance" or neither):
+                        near.add((row["id"], peer["id"]))
+    if not near:
+        return set(), {}
+    by_id = {row["id"]: row for row in found}
+    flows = {flow_id for pair in near for flow_id in pair}
+    rows, confirmed = _rows(case_id, sorted(flows)), _confirmed(case_id, flows)
+    clocked = {row for row, _ in near if by_id[row]["at"].time() != time.min}
+    minutes = time_precision.whole_minutes(case_id, {flow_id: by_id[flow_id]["at"] for flow_id in clocked})
+    order = {flow_id: _stable(rows[flow_id]) for flow_id in flows if rows.get(flow_id)}
+    pairs, taken = set(), set()
+
+    def sure(pair):
+        one, other = (by_id[flow_id] for flow_id in pair)
+        return (not (one["number"] and other["number"]), one["left"] is None or one["left"] != other["left"])
+
+    for pair in sorted((pair for pair in near if pair[0] in order and pair[1] in order), key=lambda pair: (
+            sure(pair), order[pair[0]], order[pair[1]], pair)):
+        one, other = pair
+        if taken & set(pair) or confirmed & set(pair) or one in clocked and one not in minutes or any(
+                not row["kind"] or row["verified"] for flow_id in pair for row in rows[flow_id]):
+            continue
+        # Files are compared by ``_dated`` where the day alone is written.
+        if one not in clocked and not _files(rows, [one]) & _files(rows, [other]):
+            continue
+        if not (by_id[one]["number"] and by_id[other]["number"]) and _numbers_differ(rows[one], rows[other]):
+            continue
+        taken.update(pair)
+        pairs.add((min(pair), max(pair)))
+    return pairs, {flow_id: rows[flow_id] for pair in pairs for flow_id in pair}
 
 
 def _two_numbers(case_id):
@@ -1744,7 +1839,8 @@ def _row_relation(left, right, aligned=()):
     # Two rows of one table alike under one number count twice only where the balances around them moved twice.
     if import_posting_overlap.own_readings(left_numbers):
         if left["own_card"] != right["own_card"]:
-            return None    # Two cards that each keep a balance; the import marks what it could not tell ("shared").
+            # Two cards that each keep a balance; the import marks what it could not tell ("shared"), but in no trial table.
+            return "unproved" if "special" in (left["kind"], right["kind"]) else None
         return "unproved"
     # Two rows of one table with no number of their own: one balance after both, or two cards or two holder
     # names of one account, is more likely one posting listed again than two (v11). Alike at one second in every
@@ -1894,13 +1990,14 @@ def _groups(case_id, printed=None):
     listed, near, listed_rows, repeats = _two_ended(case_id)
     carded, open_cards, carded_rows = _two_numbers(case_id)
     copies, loose, account_rows = _one_account(case_id, named)
+    vague, vague_rows = _half_timed(case_id)
     if printed is not None:
         printed += copies
-    unproved = (unproved | near | open_cards | loose - listed - carded) - named
+    unproved = (unproved | near | open_cards | loose - listed - carded | vague - full - halves - dates - listed - carded) - named
     full, links = full | halves | dates | listed | carded | named, {**dict.fromkeys(unproved, "unproved"), **dict.fromkeys(shared, "shared"), **dict.fromkeys(partial, "related")}
     link_rows = {**shared_rows, **link_rows}
     rows = _rows(case_id, [flow_id for ids in candidates for flow_id in ids]) if candidates else {}
-    for flow_id, found in (*link_rows.items(), *half_rows.items(), *dated_rows.items(), *listed_rows.items(), *carded_rows.items(),
+    for flow_id, found in (*link_rows.items(), *half_rows.items(), *dated_rows.items(), *listed_rows.items(), *carded_rows.items(), *vague_rows.items(),
                            *((flow_id, account_rows[flow_id]) for pair in loose for flow_id in pair)):
         rows.setdefault(flow_id, found)
     book, unread, owns = _book(case_id), set(), _written_own(case_id, rows)

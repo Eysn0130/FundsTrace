@@ -306,13 +306,15 @@ from .cases import ServiceError
 #  76  amount-sign-reading-v22: money that came back later than two minutes, or among several returns of its amount,
 #      moves as the balances of a complete ledger show; a flag the balances contradict without that proof is asked
 #      about.
-REREAD_GENERATION = 76
+#  77  posting-identity-v17: one transaction number and one balance of one complete own account are one payment under
+#      two cards with two holder names of one file as well; formerly each row counted without a question.
+REREAD_GENERATION = 77
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {76: "9977dcce29826627956dd660d450f70e"}
+READINGS_PINNED = {77: "275639bbb960516ec241e16d65900998"}
 
 
 def readings_digest():
