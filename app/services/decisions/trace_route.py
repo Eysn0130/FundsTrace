@@ -1167,8 +1167,12 @@ def known_parties(case_id):
     numbers, as one digest a row. Asked before and after a change, as `rivalled` is: a ledger of the party named, or
     another holder beside its number, decides the step again, wherever its records lie."""
     blank, told = _nameless(case_id)
-    # Of an open step nothing says whom its originals name.
-    rows = set(blank) - _settled_rows(case_id) | set(told)
+    # Of an open step nothing says whom its originals name: any of them may, where the case keeps the file. A step a
+    # package brought without its files has no cell to read, and could not be decided again.
+    waiting = sorted(set(blank) - _settled_rows(case_id))
+    rows = set(told) | {row["flow_id"] for row in db.q_raw("""select distinct f.flow_id from flow_sources f join import_sessions s
+        on s.case_id=f.case_id and s.import_id=f.source_id and s.suffix is not null
+        where f.case_id=? and f.flow_id in (select unnest(?::bigint[]))""", [case_id, waiting])}
     if not rows:
         return {}
     known = [sorted(str(sorted(link.items())) for link in counterparty_numbers._aliases(case_id)), sorted((account or "", sorted(name or "" for name in names)) for account, names in pair_books.holder_names(case_id).items()),
