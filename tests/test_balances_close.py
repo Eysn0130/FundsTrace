@@ -172,3 +172,36 @@ def test_opposite_marks_of_single_rows(client, database, make_case, cells, count
         for upload in order:
             load(client, case, upload)
         assert (len(payments(database, client, case)), asked(client, case)) == (count, questions)
+
+
+@pytest.mark.parametrize("listed", ["one number", "both numbers"])
+@pytest.mark.parametrize("swapped", [False, True], ids=["", "the numbers swapped"])
+def test_a_disproved_direction_does_not_come_back_through_a_second_number(client, database, make_case, listed, swapped):
+    """A file whose balances prove that money came in, and one that marks it as paid and lists it under two numbers of
+    the holder. In no order does it count as paid without a question, nor does the other number's ledger show it so."""
+    second = "6222000000000091"
+    proof, _ = _opposite()
+    # Numbers a bank issued, not a counter.
+    proof = [[*line[:10], f"SYNREF{20301001 + 7919 * n:010d}", *line[11:]] for n, line in enumerate(proof)]
+    # Every other row: with gaps in its balances the second file proves no direction.
+    sparse = proof[:28:2]
+    names = (second, OWN) if swapped else (OWN, second)
+    under = lambda rows, own: [[line[0], own, *line[2:]] for line in rows]
+    files = [("p.csv", table([*under(proof, names[0]), *(under(proof, names[1]) if listed == "both numbers" else [])])),
+             ("n.csv", table([*under(sparse, names[0]), *under(sparse, names[1])]))]
+    for turn, order in enumerate(itertools.permutations(files)):
+        case = make_case(f"SYN second number {turn}")
+        for upload in order:
+            load(client, case, upload)
+        questions = asked(client, case)
+        rows = database.q_raw("""select f.id,f.self_account own,f.payer_account=f.self_account paid,s.kept_id is null or s.kept_id=f.id counted,
+                exists(select 1 from same_side_own_prints o where o.case_id=f.case_id and o.flow_id=f.id) own_print
+            from flows f left join same_side_folds s on s.case_id=f.case_id and s.flow_id=f.id
+            where f.case_id=? and f.amount=20 and f.trade_time='2030-06-01 09:00:21' and f.trade_no=?""", [case, proof[26][10]])
+        counted = sorted((row["own"], row["paid"]) for row in rows if row["counted"])
+        shown = [row["paid"] for row in rows if row["own_print"]]
+        if listed == "both numbers":
+            assert (len(counted), counted[0][1], any(shown), questions) == (1, False, False, 0), (turn, rows)
+        else:
+            # The second number has no other row of it: that one shows there, and is asked about.
+            assert (counted, questions) == ([(names[0], False)], 1), (turn, rows)

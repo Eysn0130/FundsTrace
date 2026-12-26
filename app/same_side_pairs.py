@@ -2137,6 +2137,10 @@ def _groups(case_id, printed=None):
     copies, loose, account_rows = _one_account(case_id, named)
     vague, vague_rows = _half_timed(case_id)
     opposed, opposed_open, opposed_rows, turned = _marked_otherwise(case_id)
+    # A row whose direction another file disproves tells no second number which way the money went: that pair is asked,
+    # unless the rows of the file that proves it join the two.
+    against = {pair for pair in carded if not turned.isdisjoint(pair)}
+    carded, open_cards = carded - against, open_cards | against
     met = {flow_id for pair in dates | undecided for flow_id in pair}
     vague = {pair for pair in vague if met.isdisjoint(pair) or _files(vague_rows, pair[:1]) & _files(vague_rows, pair[1:])}
     if printed is not None:
@@ -2945,8 +2949,9 @@ def _with_ledger_legs(case_id, folds, apart=None):
             + [(flow, kept[find(flow)]) for flow in sorted(parent) if find(flow) not in blocked])
 
 
-def _own_prints(case_id, folds):
-    """Of ``folds`` the records that state their payment first in the ledger of an account that is not the kept record's."""
+def _own_prints(case_id, folds, rows):
+    """Of ``folds`` the records that state their payment in the ledger of an account that is not the kept record's: one
+    an account, chosen as the kept one is (``rebuild``), never by import order."""
     apart = [flow_id for flow_id, kept in folds if flow_id != kept]
     if not apart:
         return []
@@ -2956,7 +2961,7 @@ def _own_prints(case_id, folds):
         left join standing_ledger_identities l on l.case_id=f.case_id and l.member=coalesce(r.entity_id,f.self_account)
         where f.case_id=? and f.id in (select unnest(?::bigint[]))""", [case_id, sorted({*apart, *(kept for _, kept in folds)})])}
     first = {}
-    for flow_id, kept in sorted(folds):
+    for flow_id, kept in sorted(folds, key=lambda fold: (rows[fold[0]][0]["lesser"], _stable(rows[fold[0]]), fold)):
         # A record of no account of its own is in no other ledger.
         if account.get(flow_id) and account.get(kept) and account[flow_id] != account[kept]:
             first.setdefault((kept, account[flow_id]), flow_id)
@@ -3025,7 +3030,7 @@ def rebuild(case_id):
         db.x("insert into same_side_folds(case_id,flow_id,kept_id) select ?,unnest(?::bigint[]),unnest(?::bigint[])",
              [case_id, *map(list, zip(*folds))])
     db.x("delete from same_side_own_prints where case_id=?", [case_id])
-    if own_prints := _own_prints(case_id, folds):
+    if own_prints := _own_prints(case_id, folds, rows):
         db.x("insert into same_side_own_prints(case_id,flow_id) select ?,unnest(?::bigint[])", [case_id, own_prints])
     # Only ``backfill`` marks the cells of older rows read: a case first
     # rebuilt by another startup step still gets that read (review item 4).
