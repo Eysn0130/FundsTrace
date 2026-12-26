@@ -286,10 +286,10 @@ def list_cases():
     from .services import book_scope
 
     if books := book_scope.active:
-        with db.read_snapshot():
+        with db.brief_snapshot():
             return db.q("select id, name, created_at, ?::bigint as scoped_canvas_id from cases where id=?",
                         [books.canvas_id, books.case_id])
-    with db.read_snapshot():
+    with db.brief_snapshot():
         return db.q("select id, name, created_at from cases order by id")
 
 

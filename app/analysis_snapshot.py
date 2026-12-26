@@ -33,6 +33,11 @@ def invalidate(case_id, *, refresh_source_index=True):
     return token
 
 
+def shown(generation):
+    """The revision a page is given for a case's stored generation."""
+    return hashlib.sha256(f"{POLICY}:{generation}".encode()).hexdigest()[:32]
+
+
 def revision(case_id, expected=None):
     if not db.q_raw("select 1 from cases where id=?", [case_id]):
         raise HTTPException(404, "案件不存在")
@@ -40,7 +45,7 @@ def revision(case_id, expected=None):
     if not rows and db.in_read_snapshot():
         raise RuntimeError("Analysis revision must be initialized before a read snapshot")
     generation = rows[0]["revision"] if rows else invalidate(case_id)
-    current = hashlib.sha256(f"{POLICY}:{generation}".encode()).hexdigest()[:32]
+    current = shown(generation)
     if expected is not None and expected != current:
         raise HTTPException(409, "来源或关联已更新，请重新分析后导出")
     return current
