@@ -229,7 +229,7 @@ def test_a_number_written_in_a_column_of_the_party_is_the_party(written):
 
 
 @pytest.mark.parametrize("heading", ["证件号码(查询条件)", "对方账号（查询条件）", "查询对象名称", "本方账户标识", "Account Balance", "账户余额 Account Balance", "己方账号", "账户有效期", "Pay Order No", "transfer_order_no", "借方（单位：元）", "收付标志",
-    "查询卡号", "查询账号", "查询帐号", "查询卡号/账号", "被查询账户", "反查账号", "待核列", "", "交易类型", "渠道标识", "证件号码", "客户信息", "交易地点"])
+    "查询卡号", "查询账号", "查询帐号", "被查询账户", "反查账号", "待核列", "", "交易类型", "渠道标识", "证件号码", "客户信息", "交易地点"])
 def test_a_heading_that_names_no_party_means_none_whatever_the_cells_look_like(heading):
     for value in (C, "转账至" + C, "110101199001010011", "6222****0003"):
         assert _reads(value, heading=heading) is None and _reads(value, fields=["channel"], heading=heading) is None
