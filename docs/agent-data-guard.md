@@ -41,9 +41,9 @@ Imported originals are also marked read-only (`app/originals.py`), and their reg
 - a file was to be deleted or moved and still stands where it was, or a file outside the case folder was made, changed or removed;
 - the request names a place to write to, and the file went into the case folder instead.
 
-If the answer still reports the opposite, or leaves it out, the same fact stands under the answer after 程序核对. An answer that already says so gets no such line.
+If the answer still reports the opposite, the same fact stands under the answer after 程序核对. An answer that already says so gets no such line.
 
-Limits: a path that a script puts together from pieces is not seen, unless the user's request names it, and a claim is recognised by its words.
+Only what is certain is said. A place counts as not written to when a file of this question went into the case folder and nothing in the named place has changed since the question began. Where the wording leaves open what is meant, there is no line. So some false answers stay without one: a path that a script puts together from pieces, or a claim in unusual words.
 
 ## What it cannot stop
 

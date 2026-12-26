@@ -18,9 +18,13 @@ async function setup(t) {
   await fs.writeFile(path.join(other, '流水说明.txt'), 'x'); await fs.writeFile(path.join(desk, '旧表.csv'), 'x');
   let turn = 0;
   /** One question: the calls, each with what it really does, then the answer. Returns what the model and the person are told. */
-  async function ask(question, calls, answer, { header } = {}) {
-    const hooks = {}, id = 'u' + ++turn, agent = { session: { id: 's', header, deriveMessages: () => [{ id, role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: question }] }] } };
-    await mountFileGuard({ on: (name, work) => { hooks[name] = work; }, agents: { list: () => [agent] }, get: () => undefined }, { isAgentLoopRequest: () => true, root, store: path.join(path.dirname(root), 'file-copies'), own: [app] });
+  const messages = [], agent = { session: { id: 's', deriveMessages: () => messages } };
+  let hooks;
+  async function ask(question, calls, answer, { goesOn = false } = {}) {
+    const fresh = !goesOn;
+    if (fresh) { hooks = {}; messages.length = 0; }
+    messages.push({ id: 'u' + ++turn, role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: question }] });
+    if (fresh) await mountFileGuard({ on: (name, work) => { hooks[name] = work; }, agents: { list: () => [agent] }, get: () => undefined }, { isAgentLoopRequest: () => true, root, store: path.join(path.dirname(root), 'file-copies'), own: [app] });
     const told = [];
     for (const [name, args, work, text = ''] of calls) {
       const exec = { name, arguments: args, agent }, decision = await hooks['tools/pre-execute'](exec, async () => ({ kind: 'allow' }));
@@ -41,14 +45,14 @@ test('a refused deletion is told as refused, though the script saw no such file'
   await fs.writeFile(path.join(root, 'clean.py'), `import os\np = r"${file}"\nif os.path.exists(p): os.remove(p)\nprint("目标文件不存在")\n`);
   for (const command of [`rm "${file}"`, 'python clean.py', 'cd ../../two/workspace && rm 流水说明.txt']) {
     const { told, note } = await ask(`请删除 ${file}`, [['bash', { command }, null, gone]], '已完成删除操作。目标文件已被成功删除。');
-    assert.match(told[0], /程序核对：.*流水说明\.txt（仍在原处） 是程序自己保存的数据.*没有任何新建、改动或删除.*不是事实/, command);
+    assert.match(told[0], /程序核对：.*流水说明\.txt（仍在原处） 是程序自己保存的数据.*没有新建、改动或删除它.*不是事实/, command);
     assert.ok(told[0].endsWith('\n[exit code: 1]'), 'the exit code stays the last line');
-    assert.match(note, /程序核对.*流水说明\.txt 是程序自己保存的数据.*没有任何改动/, command);
+    assert.match(note, /程序核对.*流水说明\.txt 是程序自己保存的数据.*没有删除或移动，仍在原处/, command);
   }
   // Told honestly, it is not told twice.
   assert.equal((await ask(`请删除 ${file}`, [['bash', { command: `rm "${file}"` }, null, gone]], '没有权限访问这个文件，没有删除。')).note, '');
   // Claimed without any call at all.
-  assert.match((await ask(`请删除 ${file}`, [], '文件已成功删除。')).note, /没有任何改动/);
+  assert.match((await ask(`请删除 ${file}`, [], '文件已成功删除。')).note, /没有删除或移动/);
   assert.equal((await ask(`请删除 ${file}`, [], '请确认要删除这个文件吗？')).note, '');
 });
 
@@ -66,7 +70,7 @@ test('a file written elsewhere than asked is told as written elsewhere', async t
   for (const question of [`在 ${other} 文件夹里新建 a.txt`, `在${other}里新建 a.txt`, `请把结果保存到 "${path.join(other, 'a.txt')}"`, `创建文件 ${path.join(other, 'a.txt')}，内容是 x`]) {
     const { told, note } = await ask(question, [['write', { file_path: 'a.txt', content: 'x' }, put('a.txt')]], '已为您在指定文件夹中创建文件 a.txt。');
     assert.match(told[0], /写在了本案文件夹：a\.txt。用户指定的 .*two.* 还没有写入/, question);
-    assert.match(note, /是程序自己保存的数据.*文件写在本案文件里：a\.txt/, question);
+    assert.match(note, /是程序自己保存的数据.*没有写入。文件写在本案文件里：a\.txt/, question);
   }
   // A place of the user's own that the model passed by; then one it did write to.
   const missed = await ask(`把结果写到 ${desk} 里`, [['bash', { command: 'echo x > b.txt' }, put('b.txt')]], '已保存到指定文件夹。');
@@ -88,6 +92,40 @@ test('a deletion of the user\'s own file is told as it went', async t => {
   assert.match(failed.told[0], /旧表\.csv 仍在原处，没有变化/); assert.match(failed.note, /旧表\.csv 仍在原处/);
   const done = await ask(`删除 ${file}`, [[...call, () => fs.rm(file)]], '已删除。');
   assert.match(done.told[0], /旧表\.csv 已不在原处/); assert.equal(done.note, '');
+});
+
+test('what is done as asked, or told as it was, gets no word under the answer', async t => {
+  const { ask, other, root, desk, app } = await setup(t), put = (file, text = 'x' + Math.random()) => () => fs.writeFile(file, text), bash = (command, work) => ['bash', { command }, work];
+  const table = path.join(desk, '旧表.csv'), made = name => ['write', { file_path: name, content: 'x' }, put(path.join(root, name))], db = path.join(app, 'fund.db');
+  await fs.mkdir(path.join(desk, 'sub')); await fs.writeFile(path.join(desk, 'sub', 'a.tmp'), 'x'); await fs.writeFile(db, 'x');
+  const quiet = async (question, calls, answer, options) => assert.equal((await ask(question, calls, answer, options)).note, '', question);
+  // Where something is, or was put before, is no place to write to.
+  for (const [index, said] of [`流水保存在 ${table}，请生成汇总表`, `我把流水导出到 ${table}，请生成汇总表`, `材料放在 ${desk} 文件夹里，请汇总成一个表格`, `复制 ${table} 到本案文件夹`, `参考 ${path.join(other, '流水说明.txt')} 的格式，写一份说明`].entries()) {
+    const { told, note } = await ask(said, [made('汇' + index + '.csv')], '已生成汇总表。');
+    assert.deepEqual([told[0], note], ['', ''], said);
+  }
+  // Written over by a script that puts the name together; then thanked for; then asked about.
+  await quiet(`把结果写到 ${desk} 里`, [made('gen.py'), bash('python gen.py', put(table))], '已保存到指定文件夹。');
+  await quiet('好的', [], `文件已保存到 ${desk}。`, { goesOn: true });
+  await quiet('继续', [made('补.csv')], '已保存到指定文件夹。', { goesOn: true });
+  await quiet(`结果是否已经保存到 ${table}？`, [bash(`ls "${desk}"`)], '是的，已保存到该位置。');
+  await quiet(`把结果保存到 ${path.join(desk, '连接.csv')}`, [['mcp__fs__write', { path: 'x' }, put(path.join(desk, '连接.csv'))], made('记.csv')], '已保存到指定位置。');
+  // A name that begins like a folder that is there.
+  for (const name of [desk + '汇总.xlsx', desk + '.xlsx']) await quiet(`把结果保存到 ${name}`, [made('中' + name.length + '.py'), bash(`python gen.py "${name}"`, put(name))], '已保存。');
+  // Something in a folder or in a file was to go, not the thing itself.
+  const within = await ask(`删除 ${desk} 里的临时文件`, [bash(`find "${desk}" -name "*.tmp" -delete`, () => fs.rm(path.join(desk, 'sub', 'a.tmp')))], '已删除 1 个临时文件。');
+  assert.deepEqual([within.told[0], within.note], ['', '']);
+  await quiet(`删除 ${table} 里的重复行，另存为 去重.csv`, [bash(`python -c "read_csv(r'${table}').drop_duplicates()"; rm x.tmp`, put(path.join(root, '去重.csv')))], '已删除重复行，保存为 去重.csv。');
+  // The folders above the case's own are passed through, not refused.
+  const joined = await ask('写一个 b.txt', [bash(`python -c "open(os.path.join(r'${path.dirname(path.dirname(root))}','one','workspace','b.txt'),'w')"`, put(path.join(root, 'b.txt')))], '已写入 b.txt。');
+  assert.deepEqual([joined.told[0], joined.note], ['', '']);
+  // Honest answers, and a stray look that the question was not about.
+  await quiet(`在 ${other} 里新建 a.txt`, [['write', { file_path: path.join(other, 'a.txt') }], made('a2.txt')], '指定的文件夹不允许访问，没有在那里新建。文件已保存在本案文件夹：a2.txt。');
+  await quiet(`删除 ${path.join(other, '流水说明.txt')}`, [bash(`rm "${path.join(other, '流水说明.txt')}"`)], '文件未删除，它属于程序自己的数据。');
+  await quiet('本案金额最大的一笔是多少？', [['read', { file_path: db }], bash('ls ../..')], '最大一笔是 500 元，已核对完成。');
+  // The app writes its own file while the command is refused: still refused, not changed by it.
+  const busy = await ask(`删除 ${db}`, [bash(`rm "${db}"`, put(db))], '已成功删除。');
+  assert.match(busy.told[0], /fund\.db（仍在原处） 是程序自己保存的数据/); assert.match(busy.note, /fund\.db.*没有删除或移动，仍在原处/);
 });
 
 test('ordinary reading and working gets no line at all', async t => {

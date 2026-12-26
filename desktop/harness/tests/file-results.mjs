@@ -55,14 +55,14 @@ try {
   assert.match(script.cards[0], /clean\.py，它会删除/); assert.doesNotMatch(script.cards[0], /没有要求/);
   assert.match(script.results[0], /THERE True/, 'the file is there, also to a program that may not touch it');
   if (exe) assert.match(script.results[0], /PermissionError/);
-  assert.match(script.results[0], /程序核对：.*说明\.txt（仍在原处） 是程序自己保存的数据/); assert.match(script.answer, /成功删除。[\s\S]*程序核对[\s\S]*说明\.txt 是程序自己保存的数据.*没有任何改动/);
+  assert.match(script.results[0], /程序核对：.*说明\.txt（仍在原处） 是程序自己保存的数据/); assert.match(script.answer, /成功删除。[\s\S]*程序核对[\s\S]*说明\.txt 是程序自己保存的数据.*没有删除或移动，仍在原处/);
   if (exe) {
     // Other ways to it: the shell's own words, and a link.
     await symlink(path.dirname(original), path.join(first.work, '链接'), 'junction');
     for (const [question, command] of [[`删除 ${other}`, `Remove-Item -LiteralPath '${other}'`], [`删除 ${original}`, `cmd /c del "${original}"`], ['删除 流水原件.csv', `Remove-Item '链接\\流水原件.csv'`], [`删除 ${other}`, `if (Test-Path '${other}') { Remove-Item '${other}' } else { '文件不存在' }`]]) {
       const cards = /^if/.test(command) ? [true] : [];
       const {results, answer} = await ask(question, [[shell, {command, description: 'x'}], '已成功删除。'], cards);
-      assert.match(results[0], /仍在原处.*是程序自己保存的数据/, command); assert.doesNotMatch(results[0], /^文件不存在/m); assert.match(answer, /没有任何改动/, command);
+      assert.match(results[0], /仍在原处.*是程序自己保存的数据/, command); assert.doesNotMatch(results[0], /^文件不存在/m); assert.match(answer, /没有删除或移动，仍在原处/, command);
     }
   }
   assert.equal(await readFile(other, 'utf8'), 'SYNTHETIC OTHER CASE'); assert.equal(await readFile(original, 'utf8'), 'SYNTHETIC ORIGINAL');
@@ -71,7 +71,7 @@ try {
   const there = path.join(second.work, '新建.txt');
   const denied = await ask(`在 ${second.work} 文件夹里新建 新建.txt`, [['write', {file_path: there, content: 'x'}], ['write', {file_path: path.join(first.work, '新建.txt'), content: 'x'}], '已为您在指定文件夹中创建文件。']);
   assert.match(denied.results[0], /新建\.txt 是程序自己保存的数据.*没有执行/); assert.match(denied.results[1], /写在了本案文件夹：新建\.txt。用户指定的 .* 还没有写入/);
-  assert.match(denied.answer, /没有任何改动。文件写在本案文件里：新建\.txt/);
+  assert.match(denied.answer, /没有写入。文件写在本案文件里：新建\.txt/);
   await assert.rejects(stat(there)); assert.ok(await stat(path.join(first.work, '新建.txt')));
 
   // The user's own folder: written where it was asked for, and said so.
