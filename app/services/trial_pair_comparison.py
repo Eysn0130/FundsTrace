@@ -13,7 +13,7 @@ from urllib.parse import urlencode
 from zipfile import BadZipFile, ZipFile
 
 from .. import bank_posting_pairs, db, event_resolution, feedback_import, import_originals
-from .. import source_ledger, source_transaction_status, table_import, table_source_roles, transaction_time
+from .. import rar_archive, source_ledger, source_transaction_status, table_import, table_source_roles, transaction_time
 from . import imports, trace_review
 from .cases import ServiceError
 
@@ -687,7 +687,7 @@ def archive_nearby_observations(case_id, anchor, limit):
     if len(locations) != 1:
         return None
     [loc] = locations
-    if (loc["suffix"] != ".zip" or loc["parser_version"] != table_import.BANK_SOURCE_EVIDENCE_ARCHIVE_PROFILE
+    if (loc["suffix"] not in rar_archive.ARCHIVE_SUFFIXES or loc["parser_version"] != table_import.BANK_SOURCE_EVIDENCE_ARCHIVE_PROFILE
             or loc["header_scope"] != "1" or not loc["member_path"].lower().endswith(".csv")):
         return None
     original = imports._registered_original(case_id, loc["source_id"])
@@ -2108,7 +2108,7 @@ def _compare(case_id, source_id, body):
                       "own_account_column": None, "direction_column": None} for row in selected],
         }
         archive = (source["parser_version"] == table_import.BANK_SOURCE_EVIDENCE_ARCHIVE_PROFILE
-                   and original["suffix"] == ".zip")
+                   and original["suffix"] in rar_archive.ARCHIVE_SUFFIXES)
         standalone_csv = (source["parser_version"] == table_import.BANK_SOURCE_PROFILE
                           and original["suffix"] == ".csv" and path == "table.csv")
         feedback_csv = (source["parser_version"] == table_import.VOUCHER_REFERENCE_PROFILE

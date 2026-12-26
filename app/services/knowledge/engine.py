@@ -131,6 +131,16 @@ class ApiFailure(RuntimeError):
         self.body = data
         super().__init__(f"{path.split('?')[0]} HTTP {code}")
 
+    @property
+    def answer(self):
+        """What the engine answered, as codes only: its message and data can quote a file name or a document."""
+        try:
+            body = json.loads(self.body)
+            name = body.get("code") or (body.get("error") or {}).get("code")
+        except (ValueError, TypeError, AttributeError):
+            name = None
+        return {"http": self.code, "code": str(name) if re.fullmatch(r"[A-Za-z0-9_]{1,40}", str(name or "")) else None}
+
 
 def request(p, path, body=None, key=None, method=None, mime="application/json", binary=False):
     headers = {"Accept": "application/json", "Accept-Language": "zh-CN"}
@@ -351,11 +361,19 @@ class WeKnora:
                 or any(before.get(k) != after.get(k) for k in ("id", "name", "type", "source", "description"))):
             raise ValueError("Embedding model settings were not kept")
 
-    def upload(self, name, data):
+    def upload(self, name, data, source):
+        """Add one engine document. `source` tells it from every other one of this library.
+
+        The engine refuses a second file of the same type and bytes (HTTP 409 duplicate_file), so two originals that
+        read the same could not both be kept. For the channels of its own connectors (usesSourceIdentityDuplicateCheck
+        in v0.9.1) it compares only files that come from the same external source; the channel has no other effect.
+        A question's model can see `source` beside the document, so it must be short and say nothing."""
         boundary = "ftlab" + secrets.token_hex(16)
-        info = json.dumps({"summary_enabled": False})
-        body = (f'--{boundary}\r\nContent-Disposition: form-data; name="process_config"\r\n\r\n{info}\r\n'
-                f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\n'
+        fields = {"process_config": {"summary_enabled": False},
+                  "metadata": {"datasource_id": "fundstrace", "external_id": source}}
+        body = ("".join(f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'
+                        for key, value in {**{k: json.dumps(v) for k, v in fields.items()}, "channel": "confluence"}.items())
+                + f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\n'
                 'Content-Type: application/octet-stream\r\n\r\n').encode() + data + f'\r\n--{boundary}--\r\n'.encode()
         return self.api(f"/knowledge-bases/{self.kb}/knowledge/file", body,
                         mime=f"multipart/form-data; boundary={boundary}")
