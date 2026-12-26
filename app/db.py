@@ -172,7 +172,7 @@ def _rest():
     """Put the settings back that an import changed. Called under the writers' lock, between the readers."""
     global _resting_policy
     if _resting_policy is not None and _resting_policy[0] is _con:
-        c, optimizers, threads = _resting_policy
+        c, (_, optimizers, threads) = con(), _resting_policy
         c.execute("set disabled_optimizers=?", [optimizers])
         if c.execute("select current_setting('threads')").fetchone()[0] != threads:
             c.execute("set threads=?", [threads])
@@ -191,7 +191,8 @@ def _rest_now():
 
 def _rest_later():
     """``_rest`` once the open page has ended, where ``_rest_now`` could not. Writers go on meanwhile; an import among
-    them runs under its own settings and puts back the same ones."""
+    them runs under its own settings and puts back the same ones. If that import has its turn first, this one, already
+    committed, returns after it."""
     if _resting_policy is not None:
         try:
             with _lock_between_readers():
@@ -618,8 +619,8 @@ def import_transaction(*, single_thread=False):
             current = c.execute(
                 "select current_setting('disabled_optimizers'),current_setting('threads')").fetchone()
             # Those of an import that still waits for a page to put them back are not the ones to go back to.
-            if _resting_policy is None or _resting_policy[0] is not c:
-                _resting_policy = (c, *current)
+            if _resting_policy is None or _resting_policy[0] is not _con:
+                _resting_policy = (_con, *current)
             _, optimizers, threads = _resting_policy
             after.callback(_rest_later)
             held.callback(_rest_now)
