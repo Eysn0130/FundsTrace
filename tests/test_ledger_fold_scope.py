@@ -107,7 +107,7 @@ def test_same_debit_at_the_start_of_a_minute_counts_once(client, database, make_
         if len(minutes) == 1:
             [kept] = db.q_raw("""select f.self_account from flows f join same_side_folds s
                 on s.case_id=f.case_id and s.kept_id=f.id and s.flow_id<>s.kept_id
-                where f.case_id=? and f.trade_no='SYN-L-001'""", [cid])
+                where f.case_id=? and f.trade_no=?""", [cid, rows[1][-1]])
             assert kept["self_account"] not in minutes
     assert withdraw(client, cid, last) == 200
     _check(client, cid, 60, 60, _total(rows))
@@ -125,13 +125,14 @@ def test_balance_does_not_erase_visible_counterparty_names(client, make_case, na
     # One payment whose rows name two numbers under names not written in full: neither number is drawn for it.
     _check(client, cid, 3 if once else 4, 4, "1130.00" if once else "1230.00", alone=int(once))
     if once:
-        # It is not lost: the account's records hold it once, open, with both numbers as each row writes them.
+        # It is not lost: both rows stand in the account's records, open, each with the number it writes.
         from app import counterparty_copies
-        [kept] = db.q_raw("select id from source_effective_flows where case_id=? and amount=100", [cid])
+        [kept] = db.q_raw("""select f.id from flows f join same_side_folds s on s.case_id=f.case_id and s.flow_id=f.id and s.kept_id=f.id
+            where f.case_id=? and f.amount=100""", [cid])
         assert str(kept["id"]) in counterparty_copies.held_flows(cid)
         assert all(number in counterparty_copies.note(cid, kept["id"]) for number in COUNTERS[1:3])
         listed = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
-        assert [float(row["amount"]) for row in listed].count(100.0) == 1
+        assert [float(row["amount"]) for row in listed].count(100.0) == 2
 
 
 def test_the_rest_of_the_minute_can_still_contain_a_return(client, make_case):
