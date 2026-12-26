@@ -115,7 +115,7 @@
   }
   function updateMembership(status = member()) {
     if (!mounted) return;
-    const blocked = state.screenFailed || state.firstScreen || window.FundsInvestigation?.projectionReady?.() === false;
+    const blocked = state.screenFailed || state.firstScreen || (window.FundsInvestigation?.projectionReady?.() === false && !status.available);
     const desired = membershipLookup(status.desiredIds), pending = new Set(status.pendingIds.map(id));
     const confirmed = membershipLookup(status.confirmedIds);
     for (const tr of $$('#flowTbody tr[data-id]')) {
@@ -137,7 +137,7 @@
       const context = tr.querySelector('.act-ctx');
       if (context) context.disabled = !!blocked || !!state.graphLoading;
       if (action) {
-        action.textContent = waiting ? '处理中' : confirmedCount ? (confirmedCount < ids.length ? '部分·移出' : '移出') : '上图';
+        action.textContent = waiting ? '处理中' : error ? '失败·重试' : confirmedCount ? (confirmedCount < ids.length ? '部分·移出' : '移出') : '上图';
         action.classList.toggle('primary', !confirmedCount);
         action.disabled = !!blocked || waiting || !status.available;
         action.setAttribute('aria-pressed', confirmedCount === ids.length ? 'true' : confirmedCount ? 'mixed' : 'false');
@@ -204,6 +204,21 @@
       prefix.textContent = text.slice(0, -4);
       account.replaceChildren(prefix, text.slice(-4));
     }
+  }
+  // Replacing the rows between press and release loses the click: the pressed button is gone. A result waits for
+  // the release, and for the click that follows it.
+  let press = null;
+  function holdPress() {
+    let release;
+    const held = { ended: new Promise(resolve => { release = resolve; }) };
+    const end = () => {
+      for (const type of ['pointerup', 'pointercancel', 'blur']) window.removeEventListener(type, end, true);
+      clearTimeout(limit);
+      setTimeout(() => { if (press === held) press = null; release(); }, 0);
+    };
+    const limit = setTimeout(end, 2000);
+    for (const type of ['pointerup', 'pointercancel', 'blur']) window.addEventListener(type, end, true);
+    press = held;
   }
   const originalRender = renderFlows;
   renderFlows = function (values) {
@@ -753,7 +768,9 @@
       status('正在更新画布，稍后查询…');
       return false;
     }
-    if (mounted) { $('#flowTableScroll').setAttribute('aria-busy', 'true'); status('查询中…'); }
+    // The status takes a line above the table. A refresh keeps the rows, so it must
+    // not move them under the pointer; aria-busy still says that it is running.
+    if (mounted) { $('#flowTableScroll').setAttribute('aria-busy', 'true'); status(options.refresh && rows.length ? '' : '查询中…'); }
     try {
       let result, clampedReads = 0;
       for (;;) {
@@ -779,6 +796,11 @@
       if (screen?.follow && isCurrentCase(screen.context)) {
         screen.graph = state.lastGraph;
         screen.stats = state.stats;
+      }
+      if (press) {
+        await press.ended;
+        if (!live() || supersededPage(flight, result)) return false;
+        if (!screenMatches(result, filters)) return screenChanged();
       }
       rememberAnchors(); parameters.set('size', String(result.size));
       query = { context, binding: generation, sequence, parameters, filters, resolution: flight.resolution,
@@ -845,6 +867,7 @@
             || result.membership_digest !== value.membership) return screenChanged();
         if (result.size !== value.size) throw new Error('流水查询范围已变化，请重新查询');
         if (result.total !== value.total) return doSearch(state.search.page || pages[0], { refresh: true });
+        if (press) { await press.ended; if (!currentQuery(value) || supersededPage(flight, result)) return false; }
         const existing = new Set(rows.map(row => id(row.id)));
         if (result.rows.some(row => existing.has(id(row.id)))) throw new Error('流水顺序已更新，请重新查询');
         const position = capturePosition();
@@ -1247,6 +1270,7 @@
         onSubmit: submitFilters });
       if (picker) entityPickers.push(picker);
     }
+    $('#flowTbody').addEventListener('pointerdown', event => { if (event.button === 0 && !press) holdPress(); }, true);
     $('#flowTbody').addEventListener('click', event => {
       const tr = event.target.closest('tr[data-id]'); if (!tr) return;
       if (event.target.matches('.flow-ck') || event.target.closest('.flow-anchor')) {
