@@ -239,6 +239,19 @@ test('a document that the case\'s library holds is looked for there first, and n
   // Once it was searched, or without such a document, everything is as before.
   libraryFirst.set(agent, { searched: true });
   assert.equal((await call('glob')).kind, 'allow');
+  // Asked for once more after the search, it is not put to the person at once. Asked for again, it is.
+  const answered = await call(OPEN);
+  assert.equal(answered.kind, 'deny'); assert.match(answered.reason, /再调用一次/);
+  assert.deepEqual(shown, []);
   await call(OPEN);
   assert.equal(shown.length, 1);
+  // Words that call for a file need no card and no second call.
+  libraryFirst.set(agent, { searched: true });
+  messages.push({ id: 'w', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '《X1隐藏》里有哪些数字？再读一下 notes.txt' }] });
+  assert.equal((await call(OPEN)).kind, 'allow');
+  assert.equal(shown.length, 1);
+  libraryFirst.delete(agent);
+  messages.push({ id: 'v', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '最大一笔是多少？' }] });
+  await call(OPEN);
+  assert.equal(shown.length, 2);
 });
