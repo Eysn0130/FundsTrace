@@ -1,5 +1,6 @@
 """Synthetic ledger controls through preview, commit, ordinary counts and the tracked canvas."""
 from datetime import timedelta
+from decimal import Decimal
 
 import pytest
 
@@ -9,13 +10,16 @@ from test_ledger_identity import ACCOUNT, CARD, COUNTERS, START, THIRD, _book, _
 from test_ledger_identity_readers import _canvas
 
 
-def _check(client, cid, count, observations, amount):
+def _check(client, cid, count, observations, amount, *, alone=0):
+    """``alone``: how many of the payments stand on their own account only."""
     assert account_identity.wait_idle(30)
     stats = client.get(f"/api/v1/cases/{cid}/stats").json()
     assert (stats["flows"], stats["funds"]["observation_count"], stats["amount_totals"]) == (
         count, observations, [{"currency": "CNY", "amount": amount}])
     canvas = _canvas(client, cid)
-    assert canvas["unread"] is None and sum(edge[2] for edge in canvas["edges"]) == count
+    assert canvas["unread"] is None and canvas["undrawn"] == 0
+    assert (sum(edge[2] for edge in canvas["edges"]), sum(line[2] for line in canvas["alone"])) == (count - alone, alone)
+    assert sum(Decimal(item[3]) for item in (*canvas["edges"], *canvas["alone"])) == Decimal(amount)
     return canvas
 
 

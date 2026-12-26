@@ -434,20 +434,47 @@ def held_flows(case_id, flow_ids=None):
 
 def note(case_id, flow_id):
     """Where the other party of this record is read from, or which ones its prints name."""
-    rows = db.q_raw("""select n.account,n.name,n.held,n.others,s.filename,coalesce(r.source_row,n.record_no) source_row,
+    rows = db.q_raw("""select n.flow_id,n.side,n.account,n.name,n.held,n.others,s.filename,coalesce(r.source_row,n.record_no) source_row,
             case when i.account_value=n.account then i.account_column when i.card_value=n.account then i.card_column
                 when i.joined_value<>'' and n.account<>'' then i.joined_column end at_column
         from counterparty_copies n join import_sources s on s.case_id=n.case_id and s.source_id=n.source_id
         left join import_records r on r.case_id=n.case_id and r.source_id=n.source_id and r.record_no=n.record_no
         left join import_identity_cells i on i.case_id=n.case_id and i.source_id=n.source_id and i.record_no=n.record_no and i.side='counter'
         where n.case_id=? and n.flow_id=? order by n.side""", [case_id, int(flow_id)])
-    return " ".join(_said(row) for row in rows if row["held"] or row["account"] or row["name"]) or None
+    return " ".join(_said(case_id, row) for row in rows if row["held"] or row["account"] or row["name"]) or None
 
 
-def _said(row):
+def _places(case_id, flow_id, side):
+    """``{(account, name): row}``: the first active row of the payment that writes each party at this end, as ``refresh`` reads it."""
+    from .services.import_reprints import ALSO_STATES, PARTY
+    from .table_structure_reading import DETAIL_FIELD
+    found = {}
+    for row in db.q_raw(f"""with folds as materialized (from {_classes(case_id)}), alike as (
+                select $flow flow_id union select o.flow_id from folds f join folds o on o.kept_id=f.kept_id where f.flow_id=$flow)
+            select r.source_id,r.record_no,r.source_row,r.member_path,s.filename,f.{side}_account account,f.{side}_name "name",
+                case when r.disposition='duplicate' then json_extract(json_extract_string(r.details_json,'$.{DETAIL_FIELD}'),'$.duplicate_support') end support
+            from alike a join flows f on f.case_id=$case and f.id=a.flow_id join flow_sources l on l.case_id=f.case_id and l.flow_id=f.id
+            join import_records r on r.case_id=l.case_id and r.source_id=l.source_id and r.record_no=l.source_row
+            join import_sources s on s.case_id=r.case_id and s.source_id=r.source_id
+            join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id and o.active
+            order by s.imported_at,r.source_id,r.record_no""", {"case": case_id, "flow": int(flow_id)}):
+        support = json.loads(row["support"] or "{}")
+        support = support if PARTY in support else {}
+        other, also = support.get("not_adopted") or (), support.get(ALSO_STATES) or {}
+        written = [(also.get(f"{side}_{field}") if f"{side}_{field}" in other else row[field]) or "" for field in ("account", "name")]
+        account, name = written
+        party = account.strip() if counterparty.given(account) else "", name.strip() if counterparty.given(name, name=True) else ""
+        found.setdefault(party, row)
+    return found
+
+
+def _said(case_id, row):
     if row["held"]:
-        parties = "、".join(" ".join(filter(None, party)) for party in json.loads(row["held"]))
-        return f"同一笔的几份原件写的对方不是同一个（{parties}），定不出是哪一个。本行金额和方向照常计入，对方待判定。"
+        from .case_reversals import _name
+        places = _places(case_id, row["flow_id"], row["side"])
+        said = "、".join(" ".join(filter(None, party)) + (
+            f"，见{_name(case_id, place)}第 {place['source_row']} 行" if (place := places.get(tuple(party))) else "") for party in json.loads(row["held"]))
+        return f"同一笔的几处原件写的对方不是同一个（{said}），定不出是哪一个。本行金额和方向照常计入，对方待判定。"
     cell = f"第 {row['at_column']} 列" if row["at_column"] else ""
     party = " ".join(filter(None, (row["account"], row["name"])))
     others = f"这一笔的另一份原件写的对方号码是 {'、'.join(json.loads(row['others']))}，户名相同。" if row["others"] else ""

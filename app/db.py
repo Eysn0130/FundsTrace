@@ -1760,15 +1760,9 @@ def con():
                 candidate.execute("create or replace view source_effective_flows as " + counted_sql())
                 # The rows of a ledger as it was kept: those a reversal of another file takes back stand in its
                 # balances, though they leave the totals.
-                # Where the prints of a posting name different parties, a reader is shown none. Here that end keeps the
-                # party the row was booked with: two blank ends would make two payments look alike.
-                book = counted_sql(paired=True)
-                for side in ("payer", "payee"):
-                    named = f"named_{side}.side='{side}'"
-                    if book.count(named) != 1:
-                        raise RuntimeError("source_ledger_flows: the parties of the prints are no longer read once per side")
-                    book = book.replace(named, f"{named} and named_{side}.held is null")
-                candidate.execute("create or replace view source_ledger_flows as " + book)
+                # Each names the other party its own row writes: which rows are one posting is read from them, and what
+                # is filled in, or left open, from the rows of one posting must not decide that again.
+                candidate.execute("create or replace view source_ledger_flows as " + source_effective_sql(paired=True))
                 candidate.execute("create or replace macro case_source_effective_flows(cid) as table "
                                   + scoped_flows.qualified(candidate, counted_sql("cid")))
                 candidate.execute("create or replace macro case_uncancelled_flows(cid) as table "
@@ -1862,16 +1856,19 @@ def con():
                     left join mirror_card_ends pm on pm.case_id=f.case_id and pm.flow_id=f.id and pm.role='payer'
                     left join mirror_card_ends qm on qm.case_id=f.case_id and qm.flow_id=f.id and qm.role='payee'), stated as (
                     -- The way of a record between two numbers of one ledger is read from its own ends.
-                    -- An end its prints disagree on stays open, whichever record states the leg.
-                    select k.* replace(case when op.side is null then coalesce(lf.payer,k.payer_account) else k.payer_account end as payer_account,
-                      case when oq.side is null then coalesce(lf.payee,k.payee_account) else k.payee_account end as payee_account),
-                      lf.payer is not null restated_,op.side is not null or oq.side is not null open_,
+                    -- A leg is read from what each row writes. Where its prints name the party together, or leave it open,
+                    -- each of its records has that one by its own ends already (counterparty_copies).
+                    select k.* replace(coalesce(case when np.side is null and kp.side is null then lf.payer end,k.payer_account) as payer_account,
+                      coalesce(case when nq.side is null and kq.side is null then lf.payee end,k.payee_account) as payee_account),
+                      lf.payer is not null restated_,np.held is not null or nq.held is not null open_,
                       k.payer_account is not distinct from k.self_account payer_is_self_,
                       k.payee_account is not distinct from k.self_account payee_is_self_
                     from keyed k left join standing_ledger_leg_folds lf on lf.case_id=k.case_id and lf.flow_id=k.id
                       and lf.held is null and lf.payer is not null
-                    left join counterparty_copies op on op.case_id=k.case_id and op.flow_id=k.id and op.side='payer' and op.held is not null
-                    left join counterparty_copies oq on oq.case_id=k.case_id and oq.flow_id=k.id and oq.side='payee' and oq.held is not null), joined as (
+                    left join counterparty_copies np on np.case_id=lf.case_id and np.flow_id=lf.flow_id and np.side='payer'
+                    left join counterparty_copies nq on nq.case_id=lf.case_id and nq.flow_id=lf.flow_id and nq.side='payee'
+                    left join counterparty_copies kp on kp.case_id=lf.case_id and kp.flow_id=lf.leg and kp.side='payer'
+                    left join counterparty_copies kq on kq.case_id=lf.case_id and kq.flow_id=lf.leg and kq.side='payee'), joined as (
                     -- Whether the two ends are one ledger is settled once, and only where a ledger joins
                     -- either end: written into each end's expression, the optimizer took seconds to plan a
                     -- query of a case none of whose keys is joined (test_closed_side_adversarial).
