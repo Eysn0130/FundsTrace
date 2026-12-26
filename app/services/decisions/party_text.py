@@ -48,7 +48,8 @@ _NOT_FIRST = re.compile("[(款付汇转交结缴收领支给予由向应为系�
                         "[甲乙丙丁买卖供需收付发出承租对]方|(?:厂|商|买|卖|店|上|下)家|(?:业|货|店|雇|户)主|房东|[房租乘]客|(?:客|商|用)户|对手|[上下]游|"
                         "(?:供应|[总分]?承包|分包|开发|经销|代理|制造|服务|运营)商|厂商|(?:合作|施工|发包|承包|出租|承租|委托|第三)方|(?:债权|债务|委托|申请|受益|联系)人|"
                         "工人|员工|职工|会计|出纳|老板|经理|[另第][一二三四五六七八九十]|[0-9一二三四五六七八九十两]+个?[月年期季日号]|[本上下当今去][月年期季]|"
-                        "撤销|作废|取消|拒绝|停止|暂停|暂缓|禁止|否认|待|催|通知|须|责令|计划|若|如果|据|谎|假|冒|仿冒|伪造|盗用|挂名|化名|未|没|无(?!锡)|非|除|疑|另")
+                        "撤销|作废|取消|拒绝|停止|暂停|暂缓|禁止|否认|待|催|通知|须|责令|计划|若|如果|据|谎|假|冒|仿冒|伪造|盗用|挂名|化名|未|没|无(?!锡)|非|除|疑|另|误|错误|冲正|冲销|红冲|抵扣|"
+                        "诈骗|涉嫌|起诉|山寨|可能|要求|确认|就是|答是|照办|采购|购买|实际|正确|属实|采纳|完整|上述|核准|我司|贵司|标准|答案|选|(?i:to|from|not|no|ex|void|cancel|true|yes|ok|right|correct)(?=[ 一-鿿])")
 
 
 SURNAME = ("欧阳|上官|司马|诸葛|东方|皇甫|尉迟|公孙|令狐|慕容|司徒|夏侯|[赵钱孙李周吴郑王冯陈褚卫蒋沈韩杨朱秦尤许何吕施张孔曹严华金魏陶姜戚谢邹"
@@ -92,10 +93,16 @@ def is_one_number(number):
         number.isdigit() or len(digits) != 19 or account_keys.luhn(digits) and not account_keys.luhn(digits[:16]))
 
 
-def whole(text, start, end):
+# What was paid, written straight after a company: its name has ended, as no branch or department is called so.
+_PURPOSE = re.compile("(?:货款|运费|租金|房租|定金|押金|尾款|余款|借款|往来款|工程款|设备款|材料款|劳务费|服务费|加工费|咨询费|装修款|维修费|广告费|物流费|保证金|预付款|进度款|结算款|水电费|款项)(?=[,。、;:|(]|$)")
+
+
+def whole(text, start, end, purpose=False):
     """Whether the name at ``start:end`` of this NFKC text begins and ends where the text shows it: the one test for every
-    name taken from a text, by rule or for a question."""
+    name taken from a text, by rule or for a question. ``purpose``: a company's may also end before what was paid."""
     before, after = text[:start].rstrip(), text[end:].lstrip()
+    if purpose and (paid := _PURPOSE.match(after)):
+        after = after[paid.end():]
     in_brackets = before.endswith("(") and after.startswith(")")
     return (not _NOT_FIRST.match(text, start)
             # A mark before the name shows where it begins; at the edge of the cell a person may stand in front of it.
@@ -131,6 +138,11 @@ def name_key(name):
 def is_company(name):
     """Whether the name ends in a company's legal form."""
     return bool(re.search(_SUFFIX + "$", name))
+
+
+def is_person(name):
+    """Whether the text can be a person's name: a surname and one or two characters."""
+    return bool(re.fullmatch(f"(?:{SURNAME})[一-鿿]{{1,2}}", name))
 
 
 def is_whole_cell(heading, value, name):

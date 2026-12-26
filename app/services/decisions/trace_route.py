@@ -53,6 +53,8 @@ _PARTY_HEADING = re.compile(
     "|转入|转出|转账(?=户名|人|方)|他行|[入出进]账方|[借贷]方(?=[户账卡姓名开行客银]|单位(?!元|万|人民币))|counter(?=part|account|name|card|bank)"
     "|otherparty|opponent|pay(?:ee|er|or(?!der))|receiver|recipient|benefici|remit|sender|originator|transfer(?:ee|or(?!der))|creditor|debtor|merchant")
 _OWN_HEADING = re.compile("本[方人端]|主端|[我己]方|我行|调单|^(?:own|self|our|my)")
+# The number the data were asked by is the holder's own, by its heading alone (F85). Any word more may name another account.
+_QUERIED_HEADING = re.compile("查询(?:账[号户]|卡号)")
 _ACCOUNT_HEADING = re.compile("账[号户]|卡号|[方款]卡|账卡|account|acct|card|iban")
 _MEMO_HEADING = re.compile("摘要|备注|附言|用途|说明|留言|remark|memo|note|purpose|narrat|descri|summary")
 _FIGURE_HEADING = re.compile("(?<![大小定全差])额(?!外)|手续费|利率|币种|时间|日期|日$|有效期|amount|balance|currency|date|time|fee")
@@ -438,7 +440,7 @@ def _party_digits(heading):
     found = []
     for part in parts:
         party, account = _PARTY_HEADING.search(part), _ACCOUNT_HEADING.search(part)
-        if (_FIGURE_HEADING.search(part) or not party and _OWN_HEADING.search(part) or _PAPER_HEADING.search(part) and not account
+        if (_FIGURE_HEADING.search(part) or not party and (_OWN_HEADING.search(part) or _QUERIED_HEADING.fullmatch(part)) or _PAPER_HEADING.search(part) and not account
                 or _MEMO_HEADING.search(part) and not (account or re.search("户名|名称|全称|姓名|信息|name", part))):
             continue
         coded = _KIND_HEADING.search(part) or _MEMO_HEADING.search(part)
@@ -505,22 +507,23 @@ def _simplified_only(text):
 
 
 def _known_names(case_id):
-    """Every company name that stands on its own in a name column of the case, the other end's or the account holder's."""
+    """Every company's or person's name that stands on its own in a name column of the case, the other end's or the holder's."""
     return {key for row in db.q_raw(f"""select distinct unnest([self_name,payer_name,payee_name]) as name
                 from {db.case_flows(case_id)} where case_id=?""", [case_id])
-            if party_text.is_company(key := party_text.name_key(row["name"]))}
+            if party_text.is_company(key := party_text.name_key(row["name"])) or party_text.is_person(key)}
 
 
 def _written_party(case_id, row, header, line, own, *, source_row, incoming):
     """The other party an unread column of this row writes in full (`party_text.read`), as (party, where), or None.
     Every column headed as the other end must say the same (`_may_be_party`).
 
-    A text does not show where a company's name begins: a remark may have grown together with it ("收款人：急办甲公司").
+    A text does not show where a name begins: a remark may have grown together with it ("收款人：急办甲公司").
     Such a name counts only where a name column of the case writes the very same one, or where the heading itself asks
     for a name and the cell holds nothing else. Beside a complete number the step rests on the number, without the name."""
-    found = {}
+    from . import trace_named_party
+    found, way = {}, "in" if incoming else "out"
     for _, heading, value in _party_cells(row, header, line, own, incoming=incoming):
-        party = party_text.read(heading, value, "in" if incoming else "out")
+        party = party_text.read(heading, value, way) or trace_named_party.plain_party(heading, value, way)
         if not party:
             return None
         found.setdefault((account_keys.spelling_key(party.number or ""), party.name), []).append((heading, value, party.number))
@@ -531,6 +534,8 @@ def _written_party(case_id, row, header, line, own, *, source_row, incoming):
     heading, value, number = next((cell for cell in cells if name and party_text.is_whole_cell(*cell[:2], name)), cells[0])
     if not _may_be_party(case_id, row, own, name, number, incoming=incoming):
         return None
+    if any(tracing.text_refused(case_id, row["id"], _cell_hash(*cell[:2])) for cell in cells):
+        return None  # The user did not follow what a judgment read here; a name learned later does not outrank that.
     where = f"原第 {source_row} 行“{heading.strip()}”列"
     if name and not party_text.is_whole_cell(heading, value, name) and party_text.name_key(name) not in ledger_navigation._once(
             ("company names", case_id), lambda: _known_names(case_id)):
@@ -565,6 +570,8 @@ def _named_party(case_id, row, header, line, own, *, source_row, incoming):
     if len(names) > 1 or len(numbers) > 1 or not found or any(party_mentions.between(value, mention, found) for mention in found):
         return None
     [asked] = names or numbers
+    if not party_mentions.is_placed(value, asked):
+        return None
     number = value[numbers[0].start:numbers[0].end] if numbers else None
     if party_text.may_be_another(value[asked.start:asked.end]) or number and party_text.is_other_number(heading, value[:numbers[0].start], number):
         return None
@@ -589,7 +596,11 @@ def judgment_of(named):
     """What a judgment is bound to: the row, the place in its cell and the whole cell as written."""
     return {"row_id": str(named.row_id), "source_row": named.source_row, "column": named.column,
             "start": named.start, "end": named.end,
-            "cell_sha256": sha256(card_queue._json([named.heading, named.value]).encode()).hexdigest()}
+            "cell_sha256": _cell_hash(named.heading, named.value)}
+
+
+def _cell_hash(heading, value):
+    return sha256(card_queue._json([heading, value]).encode()).hexdigest()
 
 
 def _opposite(case_id, ids):
