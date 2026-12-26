@@ -1287,6 +1287,9 @@ def test_who_paid_the_most_on_the_canvas_is_told_of_the_canvas(client, make_case
     ("周测试一共多少笔？", {}, "往来涉及：周测试"),
     # More than the one holder is asked about, or the model has said whom it means.
     ("周测试一共付给别人多少？收到多少？", {"payee": "本方"}, "收款方：周测试"),
+    ("周测试收到多少？付给别人多少？", {"payer": "本方"}, "付款方：周测试"), ("周测试付出多少？去掉一千以下的。", {"payer": "本方", "at_least": "1000"}, "付款方：周测试"),
+    ("周测试收到本方多少钱？", {"payer": "本方", "payee": "周测试"}, "付款方：本方；收款方：周测试"), ("付给周测试多少？付给别人多少？", {"payer": "本方"}, "付款方：本方"),
+    ("一共付出多少？其中周测试付了多少？", {"payer": "本方"}, "付款方：本方"), ("本方一共付出多少？其中周测试付出多少？", {"payer": "本方"}, "付款方：本方"),
     ("不算周测试，一共收进多少？", {"payee": "本方"}, "收款方：本方"), ("去掉周测试，一共付出多少？", {"payer": "本方"}, "付款方：本方"), ("周测试等人一共付出多少？", {"payer": "本方"}, "付款方：本方"),
     ("周测试和他老婆一共付出多少？", {"payer": "本方"}, "付款方：本方"), ("周测试付出多少？全案一共付出多少？", {"payer": "本方"}, "付款方：本方"), ("本案有多少笔流水，周测试占几笔？", {}, "本案全部往来"),
     ("丁测试一共收到多少钱？其中周测试付了多少？", {"payee": "丁测试"}, "收款方：丁测试"),
@@ -1296,7 +1299,7 @@ def test_the_holder_named_in_the_question_is_whom_every_part_is_about(client, ma
     cid = load(client, make_case)
     try:
         said = asker(cid, question)(**given)
-        assert said.startswith(f"**{title}**"), said[:200]
+        assert said.startswith((f"**{title}**", f"**{title}；金额")), said[:200]
         if title == "收款方：周测试":
             assert "周测试 收进共 3 笔，合计 CNY 136,000.00" in said, said[:300]
     finally:

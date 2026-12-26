@@ -908,8 +908,10 @@ class Flows:
         facts, name = self.facts, self.facts.alone  # Empty where the question asks of more than one (`canvas_pairs`).
         if not name or "trade_no" in given or given.get("by") == "本方账户":
             return given
+        if any(given.get(side, OWN) not in OWN_WORDS and _ours(given[side], facts.own, facts.parties) for side in ("payer", "payee", "party")):
+            return given  # The model has said whom it means, and 本方 beside it is somebody else.
         sides = [side for side in ("payer", "payee", "party") if given.get(side) in OWN_WORDS]
-        if not sides and not any(side in given and _ours(given[side], facts.own, facts.parties) for side in ("payer", "payee", "party")):
+        if not sides:
             # Not even 本方 was filled in: the other side of whoever was, or either side.
             sides = [{"payer": "payee", "payee": "payer"}[side] for side in ("payer", "payee") if side in given] or ["party"] * ("party" not in given)
         return {**given, sides[0]: name} if len(sides) == 1 else given
