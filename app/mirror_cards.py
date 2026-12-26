@@ -10,8 +10,8 @@ Only records no older rule folds and no user judged one are read, so no older pa
 record (``mirror_card_ends``, read by effective_flows): the card stays its own node, and nobody else's payment to it
 is read. Two rows that may be one transfer but are not certain to be (the table gives the card to another account, the
 names are two people's, another row may be either's) wait for judgment (``mirror_card_doubts``), never silently
-counted twice. So do two rows of which one names a card nothing in the case ties to any account and the other names the
-first one's book (``_unknown``): only the user can say whose that card is. Both tables are derived with the mirror pairs and never packaged.
+counted twice. So do two rows of which one names a number, a card's or an account's, nothing in the case explains and the other
+names the first one's book (``_unknown``): only the user can say whose that number is. Both tables are derived with the mirror pairs and never packaged.
 """
 from __future__ import annotations
 
@@ -61,9 +61,10 @@ class _Links:
         self.books, self.keyed, self.own = {}, {}, set()
         self.printed, self.declared = defaultdict(set), defaultdict(set)
         self.names = defaultdict(set)
-        # Every card something says an account of, with a book here or without.
-        self.known = {card for card in map(_whole, [row["own_card"] for row in printed]
-                                           + [row["card"] for row in stated if _whole(row["card"]) != _whole(row["account"])]) if card}
+        # Every number something here says whose it is, with a book here or without: a card of an account, an account of
+        # the account table.
+        self.known = {key for key in map(_whole, [row["own_card"] for row in printed]
+                                         + [row[name] for row in stated for name in ("card", "account")]) if key}
         if not printed and not stated:
             return
         self.books = _books(case_id)
@@ -188,8 +189,8 @@ def _own_numbers(case_id):
 
 # A row that names a number nothing here explains (``known``: the cards something does) as its other end, and an opposite row
 # of the amount within two minutes and their written minute whose book names that row's book, by its account or by a card
-# of it (``tied``). Either may be the payment. An account has several numbers, and the
-# cell does not say which it writes: any number written whole is asked about, a card or not (_whole).
+# of it (``tied``). Either may be the payment. An account has several numbers, and the cell does not say which it writes:
+# any number written whole is asked about, a card's or not (_whole).
 def _naming(rows, book):
     return f"""select case when p.paying then p.id else r.id end payer,case when p.paying then r.id else p.id end payee,
                 p.number,p.paying payer_names,p.own own,r.own peer,p.amount,p.currency,r.clock from {rows} r join nameless p
@@ -343,8 +344,8 @@ def _dated(case_id, rows):
 
 def _unknown(case_id, links, classes, settled, asked, groups):
     """[(payment, receipt)] of which one names, as its other end, a number, a card's or an account's, nothing in the case
-    ties to a book, and the other, in another book within two minutes, names the first one's book. They wait: that the two rows met is no proof
-    whose the card is. ``settled``: the records decided. ``asked``: those that wait already; such a one is asked about with
+    explains, and the other, in another book within two minutes, names the first one's book. They wait: that the two rows met
+    is no proof whose the number is. ``settled``: the records decided. ``asked``: those that wait already; such a one is asked about with
     this one too, so that nobody is shown one of several, unless each like it has a row of its own that names its book.
     ``groups``: {record: the group of another rule it waits in}; two that wait together there stay as they are asked."""
     tied = links.pairs()
