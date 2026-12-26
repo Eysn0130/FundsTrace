@@ -42,7 +42,7 @@ class Refused(Exception):
 
 
 _ROWS = "withdrawal_rows"
-UNREAD = "*"  # Refused: which files were judged beside it cannot be read in this memory.
+UNREAD = "*"  # Refused: which files were judged beside it cannot be read, in this memory say.
 
 
 def _read_rows(case_id, sources):
@@ -84,11 +84,15 @@ def _read_rows(case_id, sources):
 
 
 def _files(case_id):
-    """{registration: when it was imported, and last written}, active ones and those of the batch, in the order of import.
+    """{registration: its times}, active ones and those of the batch, in the order of import.
 
-    A file judged again keeps its place in that order, and was written beside files that came after it."""
+    A file judged again keeps its place in that order, and was written beside files that came after it. ``first`` is when
+    its original first came: an answer or a new reading registers it anew, and others met it before that. ``written`` is
+    unknown for a file of a case package."""
     return {row["source_id"]: row for row in db.q_raw("""select i.source_id,i.imported_at,o.batch_id,
-            greatest(i.imported_at,coalesce(s.updated_at,i.imported_at)) written,b.imported_at listed_at
+            case when s.updated_at is not null then greatest(i.imported_at,s.updated_at) end written,b.imported_at listed_at,
+            (select min(e.imported_at) from import_sources e
+                where e.case_id=i.case_id and e.sha256=i.sha256 and e.size_bytes=i.size_bytes) first
         from import_sources i join import_source_operations o on o.case_id=i.case_id and o.source_id=i.source_id and o.active
         left join batches b on b.case_id=o.case_id and b.id=o.batch_id
         left join import_sessions s on s.case_id=i.case_id and s.import_id=i.source_id
@@ -96,7 +100,10 @@ def _files(case_id):
 
 
 def _met(files, source, other):
-    return files[source]["imported_at"] >= files[other]["imported_at"] or files[source]["written"] > files[other]["written"]
+    """Whether a file may have been judged beside another. Where nobody knows, it may."""
+    one, another = files[source], files[other]
+    first = another["first"] or another["imported_at"]
+    return one["written"] is None or one["imported_at"] >= another["imported_at"] or one["written"] > first
 
 
 def _later(files, batch_id):
@@ -164,7 +171,10 @@ def withdraw(case_id, batch_id, left, canvases_beside):
     else:
         try:
             found = beside(case_id, batch_id)
-        except (MemoryError, db.duckdb.OutOfMemoryException) as error:
+        except (db.duckdb.InterruptException, foreground.GaveWay):
+            raise
+        except Exception as error:
+            diagnostics.record("import_failed", error=error, code="withdrawal_rejudge_unread")
             raise Refused({UNREAD}) from error
         again = {source: session for source in found if source not in left and (session := _again(case_id, source))}
     kept = [source for source in found if source not in again]

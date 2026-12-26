@@ -14,7 +14,7 @@ from app.services import imports, withdrawal_rejudge
 from test_cross_source_support import register
 from test_mirror_pending_groups import decide
 from test_mirror_unnamed_pending import track_all
-from test_row_direction_answer import settle
+from test_row_direction_answer import settle, waited
 
 HEAD = "交易时间,本方账号,本方户名,对方账号,对方户名,收付标志,交易金额,余额,币种,交易流水号,摘要"
 OWN, SHOP, PAYER = "6222000000000018", "6222000000000026", "6222000000000042"
@@ -185,6 +185,33 @@ def test_a_file_from_a_case_package_is_named(client, database, make_case):
         where o.case_id=? and i.filename='wrong.csv'""", [case])
     done = client.delete(f"/api/batches/{batch['batch_id']}", params={"case_id": case})
     assert done.status_code == 200 and done.json()["import_again"] == {"filenames": ["bare.csv"]}
+
+
+def test_a_file_judged_again_before_a_case_package_is_named(client, database, make_case):
+    """The package does not say beside which files its files were last judged."""
+    source = imported(client, make_case, ("wrong", "bare"))
+    register(client, source, ("repeated.csv", FILES["wrong"] + b"\n"))
+    withdraw(client, database, source, "wrong")
+    package = client.get(f"/api/cases/{source}/export")
+    case = client.post("/api/cases/import", files={"file": ("synthetic.fundcase", package.content)}).json()["case_id"]
+    [batch] = database.q_raw("""select o.batch_id from import_source_operations o join import_sources i using(case_id,source_id)
+        where o.case_id=? and o.active and i.filename='repeated.csv'""", [case])
+    done = client.delete(f"/api/batches/{batch['batch_id']}", params={"case_id": case})
+    assert done.status_code == 200 and done.json()["import_again"] == {"filenames": ["bare.csv"]}
+
+
+def test_a_file_answered_after_another_met_it_is_withdrawn_from_that_one_too(client, database, make_case):
+    """The answer registers the file anew, after the one that took its balance."""
+    case = int(make_case("SYN answered later"))
+    register(client, case, ("wrong.csv", table(FIRST, WRONG, line(7, "x", "33.00", "", PAYER))))
+    register(client, case, ("bare.csv", FILES["bare"]))
+    started = client.post(f"/api/v1/cases/{case}/imports/{sources(database, case)['wrong.csv']}/row-directions",
+                          json={"rows": [{"member_path": "table.csv", "source_row": 4, "direction": "in"}]})
+    assert started.status_code == 200, started.text
+    assert waited(database, started.json()["import_id"]) == {"stage": "done", "error_code": None}
+    withdraw(client, database, case, "wrong")
+    register(client, case, ("corrected.csv", FILES["corrected"]))
+    assert shown(client, database, case) == shown(client, database, imported(client, make_case, ("bare", "corrected")))
 
 
 def test_a_canvas_saved_meanwhile_waits_for_the_withdrawal(client, database, make_case, monkeypatch):
