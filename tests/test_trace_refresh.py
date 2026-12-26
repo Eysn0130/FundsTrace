@@ -801,3 +801,41 @@ def test_the_service_ends_its_refreshes_before_it_releases_what_they_read(client
             pass
     asyncio.run(served())
     assert ended == [3, "released"]
+
+
+@pytest.mark.parametrize("kept", [2000, 6])
+def test_owed_steps_are_found_once_for_all_chunks_until_the_case_changes(client, database, make_case, monkeypatch, kept):
+    """The canvas is the one of a drawing that finds its steps anew for every chunk, also where the ledger changes between two."""
+    rows = [row for index in range(17) for row in (
+        (f"2026-06-23 {8 + index // 2:02d}:{30 * (index % 2):02d}:00", A, "进", f"{100 + index}.00"),
+        (f"2026-06-23 {8 + index // 2:02d}:{30 * (index % 2) + 10:02d}:00", C, "出", f"{100 + index}.00"))]
+    monkeypatch.setattr(tracing, "refresh_later", lambda _case_id: None)
+    monkeypatch.setattr(tracing, "FOUND_STEPS", kept)
+    found, new_steps = [], tracing._new_steps
+    monkeypatch.setattr(tracing, "_new_steps", lambda case_id, *args: found.append(case_id) or new_steps(case_id, *args))
+
+    def drawn(title, *, anew):
+        cid = make_case(title)
+        seed_c(client, cid)
+        imported(client, cid, statement(B, *rows), "b.csv", mark_own=True)
+        found.clear()
+        chunks = 0
+        while True:
+            if anew:
+                tracing._found.clear()
+            with database.transaction():
+                if not tracing._owed_drawing(cid):
+                    break
+            chunks += 1
+            if chunks == 2:
+                searches = len(found)
+                # A payment that makes a drawn step ambiguous arrives, and brings a step of its own.
+                imported(client, cid, statement(B, ("2026-06-23 20:00:00", A, "进", "900.00"), ("2026-06-23 20:10:00", C, "出", "900.00")),
+                         "later.csv", mark_own=True)
+        assert chunks >= 3 and cid not in tracing._found
+        return canvas(client, database, cid), searches
+
+    once, early = drawn("SYN found once", anew=False)
+    anew, early_anew = drawn("SYN found anew", anew=True)
+    assert once == anew and len(once[0]) == 36
+    assert early == 1 and early_anew == 2
