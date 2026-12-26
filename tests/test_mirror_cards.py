@@ -9,7 +9,7 @@ import pytest
 from app import analysis_snapshot, db, mirror_cards, mirror_pairs
 from test_folder_evidence import accepted, account, table, transaction
 from test_cross_source_support import register
-from test_mirror_pending_groups import export_import
+from test_mirror_pending_groups import export_import, package_meta
 from test_own_account_transfers import _feedback
 
 A, B, D, SHOP = "7000000000000101", "7000000000000202", "7000000000000303", "7000000000000909"
@@ -713,3 +713,68 @@ def test_a_long_run_to_a_card_nobody_explains_is_read_in_a_small_memory(client, 
     finally:
         db.x(f"set memory_limit='{before}'")
     assert db.q_raw("select count(*) n from mirror_groups where case_id=? and verdict is null", [cid])[0]["n"] == 1
+
+
+# A card listed beside the own account under a heading that does not say whose it is, and names written with other marks.
+
+def _sheet(own, card, *moves, heading="卡号", start="本方账号"):
+    """(clock, flag, counterparty, its name, amount) a row; the card under ``heading``, with business of its own before."""
+    lines = [f"交易时间,{start},{heading},对方账号,对方户名,收付标志,交易金额,币种,交易流水号",
+             f"2041-02-15 10:00:00,{own},{card},{SHOP},,进,1.00,CNY,SYF{own}"]
+    lines += [f"2041-03-15 {clock},{own},{card},{peer},{name},{flag},{amount}.00,CNY,SYN{own}{at}"
+              for at, (clock, flag, peer, name, amount) in enumerate(moves)]
+    return f"{own}{card[-3:]}.csv", "\n".join([*lines, ""]).encode()
+
+
+def test_a_card_only_listed_beside_the_account_is_reason_to_ask_and_never_to_fold(client, make_case):
+    """A pays the card B's own rows list under 卡号: with A named back, with nobody named, and near misses. The cards fail
+    the check digit, so nothing but the list speaks for them."""
+    cid = make_case("SYN listed card")
+    card = lambda at: f"62220009{at:04d}0000"
+    scenes = {  # {amount: (the receipt's clock, flag, counterparty, its name), whether the two wait}
+        501: (("10:00:05", "进", A, ""), True), 502: (("10:00:05", "进", "", ""), True), 503: (("10:00:05", "进", "", "合成戊"), True),
+        504: (("10:09:05", "进", A, ""), False), 505: (("10:00:05", "出", A, ""), False), 506: (("10:00:05", "进", D, ""), False)}
+    register(client, cid, _sheet(A, CA, *(("10:00:00", "出", card(at), "", at) for at in scenes)))
+    for at, ((clock, flag, peer, name), _) in scenes.items():  # the card with spaces in it once
+        register(client, cid, _sheet(f"70000002{at:04d}0001", card(at) if at != 502 else "6222 0009 0502 0000", (clock, flag, peer, name, at),
+                                     heading=("卡号", "查询卡号")[at % 2]))
+    groups = _groups(cid)
+    assert {at for at in scenes if any(verdict is None for _, verdict, *_ in groups.get(at, ()))} == {at for at, (_, waits) in scenes.items() if waits}
+    assert db.q_raw("select count(*) n from mirror_pairs where case_id=?", [cid])[0]["n"] == 0
+    _, restored = export_import(client, cid)
+    assert _groups(restored).keys() == groups.keys()
+    _, again = export_import(client, restored)
+    assert _groups(again).keys() == groups.keys()
+
+
+def test_a_name_with_another_mark_is_the_same_name(client, make_case):
+    """A pays 阿里木·买买提 and writes no account; B's book writes the name with another mark. Another name is another person."""
+    cid = make_case("SYN middle dot")
+    rows = [(f"70000003{at:04d}0001", f"70000003{at:04d}0002", 600 + at, paid, own) for at, (paid, own) in enumerate((
+        ("阿里木·买买提", "阿里木·买买提"), ("阿里木•买买提", "阿里木·买买提"), ("阿里木买买提", "阿里木・买买提"),
+        ("阿里木 买买提", "阿里木．买买提"), ("阿里木·买买", "阿里木·买买提"), ("合成戊", "阿里木·买买提")))]
+    _plain(cid, client, "付", [(one, "", "10:00:00", "出", "", paid, amount, "合成甲") for one, _, amount, paid, _ in rows])
+    _plain(cid, client, "收", [(two, "", "10:00:05", "进", one, "", amount, own) for one, two, amount, _, own in rows])
+    met = _groups(cid).keys() | {row["amount"] for row in db.q_raw(
+        "select f.amount::int amount from mirror_pairs p join flows f on f.id=p.flow_id where p.case_id=?", [cid])}
+    assert met == {600, 601, 602, 603}
+
+
+def test_python_and_sql_leave_the_same_of_a_name():
+    from app import counterparty
+    names = [f"合成{chr(code)}甲" for code in range(1, 0x10000) if not 0xD800 <= code < 0xE000 and (
+        chr(code).isspace() or chr(code) in counterparty._NAME_MARKS)] + ["John Smith", "", None, "a\\b'c"]
+    rows = db.q_raw(f"select {counterparty.sql_unmarked('name')} read from (select unnest(?::varchar[]) name)", [names])
+    assert [row["read"] for row in rows] == list(map(counterparty.unmarked, names)) == ["合成甲"] * (len(names) - 4) + ["JohnSmith", "", "", "a\\b'c"]
+
+
+def test_the_listed_cards_take_the_room_the_package_leaves_and_stop_no_export(client, make_case):
+    cid = make_case("SYN many listed cards")
+    register(client, cid, _sheet(B, "6222000988880000", ("10:00:05", "进", "", "", 500)))
+    register(client, cid, _sheet(A, CA, ("10:00:00", "出", "6222000988880000", "", 500)))
+    db.x("""insert into restored_own_cards select ?,'SYN' || repeat('合成',28) || lpad(i::varchar,5,'0'),
+        '6222' || lpad(i::varchar,15,'0') from range(10000) r(i)""", [cid])
+    content, restored = export_import(client, cid)
+    kept = package_meta(content)[0]["listed_own_cards"]
+    assert [B, "6222000988880000"] in kept[:2] and 1000 < len(kept) < 10000
+    assert _groups(restored).keys() == _groups(cid).keys() == {500}

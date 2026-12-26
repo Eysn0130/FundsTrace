@@ -1,4 +1,4 @@
-"""Which identifiers name one ledger: the pure evidence functions (E line, ledger-identity-v3).
+"""Which identifiers name one ledger: the pure evidence functions (E line, ledger-identity-v4).
 
 Every case is synthetic. X and Y are two ledger keys (an account and a card, two cards); a row is
 ``(key, movement, balance after)`` in the physical order of one table region.
@@ -128,6 +128,32 @@ def test_the_bar_is_met_with_or_without_serials():
     """Without issued serials alike on both, the bar stands; their absence does not raise it."""
     assert _twice(_busy(), serial=None) == ("same", None, 60, 0, 0)
     assert _twice(_busy(49), serial=None) == ("open", "copy_short_rows", 49, 0, 0)
+
+
+@pytest.mark.parametrize("word", ["网银转账", "无", "-", "0000", "0-0"])
+def test_a_word_in_the_number_column_is_no_number(word):
+    """A cell without a digit, or of zeros alone, neither joins two exports nor keeps them apart."""
+    legs = _export(_busy(), serial=None)
+    worded = [leg._replace(serial=word) for leg in legs]
+    assert _copies(worded, worded)[:3] == _copies(legs, legs)[:3]
+    # To the minute only: the same number says one posting whose balance one export leaves out, the same word does not.
+    one, other = (leg._replace(to_second=False) for leg in (worded[0], worded[0]._replace(balance=None)))
+    assert not account_identity._left_out(one, other)
+    assert account_identity._left_out(one._replace(serial="A7"), other._replace(serial="A7"))
+    assert [account_identity._numbered(text) for text in ("A000", " 007 ", "网银7", "")] == ["A000", "007", "网银7", ""]
+
+
+@pytest.mark.parametrize("serial,known", [("SN{}", True), ("网银转账", True), (None, False)])
+def test_one_table_that_lists_a_book_twice_is_read_with_the_cells_as_it_writes_them(serial, known):
+    """A blank column does not show it: two savings plans one account pays alike have the same rows."""
+    legs = [leg._replace(serial=serial and serial.format(number)) for number, leg in enumerate(_export(_busy(14)))]
+    assert (account_identity._listed(legs, legs) is not None) == known
+
+
+def test_a_word_hides_no_number_of_the_other_export():
+    word, number = (leg._replace(serial=serial) for serial in ("网银转账", "B1") for leg in _export(_busy(1)))
+    assert account_identity._fuller(word, number).serial == account_identity._fuller(number, word).serial == "B1"
+    assert account_identity._fuller(word, word._replace(serial=None)).serial == "网银转账"
 
 
 def test_a_number_the_ledger_repeats_is_no_reason_against():
