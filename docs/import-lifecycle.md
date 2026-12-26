@@ -304,6 +304,8 @@ G6 普通文件选择支持多选，逐个执行上传、预览及首次自动�
 
 **第 27 代的冲正依据。** 按 `amount-sign-reading-v5` 认读：摘要、备注、交易类型或冲正标志列写明冲正、撤销、冲销、抹账的行才是冲正，与它冲掉的原交易都不计入；没写的一律照常计入，流水号相同、负号、余额一去一回都不作数，退汇、退款、退货同样照计；同一账号下的不同子账号各算一本账（见[金额读法](automatic-import.md#冲正的统一识别与标记f69)）。同一份原件的一行已按冲正对排除的，换一种读法再导入也不补计这一行，记 `conflicting_field` 待核。旧案冷开重读后，原来多排除的补计，可一键退回。
 
+**第 72 代的副本对方。** 副本另存它自己写的对方（`counterparty_copies`），一笔的对方可取自任何仍有效的副本。方向、金额、笔数不变。
+
 **第 71 代的短账、对方账号卡号与单行表。** 按 `amount-sign-reading-v20` 认读：同一张表里已有一本账经余额证明收付标志写反、又没有一本证明写对时，太短的账自己的余额也只按相反方向接得上的，随之更正，没写明是存款的出一题；看不出的照标志计入并出一题。按 `table-structure-reading-v20` 认读：“对方账号卡号”“对方账卡号”一类一列写账号或卡号的，都读作对方账号；只有一行流水而只少了末列备注的表照常计入。原件不变，可一键退回。
 
 **第 64 代的余额列名。** 按 `table-structure-reading-v16` 认读：普通表格里没有别的余额列时，“本次余额、结存余额”读作余额。“当前余额、账面余额”可能是导出当日的余额，“业务流水、系统流水、流水序号”等可能只是逐行编的号，读作流水号会把两份导出里的同一笔算成两笔，仍按原办法处理。金额不变；余额能证明收支时，方向按余额认读，原先没有方向的行也可能因此计入，与“余额”列的办法相同，可一键退回。
@@ -646,10 +648,14 @@ G6数据工具复用顶栏二级菜单；导入确认面板位于原生顶层，
     - 以上各条与文件导入的先后无关。撤回其中一份后，与只导入其余各份的结果相同，例外见下列已知限制。
     - 同一张表里有几行每格都相同，没有流水号，也没有余额的，照每行计入并待核（2026-12-25 裁定）：可能是一行印了两遍，也可能是两笔。有一格不同的（如行序号、柜员代码），照计，不待核。这一点在导入时记在这些行的 `alike_rows` 上。
     - 已知限制：没有流水号和余额的三份，一份没写摘要、两份摘要不同，没写摘要的随其中一份归为一笔；撤回那一份后，剩下两笔仍各计一笔并待核。三份里一份没写流水号、另两份号码不同的同样办理。三份里一份没写对方、另两份对方不同的，撤回后剩下两笔各计一笔，但不出题：没写对方的那笔仍登记着撤回那份写的对方。
-    - Known limit: where the file imported first leaves the counterparty blank and a later copy names it, the payment is one, and the counts and totals of the statistics do not depend on the order. The canvas does: it has no counterparty to draw the payment to, so its lines leave out that payment and its amount, without a note.
     - A row that only the balance would join to a payment (one of the two writes no transaction number) is registered as a payment of its own. `same_side_pairs._numbers_apart` reads from the current records whether the two are one: where the balance follows the account, and both write the second or the amount did not come back within the day or the minute written, they are folded and counted once; else both count and are asked. A file imported later may show that a balance proves nothing, and withdrawing it takes that back. Nothing is moved when a file arrives or is withdrawn, so the order of the files does not matter.
     - Known limit: a single row with neither number nor balance, printed by two files of which one has no summary column, counts once and raises no question, even where no other row supports that the two files are one ledger.
     - Known limit: the word for a reversal that only one of two files writes beside one number does not make a second payment.
+    - 对方从仍有效的几份原件一起读（`app/counterparty_copies.py`）：先导入的一份没写对方，后来的副本写了的，画布、追踪、统计和导出都按写明的那份显示，并指到那份的行和格；那份撤回即恢复空白。入账记录本身不改，笔数和金额不变，补出来的对方也不作为与对方账本同一笔的证明。
+      - 另一份已登记为自己的一笔、后来与这一笔认作同一笔的（`same_side_folds`），这几条都读几份合起来写明的同一个对方；只写付款方、收款方而没有本方账号的表，付款和收款两端各自这样读。币种读不出、由另一份写明的同一笔也一样。不再认作同一笔时，各自恢复原样。
+      - 遮蔽、截短、带币种后缀或分段写的号码与全号相容时取全号。同一行写了账号和卡号的，是这一端的同一个对方。
+      - 本方一侧已证明是同一笔、几份写了不同全号而户名是同一个完整户名的，对方是同一收款人，只对这一笔成立，不把两个号码连成一个账户。画哪个号码与导入次序无关：先取本案已有账本的号码，再取账号而不是卡号，最后按固定次序。没画出的号码写在来源说明里，按它也能搜到。
+      - 户名不同、有遮蔽或缺写，本案另有记录写明其中一个号码属于别人，或两个号码都是本案的本方账号的，两边都不连，该笔照常计入本方的无对方小计并亮小黄点。
     - 已知限制：先导入的一份流水号、余额都写，后两份各只写一样并已随它归为一笔的，撤回先导入的那份后仍是一笔；只导入后两份时照计两笔并出题。
     - 逐格比对仍说不清而将被扣住的行，若流水号、余额之一与已登记流水相同且不冲突，按那一笔的重复处理；各栏全部相同而编号不冲突的，也逐笔算那一笔的另一份导出。其余没有别的扣留原因的行（单份表格、压缩包、同一次上传的几份文件一样）照常计入并列入同侧待核，表里有没有备注列不影响。
     - 同一原件的同一物理行换一种读法再导入，时刻、金额、币种和收付两端不变的，就是已登记的那一笔，按重复处理并跟随它的规范事实；这几项读得不同的仍按“同一来源已存在不同资金解释”扣住。

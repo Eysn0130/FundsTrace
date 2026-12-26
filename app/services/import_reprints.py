@@ -31,6 +31,8 @@ SUMMARY_KEPT = 200
 OWN_NAME = "own_name"
 # And the transaction number it writes where the posting was booked under another one.
 OWN_NUMBER = "own_number"
+# Marks a row that writes another party than its posting was booked with, or a blank (counterparty_copies).
+PARTY = "party"
 # Of one written time: how many ways to count its batches are all tried, and balances it may have opened with.
 WALKS_TRIED, OPENINGS_TRIED = 64, 4
 
@@ -618,10 +620,20 @@ def adopt(plan, by_position, pos, facts, note):
             basis["duplicate_support"][OWN_NAME] = row.get("self_name") or ""
         # Where the detail has no room for these the row is that posting all the same.
         plain = table.table_structure_reading.detail(basis)
+        # The other party this row writes is read from ALSO_STATES, a cell of it that is not there as blank (counterparty_copies).
+        counter = {"payer": "payee", "payee": "payer"}.get(_own_side(facts))
+        if counter and taken.keys() & {counter + "_account", counter + "_name"}:
+            basis["duplicate_support"][PARTY] = []
         if kept:
             basis["duplicate_support"][ALSO_STATES] = {**more, **kept}
         text = table.table_structure_reading.detail(basis)
-        if len(text.encode("utf-8")) > 1024:
+        # Too long a name goes before the number does: two numbers with a name missing are asked about.
+        own = {"payer": "payee", "payee": "payer"}.get(counter)
+        for field in (f"{counter}_name", f"{own}_name", "summary") if PARTY in basis["duplicate_support"] else ():
+            if len(text.encode("utf-8")) > 1024 and kept.pop(field, None):
+                basis["duplicate_support"][ALSO_STATES] = {**more, **kept}
+                text = table.table_structure_reading.detail(basis)
+        if len(text.encode("utf-8")) > 1024 and f"{counter}_account" not in taken:
             text = plain
         if len(text.encode("utf-8")) > 1024:
             return False

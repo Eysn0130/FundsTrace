@@ -297,13 +297,15 @@ from .cases import ServiceError
 #      the same way where its own balances say so and no book of the table proves its flags right.
 #      table-structure-reading-v20: 对方账号卡号 is the counterparty's number, as 对方账卡号 is, and a table of one record
 #      that lost no more than the cell of its note is read.
-REREAD_GENERATION = 71
+#  72  a copy of a payment also keeps the other party it writes itself (import_reprints.PARTY, counterparty_copies), so that
+#      the party can be named from any copy that stands; no direction, amount or count changes.
+REREAD_GENERATION = 72
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {71: "786800c39f522ca5e58832cb4c52a0b8"}
+READINGS_PINNED = {72: "786800c39f522ca5e58832cb4c52a0b8"}
 
 
 def readings_digest():
@@ -629,7 +631,7 @@ _PAIR_COLUMNS = ("amount", "currency", "payer_account", "payee_account", "trade_
 _KEY = ("original", "member_path", "member", "source_row")
 _K = ",".join(_KEY)
 _TEMP = ("reread_sources", "reread_before", "reread_after", "reread_before_src", "reread_after_src",
-         "reread_bflows", "reread_aflows", "reread_unmatched", "reread_keys", "reread_pairs", "reread_records",
+         "reread_bflows", "reread_aflows", "reread_unmatched", "reread_kept", "reread_tangled", "reread_keys", "reread_pairs", "reread_records",
          "reread_tracked", "reread_elsewhere", "reread_owned", "reread_edges", *tracing.HELD)
 
 
@@ -867,9 +869,6 @@ def _diff():
         select {_K}, case when is_content then 'content' when bfi is distinct from afi then 'other'
                           when bdi is distinct from adi then 'display' else 'other' end kind
         from compared where is_content or bfi is distinct from afi or bri is distinct from ari or bdi is distinct from adi""")
-    counts = db.q_raw("""select count(distinct flow_id) filter (where kind='added' and side='a') added,
-            count(distinct flow_id) filter (where kind='removed' and side='b') removed,
-            count(distinct flow_id) filter (where kind='changed' and side='a') changed from reread_unmatched""")[0]
     rows = db.q_raw("select count(*) filter (where kind='display') display, count(*) filter (where kind='other') other from reread_keys")[0]
     elsewhere = abs(db.q_raw("""select coalesce(sum(case side when 'a' then n else -n end), 0) n
         from reread_elsewhere""")[0]["n"])
@@ -891,78 +890,125 @@ def _diff():
             from (select * from reread_bflows where counted and {predicate}) b
             join (select * from reread_aflows where counted and {predicate}) a using ({_K})
             where b.fact_digest is not distinct from a.fact_digest""")
+    # Payments another original still supports after the re-read copies moved off them stay counted.
+    db.x("""create temp table reread_kept as select id from source_effective_flows
+        where case_id=(select case_id from reread_sources limit 1) and id in (select flow_id from reread_bflows where counted)""")
+    # Leftovers their own rows tell alone (gained, lost, or one payment read as one other) are counted here. One that
+    # also stands beside an equal flow or meets different ones is told below from its connected set, together with
+    # whatever else is left over at the same rows. So is a row where a kept payment is not the only one left over:
+    # the kept one takes no part, and must not stand in for the partner of another.
+    facing = (f"""reread_unmatched u left join reread_unmatched o on o.rank=u.rank and o.side<>u.side and """
+              + " and ".join(f"o.{column} is not distinct from u.{column}" for column in _KEY))
+    db.x(f"""create temp table reread_tangled as
+        select side, flow_id from reread_unmatched
+        where case side when 'b' then flow_id in (select bid from reread_edges) else flow_id in (select aid from reread_edges) end
+        union
+        select side, flow_id from reread_unmatched where flow_id in (select id from reread_kept)
+            and flow_id in (select bid from reread_edges union all select aid from reread_edges)
+        union
+        select side, flow_id from reread_unmatched where ({_K}) in (select ({_K}) from reread_unmatched group by {_K}
+            having bool_or(flow_id in (select id from reread_kept)) and max(rank) > 1)
+        union
+        select u.side, u.flow_id from {facing} group by all having count(distinct coalesce(o.flow_id, -1)) > 1""")
+    size, grown = 0, db.q_raw("select count(*) n from reread_tangled")[0]["n"]
+    while grown > size:
+        db.x(f"""insert into reread_tangled
+            select distinct side, flow_id from reread_unmatched
+            where ({_K}) in (select ({_K}) from reread_unmatched semi join reread_tangled using (side, flow_id))
+              and (side, flow_id) not in (select (side, flow_id) from reread_tangled)""")
+        size, grown = grown, db.q_raw("select count(*) n from reread_tangled")[0]["n"]
+    by_currency = {}
+
+    def tell(currency, kind, count, amount):
+        counts[kind] += count
+        entry = by_currency.setdefault(currency, {"currency": currency, "added": 0, "removed": 0, "changed": 0,
+                                                  "added_amount": Decimal("0.00"), "removed_amount": Decimal("0.00")})
+        entry[kind] += count
+        if kind != "changed":
+            entry[f"{kind}_amount"] += amount
+
+    counts = {"added": 0, "removed": 0, "changed": 0}
+    # A kept payment is neither gained nor lost; one kept under the same number with other facts was changed in place.
+    for row in db.q_raw(f"""with told as (
+            select distinct u.flow_id, u.currency, u.amount, case when o.flow_id is not null and o.flow_id not in (select id from reread_kept)
+                       then 'changed' when u.side='a' then 'added' else 'removed' end kind, u.side
+            from {facing}
+            where u.flow_id not in (select id from reread_kept) and (u.side, u.flow_id) not in (select (side, flow_id) from reread_tangled)
+            union all
+            select distinct a.flow_id, a.currency, a.amount, 'changed', 'a' from reread_aflows a
+            join reread_bflows b on a.flow_id=b.flow_id and a.counted and b.counted and a.fact_digest is distinct from b.fact_digest)
+        select coalesce(currency,'') currency, kind, count(*) n, cast(sum(cast(amount as decimal(38,2))) as varchar) total
+        from told where side='a' or kind='removed' group by all order by all"""):
+        tell(row["currency"], row["kind"], row["n"], Decimal(row["total"]))
     pairs = db.q_raw("""with bd as (select bid from reread_edges group by bid having min(aid) <> max(aid)),
             ad as (select aid from reread_edges group by aid having min(bid) <> max(bid)),
             changed as (select distinct bid, aid from reread_edges
-                        where bid in (select bid from bd) or aid in (select aid from ad))
+                        where bid in (select bid from bd) or aid in (select aid from ad)
+                           or bid <> aid and (bid in (select id from reread_kept) or aid in (select id from reread_kept))
+                           or bid in (select flow_id from reread_tangled where side='b')
+                           or aid in (select flow_id from reread_tangled where side='a'))
         select distinct bid, aid, coalesce(b.currency,'') currency,
                cast(cast(b.amount as decimal(38,2)) as varchar) amount
         from reread_bflows b join changed on b.flow_id=changed.bid where b.counted""")
+    left_over = db.q_raw(f"""select {_K}, side, flow_id, coalesce(currency,'') currency,
+               cast(cast(amount as decimal(38,2)) as varchar) amount
+        from reread_unmatched semi join reread_tangled using (side, flow_id) order by {_K}, side, rank""")
+    facts = {}
+    for pair in pairs:
+        facts[("b", pair["bid"])] = facts[("a", pair["aid"])] = pair["currency"], Decimal(pair["amount"])
+    for row in left_over:
+        facts[(row["side"], row["flow_id"])] = row["currency"], Decimal(row["amount"])
+    # A different original can still support a payment after the re-read copies move off it: it stands on both sides.
+    kept = db.q_raw("select id from reread_kept where id in (select unnest(?::bigint[]))",
+                    [list({flow for _, flow in facts})]) if facts else []
     db.x("drop table reread_edges")
-    if pairs:
-        # A different original can still support a payment after the
-        # re-read copies move off it. Its identity edge keeps that counted
-        # payment on both sides of the same connected component.
-        prior = {pair["bid"]: pair for pair in pairs}
-        kept = db.q_raw("""select id from source_effective_flows
-            where case_id=(select case_id from reread_sources limit 1)
-              and id in (select unnest(?::bigint[]))""", [list(prior)])
-        pairs.extend({**prior[row["id"]], "aid": row["id"]} for row in kept)
-    parent = {}
+    db.x("drop table reread_tangled")
+    pairs.extend({"bid": row["id"], "aid": row["id"]} for row in kept)
+    for row in kept:
+        before, after = ("b", row["id"]), ("a", row["id"])
+        facts[before] = facts[after] = facts.get(before) or facts[after]
+    parent = {node: node for node in facts}
 
     def find(node):
-        while parent.setdefault(node, node) != node:
+        while parent[node] != node:
             parent[node] = parent[parent[node]]
             node = parent[node]
         return node
 
     for pair in pairs:
-        left, right = find(("b", pair["bid"])), find(("a", pair["aid"]))
-        if left != right:
-            parent[left] = right
-    components = {}
-    for pair in pairs:
-        entry = components.setdefault(find(("b", pair["bid"])), {"b": set(), "a": set(), "currency": pair["currency"],
-                                                                "amount": Decimal(pair["amount"])})
-        entry["b"].add(pair["bid"])
-        entry["a"].add(pair["aid"])
-    # One original registered twice may say the same of its row, a flow that no flow answers there: counted above.
-    told = {(row["side"], row["flow_id"]) for row in db.q_raw("""select distinct side, flow_id from reread_unmatched
-        where kind=case side when 'a' then 'added' else 'removed' end""")} if components else set()
-    adjustments = []
-    for entry in components.values():
-        delta = len(entry["a"]) - len(entry["b"])
-        delta = (max(0, delta - sum(("a", flow_id) in told for flow_id in entry["a"])) if delta > 0 else
-                 min(0, delta + sum(("b", flow_id) in told for flow_id in entry["b"])))
-        if delta:
-            kind = "added" if delta > 0 else "removed"
-            counts[kind] += abs(delta)
-            adjustments.append((entry["currency"], kind, abs(delta), abs(delta) * entry["amount"]))
+        parent[find(("b", pair["bid"]))] = find(("a", pair["aid"]))
+    net = dict.fromkeys(map(find, facts), 0)
+    for node in facts:
+        net[find(node)] += 1 if node[0] == "a" else -1
+    # A payment lost and one gained at the same row are one payment read differently.
+    rows_left = {}
+    for row in left_over:
+        sides = rows_left.setdefault(tuple(row[column] for column in _KEY), {"b": [], "a": []})
+        sides[row["side"]].append((row["side"], row["flow_id"]))
+    for sides in rows_left.values():
+        for was in sides["b"]:
+            for now in sides["a"]:
+                lost, gained = find(was), find(now)
+                if net[lost] < 0 < net[gained]:
+                    net[lost] += 1
+                    net[gained] -= 1
+                    tell(facts[gained][0], "changed", 1, None)
+    told = {root: "added" if n > 0 else "removed" for root, n in net.items() if n}
+    for root, kind in told.items():
+        tell(facts[root][0], kind, abs(net[root]), abs(net[root]) * facts[root][1])
     summary = {"added": counts["added"], "removed": counts["removed"], "changed": counts["changed"],
                "display": rows["display"], "other": rows["other"] + elsewhere, "sources": sources["n"],
                "_read": sources["reread_by_reading"]}
     summary["total"] = summary["added"] + summary["removed"] + summary["changed"]
-    by_currency = {}
-    for row in db.q_raw("""select coalesce(currency,'') currency, kind, count(distinct flow_id) n,
-            cast(sum(cast(amount as decimal(38,2))) as varchar) total
-        from (select distinct flow_id, currency, amount, kind from reread_unmatched
-              where (kind='added' and side='a') or (kind='removed' and side='b') or (kind='changed' and side='a'))
-        group by all order by all"""):
-        entry = by_currency.setdefault(row["currency"], {"currency": row["currency"], "added": 0, "removed": 0, "changed": 0,
-                                                         "added_amount": Decimal("0.00"), "removed_amount": Decimal("0.00")})
-        entry[row["kind"]] += row["n"]
-        if row["kind"] in ("added", "removed"):
-            entry[f"{row['kind']}_amount"] += Decimal(row["total"])
-    for currency, kind, count, amount in adjustments:
-        entry = by_currency.setdefault(currency, {"currency": currency, "added": 0, "removed": 0, "changed": 0,
-                                                  "added_amount": Decimal("0.00"), "removed_amount": Decimal("0.00")})
-        entry[kind] += count
-        entry[f"{kind}_amount"] += amount
+    if not (summary["total"] or summary["display"] or summary["other"]):
+        # Rows that only changed places on the same payments leave every count, and are a change all the same.
+        summary["other"] = db.q_raw("select count(*) n from reread_keys where kind='content'")[0]["n"]
     samples = []
     for key in db.q_raw(f"select * from reread_keys order by kind='display', kind='other', {_K} limit {_SAMPLES}"):
         match = " and ".join(f"{column} is not distinct from ?" for column in _KEY)
         values = [key[column] for column in _KEY]
-        found = db.q_raw(f"select * from reread_unmatched where {match} order by side, rank", values)
+        found = db.q_raw(f"""select *, flow_id in (select id from reread_kept) stays from reread_unmatched
+            where {match} order by side, rank""", values)
         name = db.q_raw(f"""select filename from (select 0 side,filename from reread_after where {match}
                             union all select 1,filename from reread_before where {match}) order by side,filename limit 1""",
                         [*values, *values])
@@ -975,8 +1021,13 @@ def _diff():
         for index in range(max(len(befores), len(afters))):
             previous = befores[index] if index < len(befores) else None
             current = afters[index] if index < len(afters) else None
-            samples.append({**identity, "change": (current or previous)["kind"], "before": _fact_of(previous),
+            shown = current or previous
+            kind, node = shown["kind"], (shown["side"], shown["flow_id"])
+            if kind != "changed" and (told.get(find(node)) != kind if node in facts else shown["stays"]):
+                kind = "other"  # the row moved; the payment it stood on or joins is still counted as before
+            samples.append({**identity, "change": kind, "before": _fact_of(previous),
                             "after": _fact_of(current)})
+    db.x("drop table reread_kept")
     currencies = [{**entry, "added_amount": format(entry["added_amount"], ".2f"),
                    "removed_amount": format(entry["removed_amount"], ".2f")} for _, entry in sorted(by_currency.items())]
     return {**summary, "by_currency": currencies, "rows": samples[:_SAMPLES]}
@@ -1601,7 +1652,7 @@ def _withdraw_originals(case_id, batches, *, serial=False):
         for batch in batches:
             imports._withdraw_batch(case_id, batch)
         return False
-    from .. import account_keys, event_resolution, evidence_resolution
+    from .. import account_keys, counterparty_copies, event_resolution, evidence_resolution
 
     # Each replacement needs a current identity projection for its own
     # receipt. Only the final event projection is observed on an untouched
@@ -1618,6 +1669,7 @@ def _withdraw_originals(case_id, batches, *, serial=False):
         # the first replacement. There is no receipt or event projection
         # for the transient withdrawal. Each replacement still resolves
         # identities before issuing its own receipt, in this transaction.
+        counterparty_copies.refresh(case_id)
         account_keys.refresh(case_id)
     else:
         evidence_resolution.rebuild(case_id)
