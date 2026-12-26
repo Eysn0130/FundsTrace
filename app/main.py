@@ -36,7 +36,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from . import analysis_snapshot, db, diagnostics, foreground, importer, sample_data, table_import
 from . import canvas_investigation, counterparty, evidence_resolution
-from .case_packages import CASE_PKG_TABLES, CASE_PKG_COLS, delete_package_case, export_package, import_package, require_case, photo_name
+from .case_packages import CASE_PKG_TABLES, CASE_PKG_COLS, delete_package_case, export_package, import_package, photo_files, photo_name, require_case
 from . import license as lic
 from .services import imports as import_service
 from .services import accounts as account_service
@@ -354,7 +354,9 @@ def create_case(body: CaseIn):
         raise HTTPException(400, "案件名不能为空")
     try:
         with db.transaction():
-            return db.q("insert into cases(name) values (?) returning id,name,created_at", [name])[0]
+            created = db.q("insert into cases(name) values (?) returning id,name,created_at", [name])[0]
+            analysis_snapshot.revision(created["id"])  # as the start does: its first opening waits for no writer
+            return created
     except duckdb.ConstraintException as exc:
         raise HTTPException(400, "案件名已存在") from exc
 
@@ -796,6 +798,9 @@ def graph(case_id: int, canvas_id: int = 0, response: Response = None,
                       and not result.get("_frame", {}).get("base"))
         else:
             result = _graph(case_id, canvas_id)
+        if books is None and not canvas_id:
+            for row in db.q_raw("select layout from default_canvas_layouts where case_id=?", [case_id]):
+                result["default_layout"] = json.loads(row["layout"])
     if books is None and decisions.runtime_present(app.state):
         from .services.decisions import queue
         queue.opened(app, case_id, canvas_id, (result.get("analysis_revision"), result.get("membership_digest")))
@@ -1322,6 +1327,32 @@ def canvas_save(body: CanvasSaveIn):
                                        [body.case_id, name, snap]).fetchone()
         return {"ok": True, "canvas_id": created, "name": name}
     return db.canvas_write(save, len(snap))
+
+
+class DefaultLayoutIn(BaseModel):
+    case_id: int = Field(gt=0)
+    layout: dict
+
+
+@app.post("/api/canvases/default-layout")
+def default_canvas_layout(body: DefaultLayoutIn):
+    """Keep how the default canvas looks, so that it opens again as it was left. An empty layout keeps nothing."""
+    try:
+        text = json.dumps(body.layout, ensure_ascii=False, allow_nan=False)
+    except ValueError:
+        raise HTTPException(422, "画布形态无效") from None
+    if len(text) > 4 * 1024 ** 2:
+        raise HTTPException(413, "画布形态过大")
+
+    def save(connection):
+        _stored_case(connection, body.case_id)
+        if body.layout:
+            connection.execute("insert or replace into default_canvas_layouts(case_id,layout,updated_at) "
+                               "values (?,?,current_timestamp)", [body.case_id, text])
+        else:
+            connection.execute("delete from default_canvas_layouts where case_id=?", [body.case_id])
+        return {"ok": True}
+    return db.canvas_write(save, len(text))
 
 
 def _stored_case(connection, case_id):
@@ -2323,13 +2354,13 @@ def account_ids_template():
 
 
 @app.post("/api/account-ids/import")
-async def account_ids_import(case_id: int = Form(...), file: UploadFile = File(...)):
+def account_ids_import(case_id: int = Form(...), file: UploadFile = File(...)):
     """批量导入账号-身份证对照表（xlsx/csv，自动识别「账号」「身份证」列）"""
     require_case(case_id)
     suffix = Path(file.filename or "").suffix.lower() or ".csv"
     if suffix == ".xls":
         raise HTTPException(400, "旧版 .xls 请另存为 .xlsx 后导入")
-    content = await file.read(importer.ID_TABLE_MAX_BYTES + 1)
+    content = file.file.read(importer.ID_TABLE_MAX_BYTES + 1)
     if len(content) > importer.ID_TABLE_MAX_BYTES:
         raise HTTPException(400, "账号身份证表不能超过 16MiB")
     try:
@@ -2380,7 +2411,7 @@ def _photo_dir(case_id: int) -> Path:
 @contextmanager
 def _photo_transaction(case_id):
     """Keep a filesystem backup until the matching database change commits."""
-    with db._lock, tempfile.TemporaryDirectory(prefix="funds-trace-photo-") as tmp:
+    with db._lock, photo_files, tempfile.TemporaryDirectory(prefix="funds-trace-photo-") as tmp:
         directory = _photo_dir(case_id)
         backup = Path(tmp) / "photos"
         had_photos = False
@@ -2395,10 +2426,10 @@ def _photo_transaction(case_id):
         except BaseException:
             # A failed backup has not authorized any mutation of the source.
             if prepared:
-                if directory.exists():
-                    shutil.rmtree(directory)
+                # A file that cannot be removed (a virus scanner reads it) must not keep the others from coming back.
+                shutil.rmtree(directory, ignore_errors=True)
                 if had_photos:
-                    shutil.copytree(backup, directory)
+                    shutil.copytree(backup, directory, dirs_exist_ok=True)
             raise
 
 
@@ -2428,10 +2459,10 @@ def _circle_avatar(src: bytes, ring: str, cx: float = 0.5, cy: float = 0.5, r: f
 
 
 @app.post("/api/account-photos/set")
-async def account_photo_set(case_id: int = Form(...), account: str = Form(...),
-                            file: UploadFile = File(...),
-                            crop_cx: float = Form(0.5), crop_cy: float = Form(0.5),
-                            crop_r: float = Form(0.5)):
+def account_photo_set(case_id: int = Form(...), account: str = Form(...),
+                      file: UploadFile = File(...),
+                      crop_cx: float = Form(0.5), crop_cy: float = Form(0.5),
+                      crop_r: float = Form(0.5)):
     """上传节点照片（存原图与裁剪参数，展示时按需生成圆形头像）"""
     require_case(case_id)
     acct = account.strip()
@@ -2440,7 +2471,7 @@ async def account_photo_set(case_id: int = Form(...), account: str = Form(...),
     ext = Path(file.filename or "").suffix.lower()
     if ext not in _PHOTO_EXTS:
         raise HTTPException(400, "仅支持 jpg/png/webp/bmp 图片")
-    content = await file.read(MAX_PHOTO_BYTES + 1)
+    content = file.file.read(MAX_PHOTO_BYTES + 1)
     if len(content) > MAX_PHOTO_BYTES:
         raise HTTPException(400, "图片不能超过 8MB")
     from PIL import Image
@@ -2483,52 +2514,71 @@ def account_photo_clear(body: AccountIdIn):
     return {"ok": True, "cleared": True}
 
 
+def _photo_original(case_id, account):
+    """The account's photo as committed: its row and its file's bytes. An opened canvas asks for every photo it
+    draws, so this waits for no writer; a photo replaced or cleared meanwhile is missing."""
+    with db.read_snapshot():
+        require_case(case_id)
+        row = db.q("select fname, updated_at, crop_cx, crop_cy, crop_r "
+                   "from effective_account_photos where case_id = ? and account = ?", [case_id, account])
+    if not row:
+        raise HTTPException(404, "无照片")
+    if not photo_name(row[0]["fname"]):
+        raise HTTPException(409, "照片文件名无效")
+    path = _photo_dir(case_id) / row[0]["fname"]
+    try:
+        with photo_files:
+            return row[0], path, path.read_bytes()
+    except FileNotFoundError:
+        raise HTTPException(404, "照片文件缺失") from None
+
+
+def _keep_avatar(cache, original, content):
+    """Only the writer changes the photo folder: while another holds it, the picture is drawn again next time."""
+    if not db._lock.acquire(blocking=False):
+        return
+    try:
+        with photo_files:
+            if original.exists():
+                try:
+                    cache.write_bytes(content)
+                except OSError:
+                    cache.unlink(missing_ok=True)  # never half a picture
+    except OSError:
+        pass
+    finally:
+        db._lock.release()
+
+
 @app.get("/api/account-photos/orig")
 def account_photo_orig(case_id: int, account: str):
     """原图（重新裁剪用）"""
-    with _case_transaction(case_id):
-        row = db.q("select fname from effective_account_photos where case_id = ? and account = ?",
-                   [case_id, account])
-        if not row:
-            raise HTTPException(404, "无照片")
-        if not photo_name(row[0]["fname"]):
-            raise HTTPException(409, "照片文件名无效")
-        p = _photo_dir(case_id) / row[0]["fname"]
-        if not p.exists():
-            raise HTTPException(404, "照片文件缺失")
-        media = {".png": "image/png", ".webp": "image/webp", ".bmp": "image/bmp"}.get(p.suffix.lower(), "image/jpeg")
-        return Response(p.read_bytes(), media_type=media)
+    _, path, content = _photo_original(case_id, account)
+    media = {".png": "image/png", ".webp": "image/webp", ".bmp": "image/bmp"}.get(path.suffix.lower(), "image/jpeg")
+    return Response(content, media_type=media)
+
 
 @app.get("/api/account-photos/img")
 def account_photo_img(case_id: int, account: str, ring: str = "#4caf7d"):
     """圆形头像（ring=描边色；按存的裁剪参数生成，重新裁剪后自动更新）"""
-    with _case_transaction(case_id):
-        if not re.match(r"^#[0-9a-fA-F]{6}$", ring):
-            ring = "#4caf7d"
-        row = db.q("select fname, updated_at, crop_cx, crop_cy, crop_r "
-                   "from effective_account_photos where case_id = ? and account = ?", [case_id, account])
-        if not row:
-            raise HTTPException(404, "无照片")
-        d = _photo_dir(case_id)
-        if not photo_name(row[0]["fname"]):
-            raise HTTPException(409, "照片文件名无效")
-        orig = d / row[0]["fname"]
-        if not orig.exists():
-            raise HTTPException(404, "照片文件缺失")
-        cx = 0.5 if row[0].get("crop_cx") is None else row[0]["crop_cx"]
-        cy = 0.5 if row[0].get("crop_cy") is None else row[0]["crop_cy"]
-        cr = 0.5 if row[0].get("crop_r") is None else row[0]["crop_r"]
-        h = _photo_hash(account)
-        stamp = str(row[0].get("updated_at") or "").replace("-", "").replace(":", "").replace(" ", "")
-        stamp += _photo_hash(row[0]["fname"] + "|" + repr((cx, cy, cr)))
-        cache = d / f"{h}.{stamp}.{ring.lstrip('#')}.png"
-        if not cache.exists():
-            try:
-                cache.write_bytes(_circle_avatar(orig.read_bytes(), ring.upper(), cx, cy, cr))
-            except Exception as e:
-                raise HTTPException(500, f"头像生成失败: {e}")
-        return Response(cache.read_bytes(), media_type="image/png",
-                        headers={"Cache-Control": "max-age=3600"})
+    if not re.match(r"^#[0-9a-fA-F]{6}$", ring):
+        ring = "#4caf7d"
+    row, original, content = _photo_original(case_id, account)
+    cx, cy, cr = (0.5 if row.get(key) is None else row[key] for key in ("crop_cx", "crop_cy", "crop_r"))
+    stamp = str(row.get("updated_at") or "").replace("-", "").replace(":", "").replace(" ", "")
+    stamp += _photo_hash(row["fname"] + "|" + repr((cx, cy, cr)))
+    cache = original.with_name(f"{_photo_hash(account)}.{stamp}.{ring.lstrip('#')}.png")
+    try:
+        with photo_files:
+            avatar = cache.read_bytes()
+    except OSError:
+        try:
+            avatar = _circle_avatar(content, ring.upper(), cx, cy, cr)
+        except Exception as e:
+            raise HTTPException(500, f"头像生成失败: {e}")
+        _keep_avatar(cache, original, avatar)
+    return Response(avatar, media_type="image/png", headers={"Cache-Control": "max-age=3600"})
+
 
 # ---------------- 导出 ----------------
 

@@ -1,8 +1,9 @@
 """Optional location hints for one investigation. No model, source handles or publication grant."""
-from contextlib import nullcontext
+from contextlib import contextmanager
 import json
 
 from .. import knowledge
+from ... import db
 from . import evidence
 
 
@@ -82,9 +83,31 @@ class ReviewLibrary:
     def valid_for(self, case):
         return self.grant is None or (case == self.case and self.current())
 
+    def wait(self):
+        """Let a page's request to the library end, which may start an engine, while this thread holds nothing."""
+        if self.grant is not None:
+            with self.grant.publication_lock:
+                pass
+
+    @contextmanager
     def lock(self):
-        # Service operations take this lock before looking up the case in DuckDB.
-        return self.grant.publication_lock if self.grant is not None else nullcontext()
+        """The database's writer and the library's lock together, waiting for either only while holding neither.
+
+        An import holds the writer for minutes, and the library's lock answers its pages; a page's request may
+        hold the library's lock for long, and every write needs the writer."""
+        if self.grant is None:
+            yield
+            return
+        library = self.grant.publication_lock
+        while True:
+            self.wait()
+            with db.read_lock():
+                if library.acquire(blocking=False):
+                    try:
+                        yield
+                    finally:
+                        library.release()
+                    return
 
     def read(self, binding, target):
         from ..knowledge import lookup

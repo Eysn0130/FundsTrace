@@ -70,10 +70,11 @@ def test_a_canvas_is_saved_and_renamed_while_a_long_write_runs(client, database,
     asked = [_answer(lambda: _save(client, cid, canvas_id=kept, name="改过", snapshot={"nodes": [{"id": "SYN-A"}], "edges": []})),
              _answer(lambda: _save(client, cid, name="新画布")),
              _answer(lambda: client.post("/api/canvases/rename", json={"case_id": cid, "canvas_id": doomed, "name": "改名"})),
-             _answer(lambda: _save(client, cid, canvas_id=doomed + 1000, name="没有这张"))]
+             _answer(lambda: _save(client, cid, canvas_id=doomed + 1000, name="没有这张")),
+             _answer(lambda: client.post("/api/canvases/default-layout", json={"case_id": cid, "layout": {"layout": "auto"}}))]
     for thread, _ in asked:
         thread.join(30)
-    assert [answers[0].status_code for _, answers in asked] == [200, 200, 200, 404]
+    assert [answers[0].status_code for _, answers in asked] == [200, 200, 200, 404, 200]
     created = asked[1][1][0].json()["canvas_id"]
     # A deletion belongs to the writers' turn, and comes after what was saved before it.
     deletion, deleted = _answer(lambda: client.delete(f"/api/canvases/{doomed}", params={"case_id": cid}).status_code)
