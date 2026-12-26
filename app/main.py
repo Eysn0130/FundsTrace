@@ -1767,6 +1767,38 @@ def track_review(body: TrackReviewIn):
     return {"ok": True, "checks": checks}
 
 
+class TraceAnswerIn(BaseModel):
+    case_id: int
+    canvas_id: int = 0
+    anchor_id: int = Field(gt=0, lt=2**63)
+    direction: Literal["source", "target"]
+    verdict: Literal["chosen", "unknown", "open"]
+    # The answer the review showed ("" for none): one given since is not replaced unseen.
+    mark: str = Field(max_length=25_000, pattern=r"^((active|dormant|judged):[0-9]+(,[0-9]+)*)?$")
+    flow_ids: list[int] = Field(default_factory=list, max_length=1000)
+    review_token: str = Field(pattern=r"^[0-9a-f]{32}$")
+
+
+@app.post("/api/track/answer")
+def answer_track(body: TraceAnswerIn):
+    """The user answers an open step in the review opened at it: these records, none of them, or takes the answer back."""
+    from .services import tracing
+    if bool(body.flow_ids) != (body.verdict == "chosen"):
+        raise HTTPException(422, "请选择要认定的原始记录")
+    with _case_transaction(body.case_id):
+        from .services import book_scope
+        if books := book_scope.active:
+            books.bind_live(body.case_id, body.canvas_id)
+        _require_canvas(body.case_id, body.canvas_id)
+        trace_review.verify_answer(body.review_token, body.case_id, body.canvas_id, body.anchor_id, body.flow_ids,
+                                   tracing.answered(body.case_id, body.canvas_id, body.anchor_id, body.direction))
+        chosen = _require_flows(body.case_id, body.flow_ids, effective=True)
+        if _undrawable(body.case_id, chosen) or _without_paired(body.case_id, chosen)[0] != chosen or not tracing.answer(
+                body.case_id, body.canvas_id, body.anchor_id, body.direction, None if body.verdict == "open" else chosen, body.mark):
+            raise HTTPException(409, "这一步已更新，请重新打开核对")
+    return {"ok": True, "anchor_id": str(body.anchor_id), "direction": body.direction, "verdict": body.verdict}
+
+
 @app.delete("/api/track/review")
 def revoke_track_review(body: TrackReviewIn):
     """End in-flight review authority without altering any user decision or tracked row."""

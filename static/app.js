@@ -8126,7 +8126,7 @@ function syncContextSelection() {
       || !group?.member_ids.every(id => visible.has(String(id)))
       || button.dataset.mirrorVerdict === 'same' && mirrorSameUnavailable(group);
   });
-  $$('#ctxSuggest [data-mirror-pair], #ctxSuggest [data-mirror-page], #ctxSuggest [data-same-side], '
+  $$('#ctxSuggest [data-trace-answer], #ctxSuggest [data-mirror-pair], #ctxSuggest [data-mirror-page], #ctxSuggest [data-same-side], '
     + '#ctxSuggest [data-same-side-page], #ctxSuggest [data-same-side-group-verdict]').forEach(button => {
     button.disabled = !ready || !!selection?.mirrorSubmitting || !!selection?.mirrorPaging || button.dataset.locked === 'true';
   });
@@ -8499,6 +8499,47 @@ function reportedDestinationMarkup(value, visible) {
   </section>`;
 }
 
+/* The user's answer to an open step of a trace. With ``ids``, the button of one candidate, which joins those already
+ * chosen, as one sum may go out in several payments; without, what the step itself takes: none of the records shows it, or the answer given is taken back. */
+function traceAnswerMarkup(answer, role, ids = null) {
+  if (!answer) return '';
+  const word = role === 'source' ? '来源' : '去向', chosen = answer.row_ids;
+  if (answer.party && ids) return ''; // Whom the original names was judged, not which record: that is taken back first.
+  const button = (verdict, label) => `<button type="button" class="btn small" data-trace-answer="${verdict}"
+    data-trace-role="${role}" data-trace-mark="${esc(answer.mark || '')}"${ids ? ` data-ids="${esc([...new Set([...(chosen || []), ...ids])].join(','))}"` : ''}>${label}</button>`;
+  if (ids) {
+    const kept = chosen && ids.every(id => chosen.includes(id));
+    return `<span class="sg-pair-actions sg-trace-actions">${kept ? `<span>已认定为${word}</span>` : button('chosen', `认定为${word}`)}</span>`;
+  }
+  return `<span class="sg-pair-actions sg-trace-actions">${answer.open ? button('unknown', `认定${word}不明`) + (answer.mark ? button('open', '撤回认定') : '')
+    : `<span role="status">${answer.party ? '对方按原句判断' : chosen.length ? `已认定 ${fmtCount(chosen.length)} 笔${word}` : `已认定${word}不明`}</span>${button('open', '撤回认定')}`}</span>`;
+}
+
+async function submitTraceAnswer(selection, { traceRole: role, traceAnswer: verdict, traceMark: mark, ids }) {
+  const context = selection.context, operation = beginMirrorSubmission(selection, context);
+  if (!operation) return;
+  try {
+    await api('/api/track/answer', { method: 'POST', ...jsonOpts({ case_id: context.caseId, canvas_id: context.canvasId || 0,
+      anchor_id: String(selection.flowId), direction: role, verdict, mark, flow_ids: verdict === 'chosen' ? ids.split(',') : [],
+      review_token: selection.data.review.token }) });
+    if (!operation.canRefresh()) return;
+    const picks = $$('#ctxTbody .ctx-ck:checked').map(box => box.dataset.id), scroll = $('#ctxTableScroll').scrollTop;
+    if (operation.current()) selection.reloadingDecision = true;
+    await loadGraph();
+    if (!operation.current()) return;
+    selection.keepPicks = picks;
+    await loadContext();
+    if (operation.reloaded()) {
+      $('#ctxTableScroll').scrollTop = scroll;
+      $(`#ctxSuggest [data-trace-role="${role}"]`)?.focus({ preventScroll: true });
+    }
+  } catch (error) {
+    if (operation.current()) toast(error.message || '认定未完成', 'err');
+  } finally {
+    operation.release();
+  }
+}
+
 function renderSuggestions(rows) {
   const wrap = $('#ctxSuggest'), selection = state.ctx, context = selection.context;
   stopContextExplanations(selection);
@@ -8518,6 +8559,8 @@ function renderSuggestions(rows) {
   const checkNames = { ledger_roles: '收付角色', currency_amount: '同币金额', order: '时序',
     own_balance: '本方余额', adjacent_balances: '对侧余额', interval_records: '区间流水' };
   const group = (role, title) => {
+    // A traced step with nothing to decide shows no dot; its basis is named here so it never reads as decided.
+    const step = completeWindow && !selection.edge && (review.trace_steps || []).find(entry => entry.direction === role);
     const list = (suggestions[role + 's'] || []).map((item, index) => {
       const ids = (item.ids || []).map(String).filter(id => visible.has(id));
       const complete = completeWindow && ids.length === item.ids.length
@@ -8543,10 +8586,9 @@ function renderSuggestions(rows) {
         ${allocation ? `<span class="sg-allocation">${esc(allocation)}</span>` : ''}
         <span class="sg-evidence" hidden>${esc((basis || '可回查高亮的原始记录。') + scoreNote)}${locations.length ? `<br>${esc(locations.join('；'))}` : ''}
         ${fieldCheck}</span></button>
-        <p id="${description}" class="sg-judgment" role="status">${esc(scopeNotice)}</p></div>`;
+        <p id="${description}" class="sg-judgment" role="status">${esc(scopeNotice)}</p>${
+          complete ? traceAnswerMarkup(step?.answer, role, ids) : ''}</div>`;
     }).join('');
-    // A traced step with nothing to decide shows no dot; its basis is named here so it never reads as decided.
-    const step = completeWindow && !selection.edge && (review.trace_steps || []).find(entry => entry.direction === role);
     const settled = step?.status === 'none';
     const reviewedRange = step?.status === 'pending' && (step.route_result === 'range' || step.conditional_range === true);
     const proof = (step?.status === 'proven' || reviewedRange) && !step.withdrawn && visible.has(String(selection.flowId))
@@ -8576,10 +8618,17 @@ function renderSuggestions(rows) {
     </section>` : '';
     const observed = role === 'target' ? sourceDestination + (recorded || scoped) : '';
     return `<section class="sgroup"><h3 class="sg-title">${title}</h3>
-      <div class="sg-items" tabindex="0" role="region" aria-label="${title}列表">${refusal}${withdrawn}${grade}${allocations}${observed}${list || (refusal || withdrawn || observed || grade ? '' : `<p class="sg-empty">${empty}</p>`)}</div></section>`;
+      <div class="sg-items" tabindex="0" role="region" aria-label="${title}列表">${step?.answer?.open ? '' : traceAnswerMarkup(step?.answer, role)}${refusal}${withdrawn}${grade}${allocations}${observed}${list || (refusal || withdrawn || observed || grade ? '' : `<p class="sg-empty">${empty}</p>`)}${
+        step?.answer?.open ? traceAnswerMarkup(step.answer, role) : ''}</div></section>`;
   };
   wrap.innerHTML = mirrorGroupMarkup(selection, visible) + sameSideGroupMarkup(selection, visible)
     + group('source', '来源') + group('target', '去向');
+  wrap.querySelectorAll('[data-trace-answer]').forEach(button => {
+    button.onclick = () => {
+      if (!contextIsCurrent(selection, context) || selection.phase !== 'ready' || !button.isConnected || button.disabled) return;
+      void submitTraceAnswer(selection, button.dataset);
+    };
+  });
   wrap.querySelectorAll('[data-same-side]').forEach(button => {
     button.onclick = () => {
       if (!contextIsCurrent(selection, context) || selection.phase !== 'ready' || !button.isConnected || button.disabled) return;

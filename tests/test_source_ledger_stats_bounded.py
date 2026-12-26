@@ -32,6 +32,12 @@ UNORIENTED_POLICY = source_ledger.UNORIENTED_POLICY
 SOURCE_OBSERVATION_POLICY = source_ledger.SOURCE_OBSERVATION_POLICY
 
 
+def frozen_evidence(text):
+    """A blank currency counts as RMB (the user's rule of 2026-12-25); what a row writes stays as written."""
+    evidence = validate(text)
+    return {**evidence, "currency": evidence["source_currency"] or "CNY"}
+
+
 def frozen_records(case_id, ids):
     """Load selected observations and their required source context, per read.
 
@@ -53,9 +59,9 @@ def frozen_records(case_id, ids):
     rows = db.q_raw(query + selected + order, [case_id, ids])
     members, originals = set(), set()
     for row in rows:
-        evidence = row["evidence"] = validate(row.pop("ledger_evidence"))
+        evidence = row["evidence"] = frozen_evidence(row.pop("ledger_evidence"))
         if (evidence["direction"] != "unknown" and evidence["kind"] != "context"
-                and evidence["source_currency"] and evidence["row"]["balance"] is not None
+                and evidence["currency"] and evidence["row"]["balance"] is not None
                 and evidence["row"]["trade_time"] and evidence["balance_before"] is None):
             members.add((row["source_id"], row["member_path"]))
         if row["disposition"] == "cancelled" and row["reason_code"] == "matched_cancellation":
@@ -73,7 +79,7 @@ def frozen_records(case_id, ids):
         [case_id, ids, [item[0] for item in members], [item[1] for item in members],
          [item[0] for item in originals], [item[1] for item in originals]])
     for row in rows:
-        row["evidence"] = validate(row.pop("ledger_evidence"))
+        row["evidence"] = frozen_evidence(row.pop("ledger_evidence"))
     return rows
 
 

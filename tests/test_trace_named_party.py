@@ -1,0 +1,205 @@
+"""The other party a sentence names in its own column: what may be asked, what the check proves, and the write-back."""
+import json
+
+import pytest
+
+from app import analysis_snapshot, db
+from app.services.decisions import claims, party_mentions, trace_named_party as named, trace_route
+from test_proven_destinations import A, B, C, graph, trace
+from test_trace_answer import _answer
+from test_trace_route import _reopen
+from test_trace_settled_routes import _case, _drawn, _ends, _step, _withdraw, local  # noqa: F401
+from test_trace_written_party import NAME, OTHER, OWN, _written
+
+SAID = f"应{NAME}要求货款付其本户"
+
+
+def _cut(value):
+    return [(item.kind, value[item.start:item.end]) for item in party_mentions.mentions(value)]
+
+
+@pytest.mark.parametrize("value,found", [
+    (SAID, [("company", NAME)]), ("李仿练已收讫运费", [("person", "李仿练")]), ("孙试样（个人），订单H78969194", [("person", "孙试样")]),
+    (f"按合同D69912528付{NAME}货款", [("company", NAME)]), (f"{NAME}转交{OTHER}货款", [("company", NAME), ("company", OTHER)]),
+    ("赵验测转交孙设练运费", [("person", "赵验测"), ("person", "孙设练")]), (f"{NAME} {C} 货款", [("company", NAME), ("number", C)]),
+    ("付货款", []), ("订单H78969194", []), ("", [])])
+def test_every_name_a_sentence_writes_is_cut_out_whole(value, found):
+    assert _cut(value) == found
+
+
+@pytest.mark.parametrize("value", [f"代{NAME}收取运费", f"货款已向{NAME}报备", f"{NAME}欠的货款先行垫上", f"经{NAME}转交", "货款，赵练样在场见证",
+                                   f"{NAME}退货后货款改付别家", f"原订{NAME}的货款取消，另付他方",
+                                   f"{NAME}居间促成", f"张三牵线，付{NAME}", f"受张三授权，款到{NAME}", f"{NAME}授权张三收款", "本应付张三，现付合成五金店",
+                                   "先付张三，后转合成五金店", "不付张三", "张三收到，转合成建材经营部",
+                                   f"{NAME} {C} 的张三已收", f"代 {C} {NAME} 收", f"{NAME}（{C}）会计张三"])
+def test_a_go_between_is_never_asked_about(value):
+    found = party_mentions.mentions(value)
+    assert found and any(party_mentions.between(value, item, found) for item in found)
+
+
+@pytest.mark.parametrize("value", ["张三未收到", "张三没收到货款", "张三拒收", "张三暂收", f"已把货款打到{NAME}", f"误付{NAME}", f"冒充{NAME}",
+                                   f"李仿练安排{NAME}收款", "张三妻收", "张三儿收", "张三夫收", f"张三找{NAME}收款", f"张三是{NAME}股东",
+                                   f"款进{NAME}账", f"{NAME}的张三已收", f"{NAME}会计张三已收",
+                                   *(f"张三{word}收" for word in "速昨早照立老刚也签实先后又都现原全正只共今亲等")])
+def test_a_name_that_cannot_be_cut_for_certain_is_not_asked_about(value):
+    found = party_mentions.mentions(value)
+    assert not found or any(party_mentions.between(value, item, found) for item in found)
+
+
+@pytest.mark.parametrize("value", [SAID, "李仿练已收讫运费", f"{NAME} {C} 货款", f"结给{NAME} {C} 的货款"])
+def test_a_plain_sentence_about_one_party_is_asked_about(value):
+    found = party_mentions.mentions(value)
+    assert found and not any(party_mentions.between(value, item, found) for item in found)
+
+
+def _question(cid, anchor):
+    return named.prepare(cid, int(anchor), analysis_snapshot.revision(cid))
+
+
+def _ticket(cid, anchor, canvas=0):
+    return trace_route._tickets(cid, canvas, [int(anchor)], analysis_snapshot.revision(cid)).get(int(anchor), {}).get("ticket")
+
+
+def _publish(cid, anchor, question, ticket=None, canvas=0):
+    with db.transaction():
+        return named.publish(cid, canvas, int(anchor), analysis_snapshot.revision(cid), question.digest,
+                             ticket or _ticket(cid, anchor, canvas))
+
+
+@pytest.mark.parametrize("value,text", [(SAID, NAME), ("李仿练已收讫运费", "李仿练"), (f"结给{NAME} {C} 的货款", NAME)])
+def test_a_yes_settles_the_step_says_what_is_judged_and_can_be_taken_back(client, make_case, value, text):
+    cid, ids, job = _case(client, make_case, _written(value))
+    anchor = ids[B, A, "100.03"]
+    out, drawn = _ends(ids, anchor)
+    before = db.q_raw("select * exclude(id) from effective_flows where case_id=? order by id", [cid])
+    assert trace(client, cid, anchor, x=1)["picked_ids"] == []
+    asked, revision = _question(cid, anchor), analysis_snapshot.revision(cid)
+    assert asked.reason is None and json.loads(asked.dossier.text)["标出的内容"] == text
+    # Nothing but a yes on the very same originals is written.
+    for digest, choice in ((asked.digest, "NO"), (asked.digest, "DEFER"), ("0" * 64, "YES")):
+        assert not claims.checked(named.verify(cid, int(anchor), revision, digest, choice)).supported
+    checked = claims.checked(named.verify(cid, int(anchor), revision, asked.digest, "YES"))
+    assert checked.supported and claims.assessed(checked) and {fact.kind for fact in checked.facts} == {
+        "trace_step_amounts", "trace_text_in_cell", "trace_name_not_own", "trace_no_listed_word"}
+    pending = _step(client, cid, anchor)["proof"]
+    assert _publish(cid, anchor, asked)
+    for cold in (False, True):
+        if cold:
+            _reopen()
+        step = _step(client, cid, anchor)
+        assert step["status"] == "proven" and step["answer"] == {"open": False, "party": True, "mark": f"judged:{','.join(out)}"}
+        assert step["party_basis"] == "judged"
+        assert f"列写着：{value}。据此判断对方是{text}，金额仍只按余额核算。" in step["proof"]["sentence"]
+        assert [step["proof"][key] for key in ("lower", "upper", "allocations")] == [pending[key] for key in ("lower", "upper", "allocations")]
+        assert _drawn(client, cid) == drawn and not graph(client, cid)["trace_pending"]
+    assert db.q_raw("select * exclude(id) from effective_flows where case_id=? order by id", [cid]) == before
+    _answer(client, cid, anchor, "open")
+    assert graph(client, cid)["trace_pending"] and _step(client, cid, anchor)["status"] == "pending"
+    # The same judgment is neither asked for nor written again.
+    assert _question(cid, anchor).reason == "named_party_taken_back" and not _publish(cid, anchor, asked)
+    _withdraw(client, cid, job)
+    assert not graph(client, cid)["tracked_ids"]
+
+
+@pytest.mark.parametrize("value", [f"应{OWN}要求货款付其本户", f"代{NAME}收取运费", f"{NAME}与{OTHER}均已收讫", "货款已付清"])
+def test_what_is_the_account_itself_or_not_one_party_is_not_asked(client, make_case, value):
+    cid, ids, _ = _case(client, make_case, _written(value))
+    anchor = ids[B, A, "100.03"]
+    trace(client, cid, anchor, x=1)
+    asked = _question(cid, anchor)
+    assert asked.reason in {"named_party_not_single", "named_party_unavailable"} and asked.dossier is None
+
+
+@pytest.mark.parametrize("heading", ["对方代理人", "原收款单位", "对方编号"])
+def test_a_column_of_somebody_else_is_not_asked_about(client, make_case, heading):
+    cid, ids, _ = _case(client, make_case, _written(SAID, heading))
+    anchor = ids[B, A, "100.03"]
+    trace(client, cid, anchor, x=1)
+    assert _question(cid, anchor).dossier is None
+
+
+def test_a_number_that_names_a_ledger_of_the_case_reopens_the_step(client, make_case):
+    from test_proven_destinations import E, imported, statement
+    cid, ids, _ = _case(client, make_case, _written(f"结给{NAME} {C} 的货款"))
+    anchor = ids[B, A, "100.03"]
+    trace(client, cid, anchor, x=1)
+    assert _publish(cid, anchor, _question(cid, anchor))
+    imported(client, cid, statement(C, ("2026-05-20 11:00:00", E, "进", "7.00")), "other.csv")
+    assert _step(client, cid, anchor)["status"] == "pending" and graph(client, cid)["trace_pending"]
+    assert _question(cid, anchor).reason == "named_party_not_single"
+
+
+def _judged(client, make_case, value=SAID):
+    cid, ids, job = _case(client, make_case, _written(value))
+    anchor = ids[B, A, "100.03"]
+    trace(client, cid, anchor, x=1)
+    question = _question(cid, anchor)
+    assert _publish(cid, anchor, question)
+    return cid, ids, job, anchor, question
+
+
+def test_a_judgment_taken_back_goes_from_a_copied_canvas_too_and_does_not_return_with_the_file(client, make_case):
+    cid, ids, job, anchor, _ = _judged(client, make_case)
+    copy = client.post("/api/canvases/clone", json={"case_id": cid, "from_canvas": 0, "name": "SYN copy", "snapshot": {}}).json()["canvas_id"]
+    receipts = lambda: db.q_raw("select canvas_id from trace_requests where case_id=? and route_receipt_json is not null order by 1", [cid])
+    assert [row["canvas_id"] for row in receipts()] == [0, copy]
+    _answer(client, cid, anchor, "open")
+    assert not receipts() and _question(cid, anchor).reason == "named_party_taken_back"
+    assert {row["canvas_id"] for row in db.q_raw("select canvas_id from trace_pending where case_id=?", [cid])} == {0, copy}
+    # The file withdrawn and imported again gives other records of the same original rows.
+    _withdraw(client, cid, job)
+    from test_proven_destinations import imported, rows_by
+    imported(client, cid, _written(SAID), "again.csv")
+    anchor = rows_by(client, cid)[B, A, "100.03"]
+    trace(client, cid, anchor, x=1)
+    assert _question(cid, anchor).reason == "named_party_taken_back"
+
+
+def test_a_judgment_taken_back_travels_with_the_case(client, make_case):
+    from test_destination_verification import restore
+    import io
+    import zipfile
+    cid, _, _, anchor, _ = _judged(client, make_case)
+    package = client.get(f"/api/cases/{cid}/export").content
+    assert not any("refusals" in name for name in zipfile.ZipFile(io.BytesIO(package)).namelist())
+    restored = restore(client, package)
+    assert not db.q_raw("select 1 from trace_party_refusals where case_id=?", [restored])
+    client.delete(f"/api/cases/{restored}").raise_for_status()
+    _answer(client, cid, anchor, "open")
+    kept = lambda case: db.q_raw("select cell,identity from trace_party_refusals where case_id=? order by all", [case])
+    restored = restore(client, client.get(f"/api/cases/{cid}/export").content)
+    assert kept(cid) and kept(restored) == kept(cid)
+    client.delete(f"/api/cases/{restored}").raise_for_status()
+    assert not kept(restored) and kept(cid)
+
+
+def test_an_answer_of_the_user_in_place_of_a_judged_party_keeps_it_away(client, make_case):
+    cid, ids, _, anchor, _ = _judged(client, make_case)
+    _answer(client, cid, anchor, "unknown")
+    assert _step(client, cid, anchor)["status"] == "judged"
+    _answer(client, cid, anchor, "open")
+    assert _step(client, cid, anchor)["status"] == "pending" and _question(cid, anchor).reason == "named_party_taken_back"
+
+
+def test_nothing_is_written_on_a_step_the_user_answered_or_took_off_meanwhile(client, make_case):
+    for change in ("answer", "remove"):
+        cid, ids, _ = _case(client, lambda name: make_case(f"{name}, {change}"), _written(SAID))
+        anchor = ids[B, A, "100.03"]
+        trace(client, cid, anchor, x=1)
+        question, ticket = _question(cid, anchor), _ticket(cid, anchor)
+        assert ticket
+        if change == "answer":
+            _answer(client, cid, anchor, "unknown")
+        else:
+            db.x("delete from tracked_flows where case_id=? and flow_id=?", [cid, int(anchor)])
+        before = db.q_raw("select * from trace_requests where case_id=?", [cid]), graph(client, cid)["tracked_ids"]
+        assert not _publish(cid, anchor, question, ticket)
+        assert before == (db.q_raw("select * from trace_requests where case_id=?", [cid]), graph(client, cid)["tracked_ids"])
+
+
+def test_the_name_of_a_ledger_of_the_case_reopens_a_judged_step(client, make_case):
+    from test_proven_destinations import E, imported, statement
+    cid, ids, _, anchor, _ = _judged(client, make_case)
+    book = statement(C, ("2026-05-20 11:00:00", E, "进", "7.00")).decode().replace(",丙,", f",{NAME},").encode()
+    imported(client, cid, book, "other.csv")
+    assert _step(client, cid, anchor)["status"] == "pending" and graph(client, cid)["trace_pending"]
