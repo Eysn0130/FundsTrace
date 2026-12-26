@@ -53,8 +53,9 @@ _PAID = re.compile(r"实付|(?:转|付|打|汇|收)(?:给|了|到|过|款)|多�
 _ASKS = re.compile(r"请问|请提供|请告[知诉]|请确认|哪一?[个年位家]|是指|您想|需要我")
 
 
-def _of_documents(facts):
-    return bool(set(canvas_library.contracts(facts.question)) - facts.trades or canvas_library.ABOUT.search(facts.question))
+def of_documents(facts):
+    return bool(set(canvas_library.contracts(facts.question)) - facts.trades or (
+        "知识库" in facts.question if facts.files else canvas_library.ABOUT.search(facts.question)))  # 合同.docx on the disk is read there.
 
 
 def again(facts, text, described=False):
@@ -62,7 +63,7 @@ def again(facts, text, described=False):
     if facts.unread == case_database.BUSY:
         return None
     text = _CITED.sub("", text).strip()
-    if _of_documents(facts) and not facts.documents and (facts.used or described):
+    if of_documents(facts) and not facts.documents and (facts.used or described):
         return "用户还问到合同等资料。用 case_library_search 查原文。"
     if facts.documents and not facts.found() and not facts.flows and not facts.empties and _PAID.search(facts.question):
         return "用户还问了实际转了多少钱。" + ("用户点名了对方，就用 case_db_summary 按这个对方查流水。编号像流水号，就填 trade_no 查。都不是就直接结束，不要拿全案流水去凑。"
@@ -165,7 +166,7 @@ def _results(facts, cited):
     if (absent := facts.absent - facts.trades) and _PAID.search(facts.question):
         said.append(f"没有找到写有 {'、'.join(sorted(absent))} 的合同，" + (
             "以上流水没有和这份合同核对。" if found or facts.flows else "这份合同实际付了多少没有核对。"))
-    if _of_documents(facts) and not facts.documents:
+    if of_documents(facts) and not facts.documents:
         said.append("合同等资料这次没有查。")
     if facts.unread == case_database.BUSY:
         said.append("后台正在核对流水，" + ("这一问没有查完，以上结果不全。" if blocks else "这一问还没有查账。") + "请稍后再问一次。")

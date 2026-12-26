@@ -6,7 +6,7 @@ import json
 from fastapi import HTTPException
 
 from .. import analysis_snapshot, db
-from . import canvas_flows, canvas_library, canvas_pairs, case_database, case_database_drill as drill
+from . import canvas_answer, canvas_flows, canvas_library, canvas_pairs, canvas_paths, case_database, case_database_drill as drill
 from .decisions import evidence, shown_text
 
 SCHEMA_TOOL = "case_db_schema"
@@ -267,7 +267,12 @@ def for_canvas(scope, active, facts=None, opened=lambda source: None):
     lent = official_review_wire.check_tools(
         investigate.as_review_tools(tools, {name: tool.target_schema for name, tool in tools.items()}, scope))
 
+    # Told to the model alone: the person asked nothing of the kind, and gets no word of what is missing.
+    unasked = "这是文件路径或文件名里的字，不是要在本案里查的内容。要看那个文件就直接读文件。"
+
     def ask(arguments):
+        if any(isinstance(arguments.get(key), str) and not canvas_paths.rest(arguments[key], flows.facts) for key in ("trade_no", "summary") if arguments.get(key)):
+            return unasked, {}
         try:
             finding = summary.run(scope, arguments)
         except evidence.Unavailable as error:
@@ -282,12 +287,19 @@ def for_canvas(scope, active, facts=None, opened=lambda source: None):
             raise investigate.ReviewToolFailure("target_invalid")
         if not active():
             raise investigate.ReviewToolFailure("stale")
+        query = canvas_paths.rest(arguments["query"], flows.facts)
+        if not query:
+            return unasked, {}
+        used = flows.facts.used
         try:
-            found = canvas_library.look(scope["case_id"], arguments["query"][:120], flows.facts)
+            found = canvas_library.look(scope["case_id"], query[:120], flows.facts)
         except (canvas_library.lookup.Unavailable, ValueError, OSError):
             # Not the same as finding nothing, and no reason to end the question.
             found = "**本案知识库现在读不了**，合同、笔录等文字内容没有查到。"
             flows.facts.absent = set()
+        if flows.facts.files and "**资料《" not in found and not canvas_answer.of_documents(flows.facts):
+            flows.facts.used = used  # A file was to be read, and nobody asked what the case's papers say.
+            return "本案知识库里没有相关内容，用户问的是文件，直接读文件。", {}
         if again := canvas_flows.repeated(flows.facts, found):
             return again, {}
         flows.facts.blocks.append(found)
