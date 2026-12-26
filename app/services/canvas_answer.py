@@ -102,7 +102,10 @@ def answer(facts, text, other=False):
     """`other`: the person asked for more than the books, or the model did more, such as a file or a reminder."""
     cited, text = {int(number) for number in _CITED.findall(text)}, canvas_flows.unlinked(_CITED.sub("", text)).strip()
     if facts.used or facts.unfinished or facts.unread:
-        return _results(facts, cited) + (f"\n\n**其他部分**（不是查账结果）\n\n{text}" if other and text else "")
+        results = _results(facts, cited)
+        if other and text and results == NOTHING:
+            return text + "\n\n以上不是查账结果。"  # What was done to a file stands without a word on the books.
+        return results + (f"\n\n**其他部分**（不是查账结果）\n\n{text}" if other and text else "")
     if not text:
         return NOTHING
     if _CHAT.fullmatch(facts.question):

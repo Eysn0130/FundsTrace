@@ -1,7 +1,7 @@
 // Case Host only. Three tools that make, change and read Office files in the case folder, and the program's own word on files:
 // no call runs on a path that only looks like the case folder, and no answer says a file is saved when it is not.
 import {createHash, randomUUID} from 'node:crypto';
-import {readFile, realpath, unlink} from 'node:fs/promises';
+import {readFile, realpath, stat, unlink} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -10,27 +10,28 @@ import {claims} from './office-claims.mjs';
 import {readOfficeFile} from './office-view.mjs';
 import {below, listOutputs} from './outputs.mjs';
 import {pathObjection} from './office-paths.mjs';
-import {FORMATS, OfficeFileError, auditOfficeFile, createOfficeFile, editOfficeFile} from './office-files.mjs';
-import {asksForFile, caseRows, officeTools} from './office-case.mjs';
+import {CannotTurn, FORMATS, OfficeFileError, auditOfficeFile, createOfficeFile, editOfficeFile} from './office-files.mjs';
+import {conditionsOf} from './office-books.mjs';
+import {asksForFile, caseRows, officeTools, ordersFile, turnFiles} from './office-case.mjs';
 
 export const inject = ['tools', 'llm', 'agents'];
 const [MAKE, EDIT, READ] = officeTools;
 
 const table = {type:'object', additionalProperties:false, required:['columns','rows'], properties:{
   columns:{type:'array', description:'列名，或 {name,type}。type 可选 text、amount、integer、number、percent、date。账号、卡号、流水号一律是文字。', items:{}},
-  rows:{type:'array', items:{type:'array', items:{}}, description:'每行一个数组，顺序同 columns，空格子写 ""。不要写列名行和合计行。Excel 里可写公式，数据从第 2 行开始。'},
+  rows:{type:'array', items:{type:'array', items:{}}, description:'每行一个数组，顺序同 columns，空格子写 ""。本案流水的姓名、笔数、金额不要写在这里，用 case_flows。不要写列名行和合计行。Excel 里可写公式，数据从第 2 行开始。'},
   total:{type:'array', items:{type:'string'}, description:'要合计的列名，合计行由程序算好写入。'}}};
 const sections = {type:'array', items:{type:'object', additionalProperties:false, properties:{
   heading:{type:'string'}, text:{type:'string', description:'正文，换行分段。'}, table,
   case_flows:{type:'object', description:'放本案流水时用。写和 case_db_summary 相同的条件，如 {"party":"张三"}，全案写 {}。金额、明细和合计由程序从数据库取，不要抄写。show 可选 both、sums、rows。'}}},
-  description:'依次的内容。Excel 每个 table 一张工作表，PowerPoint 每节一页起。'};
+  description:'依次的内容。Excel 每个 table 一张工作表，PowerPoint 每节一页，heading 写这一页的内容，不写“第一页”。'};
 const definitions = {
   [MAKE]:{description:'新建 Word、Excel、PowerPoint 或 PDF 文件，一次给全内容。程序排版、算合计、重新打开核对并存入本案文件夹。',
     inputSchema:{type:'object', additionalProperties:false, required:['file','sections'], properties:{
       file:{type:'string', description:'只写文件名，如 对账表.xlsx。扩展名决定类型：docx、xlsx、pptx、pdf。'}, title:{type:'string'}, sections}}},
-  [EDIT]:{description:'修改本案文件夹里已有的 Word、Excel、PowerPoint 文件，其他内容不变，公式重新计算。',
+  [EDIT]:{description:'修改本案文件夹里已有的 Word、Excel、PowerPoint 文件，其他内容不变，公式重新计算。也用来把它们转成 PDF。',
     inputSchema:{type:'object', additionalProperties:false, required:['file'], properties:{
-      file:{type:'string', description:'文件名。'}, save_as:{type:'string', description:'用户要另存时写新文件名。'},
+      file:{type:'string', description:'文件名。'}, save_as:{type:'string', description:'用户要另存时写新文件名。转成 PDF 只写 file 和 save_as，如 合同.pdf，一次完成，不要先新建文件。'},
       changes:{type:'array', description:'Word、PowerPoint 写 {find,replace}，Excel 写 {sheet,cell,value}，value 可以是公式。', items:{type:'object', additionalProperties:false, properties:{
         find:{type:'string'}, replace:{type:'string'}, sheet:{type:'string'}, cell:{type:'string'}, value:{}}}},
       add:{...sections, description:'加在 Word 末尾的内容，写法同 ' + MAKE + '。'}, fix:{type:'boolean', description:'Excel 里金额存成了文字时写 true，程序改成数字并重算。'}}}},
@@ -38,27 +39,36 @@ const definitions = {
     inputSchema:{type:'object', additionalProperties:false, required:['file'], properties:{
       file:{type:'string', description:'文件名。'}, sheet:{type:'string', description:'Excel 只读这张工作表。'}, from:{type:'string', description:'没读完时照上次结果写，接着读。'}}}},
 };
-const skillNote = '在循迹里，新建 Word、Excel、PowerPoint、PDF 直接用 ' + MAKE + '，修改用 ' + EDIT + '，读内容用 ' + READ + '，一次调用就完成，不要写脚本。只写文件名，不要写完整路径。'
+const skillNote = '在循迹里，新建 Word、Excel、PowerPoint、PDF 直接用 ' + MAKE + '，修改和转成 PDF 用 ' + EDIT + '，读内容用 ' + READ + '，一次调用就完成，不要写脚本。只写文件名，不要写完整路径。'
   + '这些工具做不到时才用脚本，存完要再打开核对。';
 
 // Driving another program's window writes whatever that program likes, on computers that have it.
 const DRIVES = /(?:New-Object\s+-Com|CreateObject|GetActiveObject|Dispatch(?:Ex)?|ActiveXObject|EnsureDispatch)[^\n]{0,40}?(?:Word|Excel|PowerPoint|KWPS|KWPP|KET|WPS|WPP|ET)\.Application/i;
 const SCRIPT = /\.(?:py|ps1|js|mjs|cjs|vbs|bat|cmd|sh)$/i, ABOUT = /docx|pptx|xlsx|openpyxl|reportlab|\.pdf\b/i;
+// A file named as one on the way to another: 合同临时.docx.
+const isPassing = file => /临时|中间|过渡|(?:^|[^a-z])te?mp(?:[^a-z]|$)/i.test(path.basename(file, path.extname(file)));
+// Times of files move in steps.
+const TICK = 50;
 const digest = data => createHash('sha256').update(data).digest('hex');
 const textOf = content => (Array.isArray(content) ? content : []).filter(block => block.type === 'text').map(block => block.text).join('\n');
 const own = new Set([MAKE, EDIT, 'write', 'edit', 'apply_patch', 'str_replace_editor', 'present']);
 
-/** The person's words, and what the model was given to read, with the books apart. Null for `given`: pictures too. */
+/** The person's words, the conditions this question has read the books by, the last first, and what the model was given to read, with the books apart. Null for `given`: pictures too. */
 export function wordsOf(messages) {
   const calls = new Map(), said = [], given = [], books = [];
+  let asked = [];
   let pictures = false;
   for (const message of messages) {
     for (const block of Array.isArray(message.content) ? message.content : []) {
       if (block.type === 'tool-call') calls.set(block.id ?? block.callId ?? block.toolCallId, block.name);
+      if (block.type === 'tool-call' && block.name === 'mcp__fundstrace__case_db_summary') try {
+        const one = conditionsOf(typeof block.arguments === 'string' ? JSON.parse(block.arguments) : block.arguments);
+        asked = [one, ...asked.filter(other => JSON.stringify(other) !== JSON.stringify(one))].slice(0, 4);
+      } catch { /* Not a call that read anything. */ }
       if (block.type === 'image' || block.type === 'file') pictures = true;
     }
     if (message.role === 'user') {
-      if (['user','retry'].includes(message.source?.kind)) said.push(textOf(message.content));
+      if (['user','retry'].includes(message.source?.kind)) { said.push(textOf(message.content)); asked = []; }
       given.push(textOf(message.content));
     }
     if (message.role === 'tool') {
@@ -68,7 +78,7 @@ export function wordsOf(messages) {
       else if (!own.has(name)) given.push(textOf(message.content));
     }
   }
-  return {said:said.join('\n'), sources:pictures ? null : {given:given.join('\n'), books:books.join('\n')}};
+  return {said:said.join('\n'), last:said.at(-1) ?? '', sources:pictures ? null : {given:given.join('\n'), books:books.join('\n'), asked}};
 }
 
 export async function apply(ctx) {
@@ -81,7 +91,8 @@ export async function apply(ctx) {
 export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopRequest, root, channel}) {
   const made = new WeakMap(), saved = new WeakMap(), before = new WeakMap(), doubtful = new Map(), scripts = new Map();
   // Session -> when its turn began, and whether an Office file came of it.
-  const turns = new Map(), turn = id => { if (!turns.has(id)) turns.set(id, {since:Date.now(), files:false}); return turns.get(id); };
+  const turns = new Map(), turn = id => { if (!turns.has(id)) turns.set(id, {since:Date.now() - TICK, files:false, made:new Map()}); return turns.get(id); };
+  ctx.effect?.(() => () => turnFiles.clear());
 
   // The knowledge base's reader, reached over Main.
   const asked = new Map();
@@ -101,7 +112,7 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
       return result;
     } finally { asked.delete(id); signal.removeEventListener('abort', stop); }
   }
-  const words = agent => { try { return wordsOf(agent.session.deriveMessages()); } catch { return {said:'', sources:null}; } };
+  const words = agent => { try { return wordsOf(agent.session.deriveMessages()); } catch { return {said:'', last:'', sources:null}; } };
 
   // The Harness's own LibreOffice, by its public service.
   function engine(exec) {
@@ -133,12 +144,16 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
     try {
       const result = await work(args, {root, ...words(agent), carry, own:made.get(agent.session), words:one => wordsIn(one, exec.signal), ...engine(exec)});
       if (!result.file) return {content:[{type:'text', text:result.text}]};
-      saved.set(exec, result.file);
-      turn(agent.session.id).files = true;
+      if (!isPassing(result.file)) saved.set(exec, result.file);
+      const now = turn(agent.session.id);
+      now.files = true;
+      if (result.loose) now.loose = true;
+      now.made.set(result.file, digest(await readFile(result.file)));
       if (result.id) doubtful.delete(result.id);
       return {content:[{type:'text', text:result.text}]};
     } catch (error) {
       if (!(error instanceof OfficeFileError)) throw error;
+      if (error instanceof CannotTurn) turn(agent.session.id).cannot = true;
       return {isError:true, content:[{type:'text', text:(work === readOfficeFile ? '没有读到。' : '文件没有保存。') + error.message}]};
     }
   }
@@ -160,7 +175,11 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
     scripts.delete(id);
     if (turns.get(id)?.files) for (const [file, {hash, ran}] of kept ?? [])
       if (ran && !answer.includes(path.basename(file)) && digest(await readFile(file).catch(() => '')) === hash) await unlink(file).catch(() => {});
+    const agent = agentOf(id), said = agent ? words(agent).said : null;
+    for (const [file, hash] of turns.get(id)?.made ?? [])
+      if (said !== null && isPassing(file) && !said.includes(path.basename(file, path.extname(file))) && digest(await readFile(file).catch(() => '')) === hash) { await unlink(file).catch(() => {}); turns.get(id).made.delete(file); }
   }
+  const agentOf = id => ctx.agents.list?.().find(one => one.session.id === id);
   const isOffice = one => FORMATS.includes(path.extname(one.name).slice(1).toLowerCase()), marks = async () => new Map((await listOutputs(root).catch(() => [])).map(one => [one.id, one.mtime + ':' + one.size]));
   const commands = /^(?:bash|pwsh|run_code|job_|terminal)/;
   ctx.on('tools/pre-execute', async (exec, next) => {
@@ -189,7 +208,8 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
       const file = path.join(root, one.id);
       if (!known.has(one.id) && SCRIPT.test(one.name) && one.size < 1024 * 1024) { const made = helper(exec.agent, one.id, await readFile(file, 'utf8').catch(() => '')); if (made) made.ran = true; }
       if (!isOffice(one)) continue;
-      turn(exec.agent.session.id).files = true;
+      Object.assign(turn(exec.agent.session.id), {files:true, loose:true});
+      if (!known.has(one.id) && one.size < 50 * 1024 * 1024) turn(exec.agent.session.id).made.set(file, digest(await readFile(file).catch(() => '')));
       if (one.size > 50 * 1024 * 1024) continue;
       const wrong = auditOfficeFile(one.name, await readFile(file).catch(() => Buffer.alloc(0)));
       if (wrong.length) { doubtful.set(one.id, exec.agent?.session.id); notes.push(`程序核对：${one.id} ${wrong.join('')}` + (/存成了文字/.test(wrong.join('')) || /没有计算结果/.test(wrong.join('')) ? `请用 ${EDIT}，写 file 和 fix:true。` : '')); }
@@ -209,17 +229,53 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
   });
 
   // The last words of a turn: a file they call saved is looked for, and one that is not there is said to be missing.
-  ctx.on('llm/stream', (request, next) => { if (!request.purpose && isAgentLoopRequest(request)) turn(request.sessionId); return next(); });
+  ctx.on('llm/stream', (request, next) => {
+    if (request.purpose || !isAgentLoopRequest(request)) return next();
+    const id = request.sessionId, asked = request.messages?.findLast(one => one.role === 'user' && ['user', 'retry'].includes(one.source?.kind))?.id;
+    // What a turn that was cut off left behind belongs to no other question.
+    if (![undefined, asked].includes(turns.get(id)?.asked)) turns.delete(id);
+    turn(id).asked = asked;
+    turnFiles.set(id, {
+      // Asked for a file and none is there: what the model is told, once, before the person is answered.
+      missing:async () => {
+        const now = turn(id), agent = agentOf(id);
+        return !now.cannot && agent && ordersFile(words(agent).last) && !(await present(id)).length ? NOT_YET : null;
+      },
+      // The model said nothing: what is on the disk is still an answer.
+      words:async () => {
+        const files = await present(id), agent = agentOf(id);
+        if (!files.length && !(agent && ordersFile(words(agent).last))) return '';
+        turn(id).told = true;
+        return files.length ? files.map(({name, size}) => `文件已存好：${name}（${size < 1024 ? size + ' 字节' : Math.round(size / 1024) + ' KB'}）。`).join('\n') : NONE;
+      },
+      // The model goes on: these were not the last words.
+      goesOn:() => { turn(id).goesOn = true; },
+    });
+    return next();
+  });
+  const NONE = '这次没有生成或改动任何文件。', NOT_YET = `用户要的文件还没有做出来。现在就调用 ${MAKE} 做，一次写全内容，本案流水用 case_flows 由程序取数。修改已有文件或转成 PDF 用 ${EDIT}。做不了就用一句话说明原因。`;
+  /** The files of this turn, as they are on the disk now. */
+  async function present(id) {
+    const {since, made:mine} = turn(id), found = new Map();
+    for (const one of await listOutputs(root).catch(() => [])) if (isOffice(one) && one.mtime >= since && one.size > 0) found.set(path.join(root, one.id), {name:one.id, size:one.size});
+    for (const file of mine.keys()) { const {size} = await stat(file).catch(() => ({})); if (size > 0 && !found.has(file)) found.set(file, {name:below(root, file) ? path.relative(root, file).split(path.sep).join('/') : path.basename(file), size}); }
+    return [...found].filter(([file]) => !isPassing(file)).map(([, one]) => one);
+  }
   atTheEnd(ctx, isAgentLoopRequest, (id, answer) => verdict(answer, id).catch(() => ''));
   async function verdict(text, sessionId) {
-    const {since, files:came} = turn(sessionId);
+    const now = turn(sessionId);
+    if (now.goesOn) { now.goesOn = false; return ''; }
     await tidy(sessionId, text);
+    const agent = agentOf(sessionId), came = await present(sessionId);
     turns.delete(sessionId);
-    const files = await listOutputs(root), agent = ctx.agents.list?.().find(one => one.session.id === sessionId);
+    turnFiles.delete(sessionId);
+    const files = await listOutputs(root);
     const outside = agent ? [...made.get(agent.session)?.keys() ?? []].map(file => ({name:path.basename(file)})) : [];
     const {missing, nameless} = claims(text, [...files, ...outside]);
     const said = missing.map(({name, elsewhere}) => elsewhere ? `本案文件夹里没有“${name}”，程序也没有存到别处的记录，请到所说的位置核对。` : `本案文件里没有“${name}”，这个文件没有存成。`);
-    if (nameless && !came && agent && asksForFile(words(agent).said) && !files.some(one => one.mtime >= since)) said.push('这次没有存成任何文件。');
+    const orders = agent && ordersFile(words(agent).last);
+    if (!came.length && !now.told && !said.length && (orders || nameless && agent && asksForFile(words(agent).said))) said.push(NONE);
+    if (now.loose && /核对(?:后)?(?:一致|无误)/.test(text)) said.push('文件里的金额没有和本案流水核对，“核对一致”不是程序核对的结果。');
     for (const [id, owner] of doubtful) {
       if (owner !== sessionId) continue;
       doubtful.delete(id);

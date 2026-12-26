@@ -7,7 +7,7 @@ import {randomUUID} from 'node:crypto';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {protectHistory, retired, retireInput} from './canvas-history.mjs';
 import {localProvider} from '../policy/policy.mjs';
-import {asksForFile, caseRows, officeTools} from './office-case.mjs';
+import {asksForFile, caseRows, officeTools, turnFiles} from './office-case.mjs';
 
 export const inject = ['tools', 'llm', 'sessions'];
 const prefix = 'mcp__fundstrace__';
@@ -474,12 +474,24 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
           let said = [...parts.values()].join('\n\n');
           const doubt = noted(task.sessionId, request.messages, said);
           if (doubt) said += '\n\n' + doubt;
+          // A file was asked for and none is on the disk: one more step to make it.
+          const files = turnFiles.get(task.sessionId), missing = !task.nudged && await files?.missing();
+          if (missing) {
+            task.nudged = missing;
+            files.goesOn();
+            yield chunk;
+            continue;
+          }
+          // Without a word of the model's, the files themselves are the answer, and not that nothing was found.
+          const present = !said.trim() && await files?.words();
+          if (present) { said = present; task.other = true; }
           const checked = await exchange(task, 'ftdb.call',
             {name:'case_db_answer', arguments:{text:said, other:!!task.other}, question:task.question}, request.signal);
           if (!current(task) || checked?.isError) throw unavailable();
           // One more step when nothing was read, nothing was said, or all of it disagreed.
           if (checked.again && !task.nudged) {
             task.nudged = checked.again;
+            files?.goesOn();
             yield chunk;
             continue;
           }

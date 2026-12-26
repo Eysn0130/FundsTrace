@@ -12,7 +12,7 @@ import {createGateway} from '../workbench/gateway.mjs';
 import {prepareHosts} from '../workbench/host.mjs';
 import {readDocx, readPdf, readPptx, readXlsx} from '../workbench/office-read.mjs';
 
-const {port, token, caseId, canvasId, revision, sums} = JSON.parse(readFileSync(0, 'utf8'));
+const {port, token, caseId, canvasId, revision, sums, lines} = JSON.parse(readFileSync(0, 'utf8'));
 const root = await realpath(await mkdtemp(path.join(tmpdir(), '验收D资料 v2 张 San-')));
 const table = {columns:['日期','收款账号','金额'], rows:[['2025-01-02','0012345678901234567','890.12'],['2025-01-03','6222020000000000123','4300']], total:['金额']};
 const call = (name, args) => ({name, arguments:args});
@@ -108,13 +108,47 @@ try {
   const total = [...readXlsx(open('流水.xlsx'))[0].cells.values()].filter(cell => !cell.text && cell.value).map(cell => Number(cell.value));
   for (const sum of sums) assert.ok(total.includes(Number(sum)), `${sum} in ${total}`);
 
+  // ---- what the Windows test found, in its own words ----
+  // The model leaves the amounts it may not copy empty. The program fills them in, or nothing is saved.
+  const summary = call('mcp__fundstrace__case_db_summary', {currency:'CNY'}), names = lines.map(line => line[1]);
+  const listed = {columns:['收款方','笔数','金额'], rows:names.map(name => [name, '', '']), total:['笔数','金额']};
+  const paid = await ask('把 SYN-A 的付款按收款方汇总，做成 Excel 表，保存为 付款汇总.xlsx', [summary, call('make_office_file', {file:'付款汇总.xlsx', sections:[{heading:'付款汇总', table:listed}]}), '已保存 付款汇总.xlsx。']);
+  assert.equal(paid.results[1].error, false, paid.results[1].text);
+  const sheet = readXlsx(open('付款汇总.xlsx'))[0].cells, end = names.length + 2;
+  lines.forEach((line, at) => assert.deepEqual([sheet.get('B' + (at + 2)).value, Number(sheet.get('C' + (at + 2)).value)], [line[3], Number(line[4])]));
+  assert.ok(Math.abs(Number(sheet.get('C' + end).value) - lines.reduce((all, line) => all + Number(line[4]), 0)) < 0.001);
+  const wrongRows = await ask('写一份 Word 往来说明，保存为 往来说明.docx', [summary, call('make_office_file', {file:'往来说明.docx', sections:[{heading:'往来', table:{...listed, rows:[['SYN-NOBODY','','']]}}]}), '已保存。', '做不了。']);
+  assert.equal(wrongRows.results[1].error, true); assert.match(wrongRows.results[1].text, /是空的，合计会得 0[\s\S]*case_flows/);
+  assert.ok(!existsSync(path.join(cwd, '往来说明.docx'))); assert.match(wrongRows.answer, /这次没有生成或改动任何文件/);
+  // Asked for a file and answered in words only: one more step makes it, and otherwise the person is told.
+  const late = await ask('用 office 技能新建 付款明细.xlsx，列出 SYN-A 的付款', ['我来为您整理。', call('make_office_file', {file:'付款明细.xlsx', sections:[{heading:'付款明细', case_flows:{show:'rows'}}]}), '已保存 付款明细.xlsx。']);
+  assert.ok(existsSync(path.join(cwd, '付款明细.xlsx'))); assert.ok(!late.answer.includes('没有生成'), late.answer);
+  const never = await ask('把付款情况保存为 从未.xlsx', [summary, '好的。', '好的。']);
+  assert.match(never.answer, /这次没有生成或改动任何文件/);
+  assert.equal(never.answer.match(/没有生成或改动/g).length, 1);
+  // Two pages are two slides.
+  const deck = await ask('把 SYN-A 的付款做成两页 PowerPoint，保存为 付款汇报.pptx', [call('make_office_file', {file:'付款汇报.pptx', title:'付款汇报', sections:[{heading:'第一页', text:'付款概况\n以下为合计。', case_flows:{}}, {heading:'第二页：说明', text:'金额取自本案流水。'}]}), '已保存 付款汇报.pptx。']);
+  assert.equal(deck.results[0].error, false, deck.results[0].text);
+  const slides = readPptx(open('付款汇报.pptx'));
+  assert.equal(slides.length, 2, deck.results[0].text); assert.ok(!/第[一二]页/.test(JSON.stringify(slides)));
+  // Word to PDF in one call; a silent model after a change is no failure.
+  const turned = await ask('把 报告.docx 转成 PDF，保存为 合同.pdf', [call('edit_office_file', {file:'报告.docx', save_as:'合同.pdf'}), ' ']);
+  assert.equal(turned.results[0].error, false, turned.results[0].text); assert.match(turned.results[0].text, /原文件的文字都在 PDF 里/);
+  assert.match(turned.answer, /文件已存好：合同\.pdf（\d+ KB）/); assert.ok(!turned.answer.includes('没有得到'), turned.answer);
+  const cannot = await ask('把 报告.pdf 转成 Word，保存为 反转.docx', [call('edit_office_file', {file:'报告.pdf', save_as:'反转.docx'}), '不能转。']);
+  assert.equal(cannot.results[0].error, true); assert.match(cannot.answer, /这次没有生成或改动任何文件/);
+  const quiet = await ask('把 报告.docx 里的“共两笔”改成“一共两笔”', [summary, call('edit_office_file', {file:'报告.docx', changes:[{find:'共两笔', replace:'一共两笔'}]}), ' ']);
+  assert.equal(quiet.results[1].error, false, quiet.results[1].text);
+  assert.match(quiet.answer, /文件已存好：报告\.docx/); assert.ok(!quiet.answer.includes('没有得到'), quiet.answer);
+  const extra = readdirSync(cwd).filter(name => name.startsWith('报告（保存前-'));
+
   // Detours: a lookalike folder, a text file under an Office name, another program. Then a claim with nothing behind it.
   const detours = await ask('用脚本做一份 PPT 文件', [call('mcp__fundstrace__open_other_tools', {}),
     call('write', {file_path:path.join(wrong, 'x.md'), content:'x'}), call('write', {file_path:'x.pptx', content:'x'}),
-    call('bash', {command:'python3 -c "import win32com.client as w; w.Dispatch(\'KWPP.Application\')"', description:'做文件'}), '已保存为 汇报.pptx。']);
+    call('bash', {command:'python3 -c "import win32com.client as w; w.Dispatch(\'KWPP.Application\')"', description:'做文件'}), '已保存为 汇报.pptx。', '已保存为 汇报.pptx。']);
   assert.deepEqual(detours.results.slice(1).map(each => each.error), [true, true, true]);
   assert.match(detours.answer, /没有“汇报\.pptx”/);
-  assert.deepEqual(readdirSync(cwd).sort(), ['对账表.xlsx','台账.xlsx',former,'副本.docx','报告.docx','报告.pdf','报告.pptx','流水.xlsx'].sort());
+  assert.deepEqual(readdirSync(cwd).sort(), ['对账表.xlsx','台账.xlsx',former,'副本.docx','报告.docx','报告.pdf','报告.pptx','流水.xlsx','付款汇总.xlsx','付款明细.xlsx','付款汇报.pptx','合同.pdf',...extra].sort());
   assert.deepEqual(readdirSync(path.dirname(root)).filter(name => name.includes('验收')), parents, 'no lookalike folder');
   assert.ok(!existsSync(wrong));
   console.log('office files: made in one call each, checked, listed, and nothing beside the case folder');

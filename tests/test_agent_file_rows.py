@@ -58,3 +58,10 @@ def test_export_of_a_changed_case_is_refused(books, client, desktop):  # noqa: F
     export(desktop, grant, conditions={})
     assert withdraw(client, scope["case_id"], batch) == 200
     export(desktop, grant, 409, conditions={})
+
+
+def test_a_change_to_a_file_is_not_answered_with_nothing_found():
+    from app.services import canvas_answer, canvas_flows
+    facts = canvas_flows.Facts(used=True, question="把 台账.docx 里的甲方改成乙方")
+    assert canvas_answer.answer(facts, "", False) == canvas_answer.NOTHING
+    assert canvas_answer.answer(facts, "文件已存好：借款合同.docx（12 KB）。", True) == "文件已存好：借款合同.docx（12 KB）。\n\n以上不是查账结果。"
