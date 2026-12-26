@@ -29,8 +29,9 @@ def test_equal_time_unknown_records_are_not_ordered_by_amount_or_id(client, make
     cid = make_case("Synthetic unordered context")
     ordinary = [{key: value for key, value in row.items() if key not in event_resolution.HEADERS.values()}
                 for row in pair("SYN-NO-PROOF")]
-    for row in ordinary:
-        row["交易流水号"] = "SYN-SHARED-001"
+    # Each bank numbers its own book: one number in both would prove one transfer at once.
+    for number, row in enumerate(ordinary, 1):
+        row["交易流水号"] = f"SYN-OWN-00{number}"
     observations = imported(client, cid, ordinary)
     from test_mirror_pending_groups import confirm_local_pair
     for anchor in observations:

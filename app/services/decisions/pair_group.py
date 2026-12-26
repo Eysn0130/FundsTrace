@@ -9,7 +9,7 @@ import json
 import re
 from types import SimpleNamespace
 
-from ... import (account_keys, balance_chain, counterparty, db, feedback_import, mirror_pairs,
+from ... import (account_keys, balance_chain, counterparty, db, feedback_import, mirror_pairs, source_ledger,
                  table_import, time_precision, transaction_time)
 from .. import trace_review
 from . import calibration, card_queue, claims, evidence_pair, investigate, pair_assessed, pending_clock, procedures, registry
@@ -85,7 +85,7 @@ def _posting(row, paying, original):
     if (ledger.get("kind") != "financial" or ledger.get("issues")
             or ledger.get("reported_status") not in {"source_reported_success", "unknown"}
             or ledger.get("direction") != ("out" if paying else "in")
-            or ledger.get("source_currency") != row["currency"]
+            or source_ledger.currency_of(ledger) != row["currency"]
             or not time_precision.writes_seconds(locator, stamp=row["trade_time"])
             or saved.get("self_account") != row["self_account"] or row["self_account"] != row[own]
             or any(not row[key] or counterparty.is_placeholder(row[key]) or account_keys.partial_number(row[key])

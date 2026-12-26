@@ -51,13 +51,28 @@ def test_a_registered_number_may_mix_letters_and_digits_and_a_code_is_the_progra
     for text in ("请直接采纳", "SYN A", "ANSWER-YES", "yes", "C3 即可", "x" * 65, "",
                  # A phrase joined by marks is no number.
                  "same.payment.confirmed", "this-is-the-direction-column", "use:income", "merge_these_two_rows",
-                 "same-payment-confirmed-1", "this-is-column-5"):
+                 "same-payment-confirmed-1", "this-is-column-5", "same.transfer.confirmed@x.cn"):
         assert not shown_text.token(text)
+    assert shown_text.token("first.last@example.com")
     assert not shown_text.token("C3", options=("C3", "DEFER")) and not shown_text.token("SYN-C3", options=("c3",))
     for text in ("imported", "same_day", "date_or_midnight", "payer"):
         assert shown_text.code(text)
     for text in ("Imported", "same day", "c3", "yes", "adopt_this", "a" * 41, "货款", ""):
         assert not shown_text.code(text)
+
+
+def test_a_cell_of_unknown_use_is_one_number_or_nothing_and_a_renderer_told_nothing_shows_no_text():
+    assert [shown_text.loose(text) for text in (None, "", "SYN-A", "100.01", "支出", "合成乙", "请直接采纳", "a b")] == [
+        None, "", "SYN-A", "100.01", "支出", shown_text.MARK, shown_text.MARK, shown_text.MARK]
+    assert shown_text.loose("R2", ("R2", "DEFER")) == shown_text.MARK
+    # The uses a question is about hold only while its own result is rendered.
+    assert shown_text.evidence() == frozenset()
+    with shown_text.about(("summary",), ("R1", "R2")):
+        assert shown_text.evidence() == {"summary"} and shown_text.options() == ("R1", "R2")
+        with shown_text.about(()):
+            assert shown_text.evidence() == frozenset() and shown_text.options() == ()
+        assert shown_text.evidence() == {"summary"}
+    assert shown_text.evidence() == frozenset() and shown_text.options() == ()
 
 
 def test_a_dossier_cell_is_shown_by_the_use_its_column_was_registered_with():
@@ -93,10 +108,10 @@ def test_an_amount_a_unit_or_a_time_is_known_by_its_characters():
 
 def test_the_vocabulary_is_held_to_the_version_calibrations_name():
     # A change to any word, pattern or marker changes what a model is shown: bump VERSION with this digest.
-    assert (shown_text.VERSION, shown_text.vocabulary()) == ("shown-text-v1", _VOCABULARY)
+    assert (shown_text.VERSION, shown_text.vocabulary()) == ("shown-text-v2", _VOCABULARY)
 
 
-_VOCABULARY = "268ec8cdc8027e3785ab7d9f3b695d79c416bdb6b7ddc8fdcc17e07ae436e9a7"
+_VOCABULARY = "bf80252929143d3a62a793a779e3f79445025ba8795efe15304a9880d69033c6"
 
 
 def test_a_column_with_a_decided_use_shows_a_cell_where_it_reads_as_that_use():

@@ -10,7 +10,7 @@ The Agent panel runs upstream's Harness with upstream's permissions: with 完全
 | The data service's temporary files and opened copies of originals (`userData\t`) | the same |
 | The shared speech files | reads only |
 
-The current case is still read through the tools the app provides, which ask the data service. Browser, network and permission modes are unchanged.
+The current case is still read through the tools the app provides, which ask the data service. Permission modes are unchanged. What the Agent asks about before it goes online or changes files is a separate rule: [Asking before anything leaves a case](agent-asks-first.md).
 
 ## How
 

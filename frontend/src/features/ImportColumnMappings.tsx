@@ -1,6 +1,6 @@
 import { useId } from 'react';
 import type { ColumnQuestionState, ColumnUseDecision, DirectionValues } from '../../../contracts/api-v1';
-import { fieldNames } from './import-fields';
+import { fieldNames, missingItems } from './import-fields';
 import { adoptedColumn, canWithdrawColumn, type ImportItem, type ImportWorkflow } from './import-workflow.mjs';
 import { ImportCellValue, ImportTable } from './ImportTable';
 import { ImportIcon } from './ImportTree';
@@ -131,6 +131,13 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
     && documents.length === 1 && documents[0].header_row != null
     && (item.preview?.automatic === true || !item.preview && item.resume?.source_available
       || fields.some(field => field.agreed));
+  // One table of which nothing counts: say which item no column gives, never only that it was not recognised.
+  // An account written above the heading row waits in a row of its own.
+  const summary = item.preview?.table_summary;
+  const lacking = (editable || canReopen) && !suggestions.length && !item.columnsPending && !accountIssues.length
+    && summary?.documents?.length === 1 && regions.length === 1 && documents[0]?.header_row != null && summary.accepted === 0
+    ? missingItems(item.mode, new Set([...fields.flatMap(row => row.entries.map(entry => entry.field)),
+      ...Object.keys(item.mapping).filter(field => item.mapping[field])]), summary.reason_counts) : [];
   // The list sent is the whole word of the user: it holds every sheet, not only the one shown.
   const stated: DirectionValues[] = item.directionValues ?? (item.preview?.table_summary?.documents as Document[] | undefined ?? documents).flatMap(document => openFlags(document).map(flags => ({
     member_path: String(document.member_path), header_row: flags.header_row, column: flags.column,
@@ -192,6 +199,7 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
     </div>
     {!complete && !!checked.length && <p role="status">{selected.length === checked.length
       ? '请先确认所选建议，或取消勾选后按原映射导入。' : '其他工作表有已勾选的建议，请分别确认或取消勾选。'}</p>}
+    {!!lacking.length && <p role="status" data-tone="warning">尚缺{lacking.join('、')}，整表未计入。请指出所在的列；原件没有写明时不能入账。</p>}
     {item.columnError && <p role="alert">{item.columnError}</p>}
     {item.columnHistory && <p role="status">原件曾变化或缺失，原字段记录仅供查看。请重新核对字段后再确认。</p>}
     {complete && !item.columnHistory && !!suggestions.length && <p role="status">本批次尚未采用以下建议。{canApply
