@@ -7,6 +7,7 @@ import path from 'node:path';
 import { listOutputs, resolveOutput } from './outputs.mjs';
 import { OfficeFileError, placeFile } from './office-paths.mjs';
 import { buildDocx, buildPptx, buildXlsx, sheetNames, slidesOf, textCell, wordBody, xml } from './office-build.mjs';
+import { conditionsOf, isSum, saidOf, withFigures } from './office-books.mjs';
 import { attribute, columnOf, decoded, readBlocks, readDocx, readPdf, readPptx, readXlsx, tagged } from './office-read.mjs';
 import { date, decimal, equal, isAmount, isCount, isDigits, isMoney, lettersOf, looksMoney, plain, readTable, shown } from './office-values.mjs';
 import { unzip, zip } from './office-zip.mjs';
@@ -97,7 +98,7 @@ function checkSources(blocks, sources) {
       const whole = cell.kind === 'decimal' && /万元/.test(name) && bare({units: cell.value.units * 10_000n, scale: cell.value.scale});
       if (cell.kind !== 'decimal' || !owed(cell.value, name, type) || given.has(bare(cell.value)) || whole && given.has(whole)) return;
       throw new OfficeFileError(`${where}的 ${plain(cell.value)} ` + (books.has(bare(cell.value))
-        ? '是本案流水里的金额，不要抄写。把这张表换成 case_flows，写上和 case_db_summary 相同的条件，由程序从数据库取数。'
+        ? `是本案流水里的金额，不要抄写，也不要留空。把这一节的 table 删掉，换成 ${JSON.stringify({case_flows: {...(sources.asked?.[0] ?? {}), show: 'sums'}})}，金额和合计由程序从数据库取。要逐笔明细就把 show 写成 rows。`
         : '在用户的话和已读的资料里都找不到。请核对；本案流水的金额用 case_flows 由程序取数，算出来的数用公式或 total。'));
     }));
     if (one.kind === 'table') continue;
@@ -130,33 +131,53 @@ async function flowsBlocks(section, carry, limit) {
   return {blocks, said: `数据范围：${head.title}`, notes: head.notes};
 }
 
-async function readSections(spec, format, carry) {
+/** 第一页 names no page: the first short line of its text does, or the title of the whole. */
+const PAGE = /^第\s*[\d一二两三四五六七八九十]+\s*(?:页|张|部分)\s*[:：、.\-—]*\s*/;
+function pageHeading(heading, text, title) {
+  const rest = heading.replace(PAGE, '');
+  if (rest || !heading) return [rest, text];
+  const [first, ...more] = text.split('\n');
+  if (first && first.length <= 24) return [first.replace(/[:：。]$/, ''), more.join('\n').trim()];
+  if (title) return [title, text];
+  throw new OfficeFileError(`“${heading}”不是标题。heading 请写这一页的内容，如 付款概况。`);
+}
+
+async function readSections(spec, format, {carry, sources, last, recent, said, pages}) {
   if (!Array.isArray(spec.sections) || !spec.sections.length) throw new OfficeFileError('缺少 sections。每节写 heading、text、table 或 case_flows。');
   if (spec.sections.length > 60) throw new OfficeFileError('最多 60 节。');
-  const blocks = [], sheets = [], notes = [];
-  if (spec.title && clean(spec.title)) blocks.push({kind: 'title', text: clean(spec.title)});
+  const blocks = [], sheets = [], remarks = [];
+  const given = sources && numbersOf(sources.given), title = spec.title ? clean(spec.title) : '';
+  const asked = [...spec.sections.filter(one => one?.case_flows && typeof one.case_flows === 'object').map(one => conditionsOf(one.case_flows)), ...sources?.asked ?? []];
+  // Asked for two pages, the title has none of its own.
+  if (title) blocks.push({kind: pages && spec.sections.length >= pages ? 'over' : 'title', text: title});
   for (const [at, section] of spec.sections.entries()) {
     if (!section || typeof section !== 'object') throw new OfficeFileError(`第 ${at + 1} 节的写法不对。`);
     if (Object.keys(section).some(key => !['heading', 'text', 'table', 'case_flows'].includes(key))) throw new OfficeFileError(`第 ${at + 1} 节只能写 heading、text、table、case_flows。`);
-    const heading = section.heading ? clean(section.heading) : '', text = section.text ? clean(section.text) : '';
+    let heading = section.heading ? clean(section.heading) : '', text = section.text ? clean(section.text) : '';
+    if (format === 'pptx') [heading, text] = pageHeading(heading, text, title);
     if (/^\s*\|.*\|\s*$/m.test(text)) throw new OfficeFileError(`第 ${at + 1} 节把表格写在 text 里了，请改用 table。`);
     if (!heading && !text && !section.table && !section.case_flows) throw new OfficeFileError(`第 ${at + 1} 节没有内容。`);
-    if (heading) blocks.push({kind: 'heading', text: heading});
+    // Every section of a deck begins a slide, with a heading or without.
+    if (heading || format === 'pptx') blocks.push({kind: 'heading', text: heading});
     if (text) blocks.push({kind: 'text', text});
     if (section.table) {
-      const table = readTable(section.table, {formulas: format === 'xlsx', label: heading ? `“${heading}”表` : '表格'});
-      blocks.push({kind: 'table', table});
+      const {table: filled, from} = await withFigures(section.table, {asked, given: given && (value => given.has(same(value).replace('-', ''))), books: !!sources?.books, last, recent, told: sources ? sources.given : said, carry});
+      const table = readTable(filled, {formulas: format === 'xlsx', label: heading ? `“${heading}”表` : '表格'});
+      if (from) { blocks.push({kind: 'text', text: saidOf(from), program: true}); remarks.push(...from.notes); }
+      blocks.push({kind: 'table', table, ...(from ? {carried: true} : {})});
       sheets.push({name: heading || spec.title, table});
     }
     if (section.case_flows) {
-      const found = await flowsBlocks(section.case_flows, carry, ROWS[format]);
-      blocks.push({kind: 'text', text: found.said, program: true});
+      const found = await flowsBlocks(pages && section.case_flows.show === undefined ? {...section.case_flows, show: 'sums'} : section.case_flows, carry, ROWS[format]);
+      // On a slide the notes stand with what they are about, above the table.
+      const notes = found.notes.length ? '说明：\n' + found.notes.join('\n') : '';
+      blocks.push({kind: 'text', text: found.said + (format === 'pptx' && notes ? '\n' + notes : ''), program: true});
       for (const one of found.blocks) { blocks.push(one); sheets.push({name: found.blocks.length > 1 ? `${heading || '流水'}${one.name}` : heading || one.name, table: one.table}); }
-      if (found.notes.length) blocks.push({kind: 'text', text: '说明：\n' + found.notes.join('\n'), program: true});
-      notes.push(...found.notes);
+      if (notes && format !== 'pptx') blocks.push({kind: 'text', text: notes, program: true});
+      remarks.push(...found.notes);
     }
   }
-  return {blocks, sheets, notes};
+  return {blocks, sheets, notes: remarks};
 }
 
 /** Text of an Excel file goes on a sheet of its own, so that every table begins in A1. */
@@ -293,8 +314,29 @@ async function save(place, bytes, {root, former, edited = false}) {
   return {file, id, renamed};
 }
 
+/** Whether amounts stand here that the program did not take from the books itself. */
+const loose = blocks => blocks.some(one => one.kind === 'table' ? !one.carried && one.table.columns.some(column => column.type === 'amount') : !one.program && amountsOf(one.text).length > 0);
 const cellsOf = sheets => sheets.flatMap(one => one.table.rows.flat());
 const located = saved => saved.id ? `已存入本案文件夹，本案文件里可以看到：${saved.id}` : `已存到用户点名的位置：${saved.file}`;
+
+/** How many slides the person asks for, or null. */
+export function pagesAsked(text) {
+  const words = String(text ?? '').normalize('NFKC'), many = '(?<![第前后\\d.一二三四五六七八九十])(\\d{1,2}|[一二两三四五六七八九]|十[一二三四五六七八九]?|[二三]十)\\s*', show = '(?:PPTX?|PowerPoint|幻灯片?|演示文?稿)';
+  // 两页 PowerPoint, 三张幻灯片, PPT 做 3 页. 里面放两张表 and 合同前 3 页的内容 say nothing of the deck.
+  const found = new RegExp(`(?<!(?:到|至|-|~)\\s*)${many}(?:页|张)(?:的)?\\s*${show}`, 'i').exec(words)
+    ?? new RegExp(`${show}\\s*[，,]?\\s*(?:(?:请|只)?(?:做|做成|要|共|总共|一共|分成|分为|控制在)\\s*)?${many}页(?!的|之|内容|要)`, 'i').exec(words)
+    ?? new RegExp(`${show}[^。；\\n]{0,30}?(?:总共|一共|[，,]\\s*共|控制在|要|(?<!部)分成?|做成)\\s*${many}页(?!的|之|内容|要|\\s*(?:word|excel|pdf))`, 'i').exec(words);
+  if (!found) return null;
+  // One page is a part more often than a deck: 每人一页 PPT, 再加一页总结. Nor is a size said of each person, of another
+  // file, or beside a second size.
+  const at = words.indexOf(found[1], found.index), before = words.slice(0, at).split(/[，,。；;\n]/).at(-1), after = words.slice(at + found[1].length);
+  if (/^(?:1|一)$/.test(found[1]) && !/(?:只|就|仅)[^，。]{0,3}$/.test(before) || /不要[^，。]{0,6}$|(?:每|各|加|最后|封面|部分|正文|word|excel|pdf).{0,4}$|报告[^，。]{0,3}要/i.test(before) || /^\s*[页张]\s*(?:讲|写|放|总结|结论|封面|目录|word|excel|pdf)/i.test(after)
+    || /word|excel|pdf/i.test(words.slice(found.index, Math.max(found.index, at)))
+    || new Set([...words.matchAll(/(?<!第|每|最后)([\d一二两三四五六七八九十]+)\s*页/g)].map(one => one[1])).size > 1) return null;
+  if (/以内|左右|以上|以下|多/.test(words.slice(found.index + found[0].length, found.index + found[0].length + 3)) || /(?:至少|最多|不超过|大约|约)\s*$/.test(words.slice(0, words.indexOf(found[1], found.index)))) return null;
+  const [one] = found.slice(1), digit = '零一二三四五六七八九'.indexOf(one.at(-1));
+  return /^\d/.test(one) ? +one || null : one === '两' ? 2 : one.startsWith('十') ? 10 + Math.max(0, digit) : one.endsWith('十') ? 10 * '零一二三'.indexOf(one[0]) : digit;
+}
 
 /**
  * spec: {file, title, sections}. deps: {root, said, sources, carry, recalculate(bytes) and convert(bytes, from, to) by
@@ -303,7 +345,9 @@ const located = saved => saved.id ? `已存入本案文件夹，本案文件里�
 export async function createOfficeFile(spec, deps) {
   const format = formatOf(spec.file);
   if (!FORMATS.includes(format)) throw new OfficeFileError('文件名要以 .docx、.xlsx、.pptx 或 .pdf 结尾。');
-  const place = await placeFile(deps.root, spec.file, {said: deps.said}), {blocks, sheets, notes} = await readSections(spec, format, deps.carry);
+  const pages = format === 'pptx' ? pagesAsked(deps.last) : null, count = Array.isArray(spec.sections) ? spec.sections.length : 0;
+  if (pages && count && count !== pages && !(count === pages - 1 && spec.title)) throw new OfficeFileError(`用户要 ${pages} 页，sections 要正好写 ${pages} 节，每节一页，现在是 ${count} 节。`);
+  const place = await placeFile(deps.root, spec.file, {said: deps.said}), {blocks, sheets, notes} = await readSections(spec, format, {...deps, pages});
   checkSources(blocks.filter(one => !one.program), deps.sources);
   let bytes, summary;
   if (format === 'xlsx') {
@@ -322,12 +366,17 @@ export async function createOfficeFile(spec, deps) {
       else cell.value = number(Number(got.value).toFixed(10).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '')) ?? undefined;
     })));
     compareWorkbook(engine, all, true);
+    // A look-up that finds nothing gives 0 in every row, and reads like a result.
+    if (deps.sources?.books) for (const {name, table} of sheets) table.columns.forEach((column, c) => {
+      const worked = table.rows.slice(0, table.totalRow ? -1 : undefined).map(row => row[c]).filter(cell => cell.kind === 'formula');
+      if (column.type === 'amount' && worked.length && worked.every(cell => cell.value?.units === 0n)) throw new OfficeFileError(`“${name}”的“${column.name}”列公式算出来都是 0，没有保存。请把这张表换成 case_flows，由程序取数。`);
+    });
     bytes = buildXlsx(all);
     compareWorkbook(readXlsx(bytes), all, false);
     summary = sheets.map(({name, table}) => {
       const totals = table.totalRow ? table.rows.at(-1).flatMap((cell, c) => cell.value ? [`${table.columns[c].name}合计 ${shown(cell, table.columns[c].type)}`] : []) : [];
       return `“${name}”${table.rows.length - (table.totalRow ? 1 : 0)} 行${totals.length ? '，' + totals.join('，') : ''}`;
-    }).join('；') + '。金额是数字' + (cellsOf(all).some(cell => cell.sum && !cell.typed) ? '，合计公式已计算并与逐行相加核对一致。' : cellsOf(all).some(cell => cell.kind === 'formula') ? '，公式已计算。' : '。');
+    }).join('；') + '。金额是数字' + (cellsOf(all).some(cell => cell.sum && !cell.typed) ? '，合计公式的结果等于各行相加。' : cellsOf(all).some(cell => cell.kind === 'formula') ? '，公式已计算。' : '。');
   } else {
     const want = expected(blocks);
     if (format === 'pptx') {
@@ -335,10 +384,10 @@ export async function createOfficeFile(spec, deps) {
       const slides = slidesOf(blocks), got = readPptx(bytes);
       if (got.length !== slides.length) throw mismatch('页数');
       // Each slide by itself, then the engine's own print of all of them.
-      slides.forEach((one, at) => compareBlocks(got[at], expected([...(one.title !== undefined ? [{kind: 'title', text: one.title}] : one.heading ? [{kind: 'heading', text: one.heading}] : []), ...(one.text ? [{kind: 'text', text: one.text}] : []), ...(one.table ? [{kind: 'table', table: one.table}] : [])]), `第 ${at + 1} 页`));
+      slides.forEach((one, at) => compareBlocks(got[at], expected([...(one.over ? [{kind: 'over', text: one.over}] : []), ...(one.title !== undefined ? [{kind: 'title', text: one.title}] : one.heading ? [{kind: 'heading', text: one.heading}] : []), ...(one.text ? [{kind: 'text', text: one.text}] : []), ...(one.table ? [{kind: 'table', table: one.table}] : [])]), `第 ${at + 1} 页`));
       complete(slides, blocks);
       if (comparePdf(await deps.convert(bytes, 'pptx', 'pdf'), got.flatMap(flatten)) !== slides.length) throw mismatch('页数');
-      summary = `共 ${slides.length} 页，已重新打开逐页核对。`;
+      summary = `共 ${slides.length} 页，已重新打开逐页核对。` + (pages && slides.length !== pages ? `用户要 ${pages} 页，内容放不下，多出 ${slides.length - pages} 页，请如实告诉用户。` : '');
     } else {
       bytes = buildDocx(blocks);
       compareBlocks(readDocx(bytes), want, '文件');
@@ -349,16 +398,19 @@ export async function createOfficeFile(spec, deps) {
     const sums = blocks.filter(one => one.kind === 'table' && one.table.totalRow).flatMap(({table}) => table.rows.at(-1).flatMap((cell, c) => cell.value ? [`${table.columns[c].name}合计 ${shown(cell, table.columns[c].type)}`] : []));
     if (sums.length) summary += sums.join('，') + '，由程序逐行相加。';
   }
+  // Where the figures come from, so that nobody takes a sum that adds up for one that was held to the books.
+  const tables = blocks.filter(one => one.kind === 'table' && one.table.columns.some(column => column.type === 'amount'));
+  if (tables.length) summary += tables.every(one => one.carried) ? '金额、笔数和合计都由程序从本案流水取得。' : tables.some(one => one.carried) ? '有的表的金额由程序从本案流水取得，其余没有和流水核对。' : '这些金额没有和本案流水核对。';
   // The same conversation may write its own file again; anyone else's stays, and the new one gets a number.
   const saved = await save(place, bytes, {root: deps.root, former: deps.own?.get(place.file)});
   deps.own?.set(saved.file, hash(bytes));
-  return {...saved, text: `${located(saved)}\n${saved.renamed ? '同名文件已经存在，没有覆盖，新文件用了带编号的名字。\n' : ''}${summary}${notes.length ? '\n文件里已写明：' + notes.join('') : ''}`};
+  return {...saved, loose: loose(blocks), carried: blocks.some(one => one.carried), text: `${located(saved)}\n${saved.renamed ? '同名文件已经存在，没有覆盖，新文件用了带编号的名字。\n' : ''}${summary}${notes.length ? '\n文件里已写明：' + notes.join('') : ''}`};
 }
 
 /** Splitting over slides leaves nothing out. */
 function complete(slides, blocks) {
   const kept = slides.reduce((n, one) => n + (one.table?.rows.length ?? 0), 0), asked = blocks.reduce((n, one) => n + (one.table?.rows.length ?? 0), 0);
-  const text = compact(slides.map(one => (one.title ?? '') + (one.text ?? '')).join('')), wanted = compact(blocks.filter(one => one.kind === 'title' || one.kind === 'text').map(one => one.text).join(''));
+  const text = compact(slides.map(one => (one.over ?? '') + (one.title ?? '') + (one.text ?? '')).join('')), wanted = compact(blocks.filter(one => ['title', 'over', 'text'].includes(one.kind)).map(one => one.text).join(''));
   if (kept !== asked || text !== wanted) throw mismatch('分页后的内容');
 }
 
@@ -603,9 +655,34 @@ function checkParts(files, before) {
 /** Where the settings of the last section begin; an older version of them kept by a tracked change is not it. */
 const lastSection = source => [...source.matchAll(/<w:sectPr[\s/>]/g)].map(one => one.index).filter(at => source.lastIndexOf('<w:sectPrChange', at) <= source.lastIndexOf('</w:sectPrChange>', at)).at(-1) ?? -1;
 
+/** Whether words of a change may be an amount: 4300 and 五万元 are, 2025年3月 is not. */
+const speaksOfAmount = value => /\d{3,}|\d[.,]\d|[\d〇零一二两三四五六七八九十百千万亿]\s*[元万亿]|^=/.test(String(value ?? '').normalize('NFKC').replace(/(?:19|20)\d{2}(?=\s*(?:年|[-/.]\d))|\d{1,2}(?:[-/.]\d{1,2})?\s*[月日号]/g, ''));
+/** A change of format the program does not make: there is no use in trying again. */
+export class CannotTurn extends OfficeFileError {}
+
+/** An existing file as a PDF, by the office engine alone; the file itself stays as it is. */
+async function toPdf(spec, format, place, target, deps) {
+  if (spec.changes?.length || spec.add?.length || spec.fix) throw new OfficeFileError('转成 PDF 时不能同时改内容。请先改好原文件，再单独转一次。');
+  const original = await readFile(place.file);
+  let want;
+  try { want = format === 'docx' ? flatten(readDocx(original)) : format === 'pptx' ? readPptx(original).flatMap(flatten) : readXlsx(original) && null; }
+  catch (error) { if (error?.unread) want = null; else throw new CannotTurn('这个文件打不开，可能已损坏或有密码，不能转成 PDF。请直接告诉用户。'); }
+  const bytes = await deps.convert(original, format, 'pdf'), {pages, text} = readPdf(bytes);
+  if (!pages || want?.length && !compact(text)) throw new CannotTurn('转出来的 PDF 没有内容，没有保存。请直接告诉用户不能转。');
+  let checked = '';
+  try { if (want) { comparePdf(bytes, want); checked = '，原文件的文字都在 PDF 里'; } }
+  catch (error) { if (!(error instanceof OfficeFileError)) throw error; checked = '，有的文字在 PDF 里没有对上，请用户打开看一下'; }
+  const saved = await save(target, bytes, {root: deps.root, former: deps.own?.get(target.file)});
+  deps.own?.set(saved.file, hash(bytes));
+  return {...saved, former: hash(original), touched: false, amounts: holdsAmounts(place.file, original), text: `${located(saved)}\n${saved.renamed ? '同名文件已经存在，没有覆盖，新文件用了带编号的名字。\n' : ''}已由 ${path.basename(place.file)} 转成 PDF，共 ${pages} 页${checked}。原文件没有变。`};
+}
+
 /** changes: [{find, replace}] in Word and PowerPoint, [{sheet, cell, value}] in Excel; add: sections at the end of Word. */
 export async function editOfficeFile(spec, deps) {
   const format = formatOf(spec.file);
+  const turning = spec.save_as && formatOf(spec.save_as) !== format;
+  if (turning && (formatOf(spec.save_as) !== 'pdf' || !['docx', 'xlsx', 'pptx'].includes(format)))
+    throw new CannotTurn(`程序只能把 .docx、.xlsx、.pptx 转成 PDF，不能把 .${format} 转成 .${formatOf(spec.save_as)}。请直接告诉用户不能转，不要改用别的办法，也不要留下临时文件。`);
   if (!['docx', 'xlsx', 'pptx'].includes(format)) throw new OfficeFileError('只能改 .docx、.xlsx、.pptx。PDF 和旧格式请重新生成一份。');
   const place = await placeFile(deps.root, spec.file, {said: deps.said});
   const info = await lstat(place.file).catch(() => null);
@@ -615,13 +692,14 @@ export async function editOfficeFile(spec, deps) {
   }
   if (info.size > 50 * 1024 * 1024) throw new OfficeFileError('文件超过 50 MB，不能这样改。');
   const target = spec.save_as ? await placeFile(deps.root, spec.save_as, {said: deps.said}) : place;
+  if (target !== place && formatOf(target.file) === 'pdf') return toPdf(spec, format, place, target, deps);
   if (formatOf(target.file) !== format) throw new OfficeFileError('另存的文件类型要和原文件相同。');
   const changes = spec.changes ?? [], original = await readFile(place.file);
   if (!Array.isArray(changes) || !changes.length && !spec.fix && !spec.add?.length) throw new OfficeFileError('缺少 changes。');
   let files;
   try { files = unzip(original); } catch { throw new OfficeFileError('这个文件打不开，可能已损坏或有密码。'); }
   const before = new Map(files);
-  let summary, bytes;
+  let summary, bytes, addedLoose = false, addedCarried = false;
   if (format === 'xlsx') {
     if (spec.add?.length) throw new OfficeFileError('add 只用于 Word。Excel 用 changes 写到空白单元格。');
     const sheets = readXlsx(original), checks = new Map(), touched = new Set(), wanted = new Map(sheets.map(one => [one, new Map()])), now = new Map(sheets.map(one => [one, new Map(one.cells)]));
@@ -687,7 +765,8 @@ export async function editOfficeFile(spec, deps) {
     let added = '';
     if (spec.add?.length) {
       if (format !== 'docx') throw new OfficeFileError('add 只用于 Word。');
-      const {blocks} = await readSections({sections: spec.add}, 'docx', deps.carry);
+      const {blocks} = await readSections({sections: spec.add}, 'docx', deps);
+      addedLoose = loose(blocks); addedCarried = blocks.some(one => one.carried);
       checkSources(blocks.filter(one => !one.program), deps.sources);
       const source = files.get('word/document.xml').toString('utf8'), last = lastSection(source), end = source.lastIndexOf('</w:body>');
       if (end < 0) throw new OfficeFileError('这个 Word 文件的结构读不出来，不能追加。');
@@ -706,7 +785,7 @@ export async function editOfficeFile(spec, deps) {
   const edited = target.file === place.file, mine = deps.own?.get(target.file), saved = await save(target, bytes, {root: deps.root, former: edited ? hash(original) : mine, edited});
   // The person's own file stays theirs after a change to it. What was made here, or saved under a new name, may be made again.
   if (!edited || mine === hash(original)) deps.own?.set(saved.file, hash(bytes));
-  return {...saved, text: `${located(saved)}\n${saved.renamed ? '同名文件已经存在，没有覆盖，新文件用了带编号的名字。\n' : ''}${summary}`};
+  return {...saved, former: hash(original), amounts: holdsAmounts(place.file, bytes), touched: addedLoose || changes.some(one => [one?.find, one?.replace, one?.value].some(speaksOfAmount)), carried: addedCarried, text: `${located(saved)}\n${saved.renamed ? '同名文件已经存在，没有覆盖，新文件用了带编号的名字。\n' : ''}${summary}`};
 }
 
 // ---- a look at files made another way ---------------------------------------
@@ -718,13 +797,29 @@ function textNumbers(sheets) {
   }
   return found;
 }
+/** Whether amounts stand in a finished Word, Excel or PowerPoint file. One that cannot be read may hold some. */
+export function holdsAmounts(name, bytes) {
+  try {
+    const format = formatOf(name);
+    if (format === 'xlsx') return readXlsx(bytes, 40 * 1024 * 1024).some(sheet => [...headed(sheet.cells)].some(([, cell, heading]) => cell.value && (isMoney(heading) || isSum(heading)) && decimal(cell.value)) || [...sheet.cells.values()].some(cell => cell.text && amountsOf(cell.value).length > 0));
+    if (!['docx', 'pptx'].includes(format)) return true;
+    const tables = found => found.some(({table}) => table?.[0]?.some((heading, c) => (isMoney(heading) || isSum(heading)) && table.slice(1).some(row => decimal(row[c] ?? ''))));
+    const all = format === 'docx' ? flatten(readDocx(bytes)) : readPptx(bytes).flatMap(flatten), texts = all.flatMap(one => one.table ? one.table.flat() : [one.text]);
+    return tables(all) || texts.some(text => amountsOf(text).length > 0);
+  } catch { return true; }
+}
 export function auditSheets(sheets, known = new Set()) {
   const said = [], name = one => sheets.length > 1 ? `“${one.name}”的 ` : '';
   const texts = textNumbers(sheets);
   if (texts.length) said.push(`${name(texts[0].sheet)}${texts[0].ref} 等 ${texts.length} 格金额存成了文字，求和会得 0。`);
   for (const sheet of sheets) {
     const cells = [...sheet.cells.values()], empty = cells.filter(cell => cell.formula !== null && cell.value === null && !known.has(sheets.length > 1 ? `${sheet.name} ${cell.ref}` : cell.ref)), wrong = cells.filter(cell => cell.type === 'e');
+    const named = new Set(cells.filter(cell => cell.text && cell.value).map(cell => +/\d+$/.exec(cell.ref)[0]));
     const long = [...headed(sheet.cells)].filter(([, cell, heading]) => !cell.text && cell.formula === null && cell.value && isDigits(heading) && cell.value.replace(/\D/g, '').length > 11).map(([, cell]) => cell);
+    const hollow = cells.find(cell => { const sum = /^SUM\(\$?([A-Z]{1,3})\$?(\d+):\$?\1\$?(\d+)\)$/i.exec(cell.formula ?? ''); if (!sum || +sum[3] - sum[2] > 100_000) return false;
+      const rows = Array.from({length: Math.max(0, sum[3] - sum[2] + 1)}, (_, n) => +sum[2] + n), filled = rows.filter(row => named.has(row));
+      return filled.length > 0 && rows.every(row => { const one = sheet.cells.get(sum[1].toUpperCase() + row); return !one || one.formula === null && !one.value; }); });
+    if (hollow) said.push(`${name(sheet)}${hollow.ref} 的合计加的都是空格子，结果是 0，不是真的合计。`);
     if (empty.length) said.push(`${name(sheet)}${empty[0].ref} 等 ${empty.length} 格公式没有计算结果。`);
     if (wrong.length) said.push(`${name(sheet)}${wrong[0].ref} 等 ${wrong.length} 格是错误值 ${wrong[0].value}。`);
     if (long.length) said.push(`${name(sheet)}${long[0].ref} 等 ${long.length} 格号码存成了数字，可能已经丢位，应改成文字。`);

@@ -113,7 +113,10 @@ def answer(facts, text, other=False):
         # The books were looked at on the way, for nothing the person asked.
         return text + "\n\n以上不是查账结果。" + ("另外查到的流水和资料没有列出，可以单独再问。" if facts.used else "")
     if facts.used or facts.unfinished or facts.unread:
-        return _results(facts, cited) + (f"\n\n**其他部分**（不是查账结果）\n\n{text}" if other and text else "")
+        results = _results(facts, cited)
+        if other and text and results == NOTHING:
+            return text + "\n\n以上内容没有和本案流水核对，不能当作查账结果。"  # What was done to a file stands without a word on the books.
+        return results + (f"\n\n**其他部分**（不是查账结果）\n\n{text}" if other and text else "")
     if not text:
         # A file was worked on or a tool used, and the model closed without a word. What came of it stands in its steps.
         return WORDLESS if other else NOTHING

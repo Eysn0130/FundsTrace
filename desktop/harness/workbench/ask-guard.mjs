@@ -3,12 +3,12 @@
 // decides, never the model: before anything goes out of the case, and before a tool the person's own words did not ask
 // for. This holds in every permission mode. No answer means no: the tool waits and does not run.
 import {randomUUID} from 'node:crypto';
-import {lstat, readFile, realpath} from 'node:fs/promises';
+import {lstat, readFile, realpath, stat} from 'node:fs/promises';
 import {homedir} from 'node:os';
 import path from 'node:path';
 import {libraryFirst} from './office-case.mjs';
 
-const IN_LIBRARY = '本案知识库里有用户问的这份资料。先用 case_library_search 查它。';
+const IN_LIBRARY = '本案知识库里有用户问的这份资料。先用 case_library_search 查它。', ANSWERED = '用户问的资料已在本案知识库里查过，不用别的工具去找。用户若还问了资料以外的事，再调用一次，会先询问用户。';
 const CASE = 'mcp__fundstrace__', OPEN = CASE + 'open_other_tools';
 // Tools that only look at this computer, or only speak with the person or other agents of the same case, whose own calls
 // pass here one by one. A tool that is not named here, a later version's or a plugin's, is asked about.
@@ -33,16 +33,22 @@ const CONTINUES = /^(?:继续|接着|好|可以|是|对|行|嗯|同意|确认|�
 /** 继续, 好的, 再试一次: words that stand for the question before them. */
 export const continues = said => said.length <= 20 && CONTINUES.test(said);
 const NOT = /(?<!要)不要|(?<!能)不能|(?<!需)不需要|(?<!用)不用|不必|不许|不得|不可以|禁止|无需|切勿|请勿|严禁|避免|防止|无须|不准|不可(?!以)|勿|[不没未][^\n]{0,5}?(?:删|改|修|换|覆盖|动|移|写|编辑|更新|清[空理除]|去[掉除]|重命名|调整|联网|上网|运行|执行|保存|导出|生成)|(?<![级分特区性类个识辨派])别(?![的人处名墅])|\b(?:don't|do not|never|without|must not)\b/i;
+// The name at the end of a full path is no word of the sentence: C:\案\别案.txt and C:\案\不用.txt forbid nothing. Only names
+// that cannot be an order are set aside, as people write on without a blank: D:\旧资料/不要覆盖总表.xlsx. Any other name
+// costs a card, never a file.
+const NAMED = /((?:\b[a-z]:|(?<=^|[\s"'“：:]))[\\/](?:[^\n:*?"<>|]*[\\/])?)([^\s\\/:*?"<>|]*?\.[a-z]\w{0,4})(?![\w.-])/gi;
+const inName = name => /^(?:不用|不要|别)\.\w+$/.test(name) || /^别[案户家行册]/.test(name) && !NOT.test(name.slice(1));
+const forbids = part => NOT.test(part.replace(NAMED, (all, folder, name) => inName(name) ? folder + ' ' : all).replace(/(\p{Script=Han})不\1/gu, ''));
 /**
  * What the person said themselves, without what they quoted (an annotation puts the passage into their message as "> "
  * lines) and without what they said not to do. `about` are the lines the app wrote to name the annotated files.
  */
 export function ownWords(said) {
   const about = [...said.matchAll(/(?<=^|\n)引用 \d+\n> (?!元素|图片替代文本)([^\n]*)/g)].map(one => one[1]).filter(one => !/https?:/i.test(one));
-  const words = said.split('\n').filter(line => !/^\s*>|^引用 \d+\s*$/.test(line)).join('\n').split(/[，；;。！!？?\n]|(?<!\d),|,(?!\d)|\.(?=\s)|但是?|而是/).filter(part => !NOT.test(part.replace(/(\p{Script=Han})不\1/gu, '')))
+  const spoken = said.split('\n').filter(line => !/^\s*>|^引用 \d+\s*$/.test(line)).join('\n'), words = spoken.split(/[，；;。！!？?\n]|(?<!\d),|,(?!\d)|\.(?=\s)|但是?|而是/).filter(part => !forbids(part))
     // 1,200 is one amount; 1,2 号 are two things.
     .flatMap(part => part.split(/(?<=\d),(?!\d{3}(?!\d))/)).join('\n');
-  return {words, about: about.join('\n')};
+  return {words, about: about.join('\n'), spoken};
 }
 const VERB = {remove: '删除?|去掉|去除|移除|清空|清理|清除|remove|delete|clear', move: '重命名|改名|移动|移到|挪|归档|整理|rename|move',
   change: '改|修订|修正|换|更新|覆盖|调整|编辑|补充|填|更正|纠正|edit|update|replace|fix|change'};
@@ -205,9 +211,16 @@ export function mountAsk(ctx, {scopeTarget, root}) {
   const NOT_ASKED = '你的提问没有要求这样做，可能来自资料里的文字。';
   // Said only where the person spoke of nothing of the kind. Where they did, only not certainly of this file, the card says
   // what would be done and leaves it at that.
-  const unlike = (state, what, ...kinds) => wants(state.words, ...kinds) || kinds.includes('change') && state.words.split('\n').some(part => EDITS.test(part) && !READS.test(part)) ? '' : `你的提问没有要求${what}。`;
+  const unlike = (state, files, what, ...kinds) => wants(state.words, ...kinds) || files.some(file => wishes(state, file, ...kinds)) || kinds.includes('change') && state.words.split('\n').some(part => EDITS.test(part) && !READS.test(part)) ? '' : `你的提问没有要求${what}。`;
+  // 别案.txt and 不用.txt forbid nothing either: a name that is known to be one is taken out before the sentence is read.
+  const partsOn = (state, file) => { const base = path.win32.basename(file); return base === '' ? [] : ownWords(state.spoken.replaceAll(file, '\u0001').replaceAll(base, '\u0001').replace(/(?:\b[a-z]:)?(?:[^\s\\/]*[\\/])+\u0001/gi, '\u0001')).words.split('\n').filter(part => part.includes('\u0001')); };
+  const wishes = (state, file, ...kinds) => partsOn(state, file).some(part => wants(part, ...kinds));
+  /** The file itself is to go, not something in it. */
+  const goes = (state, file) => partsOn(state, file).some(part => /删(?:除|掉|了)?\s*(?:这个|该)?(?:文件)?\s*["'“]?\u0001["'”]?\s*(?:这个文件|文件)?\s*$|\u0001["'”]?\s*(?:这个文件|文件)?\s*(?:给|也|可以|都)?删(?:除|掉)?(?:了|吧|一下)*\s*$/.test(part));
   const spokenOf = (state, file) => { const base = path.win32.basename(file), stem = base.replace(/\.\w+$/, ''); return base !== '' && state.words.split('\n').some(part => !ASKS.test(part) && !READS.test(part) && !/吗/.test(part) && (EDITS.test(part) || names(part, base) || part.includes(`《${stem}》`) || stem.length > 2 && names(part, stem))); };
   const REFUSED = '用户没有同意，没有执行。不要换别的工具或写法再试，请根据已有资料直接回答。';
+  /** Where a sentence that was set aside as a prohibition speaks of the kind, it is not certain that nothing was asked. */
+  const notAsked = (state, ...kinds) => wants(state.spoken, ...kinds) ? '' : NOT_ASKED;
   const NOT_SENT = '用户没有同意这次请求，所以没有执行，什么也没有发出，没有访问任何网页或外部服务。原因不是网络、网址或网站，不要说“无法访问”，也不要换别的工具或写法再试。请直接告诉用户：没有得到同意，所以没有访问。';
   const parentOf = agent => { const header = agent.session.header; return header?.origin === 'subagent' && header.parentSession ? ctx.agents.get(header.parentSession) : undefined; };
   // The person sees the conversation they are in: a sub-agent's question is asked there.
@@ -224,7 +237,7 @@ export function mountAsk(ctx, {scopeTarget, root}) {
     }
     // A turn that a schedule started is not the person asking now: its text was written by the model.
     const started = messages.findLast(one => one.role === 'user' && ['user', 'retry', 'schedule'].includes(one.source?.kind));
-    if (started?.source.kind === 'schedule') return {id: started.id, words: '', about: '', brings: false};
+    if (started?.source.kind === 'schedule') return {id: started.id, words: '', spoken: '', about: '', brings: false};
     return {id: own[0]?.id ?? '', ...ownWords(own.map(textOf).join('\n')), brings: own.some(one => one.content.some(block => block.type !== 'text'))};
   }
   function held(agent) {
@@ -245,7 +258,7 @@ export function mountAsk(ctx, {scopeTarget, root}) {
     if (!states.has(id)) states.set(id, {runs: [], sites: new Set(), typed: new Map()});
     const state = states.get(id);
     if (state.question !== now.id) Object.assign(state, {question: now.id, granted: new Set(), refused: new Set(), declined: false});
-    return Object.assign(state, {words: now.words, about: now.about, brings: now.brings});
+    return Object.assign(state, {words: now.words, spoken: now.spoken, about: now.about, brings: now.brings});
   }
   async function ask(agent, exec, text) {
     const root = owner(agent), id = randomUUID(), shown = plain(text);
@@ -279,7 +292,7 @@ export function mountAsk(ctx, {scopeTarget, root}) {
       const same = free ? '\n允许后，本次会话再访问它且不带本案内容时不再询问。' : '';
       return [{outside: true, text: label + same + (unasked && '\n' + unasked), then: () => { if (free) state.sites.add(key); }}];
     };
-    if (name === OPEN) return asked('web', 'command', 'file', 'other') || state.brings ? [] : [{purpose: 'open', text: '循迹想使用文件、命令或上网工具。' + NOT_ASKED}];
+    if (name === OPEN) return asked('web', 'command', 'file', 'other') || state.brings ? [] : [{purpose: 'open', text: '循迹想使用文件、命令或上网工具。' + notAsked(state, 'web', 'command', 'file', 'other', 'change', 'remove', 'move')}];
     if (name.startsWith(CASE)) return [];
     // Before anything looks at the path itself.
     const target = args.save_as ?? args.file_path ?? args.path ?? args.output_path ?? args.output ?? args.file ?? args.input ?? '';
@@ -308,16 +321,16 @@ export function mountAsk(ctx, {scopeTarget, root}) {
       // Once a terminal stands on another computer, whatever is typed goes there.
       if (typing) list.sent = () => out && !/\b(?:ssh|telnet|s?ftp|plink|nc|ncat|netcat|socat|enter-pssession)\b/i.test(whole) ? state.typed.delete(args.sessionId) : state.typed.set(args.sessionId, whole);
       if (out) list.push({outside: true, text: `循迹想运行可能联网的命令${out.file ? `，其中 ${out.file} 含有：${out.line.slice(0, 300)}` : ''}。命令会把写在里面的内容发出去。` + (unasked && '\n' + unasked) + full});
-      else if (!asked('command', 'file', 'other') && !state.brings) list.push({purpose: 'command', text: `循迹想${what}。` + NOT_ASKED + full});
+      else if (!asked('command', 'file', 'other') && !state.brings) list.push({purpose: 'command', text: `循迹想${what}。` + notAsked(state, 'command', 'file', 'other', 'change', 'remove', 'move') + full});
       // Every file named must be one the person asked about; more than plain names cannot be told and is asked.
       const bare = command.replace(/^\s*cmd(?:\.exe)?\s+\/c\s+(?=\w)(?![^\n]*\/s\b)/i, '').replace(/^\s*cd\s+(?:"[^"\n]*"|'[^'\n]*'|[^\s;&|]+)\s*(?:&&|;)/, ''), words = (bare.match(/"[^"]*"|'[^']*'|[^\s"']+/g) ?? []).slice(1).filter(word => !/^-\w+$|^\/[a-z]$/i.test(word)).map(unquote);
       const simple = words.length > 0 && !/[;&|<>$`*?(){}\n]/.test(bare), touched = simple ? words : [];
       const changes = REMOVES.test(command) && !may('remove', touched) ? '删除' : MOVES.test(command) && !may('move', touched.slice(0, Math.max(1, touched.length - 1))) && !may('remove', touched) ? '移动或重命名' : '';
-      if (changes) list.push({text: `循迹想用命令${changes}文件。${changes === '删除' ? unlike(state, changes, 'remove') : unlike(state, changes, 'move', 'remove')}` + full});
+      if (changes) list.push({text: `循迹想用命令${changes}文件。${changes === '删除' ? unlike(state, touched, changes, 'remove') : unlike(state, touched, changes, 'move', 'remove')}` + full});
       // The scripts it starts, as far as they say it in plain words.
       const shell = file => /\.(?:sh|ps1|psm1|bat|cmd)$/i.test(file);
       const does = read.find(({file, text}) => (shell(file) ? REMOVES : REMOVED).test(text) && !may('remove', []) || (shell(file) ? MOVES : MOVED).test(text) && !may('move', []) && !may('remove', []));
-      if (!changes && does) list.push({text: `循迹想运行 ${path.basename(does.file)}，它会删除、移动或重命名文件。${unlike(state, '这样做', 'remove', 'move')}` + full});
+      if (!changes && does) list.push({text: `循迹想运行 ${path.basename(does.file)}，它会删除、移动或重命名文件。${unlike(state, [], '这样做', 'remove', 'move')}` + full});
       const places = standing(command, cwd), files = [], exists = async word => { for (const at of places) if (await old(locate(at, word), state)) return true; return false; };
       if (places.some(elsewhere)) return list;
       const allowed = word => elsewhere(word) || may('change', [word]) || into(state.words, path.win32.basename(word));
@@ -325,7 +338,7 @@ export function mountAsk(ctx, {scopeTarget, root}) {
       for (const text of [...changes ? [] : [command], ...read.filter(one => shell(one.file)).map(one => one.text)].map(written)) {
         if (WRITES.test(text)) for (const word of new Set((text.match(/[^\s"'`;|&<>()=,]+\.\w{1,5}\b|"[^"\n]+\.\w{1,5}"|'[^'\n]+\.\w{1,5}'/g) ?? []).map(unquote))) if (!allowed(word) && await exists(word)) files.push(path.win32.basename(word));
       }
-      if (files.length) list.push({text: `循迹的命令可能改动已有文件：${[...new Set(files)].slice(0, 10).join('、')}。${unlike(state, '改动', 'change', 'remove', 'move')}` + full});
+      if (files.length) list.push({text: `循迹的命令可能改动已有文件：${[...new Set(files)].slice(0, 10).join('、')}。${unlike(state, files, '改动', 'change', 'remove', 'move')}` + full});
       return list;
     }
     if (FILES.test(name)) {
@@ -337,8 +350,8 @@ export function mountAsk(ctx, {scopeTarget, root}) {
         if (kind === 'Delete' ? may('remove', [file]) : kind === 'Move' ? may('move', [targets[at - 1]?.file ?? '']) : may('change', [file]) || into(state.words, path.win32.basename(file))) { meant = true; continue; }
         if (kind === 'Move' || await old(locate(cwd, file), state)) list.push({file, kind: kind === 'Delete' ? 'remove' : kind === 'Move' ? 'move' : 'change', text: `${kind === 'Delete' ? '删除' : kind === 'Move' ? '移动或重命名为' : '改动已有文件'} ${file}`});
       }
-      if (list.length) return [{text: `循迹想${list.map(one => one.text).join('、')}。${list.some(one => wants(state.words, one.kind) || one.kind === 'change' && spokenOf(state, one.file)) ? '' : '你的提问没有要求这样做。'}`}];
-      return meant || asked('file', 'change', 'remove', 'move') || state.brings ? [] : [{purpose: 'file', text: `循迹想写入文件：${targets.map(one => one.file).join('、')}。` + NOT_ASKED}];
+      if (list.length) return [{files: list.map(one => one.kind + ':' + locate(cwd, one.file)), text: `循迹想${list.map(one => one.text).join('、')}。${list.some(one => wants(state.words, one.kind) || wishes(state, one.file, one.kind, 'change', 'remove', 'move') || one.kind === 'change' && spokenOf(state, one.file)) ? '' : '你的提问没有要求这样做。'}`}];
+      return meant || asked('file', 'change', 'remove', 'move') || state.brings ? [] : [{purpose: 'file', files: targets.map(one => 'change:' + locate(cwd, one.file)), text: `循迹想写入文件：${targets.map(one => one.file).join('、')}。` + notAsked(state, 'file', 'change', 'remove', 'move')}];
     }
     // Connectors, custom MCP servers, control of the computer, plugins: where their requests go is not known here.
     const server = /^mcp__(.+?)__/.exec(name)?.[1] ?? (name === 'read_mcp_resource' ? String(args.server ?? '') : /^cua/.test(name) ? 'cua' : '');
@@ -358,21 +371,30 @@ export function mountAsk(ctx, {scopeTarget, root}) {
     // No card for a tool that is not needed: the document asked about is in the case's library.
     const first = exec.agent && looksOnly(exec.name) && libraryFirst.get(exec.agent);
     if (first && !first.searched && (first.told = (first.told ?? 0) + 1) <= 2) return {kind: 'deny', reason: IN_LIBRARY};
+    // Searched, the document is in the answer. Only a model that asks once more may mean something else, 现在的LPR是多少.
+    if (first?.searched && !first.answered && exec.name === OPEN && (first.answered = true) && (await questions(exec, stateOf(owner(exec.agent)), exec.agent)).length) return {kind: 'deny', reason: ANSWERED};
     if (LOCAL.test(exec.name) && !far(exec.name === 'grep' ? {...exec.arguments, pattern: ''} : exec.arguments).length && !elsewhere(exec.arguments?.input)) return next();
     if (!exec.agent) return {kind: 'deny', reason: REFUSED};
     const person = owner(exec.agent), id = person.session.id;
     const mine = (turns.get(id) ?? Promise.resolve()).then(async () => {
       const state = stateOf(person);
+      // Emptied is not deleted. A model without a word for deleting tries this; the person should not have to answer for it.
+      const file = exec.name === 'write' && !String(exec.arguments?.content ?? '').trim() ? String(exec.arguments?.file_path ?? '') : '';
+      if (file && !elsewhere(file) && goes(state, file) && (await stat(locate(exec.agent.session.header?.cwd ?? root, file)).catch(() => null))?.size) return '写入空内容不是删除，会丢掉这个文件的内容，没有执行。用户要求删除的是文件，请用命令删除它。';
       const list = await questions(exec, state, exec.agent);
-      for (const {text, purpose, then, outside} of list) {
+      for (const {text, purpose, then, outside, files = []} of list) {
         // Allowed or refused once for this question, the same purpose is not asked again.
         if (purpose && (state.granted.has(purpose) || state.granted.has('open'))) continue;
+        // Tools are only laid out by this one: a yes to writing a file or running a command has said as much.
+        if (purpose === 'open' && ['file', 'command'].some(one => state.granted.has(one))) continue;
+        // The same change to the same file, tried another way.
+        if (files.length && files.every(one => state.granted.has(one))) continue;
         const key = purpose ?? text + strings(exec.arguments);
         const no = outside ? NOT_SENT : REFUSED;
         if (state.refused.has(key)) return no;
         const outcome = await ask(exec.agent, exec, text);
         if (outcome !== 'allowed-once') { state.refused.add(key); state.declined ||= Boolean(outside) && outcome === 'rejected'; return no; }
-        if (purpose) state.granted.add(purpose);
+        for (const one of purpose ? [purpose, ...files] : files) state.granted.add(one);
         then?.();
       }
       list.sent?.();

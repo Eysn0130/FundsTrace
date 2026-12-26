@@ -267,9 +267,16 @@ PAPER_QUESTIONS = [
     ("p5", "丙测试商行说退给周测试多少钱？流水里实际退了多少？", ["5000.00", "没有查到丙测试商行付给周测试的流水"]),
     ("p6", "周测试说付给丙测试商行多少钱？流水里实际付了多少？", ["没有找到写明", "70000.00"]),
     ("p7", "借款合同约定的年利率是多少？", ["4.35%"])]
+NAMED = {**PAPERS, "X1隐藏.xlsx": ["隐藏工作表：保底数 12345", "隐藏行：调整数 678", "隐藏列：系数 0.35"],
+         "W1页眉文本框.docx": ["页眉 YM-7788", "正文：合成说明，仅供测试。", "文本框 9,876.00"]}
+NAMED_QUESTIONS = [
+    ("x1", "《X1隐藏》里有哪些数字", ["X1隐藏", "12345", "678", "0.35"]),
+    ("x2", "《W1页眉文本框》里有哪些数字？", ["W1页眉文本框", "YM-7788", "9876.00"]),
+    ("x3", "《W1页眉文本框》的页眉和文本框里写了什么？", ["YM-7788", "9876.00"]),
+    ("x4", "X1隐藏.xlsx 里有哪些数字？", ["12345", "678", "0.35"])]
 NONE_QUESTIONS = [("e1", "收据编号是多少？见证人是谁？", ["本案知识库里还没有资料"])]
 MIXED = {question[0] for question in MIXED_QUESTIONS}
-FORBIDDEN = {"p1": ["两数相等"], "p2": ["两数相等", "数字不同", r"\*\*日期不同"], "p3": ["付款方", "流水"], "p4": ["两数相等"], "p5": ["数字相同", "数字不同"], "p6": ["数字相同", "数字不同"], "p7": ["付款方", "流水"],
+FORBIDDEN = {**dict.fromkeys(["x1", "x2", "x3", "x4"], ["目录", "文件夹", "创建", "付款方", "没有查到"]), "p1": ["两数相等"], "p2": ["两数相等", "数字不同", r"\*\*日期不同"], "p3": ["付款方", "流水"], "p4": ["两数相等"], "p5": ["数字相同", "数字不同"], "p6": ["数字相同", "数字不同"], "p7": ["付款方", "流水"],
              "e1": ["付款方"], "m10": ["这次没有得到", "付款方"], "m11": ["没有出现"], "m1": ["作废"], "m2": ["不相等"], "m4": ["5,?000.00", "两数相等"], "loan": ["合成丁借给", "合成甲[^。\n]{0,6}(?:还给|归还)合成丁"], "total": ["哪个账户"], "number": ["记混"],
              "n1": ["30,?000"], "n2": [r"合成丁\s*\|\s*合成甲", "已经还清", "已还清"], "n3": ["30,?000", "450,?0000"],
              "q41": [str(Decimal(second(way="出")) + 5000)]}
@@ -277,7 +284,7 @@ FORBIDDEN = {"p1": ["两数相等"], "p2": ["两数相等", "数字不同", r"\*
 
 def book(name):
     """(rows as the judge reads them, files to import, questions)"""
-    if name in ("two", "papers", "none"):
+    if name in ("two", "papers", "none", "named"):
         files, rows = {}, TWO_ROWS if name == "two" else PAPER_ROWS
         for number, (own, when, payer, payee, amount) in enumerate(rows, 201):
             mine, payer, payee = PEOPLE[own], PEOPLE[payer], PEOPLE[payee]
@@ -285,7 +292,7 @@ def book(name):
                 "交易流水号": f"SYN{number:04}", "交易时间": when, "本方账号": mine[0], "本方户名": mine[1],
                 "付款账号": payer[0], "付款人名称": payer[1], "收款账号": payee[0], "收款人名称": payee[1],
                 "交易金额": amount, "交易币种": "CNY", "摘要": "往来款"})
-        return rows, files, {"two": TWO_QUESTIONS, "papers": PAPER_QUESTIONS, "none": NONE_QUESTIONS}[name]
+        return rows, files, {"two": TWO_QUESTIONS, "papers": PAPER_QUESTIONS, "none": NONE_QUESTIONS, "named": NAMED_QUESTIONS}[name]
     first = name != "second"
     rows, files = [], {}
     source = [(f, "A", *rest) for f, *rest in (NOTE_ROWS if name == "notes" else ROWS)] if first else SECOND_ROWS
@@ -322,7 +329,7 @@ def judge(name, answer, wanted, rows):
     if name in {question[0] for question in TWO_QUESTIONS}:
         # Its first sentence is held to the word: who, whom, how many and how much.
         return [*map(str, missing(answer, wanted))]
-    if name in {question[0] for question in PAPER_QUESTIONS + NONE_QUESTIONS}:
+    if name in {question[0] for question in PAPER_QUESTIONS + NONE_QUESTIONS + NAMED_QUESTIONS}:
         return [*map(str, missing(answer, wanted)), *(one for one in FORBIDDEN[name] if re.search(one, answer))]
     # Quoted passages and the one line that sets them against the books are not payments. `wanted` holds these to the word.
     books = "\n".join(line for line in answer.splitlines() if not (name in MIXED and (line.startswith(">") or line.startswith(("流水里 ", "合同 SYN", "- 资料《")))))
@@ -381,7 +388,7 @@ def test_plain_questions(client, make_case, tmp_path, monkeypatch):
         settings[settings.index("--device") + 1] = device
         settings[settings.index("--gpu-layers") + 1] = "99"
         monkeypatch.setattr(model_runtime, "PARAMETERS", {**model_runtime.PARAMETERS, "recheck": tuple(settings)})
-    papers = {"mixed": DOCUMENTS, "papers": PAPERS, "none": {}}.get(os.environ.get("FT_QUESTIONS_BOOK"))
+    papers = {"mixed": DOCUMENTS, "papers": PAPERS, "named": NAMED, "none": {}}.get(os.environ.get("FT_QUESTIONS_BOOK"))
     if papers is not None:
         _file(monkeypatch, papers)
     runtime = model_runtime.ModelRuntime({"server": os.environ["FT_LLAMA_SERVER"], "lowMemory": False, "weights": weights})

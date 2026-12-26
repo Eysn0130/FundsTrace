@@ -94,11 +94,12 @@ _RETRY_WITHIN = 10.0
 # A failure that ends the review whatever the tool: the question itself is no longer the one that was asked.
 _REVOKED = frozenset({"stale", "binding_invalid"})
 # What ends a review whichever tool it comes from, an optional one included: the question is no longer the one
-# asked; the time ran out or the user (or a shutdown) interrupted, which is no fault of a tool and is asked
-# again under its own reason; or an original that changed or cannot be read back, after which nothing read
-# under this question can be trusted to be what was registered.
+# asked (also when its table is no longer in the preview); the time ran out or the user (or a shutdown)
+# interrupted, which is no fault of a tool and is asked again under its own reason; or an original that changed
+# or cannot be read back, after which nothing read under this question can be trusted to be what was registered.
+# Any other failure is one call's: the model is told in one line and the review goes on (`_run`).
 _ENDS = _REVOKED | {"investigation_timeout", "investigation_interrupted", "source_unavailable", "source_unreadable",
-                    "source_changed", "source_missing"}
+                    "source_changed", "source_missing", "region_not_in_preview"}
 
 
 class _ReviewExchange:
@@ -129,6 +130,11 @@ class _ReviewExchange:
         self.tool_withheld = 0
         self.tool_unavailable = 0
         self.unavailable = set()
+        # Calls of the other lent tools that failed without ending the review (told so in one line too), by tool
+        # and arguments, with their code: the same call is not run a second time. And every lent tool's failure
+        # of this review, as tool name and fixed code, for the receipt: never an argument, a result or a message.
+        self.failed_calls = {}
+        self.tool_failures = []
         # Calls already answered with their result, by tool and arguments, and how often one was asked again:
         # the same call brings the same bytes, so it is answered with one line and not run or delivered twice.
         self.delivered = {}
@@ -521,6 +527,7 @@ class _ReviewExchange:
         return {"tool_refused": self.tool_refused, "verdict_refused": self.verdict_refused,
                 "tool_withheld": self.tool_withheld, "tool_unavailable": self.tool_unavailable,
                 "tool_repeated": self.tool_repeated,
+                "tool_failures": [list(failure) for failure in self.tool_failures],
                 "final_round_constrained": bool(self.tools) and self.answer_constrained,
                 "native_turns": [{"withdrawn_because": entry["withdrawn_because"]} if "withdrawn_because" in entry
                                  else {} for entry in self.requests]}
@@ -689,14 +696,11 @@ class _ReviewExchange:
                              "source_sha256": scope["sha256"], "revision_sha256": evidence["revision_sha256"]}
         return data
 
-    def _run_shape_failure(self):
-        self.tool_failure = "result_shape"
-        self._refuse("tool_failed", "Review tool answered outside its shape")
-
     def _run(self, tool):
-        """Run the lent tool for the open call. A failure that may pass is tried again; an optional tool that
-        still cannot answer is told of in one line and the review goes on; any other failure ends the review:
-        nothing is made up."""
+        """Run the lent tool for the open call. A failure that may pass is tried again. A call that still cannot
+        be answered is told of in one line and the review goes on without it (`_unavailable_call` for a tool
+        that only locates, `_failed_call` for any other): nothing is made up, and no answer can rest on a read
+        that did not come. Only what makes the question itself void ends the review (`_ENDS`)."""
         if self.call is None or self.read_attempted or len(self.requests) != len(self.rounds) + 1:
             raise ValueError("No matching native tool call")
         self.read_attempted = True
@@ -711,6 +715,9 @@ class _ReviewExchange:
         asked = (tool.name, json.dumps(self.call.target, ensure_ascii=False, sort_keys=True))
         if asked in self.delivered:
             return self._repeated_call(tool, self.delivered[asked])
+        if asked in self.failed_calls:
+            # This very call failed before in this review: it is not run again, and is told of again.
+            return self._failed_call(tool, asked, None, 0.0)
         started = monotonic()
         pauses = iter(_RETRY_PAUSES)
         while True:
@@ -732,32 +739,38 @@ class _ReviewExchange:
                 code = code if type(code) is str and _FAILURE_CODE.fullmatch(code) else "unclassified"
             pause = next(pauses, None) if code in _TEMPORARY and monotonic() - tried <= _RETRY_WITHIN else None
             if pause is None or self.provider.deadline - monotonic() <= pause:
-                if getattr(tool, "optional", False) and code not in _ENDS:
+                if code in _ENDS:
+                    self.tool_failure = code
+                    self.tool_failures.append((tool.name, code))
+                    self._refuse("tool_failed", "Review tool failed")
+                if getattr(tool, "optional", False):
                     return self._unavailable_call(tool, code, round(monotonic() - started, 3))
-                self.tool_failure = code
-                self._refuse("tool_failed", "Review tool failed")
+                return self._failed_call(tool, asked, code, round(monotonic() - started, 3))
             # The question must still be the one asked, before the pause and after it. A closed review ends
             # the pause at once.
             self._check_active()
             self._ended.wait(pause)
             self._check_active()
         seconds = round(monotonic() - started, 3)
-        if type(outcome) not in (tuple, list) or len(outcome) != 2:
-            self._run_shape_failure()
-        text, summary = outcome
-        try:
-            # A JSON object of string keys at every level, without NaN or infinities; tuples read as
-            # lists. The receipt keeps this normalized copy.
-            if type(summary) is not dict or not _string_keys(summary):
-                self._run_shape_failure()
-            summary_text = json.dumps(summary, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-            kept = json.loads(summary_text)
-            data = text.encode() if type(text) is str else None
-            summary_text.encode()
-        except (TypeError, ValueError, UnicodeError, RecursionError):
-            self._run_shape_failure()
-        if type(text) is not str or not text or len(summary_text.encode()) > 1024:
-            self._run_shape_failure()
+        shaped = type(outcome) in (tuple, list) and len(outcome) == 2
+        if shaped:
+            text, summary = outcome
+            try:
+                # A JSON object of string keys at every level, without NaN or infinities; tuples read as
+                # lists. The receipt keeps this normalized copy.
+                shaped = type(summary) is dict and _string_keys(summary)
+                if shaped:
+                    summary_text = json.dumps(summary, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+                    kept = json.loads(summary_text)
+                    data = text.encode() if type(text) is str else None
+                    shaped = type(text) is str and bool(text) and len(summary_text.encode()) <= 1024
+            except (TypeError, ValueError, UnicodeError, RecursionError):
+                shaped = False
+        if not shaped:
+            # A tool that answered outside its shape: this call brought nothing, like one that failed.
+            if getattr(tool, "optional", False):
+                return self._unavailable_call(tool, "result_shape", seconds)
+            return self._failed_call(tool, asked, "result_shape", seconds)
         self.refused_in_a_row = 0
         if len(data) > 64 * 1024 or not self._fit_result(text):
             # Never cut: the result stays out whole, the model is told so and answers on what it has.
@@ -817,8 +830,11 @@ class _ReviewExchange:
 
     def _unavailable_call(self, tool, code, seconds):
         """An optional tool that cannot answer now: said in one line, never passed off as an empty result. The
-        tool is not run again in this review, and a review told so too often ends as a failed tool."""
+        tool is not run again in this review, and a review told so too often, by these lines and those of
+        `_failed_call` together, ends as a failed tool. `code` None: the tool was told of before and is not run."""
         self.tool_unavailable += 1
+        if code or self.tool_unavailable > wire.UNAVAILABLE_ANSWERS:
+            self.tool_failures.append((tool.name, code or "unavailable"))
         if self.tool_unavailable > wire.UNAVAILABLE_ANSWERS:
             self.tool_failure = code or "unavailable"
             self._refuse("tool_failed", "Review tool unavailable too often")
@@ -828,6 +844,27 @@ class _ReviewExchange:
                 "请改用其他工具，或按已取得的证据作答。")
         return self._answered(tool, text, wire.recorded_target(tool, self.call.target),
                               {"unavailable": True, **({"code": code} if code else {})}, seconds)
+
+    def _failed_call(self, tool, asked, code, seconds):
+        """A call of a tool the answer may rest on that could not be answered: said in one fixed line that names
+        the tool and nothing of the case, never passed off as an empty result. Other calls of the tool stay
+        open; this one is not run again (`code` None: it is the same call once more). It counts with the
+        unavailable tools: a review told so too often ends as a failed tool, and one that then answers "cannot
+        tell" is unfinished (`investigate.agent`)."""
+        self.tool_unavailable += 1
+        repeated, code = code is None, code or self.failed_calls[asked]
+        # A failure is recorded once, when the call was run, and once more if it is the line that ends the review.
+        if not repeated or self.tool_unavailable > wire.UNAVAILABLE_ANSWERS:
+            self.tool_failures.append((tool.name, code))
+        if self.tool_unavailable > wire.UNAVAILABLE_ANSWERS:
+            self.tool_failure = code
+            self._refuse("tool_failed", "Review tool failed too often")
+        self.failed_calls[asked] = code
+        self.refused_in_a_row = 0
+        text = (f"{tool.name} 这一次没有查成，是工具自身的原因，不等于没有查到。不要用同样的参数再查；"
+                "可换参数、改用其他工具，或按已取得的证据作答。")
+        return self._answered(tool, text, wire.recorded_target(tool, self.call.target),
+                              {"unavailable": True, "failed": True, "code": code}, seconds)
 
     def _refused_call(self, tool, line, *, fitted=False):
         """Answer a lent tool's call refused for its arguments with one fixed line: which argument breaks which
@@ -968,6 +1005,8 @@ class _ReviewExchange:
             proof["tool_withheld"] = self.tool_withheld
             proof["tool_unavailable"] = self.tool_unavailable
             proof["tool_repeated"] = self.tool_repeated
+            if self.tool_failures:
+                proof["tool_failures"] = [list(failure) for failure in self.tool_failures]
             proof["tools_executed"] = self.tools_executed
             proof["tools_forwarded"] = self.tools_forwarded
             # Plain investigations also lose their tools on the final, schema-constrained turn.

@@ -1,7 +1,8 @@
 """A question offers only the uses the whole column's values allow. Synthetic originals only."""
 import pytest
 
-from app.services.decisions import import_options, import_queue
+from app.services import imports
+from app.services.decisions import import_assessed, import_options, import_queue
 from test_automatic_table_import import preview
 
 HEAD = ["交易时间", "本方账号", "对方账号", "收支标志", "交易金额", "余额"]
@@ -102,6 +103,68 @@ def test_two_unknown_codes_may_be_the_directions_and_more_may_not(client, make_c
     asked, skipped, _ = _plan(client, make_case, _table(
         ["标记", "代号"], [[str(i % 2), str(i % 3)] for i in range(1, 13)], drop=("收支标志",)))
     assert asked["C6"]["fields"] == ("direction",) and skipped["C7"] == import_queue.SHAPE_VETO
+
+
+PAIRS = [("来", "去"), ("红", "蓝"), ("流入", "流出"), ("Inward", "Outward"), ("主卡", "附卡"), ("柜台", "网银"), ("本人", "他人"),
+         ("Deposit", "Withdrawal"), ("Money in", "Money out")]
+
+
+@pytest.mark.parametrize("one, other", PAIRS)
+def test_two_unknown_words_may_be_the_directions_and_the_program_never_accepts_them(client, make_case, one, other):
+    # Though every row joins its balances as one reading of the words says: the program does not know the words.
+    left, cells = 1000, []
+    for i in range(1, 25):
+        left += 1 if i % 2 else -1
+        cells.append([f"2026-01-{i:02d} 10:00:00", "SYN-A", "SYN-B", one if i % 2 else other, "1.00", f"{left}.00"])
+    lines = [["交易时间", "本方账号", "对方账号", "标记", "交易金额", "余额"], *cells]
+    case = make_case()
+    view = preview(client, case, "\n".join(map(",".join, lines)).encode() + b"\n")
+    layout = import_queue._layout(case, view["import_id"], view)
+    asks, _ = import_queue.plan(case, view["import_id"], view, layout=layout)
+    [scope] = [scope for _p, key, _c, scope, _h in asks if key[2] == "C4"]
+    assert scope["fields"] == ("direction",) and scope["unread"] == {}
+    session, manifest, revision, *_ = layout
+    region = import_queue._whole_region(case, view["import_id"], {
+        "source_sha256": session["sha256"], "member_path": "table.csv", "header_row": 1,
+        "region_last_row": 25, "preview_revision": revision})
+    assert region.rows and import_assessed.verify(region, "direction", 4, imports._table_profile(session)).status == "refuted"
+
+
+@pytest.mark.parametrize("one, other", [
+    ("人民币", "美元"), ("CNY", "USD"), ("成功", "失败"), ("是", "否"), ("Y", "N待"), ("货款一批次入库结算", "运费"),
+    ("6222", "6217"), ("1.00", "2.00")])
+def test_two_values_with_a_known_meaning_are_not_offered_as_the_directions(client, make_case, one, other):
+    asked, _, _ = _plan(client, make_case, _table(["标记"], [[one if i % 2 else other] for i in range(1, 13)], drop=("收支标志",)))
+    assert "direction" not in asked.get("C6", {"fields": ()})["fields"]
+
+
+@pytest.mark.parametrize("heading, field, one, other", [
+    ("柜台通道信息", "channel", "柜台", "网银"), ("业务事由", "summary", "货款", "运费"),
+    # One word a rule knows as a direction does not make the other one its opposite.
+    ("业务事由", "summary", "收入", "货款"), ("柜台通道信息", "channel", "收", "网银")])
+def test_two_words_under_a_heading_that_names_another_use_are_that(client, make_case, heading, field, one, other):
+    asked, _, _ = _plan(client, make_case, _table([heading], [[one if i % 2 else other] for i in range(12)], drop=("收支标志",)))
+    assert asked["C6"]["fields"] == (field,)
+
+
+@pytest.mark.parametrize("known, heading, one, other", [
+    ("交易渠道", "柜台通道信息", "柜台", "网银"), ("摘要", "业务事由", "货款", "运费"), ("摘要", "网点备注", "柜面", "大厅")])
+def test_that_use_being_taken_does_not_make_them_directions(client, make_case, known, heading, one, other):
+    cells = [["转账", one if i % 2 else other] for i in range(12)]
+    asked, skipped, _ = _plan(client, make_case, _table([known, heading], cells, drop=("收支标志",)))
+    assert "C7" not in asked and skipped["C7"] == import_queue.SHAPE_VETO
+
+
+def test_a_column_whose_first_rows_are_blank_keeps_every_use_its_heading_leaves(client, make_case, monkeypatch):
+    monkeypatch.setattr(import_options, "survey", lambda *_: {})
+    cells = [["" if i < 12 else "借" if i % 2 else "贷"] for i in range(24)]
+    asked, _, _ = _plan(client, make_case, _table(["业务事由"], cells, drop=("收支标志",)))
+    assert set(asked["C6"]["fields"]) == {"direction", "summary"}
+
+
+def test_three_words_are_no_pair_of_directions(client, make_case):
+    asked, _, _ = _plan(client, make_case, _table(["标记"], [["来去回"[i % 3]] for i in range(12)], drop=("收支标志",)))
+    assert "direction" not in asked.get("C6", {"fields": ()})["fields"]
 
 
 def test_a_day_first_date_is_a_time_before_its_order_is_known():

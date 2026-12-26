@@ -33,7 +33,8 @@ FINAL_ANSWER_TOKENS = 1024
 # correcting one call), and in all. One more ends the review as a bad answer.
 CORRECTIONS_IN_A_ROW = 2
 CORRECTIONS = 4
-# How often one review may be told that an optional tool cannot answer now.
+# How often one review may be told that a call could not be answered: an optional tool that cannot answer now,
+# or a failed call of any other tool. One more ends the review.
 UNAVAILABLE_ANSWERS = 3
 # The same call asked again this often shows the model has nothing new to ask: the tools are withdrawn and it
 # answers. (Seen on the review model: told once, it asked the same call four more times, a turn each.)

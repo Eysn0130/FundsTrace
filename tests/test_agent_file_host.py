@@ -21,7 +21,9 @@ def test_files_in_the_case_host(books, client, desktop, tmp_path):  # noqa: F811
     import uvicorn
     scope, _ = books
     owner = binding(client, scope)
-    sums = [line[-1] for line in export(desktop, register(desktop, owner), conditions={})["sums"]]
+    grant = register(desktop, owner)
+    sums = [line[-1] for line in export(desktop, grant, conditions={})["sums"]]
+    lines = export(desktop, grant, conditions={"currency": "CNY", "payer": "SYN-A"})["sums"]
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
@@ -33,7 +35,7 @@ def test_files_in_the_case_host(books, client, desktop, tmp_path):  # noqa: F811
             while not server.started:
                 sleep(0.01)
             payload = {"port": port, "token": TOKEN, "caseId": str(scope["case_id"]), "canvasId": str(owner["canvasId"]),
-                       "revision": owner["revision"], "sums": sums}
+                       "revision": owner["revision"], "sums": sums, "lines": lines}
             subprocess.run([os.environ["FT_HARNESS_NODE"], "desktop/harness/tests/office-files.mjs"], input=json.dumps(payload),
                            text=True, check=True, timeout=300, env={"PATH": os.environ["PATH"], "HOME": str(tmp_path),
                                                                     "TMPDIR": str(tmp_path), "FT_HARNESS_STAGE": os.environ["FT_HARNESS_STAGE"]})
