@@ -69,6 +69,7 @@ import re
 import unicodedata
 
 from . import counterparty, db, mirror_relations, time_precision
+from .services.import_posting_overlap import is_placeholder as _numberless
 from .table_import import _ISO_CURRENCIES
 
 # v30: a model's "same" answer states no card alias (advisor ruling of 2026-12-16).
@@ -104,7 +105,8 @@ from .table_import import _ISO_CURRENCIES
 # written currency is CNY; a card only the account table ties to a holder is not read past another person's name.
 # v52: a word or a title written with a name or number neither ties nor parts two records; what stays open is asked.
 # v53: two records neither of which names an account wait together when both write one bank number.
-POLICY = "ledger-mirror-pairs-v53"
+# v54: a serial cell without a digit, or of zeros alone, is no number: no evidence for or against a pair in any rule.
+POLICY = "ledger-mirror-pairs-v54"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
@@ -183,9 +185,10 @@ def _meets(rule, row, other, dated=frozenset()):
 
 
 def _serial(value):
-    """A record's bank serial (交易流水号) as evidence, or None for a blank or placeholder one."""
+    """A record's bank serial (交易流水号) as evidence, or None for a blank or placeholder one. A cell without a
+    digit is a word that stands on every row, never a number (v52); import_posting_overlap says so for every rule."""
     text = unicodedata.normalize("NFKC", value or "").strip().upper()
-    if not text or len(set(text)) == 1 or counterparty.is_placeholder(text):
+    if not text or len(set(text)) == 1 or counterparty.is_placeholder(text) or _numberless(text):
         return None
     return text
 
@@ -200,13 +203,6 @@ def _evident_serial(value):
     """_serial, unless a short all-digit one (a per-row counter): no evidence about a pair."""
     serial = _serial(value)
     return None if serial is None or serial.isdigit() and len(serial) < 6 else serial
-
-
-def _printed_number(value):
-    """What the questions of v52 call a bank number: _evident_serial with a digit in it. A word there stands on
-    every row of its bank."""
-    serial = _evident_serial(value)
-    return serial if serial and any(map(str.isdigit, serial)) else None
 
 
 class _Serials:
@@ -1600,7 +1596,8 @@ def _silent(payer, payee):
 def _plain_serial(row):
     """The record's own serial as written, when it can name a transfer (verbatim; no folding)."""
     text = (_own_number(row) or "").strip()
-    if not text or len(set(text)) == 1 or counterparty.is_placeholder(unicodedata.normalize("NFKC", text)) or text.isdigit() and len(text) < 6:
+    if (not text or len(set(text)) == 1 or counterparty.is_placeholder(unicodedata.normalize("NFKC", text))
+            or _numberless(text) or text.isdigit() and len(text) < 6):
         return None
     return text
 
@@ -2891,7 +2888,7 @@ def _unnamed_partners(case_id, source, params, beside):
     kept = sorted((pair["id"], pair["partner"], pair["account"], pair["own"]) for pair in met
                   if pair["id"] in rows and pair["partner"] in rows and (
                       not (peer := rows[pair["id"]]["peer"]) or (pair["account"], counterparty.unmarked(peer)) in names
-                      or rows[pair["id"]]["number"] and rows[pair["id"]]["number"] == rows[pair["partner"]]["number"]))
+                      or not _numberless(number := rows[pair["id"]]["number"]) and number == rows[pair["partner"]]["number"]))
     return tuple(map(list, zip(*kept))) if kept else ([], [], [], [])
 
 
@@ -3828,7 +3825,7 @@ def _note_unnamed(case_id, groups, classes):
         from flows where case_id=? and id in (select unnest(?::bigint[]))""",
         [case_id, sorted({other for found in prints.values() for other in found})])}
     blank = {flow_id: next((number for other in found if other in rows
-                            and (number := _printed_number(rows[other]["trade_no"]))), None)
+                            and (number := _evident_serial(rows[other]["trade_no"]))), None)
              for flow_id, found in prints.items() if flow_id in rows and rows[flow_id]["bare"]}
     for group in groups:
         found = [blank[flow_id] for flow_id in group["members"] if flow_id in blank]
@@ -3920,7 +3917,7 @@ def _meetings(case_id, classes, settled, busy=frozenset(), apart=frozenset()):
               -- of a day's would stand at one clock.
               and (trade_time_utc is not null or cast(trade_time as time)<>time '00:00:00')
         ), posted as materialized (
-            -- As _printed_number reads it, which has the last word: no digit, or a short count, is no number.
+            -- As _evident_serial reads it, which has the last word: no digit, or a short count, is no number.
             select * exclude(written,bare),bool_and(bare) over (partition by posting) bare,case when regexp_matches(written,'[0-9]') and not regexp_full_match(written,'[0-9]{{1,5}}')
                     then written else '' end number,
                 min(posting) over uses=max(posting) over uses once
@@ -3955,10 +3952,10 @@ def _meetings(case_id, classes, settled, busy=frozenset(), apart=frozenset()):
     fixed = {classes.rep(flow_id) for flow_id in fixed | dated | classes.reversals[0] | classes.reversals[1]} | set(settled)
     pairs, payments = {}, {}
     for row in found:
-        number = _printed_number(row["number"])
+        number = _evident_serial(row["number"])
         if row["other"] is not None:
             ends = row["posting"], row["other_posting"]
-            if number is not None and number == _printed_number(row["other_number"]) and not fixed.intersection(ends) and ends[0] != ends[1]:
+            if number is not None and number == _evident_serial(row["other_number"]) and not fixed.intersection(ends) and ends[0] != ends[1]:
                 pairs[ends] = True
         elif row["posting"] not in fixed and row["posting"] not in busy:
             # What any print of a payment writes counts for the payment.
