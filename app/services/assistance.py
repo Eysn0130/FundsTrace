@@ -520,7 +520,7 @@ def _original_stamp(path):
 
 def _verified_product_original(case_id, source_id, expected_sha):
     try:
-        with db._lock:
+        with db.read_lock():
             original = imports._registered_original(case_id, source_id)
             session = imports._source_session(case_id, source_id)
         if not original["active"] or original["active_batch_id"] is None:

@@ -627,7 +627,7 @@ def test_a_record_of_no_settled_account_decides_the_step_again(client, make_case
     assert found == (["no_exact_amount"], set()) != before and not graph(client, cid)["trace_stale"]
     tracing.mark_stale(cid)
     assert tracing.refresh(cid) and _kept(client, cid, anchor) == found
-    [batch] = db.q_raw("select batch_id from flows where case_id=? and trade_no='SYN-CARD'", [cid])
+    [batch] = db.q_raw("select batch_id from flows where case_id=? and trade_no='SYN-CARD1'", [cid])
     client.delete(f"/api/batches/{batch['batch_id']}", params={"case_id": cid}).raise_for_status()
     assert _kept(client, cid, anchor) == before
 

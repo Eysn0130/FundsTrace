@@ -372,16 +372,19 @@ _reading = threading.local()
 
 
 @contextmanager
-def one_reading():
+def one_reading(*, copies_in_snapshot=False):
     """Steps decided within it read once what does not depend on the step: an account's own ledger and numbers,
     the other ledgers' records of it, the waiting rows. The connection lock is held throughout and the
     decisions write to no table these come from, so none of it can go out of date before it is let go. Nor do
-    they roll a transaction of their own back and go on: the copies made in it (``_flows``) would be gone."""
+    they roll a transaction of their own back and go on: the copies made in it (``_flows``) would be gone.
+
+    A read snapshot keeps copies to its end, so in one they are made only for a reader of many questions."""
     with db.read_lock():
         if getattr(_reading, "kept", None) is not None:
             yield
             return
         _reading.kept, _reading.tables, _reading.made = {}, {}, 0
+        _reading.copies = copies_in_snapshot or not db.in_read_snapshot()
         try:
             yield
         finally:
@@ -408,12 +411,14 @@ _COPY_BYTES = 1024
 def _copy_room():
     """How many more records may be copied: the engine holds temporary tables in memory, a dropped one until its
     transaction ends, so what they hold now is measured and all of them together may take an eighth of its limit."""
-    con = db.con()
-    held = con.execute("select coalesce(sum(memory_usage_bytes),0) from duckdb_memory() where tag='IN_MEMORY_TABLE'").fetchone()[0]
-    return max(0, int((db.memory_bytes(db._limit_text(con)) // 8 - held) // _COPY_BYTES))
+    [now] = db.q_raw("""select current_setting('memory_limit') most,(select coalesce(sum(memory_usage_bytes),0)
+        from duckdb_memory() where tag='IN_MEMORY_TABLE') held""")
+    return max(0, int((db.memory_bytes(now["most"]) // 8 - now["held"]) // _COPY_BYTES))
 
 
 def _drop(name):
+    if db.in_read_snapshot():
+        return  # It goes with the snapshot's connection.
     # One made in a transaction that failed has gone with it.
     with suppress(duckdb.Error):
         db.con().execute(f"drop table if exists {name}")
@@ -428,7 +433,7 @@ def _flows(case_id, account, view="effective_flows", ids=()):
     if not account:
         return view
     ids = sorted(set(map(int, ids)))
-    if getattr(_reading, "kept", None) is None or db.in_read_snapshot() or not (table := _kept_copy(case_id, account, view)):
+    if getattr(_reading, "kept", None) is None or not _reading.copies or scoped_flows.laid_out() or not (table := _kept_copy(case_id, account, view)):
         return scoped_flows.of(case_id, [account], view, ids)
     if ids:
         held = {row["id"] for row in db.q_raw(f"select id from {table} where id in (select unnest(?::bigint[]))", [ids])}
@@ -455,8 +460,13 @@ def _kept_copy(case_id, account, view):
                 "select count(*) n from account_flow_ids(?,?)", [case_id, [account]])[0]["n"] > room:
             return None
         _reading.made += 1
-        name = f"temp.trace_read_{_reading.made}"
-        db.con().execute(f"create or replace temp table {name} as select * from {scoped_flows.of(case_id, [account], view)}")
+        # A snapshot keeps the copies of an earlier reading in it, names included.
+        name = f"temp.trace_read_{1 + len(db.snapshot_tables()) if db.in_read_snapshot() else _reading.made}"
+        rows = f"select * from {scoped_flows.of(case_id, [account], view)}"
+        if db.in_read_snapshot():
+            db.snapshot_table(name.removeprefix("temp."), rows)
+        else:
+            db.con().execute(f"create or replace temp table {name} as {rows}")
         _reading.tables[key] = name
         return name
     return _once(key, copy)
@@ -736,7 +746,9 @@ def group_competition(case_id, account, observations):
             *_unsettled_moves(case_id, account, anchor.get("currency") or "")]
     unknown = any(row["stamp"] is None for row in rows) or _untimed(case_id, account, anchor["currency"])
     timed = [row for row in rows if row["stamp"] is not None]
-    return spans, list(_opposing_spans(case_id, timed, anchor.get("trade_time_utc") is not None)), unknown
+    # The first of them are cited: in order of time, not as the engine happens to find them.
+    return spans, sorted(_opposing_spans(case_id, timed, anchor.get("trade_time_utc") is not None),
+                         key=lambda found: (found[1], int(found[0]))), unknown
 
 
 def _other_ledger_rows(case_id, account, anchor, low, high, shown, amount, *, bare=False):
