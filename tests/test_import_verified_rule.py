@@ -159,6 +159,21 @@ def test_a_heading_no_rule_knows_is_asked_about_and_never_read_by_its_content(cl
     assert evidence(view) == set() and view["table_summary"]["reason_counts"] == {lacking: 6}
 
 
+@pytest.mark.parametrize("heading", ["款项发生日", "走账日期", "TXN_WHEN"])
+def test_a_heading_that_names_the_posting_is_read_without_a_model(client, make_case, opened, heading):
+    text = book(date=heading)
+    assert settle(text, "trade_time") == {"trade_time": 1}
+    view = preview(client, make_case(), text.encode())
+    assert evidence(view) == {("trade_time", 1)}
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 6}
+
+
+@pytest.mark.parametrize("heading", ["时间栏", "TRNSFR_TS", "钱款进出那天"])
+def test_no_rule_takes_a_heading_that_does_not_name_the_posting(heading):
+    assert "trade_time__unfamiliar_heading_answered" not in import_verified.paths("trade_time")
+    assert settle(book(date=heading), "trade_time") == {}
+
+
 def test_a_table_smaller_than_any_counted_one_is_not_decided(client, make_case, opened):
     assert settle(book(4, currency="资金币别代号"), "currency", least=5) == {}
     opened("currency", least_rows=7)

@@ -17,6 +17,7 @@ from test_folder_evidence import complete
 from test_historical_posting_support import _preview, _withdraw
 from test_import_summary_agreement import _ledger, _offers, _submit, measured  # noqa: F401
 from test_mirror_pending_groups import export_import
+from test_posting_prints import asked, counted
 
 
 def _data(heading=None, *, first="100101", known=False, ending="\n"):
@@ -144,8 +145,10 @@ def test_a_summary_adopted_unaided_cannot_book_an_earlier_import_again(
     [decision] = _offers(client, case, view)
     assert decision["admission"] == "auto"
     again = _complete(client, case, _submit(client, case, view, decision).raise_for_status().json())
-    assert (again["ok"], again["table_summary"]["unresolved"]) == (0, 4)
-    _assert_book(database, case, 4, "11.00")
+    # A summary tells no two postings apart (v14): the rows are the ones registered. After a package round
+    # trip each is registered beside its flow and joined to it by the balance alone: one of the two counts.
+    assert (again["ok"], again["rows_dup"], again["table_summary"]["unresolved"]) == ((4, 0, 0) if archive else (0, 4, 0))
+    assert counted(client, case) == (4, [("USD", "11.00")]) and asked(client, case) == 0
 
 
 def test_an_extra_occurrence_is_another_payment_and_a_different_summary_is_not(
@@ -297,18 +300,20 @@ def test_a_summary_under_another_heading_is_the_same_payment(
     _assert_book(database, restored, 1, "3.25")
 
 
-@pytest.mark.parametrize("heading,text", [
-    ("交易摘要信息,转账附言", "交通费,水电费"),
-    ("交易摘要信息,交易摘要信息", "交通费,交通费"),
-    ("交易摘要信息", "薪资"), ("上笔交易摘要", "交通费"), ("经办机构", "交通费"),
+@pytest.mark.parametrize("heading,text,payments", [
+    ("交易摘要信息,转账附言", "交通费,水电费", 1),
+    ("交易摘要信息,交易摘要信息", "交通费,交通费", 1),
+    # An optional summary column nobody chose is not read, and states nothing.
+    ("交易摘要信息", "薪资", 1), ("上笔交易摘要", "交通费", 1), ("经办机构", "交通费", 1),
 ])
-def test_a_column_one_file_lacks_or_another_summary_is_no_other_payment(
-        client, database, make_case, measured, heading, text):
+def test_a_column_one_file_lacks_is_no_other_payment(client, database, make_case, measured, heading, text, payments):
+    """Neither file writes a number or a balance, and what one of them alone writes, or in a column no field reads,
+    makes no second payment."""
     case = make_case("SYN ambiguous optional columns")
     _one_summary(client, case, _optional_row("业务附言"))
     later = _complete(client, case, preview(client, case, _optional_row(heading, text=text), "B.csv"))
-    assert (later["ok"], later["rows_dup"], later["table_summary"]["unresolved"]) == (0, 1, 0)
-    _assert_book(database, case, 1, "3.25")
+    assert (later["ok"], later["rows_dup"], later["table_summary"]["unresolved"]) == (payments - 1, 2 - payments, 0)
+    _assert_book(database, case, payments, format(payments * Decimal("3.25"), ".2f"))
 
 
 @pytest.mark.parametrize("reverse,empty,number_heading", [
@@ -467,6 +472,7 @@ def test_a_longer_export_books_no_row_again_for_a_summary_the_earlier_reading_le
     with monkeypatch.context() as old:
         old.setattr(table_structure_reading, "summary_names", lambda: False)
         old.setattr(table_structure_reading, switch, lambda: False)
+        old.setattr(table_structure_reading, "cut_tails_and_twin_headings", lambda: False)  # reads 摘要名称 since v15
         old.setattr(table_structure_reading, "POLICY", f"table-structure-reading-v{version}")
         old.setattr(upgrade_reread, "REREAD_GENERATION", 53)
         old.setitem(imports._READING_GATES, "table_structure", (version, table_structure_reading.REPREVIEW))

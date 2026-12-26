@@ -22,7 +22,7 @@ def test_original_sign_counts_and_candidates_are_source_bound_and_read_only(clie
         row(1, "-1.23", "SYN-LINK", 交易账号=""),
         row(2, "1.23", "SYN-LINK"),
         row(3, "5.00", "SYN-LINK"),
-        row(4, "-0.00", "SYN-ZERO"),
+        row(4, "-0.00", "SYN-ZERO1"),
         row(5, "", "SYN-BLANK"),
         row(6, "金额无效", "SYN-UNREADABLE"),
         row(7, "-2.345", "SYN-PRECISION"),

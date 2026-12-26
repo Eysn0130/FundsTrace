@@ -36,9 +36,9 @@ def scoped_display(database, cid, entity_id, *, after=None, before=None):
 def test_latest_explicit_card_missing_card_and_scope_keep_history(client, database, make_case):
     cid = make_case("Synthetic card timeline")
     accepted(client, cid, [("tx.csv", table("transaction", [
-        transaction(**{"交易卡号": "SYN-Z-OLD", "交易流水号": "SYN-OLD"}),
-        transaction(**{"交易卡号": "SYN-A-NEW", "交易流水号": "SYN-NEW", "交易时间": "2026-02-01 10:00:00"}),
-        transaction(**{"交易卡号": "", "交易流水号": "SYN-NO-CARD", "交易时间": "2026-03-01 10:00:00"}),
+        transaction(**{"交易卡号": "SYN-Z-OLD", "交易流水号": "SYN-OLD1"}),
+        transaction(**{"交易卡号": "SYN-A-NEW", "交易流水号": "SYN-NEW1", "交易时间": "2026-02-01 10:00:00"}),
+        transaction(**{"交易卡号": "", "交易流水号": "SYN-NO-CARD1", "交易时间": "2026-03-01 10:00:00"}),
     ]))])
     entity = own(client, cid)
     assert entity["display_account"] == "SYN-A-NEW"
@@ -51,7 +51,7 @@ def test_latest_explicit_card_missing_card_and_scope_keep_history(client, databa
     assert (fallback["display_account"], fallback["display_basis"]) == ("SYN-A-NEW", "associated_card")
     flows = client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations"}).json()["items"]
     assert {row["trade_no"]: row["payer_display_account"] for row in flows} == {
-        "SYN-OLD": "SYN-Z-OLD", "SYN-NEW": "SYN-A-NEW", "SYN-NO-CARD": "SYN-A"}
+        "SYN-OLD": "SYN-Z-OLD", "SYN-NEW": "SYN-A-NEW", "SYN-NO-CARD1": "SYN-A"}
     for token in ("SYN-A", "SYN-Z-OLD", "SYN-A-NEW"):
         assert client.get(f"/api/v1/cases/{cid}/flows", params={"account": token}).json()["total"] == 3
 
@@ -59,8 +59,8 @@ def test_latest_explicit_card_missing_card_and_scope_keep_history(client, databa
 def test_same_second_without_order_is_stable_and_explicitly_tied(client, make_case):
     cid = make_case("Synthetic tied cards")
     tx = [("tx.csv", table("transaction", [
-        transaction(**{"交易卡号": "SYN-Z", "交易流水号": "SYN-Z-ROW"}),
-        transaction(**{"交易卡号": "SYN-A", "交易流水号": "SYN-A-ROW"}),
+        transaction(**{"交易卡号": "SYN-Z", "交易流水号": "SYN-Z-ROW1"}),
+        transaction(**{"交易卡号": "SYN-A", "交易流水号": "SYN-A-ROW1"}),
     ]))]
     accepted(client, cid, tx)
     before = own(client, cid)
@@ -109,7 +109,7 @@ def test_card_declaration_conflict_withdrawal_deletion_and_reopen_recompute(clie
     cid = make_case("Synthetic card withdrawal")
     accepted(client, cid, [("old.csv", table("transaction", [transaction(**{"交易卡号": "SYN-OLD"})]))])
     _, new_batch = accepted(client, cid, [("new.csv", table("transaction", [transaction(**{
-        "交易卡号": "SYN-NEW", "交易时间": "2026-02-01 10:00:00", "交易流水号": "SYN-NEW-ROW"})])),
+        "交易卡号": "SYN-NEW", "交易时间": "2026-02-01 10:00:00", "交易流水号": "SYN-NEW-ROW1"})])),
         ("new-account.csv", table("account", [account(card="SYN-NEW")]))])
     key = own(client, cid)["entity_id"]
     assert own(client, cid)["display_account"] == "SYN-NEW"
@@ -149,12 +149,12 @@ def test_old_projection_schema_upgrades_without_rewriting_prior_revision(client,
 def test_undated_card_does_not_replace_latest_dated_card(client, database, make_case):
     cid = make_case("Synthetic undated card")
     accepted(client, cid, [("tx.csv", table("transaction", [
-        transaction(**{"交易卡号": "SYN-Z-DATED", "交易流水号": "SYN-DATED"}),
-        transaction(**{"交易卡号": "SYN-A-UNDATED", "交易流水号": "SYN-UNDATED", "交易时间": "2025-01-01 10:00:00"}),
+        transaction(**{"交易卡号": "SYN-Z-DATED", "交易流水号": "SYN-DATED1"}),
+        transaction(**{"交易卡号": "SYN-A-UNDATED", "交易流水号": "SYN-UNDATED1", "交易时间": "2025-01-01 10:00:00"}),
     ]))])
     # Current import admission rejects blank timestamps. Exercise the nullable
     # historical-storage case directly inside this disposable synthetic DB.
-    database.x("update flows set trade_time=null where case_id=? and trade_no='SYN-UNDATED'", [cid])
+    database.x("update flows set trade_time=null where case_id=? and trade_no='SYN-UNDATED1'", [cid])
     chosen = own(client, cid)
     assert (chosen["display_account"], chosen["display_card_order"]) == ("SYN-Z-DATED", "timestamp")
     historical = database.q_raw("select payer_card from effective_flows where case_id=? order by payer_card", [cid])
@@ -164,7 +164,7 @@ def test_undated_card_does_not_replace_latest_dated_card(client, database, make_
 def test_same_second_unique_card_needs_no_transaction_order(client, make_case):
     cid = make_case("Synthetic same card tied observations")
     accepted(client, cid, [("tx.csv", table("transaction", [
-        transaction(**{"交易流水号": "SYN-FIRST"}), transaction(**{"交易流水号": "SYN-SECOND"})]))])
+        transaction(**{"交易流水号": "SYN-FIRST1"}), transaction(**{"交易流水号": "SYN-SECOND1"})]))])
     chosen = own(client, cid)
     assert (chosen["display_account"], chosen["display_basis"], chosen["display_card_tied"]) == (
         "SYN-C1", "transaction_card", False)

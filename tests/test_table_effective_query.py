@@ -10,7 +10,7 @@ from test_feedback_import_api import complete
 
 def _source():
     rows = [
-        transaction("SYN-WITNESS", "SYN-WITNESS", "1.00", **{"交易余额": "100.00"}),
+        transaction("SYN-WITNESS1", "SYN-WITNESS1", "1.00", **{"交易余额": "100.00"}),
         transaction("SYN-PROTECTED", "SYN-PROTECTED", "10.00", **{
             "交易时间": "2026-01-01 10:01:00", "交易余额": "90.00"}),
         transaction("SYN-PROTECTED", "SYN-PROTECTED", "-10.00", **{

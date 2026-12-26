@@ -595,15 +595,24 @@ def _states_another(row, prior, *, numbers=True):
 # the registered rows it may repeat, each "member digest:physical row:digest of its number".
 NUMBER_QUESTION_LIMIT = 11
 NUMBER_QUESTION = "shared_number_question"
-# On a row whose twin under another number of its holder is held as a registered posting: that posting's row, alike,
-# and the digest of its own number.
-LISTED_BESIDE = "listed_beside_registered"
+# On rows of one table alike in every cell that no balance proves one posting: the first such row. Both count, and the
+# pair is asked (ruling of 2026-12-25).
+ALIKE_ROWS = "alike_rows"
+SHARED_NUMBER_NOTE = "与已登记来源同账户、同一时间、同金额、同方向，交易后余额相同，只有流水号不同，而这个流水号在原件里还写在别的交易上，不能说明是另一笔；按同一笔的另一份导出，不新增资金。"
+# In place of a number's digest: the named row stands in the same file under another card of the account.
+SAME_FILE = "card"
+CARD_QUESTION_REASON = "同一账户的两行卡号写得不同（或只有一行写了卡号），时间、金额和对方都相同，但没有都写明流水号和交易后余额（整张表都写 0 的按没写看），不能证明是一笔印了两遍还是两笔；本行照计"
+SHEET_QUESTION_REASON = "同一工作簿的另一张表有一行时间、金额、方向都相同，两行都没有写流水号和交易后余额，不能证明是同一笔还是两笔；本行照计"
 NUMBER_QUESTION_REASON = "交易流水号在原件里还写在别的交易上，或由凭证号顶替，两行又没有都写明交易后余额（整张表都写 0 的按没写看），不能证明与已登记的一笔是不是同一笔；本行照计"
 
 
-def _row_named(sha, number, prior, *fields):
-    """A registered row: member digest, physical row, and digests of its transaction number and of ``fields``."""
-    return ":".join([sha, str(number), *(hashlib.sha256((prior.get(name) or "").encode()).hexdigest()[:12] for name in ("trade_no", *fields))])
+# The transaction number a registered row writes where its flow was booked under another one.
+_OWN_NUMBER = "_own_number"
+
+
+def as_written(prior):
+    """A registered row's facts with the transaction number it writes itself (``import_reprints.OWN_NUMBER``)."""
+    return {**prior, "trade_no": prior[_OWN_NUMBER]} if prior.get(_OWN_NUMBER) else prior
 
 
 def _own_side(row):
@@ -625,17 +634,25 @@ class _UntellingNumbers:
         self._case, self._rows, self._groups, self._history, self._records = case, rows, incoming, history, records
         self._incoming, self._registered, self._vouchers, self._numbers, self._zero = None, {}, {}, {}, {}
 
+    def states_balance(self, row):
+        """Whether a row of this upload states the balance after it: a table that writes 0 in every row states none."""
+        if row.get("balance") is None:
+            return False
+        if Decimal(row["balance"]):
+            return True
+        if None not in self._zero:
+            # Table by table: an archive or a workbook may hold another table that gives real balances.
+            self._zero[None] = {self._member(entry) for entry in self._rows
+                                if entry.get("balance") is not None and Decimal(entry["balance"])}
+        return self._member(row) in self._zero[None]
+
     def no_balance(self, row, prior, place):
         """Whether either row states no balance. A table that writes 0 in every row states none (its bank gives none)."""
         if None in (row.get("balance"), prior.get("balance")):
             return True
         if Decimal(row["balance"]) or Decimal(prior["balance"]):
             return False
-        if None not in self._zero:
-            # Table by table: an archive or a workbook may hold another table that gives real balances.
-            self._zero[None] = {self._member(entry) for entry in self._rows
-                                if entry.get("balance") is not None and Decimal(entry["balance"])}
-        if self._member(row) not in self._zero[None]:
+        if not self.states_balance(row):
             return True
         if place not in self._zero:
             self._zero[place] = not db.con().execute("""
@@ -648,7 +665,8 @@ class _UntellingNumbers:
     def _member(self, row):
         return self._records[row["_source_row"] - 1]["member_path"]
 
-    def _repeats(self, number):
+    def repeats(self, number):
+        """Whether this upload writes the number beside different postings."""
         if self._incoming is None:
             first, self._incoming = {}, set()
             for row in self._rows:
@@ -656,13 +674,20 @@ class _UntellingNumbers:
                     self._incoming.add(trade)
         return number in self._incoming
 
-    def _repeated(self, source, number):
+    def repeated(self, source, number):
+        """Whether a registered source does."""
+        from . import import_reprints
         if source not in self._registered:
             self._registered[source] = {row[0] for row in db.con().execute("""
-                select v.trade_no from flow_sources f join flows v on v.case_id=f.case_id and v.id=f.flow_id
-                where f.case_id=? and f.source_id=? and coalesce(v.trade_no,'')<>'' group by v.trade_no
-                having count(distinct hash(coalesce(v.trade_time_utc,v.trade_time),v.amount,v.currency,
-                    coalesce(v.payer_account,''),coalesce(v.payee_account,'')))>1""", [self._case, source]).fetchall()}
+                select coalesce(json_extract_string(said.support,?),json_extract_string(said.support,?),v.trade_no) number
+                from flow_sources f join flows v on v.case_id=f.case_id and v.id=f.flow_id
+                join import_records r on r.case_id=f.case_id and r.source_id=f.source_id and r.record_no=f.source_row,
+                lateral (select case when contains(r.details_json,'duplicate_support') then json_extract(json_extract_string(
+                    r.details_json,'$.table_structure_basis'),'$.duplicate_support') end support) said
+                where f.case_id=? and f.source_id=? group by number
+                having number<>'' and count(distinct hash(coalesce(v.trade_time_utc,v.trade_time),v.amount,v.currency,
+                    coalesce(v.payer_account,''),coalesce(v.payee_account,'')))>1""",
+                [f"$.{import_reprints.OWN_NUMBER}", f"$.{import_reprints.ALSO_STATES}.trade_no", self._case, source]).fetchall()}
         return number in self._registered[source]
 
     def _voucher(self, place, row, original):
@@ -681,8 +706,13 @@ class _UntellingNumbers:
     def _stated(self, key, extra):
         if key not in self._numbers:
             self._numbers[key] = ({stated_trade_no(row) for row in (*self._groups[key], *extra)},
-                                  {stated_trade_no(entry[1]) for entry in self._history.get(key, ())})
+                                  {stated_trade_no(as_written(entry[1])) for entry in self._history.get(key, ())})
         return self._numbers[key]
+
+    def other_kind(self, row, original, prior, other, place):
+        """Whether one of the two numbers is a voucher's and the other a transaction's."""
+        vouchers = self._voucher(row["_source_row"], row, original), self._voucher(place, prior, other)
+        return None not in vouchers and vouchers[0] != vouchers[1]
 
     def tell_nothing(self, key, extra, row, original, prior, other, place):
         """Whether the differing numbers of ``row`` and the registered ``prior`` prove no second posting."""
@@ -693,9 +723,36 @@ class _UntellingNumbers:
         if there in mine or here in registered:
             # The other file writes both: two rows of one file are two postings.
             return False
-        vouchers = self._voucher(row["_source_row"], row, original), self._voucher(place, prior, other)
-        return (None not in vouchers and vouchers[0] != vouchers[1]
-                or self._repeats(here) or self._repeated(place[0], there))
+        return (self.other_kind(row, original, prior, other, place)
+                or self.repeats(here) or self.repeated(place[0], there))
+
+
+def repeated_numbers(case, numbers):
+    """``{(source, reading)}`` of the transaction numbers, among ``numbers``, that a source writes beside different postings."""
+    from . import import_reprints
+    if not numbers:
+        return set()
+    readings = {_number_reading(number) for number in numbers}
+    beside = defaultdict(set)
+    for row in db.q_raw(f"""
+            with asked as (select unnest(?::varchar[]) number), held as materialized (
+              select v.id from flows v where v.case_id=? and trim(v.trade_no) in (select number from asked)
+              union select f.flow_id from import_records r join flow_sources f on f.case_id=r.case_id and f.source_id=r.source_id
+                and f.source_row=r.record_no where r.case_id=? and r.disposition='duplicate' and contains(r.details_json,'not_adopted'))
+            select f.source_id,v.trade_no,v.amount,v.currency,coalesce(v.trade_time_utc,v.trade_time) moment,
+                   coalesce(v.payer_account,'') payer,coalesce(v.payee_account,'') payee,
+                   case when r.disposition='duplicate' and contains(r.details_json,'not_adopted') then json_extract_string(
+                     json_extract_string(r.details_json,'$.{table.table_structure_reading.DETAIL_FIELD}'),'$.duplicate_support') end support
+            from flow_sources f join held h on h.id=f.flow_id join flows v on v.case_id=f.case_id and v.id=f.flow_id
+            join import_source_operations op on op.case_id=f.case_id and op.source_id=f.source_id and op.active
+            join import_records r on r.case_id=f.case_id and r.source_id=f.source_id and r.record_no=f.source_row
+            where f.case_id=?""", [sorted(numbers), case, case, case]):
+        support = json.loads(row["support"] or "{}")
+        number = row["trade_no"] if "trade_no" not in support.get("not_adopted", ()) else (
+            support.get(import_reprints.OWN_NUMBER) or support.get(import_reprints.ALSO_STATES, {}).get("trade_no"))
+        if (reading := _number_reading(number or "")) in readings:
+            beside[row["source_id"], reading].add((row["amount"], row["currency"], row["moment"], row["payer"], row["payee"]))
+    return {place for place, postings in beside.items() if len(postings) > 1}
 
 
 def _alternate(left, right):
@@ -738,11 +795,13 @@ POSTING_IDENTITY_KEY = "_posting_identity_interpretation"
 # v11: number cells nobody can compare leave the balance after the posting to tell (import_reprints.printed_again).
 # v12 (user ruling of 2026-12-24): two rows that both write a transaction number, or a balance after the
 # posting, and write them differently are two postings, whatever text of theirs reads otherwise (_states_another).
-# v14 (rulings of 2026-12-24; v13 belongs to a change under way beside this one): the original cells are compared
+# v14 (rulings of 2026-12-24; v13 stood beside it: two cards of one account): the original cells are compared
 # first (app.posting_prints). One account listed for each of its cards or holder names, rows listed again anywhere
 # in the file and a copy read with one more column are one posting, a blank or unread cell tells nothing apart, and
 # of rows that are one posting exactly one counts. What nothing proves counts and is asked.
-POSTING_IDENTITY_VERSION = 14
+# v15 (rulings of 2026-12-25): rows of one account on two cards of one file print one posting where they state its number
+# and the balance after it, unless each card keeps a running balance of its own; the rest count and are asked.
+POSTING_IDENTITY_VERSION = 15
 # The reading a committed table source records (importer.SOURCE_READINGS,
 # "posting_identity"): the duplicate reading and the unmapped-cell rule.
 POSTING_IDENTITY_READING = f"posting-identity-v{POSTING_IDENTITY_VERSION}+{SOURCE_REFERENCE_POLICY}"
@@ -997,24 +1056,18 @@ def _run_kind(run):
 # Texts a cell writes where it states no number (review of 8d51757 by the
 # external recheck, item C): one rule for the import, the startup backfill and
 # the same-side analysis, all of which read cells through ``_number_reading``.
-_PLACEHOLDERS = frozenset({"n/a", "na", "nan", "null", "none", "no", "nil", "无", "空", "无编号", "暂无"})
-
-
 def is_placeholder(text):
-    """Whether a cell's text states no number: blank, a dash or slash alone, N/A, No., 无, 空, a bare label."""
-    norm = unicodedata.normalize("NFKC", "" if text is None else str(text)).strip().casefold()
-    if not norm or norm in _PLACEHOLDERS:
-        return True
-    if not _unlabelled(norm).strip(" .:-_/\\"):
-        return True
-    return not any(char.isalnum() for char in norm)
+    """Whether a cell's text states no number: blank, zeros alone, or no digit at all, whatever word fills the column
+    (a dash, N/A, 无, a bare label or any other; ruling of 2026-12-25)."""
+    norm = unicodedata.normalize("NFKC", "" if text is None else str(text))
+    return not any(char.isdigit() for char in norm) or not norm.strip("0-_./\\: \t\r\n")
 
 
 @lru_cache(maxsize=8192)
 def _number_reading(text):
     """The canonical spelling of an issued number or row ordinal: a tuple of runs.
 
-    A placeholder (``is_placeholder``: "-", "—", "/", "N/A", "No.", "无" ...)
+    A placeholder (``is_placeholder``: "-", "/", "N/A", "无", any word without a digit, zeros alone)
     reads ``()``, no number, as a blank cell does.
 
     NFKC and case folding; without a leading label (``no.``, ``no:``, ``no``
@@ -1580,19 +1633,12 @@ def _card_sets(present, roles, plan, records):
         groups[key].append((item,n,value.strip(),original))
     membership={}
     established={}
-    deferred=set()
     for group_key,rows in groups.items():
         blank=[entry for entry in rows if not entry[2]]
         filled=[entry for entry in rows if entry[2]]
-        if not blank:
-            # Two reported cards of one account: ``import_reprints.within`` tells whether the rows
-            # print one posting. Where nothing tells, both count and are asked.
-            continue
-        if not filled:
+        if not blank or not filled:
             continue
         anchor=blank[0][0]["_source_row"]
-        for item,_,_,_ in rows:
-            membership[item["_source_row"]]=anchor
         original=blank[0][3]
         ref=original[3]
         if (len(rows)==2 and _reported_number(filled[0][2])
@@ -1601,11 +1647,9 @@ def _card_sets(present, roles, plan, records):
                 and original[7] in roles[group_key[0],original[0]].get("trade_no",())
                 and ref[1].strip()==blank[0][0].get("trade_no")):
             established[anchor]=rows
-        else:
-            # The blank row already supports its own account and movement.
-            # The other observation still lacks exclusive linkage.
-            deferred.update(item["_source_row"] for item,_,_,_ in rows if item["_source_row"]!=anchor)
-    return membership, established, deferred
+            membership.update((item["_source_row"], anchor) for item,_,_,_ in rows)
+        # Other rows count each, unless ``settled`` proves them one posting (ruling of 2026-12-25).
+    return membership, established
 
 
 _DECIMAL_TEXT = re.compile(r"-?(?:0|[1-9]\d*)(?:\.\d+)?")
@@ -1866,15 +1910,17 @@ class _CollisionRecord(NamedTuple):
     verified: bool
     event: bool
     profile: str | None
+    clock: object
 
 
-def _collision_records(plan, positions):
+def _collision_records(plan, positions, by_position):
     """Read only the immutable fields needed across comparisons, in journal order.
 
     Two rows of one key can be many pages apart. Keeping a staged record or
     its details would pin the complete payload, including all audit notes.
     """
     from app import event_resolution
+    from . import import_reprints
 
     records, paths = {}, {}
     wanted = defaultdict(set)
@@ -1889,7 +1935,8 @@ def _collision_records(plan, positions):
             # Only tagged leaves of a mixed archive are trial tables.
             profile = details.get(table.TRIAL_MEMBER_PROFILE_FIELD)
         records[pos] = _CollisionRecord(member, number, table.VERIFIED_REFERENCE_OCCURRENCE in details,
-                                        event_resolution.DETAIL_FIELD in details, profile)
+                                        event_resolution.DETAIL_FIELD in details, profile,
+                                        import_reprints.second(by_position[pos], details))
         wanted[member].add(number)
     return records, wanted
 
@@ -2405,35 +2452,19 @@ def _find_same_ledger_repeats(plan, incoming, by_position, held, copies, actual,
     return found, content, peers
 
 
-def _count_one_of_each(incoming, history, held, copies, plan, untold):
+def _count_one_of_each(incoming, history, held, copies, plan, untold, reread):
     """Of rows that may be one posting, one counts (ruling of 2026-12-24): where every row of one time, amount
     and pair of ends is held and no registered flow they could repeat is counted, the first is booked. ``untold``:
-    rows a registered flow holds that only a number standing for nothing tells apart (_UntellingNumbers)."""
+    rows a registered flow holds that only a number standing for nothing tells apart (_UntellingNumbers); ``reread``: rows registered already."""
     for key, group in incoming.items():
         positions = sorted(row["_source_row"] for row in group if row["_source_row"] not in copies)
-        if not positions or not held.issuperset(positions) or not untold.keys().isdisjoint(positions):
+        if not positions or not held.issuperset(positions) or not untold.keys().isdisjoint(positions) or not reread.isdisjoint(positions):
             continue
         first = next(row for row in group if row["_source_row"] == positions[0])
         if any(not _states_another(first, entry[1]) for entry in history.get(key, ())):
             continue
         held.discard(positions[0])
         plan.get(_REFERENCE_HOLDS, {}).pop(positions[0], None)
-
-
-def _name_listed_again(plan, rows, held, untold):
-    """A row counted while the same row under another number of its holder is held as a registered posting names that
-    posting too: ``same_side_pairs`` reads the two as one, or asks, whichever file came first."""
-    def fact(row):
-        own, balance = row.get("self_account"), row.get("balance")
-        if not own or not row.get("self_name") or balance is None or not Decimal(balance) or not stated_trade_no(row) or _own_side(row) is None:
-            return None
-        return (plan["records"][row["_source_row"] - 1]["member_path"], row["self_name"], row.get("trade_time_utc") or row["trade_time"],
-                _own_side(row), Decimal(row["amount"]), row.get("currency"), Decimal(balance), stated_trade_no(row))
-    waiting = {key: row for row in rows if row["_source_row"] in held and row["_source_row"] in untold and (key := fact(row))} if untold else {}
-    for row in rows if waiting else ():
-        first = waiting.get(fact(row)) if row["_source_row"] not in held else None
-        if first is not None and first["self_account"] != row["self_account"]:
-            plan["records"][row["_source_row"] - 1]["details"][LISTED_BESIDE] = untold[first["_source_row"]]
 
 
 def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(), check_repeat_v2=False):
@@ -2557,7 +2588,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                coalesce(
                    try(json_extract_string(json_extract_string(r.details_json,'$.table_structure_basis'),
                                            '$.duplicate_support.observed_sha256')),
-                   json_extract_string(r.details_json,'$.flow_sha256'))
+                   json_extract_string(r.details_json,'$.flow_sha256')),
+               case when contains(r.details_json,'{import_reprints.OWN_NUMBER}') then json_extract_string(json_extract_string(
+                   r.details_json,'$.table_structure_basis'),'$.duplicate_support.{import_reprints.OWN_NUMBER}') end
         from import_records r
         join selected v on r.case_id=v.case_id and r.source_id=v.source_id and r.record_no=v.source_row
         join import_sources s on s.case_id=v.case_id and s.source_id=v.source_id
@@ -2587,7 +2620,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             prior = dict(zip(fields, values[:len(fields)]))
             (src, version, member, sha, number, alternate,
              filename, sheet, row_kind, source_sha, encoding, record_key, declared, voucher, link,
-             repeated, observed) = values[len(fields):]
+             repeated, observed, own_number) = values[len(fields):]
             if (key := _key(prior)) not in incoming:
                 continue
             if link == "imported":
@@ -2595,6 +2628,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             # P5 can promote the surviving duplicate to imported. The
             # observation still belongs to this physical row, not the role.
             prior["_observed_sha256"] = observed
+            prior[_OWN_NUMBER] = own_number
             if repeated:
                 repeat_flows.add(fid)
             members, positions, profile = previous.setdefault(src, ({}, defaultdict(set), version))
@@ -2620,8 +2654,11 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         if key in incoming:
             read_only[key].append(item)
     collisions = {key for key, group in incoming.items() if len(group) > 1 or key in history or key in read_only}
-    similar = import_reprints.candidates(case, incoming, history)
+    replays_here = set()
+    similar = import_reprints.candidates(case, incoming, history, replays_here)
     by_position = {row["_source_row"]: row for row in rows}
+    # As this upload writes them: a row may take the facts of the posting it prints below.
+    written_here = {pos: stated_trade_no(row) for pos, row in by_position.items()}
 
     def file_of(member):
         """The physical file a member belongs to (H2): every sheet of one workbook is one file."""
@@ -2631,7 +2668,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
 
     # Rows of two files may print one posting under other facts, and so may one table read twice.
     shared = import_reprints.shared(plan, incoming, by_position, file_of) if container or evidence else []
-    restated = import_reprints.restated(plan, incoming, by_position, file_of)
+    moved = set()
+    restated = import_reprints.restated(plan, incoming, by_position, moved)
     sheets = import_reprints.sheets(plan, incoming, file_of)
     if not twice and not collisions and not similar and not shared and not restated and not sheets and not import_reprints.read_otherwise(case, plan, excluded):
         return set()
@@ -2640,7 +2678,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     positions = {item["_source_row"] for key in collisions for group in (incoming[key], read_only[key]) for item in group}
     positions |= similar.keys() | {pos for files in (*shared, *sheets) for found in files.values() for pos in found}
     positions |= {pos for found in restated for pos in found}
-    collision_records, wanted = _collision_records(plan, positions)
+    collision_records, wanted = _collision_records(plan, positions, by_position)
     unreadable_here, unreadable_old, joined_old, joined_here = set(), defaultdict(set), defaultdict(set), set()
     actual = _original_rows(session, members, docs, wanted, plan["profile"], snapshot, exclusivity=True, decoded=decoded,
                             readings=table.source_readings(plan), unreadable=unreadable_here,
@@ -2785,6 +2823,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     # {position: its posting's root}: rows released from an unproved-copy hold (item 1).
     unproved = {}
     untelling, number_questions = _UntellingNumbers(case, rows, incoming, history, plan["records"]), defaultdict(dict)
+    card_questions, card_notes, card_asked, printed_twice = defaultdict(dict), {}, set(), set()
     linked = plan.get("_trial_occurrence_links", {})
     # Registered archive members and evidence tables whose bytes a member of
     # this upload may repeat (item 3), beside ordinary standalone CSVs.
@@ -2824,22 +2863,114 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         return _issued_numbers(named[0]) if named is not None and not any(
             character.isdigit() for text in _unnamed_texts(named[1]) for character in str(text)) else None
 
+    carded = {}
+
+    def own_card(pos):
+        """The own card a row writes (empty where its cell is blank) and its column (from 1), or None. A row that names
+        no card is on the card of the row told to be the same posting."""
+        if pos in carded:
+            return carded[pos]
+        record = collision_records.get(pos)
+        original = actual.get((record.member, record.number)) if record is not None else None
+        columns = roles[record.member, original[0]].get("self_card", ()) if original and original[2] else ()
+        if len(columns) != 1:
+            return None
+        [index] = columns
+        text = _cell_literal(original[2][1][index]) if index < len(original[2][1]) else None
+        return None if text is None else (text.strip(), index + 1)
+
+    pages, card_lines, separate_books = {}, {}, {}
+
+    def reads_on(lines):
+        """Whether the balance of every line follows from a line of its own moment or of the moment before it."""
+        moments = defaultdict(list)
+        for moment, moved, balance in lines:
+            moments[moment].append((moved, balance))
+        before = None
+        for moment in sorted(moments):
+            here = {balance for _, balance in moments[moment]}
+            if before is not None and any(balance - moved not in before | here for moved, balance in moments[moment]):
+                return False
+            before = here
+        return True
+
+    def own_books(pos, peer_pos, cards):
+        """Whether the two cards of one account keep a running balance each: either card's rows read on by
+        themselves, and all rows of the account put together by their time do not (one ledger would)."""
+        if not pages:
+            for entry in by_position.values():
+                record = plan["records"][entry["_source_row"] - 1]
+                noted = record["details"].get("source_ledger_evidence")
+                card = (json.loads(noted).get("own_card") or "").strip() if noted else ""
+                pages.setdefault((file_of(record["member_path"]), entry.get("self_account") or "",
+                                  entry.get("currency") or ""), {}).setdefault(card, []).append(entry)
+        row = by_position[pos]
+        account = file_of(collision_records[pos].member), row.get("self_account") or "", row.get("currency") or ""
+        pair = account, frozenset(cards)
+        if pair not in separate_books:
+            if account not in card_lines:
+                card_lines[account] = lines = defaultdict(set)
+                for card, entries in pages.get(account, {}).items():
+                    for entry in entries:
+                        side = _own_side(entry)
+                        amount = Decimal(entry["amount"])
+                        lines[card].add((importer._tkey(entry.get("trade_time_utc") or entry["trade_time"]),
+                                         None if side is None else amount if side else -amount,
+                                         None if entry.get("balance") is None else Decimal(entry["balance"])))
+                whole = set().union(*lines.values())
+                # A row of the file that is not booked may be the one the balances miss.
+                lines[None] = not any(None in line for line in whole) and not reads_on(whole) and not any(
+                    record["disposition"] == "unresolved" and file_of(record["member_path"]) == account[0] for record in plan["records"])
+            one, other = (card_lines[account].get(card, set()) for card in cards)
+            # Two books that leave two balances alike at the same moments are one, whatever a page lacks.
+            separate_books[pair] = bool(card_lines[account][None] and one and other
+                                        and len({balance for _, _, balance in one & other}) < 2
+                                        and reads_on(one) and reads_on(other) and not reads_on(one | other))
+        return separate_books[pair]
+
+    def told_whole(row):
+        """Whether a row states a transaction number, zeros alone being none, and the balance after it."""
+        return bool((stated_trade_no(row) or "").strip("0")) and untelling.states_balance(row)
+
+    def booked_apart(pos, peer_pos):
+        """Why two rows of one file on two cards of one account (or on one card and none) are not one posting on their
+        own: ``name``, ``partial`` (no number or no balance to prove it; a whole listing may), ``books``. Else None."""
+        cards = own_card(pos), own_card(peer_pos)
+        if None in cards or cards[0][0] == cards[1][0] or file_of(collision_records[pos].member) != file_of(
+                collision_records[peer_pos].member):
+            return None
+        row, peer = by_position[pos], by_position[peer_pos]
+        if row.get("self_name") and peer.get("self_name") and row["self_name"] != peer["self_name"]:
+            return "name"
+        if None not in (row.get("balance"), peer.get("balance")) and own_books(pos, peer_pos, (cards[0][0], cards[1][0])):
+            return "books"
+        return None if told_whole(row) and told_whole(peer) else "partial"
+
     compared = {key: [row for row in group if row["_source_row"] not in barred] for key, group in incoming.items()}
-    prints = import_reprints.within(case, plan, compared, by_position, actual, collision_records, roles, file_of)
+    parted, unproved_sheets = {}, {}
+    if circled := import_reprints.circled(plan, compared, by_position, numbers_of):
+        compared = {key: [row for row in group if row["_source_row"] not in circled] for key, group in compared.items()}
+        moved.clear()
+        restated = import_reprints.restated(plan, compared, by_position, moved)
+    prints = import_reprints.within(case, plan, compared, by_position, actual, collision_records, roles, file_of, booked_apart, excluded)
+    prints.update(circled)
     prints.update(twice)
-    moved = set()
     prints.update(import_reprints.told_twice(
-        plan, restated, by_position, collision_records, numbers_of, prints.keys() | barred, moved))
-    prints.update(import_reprints.between_sheets(plan, sheets, by_position, numbers_of, prints.keys() | barred))
+        case, plan, restated, by_position, collision_records, numbers_of, prints.keys() | barred, moved, booked_apart, excluded))
+    prints.update(import_reprints.between_sheets(
+        case, plan, sheets, by_position, numbers_of, prints.keys() | barred, moved, booked_apart, parted, excluded, unproved_sheets))
+    for pos, (kept, _) in prints.items():
+        if (card := own_card(kept)) is not None and not card[0] and (named := own_card(pos)) is not None and named[0]:
+            carded[kept] = named
     compared = {key: [row for row in group if row["_source_row"] not in prints] for key, group in compared.items()}
-    relisted = import_reprints.relisted(plan, compared, by_position, actual, collision_records, roles, prints)
+    relisted = import_reprints.relisted(plan, compared, by_position, actual, collision_records, roles, prints, moved, numbers_of)
     compared = {key: [row for row in group if row["_source_row"] not in relisted] for key, group in compared.items()}
     booked, others = import_reprints.across(
         case, plan, compared, by_position, similar, shared, numbers_of,
-        lambda pos: actual.get((collision_records[pos].member, collision_records[pos].number)) if pos in collision_records else None, file_of, session, snapshot, excluded)
+        lambda pos: actual.get((collision_records[pos].member, collision_records[pos].number)) if pos in collision_records else None, file_of, session, snapshot, excluded, moved, booked_apart, parted, replays_here)
     prints.update(others)
     for pos, kept in list(relisted.items()):
-        if kept in prints or kept in booked or not import_reprints.same_facts(by_position[pos], by_position[kept]):
+        if pos in moved or kept in prints or kept in booked or not import_reprints.same_facts(by_position[pos], by_position[kept]):
             prints[pos] = kept, import_reprints.relisted_note(collision_records, kept)
             del relisted[pos]
     for pos, (flow, facts, note) in booked.items():
@@ -2847,7 +2978,15 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             plan.setdefault("_card_existing_postings", {})[pos] = flow
         else:
             held.add(pos)
-    without(prints.keys() | booked.keys())
+    # Told to be no print of a row that states a posting another file states too, a row of two cards counts on its own,
+    # unless a registered flow of its very facts is left for it.
+    singled, met = {}, set(plan.get("_card_existing_postings", {}).values())
+    for pos, peer in parted.items():
+        if pos not in prints and pos not in booked and not any(
+                entry[0] not in met and import_reprints.same_facts(by_position[pos], entry[1])
+                for entry in history.get(_key(by_position[pos]), ())):
+            singled[pos] = peer
+    without(prints.keys() | booked.keys() | singled.keys())
 
     terminal_repeats = set()
     isolated = former_isolated = None
@@ -2875,15 +3014,91 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             plan[same_ledger_repeat.DEFERRED] = True
         return proved
 
+    def two_cards(relation, pos, peer_pos, cards):
+        """Two rows equal but for the card each writes (ruling of 2026-12-25): the ledger of one account printed for
+        both cards is one posting when the rows state its number and the balance after it, unless the cards keep a
+        running balance each. Where that is not proved both count, and the user is asked."""
+        numbered = relation is None or relation[0] == "one"
+        if not numbered and (relation[0] not in ("balance", "apart") or relation[2]):
+            # Their numbers, or other cells of theirs, tell them apart.
+            return ("apart", *relation[1:3]) if relation[0] == "balance" else relation
+        later = max(pos, peer_pos)
+        cells = "、".join(f"R{collision_records[number].number}C{card[1]}" for number, card in
+                         sorted(((pos, cards[0]), (peer_pos, cards[1]))))
+        if numbered and told_whole(by_position[pos]) and told_whole(by_position[peer_pos]):
+            if own_books(pos, peer_pos, (cards[0][0], cards[1][0])):
+                card_notes[pos] = f"独立卡栏{cells}不同，两张卡各自的余额都连续，合在一起不连续，是两笔，分别计入。"
+                return "distinct", ({}, {}), []
+            differ = "、".join(f"C{column}「{name}」" for name, column in (relation[1] if relation else ())[:8])
+            card_notes[later] = (f"独立卡栏{cells}不同，流水号和交易后余额都相同" + (f"（{differ}写法不同）" if differ else "")
+                                 + "，是同一账户流水在两张卡上各印一遍，只计一笔。")
+            printed_twice.add((pos, peer_pos))
+            return None
+        ask_of_cards(pos, peer_pos)
+        return "distinct", ({}, {}), []
+
+    def partly_written(present):
+        """Ask of two rows of one account that differ by their card and by a number or balance only one of them states:
+        both count, and nothing tells whether they are one posting."""
+        alike = defaultdict(dict)
+        for item, member, number, original in sorted(present, key=lambda entry: entry[0]["_source_row"]):
+            pos = item["_source_row"]
+            card = own_card(pos)
+            if card is None or pos in linked or collision_records[pos].verified:
+                continue
+            stated = importer._posting_key(item)
+            here = alike[file_of(member), item.get("self_account") or "", item.get("self_name") or "", stated[1:9], stated[10:]]
+            mine = stated[0], stated[9]
+            for (theirs, peer_card), (peer_pos, peer_member, other) in (
+                    (stating, peer) for stating, peers in here.items() for peer in peers):
+                if peer_card == card[0] or theirs == mine or any(
+                        left != right and left not in ("", None) and right not in ("", None) for left, right in zip(theirs, mine)):
+                    continue
+                mapped = frozenset().union(*roles[member, original[0]].values())
+                relation = (_unmapped_relation(item, original, other, mapped)
+                            if member == peer_member and original[0] == other[0] else
+                            _regions_relation(item, original, other, mapped,
+                                              frozenset().union(*roles[peer_member, other[0]].values())))
+                if relation is None or relation[0] == "one" or relation[0] in ("balance", "apart") and not relation[2]:
+                    ask_of_cards(pos, peer_pos)
+            here.setdefault((mine, card[0]), []).append((pos, member, original))
+
+    def ask_of_cards(pos, peer_pos):
+        first = collision_records[min(pos, peer_pos)]
+        card_questions[max(pos, peer_pos)][f"{members[first.member]}:{first.number}:{SAME_FILE}"] = None
+        card_asked.update((pos, peer_pos))
+
+    def stand_alone(pos, peer_pos):
+        """Count a row on its own beside a row of another card (``booked_apart``), and ask where nothing tells them apart."""
+        why = booked_apart(pos, peer_pos) if peer_pos is not None else None
+        if why == "books":
+            card_notes[pos] = "同一账户的两张卡各自的余额都连续，合在一起不连续，是两笔，分别计入。"
+        elif why == "partial":
+            ask_of_cards(pos, peer_pos)
+        held.discard(pos)
+        if not container and not evidence:
+            plan.setdefault("_card_posting_keys", {})[pos] = (
+                DISTINCT_REFERENCE, hashlib.sha256(json.dumps(["v15-card", by_position[pos]["_record_key"]]).encode()).hexdigest(), None, pos)
+
     def settled(relation, pos, peer_pos):
         """A within-file relation with its balance question answered: None (one posting) or the fallback.
 
         ``("one", columns)`` (M1) is one posting; the later row's explanation
         names the cells that differ. Rows of one number that the balances around
-        them prove two payments (``moved``) are two, and the user is asked.
+        them prove two payments, or that the amount also came back under their number (``moved``), are two, and
+        the user is asked.
         """
-        if (relation is None or relation[0] in ("one", "balance")) and pos in moved and peer_pos in moved:
+        cards = own_card(pos), own_card(peer_pos)
+        two = (None not in cards and cards[0][0] != cards[1][0]
+               and (pos not in membership or membership[pos] != membership.get(peer_pos))
+               and file_of(collision_records[pos].member) == file_of(collision_records[peer_pos].member))
+        if ((relation is None or relation[0] in ("one", "balance")) and pos in moved and peer_pos in moved
+                and booked_apart(pos, peer_pos) != "books"):
+            if two:
+                ask_of_cards(pos, peer_pos)
             return "possible", ({}, {}), []
+        if two:
+            return two_cards(relation, pos, peer_pos, cards)
         if relation is not None and relation[0] == "one":
             later, earlier = max(pos, peer_pos), min(pos, peer_pos)
             cells = "、".join(f"C{column}「{name}」" for name, column in relation[1][:8])
@@ -2906,7 +3121,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                     or collision_records[item["_source_row"]].verified)
 
     # Rows held beside another of the same facts, registered or of this upload, for no reason of their own.
-    undecided, untold = set(), {}
+    undecided, untold, reread = set(), {}, set()
     for key in collisions:
         group = incoming[key]
         if not group:
@@ -2923,9 +3138,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             record = collision_records[item["_source_row"]]
             member, number = record.member, record.number
             comparison.append((item,member,number,actual.get((member,number))))
-        membership, established, deferred = _card_sets(comparison, roles, plan, collision_records)
-        held.update(deferred & authorized)
-        decided.update(deferred & authorized)
+        membership, established = _card_sets(comparison, roles, plan, collision_records)
+        if len(present) > 1:
+            partly_written(present)
         # A misaligned line joined back on import (F23) carries a text rebuilt
         # from split cells: a row differing from it only in a text column
         # (摘要 货款，首付 beside 货款,首付) is neither the same row nor proof of
@@ -3247,7 +3462,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                         held.add(pos)
                         continue
                     told = next((relation for _, relation in found if relation is not None), None)
-                    if told is not None:
+                    if told is not None and pos not in card_asked and pos not in card_notes:
                         cited = "、".join(f"R{number}C{column}「{name}」" for name, column in told[2][:8])
                         note = ("同表另有规范字段相同的原行，"
                                 + (f"未映射的原格{cited}所载编号可能相同、无从证明，按各自原行分别登记并待核"
@@ -3461,6 +3676,12 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                             pos, peer["_source_row"])
                     if relation is None:
                         one.union(pos, peer["_source_row"])
+                        if (pos, peer["_source_row"]) in printed_twice:
+                            continue
+                        # One number of their own makes them one, however many columns hold their notes.
+                        if not compare_originals and original and other and states_own_number(
+                                item.get("trade_no"), numbers_of(pos) or {}, _trade_heading(item, original, mapped)):
+                            continue
                 if relation is not None and relation[0] == "apart":
                     # Two physical rows of one file, no number and no balance
                     # proving them one: two payments, no dot.
@@ -3807,16 +4028,20 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                         historical[pos].add(fid)
                         continue
                 if (not compare_originals and not prior_needs_original and not alternate and not unavailable
-                        and not _alternate(original, other)):
+                        and not _alternate(original, other)
+                        and not untelling.tell_nothing(key, read_only[key], item, original, as_written(prior), other,
+                                                       (src, old_member, old_number))):
                     continue
-                told = not untelling.tell_nothing(key, read_only[key], item, original, prior, other, (src, old_member, old_number))
-                if not told and untelling.no_balance(item, prior, (src, old_member)):
+                seen = as_written(prior)
+                told = not untelling.tell_nothing(key, read_only[key], item, original, seen, other, (src, old_member, old_number))
+                if not told and untelling.no_balance(item, seen, (src, old_member)):
                     # Nothing proves the two one posting: the row counts, and the user is asked (ruling of 2026-12-24).
                     told = True
-                    number_questions[pos][_row_named(sha, old_number, prior)] = None
-                if told and _distinct(item,original,prior,other) or (
+                    number_questions[pos][
+                        f"{sha}:{old_number}:{hashlib.sha256((prior.get('trade_no') or '').encode()).hexdigest()[:12]}"] = None
+                if told and _distinct(item,original,seen,other) or (
                         (sha, old_number) != (members.get(member), number)
-                        and _states_another(item, prior, numbers=told)):
+                        and _states_another(item, seen, numbers=told)):
                     continue
                 if identity == importer._posting_key(prior) and (
                         (member, members.get(member), number) == (old_member,sha,old_number)
@@ -3849,7 +4074,11 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                                                 by_numbers and (other is None or other[2] is None),
                                                 (src, old_member))
                 if not told:
-                    untold[item["_source_row"]] = _row_named(sha, old_number, prior, "self_account")
+                    untold[item["_source_row"]] = fid, prior, untelling.other_kind(
+                        item, original, seen, other, (src, old_member, old_number)), f"{sha}:{old_number}:{hashlib.sha256((prior.get('trade_no') or '').encode()).hexdigest()[:12]}"
+                elif (sha, old_number) == (members.get(member), number):
+                    # The same physical row of the same bytes read otherwise is no payment beside itself.
+                    reread.add(item["_source_row"])
                 elif not special_pair:
                     undecided.add(item["_source_row"])
                 if special_pair:
@@ -3972,7 +4201,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                 plan.setdefault("_card_posting_keys", {})[pos] = (
                     DISTINCT_REFERENCE, _reference_token([separate[pos][0] if separate[pos] else {}, {"#": str(pos)}]), None, pos)
             details = plan["records"][pos - 1]["details"]
-            note = plan.get("_source_reference_notes", {}).get(pos)
+            note = None if pos in card_notes or pos in card_asked else plan.get("_source_reference_notes", {}).get(pos)
             if note and note not in details.get("reason", ""):
                 details["reason"] = (details.get("reason", "") + " " + note).strip()
         for pos,(item,original,key,number,by_numbers,unread,registered_member) in contested.items():
@@ -4034,9 +4263,23 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         if note not in details.get("reason", ""):
             details["reason"] = (details.get("reason", "") + " " + note).strip()
     # What the originals leave open the number and the balance of the posting tell: the row is that posting again.
+    for pos, peer in singled.items():
+        stand_alone(pos, peer)
     waiting = {pos for pos in held if history.get(_key(by_position[pos]))}
     for pos, (fid, reason) in import_reprints.registered(
-            case, waiting, by_position, incoming, history, numbers_of, registered_numbers, plan, in_stable_order).items():
+            case, waiting, by_position, incoming, history, numbers_of, registered_numbers, plan, in_stable_order, excluded).items():
+        peer = next((peer for peer, flow in plan.get("_card_existing_postings", {}).items()
+                     if flow == fid and peer in collision_records and booked_apart(pos, peer)), None)
+        if peer is not None:
+            hold_reasons.pop(pos, None)
+            plan.get("_card_conflict_notes", {}).pop(pos, None)
+            plan.get(_REFERENCE_HOLDS, {}).pop(pos, None)
+            stand_alone(pos, peer)
+            continue
+        # The flow keeps the facts it was booked under.
+        facts = next(entry[1] for entry in history[_key(by_position[pos])] if entry[0] == fid)
+        if (facts.get(_OWN_NUMBER) or not import_reprints.same_facts(by_position[pos], facts)) and not import_reprints.adopt(plan, by_position, pos, facts, reason):
+            continue
         hold_reasons.pop(pos, None)
         plan.get("_card_conflict_notes", {}).pop(pos, None)
         plan.get(_REFERENCE_HOLDS, {}).pop(pos, None)
@@ -4044,10 +4287,33 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         plan.setdefault("_card_existing_postings", {})[pos] = fid
         details = plan["records"][pos - 1]["details"]
         details["reason"] = (details.get("reason", "") + " " + reason).strip()
+    # A row that only a number of another kind tells from a registered one, their balances alike, is that posting: booked
+    # as its other print it stays when either file is withdrawn. Where both write a transaction number, the amount came
+    # back at that time, the balance never moves, or the file states that flow under another number already, nothing
+    # proves it: it counts and is asked.
+    booked_here = {(file_of(plan["records"][pos - 1]["member_path"]), fid): pos
+                   for pos, fid in plan.get("_card_existing_postings", {}).items()}
+    # A number too short to prove anything by itself leaves the balance to tell.
+    settled_here = [pos for pos in sorted(held & untold.keys()) if pos not in hold_reasons
+                    and plan.get("_card_conflict_notes", {}).get(pos, SHORT_REFERENCE_NOTE) == SHORT_REFERENCE_NOTE and pos not in plan.get(_REFERENCE_HOLDS, {})]
+    open_here = import_reprints.balance_tells_nothing(case, by_position, settled_here, excluded) if settled_here else set()
+    for pos in settled_here:
+        fid, prior, other_kind, named = untold[pos]
+        spot = file_of(plan["records"][pos - 1]["member_path"]), fid
+        first = booked_here.get(spot)
+        if not other_kind or pos in open_here or first is not None and written_here[first] != written_here[pos]:
+            held.discard(pos)
+            plan.get("_card_conflict_notes", {}).pop(pos, None)
+            number_questions[pos][named] = None
+        elif import_reprints.adopt(plan, by_position, pos, prior, SHARED_NUMBER_NOTE):
+            booked_here.setdefault(spot, pos)
+            held.discard(pos)
+            plan.get("_card_conflict_notes", {}).pop(pos, None)
+            plan.setdefault("_card_existing_postings", {})[pos] = fid
     # What nothing tells to be a registered posting, nor to be another, counts and is asked beside it. A row of the
     # same original read another way is that row and stays out, and so do one whose registered row cannot be read and
     # one that only a number standing for nothing tells apart (_UntellingNumbers): the posting is counted beside it.
-    answered = set()
+    answered, still_open = set(), []
     for pos in sorted(held & undecided):
         if (pos in hold_reasons
                 or pos in plan.get("_card_conflict_notes", {}) or pos in plan.get(_REFERENCE_HOLDS, {})):
@@ -4083,16 +4349,13 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             plan.setdefault("_card_posting_keys", {})[pos] = (
                 DISTINCT_REFERENCE, hashlib.sha256(json.dumps(["v14-open", by_position[pos]["_record_key"]]).encode()).hexdigest(),
                 None, pos)
-        details = plan["records"][pos - 1]["details"]
-        details["reason"] = (details.get("reason", "") + " " + (
-            "本案另有同一时间、同金额、同方向的一笔，两行所写不足以证明是同一笔，也不足以证明是两笔："
-            "本行照常计入，与那一笔同侧待核。")).strip()
+        still_open.append(pos)
     # Rows of one own ledger at one moment the balance proves repeats of one
     # posting follow their kept row (I7), before copies follow theirs.
     _same_ledger_repeats(plan, incoming, by_position, held, all_copies, actual, collision_records,
                          evidence=evidence, container=container, historical=historical, implicit=implicit,
                          alternatives=alternatives, file_of=file_of, order=in_stable_order)
-    _count_one_of_each(incoming, history, held, all_copies, plan, untold)
+    _count_one_of_each(incoming, history, held, all_copies, plan, untold, reread)
     # A row its original lists again, wherever it lists it, is the row it repeats (v14).
     import_reprints.settle(plan, {pos: kept for pos, kept in relisted.items() if pos not in all_copies},
                            by_position, collision_records, held, hold_reasons)
@@ -4139,14 +4402,42 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         details = plan["records"][pos - 1]["details"]
         if note not in details.get("reason", ""):
             details["reason"] = (details.get("reason", "") + " " + note).strip()
-    for pos in sorted(number_questions.keys() - held - copied_rows):
-        if pos in implicit or pos in linked or pos in plan.get("_card_existing_postings", {}):
+    alike = defaultdict(list)
+    for pos in sorted(collision_records.keys() - held - prints.keys()):
+        row, record = by_position[pos], collision_records[pos]
+        original = actual.get((record.member, record.number))
+        if Decimal(row["amount"] or 0) and same_ledger_repeat.moment(row) and original and original[2]:
+            alike[record.member, original[0], tuple(original[2][1])].append(pos)
+    for found in alike.values():
+        for pos in found if len(found) > 1 else ():
+            plan["records"][pos - 1]["details"][ALIKE_ROWS] = str(collision_records[found[0]].number)
+    # Two sheets of one workbook that nothing proves to print one posting: rows of the same facts are asked by them.
+    sheet_questions = {pos: asked for pos, peers in unproved_sheets.items() if pos not in prints and (asked := [
+        f"{members[collision_records[peer].member]}:{collision_records[peer].number}:{SAME_FILE}" for peer in peers
+        if peer not in held and peer not in prints and not import_reprints.same_facts(by_position[pos], by_position[peer])])}
+    for pos in sorted((number_questions.keys() | card_questions.keys() | sheet_questions.keys()) - held - copied_rows):
+        # A row met again asks as well: the source that asked first may be withdrawn.
+        if pos not in card_questions and pos not in sheet_questions and (pos in implicit or pos in linked or pos in plan.get("_card_existing_postings", {})):
             continue
         details = plan["records"][pos - 1]["details"]
-        details[NUMBER_QUESTION] = " ".join(list(number_questions[pos])[:NUMBER_QUESTION_LIMIT])
-        if NUMBER_QUESTION_REASON not in details.get("reason", ""):
-            details["reason"] = (details.get("reason", "") + " " + NUMBER_QUESTION_REASON).strip()
-    _name_listed_again(plan, rows, held, untold)
+        details[NUMBER_QUESTION] = " ".join([
+            *card_questions.get(pos, ()), *sheet_questions.get(pos, ()), *number_questions.get(pos, ())][:NUMBER_QUESTION_LIMIT])
+        for text in [CARD_QUESTION_REASON] * (pos in card_questions and pos not in moved) + [
+                SHEET_QUESTION_REASON] * (pos in sheet_questions) + [NUMBER_QUESTION_REASON] * (pos in number_questions):
+            if text not in details.get("reason", ""):
+                details["reason"] = (details.get("reason", "") + " " + text).strip()
+    for pos in still_open:
+        # A row that follows a registered flow after all asks nothing.
+        details = plan["records"][pos - 1]["details"]
+        details["reason"] = (details.get("reason", "") + " " + (
+            "本案已登记来源有一笔同一时间、同金额、同方向的流水，本行记作那一笔的另一份导出，不新增资金。"
+            if pos in plan.get("_card_existing_postings", {}) else
+            "本案另有同一时间、同金额、同方向的一笔，两行所写不足以证明是同一笔，也不足以证明是两笔："
+            "本行照常计入，是否同一笔留待核对。")).strip()
+    for pos in sorted(card_notes.keys() - held):
+        details = plan["records"][pos - 1]["details"]
+        if card_notes[pos] not in details.get("reason", ""):
+            details["reason"] = (details.get("reason", "") + " " + card_notes[pos]).strip()
     for pos in sorted(copied_rows - held):
         details = plan["records"][pos - 1]["details"]
         if COPY_NOTE not in details.get("reason", ""):

@@ -4,7 +4,7 @@ import io
 
 import pytest
 
-from app import table_import
+from app import table_archive, table_import
 from app.services import imports
 
 HEAD = ["交易日期", "本方账号", "本方户名", "对方账号", "对方户名", "借贷标志", "发生额", "结余", "摘要", "凭证号"]
@@ -130,6 +130,79 @@ def test_a_table_that_lacks_one_of_the_two_is_opened_and_held_for_that_column(he
     # Its known columns are read as in any table, and an earlier reading still knows no table here.
     assert {"direction", "summary", "self_account"} <= {entry["field"] for entry in plan["mapping_evidence"]}
     assert _held(_read(head, version=12)) == ([], {"unknown_table": 41})
+
+
+@pytest.mark.parametrize("name", ["DONGZHANGSJ", "TRF_TS", "RQ", "打款那天"])
+def test_a_column_of_days_under_a_heading_without_a_day_word_opens_the_table(name):
+    plan = _read(_head(交易日期=name))
+    assert not plan["rows"] and _held(plan) == ([1], {"missing_time": 40})
+    assert _held(_read(_head(交易日期=name), version=18)) == ([], {"unknown_table": 41})
+    # One row without a day, and the column is no time of the postings.
+    lines = _rows(_head(交易日期=name))
+    lines[7][0] = "见附件"
+    assert _held(_plan(lines)) == ([], {"unknown_table": 41})
+
+
+def _workbook(*tables):
+    from openpyxl import Workbook
+
+    book, raw = Workbook(), io.BytesIO()
+    for place, lines in enumerate(tables):
+        sheet = book.active if not place else book.create_sheet(f"表{place}")
+        for line in lines:
+            sheet.append(line)
+    book.save(raw)
+    return raw.getvalue()
+
+
+def _coded(head, codes):
+    return [[{"借": codes[0], "贷": codes[1]}.get(cell, cell) for cell in line] for line in _rows(head)]
+
+
+@pytest.mark.parametrize("beside", [
+    _coded(_head(结余="余额"), "12"), _coded(_head(交易日期="款项发生时间", 结余="余额"), "12"), [["说明"], ["本表由甲方提供"]]],
+    ids=["a ledger", "a ledger that waits for its time", "a note"])
+@pytest.mark.parametrize("first", [True, False], ids=["first", "last"])
+def test_beside_another_sheet_such_a_heading_opens_nothing(beside, first):
+    # The codes of one file are read together: 3 and 4 beside 1 and 2 would leave the ledger's codes open.
+    unknown = _coded(_head(交易日期="TRF_TS", 结余="余额"), "34")
+    raw = _workbook(*((beside, unknown) if first else (unknown, beside)))
+    now, earlier = (table_import.parse(io.BytesIO(raw), _structure_reading=version, _source_name="syn.xlsx", suffix=".xlsx",
+                                       _amount_sign=True) for version in (True, 18))
+    assert _booked(now) == _booked(earlier) and len(now["rows"]) == (40 if beside[0][0] == "交易日期" else 0)
+    assert [document["header_rows"] for document in now["documents"]] == [document["header_rows"] for document in earlier["documents"]]
+    assert now["documents"][1 if first else 0]["header_rows"] == []
+
+
+def test_beside_empty_sheets_such_a_heading_is_opened():
+    plan = table_import.parse(io.BytesIO(_workbook(_rows(_head(交易日期="TRF_TS")), [], [])), _structure_reading=True,
+                              _source_name="syn.xlsx", suffix=".xlsx", _amount_sign=True)
+    assert _held(plan) == ([1], {"missing_time": 40})
+
+
+def test_in_an_archive_such_a_heading_opens_nothing():
+    import csv
+    import zipfile
+
+    def text(lines):
+        out = io.StringIO()
+        csv.writer(out).writerows(lines)
+        return out.getvalue().encode()
+    # The dollars of the unknown table are a note on the archive: the ledger beside it is not taken for yuan.
+    dollars = [[*line, "币种" if not place else "USD"] for place, line in enumerate(_rows(_head(交易日期="TRF_TS")))]
+    raw = io.BytesIO()
+    with zipfile.ZipFile(raw, "w") as archive:
+        archive.writestr("a.csv", text(_rows(HEAD)))
+        archive.writestr("b.csv", text(dollars))
+    now, earlier = (table_archive.parse(io.BytesIO(raw.getvalue()), table_archive.BANK_SOURCE_EVIDENCE_PROFILE,
+                                        structure_reading=version, amount_sign=True) for version in (True, 18))
+    assert _booked(now) == _booked(earlier)
+    assert now["stats"]["reason_counts"] == earlier["stats"]["reason_counts"] and "missing_time" not in now["stats"]["reason_counts"]
+
+
+@pytest.mark.parametrize("name", ["OPEN_DT", "EXPIRE_TS"])
+def test_a_column_of_days_whose_heading_names_another_event_opens_nothing(name):
+    assert _held(_read(_head(交易日期=name))) == ([], {"unknown_table": 41})
 
 
 @pytest.mark.parametrize("head", [

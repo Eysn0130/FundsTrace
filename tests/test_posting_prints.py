@@ -81,7 +81,8 @@ def reasons(case):
 def asked(client, case):
     """Groups of rows the user is asked about."""
     client.get(f"/api/v1/cases/{case}/stats").raise_for_status()
-    return db.q_raw("select count(*) n from same_side_groups where case_id=? and not coalesce(settled,false)", [case])[0]["n"]
+    return db.q_raw("""select count(*) n from same_side_groups g where case_id=? and not coalesce(settled,false) and (oversize or exists
+        (select 1 from same_side_group_pairs p where p.case_id=g.case_id and p.group_key=g.group_key and p.judged is null))""", [case])[0]["n"]
 
 
 # One account listed for each card or holder ------------------------------------
@@ -332,7 +333,7 @@ def test_two_equal_payments_meet_a_file_that_writes_no_balance(client, make_case
     assert counted(client, case) == (3, [("CNY", "30.00")])
 
 
-@pytest.mark.parametrize("change", [{"交易流水号": "SYN-OTHER"}, {"交易后余额": "5.00"}])
+@pytest.mark.parametrize("change", [{"交易流水号": "SYN-OTHER1"}, {"交易后余额": "5.00"}])
 @pytest.mark.parametrize("carrier", ["csv", "zip"])
 def test_cells_both_write_and_differ_are_two_postings(client, make_case, change, carrier):
     case = make_case()
@@ -350,7 +351,7 @@ def test_cells_both_write_and_differ_are_two_postings(client, make_case, change,
     ({"对方账号": "6222000088880"}, "0.00", 2),
     # One number on another second, amount or balance is another posting.
     ({"交易时间": "2025-01-03 10:00:08"}, "0.00", 2), ({"交易金额": "11.00"}, "0.00", 2), ({"交易后余额": "1020.00"}, "1010.00", 2),
-    ({"交易流水号": "SYN-OTHER"}, "0.00", 2), ({"交易流水号": "", "摘要": "往来"}, "0.00", 2)])
+    ({"交易流水号": "SYN-OTHER1"}, "0.00", 2), ({"交易流水号": "", "摘要": "往来"}, "0.00", 2)])
 @pytest.mark.parametrize("fuller", ["first", "last"])
 @pytest.mark.parametrize("carrier", ["one table", "csv", "zip"])
 def test_a_number_printed_twice_is_one_posting(client, make_case, change, balance, counts, fuller, carrier):

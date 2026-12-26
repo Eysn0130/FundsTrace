@@ -79,10 +79,10 @@ def test_a_legacy_feedback_reversal_pairs_blank_and_cny_spelled_legs(client, cur
     from app import feedback_import
     from test_feedback_import_api import archive, preview, transaction
 
-    rows = [transaction(**{"交易流水号": "SYN-WITNESS", "交易金额": "1.00", "交易余额": "100.00", "交易是否成功": "01"}),
-            transaction(**{"交易流水号": "SYN-PAIR", "交易时间": "2026-01-01 10:01:00", "交易金额": "10.00",
+    rows = [transaction(**{"交易流水号": "SYN-WITNESS1", "交易金额": "1.00", "交易余额": "100.00", "交易是否成功": "01"}),
+            transaction(**{"交易流水号": "SYN-PAIR1", "交易时间": "2026-01-01 10:01:00", "交易金额": "10.00",
                            "交易余额": "90.00", "交易是否成功": "01"}),
-            transaction(**{"交易流水号": "SYN-PAIR", "交易时间": "2026-01-01 10:02:00", "交易金额": "-10.00",
+            transaction(**{"交易流水号": "SYN-PAIR1", "交易时间": "2026-01-01 10:02:00", "交易金额": "-10.00",
                            "交易余额": "100.00", "摘要说明": "冲正", "交易是否成功": "01"})]
     for row, currency in zip(rows, currencies):
         row["交易币种"] = currency

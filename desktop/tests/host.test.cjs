@@ -380,6 +380,7 @@ function mainHarness({ mkdir = async () => {}, synthetic = false, totalMemory = 
   app.setName = app.setAppUserModelId = () => {};
   if (platform === 'darwin') app.dock = { setIcon: icon => { state.dockIcon = icon; } };
   app.requestSingleInstanceLock = () => true;
+  app.commandLine = { appendSwitch() {} };
   app.whenReady = () => Promise.resolve();
   app.getPath = () => path.join(os.tmpdir(), 'FundsTrace synthetic user');
   app.quit = () => {

@@ -266,28 +266,52 @@ def test_directory_verdict_survives_reopen_and_package_without_migrating_nodes(c
 
 
 
-def test_a_directory_answer_that_lost_its_account_basis_is_shown_as_dormant(client, make_case):
+def test_a_directory_answer_stands_when_another_ledger_says_nothing_against_it(client, make_case):
+    """A further ledger of the same short number arrives. It has no such receipt, so it contradicts nothing."""
     from test_cross_source_support import withdraw
     from test_ledger_mirror_pairs import counted, track_all
     from test_mirror_pending_groups import decide
 
-    cid = make_case("Synthetic directory verdict with a new competing ledger")
+    cid = make_case("Synthetic directory verdict with a new ledger")
     _folder(client, cid, _book("payer.csv", PAY + ",,"), _book("payee.csv", RECEIVE.replace("SYN-XFER-001", "") + ",,"))
     ids = track_all(client, cid)
     [pending] = _graph(client, cid)["mirror_pending"]
     assert decide(client, cid, pending, "same").status_code == 200
     assert counted(client, cid) == (1, [{"currency": "CNY", "amount": "100.01"}], 1)
     other = _folder(client, cid, _book("other.csv", "2026-02-03 12:00:00,SYN-B2,乙,SYN-C3,丙,贷,3.00,CNY,SYN-OTHER,,"))
-    assert counted(client, cid) == (3, [{"currency": "CNY", "amount": "203.02"}], 0)
 
     def answer():
         [group] = client.get(f"/api/context/{ids[0]}", params={"case_id": cid, "review": True}).raise_for_status().json()["mirror_groups"]
-        assert group["verdict"] == "same" and set(group["member_ids"]) == set(ids)
-        return group["facts"]
+        assert group["verdict"] == "same" and set(group["member_ids"]) == set(ids) and not group["facts"].get("dormant")
 
-    assert "账号" in answer()["dormant"]
+    answer()
+    assert counted(client, cid) == (2, [{"currency": "CNY", "amount": "103.01"}], 1)
     assert withdraw(client, cid, other) == 200
-    assert not answer().get("dormant")
+    answer()
+    assert counted(client, cid) == (1, [{"currency": "CNY", "amount": "100.01"}], 1)
+
+
+def test_a_directory_answer_is_asked_again_when_another_ledger_has_the_receipt_too(client, make_case):
+    from test_cross_source_support import withdraw
+    from test_ledger_mirror_pairs import counted, track_all
+    from test_mirror_pending_groups import decide, export_import
+
+    cid = make_case("Synthetic directory verdict with a competing ledger")
+    _folder(client, cid, _book("payer.csv", PAY + ",,"), _book("payee.csv", RECEIVE.replace("SYN-XFER-001", "") + ",,"))
+    ids = track_all(client, cid)
+    [pending] = _graph(client, cid)["mirror_pending"]
+    assert decide(client, cid, pending, "same").status_code == 200
+    late = _folder(client, cid, _book("other.csv", RECEIVE.replace("10:00:35", "10:00:41").replace("SYN-XFER-001", "SYN-OTHER") + ",,"))
+    assert counted(client, cid) == (3, [{"currency": "CNY", "amount": "300.03"}], 0)
+    # Asked again; the answer may be given again and changed at will, and stands beside what the user has seen.
+    [again] = _graph(client, cid)["mirror_pending"]
+    assert set(again["member_ids"]) == set(ids) and again["facts"]["answer_contradicted"]
+    for verdict, folded in (("same", 1), ("separate", 0), ("same", 1)):
+        assert decide(client, cid, again, verdict).status_code == 200
+        assert counted(client, cid)[2] == folded
+    _, restored = export_import(client, cid)
+    assert counted(client, restored) == counted(client, cid) == (2, [{"currency": "CNY", "amount": "200.02"}], 1)
+    assert withdraw(client, cid, late) == 200
     assert counted(client, cid) == (1, [{"currency": "CNY", "amount": "100.01"}], 1)
 
 

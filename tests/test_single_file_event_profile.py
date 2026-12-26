@@ -148,7 +148,7 @@ def test_contract_words_only_admit_unique_complete_real_headers(client, make_cas
 @pytest.mark.parametrize("layout", ["later_region", "later_sheet"])
 def test_later_real_contract_selects_one_profile_before_all_rows(client, database, make_case, layout):
     cid = make_case("Synthetic later explicit event contract")
-    first = matrix([ordinary("SYN-A", **{"交易流水号": "SYN-ORDINARY", "交易金额": "7.00"})])
+    first = matrix([ordinary("SYN-A", **{"交易流水号": "SYN-ORDINARY1", "交易金额": "7.00"})])
     second = matrix([transaction("SYN-A"), transaction("SYN-B")])
     # A later header can reorder all coordinates; admission must use the same
     # actual regional transitions as interpretation, not search arbitrary cells.
