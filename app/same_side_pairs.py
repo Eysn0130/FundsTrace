@@ -2320,9 +2320,9 @@ def _one_account(case_id, named=()):
             select id,min(json_extract_string(states,'$.trade_no')) trade_no,min(try_cast(json_extract_string(states,'$.balance') as decimal(38,2))) balance
             from (select f.id,json_extract_string(json_extract_string(r.details_json,
                         '$.{structure.DETAIL_FIELD}'),'$.duplicate_support.{import_reprints.ALSO_STATES}') states
-                from flows f join flow_sources o on o.case_id=f.case_id and o.flow_id=f.id
+                from import_records r join flow_sources o on o.case_id=r.case_id and o.source_id=r.source_id and o.source_row=r.record_no
                 join import_source_operations op on op.case_id=o.case_id and op.source_id=o.source_id and op.active
-                join import_records r on r.case_id=o.case_id and r.source_id=o.source_id and r.record_no=o.source_row
+                join flows f on f.case_id=o.case_id and f.id=o.flow_id
                 where f.case_id=$case and (trim(coalesce(f.trade_no,''))='' or f.balance is null)
                   and r.disposition='duplicate' and contains(r.details_json,'{import_reprints.ALSO_STATES}')) group by id),
         owned as materialized (

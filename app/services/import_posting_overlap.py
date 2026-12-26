@@ -962,8 +962,8 @@ class _UntellingNumbers:
         if source not in self._registered:
             self._registered[source] = {row[0] for row in db.con().execute("""
                 select coalesce(json_extract_string(said.support,?),json_extract_string(said.support,?),v.trade_no) number
-                from flow_sources f join flows v on v.case_id=f.case_id and v.id=f.flow_id
-                join import_records r on r.case_id=f.case_id and r.source_id=f.source_id and r.record_no=f.source_row,
+                from import_records r join flow_sources f on f.case_id=r.case_id and f.source_id=r.source_id and f.source_row=r.record_no
+                join flows v on v.case_id=f.case_id and v.id=f.flow_id,
                 lateral (select case when contains(r.details_json,'duplicate_support') then json_extract(json_extract_string(
                     r.details_json,'$.table_structure_basis'),'$.duplicate_support') end support) said
                 where f.case_id=? and f.source_id=? group by number
@@ -5525,15 +5525,17 @@ def correct_former_folds(case, source_id, positions):
           join import_sources s on s.case_id=n.case_id and s.source_id=n.source_id
           where n.case_id=? and n.source_id=? and n.source_row in (select unnest(?::bigint[]))
         )
+        , i as (
+          select incoming.*,m.case_id,m.source_id former_source from incoming
+          join import_sources s on s.case_id=? and s.source_id<>? and s.sha256=incoming.sha256 and s.size_bytes=incoming.size_bytes
+          join import_source_operations op on op.case_id=s.case_id and op.source_id=s.source_id and op.active
+          join import_members m on m.case_id=s.case_id and m.source_id=s.source_id and m.member_path=incoming.member_path
+            and m.sha256=incoming.member_sha
+        )
         select o.source_id,o.source_row record_no,o.flow_id from_flow,i.record_no incoming,i.flow_id to_flow,
                i.member_path,i.source_row
-        from incoming i
-        join import_sources s on s.case_id=? and s.source_id<>? and s.sha256=i.sha256 and s.size_bytes=i.size_bytes
-        join import_source_operations op on op.case_id=s.case_id and op.source_id=s.source_id and op.active
-        join import_members m on m.case_id=s.case_id and m.source_id=s.source_id and m.member_path=i.member_path
-          and m.sha256=i.member_sha
-        join import_records r on r.case_id=m.case_id and r.source_id=m.source_id and r.member_path=m.member_path
-          and r.source_row=i.source_row
+        from import_records r join i on i.case_id=r.case_id and i.former_source=r.source_id and i.member_path=r.member_path
+          and i.source_row=r.source_row
         join flow_sources o on o.case_id=r.case_id and o.source_id=r.source_id and o.source_row=r.record_no
         join flows former on former.case_id=o.case_id and former.id=o.flow_id
         join flows current on current.case_id=o.case_id and current.id=i.flow_id

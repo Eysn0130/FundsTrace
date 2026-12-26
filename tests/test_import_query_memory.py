@@ -15,17 +15,20 @@ RECORDS, DETAIL = 24_000, 4_096  # 94 MiB of details
 
 
 @pytest.fixture
-def wide_case(database, make_case):
+def wide_case(request, database, make_case):
+    disposition = "duplicate" if "reprint" in request.node.name else "imported"
     case = make_case("SYN-wide-journal")
     with database.transaction() as c:
         c.execute("""insert into import_sources(source_id,case_id,filename,sha256,size_bytes,mode,mapping_json,sheet,parser_version)
             values ('SYN-wide',?,'SYN-wide.csv','SYN',1,'table','{}','','SYN')""", [case])
         c.execute("insert into import_source_operations(case_id,source_id,active) values (?,'SYN-wide',true)", [case])
+        c.execute("insert into import_members values (?,'SYN-wide','table.csv','table','SYN',1,'utf-8',?)", [case, RECORDS])
         c.execute(f"""insert into import_records
-            select ?,'SYN-wide',i,'table.csv',i+7,'k'||i,'imported','accepted',
+            select ?,'SYN-wide',i,'table.csv',i+7,'k'||i,?,'accepted',
                 json_object('sheet','SYN-'||(i%3),'direction_basis','explicit_direction','event_reference_evidence','',
+                    'table_structure_basis','{{"duplicate_support":{{"also_states":{{"trade_no":"SYN9"}}}}}}',
                     'pad',(select string_agg(md5((i*1000+j)::varchar),'') from range({DETAIL // 32}) p(j)))
-            from range(1,{RECORDS + 1}) t(i)""", [case])
+            from range(1,{RECORDS + 1}) t(i)""", [case, disposition])
         c.execute("insert into flow_sources select ?,'SYN-wide',i,1000000+i,'imported' from range(1,?) t(i)", [case, RECORDS + 1])
         c.execute("""insert into flows(id,case_id,self_account,payer_account,payee_account,amount,currency,trade_no,trade_time)
             select 1000000+i,?,'SYN-A','SYN-A','SYN-B',1,'CNY','SYN'||i,timestamp '2024-01-01' from range(1,?) t(i)""", [case, RECORDS + 1])
@@ -34,7 +37,7 @@ def wide_case(database, make_case):
 
 
 def _ask(name, case, asked):
-    from app import balance_chain, event_resolution, mirror_pairs
+    from app import balance_chain, event_resolution, evidence_resolution, mirror_pairs, table_import
     from app.services import import_posting_overlap, import_reprints
     if name == "original rows":
         assert mirror_pairs._pair_sources(case, asked) == {
@@ -46,17 +49,20 @@ def _ask(name, case, asked):
     elif name == "written ways":
         assert balance_chain._written_ways(case, sorted(asked)) == (asked, set())
     elif name == "stated by a reprint":
-        assert import_reprints.also_stated(case, asked) == {}
+        assert import_reprints.also_stated(case, asked) == {i: {"trade_no": {"SYN9"}} for i in asked}
     elif name == "stated by each row":
         priors = {i: {"self_account": "SYN-A", "payer_account": "SYN-A", "payee_account": "SYN-B"} for i in asked}
         assert {i: [place for place, _ in found] for i, found in import_reprints._stating(case, priors, priors, ()).items()} == {
             i: [("SYN-wide", i - 1_000_000)] for i in asked}
+    elif name == "trial tables":
+        plan = {"profile": table_import.TRIAL_MEMBER_ARCHIVE_PROFILE, "rows": [{}], "members": [{"member_path": "table.csv", "sha256": "SYN-other"}]}
+        assert evidence_resolution.trial_occurrence_links(case, plan) == {}
     else:
         assert import_posting_overlap.repeated_numbers(case, {"SYN5", "SYN6"}) == set()
 
 
 @pytest.mark.parametrize("name", ["original rows", "declared references", "off the balance chain", "written ways",
-                                  "stated by a reprint", "stated by each row", "repeated numbers"])
+                                  "stated by a reprint", "stated by each row", "trial tables", "repeated numbers"])
 def test_a_few_records_are_read_in_a_small_budget(database, wide_case, name):
     asked = {1_000_000 + i for i in (*range(1, 40), RECORDS // 2, RECORDS)}
     database.con().execute("set memory_limit='64MiB'")
@@ -73,22 +79,35 @@ def _nodes(plan):
         yield from _nodes(child)
 
 
+def _columns(node):
+    """The columns a scan hands on, through the filters and projections above it; None for anything else.
+    A projection names a column it passes through, or gives its place among the columns below ("#2")."""
+    listed = node.get("extra_info", {}).get("Projections", [])
+    listed = [listed] if isinstance(listed, str) else listed
+    if "SCAN" in node["name"]:
+        return listed
+    if node["name"].strip() not in ("FILTER", "PROJECTION") or (below := _columns(node["children"][0])) is None:
+        return None
+    if node["name"].strip() == "FILTER":
+        return below
+    return [below[int(name[1:])] if re.fullmatch(r"#\d+", name) and int(name[1:]) < len(below) else name for name in listed]
+
+
 def _held_journals(plan):
     """The filters of each scan that puts the journal's details, as they stand, on the held side of a join."""
     for node in _nodes(plan):
-        if "JOIN" not in node["name"] or len(node["children"]) != 2:
+        if "JOIN" not in node["name"] or len(node["children"]) != 2 or "details_json" not in (_columns(node["children"][1]) or ()):
             continue
-        side = node["children"][1]
-        while side["name"].strip() == "FILTER":
-            side = side["children"][0]
-        facts = side.get("extra_info", {})
-        if ("SCAN" in side["name"] and "import_records" in str(facts.get("Table", ""))
-                and "details_json" in str(facts.get("Projections", ""))):
+        scan = node["children"][1]
+        while "SCAN" not in scan["name"]:
+            scan = scan["children"][0]
+        facts = scan["extra_info"]
+        if "import_records" in str(facts.get("Table", "")):
             yield str(facts.get("Filters", ""))
 
 
 class _Explained:
-    """The case's connection; each statement an import runs over the journal is explained first, once for each place."""
+    """The case's connection; each statement an import runs over the journal is explained first, once for each text."""
 
     def __init__(self, connection, seen, held):
         self._connection, self._seen, self._held = connection, seen, held
@@ -102,10 +121,10 @@ class _Explained:
         while frame and (frame.f_code.co_filename.endswith("db.py") or "/app/" not in frame.f_code.co_filename.replace("\\", "/")):
             frame = frame.f_back
         place = frame and f"{frame.f_code.co_name}:{frame.f_lineno}"
-        if (place and place not in self._seen and "import_records" in text and "details_json" in text
+        if (place and text not in self._seen and "import_records" in text and "details_json" in text
                 and re.match(r"\s*(select|with|insert|create|update|delete)\b", text, re.I)
                 and "join_order" in run("select current_setting('disabled_optimizers')").fetchone()[0]):
-            self._seen.add(place)
+            self._seen[text] = place
             for plan in json.loads(run("explain (format json) " + text, *parameters).fetchall()[-1][1]):
                 # Few rows are cancelled, and a query of one source holds that file alone.
                 self._held += [(place, filters) for filters in _held_journals(plan)
@@ -122,6 +141,7 @@ def test_the_guard_sees_a_held_journal(database, wide_case):
                 f"explain (format json) select f.flow_id,json_extract_string(r.details_json,'$.sheet') from {tables} {on}").fetchall()[-1][1])
                 for filters in _held_journals(plan)]
         assert held(f"{few} join import_records r")
+        assert held(f"{few} join (select * from import_records where disposition in ('imported','duplicate')) r")
         assert not held(f"import_records r join {few}")
 
 
@@ -142,7 +162,7 @@ def _book(own, other, sign, second, *, crossed=False, note="合成"):
 
 
 def test_no_query_of_an_import_holds_the_details_of_the_whole_journal(client, database, make_case, monkeypatch):
-    seen, held, connect = set(), [], database.con
+    seen, held, connect = {}, [], database.con
     case = make_case("SYN-plans")
 
     def imported(name, data):
@@ -163,5 +183,5 @@ def test_no_query_of_an_import_holds_the_details_of_the_whole_journal(client, da
     imported("SYN-payee.csv", _book(PAYEE, PAYER, "进", 3, crossed=True))
     imported("SYN-payer-again.csv", _book(PAYER, PAYEE, "出", 0, note=""))
     assert database.q_raw("select count(*) n from mirror_groups where facts_json like '%serial_conflict%'")[0]["n"]
-    assert {place.split(":")[0] for place in seen} >= {"_pair_sources", "_reversals", "declared_references"}
+    assert {place.split(":")[0] for place in seen.values()} >= {"_pair_sources", "_reversals", "declared_references"}
     assert not held

@@ -2430,7 +2430,7 @@ def trial_occurrence_links(case_id, plan):
             json_extract_string(r.details_json,'$.evidence_family'),
             json_extract_string(r.details_json,'$.family_member_sha256'),
             {','.join('v.' + field for field in fields)}
-        from import_members m join import_records r using(case_id,source_id,member_path)
+        from import_records r join import_members m using(case_id,source_id,member_path)
         join import_sources s using(case_id,source_id)
         join import_source_operations op using(case_id,source_id)
         join flow_sources f on f.case_id=r.case_id and f.source_id=r.source_id and f.source_row=r.record_no
