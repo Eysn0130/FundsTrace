@@ -231,7 +231,7 @@ Windows 将 Python 路径换为 `.venv\Scripts\python`。需要看界面时，�
 
 ### 不同 Agent Harness 共用同一流程
 
-- 仓库约定以 [AGENTS.md](AGENTS.md) 和本文为准。Codex 读取 AGENTS；Claude 的 [CLAUDE.md](CLAUDE.md) 以 `@AGENTS.md` 导入同一份内容，另记维护者对 Claude Code 的常设授权与接续方式；其他 Harness 在任务开始显式读取这两份文件。不要为每种工具复制一套开发规则或把机器、凭据及个人设置提交进仓库。
+- 仓库约定以 [AGENTS.md](AGENTS.md) 和本文为准。Codex 读取 AGENTS；Claude 的 [CLAUDE.md](CLAUDE.md) 以 `@AGENTS.md` 导入同一份内容，另记维护者对 Claude Code 的常设授权与接续方式；其他 Harness 在任务开始显式读取这两份文件。不要为每种工具复制一套开发规则或把机器、凭据及个人设置提交进仓库；`.claude/settings.json` 只放本项目共用的回复语言。
 - 需写入的任务使用独立分支；同机并行使用独立 clone 或 Git worktree，安装目录、临时数据和生成物也独立。不要让多个 Harness 共同切换同一个 checkout 的分支或操作同一个 Git index。换工具接续同一任务时，按[候选入口与交接](#候选入口与交接)核对指定候选和四项交接，无需再开重复 PR。
 - 团队成员使用自己的 GitHub 身份，一般贡献者先 fork 后提 PR；不共享 Eysn0130 的账号或 token。需要上游写权限时由维护者单独授予，仍遵守 main 保护。Harness、模型和自动审查都不增加成员权限。
 - Agent 默认交付到待审 PR，汇报当前 head SHA 和检查结果；没有 Eysn0130 对该版本的明确授权，不自行合并、开启自动合并、打 Tag 或发布。修改了已审版本后，新增差异需要重新审阅；历史同意不覆盖新内容。维护者在 CLAUDE.md 写明的 Claude Code 常设授权，即此处对该版本的明确授权。
@@ -260,7 +260,7 @@ main 要求 PR、稳定的 `PR required` 检查、同步最新 main 和解决阻
 | React | 锁定依赖安装、包含类型检查的 build、前端测试，以及知识库界面的类型检查、构建和自带检查；共享 API／契约变更同时验证调用方 |
 | Desktop | Windows 上的桌面 Node 检查，不下载 Electron；相关 sidecar／资源变更同时验证 Python。它不是包内或安装后验收 |
 
-纯说明文档免业务测试，仍核对差异、引用、路径和必要源码事实。脚本、配置和样例数据按实际用途检查。各层的 `AGENTS.md`、`AGENTS.override.md`、`CLAUDE.md`、`.agents/skills/` 中的技能及配套文件、`resources/review-skills/` 中的产品复核规程和[三域决策与验收](docs/decision-acceptance.md)都是执行输入，先于 Markdown 豁免选中 Python、React、Desktop 三组。共享配置和未知源码路径保守扩大检查。
+纯说明文档免业务测试，仍核对差异、引用、路径和必要源码事实。脚本、配置和样例数据按实际用途检查。各层的 `AGENTS.md`、`AGENTS.override.md`、`CLAUDE.md`、`.claude/settings.json`、`.agents/skills/` 中的技能及配套文件、`resources/review-skills/` 中的产品复核规程和[三域决策与验收](docs/decision-acceptance.md)都是执行输入，先于 Markdown 豁免选中 Python、React、Desktop 三组。共享配置和未知源码路径保守扩大检查。
 
 汇总检查始终回报结果，跑过全量或无需 Python 时以 `PR required` 报告。选中的组必须成功，只有明确无关的组可跳过。计划失败、取消或意外跳过均不能通过。选中 Python 而本次不跑全量时，汇总结果改以“Own checks (full run pending)”报告，绿色表示本 PR 自身的检查已通过，红色须修复。此时没有 `PR required` 结果，GitHub 显示它仍在等待，PR 不能合并，漏跑全量的改动进不了 main。合入 `train/` 分支的 PR 与该分支比较来选检查，不跑全量，结果一律以“Own checks (full run pending)”报告，因为该提交还带着车次里未经全量的改动。把这种 PR 改投 main 后，须再推送一次才会开始检查。添加标签时按当前标签重跑，单独移除标签不触发。Fork PR 的作者无权加标签，由维护者加或随车次验证。Fork PR 使用 `pull_request`，不使用带发布权限的 `pull_request_target` 执行贡献者代码。
 

@@ -7,7 +7,7 @@ Inherits the [root rules](../AGENTS.md). `/workspace/` exists alongside G6. The 
 
 ## Code Review Rules
 
-- After the same case is rebound, switched or withdrawn, old requests, captured actions and late errors must not affect the new interface. Check caseId, scopeKey, generation and the revocation signal. Changing only a navigation waiting hint must not revoke a valid session.
+- After a rebind of the same case, a case switch or a revocation, old requests, captured actions and late errors must not affect the new interface. Check caseId, scopeKey, generation and the revocation signal. Changing only a navigation waiting hint must not revoke a valid session.
 - An embedded page first verifies the direct parent window, the exact same origin and the protocol. It allows the first binding and a valid new generation, and refuses a generation that goes backwards or conflicts within the same generation. A reply must match a request of the current binding, and a notification within a case must match the current context. Switching case waits for the target context to arrive; a success reply alone is not enough.
 - When the host lacks an optional action, disable or hide it; do not go around the host and build HTTP or navigation separately. Pass amounts, IDs and calculation definitions on as the service gives them; do not recalculate amounts, identities, events or principal from display text. An expired preview or an undecided suggestion must not pass for committed.
 
