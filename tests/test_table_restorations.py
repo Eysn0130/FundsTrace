@@ -116,6 +116,23 @@ def test_one_amount_paid_and_returned_again_and_again_among_others_of_its_size()
     assert [flows[n][0] for n in range(1, 8)] == [A, B, A, B, A, B, A]
 
 
+def test_money_back_in_the_second_of_its_payment_needs_one_closing_order():
+    """20 is paid, comes back and is paid again, the last two in one second."""
+    first, back, again = (_row("09:00:00", B, "20.00", "出", "80.00"), _row("09:00:24", B, "20.00", "出", "100.00"),
+                          _row("09:00:24", B, "20.00", "出", "80.00"))
+    for rows in ((first, back, again), (first, again, back)):
+        _, flows, _ = _read(100, *rows, after=80)
+        assert [flows[n][0] for n in (1, 2, 3)] == [A, *((B, A) if rows[1] is back else (A, B))]
+
+
+def test_money_back_in_the_second_of_its_payment_asks_where_two_orders_close():
+    """100, 80, 100, 80, 100 in one second: which payment came back first is open, so all four count as marked and ask."""
+    rows = [_row("09:00:00", B, "20.00", "出", balance, f"SYN-{n}") for n, balance in enumerate(("80.00", "100.00", "80.00", "100.00"))]
+    _, flows, details = _read(100, *rows, after=100)
+    assert all(flows[n] == OUT for n in (1, 2, 3, 4))
+    assert all(details[n].get("amount_sign_question") for n in (2, 4)), details
+
+
 def test_money_received_and_returned():
     pairs, flows, _ = _read(100, _row("09:00:00", B, "20.00", "进", "120.00"), _back(flag="进"), after=100)
     assert not pairs and flows == {1: BACK, 2: OUT}

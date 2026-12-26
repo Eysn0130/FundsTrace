@@ -11,7 +11,14 @@ A flag gives way to the balances only where all of this holds:
   them money in and as many money out, and no more than ``BROKEN`` of its rows join nothing;
 * the row joins the rows on both sides of it the other way round, and none beside it as written;
 * the amount was paid shortly before: a row of the same direction, amount and party, that the second row's minus or
-  own balance before it, 120 seconds at most, or one long number no other row of that day bears, ties to it.
+  own balance before it, 120 seconds at most, or one long number no other row of that day bears, ties to it. A row
+  up to a day later that only the party and the amount tie turns in a ledger of ``LATER`` rows or more that joins
+  every one of them.
+
+One amount paid and returned several times over joins in more than one order: such a row turns where the ``AROUND``
+moments on both sides of it close without a gap only with it turned. In one second with its own payment, the rows of
+that second must also close in one order and one set of directions only. A row the balances contradict without this
+proof counts as marked and is asked about (``contradicted``).
 
 出 -20.00 in a ledger that writes its payments 出 20.00 says nothing the balances would have to deny. Where they join on
 both sides of it, no row like it moved as its flag says and ``TORN`` of the ledger at most joins nothing, it is read by
@@ -29,7 +36,7 @@ from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from decimal import Decimal
-from itertools import groupby
+from itertools import groupby, permutations, product
 
 from . import ledger_sequences as sequences
 from . import table_amount_sign as signs
@@ -40,6 +47,8 @@ DAY = timedelta(days=1)
 REACH = 64
 # Moments on each side of a row that are read again with it moving one way and the other.
 AROUND = 25
+# Rows of one second whose orders and directions are all tried.
+TOGETHER = 5
 # Readings of a ledger: the rows that do not prove the other way are read as written again in the next.
 ROUNDS = 6
 # Rows a ledger must join as written, how many of them each way, and the share of its rows, the first aside, that may
@@ -400,17 +409,53 @@ class _Book:
         if not around - {"repeat_or_real"} and proof.move is not None:
             return paid is None or ledger.order(paid["row"], back["row"]) == "before"
         # The same amount paid and returned several times over joins in more than one order.
-        return not around - {"repeat_or_real", "gap_nearby"} and self._only_turned(turned, back)
+        if "loose_edge" in around and not (paid is not None and paid["time"] == back["time"] and self._one_way(back)):
+            return False
+        return not around - {"repeat_or_real", "loose_edge", "gap_nearby"} and self._only_turned(turned, back)
+
+    def _one_way(self, back):
+        """Whether the rows of the second of ``back`` lead from a balance before them to one after them in one order and
+        one set of directions only, and ``back`` moves against its flag in it."""
+        at = bisect_left(self.times, back["time"])
+        rows = [fact for fact in self.rows if fact["time"] == back["time"]]
+        if not 0 < at < len(self.times) - 1 or len(rows) > TOGETHER or not all(self._balanced(fact) and fact["amount"] for fact in rows):
+            return False
+        starts = {Decimal(fact["balance"]) - _change(fact, way) for fact in self.rows if fact["time"] == self.times[at + 1]
+                  and self._balanced(fact) and fact["amount"] for way in ("in", "out")}
+        found = []
+        for order in permutations(rows):
+            for ways in product(("in", "out"), repeat=len(rows)):
+                level = {Decimal(order[0]["balance"]) - _change(order[0], ways[0])} & self.left[self.times[at - 1]]
+                for fact, way in zip(order, ways):
+                    level = {left + _change(fact, way) for left in level} & {Decimal(fact["balance"])}
+                if level & starts:
+                    found.append(dict(zip((fact["row"] for fact in order), ways)))
+        return len(found) == 1 and found[0][back["row"]] == signs._turned(back["flag"])
 
     def _only_turned(self, turned, back):
         """Whether the rows around ``back`` close without a gap where it moved against its flag, and not as written."""
+        turned_so, as_written = self._gaps_around({row: pair[0] for row, pair in turned.items()}, back)
+        return not turned_so and bool(as_written)
+
+    def contradicted(self, found):
+        """The rows that count as their flag says although the balances around them close better the other way: a row
+        may be missing there, so nothing is turned, and the user is asked."""
+        rows = [fact for fact in self.rows if self._usable(fact) and self._balanced(fact) and not fact.get("reversal")
+                and signs._plain_flag(fact) and (self.path, fact["row"]) not in found
+                and self._starts_from(fact, signs._turned(fact["flag"])) and not self._starts_from(fact, fact["flag"])]
+        if not rows or not self._held():
+            return set()
+        turned = {fact["row"]: fact for fact in self.rows if (self.path, fact["row"]) in found}
+        return {(self.path, fact["row"]) for fact in rows if (gaps := self._gaps_around(turned, fact))[0] < gaps[1]}
+
+    def _gaps_around(self, turned, back):
+        """How many gaps the rows around ``back`` leave where it moved against its flag, and where it moved as written."""
         at = bisect_left(self.times, back["time"])
         low, high = self.times[max(at - AROUND, 0)], self.times[min(at + AROUND, len(self.times) - 1)]
         rows = [fact for fact in self.rows if low <= fact["time"] <= high]
-        fixed = {row: signs._turned(pair[0]["flag"]) for row, pair in turned.items()}
-        turned_so, as_written = (sequences.rebuild([self._row(fact, turned, {**fixed, back["row"]: way}) for fact in rows]).gaps
-                                 for way in (signs._turned(back["flag"]), back["flag"]))
-        return not turned_so and bool(as_written)
+        fixed = {row: signs._turned(fact["flag"]) for row, fact in turned.items()}
+        return tuple(len(sequences.rebuild([self._row(fact, turned, {**fixed, back["row"]: way}) for fact in rows]).gaps)
+                     for way in (signs._turned(back["flag"]), back["flag"]))
 
     def _whole(self, ledger, turned, share):
         """Whether the balances, read as money held, bear the flags out from end to end: then nothing is left out
@@ -468,13 +513,16 @@ def _books(facts, majorities, paired=(), fixed=(), unlocated=(), folded=()):
             yield _Book(rows, majorities, numbers, loose[rows[0]["path"]], paired, fixed)
 
 
-def find(facts, majorities, *, paired=(), fixed=(), unlocated=(), folded=()):
+def find(facts, majorities, *, paired=(), fixed=(), unlocated=(), folded=(), contradicted=None):
     """{(path, row): "in" or "out"} of the rows of a table whose money moved against their flag. ``facts``: its rows
     as ``decide`` reads them, without those of ``folded`` (copies); ``paired``: the rows of a reversal; ``fixed``:
-    rows that are left as they are written."""
+    rows that are left as they are written. ``contradicted`` (a set) receives the rows whose flag stands though the
+    balances around it close better the other way."""
     found = {}
     for book in _books(facts, majorities, paired, fixed, unlocated, folded):
-        found.update(book.settle())
+        found.update(settled := book.settle())
+        if contradicted is not None:
+            contradicted |= book.contradicted(settled)
     return found
 
 
