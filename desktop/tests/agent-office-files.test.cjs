@@ -903,10 +903,10 @@ test('sums and payments always have their amount, whatever the model calls it', 
     const sheets = read.readXlsx(await fs.readFile(path.join(root, 'two.xlsx'))).filter(one => one.name !== '说明');
     assert.equal(sheets.length, 2); assert.equal(sheets[1].cells.get('C1').value, '合计'); assert.equal(Number(sheets[1].cells.get('C5').value), 184000); assert.deepEqual(made.holds.missing, []);
   }
-  // Two months, two sheets of payments: the sums of both, each under its name.
+  // Two months with equal payments, two sheets: the sums of both, each under its name.
   const months = '把林合成2025年1月和2月的付款明细各做一张表，做成 Excel，另加一张表统计各收款方的付款笔数', page = books();
   await createOfficeFile({ file: 'months.xlsx', sections: [...['2025-01', '2025-02'].map(when => ({ heading: when + ' 付款', case_flows: { ...single, when } })), { heading: '笔数', table: count }] },
-    deps(months, { last: months, carry: async args => { const got = await page(args); return got.title ? { ...got, title: got.title + args.conditions.when, sums: got.sums.map(row => [row[0], row[1] + args.conditions.when, ...row.slice(2)]) } : got; }, sources: { given: months, books: '读过', asked: [] } }));
+    deps(months, { last: months, carry: async args => { const got = await page(args); return got.title ? { ...got, title: got.title + args.conditions.when } : got; }, sources: { given: months, books: '读过', asked: [] } }));
   const names = read.readXlsx(await fs.readFile(path.join(root, 'months.xlsx'))).map(one => one.name).filter(one => /汇总/.test(one)); assert.equal(names.length, 2, JSON.stringify(names)); assert.ok(names[0].includes('2025-01') && names[1].includes('2025-02'));
   const typed = (table, words) => make(null, words, { table }), hours = { columns: ['事项', '工时'], rows: [['取证', '3'], ['谈话', '5'], ['整理', '8']] };
   for (const total of [['合计'], ['总工时']]) assert.equal(Number((await typed({ ...hours, total }, '把取证 3 小时、谈话 5 小时、整理 8 小时做成 Excel，最后一行合计')).sheets[0].all.at(-1)), 16);

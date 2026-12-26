@@ -258,7 +258,7 @@ async function readSections(spec, format, {carry, sources, last, recent, said, p
       if (flowing && !summed.size && !table.columns.some(column => knownHeading(column?.name ?? column) === '时间') && !spec.sections.some(other => other?.case_flows && (kindAsked(last) ?? other.case_flows.show ?? 'both') !== 'rows')) {
         // Each month or person that has a section has its own sums, under its name.
         const own = new Map(spec.sections.filter(other => other?.case_flows && typeof other.case_flows === 'object').map(other => [JSON.stringify(Object.entries(conditionsOf(other.case_flows)).sort()), other]));
-        const sums = [...own.values()].map(other => ({heading: `${other.heading && own.size > 1 ? other.heading : ''}汇总`, case_flows: {by: '对方', ...conditionsOf(other.case_flows), show: 'sums', columns: table.columns}}));
+        const sums = [...own.values()].map(other => ({heading: `${own.size > 1 ? other.heading || (typeof other.case_flows.when === 'string' ? other.case_flows.when + ' ' : '') : ''}汇总`, case_flows: {by: '对方', ...conditionsOf(other.case_flows), show: 'sums', columns: table.columns}}));
         for (const {case_flows: flows} of sums) summed.add(flows);
         return one.case_flows ? [rest, ...sums] : sums.length > 1 ? [...(rest.text ? [rest] : []), ...sums] : {...rest, case_flows: sums[0].case_flows};
       }
@@ -286,6 +286,7 @@ async function readSections(spec, format, {carry, sources, last, recent, said, p
     if (figures?.flows) offer(section.table.columns);
     if (figures?.flows) section = {...section, table: undefined, case_flows: section.case_flows ?? figures.flows};
     let found;
+    const limits = JSON.stringify(['when', 'over', 'at_least', 'under', 'at_most'].map(name => section.case_flows?.[name] ?? null));
     if (section.case_flows) {
       found = await flowsBlocks(pages && section.case_flows.show === undefined ? {...section.case_flows, show: 'sums'} : section.case_flows, carry, format, last, recent, once, summed.has(section.case_flows) ? 'sums' : undefined);
       // Those that no section of the file is about.
@@ -294,9 +295,9 @@ async function readSections(spec, format, {carry, sources, last, recent, said, p
       const same = JSON.stringify([found.said, found.blocks.map(one => [one.table.columns, one.table.rows.length])]);
       if (used.has(same) && !text && !section.table && format !== 'pptx') continue;
       used.add(same);
-      // Nor are sums that an earlier section has with all their cells.
+      // Nor are sums that an earlier section has with all their cells. Equal sums of another month are its own.
       if (format !== 'pptx' && found.blocks.every(one => !one.way)) {
-        found.blocks = found.blocks.filter(one => !written.some(other => within(one.table, other)));
+        found.blocks = found.blocks.filter(one => !written.some(other => (other.limits ?? limits) === limits && within(one.table, other.table)));
         if (!found.blocks.length && !text && !section.table) continue;
       }
     }
@@ -308,7 +309,7 @@ async function readSections(spec, format, {carry, sources, last, recent, said, p
       if (from && !filled.total?.length) filled.total = filled.columns.filter(one => one?.type === 'amount').map(one => one.name);
       const table = readTable(filled, {formulas: format === 'xlsx', label: heading ? `“${heading}”表` : '表格'});
       if (from) { blocks.push({kind: 'text', text: saidOf(from), program: true}); remarks.push(...from.notes); }
-      if (from) written.push(table);
+      if (from) written.push({table});
       blocks.push({kind: 'table', table, ...(from ? {carried: true} : {})});
       sheets.push({name: heading || spec.title, table});
     }
@@ -316,7 +317,7 @@ async function readSections(spec, format, {carry, sources, last, recent, said, p
       // On a slide the notes stand with what they are about, above the table.
       const notes = found.notes.length ? '说明：\n' + found.notes.join('\n') : '';
       blocks.push({kind: 'text', text: found.said + (format === 'pptx' && notes ? '\n' + notes : ''), program: true});
-      for (const one of found.blocks) { if (!one.way) written.push(one.table); blocks.push(one); sheets.push({name: found.blocks.length === 1 ? heading || one.name : /^(?:合计|明细)/.test(one.name) ? heading.endsWith(one.name) ? heading : `${heading || '流水'}${one.name}` : one.name, table: one.table}); }
+      for (const one of found.blocks) { if (!one.way) written.push({table: one.table, limits}); blocks.push(one); sheets.push({name: found.blocks.length === 1 ? heading || one.name : /^(?:合计|明细)/.test(one.name) ? heading.endsWith(one.name) ? heading : `${heading || '流水'}${one.name}` : one.name, table: one.table}); }
       if (notes && format !== 'pptx') blocks.push({kind: 'text', text: notes, program: true});
       remarks.push(...found.notes);
     }
