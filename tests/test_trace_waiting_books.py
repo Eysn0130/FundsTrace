@@ -12,7 +12,7 @@ from test_trace_retained_balance import _UNTIL, _carded, _start, _step
 
 CARD, UNKNOWN, MASKED = "6217000010000009", "6222000099990009", "6222********0009"
 # What may be A, whatever hides the rest of it.
-PARTS_OF_A = ("6222********0001", "6222*0001", "6222xxxxxxxx0001", "6222…0001", "尾号0001")
+PARTS_OF_A = ("6222********0001", "6222*0001", "6222xxxxxxxx0001", "6222…0001", "尾号0001", "0001")
 _POSTED = statement(D, ("2025-01-02 09:00:00", E, "出", "9.00"))
 
 
@@ -130,6 +130,14 @@ def test_a_further_identity_column_that_names_the_account_counts(client, make_ca
     db.x("""update import_identity_cells set others_json=? where case_id=? and side=?""",
          [json.dumps([{"column": 11, "value": A, "kind": "account"}]), cid, side])
     assert ledger_navigation.unposted_may_cancel(*asked)
+
+
+def test_a_number_with_hidden_digits_makes_no_book(client, make_case):
+    cid = make_case("SYN hidden digits")
+    _start(client, cid)
+    assert len(ledger_navigation.written_books(cid)) == 1
+    db.x("update flows set self_account='6222xxxx0009' where case_id=?", [cid])
+    assert ledger_navigation.written_books(cid) == {}
 
 
 def test_an_original_that_cannot_be_read_for_now_only_holds_the_step_open(client, make_case, monkeypatch):

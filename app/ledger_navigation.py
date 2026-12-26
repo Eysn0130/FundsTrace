@@ -1181,6 +1181,8 @@ def _may_name(row, numbers):
                 return True
         elif end in numbers or not _whole(end):
             return True
+        elif len(end) < account_keys.FULL_DIGITS and any(number.endswith(end) for number in numbers):
+            return True  # The last digits alone.
     return False
 
 
@@ -1201,7 +1203,9 @@ def _silent_tables(case_id, tables):
 def read_unread_tables(case_id):
     """Read the originals of the tables nobody could read, which are then remembered: call it outside the
     connection lock before steps are decided, so that a large file is not read within it."""
-    if not db.q_raw("select 1 from trace_requests where case_id=? limit 1", [case_id]):
+    # Without a traced step, two main accounts are what makes the first ones.
+    if not db.q_raw("""select 1 from trace_requests where case_id=?
+            union all (select 1 from main_accounts where case_id=? offset 1) limit 1""", [case_id, case_id]):
         return
     _silent_tables(case_id, {row.table for row in waiting_rows(case_id) if row.table})
 
