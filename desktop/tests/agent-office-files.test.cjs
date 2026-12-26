@@ -75,7 +75,7 @@ test('amounts the person did not give are refused, and those of the books come o
     { rows: [row('2025-01-03', '4300.00')], more: false }], calls = [];
   const spec = { file: '流水.xlsx', sections: [{ case_flows: { party: '甲', show: 'rows' } }] };
   await createOfficeFile(spec, deps('导出', { carry: async args => { calls.push(args); return pages[calls.length - 1]; } }));
-  assert.deepEqual(calls, [{ conditions: { party: '甲' } }, { next: true }]);
+  assert.deepEqual(calls, [{ conditions: { party: '甲' }, named: { file: '流水' } }, { next: true }]);
   const got = await cells('流水.xlsx');
   assert.deepEqual([got.get('G2').value, got.get('G2').text, got.get('G3').value, got.get('C2').value], ['890.12', false, '4300.00', '0001']);
   await assert.rejects(createOfficeFile({ ...spec, file: 'b.xlsx' }, deps('导出', { carry: async () => ({ refused: '案件有新变化。' }) })), /案件有新变化/);
@@ -922,4 +922,52 @@ test('sums and payments always have their amount, whatever the model calls it', 
   }
   // The number of payments that is asked for is said where no column has it.
   const counted = await make(undefined, '列出林合成的每笔付款，做成 Excel，并写明一共几笔', { case_flows: { payer: '林合成', show: 'rows' } }); assert.ok(counted.sheets.some(one => one.all.some(value => /共 5 笔/.test(value))));
+});
+
+test('nobody\'s payments stand in a file named after another', async t => {
+  const { createOfficeFile, root, read, deps } = await setup(t), last = '列出付款，做成 Excel';
+  // The program's reading of names, as the back end tells it: whom file and heading name, against the conditions.
+  const people = ['林合成', '周测试'], calls = [];
+  const reading = async args => {
+    calls.push(args);
+    if (args.next || args.against) return args.against ? { against: [] } : { rows: [], more: false };
+    const who = args.conditions.payer, names = part => people.filter(one => (args.named?.[part] ?? '').includes(one)), everyone = [...names('heading'), ...names('file')], wrong = names('heading').filter(one => one !== who), absent = names('file').filter(one => one !== who);
+    const misnamed = wrong.length ? wrong : everyone.length && !everyone.includes(who) ? everyone : [];
+    return { title: '付款方：' + who, head: ['付款方', '收款方', '币种', '笔数', '合计'], notes: [], count: 1, more: false, sums: [[who, '丙测试商行', 'CNY', '1', '10.00']], rows: [['2025-03-01 10:00:00', who, '0001', '丙测试商行', '0002', 'CNY', '10.00', '货款', 'T1', 'a.xlsx 第 2 行', '']],
+      ...(misnamed.length ? { misnamed } : {}), ...(absent.length ? { absent } : {}), ...(everyone.includes(who) ? { stated: true } : {}) };
+  };
+  const make = async (file, sections, asked = [{ payer: '林合成' }, { payer: '周测试' }], words = last, title) => { const made = await createOfficeFile({ file, title, sections }, deps(words, { last: words, carry: reading, sources: { given: words, books: '读过 10.00', asked } })); return { made, all: JSON.stringify(read.readXlsx(await fs.readFile(path.join(root, file))).filter(one => one.name !== '说明').map(one => [...one.cells.values()].map(cell => cell.value))) }; };
+  const empty = { columns: ['时间', '付款方', '收款方', '金额'], rows: [['', '', '', '']] };
+  // One empty row: the program takes the reading of the person the file is called by, whichever came last.
+  for (const asked of [[{ payer: '林合成' }, { payer: '周测试' }], [{ payer: '周测试' }, { payer: '林合成' }]]) for (const [who, not] of [people, [...people].reverse()]) for (const heading of [`${who}付款记录`, undefined]) {
+    const { all } = await make(`${who}付款表.xlsx`, [{ heading, table: empty }], asked); assert.ok(all.includes(who) && !all.includes(not), who + all);
+  }
+  // Never read, read in two ways, or stated for another: refused, and nothing is stored.
+  await assert.rejects(make('周测试付款表.xlsx', [{ table: empty }], [{ payer: '林合成' }]), /周测试[\s\S]*写明付款方或收款方是谁/);
+  await assert.rejects(make('周测试付款表.xlsx', [{ table: empty }], [{ payer: '周测试', when: '2025-01' }, { payer: '周测试' }]), /几种条件/);
+  await assert.rejects(make('周测试付款表.xlsx', [{ case_flows: { payer: '林合成' } }]), /文件名或标题写的是周测试/);
+  await assert.rejects(make('付款表.xlsx', [{ heading: '周测试付款', case_flows: { payer: '林合成' } }]), /文件名或标题写的是周测试/);
+  await assert.rejects(make('林合成周测试付款表.xlsx', [{ case_flows: { payer: '林合成' } }]), /没有周测试的流水/);
+  assert.ok((await make('林合成周测试付款表.xlsx', [{ heading: '林合成', case_flows: { payer: '林合成' } }, { heading: '周测试', case_flows: { payer: '周测试' } }])).all.includes('周测试'));
+  // Without a name the last reading holds, as before; a name of the person's own stays as it is.
+  assert.ok((await make('付款表.xlsx', [{ table: empty }])).all.includes('林合成'));
+  assert.ok((await make('周测试.xlsx', [{ case_flows: { payer: '林合成' } }], undefined, '列出林合成的付款，保存为 周测试.xlsx')).all.includes('林合成'));
+  const { severalAsked } = await load('office-asked'); for (const words of ['给林合成、周测试各做一个 Excel，列出付款', '给他们各导出一份 Word']) assert.ok(severalAsked(words), words);
+  // What was applied is told.
+  assert.match((await make('付款 b.xlsx', [{ case_flows: { payer: '林合成' } }], undefined, '列出林合成的付款，做成 Excel，表头用斜体')).made.text, /已按要求做好：表头斜体/);
+});
+
+test('a call that is repeated makes no amount the person\'s, and copied payments are written by the program', async t => {
+  const { createOfficeFile, root, read, deps } = await setup(t), { wordsOf } = await load('office-plugin'), said = '请写一份 Excel，写明林合成一共付出多少笔、合计多少金额，并用表格列出每笔付款', rows = PAID.map(([payee, money], at) => [`2025-03-0${at + 1} 10:00:00`, payee, 'CNY', Number(money.replaceAll(',', '')), '货款', 'T' + (at + 1)]);
+  const user = (kind, text) => ({ role: 'user', source: { kind }, content: [{ type: 'text', text }] }), call = { role: 'assistant', content: [{ type: 'tool-call', id: 'a', name: 'mcp__fundstrace__case_db_summary', arguments: { payer: '林合成' } }] }, result = { role: 'tool', toolCallId: 'a', content: [{ type: 'text', text: rows.map(row => row[3] + '.00').join(' ') + ' 184,000.00' }] };
+  const messages = [user('user', '杂费是 12.34 元'), user('user', said), call, result, user('repeat-tool-reminder', 'Repeated tool call detected - arguments: ' + JSON.stringify(rows) + ' 777.77 128000.00'), user('runtime-context', '555.55'), user('user-question-reply', JSON.stringify({ questions: [{ options: ['444.44'] }], answers: [{ selected: ['66.60'] }] }))], { sources } = wordsOf(messages);
+  assert.ok(sources.given.includes('12.34') && sources.given.includes('66.60')); for (const one of ['777.77', '555.55', '444.44', '128000']) assert.ok(!sources.given.includes(one), one);
+  const make = (table, carry = books()) => createOfficeFile({ file: 'x.xlsx', sections: [{ heading: '付款', table }] }, deps(said, { last: said, sources, carry }));
+  const columns = ['时间', '收款方', '币种', '金额', '摘要', '交易流水号'];
+  // All payments, copied one by one: the program's own table, with the number that was asked for.
+  const made = await make({ columns, rows, total: ['金额'] }); assert.match(made.text, /由程序从本案流水取得/); assert.ok(made.carried);
+  assert.ok(read.readXlsx(await fs.readFile(path.join(root, 'x.xlsx'))).some(one => [...one.cells.values()].some(cell => /共 5 笔/.test(cell.value))));
+  // Copied in part, wrong or invented: refused, the sixth time as the first.
+  for (const wrong of [rows.slice(1), rows.map((row, at) => at ? row : [row[0], '别人', ...row.slice(2)]), rows.map((row, at) => at ? row : [...row.slice(0, 3), 777.77, ...row.slice(4)])]) for (let n = 0; n < 6; n++) await assert.rejects(make({ columns, rows: wrong, total: ['金额'] }), /不要抄写|找不到/);
+  await make({ columns: ['事项', '金额'], rows: [['杂费', '12.34'], ['其他', '66.60']] }, undefined);
 });

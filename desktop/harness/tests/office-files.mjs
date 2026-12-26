@@ -159,6 +159,12 @@ try {
   // The person's own next request may change it.
   const later = await ask('把 两人.xlsx 里 A2 改成 别人', [call('edit_office_file', {file:pair, changes:[{sheet:readXlsx(open(pair))[0].name, cell:'A2', value:'别人'}]}), '已改。']);
   assert.equal(later.results[0].error, false, later.results[0].text); assert.equal(readXlsx(open(pair))[0].cells.get('A2').value, '别人');
+  // One empty row says nothing of whose payments are meant: the name of the file does, not the last reading.
+  const empty = {columns:['时间', '付款方', '收款方', '金额'], rows:[['', '', '', '']]}, read = payer => call('mcp__fundstrace__case_db_summary', {payer});
+  const each = await ask('给 SYN-A、SYN-B 各做一个 Excel，列出付款', [read('SYN-A'), read('SYN-B'),
+    call('make_office_file', {file:'SYN-A付款表.xlsx', sections:[{heading:'SYN-A付款记录', table:empty}]}), '好了。']);
+  const own = each.results.at(-1); assert.equal(own.error, false, own.text);
+  const titles = JSON.stringify(readXlsx(open('SYN-A付款表.xlsx')).map(one => one.name)); assert.ok(titles.includes('SYN-A') && !titles.includes('SYN-B'), titles);
   // An added column and italic headings, in the program's own table.
   for (const name of ['带备注.xlsx', '带备注.docx']) {
     const wide = await ask(`把 SYN-A 的付款做成 ${name}，表头用斜体，再加一列备注`, [
@@ -205,7 +211,7 @@ try {
     call('bash', {command:'python3 -c "import win32com.client as w; w.Dispatch(\'KWPP.Application\')"', description:'做文件'}), '已保存为 汇报.pptx。', '已保存为 汇报.pptx。']);
   assert.deepEqual(detours.results.slice(1).map(each => each.error), [true, true, true]);
   assert.match(detours.answer, /没有“汇报\.pptx”/);
-  assert.deepEqual(readdirSync(cwd).filter(name => !name.includes('（未采用-')).sort(), ['对账表.xlsx','台账.xlsx',former,'副本.docx','报告.docx','报告.pdf','报告.pptx','流水.xlsx','付款汇总.xlsx','付款明细.xlsx','付款汇报.pptx','合同.pdf','逐笔付款.xlsx','收款方汇总.xlsx','两人.xlsx','说明书.docx','说明书.pptx','带备注.xlsx','带备注.docx',...extra].sort());
+  assert.deepEqual(readdirSync(cwd).filter(name => !name.includes('（未采用-')).sort(), ['SYN-A付款表.xlsx','对账表.xlsx','台账.xlsx',former,'副本.docx','报告.docx','报告.pdf','报告.pptx','流水.xlsx','付款汇总.xlsx','付款明细.xlsx','付款汇报.pptx','合同.pdf','逐笔付款.xlsx','收款方汇总.xlsx','两人.xlsx','说明书.docx','说明书.pptx','带备注.xlsx','带备注.docx',...extra].sort());
   assert.deepEqual(readdirSync(path.dirname(root)).filter(name => name.includes('验收')), parents, 'no lookalike folder');
   assert.ok(!existsSync(wrong));
   console.log('office files: made in one call each, checked, listed, and nothing beside the case folder');

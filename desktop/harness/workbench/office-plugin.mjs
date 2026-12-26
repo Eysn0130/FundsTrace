@@ -5,6 +5,7 @@ import {copyFile, readFile, realpath, rename, stat, unlink, writeFile} from 'nod
 import {createRequire} from 'node:module';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
+import {heard} from './command-text.mjs';
 import {HARMLESS, atTheEnd} from './file-guard.mjs';
 import {savedOutside} from './file-results.mjs';
 import {claims} from './office-claims.mjs';
@@ -55,6 +56,7 @@ const stem = file => path.basename(file, path.extname(file)), PASSING = /[-_ （
 const CHECKED = /(?:核对|核实|校验|比对)[^。；\n]{0,14}(?:一致|无误|准确|相符|吻合)|与[^。；\n]{0,12}流水[^。；\n]{0,8}(?:一致|相符|吻合)/, OF_MONEY = /金额|合计|总额|数额|笔数|数据|流水|账/;
 // Held against the books by name, with other words around it.
 const BOOKS = /(?:金额|合计|数据)[^，。；]{0,6}(?:与|和)[^，。；]{0,6}流水[^，。；]{0,8}(?:一致|相符|吻合)/;
+const NOT_COMPARED = /(?:没有|没|未|尚未)[^，。]{0,8}(?:核对|核实|校验|比对)/;
 const UNCHECKED = /请\s*(?:您|你)?(?:自行|再|先|对照|打开)?\s*(?:核对|核实)|自行|建议|是否|(?:没有|没|未|尚未)[^，。]{0,8}(?:核对|核实|校验|比对|一致)|不一致/;
 // Held against the file it was made from, which the program does compare.
 const ORIGINAL = /原(?:来|件|稿|表)?(?:文件|文档|\s*(?:word|excel|ppt|pdf))|(?:其他|其余)[^，。]{0,12}(?:一致|相符|无误)/i;
@@ -94,7 +96,8 @@ export function wordsOf(messages) {
     }
     if (message.role === 'user') {
       if (['user','retry'].includes(message.source?.kind)) { said.push(textOf(message.content)); asked = []; }
-      given.push(textOf(message.content));
+      // Not the Harness's own notes: its reminder of a repeated call quotes that call with every amount in it.
+      given.push(heard(message));
     }
     if (message.role === 'tool') {
       const name = calls.get(message.toolCallId) ?? '';
@@ -437,6 +440,8 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
     const orders = agent && ordersFile(words(agent).last);
     if (!came.length && !told && !said.length && agent && (orders || nameless && asksForFile(words(agent).said))) said.push(...[nothing(agent, now)].filter(Boolean));
     if (came.length && loose && text.split(/[。；\n]/).some(one => CHECKED.test(one) && OF_MONEY.test(one) && (!UNCHECKED.test(one) || BOOKS.test(one)) && (!ORIGINAL.test(one) || /流水/.test(one)))) said.push('文件里的金额没有和本案流水核对，核对一致的说法不是程序核对的结果。');
+    // Read beside the case's books, a table the model has written itself is not taken for theirs.
+    else if (came.length && loose && agent && words(agent).sources?.books.trim() && !NOT_COMPARED.test(text)) said.push('文件里的金额不是程序从本案流水取得的，没有和流水核对。');
     for (const [id, owner] of doubtful) {
       if (owner !== sessionId) continue;
       doubtful.delete(id);
