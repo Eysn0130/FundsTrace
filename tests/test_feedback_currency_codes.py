@@ -88,9 +88,9 @@ def test_v5_public_exact_totals_repeat_original_history_and_format_round_trip(
     monkeypatch.setattr(feedback, "PROFILE", V5)
     cid = make_case("Synthetic v5 exact currency totals")
     content = archive([
-        transaction(**{"交易流水号": "SYN-RMB", "交易币种": "RMB", "交易金额": "0.10", "交易发生地": "Synthetic\x1clocation"}),
-        transaction(**{"交易流水号": "SYN-CNY", "交易币种": "CNY", "交易金额": "0.20"}),
-        transaction(**{"交易流水号": "SYN-AUD", "交易币种": "AUD", "交易金额": "90071992547409.91"}),
+        transaction(**{"交易流水号": "SYN-RMB1", "交易币种": "RMB", "交易金额": "0.10", "交易发生地": "Synthetic\x1clocation"}),
+        transaction(**{"交易流水号": "SYN-CNY1", "交易币种": "CNY", "交易金额": "0.20"}),
+        transaction(**{"交易流水号": "SYN-AUD1", "交易币种": "AUD", "交易金额": "90071992547409.91"}),
     ])
     view = preview(client, cid, content)
     assert view["automatic"] and view["feedback"]["profile"] == V5
@@ -119,7 +119,7 @@ def test_v5_public_exact_totals_repeat_original_history_and_format_round_trip(
 
 def test_pinned_v4_ready_rejects_new_codes_and_v5_upgrade_keeps_old_receipt(client, database, make_case, monkeypatch):
     cid = make_case("Synthetic frozen v4 currency ready")
-    content = archive([transaction(**{"交易币种": "RMB"}), transaction(**{"交易币种": "AUD", "交易流水号": "SYN-AUD"})])
+    content = archive([transaction(**{"交易币种": "RMB"}), transaction(**{"交易币种": "AUD", "交易流水号": "SYN-AUD1"})])
     with monkeypatch.context() as old:
         old.setattr(feedback, "PROFILE", V4)
         view = preview(client, cid, content)
@@ -216,12 +216,12 @@ def test_v5_package_rejects_currency_proof_tampering_before_case_creation(
     if change == "flow":
         _mutate(members, "flows", "update entries set currency='AUD'", tmp_path)
     elif change == "retained_flow":
-        _mutate(members, "flows", "update entries set currency='AUD' where trade_no='SYN-PAIR'", tmp_path)
+        _mutate(members, "flows", "update entries set currency='AUD' where trade_no='SYN-PAIR1'", tmp_path)
     elif change == "old_profile":
         _mutate(members, "import_sources", "update entries set parser_version='funds-trace-bank-feedback-v4'", tmp_path)
     else:
         if change == "witness_currency":
-            _mutate(members, "flows", "update entries set currency='AUD' where trade_no='SYN-WITNESS'", tmp_path)
+            _mutate(members, "flows", "update entries set currency='AUD' where trade_no='SYN-WITNESS1'", tmp_path)
         patch = {
             "basis": ('{"currency_basis":"guessed"}', "record_no=1"),
             "missing_basis": ('{"currency_basis":null}', "record_no=1"),

@@ -942,7 +942,7 @@ def test_single_current_and_previous_time_ambiguity_keep_exact_old_public_reason
     if scenario == "current":
         rows[2].update({"交易时间": rows[1]["交易时间"], "交易金额": "7.53", "交易余额": "980.13"})
     elif scenario == "previous":
-        rows.append(dict(rows[0], **{"交易流水号": "SYN-PREV-OTHER"}))
+        rows.append(dict(rows[0], **{"交易流水号": "SYN-PREV-OTHER1"}))
     else:
         rows = [rows[1]]
     add_source(client, cid, encoded(rows))
@@ -988,7 +988,7 @@ def legacy_single_projection(case_id, candidates, books, unlocated, effective, c
                 e = row["evidence"]
                 if not (row["authority"] and e and row["effective"] and e["kind"] == "financial"
                         and row["disposition"] in {"imported", "duplicate"} and row["trade_no_basis"] == "source_transaction_id"
-                        and e["row"]["trade_no"] == reference and e["source_currency"] in {"CNY", "USD", "EUR"}
+                        and e["row"]["trade_no"] == reference and source_ledger.currency_of(e) in {"CNY", "USD", "EUR"}
                         and row["bank"] and _identifier(e["row"]["self_account"])):
                     continue
                 source = e["row"]
@@ -1046,7 +1046,7 @@ def legacy_single_projection(case_id, candidates, books, unlocated, effective, c
                 proof = {"policy": POLICY, "source_id": row["source_id"], "member_path": row["member_path"],
                     "member_sha256": row["member_sha256"], "source_rows": [row["source_row"]],
                     "source_primary_reference": reference, "own_account": source["self_account"], "own_card": e["own_card"],
-                    "currency": e["source_currency"], "amount": e["signed_amount"],
+                    "currency": source_ledger.currency_of(e), "amount": e["signed_amount"],
                     "source_time": source["trade_time"], "source_time_utc": source["trade_time_utc"],
                     "balance_change": {"before": before, "after": source["balance"], "difference": format(delta, ".2f"),
                         "previous_source_row": prior["source_row"], "basis": "unique_preceding_source_time"},
@@ -1253,7 +1253,7 @@ def test_role_lookup_skips_one_way_references_without_dropping_competitors(clien
     if scene == "other-bank":
         rows.append(dict(rows[1], **{"对手开户银行": "654321", "交易时间": "2038-02-04 09:00:02", "交易余额": "925.18"}))
     if scene == "competing-balance":
-        rows.append(dict(rows[0], **{"交易流水号": "SYN-PRIOR", "交易对手账卡号": "SYN-C", "交易余额": "999.00"}))
+        rows.append(dict(rows[0], **{"交易流水号": "SYN-PRIOR1", "交易对手账卡号": "SYN-C", "交易余额": "999.00"}))
     add_source(client, cid, encoded(rows))
     if scene == "no-bank":
         third = dict(rows[1], **{"对手开户银行": "", "交易时间": "2038-02-04 09:00:02", "交易余额": "925.18"})
@@ -1281,7 +1281,7 @@ def test_role_lookup_skips_one_way_references_without_dropping_competitors(clien
     if scene == "one-way":
         assert selected["requested"] == []
     else:
-        wanted = {row["flow_id"] for row in expected[2] if row["reference"] == "SYN-PAIR"}
+        wanted = {row["flow_id"] for row in expected[2] if row["reference"] == "SYN-PAIR1"}
         assert len(wanted) == (3 if scene in {"other-bank", "no-bank"} else 2)
         assert selected["requested"] == [original["requested"][1], ("effective", cid, wanted)]
 
@@ -1289,7 +1289,7 @@ def test_role_lookup_skips_one_way_references_without_dropping_competitors(clien
 def test_roles_read_whole_candidate_books_but_not_unrelated_accounts(client, database, make_case, monkeypatch):
     cid = make_case("SYN unrelated account")
     rows = native_entries()
-    unrelated = dict(rows[0], **{"交易账号": "SYN-Z", "交易卡号": "SYN-Z", "交易流水号": "SYN-UNRELATED"})
+    unrelated = dict(rows[0], **{"交易账号": "SYN-Z", "交易卡号": "SYN-Z", "交易流水号": "SYN-UNRELATED1"})
     add_source(client, cid, encoded([*rows, unrelated]))
     events, _, _ = legacy_projection(database, cid, monkeypatch, source_roles=True)
     event, = events
@@ -1305,7 +1305,7 @@ def test_roles_read_whole_candidate_books_but_not_unrelated_accounts(client, dat
     assert selected["requested"] == [("current", cid, active), ("effective", cid, set(map(int, role["flow_ids"])))]
     # The previous posting has a different reference. Its current balance must
     # still be checked even though this is only a source-role proof.
-    prior, = database.q_raw("select id from flows where case_id=? and trade_no='SYN-PREV-A'", [cid])
+    prior, = database.q_raw("select id from flows where case_id=? and trade_no='SYN-PREV-A1'", [cid])
     database.x("update flows set balance=balance+1 where case_id=? and id=?", [cid, prior["id"]])
     assert pairs.source_role_pairs(cid) == []
 
@@ -1348,14 +1348,14 @@ def test_input_projection_does_not_evaluate_json_outside_the_original_scope(clie
     add_source(client, cid, encoded(native_entries()))
     profile = "SYN-unregistered-profile" if outside == "profile" else table_import.PROFILE
     database.x("""insert into import_sources(source_id,case_id,filename,sha256,size_bytes,mode,mapping_json,sheet,parser_version,row_kind)
-        values ('SYN-OUTSIDE',?,'outside.csv',?,0,'B','{}','',?,'table_record')""", [cid, "a" * 64, profile])
+        values ('SYN-OUTSIDE1',?,'outside.csv',?,0,'B','{}','',?,'table_record')""", [cid, "a" * 64, profile])
     member_case = make_case("SYN foreign member metadata") if outside == "member" else cid
-    database.x("insert into import_members values (?,'SYN-OUTSIDE','table.csv','table',?,0,'utf-8-sig',1)", [member_case, "a" * 64])
+    database.x("insert into import_members values (?,'SYN-OUTSIDE1','table.csv','table',?,0,'utf-8-sig',1)", [member_case, "a" * 64])
     disposition = "removed" if outside == "removed" else "imported"
-    database.x("""insert into import_records values (?,'SYN-OUTSIDE',1,'table.csv',2,'SYN-OUTSIDE',?,'transaction_valid','SYN invalid JSON')""",
+    database.x("""insert into import_records values (?,'SYN-OUTSIDE1',1,'table.csv',2,'SYN-OUTSIDE1',?,'transaction_valid','SYN invalid JSON')""",
                [cid, disposition])
     if outside == "inactive":
-        database.x("insert into import_source_operations values (?,'SYN-OUTSIDE',null,false)", [cid])
+        database.x("insert into import_source_operations values (?,'SYN-OUTSIDE1',null,false)", [cid])
     assert proof_inputs(pairs._inputs(cid)) == proof_inputs(legacy_inputs(database, cid, monkeypatch))
 
 
@@ -1606,6 +1606,7 @@ def test_member_scratch_retires_without_losing_casewide_books_or_proofs(client, 
     assert proof_inputs((actual[2], {}, set())) == proof_inputs((old_projection[2], {}, set()))
 
 
+# An unknown source currency is a blank cell here: it counts as CNY, so the opposite rows wait for judgment.
 @pytest.mark.parametrize("unknown_currency", [False, True], ids=["known-currency", "independent-unknown-currency"])
 def test_inputs_share_validated_immutable_strings_without_changing_any_values(client, database, make_case, monkeypatch, unknown_currency):
     cid = make_case("SYN immutable proof scalar sharing")
@@ -1667,7 +1668,7 @@ def test_reference_overflow_uses_distinct_positions_across_all_banks(client, dat
     _, job = add_source(client, cid, encoded(rows))
     source_id = job["result"]["source_id"]
     candidates, _, _ = legacy_inputs(database, cid, monkeypatch)
-    expected_keys = {(source_id, "table.csv", 1, "SYN-PAIR")} if third_position else set()
+    expected_keys = {(source_id, "table.csv", 1, "SYN-PAIR1")} if third_position else set()
     assert pairs._reused_member_references(candidates) == expected_keys
     if third_position:
         extra = next(row for row in candidates if row["bank"] == "889900")
@@ -1729,7 +1730,7 @@ def test_pair_group_order_and_original_candidates_match_complete_old_projection(
                 if row[field]:
                     row[field] += f"-{index}"
             row["对手开户银行"] = bank
-            row["交易流水号"] = reference if row["交易流水号"] == "SYN-PAIR" else row["交易流水号"] + f"-{index}"
+            row["交易流水号"] = reference if row["交易流水号"] == "SYN-PAIR1" else row["交易流水号"] + f"-{index}"
         rows.extend(group)
     rows.extend((dict(rows[1]), dict(rows[1]), dict(rows[3])))
     add_source(client, cid, encoded(rows))
@@ -1765,8 +1766,8 @@ def test_pair_scratch_saturation_keeps_late_facts_all_members_and_exclusions(cli
     cid = make_case("SYN complete pair scratch " + change)
     add_source(client, cid, encoded(native_entries()))
     original_inputs = legacy_inputs(database, cid, monkeypatch)
-    a, b = [row for row in original_inputs[0] if row["reference"] == "SYN-PAIR"]
-    prior_a, prior_b = [row for row in original_inputs[0] if row["reference"] != "SYN-PAIR"]
+    a, b = [row for row in original_inputs[0] if row["reference"] == "SYN-PAIR1"]
+    prior_a, prior_b = [row for row in original_inputs[0] if row["reference"] != "SYN-PAIR1"]
     group = [deepcopy(a) for _ in range(64)] + [deepcopy(b) for _ in range(64)]
     late = deepcopy(a)
     excluded = ()
@@ -1804,7 +1805,7 @@ def test_pair_scratch_saturation_keeps_late_facts_all_members_and_exclusions(cli
             member_scan = False
 
     def position(row):
-        if not member_scan and row["reference"] == "SYN-PAIR":
+        if not member_scan and row["reference"] == "SYN-PAIR1":
             scratch_visits.append(row)
         return original_position(row)
 
@@ -2021,18 +2022,18 @@ def test_reused_primary_references_saturate_only_after_distinct_physical_positio
     candidates = [candidate("SYN-CANDIDATE-REUSED", 2), candidate("SYN-CANDIDATE-REUSED", 2),
                   candidate("SYN-CANDIDATE-REUSED", 3), candidate("SYN-LATE-REUSED", 4)]
     if not all_reused:
-        candidates += [candidate("SYN-UNIQUE", 5), candidate("SYN-UNIQUE", 5),
+        candidates += [candidate("SYN-UNIQUE1", 5), candidate("SYN-UNIQUE1", 5),
                        candidate("SYN-DIRECT", 6, direct=True)]
     else:
         candidates.append(candidate("SYN-LATE-REUSED", 7))
     batches = [
         [("table.csv", 4, digest, "交易流水号", "SYN-LATE-REUSED")] * 4,
         [("table.csv", 7, digest, "交\\t易流水号", "SYN-LATE-REUSED"),
-         ("table.csv", 5, digest, "交易流水号", "SYN-UNIQUE"),
+         ("table.csv", 5, digest, "交易流水号", "SYN-UNIQUE1"),
          ("other-copy.csv", 6, direct_digest, "交易流水号", "SYN-DIRECT")],
         [("elsewhere.csv", 100, digest, "交易流水号", "SYN-UNRELATED"),
-         ("table.csv", 8, digest, "prefix交易流水号suffix", "SYN-UNIQUE"),
-         ("table.csv", 9, digest, 17, "SYN-UNIQUE")],
+         ("table.csv", 8, digest, "prefix交易流水号suffix", "SYN-UNIQUE1"),
+         ("table.csv", 9, digest, 17, "SYN-UNIQUE1")],
     ]
     scans = []
 
@@ -2105,7 +2106,7 @@ def test_single_group_order_and_complete_old_projection_stay_independent(client,
     from test_bank_single_postings import entries as single_entries
     cid = make_case("SYN stable Single grouping and independent oracle")
     rows = single_entries()
-    rows[1]["交易流水号"], rows[2]["交易流水号"] = "z-SYN-SINGLE", "A-SYN-SINGLE"
+    rows[1]["交易流水号"], rows[2]["交易流水号"] = "z-SYN-SINGLE1", "A-SYN-SINGLE"
     raw = encoded(rows)
     add_source(client, cid, raw)
     add_source(client, cid, raw)
@@ -2181,12 +2182,12 @@ def test_known_reference_sql_prefilter_keeps_original_python_column_domain(clien
     from app import bank_single_postings
     cid = make_case("SYN named-reference column boundary")
     add_source(client, cid, encoded(native_entries()[:2]))
-    add_reference_field_record(database, cid, "SYN-PAIR", column)
+    add_reference_field_record(database, cid, "SYN-PAIR1", column)
     candidates, _, _ = legacy_inputs(database, cid, monkeypatch)
     expected = legacy_known_references(cid, candidates)
     actual = bank_single_postings._reused_primary_references(cid, candidates)
     assert actual == {ref for ref, positions in expected.items() if len(positions) != 1}
-    assert ("SYN-PAIR" in actual) == matching
+    assert ("SYN-PAIR1" in actual) == matching
     baseline = legacy_projection(database, cid, monkeypatch)
     projected = pairs.project(cid)
     assert exact_value(projected[:2]) == exact_value(baseline[:2])
@@ -2203,12 +2204,12 @@ def test_known_reference_sql_scope_keeps_legacy_active_and_unlinked_rows(client,
     from app import bank_single_postings
     cid = make_case("SYN named-reference source scope")
     add_source(client, cid, encoded(native_entries()[:2]))
-    add_reference_field_record(database, cid, "SYN-PAIR", "交\\t易流水号", state=state, disposition=disposition)
+    add_reference_field_record(database, cid, "SYN-PAIR1", "交\\t易流水号", state=state, disposition=disposition)
     candidates, _, _ = legacy_inputs(database, cid, monkeypatch)
     expected = legacy_known_references(cid, candidates)
     actual = bank_single_postings._reused_primary_references(cid, candidates)
     assert actual == {ref for ref, positions in expected.items() if len(positions) != 1}
-    assert ("SYN-PAIR" in actual) == matching
+    assert ("SYN-PAIR1" in actual) == matching
     assert exact_value(pairs.project(cid)[:2]) == exact_value(legacy_projection(database, cid, monkeypatch)[:2])
 
 
@@ -2218,10 +2219,10 @@ def test_known_reference_json_list_shape_matches_frozen_json_each(client, databa
     from app import bank_single_postings
     cid = make_case("SYN reference JSON child shapes")
     add_source(client, cid, encoded(native_entries()[:2]))
-    add_reference_field_record(database, cid, "SYN-PAIR", "交易流水号")
-    field = {"column": "交易流水号", "raw": "SYN-PAIR"}
+    add_reference_field_record(database, cid, "SYN-PAIR1", "交易流水号")
+    field = {"column": "交易流水号", "raw": "SYN-PAIR1"}
     shapes = {"array": json.dumps([field]), "object": json.dumps({"one": field}),
-        "duplicate-key": '{"same":{"column":"交易流水号","raw":"SYN-PAIR"},"same":{"column":"交易流水号","raw":"SYN-PREV-A"}}',
+        "duplicate-key": '{"same":{"column":"交易流水号","raw":"SYN-PAIR1"},"same":{"column":"交易流水号","raw":"SYN-PREV-A1"}}',
         "object-fields": json.dumps(field), "empty-array": "[]", "empty-object": "{}",
         "nested-array": json.dumps([[field]]), "mixed-array": json.dumps([None, 17, field, [field]]),
         "string": json.dumps("SYN scalar"), "number": "17", "boolean": "true", "json-null": "null", "sql-null": None}
@@ -2232,8 +2233,8 @@ def test_known_reference_json_list_shape_matches_frozen_json_each(client, databa
     actual = bank_single_postings._reused_primary_references(cid, candidates)
     assert actual == {ref for ref, positions in expected.items() if len(positions) != 1}
     matching = shape in {"array", "object", "duplicate-key", "mixed-array"}
-    assert ("SYN-PAIR" in actual) == matching
-    assert ("SYN-PREV-A" in actual) == (shape == "duplicate-key")
+    assert ("SYN-PAIR1" in actual) == matching
+    assert ("SYN-PREV-A1" in actual) == (shape == "duplicate-key")
     assert exact_value(pairs.project(cid)[:2]) == exact_value(legacy_projection(database, cid, monkeypatch)[:2])
 
 
@@ -2242,7 +2243,7 @@ def test_known_reference_selected_malformed_json_is_not_swallowed(client, databa
     from app import bank_single_postings
     cid = make_case("SYN malformed selected reference JSON")
     add_source(client, cid, encoded(native_entries()[:2]))
-    add_reference_field_record(database, cid, "SYN-PAIR", "交易流水号")
+    add_reference_field_record(database, cid, "SYN-PAIR1", "交易流水号")
     database.x("update import_records set details_json=? where source_id='SYN-NAMED-FIELD'",
                [json.dumps({"source_field_evidence": malformed})])
     candidates, _, _ = legacy_inputs(database, cid, monkeypatch)
@@ -2420,7 +2421,7 @@ def test_current_maps_share_only_equal_builtin_source_strings(client, database, 
     from numpy import str_ as NonBuiltinText
     cid = make_case("SYN source/raw scalar sharing " + variant)
     add_source(client, cid, encoded(native_entries()))
-    target = database.q_raw("select id from flows where case_id=? and trade_no='SYN-PAIR' order by id limit 1", [cid])[0]["id"]
+    target = database.q_raw("select id from flows where case_id=? and trade_no='SYN-PAIR1' order by id limit 1", [cid])[0]["id"]
     if variant == "zero-id":
         database.x("update flows set id=0 where case_id=? and id=?", [cid, target])
         database.x("update flow_sources set flow_id=0 where case_id=? and flow_id=?", [cid, target])
@@ -2562,7 +2563,7 @@ def test_project_keeps_candidate_book_and_cross_index_scopes_distinct(client, da
     details.pop(source_ledger.FIELD)
     database.x("update import_records set details_json=? where case_id=? and source_id=? and record_no=2", [json.dumps(details), cid, main_id])
     book = dict(native_entries()[0])
-    book.update({"交易账号": "SYN-BOOK", "交易卡号": "SYN-BOOK", "交易流水号": "SYN-BOOK-ONLY",
+    book.update({"交易账号": "SYN-BOOK", "交易卡号": "SYN-BOOK", "交易流水号": "SYN-BOOK-ONLY1",
                  "交易金额": "7.53", "交易币种": "USD", "交易对手账卡号": "SYN-OTHER"})
     with monkeypatch.context() as parser:
         parser.setattr(imports, "TABLE_PROFILE", table_import.SOURCE_LEDGER_PROFILE)
@@ -2709,7 +2710,7 @@ def test_signed_amount_shares_only_identical_builtin_snapshot_text(client, datab
 
     def validated(value):
         result = validate(value)
-        if subclass and result['row']['trade_no'] == 'SYN-PREV-A':
+        if subclass and result['row']['trade_no'] == 'SYN-PREV-A1':
             if subclass == 'signed': result['signed_amount'] = Text(result['signed_amount'])
             else: result['row']['amount'] = Text(result['row']['amount'])
         return result
@@ -2734,7 +2735,7 @@ def test_signed_amount_shares_only_identical_builtin_snapshot_text(client, datab
 def test_raw_ids_borrow_only_equal_builtin_book_integers(client, database, make_case, monkeypatch, variant):
     cid = make_case('SYN immutable raw integer owner')
     add_source(client, cid, encoded(native_entries()))
-    old_id = database.q_raw("select id from flows where case_id=? and trade_no='SYN-PAIR' order by id limit 1", [cid])[0]['id']
+    old_id = database.q_raw("select id from flows where case_id=? and trade_no='SYN-PAIR1' order by id limit 1", [cid])[0]['id']
     target = 0 if variant == 'source-bool' else 9007199254741009
     database.x('update flows set id=? where case_id=? and id=?', [target, cid, old_id])
     database.x('update flow_sources set flow_id=? where case_id=? and flow_id=?', [target, cid, old_id])
@@ -2795,7 +2796,7 @@ def test_raw_ids_borrow_only_equal_builtin_book_integers(client, database, make_
 def test_dead_facts_release_before_member_list_and_returned_values_stay_alive(monkeypatch, source_roles):
     from app import db, bank_single_postings
     refs, calls = {}, []
-    source = {'trade_no': 'SYN-ref', 'payer_account': 'SYN-A', 'payee_account': 'SYN-B',
+    source = {'trade_no': 'SYN-ref1', 'payer_account': 'SYN-A', 'payee_account': 'SYN-B',
               'self_account': 'SYN-A', 'currency': 'CNY'}
     candidates = [{'flow_id': value, 'evidence': {'row': dict(source)}} for value in (1, 2, 3)]
 
@@ -2888,7 +2889,7 @@ def raw_page_case(database, make_case):
     cid, foreign = make_case('SYN raw page case'), make_case('SYN foreign raw page case')
     valid = [-9, 0, *range(1000, 5098), 9007199254740993, 9223372036854775807]
     wanted = sorted([*valid, 42, 43])
-    source = {'trade_no': 'SYN-raw-page', 'payer_account': 'SYN-A', 'payee_account': 'SYN-B',
+    source = {'trade_no': 'SYN-raw-page1', 'payer_account': 'SYN-A', 'payee_account': 'SYN-B',
               'self_account': 'SYN-A', 'currency': 'CNY', 'amount': '1.13', 'balance': '9.00',
               'trade_time': None, 'trade_time_utc': None}
     records = [{'flow_id': value, 'evidence': {'row': dict(source)}} for value in wanted]
@@ -2896,7 +2897,7 @@ def raw_page_case(database, make_case):
     candidates = [*records[::2], records[3], records[0], candidate_only, {'flow_id': None}]
     with database.transaction() as connection:
         connection.executemany("""insert into flows(id,case_id,trade_no,payer_account,payee_account,self_account,
-            currency,amount,balance) values (?,?,'SYN-raw-page','SYN-A','SYN-B','SYN-A','CNY','1.13','9.00')""",
+            currency,amount,balance) values (?,?,'SYN-raw-page1','SYN-A','SYN-B','SYN-A','CNY','1.13','9.00')""",
             [(value, cid) for value in [*valid, 3, 600, 20000]] + [(42, foreign)])
     return cid, candidates, {('SYN-scope',): records}, valid, wanted
 
@@ -4057,7 +4058,7 @@ def before_balance_project(case_id, *, excluded_ids=(), source_roles=False):
 
 def balance_facts_row(balance, number=1):
     stamp = datetime(2040, 2, 3, 4, 5, 6, 123456, tzinfo=timezone(timedelta(hours=8), 'SYN zone'), fold=1)
-    return {'id': number, 'trade_no': 'SYN-balance', 'payer_account': 'SYN-A', 'payee_account': 'SYN-B',
+    return {'id': number, 'trade_no': 'SYN-balance1', 'payer_account': 'SYN-A', 'payee_account': 'SYN-B',
             'self_account': 'SYN-A', 'currency': 'CNY', 'amount': Decimal('37.50'), 'balance': balance,
             'trade_time': stamp, 'trade_time_utc': None}
 

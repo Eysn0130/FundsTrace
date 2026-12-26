@@ -33,7 +33,7 @@ async function writeFresh(file, content) {
 }
 
 async function dropKeys(home) {
-  for (const name of ['.credentials.yaml','.env']) await rm(path.join(home,'dsh',name),{force:true});
+  for (const name of ['.credentials.yaml','.env']) await clear(path.join(home,'dsh',name));
 }
 
 export function homeFor(root, identity) {
@@ -252,9 +252,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     if (role==='case' && kb) entries.push(kb.entry,kb.preset);
     const queries = role==='case' && canvasBridge;
     if (role==='case') entries.push({id:'fundstrace-office-files',name:path.join(adapterRoot,'workbench/office-plugin.mjs')});
-    if (role==='case') entries.push({id:'fundstrace-file-guard',name:path.join(adapterRoot,'workbench/file-guard.mjs')});
-    // After the file guard: the one put in last is asked first, before anything opens the file.
-    if (role==='case' && guard) entries.push({id:'fundstrace-share-guard',name:path.join(adapterRoot,'workbench/share-guard.mjs')});
+    if (role==='case') entries.push({id:'fundstrace-file-guard',name:path.join(adapterRoot,'workbench/file-guard.mjs'),config:{guarded:Boolean(guard)}});
     if (role==='case') entries.push({id:'fundstrace-case-archive',name:path.join(adapterRoot,'workbench/case-archive.mjs')});
     if (role==='case') entries.push({id:'fundstrace-command-text',name:path.join(adapterRoot,'workbench/command-text.mjs')});
     if (queries) entries.push({id:'fundstrace-case-query',name:path.join(adapterRoot,'workbench/canvas-plugin.mjs')});
@@ -332,7 +330,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       const absent=error=>{ if(error?.code!=='ENOENT') throw error; };
       // 浏览器 and 终端 call no model: the tools Host gets the settings, not the keys or the agents.
       for (const name of role==='tools' ? [] : ['.credentials.yaml','.env']) {
-        await rm(path.join(home,'dsh',name),{force:true});
+        await clear(path.join(home,'dsh',name));
         copiedKeys=true;
         await cp(path.join(sourceDsh,name),path.join(home,'dsh',name)).catch(absent);
       }
@@ -376,7 +374,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       timings.reused=1;
       phase=mark('compositionReused',phase);
     } else {
-    await rm(checked,{force:true});
+    await clear(checked);
     const base=await run(...launch([...args,'--dump-default-config']),options);
     phase=mark('defaultDump',phase);
     const localProfile=role==='case' && (waiting || local?.model==='qwen35-9b')
@@ -546,7 +544,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
           await rm(path.join(home,'workbench.yml'),{force:true});
           await rm(path.join(home,'composition-check.json'),{force:true});
           // The record of the copied settings, and the case's names for the shared speech files.
-          await rm(path.join(home,'profile-synced.json'),{force:true});
+          await rm(path.join(home,'profile-synced.json'),{recursive:true,force:true});
           await rm(path.join(home,'dsh','speech-to-text','sensevoice','models'),{recursive:true,force:true});
           await trash(home);
           delete registry.homes[name];

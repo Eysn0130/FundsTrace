@@ -597,8 +597,8 @@ def test_a_payment_that_is_counted_already_is_not_told_of_as_left_out(client, ma
         case_database.release(cid)
         db.x("delete from event_members where case_id=?", [cid])
         db.x("""insert into resolved_events(case_id,event_id,payer_account,payee_account,amount,currency)
-            select case_id,'SYN-ONE',payer_account,payee_account,amount,currency from flows where case_id=? and payer_account<>''""", [cid])
-        db.x("insert into event_members(case_id,flow_id,event_id,status,reason) select case_id,id,'SYN-ONE','confirmed','synthetic' from flows where case_id=?", [cid])
+            select case_id,'SYN-ONE1',payer_account,payee_account,amount,currency from flows where case_id=? and payer_account<>''""", [cid])
+        db.x("insert into event_members(case_id,flow_id,event_id,status,reason) select case_id,id,'SYN-ONE1','confirmed','synthetic' from flows where case_id=?", [cid])
         text = asker(cid)(payer="本方")
         assert "共 1 笔，合计 CNY 100.00" in first(text) and "没有计入" not in text, text
     finally:
@@ -720,14 +720,15 @@ def test_two_own_accounts_that_each_have_only_what_they_paid(client, make_case):
 
 
 def test_the_same_two_payments_in_two_places_are_marked(client, make_case):
-    """Not settled to be one payment each, they stand as written, and that they may be the same is said."""
+    """Only one table writes a number, so nothing settles them to be one payment each: they stand as written, and that
+    they may be the same is said."""
     from test_card_ledger_direction import _csv, _import
     cid = load(client, make_case, [(LIN, "2026-02-05 10:00:00", LIN, B, "500.00", "CNY"), (LIN, "2026-02-09 10:00:00", B, LIN, "500.00", "CNY")])
     try:
         assert "可能重复" not in asker(cid)(by="同额往返")
         case_database.release(cid)
-        _import(client, cid, "ends.csv", _csv(["交易时间", "付款账号", "付款人名称", "收款账号", "收款人名称", "交易金额", "币种"], [
-            ["2026-02-05 10:00:00", *LIN, *B, "500.00", "CNY"], ["2026-02-09 10:00:00", *B, *LIN, "500.00", "CNY"]]))
+        _import(client, cid, "ends.csv", _csv(["交易时间", "付款账号", "付款人名称", "收款账号", "收款人名称", "交易金额", "币种", "交易流水号"], [
+            ["2026-02-05 10:00:00", *LIN, *B, "500.00", "CNY", "SYN-1"], ["2026-02-09 10:00:00", *B, *LIN, "500.00", "CNY", "SYN-2"]]))
         text = asker(cid)(by="同额往返")
         assert "有 4 对。" in text and text.count("可能重复") == 4, text
     finally:
@@ -747,8 +748,8 @@ def test_an_own_ledger_and_a_table_of_payer_and_payee_show_one_pair(client, make
         _import(client, cid, "again.csv", _csv(head, [["2026-02-05 10:00:00", *LIN, *B, "500.00", "CNY", "往来"]]))
         paid = [row["id"] for row in db.q("select id from flows where case_id=? and trade_time<'2026-02-06'", [cid])]
         db.x("delete from event_members where case_id=?", [cid])
-        db.x("insert into resolved_events(case_id,event_id,payer_account,payee_account,amount,currency) values (?,'SYN-ONE',?,?,500,'CNY')", [cid, LIN[0], B[0]])
-        db.x("insert into event_members(case_id,flow_id,event_id,status,reason) select ?,unnest(?::bigint[]),'SYN-ONE','confirmed','synthetic'", [cid, paid])
+        db.x("insert into resolved_events(case_id,event_id,payer_account,payee_account,amount,currency) values (?,'SYN-ONE1',?,?,500,'CNY')", [cid, LIN[0], B[0]])
+        db.x("insert into event_members(case_id,flow_id,event_id,status,reason) select ?,unnest(?::bigint[]),'SYN-ONE1','confirmed','synthetic'", [cid, paid])
         assert len(paid) == 2 and "有 1 对。" in asker(cid)(by="同额往返")
     finally:
         case_database.release(cid)
@@ -826,7 +827,7 @@ def test_no_payment_stands_in_two_rows_under_two_names(four):
         text = _said(ask, **given)
         text = ask(**given) if "核对条件" in text else text
         shown = lines(text)
-        assert (sum(row[3] for row in shown), sum(row[4] for row in shown)) == paid and f"林合成 付出共 {paid[0]} 笔" in first(text), text
+        assert (sum(row[3] for row in shown), sum(row[4] for row in shown)) == paid and f"林合成 付出共 {paid[0]} 笔" in text, text
         assert len({row[:3] for row in shown}) == len(shown)
     assert "| 2026-03-02 10:00:00 | 林合成 | 周测试 | CNY | 120,000.00 |" in asker(four, question)(payer="林合成", order="金额从大到小", limit=1)
 

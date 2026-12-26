@@ -7,7 +7,7 @@ const { pathToFileURL } = require('node:url');
 const fs = require('node:fs/promises');
 const { mkdtempSync, mkdirSync } = require('node:fs');
 const { randomUUID } = require('node:crypto');
-const { launchConfig, HEADER, pageAllowed, popupKind, downloadAllowed, sameOrigin, windowBounds, classifyRequest, permissionAllowed, foreignFrame, KNOWLEDGE_ENTRY } = require('./host-policy.cjs');
+const { launchConfig, HEADER, pageAllowed, popupKind, downloadAllowed, sameOrigin, windowBounds, classifyRequest, permissionAllowed, webFrame, foreignFrame, KNOWLEDGE_ENTRY } = require('./host-policy.cjs');
 const { startBackend } = require('./backend.cjs');
 const { CHANNEL, preferenceStore, preferenceRequest, readWindowState } = require('./preferences.cjs');
 // 0.2.1 starts a new case library: earlier versions' folder (data) is never read, migrated or changed,
@@ -168,6 +168,8 @@ async function closeAgentWindows() {
 if (modelTrial && app.isPackaged) app.exit(2);
 else if (!app.requestSingleInstanceLock()) app.quit();
 else {
+  // A page's hints must not look names up on their own: a name can carry case data, and no request rule sees it.
+  app.commandLine.appendSwitch('dns-prefetch-disable');
   app.on('second-instance', () => {
     const win = [...windows][0]; if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); }
   });
@@ -261,7 +263,10 @@ else {
       const tainted = new Set();
       const fromApp = details => !details.initiatorOrigin || details.initiatorOrigin === origin;
       const decide = details => classifyRequest({ url: details.url, origin, initiatorOrigin: details.initiatorOrigin,
-        resourceType: details.resourceType, tainted: tainted.has(details.id), browser: agentWorkbench });
+        resourceType: details.resourceType, tainted: tainted.has(details.id), browser: agentWorkbench,
+        web: details.initiatorOrigin === 'null' && webFrame(details.frame, origin) });
+      // Addresses each window's browser tab was sent to: the user typed or confirmed them there.
+      const visited = new Map(), asking = new Set(), refusedUntil = new Map();
       localSession.webRequest.onBeforeRequest((details, callback) => {
         let allow = false;
         try {
@@ -270,6 +275,10 @@ else {
           else {
             if (new URL(details.url).origin !== origin) tainted.add(details.id);
             allow = decide(details).allow;
+            if (allow && details.resourceType === 'subFrame' && fromApp(details) && new URL(details.url).origin !== origin) {
+              const id = details.webContentsId;
+              visited.set(id, (visited.get(id) ?? new Set()).add(new URL(details.url).href));
+            }
           }
         } catch { allow = false; }
         callback({ cancel: !allow });
@@ -556,8 +565,26 @@ else {
           });
         }
         contents.setWindowOpenHandler(({ url }) => {
-          // Outside web addresses (links, the browser tab's 在系统浏览器中打开) open in the system browser, as upstream's.
-          if (agentWorkbench && /^https?:\/\//i.test(url) && !sameOrigin(url, origin)) { void shell.openExternal(url).catch(() => {}); return { action: 'deny' }; }
+          // Outside web addresses open in the system browser, as upstream's, once the user has seen the whole address
+          // and agreed: a link can carry case data. 在系统浏览器中打开 on a page already in the browser tab just opens it.
+          if (agentWorkbench && /^https?:\/\//i.test(url) && !sameOrigin(url, origin)) {
+            void (async () => {
+              const address = new URL(url).href;
+              if (!visited.get(contents.id)?.has(address)) {
+                if (quitting || !pageAllowed(contents.getURL(), origin)) return;
+                const options = { title: '打开这个网址？', message: address, accept: '打开', trusted: true };
+                // One question at a time, and a page that was told no does not come back at once: the address under the
+                // user's hand must not change.
+                if (asking.has(contents.id) || Date.now() < (refusedUntil.get(contents.id) ?? 0)) return;
+                asking.add(contents.id);
+                let agreed = false;
+                try { agreed = await contents.executeJavaScript('window.FundsFeedbackDialogs?.confirm({...' + JSON.stringify(options) + ',scope:window.caseContext?.()}) ?? false') === true; } finally { asking.delete(contents.id); }
+                if (!agreed) { refusedUntil.set(contents.id, Date.now() + 1000); return; }
+              }
+              if (!quitting) await shell.openExternal(address);
+            })().catch(() => {});
+            return { action: 'deny' };
+          }
           // An app page or download is opened only by the app itself: the opener cannot be told apart, so not while a
           // web page is loaded (the app's own links go through the page-open request below instead).
           let foreign = false;

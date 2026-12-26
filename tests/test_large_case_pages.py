@@ -343,7 +343,7 @@ def test_a_page_of_one_weighs_a_pending_reference_shared_with_a_record_off_the_p
         flow(database, cid, number, "10.00")
         database.x("insert into event_members(case_id,flow_id,status,reason) values (?,?,'unknown','time_basis_incomparable')", [cid, number])
         database.x("""insert into event_observation_cache(case_id,source_id,record_no,reference_key,flow_id,effective,source_typed,typed_accounts,evidence)
-            values (?,'SYN',?,?,?,true,false,false,'')""", [cid, number, "SYN-SHARED" if number < 3 else "SYN-ALONE", number])
+            values (?,'SYN',?,?,?,true,false,false,'')""", [cid, number, "SYN-SHARED" if number < 3 else "SYN-ALONE1", number])
     pages = [funds.ledger_page("select * from flows where case_id=?", [cid], 1, offset) for offset in range(3)]
     assert {page.rows[0]["id"]: page.rows[0]["fact_time_pending"] for page in pages} == {1: True, 2: True, 3: False}
 

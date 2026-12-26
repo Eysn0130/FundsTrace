@@ -2571,8 +2571,10 @@ function initGraph() {
     // A subtotal line's dot opens the trace review at its anchor (Mid 4).
     if(!TRACE_NODE_DOT_SHAPES.includes(ev.target?.get?.('name')))return;
     if(layoutJob||state.graphLoading||window.FundsCanvasEditor?.history.status().busy)return;
-    const model=ev.item.getModel(), line=(model.data?.terminal_subtotals||[])[traceNodeDotLine(model)];
-    if(line)void openContext(String(line.trace_anchors[0])).catch(() => {});
+    const model=ev.item.getModel(), line=nodeSubtotalLines(model.data)[traceNodeDotLine(model)];
+    // Rows whose direction is open are settled in their own import.
+    if(line?.source_id)void window.FundsUnifiedImport?.restore(line.source_id);
+    else if(line)void openContext(String(line.trace_anchors[0])).catch(() => {});
   });
   // The circled "!" after a number names the account's other cards on hover.
   let cardTitle=false;
@@ -4981,8 +4983,12 @@ function labelMarked(id) {
   const view=state.graphView;
   return !!(view.traceDotNodes?.has(id) || view.cardMarkNodes?.has(id));
 }
+// The lines under an account's number: its records with no counterparty, then its rows whose direction is open.
+function nodeSubtotalLines(data) {
+  return [...data?.terminal_subtotals||[],...data?.open_rows?[data.open_rows]:[]];
+}
 function traceNodeDotLine(model) {
-  return (model?.data?.terminal_subtotals||[]).findIndex(line=>line.trace_anchors?.length);
+  return nodeSubtotalLines(model?.data).findIndex(line=>line.trace_anchors?.length||line.source_id);
 }
 // Marks sit after the right end of one label line, in order; each takes the next free x.
 function labelLineMarks(item) {
@@ -5025,7 +5031,7 @@ function syncTraceNodeDot(item) {
     {x:card.x,y:card.y,r:5.5,fill:'rgba(0,0,0,0)',stroke:ink,lineWidth:1,cursor:'help'},
     {x:card.x,y:card.y+.5,text:'!',fontSize:8,fontWeight:700,fontFamily:'Arial',fill:ink,textAlign:'center',textBaseline:'middle',cursor:'help'}],
     ['circle','circle','text']);
-  const subtotals=model.data?.terminal_subtotals||[], row=traceNodeDotLine(model);
+  const subtotals=nodeSubtotalLines(model.data), row=traceNodeDotLine(model);
   const dot=marks&&row>=0&&view.traceDotNodes?.has(model.id)?marks.place(marks.lines.length-subtotals.length+row,5):null;
   const asking=!!dot&&!view.exportDepth&&graphNodeAsking(model);
   syncLabelMark(item,TRACE_NODE_DOT_SHAPES,'node-dot:',dot,dot&&[
@@ -5147,6 +5153,7 @@ function nodeLabel(n) {
   if (state.showIds && n.id_no) t += `\n证件 ${n.id_no}`;   // 身份证号（可在工具栏开关）
   // Records with no counterparty: exact subtotals of this account, one line each (F37).
   for (const line of n.terminal_subtotals || []) t += `\n${line.label} ${FundsMoney.count(line.cnt)}笔·${totalLabel(line.amount_totals, line.total)}`;
+  if (n.open_rows) t += `\n收付待定 ${FundsMoney.count(n.open_rows.cnt)}条·${totalLabel(n.open_rows.amount_totals)}`;
   return t;
 }
 
@@ -5297,7 +5304,7 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
   view.mirrorDotEdges = mergeDotHits(mirrorDotEdgeHits(g.edges, full.mirror_pending),
     sameSideDotEdgeHits(g.edges, full.same_side_pending), traceDotEdgeHits(g.edges, full.trace_pending),
     directionQuestionDotHits(g.edges));
-  view.traceDotNodes = new Set(g.nodes.filter(n => (n.terminal_subtotals || []).some(line => line.trace_anchors?.length)).map(n => n.account));
+  view.traceDotNodes = new Set(g.nodes.filter(n => nodeSubtotalLines(n).some(line => line.trace_anchors?.length || line.source_id)).map(n => n.account));
   view.cardMarkNodes = new Set(g.nodes.filter(n => otherCards(n).length).map(n => n.account));
   updateGraphLedgerSummary(g.ledger_summary, g.edges.some(edge => edge.source_observation_notice), projected.undrawn, full.trace_stale);
   view.index = projected!==full || view.visibleIds || graphViewIsFiltered() ? FundsGraphView.createIndex(g)
@@ -7656,6 +7663,7 @@ function mirrorGroupBasis(group) {
     facts.order_conflict && (multi ? '含摘要单号不同的记录' : '两侧摘要单号不同'),
     facts.ambiguous_accounts && '号码可能对应多个本方账户，不折叠也不配对',
     facts.serial_conflict && `时间最近的是第 ${esc(facts.serial_conflict.nearest_row ?? '—')} 行，流水号相同的是第 ${esc(facts.serial_conflict.same_serial_row ?? '—')} 行`,
+    facts.answer_contradicted && '此前答过“同一笔”，后来导入的另一本账也有对应的一笔，请重新认定',
     facts.same_serial && '流水号相同'].filter(Boolean).map(text => ` · ${text}`).join('');
   if (multi) return `付款方 ${fmtCount(facts.payer_count)} 条 · 收款方 ${fmtCount(facts.payee_count)} 条 · 每条 ${money}${conflicts}`;
   // A pair a rule folded, or one the user answered, names its two records'
@@ -9555,8 +9563,9 @@ function renderCtxRows(rows, picked) {
     const datetime = stamp ? `<span>${esc(stamp[1])}</span><span class="context-time-second">${esc(stamp[2])}</span>` : text(date || row.trade_time);
     const uncertainTime = fields.trade_time_precision === 'date_or_midnight' ? '<span class="context-ownership">时刻未证</span>' : '';
     const direction = { in: '入账', out: '出账' }[fields.book_direction];
-    const directionBasis = direction && fields.book_direction_basis === 'source_own_endpoint'
-      ? `<span class="context-ownership">${fields.book_direction === 'in' ? '据收款方' : '据付款方'}</span>` : '';
+    const basis = { source_own_endpoint: fields.book_direction === 'in' ? '据收款方' : '据付款方',
+      user_word: '据您指定', balances: '据余额' }[fields.book_direction_basis];
+    const directionBasis = direction && basis ? `<span class="context-ownership">${basis}</span>` : '';
     const accountPair = (card, account) => `<span class="context-account-pair"><span>${text(card)}</span>
       <span class="context-overview-only"><span class="sr-only">账号 </span>${text(account)}</span></span>`;
     const counterRole = fields.counter_kind === 'account_or_card' && fields.counter_account ?

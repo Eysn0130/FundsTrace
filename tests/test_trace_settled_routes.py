@@ -575,7 +575,7 @@ def _by_card(client, cid):
     """A payment that names its card alone may be of any account."""
     from test_folder_evidence import accepted, table, transaction
     accepted(client, cid, [("flows.csv", table("transaction", [transaction(**{
-        "交易账号": "", "交易金额": "50.00", "交易余额": "7.00", "交易时间": "2026-05-01 10:30:30", "交易流水号": "SYN-CARD"})]))])
+        "交易账号": "", "交易金额": "50.00", "交易余额": "7.00", "交易时间": "2026-05-01 10:30:30", "交易流水号": "SYN-CARD1"})]))])
     assert [row["state"] for row in db.q_raw("select state from resolved_endpoints where case_id=? and role='self' and state<>'resolved'",
                                              [cid])] == ["card_only"]
 

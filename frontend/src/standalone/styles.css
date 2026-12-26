@@ -88,6 +88,7 @@ html[data-ft-theme="light"] .cases-workspace .sidebar { background: var(--surfac
 }
 .cases-workspace .currency-total { display: inline-flex; align-items: baseline; gap: 6px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .cases-workspace .currency-total small { font-weight: 500; }
+.cases-workspace .case-facts .text-button { justify-self: start; min-height: 0; padding: 0; }
 .cases-workspace .case-facts .pending-groups { display: flex; flex-wrap: wrap; gap: 0 var(--space-16); }
 .cases-workspace .main-workspace > .source-note { margin: 0 0 var(--space-8); }
 .cases-workspace .transactions { display: flex; flex-direction: column; flex: 1 0 215px; min-width: 0; border-radius: var(--menu-radius); }

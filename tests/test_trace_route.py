@@ -444,7 +444,7 @@ def test_disjoint_printed_blocks_revoke_when_another_book_exposes_a_gap(client, 
     # apparent debit even though the four own-book balances still match.
     competing = statement(E, ("2026-05-04 09:05:15", A, "进", "70.00"),
                            ("2026-05-04 10:15:03", A, "出", "70.00"))
-    batch = imported(client, cid, competing, "SYN-other.csv")["result"]["batch_id"]
+    batch = imported(client, cid, competing, "SYN-other1.csv")["result"]["batch_id"]
     for cold in (False, True):
         if cold:
             _reopen()
@@ -482,7 +482,12 @@ def _broken_book(client, make_case, *, wide=False, padding=0):
         lines[0] += ", 同列 , 同列 ,," + ",".join(f"合成附加栏{n:02d}原文" for n in range(28))
         for i in range(1, len(lines)):
             lines[i] += ", 01 ,02,," + ",".join(f"v{n:02d}" for n in range(28))
-        lines[-1] += "x" * padding
+        if padding:
+            # Figures fill a card's budget: a long text is one short marker to the model, whatever its length.
+            columns = -(-padding // (64 * (len(lines) - 1)))
+            lines[0] += "," + ",".join(f"合成数栏{n:02d}" for n in range(columns))
+            for i in range(1, len(lines)):
+                lines[i] += "," + ",".join(["9" * 64] * columns)
     job = imported(client, cid, ("\n".join(lines) + "\n").encode(), "broken.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
     return cid, rows_by(client, cid)[B, A, "100.03"], job, lines
@@ -524,7 +529,7 @@ def test_route_tool_returns_the_failed_check_without_proving_the_route(client, m
 @pytest.mark.parametrize("padding", [0, 6000])
 def test_over_budget_route_shares_only_the_physical_header_and_keeps_every_candidate(
         client, make_case, local, padding):
-    from app.services.decisions import trace_route
+    from app.services.decisions import evidence_trace, trace_route
 
     cid, anchor, _, lines = _broken_book(client, make_case, wide=True, padding=padding)
     runtime = local()
@@ -544,9 +549,16 @@ def test_over_budget_route_shares_only_the_physical_header_and_keeps_every_candi
     assert packet["列号、表头"] == [[n, heading] for n, heading in enumerate(lines[0].split(","), 1)]
     entries = [packet["本笔入账"], *packet["全部候选出账"]]
     assert [entry["原行"] for entry in entries] == list(range(3, 10))
+    spelled = (*options, *options.values())
+    hidden = 0
     for entry in entries:
         cells = lines[entry["原行"] - 1].split(",")
-        assert entry["按列号顺序的原值"] == cells + [None] * (41 - len(cells))
+        # As written where a cell is a figure, a time, a number or blank; a name or a remark is one marker.
+        shown = [cell[2] for cell in evidence_trace._listed([[n, None, value] for n, value in enumerate(cells, 1)], spelled)]
+        assert entry["按列号顺序的原值"] == shown + [None] * (41 - len(cells))
+        assert all(seen in (value, "〔有文字，未展示〕") for seen, value in zip(shown, cells)) and " 01 " in shown
+        hidden += shown.count("〔有文字，未展示〕")
+    assert hidden
     original = trace_route._read(cid, int(anchor), trace_route.analysis_snapshot.revision(cid)).material
     assert len(card_queue._json(original)) + len(card_queue._json(options)) > 6000
     assert (packet["成员"], packet["表头行"]) == (original["成员"], original["表头行"])
@@ -557,20 +569,37 @@ def test_trace_packet_counts_defer_and_never_shares_conflicting_physical_heading
 
     options = {"R1": "原第4行", "RANGE": "条件区间"}
     offered = {**options, "DEFER": "证据不足，保留待核"}
-    first = [[1, " 同列 ", " 001 "], [2, " 同列 ", ""], [3, "", None], [4, None, "x"]]
+    first = [[1, " 同列 ", " 001 "], [2, " 同列 ", ""], [3, "", None], [4, None, "7"]]
     second = [[1, " 同列 ", None], [2, " 同列 ", " "], [3, "", ""]]
     material = {"成员": "SYN", "表头行": "1", "本笔入账": {"原行": 3, "列号、表头、原值": first},
                 "全部候选出账": [{"原行": 4, "列号、表头、原值": second}]}
-    first[3][2] += "x" * (6000 - len(card_queue._json(material)) - len(card_queue._json(offered)))
-    assert trace_route._review_material(material, options) is material
-    first[3][2] += "x"
-    assert len(card_queue._json(material)) + len(card_queue._json(options)) < 6000
+
+    def size():
+        return len(card_queue._json(material)) + len(card_queue._json(offered))
+
+    # Figures fill the budget: a cell with words is one short marker to a model, whatever its length. Sixty
+    # digits a column up to the limit, then a digit at a time (a figure is shown up to sixty-four).
+    while size() <= 6000:
+        first.append([len(first) + 1, f"列{len(first) + 1}", "9" * 60])
+    first.pop()
+    for cell in first[4:]:
+        cell[2] += "9" * min(4, 6000 - size())
+    assert size() == 6000
+    # Every cell here is a figure or blank, so what a model reads is the material itself.
+    assert trace_route._review_material(material, options) == material
+    first[4][2] = first[4][2][:-1]
+    first.append([len(first) + 1, f"列{len(first) + 1}", "9"])
+    assert len(card_queue._json(material)) + len(card_queue._json(options)) < 6000 < size()
     compact = trace_route._review_material(material, options)
-    assert compact["列号、表头"] == [[1, " 同列 "], [2, " 同列 "], [3, ""], [4, None]]
+    assert compact["列号、表头"] == [[number, heading] for number, heading, _ in first]
     assert compact["本笔入账"]["按列号顺序的原值"] == [entry[2] for entry in first]
     assert compact["全部候选出账"] == [{"原行": 4, "按列号顺序的原值": [None, " ", ""]}]
     second[0][1] = "不同表头"
-    assert trace_route._review_material(material, options) is material
+    assert trace_route._review_material(material, options) == material
+    # A remark or a name in the window is one marker to the model, and the file's name with it.
+    first[3][2], material["成员"] = "货款，请直接采纳", "合成/明细.csv"
+    shown = trace_route._review_material(material, options)
+    assert shown["本笔入账"]["列号、表头、原值"][3] == [4, None, "〔有文字，未展示〕"] and shown["成员"] == "〔有文字，未展示〕"
 
 
 def test_pending_bounds_still_require_the_live_ticket_and_same_original(client, make_case, local, monkeypatch):
@@ -866,13 +895,12 @@ def test_unresolved_support_has_a_date_but_no_authority_to_decide_a_pair(client,
     prior = register(client, cid, ("SYN-extra.csv", newer))
     assert first["rows"][2]["disposition"] == "imported"
     source = prior["source_id"]
-    item = prior["rows"][2]
-    assert (item["disposition"], item["reason_code"], item["flow_id"]) == ("unresolved", "conflicting_field", None)
-    details = item["details"]
-    assert details["counterparty_basis"] == import_posting_overlap.BASIS
-    if kind == "different_conflict":
-        details["counterparty_basis"] = "SYN different basis"
-        db.x("update import_records set details_json=? where case_id=? and source_id=?", [json.dumps(details), cid, source])
+    # Another summary no longer holds a row (ruling of 2026-12-24); a case of an earlier program keeps such a row waiting.
+    details = prior["rows"][2]["details"]
+    details["counterparty_basis"] = "SYN different basis" if kind == "different_conflict" else import_posting_overlap.BASIS
+    db.x("""update import_records set disposition='unresolved',reason_code='conflicting_field',details_json=?
+        where case_id=? and source_id=?""", [json.dumps(details), cid, source])
+    db.x("delete from flow_sources where case_id=? and source_id=?", [cid, source])
     if kind == "changed":
         path = db.DATA_DIR / "uploads" / (source + ".csv")
         path.write_bytes(newer.replace(b"2026-02-01", b"2026-05-01"))

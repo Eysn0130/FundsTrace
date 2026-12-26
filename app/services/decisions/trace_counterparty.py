@@ -314,13 +314,19 @@ def _role_cells(prepared, active):
         row = fresh.row
         granted = {row.candidate, *(place[-1] for place in fresh.role_places)}
         cells = [cell for cell in row.cells if cell[0] in granted]
-        text = evidence._dump({"表头行": row.header_row, "原行": row.line, "列号、表头、原值": cells})
+        # The cell of the number asked about is the evidence; an own number or a flag is shown where it is
+        # one; nothing else of the row's text is (`evidence_trace._listed`).
+        options = evidence_trace.COUNTERPARTY_OPTIONS
+        listed = evidence_trace._listed(cells, (*options, *options.values()), asked=row.candidate)
+        text = evidence._dump({"表头行": row.header_row, "原行": row.line, "列号、表头、原值": listed})
         if len(text) > evidence_trace.LIST:
             raise evidence.Unavailable("input_over_budget")
         places = tuple((*row.place, c[0]) for c in cells)
         # The candidate and the independently bound own identifier must
-        # both be in the same actual delivery, not just read internally.
-        values = {f"C{column}" for column, _, value in cells if value is not None and str(value).strip()}
+        # both be in the same actual delivery, not just read internally: a cell whose own text was not
+        # shown was not delivered.
+        values = {f"C{column}" for (column, _, value), (_c, _h, seen) in zip(cells, listed)
+                  if value is not None and str(value).strip() and seen == value}
         if (f"C{row.candidate}" not in values or not values.intersection(fresh.own_codes)
                 or len(cells) != len(granted) or {c[0] for c in cells} != granted):
             raise evidence.Unavailable("binding_invalid")

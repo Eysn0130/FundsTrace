@@ -182,3 +182,34 @@ def test_competition_uses_all_original_time_and_currency_cells(client, database,
     assert database.q_raw("select disposition from import_records where case_id=? and source_row=5", [cid]) == [
         {"disposition": "unresolved"}]
     assert money(client, cid) == (3, ["46.83"])
+
+
+@pytest.mark.parametrize("currency,folded", [("人民币", True), ("", True), ("XYZ", False)], ids=["written", "blank", "unreadable"])
+def test_a_blank_currency_pairs_as_rmb(client, database, make_case, currency, folded):
+    """The maintainer's rule: what writes no currency counts in CNY. Only one written and not readable stays open."""
+    cid = make_case(f"SYN card pair in currency {currency}")
+    rows = [{**posting(A, CA, CB, "出"), "交易币种": currency}, {**posting(B, CB, CA, "入", balance="35.80"), "交易币种": currency}]
+    register(client, cid, rows, "SYN-book.csv")
+    ids = [row["id"] for row in database.q_raw("select id from flows where case_id=? order by id", [cid])]
+    assert (len(ids) == 2 and len(mirror_pairs.rule_pairs(cid, ids)) == 2) is folded
+    assert not folded or money(client, cid) == (1, ["18.73"])
+
+
+def test_a_table_without_a_currency_column_pairs_as_the_same_table_in_rmb(client, database, make_case):
+    """Two books in plain tables: one transfer the rules fold, and one that waits."""
+    found = []
+    for currency in ("人民币", "", None):
+        cid = make_case(f"SYN plain tables in currency {currency}")
+        lines = [["交易时间", "本方账号", "本方卡号", "对方账号", "收付标志", "交易金额", "交易余额", "交易流水号", "币种"]]
+        for own, card, other, flag, start, sign in ((A, CA, CB, "出", 1000, -1), (B, CB, A, "进", 500, 1)):
+            for day, amount in ((2, 300), (9, 41)):
+                start += sign * amount
+                second = "00" if flag == "出" else "02"
+                lines.append([f"2037-02-{day:02d} 10:{'00' if flag == '出' or day == 2 else '30'}:{second}", own, card, other, flag,
+                              f"{amount}.00", f"{start}.00", f"SYN{own}{day}", currency or ""])
+        text = "\n".join(",".join(line if currency is not None else line[:-1]) for line in lines) + "\n"
+        assert complete(client, cid, preview(client, cid, text.encode(), "SYN-plain.csv"))["stage"] == "done"
+        found.append((money(client, cid), sorted((row["rule"], str(row["amount"])) for row in database.q_raw(
+            "select p.rule,f.amount from mirror_pairs p join flows f on f.id=p.flow_id where p.case_id=?", [cid])),
+            database.q_raw("select count(*) n from mirror_groups where case_id=? and verdict is null", [cid])))
+    assert found[0][1] and found[0][2] == [{"n": 1}] and found[1] == found[2] == found[0]

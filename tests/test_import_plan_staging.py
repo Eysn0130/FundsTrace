@@ -484,7 +484,7 @@ def test_late_row_alias_and_replacement_keep_original_requested_rebuild(client, 
         close_plan(plan)
 
 
-@pytest.mark.parametrize("field,value", [("_source_row", 0), ("_record_key", "invalid"), ("_source_sheet", "SYN-other")])
+@pytest.mark.parametrize("field,value", [("_source_row", 0), ("_record_key", "invalid"), ("_source_sheet", "SYN-other1")])
 def test_invalid_later_staged_row_never_writes_partial_source(database, make_case, field, value):
     from test_import_history_filter import data, package
     cid = make_case("Synthetic invalid validated tail")
