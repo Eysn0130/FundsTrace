@@ -306,8 +306,8 @@ def test_replay_bounds_each_sorted_result_and_preserves_sparse_source_order(clie
     sizes = []
 
     class Cursor:
-        def __init__(self, bounded):
-            self.bounded = bounded
+        def __init__(self, result, bounded):
+            self.result, self.bounded = result, bounded
 
         def check(self, rows):
             if self.bounded:
@@ -316,15 +316,14 @@ def test_replay_bounds_each_sorted_result_and_preserves_sparse_source_order(clie
             return rows
 
         def fetchall(self):
-            return self.check(connection.fetchall())
+            return self.check(self.result.fetchall())
 
         def fetchmany(self, size):
-            return self.check(connection.fetchmany(size))
+            return self.check(self.result.fetchmany(size))
 
     class Connection:
         def execute(self, query, parameters):
-            connection.execute(query, parameters)
-            return Cursor(query.startswith(e._EVIDENCE_QUERY))
+            return Cursor(connection.execute(query, parameters), query.startswith(e._EVIDENCE_QUERY))
 
     monkeypatch.setattr(database, "con", lambda: Connection())
     evidence = e._load(cid)
