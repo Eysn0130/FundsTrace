@@ -55,10 +55,10 @@ def target(value):
 def test_untracked_split_competitor_constrains_existing_path_and_keeps_relation_money(client, make_case):
     cid = make_case("Synthetic path split competitor")
     rows = [posting("SYN-B", "SYN-X", "SYN-B", "SYN-SOURCE1", 0, "10.00", "20.00"),
-            *internal("SYN-B", "SYN-C", "SYN-BC", 1, "10.00", "10.00", "10.00"),
+            *internal("SYN-B", "SYN-C", "SYN-BC1", 1, "10.00", "10.00", "10.00"),
             posting("SYN-B", "SYN-B", "SYN-Y", "SYN-COMPETITOR1", 2, "10.00", "0.00"),
-            posting("SYN-C", "SYN-C", "SYN-Z", "SYN-EXIT", 3, "10.00", "0.00")]
-    seed(client, cid, rows, ["SYN-SOURCE1", "SYN-BC", "SYN-EXIT"])
+            posting("SYN-C", "SYN-C", "SYN-Z", "SYN-EXIT1", 3, "10.00", "0.00")]
+    seed(client, cid, rows, ["SYN-SOURCE1", "SYN-BC1", "SYN-EXIT1"])
     value = paths(client, cid)
     candidate, last = target(value)
     assert (last["min"], last["max"], last["fifo"]) == ("0.00", "10.00", "0.00")
@@ -70,11 +70,11 @@ def test_untracked_split_competitor_constrains_existing_path_and_keeps_relation_
 def test_untracked_internal_merge_and_non_simple_return_share_one_network(client, make_case):
     cid = make_case("Synthetic path internal return")
     rows = [posting("SYN-B", "SYN-X", "SYN-B", "SYN-SOURCE1", 0, "10.00", "10.00"),
-            *internal("SYN-B", "SYN-C", "SYN-BC-EARLY", 1, "10.00", "0.00", "10.00"),
-            *internal("SYN-C", "SYN-B", "SYN-RETURN", 2, "10.00", "0.00", "10.00"),
-            *internal("SYN-B", "SYN-C", "SYN-BC-LATE", 3, "10.00", "0.00", "10.00"),
-            posting("SYN-C", "SYN-C", "SYN-Z", "SYN-EXIT", 4, "10.00", "0.00")]
-    seed(client, cid, rows, ["SYN-SOURCE1", "SYN-BC-LATE", "SYN-EXIT"])
+            *internal("SYN-B", "SYN-C", "SYN-BC-EARLY1", 1, "10.00", "0.00", "10.00"),
+            *internal("SYN-C", "SYN-B", "SYN-RETURN1", 2, "10.00", "0.00", "10.00"),
+            *internal("SYN-B", "SYN-C", "SYN-BC-LATE1", 3, "10.00", "0.00", "10.00"),
+            posting("SYN-C", "SYN-C", "SYN-Z", "SYN-EXIT1", 4, "10.00", "0.00")]
+    seed(client, cid, rows, ["SYN-SOURCE1", "SYN-BC-LATE1", "SYN-EXIT1"])
     candidate, last = target(paths(client, cid))
     assert (last["min"], last["max"], last["fifo"]) == ("10.00",) * 3
     assert candidate["event_count"] == 5
@@ -85,11 +85,11 @@ def test_untracked_internal_merge_and_non_simple_return_share_one_network(client
 def test_untracked_internal_diamond_merge_does_not_sum_per_hop_extrema(client, make_case):
     cid = make_case("Synthetic path diamond merge")
     rows = [posting("SYN-B", "SYN-X", "SYN-B", "SYN-SOURCE1", 0, "10.00", "10.00"),
-            *internal("SYN-B", "SYN-C", "SYN-DIRECT", 1, "6.00", "4.00", "6.00"),
-            *internal("SYN-B", "SYN-D", "SYN-BD", 2, "4.00", "0.00", "4.00"),
-            *internal("SYN-D", "SYN-C", "SYN-DC", 3, "4.00", "0.00", "10.00"),
-            posting("SYN-C", "SYN-C", "SYN-Z", "SYN-EXIT", 4, "10.00", "0.00")]
-    seed(client, cid, rows, ["SYN-SOURCE1", "SYN-BD", "SYN-DC", "SYN-EXIT"])
+            *internal("SYN-B", "SYN-C", "SYN-DIRECT1", 1, "6.00", "4.00", "6.00"),
+            *internal("SYN-B", "SYN-D", "SYN-BD1", 2, "4.00", "0.00", "4.00"),
+            *internal("SYN-D", "SYN-C", "SYN-DC1", 3, "4.00", "0.00", "10.00"),
+            posting("SYN-C", "SYN-C", "SYN-Z", "SYN-EXIT1", 4, "10.00", "0.00")]
+    seed(client, cid, rows, ["SYN-SOURCE1", "SYN-BD1", "SYN-DC1", "SYN-EXIT1"])
     candidate, last = target(paths(client, cid))
     assert (last["min"], last["max"], last["fifo"]) == ("10.00",) * 3
     assert candidate["source_amount"] == candidate["fifo_witness"]["external_total"] == "10.00"
@@ -99,10 +99,10 @@ def test_external_exit_and_return_do_not_restore_the_selected_source(client, mak
     cid = make_case("Synthetic path external return")
     rows = [posting("SYN-B", "SYN-X", "SYN-B", "SYN-SOURCE1", 0, "10.00", "10.00"),
             posting("SYN-B", "SYN-B", "SYN-Y", "SYN-OUTSIDE1", 1, "10.00", "0.00"),
-            posting("SYN-B", "SYN-Y", "SYN-B", "SYN-RETURN", 2, "10.00", "10.00"),
-            *internal("SYN-B", "SYN-C", "SYN-BC", 3, "10.00", "0.00", "10.00"),
-            posting("SYN-C", "SYN-C", "SYN-Z", "SYN-EXIT", 4, "10.00", "0.00")]
-    seed(client, cid, rows, ["SYN-SOURCE1", "SYN-BC", "SYN-EXIT"])
+            posting("SYN-B", "SYN-Y", "SYN-B", "SYN-RETURN1", 2, "10.00", "10.00"),
+            *internal("SYN-B", "SYN-C", "SYN-BC1", 3, "10.00", "0.00", "10.00"),
+            posting("SYN-C", "SYN-C", "SYN-Z", "SYN-EXIT1", 4, "10.00", "0.00")]
+    seed(client, cid, rows, ["SYN-SOURCE1", "SYN-BC1", "SYN-EXIT1"])
     candidate, last = target(paths(client, cid))
     assert (last["min"], last["max"], last["fifo"]) == ("0.00",) * 3
     assert "external_boundary_returns_unknown" in candidate["limitations"]
@@ -113,16 +113,15 @@ def test_external_exit_and_return_do_not_restore_the_selected_source(client, mak
 def test_opposite_observation_maps_source_only_with_confirmed_event(client, make_case, references):
     cid = make_case("Synthetic path opposite source " + str(references))
     rows = [*internal("SYN-X", "SYN-B", "SYN-SOURCE1", 0, "10.00", "0.00", "10.00"),
-            *internal("SYN-B", "SYN-C", "SYN-BC", 1, "10.00", "0.00", "10.00"),
-            posting("SYN-C", "SYN-C", "SYN-Z", "SYN-EXIT", 2, "10.00", "0.00")]
+            *internal("SYN-B", "SYN-C", "SYN-BC1", 1, "10.00", "0.00", "10.00"),
+            posting("SYN-C", "SYN-C", "SYN-Z", "SYN-EXIT1", 2, "10.00", "0.00")]
     if not references:
         for row in rows:
             for field in ("参考号机构", "参考号渠道", "参考号业务域", "跨账簿事件参考号"):
                 row.pop(field)
-        for row in rows[2:4]:
-            row["交易流水号"] = "SYN-BC-SHARED1"
-    _keys, observed = seed(client, cid, rows, ["SYN-BC", "SYN-EXIT"])
-    payer = next(row for row in observed if row["trade_no"] == "SYN-SOURCE-SYN-X")
+        # Each book keeps a number of its own: one number in both would prove the transfer (money contract v44).
+    _keys, observed = seed(client, cid, rows, ["SYN-BC1", "SYN-EXIT1"])
+    payer = next(row for row in observed if row["trade_no"] == "SYN-SOURCE1-SYN-X")
     assert client.post("/api/track", json={"case_id": cid, "flow_ids": [payer["id"]]}).status_code == 200
     value = paths(client, cid)
     if references:
@@ -131,11 +130,11 @@ def test_opposite_observation_maps_source_only_with_confirmed_event(client, make
         assert candidate["model_scope"]["boundary"] == "first_exit"
         assert last["max"] == "10.00"
     else:
-        # A local serial cannot prove the two postings one transfer. Linking
+        # Local serials cannot prove the two postings one transfer. Linking
         # BC by hand still may not invent the opposite own entry of the source.
         assert len(value["paths"]) == 2
         from test_mirror_pending_groups import confirm_local_pair
-        confirm_local_pair(client, cid, [r["id"] for r in observed if r["trade_no"] == "SYN-BC-SHARED1"])
+        confirm_local_pair(client, cid, [r["id"] for r in observed if r["trade_no"].startswith("SYN-BC1-")])
         value = paths(client, cid)
         assert len(value["paths"]) == 1
         for path in value["paths"]:
@@ -146,11 +145,11 @@ def test_opposite_observation_maps_source_only_with_confirmed_event(client, make
 
 def test_topological_multiple_first_postings_remain_independent_sources(client, make_case):
     cid = make_case("Synthetic path distinct source candidates")
-    rows = [posting("SYN-B", "SYN-X", "SYN-B", "SYN-SOURCE-ONE", 0, "10.00", "10.00"),
-            posting("SYN-B", "SYN-X", "SYN-B", "SYN-SOURCE-TWO", 1, "10.00", "20.00"),
-            *internal("SYN-B", "SYN-C", "SYN-BC", 2, "20.00", "0.00", "20.00"),
-            posting("SYN-C", "SYN-C", "SYN-Z", "SYN-EXIT", 3, "20.00", "0.00")]
-    seed(client, cid, rows, ["SYN-SOURCE-ONE", "SYN-SOURCE-TWO", "SYN-BC", "SYN-EXIT"])
+    rows = [posting("SYN-B", "SYN-X", "SYN-B", "SYN-SOURCE-1", 0, "10.00", "10.00"),
+            posting("SYN-B", "SYN-X", "SYN-B", "SYN-SOURCE-2", 1, "10.00", "20.00"),
+            *internal("SYN-B", "SYN-C", "SYN-BC1", 2, "20.00", "0.00", "20.00"),
+            posting("SYN-C", "SYN-C", "SYN-Z", "SYN-EXIT1", 3, "20.00", "0.00")]
+    seed(client, cid, rows, ["SYN-SOURCE-1", "SYN-SOURCE-2", "SYN-BC1", "SYN-EXIT1"])
     result = allocation(paths(client, cid, mode="topological"))
     assert result["status"] == "ok" and len(result["source_candidates"]) == 2
     assert len({candidate["source_flow_id"] for candidate in result["source_candidates"]}) == 2
@@ -161,15 +160,15 @@ def test_topological_multiple_first_postings_remain_independent_sources(client, 
 @pytest.mark.parametrize("references", [True, False])
 def test_opposite_last_observation_requires_confirmed_own_debit(client, make_case, references):
     cid = make_case("Synthetic path opposite target " + str(references))
-    last = internal("SYN-C", "SYN-Z", "SYN-EXIT", 2, "10.00", "0.00", "10.00")
+    last = internal("SYN-C", "SYN-Z", "SYN-EXIT1", 2, "10.00", "0.00", "10.00")
     if not references:
         for row in last:
             for field in ("参考号机构", "参考号渠道", "参考号业务域", "跨账簿事件参考号"):
                 row.pop(field)
     rows = [posting("SYN-B", "SYN-X", "SYN-B", "SYN-SOURCE1", 0, "10.00", "10.00"),
-            *internal("SYN-B", "SYN-C", "SYN-BC", 1, "10.00", "0.00", "10.00"), *last]
-    _keys, observed = seed(client, cid, rows, ["SYN-SOURCE1", "SYN-BC"])
-    recipient = next(row for row in observed if row["trade_no"] == "SYN-EXIT-SYN-Z")
+            *internal("SYN-B", "SYN-C", "SYN-BC1", 1, "10.00", "0.00", "10.00"), *last]
+    _keys, observed = seed(client, cid, rows, ["SYN-SOURCE1", "SYN-BC1"])
+    recipient = next(row for row in observed if row["trade_no"] == "SYN-EXIT1-SYN-Z")
     assert client.post("/api/track", json={"case_id": cid, "flow_ids": [recipient["id"]]}).status_code == 200
     value = paths(client, cid)
     if references:
@@ -188,9 +187,9 @@ def test_network_call_budget_is_shared_across_paths_without_partial_candidates(c
     cid = make_case("Synthetic shared path attribution budget")
     rows = [posting("SYN-B", "SYN-X", "SYN-B", f"SYN-SOURCE-{index}", index,
                     "1.00", f"{index + 1}.00") for index in range(21)]
-    rows += [*internal("SYN-B", "SYN-C", "SYN-BC", 21, "21.00", "0.00", "21.00"),
-             posting("SYN-C", "SYN-C", "SYN-Z", "SYN-EXIT", 22, "21.00", "0.00")]
-    seed(client, cid, rows, [*[f"SYN-SOURCE-{index}" for index in range(21)], "SYN-BC", "SYN-EXIT"])
+    rows += [*internal("SYN-B", "SYN-C", "SYN-BC1", 21, "21.00", "0.00", "21.00"),
+             posting("SYN-C", "SYN-C", "SYN-Z", "SYN-EXIT1", 22, "21.00", "0.00")]
+    seed(client, cid, rows, [*[f"SYN-SOURCE-{index}" for index in range(21)], "SYN-BC1", "SYN-EXIT1"])
     calls, calculate = [], principal_routes.calculate_network
 
     def observed(request):
@@ -209,9 +208,9 @@ def test_network_call_budget_is_shared_across_paths_without_partial_candidates(c
 def test_path_window_and_revision_apply_to_network_without_hiding_unknown_competitors(client, make_case):
     cid = make_case("Synthetic path scope revision")
     rows = [posting("SYN-B", "SYN-X", "SYN-B", "SYN-SOURCE1", 0, "10.00", "10.00"),
-            *internal("SYN-B", "SYN-C", "SYN-BC", 1, "10.00", "0.00", "10.00"),
-            posting("SYN-C", "SYN-C", "SYN-Z", "SYN-EXIT", 2, "10.00", "0.00")]
-    seed(client, cid, rows, ["SYN-SOURCE1", "SYN-BC", "SYN-EXIT"])
+            *internal("SYN-B", "SYN-C", "SYN-BC1", 1, "10.00", "0.00", "10.00"),
+            posting("SYN-C", "SYN-C", "SYN-Z", "SYN-EXIT1", 2, "10.00", "0.00")]
+    seed(client, cid, rows, ["SYN-SOURCE1", "SYN-BC1", "SYN-EXIT1"])
     before = paths(client, cid, start="2026-01-01T10:00:00", end="2026-01-01T10:00:02")
     candidate, _ = target(before)
     assert candidate["interval"] == {"start": "2026-01-01T10:00:00", "end": "2026-01-01T10:00:02"}
@@ -234,7 +233,7 @@ def test_path_window_and_revision_apply_to_network_without_hiding_unknown_compet
 
 def test_one_relationship_has_no_internal_principal_model(client, make_case):
     cid = make_case("Synthetic direct path no internal model")
-    seed(client, cid, [posting("SYN-Z", "SYN-X", "SYN-Z", "SYN-DIRECT", 0, "10.00", "10.00")], ["SYN-DIRECT"])
+    seed(client, cid, [posting("SYN-Z", "SYN-X", "SYN-Z", "SYN-DIRECT1", 0, "10.00", "10.00")], ["SYN-DIRECT1"])
     result = allocation(paths(client, cid))
     assert result["status"] == "unknown" and result["source_candidates"] == []
     assert result["reasons"] == ["path_has_no_internal_ledger"]
