@@ -8,6 +8,7 @@ import {AsyncLocalStorage} from 'node:async_hooks';
 import {protectHistory, retired, retireInput} from './canvas-history.mjs';
 import {localProvider} from '../policy/policy.mjs';
 import {asksForFile, caseRows, libraryFirst, officeTools, ordersFile, turnFiles} from './office-case.mjs';
+import {onlyFile} from './office-asked.mjs';
 import {looksOnly} from './ask-guard.mjs';
 
 export const inject = ['tools', 'llm', 'sessions'];
@@ -524,9 +525,12 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
           // Without a word of the model's, the files themselves are the answer, and not that nothing was found.
           const present = !said.trim() && await files?.words();
           if (present) { said = present; task.other = true; }
+          // Files filled from the books speak for themselves. Asked something beside the file, the answer has both.
+          const holds = await files?.holds?.(), alone = holds && onlyFile(task.question, ordersFile);
+          if (holds) { said = alone ? holds : [holds, said.includes('文件已存好：') ? '' : said].filter(Boolean).join('\n\n'); task.other = true; }
           const check = async () => {
             const result = await exchange(task, 'ftdb.call',
-              {name:'case_db_answer', arguments:{text:said, other:!!task.other}, question:task.question}, request.signal);
+              {name:'case_db_answer', arguments:{text:said, other:!!task.other, ...(alone ? {file:true} : {})}, question:task.question}, request.signal);
             if (!current(task) || result?.isError) throw unavailable();
             return result;
           };
