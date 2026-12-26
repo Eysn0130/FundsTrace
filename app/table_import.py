@@ -570,6 +570,7 @@ REASONS = {
     "registered_original_unreadable": "已登记原件按其读法回读失败，无法比对，未计入资金统计",
     "direction_answered_elsewhere": "同一笔的另一行已由用户指定相反的收付方向，未计入资金统计",
     "repeat_check_unavailable": "本格式的原件尚不能核对是否重复计入，未计入资金统计",
+    "direction_balanced_elsewhere": "另一份文件里的同一笔按余额变动计入了相反的收付方向，未计入资金统计",
     "invalid_currency": "币种不能唯一识别，未计入资金统计",
     "invalid_balance": "余额不能精确解释，未计入资金统计",
     "balance_amount_conflict": "本笔交易前后账面余额差与金额不一致，未计入资金统计",
