@@ -138,7 +138,7 @@ _messages = {"parsing": "解析文件…", "importing": "写入流水…", "done
 _errors = {"import_interrupted": "上次导入被中断，未完成的数据已回滚，请确认后重试",
            "historical_evidence_overlap": "本案已有相同原件的历史资金解释，本次未写入任何资金；请在新案件导入完整目录",
            "preview_history_changed": "本案其他来源或自动映射的依据已变化，与已确认的预览不同，本次未写入任何资金。请重新预览后再确认。",
-           "row_direction_shared": "另一份导入里也有这一笔。请先收回那一份里对它的指定，或撤回其中一份导入，再指定收付方向",
+           "row_direction_shared": "另一份导入里也有这一笔，收付方向相反。这一份里若另有一行才是那一笔，请先指定那一行；否则请先收回那一份里的指定，或撤回其中一份导入",
            "row_direction_opposed": "同一笔在这份文件的另一处已写明或指定了相反的收付方向，原记录未改动",
            "row_direction_unread": "按所选方向仍不能入账，原记录未改动",
            "source_posting_repreview": "原件对资金成立的说明需要重新核对。请在导入记录中重新预览原件。",
