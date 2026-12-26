@@ -6,7 +6,8 @@ again as it was, every other choice of its import unchanged, and replaces that r
 (``imports.REREAD_REPLACES_KEY``), so that canvases, verdicts and the row's place in its original follow. The
 row's journal then holds the answer (``table_amount_sign.ANSWER``) in place of the question, and a new answer
 or none replaces it the same way. The answer goes before what the user said of a flag of the whole column.
-A row whose original settles its direction takes no answer, and one the original comes to settle, as under a later reading, goes by the original.
+A row whose original settles its direction takes no answer, but for a minus read as the spelling of a repayment
+(``table_amount_sign.REPAID_CONVENTION``), which counts and may be overruled; and one the original comes to settle, as under a later reading, goes by the original.
 """
 import json
 import threading

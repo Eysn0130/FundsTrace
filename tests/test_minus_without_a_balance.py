@@ -54,6 +54,10 @@ def _repaid(*amounts):
     return [_row(4 + day, "", f"-{amount}", "进", text="还款") for day, amount in enumerate(amounts)]
 
 
+def _paid(*amounts):
+    return [_row(f"2030-05-{day:02d} 09:00:00", C, amount, "出", text="消费") for day, amount in enumerate(amounts, 1)]
+
+
 # Many small round payments: a sum of them meets any whole amount.
 ROUND = [_row(f"2030-05-{1 + n // 20:02d} {n % 20:02d}:00:00", C, f"{1 + n % 3}.00", "出", text="消费") for n in range(60)]
 
@@ -66,6 +70,12 @@ ROUND = [_row(f"2030-05-{1 + n // 20:02d} {n % 20:02d}:00:00", C, f"{1 + n % 3}.
     ("each is one earlier payment, which it may take back", [*SPENT, *_repaid("101.37", "233.58", "412.91")]),
     ("they stand before what they would repay", [_row(20 + n, C, row[3], "出") for n, row in enumerate(SPENT)] + REPAID),
     ("sums of round payments meet any amount", [*ROUND, *_repaid("20.00", "35.00", "51.00")]),
+    ("sums of thousands meet any thousand", [*_paid("1000.00", "2000.00", "3000.00"), *_repaid("3000.00", "5000.00", "6000.00")]),
+    ("sums of hundreds do beside an odd payment", [*_paid("300.00", "500.00", "12.34", "200.00", "900.00", "400.00"),
+                                                   *_repaid("800.00", "1100.00", "1300.00")]),
+    ("sums of one price meet its multiples", [*_paid(*["12.35"] * 9), *_repaid("24.70", "49.40", "61.75")]),
+    ("one payment was taken back", [*SPENT[:2], _row("2030-06-02 10:00:00", C, "-233.58", "出", text="冲正"), SPENT[2], *REPAID]),
+    ("a minus took money back before", [*SPENT, _row("2030-06-03 10:00:00", C, "-9.00", "进", text="冲正"), *REPAID]),
     ("money came in without one before", [_row(1, "", "50.00", "进"), *SPENT, *REPAID]),
     ("出 bears a minus too", [*SPENT, _row(3, C, "-7.00", "出"), *REPAID]),
     ("nothing was paid out", REPAID),
@@ -73,7 +83,7 @@ ROUND = [_row(f"2030-05-{1 + n // 20:02d} {n % 20:02d}:00:00", C, f"{1 + n % 3}.
 ])
 def test_a_minus_beside_money_in_waits_where_it_is_no_notation(why, rows):
     read = _read(rows)
-    minus = [n for n, row in enumerate(rows, 1) if row[4] == "进" and row[3].startswith("-")]
+    minus = [n for n, row in enumerate(rows, 1) if row[4] == "进" and row[3].startswith("-") and row[-1] != "冲正"]
     assert [read[n][1] for n in minus] == [None] * len(minus), why
     assert all("amount_sign_question" in read[n][2] for n in minus), why
 
@@ -93,6 +103,34 @@ def test_a_repayment_names_the_payments_it_repays_however_the_table_is_printed(o
         assert way == "in" and note.startswith(table_amount_sign.REPAID_CONVENTION)
         own = f"第 {place[amount]} 行等于第 {'、'.join(map(str, sorted(payments)))} 行付款的合计"
         assert note.split("：", 1)[1].split("；")[0] == own and note.count("行等于第") == 3
+
+
+@pytest.mark.parametrize("status,way", [("成功", "in"), ("处理中", None), ("失败", None)])
+def test_only_a_payment_that_was_made_shows_what_was_repaid(status, way):
+    from app import table_import
+    rows = [[*row, status if row is SPENT[1] else "成功"] for row in (*SPENT, *REPAID)]
+    plan = table_import.parse(_csv([*HEADERS, "交易状态"], rows), suffix=".csv", _amount_sign=True, _structure_reading=True)
+    flows = {row["_source_row"]: "in" if row["payee_account"] == A else "out" for row in plan["rows"]}
+    read = {record["source_row"]: flows.get(record["record_no"]) for record in plan["records"]}
+    assert [read[n] for n in (5, 6, 7)] == [way] * 3
+
+
+@pytest.mark.parametrize("why,first,ways", [
+    ("money came in there before without a minus", _row("2030-05-01 09:00:00", C, "50.00", "进"), [None] * 3),
+    ("money came in there afterwards", _row(28, C, "50.00", "进"), ["in"] * 3),
+    ("a balance stands there", _row("2030-05-01 09:00:00", C, "50.00", "出", balance="90.00"), [None] * 3),
+    ("another account's money", [*_row("2030-05-01 09:00:00", A, "50.00", "进", balance="90.00")[:1], C, A, "50.00", "进", "90.00", "CNY", "", "转账"], ["in"] * 3),
+])
+def test_what_another_table_of_the_file_says_of_the_account_counts(why, first, ways):
+    # The heading again, in another order, begins another table.
+    from app import table_import
+    other = [HEADERS[:3] + [HEADERS[5], HEADERS[3], HEADERS[4]] + HEADERS[6:]]
+    lines = [first[:3] + [first[5], first[3], first[4]] + first[6:]]
+    body = _csv(other[0], [*lines, HEADERS, *SPENT, *REPAID])
+    plan = table_import.parse(body, suffix=".csv", _amount_sign=True, _structure_reading=True)
+    flows = {row["_source_row"]: "in" if row["payee_account"] == A else "out" for row in plan["rows"]}
+    read = {record["source_row"]: flows.get(record["record_no"]) for record in plan["records"]}
+    assert [read[n] for n in (4, 5, 6)] == ["out"] * 3 and [read[n] for n in (7, 8, 9)] == ways, why
 
 
 def test_a_row_read_as_a_repayment_moves_otherwise_where_the_user_says_so():
