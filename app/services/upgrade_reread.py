@@ -318,6 +318,8 @@ from .cases import ServiceError
 #      the balances do not close; a payment to the party it names is asked about where it took back one that names nobody.
 #      posting-identity-v17: one transaction number and one balance of one complete own account are one payment under
 #      two cards with two holder names of one file as well; formerly each row counted without a question.
+#      What one table lists under two numbers is counted by its counterparties (ledger-identity-v5,
+#      same-side-pending-v17): no original is read otherwise, and cases kept from before are counted again.
 REREAD_GENERATION = 77
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
