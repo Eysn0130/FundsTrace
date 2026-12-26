@@ -66,7 +66,9 @@ def test_the_name_of_a_file_to_be_made_names_nobody_twice(before, name, after):
 @pytest.mark.parametrize("question, kept", [
     ("把付款整理成清单并附上合成丁的收据.xlsx", "合成丁"), *((one, "合成丁") for one in (
         "导出合成丁付款明细.xlsx", "生成合成丁付款明细.xlsx", "给我一份合成丁付款明细.xlsx", "查合成丁付款明细.xlsx", "把合成丁付款明细.xlsx发给我", "把流水整理成合成丁付款明细.xlsx", "把流水保存为 合成丁付款.xlsx",
-        "把合成甲的付款保存为 合成丁付款.xlsx", "把流水做成 Excel参照合成丁的收据.xlsx", "把流水保存到 桌面按合成丁的收据.xlsx")),
+        "把合成甲的付款保存为 合成丁付款.xlsx", "把流水做成 Excel参照合成丁的收据.xlsx", "把流水保存到 桌面按合成丁的收据.xlsx",
+        "读 合成丁收据.pdf，整理成 合成丁付款.xlsx", "把 合成丁流水.xlsx 整理成 合成丁付款明细.xlsx", "把流水保存为 合成丁付款.xlsx，另存为 合成丁转账.xlsx")),
+    ("根据文件夹 QH-HT-21 里的收据，文件名用QH-HT-21付款明细.xlsx", "QH-HT-21"),
     ("查合成丁三月付款明细.xlsx", "合成丁三月"), ("把合成丁的付款保存为 合成丁三月付款.xlsx", "合成丁三月"),
     ("把流水整理成明细核对合成丁的收据.xlsx", "合成丁"), ("把流水做成图表对照合成丁的收据.xlsx", "合成丁"),
     ("文件名里有合成丁的收据.xlsx有几份", "合成丁"), ("把流水汇总成总数和合成丁的流水.xlsx比一比", "合成丁"), ("周生成付给合成丁的收据.xlsx", "合成丁"),
@@ -89,7 +91,7 @@ def test_the_number_of_a_contract_is_still_found_in_its_name():
 
 
 def test_an_order_for_a_file_is_answered_for_its_person(ask):  # noqa: F811
-    for question in ("把合成丁付款整理成明细.xlsx", "导出合成丁付款明细.xlsx", "把流水保存为 合成丁付款.xlsx", "把付款整理成清单并附上合成丁的收据.xlsx", "导出成Excel再核对合成丁的收据.xlsx"):
+    for question in ("把合成丁付款整理成明细.xlsx", "导出合成丁付款明细.xlsx", "把流水保存为 合成丁付款.xlsx", "读 合成丁收据.pdf，整理成 合成丁付款.xlsx", "把付款整理成清单并附上合成丁的收据.xlsx", "导出成Excel再核对合成丁的收据.xlsx"):
         assert "合成丁" in asking(ask, question)().split("（本案")[0], question
 
 
