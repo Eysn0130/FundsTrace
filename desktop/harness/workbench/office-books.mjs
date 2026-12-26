@@ -24,11 +24,11 @@ const BLANK = /空白|空表|留空|空着|先不填|待填|以后再?填|手填
 // 待补充 or a dash in place of an amount.
 const HOLDER = /^(?:待.{0,4}|见.{0,6}|[-—–_\/.…]+|暂无|暂缺|未填|n\/?a|x{2,}|[?？]+)$/i;
 // Said to be nothing, of the one whose name stands beside it: 都不欠钱了, 张三 0 元. 没有的写 0 is said of nobody yet.
-const NIL = /(?<![\d.,])0(?:\.0+)?(?![\d.,]*\d)|(?<![\d一二两三四五六七八九十百千万])零(?!星|散|售|钱|头|件|[一二三四五六七八九])|结清|还清|付清|免费|不欠|没有?欠|不用[付还]/, NOT_NIL = /大于|高于|超过|不[为是]\s*[0零]|不要[写填有]|去掉|去除|排除|剔除|重新|重做|改正|怎么|为什么|[吗么]|(?:没有?|无)[^，。]{0,8}(?:的|就|则|时)[^，。]{0,6}(?:写|填|记|算|为|按)/;
+const NIL = /(?<![\d.,])0(?:\.0+)?(?![\d.,]*\d)|(?<![\d一二两三四五六七八九十百千万])零(?!星|散|售|钱|头|件|[一二三四五六七八九])|结清|还清|付清|免费|不欠|没有?欠(?!条)|不用[付还]/, NOT_NIL = /大于|高于|超过|不[为是]\s*[0零]|不要[写填有]|别[写填]|(?:未|没有?|尚未|是否|不)(?:全部|完全)?(?:结清|还清|付清)|(?:清|欠)了?没有|是否|错|不对|不能|不应|有问题|(?:0|零)\s*元?的|(?:结清|还清|付清)的|修改|更正|补上|去掉|去除|排除|剔除|重新|重做|改正|怎么|为什么|[吗么]|(?:没有?|无)[^，。]{0,8}(?:的|就|则|时)[^，。]{0,6}(?:写|填|记|算|为|按)/;
 // An amount of money in the question, 5 万元 or >50000, is a limit on the payments; one on a sum of theirs is not.
-const FIGURE = '(?:\\d[\\d,]*(?:\\.\\d+)?\\s*(?:多|余|来)?\\s*(?:[百千万亿wW]+\\s*(?:多|余)?\\s*(?:元|块)?|元|块)|[一二两三四五六七八九十壹贰叁肆伍陆柒捌玖拾][一二两三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟]*(?:多|余)?(?:元|块)|[一二两三四五六七八九十壹贰叁肆伍陆柒捌玖拾][一二两三四五六七八九十百千壹贰叁肆伍陆柒捌玖拾佰仟]*万)(?![笔人次字户])';
-const LIMITED = new RegExp(`(?<![\\d.,])${FIGURE}|(?:[<>≥≤]=?|大于|高于|低于|小于|少于|超过|不到|不足|至少|最多|满)\\s*[1-9][\\d,]{3,}(?![\\d,]*\\s*[字笔人次个])|[1-9][\\d,]{3,}\\s*(?:及|或)?\\s*(?:以上|以下)`), SUMMED = /(?:合计|累计|总计|总额|总共|一共|共计|总和|加起来)[^，。；\n]{0,8}$/;
-const limited = text => { const found = LIMITED.exec(text); return Boolean(found) && !SUMMED.test(text.slice(0, found.index)); };
+const FIGURE = '(?![一二两三四]块(?!钱))(?:\\d[\\d,]*(?:\\.\\d+)?\\s*(?:多|余|来)?\\s*(?:[百千万亿wW]+\\s*(?:多|余)?\\s*(?:元|块)?|元|块)|[一二两三四五六七八九十壹贰叁肆伍陆柒捌玖拾][一二两三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟]*(?:多|余)?(?:元|块)|[一二两三四五六七八九十壹贰叁肆伍陆柒捌玖拾][一二两三四五六七八九十百千壹贰叁肆伍陆柒捌玖拾佰仟]*[千万])(?![笔人次字户])';
+const LIMITED = new RegExp(`(?<![\\d.,])${FIGURE}|(?:[<>≥≤]=?|大于|高于|低于|小于|少于|超过|不到|不足|至少|最多|满)(?:等于)?\\s*[1-9][\\d,]{2,}(?![\\d,]*\\s*[字笔人次个天页])|上[百千万]+元|(?<![\\d.,-])(?!(?:19|20)\\d\\d(?!\\d))[1-9][\\d,]{2,}\\s*[到至~]\\s*[1-9][\\d,]{2,}(?![\\d,]*\\s*[字笔人次个天页])|[1-9][\\d,]{2,}\\s*(?:及|或)?\\s*(?:以上|以下)`, 'g'), SUMMED = /(?:合计|累计|总计|总额|总共|一共|共计|总和|加起来)[^，。；\n笔次]{0,8}$/;
+const limited = text => [...text.matchAll(LIMITED)].some(({index}) => !SUMMED.test(text.slice(0, index)));
 
 /** What a case_flows section says, without what is no condition. */
 export const conditionsOf = ({show, order, limit, original, ...rest} = {}) => rest;
@@ -122,13 +122,14 @@ export async function withFigures(table, {asked, given, books, last = '', recent
     if (found.length && found.every(one => JSON.stringify(one.table) === JSON.stringify(found[0].table))) return found[0];
   }
   // A nought may be one the person gave to this name, as long as this question has not turned to the books.
-  const nil = (row, at) => !empty(row[at]) && !!decimal(row[at]) && !asked.length && compact(label(row)) && compact(last).includes(compact(label(row))) && NIL.test(last) && !NOT_NIL.test(last);
+  const named = row => { const name = compact(row.find(one => !empty(one) && worded(one)) ?? label(row)); return name && compact(last).includes(name); };
+  const nil = (row, at) => !empty(row[at]) && !!decimal(row[at]) && !asked.length && named(row) && NIL.test(last) && !NOT_NIL.test(last);
   if (!missing || body.every(row => [...(money.length && money.every(at => none(row, at) && !nil(row, at)) ? [1] : []), ...counts.filter(at => none(row, at) && !nil(row, at))].length === 0)) return {table, from: null};
   const at = nothing ?? [...money, ...counts].find(one => body.some(row => none(row, one)));
   // What was refused, or nothing asked at all, gives no example: without conditions it would be the whole case.
   const example = asked.find(one => !refused.has(one) && !wider(one)), wanted = example ? JSON.stringify({case_flows: {...example, show: 'sums'}}) : 'case_flows';
   throw new OfficeFileError(`表格的“${names[at]}”没有写数${nothing === undefined ? '' : '，合计会得 0'}。`
-    + `本案流水的数不要留空，也不要自己填：把这一节的 table 删掉，换成 ${wanted}，条件照 case_db_summary 写${asked.some(untimed) ? '，用户说的时间写进 when' : ''}${asked.some(unlimited) ? '，用户说的金额界限写进 at_least、over、at_most 或 under' : ''}，姓名、笔数、金额和合计都由程序写。要逐笔明细就把 show 写成 rows。不是本案流水的，写上用户给的数，没有就去掉这一列。`);
+    + `本案流水的数不要留空，也不要自己填：把这一节的 table 删掉，换成 ${wanted}，条件照 case_db_summary 写${asked.some(untimed) ? '，用户说的时间写进 when' : ''}${asked.some(unlimited) ? '，用户限定了单笔金额就写进 at_least、over、at_most 或 under' : ''}，姓名、笔数、金额和合计都由程序写。要逐笔明细就把 show 写成 rows。不是本案流水的，写上用户给的数，没有就去掉这一列。`);
 }
 
 /** What the program can say of a table whose figures it took from the books. */

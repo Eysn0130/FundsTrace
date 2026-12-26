@@ -474,15 +474,16 @@ test('a table on the case has its amounts from the program, also where the model
   for (const last of ['2025-01-01 至 2025-03-31 的付款', '2025.3 的付款', '20250101 到 20250331', '过去三个月的付款', 'Q1 的付款', '春节前后的付款']) await assert.rejects(make(PAYEES, { last }), /when/, last);
   for (const last of ['表里的金额都是 0，重新做一份 Excel 表', '金额不要写 0，把林合成的付款做成 Excel 表', '把林合成未结清的借款做成 Excel 表', '看看还清了没有，把还款做成 Excel 表', '没有付款的月份写 0', '林合成不欠钱了吗，做成 Excel 表'])
     for (const more of [{ carry: undefined, sources: { given: '', books: '', asked: [] } }, { carry: undefined }]) await assert.rejects(make(zeros, { last, ...more }), /没有写数/, last);
-  for (const last of ['把林合成单笔 5 万元以上的付款做成 Excel 表', '超过三千元的付款', '10,000 元（含）以上的付款', '单笔 5 万元及以上', '5 万块以上的付款', '1 万元至 5 万元之间的付款', '金额 >50000 的付款', '不到 1000 的付款']) {
+  for (const last of ['把林合成单笔 5 万元以上的付款做成 Excel 表', '超过三千元的付款', '10,000 元（含）以上的付款', '单笔 5 万元及以上', '5 万块以上的付款', '1 万元至 5 万元之间的付款', '金额 >50000 的付款', '一共有几笔 5 万元以上的付款', '合计超过 10 万元的收款方里单笔 5 万元以上的', '单笔超过三千的付款', '超过 500 的付款', '大于等于 5000 的付款', '5000 到 8000 的付款', '不到 1000 的付款']) {
     await assert.rejects(make(PAYEES, { last }), /at_least/, last);
     await make(PAYEES, { last, sources: { ...flows().sources, asked: [{ party: '林合成', at_least: '50000' }] } });
   }
-  for (const last of ['和借款一起做成 Excel 表', '付款至少 3 笔的收款方', '金额大于 0 的付款', '付款不到 10 笔的收款方', '写一份不少于 1000 字的说明，附付款表', '合计超过 10 万元的收款方', '金额用万元表示']) await make(PAYEES, { last });
+  for (const last of ['和借款一起做成 Excel 表', '付款至少 3 笔的收款方', '金额大于 0 的付款', '付款不到 10 笔的收款方', '写一份不少于 1000 字的说明，附付款表', '合计超过 10 万元的收款方', '金额用万元表示', '收款和付款一块做成 Excel']) await make(PAYEES, { last });
   await assert.rejects(make(PAYEES, { last: '做成 Excel 表', recent: '单笔 5 万元以上付给了谁\n做成 Excel 表' }), /at_least/);
   // A nought is the person's where they said so of the name beside it, whatever was read for an earlier question.
   const own = { columns: ['姓名', '欠款金额'], rows: [['张三', 0], ['李四', 0]] }, unread = { given: '', books: '周样本 120000.00', asked: [] };
-  for (const last of ['去掉 0 元的记录，把林合成的付款做成 Excel 表', '把没有欠条的付款做成 Excel 表', '金额怎么都成了 0 元，再做一份']) await assert.rejects(make(zeros, { last, carry: undefined, sources: unread }), /没有写数/, last);
+  for (const last of ['去掉 0 元的记录，把林合成的付款做成 Excel 表', '把没有欠条的付款做成 Excel 表', '金额怎么都成了 0 元，再做一份',
+    '把周样本、吴样本和郑样本未结清的借款做成 Excel 表', '看看周样本、吴样本、郑样本还清了没有，做成 Excel 表', '周样本、吴样本和郑样本都没有结清', '周样本、吴样本、郑样本的金额都是 0，不对，再做一份']) await assert.rejects(make(zeros, { last, carry: undefined, sources: unread }), /没有写数/, last);
   for (const last of ['张三和李四的欠款都是 0 元，做成 Excel 表', '张三李四都结清了，欠款写 0', '张三李四都不欠钱了，分别列出']) assert.match((await make(own, { last, carry: undefined, sources: unread })).text, /付款汇总\.xlsx/, last);
   await assert.rejects(make(PAYEES, { last: '做成 Excel 表', recent: '三月份付了谁\n做成 Excel 表' }), /when/);
   // The person's own tables: words under a heading of money, noughts said in words, a form to fill in.
@@ -513,7 +514,7 @@ test('a sum over empty cells is named in a file made another way', async t => {
 test('a deck has the pages that were asked for, each with a title of its own', async t => {
   const { slidesOf } = await load('office-build'), { createOfficeFile, pagesAsked, root, read, deps } = await setup(t);
   for (const [text, want] of [['做成两页 PowerPoint，保存为 付款汇报.pptx', 2], ['PPT 做 3 页', 3], ['一个十二页的幻灯片', 12], ['把第2页PPT改一下', null], ['不超过5页的PPT', null], ['PPT 5页以内', null], ['2025年的PPT', null], ['做PPT', null], ['做一份 PowerPoint，里面放两张表', null], ['PPT 附 3 张截图', null], ['做 PPT，讲合同前3页的内容', null], ['做个PPT，放一张汇总表', null], ['三张幻灯片', 3], ['做个PPT，共 5 页', 5], ['PPT 两页', 2], ['做成 PPT，要 3 页', 3], ['PPT，内容分 3 页', 3], ['做成 PPT，最后要一页总结', null], ['做成 PPT，收款和付款各要一页', null], ['做成 PPT，每个对方要一页', null],
-    ['做成 PPT，再写一份 Word 报告，要 2 页', null], ['PPT 不要 3 页，要 5 页', null], ['把付款做成 PPT，每个收款方做一页 PPT', null], ['PPT 一页一个收款方', null], ['做成 PPT，再加一页幻灯片写总结', null], ['PPT 要 3 页，每页一个对方', 3], ['PPT，封面要 1 页，内容 3 页', null], ['做成 PPT 和 Word，Word 要 3 页', null], ['做 PPT，合同有 3 页要讲', null], ['PPT 分 2 部分，每部分 3 页', null], ['5到8页的PPT', null], ['给 PPT 加 1 页', null], ['做 PPT，另写一份 3 页 Word', null]]) assert.equal(pagesAsked(text), want, text);
+    ['做成 PPT，再写一份 Word 报告，要 2 页', null], ['PPT 不要 3 页，要 5 页', null], ['把付款做成 PPT，每个收款方做一页 PPT', null], ['PPT 一页一个收款方', null], ['做成 PPT，再加一页幻灯片写总结', null], ['PPT 要 3 页，每页一个对方', 3], ['把 Word 报告做成 3 页 PPT', 3], ['PPT，封面要 1 页，内容 3 页', null], ['做成 PPT 和 Word，Word 要 3 页', null], ['做 PPT，合同有 3 页要讲', null], ['PPT 分 2 部分，每部分 3 页', null], ['5到8页的PPT', null], ['给 PPT 加 1 页', null], ['做 PPT，另写一份 3 页 Word', null]]) assert.equal(pagesAsked(text), want, text);
   const section = (heading, text, more) => ({ heading, text, ...more }), pdf = async () => { throw Error('printed'); };
   const last = '把林合成的付款做成两页 PowerPoint，保存为 付款汇报.pptx', make = sections => createOfficeFile({ file: '付款汇报.pptx', title: '付款汇报', sections }, deps(last, flows({ last, convert: pdf })));
   await assert.rejects(make([section('甲', '一'), section('乙', '二'), section('丙', '三')]), /用户要 2 页，sections 要正好写 2 节/);

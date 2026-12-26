@@ -330,7 +330,7 @@ export function pagesAsked(text) {
   // One page is a part more often than a deck: 每人一页 PPT, 再加一页总结. Nor is a size said of each person, of another
   // file, or beside a second size.
   const at = words.indexOf(found[1], found.index), before = words.slice(0, at).split(/[，,。；;\n]/).at(-1), after = words.slice(at + found[1].length);
-  if (/^(?:1|一)$/.test(found[1]) && !/(?:只|就|仅)[^，。]{0,3}$/.test(before) || /不要[^，。]{0,6}$|每|各|加|最后|封面|部分|正文|word|excel|pdf|报告[^，。]{0,3}要/i.test(before) || /^\s*[页张]\s*(?:讲|写|放|总结|结论|封面|目录|word|excel|pdf)/i.test(after)
+  if (/^(?:1|一)$/.test(found[1]) && !/(?:只|就|仅)[^，。]{0,3}$/.test(before) || /不要[^，。]{0,6}$|(?:每|各|加|最后|封面|部分|正文|word|excel|pdf).{0,4}$|报告[^，。]{0,3}要/i.test(before) || /^\s*[页张]\s*(?:讲|写|放|总结|结论|封面|目录|word|excel|pdf)/i.test(after)
     || /word|excel|pdf/i.test(words.slice(found.index, Math.max(found.index, at)))
     || new Set([...words.matchAll(/(?<!第|每|最后)([\d一二两三四五六七八九十]+)\s*页/g)].map(one => one[1])).size > 1) return null;
   if (/以内|左右|以上|以下|多/.test(words.slice(found.index + found[0].length, found.index + found[0].length + 3)) || /(?:至少|最多|不超过|大约|约)\s*$/.test(words.slice(0, words.indexOf(found[1], found.index)))) return null;
