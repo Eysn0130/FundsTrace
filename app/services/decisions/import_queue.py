@@ -1380,12 +1380,10 @@ def balance_rule(region, fields, profile):
         rows, combinations, money=_chain_money, direction=_chain_flag,
         segment=(lambda row: tuple(row.get(column) for column in keys)) if keys else None,
         when=(lambda row: table_import._time(row[clock]) if row.get(clock) else None) if clock is not None else None,
-        # Income and expense both from the chain: only the clock tells them from their swap. An open balance beside an
-        # open direction, or beside amounts that carry their own signs, reads as well with every side turned.
-        timed=lambda combination: (combination.income is not None and "income_amt" in open_fields
-                                   and "expense_amt" in open_fields
-                                   or combination.amount is not None and "balance" in open_fields
-                                   and (combination.direction is None or "direction" in open_fields)),
+        # Income and expense both from the chain: only the clock tells them from their swap. An open balance may be the one
+        # before the posting, or owed, or both: read backwards it closes as well, and again only the clock tells.
+        timed=lambda combination: "balance" in open_fields or combination.income is not None and {
+            "income_amt", "expense_amt"} <= set(open_fields),
         balance_open="balance" in open_fields,
         lone_flag=open_fields == {"direction"} and {"amount", "balance"} <= by_field.keys())
     if proof is None:

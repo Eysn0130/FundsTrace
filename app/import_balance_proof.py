@@ -16,8 +16,9 @@ region's columns are decided only where exactly one combination closes:
   chain's order; where the chain alone would decide both an income and an
   expense column, the times must also move forward somewhere (advisor ruling
   2026-12-17: a balance before the posting read in reverse with income and
-  expense swapped is the same equation as the true reading). So is one whose
-  direction column is open too, or whose amounts carry their own signs;
+  expense swapped is the same equation as the true reading). The same holds
+  wherever the balance column is open: it may be one owed before the posting.
+  One account whose times move is enough, since all run the same way;
 - at least ``MIN_STEPS`` closing steps, ``MIN_AMOUNTS`` distinct amounts, and
   movements both ways;
 - where the balance column is open (``balance_open``), some step that moves the
@@ -154,7 +155,7 @@ def prove(rows: Sequence[Mapping[int, str]], combinations: Iterable[Combination]
         else:
             if (steps >= (FLAG_STEPS if lone_flag else MIN_STEPS) and len(amounts) >= MIN_AMOUNTS and signs == {True, False}
                     and len(orders) == 1 and False not in clocks and (after or not balance_open)
-                    and (not timed(combination) or clocks == {True})):
+                    and (not timed(combination) or True in clocks)):
                 proved.append(Proof(combination, steps, len(rows), len(amounts), orders.pop()))
     return proved[0] if len(proved) == 1 else None
 

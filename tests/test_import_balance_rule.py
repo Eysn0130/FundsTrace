@@ -295,11 +295,12 @@ MOVES = (11, 7, -5, 20, -9, 13, -31, 8, 40, -6, 17, -12, 25, -3, 9, -14, 30, -2,
 PAIRS = (*(move for size in range(1, 23) for move in ((-size, size) if size % 2 else (size, -size))), 23)
 
 
-def _written(moves, *, before=False, turned=False, blank=(), day=1, own="SYN-A", signed=False, clock=False):
+def _written(moves, *, before=False, turned=False, owed=False, blank=(), day=1, own="SYN-A", signed=False, clock=False):
     """Rows of one day whose balance stands ``before`` or after each payment."""
     lines, balance = [], 1000
     for n, move in enumerate(moves):
         shown, balance = (balance if before else balance + move), balance + move
+        shown = -shown if owed else shown
         way = "收" if (move > 0) != turned else "付"
         amount = f"{-move if turned else move}.00" if signed else f"{abs(move)}.00,{way}"
         time = f"2026-01-{day:02d}" + (f" {8 + n // 60:02d}:{n % 60:02d}:07" if clock else "")
@@ -324,7 +325,9 @@ ZEROS = [(0, 0, 0, 0, move) for move in (10, -11, 12, -13, 14)]
     # The sides turned and the file read backwards are the same equation as the truth, and no clock tells.
     (BOTH_OPEN, MOVES, [_written(MOVES, before=True, turned=True)], [_written(MOVES)]),
     (SIGNED, MOVES, [_written(MOVES, before=True, turned=True, signed=True)], None),
-], ids=["pairs", "zeros", "turned marks", "turned signs"])
+    # What is owed before each payment, beside marks that are right.
+    (OPEN_BALANCE, MOVES, [_written(MOVES, before=True, owed=True)], [_written(MOVES, owed=True)]),
+], ids=["pairs", "zeros", "turned marks", "turned signs", "owed"])
 def test_a_balance_written_before_the_payment_is_not_adopted_and_a_second_copy_counts_once(client, make_case, heading, moves, first, second):
     case = make_case()
     view = preview(client, case, _of(heading, *first))
@@ -344,6 +347,12 @@ def test_a_clock_still_proves_the_direction_with_the_balance_and_newest_first_wi
     lines = _written(MOVES, clock=True, blank=(4, 9, 10))
     assert {field for field, *_ in frozen(preview(client, case, _of(BOTH_OPEN, lines[::-1])))} == {"balance", "direction"}
     assert [field for field, *_ in frozen(preview(client, case, _of(SIGNED, _written(MOVES, clock=True, signed=True))))] == ["balance"]
+
+
+def test_one_account_whose_times_move_is_enough_beside_one_of_a_single_second(client, make_case):
+    single = [line.replace("2026-01-02", "2026-01-02 09:00:00") for line in _written((3, -2, 9), day=2, own="SYN-B")]
+    view = preview(client, make_case(), _of(BOTH_OPEN, _written(MOVES, clock=True), single))
+    assert {field for field, *_ in frozen(view)} == {"balance", "direction"} and view["table_summary"]["accepted"] == 27
 
 
 @pytest.mark.parametrize("change", [("交易金额", "数目"), ("交易金额", "交易金额(账面)")])
