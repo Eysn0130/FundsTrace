@@ -101,10 +101,13 @@ SESSION_KEY = "_amount_sign_interpretation"
 # direction after the first row of its ledger is read where that one's own open direction makes no difference.
 # 22: money that came back later than two minutes, or among several returns of its amount, moves as the balances of a
 # complete ledger show, and a flag they contradict without that proof is asked about (table_restorations).
-VERSION = 22
+# 23: a likely return in a ledger that passes receipts on in halves, or past a failed query, counts as the balances say
+# and asks; a line that only says a query found nothing hides no payment (feedback_limits.answer); a flag the balances
+# contradict can be answered.
+VERSION = 23
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
-READING = "amount-sign-reading-v22"
+READING = "amount-sign-reading-v23"
 # The name a committed source and a session's readings dictionary give it.
 RECEIPT_KEY = "amount_sign"
 # The readings that run the strict cancellation pairing on every complete
@@ -116,7 +119,7 @@ STRICT_READINGS = frozenset(("amount-sign-reading-v2", "amount-sign-reading-v3",
                              "amount-sign-reading-v13", "amount-sign-reading-v14", "amount-sign-reading-v15",
                              "amount-sign-reading-v16", "amount-sign-reading-v17", "amount-sign-reading-v18",
                              "amount-sign-reading-v19", "amount-sign-reading-v20",
-                             "amount-sign-reading-v21", "amount-sign-reading-v22"))
+                             "amount-sign-reading-v21", "amount-sign-reading-v22", "amount-sign-reading-v23"))
 
 
 def session_read(request):

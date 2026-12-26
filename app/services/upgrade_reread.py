@@ -308,13 +308,16 @@ from .cases import ServiceError
 #      about.
 #  77  a copy of a payment also keeps the other party it writes itself (import_reprints.PARTY, counterparty_copies), so that
 #      the party can be named from any copy that stands; no direction, amount or count changes.
+#      amount-sign-reading-v23: a likely return in a ledger that passes receipts on in halves, or with a failed query
+#      printed before it, counts as the balances say and asks; a line that only says a query found nothing hides no
+#      payment. One payment two files print both ways counts once, by the file whose balances show how it moved.
 REREAD_GENERATION = 77
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {77: "9977dcce29826627956dd660d450f70e"}
+READINGS_PINNED = {77: "0bbec2db2c6b4f024a9052f2a1258bbd"}
 
 
 def readings_digest():

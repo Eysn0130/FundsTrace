@@ -939,7 +939,7 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                                              "amount-sign-reading-v16", "amount-sign-reading-v17",
                                              "amount-sign-reading-v18", "amount-sign-reading-v19",
                                              "amount-sign-reading-v20",
-                                             "amount-sign-reading-v21", "amount-sign-reading-v22"}),
+                                             "amount-sign-reading-v21", "amount-sign-reading-v22", "amount-sign-reading-v23"}),
                    # table_import.BALANCE_READING (F11, F13, D4 step 3).
                    "balance_reading": frozenset({"balance-reading-v1"}),
                    # How a registered description's “余额” sentence was read
