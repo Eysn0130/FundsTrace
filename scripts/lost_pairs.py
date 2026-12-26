@@ -21,7 +21,8 @@ A pair joined before may, after:
 - ``not_found``      have a record that cannot be compared: no original is kept of it, or its place states another row;
 - ``split_asked``    be any of the first four, with a record whose copies counted once before and now count apart and
                      are asked about;
-- ``split``          have such copies that nobody is asked about;
+- ``split``          have such copies that nobody is asked about. Copies a third one links by open questions count as
+                     asked about, though what they state may let the user join only one of them with it;
 - ``asked_apart``    not be offered to the user as one transfer, though each waits or is joined with another record;
 - ``silent``         stand as two payments, of which at least one is neither joined nor asked about.
 
@@ -76,7 +77,9 @@ def _records(connection, case_id, places):
             join import_records r on r.case_id=m.case_id and r.source_id=m.source_id and r.member_path=m.member_path
                 and r.source_row=w.source_row
             left join flow_sources s on s.case_id=r.case_id and s.source_id=r.source_id and s.source_row=r.record_no
-            left join flows f on f.case_id=s.case_id and f.id=s.flow_id""", [shas, rows, case_id]).fetchall():
+            left join flows f on f.case_id=s.case_id and f.id=s.flow_id
+            where not exists (select 1 from import_source_operations o
+                where o.case_id=m.case_id and o.source_id=m.source_id and not o.active)""", [shas, rows, case_id]).fetchall():
         if flow is None:
             idle.add((sha, row))
         else:
@@ -112,14 +115,14 @@ class _State:
                 where m.case_id=? and g.verdict is null"""):
             self.groups[self.record(flow)].add((group, side))
         # Two copies are asked about, or told apart by the user, as a pair; a group too large for pairs as a whole.
-        self.judged = {frozenset(map(self.record, pair)): judged for *pair, judged in rows(
-            "select left_id,right_id,judged from same_side_group_pairs where case_id=?")}
+        self.judged = defaultdict(set)
         # Copies chained by open questions are offered as one, whichever two of them each question names.
         self.chain = {}
-        for pair, judged in self.judged.items():
-            if judged is None and len(pair) == 2:
-                one, other = map(self._link, pair)
-                self.chain[one] = other
+        for one, other, judged in rows("select left_id,right_id,judged from same_side_group_pairs where case_id=?"):
+            one, other = self.record(one), self.record(other)
+            self.judged[frozenset((one, other))].add(judged)
+            if judged is None and (above := self._link(one)) != (top := self._link(other)):
+                self.chain[above] = top
         self.large = defaultdict(set)
         for flow, group in rows("""select m.flow_id,m.group_key from same_side_group_members m
                 join same_side_groups g on g.case_id=m.case_id and g.group_key=m.group_key
@@ -157,45 +160,64 @@ class _State:
             found[self.event.get(flow, flow)].add(flow)
         return list(found.values())
 
-    def _apart(self, side):
-        """How the copies of one record that count apart stand: "silent", "asked", "answered", or None where they do not."""
-        said = set()
-        for one, other in combinations(self.payments(side), 2):
-            pairs = [(mine, theirs) for mine in one for theirs in other]
-            said.add("asked" if any(self._link(mine) == self._link(theirs) or self.large[mine] & self.large[theirs] for mine, theirs in pairs)
-                     else "answered" if any(self.judged.get(frozenset(pair)) == "separate" for pair in pairs) else "silent")
-        return next((one for one in ("silent", "asked", "answered") if one in said), None)
+    def _copies(self, one, other):
+        """How two payments that are copies of one record stand to each other: "asked", "answered" (the user told them
+        apart) or "silent". What is said of these two goes before what a third one links."""
+        pairs = [(mine, theirs) for mine in one for theirs in other]
+        said = set().union(*(self.judged.get(frozenset(pair), ()) for pair in pairs))
+        if said:
+            return "asked" if None in said else "answered" if "separate" in said else "silent"
+        return "asked" if any(self._link(mine) == self._link(theirs) or self.large[mine] & self.large[theirs]
+                              for mine, theirs in pairs) else "silent"
 
-    def _settled(self, one):
-        return one in self.peer or self.event.get(one) in self.whole
-
-    def _transfer(self, ones, others, places):
-        """What the payment and the receipt are to each other."""
-        pairs = [(one, other) for one in ones for other in others]
-        if any(self.peer.get(one) == other or one in self.event and self.event[one] == self.event.get(other)
-               for one, other in pairs):
+    def _between(self, one, other, places):
+        """What a payment and a receipt are to each other, or None."""
+        pairs = [(mine, theirs) for mine in one for theirs in other]
+        if any(self.peer.get(mine) == theirs or mine in self.event and self.event[mine] == self.event.get(theirs)
+               for mine, theirs in pairs):
             return "joined"
-        answers = [self.answers[pair] for pair in product(*places) if pair in self.answers]
+        answers = [self.answers[pair] for pair in product(*(set().union(*(places[flow] for flow in side)) for side in (one, other)))
+                   if pair in self.answers]
         if answers and max(answers)[1] == "separate":
             return "answered"
-        if any(group == theirs and side != facing for one, other in pairs
-               for group, side in self.groups[one] for theirs, facing in self.groups[other]):
+        if any(group == theirs and side != facing for mine, its in pairs
+               for group, side in self.groups[mine] for theirs, facing in self.groups[its]):
             return "asked"
-        if all(map(self._settled, ones | others)):
-            return "joined_apart"
-        # One that is settled leaves the other a payment of its own: somebody must be asked about that one.
-        if all(self._settled(flow) or self.groups[flow] for flow in ones | others):
-            return "asked_apart"
-        return "silent"
+        return None
 
-    def outcome(self, sides, places, apart_before=(False, False)):
-        """Of a payment and a receipt: the records each has become, and the places these stand at. ``apart_before``:
-        whether the copies of either counted apart already."""
-        copies = {self._apart(side) for side, before in zip(sides, apart_before) if not before}
+    def _alone(self, one):
+        """What a payment is that is nothing to any of the other side."""
+        if any(flow in self.peer or self.event.get(flow) in self.whole for flow in one):
+            return "joined_apart"
+        return "asked_apart" if any(self.groups[flow] for flow in one) else "silent"
+
+    def outcome(self, sides, counted):
+        """Of a payment and a receipt: {record: places} of all that each has become, and the payments each counted as
+        before. Every payment speaks for itself, and the worst is told."""
+        places = defaultdict(set)
+        for side in sides:
+            for flow, stood in side.items():
+                places[self.record(flow)] |= stood
+        sides = [self.payments(side) for side in sides]
+        copies = {self._copies(one, other) for side, before in zip(sides, counted) if len(side) > before
+                  for one, other in combinations(side, 2)}
         if "silent" in copies:
             return "split"
-        found = self._transfer(*({self.record(flow) for flow in side} for side in sides), places)
-        return "split_asked" if "asked" in copies and found not in LOST else found
+        found = []
+        for side, facing in (sides, sides[::-1]):
+            stands = []
+            for one in side:
+                met = {self._between(one, other, places) for other in facing}
+                stands.append(next((what for what in ("joined", "answered", "asked") if what in met), None) or self._alone(one))
+            for at, what in enumerate(stands):
+                # A copy nobody asks about with the other side is asked about with one that is accounted for, or
+                # the user said it is another payment than the one that is joined.
+                if what not in LOST or not any(
+                        stands[beside] not in LOST and (said := self._copies(side[at], side[beside])) != "silent"
+                        and (said == "asked" or stands[beside] == "joined") for beside in range(len(side)) if beside != at):
+                    found.append(what)
+        worst = next(what for what in ("silent", "asked_apart", "joined", "answered", "asked", "joined_apart") if what in found)
+        return "split_asked" if "asked" in copies and worst not in LOST else worst
 
 
 def compare(before, before_case, after, after_case):
@@ -229,13 +251,16 @@ def compare(before, before_case, after, after_case):
         return "no_payment" if mine.keys() & idle else "no_file" if mine else "not_found"
 
     def standing(flow, records):
-        return {record for place in places[flow] for record in records.get(place, ())}
+        side = defaultdict(set)
+        for place in places[flow]:
+            for record in records.get(place, ()):
+                side[record].add(place)
+        return side
 
     for rule, *pair in pairs:
         reasons = {missing(flow) for flow in pair} - {None}
         outcome = next((reason for reason in reversed(NOT_COMPARED) if reason in reasons), None) or state.outcome(
-            [standing(flow, found) for flow in pair], [places[flow].keys() & found.keys() for flow in pair],
-            [len(stood.payments(standing(flow, earlier))) > 1 for flow in pair])
+            [standing(flow, found) for flow in pair], [len(stood.payments(standing(flow, earlier))) for flow in pair])
         result.append((rule, *(sorted(places[flow]) for flow in pair), outcome))
     return result
 

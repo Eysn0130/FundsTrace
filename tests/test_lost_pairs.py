@@ -217,6 +217,11 @@ EVENT = ("event_members", *((2, flow, "e", "confirmed") for flow in (11, 12, 13)
     ([*group("g", None, (11, "payer"), (13, "payer"), (12, "payer")), *copies(None)], "asked_apart"),
     # A question about a third record is none about these two.
     ([JOINED, *copies("excluded"), ("same_side_group_pairs", (2, "s", 11, 15, None))], "split"),
+    # A rule told these two apart: no answer about a third makes them one.
+    ([JOINED, *copies("excluded"), ("same_side_group_pairs", (2, "s", 11, 15, None), (2, "s", 13, 15, None))], "split"),
+    # What is open is asked, whatever else was said of the same two, in either order.
+    ([JOINED, *copies("excluded"), ("same_side_group_pairs", (2, "s", 11, 13, None))], "split_asked"),
+    ([JOINED, *copies(None), ("same_side_group_pairs", (2, "s", 11, 13, "excluded"))], "split_asked"),
     # Two questions about a third copy ask about these two as well.
     ([JOINED, ("same_side_group_pairs", (2, "s", 11, 15, None), (2, "s", 13, 15, None))], "split_asked"),
     ([JOINED, *copies(None, 11, 15), *copies(None, 13, 16, "t")], "split"),
@@ -258,12 +263,43 @@ def test_a_third_copy_nobody_asks_about_shows_beside_two_that_are_asked(states):
     assert states.outcomes() == ["split"]
 
 
-def test_a_state_compared_with_itself_loses_nothing(states):
-    # One row of the original entered twice, each a payment that is joined.
-    states("flows", (1, 5, "a", "a", 100, "CNY"), (1, 6, "b", "a", 100, "CNY"))
-    states("flow_sources", (1, "1a", 1, 5), (1, "1b", 2, 6))
+def entered_twice(states, *cases):
+    """Row 1 of either book entered twice, each a payment of its own: 1 and 2, 5 and 6; later 11 and 12, 15 and 16."""
+    for case_id, one, other in cases:
+        states("flows", (case_id, one, "a", "a", 100, "CNY"), (case_id, other, "b", "a", 100, "CNY"))
+        states("flow_sources", (case_id, f"{case_id}a", 1, one), (case_id, f"{case_id}b", 2, other))
     states("mirror_pairs", (1, 5, 6, "120s"), (1, 6, 5, "120s"))
+
+
+def test_a_state_compared_with_itself_loses_nothing(states):
+    entered_twice(states, (1, 5, 6))
     assert [outcome for *_, outcome in lost.compare(states.con, 1, states.con, 1)] == ["joined", "joined"]
+
+
+def test_a_joined_payment_does_not_speak_for_one_that_stands_alone(states):
+    entered_twice(states, (1, 5, 6), (2, 15, 16))
+    states(*JOINED)
+    assert states.outcomes() == ["silent", "silent"]
+    states("mirror_pairs", *pair(15, 16))
+    assert states.outcomes() == ["joined", "joined"]
+
+
+def test_payments_that_counted_apart_before_excuse_no_further_copy(states):
+    printed_twice(states)
+    entered_twice(states, (1, 5, 6), (2, 15, 16))
+    states(*JOINED)
+    states("mirror_pairs", *pair(15, 16))
+    assert states.outcomes()[0] == "split"
+
+
+def test_an_answer_about_one_copy_says_nothing_of_another_payment(states):
+    printed_twice(states)
+    for one in copies("separate"):
+        states(*one)
+    answer(states, 1, "separate", 1)
+    assert states.outcomes() == ["silent"]
+    answer(states, 2, "separate", 3)
+    assert states.outcomes() == ["answered"]
 
 
 def answer(states, seq, verdict, row):
@@ -308,6 +344,8 @@ def test_a_file_without_payments_is_there_unless_it_was_taken_out(states, active
     ("delete from import_members where source_id='2a'", "no_file"),
     ("delete from import_records where source_id='2a'", "not_found"),
     ("delete from flow_sources where source_id='2a'", "no_payment"),
+    # The journal of a file that was taken out stays.
+    ("delete from flow_sources where source_id='2a'; insert into import_source_operations values (2,'2a',false)", "no_file"),
     ("update flows set amount=101 where id=11", "not_found"),
     ("update flows set currency='USD' where id=11", "not_found"),
 ])
