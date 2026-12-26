@@ -69,6 +69,7 @@ def test_the_balances_prove_the_payment_a_number_no_row_can_bear_does_not_name(c
     ("two like payments, back past the later", [PAID, _row("01-10 10:01:00", "出", "20.00", "65.00", B, S(11)), _back(balance="85.00")], 1),
     ("two like payments, both back", [PAID, _row("01-10 10:01:00", "出", "20.00", "65.00", B, S(11)), _back(balance="85.00"),
                                     _back("01-10 10:08:00", number=S(13))], 0),
+    ("back past both of two payments, the nearest is taken", [PAID, _row("01-10 10:01:00", "进", "20.00", "105.00", C, S(11)), _row("01-10 10:02:00", "出", "20.00", "85.00", B, S(12)), _back()], 2),
     ("a label before the number", [PAID, _back(cited="NO." + CITED)], 0),
     ("a row nobody could read, of another amount", [PAID, _unread(交易金额="21.00", 收付标志="", 余额=""), _back()], 0),
     ("a row nobody could read, eight days before", [_unread(交易时间="2026-01-01 10:00:00", 收付标志="", 余额=""), PAID, _back()], 0),
@@ -79,12 +80,11 @@ def test_what_the_balances_prove_is_taken_back(client, make_case, why, rows, lef
 
 
 @pytest.mark.parametrize("why,rows,left", [
-    ("back past both of two payments", [PAID, _row("01-10 10:01:00", "进", "20.00", "105.00", C, S(11)), _row("01-10 10:02:00", "出", "20.00", "85.00", B, S(12)), _back()], 2),
     ("no balance", [[*PAID[:7], "", *PAID[8:]], _back(balance="")], 0),
     ("the payment writes no balance", [[*PAID[:7], "", *PAID[8:]], _back()], 0),
     ("a second payment writes no balance", [PAID, _row("01-10 10:01:00", "进", "20.00", "105.00", C, S(11)), _row("01-10 10:02:00", "出", "20.00", "", B, S(12)),
                                             _row("01-10 10:03:00", "进", "1.00", "86.00", C, S(13)), _row("01-10 10:04:00", "出", "1.00", "85.00", C, S(14)), _back()], 2),
-    ("the balance does not return", [PAID, _row("01-10 10:01:00", "出", "7.00", "78.00", C, S(11)), _back(balance="98.00")], 0),
+    ("the balance does not return", [PAID, _row("01-10 10:01:00", "出", "7.00", "78.00", C, S(11)), _back(balance="99.00")], 0),
     ("another party", [_row("01-10 10:00:00", "出", "20.00", "85.00", C, S(2)), _back()], 0),
     ("eight days before", [PAID, _back("01-18 10:06:00")], 0),
     ("as long as the serials", [PAID, _back(cited=S(7777))], 0),
