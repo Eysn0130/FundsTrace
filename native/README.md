@@ -2,6 +2,7 @@
 
 `native/` 编译成一个 Python 扩展 `app/_native`，供 `app/` 里的热点代码调用：
 
+- `src/ledger.rs`：一本账里每一行紧前的那一行，对应 `app/source_ledger.py` 的 `preceding_postings`。不是 `datetime.isoformat` 写法的时刻交回 Python。
 - `src/staged.rs`：导入暂存的编码、解码和压缩，对应 `app/import_staging.py`。
 - `src/sheet.rs`：读取 XLSX 的单元格和共享字符串，对应 `app/xlsx_cells.py`。只办结文本、空格和不带日期格式的普通数字；日期、公式、错误值、布尔和带格式的文本把原 XML 交给 openpyxl 解析。工作簿结构、样式和行以外的内容始终由 openpyxl 读。注释、CDATA、非 UTF-8、行列次序颠倒等少见写法，以及单行、单条字符串或表头表尾超过 16 MB 的，整张表改由 openpyxl 重读。
 
