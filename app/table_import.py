@@ -16285,7 +16285,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     code_rows = []  # each row read against the other flag code: its record, what it could ask, the currency it asks about
     currency_again = {}  # (member, such a currency): the next record that writes it, and its question
     asked_codes = {}  # (member, "same", codes on every row): the record that asks about them
-    failed_facts, two_ended, idle_numbers, row_ends, no_payment = [], [], set(), {}, set()
+    failed_facts, two_ended, idle_numbers, row_ends, no_payment = [], [], set(), {}, {}
     # The closed members of a frozen archive reading: their adapter decides their money.
     adapted = set()
     # A workbook's summary-named sheets beside its details (ruling 5).
@@ -17763,7 +17763,14 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         *(next(filter(None, (_text(_value(row, item)) for item in items)), "") for items in (accounts, cards))):
                     details[feedback_limits.DETAIL_FIELD] = limit
                 elif reason == "feedback_only":
-                    no_payment.add((sheet["path"], index))    # The bank's answer to a query. One that left rows out may stand for a payment.
+                    # Only a line that writes nothing but the answer, and at most whose it is, is no payment for certain.
+                    named = {item["index"] for field in ("self_account", "self_card", "self_name", "feedback_reason")
+                             for item in candidates.get(field, ()) if "index" in item}
+                    told = [_text(_value(row, item)) for item in candidates["feedback_reason"]]
+                    if (all(at in named or not _text(cell).strip() for at, cell in enumerate(row))
+                            and all(feedback_limits.no_rows(text) for text in told if text.strip())):
+                        no_payment[sheet["path"], index] = frozenset(
+                            number for at in named if at < len(row) for number in re.findall(r"[0-9A-Za-z]{8,}", _text(row[at])))
             if result is not None and _ranked(candidates):
                 # The row's own account and every card it writes, for the balance alert (H2, H-4).
                 accounts, cards = _identity_columns(candidates, "self_account")

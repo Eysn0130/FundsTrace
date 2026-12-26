@@ -206,6 +206,7 @@ class _Book:
         self.beside = beside    # rows of the account that this ledger leaves out, by time
         self.halves, self.between, self.strict = {}, {}, True
         self.majorities, self.numbers, self.path = majorities, numbers, rows[0]["path"]
+        self.own = {number for fact in rows for number in (fact["own"], fact["card"]) if number}
         self.loose = [*loose, *(fact for fact in rows if not fact["time"])]
         self.rows = sorted((fact for fact in rows if fact["time"]), key=lambda fact: (fact["time"], fact["row"]))
         self.times = sorted({fact["time"] for fact in self.rows})
@@ -339,7 +340,7 @@ class _Book:
         """Whether the file prints, outside this ledger, what makes ``back`` a movement as written: a row between the
         two, recorded as failed or standing in another table, of twice the amount or with the balance it starts from.
         Without a payment, a row since the moment before."""
-        if paid is not None and self.numbers.skipped(self.path, *sorted((paid["row"], back["row"]))):
+        if paid is not None and self.numbers.skipped(self.path, *sorted((paid["row"], back["row"])), self.own):
             return True    # A row between them was not read as money at all.
         at = bisect_left(self.times, back["time"])
         low = _span(paid)[0] if paid is not None else datetime.fromisoformat(self.times[max(at - 1, 0)])
@@ -382,7 +383,7 @@ class _Book:
             elif fact["amount"] is None or Decimal(fact["amount"]) in (amount, 2 * amount) or low - 1 <= fact["row"] <= high + 1:
                 return True
         # A row the reader kept without any fact is only known by its missing number.
-        return self.numbers.unread(back, low - 1, high + 1)
+        return self.numbers.unread(back, low - 1, high + 1, self.own)
 
     def settle(self):
         """{(path, row): the way it moved} of the candidates the ledger proves, all read the other way together."""
@@ -677,7 +678,8 @@ def _change(fact, way):
 class _Numbers:
     """Which rows of a table bear a number on a day, and which rows of it were read at all, copies included."""
 
-    def __init__(self, facts, unlocated, folded):
+    def __init__(self, facts, unlocated, folded, no_payment=None):
+        self.no_payment = no_payment or {}
         self.borne, self.rows, self.unlocated = defaultdict(set), defaultdict(set), unlocated
         for path, row in folded:
             self.rows[path].add(row)
@@ -686,12 +688,19 @@ class _Numbers:
             if fact["number"]:
                 self.borne[fact["path"], fact["number"], (fact["time"] or "")[:10]].add(fact["row"])
 
-    def unread(self, fact, low, high):
-        return ((fact["path"], fact["header"]) in self.unlocated
-                and any(row not in self.rows[fact["path"]] for row in range(low, high + 1)))
+    def _lost(self, path, row, mine):
+        """Whether the row was not read, and may be a payment of the ledger whose numbers are ``mine``."""
+        if row in self.rows[path]:
+            return False
+        named = self.no_payment.get((path, row))
+        return named is None or not named.isdisjoint(mine)
 
-    def skipped(self, path, low, high):
-        return any(row not in self.rows[path] for row in range(low + 1, high))
+    def unread(self, fact, low, high, mine):
+        return ((fact["path"], fact["header"]) in self.unlocated
+                and any(self._lost(fact["path"], row, mine) for row in range(low, high + 1)))
+
+    def skipped(self, path, low, high, mine):
+        return any(self._lost(path, row, mine) for row in range(low + 1, high))
 
     def sole(self, paid, back):
         """One reliable long number that no other row of those days bears: in many exports it names a batch."""
@@ -700,13 +709,13 @@ class _Numbers:
                     fact["path"], fact["number"], fact["time"][:10]]} == {paid["row"], back["row"]})
 
 
-def _books(facts, majorities, paired=(), fixed=(), unlocated=(), folded=(), refused=(), idle=()):
-    """``refused``: rows recorded as not successful, which no ledger holds; ``idle``: rows that are no payment at all."""
+def _books(facts, majorities, paired=(), fixed=(), unlocated=(), folded=(), refused=(), no_payment=None):
+    """``refused``: rows recorded as not successful, which no ledger holds; ``no_payment``: as ``find`` takes it."""
     ledgers, loose, accounts = defaultdict(list), defaultdict(list), defaultdict(list)
     for fact in (*facts, *refused):
         if fact["own"] and fact["time"]:
             accounts[fact["own"], fact["currency"]].append(fact)
-    numbers = _Numbers(facts, unlocated, (*folded, *idle))
+    numbers = _Numbers(facts, unlocated, folded, no_payment)
     for fact in facts:
         if fact["own"] and fact["currency"]:
             ledgers[table_ledger(fact)].append(fact)
@@ -721,15 +730,17 @@ def _books(facts, majorities, paired=(), fixed=(), unlocated=(), folded=(), refu
 
 
 def find(facts, majorities, *, paired=(), fixed=(), unlocated=(), folded=(), refused=(), contradicted=None, answers=None,
-         likely=None, idle=()):
+         likely=None, no_payment=None):
     """{(path, row): "in" or "out"} of the rows of a table whose money moved against their flag. ``facts``: its rows
     as ``decide`` reads them, without those of ``folded`` (copies); ``paired``: the rows of a reversal; ``fixed``:
     rows that are left as they are written. ``contradicted`` (a dict) receives the rows whose flag stands though the
-    balances beside it say the other way (``_Book.contradicted``); ``idle``: rows that are no payment; ``answers``: what the user said of single rows.
+    balances beside it say the other way (``_Book.contradicted``); ``answers``: what the user said of single rows.
+    ``no_payment``: {(path, row): the account and card numbers it names} of lines that are the bank's answer to a query
+    that gave no rows; one that names this ledger's own number may stand for a payment all the same.
     ``likely`` (a dict) receives those of the rows found that ask all the same, with what the balances beside them say
     (``_Book.likely``)."""
     found = {}
-    for book in _books(facts, majorities, paired, fixed, unlocated, folded, refused, idle):
+    for book in _books(facts, majorities, paired, fixed, unlocated, folded, refused, no_payment):
         settled = book.settle()
         if likely is not None and (more := book.likely(settled)):
             settled.update({key: way for key, (way, _) in more.items()})

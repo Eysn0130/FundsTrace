@@ -614,15 +614,39 @@ def test_a_failed_row_between_the_two_may_be_what_the_ledger_misses(status, cloc
     assert flow == OUT and details.get("amount_sign_question")
 
 
-@pytest.mark.parametrize("told,turns", [("账户无交易明细", True), ("查询超限，只查询20300101至20301231的数据", False)])
-def test_a_line_of_feedback_between_the_two_is_no_payment_the_ledger_misses(told, turns):
-    """The bank's answer about some query, without a time, an amount or a side. One that says rows were left out is."""
-    count, answer = len(_long(100)), ["" for _ in HEADERS]
+def _beside_feedback(told, **cells):
+    """How the second payment reads with a line between the two that has only the bank's answer, and ``cells``."""
+    count, answer = len(_long(100)), [cells.get(name, "") for name in HEADERS]
     rows = [*_long(100), PAID, answer, _back(), *_tail(100)]
-    read = _parse([[*row, told if row is answer else "成功"] for row in rows], [*HEADERS, "查询反馈结果原因"])
+    read = _parse([[*row, told if row is answer else "成功", cells.get("备用", "") if row is answer else ""] for row in rows],
+                  [*HEADERS, "查询反馈结果原因", "备用"])
     assert read[count + 3][0] == "feedback_only"
     _, flow, details = read[count + 4]
-    assert flow == (BACK if turns else OUT) and bool(details.get("amount_sign_question")) is not turns
+    assert bool(details.get("amount_sign_question")) is (flow == OUT)
+    return flow
+
+
+@pytest.mark.parametrize("told", ["无交易明细", "账户无交易明细", "该账号无交易记录", "未查询到交易明细", "该时间段内没有相关数据", "账号不存在",
+                                  "查询失败", "调用交易失败:查询某行交易明细失败:[6222000000000000999]"])
+def test_an_answer_without_rows_between_the_two_is_no_payment_the_ledger_misses(told):
+    assert _beside_feedback(told) == BACK
+
+
+@pytest.mark.parametrize("told", [
+    "查询超限，只查询20300101至20301231的数据", "仅返回前1000条", "只返回最近1000条记录", "记录过多，已截断", "交易笔数过多，未全部显示", "部分数据未返回",
+    "部分明细缺失", "数据不完整", "中间有交易未导出", "数据量过大，请分段查询", "只提供近一年交易", "超出查询期限", "历史数据请到柜台查询", "查询失败:第2页",
+    "没有全部交易", "成功", "SYN 不认识的说明", f"交易失败:查询明细失败:[{A}]"])
+def test_an_answer_that_may_have_left_rows_out_keeps_the_question(told):
+    assert _beside_feedback(told) == OUT
+
+
+@pytest.mark.parametrize("cells", [{"余额": "120.00"}, {"备用": "40.00"}, {"备用": "2030-06-10 09:00:20"}, {"对方账号": B}, {"本方账号": A}])
+def test_a_line_of_feedback_that_writes_anything_else_may_be_the_payment(cells):
+    assert _beside_feedback("账户无交易明细", **cells) == OUT
+
+
+def test_an_answer_about_another_account_is_no_payment_of_this_one():
+    assert _beside_feedback("账户无交易明细", 本方账号="0000SYNOTHER") == BACK
 
 
 @pytest.mark.parametrize("apart", [":20", ":00"])
