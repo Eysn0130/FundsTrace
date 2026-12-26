@@ -2987,14 +2987,16 @@ def answered_otherwise(case, plan, rows, excluded=()):
     the balance after it (``_same_print``), or by its number (``_opposed``), and not where the case counts that direction
     under the number already."""
     from app import table_amount_sign as sign
-    given = _by_posting(row for row in _booked(case, excluded, detail=sign.ANSWER) if sign.answered(row["told"]))
+    given = _by_posting([*(row for row in _booked(case, excluded, detail=sign.ANSWER) if sign.answered(row["told"])),
+                         # An answer that speaks for its table moves these as well.
+                         *(row for row in _booked(case, excluded, detail="sign_convention") if row["told"] == sign.FOLLOWED_CONVENTION)])
     if not given:
         return set()
     counted, found, stated = _by_posting(rows), set(), []
     for key, answers in given.items():
         for row in counted.get(_opposite(answers[0]), ()):
             details = plan["records"][row["_source_row"] - 1]["details"]
-            if details.get(sign.ANSWER):
+            if details.get(sign.ANSWER) or details.get("sign_convention") == sign.FOLLOWED_CONVENTION:
                 continue
             if _ruled(details.get("sign_convention")):
                 if any(not _told_apart(row, other) for other in answers):
@@ -3084,7 +3086,8 @@ def counted_otherwise(case, plan, rows, excluded=(), given=()):
     the user gave, one balance (``_same_print``) or number has to name both, printed in two tables or files; or this row
     waited for that answer."""
     from app import table_amount_sign as sign
-    answered = _by_posting(row for row, told in _of_plan(plan, rows, sign.ANSWER) if sign.answered(told))
+    followed = [row for row, told in _of_plan(plan, rows, "sign_convention") if told == sign.FOLLOWED_CONVENTION]
+    answered = _by_posting([*(row for row, told in _of_plan(plan, rows, sign.ANSWER) if sign.answered(told)), *followed])
     if not answered:
         return None
     for row in _booked(case, excluded, detail="sign_convention"):
@@ -3092,6 +3095,9 @@ def counted_otherwise(case, plan, rows, excluded=(), given=()):
             return "row_direction_shared", row["filename"]
     counted = _by_posting(rows)
     asked = [row for found in answered.values() for row in found if _place(plan, row) in given]
+    if asked:    # The answer may be the one that moved the rest of its table.
+        tables, there = {_place(plan, row)[0] for row in asked}, {row["_source_row"] for row in asked}
+        asked += [row for row in followed if _place(plan, row)[0] in tables and row["_source_row"] not in there]
     for row in asked:
         member = _place(plan, row)[0]
         beside, others = _beside(plan, row, counted), [{**other, "member_path": path} for other in counted.get(_opposite(row), ())

@@ -141,6 +141,8 @@ OPEN_ROW = "row_direction_open"
 ANSWER = "row_direction_answer"
 ANSWER_POLICY = "row-direction-answer-v1"
 ANSWER_BASIS = "user_row_direction"
+FOLLOWED_BASIS = "user_table_direction"    # a row an answer about another one of its table speaks for (``unreached``)
+FOLLOWED_CONVENTION = "余额核对不到本行，收付方向随用户对同表另一行的指定"
 ANSWER_CONVENTION = "原件不能认定本行收付方向，由用户指定"
 TURNED_ANSWER_CONVENTION = "余额变动与原表写明的收付相反，由用户按余额指定"
 QUESTION_POLICY = "amount-sign-question-v1"
@@ -606,6 +608,8 @@ BESIDE_REASON = ("同一张表另一本账的余额证明收付标志写反了�
                  "原表没有写明本账是存款还是欠款，若是欠款账则应照标志计入")
 BOOK_DOUBT_REASON = "本账户整本的余额变动与原表写明的收付相反，看不出是存款账还是欠款账，已按原表写明的收付计入"
 ROWS_DOUBT_REASON = "本账户有多行的余额变动与原表写明的收付相反，可能漏导了流水，已按原表写明的收付计入"
+UNREACHED = "unreached_direction"
+UNREACHED_REASON = "这一列的表头没有写明是收付标志，凭余额变动认出"
 TURNED_DOUBT_REASON = "本行与前面紧接的一笔同额同向，余额变动却与原表写明的收付相反，像是退回，已按余额变动的方向计入"
 ROW_DOUBT_REASON = "本行余额变动的金额相符，方向却与原表写明的收付相反，已按原表写明的收付计入"
 # Spending lowers money held and raises money owed (a card, a loan). Interest
@@ -1207,8 +1211,9 @@ def marked(disposition, details):
 
 
 def _doubted(reason):
-    """Whether a question is about one flag, or the flags of one account, that the balances beside contradict."""
-    return bool(reason) and str(reason).startswith((ROW_DOUBT_REASON, ROWS_DOUBT_REASON, TURNED_DOUBT_REASON))
+    """Whether a question is about one flag, or the flags of one account, that the balances beside contradict, or about
+    those no balance reaches (import_balance_proof.unreached)."""
+    return bool(reason) and str(reason).startswith((ROW_DOUBT_REASON, ROWS_DOUBT_REASON, TURNED_DOUBT_REASON, UNREACHED_REASON))
 
 
 def valid_question(value):
@@ -4437,6 +4442,36 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
         _ask_unproved([fact for fact in regions[region] if fact["status"] != "other"],
                       lambda fact: fallback if watched(fact) else final, asked, evidence)
 
+    # Of a flag column known by the balances alone, the rows no balance reaches ask once for the table.
+    unreached, speakers = defaultdict(list), set()
+    for fact in as_written:
+        if fact.get("unreached"):
+            unreached[fact["path"], fact["header"]].append(fact)
+    for (path, _header), rows in unreached.items():
+        # Every row that has no other word than the column's follows. One that waits for something else, or asks it, cannot
+        # ask this too; where there is no other, each of them waits for its direction first.
+        plain = [fact for fact in rows if fact["whole"] and fact["status"] == DECIDED and fact["basis"] == "explicit_direction"
+                 and (at := (path, fact["row"])) not in paired and at not in folded and all(
+                     at not in outcomes or outcomes[at][:3] == ("direction", fact["direction"], "explicit_direction") and not any(outcomes[at][3:])
+                     for outcomes in (final, fallback))]
+        if not plain:
+            continue
+        free = [fact for fact in plain if fact["countable"] and not fact["reason"] and not fact["standing"]]
+        # A status nobody can read is asked once for the table, at whatever row asks nothing else.
+        speaks = next(iter(free or (fact for fact in plain if fact["state"] and fact["doubt"] == "status")), None)
+        if speaks is None:
+            for fact in plain:
+                (fallback if watched(fact) else final)[path, fact["row"]] = "question", UNREACHED
+            continue
+        way = (answers or {}).get((path, speaks["row"]))
+        speakers.add((path, speaks["row"]))
+        for fact in plain:
+            outcomes = fallback if watched(fact) else final
+            if fact is speaks:
+                outcomes[path, fact["row"]] = ("direction", fact["direction"], "explicit_direction", False,
+                                               f"{UNREACHED_REASON}；本表有 {len(plain)} 行前后没有余额可核对，已按这一列计入，本行的回答对这些行一并生效")
+            elif way and way != speaks["direction"]:
+                outcomes[path, fact["row"]] = ("direction", "in" if fact["direction"] == "out" else "out", FOLLOWED_BASIS)
     # What the original leaves open moves as the user says, and so does a minus read as the spelling of a repayment and
     # a flag the balances beside it contradict; what it settles does not. A row printed again follows.
     marked = {key for outcomes in (final, fallback) for key, outcome in outcomes.items() if any(map(_doubted, outcome[4:]))}
@@ -4444,7 +4479,7 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
         for outcomes in (final, fallback):
             denied = bool({key, (key[0], folded.get(key, key[1]))} & marked)
             if (outcome := outcomes.get(key, ("",)))[0] == "question" or outcome[5:] or outcome[0] == "direction" and denied:
-                against = denied and by_key[key]["flag"] in ("in", "out") and way != by_key[key]["flag"]
+                against = denied and key not in speakers and by_key[key]["flag"] in ("in", "out") and way != by_key[key]["flag"]
                 outcomes[key] = "direction", way, ANSWER_BASIS, *((False, None, TURNED_ANSWER_CONVENTION) if against else ())
     # 出 beside a minus, alike in every cell of the original, moves one way: that of the one its balances show, else of
     # the first, and one turned so asks. Where the balances show both ways, a payment stands beside its return: each
