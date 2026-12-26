@@ -31,10 +31,16 @@ def _answerable(case_id, source_id, places, copies=()):
         details = json.loads(row["details_json"])
         # A copy, and an answered row that joined a print before it, stand as the payment they are.
         standing = "imported" if row["disposition"] == "duplicate" and (
-            place in copies or table_amount_sign.answered(details.get(table_amount_sign.ANSWER))) else row["disposition"]
+            place in copies or _for_its_table(details) or table_amount_sign.answered(details.get(table_amount_sign.ANSWER))) else row["disposition"]
         if (choice := table_amount_sign.choice(standing, details)) is not None:
             found[place] = choice["direction"] if choice["answered"] else None
     return {place: way for place, way in found.items() if place in places}
+
+
+def _for_its_table(details):
+    """Whether a row asks for all of its table that no balance reaches: there is no other row to ask, a copy or not."""
+    question = details.get(table_amount_sign.QUESTION)
+    return table_amount_sign.valid_question(question) and str(json.loads(question)["reason"]).startswith(table_amount_sign.UNREACHED_REASON)
 
 
 def _marked(case_id, source_id, places):
@@ -48,7 +54,8 @@ def _marked(case_id, source_id, places):
             where r.case_id=? and r.source_id=? and r.source_row in (select unnest(?::bigint[]))""",
                         [case_id, source_id, sorted({row for _, row in places})]):
         place = row["member_path"], int(row["source_row"])
-        if place in places and table_amount_sign.marked(row["disposition"], json.loads(row["details_json"])):
+        details = json.loads(row["details_json"])
+        if place in places and table_amount_sign.marked("imported" if _for_its_table(details) else row["disposition"], details):
             found[place] = row["way"]
     return found
 
