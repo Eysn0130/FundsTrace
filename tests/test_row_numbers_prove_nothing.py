@@ -130,6 +130,17 @@ def test_a_reversal_in_another_file_still_finds_its_original(client, make_case, 
     assert counted(client, case) == (2, [("CNY", "120.00")])
 
 
+@pytest.mark.parametrize("own_first", [True, False])
+def test_a_reversal_that_names_a_row_of_its_own_table_takes_back_none_of_another_file(client, make_case, own_first):
+    """Row 2 is of another amount (a partial reversal): the payment of that amount in the other file was not taken back."""
+    def book(day, *amounts):
+        return [f"{at},2026-01-0{day} 1{at}:00:00,6222000011112222,6222000033334444,出,{amount}.00,转账" for at, amount in enumerate(amounts, 1)]
+    files = ["\n".join([HEADING, *book(3, 11, 12, 100)]).encode(), "\n".join([HEADING, *book(3, 21, 250, 40),
+             "4,2026-01-03 15:00:00,6222000011112222,6222000033334444,进,100.00,冲正 原流水号：2"]).encode()]
+    case = load(client, make_case, *(files[::-1] if own_first else files))
+    assert counted(client, case) == (7, [("CNY", "534.00")])
+
+
 def test_a_table_without_a_known_time_stays_open_to_a_chosen_one():
     rows = [line.split(",") for line in (HEADING.replace("交易时间", "DONGZHANGSJ"), *lines(0, 5, 1))]
     with structure.reading(structure.session_reading(structure.VERSION), "synthetic.csv"):

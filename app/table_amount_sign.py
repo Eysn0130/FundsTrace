@@ -210,6 +210,8 @@ PAIR_ROW_FIELD = "reversal_pair_row"
 POSTING_FIELD = "reversal_posting"
 POSTING_LIMIT = 8192
 _POSTING_TEXTS = {"own": 128, "counter": 128, "counter_name": 120, "number": 256, "original_number": 256, "sub": 32}
+# Before the number by which a reversal names a row of its own table, one that numbers its rows: no other file holds it.
+OWN_ROW = "本表行次"
 ROLES = frozenset(("reversal", "reversed", "possibly_reversed"))
 UNMATCHED_NOTE = "冲正行，原交易未定"
 MARK_UNMOVED = "冲正标志列写明已冲正，余额也没有变动，不计入"
@@ -1401,6 +1403,8 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None):
     def another(original, back):
         """Whether the text of the reversal names the number of another row, in the table or not (2026-12-24). In the
         reversal's own file a short number may be the row's in its table, which no posting keeps: its table was asked."""
+        if (back.get("original_number") or "").startswith(OWN_ROW):
+            return True
         if back.get("original_number") and not original["number"] and not {*original.get("sources", ())}.isdisjoint(back.get("sources", ())):
             return 0 < len(_bare_number(back["original_number"])) <= 6
         return bool(back.get("original_number") and _another_number(back["original_number"], original["number"]))
@@ -2339,7 +2343,7 @@ def _roles(facts, paired, posting=None):
     return marks
 
 
-def _posting(fact, majorities, owing=frozenset()):
+def _posting(fact, majorities, owing=frozenset(), rows=frozenset()):
     """A row as the case-wide pairing meets it in another file (case_reversals.py): what it writes, the way its
     column reads by the signs of its table, and whether its table's balances are money owed."""
     ways = ({"flag": _read(fact, majorities), "sign": "+", "held": False} if fact["column"] else
@@ -2347,6 +2351,8 @@ def _posting(fact, majorities, owing=frozenset()):
     texts = {key: (fact.get(key) or "")[:limit] for key, limit in _POSTING_TEXTS.items()}
     if fact.get("counted"):
         texts["number"] = ""
+    if (fact["path"], _bare_number(texts["original_number"])) in rows:
+        texts["original_number"] = OWN_ROW + texts["original_number"]
     return json.dumps({**{key: fact[key] for key in ("currency", "amount", "time", "midnight", "balance", "reason")}, **ways, **texts,
                        "offset": bool(fact.get("offset")) and not fact.get("reversal"), "reversed": bool(fact.get("reversed")),
                        "chain_balance": bool(fact.get("chain_balance", True)), "owed": (fact["path"], fact["row"]) in owing},
@@ -4266,8 +4272,10 @@ def decide(facts, unlocated, failed=(), answers=None):
 
     outcomes = {**final, **fallback}
 
+    counted_rows = {(fact["path"], number) for fact in facts if fact.get("counted") and (number := _bare_number(fact["number"]))}
+
     def posting(fact):
-        return _posting(fact, majorities, owing)
+        return _posting(fact, majorities, owing, counted_rows)
     marks = ({**_unmatched_marks(facts, paired, outcomes, lambda fact: not watched(fact), posting, doubts),
               **_roles(facts, paired, posting)} if PAIRS else {})
     # Marks for the strict pairing's own rows, if it leaves them unpaired.
