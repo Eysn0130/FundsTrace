@@ -263,6 +263,11 @@ test('context rows display proved directions and maintain original order, exact 
   assert.match(cells(rows[2])[4].textContent, /之后/);
   assert.equal(cells(rows[0])[2].textContent, 'SYN-PAYEE');
   assert.equal(cells(rows[0])[5].textContent, '入账据收款方'); assert.equal(cells(rows[2])[5].textContent, '出账');
+  for (const [basis, label] of [['user_word', '据您指定'], ['balances', '据余额'], ['source_words', '']]) {
+    const again = harness(), shown = result();
+    shown.rows[2].review_fields.book_direction_basis = basis; await opened(again, shown);
+    assert.equal(cells(again.rows()[2])[5].textContent, '出账' + label);
+  }
   assert.match(cells(rows[0])[6].textContent, /9,007,199,254,740,993\.07/);
   assert.equal(cells(rows[0])[7].textContent.trim(), '—'); assert.match(cells(rows[2])[7].textContent, /-10,000,000,000,000\.01/);
   assert.equal(cells(rows[0])[12].textContent, data.rows[0].summary); assert.equal(h.element('ctxTbody').innerHTML.includes('<img src=x'), false);
