@@ -1,8 +1,9 @@
-"""An import joins as written and may not spill: no query holds the details of a whole journal.
+"""An import joins as written and may not spill: its queries read the journal through, and do not hold it.
 
 DuckDB keeps the right side of a join in memory. The journal (``import_records``) carries about 2 KB of
 details for each record, 3 GB for 1.5 million: on the right side of a join, before anything narrows it,
-it exceeds every budget however few records are asked for."""
+it exceeds every budget however few records are asked for. Tested here: some reads of a few records in a
+small budget, and the plan of every statement the imports below run over the journal."""
 import json
 import re
 import sys
@@ -161,7 +162,7 @@ def _book(own, other, sign, second, *, crossed=False, note="合成"):
     return "\n".join(lines).encode("utf-8-sig")
 
 
-def test_no_query_of_an_import_holds_the_details_of_the_whole_journal(client, database, make_case, monkeypatch):
+def test_no_query_of_these_imports_holds_the_journal(client, database, make_case, monkeypatch):
     seen, held, connect = {}, [], database.con
     case = make_case("SYN-plans")
 

@@ -2484,15 +2484,16 @@ def trial_occurrence_links(case_id, plan):
         # even when its original is outside this directory's member list.
         flow_ids = iter(families)
         while focus := list(islice(flow_ids, REPLAY_CHUNK)):
-            shared = db.q_raw(f"""select 1 from flow_sources f
-                join (select unnest(?::bigint[]) flow_id,unnest(?::varchar[]) expected_family) wanted using(flow_id)
-                join import_records r on r.case_id=f.case_id and r.source_id=f.source_id and r.record_no=f.source_row
+            shared = db.q_raw(f"""select 1 from import_records r
+                join (select f.case_id,f.source_id,f.source_row,w.expected_family from flow_sources f
+                    join (select unnest(?::bigint[]) flow_id,unnest(?::varchar[]) expected_family) w using(flow_id)) f
+                  on f.case_id=r.case_id and f.source_id=r.source_id and f.source_row=r.record_no
                 join import_source_operations op on op.case_id=f.case_id and op.source_id=f.source_id and op.active
                 join import_sources s on s.case_id=f.case_id and s.source_id=f.source_id
                 where f.case_id=? and r.disposition in ('imported','duplicate')
                   and (case when s.parser_version=? then json_extract_string(r.details_json,'$.{leaf_field}')
                             else s.parser_version end) in (select unnest(?::varchar[]))
-                  and json_extract_string(r.details_json,'$.evidence_family')<>wanted.expected_family limit 1""",
+                  and json_extract_string(r.details_json,'$.evidence_family')<>f.expected_family limit 1""",
                 [focus, [families[key] for key in focus], case_id, TRIAL_MEMBER_ARCHIVE_PROFILE, sorted(TRIAL_TABLE_PROFILES)])
             if shared:
                 raise ServiceError(409, "trial_occurrence_conflict", family_conflict)
