@@ -242,4 +242,4 @@ def test_long_text_takes_no_time():
     began = perf_counter()
     for text in ("a\\" * 1000, "/a" * 1000, "合成丁 " * 660, "C:\\" + "案件 资料" * 390, "a/" * 1000, "a.b-" * 500, "收据" * 1000, "\\" * 2000, "/" * 2000, "看的" * 990 + ".pdf", "\"C:\\a" * 400):
         canvas_paths.split(text)
-    assert perf_counter() - began < 2
+    assert perf_counter() - began < 10  # A runner under load took 2.2 seconds. What grows with the square or worse takes minutes.
