@@ -384,7 +384,7 @@ def test_the_days_written_in_the_serial_numbers_bear_a_time_out_or_refute_it():
     # The number may be given by the run that wrote the column: it vouches for no heading that does not name the posting.
     for heading in ("日期一", "DT"):
         assert assessed.verify(dated(heading, day, extra=[("流水号", number)], rows=6), "trade_time", 1, PROFILE).reason == assessed.DAY_UNWITNESSED
-    assert assessed.verify(dated("经办日", day, extra=[("流水号", number)], rows=6), "trade_time", 1, PROFILE).path == ANSWER_ONLY
+    assert assessed.verify(dated("经办日", day, extra=[("流水号", number)], rows=6), "trade_time", 1, PROFILE).path == IN_NUMBERS
     for heading in ("经办日", "业务日期"):
         other = assessed.verify(dated(heading, day, extra=[("流水号", lambda i: number(i, 1))], rows=6), "trade_time", 1, PROFILE)
         assert (other.status, other.reason) == ("refuted", assessed.OTHER_DAY)
@@ -392,6 +392,8 @@ def test_the_days_written_in_the_serial_numbers_bear_a_time_out_or_refute_it():
 
 # What a heading says that the program cannot read, only an answer may tell: no rule ever takes this path.
 ANSWER_ONLY = "trade_time__unfamiliar_heading_answered"
+# Where the numbers carry the day of the column it is another path: the run of a day may have written both.
+IN_NUMBERS = "trade_time__unfamiliar_heading_answered_day_in_numbers"
 
 
 def serial(shift=lambda i: 0, form="SN{day}{i:06d}"):
@@ -435,9 +437,9 @@ def test_a_clock_of_its_own_column_needs_a_heading_that_says_whose_it_is(heading
 
 def test_a_time_beside_a_witnessed_day_is_told_only_by_a_heading_that_names_the_posting():
     number = ("流水号", serial())
-    assert time_of("经办时间", clocked, number).path == ANSWER_ONLY
+    assert time_of("经办时间", clocked, number).path == IN_NUMBERS
     assert time_of("款项发生时间", clocked, number).path.endswith("whole_column")
-    assert time_of("经办时间", lambda i: f"{day(i)} 00:00:00", number).path == ANSWER_ONLY
+    assert time_of("经办时间", lambda i: f"{day(i)} 00:00:00", number).path == IN_NUMBERS
 
 
 @pytest.mark.parametrize("name", ["批次号", "合同编号", "清算流水号", "商户订单号", "原交易流水号", "备注"])
@@ -522,7 +524,102 @@ def test_a_heading_of_another_event_is_open_to_no_answer(heading):
     assert (time_of(heading, clocked).status, time_of(heading, clocked).reason) == ("refuted", assessed.SHAPE)
 
 
+@pytest.mark.parametrize("heading, supported", [
+    ("FUHE_SHIJIAN", False), ("QINGSUANRQ", False), ("STLMNT_DT", False), ("CNFRMTNTIME", False), ("CrtdDt", False), ("PRNTD_AT", False),
+    ("PRCSSD_DT", False), ("STTLMNT_DT", False), ("IntrBkSttlmDt", False), ("APPRVD_DT", False), ("STLMNTDTTM", False), ("YUANJIAOYI_RQ", False),
+    ("RUKU_SJ", False), ("DAOQI_RQ", False), ("RUKUAN_RIQI", True), ("DAOQIAN_SJ", True), ("RCPT_DT", True),
+    ("TRNSFR_TS", True), ("JIAOYI_RIQI", True), ("HUAKUANSJ", True), ("PMT_TM", True), ("XFER_DAY", True), ("DONGZHANGSJ", True), ("SPEND_ON", True)])
+def test_another_event_spelled_out_or_without_its_vowels_is_told(heading, supported):
+    assert time_of(heading, clocked).supported is supported
+
+
+@pytest.mark.parametrize("turned, supported", [(list(range(12)), True), ([0, 3, 1, 2, 5, 4, 7, 6, 9, 8, 11, 10], False)])
+def test_a_balance_under_a_strange_heading_still_orders_the_rows(turned, supported, monkeypatch):
+    monkeypatch.setattr(assessed, "_DIRECTION_STEPS", 10)
+
+    def table(rows, broken=()):
+        balance, lines = 100, []
+        for i in rows:
+            balance += 10 + i
+            lines.append([day(turned[i]), "SYN-A", "贷", f"{10 + i}.00", f"{balance + (7 if i in broken else 0)}.00", "货款"])
+        return assessed.verify(region(lines, ["TRNSFR_TS", *HEAD[1:4], "YE", HEAD[5]], asked={1, 5}), "trade_time", 1, PROFILE)
+    # The days in the order of the balance, or with the days going to and fro.
+    result = table(range(12))
+    assert result.path == ANSWER_ONLY if supported else (result.status, result.reason) == ("refuted", assessed.TIME_AGAINST_ORDER)
+    # Too few steps, or one that does not close, and the column orders nothing.
+    assert table(range(8)).path == table(range(12), broken=(5,)).path == ANSWER_ONLY
+
+
+@pytest.mark.parametrize("rival", ["RUKUAN_RIQI", "DAOQIAN_SJ", "RCPT_DT", "入款日期", "FUHE_SHIJIAN", "STLMNT_DT"])
+def test_a_guess_at_a_spelling_rules_out_no_competitor(rival):
+    # The day after the posting is asked about; the column beside it may hold the posting's own.
+    assert time_of("经办日", lambda i: day(i, 1), (rival, clocked)).reason == assessed.RIVAL
+
+
+@pytest.mark.parametrize("name", ["TXN_ID", "STLMNT_TXN_ID", "PRNT_TXN_ID", "DUIFANG_TXN_NO"])
+def test_a_guess_at_a_spelling_silences_no_number_that_states_another_day(name):
+    assert time_of("经办日", lambda i: day(i, 1), (name, serial())).reason == assessed.OTHER_DAY
+    # Nor does such a number vouch for the day it repeats.
+    assert time_of("经办日", day, (name, serial())).path == (IN_NUMBERS if name == "TXN_ID" else ANSWER_ONLY)
+
+
+def test_sums_that_close_both_ways_order_nothing(monkeypatch):
+    monkeypatch.setattr(assessed, "_DIRECTION_STEPS", 10)
+
+    def table(running, breaks=None, count=20):
+        times = [f"2026-01-{1 + i // 24:02d} {i % 24:02d}:00:00" for i in range(count)][::-1]  # newest first
+        size = [10 + i % 7 for i in range(count)]
+        left, total, lines = 100 + sum(size), 100, []
+        for i in range(count):
+            total += size[i]
+            lines.append([times[i], "SYN-A", "贷", f"{size[i]}.00", f"{left + (5 if i == breaks else 0)}.00", f"{total}.00"])
+            left -= size[i]
+        lines = [line[:6 if running else 5] for line in lines]
+        head = ["TRNSFR_TS", *HEAD[1:4], "YE", "XJ"][:len(lines[0])]
+        return Region("table.csv", 1, dict(enumerate(head, 1)), tuple(range(2, count + 2)),
+                      {n: tuple(line[n - 1] for line in lines) for n in range(1, len(head) + 1)},
+                      decided={2: "self_account", 3: "direction", 4: "amount"}, accepted_rows=frozenset(range(2, count + 2)))
+    for running in (False, True):
+        assert assessed.verify(table(running), "trade_time", 1, PROFILE).path == ANSWER_ONLY
+    assert len(assessed._readings(table(True), 1)) == 2
+    # A step that does not close beyond the first rows is found all the same.
+    assert assessed._readings(table(False, count=260), 1) and not assessed._readings(table(False, breaks=250, count=260), 1)
+
+
+@pytest.mark.parametrize("extra, refused", [(0, True), (5, True), (12, False)])
+def test_an_expense_under_a_strange_heading_orders_the_rows_among_other_figures(extra, refused, monkeypatch):
+    monkeypatch.setattr(assessed, "_DIRECTION_STEPS", 10)
+    head = ["TRNSFR_TS", "本方账号", "收入", "ZC", "YE", *(f"F{n}" for n in range(extra))]
+    times, balance, lines = [0, 3, 1, 2, 5, 4, 7, 6, 9, 8, 11, 10, 12, 13], 1000, []
+    for i, at in enumerate(times):
+        came, went = (10 + i, 0) if i % 3 else (0, 7 + i)
+        balance += came - went
+        lines.append([day(at), "SYN-A", f"{came}.00", f"{went}.00", f"{balance}.00", *(f"{(i * 7 + n) % 11 + 1}.00" for n in range(extra))])
+
+    def table(decided):
+        found = Region("table.csv", 1, dict(enumerate(head, 1)), tuple(range(2, len(lines) + 2)),
+                       {n: tuple(line[n - 1] for line in lines) for n in range(1, len(head) + 1)}, decided=decided,
+                       accepted_rows=frozenset(range(2, len(lines) + 2)))
+        return assessed.verify(found, "trade_time", 1, PROFILE).reason == assessed.TIME_AGAINST_ORDER
+    assert table({2: "self_account", 3: "income_amt"}) is refused
+
+
+def test_an_income_and_an_expense_both_open_order_nothing(monkeypatch):
+    # The two swapped close as well, upwards.
+    monkeypatch.setattr(assessed, "_DIRECTION_STEPS", 10)
+    balance, lines = 1000, []
+    for i in range(14):
+        came, went = (10 + i, 0) if i % 3 else (0, 7 + i)
+        balance += came - went
+        lines.append([day(i), "SYN-A", f"{came}.00", f"{went}.00", f"{balance}.00"])
+    table = Region("table.csv", 1, dict(enumerate(["业务日期", "本方账号", "SR", "ZC", "YE"], 1)), tuple(range(2, 16)),
+                   {n: tuple(line[n - 1] for line in lines) for n in range(1, 6)}, decided={2: "self_account"},
+                   accepted_rows=frozenset(range(2, 16)))
+    assert assessed._readings(table, 1) == []
+
+
 def test_a_long_heading_is_told_at_once():
+    assert not assessed._abbreviates_event("dt" * 16000)
     # Nothing in the pattern may be read in two ways: this one would take hours.
     assert not assessed._names_no_event("时分秒" * 4000 + "单")
 

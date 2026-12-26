@@ -103,7 +103,7 @@
     else if(message.type==='result'){
       const item=pending.get(message.requestId);if(!item)return;pending.delete(message.requestId);
       if(item.binding.caseId!==binding?.caseId || item.binding.generation!==binding?.generation){item.resolve(undefined);return;}
-      message.ok?item.resolve(message.result):item.reject(new Error(message.error||'操作未完成'));
+      message.ok || message.superseded?item.resolve(message.result):item.reject(new Error(message.error||'操作未完成'));
     } else if(message.type==='cases-changed') void loadCases();
     else if(message.type==='algorithm')applyShortcut(message);
   });
