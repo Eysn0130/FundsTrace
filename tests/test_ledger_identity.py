@@ -1,4 +1,4 @@
-"""Which identifiers a case reads as one ledger, and which records as one leg (E line, ledger-identity-v3).
+"""Which identifiers a case reads as one ledger, and which records as one leg (E line, ledger-identity-v4).
 
 Every case is synthetic. A case is read after each write that changes its records. What the canvas and
 the totals make of the reading is in test_ledger_identity_readers.
