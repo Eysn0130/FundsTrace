@@ -208,7 +208,8 @@ def test_another_column_is_adopted_after_the_party(client, make_case, answers):
     case = make_case()
     for party in (0, 1, 2):
         book(client, case, MADE, party)
-    raw = table(MADE, more=lambda at, party: ("柜面", "网银")[at % 2]).decode().replace("备查号码", "柜台通道信息").encode()
+    # A heading that says 账号 is no rival by rule; 号码 alone keeps the open column one.
+    raw = table(MADE, heading="交易伙伴号码", more=lambda at, party: ("柜面", "网银")[at % 2]).decode().replace("备查号码", "柜台通道信息").encode()
     view = preview(client, case, raw, filename="own.csv")
     assert import_queue.settle(client.app, 10)
     first = [d for d in staged(client, case, view).raise_for_status().json()["decisions"] if d["admission"] == "auto"]
