@@ -52,4 +52,4 @@ def test_the_seal_is_checked_before_any_case_and_a_file_that_differs_stops_the_r
 
 
 def test_the_kinds_are_what_the_command_offers(runner):
-    assert "import-party" in runner.KINDS and all(callable(run) for run in runner.KINDS.values())
+    assert set(runner.KINDS) == {"import-party", "number"} and all(callable(run) for run in runner.KINDS.values())

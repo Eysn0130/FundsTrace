@@ -8,18 +8,20 @@ The path is the product's: a case is created, its files are imported in full, th
 decision queue asks, the product's model runtime starts the shipped model server with the shipped parameters and
 picks the review model's start by its own rule, and the review runs in the product's review host.
 
-    python scripts/decision_set_run.py import-party --set QUESTIONS --out ANSWERS --runtime runtime.json \\
+    python scripts/decision_set_run.py import-party|number --set QUESTIONS --out ANSWERS --runtime runtime.json \\
         [--first 1 --last 600] [--expect vulkan|cpu] [--data DIR] [--timeout 900] [--device NAME]
 
 QUESTIONS is a questions folder as the question-set side writes it:
-    questions.jsonl     one line per case, run in this order. Import: {"id", "first": [files], "table": file}
+    questions.jsonl     one line per case, run in this order. Import: {"id", "first": [files], "table": file}.
+                        Number question: {"id", "files", "books", "credits"}
     cases/<id>/...      the case's files
     seal.json           every file's SHA-256; checked before the first case, where the file is there
 
 ANSWERS is a folder this run writes into:
     answers.jsonl       one line per finished case, appended when the case is finished and never changed.
                         Import: {"id", "asked", "column"}: whether any model was asked, and the column (from 1)
-                        the program itself took as the other party's account, or null
+                        the program itself took as the other party's account, or null. Number question:
+                        {"id", "asked", "joined", "routes"}
     failed.jsonl        a case that failed (error, timeout) or whose review used another start than `--expect`
                         names: {"id", "error"}. It is not in answers.jsonl and is run again by the next start of
                         this command
@@ -49,7 +51,7 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
 START_KEYS = ("backend", "device", "offload_layers", "build", "server_build", "parameters_sha256",
               "first_parameters_sha256", "threads", "qwen_threads", "answers_differ")
 
@@ -249,10 +251,25 @@ def import_party(client, app, question, folder, recorder, timeout):
     return {"asked": asked, "column": taken[0] if taken else None}, details
 
 
+def number(client, app, question, folder, recorder, timeout):
+    """One case of the number question (same transaction and tracing): (answer, details). The question's own
+    steps are the tracing line's, in `decision_set_number.py` beside this file: import all files into a new case,
+    set the books as main accounts, let the program finish its questions, then trace from each listed credit."""
+    import decision_set_number
+
+    case = int(client.post("/api/v1/cases", json={"name": f"set-{time.time_ns()}"}).json()["id"])
+    contents = {name: (folder / name).read_bytes() for name in question["files"]}
+    recorder.clear()
+    found = decision_set_number.answer(client, case, question, contents, timeout=timeout)
+    details = {"first_requests": recorder.first_requests, "readings": recorder.readings, "looks": recorder.looks,
+               "reviews": recorder.reviews}
+    return {"asked": found["asked"], "joined": found["joined"], "routes": found["routes"]}, details
+
+
 # A kind's function takes (client, app, question, folder of the case's files, recorder, timeout) and returns
 # (the answer's fields besides "id", as the question-set side reads them; details by code only). It raises for a
 # case that failed.
-KINDS = {"import-party": import_party}
+KINDS = {"import-party": import_party, "number": number}
 
 
 def main():
@@ -299,17 +316,21 @@ def main():
         try:
             print("runtime", runtime.status(), flush=True)
             with Recorder() as recorder:
-                for number, question in enumerate(questions, 1):
-                    if not args.first <= number <= last or question["id"] in done:
+                for position, question in enumerate(questions, 1):
+                    if not args.first <= position <= last or question["id"] in done:
                         continue
                     began = time.monotonic()
                     try:
                         answer, more = KINDS[args.kind](client, app, question, folder / "cases" / str(question["id"]),
                                                         recorder, args.timeout)
                     except Exception as error:  # noqa: BLE001 - listed as failed, run again by the next start
+                        # A kind's own "unfinished" carries a code that holds nothing of the case; any other
+                        # error is listed by its kind alone.
+                        code = str(error) if type(error).__name__ == "Unfinished" else None
                         _write(failed, {"id": question["id"], "error": type(error).__name__,
+                                        **({"code": code} if code else {}),
                                         "seconds": round(time.monotonic() - began, 1)})
-                        print(f"{number}/{len(questions)} failed ({type(error).__name__})", flush=True)
+                        print(f"{position}/{len(questions)} failed ({type(error).__name__})", flush=True)
                         continue
                     try:
                         facts = runtime.facts()
@@ -317,7 +338,7 @@ def main():
                         facts = {}
                     start = {key: facts[key] for key in START_KEYS if key in facts}
                     seconds = round(time.monotonic() - began, 1)
-                    detail = {"id": question["id"], "number": number, **more, "start": start, "run": run, "seconds": seconds}
+                    detail = {"id": question["id"], "number": position, **more, "start": start, "run": run, "seconds": seconds}
                     if args.expect:
                         detail["start_as_expected"] = start.get("backend") == args.expect and not args.device
                     # The details first: an answer line is never without them, and a stop between the two lines
@@ -326,10 +347,10 @@ def main():
                     if not detail.get("start_as_expected", True):
                         # Not an answer of the start this run is made for: not scored, listed, and run again.
                         _write(failed, {"id": question["id"], "error": "start_not_expected", "seconds": seconds})
-                        print(f"{number}/{len(questions)} {seconds}s (another start than expected: not answered)", flush=True)
+                        print(f"{position}/{len(questions)} {seconds}s (another start than expected: not answered)", flush=True)
                         continue
                     _write(answers, {"id": question["id"], **answer})
-                    print(f"{number}/{len(questions)} {seconds}s", flush=True)
+                    print(f"{position}/{len(questions)} {seconds}s", flush=True)
         finally:
             from app.services.decisions import import_queue
 
