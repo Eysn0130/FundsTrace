@@ -3030,12 +3030,14 @@ def speaks_against(verdict):
 
 def maybe_one(case_id):
     """The pairs of numbers whose ledgers are one, or may be: they coincide, and nothing shows them to be two. What
-    could not be settled or compared shows nothing, and neither does a holder written otherwise."""
+    could not be settled or compared shows nothing, and neither does a holder written otherwise, nor a third book
+    that only one of the two agrees with (``class_``). Each number is there as stored and as it is compared."""
     from . import account_keys, db
-    return {frozenset(account_keys.spelling_key(number) or number for number in (row["one"], row["other"]))
+    return {frozenset(spelling for number in (row["one"], row["other"]) for spelling in (number, account_keys.spelling_key(number)) if spelling)
             for row in db.q_raw("""select member one,ledger other,'same' verdict from ledger_identities where case_id=?
                 union all select left_key,right_key,verdict from ledger_identity_pairs where case_id=?""", [case_id, case_id])
-            if not speaks_against(row["verdict"]) or row["verdict"] in ("transfers_unsettled", "balance_withheld", "names_differ")}
+            if not speaks_against(row["verdict"]) or row["verdict"].startswith("class_")
+            or row["verdict"] in ("transfers_unsettled", "balance_withheld", "names_differ")}
 
 
 def _counted_against(case_id):

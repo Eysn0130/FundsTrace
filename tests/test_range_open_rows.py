@@ -403,7 +403,7 @@ def test_a_row_without_stored_cells_is_of_its_own_book_where_its_other_end_is_bl
 
 
 @pytest.mark.parametrize("pairs,held", [([(A, D, "same")], True), ([(A, D, "copy_serial_differs")], True), ([(A, D, "number_differs")], False),
-                                        ([(A, D, "names_differ")], True),
+                                        ([(A, D, "names_differ")], True), ([(A, D, "class_number_differs")], True),
                                         ([(A, E, "copy_serial_differs"), (E, D, "counted_once")], True)])
 def test_a_book_that_may_be_the_accounts_own_shares_its_open_rows(client, make_case, pairs, held):
     cid = _started(client, make_case, _BOOK)
