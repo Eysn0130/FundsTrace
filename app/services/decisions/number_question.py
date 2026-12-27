@@ -34,8 +34,8 @@ CLAIM, WITNESSED = mirror_pairs.NUMBER_CLAIM, number_proof.STATED
 OPEN = "OPEN"
 # The most different headings one question asks about. The same heading in another table is another one: a review sees the table.
 HEADINGS = 4
-# The most payments one answer writes.
-PAYMENTS = 10
+# The most payments one answer writes: as many as one call takes, for all its answers together.
+PAYMENTS = queue.TOGETHER
 NO_PLACE, NO_PAIR, OTHER, DENIED, UNREAD = (
     "number_unwitnessed", "number_pair_not_offered", "number_heading_other", "number_heading_disputed", "number_search_unread")
 BOOK = "B1"
@@ -476,7 +476,7 @@ def ask(app, case_id, position):
         return _checked_again(case_id, item, decision.payload)
 
     pending_item = queue.Pending(case_id, DOMAIN, position, evidence, answer, None, authorize=authorize, before=before, rebind=rebind,
-                                 together=queue.Together(checked, _write))
+                                 together=queue.Together(checked, _write, lambda decision: len(_left(case_id, decision.payload.payments))))
     service = queue.for_app(app)
     service.submit(pending_item)
     return {"domain": DOMAIN, "position": position, "state": "pending"}

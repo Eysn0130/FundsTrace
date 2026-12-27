@@ -440,6 +440,28 @@ def test_the_answers_of_a_case_are_written_with_one_calculation(client, make_cas
     assert frozenset(other) in number_question._same(cid) and frozenset(one) not in number_question._same(cid)
 
 
+@pytest.mark.parametrize("most,writes", [(2, [2, 1]), (0, [1, 1, 1])], ids=["two-to-a-call", "each-larger-than-a-call"])
+def test_one_call_takes_no_more_than_its_most_payments(client, make_case, local, monkeypatch, most, writes):  # noqa: F811
+    """Three numbers of one payment each. A write changes the case, so the rest is asked again by the queue itself: after one
+    reading of the canvas all three are written, and no answer is thrown away with a receipt of its own."""
+    assert number_question.PAYMENTS == queue.TOGETHER == 50
+    cid, calls = _two_numbers(client, make_case, local, monkeypatch, third=True)
+    monkeypatch.setattr(queue, "TOGETHER", most)
+    number_question.ask(client.app, cid, number_question.pending(cid)[0])
+    queue.for_app(client.app).feed(cid)
+    assert queue.for_app(client.app).wait_idle(180)
+    assert calls == writes and len(_written(cid)) == 3 and not number_question.pending(cid)
+    ends = db.q_raw("select outcome,count(*) n from model_attempts where case_id=? and domain='pair' group by outcome", [cid])
+    assert ends == [{"outcome": "adopted", "n": 3}]
+
+
+def test_a_number_with_more_payments_than_one_call_takes_reaches_no_model(client, make_case, local, monkeypatch):  # noqa: F811
+    cid, _ = _route(client, make_case, "主卡号码")
+    _, asked = _models(local, monkeypatch, {"主卡号码": "OWN"})
+    monkeypatch.setattr(number_question, "PAYMENTS", 0)
+    assert _ask(client, cid) == [("over_budget", queue.OVER_BUDGET)] and not asked
+
+
 def test_a_write_the_user_waits_for_leaves_the_answers_kept(client, make_case, local, monkeypatch):  # noqa: F811
     cid, calls = _two_numbers(client, make_case, local, monkeypatch)
     write, gave = mirror_pairs.decide_pairs, []
@@ -563,11 +585,11 @@ def test_a_page_at_the_library_puts_the_write_back(client, make_case, local, mon
             pass
     keep = queue._Ready.__new__
 
-    def kept(cls, item, decision, revision):
+    def kept(cls, item, decision, *more):
         decision.wiki.grant = SimpleNamespace(publication_lock=Library())
         monkeypatch.setattr(decision.wiki, "current", lambda: True)
         decision.wiki.case = item.case_id
-        return keep(cls, item, decision, revision)
+        return keep(cls, item, decision, *more)
     monkeypatch.setattr(queue._Ready, "__new__", kept)
     assert _ask(client, cid) == [("adopted", None)] * 2
     assert taken == [False] * 3 and calls == [2, 2]
