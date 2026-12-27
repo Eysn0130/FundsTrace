@@ -65,7 +65,7 @@ def test_a_row_without_a_counterpart_says_nothing_against(client, make_case):
     ([(book, clock, "300.00" if at % 2 else "400.00") for at, (book, clock, _) in enumerate(PAYMENTS)], "few_amounts"),
 ])
 def test_too_little_leaves_it_open(client, make_case, payments, reason):
-    assert _near(client, make_case, _members(payments)) == (False, reason, ())
+    assert _near(client, make_case, _members(payments)) == (False, reason, (), ())
 
 
 @pytest.mark.parametrize("extra", [
@@ -91,7 +91,7 @@ def test_a_payment_with_two_receipts_is_not_counted(client, make_case):
     {B: [("2041-03-03 12:00:07", "进", "", "520.00")]},
 ])
 def test_a_payment_another_row_may_belong_to_is_not_counted(client, make_case, extra):
-    assert _near(client, make_case, _members(PAYMENTS[:3], extra=extra)) == (False, "few_days", ())
+    assert _near(client, make_case, _members(PAYMENTS[:3], extra=extra)) == (False, "few_days", (), ())
 
 
 def test_a_second_payment_to_somebody_else_takes_nothing_away(client, make_case):
@@ -187,7 +187,7 @@ def test_a_payment_by_day_alone_beside_each_leaves_no_pair_free(client, make_cas
     extra = {}
     for book, clock, amount in PAYMENTS:
         extra.setdefault(book, []).append((clock[:10], "出", "", amount))
-    assert _near(client, make_case, _members(extra=extra)) == (False, "no_free_pair", ())
+    assert _near(client, make_case, _members(extra=extra)) == (False, "no_free_pair", (), ())
 
 
 @pytest.mark.parametrize("account", ["110000000000303", "110000000000777"], ids=["a book here", "no book here"])
