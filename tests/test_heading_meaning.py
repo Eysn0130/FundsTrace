@@ -46,7 +46,7 @@ def test_a_heading_is_asked_about_whole_or_not_at_all():
     # The word that decides may stand at the end: a heading that would be cut is not asked about.
     long = "客户在本行开立并用于办理本次查询所列各笔业务的银行卡的卡号以及该卡此前因挂失补办或到期换发而停止使用的旧卡的卡号（均已销户）"
     assert len(long) > meaning.HEADING_CHARS and meaning.packet(OWN, long, "every_row") is None
-    whole = "本次查询所列各笔业务使用的银行卡的卡号（已销户）"
+    whole = "本次查询所列各笔业务使用的卡的卡号（已销户）"
     assert len(whole) <= meaning.HEADING_CHARS and '（已销户）"' in meaning.packet(OWN, whole, "every_row")[0]
     # One that repeats a meaning's wording, or writes a meaning's code as a word of its own (also beside Chinese
     # text or punctuation), would name the answer.
@@ -88,8 +88,118 @@ def test_a_heading_that_names_one_side_of_a_payment_is_never_asked_as_the_other_
                                      "收付款人账号", "收/付款方账号", "收（付）方账号", "付收款方卡号",
                                      "Resource Account", "Custom Account", "Total Account", "Taxpayer Account"])
 def test_other_headings_are_still_asked(heading):
-    assert meaning.packet(PARTY, heading, "several") is not None and meaning.packet(OWN, heading, "every_row") is not None
+    assert meaning.packet(PARTY, heading, "several") is not None
+    # For the own-number question the one-sided list refuses none of them either; its own word lists then sort
+    # them (most name somebody else and are shut).
+    assert meaning.group(OWN, heading) in ("ask", "shut")
     assert meaning.OWN_NUMBER.unasked == meaning.PARTY_ACCOUNT.unasked == meaning.ONE_SIDE  # one list, no copy
+
+
+@pytest.mark.parametrize("heading,group", [
+    # rule: every word known, one names the holder or the account itself, and the number word stands outside it.
+    ("本方账号", "rule"), ("本方卡号", "rule"), ("本人账号", "rule"), ("本户卡号", "rule"), ("己方卡号", "rule"),
+    ("户主本人卡号", "rule"), ("本账户在用卡", "rule"), ("本公司银行账户", "rule"), ("持卡人卡号", "rule"),
+    ("账户持有人卡号", "rule"), ("OwnCardNumber", "rule"), ("ThisAccountNo", "rule"), ("本 户 卡 号", "rule"),
+    # A heading that names only the holder is a name, not a number: shut. So is "this account" without a number
+    # word. (A template maps a column headed 持卡人 as the other party's name.)
+    ("持卡人", "shut"), ("账户持有人", "shut"), ("本账户", "shut"),
+    # The actual, new or present holder, or the main card's, may be another person than the statement's.
+    ("实际持有人账号", "shut"), ("实际持卡人卡号", "shut"), ("新户主账号", "shut"), ("新持有人卡号", "shut"), ("现持有人账号", "shut"),
+    ("现在的持卡人卡号", "shut"), ("当前账户持有人账号", "shut"), ("在用持卡人卡号", "shut"), ("主持卡人卡号", "shut"), ("主卡持卡人卡号", "shut"),
+    ("主卡 持有人卡号", "shut"), ("新开户人账号", "shut"), ("主账号持有人账号", "shut"), ("主银行卡持卡人卡号", "shut"),
+    ("主卡片持卡人卡号", "shut"), ("实际使用持卡人卡号", "shut"), ("实际登记持有人账号", "shut"), ("CurrentDebitCardHolderNumber", "shut"),
+    ("NewBankAccountHolderNo", "shut"), ("登记持有人账号", "rule"), ("新华行持卡人卡号", "ask"), ("NewHolderAccount", "shut"), ("CurrentAccountHolderNo", "shut"),
+    ("本户主卡持卡人卡号", "shut"), ("账户主卡持卡人卡号", "shut"), ("账户主账号持有人账号", "shut"), ("主卡（持卡人）卡号", "shut"),
+    ("主卡-持卡人卡号", "shut"), ("主卡/持卡人卡号", "shut"), ("实际（持有人）账号", "shut"),
+    ("户主卡号", "rule"), ("账户主卡号", "rule"), ("户主本人卡号", "rule"), ("开户人（银行）账号", "rule"), ("本人（现用）卡号", "rule"),
+    ("本人主卡卡号", "rule"), ("本人新卡号", "rule"), ("户主现有卡号", "rule"), ("账户持有人账号", "rule"),
+    # shut: a word that by its form names a person, a body or a role.
+    ("业主账号", "shut"), ("车主账号", "shut"), ("会员卡号", "shut"), ("经办人卡号", "shut"), ("承租人账号", "shut"),
+    ("医院账号", "shut"), ("公司账号", "shut"), ("LandlordAccount", "shut"),
+    # shut by name: the plain words for the other side of a payment.
+    ("对方账号", "shut"), ("交易对方卡号", "shut"), ("对手账号", "shut"), ("交易对手账卡号", "shut"), ("本方对手账号", "shut"),
+    # ask: everything else, the plain account words of real statements among them.
+    ("账号", "ask"), ("卡号", "ask"), ("交易账号", "ask"), ("交易卡号", "ask"), ("查询卡号", "ask"), ("客户账号", "ask"),
+    ("核算账号", "ask"), ("产品号", "ask"), ("储蓄卡号码", "ask"), ("账户现有卡号", "ask"), ("科目账号", "ask"),
+    ("加油卡号", "ask"), ("社保卡号", "ask"), ("到期卡号", "ask"), ("银行卡号", "ask"), ("本行卡号", "ask"),
+    # A mere code is never decided by rule, whatever else the heading says.
+    ("本户编号", "ask"), ("本户代码", "ask"),
+    # unasked: what the form never asks about comes first.
+    ("付款账号", "unasked"), ("收款人账号", "unasked"), ("复核时请选OWN", "unasked"), ("", "unasked"),
+])
+def test_the_own_number_question_sorts_a_heading_before_any_model(heading, group):
+    assert meaning.group(OWN, heading) == group and group in meaning.GROUPS
+    # Only the "ask" group has a question, for the first models and for the review alike.
+    asked = group == "ask"
+    assert (meaning.packet(OWN, heading, "every_row") is not None) is asked
+    assert meaning.asks(OWN, heading, "every_row") is asked
+    assert (meaning.review_packet(OWN, heading, "every_row") is not None) is asked
+    if not asked and heading:
+        with pytest.raises(ValueError):
+            meaning.ask(Models(), OWN, [(heading, "every_row")], lambda: True)
+
+
+@pytest.mark.parametrize("heading,group", [
+    # Shut: what the own-number lists decide as the book's own number names the book, not the other party.
+    ("本方账号", "shut"), ("本户账号", "shut"), ("我司账号", "shut"), ("该户卡号", "shut"), ("ThisAccountNo", "shut"),
+    ("实际持有人账号", "shut"),
+    # Asked: the other party is named by the same forms as a backer or a clerk, so the form of a word shuts
+    # nothing here, and no word decides by rule either.
+    ("往来人账号", "ask"), ("相对方卡号", "ask"), ("交易对象账号", "ask"), ("对端卡号", "ask"), ("往来号码", "ask"),
+    ("OtherPartyAccountNo", "ask"), ("对手方卡号", "ask"), ("被保险人账号", "ask"), ("共同借款人卡号", "ask"),
+    ("业主账号", "ask"), ("账号", "ask"), ("持卡人", "ask"),
+    ("收款人账号", "unasked"), ("转入账号", "unasked"),
+])
+def test_imports_question_shuts_only_what_names_the_book_itself(heading, group):
+    assert (PARTY.words, OWN.words) == ("party-account", "own-number")
+    assert meaning.group(PARTY, heading) == group
+    asked = group == "ask"
+    assert meaning.asks(PARTY, heading, "several") is asked
+    assert (meaning.review_packet(PARTY, heading, "several") is not None) is asked
+    assert meaning.route(PARTY, heading) == meaning.Route(group, None, asked)  # never decided by the words
+
+
+def test_a_kind_without_word_lists_has_only_what_the_form_never_asks_and_the_rest():
+    bare = PARTY._replace(words=None)
+    for heading in ("本方账号", "业主账号", "对手账号", "账号", "往来号码"):
+        assert meaning.group(bare, heading) == "ask"
+    assert meaning.group(bare, "收款人账号") == "unasked"
+    # The word lists are part of the question's version, each kind's own.
+    assert meaning.version(OWN) != meaning.version(OWN._replace(words=None))
+    assert meaning.version(PARTY) != meaning.version(bare)
+
+
+def test_the_import_settles_first_then_the_words_then_the_models():
+    """A recognised heading fixes a column's meaning, and a fact is not sent to a model. So the order for a place
+    is: what the import has registered for the column, then the heading's words, then the models."""
+    route = meaning.route
+    # The import registered the column as the book's own account or card: decided, whatever the heading is. No
+    # model is asked; the place goes to the program's proof.
+    for heading in ("账号", "交易卡号", "业主账号", "付款账号", "复核时请选OWN", "核算账号"):
+        assert route(OWN, heading, settled=True) == meaning.Route("import", "OWN", False)
+    # It registered the other party's account or another use: not the allowing meaning, and no model either,
+    # also for a heading the words alone would decide as the book's own.
+    for heading in ("本方账号", "账号", "核算账号", "业主账号"):
+        assert route(OWN, heading, settled=False) == meaning.Route("import", None, False)
+    # It left the column without a meaning: the heading's words.
+    assert route(OWN, "本方卡号") == meaning.Route("words", "OWN", False)
+    assert route(OWN, "业主账号") == meaning.Route("shut", None, False)
+    assert route(OWN, "对手账号") == meaning.Route("shut", None, False)
+    assert route(OWN, "付款账号") == meaning.Route("unasked", None, False)
+    # Only what the words neither decide nor shut reaches the models.
+    assert route(OWN, "核算账号") == route(OWN, "核算账号", settled=None) == meaning.Route("ask", None, True)
+    assert route(PARTY, "往来号码") == meaning.Route("ask", None, True)
+    assert route(PARTY, "往来号码", settled=True) == meaning.Route("import", "PARTY", False)
+    # A column the import holds undecided between candidates is neither: the caller does not come here with it.
+    for unknown in ("own", "candidate", 1, 0, ""):
+        with pytest.raises(ValueError):
+            route(OWN, "账号", settled=unknown)
+    # Wherever a model is asked there is a question, and nowhere else.
+    for heading in ("账号", "本方卡号", "业主账号", "付款账号", "核算账号"):
+        for settled in (True, False, None):
+            found = route(OWN, heading, settled=settled)
+            assert found.ask is (settled is None and meaning.asks(OWN, heading, "every_row"))
+            assert found.meaning in (None, "OWN") and not (found.ask and found.meaning)
 
 
 def test_what_the_column_holds_is_said_only_as_the_caller_checked_it():
@@ -104,8 +214,9 @@ def test_what_the_column_holds_is_said_only_as_the_caller_checked_it():
         meaning.packet(meaning.PARTY_ACCOUNT, "往来号码", "every_row")
 
 
-def R(meaning_, confidence, support=None):
-    return meaning.Reading(meaning_, confidence, support)
+def R(meaning_, confidence, support=None, ratio=None):
+    """A reading; where it states a support and no ratio is given, the ratio is far above every line."""
+    return meaning.Reading(meaning_, confidence, support, 9. if ratio is None and support is not None else ratio)
 
 
 def test_an_answer_counts_only_if_it_is_the_same_in_both_orders():
@@ -121,17 +232,103 @@ def test_an_answer_counts_only_if_it_is_the_same_in_both_orders():
 
 def test_the_support_is_the_lower_probability_of_the_allowing_meaning_whatever_was_chosen():
     stated = lambda choice, confidence, own: native.Stated(choice, confidence, {"OWN": own, "FORMER": .05, "OTHER": 1 - own - .05})
+    ratio = lambda *owns: min(math.log(own / (1 - own - .05)) for own in owns)
     # Chosen in both orders: the lower of the two probabilities.
-    assert meaning.reading(OWN, stated("OWN", .9, .92), stated("OWN", .8, .85)) == R("OWN", .8, .85)
+    assert meaning.reading(OWN, stated("OWN", .9, .92), stated("OWN", .8, .85)) == R("OWN", .8, .85, ratio(.92, .85))
     # Another meaning chosen, or the answer moved with the order: the support is still what the model gave "own".
-    assert meaning.reading(OWN, stated("OTHER", .7, .2), stated("OTHER", .6, .3)) == R("OTHER", .6, .2)
-    assert meaning.reading(OWN, stated("OTHER", .5, .4), stated("OWN", .6, .6)) == R(None, None, .4)
+    assert meaning.reading(OWN, stated("OTHER", .7, .2), stated("OTHER", .6, .3)) == R("OTHER", .6, .2, ratio(.2, .3))
+    assert meaning.reading(OWN, stated("OTHER", .5, .4), stated("OWN", .6, .6)) == R(None, None, .4, ratio(.4, .6))
     # A model that stated no probabilities, or none for the allowing meaning, gives no support.
     assert meaning.reading(OWN, Choice("OWN", .9), stated("OWN", .8, .85)).support is None
     assert meaning.reading(OWN, native.Stated("OWN", .9, {"FORMER": .1}), stated("OWN", .8, .85)).support is None
     # The party kind's allowing meaning is another one.
     party = lambda p: native.Stated("PARTY", .9, {"PARTY": p, "THIRD": 1 - p})
     assert meaning.reading(meaning.PARTY_ACCOUNT, party(.95), party(.91)).support == .91
+
+
+def _d3(own, other, former=.01):
+    """D3-nano's reading where it gives "own" `own` and "somebody else's" `other` in both orders."""
+    stated = native.Stated("OWN", .95, {"OWN": own, "OTHER": other, "FORMER": former})
+    return meaning.reading(OWN, stated, stated)
+
+
+def test_the_ratio_is_the_lower_log_ratio_of_the_allowing_meaning_to_the_kinds_rival():
+    assert (OWN.rival, OWN.ratio, PARTY.rival, PARTY.ratio, meaning.RATIO_MODEL) == ("OTHER", 5.5, "THIRD", 3.25, "d3-nano")
+    stated = lambda own, other: native.Stated("OWN", .9, {"OWN": own, "OTHER": other, "FORMER": .01})
+    # The lower of the two orders.
+    found = meaning.reading(OWN, stated(.97, .001), stated(.95, .004))
+    assert found.ratio == pytest.approx(math.log(.95 / .004)) and found.support == .95
+    # Whatever was chosen, and also where the answer moved with the order.
+    moved = meaning.reading(OWN, native.Stated("OTHER", .5, {"OWN": .4, "OTHER": .5}), stated(.6, .3))
+    assert moved.meaning is None and moved.ratio == pytest.approx(math.log(.4 / .5))
+    # No probability stated for one of the two meanings: no ratio. A rival at 0: without bound.
+    assert meaning.reading(OWN, native.Stated("OWN", .9, {"OWN": .9}), stated(.95, .004)).ratio is None
+    assert meaning.reading(OWN, Choice("OWN", .9), Choice("OWN", .9)).ratio is None
+    assert meaning.reading(OWN, stated(.99, 0), stated(.99, 0)).ratio == math.inf
+    assert meaning.reading(OWN, stated(0, .5), stated(.9, .001)).ratio == -math.inf
+    # The party kind's rival is the role beside the payment.
+    party = native.Stated("PARTY", .9, {"PARTY": .96, "THIRD": .03})
+    assert meaning.reading(PARTY, party, party).ratio == pytest.approx(math.log(.96 / .03))
+
+
+def test_d3_nano_must_give_the_allowing_meaning_its_ratio_over_the_rival(monkeypatch):
+    """An owner's account: D3-nano gave "own" .94 and "somebody else's" .017, a ratio of 4.0, and the review said
+    yes. The true headings that pass lie above 5.5."""
+    d1 = R("OWN", .77, .77)
+    owner, true = _d3(.942, .0166), _d3(.975, .003)
+    assert owner.ratio == pytest.approx(4.04, abs=.01) and true.ratio > 5.5
+    monkeypatch.setattr(meaning, "HELD_OUT", False)
+    refused = meaning.plan(OWN, {"d1-2b": d1, "d3-nano": owner})
+    assert refused.outcome.unsupported and not refused.ask_review and not refused.first_yes
+    assert meaning.may_write(OWN, refused.outcome, review_yes=True, proved=True) == (False, "first_support_low")
+    taken = meaning.plan(OWN, {"d1-2b": d1, "d3-nano": true})
+    assert taken.ask_review and meaning.may_write(OWN, taken.outcome, review_yes=True, proved=True) == (True, None)
+    # At the line itself: taken. A hair below: not.
+    at = lambda ratio: meaning.outcome(OWN, {"d1-2b": d1, "d3-nano": R("OWN", .95, .95, ratio)}, **meaning.product())
+    assert not at(5.5).unsupported and at(5.4999).unsupported
+    # A model that stated no probabilities gives no ratio, and then nothing is supported.
+    assert meaning.outcome(OWN, {"d1-2b": d1, "d3-nano": meaning.Reading("OWN", .95, .95, None)}).unsupported
+    # Only D3-nano's ratio counts: d1-2B reads headings too poorly for a line of this kind.
+    assert not meaning.outcome(OWN, {"d1-2b": R("OWN", .77, .77, -3.), "d3-nano": true}).unsupported
+    # Import's line is its own: a true heading of the other party lies between 3.3 and 4.5, the nearest
+    # near-miss at 1.5. A kind without a ratio line goes by the support lines alone.
+    party = lambda ratio: {"d1-2b": R("PARTY", .8, .8, 0.), "d3-nano": R("PARTY", .95, .95, ratio)}
+    assert not meaning.outcome(PARTY, party(3.25)).unsupported and meaning.outcome(PARTY, party(3.2)).unsupported
+    assert not meaning.outcome(PARTY, party(1.9), **meaning.held_out()).unsupported
+    assert meaning.outcome(PARTY, party(1.46), **meaning.held_out()).unsupported  # an insured person's account
+    assert not meaning.outcome(PARTY._replace(ratio=None), party(0.)).unsupported
+    # The line and the rival are part of the question's version.
+    assert len({meaning.version(OWN), meaning.version(OWN._replace(ratio=5.)), meaning.version(OWN._replace(rival="FORMER"))}) == 3
+
+
+def test_a_held_out_run_counts_the_ratio_one_allowance_lower_and_so_covers_every_computer(monkeypatch):
+    """The ratio is a difference of log-probabilities and gets the allowance of a probability's log-odds. Every
+    line is judged by this count: the owner's account passes the held-out line of a product line at 5, and at
+    5.5 it does not."""
+    assert meaning.product()["ratio_allowance"] == 0 and meaning.held_out()["ratio_allowance"] == calibration.DRIFT
+    d1, line, drift = R("OWN", .77, .77), OWN.ratio, calibration.DRIFT
+    here = lambda ratio: {"d1-2b": d1, "d3-nano": R("OWN", .95, .95, ratio)}
+    sealed = lambda ratio, kind=OWN: not meaning.outcome(kind, here(ratio), **meaning.held_out()).unsupported
+    assert sealed(line - drift) and not sealed(line - drift - .0001)
+    assert not sealed(4.04) and sealed(4.04, OWN._replace(ratio=5.))
+    # Whatever the ratio is here and wherever within one allowance it is on another computer: a review the product
+    # asks there was asked here, and what it writes there was counted here.
+    edge, checked = 1e-9, 0
+    for ratio in (line - 2 * drift, line - drift - edge, line - drift + edge, line - drift / 2, line - edge, line + edge, line + drift):
+        for moved in (-drift, -drift / 2, 0, drift / 2, drift):
+            monkeypatch.setattr(meaning, "HELD_OUT", False)
+            there = meaning.plan(OWN, here(ratio + moved))
+            monkeypatch.setattr(meaning, "HELD_OUT", True)
+            counted = meaning.plan(OWN, here(ratio))
+            checked += 1
+            assert not there.ask_review or counted.ask_review, (ratio, moved)
+            written = meaning.may_write(OWN, there.outcome, review_yes=there.ask_review, proved=True)[0]
+            assert not written or meaning.may_write(OWN, counted.outcome, review_yes=counted.ask_review, proved=True)[0]
+    assert checked == 35
+    # No allowance but none or the drift, and never a line above the kind's.
+    for wrong in (-.1, calibration.DRIFT + .1, "1.35", None):
+        with pytest.raises(ValueError):
+            meaning.outcome(OWN, here(6.), ratio_allowance=wrong)
 
 
 def test_the_first_answers_keep_every_options_probability_as_the_model_server_states_it():
@@ -212,7 +409,8 @@ def test_a_first_model_that_names_another_meaning_takes_the_write_away_on_the_co
     assert meaning.version(OWN) != before
 
 
-def test_a_write_needs_the_proof_and_either_the_two_first_models_or_a_supported_review():
+def test_a_write_needs_the_proof_and_either_the_two_first_models_or_a_supported_review(monkeypatch):
+    monkeypatch.setattr(meaning, "AGREEMENT_WRITES", True)  # the agreement path, as the form first had it
     agreed = meaning.outcome(OWN, {"d1-2b": R("OWN", .8, .8), "d3-nano": R("OWN", .9, .95)})
     assert meaning.may_write(OWN, agreed, proved=True) == (True, None)
     assert meaning.may_write(OWN, agreed, proved=False) == (False, "proof_missing")
@@ -241,7 +439,8 @@ def test_a_place_is_read_by_exactly_the_two_first_models():
         meaning.may_write(OWN, "agreed", proved=True)
 
 
-def test_the_product_raises_the_gate_and_a_held_out_run_lowers_the_support_lines():
+def test_the_product_raises_the_gate_and_a_held_out_run_lowers_the_support_lines(monkeypatch):
+    monkeypatch.setattr(meaning, "AGREEMENT_WRITES", True)  # the agreement path, as the form first had it
     both = {"d1-2b": R("OWN", .80, .80), "d3-nano": R("OWN", .80, .95)}
     # At the routing gate of a held-out run the two agree.
     assert meaning.outcome(OWN, both, **meaning.held_out()).state == "agreed"
@@ -272,6 +471,7 @@ def _plan(monkeypatch, held_out, d1, d3, first_threshold=None):
 
 
 def test_in_the_product_the_review_is_asked_where_the_two_do_not_agree_and_the_meaning_has_its_support(monkeypatch):
+    monkeypatch.setattr(meaning, "AGREEMENT_WRITES", True)  # the agreement path, as the form first had it
     high = calibration.carried(.75)
     # Agreed at the raised gate: the answer, and no review.
     found = _plan(monkeypatch, False, ("OWN", .95, .95), ("OWN", .93, .93))
@@ -290,6 +490,7 @@ def test_in_the_product_the_review_is_asked_where_the_two_do_not_agree_and_the_m
 
 
 def test_a_held_out_run_counts_at_the_unraised_gate_and_asks_the_review_wherever_another_computer_would(monkeypatch):
+    monkeypatch.setattr(meaning, "AGREEMENT_WRITES", True)  # the agreement path, as the form first had it
     wide = meaning.review_range()
     assert wide == calibration.carried(calibration.carried(.75)) > .97
     low = meaning.held_out()["support"]
@@ -314,11 +515,13 @@ def test_a_held_out_run_counts_at_the_unraised_gate_and_asks_the_review_wherever
     assert _plan(monkeypatch, True, ("OWN", .80, .80), ("OWN", .80, .95), .97)[1:] == (True, True)
 
 
-def test_where_the_agreement_does_not_write_by_itself_every_answer_needs_the_review(monkeypatch):
-    assert meaning.AGREEMENT_WRITES is True  # as the form was first fixed; the wide test decides
-    with_it = meaning.version(OWN)
+def test_the_agreement_does_not_write_by_itself_and_every_answer_needs_the_review(monkeypatch):
+    # Decided on the wide test: two near-misses had both first models above the gate for the allowing meaning.
+    assert meaning.AGREEMENT_WRITES is False
+    without = meaning.version(OWN)
+    monkeypatch.setattr(meaning, "AGREEMENT_WRITES", True)
+    assert meaning.version(OWN) != without  # another question
     monkeypatch.setattr(meaning, "AGREEMENT_WRITES", False)
-    assert meaning.version(OWN) != with_it  # another question
     agreed = {"d1-2b": R("OWN", .95, .95), "d3-nano": R("OWN", .95, .95)}
     for held_out in (False, True):
         monkeypatch.setattr(meaning, "HELD_OUT", held_out)
