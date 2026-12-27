@@ -328,13 +328,28 @@ from .cases import ServiceError
 #      same-side-pending-v17): no original is read otherwise, and cases kept from before are counted again.
 #      A waiting row that its table prints a second time names the row of its first print (row_direction_open.again),
 #      and the list of waiting payments shows it once.
-REREAD_GENERATION = 77
+#  78  amount-sign-reading-v24: a payment its bank prints below its reversal within one second is taken back where the
+#      balances of that second put it first; formerly both counted. A reversal or payment printed again goes out with
+#      its pair; formerly the second print counted. Of several equal payments of one day the one a reversal may as well
+#      take back carries a question.
+#      table-structure-reading-v23: a table that quotes every cell and holds a bare quotation mark inside one ("abc"de") is
+#      read; before, the file or the member of an archive was refused whole. A line whose cells cannot be told waits alone.
+#  79  amount-sign-reading-v25: a payment and its reversal in a second of more than six rows leave the count where the
+#      balances put the payment first; formerly both counted. A payment of the reversal's own second is taken before one
+#      hours earlier, and an equal payment of another day of the week carries the question which of them came back.
+#      No reversal takes back another print of itself: a payment and its reversal printed twice in one second leave whole.
+#      A pair stays where the row after the second runs on from the balance that only the payment left.
+#      A reversal that the balances prove moved money takes its payment back also where the page prints a row with the
+#      same balance above it; formerly both counted.
+#  80  posting-identity-v18: an account that its table lists whole more than once counts once also where its times and
+#      balances disagree; formerly a few of the repeated rows counted twice and were asked.
+REREAD_GENERATION = 80
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {77: "c08df03682089048b87fb2e91f22d59a"}
+READINGS_PINNED = {80: "2bd264a1301c6d8db1656181716a5521"}
 
 
 def readings_digest():
@@ -2063,13 +2078,16 @@ def _mark_read(case_id, originals, labels, cells=None):
             active = """exists (select 1 from import_source_operations o
                          where o.case_id=? and o.source_id=x.source_id and o.active)"""
             path = Path(cells).as_posix()
+            content = f"select count(*) n,sum(hash(source_id,{columns})) h from import_identity_cells where case_id=?"
+            before = db.q_raw(content, [case_id])
             db.x(f"""delete from import_identity_cells where case_id=? and source_id in
                      (select distinct x.source_id from read_parquet(?) x where {active})""", [case_id, path, case_id])
             db.x(f"""insert into import_identity_cells(case_id,source_id,{columns})
                      select ?,x.source_id,{columns} from read_parquet(?) x where {active}""", [case_id, path, case_id])
-            # A counterparty cell can now be read as the own number of its row.
+            # A counterparty cell can now be read as the own number of its row, and what a waiting row writes of itself
+            # is kept for one revision (ledger_navigation._of_case).
             from app import analysis_snapshot, own_transfers
-            if own_transfers.refresh(db.con(), case_id):
+            if own_transfers.refresh(db.con(), case_id) or db.q_raw(content, [case_id]) != before:
                 analysis_snapshot.invalidate(case_id, refresh_source_index=False)
         finally:
             Path(cells).unlink(missing_ok=True)

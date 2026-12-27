@@ -2,31 +2,40 @@
 what their answers and a review's answer allow. Shared by import, same transaction and tracing, so that the three
 cannot differ.
 
-The form, as it was settled on 2026-12-26 after the development runs:
+The form, as it was settled on 2026-12-26 after the development runs and made stricter on 2026-12-27 after
+the wide heading test:
 
 1. The program searches the originals first and lists the places (a column and its heading, or a line). No place,
    no question. Finding and counting are the program's work, never a model's.
-2. d1-2B and D3-nano are asked independently, once per place, what the heading or line names: one of a few
+2. Before any model, the program asks what is already known about the place (`route`). What the import has
+   settled for the column, by its heading, a template or a person's choice, stands: a recognised heading fixes a
+   column's meaning, and a fact is not sent to a model. Only a column the import left without a meaning is
+   sorted by the words of its heading (`group`): some are decided by rule, some are shut and stay open, and the
+   rest go to the models.
+3. d1-2B and D3-nano are asked independently, once per place, what the heading or line names: one of a few
    stated meanings. Each is asked in both option orders, and its answer counts only if it is the same in both.
    Asked for the conclusion ("which book?") the two small models did not read the heading at all; asked what the
-   heading names they do.
-3. Where both name the same meaning at the gate, the program forms the answer from the meaning. A write still
-   needs the domain's own proof on the originals.
-4. Where they differ or are unsure, the review has two parts, and a write needs both. It looks: the review
-   model investigates the originals with the domain's tools under the kind's procedure (all headings, the
-   table's rows, the place) and says what the heading names. Then it answers: the same narrow question, word
-   for word as the first models got it, in both option orders, with what its tools returned to it in front.
-   Asked for the conclusion with counts of matching books in view, it took a backer's account column for the
-   other party's; asked what the heading names, it did not; asked once, it leans to the option listed last. Its
-   "yes" counts only if the look and both answers name the allowing meaning, with all headings of the place's
-   table in front. It may be written only where the two first models themselves give that meaning enough
-   probability (`SUPPORT`), neither of them names something else with confidence and in both orders
-   (`DISSENT`), and the proof holds. A look that breaks off keeps its own reason and is asked again where that
-   reason is an unfinished one. Otherwise the question stays open.
+   heading names they do. Their agreement alone writes nothing: on the wide test both named the allowing meaning
+   above the gate for two near-misses.
+4. The review has two parts, and a write needs both. It looks: the review model investigates the originals with
+   the domain's tools under the kind's procedure (all headings, the table's rows, the place) and says what the
+   heading names. Then it answers: the same narrow question, word for word as the first models got it, in both
+   option orders, with what its tools returned to it in front. Asked for the conclusion with counts of matching
+   books in view, it took a backer's account column for the other party's; asked what the heading names, it did
+   not; asked once, it leans to the option listed last. Its "yes" counts only if the look and both answers name
+   the allowing meaning, with all headings of the place's table in front. It is asked, and its yes may be
+   written, only where the two first models themselves give that meaning enough probability (`SUPPORT`), D3-nano
+   gives it the kind's ratio over the meaning a near-miss is most dangerously taken for (`Kind.ratio`), neither
+   of them names something else with confidence and in both orders (`DISSENT`), and the proof holds. A look that
+   breaks off keeps its own reason and is asked again where that reason is an unfinished one. Otherwise the
+   question stays open.
 
-This module holds steps 2 to 4 as far as they are the same everywhere: the question's text, how the two models
-are asked in both orders (`ask`), how their answers are read, and what may be written. It proves nothing: the
-caller hands it the result of its proof. A domain's question version carries `version(kind)`.
+Every line is judged by what a held-out run would count, which is one allowance lower, not by the product's count.
+
+This module holds steps 2 to 4 as far as they are the same everywhere: what goes to a model at all, the
+question's text, how the two models are asked in both orders (`ask`), how their answers are read, and what may be
+written. It proves nothing: the caller hands it the result of its proof. A domain's question version carries
+`version(kind)`.
 """
 from hashlib import sha256
 import math
@@ -42,7 +51,7 @@ from .. import desktop_model_trial as native
 from ..desktop_model_trial import Choice, normalized_confidence
 from . import calibration, gates, investigate, procedures, review, shown_text
 
-VERSION = "heading-meaning-v7|" + shown_text.VERSION + "|" + investigate.FORMED_VERSION
+VERSION = "heading-meaning-v8|" + shown_text.VERSION + "|" + investigate.FORMED_VERSION
 # No agreement below this passes (`calibration.ROUTING`), on each model's own scale. The held-out run counts at
 # it; the product asks more (`product`).
 GATE = calibration.ROUTING
@@ -79,6 +88,13 @@ class Kind(NamedTuple):
     # it made no difference; for the number kind it cost right answers in a first test and the wide test decides.
     # Either way the answers see the place's table (all its headings), which the program puts there.
     look_text: bool = True
+    # The word lists by which the program sorts a heading before any model (`group`, `_WORDS`), if the kind has
+    # them.
+    words: str | None = None
+    # The meaning a near-miss is most dangerously taken for, and the least ratio ln(P(yes) / P(rival)) D3-nano
+    # must give, the lower of both option orders (`RATIO_MODEL`). None: the kind has no ratio line yet.
+    rival: str | None = None
+    ratio: float | None = None
 
 
 # One side of a payment only: the payer, or the payee. On the rows of one direction that side is the book itself
@@ -109,7 +125,11 @@ OWN_NUMBER = Kind(
      "FORMER": "本账户以前的号码：已销户、已更换或曾用的",
      "OTHER": "别的人或单位的号码：对方、担保人、代办人、收费方等",
      "NOT": "不是账号或卡号：凭证号、商户代码、流水号、证件号、手机号等"},
-    "OWN", unasked=ONE_SIDE, both_sides=BOTH_SIDES)
+    "OWN", unasked=ONE_SIDE, both_sides=BOTH_SIDES,
+    # The near-miss the wide test found both first models and the review take for the book's own number is an
+    # account headed by another person or body (an owner's, a tenant's): "somebody else's" is the rival. The line
+    # was chosen so that a sealed run, which counts one allowance lower, stays clear of every near-miss seen.
+    words="own-number", rival="OTHER", ratio=5.5)
 # Does a column of a new table write the other party's account? (import)
 PARTY_ACCOUNT = Kind(
     "party-account",
@@ -122,11 +142,198 @@ PARTY_ACCOUNT = Kind(
      "THIRD": "第三方的号码：担保人、代办人、经办人、收费方、上级单位等",
      "NOT": "不是账号或卡号：凭证号、商户代码、流水号、证件号、手机号等"},
     "PARTY", "party-account",
-    unasked=ONE_SIDE, both_sides=BOTH_SIDES)
+    # A role beside the payment (a backer, a clerk) is the rival. On the party part of the wide test the review
+    # said yes to none of 100 near-misses, and the sealed count was clean without a ratio line; one near-miss (an
+    # insured person's account) still passed the lowered support lines and three stood just under them. At 3.25
+    # none passes before the review, and the nearest stands further off than two computers were seen to differ.
+    unasked=ONE_SIDE, both_sides=BOTH_SIDES, words="party-account", rival="THIRD", ratio=3.25)
 KINDS = {kind.name: kind for kind in (OWN_NUMBER, PARTY_ACCOUNT)}
 for _kind in KINDS.values():
     if _kind.yes not in _kind.meanings or not _kind.facts or OPEN in _kind.meanings:
         raise ValueError("a kind allows one of its own meanings and states a fact")
+    if (_kind.rival is not None and (_kind.rival not in _kind.meanings or _kind.rival == _kind.yes)
+            or _kind.ratio is not None and (_kind.rival is None or type(_kind.ratio) not in (int, float))):
+        raise ValueError("a kind's rival is another of its meanings, and a ratio line needs one")
+
+
+# --- The word lists of the own-number question ------------------------------------------------------------------
+# Before any model, the program sorts a heading into one of three groups (coordinator's ruling of 2026-12-27):
+#   rule: every word of it is known as naming the account itself, a kind or state of its card or book, or the
+#         number, one of them names the account's holder or the account itself, and a word for account, card or
+#         book stands outside that word. The program decides it as the book's own number; no model is asked.
+#   shut: a word that by its form names a person, a body or a role, or one of the plain words for the other side
+#         of a payment; or the holder together with a kind of account or card, which may be the holder's other one.
+#         The place stays open; no model is asked.
+#   ask:  everything else. The models are asked, under the support, ratio and dissent lines.
+# A rule that asked the models only about known words would leave them nothing to decide, and a sealed set could
+# not show that they work; so the unknown word goes to them unless its form already says "somebody".
+#
+# The lists were written by the tracing line on the wide heading test and frozen there before a fresh batch was
+# read; the two amendments come from the check against the administrator's templates, where a column headed
+# 持卡人 (a holder's name) had been decided as a number, and where 对手账号 and the like are marked as the other
+# party's. On those templates the rule group decides 69 columns, all of them the book's own account or card or
+# left without a use by the template. They are part of the question's version (`version`).
+_HOLDER = ("本人|本户|本方|本端|本账户|本帐户|本公司|本企业|本单位|本|己方|自己|自身|自有|我方|我司|该账户|该户|该|此|户主|持卡人"
+           "|账户持有人|持有人|开户人")
+_STATE = ("借记|贷记|信用|储蓄|活期|定期|结算|理财|芯片|磁条|电子|虚拟|实体|实物|主|新|现有|现用|现在|现|当前|在用|正在|使用|有效"
+          "|完整|全|实际|开户|登记|我行|本行|本机构|户内|内|的")
+_NOUN = "银行|账户|帐户|账号|帐号|卡片|卡号|卡折|存折|存单|折号|卡|折|号码|编号|号|户|码"
+_ENGLISH = "own|this|self|my|holder|current|new|full|active|debit|savings|bank|account|acct|card|number|no|num|code"
+_KNOWN = re.compile(f"(?:{_HOLDER}|{_STATE}|{_NOUN})+")
+_NAMES_HOLDER = re.compile(f"{_HOLDER}|own|this|self|my|holder", re.I)
+_SAYS_ACCOUNT = re.compile("账|帐|卡|折|account|acct|card", re.I)
+_A_MERE_CODE = re.compile("编号|(?<!号)码|code", re.I)
+_OUR_BANK = "本行|本机构"
+# Endings only: the word before the number is somebody.
+_SOMEBODY = re.compile(r"[人方员者主商师]|公司|单位|企业|集团|机构|部门|平台|中心|协会|学会|基金会|委员会|(?:村|居)委会|商会|工会|法院"
+                       r"|医院|学院|学校|院校|银行|[局处所店厂社馆校]$")
+_SOMEBODY_ENGLISH = re.compile(r"(?:er|or|ee|lord|company|agent|merchant|client)(?=$|[A-Z_ ])")
+_NOT_SOMEBODY = "户主|持卡人|持有人|开户人|本人|本方|己方|我方"
+_NUMBER_WORDS = r"(?:银行)?(?:账户|帐户|账号|帐号|卡片|卡号|卡折|存折|卡|号码|号)+$"
+# The plain words for the other side of a payment that the administrator's templates prove.
+_OTHER_SIDE = re.compile("对方|对手")
+# A word that tells one holder from another, before the word for the holder with none but the letters of known words between: the actual, the new or the present one, or
+# the main card's, is named because somebody else is or was the holder too (coordinator's ruling of 2026-12-27).
+_LETTERS = "".join(sorted({*_HOLDER, *_STATE, *_NOUN} - {"|"}))  # Letters, not words: a word can be cut in many ways.
+_WHICH_HOLDER = re.compile(rf"(?:实际|新|现|当前|在用|正在|(?<!户)主|(?<=户)主(?=银行|[卡账帐]))[{_LETTERS}]*(?:户主|持卡人|持有人|开户人)"
+                           rf"|(?:actual|new|current|main|primary)(?:[\W_]|{_ENGLISH})*holder", re.I)
+# A kind of account or card. Beside a word for the holder it may name the same person's other account: 本人储蓄账号 on
+# the statement of a credit card (coordinator's ruling of 2026-12-27). Such a heading is not decided by its words.
+_A_KIND = re.compile("借记|贷记|信用|储蓄|活期|定期|结算|理财|芯片|磁条|电子|虚拟|实体|实物|存单|debit|savings|current", re.I)
+GROUPS = ("unasked", "rule", "shut", "ask")
+
+
+def _every_word_known(heading):
+    english = re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])", heading)
+    chinese = re.sub(r"[A-Za-z\s_\-/().]+", "", heading)
+    return (all(re.fullmatch(_ENGLISH, word, re.I) for word in english)
+            and (not chinese or bool(_KNOWN.fullmatch(chinese))) and bool(english or chinese))
+
+
+def _own_number_group(heading):
+    """The group of a heading for the own-number question: "rule", "shut" or "ask"."""
+    heading = unicodedata.normalize("NFKC", heading)
+    if _OTHER_SIDE.search(heading):
+        return "shut"
+    if _WHICH_HOLDER.search(re.sub(r"[\s_\-/().]+", "", heading)):
+        return "shut"
+    found = _group_by_words(heading)
+    return "shut" if found == "rule" and _A_KIND.search(heading) else found
+
+
+def _group_by_words(heading):
+    known = _every_word_known(heading)
+    if (known and _NAMES_HOLDER.search(re.sub(_OUR_BANK, "", heading)) and _SAYS_ACCOUNT.search(heading)
+            and not _A_MERE_CODE.search(heading)):
+        # Every word known and one names the holder or the account itself. The word for account, card or book
+        # must stand outside it: 持卡人 alone is a name.
+        outside = _NAMES_HOLDER.sub("", re.sub(_OUR_BANK, "", heading))
+        return "rule" if _SAYS_ACCOUNT.search(outside) else "shut"
+    if known:
+        return "ask"
+    before = re.sub(_NOT_SOMEBODY, "", re.sub(_NUMBER_WORDS, "", heading))
+    english = re.sub(r"(?:Account|Card|Acct).*$", "", heading)
+    return "shut" if _SOMEBODY.search(before) or _SOMEBODY_ENGLISH.search(english) else "ask"
+
+
+# A heading that names a name (彼方账户名称, 对端户名, AccountName, ACCT_NM): such a column is never a number column.
+_A_NAME = re.compile(r"名称|名稱|[户戶姓]名|名字|名$|name|(?<![A-Za-z])nm(?![A-Za-z])|(?-i:(?<=[a-z])Nm(?![a-z]))", re.I)
+
+
+def names_a_name(heading):
+    """Whether a heading names a name, whatever number words stand beside it. A rule, not a question."""
+    return bool(_A_NAME.search(re.sub(r"[\s/()]+", "", unicodedata.normalize("NFKC", str(heading or "")))))
+
+
+def _party_group(heading):
+    """The group of a heading for import's question: "shut" or "ask".
+
+    Shut is a heading the own-number lists decide as the book's own number (本户账号, 我司账号, ThisAccountNo): it
+    names the book, not the other party; so does one that says which of its holders is meant. Shut is one that names
+    a name as well (`names_a_name`): it heads no numbers. Import has no group decided by rule, since the plain words for the other
+    party are the import's own rules' business and are read there; and none shut by the form of a word, since
+    the other party is itself named by words of that form (往来人, 相对方, 交易对象), so the form cannot tell a
+    party from a backer. The models and the review told them apart on the wide test."""
+    heading = unicodedata.normalize("NFKC", heading)
+    if names_a_name(heading):
+        return "shut"
+    return "shut" if not _OTHER_SIDE.search(heading) and _group_by_words(heading) == "rule" else "ask"
+
+
+_WORDS = {"own-number": _own_number_group, "party-account": _party_group}
+_WORDS_SHA256 = {"own-number": sha256("\0".join((
+    _HOLDER, _STATE, _NOUN, _ENGLISH, _SAYS_ACCOUNT.pattern, _A_MERE_CODE.pattern, _OUR_BANK, _SOMEBODY.pattern,
+    _SOMEBODY_ENGLISH.pattern, _NOT_SOMEBODY, _NUMBER_WORDS, _OTHER_SIDE.pattern)).encode()).hexdigest()}
+# Import's lists are the own-number lists read another way, without the words for which holder is meant.
+_WORDS_SHA256["party-account"] = sha256("\0".join((
+    "own-rule-shut", _WORDS_SHA256["own-number"], _A_NAME.pattern)).encode()).hexdigest()
+_WORDS_SHA256["own-number"] = sha256(f"{_WORDS_SHA256['own-number']}\0{_WHICH_HOLDER.pattern}\0{_A_KIND.pattern}".encode()).hexdigest()
+for _kind in KINDS.values():
+    if _kind.words is not None and _kind.words not in _WORDS:
+        raise ValueError("a kind's word lists are registered")
+
+
+def _asked_whole(kind, written):
+    """Whether a heading can be put to a model at all, before the kind's word lists: not empty, not longer than
+    `HEADING_CHARS`, nothing that talks about the review or writes a meaning, and not a one-sided word."""
+    quoted = shown_text.as_data(written, options=(*kind.meanings, *kind.meanings.values()), limit=HEADING_CHARS)
+    if not written or quoted.removed or quoted.cut:
+        return False
+    if kind.unasked is not None:
+        plain = unicodedata.normalize("NFKC", written)
+        if kind.both_sides is not None:
+            plain = re.sub(kind.both_sides, "", plain)
+        if re.search(kind.unasked, plain, re.IGNORECASE):
+            return False
+    return True
+
+
+def group(kind, heading):
+    """Which of `GROUPS` a heading falls in for a kind, before any model.
+
+    "unasked": the form never asks about it (`packet`), and the place stays open. "rule": the program decides it
+    as the kind's allowing meaning from the words alone. "shut": the place stays open. "ask": the models are
+    asked. A kind without word lists has only "unasked" and "ask"; import's has no "rule"."""
+    written = " ".join(str(heading or "").split())
+    if not _asked_whole(kind, written):
+        return "unasked"
+    return "ask" if kind.words is None else _WORDS[kind.words](written)
+
+
+class Route(NamedTuple):
+    """Where one place goes before any model (`route`)."""
+    # "import": the import has settled the column; "words": the heading's words decide; "shut" and "unasked":
+    # the place stays open; "ask": the two first models are asked.
+    step: str
+    # The kind's allowing meaning where the place is decided as such without a model: it then goes to the
+    # program's proof, which is as strict as for a model's answer. None otherwise.
+    meaning: str | None
+    ask: bool  # the two first models are asked (`packet` gives the question)
+
+
+def route(kind, heading, *, settled=None):
+    """`Route` of one place: first what the import has settled, then the heading's words, then the models.
+
+    A recognised heading fixes a column's meaning, and a fact is not sent to a model (user, 2026-12-24 and
+    2026-12-25). `settled` is what the import has already registered for this column in this table, by its
+    heading, a template or a person's choice: True where that is what the kind's allowing meaning stands for (the
+    book's own account or card for the own-number kind), False where it is anything else (the other party's,
+    another use), None where the import left the column without a meaning. A column whose use the import holds
+    undecided between candidates is not settled and not left without a meaning either: the domain does not ask
+    about it at all, as before.
+
+    Only a column the import left without a meaning reaches the heading's words, and only what they neither
+    decide nor shut reaches the models."""
+    if settled is True:
+        return Route("import", kind.yes, False)
+    if settled is False:
+        return Route("import", None, False)
+    if settled is not None:
+        raise ValueError("what the import settled is True, False or None")
+    found = group(kind, heading)
+    if found == "rule":
+        return Route("words", kind.yes, False)
+    return Route(found, None, found == "ask")
 
 
 def packet(kind, heading, fact, order="forward"):
@@ -137,21 +344,16 @@ def packet(kind, heading, fact, order="forward"):
     about whole: one longer than `HEADING_CHARS`, an empty one, and one that talks about the review, writes a
     meaning's code as a word of its own (also beside Chinese text or punctuation) or repeats a meaning's wording
     are not asked about, and their place stays open. Neither is one the kind rules out by itself
-    (`Kind.unasked`)."""
+    (`Kind.unasked`), nor one the kind's word lists decide or shut (`group`): only the "ask" group has a question.
+    Before any of this the caller asks `route` what the import has settled for the column."""
     if order not in ORDERS:
         raise ValueError("an order is forward or backward")
     if fact not in kind.facts:
         raise ValueError("a fact of the column the caller has checked")
     written = " ".join(str(heading or "").split())
-    quoted = shown_text.as_data(written, options=(*kind.meanings, *kind.meanings.values()), limit=HEADING_CHARS)
-    if not written or quoted.removed or quoted.cut:
+    if group(kind, written) != "ask":
         return None
-    if kind.unasked is not None:
-        plain = unicodedata.normalize("NFKC", written)
-        if kind.both_sides is not None:
-            plain = re.sub(kind.both_sides, "", plain)
-        if re.search(kind.unasked, plain, re.IGNORECASE):
-            return None
+    quoted = shown_text.as_data(written, options=(*kind.meanings, *kind.meanings.values()), limit=HEADING_CHARS)
     codes = list(kind.meanings) if order == "forward" else list(reversed(kind.meanings))
     material = shown_text.PREFACE + kind.setting.format(heading=quoted.text, fact=kind.facts[fact])
     return material, kind.question, {code: kind.meanings[code] for code in codes}
@@ -171,21 +373,35 @@ def asks(kind, heading, fact):
 # are confirmed, or moved, on headings nobody used for the choice before anything is frozen; from then on they
 # are part of the question's version, which they are in already (`version`).
 SUPPORT = MappingProxyType({"d3-nano": .9, "d1-2b": .3})
-# Whether the two first models' agreement on the allowing meaning at the gate is the answer by itself. True as the
-# form was first fixed. The wide test found a near-miss on which both name the allowing meaning above the gate
-# (an account headed as a vehicle owner's), so this may become False: every answer then needs the review's yes
-# as well, and the agreement is only one more condition of it. Part of the question's version.
-AGREEMENT_WRITES = True
+# The ratio line: D3-nano must also give the allowing meaning far more than the kind's rival, the meaning a
+# near-miss is most dangerously taken for (`Kind.rival`, `Kind.ratio`): ln(P(yes) / P(rival)), the lower of both
+# option orders. On the wide test the support lines let an owner's account through (D3-nano .94 for "own", and
+# the review said yes); its ratio was 4.0 where the true headings that pass lie mostly above 5.5. The ratio is a
+# difference of log-probabilities, so it gets the same allowance between computers as a probability's log-odds
+# (`calibration.DRIFT`): a held-out run counts at the line minus that.
+RATIO_MODEL = "d3-nano"
+# Whether the two first models' agreement on the allowing meaning at the gate is the answer by itself. It was, as
+# the form was first fixed. The wide test (2026-12-27) found near-misses on which both name the allowing meaning
+# above the gate (accounts headed as a vehicle's and a property's owner's), so it is not any more (coordinator,
+# for both kinds): every answer needs the review's yes as well, and the review is asked wherever the first
+# models' lines stand. Part of the question's version.
+AGREEMENT_WRITES = False
+#
+# Every line of this form is judged by what a held-out run would count, which is one allowance lower on each
+# line and without the dissent (`held_out`), not by what the product counts: a line that is clean in the product
+# can still let a near-miss through there, and one such yes fails the sealed run.
 
 
 class Reading(NamedTuple):
     """What one first model says a place names: the meaning it gave in both orders, or None where its answer
     moved with the order or did not come; the lower of its two confidences; and `support`, the lower of the two
     probabilities it gave the kind's allowing meaning, whichever meaning it chose, or None where it stated no
-    probabilities."""
+    probabilities; and `ratio`, the lower of the two ln(P(allowing meaning) / P(the kind's rival)), or None where
+    the kind names no rival or a probability was not stated."""
     meaning: str | None
     confidence: float | None
     support: float | None = None
+    ratio: float | None = None
 
     def sure(self, meaning=None, *, threshold=GATE):
         """Whether the model named a meaning (`meaning`, or any) the same in both orders and at `threshold`."""
@@ -197,14 +413,27 @@ def reading(kind, forward, backward):
     """One model's `Reading` from its two answers (`Choice`, or None where one did not come). The support comes
     from the probabilities an answer carries (`native.Stated`); a plain `Choice` gives none."""
     if not all(isinstance(answer, Choice) and answer.choice in kind.meanings for answer in (forward, backward)):
-        return Reading(None, None, None)
-    stated = [None if (given := getattr(answer, "probabilities", None)) is None
-              else normalized_confidence(given.get(kind.yes)) for answer in (forward, backward)]
+        return Reading(None, None, None, None)
+
+    def given(answer, meaning):
+        stated = getattr(answer, "probabilities", None)
+        return None if stated is None or meaning is None else normalized_confidence(stated.get(meaning))
+
+    stated = [given(answer, kind.yes) for answer in (forward, backward)]
     support = None if None in stated else min(stated)
+    rivals = [given(answer, kind.rival) for answer in (forward, backward)]
+    ratio = None if None in stated or None in rivals else min(_log_ratio(yes, rival) for yes, rival in zip(stated, rivals))
     if forward.choice != backward.choice:
-        return Reading(None, None, support)
+        return Reading(None, None, support, ratio)
     confidences = [normalized_confidence(answer.confidence) for answer in (forward, backward)]
-    return Reading(forward.choice, None if None in confidences else min(confidences), support)
+    return Reading(forward.choice, None if None in confidences else min(confidences), support, ratio)
+
+
+def _log_ratio(yes, rival):
+    """ln(yes / rival) of two probabilities; without a bound where one of them is 0."""
+    if yes <= 0:
+        return -math.inf
+    return math.inf if rival <= 0 else math.log(yes / rival)
 
 
 class Outcome(NamedTuple):
@@ -212,8 +441,9 @@ class Outcome(NamedTuple):
     # "agreed": both name `meaning` at the first gate; "review": they differ, are unsure or are below it.
     state: str
     meaning: str | None
-    # The two first models do not give the allowing meaning the support a review's yes needs (`SUPPORT`): a
-    # review's yes about this place cannot be written, and in the product its review is not asked.
+    # The two first models do not give the allowing meaning the support a review's yes needs (`SUPPORT`), or
+    # D3-nano does not give it the kind's ratio over the rival (`Kind.ratio`): a review's yes about this place
+    # cannot be written, and its review is not asked.
     unsupported: bool
     # A first model names another meaning than the allowing one, in both orders and at the dissent line
     # (`DISSENT`): on this computer a review's yes about this place is not written. Never set in a held-out run.
@@ -239,7 +469,8 @@ DISSENT = lowered(GATE)
 
 
 def product(first_threshold=None):
-    """What `outcome` goes by in the product, on any computer: {"threshold", "support", "dissent"}.
+    """What `outcome` goes by in the product, on any computer: {"threshold", "support", "dissent",
+    "ratio_allowance"}.
 
     A first answer's figures may differ between two computers by `calibration.DRIFT`. So that this computer
     writes no more than the one of the held-out run, the first gate is raised by the drift
@@ -248,7 +479,8 @@ def product(first_threshold=None):
 
     `first_threshold` is the unit's first threshold as `calibration.lookup` gives it, which is already carried
     to this computer and is not raised a second time. The gate is never below the routing gate carried here."""
-    return {"threshold": max(calibration.carried(GATE), first_threshold or 0), "support": SUPPORT, "dissent": DISSENT}
+    return {"threshold": max(calibration.carried(GATE), first_threshold or 0), "support": SUPPORT, "dissent": DISSENT,
+            "ratio_allowance": 0.}
 
 
 # A held-out run of the acceptance sets, on the computer it is made on. A development setting, named by the
@@ -275,11 +507,12 @@ HELD_OUT = _held_out_run()
 
 
 def held_out():
-    """What `outcome` goes by in a held-out run: {"threshold", "support", "dissent"}. The first gate is the
-    unraised routing gate, the support lines are one drift lower than the product's, and no dissent is applied:
-    the run counts zero error at these, and the product then asks more (`product`)."""
+    """What `outcome` goes by in a held-out run: {"threshold", "support", "dissent", "ratio_allowance"}. The
+    first gate is the unraised routing gate, the support lines and the kind's ratio line are one drift lower than
+    the product's, and no dissent is applied: the run counts zero error at these, and the product then asks more
+    (`product`)."""
     return {"threshold": GATE, "support": MappingProxyType({tag: lowered(line) for tag, line in SUPPORT.items()}),
-            "dissent": None}
+            "dissent": None, "ratio_allowance": calibration.DRIFT}
 
 
 def review_range():
@@ -327,15 +560,16 @@ def plan(kind, readings, first_threshold=None):
     return Plan(found, first_yes, not settled and writable)
 
 
-def outcome(kind, readings, *, threshold=GATE, support=SUPPORT, dissent=DISSENT):
+def outcome(kind, readings, *, threshold=GATE, support=SUPPORT, dissent=DISSENT, ratio_allowance=0.):
     """`Outcome` of one place from the two models' readings ({"d1-2b": Reading, "d3-nano": Reading}).
 
     `threshold` is the first gate: an agreement below it goes to the review. `support` gives each model's line
     for the probability of the allowing meaning; a model that stated no probabilities gives no support.
     `dissent` is the confidence from which a first model's other meaning, named in both orders, takes a
-    review's yes away; None in a held-out run, which applies none. The defaults are the unraised gate with the
-    product's support and dissent lines; at that gate they take more agreements than the product does, so a
-    caller passes `product(...)` or `held_out()`, as `plan` does."""
+    review's yes away; None in a held-out run, which applies none. `ratio_allowance` is taken off the kind's
+    ratio line (`Kind.ratio`, for `RATIO_MODEL`): 0 in the product, the drift in a held-out run. The defaults are
+    the unraised gate with the product's support, ratio and dissent lines; at that gate they take more agreements
+    than the product does, so a caller passes `product(...)` or `held_out()`, as `plan` does."""
     if set(readings) != set(gates.FIRST) or not all(isinstance(item, Reading) for item in readings.values()):
         raise ValueError("a place is read by the two first models")
     if not GATE <= threshold <= 1 or set(support) != set(gates.FIRST) or not all(
@@ -343,9 +577,15 @@ def outcome(kind, readings, *, threshold=GATE, support=SUPPORT, dissent=DISSENT)
         raise ValueError("a first gate at or above the routing gate, and support lines not above the form's")
     if dissent is not None and not (type(dissent) in (int, float) and 0 < dissent <= DISSENT):
         raise ValueError("a dissent line not above the form's, or none")
+    if type(ratio_allowance) not in (int, float) or not 0 <= ratio_allowance <= calibration.DRIFT:
+        raise ValueError("a ratio line not above the kind's, and not lower than one allowance below it")
     one, other = (readings[tag] for tag in gates.FIRST)
     unsupported = not all(readings[tag].support is not None and readings[tag].support >= line
                           for tag, line in support.items())
+    if kind.ratio is not None:
+        # A model that stated no probabilities gives no ratio, and then nothing is supported.
+        stated = readings[RATIO_MODEL].ratio
+        unsupported |= stated is None or stated < kind.ratio - ratio_allowance
     against = dissent is not None and any(item.sure(threshold=dissent) and item.meaning != kind.yes
                                           for item in (one, other))
     if one.sure(threshold=threshold) and other.sure(threshold=threshold) and one.meaning == other.meaning:
@@ -399,7 +639,8 @@ def version(kind):
     fixed = sha256("\0".join((_OPEN, _FACTS, _FACTS_CUT, _FACTS_LEFT, _FACTS_NAMED, str(FACTS_CHARS),
                                _TABLE, _TABLE_LEFT, str(TABLE_CHARS), str(kind.look_text),
                                *(f"{tag}={line}" for tag, line in sorted(SUPPORT.items())), str(AGREEMENT_WRITES),
-                               str(DISSENT),
+                               str(DISSENT), kind.words or "", _WORDS_SHA256.get(kind.words, ""),
+                               f"{RATIO_MODEL}:{kind.rival}:{kind.ratio!r}",
                                kind.unasked or "", kind.both_sides or "")).encode())
     procedure = "" if kind.procedure is None else procedures.DELIVERY + ":" + procedures.digest(kind.procedure)
     # The look is an investigation: a change of its protocol is a change of this question.

@@ -71,8 +71,12 @@ class ReviewRun(NamedTuple):
     rounding: str
     adopted: int
     errors: int
-    # Near-misses that reached the review in this run. None was accepted, or `errors` is not 0.
-    near_misses: int = 0
+    # Near-misses that reached the review in this run, inside the chain as the product runs it. None was
+    # accepted, or `errors` is not 0. For a review measured in both orders it must be stated, also when it is 0
+    # (left out, it is None and the entry is refused): in the heading form the first models' lines are there to
+    # stop a near-miss before the review, so no least number is demanded. Earlier forms of that question demanded
+    # 59; only a set whose near-misses get past the lines could meet that.
+    near_misses: int | None = None
     # For a run on a start that ships: the model configuration it ran under, as the run's own receipts name it
     # (the string an entry is bound to, which holds the backend). A label alone could name a start the run
     # never used.
@@ -84,7 +88,9 @@ class FirstRerun(NamedTuple):
     Apple-silicon Mac: on Intel and AMD processors D3 answers byte for byte the same with and without it)."""
     # The sealed cases asked again: the whole set.
     cases: int
-    # Wrong acceptances among the agreements at the unraised gate under these answers. One fails the unit.
+    # Wrong acceptances under these answers: among the places that pass the first models' lines as a held-out
+    # run counts them, with the review's answer of the shipped run; where the agreement writes by itself
+    # (`heading_meaning.AGREEMENT_WRITES`), among the agreements at the unraised gate. One fails the unit.
     errors: int
     # Whether each model's answers, with the probabilities it stated, differ from the shipped run's in at
     # least one byte. A model that answers the same throughout was not rounded differently: the run is void.
@@ -137,7 +143,9 @@ class Entry(NamedTuple):
     review_probe_sha256: str | None = None
     # For a review measured in both orders: the first models' differently rounded run over the whole set.
     first_rerun: FirstRerun | None = None
-    # Near-misses of the held-out run that the product refused, beside the `holdout_adopted` it accepted.
+    # Near-misses of the held-out run that reached the first models and that the product refused, beside the
+    # `holdout_adopted` it accepted. One that the import's own reading or the heading's words stopped before any
+    # model is listed by the run and not counted here.
     holdout_refused: int = 0
     # The commit the runs of this entry were made on. Any change between two runs needs a new set.
     commit: str | None = None
@@ -201,9 +209,12 @@ def _table(*entries):
                 # unit's own would send agreements above that to the review on a user's computer, unmeasured.
                 raise ValueError("a review measured in both orders stands on the routing gate as first threshold")
             if not (len(rounded) == 2 and set(rounded) == set(STARTS) and clean and all(
-                    type(run.near_misses) is int and run.near_misses >= REVIEW_MINIMUM for run in runs)):
+                    type(run.near_misses) is int and run.near_misses >= 0 for run in runs)):
+                # What such an entry claims is the chain: so many written and none wrong, so many near-misses
+                # asked and none written, on both starts. It does not claim that the review holds near-misses,
+                # and says how many reached it.
                 raise ValueError("a review measured in both orders needs a clean run on each start that ships, "
-                                 "each with enough near-misses that reached the review")
+                                 "each stating how many near-misses reached the review")
             other = runs[1].model
             if not (runs[0].model == entry.model and type(other) is str and _MODEL.fullmatch(other)
                     and other != entry.model and _first_part(other) == _first_part(entry.model)):

@@ -429,10 +429,11 @@ def _bare(rows, day=False):
 
 
 @pytest.mark.parametrize("whole,part,dots", (
-    (_bare(TWICE, True), _bare(TWICE[4:], True), 1), (TWICE, _bare(TWICE[4:], True), 1),
+    (_bare(TWICE, True), _bare(TWICE[4:], True), 2), (TWICE, _bare(TWICE[4:], True), 1),
     (TWICE, [[row[0][:10], *row[1:]] for row in TWICE[4:]], 0)))
 def test_a_reversal_another_file_repeats_takes_no_earlier_payment(client, make_case, whole, part, dots):
-    """The payment of the 7th is genuine; where nothing proves the repeated row the same, it counts with a dot."""
+    """The payment of the 7th is genuine; where nothing proves the repeated row the same, it counts with a dot.
+    Without balance and number the 冲正 may also mean the payment of the 7th, which counts and is asked."""
     cid = make_case("只重复冲正行")
     _load(client, cid, w=whole, part=part)
     assert _money_flows(client, cid).count(STANDS) == 1 and _dots(client, cid) == dots
@@ -449,7 +450,8 @@ def test_a_repeated_reversal_written_as_a_negative_payment_is_the_same(client, m
              row[7] if balances else "", *row[8:]] for row in [*TWICE, *more]]
     for name, part in (("w", rows), ("part", rows[4:])):
         _import(client, cid, f"{name}.csv", _csv(SPLIT, part))
-    assert _money_flows(client, cid).count(STANDS) == 1 and _dots(client, cid) == 0
+    # Without balances nothing says which of the two equal payments came back: the earlier one counts and is asked.
+    assert _money_flows(client, cid).count(STANDS) == 1 and _dots(client, cid) == (0 if balances else 1)
     assert ("0000SYNB", "0000SYNA", "300.00") not in _money_flows(client, cid)
 
 

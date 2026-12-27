@@ -89,8 +89,10 @@ class Pair(NamedTuple):
     free: bool
     # Free, and no second row may stand within _LONE of it either.
     alone: bool
-    # One of the rows is decided, but not with which: by count, or by an answer a later row now speaks against.
+    # One of the rows is decided, but not with which: by count, by a model, or by an answer a later row now speaks against.
     unsaid: bool
+    # Decided otherwise, and by a model alone: that clears no objection.
+    by_model: bool
 
 
 def _written(number):
@@ -104,7 +106,7 @@ def _written(number):
 class Case:
     """One case's open numbers and the rows that may answer for them, read once."""
 
-    def __init__(self, case_id, numbers=None, *, links=None, settled=None, apart=frozenset(), marked=frozenset()):
+    def __init__(self, case_id, numbers=None, *, links=None, settled=None, apart=frozenset(), marked=frozenset(), classes=None):
         """``settled``: {record: its counterpart, None where that is not said} of the records already decided, in place of
         the stored pairs, which a rebuild is about to replace;
         ``apart``: the pairs told apart; ``marked``: records that are no transfer, or whose balances speak against theirs."""
@@ -112,15 +114,68 @@ class Case:
         self.settled, self.marked = settled, marked
         # Of a stored case the user's own answers say it; a rebuild has them at hand.
         # What is said of one record is said of every record of the same payment.
-        said = () if settled is not None else [
-            pair for pair, fact in mirror_pairs._standing(case_id)[0].items() if fact[0] == "separate"]
-        self.apart = apart | mirror_pairs._Classes(case_id).expand(said) if said else apart
+        facts, _, decisions = mirror_pairs._standing(case_id)
+        said = [] if settled is not None else [pair for pair, fact in facts.items() if fact[0] == "separate"]
+        same = [pair for pair, fact in facts.items() if fact[0] == "same"]
+        modelled = [pair for pair in same if decisions[facts[pair][1]]["actor"] == "model"]
+        classes = classes or (mirror_pairs._Classes(case_id) if said or same else None)
+        self.apart = apart | classes.expand(said) if said else apart
+        # The records a model decided. A rebuild leaves out whom with (``settled``).
+        self.modelled = {one for pair in modelled for flow_id in pair for one in classes.of(flow_id)}
         self.records, self.dated = {}, set()
         self.known = self._known()
         wanted = None if numbers is None else sorted({key for key in map(_written, numbers) if key} - self.known)
         self.pairs = defaultdict(list)
         if wanted != []:
             self._read(wanted)
+        self.whose = self._whose([[classes.rep(one) for one in pair] for pair in same])
+
+    def _whose(self, same):
+        """{number: the books that hold the decided other side of a row writing it}. ``same``: the pairs answered to be one
+        transfer; whoever gave the answer, here it only speaks against every other book."""
+        if not self.pairs:
+            return {}
+        numbers = sorted(self.pairs)
+        rows = db.q_raw(f"""select id,number from (
+                select f.id,{mirror_cards._KEY.format("case when f.self_account=f.payer_account then f.raw_payee_account else f.raw_payer_account end")} number
+                from ledger_key_flows f where f.case_id=?
+                union select flow_id,{mirror_cards._KEY.format("coalesce(nullif(endpoint_card,''),endpoint_account)")}
+                from resolved_endpoints where case_id=? and role in ('payer','payee'))
+            where number in (select unnest(?::varchar[]))""", [self.case_id, self.case_id, numbers])
+        # What is decided stands under the record kept of a payment, whichever of its records writes the number.
+        kept = mirror_pairs.same_side_representatives(self.case_id)
+        payments = {row["id"]: kept.get(row["id"], row["id"]) for row in rows}
+        peers = defaultdict(set)
+        for one, other in (pair for two in same for pair in (two, two[::-1])):
+            peers[one].add(other)
+        for one, other in self._met(sorted(set(payments.values()))).items():
+            peers[one].add(other)
+        of = {row["id"]: row["book"] for row in db.q_raw("""select f.id,coalesce(i.ledger,f.self_account) book from ledger_key_flows f
+                left join standing_ledger_identities i on i.case_id=f.case_id and i.member=f.self_account
+            where f.case_id=? and f.id in (select unnest(?::bigint[]))""",
+            [self.case_id, sorted({other for one in payments.values() for other in peers.get(one, ()) if other not in (None, one)})])}
+        whose, twins = defaultdict(set), self._twins({row["id"] for row in rows})
+        for row in rows:
+            whose[row["number"]] |= {of[other] for other in peers.get(payments[row["id"]], ()) if other in of} | set(twins.get(row["id"], {}).values())
+        return whose
+
+    def _twins(self, ids):
+        """{record: {the row on the other side of another book with its bank number, second and amount: that book}}, unless told
+        apart. Two books hardly write that by chance, so the two are one transfer or a question, and never two others' halves."""
+        found = defaultdict(dict)
+        for row in db.q_raw("""with a as (select id,trim(trade_no) number,amount,self_account,self_account=payer_account paying,
+                    coalesce(trade_time_utc,trade_time) clock,trade_time from ledger_key_flows
+                where case_id=? and id in (select unnest(?::bigint[])) and coalesce(trim(trade_no),'')<>'')
+            select a.id,b.id twin,coalesce(i.ledger,b.self_account) book,a.number trade_no,a.clock,a.trade_time from ledger_key_flows b join a
+                on trim(b.trade_no)=a.number and b.amount=a.amount and coalesce(b.trade_time_utc,b.trade_time)=a.clock
+                    and (b.self_account=b.payer_account)<>a.paying and b.self_account<>a.self_account
+                left join standing_ledger_identities i on i.case_id=b.case_id and i.member=b.self_account
+            where b.case_id=? and coalesce(b.self_account,'')<>'' and b.id not in (
+                select flow_id from same_side_folds where case_id=? and flow_id<>kept_id)""",
+                            [self.case_id, sorted(ids), self.case_id, self.case_id]) if ids else ():
+            if mirror_pairs._plain_serial(row) is not None and frozenset((row["id"], row["twin"])) not in self.apart:
+                found[row["id"]][row["twin"]] = row["book"]
+        return found
 
     def _known(self):
         """Every number the case ties to some account already: a book's own, a card or account a file or the account
@@ -216,7 +271,7 @@ class Case:
         if not rows:
             return
         ids = sorted({row[side] for row in rows for side in ("writer", "other")})
-        met = self._met(ids)
+        met, twins = self._met(ids), self._twins(ids)
         whole = mirror_cards._read_open(case_id, {row[side]: (row["number"], None, False) for row in rows for side in ("other", "writer")})
         dated, records = mirror_cards._dated(case_id, whole), {row["id"]: row for row in whole}
         self.records, self.dated = records, dated
@@ -229,7 +284,10 @@ class Case:
             peers = met.get(row["writer"], row["other"]), met.get(row["other"], row["writer"])
             still = peers == (row["other"], row["writer"])
             unsaid = None in peers and all(peer in (None, own) for peer, own in zip(peers, (row["other"], row["writer"])))
-            free = (still and not row["rivals"] and left[row["writer"]] == right[row["other"]] == 1 and one is not None and two is not None
+            by_model = not still and all(peer == own or one in self.modelled for one, peer, own in (
+                (row["writer"], peers[0], row["other"]), (row["other"], peers[1], row["writer"])))
+            shared = {twin for one, own in ((row["writer"], row["other"]), (row["other"], row["writer"])) for twin in twins.get(one, ()) if twin != own}
+            free = (still and not shared and not row["rivals"] and left[row["writer"]] == right[row["other"]] == 1 and one is not None and two is not None
                     and dated.isdisjoint((row["writer"], row["other"])) and self.marked.isdisjoint((row["writer"], row["other"]))
                     and not (self._another(one["payee_name" if row["paying"] else "payer_name"], two)
                              or self._another(two["payer_name" if row["paying"] else "payee_name"], one))
@@ -240,7 +298,7 @@ class Case:
                 or apart(one["payee_name" if row["paying"] else "payer_name"], two)
                 or apart(two["payer_name" if row["paying"] else "payee_name"], one))
             self.pairs[row["number"]].append((Pair(row["writer"], row["other"], row["own"], row["clock"].date(), row["amount"],
-                                                   row["book"], row["paying"], still, free, free and not row["crowded"], unsaid), against))
+                                                   row["book"], row["paying"], still, free, free and not row["crowded"], unsaid, by_model), against))
 
     def _somebody_else(self, number, book):
         """Whether a row of the case writes the number with the name of plainly another person than any the book has."""
@@ -274,7 +332,10 @@ class Case:
         """Whether ``number`` is proved another number of ``book`` (an account as the case's books are named), without the rows
         ``less``. ``witness``, ``found``: as ``prove`` takes them. ``unasked``: for a fold nobody is asked about, only pairs
         count that no second row may stand within _LONE of, and another book is also heard where its pair is ``unsaid``. A
-        pair the user told apart speaks against the book whatever became of its records."""
+        pair the user told apart speaks against the book whatever became of its records, and so does one of which only a
+        model gave a record to another."""
+        def heard(pair):
+            return pair.open or pair.by_model or unasked and pair.unsaid
         key = _written(number)
         if key is None:
             return Answer(False, "number_unusable")
@@ -285,9 +346,9 @@ class Case:
         met = self.pairs.get(key, ())
         if not any(pair.book == book for pair, _ in met):
             return Answer(False, "no_receipt")
-        if any(pair.book != book and (pair.open or unasked and pair.unsaid) for pair, _ in met):
+        if self.whose.get(key, set()) - {book} or any(pair.book != book and heard(pair) for pair, _ in met):
             return Answer(False, "another_book")
-        if any(against and pair.open or against == "apart" for pair, against in met if pair.book == book):
+        if any(against and heard(pair) or against == "apart" for pair, against in met if pair.book == book):
             return Answer(False, "contradicted")
         pairs = [pair for pair, _ in met if (pair.alone if unasked else pair.free) and less.isdisjoint((pair.writer, pair.other))]
         if not pairs:
@@ -366,11 +427,13 @@ def confirm(case_id, number, book, *, witness=None):
     serials = mirror_pairs._Serials(case_id, mirror_pairs._mark_reused(
         mirror_pairs._rule_candidates(case_id, classes.books), classes.reused_numbers))
     held = mirror_cards._held(case_id)
+    # An end only a model's answer gave a row explains nothing here, but for the number's own pairs (``ends``).
+    sure = {end: read for end, read in held.items() if end[0] not in case.modelled}
     try:
         # Without a pair that fails, the rows around the others may read otherwise: until none fails.
         while answer.proved:
             found, ends = _shown(case, {(number, book): answer.payments})
-            against = _against(case, found, classes, serials, {**held, **ends})
+            against = _against(case, found, classes, serials, {**sure, **ends})
             if not against:
                 break
             less |= against
@@ -384,16 +447,19 @@ def folds(case_id, links, classes, settled, apart, serials, withheld=frozenset()
     """([(payment, receipt)] the open numbers' proofs by payments show to be one transfer each, {(record, role): (account,
     basis)} of the ends they are read by). What the pairs of the older rules must pass, these must too. ``written``: the ends
     the case reads already; the caller stores what is returned with them. ``settled``: as ``Case`` takes it. A payment decided
-    already counts for its book, and against another one, but is not returned."""
+    already counts for its book, and against another one, but is not returned; one a model decided comes without its
+    counterpart (``mirror_pairs.rebuild``), so it does not count, and another book's receipt of it is still heard."""
     reversals, paired = classes.reversals
-    case = Case(case_id, links=links, settled=settled, apart=apart, marked=frozenset({*reversals, *paired, *withheld}))
+    case = Case(case_id, links=links, settled=settled, apart=apart, marked=frozenset({*reversals, *paired, *withheld}), classes=classes)
+    # Nor is a row around a pair explained by an end that only such an answer gave another.
+    written = {end: read for end, read in (written or {}).items() if settled.get(end[0], end[0]) is not None}
     less, asked = frozenset(), [(number, book) for number, met in case.pairs.items() for book in {pair.book for pair, _ in met}]
     while proved := {key: answer.payments for key in asked if (answer := case.answer(*key, less, unasked=True)).proved
                      and not settled.keys() >= {one for pair in answer.payments for one in pair}}:
         # What speaks against a pair takes it out of its proof as well; without it the rows around the others may read
         # otherwise: until none fails.
         found, ends = _shown(case, proved)
-        against = _against(case, found, classes, serials, {**(written or {}), **ends})
+        against = _against(case, found, classes, serials, {**written, **ends})
         if not against:
             return found, ends
         less |= against
@@ -434,10 +500,15 @@ def _witnessed(case_id, number, book, witness, found=None):
         place.source_id, place.member_path, place.header_row, place.column) == tuple(witness)), None)
     if place is None:
         return "witness_missing"
-    if place.role not in ("own", "read", "unread"):
+    from .services.decisions import evidence_number, heading_meaning
+    # The import's own reading of the column comes first: one it reads as something else, or holds undecided, states nothing.
+    if place.role not in evidence_number.SETTLED_OWN:
         return "witness_not_a_column"
-    if not _NUMBERED.search(_plain(place.heading)) or _FOREIGN.search(_plain(place.heading)):
+    way = heading_meaning.route(heading_meaning.OWN_NUMBER, place.heading, settled=evidence_number.SETTLED_OWN[place.role])
+    if way.step == "shut" or not _NUMBERED.search(_plain(place.heading)) or _FOREIGN.search(_plain(place.heading)):
         return "witness_heading"
+    if not (way.ask or way.meaning == heading_meaning.OWN_NUMBER.yes):
+        return "witness_not_asked"  # Nobody can be asked what it names.
     # Another column that writes the number as somebody else's or as one of old contradicts this one, whatever else its
     # cells hold; a free text only where the number stands by itself.
     if any(_FOREIGN.search(_plain(one.heading)) and (one.alone or _NUMBERED.search(_plain(one.heading)) or not _TEXT.search(_plain(one.heading)))

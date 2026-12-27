@@ -9,7 +9,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from typing import Literal
 
-from . import analysis_snapshot, db, principal_ledger, transaction_time
+from . import analysis_snapshot, db, ledger_navigation, principal_ledger, transaction_time
 
 router = APIRouter(prefix="/api/analysis/principal", tags=["principal"])
 
@@ -56,7 +56,7 @@ class PrincipalIn(BaseModel):
 
 
 def calculate(body):
-    with db._lock:
+    with db._lock, ledger_navigation.one_reading():
         revision = analysis_snapshot.revision(int(body.case_id), body.expected_revision)
         value = principal_ledger.calculate(int(body.case_id), body)
         if "conditions" in body.model_fields_set:
@@ -100,7 +100,7 @@ class NetworkIn(BaseModel):
 
 def calculate_network(body, *, trial_originals=False):
     from . import principal_multihop
-    with db._lock:
+    with db._lock, ledger_navigation.one_reading():
         revision = analysis_snapshot.revision(int(body.case_id),body.expected_revision)
         return {"case_id": body.case_id, "revision": revision,
                 **principal_multihop.calculate(int(body.case_id), body, trial_originals=trial_originals)}

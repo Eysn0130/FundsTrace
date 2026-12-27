@@ -3821,15 +3821,20 @@ def _note_serials(case_id, groups, serials):
     if not serials.notes:
         return
     rows = _pair_sources(case_id, sorted({row["id"] for note in serials.notes.values() for row in note}))
-    for group in groups:
+    # A large case has thousands of notes and of groups: each note is looked up only in the groups of its own rows.
+    holding, noted = defaultdict(list), set()
+    for index, group in enumerate(groups):
         members = set(group["members"])
-        for pair, (row, chosen, same) in sorted(serials.notes.items(), key=lambda item: sorted(item[0])):
-            if pair <= members and same["id"] in members:
+        for member in members:
+            holding[member].append((index, group, members))
+    for pair, (_, chosen, same) in sorted(serials.notes.items(), key=lambda item: sorted(item[0])):
+        for index, group, members in holding.get(same["id"], ()):
+            if index not in noted and pair <= members:  # A group names the first of its notes alone.
+                noted.add(index)
                 group["facts"]["serial_conflict"] = {
                     "nearest_row": (rows.get(chosen["id"]) or {}).get("source_row"),
                     "same_serial_row": (rows.get(same["id"]) or {}).get("source_row")}
                 group["score"] = min(group["score"], 15)
-                break
 
 
 def named_three_day_pair(case_id, ids):
@@ -4911,8 +4916,9 @@ def rebuild(case_id):
                                  serials, withheld | disputed)
     # Last, the records no rule above folds: a card paid here, its account's own book there.
     settled = {classes.rep(flow_id) for pair in (*found, *_keeping(three, classes)) for flow_id in pair[:2]} | held
-    # Of pairs folded by count alone nobody says which receipt is whose.
-    grouped = set().union(*together)
+    # Of pairs folded by count alone nobody says which receipt is whose. Nor does a model's answer say so to a rule that
+    # asks nobody: its records are taken, but neither count for it nor take another book's receipt out of the way.
+    grouped = set().union(*together, *(pair for pair, *_ in same if decisions[facts[pair][1]]["actor"] == "model"))
     peers = {one: other for pair in (*found, *_keeping(three + judged, classes)) if pair[0] not in grouped
              for one, other in (pair[:2], pair[1::-1])}
     carded, waiting = mirror_cards.folds(case_id, classes, settled, classes.expand(frozenset(apart)), serials, balance_conflicts,

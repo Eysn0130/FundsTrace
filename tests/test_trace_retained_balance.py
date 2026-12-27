@@ -312,6 +312,12 @@ def test_untimed_rows_are_the_accounts_under_any_number_it_is_known_by(client, m
     assert bool(graph(client, cid)["trace_pending"]) is blocked
 
 
+# Until the case knows whose card it is, rows under it are of its own ledger: under a number no ledger is booked under they
+# may be of any account (trace-window-v35).
+def _book_of_card():
+    return statement(CARD, ("2025-01-03 09:00:00", E, "出", "8.00"))
+
+
 def test_a_card_learnt_or_forgotten_decides_the_step_again(client, make_case, monkeypatch):
     """The untimed rows under the card concern the account only while the case knows the card is its own."""
     monkeypatch.setitem(NAMES, CARD, NAMES[A])
@@ -331,7 +337,7 @@ def test_a_card_learnt_or_forgotten_decides_the_step_again(client, make_case, mo
             line = b"".join(row + b"," + CARD.encode() + b"\n" for row in untimed.splitlines())
             batch = imported(client, cid, learnt + line, "both.csv")
         else:
-            imported(client, cid, statement(D, ("2025-01-02 09:00:00", E, "出", "9.00")) + untimed, "untimed.csv")
+            imported(client, cid, _book_of_card() + untimed, "untimed.csv")
             shows("retained_until")
             batch = imported(client, cid, learnt, "card.csv")
         shows("window_empty")
@@ -356,7 +362,7 @@ def test_a_card_stated_by_records_the_case_already_has_or_by_two_accounts(client
         client.delete(f"/api/batches/{job['result']['batch_id']}", params={"case_id": cid}).raise_for_status()
 
     imported(client, cid, statement(A, base), "plain.csv")
-    imported(client, cid, statement(D, base) + untimed, "untimed.csv")
+    imported(client, cid, _book_of_card() + untimed, "untimed.csv")
     trace(client, cid, anchor)
     shows("retained_until")
     records = db.q_raw("select count(*) n from flows where case_id=?", [cid])
