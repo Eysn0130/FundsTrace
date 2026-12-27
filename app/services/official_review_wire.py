@@ -143,6 +143,10 @@ class MixedSubmission(TerminalFailure):
     """A complete stream attempted a final call with text. Neither part is a proposal."""
 
 
+class TextBesideCall(TerminalFailure):
+    """A complete stream wrote text and then called one evidence tool. The text is not a proposal."""
+
+
 def proposal(text):
     text = text.strip()
     fence = _FENCE.fullmatch(text)
@@ -449,7 +453,7 @@ def _witness_call(name, call_id, arguments, item_id=None):
     if (name.startswith(_PRODUCT_PREFIX) and _PRODUCT_NAME.fullmatch(name[len(_PRODUCT_PREFIX):])
             and name[len(_PRODUCT_PREFIX):] != TOOL):
         return WitnessCall(call_id, None, item_id, name=name, target=args)
-    raise TerminalFailure("native_stream_rejected")
+    raise TerminalFailure("native_stream_rejected", "Tool name outside the review's own")
 
 
 def _parameters(pages):
@@ -664,6 +668,24 @@ def split_reasoning(raw):
     return b"".join(frames), private, "".join(text)
 
 
+def without_text(raw):
+    """(stream, text): a complete stream that wrote text beside one tool call (`TextBesideCall`), without that text,
+    and the text. The call, its frames and the finish reason stay as they came; `terminal` reads the result again
+    under every rule."""
+    frames, text = [], []
+    for line in raw.splitlines():
+        if not line.strip() or line == b":":
+            continue
+        data = line[5:].strip()
+        if data != b"[DONE]":
+            frame = decode(data)
+            for choice in frame["choices"]:
+                text.append(choice["delta"].pop("content", None) or "")
+            data = _json(frame).encode()
+        frames.append(b"data: " + data + b"\n\n")
+    return b"".join(frames), "".join(text)
+
+
 def _chat_terminal(raw):
     parts, names, arguments = [], [], []
     response_id = call_id = finish = None
@@ -747,8 +769,9 @@ def _chat_terminal(raw):
                 # Retain strict framing, ID and single-call validation. Never
                 # return the arguments or the text to the caller as an answer.
                 _witness_call("".join(names), call_id, "".join(arguments))
-                raise MixedSubmission("native_stream_rejected")
-            raise TerminalFailure("native_stream_rejected")
+                raise MixedSubmission("native_stream_rejected", "Text beside the final answer's call")
+            _witness_call("".join(names), call_id, "".join(arguments))
+            raise TextBesideCall("native_stream_rejected", "Text beside a tool call")
         return _witness_call("".join(names), call_id, "".join(arguments))
     raise ValueError("Unexpected chat terminal state")
 

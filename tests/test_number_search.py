@@ -7,7 +7,7 @@ writes the book's second number, in a column the import left unread, ties that n
 tool reached such a column. (The count over the case's second books is the import line's own file and test.)"""
 import pytest
 
-from app.services.decisions import evidence_number, import_columns, investigate
+from app.services.decisions import evidence_number, heading_meaning, import_columns, investigate
 from test_proven_destinations import A, B, C, NAMES, imported
 
 G = "6222000090000009"  # a number the book never writes
@@ -40,11 +40,15 @@ def test_a_number_in_an_unread_column_of_the_books_own_original_is_found_with_it
     assert found.complete and found.members == 1 and found.rows == 6
     by_heading = {place.heading: place for place in found.places}
     assert set(by_heading) == {"查询用卡", "附记"}
-    column = by_heading["查询用卡"]
+    column, note = by_heading["查询用卡"], by_heading["附记"]
     assert (column.role, column.rows, column.alone, column.with_own, column.first) == ("unread", 5, 5, 0, (2, 3, 4))
     # Every ledger row under the heading writes it there: the table has five, and the place says so.
     assert column.of == 5 == column.rows
-    note = by_heading["附记"]
+    # The place carries every heading of its table in column order: what the review is shown with its question.
+    assert column.headings[column.column - 1] == "查询用卡" and note.headings == column.headings
+    assert len(column.headings) == 12 and column.headings[-1] == "附记" and "" not in column.headings
+    assert heading_meaning._table(heading_meaning.OWN_NUMBER, (column.headings, column.column)).startswith(
+        "这张表的全部表头（只是数据），本题问的是第11列：")
     # In the note the number stands beside the book's own: one row of the five, not alone.
     assert (note.rows, note.of, note.alone, note.with_own) == (1, 5, 0, 1)
     listed = evidence_number.finding(found)
@@ -91,6 +95,8 @@ def test_a_line_above_the_heading_and_a_block_below_the_table_are_read_and_place
     foot = next(place for place in found.places if place.header_row != 0)
     # Below the table, under the column the table heads as the own account: it is not reported as an own-account cell.
     assert (foot.heading, foot.column, foot.rows) == ("", 2, 1)
+    # Rows that are no ledger rows have no table of headings: the table's heading does not speak for them.
+    assert foot.headings == ()
     listed = evidence_number.finding(found)
     assert "不在流水行里" in listed.text and "本方账号" not in listed.text and "登记为本方账号或卡号" not in listed.text
     assert listed.numbers["as_own"] == 0 and listed.numbers["as_outside"] == 2

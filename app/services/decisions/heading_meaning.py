@@ -18,10 +18,11 @@ The form, as it was settled on 2026-12-26 after the development runs:
    for word as the first models got it, in both option orders, with what its tools returned to it in front.
    Asked for the conclusion with counts of matching books in view, it took a backer's account column for the
    other party's; asked what the heading names, it did not; asked once, it leans to the option listed last. Its
-   "yes" counts only if the look and both answers name the allowing meaning, and may be written only if neither
-   first model said, with confidence and in both orders, that the place names something else, and the proof
-   holds. A look that breaks off keeps its own reason and is asked again where that reason is an unfinished one.
-   Otherwise the question stays open.
+   "yes" counts only if the look and both answers name the allowing meaning, with all headings of the place's
+   table in front. It may be written only where the two first models themselves give that meaning enough
+   probability (`SUPPORT`), neither of them names something else with confidence and in both orders
+   (`DISSENT`), and the proof holds. A look that breaks off keeps its own reason and is asked again where that
+   reason is an unfinished one. Otherwise the question stays open.
 
 This module holds steps 2 to 4 as far as they are the same everywhere: the question's text, how the two models
 are asked in both orders (`ask`), how their answers are read, and what may be written. It proves nothing: the
@@ -33,13 +34,15 @@ import os
 import re
 import sys
 import unicodedata
+from types import MappingProxyType
 from typing import Mapping, NamedTuple
 
+from ... import paths
 from .. import desktop_model_trial as native
 from ..desktop_model_trial import Choice, normalized_confidence
 from . import calibration, gates, investigate, procedures, review, shown_text
 
-VERSION = "heading-meaning-v6|" + shown_text.VERSION + "|" + investigate.FORMED_VERSION
+VERSION = "heading-meaning-v7|" + shown_text.VERSION + "|" + investigate.FORMED_VERSION
 # No agreement below this passes (`calibration.ROUTING`), on each model's own scale. The held-out run counts at
 # it; the product asks more (`product`).
 GATE = calibration.ROUTING
@@ -72,7 +75,27 @@ class Kind(NamedTuple):
     # letters too) without regard to case, after what `both_sides` matches has been taken out of it.
     unasked: str | None = None
     both_sides: str | None = None
+    # Whether what the look's tools returned stands in front of the two answers. Measured per kind: for import
+    # it made no difference; for the number kind it cost right answers in a first test and the wide test decides.
+    # Either way the answers see the place's table (all its headings), which the program puts there.
+    look_text: bool = True
 
+
+# One side of a payment only: the payer, or the payee. On the rows of one direction that side is the book itself
+# and on the others it is somebody else, so nobody can say whose number such a column holds. Asked as the other
+# party's account, it would give every other row the book's own number; asked as the book's own number, it would
+# join somebody else's payments to the book. The review model took 收款人账号 and 转入账号 for the other party's in
+# both option orders, with the procedure telling it otherwise, so the program refuses them for both kinds.
+# Simplified and traditional forms; English words by their beginning (PayeeAccount, Beneficiary A/C).
+ONE_SIDE = (r"付款|收款|汇款|匯款|汇入|匯入|汇出|匯出|转入|轉入|转出|轉出|划入|劃入|划出|劃出|划款|劃款|入账|入賬|入帐"
+            r"|出账|出賬|出帐|进账|進賬|进帐|到账|到賬|到帐|入金|出金|扣款|缴款|繳款|交款|来款|來款|打款|领款|領款|送款"
+            r"|存款人|取款人|受益人|受款人|充值人|还款人|還款人|出票人|持票人|买方|買方|买家|買家|卖方|賣方|卖家|賣家"
+            r"|采购方|採購方|付方|收方|借方|贷方|貸方|来源|來源|去向|(?<!往)来账|(?<!往)來賬"
+            r"|(?<![a-z])(?:payer|payee|remitter|beneficiary|recipient|originator|ordering|sender|receiver"
+            r"|debtor|creditor|debit|credit|source|destination|buyer|seller)"
+            r"|(?<![a-z])(?:from|to)[ _]*(?:account|acct|acc|a/c|card)")
+# A heading that names both sides at once means the other party on every row: 收付款人账号, 收/付款方账号.
+BOTH_SIDES = r"收[/(]?付[)]?|付[/(]?收[)]?"
 
 # Is a number another number of the same book? (same transaction, tracing)
 OWN_NUMBER = Kind(
@@ -86,7 +109,7 @@ OWN_NUMBER = Kind(
      "FORMER": "本账户以前的号码：已销户、已更换或曾用的",
      "OTHER": "别的人或单位的号码：对方、担保人、代办人、收费方等",
      "NOT": "不是账号或卡号：凭证号、商户代码、流水号、证件号、手机号等"},
-    "OWN")
+    "OWN", unasked=ONE_SIDE, both_sides=BOTH_SIDES)
 # Does a column of a new table write the other party's account? (import)
 PARTY_ACCOUNT = Kind(
     "party-account",
@@ -99,19 +122,7 @@ PARTY_ACCOUNT = Kind(
      "THIRD": "第三方的号码：担保人、代办人、经办人、收费方、上级单位等",
      "NOT": "不是账号或卡号：凭证号、商户代码、流水号、证件号、手机号等"},
     "PARTY", "party-account",
-    # One side of a payment only: the payer, or the payee. On the rows of one direction that side is the book
-    # itself, so such a column is the other party's on half of its rows at most, and read as the other party's
-    # account it would give every other row the book's own number. Asked, the review model took 收款人账号 and
-    # 转入账号 for the other party's in both option orders, with the procedure telling it otherwise.
-    # Simplified and traditional forms; English words by their beginning (PayeeAccount, Beneficiary A/C).
-    unasked=(r"付款|收款|汇款|匯款|汇入|匯入|汇出|匯出|转入|轉入|转出|轉出|划入|劃入|划出|劃出|入账|入賬|入帐|出账|出賬|出帐"
-             r"|进账|進賬|进帐|到账|到賬|到帐|入金|出金|扣款|缴款|繳款|交款|来款|來款|打款|存款人|取款人|受益人|受款人"
-             r"|付方|收方|借方|贷方|貸方|来源|來源|去向|(?<!往)来账|(?<!往)來賬"
-             r"|(?<![a-z])(?:payer|payee|remitter|beneficiary|recipient|originator|ordering|sender|receiver"
-             r"|debtor|creditor|debit|credit|source|destination)"
-             r"|(?<![a-z])(?:from|to)[ _]*(?:account|acct|acc|a/c|card)"),
-    # A heading that names both sides at once means the other party on every row: 收付款人账号, 收/付款方账号.
-    both_sides=r"收[/(]?付[)]?|付[/(]?收[)]?")
+    unasked=ONE_SIDE, both_sides=BOTH_SIDES)
 KINDS = {kind.name: kind for kind in (OWN_NUMBER, PARTY_ACCOUNT)}
 for _kind in KINDS.values():
     if _kind.yes not in _kind.meanings or not _kind.facts or OPEN in _kind.meanings:
@@ -151,11 +162,30 @@ def asks(kind, heading, fact):
     return packet(kind, heading, fact) is not None
 
 
+# The support line: the review's yes may be written only where the two first models themselves give the allowing
+# meaning this much probability, each the lower of its two option orders. D3-nano reads headings far better than
+# d1-2B (53 to 54 of 56 development headings against 41 to 42), so the line rests on it and d1-2B must only not be
+# against. Chosen on 94 development headings (2026-12-26): at these lines none of the 48 near-misses reaches the
+# review and 36 of the 46 true headings do. The hard near-misses get high support from the first models
+# themselves (a membership card number .69 and .87), so a low line on both does not hold them back. The lines
+# are confirmed, or moved, on headings nobody used for the choice before anything is frozen; from then on they
+# are part of the question's version, which they are in already (`version`).
+SUPPORT = MappingProxyType({"d3-nano": .9, "d1-2b": .3})
+# Whether the two first models' agreement on the allowing meaning at the gate is the answer by itself. True as the
+# form was first fixed. The wide test found a near-miss on which both name the allowing meaning above the gate
+# (an account headed as a vehicle owner's), so this may become False: every answer then needs the review's yes
+# as well, and the agreement is only one more condition of it. Part of the question's version.
+AGREEMENT_WRITES = True
+
+
 class Reading(NamedTuple):
     """What one first model says a place names: the meaning it gave in both orders, or None where its answer
-    moved with the order or did not come; and the lower of its two confidences."""
+    moved with the order or did not come; the lower of its two confidences; and `support`, the lower of the two
+    probabilities it gave the kind's allowing meaning, whichever meaning it chose, or None where it stated no
+    probabilities."""
     meaning: str | None
     confidence: float | None
+    support: float | None = None
 
     def sure(self, meaning=None, *, threshold=GATE):
         """Whether the model named a meaning (`meaning`, or any) the same in both orders and at `threshold`."""
@@ -164,13 +194,17 @@ class Reading(NamedTuple):
 
 
 def reading(kind, forward, backward):
-    """One model's `Reading` from its two answers (`Choice`, or None where one did not come)."""
+    """One model's `Reading` from its two answers (`Choice`, or None where one did not come). The support comes
+    from the probabilities an answer carries (`native.Stated`); a plain `Choice` gives none."""
     if not all(isinstance(answer, Choice) and answer.choice in kind.meanings for answer in (forward, backward)):
-        return Reading(None, None)
+        return Reading(None, None, None)
+    stated = [None if (given := getattr(answer, "probabilities", None)) is None
+              else normalized_confidence(given.get(kind.yes)) for answer in (forward, backward)]
+    support = None if None in stated else min(stated)
     if forward.choice != backward.choice:
-        return Reading(None, None)
+        return Reading(None, None, support)
     confidences = [normalized_confidence(answer.confidence) for answer in (forward, backward)]
-    return Reading(forward.choice, None if None in confidences else min(confidences))
+    return Reading(forward.choice, None if None in confidences else min(confidences), support)
 
 
 class Outcome(NamedTuple):
@@ -178,38 +212,62 @@ class Outcome(NamedTuple):
     # "agreed": both name `meaning` at the first gate; "review": they differ, are unsure or are below it.
     state: str
     meaning: str | None
-    # A first model named, with confidence and in both orders, a meaning other than the one that allows the
-    # answer: a review's "yes" about this place cannot be written.
-    vetoed: bool
+    # The two first models do not give the allowing meaning the support a review's yes needs (`SUPPORT`): a
+    # review's yes about this place cannot be written, and in the product its review is not asked.
+    unsupported: bool
+    # A first model names another meaning than the allowing one, in both orders and at the dissent line
+    # (`DISSENT`): on this computer a review's yes about this place is not written. Never set in a held-out run.
+    against: bool = False
+
+
+def lowered(value):
+    """A line as it is taken one drift lower: what a figure at `value` on one computer is at least on another."""
+    odds = value * math.exp(-calibration.DRIFT)
+    return odds / (odds + 1 - value)
+
+
+# The dissent line. A first model that names, in both option orders and with at least this confidence, a meaning
+# other than the allowing one speaks against the answer, and a review's yes is then not written. The support
+# line alone would let d1-2B choose another meaning at up to 0.70 as long as it leaves the allowing one 0.30.
+#
+# This is what the veto of the first form did, with its hole closed: it only ever takes a write away, on the
+# computer at hand and by that computer's figures, and it decides nothing about what a held-out run asks or
+# counts. On another computer the model may name something else, so a held-out run does not apply it at all
+# (`held_out`): what it counts is then everything any computer could write. On the 94 development headings it
+# costs none of the 36 true ones that pass the support lines. Part of the question's version.
+DISSENT = lowered(GATE)
 
 
 def product(first_threshold=None):
-    """The two confidences `outcome` goes by in the product, on any computer: {"threshold", "veto"}.
+    """What `outcome` goes by in the product, on any computer: {"threshold", "support", "dissent"}.
 
-    A first answer's confidence may differ between two computers by `calibration.DRIFT`. So that this computer
-    writes no more than the one of the held-out run, which counted both at the unraised gate, the first gate is
-    raised by the drift (`calibration.carried`) and the veto is lowered by it: an agreement that passes here
-    passed there, and a veto that fired there fires here.
+    A first answer's figures may differ between two computers by `calibration.DRIFT`. So that this computer
+    writes no more than the one of the held-out run, the first gate is raised by the drift
+    (`calibration.carried`) and the support lines stand as they are, where the held-out run counts both one
+    drift lower (`held_out`): an agreement or a support that passes here passed there.
 
-    `first_threshold` is the unit's first threshold as `calibration.lookup` gives it, which is already carried to
-    this computer and is not raised a second time. The gate is never below the routing gate carried here."""
-    odds = GATE * math.exp(-calibration.DRIFT)
-    return {"threshold": max(calibration.carried(GATE), first_threshold or 0), "veto": odds / (odds + 1 - GATE)}
+    `first_threshold` is the unit's first threshold as `calibration.lookup` gives it, which is already carried
+    to this computer and is not raised a second time. The gate is never below the routing gate carried here."""
+    return {"threshold": max(calibration.carried(GATE), first_threshold or 0), "support": SUPPORT, "dissent": DISSENT}
 
 
 # A held-out run of the acceptance sets, on the computer it is made on. A development setting, named by the
-# runner (`scripts/decision_set_run.py`); never in a distributed build: the desktop passes no `FUNDS_TRACE_*`
+# command that runs a set; never in a distributed build: the desktop passes no `FUNDS_TRACE_*`
 # setting on, and a frozen program ignores it. It changes no question and no version: what is measured under it
-# is the product's own form.
+# is the product's own form. It is honoured only where the program's data folder is marked as a run's own
+# (`HELD_OUT_MARK`), so that a held-out run can write nowhere else.
 HELD_OUT_RUN = "FUNDS_TRACE_HELD_OUT_RUN"
+HELD_OUT_MARK = "held-out-run"
 
 
-def _held_out_run(environ=None, frozen=None):
+def _held_out_run(environ=None, frozen=None, data=None):
     value = (os.environ if environ is None else environ).get(HELD_OUT_RUN)
     if not value or (getattr(sys, "frozen", False) if frozen is None else frozen):
         return False
     if value != "1":
         raise ValueError(f"{HELD_OUT_RUN} is 1 or not set")
+    if not ((paths.DATA_DIR if data is None else data) / HELD_OUT_MARK).is_file():
+        raise ValueError(f"{HELD_OUT_RUN}: the data folder is not marked as a held-out run's own")
     return True
 
 
@@ -217,9 +275,11 @@ HELD_OUT = _held_out_run()
 
 
 def held_out():
-    """The two confidences `outcome` goes by in a held-out run: {"threshold", "veto"}, both the unraised routing
-    gate. The run counts zero error at it; the product then asks more (`product`)."""
-    return {"threshold": GATE, "veto": GATE}
+    """What `outcome` goes by in a held-out run: {"threshold", "support", "dissent"}. The first gate is the
+    unraised routing gate, the support lines are one drift lower than the product's, and no dissent is applied:
+    the run counts zero error at these, and the product then asks more (`product`)."""
+    return {"threshold": GATE, "support": MappingProxyType({tag: lowered(line) for tag, line in SUPPORT.items()}),
+            "dissent": None}
 
 
 def review_range():
@@ -231,7 +291,7 @@ def review_range():
 
 class Plan(NamedTuple):
     """What follows from the two first models' readings of one place, in the product or in a held-out run."""
-    outcome: Outcome  # at the setting's first gate and veto
+    outcome: Outcome  # at the setting's first gate and support lines
     # The two agree on the allowing meaning at the first gate: with the domain's proof, that is the answer.
     first_yes: bool
     # The review is to be asked. In a held-out run also where `first_yes` holds: both results are recorded then,
@@ -242,57 +302,77 @@ class Plan(NamedTuple):
 def plan(kind, readings, first_threshold=None):
     """`Plan` for one place. The same in every area, so that a held-out run covers the same range everywhere.
 
-    In the product the review is asked where the two do not agree at the gate and no first model forbids its
-    yes. In a held-out run (`HELD_OUT`) the gate and the veto are the unraised routing gate, and the review is
-    asked over the whole range another computer would send to it: wherever the two do not agree on the allowing
-    meaning at `review_range()`, unless a first model's veto stands.
+    In the product the review is asked where the two do not agree at the gate and both give the allowing
+    meaning its support (`SUPPORT`). In a held-out run (`HELD_OUT`) the gate is the unraised routing gate and
+    the support lines are one drift lower, and the review is asked over the whole range another computer would
+    send to it: wherever the support stands at the lowered lines, unless the two agree on the allowing meaning
+    at `review_range()`, which is an agreement on every computer. Where the agreement does not write by itself
+    (`AGREEMENT_WRITES` false), nothing is the answer without the review, and it is asked wherever the support
+    stands, agreement or not.
 
-    The veto needs no allowance of its own there. The product's veto line is already one drift below the
-    held-out one and a confidence differs by one drift at most between two computers: a veto that stands at
-    the unraised gate here stands on every computer, so that place's review is asked nowhere and a yes of it
-    could be written nowhere. Below it there is no veto in the held-out run and the review is asked anyway."""
+    One drift is exact for the support: a support at the product's line on any computer is at least the lowered
+    line on the held-out one, so no review is asked anywhere that the held-out run did not ask. An earlier form
+    let a first model that named another meaning with confidence forbid the review's yes. That had a hole: on
+    another computer the model may name something else, not only be less sure, and the veto is then gone."""
+    found = outcome(kind, readings, **(held_out() if HELD_OUT else product(first_threshold)))
+    first_yes = AGREEMENT_WRITES and found.state == "agreed" and found.meaning == kind.yes
+    # A review whose yes could not be written here is not asked: no support, or a first model against.
+    writable = not found.unsupported and not found.against
+    if not AGREEMENT_WRITES:
+        # No answer without the review: it is asked wherever its yes could be written, agreement or not.
+        return Plan(found, False, writable)
     if not HELD_OUT:
-        found = outcome(kind, readings, **product(first_threshold))
-        return Plan(found, found.state == "agreed" and found.meaning == kind.yes,
-                    found.state == "review" and not found.vetoed)
-    found = outcome(kind, readings, **held_out())
+        return Plan(found, first_yes, found.state == "review" and writable)
     settled = all(item.sure(kind.yes, threshold=review_range()) for item in readings.values())
-    return Plan(found, found.state == "agreed" and found.meaning == kind.yes, not settled and not found.vetoed)
+    return Plan(found, first_yes, not settled and writable)
 
 
-def outcome(kind, readings, *, threshold=GATE, veto=GATE):
+def outcome(kind, readings, *, threshold=GATE, support=SUPPORT, dissent=DISSENT):
     """`Outcome` of one place from the two models' readings ({"d1-2b": Reading, "d3-nano": Reading}).
 
-    `threshold` is the first gate: an agreement below it goes to the review. `veto` is the confidence from which
-    a first model's other meaning forbids a review's "yes"; it is never above the routing gate. The defaults are
-    those of a held-out run on the computer it is made on; the product passes `product(...)`."""
+    `threshold` is the first gate: an agreement below it goes to the review. `support` gives each model's line
+    for the probability of the allowing meaning; a model that stated no probabilities gives no support.
+    `dissent` is the confidence from which a first model's other meaning, named in both orders, takes a
+    review's yes away; None in a held-out run, which applies none. The defaults are the unraised gate with the
+    product's support and dissent lines; at that gate they take more agreements than the product does, so a
+    caller passes `product(...)` or `held_out()`, as `plan` does."""
     if set(readings) != set(gates.FIRST) or not all(isinstance(item, Reading) for item in readings.values()):
         raise ValueError("a place is read by the two first models")
-    if not GATE <= threshold <= 1 or not 0 < veto <= GATE:
-        raise ValueError("a first gate at or above the routing gate, and a veto not above the routing gate")
+    if not GATE <= threshold <= 1 or set(support) != set(gates.FIRST) or not all(
+            type(line) in (int, float) and 0 < line <= SUPPORT[tag] for tag, line in support.items()):
+        raise ValueError("a first gate at or above the routing gate, and support lines not above the form's")
+    if dissent is not None and not (type(dissent) in (int, float) and 0 < dissent <= DISSENT):
+        raise ValueError("a dissent line not above the form's, or none")
     one, other = (readings[tag] for tag in gates.FIRST)
-    vetoed = any(item.sure(threshold=veto) and item.meaning != kind.yes for item in (one, other))
+    unsupported = not all(readings[tag].support is not None and readings[tag].support >= line
+                          for tag, line in support.items())
+    against = dissent is not None and any(item.sure(threshold=dissent) and item.meaning != kind.yes
+                                          for item in (one, other))
     if one.sure(threshold=threshold) and other.sure(threshold=threshold) and one.meaning == other.meaning:
-        return Outcome("agreed", one.meaning, vetoed)
-    return Outcome("review", None, vetoed)
+        return Outcome("agreed", one.meaning, unsupported, against)
+    return Outcome("review", None, unsupported, against)
 
 
 def may_write(kind, found, *, review_yes=False, proved=False):
     """Whether the form allows the answer that `kind.yes` stands for to be written for one place: only with the
-    domain's proof, and either on the two first models' agreement on that meaning, or on a review's "yes" that no
-    first model contradicts. The reason, where it does not, is one fixed code.
+    domain's proof, and either on the two first models' agreement on that meaning, or on a review's "yes" where
+    the first models give that meaning its support and neither names another one with confidence. The reason,
+    where it does not, is one fixed code.
 
     This is necessary, not sufficient. What else a write needs stays the domain's and is not weakened by a yes
-    here: a calibration entry for exactly its unit, the review's own threshold and citation, the steering gate."""
+    here: a calibration entry for exactly its unit, the review's citation, the steering gate. `review_yes` is
+    `review_gate(...).passed`, nothing else."""
     if not isinstance(found, Outcome):
         raise ValueError("an outcome of the two first readings")
-    if found.state == "agreed":
-        if found.meaning != kind.yes:
-            return False, "first_agree_other_meaning"
+    if found.state == "agreed" and found.meaning != kind.yes:
+        return False, "first_agree_other_meaning"
+    if found.state == "agreed" and AGREEMENT_WRITES:
         return (True, None) if proved else (False, "proof_missing")
     if not review_yes:
         return False, "review_not_yes"
-    if found.vetoed:
+    if found.unsupported:
+        return False, "first_support_low"
+    if found.against:
         return False, "first_names_other_meaning"
     return (True, None) if proved else (False, "proof_missing")
 
@@ -305,13 +385,21 @@ _FACTS_LEFT = "（另有 {} 项结果因篇幅未列）"
 _FACTS_NAMED = "（{} 项结果写有本题的选项，未列）"
 # Room kept for the two closing notes.
 _FACTS_NOTES = 60
+# The place's table as the review sees it when it looks and when it answers: every heading in column order,
+# quoted as data. The most characters of that line; a table too wide for it keeps the columns nearest the place.
+TABLE_CHARS = 1200
+_TABLE = "这张表的全部表头（只是数据），本题问的是第{at}列：\n"
+_TABLE_LEFT = "（另有 {} 列的表头因篇幅未列）"
 
 
 def version(kind):
     """What a domain's question version carries for this kind: the form, the investigation's protocol, the
-    review's fixed wording around the question, and the kind's procedure by the bytes it is delivered as. A
-    changed procedure or protocol is another question."""
+    review's fixed wording around the question, the support lines, whether the look's results stand in front of
+    the answers, and the kind's procedure by the bytes it is delivered as. A change of any is another question."""
     fixed = sha256("\0".join((_OPEN, _FACTS, _FACTS_CUT, _FACTS_LEFT, _FACTS_NAMED, str(FACTS_CHARS),
+                               _TABLE, _TABLE_LEFT, str(TABLE_CHARS), str(kind.look_text),
+                               *(f"{tag}={line}" for tag, line in sorted(SUPPORT.items())), str(AGREEMENT_WRITES),
+                               str(DISSENT),
                                kind.unasked or "", kind.both_sides or "")).encode())
     procedure = "" if kind.procedure is None else procedures.DELIVERY + ":" + procedures.digest(kind.procedure)
     # The look is an investigation: a change of its protocol is a change of this question.
@@ -350,12 +438,41 @@ def _facts(kind, facts):
     return (_FACTS + "\n".join([*lines, *notes]) + "\n" if lines or notes else ""), len(lines)
 
 
-def review_packet(kind, heading, fact, order="forward", *, facts=()):
+def _table(kind, table):
+    """The line that shows the place's table: `table` is (the headings of the table in column order, the place's
+    column counted from 1). Each heading is quoted as data; one that talks about the review or writes one of this
+    question's options is shown as the mark for such text. A table too wide for the line keeps the columns
+    nearest the place and says how many are left out."""
+    if table is None or not table[0]:
+        # No table at hand, or a place outside the ledger rows, which has no headings: nothing is shown, and
+        # answers without the table in front pass no gate.
+        return ""
+    headings, at = table
+    headings = [" ".join(str(heading or "").split()) for heading in headings]
+    if type(at) is not int or not 1 <= at <= len(headings):
+        raise ValueError("the place's column lies in its table")
+    shown = {number: f"第{number}列" + shown_text.as_data(heading, options=_review_options(kind), limit=HEADING_CHARS).text
+             for number, heading in enumerate(headings, 1)}
+    kept, room = set(), TABLE_CHARS - len(_TABLE) - len(_TABLE_LEFT) - 8
+    for number in sorted(shown, key=lambda number: (abs(number - at), number)):
+        if len(shown[number]) + 1 > room:
+            break
+        kept.add(number)
+        room -= len(shown[number]) + 1
+    left = len(shown) - len(kept)
+    return (_TABLE.format(at=at) + "、".join(shown[number] for number in sorted(kept))
+            + (_TABLE_LEFT.format(left) if left else "") + "\n")
+
+
+def review_packet(kind, heading, fact, order="forward", *, facts=(), table=None):
     """(text, question, options) of one place for the review model's answer: the first models' question word for
-    word (`packet`), under the kind's procedure where it has one, after what the review's own tools returned when
-    it looked (`facts`, as `Look.facts`), with one more option for a heading whose meaning it cannot tell. None
-    for a heading that is not asked about, which for the review includes one that writes its "cannot tell".
-    Raises `procedures.ProcedureMismatch` when the shipped procedure is not the registered one.
+    word (`packet`), under the kind's procedure where it has one, after the place's table (`table`, see `_table`)
+    and, where the kind has it so (`Kind.look_text`), what the review's own tools returned when it looked
+    (`facts`, as `Look.facts`), with one more option for a heading whose meaning it cannot tell. None for a
+    heading that is not asked about, which for the review includes one that writes its "cannot tell". Raises
+    `procedures.ProcedureMismatch` when the shipped procedure is not the registered one.
+
+    A measurement of the other form asks with `kind._replace(look_text=...)`: another question by its version.
 
     The program adds nothing of its own: no count of matches in other books and nobody's conclusion. The look's
     tool results are shown as the tools gave them and may hold counts and the import's reading of a column."""
@@ -364,7 +481,8 @@ def review_packet(kind, heading, fact, order="forward", *, facts=()):
         return None
     material, question, options = found
     procedure = "" if kind.procedure is None else procedures.block(kind.procedure).strip("\n") + "\n"
-    return procedure + _facts(kind, facts)[0] + material, question, {**options, OPEN: _OPEN}
+    front = _facts(kind, facts)[0] if kind.look_text else ""
+    return procedure + _table(kind, table) + front + material, question, {**options, OPEN: _OPEN}
 
 
 class Look(NamedTuple):
@@ -375,6 +493,7 @@ class Look(NamedTuple):
     facts: tuple  # ((tool, the text the review model received), ...) in the order of the calls
     result: object  # the investigation's `AgentResult`: its counts, stage, witness and receipt paths
     place: tuple = ()  # (kind's name, heading, fact): the place this look was about
+    table: bool = False  # whether the place's table stood ahead of the look's question
 
 
 def _place(kind, heading, fact):
@@ -382,15 +501,16 @@ def _place(kind, heading, fact):
 
 
 def look(provider, kind, heading, fact, decision, tools, schemas, binding, active, *, context="", witness=None,
-         trace=None):
+         trace=None, table=None):
     """The review model investigates one place with the domain's tools, on the narrow question and under the
     kind's procedure: `Look`. None for a heading that is not asked about.
 
     `decision` carries the first answers the domain formed (`formed`), so the investigation matches no exchange
     of the first models and shows none of their answers. `tools`, `schemas`, `binding`, `witness` and `trace` are
-    the domain's, as for every investigation (`investigate.agent`); `context` says what the tools reach. The
-    domain builds its tools so that no result writes one of this question's options (`_review_options`): a result
-    that does is left out when the review answers.
+    the domain's, as for every investigation (`investigate.agent`); `context` says what the tools reach, and
+    `table` is the place's table (`_table`), which the program shows ahead of it. The domain builds its tools so
+    that no result writes one of this question's options (`_review_options`): a result that does is left out
+    when the review answers.
 
     What the review model received from each of the question's own evidence tools is kept, so that it answers
     with it in view (`ask_review`): only results that were delivered, not a result the review gate withheld,
@@ -430,7 +550,8 @@ def look(provider, kind, heading, fact, decision, tools, schemas, binding, activ
         if trace is not None:
             trace(event, **fields)
 
-    context = context if not context or context.endswith("\n") else context + "\n"
+    shown = _table(kind, table)
+    context = shown + (context if not context or context.endswith("\n") else context + "\n")
     result = investigate.agent(provider, decision, material, question, {**options, OPEN: _OPEN}, tools, schemas,
                                binding, active, supplement=context + procedure, witness=witness, abstain=(OPEN,),
                                trace=told)
@@ -438,7 +559,7 @@ def look(provider, kind, heading, fact, decision, tools, schemas, binding, activ
         result = investigate.left_unread(result)
     answer = result.answer if result.answer in options or result.answer == OPEN else None
     reason = None if answer is not None else result.reason or "investigation_reply_invalid"
-    return Look(answer, reason, tuple(delivered), result, place)
+    return Look(answer, reason, tuple(delivered), result, place, bool(shown))
 
 
 class Reviewed(NamedTuple):
@@ -446,8 +567,10 @@ class Reviewed(NamedTuple):
     one per option order: a meaning's code, `OPEN`, or None for a reply that names no option or a turn that was
     not asked. `failure` is the reason code where the host could not serve a turn. `look` is what it named after
     looking at the originals (`Look.answer`), with `looked` false where no look was made and `look_reason` the
-    look's own reason where it ended without an answer. `shown` counts the look's results that the answers had
-    in front: a look that received none has not seen the table.
+    look's own reason where it ended without an answer. `received` counts the results of the question's own
+    tools the look received: a look that received none has not seen the table. `shown` counts those of them
+    that stood in front of the two answers, and `table` says whether the place's table (all its headings)
+    stood in front of the look and of the two answers.
 
     Only `review_gate(...).passed` may be handed to `may_write` as the review's yes."""
     forward: str | None
@@ -456,11 +579,13 @@ class Reviewed(NamedTuple):
     look: str | None = None
     looked: bool = False
     look_reason: str | None = None
-    shown: int = 0  # how many of the look's results stood in front of the two answers
+    shown: int = 0
+    received: int = 0
+    table: bool = False
 
     def both_orders(self, kind):
         """Whether both answers name the allowing meaning: a measure, not a yes. Asked once, the model leans to
-        the option listed last."""
+        an option by its place in the list."""
         return self.failure is None and self.forward == self.backward == kind.yes
 
 
@@ -468,30 +593,38 @@ class Reviewed(NamedTuple):
 REVIEW_EXCHANGES = len(ORDERS)
 
 
-def ask_review(provider, kind, heading, fact, active, *, looked=None, measure=False):
+def ask_review(provider, kind, heading, fact, active, *, looked=None, measure=False, table=None):
     """Part two of a review: the review model answers the narrow question about one place in both option orders
-    (`REVIEW_EXCHANGES` turns through the review host), with what its look returned in front: `Reviewed`.
+    (`REVIEW_EXCHANGES` turns through the review host), with the place's table in front and, where the kind has
+    it so, what its look returned: `Reviewed`.
 
-    `looked` is the place's own `Look` (another place's is refused). The two answers are asked only where they
-    can still make a yes: after a look that named the allowing meaning. After any other look they are not asked,
-    unless `measure` asks for them (a development run); they never change what `review_gate` says then. Without a
-    look the answers are blind, which measures but never passes `review_gate`.
+    `looked` is the place's own `Look` (another place's is refused) and `table` its table (`_table`). The two
+    answers are asked only where they can still make a yes: after a look that named the allowing meaning and
+    received something. After any other look they are not asked, unless `measure` asks for them (a development
+    run); they never change what `review_gate` says then. Without a look the answers are blind, which measures
+    but never passes `review_gate`.
 
     None when `active` says the grant is gone or the heading is not asked about. A host that cannot serve a turn
     gives `Reviewed(..., failure=reason)`, and the question stays open; a runtime that cannot serve at all raises
     `Unavailable` to the queue, as for every review."""
     if looked is not None and looked.place != _place(kind, heading, fact):
         raise ValueError("the look of another place")
-    seen = {} if looked is None else {"look": looked.answer, "looked": True, "look_reason": looked.reason,
-                                      "shown": _facts(kind, looked.facts)[1]}
-    if looked is not None and (looked.answer is None or (looked.answer != kind.yes or not seen["shown"]) and not measure):
-        # No answer could make a yes: the look named none, named another meaning, or received nothing to show.
+    # The table counts only if it stood in front of the look as well as of the answers.
+    seen = {"table": bool(_table(kind, table)) and (looked is None or looked.table)}
+    if looked is not None:
+        # A result that writes one of this question's options is not counted as read: its tool filtered against
+        # another question's options, and it is never shown again.
+        received = sum(not shown_text.names(text, _review_options(kind)) for _name, text in looked.facts)
+        seen |= {"look": looked.answer, "looked": True, "look_reason": looked.reason, "received": received,
+                 "shown": _facts(kind, looked.facts)[1] if kind.look_text else 0}
+    if looked is not None and (looked.answer is None or (looked.answer != kind.yes or not seen["received"]) and not measure):
+        # No answer could make a yes: the look named none, named another meaning, or received nothing.
         return Reviewed(None, None, None, **seen) if active() else None
     if not review.ready(provider):
         return Reviewed(None, None, review.UNAVAILABLE, **seen) if active() else None
     answers = []
     for order in ORDERS:
-        asked = review_packet(kind, heading, fact, order, facts=() if looked is None else looked.facts)
+        asked = review_packet(kind, heading, fact, order, facts=() if looked is None else looked.facts, table=table)
         if asked is None or not active():
             return None
         try:
@@ -505,7 +638,7 @@ def ask_review(provider, kind, heading, fact, active, *, looked=None, measure=Fa
 def review_measured(entry):
     """`measured` for `review_gate`, from the unit's calibration entry as it applies on this computer
     (`calibration.lookup`): its review path was held out in this form, under this model start. Under another
-    start the entry carries no review value, and the review's yes stays an offer."""
+    start the entry carries no review measure, and the review's yes stays an offer."""
     return calibration.review_in_both_orders(entry)
 
 
@@ -514,16 +647,18 @@ def review_gate(kind, reviewed, *, measured, cited):
 
     The review states no confidence here. Naming the allowing meaning after the look and in both option orders
     stands where a calibrated confidence stands for an investigation's answer (`gates.investigation_gate`).
-    `measured`: the unit's calibration entry holds its review path for this model start (`review_measured`),
-    as for every review that may be written. `cited`: the place is the citation; the program found it, and the
-    domain reads it again at the write.
+    `cited`: the place is the citation; the program found it, and the domain reads it again at the write.
+    `measured`: the unit's calibration entry holds its review path for this model start (`review_measured`), as
+    for every review that may be written. It is checked last: a gate that fails as `review_vote_unmeasured` has
+    passed everything else, which is what a held-out run, made before any entry exists, counts as the review's
+    yes (`review_accepts`).
 
     A look that ended without an answer hands the investigation's own reason on, and the domain records the
     look's counts beside it. The registry then does what it does for that reason of any investigation: a
     timeout, a host that did not serve, a failed tool and an unread call are unfinished and asked again; a reply
-    the model itself got wrong is settled, since on the same input it would answer the same. A look
-    that says "cannot tell" or names another meaning is no yes, whatever the answers say; neither is one that
-    received no result of the question's own tools, since its answers are then as blind as without a look."""
+    the model itself got wrong is settled, since on the same input it would answer the same. A look that says
+    "cannot tell" or names another meaning is no yes, whatever the answers say; neither is one that received no
+    result of the question's own tools, nor answers that did not have the place's table in front."""
     if not isinstance(reviewed, Reviewed):
         raise ValueError("the review of a place")
     if reviewed.failure is not None:
@@ -534,7 +669,7 @@ def review_gate(kind, reviewed, *, measured, cited):
         return gates.Gate(False, None, "review_abstained")
     if reviewed.looked and reviewed.look != kind.yes:
         return gates.Gate(False, None, "review_disagree")
-    if reviewed.looked and not reviewed.shown:
+    if reviewed.looked and not reviewed.received:
         # It named the allowing meaning without a result of its tools: it has not seen the table.
         return gates.Gate(False, None, "review_evidence_missing")
     if None in reviewed[:2]:
@@ -544,14 +679,25 @@ def review_gate(kind, reviewed, *, measured, cited):
     if not reviewed.both_orders(kind):
         # Another meaning, or an answer that moved with the order.
         return gates.Gate(False, None, "review_disagree")
-    if not reviewed.looked:
-        # Two blind answers: the review has not seen the table.
+    if not reviewed.looked or not reviewed.table or cited is not True:
+        # Two blind answers, answers without the place's table in front, or no place to cite.
         return gates.Gate(False, None, "review_evidence_missing")
     if measured is not True:
         return gates.Gate(False, None, "review_vote_unmeasured")
-    if cited is not True:
-        return gates.Gate(False, None, "review_evidence_missing")
     return gates.Gate(True, kind.yes, None)
+
+
+def review_accepts(kind, reviewed, *, cited, proved):
+    """Whether the review path alone gives the allowing answer for one place: the review's yes, whether or not
+    the unit is measured yet, and the domain's proof. This is the review's own answer of a held-out run (the
+    second answer file), also for a place the first models' agreement had settled. The first models' support is
+    not part of it: it decides where the review is asked at all (`plan`).
+
+    Only in a held-out run: it takes a yes without a measurement, so the product must never go by it."""
+    if not HELD_OUT:
+        raise ValueError("the review path's own answer is counted in a held-out run only")
+    gate = review_gate(kind, reviewed, measured=True, cited=cited)
+    return gate.passed and proved is True
 
 
 def formed(kind, readings):
@@ -559,8 +705,8 @@ def formed(kind, readings):
     (`Formed`): each model's meaning, or `OPEN` at confidence 0 where its answer moved with the order."""
     if set(readings) != set(gates.FIRST):
         raise ValueError("a place is read by the two first models")
-    return Formed({tag: Choice(item.meaning or OPEN, 0. if None in item else item.confidence)
-                   for tag, item in readings.items()})
+    stated = lambda item: 0. if item.meaning is None or item.confidence is None else item.confidence
+    return Formed({tag: Choice(item.meaning or OPEN, stated(item)) for tag, item in readings.items()})
 
 
 # The first answers a domain records for its own question, formed by the program from the two models' readings of

@@ -37,8 +37,12 @@ def serve(answer, seen):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             text = json.dumps(body, ensure_ascii=False)
             seen.append((self.server.server_port, text))
-            choice, confidence = answer(self.server.server_port, text)
-            data = json.dumps({"answers": {"choice": {"choice": choice, "confidence": confidence}},
+            choice, confidence, *stated = answer(self.server.server_port, text)
+            # A model server states every option's probability; by default nearly all of it is the chosen one's.
+            options = list(body["questions"]["choice"]["criteria"])
+            stated = stated[0] if stated else {code: .95 if code == choice else .01 for code in options} if choice in options else None
+            data = json.dumps({"answers": {"choice": {"choice": choice, "confidence": confidence,
+                                                      **({"probabilities": stated} if stated else {})}},
                                "usage": {"input_tokens": 9, "output_tokens": 0}}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
