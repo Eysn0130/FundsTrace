@@ -12,6 +12,7 @@ import re
 
 
 SEPARATORS = (",", "\t", ";", "|")
+_LONGEST_CELL = 1024 * 1024  # As every table import allows; the limit of the csv module holds for the whole process.
 _HEAD_LINES = 32
 _LINE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n|\Z)")
 _LINE_BREAK = re.compile(r"\r\n|\r|\n")
@@ -73,9 +74,13 @@ def readable(text):
     at = 0
     while at < len(text) and (found := record.match(text, at)):
         at = found.end()
-    if at >= len(text) or _strict(text, mark):
+    if at >= len(text):
         return text
-    return _read(text, mark, record) or text
+    csv.field_size_limit(max(csv.field_size_limit(), _LONGEST_CELL))
+    try:
+        return text if _strict(text, mark) else _read(text, mark, record) or text
+    except csv.Error:
+        return text  # A cell too long to read.
 
 
 def _strict(text, mark):
@@ -136,7 +141,9 @@ def _read(text, mark, record):
         if not before or len(line) < 2 or line[0] != '"' or line[-1] != '"':
             return None  # It may go on in the next line, or be the rest of the one before.
         pieces, _ = _pieces(line, mark)
-        if _fits(line, mark, columns):
+        if waits and len(pieces) == 1:
+            return None  # The line before may go on here.
+        if len(pieces) == 1 or _fits(line, mark, columns):  # A line of one cell is a note between the rows.
             waits, sound = False, sound + 1
         else:
             opened[number], waits = {"line": first, "text": line, "cells": len(pieces)}, True

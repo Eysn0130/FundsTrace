@@ -5126,6 +5126,10 @@ _BLOCK_CLOSING = frozenset((table_structure_reading.TOTAL_REASON, table_structur
                             table_structure_reading.TOTAL_PENDING_REASON, "blank_record"))
 
 
+# Words of a line that says something of the rows below it.
+_STATES_OF_ROWS = re.compile(r"[账帐卡]\s*[号户]|户\s*名|单\s*位|币\s*[种别]")
+
+
 def _reprint_continues(since, candidates, profile, headers, own_account, foreign_above=(None, None)):
     """(continues, statements): whether the lines between two equal headers prove one statement (F75).
 
@@ -6968,7 +6972,8 @@ def _physical_csv_sheet(raw, *, declared_codes=False):
     if not any(len(row) != len(rows[0]) and any(cell.strip() for cell in row) for row in rows[1:]):
         return None
     return {"path": "table.csv", "name": "", "rows": rows, "sha256": hashlib.sha256(raw).hexdigest(),
-            "size": len(raw), "encoding": encoding, "delimiter": delimiter}
+            "size": len(raw), "encoding": encoding, "delimiter": delimiter,
+            **({"open_lines": text.opened} if getattr(text, "opened", None) else {})}
 
 
 # Direct parties and explicitly reported original-currency amounts. Do not
@@ -16586,6 +16591,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         # A line whose cells cannot be told is no heading, total or note and tells nothing of the rows beside it.
         open_lines = sheet.get("open_lines", {})
         if open_lines:
+            for number, kept in open_lines.items():
+                if (not any(_time(cell) is not None for cell in raw_rows[number - 1])
+                        and _STATES_OF_ROWS.search(unicodedata.normalize("NFKC", kept["text"]))):
+                    # No payment: it may state the account, the currency or the columns of the rows below it.
+                    raise TableImportError("CSV引号或记录结构损坏，文件未接纳")
             raw_rows = [[] if number in open_lines else row for number, row in enumerate(raw_rows, 1)]
         header_no, initial_tier = _initial_region(raw_rows, profile, tiers)
         upper_row, upper_labels = None, None
@@ -18119,7 +18129,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             if (structure and (own_account or statement_own) and region_header is not None and record["disposition"] != "accepted"
                     and index != document["header_rows"][-1]):
                 # Kept to prove a reprinted header continues the statement (F75).
-                since_header.append((record, [_text(cell) for cell in row or ()], interpreted))
+                since_header.append((record, [_text(cell) for cell in (
+                    sheet["rows"][index - 1] if index in open_lines else row) or ()], interpreted))
             if structure and header_no is not None and index > header_no + 1:
                 if record["disposition"] in ("accepted", "unresolved") and record["reason_code"] not in _TOTAL_REASONS:
                     if table_structure_reading.stated_totals_and_parties():

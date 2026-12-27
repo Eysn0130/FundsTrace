@@ -256,9 +256,8 @@ def test_a_marked_line_of_a_second_table_is_read_by_its_own_heading():
 
 
 @pytest.mark.parametrize("bad", [
-    '"合计","","","","","","7.00","CNY","a"b"', line(HEAD[:-1]).replace("余额", '余"额'), '"备注：本行"张三"的说明"',
-    line([*rows()[6][:-2], '合计"x"']), '"","","","","","","","","a"b"'])
-def test_an_open_line_is_no_total_heading_or_note(client, make_case, bad):
+    '"合计","","","","","","7.00","CNY","a"b"', line([*rows()[6][:-2], '合计"x"']), '"","","","","","","","","a"b"'])
+def test_an_open_line_is_no_total(client, make_case, bad):
     case = make_case()
     view = preview(client, case, table((7, bad)).encode())
     _job, _flows, stats = committed(client, case, view)
@@ -266,6 +265,55 @@ def test_an_open_line_is_no_total_heading_or_note(client, make_case, bad):
     [waiting] = [record for record in records(client, case, view) if record["disposition"] != "imported"
                  and record["reason_code"] != "transaction_valid"]
     assert (waiting["source_row"], waiting["disposition"], waiting["reason_code"]) == (8, "unresolved", "row_width")
+
+
+@pytest.mark.parametrize("bad", [
+    line(HEAD[:-1]).replace("余额", '余"额'), '"账号：","SYN-0002"x","户名：","李四"', '"币种：","美元"x"'])
+def test_a_line_that_may_speak_of_the_rows_below_it_is_not_passed_over(bad):
+    raw = table((7, bad)).encode()
+    with pytest.raises(table_import.TableImportError, match="CSV引号或记录结构损坏"):
+        table_import.parse(io.BytesIO(raw), suffix=".csv", profile=table_import.VOUCHER_REFERENCE_PROFILE,
+                           _structure_reading=True)
+
+
+@pytest.mark.parametrize("note", ["备注：本行{}的说明", "账号：SYN-0002 户名：{}"])
+def test_a_line_of_one_cell_reads_as_without_its_marks(note):
+    found = []
+    for name in ('"李四"', "李四"):
+        plan = table_import.parse(io.BytesIO(table((7, line([note.format(name)]))).encode()), suffix=".csv",
+                                  profile=table_import.VOUCHER_REFERENCE_PROFILE, _structure_reading=True)
+        found.append([(row["source_row"], row["disposition"], row["reason_code"]) for row in plan["records"]])
+    assert found[0] == found[1] and len(found[0]) == 20
+
+
+def pages(third):
+    """A statement of two pages: its account stands above the first heading alone."""
+    head = ["交易时间", "对方账号", "对方户名", "借方金额", "贷方金额", "余额", "摘要说明"]
+    entries = [line([cells[0], *cells[3:8], cells[9]]) for cells in paid(1, 14)]
+    entries[2] = third([paid(3, 3)[0][n] for n in (0, 3, 4, 5, 6, 7, 9)])
+    return text(line(["账号：SYN-0001 户名：张三"]), line(head), *entries[:7], line(head), *entries[7:]).encode()
+
+
+@pytest.mark.parametrize("third", [
+    lambda cells: line([*cells[:5], 'a"b']), lambda cells: line([*cells[:-1], 'a","b"c'])])
+def test_an_open_line_does_not_end_the_statement_of_the_next_page(client, make_case, third):
+    case = make_case()
+    _job, _flows, stats = committed(client, case, preview(client, case, pages(third)))
+    assert stats["flows"] == 13 and stats["amount_totals"] == [{"currency": "CNY", "amount": "102.00"}]
+
+
+def test_long_cells_are_read_whatever_limit_the_csv_module_has():
+    former = csv.field_size_limit()
+    long, longest = "长" * 200_000, "长" * (table_quotes._LONGEST_CELL + 1)
+    try:
+        csv.field_size_limit(131072)
+        read = table_quotes.readable(table(noted(3, long), noted(7, 'abc"de')))
+        assert cells_of(read)[3][-1] == long and cells_of(read)[7][-1] == 'abc"de'
+        written = table(noted(3, longest), noted(7, 'abc"de'))
+        csv.field_size_limit(131072)
+        assert table_quotes.readable(written) is written
+    finally:
+        csv.field_size_limit(former)
 
 
 def test_a_cell_written_as_a_formula_leaves_the_text_as_it_is():
