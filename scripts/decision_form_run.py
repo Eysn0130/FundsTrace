@@ -14,26 +14,34 @@ number, and its queue asks. Only what follows is widened, for the measurement:
   - where D3-nano gives the allowing meaning at least LOOK in either order, the review also looks with the
     question's own tools, and gives its two answers again with the look's results in front as well, whatever it
     named (`reviews`). At LOOK 0 it looks for every heading.
+With FORM_REVIEW=lines the review model is asked nothing where a first model gives the allowing meaning less than a
+sealed run's support line (`heading_meaning.held_out`): no yes can come of such a heading, and most of a run's time is
+spent on changing the models. Such a line holds the first models' answers alone.
+With FORM_PLACES=all form-number also asks about headings the program itself refuses or has settled, so that the models
+are measured on every heading of a set; which of them the product would ask is counted apart from this run.
 Nothing here decides anything. No case is traced and no answer is written into an original.
 
 A line of answers.jsonl is {"id", "asked"}; what the models said stands in details.jsonl, by code only.
 form-party reads its first files once for all questions that name the same ones.
 """
 from hashlib import sha256
-import time
-
 import json
+import os
+import time
 
 import decision_set_run as frame
 
 LOOK = 0
+LINES = os.environ.get("FORM_REVIEW") == "lines"
+PLACES = os.environ.get("FORM_PLACES") == "all"
+
 
 class Recorder(frame.Recorder):
     """Keeps the first models' readings and hands the program readings that say nothing, so that it asks the review."""
 
     def clear(self):
         super().clear()
-        self.blind, self.first, self.looked = [], [], None
+        self.blind, self.first, self.looked, self.below = [], [], None, False
 
     def __enter__(self):
         super().__enter__()
@@ -52,10 +60,12 @@ class Recorder(frame.Recorder):
             found = ask(provider, kind, places, active)
             if found is None:
                 return None
-            silent = []
+            silent, support = [], meaning.held_out()["support"]
+            self.below = LINES and all(self.first) and any(
+                one["probabilities"][tag][kind.yes] < line for one in self.first for tag, line in support.items())
             for readings in found:
                 # No meaning, and support enough for the review to be asked (`heading_meaning.plan`).
-                nothing = meaning.Readings({tag: meaning.Reading(None, None, 1.0) for tag in readings})
+                nothing = meaning.Readings({tag: meaning.Reading(None, None, 0.0 if self.below else 1.0) for tag in readings})
                 nothing.digests, nothing.receipts = readings.digests, readings.receipts
                 silent.append(nothing)
             return tuple(silent)
@@ -97,7 +107,8 @@ def _told(recorder):
     asked = bool(recorder.readings)
     if asked:
         named = recorder.looks[0] if recorder.looks else None
-        wanted = [recorder.readings, recorder.blind, *([recorder.looks] if recorder.looked else ()),
+        wanted = [recorder.readings] if recorder.below else [
+                  recorder.readings, recorder.blind, *([recorder.looks] if recorder.looked else ()),
                   *([recorder.reviews] if named and named["answer"] else ())]
         if any(len(kept) != 1 or kept[0] is None for kept in wanted) or len(recorder.first) != 2 or None in recorder.first:
             raise frame.Unfinished("form_incomplete")
@@ -112,7 +123,10 @@ def _told(recorder):
 def number(client, app, question, folder, recorder, timeout):
     """The number question of one case: every file imported, the books set as main accounts, the canvas read once."""
     import decision_set_number as own
+    from app import number_proof
 
+    if PLACES:
+        number_proof._witnessed = lambda *_, **__: None  # This process measures and writes no answer.
     case = int(client.post("/api/v1/cases", json={"name": f"form-{time.time_ns()}"}).json()["id"])
     for name in question["files"]:
         own._import(client, case, name, (folder / name).read_bytes(), timeout)

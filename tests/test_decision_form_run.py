@@ -8,13 +8,16 @@ from types import SimpleNamespace
 
 import pytest
 
+from app import number_proof
 from app.services.decisions import number_question
 from app.services.desktop_model_trial import Stated
 from test_number_question import A, B, C, N, SHOP, _book, _look, _reviewer, local  # noqa: F401
 from test_product_card_queue import calibrate
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
-FOLDER = os.environ.get("FORM_QUESTIONS")  # a question folder to rehearse whole, before it goes to the real models
+# A question folder to rehearse before it goes to the real models, and which of its questions ("0:20"): one case after
+# the other in one database becomes slow, so a large folder is rehearsed in parts.
+FOLDER, PART = os.environ.get("FORM_QUESTIONS"), os.environ.get("FORM_PART", ":").split(":")
 
 
 @pytest.fixture
@@ -30,7 +33,7 @@ def runner(monkeypatch):
 
 def _questions(folder):
     if FOLDER:
-        return Path(FOLDER), [json.loads(line) for line in (Path(FOLDER) / "questions.jsonl").open()]
+        return Path(FOLDER), [json.loads(line) for line in (Path(FOLDER) / "questions.jsonl").open()][slice(*(int(at) if at else None for at in PART))]
     one = _book(A, 1000, ("08:00:00", SHOP, "进", 1), ("09:00:00", SHOP, "进", 300), ("10:00:00", N, "出", 300), ("18:00:00", SHOP, "进", 2))
     two = _book(B, 2000, ("08:00:00", SHOP, "进", 1), ("10:00:02", A, "进", 300), ("11:00:00", C, "出", 300), ("18:00:00", SHOP, "进", 2),
                 extra=[("账户状态", ""), ("主卡号码", N), ("开户网点", "")])
@@ -45,6 +48,9 @@ def test_every_heading_gets_both_first_models_a_look_and_the_two_answers_twice(c
     folder, questions = _questions(tmp_path)
     runtime = local()
     calibrate(monkeypatch, runtime, "pair", number_question.CLAIM, number_question.WITNESSED, number_question.questions()[0])
+    if FOLDER:
+        monkeypatch.setattr(runner, "PLACES", True)
+        monkeypatch.setattr(number_proof, "_witnessed", number_proof._witnessed)  # Put back after the test.
     # Both first models are sure of another meaning: the review is asked all the same.
     runtime.single_choice = lambda tag, material, question, options: Stated("OTHER", .97, {"OWN": .01, "FORMER": .01, "OTHER": .97, "NOT": .01})
     # What the real runtime keeps of an exchange, from which the runner reads every option's probability.
@@ -64,5 +70,23 @@ def test_every_heading_gets_both_first_models_a_look_and_the_two_answers_twice(c
             except Exception as error:
                 if not FOLDER:
                     raise
-                failed.append((question["id"], repr(error)[:160]))
+                failed.append((question["id"], repr(error)[:40]))
     assert not failed, f"{len(failed)} of {len(questions)}: {failed[:12]}"
+
+
+def test_below_the_sealed_lines_the_review_is_not_asked(client, local, monkeypatch, tmp_path, runner):  # noqa: F811
+    folder, [question] = _questions(tmp_path) if not FOLDER else pytest.skip("a rehearsal")
+    runtime = local()
+    calibrate(monkeypatch, runtime, "pair", number_question.CLAIM, number_question.WITNESSED, number_question.questions()[0])
+    monkeypatch.setattr(runner, "LINES", True)
+    for own, reviews in ((.69, 0), (.71, 1)):  # The line of D3-nano one allowance lower is .69998.
+        stated = {"OWN": own, "FORMER": .01, "OTHER": .1, "NOT": .1}
+        runtime.single_choice = lambda tag, material, question, options: Stated("OWN", own, stated)
+        said = {"answers": {"choice": {"choice": "OWN", "probabilities": stated}}}
+        runtime._first_review = SimpleNamespace(pair=SimpleNamespace(responses={"d1-2b": said, "d3-nano": said}))
+        seen = _reviewer(runtime, (_look("OWN"), ("OWN",) * 4))
+        monkeypatch.setattr(client.app.state, "model_runtime", runtime, raising=False)
+        with runner.Recorder() as recorder:
+            answer, details, _ = runner.number(client, client.app, question, folder / "cases" / question["id"], recorder, 60)
+        assert answer == {"asked": True} and len(details["first"]) == 2
+        assert [len(details[kept]) for kept in ("looks", "blind", "reviews")] == [reviews] * 3 and bool(seen) == bool(reviews)
