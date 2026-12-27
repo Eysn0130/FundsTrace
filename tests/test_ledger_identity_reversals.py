@@ -223,7 +223,8 @@ def test_money_that_stayed_keeps_the_two_apart_in_whatever_order_a_moment_is_pri
         other = [got, (rows[60][0] if "next" in why else got[0], COUNTERS[4], "借", much, left, "SYN-X9")]
     register(client, cid, _written("acc.csv", "本方账号", ACCOUNT, [*rows[:30], *guest, *rows[30:cut], got, back, *rows[cut:]], backwards), 120)
     register(client, cid, _written("card.csv", "本方卡号", CARD, [*rows[:cut], *other, *rows[cut:]], backwards), 120)
-    assert _read(cid)[0] == {} and _totals(client, cid)[0]["upper"] == 244
+    # The card's 冲正 returns its balance exactly past SYN-X9, whatever party it names (ruling of 2026-12-27): those two leave.
+    assert _read(cid)[0] == {} and _totals(client, cid)[0]["upper"] == (242 if "again" in why else 244)
 
 
 @pytest.mark.parametrize("taken_back", [False, True])

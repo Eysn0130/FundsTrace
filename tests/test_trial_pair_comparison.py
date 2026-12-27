@@ -1469,9 +1469,10 @@ def test_selected_cross_source_cards_keep_source_links_separate_from_rule_folds(
         failed = row(card_b, account_b, card_a, 19, "进", "20.00", "100.00", "SYN-B3")
         b.insert(2, {**failed, "交易是否成功": "转账失败（原报）"})
     if reversal:
-        # Paid to another party, SYN-B0 is not what the reversal took back: that is not in the table.
-        paid = card_a if competition == "reversal_with_original" else other
-        b[0].update(row(card_b, account_b, paid, 5, "出", "20.00", "80.00", "SYN-B0"))
+        # Of another amount, SYN-B0 is not what the reversal took back: that is not in the table. (Of 20.00 it would be,
+        # whatever party is named, for the balance returns exactly: ruling of 2026-12-27.)
+        paid, much = (card_a, "20.00") if competition == "reversal_with_original" else (other, "21.00")
+        b[0].update(row(card_b, account_b, paid, 5, "出", much, "80.00", "SYN-B0"))
         b[1]["交易类型"] = "转账冲正"
         b[2]["交易时间"] = ""
     if competition == "reversal_with_original":
@@ -1483,7 +1484,7 @@ def test_selected_cross_source_cards_keep_source_links_separate_from_rule_folds(
         view = preview(client, case, content, "synthetic.csv")
         done = complete(client, case, view)["result"]
         # F69: a reversal and the earlier 20.00 出 it names (冲正原交易流水号：SYN-B0)
-        # do not count. Where that payment went to another party the reversal's
+        # do not count. Where that payment was of another amount the reversal's
         # original is not in the table: both rows count (2026-12-24).
         named = rows is b and competition == "reversal_with_original"
         assert done["ok"] == len(rows) - (rows is b and contains_failed) - 2 * named

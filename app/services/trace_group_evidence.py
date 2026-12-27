@@ -474,6 +474,8 @@ def evidence(account, incoming, outgoing, interval, *, retain_scope=False, prove
         judgment = _allocation_summary(currency, opening, competitors, lower, upper, sum(outtake))
         if beside := interval.get("open_rows_beside"):
             judgment += f"本账户另有 {beside} 条其他币种的来源记录待核，不影响本次 {currency} 金额。"
+        if interval.get("open_rows_closed"):
+            judgment += "另有来源记录待核，本账户区间前后余额逐笔衔接，区间内没有缺记。"
     elif not checks["currency_amount"] or unproved_interval:
         judgment = "区间内有金额或币种无法核定的记录，不能与本笔直接相加。"
     elif not checks["order"]:

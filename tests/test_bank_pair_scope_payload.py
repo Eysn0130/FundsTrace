@@ -2635,7 +2635,7 @@ def test_unordered_fetch_restores_legacy_binary_order_and_exact_posting_proofs(c
     for path in paths:
         context = dict(rows[0])
         context.update({"交易账号": "SYN-CONTEXT-" + path, "交易卡号": "SYN-CONTEXT-" + path,
-                        "交易流水号": "SYN-CONTEXT-" + path})
+                        "交易流水号": "SYN-CONTEXT-1-" + path})
         members.append((path, raw if path == "é.csv" else encoded([context for _ in rows])))
     _, support = add_source(client, cid, archive(members), "copies.zip")
     if state == "missing-links":

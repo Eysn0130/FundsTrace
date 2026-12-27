@@ -62,7 +62,9 @@ BATCH_STEP_LIMIT = 10
 # v34: a waiting row in another ledger of the case that writes none of the account's numbers, and an unread table whose
 # original lists no postings, hide no money of the account: they no longer hold its steps open.
 # v35: what the journal holds and the ledger does not post holds back the ranges of the accounts it could change alone.
-TRACE_POLICY = "trace-window-v35"
+# v36: an open row of no amount, or that closed balances show to be missing nowhere, holds nothing back; one is no ledger of its own.
+# v37: a posted record whose own account is not settled holds back the accounts it could belong to alone.
+TRACE_POLICY = "trace-window-v37"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 
@@ -1395,9 +1397,9 @@ def _kept_ledgers(case_id, accounts):
 
 
 def _open_records(case_id):
-    """The records that keep a whole ledger from being read, whosever they are (``principal_ledger.read``): of an own
+    """The records that may keep a whole ledger from being read (``principal_ledger.read``): of an own
     account not settled, or with events that contradict each other."""
-    return db.q_raw(f"""select (select sum(hash(s.flow_id)) from resolved_endpoints s left join resolution_entities e
+    return db.q_raw(f"""select (select sum(hash(s.flow_id,s.entity_id,s.state,s.reason,s.endpoint_account,s.endpoint_card,e.kind,json_extract_string(e.details_json,'$.status'))) from resolved_endpoints s left join resolution_entities e
                 on e.case_id=s.case_id and e.entity_id=s.entity_id
             where s.case_id=? and s.role='self' and {principal_ledger.UNSETTLED}) unsettled,
         (select sum(hash(flow_id)) from event_members where case_id=? and status='conflict') conflicting""", [case_id, case_id])
@@ -2473,7 +2475,8 @@ def _waiting_changed(case_id, batch_id, ties=(), *, gone=False):
     reached, every, others, all_undone = [], set(), None, None
     for account, numbers in ledger_navigation.known_numbers(case_id, {step["account"] for step in steps if step["account"]}).items():
         rows, marks = brought, undone
-        if named := [tie for tie in ties if tie & numbers]:
+        one = ledger_navigation.maybe_one(case_id, numbers) if ties else numbers
+        if named := [tie for tie in ties if tie & one]:
             every.add(account)
             numbers = numbers.union(*named)
             others = ledger_navigation.waiting_rows(case_id) if others is None else others

@@ -199,8 +199,39 @@ def test_package_rejects_unversioned_or_invalid_event_authority(client, database
     assert database.q_raw("select count(*) n from cases")[0]["n"] == before
 
 
+@pytest.mark.parametrize("word", ["无", "网银转账", "0000"])
+def test_a_word_in_the_event_reference_names_no_event(client, database, make_case, monkeypatch, word):
+    """Two opposite rows of one amount and time that both write it stay two records of no event, as with an empty cell.
+    A case that an earlier version read otherwise is read again when it opens."""
+    def inputs(reference):
+        return [(name, csv_rows([transaction(own, **{"跨账簿事件参考号": reference, "记账顺序号": order})]))
+                for name, own, order in (("sender.csv", "SYN-A", "1"), ("recipient.csv", "SYN-B", "2"))]
+
+    def state(cid):
+        summary = event_resolution.summary(cid)
+        return (summary["confirmed_events"] if summary else 0, database.q_raw(
+            "select status,reason from event_members where case_id=?", [cid]))
+    fresh, earlier = make_case("Synthetic word reference"), make_case("Synthetic word reference read earlier")
+    accepted(client, fresh, inputs(word), scope_bank=None)
+    assert state(fresh) == (0, [])
+    with monkeypatch.context() as before:
+        before.setattr(event_resolution, "_names_event", lambda evidence: True)
+        accepted(client, earlier, inputs(word), scope_bank=None)
+    assert state(earlier)[0] == 1
+    event_resolution.ensure_bank_projection()
+    assert state(earlier) == (0, [])
+    kept = database.q_raw("select details_json from import_records where case_id=?", [earlier])
+    assert sum(word in row["details_json"] for row in kept) == 2
+    assert not event_resolution.declared_references(earlier, [row["id"] for row in database.q_raw(
+        "select id from flows where case_id=?", [earlier])])
+    rebuilt = []
+    monkeypatch.setattr(event_resolution, "rebuild", lambda case_id, **_: rebuilt.append(case_id))
+    event_resolution.ensure_bank_projection()
+    assert rebuilt == []
+
+
 @pytest.mark.parametrize("zipped", [False, True], ids=["files", "zip"])
-def test_a_word_in_the_event_reference_names_no_event(client, make_case, zipped):
+def test_rows_with_a_word_as_event_reference_read_as_with_an_empty_cell(client, make_case, zipped):
     """A cell without a digit is no number (ruling of 2026-12-25): the rows are read as with an empty cell."""
     found = []
     for reference in ("网银转账", ""):

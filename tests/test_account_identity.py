@@ -130,6 +130,52 @@ def test_the_bar_is_met_with_or_without_serials():
     assert _twice(_busy(49), serial=None) == ("open", "copy_short_rows", 49, 0, 0)
 
 
+@pytest.mark.parametrize("word", ["网银转账", "无", "-", "0000", "0-0"])
+def test_a_word_in_the_number_column_is_no_number(word):
+    """A cell without a digit, or of zeros alone, neither joins two exports nor keeps them apart."""
+    legs = _export(_busy(), serial=None)
+    worded = [leg._replace(serial=word) for leg in legs]
+    assert _copies(worded, worded)[:3] == _copies(legs, legs)[:3]
+    # To the minute only: the same number says one posting whose balance one export leaves out, the same word does not.
+    one, other = (leg._replace(to_second=False) for leg in (worded[0], worded[0]._replace(balance=None)))
+    assert not account_identity._left_out(one, other)
+    assert account_identity._left_out(one._replace(serial="A7"), other._replace(serial="A7"))
+    assert [account_identity._numbered(text) for text in ("A000", " 007 ", "网银7", "")] == ["A000", "007", "网银7", ""]
+
+
+@pytest.mark.parametrize("serial,known", [
+    (lambda number: f"SN{10_000_019 + 7_919 * number}", True), (lambda number: f"SN{10_000_019 + number}", False),
+    (lambda number: "网银转账", False), (lambda number: None, False)], ids=["issued", "counter", "word", "blank"])
+def test_one_table_that_lists_a_book_twice_is_read_by_numbers_the_bank_issued(serial, known):
+    """A blank column, a word or a counter of the rows does not show it (``issued_numbers``): two savings plans one
+    account pays alike have the same rows."""
+    legs = [leg._replace(serial=serial(number)) for number, leg in enumerate(_export(_busy(14)))]
+    assert (account_identity._listed(legs, legs) is not None) == known
+
+
+@pytest.mark.parametrize("serial,joined", [("SN77000003", 1), ("网银转账", 0), (None, 0)], ids=["number", "word", "blank"])
+def test_a_word_that_stands_once_joins_no_two_equal_payments_of_two_days(serial, joined):
+    """Two payments of 50 a day apart, the 50 received back between them: each list lacks one, and both stand between
+    their neighbours. Only a number says they are one."""
+    legs = [leg._replace(serial=f"SN{10_000_019 + 7_919 * number}") for number, leg in enumerate(_export(_busy(40)))]
+    before = legs[20]
+    first = before._replace(serial=serial, clock=balance_chain.clock(before.clock[1] + timedelta(hours=2)), direction=-1,
+                            amount=Decimal(50), balance=before.balance - 50)
+    back = first._replace(serial="SN88000001", clock=balance_chain.clock(before.clock[1] + timedelta(hours=5)), direction=1,
+                          balance=before.balance)
+    second = first._replace(clock=balance_chain.clock(first.clock[1] + timedelta(days=1)))
+    later = [leg._replace(clock=balance_chain.clock(leg.clock[1] + timedelta(days=1)), balance=leg.balance - 50) for leg in legs[21:]]
+    common = [*legs[:21], back, *later]
+    read = account_identity._listed([*common, first], [*common, second])
+    assert len([one for one, other, _ in read.paired if one.clock != other.clock]) == joined
+
+
+def test_a_word_hides_no_number_of_the_other_export():
+    word, number = (leg._replace(serial=serial) for serial in ("网银转账", "B1") for leg in _export(_busy(1)))
+    assert account_identity._fuller(word, number).serial == account_identity._fuller(number, word).serial == "B1"
+    assert account_identity._fuller(word, word._replace(serial=None)).serial == "网银转账"
+
+
 def test_a_number_the_ledger_repeats_is_no_reason_against():
     """A batch number on every row, a fee under the number of its posting: such legs count as legs without one."""
     assert _twice(_busy(), serial="SYN-BATCH") == ("same", None, 60, 0, 0)

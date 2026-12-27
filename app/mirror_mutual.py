@@ -23,7 +23,7 @@ here and in every check (``mirror_relations.one_book``), a posting through all i
 the one delivered book the other row names, which must hold the posting itself.
 
 One book's clock may be the time it was written, not the time of the transfer. A receipt more than TOLERANCE after its
-payment on the same day, by LATER at most, is one transfer with it (``mutual_later``, v56) where the two are alone: both
+payment on the same day, by LATER at most, is one transfer with it (``mutual_later``, v63) where the two are alone: both
 write the other's number in full, neither book has another row of the amount that may be the other's for LATER_REACH
 either side, in either direction, and both books go on that far. Nor may another row of the amount be a better half of
 either, whomever it names (``_Relation._better``): a clearing number, or a card nobody has explained, may stand for the
@@ -38,7 +38,7 @@ from datetime import datetime, time, timedelta
 
 from . import account_identity, account_keys, counterparty, db, mirror_doubts, mirror_pairs, mirror_relations, mirror_same_number
 
-# NAMED_RULE: the two books call the holder by names of two people (v54).
+# NAMED_RULE: the two books call the holder by names of two people (v60).
 RULE, GROUP_RULE, NAMED_RULE, LATER_RULE = "mutual", "mutual_group", "mutual_name", "mutual_later"
 LATER, LATER_REACH = timedelta(hours=6), timedelta(days=3)
 REACH = timedelta(days=15)
@@ -97,7 +97,7 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset()):
     left -= {group[0][0]["id"] for group in mirror_pairs._one_whole(
         case_id, [group for group in found if group[0][0]["id"] in left], dated, classes.unposted, beside=beside, both=True, **claims)}
     # But a number written in full says who is meant, and where the two books meet again and again by it, another name is
-    # what the one book calls the other (v54). Only pairs that pass all else count and fold so, each the only one of its
+    # what the one book calls the other (v60). Only pairs that pass all else count and fold so, each the only one of its
     # days and with nobody else paid the same at that moment, and never the accounts.
     met, renamed = defaultdict(lambda: (set(), set())), []
     for [(payer, payee), *more] in found:

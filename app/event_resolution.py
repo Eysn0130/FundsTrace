@@ -17,8 +17,9 @@ from . import counterparty, db, transaction_time
 from .table_import import TRIAL_MEMBER_ARCHIVE_PROFILE
 
 POLICY = "scoped-event-reference-v1"
-# v7: a single posting whose other end is any number nothing explains is judged again beside its receipt.
-BANK_SUMMARY_POLICY = "scoped-source-postings-v7"
+# v7: a word or zeros in the number cell join no two postings.
+# v8: a single posting whose other end is any number nothing explains is judged again beside its receipt.
+BANK_SUMMARY_POLICY = "scoped-source-postings-v8"
 LEDGER_POLICY = "explicit-ledger-fields-v1"
 DETAIL_FIELD = "event_reference_evidence"
 LEDGER_FIELD = "analysis_evidence"
@@ -60,8 +61,7 @@ def parse_fields(headers, cells, *, accepted, posting_scope=None):
     result = {}
     if all(headers.count(header) == 1 for header in HEADERS.values()):
         values = {key: cells[headers.index(header)] for key, header in HEADERS.items()}
-        # A word without a digit names no event, as in every other number's cell (ruling of 2026-12-25).
-        if all(_text(value) for value in values.values()) and any(map(str.isdigit, values["reference"])):
+        if all(_text(value) for value in values.values()):
             result[DETAIL_FIELD] = _json({"policy": POLICY, **values})
     if not accepted:
         return result
@@ -88,6 +88,13 @@ def validate_reference(value):
             or data.get("policy") != POLICY or not all(_text(data.get(key)) for key in HEADERS)):
         raise ValueError("invalid scoped event reference")
     return data
+
+
+def _names_event(evidence):
+    """Whether a valid declaration's reference is a number. A word that fills the column, or zeros alone, names no event:
+    it is kept as the source states it, and the row then counts like one whose cell is empty."""
+    from .services.import_posting_overlap import is_placeholder
+    return not is_placeholder(validate_reference(evidence)["reference"])
 
 
 def validate_ledger(value):
@@ -207,7 +214,7 @@ def _observations(case_id, source_ids=None):
         where r.case_id=? and s.parser_version in ({placeholders}) and r.disposition<>'removed'{selected}
           and json_extract_string(r.details_json,'$.{DETAIL_FIELD}') is not null
         order by r.source_id,r.record_no"""
-    rows = db.q_raw(query, params)
+    rows = [row for row in db.q_raw(query, params) if _names_event(row["evidence"])]
     for row in rows:
         try:
             identity = json.loads(row.pop("identity_evidence") or "{}")
@@ -244,6 +251,8 @@ def declared_references(case_id, flow_ids):
         try:
             evidence = validate_reference(row["evidence"])
         except (ValueError, TypeError):
+            continue
+        if not _names_event(row["evidence"]):
             continue
         found[row["flow_id"]][tuple(evidence[key] for key in ("issuer", "channel", "business_scope"))].add(evidence["reference"])
     return found
@@ -593,6 +602,11 @@ def ensure_bank_projection():
         where s.parser_version in (select unnest(?::varchar[])) and contains(r.details_json,?)
           and coalesce(json_extract_string(e.summary_json,'$.policy'),'')<>?""",
         [sorted(bank_posting_pairs.PROFILES), '"' + bank_posting_pairs.FIELD + '"', BANK_SUMMARY_POLICY])
+    # An earlier version let a word or zeros name an event; the cache still holds such a declaration. A rebuild leaves none.
+    held = db.q_raw("""select distinct case_id,evidence from event_observation_cache
+        where not regexp_matches(coalesce(json_extract_string(evidence,'$.reference'),''),'[1-9]')""")
+    known = {row["case_id"] for row in stale}
+    stale += [{"case_id": case_id} for case_id in sorted({row["case_id"] for row in held if not _names_event(row["evidence"])} - known)]
     if stale:
         # One case per transaction: a startup stopped midway keeps the cases
         # already done (their policy mark commits with them).
