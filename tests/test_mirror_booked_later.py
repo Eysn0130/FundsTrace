@@ -24,7 +24,7 @@ def _ledger(own, moves, balances=False, first="2041-02-10 09:00:00", last="2041-
         given = next((item for item in rest if isinstance(item, dict)), {})
         if LOST not in rest:
             rows.append([stamp(clock), own, NAMES[own], peer, given.get("name", NAMES.get(peer, "")), "贷" if amount > 0 else "借",
-                         f"{abs(amount)}.00", f"{balance}.00" if balances else "", given.get("currency", "CNY"),
+                         f"{abs(amount)}.00", given.get("balance", f"{balance}.00" if balances else ""), given.get("currency", "CNY"),
                          given.get("serial", ""), "转账", given.get("summary", "")])
     return rows
 
@@ -111,6 +111,13 @@ def test_a_third_book_with_a_movement_of_its_own_keeps_the_pair_waiting(client, 
 @pytest.mark.parametrize("whole,folded", [((), 0), ((A,), 1), ((B,), 1)])
 def test_without_a_balance_in_either_book_the_pair_waits(client, make_case, whole, folded):
     assert _rules(_case(client, make_case, [P], [R], whole=whole)) == [mirror_mutual.LATER_RULE] * folded
+
+
+def test_balances_that_prove_nothing_leave_the_pair_waiting(client, make_case):
+    """A column of zeros, or a balance on the pair's own row alone, tells of no missing row."""
+    before, after = ("2041-03-14 09:00:00", C, -5, {"balance": "0.00"}), ("2041-03-16 09:00:00", C, -6, {"balance": "0.00"})
+    assert _rules(_case(client, make_case, [before, (*P, {"balance": "0.00"}), after], [R], whole=())) == []
+    assert _rules(_case(client, lambda name: make_case("SYN another"), [(*P, {"balance": "957.00"})], [R], whole=())) == []
 
 
 def test_receipts_within_two_minutes_keep_the_rule_they_had(client, make_case):

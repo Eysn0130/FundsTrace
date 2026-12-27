@@ -3322,12 +3322,12 @@ def _regular(pairs, dated):
     return len(gaps) > 1 and all(abs(gap - (times := round(gap / least)) * least) <= (times + 1) * off for gap in gaps)
 
 
-def _one_whole(case_id, groups, dated, unposted, *, owed, beside=(), account_claims=None, both=False, numbers=None):
+def _one_whole(case_id, groups, dated, unposted, *, owed, beside=(), account_claims=None, both=False, numbers=None, excused=frozenset()):
     """The groups of pairs one of whose ledgers (``both``: each of them) is proved by its balances to lack no row that would make any
     of them other transfers. What a third ledger shows it lacks counts as far as the records its balances were carried from.
     A record the balances themselves gave its direction proves nothing (balance_chain.read_from_balances).
     ``owed``: the ledgers whose balances are a debt (balance_chain.owed_ledgers), here and in ``_broken``; ``numbers``:
-    those read as one book (mirror_relations.one_book).
+    those read as one book (mirror_relations.one_book); ``excused``: as balance_chain.closed_by_time takes it.
 
     The one ledger is whole around every pair of a stretch, those not to be folded here (``beside``) among them: where the
     payer's book starts after the first of several transfers and the payee's ends before the last, each payment
@@ -3350,7 +3350,7 @@ def _one_whole(case_id, groups, dated, unposted, *, owed, beside=(), account_cla
     for side in (0, 1):
         asked = [(stretch, windows[2 * number + side]) for number, stretch in enumerate(stretches) if stretch not in whole]
         closed = balance_chain.closed_by_time(case_id, [(row["self_account"], row["currency"], *span) for _, (row, span) in asked],
-                                              index=index, wide=True, owed=owed)
+                                              index=index, wide=True, owed=owed, excused=excused)
         closed = _all_read(case_id, [window for _, window in asked], closed, overlaps)
         proved = {stretch for stretch, _ in asked} - {stretch for (stretch, _), held in zip(asked, closed) if not held}
         if both:

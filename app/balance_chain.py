@@ -927,7 +927,7 @@ def _written_ways(case_id, flow_ids):
 
 
 def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, same_side=None, index=None, rebuilt=None,
-                   wide=False, owed=frozenset()):
+                   wide=False, owed=frozenset(), excused=frozenset()):
     """For each (account, currency, start, end) of ``spans``: whether the account's own ledger in that
     currency chains by its balances, record by record, in the order of the records' own times, from the
     nearest record before ``start`` to the nearest after ``end`` (P0-M v21, ruling of 2026-12-11: W5, closed
@@ -943,7 +943,8 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
     ledger rebuilt last: whole, since a record that states only its day or minute may stand in a span it is
     not written in, and once for all its spans. ``wide``: what another ledger exposes counts as far as the two
     outer records, whose balances carry the chain across all that lies between them, and the clocks' tolerance.
-    ``owed``: the ``owed_ledgers``, whose balances rise with a payment out; every other ledger is read as money held."""
+    ``owed``: the ``owed_ledgers``, whose balances rise with a payment out; every other ledger is read as money held.
+    ``excused``: records of other books whose movement the ledger has at another time, as the caller knows."""
     by_ledger = {(account, currency) for account, currency, _, _ in spans}
     index = index or _movement_index(case_id, by_ledger, account_claims=account_claims, same_side=same_side)
     timelines, intervals, undated, withheld, reach = index
@@ -972,7 +973,7 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
         # The three-day rule has separately verified the two original IDs by
         # number. Reserve both slots for this span only: neither can cover
         # another movement. Both remain in the balance chain.
-        reserved = named_pairs[number // 2] if named_pairs else ()
+        reserved = {*(named_pairs[number // 2] if named_pairs else ()), *excused}
         low, high = start, end
         if wide:
             from .mirror_pairs import TOLERANCE, _clamped

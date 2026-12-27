@@ -27,8 +27,7 @@ payment on the same day, by LATER at most, is one transfer with it (``mutual_lat
 write the other's number in full, neither book has another row of the amount that may be the other's for LATER_REACH
 either side, in either direction, and both books go on that far. Nor may another row of the amount be a better half of
 either, whomever it names (``_Relation._better``): a clearing number, or a card nobody has explained, may stand for the
-party. No book need be whole here, but one of the two rows must write a balance (``_balanced``), and neither book may be
-proved to lack a row; what else speaks against a pair does here too, a name that is somebody else's whatever number both
+party. One book must be proved whole here too, the pair's own two rows taken as each other's, late as they are; what else speaks against a pair does here too, a name that is somebody else's whatever number both
 write.
 """
 from __future__ import annotations
@@ -128,17 +127,15 @@ def _booked_later(case_id, pairs, dated, classes, claims):
     def goes_on(payer, payee):
         low, high = mirror_pairs._clamped(payer["clock"], -LATER_REACH), mirror_pairs._clamped(payee["clock"], LATER_REACH)
         return all(extents[row["self_account"]][0] <= low and high <= extents[row["self_account"]][1] for row in (payer, payee))
-    pairs = [pair for pair in pairs if goes_on(*pair) and _balanced(*pair) and not mirror_same_number.sent_back(*pair, classes.owed)]
+    pairs = [pair for pair in pairs if goes_on(*pair) and not mirror_same_number.sent_back(*pair, classes.owed)]
     pairs = [pair for pair, lacking in zip(pairs, mirror_pairs._broken(case_id, pairs, dated, classes.unposted, **claims)) if not any(lacking)]
     strange = _strange(case_id, [[pair] for pair in pairs], {}, dated, classes, told_by_number=False)
+    pairs = [pair for pair in pairs if pair[0]["id"] not in strange]
     for payer, _ in pairs:
         payer["later"] = True
-    return [[pair] for pair in pairs if pair[0]["id"] not in strange]
-
-
-def _balanced(payer, payee):
-    """Whether either row writes a balance: without any, two books that each lack a half of another transfer look the same."""
-    return payer["balance"] is not None or payee["balance"] is not None
+    # Each has the other's movement in its own book, only not at that time.
+    return mirror_pairs._one_whole(case_id, [[pair] for pair in pairs], dated, classes.unposted,
+                                   excused={row["id"] for pair in pairs for row in pair}, **claims)
 
 
 def _another_at_once(payer, payee, books, numbers, dated):
