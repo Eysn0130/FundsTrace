@@ -62,7 +62,7 @@ BATCH_STEP_LIMIT = 10
 # v34: a waiting row in another ledger of the case that writes none of the account's numbers, and an unread table whose
 # original lists no postings, hide no money of the account: they no longer hold its steps open.
 # v35: what the journal holds and the ledger does not post holds back the ranges of the accounts it could change alone.
-# v36: an open row of no amount, of a plainly other holder, or that closed balances show to be missing nowhere holds nothing back.
+# v36: an open row of no amount, or that closed balances show to be missing nowhere, holds nothing back; one is no ledger of its own.
 TRACE_POLICY = "trace-window-v36"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
@@ -2441,15 +2441,6 @@ def _of_changed_books(case_id, batch_id, gone):
     return [row for row in ledger_navigation.waiting_rows(case_id) if row.owner and (row.owner in books) is not gone] if books or gone else []
 
 
-def _of_named_numbers(case_id, batch_id, gone):
-    """Whether a batch writes, or a withdrawn one may have written, a number that an open row under a holder of its own
-    has: the names beside it say whose it is (``ledger_navigation._another_holders``)."""
-    numbers = sorted({row.number for row in ledger_navigation.waiting_rows(case_id) if row.number and row.holder and row.units != 0})
-    return bool(numbers) and (gone or bool(db.q_raw("""select 1 from flows where case_id=? and batch_id=?
-        and list_has_any([regexp_replace(coalesce(payer_account,''),'[^0-9A-Za-z]','','g'),regexp_replace(coalesce(payee_account,''),'[^0-9A-Za-z]','','g')],
-            ?::varchar[]) limit 1""", [case_id, batch_id, numbers])))
-
-
 def _waiting_changed(case_id, batch_id, ties=(), *, gone=False):
     """Decide again the steps that waiting rows can answer otherwise since a batch came or went, returning
     how many automatic steps it took off.
@@ -2473,7 +2464,7 @@ def _waiting_changed(case_id, batch_id, ties=(), *, gone=False):
     beside = _of_changed_books(case_id, batch_id, gone)
     brought += beside
     before = set() if gone else ledger_navigation.booked_owners(case_id, batch_id, others=True)
-    moved = any(row.owner not in before for row in beside) or _of_named_numbers(case_id, batch_id, gone)
+    moved = any(row.owner not in before for row in beside)
     undone = balance_chain.reversed_apart(case_id, batch_id=batch_id)
     if not moved and (owners := {owner for owner, _ in balance_chain.cancelled_apart(case_id) if owner}):
         books = ledger_navigation.booked_owners(case_id, None if gone else batch_id)

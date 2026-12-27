@@ -1035,8 +1035,6 @@ class _Waiting(NamedTuple):
     units: int | None       # None: it may write any amount, both ways
     owner: str | None       # the digest of the own number it writes, only where it keeps what its other end writes too
     table: tuple | None     # (source, member) of a line whose cells answer to no column
-    number: str | None = None   # the own number it writes, where that is a whole one
-    holder: str = ""            # the name it writes for its own side, where the journal keeps it
     single: bool = False        # its table has one column of amounts: it moves money once, one way, also by an amount nobody read
 
 
@@ -1098,13 +1096,11 @@ def waiting_rows(case_id, *, batch_id=None):
             units = None
         # A table without a balance column keeps no facts for the chain; the row's own cells say whose it is.
         owner = facts.get("account") or balance_chain.account_key(raw.get("self_account") or row["own"])
-        own = raw.get("self_account") or row["own"]
         # Without cells of its own, the import's note tells that the counterparty's column is blank.
         kept = (named or one_party and (row["told"] or counter and row["other_end"] == _NO_OTHER_END)) and "conflicting_field" not in issues
         found.append(_Waiting(_printed_metal(row["question"]) if "invalid_currency" in issues else raw.get("currency") or facts.get("currency") or row["canonical"], stamp,
                               frozenset(account_keys.spelling_key(end) or end for end in (*ends, *(row["written"] or ())) if end),
-                              units, owner if kept else None, table,
-                              account_keys.spelling_key(own) if own and _whole(own) else None, raw.get("self_name") or "", single))
+                              units, owner if kept else None, table, single))
     return found
 
 
@@ -1203,71 +1199,46 @@ def _concerning(case_id, account, currency, rows):
     """Those of the waiting rows that may be of this account in this currency, by what their originals state.
 
     A row in another ledger of the case (``written_books``) that writes no number this account may have is that
-    ledger's, whoever its other party is: one it leaves out is none of this account's. So is one under a number no
-    ledger is booked under, if its holder is plainly another (``_another_holders``). A row of no amount and lines of a
-    table whose original lists no postings (``unread_postings.may_list_postings``) move no money."""
+    ledger's, whoever its other party is: one it leaves out is none of this account's. One under a number no ledger is
+    booked under may be: neither another number nor another holder's name shows that it is not. A row of no amount and
+    lines of a table whose original lists no postings (``unread_postings.may_list_postings``) move no money."""
     rows = [row for row in rows if row.units != 0]
     numbers = own_numbers(case_id, account) if rows else set()
     rows = [row for row in rows if not principal_ledger.another_currency(row.currency, currency)]
     if owners := {row.owner for row in rows if row.owner}:
         booked = _of_case("books", case_id, lambda: written_books(case_id))
-        # Two books the case holds to be one, or asks about, share what either of them lacks.
-        one = {number for pair in _of_case("identities", case_id, lambda: _identities(case_id)) if pair & numbers for number in pair}
-        others = {owner for owner in owners if owner in booked and booked[owner] not in numbers | one}
-        rows = [row for row in rows if row.owner not in others and not _another_holders(case_id, account, row, numbers)
-                or _may_name(row, numbers)]
+        # Two books that may be one share what either of them lacks.
+        one = _maybe_one(case_id, numbers)
+        others = {owner for owner in owners if owner in booked and booked[owner] not in one}
+        rows = [row for row in rows if row.owner not in others or _may_name(row, numbers)]
     if any(row.table for row in rows):
         silent = _silent_tables(case_id, {row.table for row in rows if row.table})
         rows = [row for row in rows if row.table not in silent]
     return rows
 
 
-def _identities(case_id):
-    """The pairs of numbers whose ledgers the case found to be one, taken up or not."""
-    return {frozenset(account_keys.spelling_key(row[side]) or row[side] for side in ("member", "ledger"))
-            for row in db.q_raw("select member,ledger from ledger_identities where case_id=?", [case_id])}
-
-
-def _another_holders(case_id, account, row, numbers):
-    """Whether a row written under a whole number the account is not known by is of another holder's account.
-
-    The numbers alone never say so: two of them may be of one book. The row and the account must each write a holder,
-    none of the names of the one possibly the other's (``account_identity.strangers``), and nobody may be asked whose the
-    number is."""
-    from . import account_identity, counterparty
-    from .services.decisions import counterparty_numbers, trace_route
-    if not (row.owner and row.number and counterparty.given(row.holder, name=True)) or row.number in numbers or not all(map(_whole, numbers)):
-        return False
-    given = lambda names: {name for name in names if counterparty.given(name, name=True)}
-    ours = given(_of_case("holders", case_id, lambda: _holders(case_id)).get(account, ()))
-    theirs, asked = _of_case(("holder", row.number), case_id, lambda: (
-        given(counterparty_numbers._holders(case_id, row.number)), counterparty_numbers.disputed(case_id, {row.number})))
-    theirs = theirs | {row.holder}
-    # A traditional spelling cannot be told from another name.
-    return bool(ours) and not asked and all(map(trace_route._simplified_only, ours | theirs)) and account_identity.strangers(ours, theirs)
-
-
-def _holders(case_id):
-    """{own account: every name the case writes with it, by its own ledger or another}."""
-    found = {}
-    for row in scoped_flows.found(case_id, """with ends as (select distinct unnest([payer_account,payee_account]) account,
-                unnest([payer_name,payee_name]) name from {flows})
-            select account,name from ends where account in (select unnest(?::varchar[]))""", [_own_accounts(case_id)], view="effective_flows"):
-        found.setdefault(row["account"], set()).add(row["name"])
+def _maybe_one(case_id, numbers):
+    """``numbers`` and those of every book the case holds to be one with theirs, or may yet (``speaks_against``)."""
+    from . import account_identity
+    pairs = _of_case("identities", case_id, lambda: account_identity.maybe_one(case_id))
+    found = set(numbers)
+    while more := {number for pair in pairs if pair & found for number in pair} - found:
+        found |= more
     return found
 
 
-def balances_close(case_id, account, currency, rows):
-    """Whether the account's own balances show that none of the open rows is missing among these records of it: they
-    close from the record before them to the one after, and what a closed chain cannot show, open rows that take each
-    other back, there is none of (``unposted_may_cancel``)."""
+def balances_close(case_id, account, currency, rows, start, end):
+    """Whether the account's own balances show that none of the open rows is missing between ``start`` and ``end``, of
+    which ``rows`` are its records: they close from the record before those to the one after, and what a closed chain
+    cannot show, open rows that take each other back, there is none of (``unposted_may_cancel``)."""
     from . import balance_chain
     key = account, currency
     # The chain is read in written times: they and the instants agree only within one offset.
     if not rows or any(row["trade_time"] is None for row in rows) or len(
             {row["trade_time_utc"] and row["trade_time_wall"] - row["trade_time_utc"] for row in rows}) != 1:
         return False
-    if unposted_may_cancel(case_id, *key, rows[0]["trade_time"], rows[-1]["trade_time"]):
+    clocks = [clock.replace(tzinfo=None) for clock in (start, end, *(row["trade_time"] for row in rows))]
+    if unposted_may_cancel(case_id, *key, min(clocks), max(clocks)):
         return False
     index = _movements(case_id, key)
     if not {str(row["id"]) for row in rows} <= {str(row["id"]) for row in index[0].get(key, ([], []))[1]}:
@@ -1276,10 +1247,10 @@ def balances_close(case_id, account, currency, rows):
     return balance_chain.closed_by_time(case_id, [(*key, min(written), max(written))], index=index, rebuilt=_once("rebuilt", dict))[0]
 
 
-def unposted_of(case_id, account, currency, rows=()):
+def unposted_of(case_id, account, currency, rows, start, end):
     """What the journal holds and the ledger does not post, asked of one account in one currency:
     (why its ledger cannot be read as whole, how many rows that write a number of its state another currency, how many
-    more the balances of ``rows``, the records asked about, leave aside: ``balances_close``).
+    more the balances leave aside between ``start`` and ``end``, of which ``rows`` are the records: ``balances_close``).
 
     A payment and what cancelled it are of the account they are booked in alone: the other side has its own record. Of
     a waiting row see ``_concerning``. What does not say whose it is may be anyone's, and what the waiting rows say
@@ -1304,7 +1275,7 @@ def unposted_of(case_id, account, currency, rows=()):
         try:
             concerning = _concerning(case_id, account, currency, rows)
             stand = _once(("waiting originals", case_id), lambda: pending_clock.originals_stand(case_id)) and (
-                not concerning or balances_close(case_id, account, currency, records))
+                not concerning or balances_close(case_id, account, currency, records, start, end))
             closed = len(concerning)
         except (ServiceError, OSError):
             stand = False

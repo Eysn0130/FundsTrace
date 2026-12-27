@@ -357,7 +357,6 @@ def test_a_traced_step_follows_the_book_that_frees_it(client, make_case, monkeyp
 
 _ONE_COLUMN = "交易时间,交易账号,交易户名,对方账号,对方户名,收付标志,交易金额,余额,币种"
 _NO_PARTY = "交易时间,交易账号,交易户名,收付标志,交易金额,余额,币种"
-_TWO_PARTIES = "交易时间,交易账号,交易户名,对方账号,收款账号,收付标志,交易金额,余额,币种"
 _TWO_COLUMNS = "交易时间,交易账号,交易户名,对方账号,对方户名,收入,支出,余额,币种"
 _NEAR = "2026-05-19 09:30:00"
 
@@ -373,7 +372,8 @@ def _table(heading, *rows):
     (_ONE_COLUMN, {"交易金额": "0.00"}, False), (_ONE_COLUMN, {"交易金额": "0", "币种": "CNY"}, False),
     (_NO_PARTY, {"交易金额": "0.00"}, False), (_ONE_COLUMN, {"交易金额": "0", "交易账号": A}, False),
     (_ONE_COLUMN, {"交易金额": "", "交易时间": _NEAR}, True), (_ONE_COLUMN, {"交易金额": "八", "交易时间": _NEAR}, True),
-    (_ONE_COLUMN, {"交易金额": "0.001", "交易时间": _NEAR}, True), (_ONE_COLUMN, {"交易金额": "0.00/5.00", "交易时间": _NEAR}, True), (_ONE_COLUMN, {"交易金额": "—", "交易时间": _NEAR}, True),
+    (_ONE_COLUMN, {"交易金额": "0.001", "交易时间": _NEAR}, True),
+    (_ONE_COLUMN, {"交易金额": "0.00/5.00", "交易时间": _NEAR}, True), (_ONE_COLUMN, {"交易金额": "—", "交易时间": _NEAR}, True),
     (_TWO_COLUMNS, {"收入": "0.00", "支出": "八"}, True), (_TWO_COLUMNS, {"收入": "0.00", "支出": "5.00"}, True),
     (_TWO_COLUMNS, {"收入": "八", "支出": "0.00"}, True)])
 def test_an_amount_printed_as_zero_moves_nothing_and_one_nobody_read_may(client, make_case, heading, cells, held):
@@ -382,24 +382,13 @@ def test_an_amount_printed_as_zero_moves_nothing_and_one_nobody_read_may(client,
     assert _held(cid) is held
 
 
-def _holders(monkeypatch):
-    for number, name in ((A, "赵一"), (B, "钱二"), (C, "孙三"), (D, "丁"), (E, "戊")):
-        monkeypatch.setitem(NAMES, number, name)
-
-
-@pytest.mark.parametrize("heading,cells,held", [
-    (_ONE_COLUMN, {"交易户名": "李四"}, False), (_NO_PARTY, {"交易户名": "李四"}, True),
-    (_ONE_COLUMN, {"交易户名": "李四", "对方账号": A}, True), (_TWO_PARTIES, {"交易户名": "李四"}, True),
-    # Two numbers may be of one book: nothing but the holder tells them apart.
-    (_ONE_COLUMN, {"交易户名": "赵一"}, True), (_ONE_COLUMN, {"交易户名": ""}, True), (_ONE_COLUMN, {"交易户名": "赵*"}, True),
-    (_ONE_COLUMN, {"交易户名": "趙一"}, True), (_ONE_COLUMN, {"交易户名": "待处理"}, True),
-    (_ONE_COLUMN, {"交易户名": "李四", "交易账号": MASKED}, True), (_ONE_COLUMN, {"交易户名": "李四", "交易账号": ""}, True)])
-def test_a_number_without_a_ledger_is_anothers_by_its_holder_alone(client, make_case, monkeypatch, heading, cells, held):
-    """The amount is negative beside a flag that says money came in, so the row waits; no balances reach around the range."""
-    _holders(monkeypatch)
+@pytest.mark.parametrize("name", ["李四", "定期一本通", ""])
+def test_a_number_without_a_ledger_may_be_of_anyone_whatever_holder_stands_beside_it(client, make_case, name):
+    """The amount is negative beside a flag that says money came in, so the row waits, and what it states makes no
+    ledger of its number. No balances reach around the range."""
     cid = _started(client, make_case)
-    _add(client, cid, _table(heading, {"交易时间": _NEAR, "交易账号": UNBOOKED, "收付标志": "进", "交易金额": "-3.00", "币种": "CNY", **cells}))
-    assert _held(cid) is held
+    _add(client, cid, _table(_ONE_COLUMN, {"交易时间": _NEAR, "交易账号": UNBOOKED, "交易户名": name, "收付标志": "进", "交易金额": "-3.00", "币种": "CNY"}))
+    assert _held(cid)
 
 
 def test_a_row_without_stored_cells_is_of_its_own_book_where_its_other_end_is_blank(client, make_case):
@@ -413,22 +402,15 @@ def test_a_row_without_stored_cells_is_of_its_own_book_where_its_other_end_is_bl
     assert _held(cid)
 
 
-def test_a_book_that_may_be_the_accounts_own_shares_its_open_rows(client, make_case):
+@pytest.mark.parametrize("pairs,held", [([(A, D, "same")], True), ([(A, D, "copy_serial_differs")], True), ([(A, D, "number_differs")], False),
+                                        ([(A, E, "copy_serial_differs"), (E, D, "counted_once")], True)])
+def test_a_book_that_may_be_the_accounts_own_shares_its_open_rows(client, make_case, pairs, held):
     cid = _started(client, make_case, _BOOK)
     _add(client, cid, _table(_ONE_COLUMN, {"交易时间": _NEAR, "交易账号": D, "交易金额": "3.00", "币种": "CNY"}))
     assert not _held(cid)
-    _edit(cid, "insert into ledger_identities(case_id,member,ledger,basis) values (?,?,?,'')", [cid, D, A])
-    assert _held(cid)
-
-
-def test_a_holder_named_otherwise_elsewhere_is_not_known(client, make_case, monkeypatch):
-    _holders(monkeypatch)
-    cid = _started(client, make_case)
-    _add(client, cid, _table(_ONE_COLUMN, {"交易时间": _NEAR, "交易账号": UNBOOKED, "交易户名": "李四", "收付标志": "进", "交易金额": "-3.00", "币种": "CNY"}))
-    assert not _held(cid)
-    monkeypatch.setitem(NAMES, UNBOOKED, "赵一")
-    imported(client, cid, statement(E, ("2025-02-02 09:00:00", UNBOOKED, "出", "9.00")), "e.csv")
-    assert _held(cid)
+    for left, right, verdict in pairs:
+        _edit(cid, "insert into ledger_identity_pairs(case_id,left_key,right_key,verdict,shared,detail) values (?,?,?,?,9,'')", [cid, *sorted((left, right)), verdict])
+    assert _held(cid) is held
 
 
 def _closing(gap=""):
@@ -464,3 +446,14 @@ def test_closed_balances_leave_aside_what_they_would_show(client, make_case, hea
     if not gap:
         assert (found["conditional_group_share"] is None) is held
         assert ("没有缺记" in found["judgment"]) is not held
+
+
+@pytest.mark.parametrize("end,held", [("2026-05-19 23:00:00", False), ("2026-06-10 00:00:00", True)])
+def test_open_rows_that_cancel_are_looked_for_to_the_end_of_the_period_asked_for(client, make_case, end, held):
+    """The balances close from May to late June, and in and out between them show nowhere."""
+    cid = make_case("SYN period end")
+    imported(client, cid, _closing().replace(b"2026-05-20 09:00:00", b"2026-06-20 09:00:00"), "a.csv")
+    row = {"交易时间": "2026-06-01 09:30:00", "交易账号": A, "交易金额": "30.00", "币种": "CNY"}
+    _add(client, cid, _table(_ONE_COLUMN, row, row))
+    read = principal_ledger.read(cid, A, "CNY", datetime(2026, 5, 19), datetime.fromisoformat(end))
+    assert ("unresolved_source_records" in read["reasons"]) is held

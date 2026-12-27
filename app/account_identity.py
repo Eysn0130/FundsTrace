@@ -2947,8 +2947,11 @@ def _read(case_id):
             stood = bool(db.q_raw("select 1 from ledger_identity_state where case_id=? and policy=?",
                                   [case_id, POLICY]))
             former = _marked(case_id) if stood else set()
-            against = _speaking_against(case_id)
+            against, open_pairs = _speaking_against(case_id), maybe_one(case_id)
             refresh(case_id, compared)
+            if maybe_one(case_id) != open_pairs:
+                # An open row of one of the two may be the other's (``ledger_navigation._maybe_one``).
+                _retrace(case_id)
             # The write derived its folds while these were still spoken against: their rows may be one again.
             cleared = {number for pair in against - _speaking_against(case_id) for number in pair}
             if stood and _taking_up(case_id):
@@ -3021,6 +3024,15 @@ def _retrace(case_id):
 def speaks_against(verdict):
     """Whether a pair's verdict holds something against one book, and not merely that it is not shown."""
     return bool(verdict) and verdict not in ("same", ONCE) and not verdict.startswith(("copy_", "class_copy_"))
+
+
+def maybe_one(case_id):
+    """The pairs of numbers whose ledgers are one, or may be: they coincide, and nothing speaks against it."""
+    from . import account_keys, db
+    return {frozenset(account_keys.spelling_key(number) or number for number in (row["one"], row["other"]))
+            for row in db.q_raw("""select member one,ledger other,'same' verdict from ledger_identities where case_id=?
+                union all select left_key,right_key,verdict from ledger_identity_pairs where case_id=?""", [case_id, case_id])
+            if not speaks_against(row["verdict"])}
 
 
 def _counted_against(case_id):

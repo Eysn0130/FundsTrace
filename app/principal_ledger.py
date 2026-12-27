@@ -271,7 +271,7 @@ def read(case_id, account, currency, start, end):
     # What the journal holds and the ledger does not post holds back the accounts whose money it could change. A
     # caller's completeness assertion cannot override such a gap.
     from . import ledger_navigation
-    held, beside, closed = ledger_navigation.unposted_of(case_id, account, currency, rows)
+    held, beside, closed = ledger_navigation.unposted_of(case_id, account, currency, rows, start, end)
     reasons += held
     if db.q_raw("select 1 from event_members where case_id=? and status='conflict' limit 1", [case_id]):
         from . import event_resolution
