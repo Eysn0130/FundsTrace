@@ -24,7 +24,7 @@ def test_a_case_is_answered_by_its_original_places(client, make_case, local, mon
     got = decision_set_number.answer(client, make_case("SYN set"), CASE, _files(heading), timeout=120)
     [attempt] = got.pop("attempts")
     assert attempt["outcome"] == ("adopted" if own else "undecided")
-    assert got == {"id": "s1", "asked": not own, "path": "settled" if own else "first", "joined": [[["one.csv", 4], ["two.csv", 3]]] if own else [],
+    assert got == {"id": "s1", "asked": not own, "path": None if own else "first", "settled": own, "earlier": [], "joined": [[["one.csv", 4], ["two.csv", 3]]] if own else [],
                    "routes": [[["one.csv", 3], [["one.csv", 4]] if own else []], [["two.csv", 3], [["two.csv", 4]]]], "reviewed": None, "review_path": None}
 
 
@@ -85,3 +85,25 @@ def test_a_case_without_a_place_asks_no_model_and_an_unfinished_one_has_no_answe
     runtime.single_choice = broken
     with pytest.raises(decision_set_number.Unfinished, match="^question"):
         decision_set_number.answer(client, make_case("SYN set two"), CASE, _files("主卡号码"), timeout=120)
+
+
+def test_a_review_over_its_budget_is_an_answer_without_one_of_the_review(client, make_case, local, monkeypatch):  # noqa: F811
+    """On the same input it would be over it again: the case is answered, and is no refusal."""
+    monkeypatch.setattr(heading_meaning, "HELD_OUT", True)
+    runtime, _ = _models(local, monkeypatch, {"主卡号码": "OWN"}, sure=.8)
+    _reviewer(runtime, _YES)
+    asked = heading_meaning.ask_review
+    monkeypatch.setattr(heading_meaning, "ask_review", lambda *args, **kwargs: asked(*args, **kwargs)._replace(
+        forward=None, backward=None, failure="input_over_budget"))
+    got = decision_set_number.answer(client, make_case("SYN set"), CASE, _files("主卡号码"), timeout=120)
+    assert got["asked"] and got["joined"] == [] and got["reviewed"] is None and [one["outcome"] for one in got["attempts"]] == ["over_budget"]
+    assert got["review_path"] == {"accepts": False, "reasons": ["input_over_budget"], "said_no": False}
+
+
+def test_a_yes_the_write_refuses_is_no_line_of_the_review(client, make_case, local, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(heading_meaning, "HELD_OUT", True)
+    runtime, _ = _models(local, monkeypatch, {"主卡号码": "OWN"}, sure=.8)
+    _reviewer(runtime, _YES)
+    monkeypatch.setattr(number_question.number_proof, "confirm", lambda *_, **__: number_question.number_proof.Answer(False, "proof_failed"))
+    got = decision_set_number.answer(client, make_case("SYN set"), CASE, _files("主卡号码"), timeout=120)
+    assert got["joined"] == [] and got["reviewed"] is None and not got["review_path"]["accepts"] and not got["review_path"]["said_no"]

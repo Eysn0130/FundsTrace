@@ -66,7 +66,7 @@ def _import(client, case_id, name, content, timeout):
 
 def _settle(client, case_id, timeout):
     """Read the canvas, as a user does, until its background questions change nothing more: ({question: its last attempt},
-    {payment: the question that asks about it})."""
+    {payment: the question that asks about it}, the attempts a later one of the same question replaced)."""
     service, deadline, payments = queue.for_app(client.app), time.monotonic() + timeout, {}
     for _ in range(ROUNDS):
         revision = analysis_snapshot.revision(case_id)
@@ -78,16 +78,19 @@ def _settle(client, case_id, timeout):
             break
     else:
         raise Unfinished("questions_keep_changing")
-    last = {row["position"]: {**row, "counts": json.loads(row["counts_json"] or "{}")} for row in db.q_raw(
+    every = [{**row, "counts": json.loads(row["counts_json"] or "{}")} for row in db.q_raw(
         "select position,outcome,reason,counts_json from model_attempts where case_id=? and domain=? order by recorded_at,rowid",
-        [case_id, number_question.DOMAIN])}
+        [case_id, number_question.DOMAIN])]
+    last = {row["position"]: row for row in every}
     for row in last.values():
         # What the program itself asks again, or could not read to the end, is no answer.
-        if row["outcome"] not in ("adopted", "undecided") or row["reason"] == number_question.UNREAD:
+        # A review over its budget did come to its end: on the same input it would be over it again.
+        ended = row["outcome"] in ("adopted", "undecided") or row["outcome"] == "over_budget" and row["counts"].get("review_headings")
+        if not ended or row["reason"] == number_question.UNREAD:
             raise Unfinished("question_" + (row["reason"] or row["outcome"]))
     if set(number_question.pending(case_id)) - last.keys():
         raise Unfinished("question_not_asked")
-    return last, payments
+    return last, payments, [row for row in every if row is not last[row["position"]]]
 
 
 def _joined(case_id):
@@ -113,7 +116,7 @@ def _steps(client, case_id, credits, canvas_id):
 
 
 def answer(client, case_id, case, contents, *, timeout=1800):
-    """{"id", "asked", "path", "joined", "routes", "reviewed", "review_path", "attempts"} of one case. ``client`` calls the product's application in
+    """{"id", "asked", "path", "joined", "routes", "reviewed", "review_path", "attempts", "settled", "earlier"} of one case. ``client`` calls the product's application in
     this process; ``case_id`` is a new, empty case; ``contents``: {file: bytes}.
 
     ``review_path``: how the review path ended in a held-out run, {"accepts", "reasons", "said_no"}; None where no review was
@@ -143,7 +146,7 @@ def answer(client, case_id, case, contents, *, timeout=1800):
     aside = int(_ok(client.post("/api/canvases/save", json={"case_id": case_id, "name": "before", "snapshot": {}}), "canvas")["canvas_id"])
     before = _steps(client, case_id, credits, aside)
     with measuring(client.app.state.model_runtime):
-        attempts, payments = _settle(client, case_id, timeout)
+        attempts, payments, earlier = _settle(client, case_id, timeout)
         steps, pairs = _steps(client, case_id, credits, 0), _joined(case_id)
     # A payment is named by its own row in the payer's file: what a step picks are the payer's records.
     named = lambda found: [[list(credit), [list(place) for place in sorted(place for flow_id in step for place in places[flow_id])]]
@@ -152,9 +155,9 @@ def answer(client, case_id, case, contents, *, timeout=1800):
         sorted(place for flow_id in pair for place in places[flow_id]) for pair in found)]
     counts = {position: row["counts"] for position, row in attempts.items()}
     path = ("review" if any(one.get("review_headings") for one in counts.values())
-            else "first" if any(one.get("first_formed") for one in counts.values())
-            # The program settled every place by the import's reading or the heading's words: no answer of a model to count.
-            else "settled" if any(one.get("decided") for one in counts.values()) else None)
+            else "first" if any(one.get("first_formed") for one in counts.values()) else None)
+    # The program settled every place by the import's reading or the heading's words: no answer of a model to count.
+    settled = path is None and any(one.get("decided") for one in counts.values())
     reviewed = ended = None
     asked = [one for one in counts.values() if one.get("review_headings")]
     if asked and heading_meaning.HELD_OUT:
@@ -162,6 +165,9 @@ def answer(client, case_id, case, contents, *, timeout=1800):
             raise Unfinished("review_unfinished")
         why = [{key[len("review_path_"):] for key, value in one.items() if key.startswith("review_path_") and value == 1} - {"accepts"}
                for one in asked if not one["review_path_accepts"]]
+        # A yes of the review that was not written: the reason of the attempt, which is no refusal of the review.
+        why += [{row["reason"] or row["outcome"]} for row in attempts.values()
+                if row["counts"].get("review_path_accepts") and row["outcome"] != "adopted"]
         ended = {"accepts": not why, "reasons": sorted(set().union(*why)), "said_no": bool(why) and all(one and one <= set(SAID_NO) for one in why)}
     if ended and (ended["accepts"] or ended["said_no"]):
         # A question no review was asked about stands as it does: another computer does not ask one either.
@@ -171,4 +177,5 @@ def answer(client, case_id, case, contents, *, timeout=1800):
         alone = [old if gone.intersection(new) else new for old, new in zip(before, steps)]
         reviewed = {"joined": joined(set(pairs) - refused), "routes": named(alone)}
     return {"id": case["id"], "asked": path in ("first", "review"), "path": path, "joined": joined(pairs), "routes": named(steps), "reviewed": reviewed,
-            "review_path": ended, "attempts": [{name: row[name] for name in ("outcome", "reason", "counts")} for _, row in sorted(attempts.items())]}
+            "review_path": ended, "settled": settled, **{name: [{key: row[key] for key in ("outcome", "reason", "counts")} for row in rows]
+                                                             for name, rows in (("attempts", [row for _, row in sorted(attempts.items())]), ("earlier", earlier))}}

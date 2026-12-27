@@ -85,26 +85,62 @@ def test_the_reviews_own_answer_is_written_only_for_a_yes_of_the_path_or_a_no_of
     assert line({"review_path_accepts": 0}, 5) == (None, {"accepts": False, "reasons": [], "said_no": False})
 
 
-def _run(runner, folder, *, path, line):
+RUN = {"held_out": True, "program": "p", "range": [1, 2]}
+
+
+def _run(runner, folder, *, path=None, lines=1, run=RUN, second=RUN):
+    """A folder with case a, whose review was not asked, and case b, whose review was."""
     for name in ("answers.jsonl", "reviewed.jsonl"):
         (folder / name).touch()
-    runner._write(folder / "details.jsonl", {"id": "a", "looks": [], "reviews": []})
-    runner._write(folder / "details.jsonl", {"id": "b", "looks": [{"answer": "OWN"}], "reviews": [], **({"review_path": path} if path else {})})
-    runner._write(folder / "details.jsonl", {"id": "stopped", "looks": [{}], "reviews": []})  # no answer line: run again
+    runner._write(folder / "details.jsonl", {"id": "a", "looks": [], "reviews": [], "run": run})
+    runner._write(folder / "details.jsonl", {"id": "b", "looks": [{"answer": "OWN"}], "reviews": [], "run": second, **({"review_path": path} if path else {})})
+    runner._write(folder / "details.jsonl", {"id": "stopped", "looks": [{}], "reviews": [], "run": run})  # no answer line: run again
     for name in ("a", "b"):
         runner._write(folder / "answers.jsonl", {"id": name, "asked": True})
-    if line:
+    for _ in range(lines):
         runner._write(folder / "reviewed.jsonl", {"id": "b"})
-    return runner.unrecorded(folder)
+    return runner.uncountable(folder)
 
 
-@pytest.mark.parametrize("path,line,missing", [
-    (None, False, ["b"]), ({"accepts": True, "reasons": []}, False, ["b"]), ({"accepts": True, "reasons": []}, True, []),
-    ({"accepts": False, "reasons": ["review_disagree"], "said_no": True}, False, ["b"]),
-    ({"accepts": False, "reasons": ["input_over_budget"], "said_no": False}, False, [])],
-    ids=["without-held-out", "yes-not-written", "yes-written", "no-not-written", "broken-off"])
-def test_a_run_whose_reviews_are_not_recorded_is_not_counted(runner, tmp_path, path, line, missing):
-    assert _run(runner, tmp_path, path=path, line=line) == missing
+YES, NO = {"accepts": True, "reasons": []}, {"accepts": False, "reasons": ["review_disagree"], "said_no": True}
+BROKEN = {"accepts": False, "reasons": ["input_over_budget"], "said_no": False}
+
+
+@pytest.mark.parametrize("path,lines,found", [
+    (YES, 1, {}), (NO, 1, {}), (BROKEN, 0, {}), (None, 0, {"review_not_recorded": ["b"]}), (YES, 0, {"review_not_recorded": ["b"]}),
+    (NO, 0, {"review_not_recorded": ["b"]}), (YES, 2, {"review_line_wrong": ["b"]}), (BROKEN, 1, {"review_line_wrong": ["b"]})])
+def test_a_run_whose_reviews_are_not_recorded_is_not_counted(runner, tmp_path, path, lines, found):
+    assert _run(runner, tmp_path, path=path, lines=lines) == found
+
+
+def test_a_run_without_the_sealed_setting_or_with_two_settings_is_not_counted(runner, tmp_path):
+    loose, other, wider = {**RUN, "held_out": False}, {**RUN, "program": "q"}, {**RUN, "range": [1, 9]}
+    for at, (run, second, found) in enumerate(((loose, loose, {"not_held_out": ["a", "b"]}), (RUN, other, {"another_setting": ["b"]}), (RUN, wider, {}))):
+        (folder := tmp_path / str(at)).mkdir()
+        assert _run(runner, folder, path=YES, run=run, second=second) == found
+
+
+def test_what_a_stop_left_half_done_is_put_right_before_the_next_case(runner, tmp_path):
+    answers, reviewed = tmp_path / "answers.jsonl", tmp_path / "reviewed.jsonl"
+    runner._write(answers, {"id": "a"})
+    for name in ("a", "b"):  # stopped before b had its answer line
+        runner._write(reviewed, {"id": name, "asked": True})
+    with open(answers, "a", encoding="utf-8") as out:
+        out.write('{"id": "c", "ask')
+    runner._mend(tmp_path)
+    runner._write(answers, {"id": "d"})
+    assert [entry["id"] for entry in runner._lines(answers)] == ["a", "d"]
+    assert [entry["id"] for entry in runner._lines(reviewed)] == ["a"]
+    assert runner._lines(tmp_path / "dropped.jsonl") == [{"id": "b", "asked": True}]
+
+
+def test_a_held_out_set_names_every_file_of_its_cases(runner, tmp_path):
+    cases = [{"id": "x", "files": ["one.csv", "two.csv"]}, {"id": "y", "first": ["one.csv"], "table": "t.csv"}]
+    names = ["cases/x/one.csv", "cases/x/two.csv", "cases/y/one.csv", "cases/y/t.csv"]
+    (tmp_path / "seal.json").write_text(json.dumps(dict.fromkeys(names, "0")))
+    assert runner._unlisted(tmp_path, cases) == []
+    (tmp_path / "seal.json").write_text(json.dumps([{"path": name, "sha256": "0"} for name in names[1:]]))
+    assert runner._unlisted(tmp_path, cases) == ["one.csv"]
 
 
 def test_the_pass_after_the_counted_part_takes_the_asked_cases_the_lines_stopped(runner):
@@ -229,3 +265,92 @@ def test_a_case_of_the_pass_is_written_whatever_became_of_it_and_only_a_real_fau
     assert outcome(runner.Unfinished("review_unfinished"), stopped, False, True, *seen) == (None, "review_unfinished", False)
     assert outcome(TimeoutError("anything of the case"), [], False, True, [], [], []) == (None, "TimeoutError", False)
     assert runner.GIVEN == {"import-party": ("column",), "number": ("joined", "routes")}
+
+
+def test_a_failed_case_asks_nothing_more_before_the_next_one(runner, client, make_case, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.services.decisions import import_queue
+    dropped, idle, case = [], [True], make_case("SYN set")
+    monkeypatch.setattr(client.app.state, "decision_queue", SimpleNamespace(drop_case=dropped.append), raising=False)
+    monkeypatch.setattr(import_queue, "settle", lambda app, timeout: idle[0])
+    runner._drain(client.app)
+    assert case in dropped
+    idle[0] = False
+    with pytest.raises(SystemExit):
+        runner._drain(client.app)
+
+
+@pytest.mark.parametrize("outcome,reason", [("failed", "model_timeout"), ("stale", "evidence_changed"), ("undecided", "review_disagree")])
+def test_an_import_question_that_did_not_end_is_no_answer(runner, client, make_case, monkeypatch, outcome, reason):
+    """The table's own question decides, and a finished one of the first files does not stand in for it."""
+    from types import SimpleNamespace
+
+    from app import db
+    from app.services.decisions import import_queue
+    made = make_case("SYN set")
+    monkeypatch.setattr(runner, "_preview", lambda *_: {"import_id": "i", "ready_evidence": {"revision": "f" * 64}, "columns": ["a"], "mapping": {}})
+    monkeypatch.setattr(import_queue, "settle", lambda *_: True)
+    rows = [{"position": "e" * 12 + ":0:1:c1", "outcome": "undecided", "reason": "review_disagree", "gate_passed": None, "runtime_revision": "r",
+             "counts_json": '{"review_path_accepts": 0, "review_path_review_disagree": 1}'},
+            {"position": "f" * 12 + ":0:1:c1", "outcome": outcome, "reason": reason, "gate_passed": None, "runtime_revision": "r", "counts_json": "{}"}]
+    monkeypatch.setattr(db, "q_raw", lambda *_: rows)
+    replies = SimpleNamespace(post=lambda *_, **__: SimpleNamespace(json=lambda: {"id": made}),
+                              get=lambda *_, **__: SimpleNamespace(status_code=200, json=lambda: {"decisions": []}))
+    recorder = SimpleNamespace(clear=lambda: None, first_requests=[{}], readings=[], plans=[], looks=[], reviews=[])
+    ask = lambda: runner.import_party(replies, None, {"first": [], "table": "t"}, Path("."), recorder, 1)
+    if outcome == "undecided":
+        _, details, reviewed = ask()
+        assert [one["position"] for one in details["attempts"]] == ["c1"] and "review_path" not in details and reviewed is None
+    else:
+        with pytest.raises(runner.Unfinished, match="question_" + reason):
+            ask()
+
+
+def test_a_run_from_its_first_case_to_its_end_and_a_restart_under_another_setting(runner, client, tmp_path, monkeypatch, capsys):
+    """The run loop itself, with stand-ins for the models and for a case's own steps."""
+    from types import SimpleNamespace
+
+    from app.services import model_runtime
+    from app.services.decisions import heading_meaning, import_queue
+    for name in ("FUND_DATA_DIR", "MPLCONFIGDIR", "FUNDS_TRACE_LICENSE_SECRET", "FUNDS_TRACE_HELD_OUT_RUN"):
+        monkeypatch.setenv(name, "synthetic")
+    files = tmp_path / "set/cases"
+    for name in ("a", "b"):
+        (files / name).mkdir(parents=True)
+        (files / name / "one.csv").write_text(name)
+    (tmp_path / "set/questions.jsonl").write_text("".join(json.dumps({"id": name, "files": ["one.csv"]}) + "\n" for name in ("a", "b")))
+    (tmp_path / "set/seal.json").write_text(json.dumps({f"cases/{name}/one.csv": sha256(name.encode()).hexdigest() for name in ("a", "b")}))
+    (tmp_path / "runtime.json").write_text(json.dumps({"weights": {"d3": {"sha256": "1"}}}))
+    ready = {"state": "ready", "review": {"state": "ready"}}
+    monkeypatch.setattr(model_runtime, "from_bootstrap", lambda config: SimpleNamespace(
+        status=lambda: ready, facts=lambda: {"backend": "cpu"}, close=lambda: None))
+    monkeypatch.setattr(import_queue, "settle", lambda *_: True)
+    monkeypatch.setattr(heading_meaning, "HELD_OUT", True)
+    broken = [True]
+
+    def case(client, app, question, folder, recorder, timeout):
+        if question["id"] == "b" and broken[0]:
+            raise RuntimeError("synthetic")
+        return ({"asked": True, "path": "review", "joined": [], "routes": []}, {"looks": [{}], "reviews": [{}], "review_path": NO},
+                {"asked": True, "path": "review", "joined": [], "routes": []})
+    monkeypatch.setitem(runner.KINDS, "number", case)
+    out = tmp_path / "out"
+    call = ["run", "number", "--set", str(tmp_path / "set"), "--out", str(out), "--runtime", str(tmp_path / "runtime.json")]
+    start = lambda *more: (monkeypatch.setattr("sys.argv", [*call, *more]), runner.main())
+    start("--held-out")
+    assert "END; 1 of this range not answered" in capsys.readouterr().out and [one["id"] for one in runner._lines(out / "failed-details.jsonl")] == ["b"]
+    with pytest.raises(SystemExit, match="another program"):
+        start()
+    broken[0] = False
+    start("--held-out")
+    assert "END; 0 of" in capsys.readouterr().out and runner.uncountable(out) == {}
+    assert [one["id"] for one in runner._lines(out / "reviewed.jsonl")] == ["a", "b"]
+    # The same cases without the sealed setting, in a folder of their own: answered, and not to be counted.
+    call[5] = str(tmp_path / "loose")
+    with pytest.raises(SystemExit) as ended:
+        start()
+    assert ended.value.code == 3 and "not_held_out in 2 cases" in capsys.readouterr().out
+    (tmp_path / "set/seal.json").unlink()
+    with pytest.raises(SystemExit, match="seal.json"):
+        start("--held-out")
