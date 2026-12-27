@@ -174,7 +174,7 @@ def test_the_numbers_of_all_accounts_read_together_are_those_read_one_by_one(cli
     imported(client, cid, _carded(statement(A, ("2025-01-02 09:00:00", E, "出", "9.00"))), "card.csv")
     imported(client, cid, _own(D, CARD), "d.csv")
     accounts = ledger_navigation._own_accounts(cid)
-    together = ledger_navigation.known_numbers(cid, accounts, in_parts=True)
+    together = ledger_navigation.known_numbers(cid, accounts)
     assert CARD in together[A] and {A, D} <= {*accounts}
     assert together == {account: ledger_navigation.known_numbers(cid, [account])[account] for account in accounts}
 
