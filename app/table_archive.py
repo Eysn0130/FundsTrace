@@ -470,7 +470,7 @@ def _leaf_suffixes(stream, depth=0, budget=None, *, peek=False):
             if budget["bytes"] > MAX_BATCHED_EXPANDED_BYTES:
                 raise _ProfileLimit("profile_expanded_size_limit")
             suffix = PurePosixPath(name).suffix.lower()
-            if suffix in {".zip", ".rar", ".7z"}:
+            if suffix in rar_archive.ARCHIVE_SUFFIXES:
                 if depth >= MAX_DEPTH:
                     raise _ProfileLimit("profile_depth_limit")
                 with archive.open(info) as member:

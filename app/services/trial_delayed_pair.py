@@ -10,7 +10,7 @@ import re
 from urllib.parse import urlencode
 from zipfile import BadZipFile
 
-from .. import bank_posting_pairs, db, evidence_resolution, import_originals, table_time_formats, transaction_time
+from .. import bank_posting_pairs, db, evidence_resolution, import_originals, rar_archive, table_time_formats, transaction_time
 from ..event_resolution import NONUNIQUE_SCOPE, UNAVAILABLE_SCOPE, UNREVIEWED_SCOPE
 
 
@@ -194,7 +194,7 @@ def _source_materials(case_id, roles):
         try:
             original, _ = imports.get_source_file(case_id, source["source_id"])
             with original:
-                if source["suffix"] in {".zip", ".rar"}:
+                if source["suffix"] in rar_archive.ARCHIVE_SUFFIXES:
                     with import_originals._member(original, source["member_path"]) as member:
                         content = member.read(MAX_BYTES + 1)
                 else:

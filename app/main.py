@@ -541,8 +541,9 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
         entities = entity_condition(("payer_account", "payee_account", "self_account"), "{} ilike ?", like(account), case_id)
         conds.append("(payer_account = ? or payee_account = ? or self_account = ? or raw_self_account = ?)" if account_exact else """(payer_account ilike ? or payee_account ilike ? or self_account ilike ? or raw_self_account ilike ? or payer_display_account ilike ? or payee_display_account ilike ?
             or id in (select c.flow_id from flow_source_card_aliases c where c.case_id=? and c.own_card ilike ?)
+            or id in (select o.flow_id from counterparty_other_numbers o where o.case_id=? and o.other ilike ?)
             or """ + entities[0] + ")")
-        params += [account.strip()] * 4 if account_exact else [like(account)] * 6 + [case_id, like(account)] + entities[1]
+        params += [account.strip()] * 4 if account_exact else [like(account)] * 6 + [case_id, like(account)] * 2 + entities[1]
         conds[-1] = "(" + conds[-1] + (" or source_counter_account = ? or source_counter_id = ?)" if account_exact else " or source_counter_account ilike ? or source_counter_id ilike ?)")
         params += [account.strip() if account_exact else like(account)] * 2
     entity_query = unicodedata.normalize("NFKC", entity).strip().lower()
@@ -556,10 +557,11 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
             or contains(lower(coalesce(payer_name,'')), ?) or contains(lower(coalesce(payee_name,'')), ?)
             or contains(lower(coalesce(payer_display_account,'')), ?) or contains(lower(coalesce(payee_display_account,'')), ?)
             or id in (select c.flow_id from flow_source_card_aliases c where c.case_id=? and contains(lower(c.own_card), ?))
+            or id in (select o.flow_id from counterparty_other_numbers o where o.case_id=? and contains(lower(o.other), ?))
             or {entities[0]}
             or payer_account in {identities} or payee_account in {identities}
         )""")
-        params += [entity_query] * 6 + [case_id, entity_query] + entities[1] + [case_id, entity_query] * 2
+        params += [entity_query] * 6 + [case_id, entity_query] * 2 + entities[1] + [case_id, entity_query] * 2
     if name.strip():
         conds.append("(payer_name ilike ? or payee_name ilike ?)")
         params += [like(name)] * 2
@@ -571,9 +573,10 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
             wanted = unicodedata.normalize("NFKC", counter).strip().lower()
             entities = entity_condition(("payer_account", "payee_account"), "contains(lower({}),?)", wanted, case_id)
             conds.append(f"""(payer_name ilike ? or payer_account ilike ? or payee_name ilike ? or payee_account ilike ?
+                or id in (select o.flow_id from counterparty_other_numbers o where o.case_id=? and contains(lower(o.other), ?))
                 or {entities[0]}
                 or payer_account in {identities} or payee_account in {identities})""")
-            params += [like(counter)] * 4 + entities[1] + [case_id, wanted] * 2
+            params += [like(counter)] * 4 + [case_id, wanted] + entities[1] + [case_id, wanted] * 2
         conds[-1] = "(" + conds[-1] + (" or source_counter_account = ? or source_counter_id = ?)" if counter_exact else " or source_counter_account ilike ? or source_counter_id ilike ?)")
         params += [counter.strip() if counter_exact else like(counter)] * 2
     if kw.strip():
@@ -899,27 +902,36 @@ def _terminal_dots(source, params, anchor_ids):
             for row in rows}
 
 
-def _decorate_terminals(nodes, source, params, dots=None, traced=()):
+def _decorate_terminals(case_id, nodes, source, params, dots=None, traced=()):
     """Records with no counterparty at all: exact subtotals on their own node, no node of their own.
-    A line's dot opens its first anchor: an undecided traced step (``traced``) before a row with an open question."""
+    A line's dot opens its first anchor: an undecided traced step (``traced``) before a row with an open question.
+    A payment counted where another record of it is drawn adds nothing here: its line stands only to carry its dot."""
     from . import funds_projection
-    terminals = counterparty.terminal_records(source)
+    every = counterparty.terminal_records(source)
+    elsewhere = funds_projection.terminals_counted_elsewhere(case_id, source, params)
+    terminals = every if not elsewhere else f"select * from ({every}) t where id not in (select unnest(?::bigint[]))"
     keys = ("_terminal_own", "_terminal_direction", "_terminal_kind")
     groups = defaultdict(list)
-    for row in db.q_raw(funds_projection.source_summary_query(terminals, keys, canonical=True), params):
+    for row in db.q_raw(funds_projection.source_summary_query(terminals, keys, canonical=True), [*params, elsewhere] if elsewhere else params):
         groups[tuple(row[key] for key in keys)].append(row)
+    if elsewhere:
+        dotted = {(dot["account"], dot["label"]) for dot in (dots or {}).values()}
+        for row in db.q_raw(f"select distinct {','.join(keys)} from ({every}) t where id in (select unnest(?::bigint[]))", [*params, elsewhere]):
+            own, direction, kind = (row[key] for key in keys)
+            if direction == "unknown" or (own, counterparty.TERMINAL_LABELS[(kind, direction)]) in dotted:
+                groups.setdefault((own, direction, kind), [])
     lines = defaultdict(list)
     for (own, direction, kind), rows in groups.items():
         label = counterparty.TERMINAL_LABELS[(kind, direction)]
         lines[own].append({"kind": kind, "direction": direction, "label": label,
-                           **funds_projection.decode_source_summary(rows)})
+                           **(funds_projection.decode_source_summary(rows) if rows else funds_projection.empty_source_summary())})
         if anchors := sorted((anchor for anchor, dot in (dots or {}).items()
                               if (dot["account"], dot["label"]) == (own, label)),
                              key=lambda anchor: (anchor not in traced, int(anchor))):
             lines[own][-1]["trace_anchors"] = anchors
     order = list(counterparty.TERMINAL_LABELS)
     unsettled = defaultdict(list)
-    for row in db.q_raw(f"select id,_terminal_own own from ({terminals}) t where own_transfer='unknown' order by id", params):
+    for row in db.q_raw(f"select id,_terminal_own own from ({every}) t where own_transfer='unknown' order by id", params):
         unsettled[row["own"]].append(str(row["id"]))
     for own, asked in unsettled.items():
         # A move inside the account with no way stated: its line's dot opens the record and why.
@@ -1153,11 +1165,12 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
     # admits two-sided records (test_one_sided_members_keep_every_read_complete).
     if delta is None and sum(len(edge["ids"]) for edge in edges) < rollups[(3, None, None)]["observation_count"]:
         traced = {item["anchor_id"] for item in trace_pending}
-        dots = _terminal_dots(source, params, traced | asked)
+        from . import counterparty_copies
+        dots = _terminal_dots(source, params, traced | asked | counterparty_copies.held_flows(case_id, tracked))
         for item in trace_pending:
             if item["anchor_id"] in dots:
                 item["subtotal"] = dots[item["anchor_id"]]
-        _decorate_terminals(nodes, source, params, dots, traced)
+        _decorate_terminals(case_id, nodes, source, params, dots, traced)
     _decorate_open_rows(case_id, nodes)
     mains = [r["account"] for r in db.q("select account from effective_main_accounts where case_id=?", [case_id])]
     focus = [{"account": r["account"], "scale": r.get("scale") or 1.6}
@@ -1220,16 +1233,13 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
         result["trace_stale"] = tracing.needs_refresh(case_id)
     source_ledger.attach_questions(result, asked)
     source_ledger.attach_reversal_suspects(case_id, result)
-    # Tracked records with nothing to draw are counted, never silently lost (B1); a window counts its own.
-    undrawn = db.q(f"""select f.currency,count(*) n,case when count(f.amount)=count(*) then sum(f.amount) end amount
-        from effective_visible_flows f
-        join tracked_flows t on t.case_id=f.case_id and t.flow_id=f.id
-        where f.case_id=? and t.canvas_id=? and not {_DRAWABLE}{windowed_sql} group by f.currency order by f.currency""",
-                   [case_id, canvas_id, *windowed_params])
-    result["undrawn"] = {"count": sum(row["n"] for row in undrawn),
-                         "amount_totals": [{"currency": row["currency"],
-                                            "amount": None if row["amount"] is None else money_string(row["amount"])}
-                                           for row in undrawn]}
+    # Tracked payments with nothing to draw are counted, never silently lost (B1); a window counts its own.
+    undrawn = funds_projection.undrawn_records(
+        case_id, canvas_id, f"select f.* from effective_visible_flows f where true{windowed_sql}", windowed_params)
+    # Of a payment whose standing record a filter leaves out, another record may stand in the filtered view.
+    result["undrawn"] = funds_projection.undrawn_summary(undrawn, [] if not undrawn or view is None or view.scope != "visible" else [
+        row["id"] for row in db.q_raw(f"select f.id from ({source}) f where f.id in (select unnest(?::bigint[]))",
+                                      [*params, [row["id"] for row in undrawn]])])
     return result
 
 

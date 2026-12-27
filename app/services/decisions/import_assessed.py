@@ -14,7 +14,7 @@ exactly its unit (`calibration`). No cell value, heading text or model reply
 leaves this module, only codes, positions, counts and digests.
 """
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 import datetime as dt
 from decimal import Decimal
 from hashlib import sha256
@@ -29,7 +29,7 @@ from . import calibration, claims, import_columns, registry
 
 
 CLAIM = "IMPORT-COLUMN-ASSESSED"
-VERSION = "import-assessed-v9"
+VERSION = "import-assessed-v10"
 KIND = "assessed_column"
 # How a supported use may enter: "assessed" under the unit two agreeing models were measured in, "rule" on a path
 # the check may take by itself (`import_verified`, `calibration.RULE_PATHS`).
@@ -96,7 +96,7 @@ _OTHER_SUBJECT = re.compile(
 
 # A day of the row's own handling by somebody's system, beside those `table_import._OTHER_ITEM` lists.
 _OTHER_EVENT = re.compile(
-    r"提交|导入|导出|入库|落库|采集|上传|下载|同步|抓取|转换|推送|接收|受理|复核|核准|稽核|交收|交割|清算|结算|对[账帐]|录入|制单|生成|回单|签收"
+    r"提交|递交|轧[账帐]|导入|导出|入库|落库|采集|上传|下载|同步|抓取|转换|推送|接收|受理|复核|核准|稽核|交收|交割|清算|结算|对[账帐]|录入|制单|生成|回单|签收"
     r"|上次|上笔|上一|上个|上日|前次|前笔|前一|下次|下笔|下一|下个|(?<![本此每])次日|原交易|原业务|原日|对方|对手|退款|退汇|撤销|冲正|扫描|核销|挂失"
     r"|处理|归档|确认|登记|授权|放款|[结计付]息|承兑|出票|生效|失效|通知|送达|调取|调证|跑批|批量|兑付|冻结|解冻|起始|截止|预约|计划"
     r"|submit|import|export|upload|download|clear|clr_|settl|stl_|review|audit|approv|accept|acpt|val(?:ue)?_?d(?:a?t|ay)|val_|matur|due_?d"
@@ -142,8 +142,8 @@ _OWN_NUMBER = re.compile(r"(?:本笔|银行|业务)?交易(?:流水)?(?:号|单�
                          r"(?:trans?|txn|trx|transaction|trade)_?(?:serial_?|seq_?)?(?:no|id|number|num|seq)", re.I)
 
 
-_TRADITIONAL = str.maketrans("欄創處轉進還審錄沖銷掛筆導請傳載製簽歸檔確認預約凍結發單授權調個業",
-                             "栏创处转进还审录冲销挂笔导请传载制签归档确认预约冻结发单授权调个业")
+_TRADITIONAL = str.maketrans("欄創處轉進還審錄沖銷掛筆導請傳載製簽歸檔確認預約凍結發單授權調個業軋遞",
+                             "栏创处转进还审录冲销挂笔导请传载制签归档确认预约冻结发单授权调个业轧递")
 
 
 def _bare(word):
@@ -182,12 +182,20 @@ def _other_event(heading):
     return bool(_OTHER_EVENT.search(heading) or _OTHER_EVENT_SPELLED.search(heading) or _abbreviates_event(heading))
 
 
+# A heading that ends in a sum (对手金额) holds one: 金额方向 does not, nor one that names both sides (借贷发生额).
+_SUM = re.compile(r"(?:金额|余额|发生额|数额)[/\s]*元?$")
+_BOTH_SIDES = re.compile(r"借\W?贷|收\W?[付支]|[进出]\W?[进出]")
+
+
 def names_other(field, heading, profile, spelled=False):
     """Whether a heading says outright that its column is not `field`: 起息日 or 提交时间 for the time of a posting,
-    单日限额 for its amount. What a heading states no content changes. `spelled`: an event read from pinyin or from
+    单日限额 for its amount, 对手金额 for its direction. What a heading states no content changes. `spelled`: an event read from pinyin or from
     consonants counts as well. That is a guess at a spelling: it may refuse a column, never rule out a competitor."""
     from . import import_queue
 
+    if field == "direction":
+        plain = _plain(heading)
+        return not _BOTH_SIDES.search(plain) and bool(_SUM.search(re.sub(r"\([^()]*\)|\[[^\[\]]*\]", "", plain).strip()))
     item = "trade_time" if field == "trade_time" else "amount" if field in _POSTED else None
     if item is None or field in import_queue._open_uses(heading, profile):
         return False
@@ -309,7 +317,11 @@ def _chain(region, roles):
     least one can be computed, False where a written step contradicts the
     reading, None where the equation cannot be read: no balance, a row without
     a movement, no direction, or an order the steps or the clock leave open.
-    None never excludes a competitor."""
+    None never excludes a competitor.
+
+    To be corrected before any path of this check is opened: a blank balance carries its movement on in the order of
+    the file only, which is wrong where the file lists the newest row first (import_balance_proof._segment sums each
+    order for itself)."""
     from . import import_queue
 
     if (combination := _combination(region, roles)) is None:
@@ -688,7 +700,8 @@ def competition(region, field, column, profile, *, moves=None):
             kind = "rival_other_use"
         elif not _carries(field, n, region, profile) and not (field == "trade_time" and _mostly_times(cells)):
             kind = "rival_misfit"
-        elif names_other(field, heading, profile):
+        elif field != "direction" and names_other(field, heading, profile):
+            # A sum's heading only keeps its own column from being asked for the direction: what writes 借 and 贷 stays a rival.
             kind = "rival_other_use"
         elif moves is not None and set(import_queue._column_roles(heading, profile)) & set(_POSTED):
             kind = None
@@ -795,39 +808,65 @@ def verify(region, field, column, profile):
     return claims.checked(claims.Verified("supported", CLAIM, f"{field}__{path}", None, tuple(facts), exclusions, scope))
 
 
+def check(case_id, region, field, column, profile):
+    """`claims.Verified` for a use an answer may name: of one column use, or of the other party's account, which only
+    the case's other books can tell."""
+    from . import import_party_proof
+
+    if field == import_party_proof.FIELD:
+        return import_party_proof.verify(case_id, region, column)
+    return verify(region, field, column, profile)
+
+
 class Base(NamedTuple):
     """The rows a preview already accepts and what they state, to be kept by any column it gains."""
     # {member path: [[first row, last row], ...]}
     rows: Mapping
     accepted: int
     digest: str
+    # {member path: [digest, digest without the other party's account, how many rows state one]}: a column that names it
+    # may change nothing else of its own table, and nothing at all of another.
+    members: Mapping = {}
+    # The directions the user had given rows of the original when it was read: a later one moves a row, not the column.
+    answers: Sequence = ()
 
 
 _CORE = ("currency", "payer_account", "payee_account", "payer_name", "payee_name", "self_account", "self_name")
 
 
-def _core(plan):
-    """{(member, source row): the posting's day, money and parties} of the accepted records."""
+def _core(plan, *, apart=False):
+    """{(member, source row): the posting's day, money and parties} of the accepted records. `apart`: without the other
+    party's account, and with whether the row states one."""
     by_record = {row["_source_row"]: row for row in plan["rows"]}
     found = {}
     for record in plan["records"]:
         row = by_record.get(record["record_no"]) if record["disposition"] == "accepted" else None
         if row is not None:
-            found[record["member_path"], record["source_row"]] = _digest([
-                row["trade_time"].date().isoformat(), str(row["amount"]), *(str(row.get(name) or "") for name in _CORE)])
+            own = str(row.get("self_account") or "")
+            other = "payee_account" if str(row.get("payer_account") or "") == own else "payer_account"
+            told = _digest([row["trade_time"].date().isoformat(), str(row["amount"]),
+                            *(str(row.get(name) or "") for name in _CORE if not (apart and name == other)), *([other] if apart else [])])
+            found[record["member_path"], record["source_row"]] = (told, bool(row.get(other))) if apart else told
     return found
 
 
 def base(plan):
-    core = _core(plan)
-    ranges = {}
+    core, apart = _core(plan), _core(plan, apart=True)
+    ranges, members = {}, {}
     for member, row in sorted(core):
         spans = ranges.setdefault(member, [])
         if spans and spans[-1][1] == row - 1:
             spans[-1][1] = row
         else:
             spans.append([row, row])
-    return Base(ranges, len(core), _digest([[member, row, core[member, row]] for member, row in sorted(core)]))
+        members.setdefault(member, []).append(row)
+    return Base(ranges, len(core), _digest([[member, row, core[member, row]] for member, row in sorted(core)]),
+                {member: _stated(core, apart, member, rows) for member, rows in members.items()})
+
+
+def _stated(core, apart, member, rows):
+    return [_digest([[row, core[member, row]] for row in rows]), _digest([[row, apart[member, row][0]] for row in rows]),
+            sum(apart[member, row][1] for row in rows)]
 
 
 def opened(entries):
@@ -835,8 +874,9 @@ def opened(entries):
     return {(entry["member_path"], entry["header_row"]) for entry in entries if entry["field"] in OPENING}
 
 
-def keeps(before, plan, regions):
-    """Whether `plan` still states everything `before` accepted, and accepts further rows only in `regions`."""
+def keeps(before, plan, regions, party=frozenset()):
+    """Whether `plan` still states everything `before` accepted, and accepts further rows only in `regions`. `party`: the
+    members a choice names the other party's account in; where no accepted row stated one, that alone may be new."""
     core = _core(plan)
     kept = [(member, row) for member, spans in sorted(before["rows"].items())
             for first, last in spans for row in range(first, last + 1)]
@@ -847,11 +887,34 @@ def keeps(before, plan, regions):
         heading = max((n for n in headings.get(member, ()) if n < row), default=None)
         if (member, heading) not in regions:
             return False
-    return _digest([[member, row, core[member, row]] for member, row in kept]) == before["digest"]
+    if _digest([[member, row, core[member, row]] for member, row in kept]) == before["digest"]:
+        return True
+    if not party or not before.get("members"):
+        return False
+    apart, rows = _core(plan, apart=True), {}
+    for member, row in kept:
+        rows.setdefault(member, []).append(row)
+    for member, its in rows.items():
+        whole, beside, named = before["members"][member]
+        now = _stated(core, apart, member, its)
+        if now[0] != whole and (member not in party or named or now[1] != beside):
+            return False
+    return True
 
 
-def question(narrowed):
-    """The question version a unit is calibrated under: packet, options and this check."""
+def names_party(entries):
+    """The members one of these column choices names the other party's account in."""
+    from . import import_party_proof
+    return {entry["member_path"] for entry in entries if entry["field"] == import_party_proof.FIELD}
+
+
+def question(narrowed, second_book=False):
+    """The question version a unit is calibrated under: packet, options and this check. A second-book question also
+    asks the first models what the heading names."""
+    if second_book:
+        from . import heading_meaning
+        # A unit is named without a plus sign.
+        return "|".join((import_columns.SECOND_BOOK_QUESTION.replace("+", "|"), heading_meaning.VERSION, VERSION))
     asked = import_columns.SCOPED_QUESTION_VERSION if narrowed else import_columns.COLUMN_VERSION
     return f"{import_columns.COLUMN_VERSION}|{asked}|{VERSION}"
 
@@ -871,12 +934,24 @@ def _reader(session, request, profile):
     return read
 
 
+def answered_since(session, request, before, judge):
+    """`judge` on the original read with the answers `before` was read with, or None where none was given or taken
+    back since. An answer can move other rows too (its prints, a reversal), so the two are never told apart by row."""
+    from .. import import_column_decision as decisions, imports
+
+    then = list(before.get("answers") or ())
+    if then == list(request.get(decisions.ROWS) or ()):
+        return None
+    return _reader(session, {**request, decisions.ROWS: then}, imports._table_profile(session))(decisions.frozen(request), judge)
+
+
 def standing(session):
     """The rows this preview accepts as it stands (`Base`)."""
     from .. import import_column_decision as decisions, imports
 
     request = json.loads(session["request_json"] or "{}")
-    return _reader(session, request, imports._table_profile(session))(decisions.frozen(request), base)
+    return _reader(session, request, imports._table_profile(session))(decisions.frozen(request), base)._replace(
+        answers=request.get(decisions.ROWS) or [])
 
 
 def trial(case_id, import_id, revision, scope, field, column):
@@ -898,10 +973,11 @@ def trial(case_id, import_id, revision, scope, field, column):
     earlier, read = decisions.frozen(request), _reader(session, request, imports._table_profile(session))
 
     try:
-        before = read(earlier, base)
+        before = read(earlier, base)._replace(answers=request.get(decisions.ROWS) or [])
         choice = {"member_path": scope["member_path"], "header_row": scope["header_row"],
-                  "field": field, "column": column, "basis": decisions.CONFIRMED}
-        kept = read([*earlier, choice], lambda plan: keeps(before._asdict(), plan, opened([choice])))
+                  "field": field, "column": column, "basis": decisions.CONFIRMED,
+                  "decision": {"agreement": {"second_book": bool(scope.get("second_book"))}}}
+        kept = read([*earlier, choice], lambda plan: keeps(before._asdict(), plan, opened([choice]), party=names_party([choice])))
     except (ServiceError, table_import.TableImportError):
         return FACTS_CHANGED if import_queue._current(case_id, import_id, revision) else None
     if import_queue._current(case_id, import_id, revision) is None:

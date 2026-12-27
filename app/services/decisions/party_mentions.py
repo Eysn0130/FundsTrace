@@ -19,7 +19,7 @@ _SURNAME = party_text.SURNAME
 _AFTER = re.compile(_MONEY + "|$|[，。、；：！？,.;:!?\\s（()）/|—-]|已|按|应|因|向|由|给|代|替|为|与|和|本人|个人|本户|确认|要求|收|付|转|垫|欠|退|领|交|汇|提|预|所|的|"
                     "先生|女士|同志|名下|处|支|来|自|将|于|再|结|在|报|经|取|另|打|划|汇|开")
 # Words that begin like a surname.
-_NO_NAME = re.compile("[款金费]$|^付[清款货运设租材工劳服加给出讫现至]|^别[家人处]|[款票]人$|^应[付收]|^付的|^支[付出取]|^单位")
+_NO_NAME = re.compile("[款金费]$|^付[清款货运设租材工劳服加给出讫现至]|^别[家人处]|[款票]人$|^应[付收]|^付的|^支[付出取]|^单位|^水电|^劳务|^安装|^施工|^利息")
 _SEPARATORS = re.compile("[，。、；：！？,.;:!?\\s/|—“”\"']+")
 
 
@@ -66,6 +66,22 @@ class Mention(NamedTuple):
     end: int
 
 
+# Money of a company that somebody else receives as often as the company: its people's wages, the rent of its rooms, the
+# freight of its goods, a deposit it owes.
+_NOT_ITS_OWN = re.compile("工资|薪|奖金|报酬|佣金|提成|补贴|利息|租|运费|运输|物流|水费|电费|水电|燃气|押金|保证金|劳务|搬运|装卸|仓储|物业|保洁")
+
+
+def is_placed(value, mention):
+    """Whether the cell itself shows that what is marked is one party's whole name. A person is called one in the cell: a
+    heading does not make "水泥，货款" or "温州，货款" a person. Before a company something ends at a mark: at the edge of the
+    cell a remark may have grown together with the name. A number is what it is."""
+    text = unicodedata.normalize("NFKC", value)
+    before, after = text[:mention.start].rstrip(" ("), text[mention.end:]
+    if mention.kind == "person":
+        return bool(re.search("(?:人|户名|姓名) *: *$", before) or re.match(r" *\((?:个人|本人)\)", after))
+    return mention.kind == "number" or bool(before) and not _NOT_ITS_OWN.search(before + "\n" + after)
+
+
 def mentions(value):
     """Every complete number, company name and person's name the cell writes, in its order; None where the text
     cannot be cut by position (a sign that stands for several)."""
@@ -89,18 +105,27 @@ def mentions(value):
     for low, high in _between(text, taken):
         found += [Mention("person", low + start, low + end) for start, end in _people(text[low:high], text[high:high + 1])]
     # One name whose ends the text does not show, and nothing is certain about the others beside it either.
-    if any(item.kind != "number" and not party_text.whole(text, item.start, item.end) for item in found):
+    if any(not (party_text.is_one_number(text[item.start:item.end]) if item.kind == "number"
+                else party_text.whole(text, item.start, item.end, item.kind == "company")) for item in found):
         return []
     return sorted(found, key=lambda item: (item.start, item.end))
 
 
 # Not a part of a masked number, an amount or the number of a paper.
-_WHOLE_NUMBER = r"(?<![0-9A-Za-z*×•_#])(?<![A-Za-z]-)(?<![0-9][.,/])[0-9](?:[0-9 -]{6,30}[0-9])(?![0-9A-Za-z*×•_]|[.,/-][0-9A-Za-z]| *[*×•])"
+_WHOLE_NUMBER = r"(?<![0-9A-Za-z*×•_#])(?<![0-9][ -])(?<![A-Za-z]-)(?<![0-9][.,/])[0-9](?:[0-9 -]{6,30}[0-9])(?![0-9A-Za-z*×•_]|[.,/-][0-9A-Za-z]| *[*×•]|[ -]*[0-9])"
+
+
+# What stands beside a number that is none of an account: a paper's, or an amount. A short one may be either whatever
+# stands there, so it has to be called an account.
+_NO_ACCOUNT_BEFORE = re.compile(f"(?:合同|协议|订单|单|票据?|凭证|收据|项目|(?<![账帐卡户])编?号|第|共|计|人民币|[¥$￥]|{_MONEY})[编号码为 :(]*$")
+_NO_ACCOUNT_AFTER = re.compile(" *(?:[元万亿角分号笔份个件吨]|圆|块|%|人民币)")
+_ACCOUNT_BEFORE = re.compile("(?:[账帐卡户]号|[账帐]户)[ :(]*$")
 
 
 def _numbers(text):
-    return [match.span() for match in re.finditer(_WHOLE_NUMBER, text)
-            if len(counterparty_numbers.runs(match[0])) == 1]
+    return [match.span() for match in re.finditer(_WHOLE_NUMBER, text) if len(counterparty_numbers.runs(match[0])) == 1
+            and (sum(map(str.isdigit, match[0])) > 11 or _ACCOUNT_BEFORE.search(text[:match.start()]))
+            and not _NO_ACCOUNT_BEFORE.search(text[:match.start()]) and not _NO_ACCOUNT_AFTER.match(text, match.end())]
 
 
 def _between(text, taken):

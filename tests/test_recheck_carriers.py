@@ -169,14 +169,16 @@ def _load_special(client, case_id, kind, special, monkeypatch):
 
 
 @pytest.mark.parametrize("kind,variant,payments", [
-    ("direct", "different", 3), ("bank39", "different", 1), ("bank39", "one-matches", 1),
-    ("trial", "different", 1), ("trial", "one-matches", 1)])
+    ("direct", "different", 3), ("bank39", "different", 2), ("bank39", "one-matches", 1),
+    ("trial", "different", 2), ("trial", "one-matches", 1)])
 def test_a_special_table_beside_two_plain_payments_counts_alike_in_either_order(client, make_case, monkeypatch, kind,
                                                                                 variant, payments):
     """On 99d0198: v179 300 or 200, v181 and v95 100 or 200, by order. The special table's comparison of
     originals only proves its own rows copies of registered rows; otherwise numbers decide as for any table:
     a different or possibly different one is a payment of its own. The rows of the workbooks share the transaction
-    number, the balance and the second and differ in a journal number alone: one payment (posting-identity-v14)."""
+    number, the balance and the second. Within one file a journal number that differs makes no second payment; between
+    two files it does, and is asked (row 2 of the decision table in ``docs/money-contract.md``), unless one of the
+    file's own prints of the payment writes the same one."""
     if kind == "bank39":  # v181 is an earlier program's reading
         earlier_program(monkeypatch)
     counts = []
@@ -190,3 +192,5 @@ def test_a_special_table_beside_two_plain_payments_counts_alike_in_either_order(
     assert [count[:2] for count in counts] == [(payments, f"{payments}00.00")] * 2
     if variant == "one-matches":
         assert [count[2] for count in counts] == [[]] * 2
+    elif kind != "direct":
+        assert all(count[2] for count in counts), counts

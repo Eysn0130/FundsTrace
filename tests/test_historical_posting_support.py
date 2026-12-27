@@ -106,18 +106,21 @@ def test_current_support_outlives_the_old_registration_without_adding_a_payment(
     assert _facts(client, restored) == []
     _withdraw(client, cid, original)
     cold_reopen(database)
-    assert _facts(client, cid) == before
+    # Booked as if the old registration had never been imported: with both names, as the file that is left writes them
+    # (withdrawal_rejudge). The payment and its amount are the same.
+    written = [(ROW[0], "10.01", ROW[5], ROW[6])]
+    assert _facts(client, cid) == written
     _, restored = export_import(client, cid)
-    assert _facts(client, restored) == before
+    assert _facts(client, restored) == written
     for case in (cid, restored):
         expanded = _preview(client, case, _book(version, expanded=True), carrier)
         receipt = _commit(client, case, expanded)["result"]
         # A name only one of the two readings holds tells no payments apart (posting-identity-v14).
         assert (receipt["ok"], receipt["rows_dup"], receipt["table_summary"]["unresolved"]) == (1, 1, 0)
-        assert _facts(client, case) == [*before, ("2041-02-01 08:00:10", "10.01", ROW[5], ROW[6])]
+        assert _facts(client, case) == [*written, ("2041-02-01 08:00:10", "10.01", ROW[5], ROW[6])]
     # The larger export states the payment too, and keeps it.
     _withdraw(client, cid, second)
-    assert _facts(client, cid) == [*before, ("2041-02-01 08:00:10", "10.01", ROW[5], ROW[6])]
+    assert _facts(client, cid) == [*written, ("2041-02-01 08:00:10", "10.01", ROW[5], ROW[6])]
 
 
 def test_imported_package_and_missing_original_do_not_authorize_history_links(client, make_case, monkeypatch):
@@ -139,23 +142,26 @@ def test_new_support_does_not_authorize_tampered_ledger_or_flow(client, make_cas
     raw = _book(3)
     first = _earlier(client, cid, monkeypatch, 3, raw)
     assert _commit(client, cid, preview(client, cid, raw))["result"]["rows_dup"] == 1
+    beside, _ = export_import(client, cid)
     _withdraw(client, cid, first)
-    exported, _ = export_import(client, cid)
-    for table, sql in [
-        ("flows", "update entries set amount=11.11"),
-        ("flows", "update entries set payer_name='合成修改'"),
-        ("flows", "update entries set self_account='SYN-OTHER'"),
-        ("import_records", """update entries set details_json=json_merge_patch(details_json,
-          '{"flow_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}')
-          where disposition='duplicate'"""),
-        ("import_records", """update entries set details_json=json_merge_patch(details_json, json_object(
-          'source_ledger_evidence', cast(json_merge_patch(json_extract_string(details_json,'$.source_ledger_evidence'),
-          '{"row":{"payee_name":"合成篡改"}}') as varchar))) where disposition='duplicate'"""),
-    ]:
-        members = _members(exported)
-        _mutate(members, table, sql, tmp_path)
-        rejected = client.post("/api/cases/import", files={"file": ("changed.fundcase", _archive(members))})
-        assert rejected.status_code == 400, table
+    alone, _ = export_import(client, cid)
+    # The file supports the payment beside the first one, and books it itself once that has left (withdrawal_rejudge).
+    for exported, disposition in ((beside, "duplicate"), (alone, "imported")):
+        for table, sql in [
+            ("flows", "update entries set amount=11.11"),
+            ("flows", "update entries set payer_name='合成修改'"),
+            ("flows", "update entries set self_account='SYN-OTHER'"),
+            ("import_records", f"""update entries set details_json=json_merge_patch(details_json,
+              '{{"flow_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}')
+              where disposition='{disposition}'"""),
+            ("import_records", f"""update entries set details_json=json_merge_patch(details_json, json_object(
+              'source_ledger_evidence', cast(json_merge_patch(json_extract_string(details_json,'$.source_ledger_evidence'),
+              '{{"row":{{"payee_name":"合成篡改"}}}}') as varchar))) where disposition='{disposition}'"""),
+        ]:
+            members = _members(exported)
+            _mutate(members, table, sql, tmp_path)
+            rejected = client.post("/api/cases/import", files={"file": ("changed.fundcase", _archive(members))})
+            assert rejected.status_code == 400, (table, disposition)
 
 
 def _legacy_journal(client, database, make_case, second, raw, carrier="csv", *, relabelled=False):
@@ -315,7 +321,8 @@ def test_promoted_support_still_prevents_a_second_payment(client, database, make
         # The one posting is found again and the row beside it is new: none is left open (posting-identity-v14).
         job = _commit(client, case, preview(client, case, _book(2, expanded=True)))
         assert (job["result"]["ok"], job["result"]["rows_dup"], job["result"]["table_summary"]["unresolved"]) == (1, 1, 0)
-        assert _facts(client, case) == [(ROW[0], "10.01", ROW[5], ""),
+        # That row writes the other party as well (counterparty_copies).
+        assert _facts(client, case) == [(ROW[0], "10.01", ROW[5], ROW[6]),
                                         ("2041-02-01 08:00:10", "10.01", ROW[5], ROW[6])]
 
 
@@ -584,7 +591,12 @@ def test_all_orders_of_interchangeable_reuses_and_old_observations(
     result = _commit(client, cid, _preview(client, cid, expanded, carrier))["result"]
     # The old reading left the names out. The same cells are the same rows, in whatever order (posting-identity-v14).
     assert (result["ok"], result["rows_dup"], result["table_summary"]["unresolved"]) == (1, len(old_order), 0)
-    assert _facts(client, cid) == [(ROW[0], "10.01", ROW[5], "")] * len(old_order) + [
+    # Each payment goes by the other party its own row writes, never by that of another equal in all else.
+    names = {"A": ROW[6], "B": "合成丙", "_": ""}
+    booked = database.q_raw("""select v.payee_name from flow_sources f join effective_flows v on v.case_id=f.case_id and v.id=f.flow_id
+        where f.case_id=? and f.source_id=? order by f.source_row""", [cid, old["source_id"]])
+    assert [row["payee_name"] for row in booked] == [names[k] for k in old_order]
+    assert _facts(client, cid) == sorted((ROW[0], "10.01", ROW[5], names[k]) for k in old_order) + [
         (extra[0], "10.01", ROW[5], ROW[6])]
     # Each supports one of the earlier rows, and none a second one.
     linked = database.q_raw("""
@@ -742,8 +754,13 @@ def test_unverifiable_promoted_history_is_restored_by_uploading_the_file_again(
     old = _earlier(client, cid, monkeypatch, 2, raw)
     upgrade_reread.run_pending()
     current = _commit(client, cid, preview(client, cid, raw))["result"]
-    # Read again beside it the old source states the payment as well (posting-identity-v14): withdraw it.
+    # Read again beside it the old source states the payment as well (posting-identity-v14): withdraw it. The later one
+    # keeps the payment as the old one read it only where it cannot be judged again (withdrawal_rejudge): its original
+    # is away at that moment.
+    kept = imports._path(current["source_id"], ".csv")
+    away = kept.rename(kept.with_name("away"))
     _withdraw(client, cid, old)
+    away.rename(kept)
     _legacy_journal(client, database, make_case, current, raw)
     imports._path(old["source_id"], ".csv").write_bytes(b"SYN damaged original")
     refused = client.get(f"/api/cases/{cid}/export")

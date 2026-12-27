@@ -276,7 +276,7 @@ def test_suggested_accounts_are_those_the_records_name(database, make_case, monk
                     for account, (near, order, value) in sorted(best.items(), key=lambda item: (item[1][:2], item[0]))]
         with database.read_lock():
             found = database.q_raw(account_suggestions._CANDIDATES.format(source_sql="select account from flow_accounts"),
-                                   [cid] * 8 + [text.lower()] * 3 + [1000, 0])
+                                   [cid] * 9 + [text.lower()] * 3 + [1000, 0])
         assert [(row["account"], row["name"], row["id_no"], row["matched_field"], row["matched_text"]) for row in found] == expected, text
         kinds |= {row["matched_field"] for row in found}
         suggested = [item["account"] for offset in range(0, 90, 30)

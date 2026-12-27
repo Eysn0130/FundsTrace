@@ -236,8 +236,8 @@ def test_numbers_a_workbook_shows_with_leading_zeros_restore_as_they_were(client
     assert _facts(client, restored.json()["case_id"]) == before
 
 
-def _forged(content, change, *, sealed):
-    """The package with its 10.00 payment changed and every digest naming that payment worked out again, the
+def _forged(content, change, *, sealed, record=lambda text: text):
+    """The package with its 10.00 payment and its ``record`` changed and every digest naming that payment worked out again, the
     package's own (``sealed``) or that one left out."""
     from app import case_packages, duckdb_engine, table_import
     from package_formats import resealed
@@ -255,7 +255,7 @@ def _forged(content, change, *, sealed):
         flow.update(zip([column[0] for column in found.description], found.fetchone()))
         for source, row, text in con.execute("""select r.source_id,r.record_no,r.details_json from import_records r
                 join flow_sources l on l.source_id=r.source_id and l.source_row=r.record_no where l.flow_id=?""", [flow["id"]]).fetchall():
-            details = {**json.loads(text), "flow_sha256": table_import.flow_digest(flow)}
+            details = {**json.loads(record(text)), "flow_sha256": table_import.flow_digest(flow)}
             con.execute("update import_records set details_json=? where source_id=? and record_no=?",
                         [json.dumps(details, ensure_ascii=False, sort_keys=True, separators=(",", ":")), source, row])
         for name in ("flows", "import_records"):

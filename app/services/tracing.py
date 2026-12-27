@@ -56,7 +56,12 @@ BATCH_STEP_LIMIT = 10
 # v29: an unread column headed as the other end names the party where its whole cell is a complete number or company name.
 # v30: and only where the cell shows both ends of that name; a word glued to it may be the name's own.
 # v31: and only a company name that a name column of the case writes too, or that fills a cell headed as a name.
-TRACE_POLICY = "trace-window-v31"
+# v32: nor one that begins with a word of the sentence such as 误 or 冲正. A labelled account number, or a
+# name the case knows, counts beside what was paid too. A column headed 查询账号 holds the holder's own number.
+# v33: a number under an account heading in other words (户口号, 户头号, ACNO, 手续费账号) keeps the step open too, and no rule reads it.
+# v34: a waiting row in another ledger of the case that writes none of the account's numbers, and an unread table whose
+# original lists no postings, hide no money of the account: they no longer hold its steps open.
+TRACE_POLICY = "trace-window-v34"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 
@@ -286,6 +291,12 @@ def party_refused(case_id, judged):
     original row is the party is not written again, on any canvas, nor after a new reading of the original."""
     return any(_holds(case_id, judged["row_id"], json.loads(row["identity"])) for row in db.q_raw(
         "select identity from trace_party_refusals where case_id=? and cell=?", [case_id, _party_cell(judged)]))
+
+
+def text_refused(case_id, row_id, cell_sha256):
+    """Whether the user took back a judgment made on this cell of this original row: no rule reads the party from it either."""
+    return any(_holds(case_id, row_id, json.loads(row["identity"])) for row in db.q_raw(
+        "select identity from trace_party_refusals where case_id=? and starts_with(cell,?)", [case_id, cell_sha256 + ":"]))
 
 
 def _party_cell(judged):
@@ -1619,6 +1630,7 @@ def _pass(case_id, end):
     keeps waiting. Interrupted, the case keeps waiting too, and the next
     refresh does it all again: the result is that of one complete pass.
     Returns whether the case is current. Call it outside a transaction."""
+    ledger_navigation.read_unread_tables(case_id)
     if _catch_up(case_id, end=end):
         return True
     # Each transaction first sees that the case is still there: a deleted case stops the pass (Low 1).
@@ -2106,8 +2118,8 @@ def _reachable(case_id, requests, changed, gone):
     if elsewhere := {mate for _, anchor, account in requests if (anchor.get("self_account") or "") != account
                      for mate in own_payment.get(int(anchor["id"]), ())}:
         stated = {row["id"]: _anchor(row) for row in db.q("""select id,self_account,balance,currency,trade_time,trade_time_utc,
-                trade_time_original,cast(trade_time as varchar) _precise_time from effective_flows_among(?,?) f where not exists(select 1 from same_side_folds s
-                    where s.case_id=f.case_id and s.flow_id=f.id and s.kept_id<>f.id)""", [case_id, sorted(elsewhere)])}
+                trade_time_original,cast(trade_time as varchar) _precise_time from effective_flows_among(?,?) f where not """
+                + counterparty.SQL_REPEATED_IN_LEDGER.format("f"), [case_id, sorted(elsewhere)])}
 
     def start(clock):
         return datetime.combine(clock.date(), time.min)
@@ -2412,15 +2424,22 @@ def _routed(case_id):
             [case_id])
 
 
-def _waiting_changed(case_id, batch_id, ties=()):
+def _of_changed_books(case_id, batch_id, gone):
+    """The waiting rows of the case that a batch gave a ledger to stand in, or took it from: until then, or from
+    now on, they may be of any account (``ledger_navigation.unposted_may_cancel``). ``gone``: withdrawn just now."""
+    books = ledger_navigation.written_books(case_id, None if gone else batch_id)
+    return [row for row in ledger_navigation.waiting_rows(case_id) if row.owner and (row.owner in books) is not gone] if books or gone else []
+
+
+def _waiting_changed(case_id, batch_id, ties=(), *, gone=False):
     """Decide again the steps that waiting rows can answer otherwise since a batch came or went, returning
     how many automatic steps it took off.
 
     Its own waiting rows, and its payments undone since, reach the destination steps, any of which may rest on
     balances they could hide from, and a waiting one with no time every step of an account it writes. An account whose numbers the batch
     ties together (``number_ties``) may have gained or lost one: there the waiting rows of every batch
-    reach every step. Past the import's limit the whole case waits for the background refresh, so that
-    no import holds the writers' lock for every step."""
+    reach every step, as do those whose own ledger came or went with it. Past the import's limit the whole
+    case waits for the background refresh, so that no import holds the writers' lock for every step."""
     from app import balance_chain
     if batch_id is None or not (steps := db.q(f"""select t.canvas_id,t.anchor_id,t.direction,
                 case when t.direction='target' then f.payee_account else f.payer_account end account,
@@ -2429,6 +2448,7 @@ def _waiting_changed(case_id, batch_id, ties=()):
             where t.case_id=?""", [case_id])):
         return 0
     brought = ledger_navigation.waiting_rows(case_id, batch_id=batch_id)
+    brought += _of_changed_books(case_id, batch_id, gone)
     undone = balance_chain.reversed_apart(case_id, batch_id=batch_id)
     if not brought and not undone and not ties:
         return 0
@@ -2479,7 +2499,7 @@ def forget_flows(case_id, flow_ids, accounts=(), changed=None, batch_id=None, ti
     beside = _journal_changes(case_id, batch_id)
     guard = {account for item in beside for account in item["accounts"]}
     if not gone:
-        return rederive(case_id, guard, changed=beside) + _waiting_changed(case_id, batch_id, ties)
+        return rederive(case_id, guard, changed=beside) + _waiting_changed(case_id, batch_id, ties, gone=True)
     if changed is not None:
         changed = [*changed, *beside]
     affected = []
@@ -2498,7 +2518,7 @@ def forget_flows(case_id, flow_ids, accounts=(), changed=None, batch_id=None, ti
          [case_id, sorted(gone)])
     db.x("delete from trace_requests where case_id=? and anchor_id in (select unnest(?::bigint[]))", [case_id, sorted(gone)])
     rejudge(case_id, affected)
-    withdrawn = rederive(case_id, set(accounts) | guard, gone, changed) + _waiting_changed(case_id, batch_id, ties)
+    withdrawn = rederive(case_id, set(accounts) | guard, gone, changed) + _waiting_changed(case_id, batch_id, ties, gone=True)
     if batch_id is not None:
         traced = between_mains(case_id, ACCOUNTS_ONLY, sorted(set(filter(None, accounts))), owe=True)
         if traced["skipped"] is not None:

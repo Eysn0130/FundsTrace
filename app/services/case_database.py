@@ -31,7 +31,7 @@ from pathlib import Path
 
 import duckdb
 
-from .. import counterparty, db, duckdb_engine, funds_projection, source_ledger, table_import, table_time_formats, time_precision
+from .. import counterparty, counterparty_copies, db, duckdb_engine, funds_projection, source_ledger, table_import, table_time_formats, time_precision
 from . import canvas_sums, case_database_check as check, case_money_guard, import_row_clock
 
 TABLES = ("ledger_rows", "accounts", "pairs_known", "source_records", "pending_members")
@@ -208,7 +208,7 @@ DESCRIPTIONS = {
         "own_card": "本方卡号（原件所写）", "payer_account": "付款方账号（原件所写）", "payer_name": "付款方户名",
         "payer_bank": "付款方开户行，原件所写，没写才由账户资料补", "payer_bank_basis": "原件没写付款方开户行时记“由账户资料补”，否则为空", "payee_account": "收款方账号（原件所写）", "payee_name": "收款方户名",
         "payee_bank": "收款方开户行，原件所写，没写才由账户资料补", "payee_bank_basis": "原件没写收款方开户行时记“由账户资料补”，否则为空",
-        "peer_account": "对方账号，出取收款方、入取付款方", "peer_name": "对方户名，取法同上",
+        "peer_account": "对方账号，出取收款方、入取付款方。几份原件写的对方不一致时为空", "peer_name": "对方户名，取法同上",
         "summary": "摘要", "channel": "渠道", "trade_no": "交易流水号",
         "utc_time": "有时区依据的 UTC 时刻", "fact_key": "普通统计同键计一次，冲突排除项为空",
         "fact_amount": "普通统计金额，须按 fact_key 去重", "fact_currency": "普通统计币种",
@@ -467,11 +467,12 @@ def _take(folder, case_id):
     # The reader of the open read, else the shared connection its lock is held for (db.read_snapshot).
     reader = getattr(db._read_state, "connection", None) or db.con()
     parts = {}
-    # A posting another original names the currency of is read in that currency, as every page of the product does.
+    # A posting another original names the currency of is read in that currency, and the other party
+    # is the one the copies of the payment name (counterparty_copies), as on every page of the product.
     book = source_ledger.settled_flows_sql(case_id, every=True)
     for name, sql in _PARTS.items():
         if name in ("written", "facts"):
-            sql = sql.replace(" from flows where", f" from {book} where", 1)
+            sql = sql.replace(" from flows where", f" from {counterparty_copies.filled(book) if name == 'written' else book} where", 1)
         path = (folder / f"{name}.parquet").as_posix().replace("'", "''")
         reader.execute(f"copy ({sql.replace('{case}', str(int(case_id)))}) to '{path}' (format parquet)")
         parts[name] = f"read_parquet('{path}')"

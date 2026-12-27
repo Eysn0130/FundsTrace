@@ -22,8 +22,9 @@ export async function settleRowDirection(client: FundsCaseClientV1, sourceId: st
   }
 }
 
-/** ``settled``: the direction shown comes from the whole column, so that there is no answer of the row to take back. */
-export function RowDirectionSelect({ value, place, disabled, settled = false, onChange }: { value: RowWay; place: string; disabled: boolean; settled?: boolean; onChange: (value: RowWay) => void }) {
+/** ``settled``: the direction shown comes from the whole column or from a rule, so that there is no answer of the row to
+ * take back; ``basis`` says what it rests on. */
+export function RowDirectionSelect({ value, place, disabled, settled = false, basis, onChange }: { value: RowWay; place: string; disabled: boolean; settled?: boolean; basis?: string; onChange: (value: RowWay) => void }) {
   // The control that was used is disabled while its answer is written, and takes the focus back after it.
   const control = useRef<HTMLSelectElement>(null), used = useRef(false);
   useEffect(() => {
@@ -32,7 +33,7 @@ export function RowDirectionSelect({ value, place, disabled, settled = false, on
     const now = document.activeElement;
     if (!now || now === document.body || now.contains(control.current)) control.current?.focus({ preventScroll: true });
   }, [disabled]);
-  return <select ref={control} className="ft-row-direction" aria-label={`${place}收付方向`} value={value ?? ''} disabled={disabled}
+  return <select ref={control} className="ft-row-direction" aria-label={`${place}收付方向`} title={basis} aria-description={basis} value={value ?? ''} disabled={disabled}
     onChange={event => { used.current = true; onChange((event.target.value || null) as RowWay); }}>
     {!(settled && value) && <option value="">待定</option>}<option value="in">收入</option><option value="out">支出</option>
   </select>;

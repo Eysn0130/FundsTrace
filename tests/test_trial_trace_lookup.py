@@ -39,12 +39,12 @@ def test_dated_card_lookup_binds_raw_registration_and_then_existing_trace(client
     value = result.json()
     assert value["status"] == "found" and value["coverage_complete"]
     [choice] = value["choices"]
-    assert choice["ledger_id"] == flows["SYN-B-SOURCE"]["self_account"] and len(choice["rows"]) == 4
+    assert choice["ledger_id"] == flows["SYN-B1-SOURCE"]["self_account"] and len(choice["rows"]) == 4
     [original] = choice["proofs"]
     assert original["source_row"] == 2
-    ledger = flows["SYN-B-TARGET"]["id"]
+    ledger = flows["SYN-B1-TARGET"]["id"]
     opened = client.get(f"/api/context/{ledger}", params={"case_id": case, "review": "true", "x": 10}).json()
-    body = {"kind": "trace_source", "anchor_id": ledger, "canvas_id": "0", "group_flow_id": flows["SYN-B-SOURCE"]["id"],
+    body = {"kind": "trace_source", "anchor_id": ledger, "canvas_id": "0", "group_flow_id": flows["SYN-B1-SOURCE"]["id"],
             "ledger_binding": {"lookup": QUERY, "scope_id": choice["scope_id"]}, "review_token": opened["review"]["token"]}
     answer = client.post(base + "/review-model-trial", json=body)
     assert answer.status_code == 200, answer.text
@@ -335,18 +335,20 @@ def test_native32_registration_lookup_and_selected_rows_keep_original_roles_and_
     root = f"/api/v1/cases/{case}"
     a, b, other, card_a = "000100211", "000100212", "000100213", "0007002120"
 
-    def txn(own, card, counter, minute, direction, amount, balance):
+    def txn(own, card, counter, clock, direction, amount, balance):
         return {"交易账号": own, "交易卡号": card, "交易对手账卡号": counter,
-                "交易时间": f"2026-01-01 10:0{minute}:00", "交易金额": amount, "交易余额": balance,
+                "交易时间": f"2026-01-01 {clock}:00", "交易金额": amount, "交易余额": balance,
                 "收付标志": direction, "交易币种": "CNY", "交易是否成功": "1"}
 
+    # Both books begin and end hours away from the transfer: beside their ends it would wait for an answer
+    # (mirror_doubts.beside_ends).
     postings = [
-        txn(a, card_a, other, 0, "进", "3.00", "30.00"),
-        txn(a, card_a, b, 3, "出", "5.00", "25.00"),
-        txn(a, card_a, other, 6, "出", "1.00", "24.00"),
-        txn(b, "", other, 0, "进", "3.00", "8.00"),
-        txn(b, "", a, 3, "进", "5.00", "13.00"),
-        txn(b, "", other, 6, "出", "1.00", "12.00"),
+        txn(a, card_a, other, "08:00", "进", "3.00", "30.00"),
+        txn(a, card_a, b, "10:03", "出", "5.00", "25.00"),
+        txn(a, card_a, other, "12:06", "出", "1.00", "24.00"),
+        txn(b, "", other, "08:00", "进", "3.00", "8.00"),
+        txn(b, "", a, "10:03", "进", "5.00", "13.00"),
+        txn(b, "", other, "12:06", "出", "1.00", "12.00"),
     ]
     transaction_heads = tuple(reversed(sorted(table_import.BANK_FEEDBACK_32_COLUMNS)))
     tx, transaction = _upload_feedback_csv(client, case, payload(postings, transaction_heads), profile="funds-trace-table-v69")

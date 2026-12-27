@@ -70,9 +70,203 @@ def make_case_id(view):
 
 
 def test_a_too_short_ledger_decides_nothing(client, make_case):
-    view = preview(client, make_case("short"), ledger(OPEN_DIRECTION, rows=20))
-    assert frozen(view) == []
-    assert "missing_direction" in view["table_summary"]["reason_counts"]
+    for heading, rows, missing in ((OPEN_BALANCE, 20, None), (OPEN_DIRECTION, 10, "missing_direction")):
+        view = preview(client, make_case(f"short {rows}"), ledger(heading, rows=rows))
+        assert frozen(view) == []
+        assert missing is None or missing in view["table_summary"]["reason_counts"]
+
+
+def _asked(case):
+    """[(source row, how it counts, its question's reason, its answer)] of the rows that ask or were answered."""
+    from app import table_amount_sign as sign
+    found = []
+    for row in db.q_raw("""select r.source_row,r.details_json,f.payer_account=f.self_account paid from import_records r
+            join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id and o.active
+            join flow_sources l on l.case_id=r.case_id and l.source_id=r.source_id and l.source_row=r.record_no
+            join flows f on f.case_id=l.case_id and f.id=l.flow_id where r.case_id=? order by r.source_row""", [case]):
+        details = json.loads(row["details_json"])
+        reason, given = json.loads(details.get(sign.QUESTION) or "{}").get("reason"), sign.answered(details.get(sign.ANSWER))
+        if reason or given:
+            found.append((row["source_row"], "out" if row["paid"] else "in", reason, given))
+    return found
+
+
+def _ways(case):
+    return {row["source_row"]: "out" if row["paid"] else "in" for row in db.q_raw("""select r.source_row,f.payer_account=f.self_account paid
+        from import_records r join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id and o.active
+        join flow_sources l on l.case_id=r.case_id and l.source_id=r.source_id and l.source_row=r.record_no
+        join flows f on f.case_id=l.case_id and f.id=l.flow_id where r.case_id=?""", [case])}
+
+
+def _booked(client, case, data):
+    view = preview(client, case, data)
+    assert complete(client, view["case_id"], view, ready=True)["stage"] == "done"
+    return view
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_ten_steps_are_enough_for_the_direction_and_the_row_no_step_reaches_asks(client, make_case, reverse):
+    view = _booked(client, make_case("short direction"), ledger(OPEN_DIRECTION, rows=11, reverse=reverse))
+    assert frozen(view) == [("direction", 3, "rule_verified", "rule")]
+    assert [item.get("decided_by") for item in view["table_summary"]["mapping_evidence"] if item["field"] == "direction"] == ["balance"]
+    [(row, way, reason, given)] = _asked(view["case_id"])
+    assert (row, way, given) == (12 if reverse else 2, "in", None) and "有 1 行前后没有余额可核对" in reason
+
+
+def test_a_known_heading_asks_nothing(client, make_case):
+    view = _booked(client, make_case("known"), ledger("交易时间,交易金额,收付标志,账号,对方,余额", rows=24))
+    assert not _asked(view["case_id"])
+
+
+def test_one_answer_speaks_for_every_row_no_balance_reaches(client, make_case):
+    from test_row_direction_answer import settle
+    lone = [f"2026-01-02 09:0{n}:00,{20 + n}.00,{'收付'[n % 2]},SYN-L{n},SYN-9,500.00" for n in range(4)]
+    view = _booked(client, make_case("lone accounts"), ledger(OPEN_DIRECTION, rows=16) + ("\n".join(lone) + "\n").encode())
+    case, before = view["case_id"], _ways(view["case_id"])
+    assert frozen(view) == [("direction", 3, "rule_verified", "rule")] and len(before) == 20
+    [(row, way, reason, _)] = asked = _asked(case)
+    assert (row, way) == (2, "in") and "有 5 行" in reason
+    assert [before[n] for n in (18, 19, 20, 21)] == ["in", "out", "in", "out"]
+    settle(client, db, case, "in", row=2)
+    assert _ways(case) == before and _asked(case) == [(2, "in", None, "in")]
+    settle(client, db, case, "out", row=2)
+    turned = {2, 18, 19, 20, 21}
+    assert _ways(case) == {n: {"in": "out", "out": "in"}[way] if n in turned else way for n, way in before.items()}
+    assert _asked(case) == [(2, "out", None, "out")]
+    settle(client, db, case, None, row=2)
+    assert _ways(case) == before and _asked(case) == asked
+
+
+LONE = tuple(f"2026-01-02 09:0{n}:00,{20 + n}.00,{'收付'[n % 2]},SYN-L{n},SYN-9,500.00" for n in range(4))
+
+
+def _table(lines, *more, heading=OPEN_DIRECTION, mark=""):
+    return ("\n".join([heading, *(line + mark for line in lines), *more]) + "\n").encode()
+
+
+def _lines(rows=16, **options):
+    return ledger(OPEN_DIRECTION, rows=rows, **options).decode().splitlines()[1:]
+
+
+def _turns(client, case, *, row, way="out"):
+    """The rows whose way the answer to ``row`` changed."""
+    from test_row_direction_answer import settle
+    before = _ways(case)
+    settle(client, db, case, way, row=row)
+    after = _ways(case)
+    settle(client, db, case, None, row=row)
+    assert _ways(case) == before
+    return {n for n in before if after[n] != before[n]}
+
+
+@pytest.mark.parametrize("first, status", [("不详", ""), (None, "处理中"), (None, "交易失败")])
+def test_a_row_that_counts_asks_for_the_table(client, make_case, first, status):
+    """The first row has no time that can be read, or did not go through: the next one no balance reaches asks."""
+    lines = _lines()
+    if first:
+        lines[0] = first + lines[0][19:]
+    lines = [line + "," + (status if status and not n else "成功") for n, line in enumerate(lines)]
+    data = _table(lines, *(line + ",成功" for line in LONE), heading=OPEN_DIRECTION + ",交易状态")
+    case = _booked(client, make_case("first row out"), data)["case_id"]
+    [(row, way, reason, _)] = [item for item in _asked(case) if "表头没有写明" in (item[2] or "")]
+    follows = {18, 19, 20, 21} | ({2} if status == "处理中" else set())    # That one counts and asks how it ended.
+    assert (row, way) == (18, "in") and f"有 {len(follows)} 行" in reason
+    assert _turns(client, case, row=18) == follows
+
+
+def test_a_row_no_balance_reaches_that_asks_how_it_ended_waits_for_its_direction_first(client, make_case):
+    from test_row_direction_answer import settle
+    data = _table([line + ("," + ("成功" if n else "处理中")) for n, line in enumerate(_lines())], heading=OPEN_DIRECTION + ",交易状态")
+    case = _booked(client, make_case("nobody else to ask"), data)["case_id"]
+    assert 2 not in _ways(case) and len(_ways(case)) == 15
+    settle(client, db, case, "in", row=2)
+    [(row, way, reason, given)] = _asked(case)
+    assert (row, way, given) == (2, "in", "in") and "表头没有写明" not in reason
+
+
+def test_a_status_word_nobody_knows_on_every_row_leaves_one_question_each_for_status_and_direction(client, make_case):
+    data = _table(_lines(), *(line + ",Z9" for line in LONE), heading=OPEN_DIRECTION + ",交易状态", mark=",Z9")
+    case = _booked(client, make_case("one unknown status"), data)["case_id"]
+    asked = _asked(case)
+    assert len(_ways(case)) == 20 and len(asked) == 2
+    [(row, _, reason, _)] = [item for item in asked if "表头没有写明" in item[2]]
+    assert row == 2 and "有 5 行" in reason and _turns(client, case, row=2) == {2, 18, 19, 20, 21}
+
+
+@pytest.mark.parametrize("last", ["卡号", "账号"])
+def test_two_cards_of_one_account_are_one_ledger_whichever_column_comes_first(client, make_case, last):
+    """The balances close over the account; the cards take turns row by row."""
+    lines = []
+    for n, line in enumerate(_lines()):
+        cells, card = line.split(","), "6222000000000018" if n % 2 else "6222000000000026"
+        lines.append(",".join([*cells[:3], *((cells[3],) if last == "卡号" else (card,)), *cells[4:], card if last == "卡号" else cells[3]]))
+    heading = OPEN_DIRECTION.replace("账号", "账号" if last == "卡号" else "卡号") + "," + last
+    case = _booked(client, make_case("two cards"), _table(lines, heading=heading))["case_id"]
+    [(row, *_)] = _asked(case)
+    assert row == 2 and _turns(client, case, row=2) == {2}
+
+
+def test_an_answer_moves_no_row_a_balance_step_reaches(client, make_case):
+    # Newest first, and the two newest cancel out: read from the top, both would close as well.
+    lines = _lines(14)
+    last = Decimal(lines[-1].rsplit(",", 1)[1])
+    lines += [f"2026-01-01 11:00:00,5.00,付,SYN-A,SYN-1,{last - 5}", f"2026-01-01 11:01:00,5.00,收,SYN-A,SYN-1,{last}"]
+    case = _booked(client, make_case("newest first"), _table(lines[::-1]))["case_id"]
+    [(row, *_)] = _asked(case)
+    assert row == 17 and _turns(client, case, row=17) == {17}
+    # The first row moved nothing; the second starts from its balance.
+    case = _booked(client, make_case("zero"), _table(["2026-01-01 09:00:00,0.00,收,SYN-A,SYN-1,1000.00", *_lines(14)], *LONE))["case_id"]
+    [(row, *_)] = _asked(case)
+    assert row == 17 and _turns(client, case, row=17) == {17, 18, 19, 20}
+    # Two tables of one account in one file, each with a first row of its own.
+    lines = [*_lines(14), OPEN_DIRECTION, *(line.replace("2026-01-01", "2026-02-01") for line in _lines(14, balance=Decimal("7000.00")))]
+    case = _booked(client, make_case("two regions"), _table(lines))["case_id"]
+    assert [item[0] for item in _asked(case)] == [2, 17] and _turns(client, case, row=17) == {17}
+
+
+def test_a_lone_reversal_follows_the_answer_and_a_pair_does_not(client, make_case):
+    lone = [LONE[0] + ",转账", "2026-01-02 09:05:00,31.00,付,SYN-L7,SYN-9,500.00,冲正", LONE[1] + ",转账"]
+    case = _booked(client, make_case("reversal"), _table(_lines(), *lone, heading=OPEN_DIRECTION + ",摘要", mark=",转账"))["case_id"]
+    [(row, _, reason, _)] = [item for item in _asked(case) if "表头没有写明" in (item[2] or "")]
+    assert row == 2 and "有 4 行" in reason and _turns(client, case, row=2) == {2, 18, 19, 20}
+
+
+def test_the_row_answered_for_its_table_says_who_told_it(client, make_case):
+    from app import table_amount_sign as sign
+    from test_row_direction_answer import settle
+    case = _booked(client, make_case("its note"), _table(_lines(), *LONE))["case_id"]
+    settle(client, db, case, "out", row=2)
+    notes = {row["source_row"]: json.loads(row["details_json"]).get("sign_convention") for row in db.q_raw("""select r.source_row,r.details_json
+        from import_records r join import_source_operations o on o.source_id=r.source_id and o.active where r.case_id=?""", [case])}
+    assert notes[2] == sign.ANSWER_CONVENTION and notes[18] == sign.FOLLOWED_CONVENTION
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_a_first_row_another_file_holds_can_still_be_answered(client, make_case, known):
+    """The other file states the way the row moved, or leaves it open too: confirming is always possible."""
+    from test_row_direction_answer import settle
+    lines, case = _lines(), make_case("held before")
+    _booked(client, case, _table(lines[:14], heading=OPEN_DIRECTION.replace("标记", "收付标志") if known else OPEN_DIRECTION))
+    view = _booked(client, case, _table(lines, *LONE))
+    before = _ways(case)
+    started = client.post(f"/api/v1/cases/{case}/imports/{view['import_id']}/row-directions",
+                          json={"rows": [{"member_path": "table.csv", "source_row": 2, "direction": "in"}]})
+    assert started.status_code == 200, started.text
+    from test_row_direction_answer import waited
+    assert not waited(db, started.json()["import_id"])["error_code"] and _ways(case) == before
+
+
+def test_a_column_that_says_the_opposite_in_every_row_leaves_both_open(client, make_case):
+    """Of a balance owed the other side's flag closes: the figures cannot tell the two apart."""
+    data = ledger(OPEN_DIRECTION + ",记号", extra=lambda n, amount, side, balance: ["付" if side == "收" else "收"])
+    view = preview(client, make_case("two flags"), data)
+    assert frozen(view) == [] and "missing_direction" in view["table_summary"]["reason_counts"]
+    # So it does where a few of its cells are blank or say nothing.
+    data = ledger(OPEN_DIRECTION + ",记号", extra=lambda n, amount, side, balance: ["" if n == 4 else "—" if n == 9 else "付" if side == "收" else "收"])
+    assert frozen(preview(client, make_case("two flags with blanks"), data)) == []
+    # One row alike, and it is another kind of mark.
+    data = ledger(OPEN_DIRECTION + ",记号", extra=lambda n, amount, side, balance: ["付" if side == "收" and n else "收"])
+    assert frozen(preview(client, make_case("another mark"), data)) == [("direction", 3, "rule_verified", "rule")]
 
 
 def test_one_way_movements_decide_nothing(client, make_case):
@@ -85,6 +279,88 @@ def test_two_closing_balance_columns_decide_nothing(client, make_case):
     content = ledger(OPEN_BALANCE + ",核对值", extra=lambda n, amount, side, balance: [str(balance)])
     view = preview(client, make_case("two balances"), content)
     assert evidence(view, "balance") == [] and frozen(view) == []
+
+
+@pytest.mark.parametrize("before", [True, False])
+def test_accounts_that_repeat_one_payment_do_not_tell_the_balance_before_from_the_one_after(client, make_case, before):
+    lines = []
+    for account, move in enumerate((10, -11, 12, -13, 14)):
+        lines += [f"2026-01-{5 * account + n + 1:02d} 10:00:00,{abs(move)}.00,{'收' if move > 0 else '付'},SYN-{account},SYN-X,"
+                  f"{1000 + move * (n if before else n + 1)}.00" for n in range(5)]
+    view = preview(client, make_case(), (OPEN_BALANCE + "\n" + "\n".join(lines) + "\n").encode())
+    assert not evidence(view, "balance") and not frozen(view)
+
+
+MOVES = (11, 7, -5, 20, -9, 13, -31, 8, 40, -6, 17, -12, 25, -3, 9, -14, 30, -2, 6, -21, 15, 4, -10, 33)
+PAIRS = (*(move for size in range(1, 23) for move in ((-size, size) if size % 2 else (size, -size))), 23)
+
+
+def _written(moves, *, before=False, turned=False, owed=False, blank=(), day=1, own="SYN-A", signed=False, clock=False):
+    """Rows of one day whose balance stands ``before`` or after each payment."""
+    lines, balance = [], 1000
+    for n, move in enumerate(moves):
+        shown, balance = (balance if before else balance + move), balance + move
+        shown = -shown if owed else shown
+        way = "收" if (move > 0) != turned else "付"
+        amount = f"{-move if turned else move}.00" if signed else f"{abs(move)}.00,{way}"
+        time = f"2026-01-{day:02d}" + (f" {8 + n // 60:02d}:{n % 60:02d}:07" if clock else "")
+        lines.append(f"{time},{amount},{own},SYN-X{n},{'' if n in blank else f'{shown}.00'}")
+    return lines
+
+
+def _of(heading, *lines):
+    return (heading + "\n" + "\n".join(line for part in lines for line in part) + "\n").encode()
+
+
+BOTH_OPEN = OPEN_BALANCE.replace("收付标志", "标记")
+SIGNED = OPEN_BALANCE.replace("收付标志,", "")
+ZEROS = [(0, 0, 0, 0, move) for move in (10, -11, 12, -13, 14)]
+
+
+@pytest.mark.parametrize("heading, moves, first, second", [
+    # Each step moves nothing in all, so the balance never changes.
+    (OPEN_BALANCE, PAIRS, [_written(PAIRS, before=True, blank=range(1, 44, 2))], [_written(PAIRS)]),
+    (OPEN_BALANCE, sum(ZEROS, ()), [_written(moves, before=True, day=n + 1, own=f"SYN-{n}") for n, moves in enumerate(ZEROS)],
+     [_written(moves, day=n + 1, own=f"SYN-{n}") for n, moves in enumerate(ZEROS)]),
+    # The sides turned and the file read backwards are the same equation as the truth, and no clock tells.
+    (BOTH_OPEN, MOVES, [_written(MOVES, before=True, turned=True)], [_written(MOVES)]),
+    (SIGNED, MOVES, [_written(MOVES, before=True, turned=True, signed=True)], None),
+    # What is owed before each payment, beside marks that are right.
+    (OPEN_BALANCE, MOVES, [_written(MOVES, before=True, owed=True)], [_written(MOVES, owed=True)]),
+], ids=["pairs", "zeros", "turned marks", "turned signs", "owed"])
+def test_a_balance_written_before_the_payment_is_not_adopted_and_a_second_copy_counts_once(client, make_case, heading, moves, first, second):
+    case = make_case()
+    view = preview(client, case, _of(heading, *first))
+    assert not evidence(view, "balance") and not frozen(view)
+    if second is None:
+        return
+    if view["table_summary"]["accepted"]:
+        complete(client, case, view, ready=True)
+    complete(client, case, preview(client, case, _of(OPEN_BALANCE.replace("当前余额", "余额"), *second), filename="again.csv"), ready=True)
+    [booked] = db.q_raw("select count(*) n, sum(amount) total, count(*) filter (payer_account=self_account) paid from flows where case_id=? and amount<>0", [case])
+    moves = [move for move in moves if move]
+    assert (booked["n"], int(booked["total"]), booked["paid"]) == (len(moves), sum(map(abs, moves)), sum(move < 0 for move in moves))
+
+
+def test_a_clock_still_proves_the_direction_with_the_balance_and_newest_first_with_blanks(client, make_case):
+    case = make_case()
+    lines = _written(MOVES, clock=True, blank=(4, 9, 10))
+    assert {field for field, *_ in frozen(preview(client, case, _of(BOTH_OPEN, lines[::-1])))} == {"balance", "direction"}
+    assert [field for field, *_ in frozen(preview(client, case, _of(SIGNED, _written(MOVES, clock=True, signed=True))))] == ["balance"]
+
+
+def test_one_account_whose_times_move_is_enough_beside_one_of_a_single_second(client, make_case):
+    single = [line.replace("2026-01-02", "2026-01-02 09:00:00") for line in _written((3, -2, 9), day=2, own="SYN-B")]
+    view = preview(client, make_case(), _of(BOTH_OPEN, _written(MOVES, clock=True), single))
+    assert {field for field, *_ in frozen(view)} == {"balance", "direction"} and view["table_summary"]["accepted"] == 27
+
+
+@pytest.mark.parametrize("change", [("交易金额", "数目"), ("交易金额", "交易金额(账面)")])
+def test_accounts_that_repeat_one_payment_still_prove_the_amount_beside_a_known_balance(client, make_case, change):
+    unit = "余额(元)" if "账面" in change[1] else "余额"
+    lines = [_written([move] * 5, clock=True, day=n + 1, own=f"SYN-{n}") for n, move in enumerate((10, -11, 12, -13, 14))]
+    view = preview(client, make_case(), _of(OPEN_BALANCE.replace("当前余额", unit).replace(*change), *lines))
+    assert view["table_summary"]["accepted"] == 25
 
 
 def test_reverse_physical_order_closes_too(client, make_case):
@@ -326,3 +602,44 @@ def test_the_currency_of_another_amount_never_fills_a_blank_account_currency(cli
     assert view["table_summary"]["accepted"] == 22
     assert view["table_summary"]["currency_totals"] == {
         "USD": str(sum(amounts[:12]) - amounts[3]), "HKD": str(sum(amounts[12:]) - amounts[15])}
+
+
+def test_what_an_answer_moved_never_counts_both_ways_with_another_file(client, make_case):
+    from test_row_direction_answer import settle, waited
+    lone = [f"2026-01-02 09:0{n}:00,{20 + n}.00,{'收付'[n % 2]},SYN-L{n},SYN-9,500.00" for n in range(4)]
+    data = ledger(OPEN_DIRECTION, rows=16) + ("\n".join(lone) + "\n").encode()
+    known = ("\n".join([OPEN_DIRECTION.replace("标记", "收付标志"), *lone]) + "\n").encode()
+
+    def lone_ways(case):
+        return sorted((row["self_account"], row["paid"]) for row in db.q_raw("""select f.self_account,f.self_account=f.payer_account paid
+            from case_source_effective_flows(?) f where f.self_account like 'SYN-L%'""", [case]))
+    # The other file comes after the answer: its prints of the payments wait.
+    case = _booked(client, make_case("answered first"), data)["case_id"]
+    settle(client, db, case, "out", row=2)
+    moved = lone_ways(case)
+    _booked(client, case, known)
+    assert lone_ways(case) == moved and len(moved) == 4
+    # It is there before: the answer is refused, for the payments would count both ways.
+    case = _booked(client, make_case("other file first"), known)["case_id"]
+    view, before = _booked(client, case, data), lone_ways(case)
+    started = client.post(f"/api/v1/cases/{case}/imports/{view['import_id']}/row-directions",
+                          json={"rows": [{"member_path": "table.csv", "source_row": 2, "direction": "out"}]})
+    if started.status_code == 200:
+        assert waited(db, started.json()["import_id"])["error_code"] == "row_direction_shared"
+    assert lone_ways(case) == before
+
+
+@pytest.mark.parametrize("heading", ["交易对手姓名/名称", "对方记账账号名"])
+def test_two_plain_headings_name_the_other_party(client, make_case, heading):
+    data = f"交易时间,交易金额,收付标志,账号,对方账号,{heading},余额\n2026-01-01 10:00:00,5.00,收,SYN-A,SYN-B,合成甲,105.00\n".encode()
+    assert evidence(preview(client, make_case("party name"), data), "counter_name") == [(6, "reading_header_alias")]
+
+
+@pytest.mark.parametrize("booked_first", [False, True])
+def test_the_party_of_the_trade_is_named_wherever_its_column_stands(client, make_case, booked_first):
+    names = [("对方交易账号名", "合成甲", ""), ("对方记账账号名", "合成乙", "合成丙")][::-1 if booked_first else 1]
+    heading = "交易时间,交易金额,收付标志,账号,对方账号,余额," + ",".join(name for name, *_ in names)
+    rows = [",".join((f"2026-01-01 10:0{n}:00,{amount},收,SYN-A,SYN-B,{left}", *(cells[n] for _, *cells in names)))
+            for n, (amount, left) in enumerate((("5.00", "105.00"), ("6.00", "111.00")))]
+    case = _booked(client, make_case("two names"), _table(rows, heading=heading))["case_id"]
+    assert [row["payer_name"] for row in db.q_raw("select payer_name from flows where case_id=? order by trade_time", [case])] == ["合成甲", ""]

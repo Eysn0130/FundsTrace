@@ -198,7 +198,7 @@ _PAIR_TRACE = {
 
 def _loaded():
     # The domains register their reasons when loaded.
-    from . import import_queue, investigate  # noqa: F401
+    from . import import_queue, investigate, number_question  # noqa: F401
 
 
 def classes():

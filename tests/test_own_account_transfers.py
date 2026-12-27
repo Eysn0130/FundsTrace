@@ -1219,6 +1219,7 @@ def test_a_move_inside_one_account_opens_no_path_to_its_written_name(client, mak
 def _large_library(connection, accounts, rows, journal):
     """Stand-ins of the tables refresh reads: one table of ``accounts`` accounts, ``rows`` records, journals of
     ``journal`` times 32 characters. Every fourth record is a move inside its account whose journal states no way."""
+    from app import counterparty_copies
     connection.execute("""create table own_transfers(case_id integer,flow_id bigint,direction varchar,own boolean);
         create table import_identity_cells(case_id integer,source_id varchar,record_no bigint,side varchar,
             account_value varchar,card_value varchar,joined_value varchar);
@@ -1228,6 +1229,7 @@ def _large_library(connection, accounts, rows, journal):
         create table resolution_entities(case_id integer,entity_id varchar,kind varchar,account_number varchar,bank varchar,details_json varchar);
         create table same_side_folds(case_id integer,flow_id bigint,kept_id bigint);
         create table import_sources as select 1 case_id,'s' source_id""")
+    connection.execute(counterparty_copies.SCHEMA)
     connection.execute("create table flow_sources as select 1 case_id,'s' source_id,i source_row,i flow_id from range(?) t(i)", [rows])
     connection.execute("""create table import_records as select 1 case_id,'s' source_id,i record_no,'' member_path,'flow' disposition,
         '{"journal":"'||(select string_agg(md5((i*200+k)::varchar),'') from range(?) p(k))||'"}' details_json from range(?) t(i)""", [journal, rows])

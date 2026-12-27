@@ -35,10 +35,16 @@ CASES = {"balance": ("本次账面余额", 6, "balance__chain_closed"),
          # The table is opened by its other headings (F93). A heading no rule knows has a path of its own.
          "amount": ("实际金额", 5, "amount__chain_closed"),
          "amount, unfamiliar": ("钱数", 5, "amount__unfamiliar_chain_closed"),
+         "amount, unit written": ("款项多少(元)", 5, "amount__unfamiliar_chain_closed"),
          "trade_time": ("业务时间戳", 1, "trade_time__only_date"),
          "trade_time, unfamiliar": ("款项发生时间", 1, "trade_time__unfamiliar_only_date"),
          "trade_time, answered": ("款子划走时间", 1, "trade_time__unfamiliar_heading_answered"),
          "trade_time, abbreviated": ("DONGZHANGSJ", 1, "trade_time__unfamiliar_heading_answered")}
+
+
+def _rows(field, rows=ROWS):
+    """The currency is asked about only where a row states one its unbound column cannot settle."""
+    return [*rows[:2], [*rows[2][:9], "USD"]] if field == "currency" else rows
 
 
 def _table(field):
@@ -47,6 +53,7 @@ def _table(field):
     if field == "expense_amt":
         names, rows = [*HEAD[:3], "收入金额", "支出金额", *HEAD[5:]], SPLIT
     head = [heading if n == column else name for n, name in enumerate(names, 1)]
+    rows = _rows(field, rows)
     return "\n".join(",".join(line) for line in [head, *rows]).encode() + b"\n"
 
 
@@ -81,7 +88,7 @@ def test_an_assessed_use_reaches_the_ledger(client, make_case, models, monkeypat
     assert job["stage"] == "done" and job["result"]["ok"] == 3
     rows = client.get(f"/api/v1/cases/{case}/flows?granularity=observations").raise_for_status().json()["items"]
     assert sorted((r["trade_time"], r["amount"], r["balance"], r["summary"], r["currency"]) for r in rows) == [
-        (line[0], line[4], line[5], line[6], line[9]) for line in ROWS]
+        (line[0], line[4], line[5], line[6], line[9]) for line in _rows(field)]
     [used] = job["result"]["model_mapping"]
     assert (used["field"], used["column"], used["basis"], used["proof_kind"]) == (
         field, column, "model_verified", "assessed_column")
@@ -102,8 +109,8 @@ def _zip(members):
 def _calibrate(client, monkeypatch, *paths):
     model = calibration.model_revision(client.app.state.model_runtime, review.REVIEW_VERSION)
     monkeypatch.setattr(calibration, "ENTRIES", tuple(calibration.Entry(
-        "import", import_assessed.CLAIM, path, import_assessed.question(narrowed), model, 0.8, None, 300, 0, "0" * 64)
-        for path in paths for narrowed in (False, True)))
+        "import", import_assessed.CLAIM, path, import_assessed.question(*kind), model, 0.8, None, 300, 0, "0" * 64)
+        for path in paths for kind in ((False,), (True,), (False, True))))
 
 
 def _renamed(changes):

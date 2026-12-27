@@ -166,7 +166,7 @@ def test_each_committed_source_records_its_cell_reading_through_a_package(client
     # low 1).
     from app.services import import_posting_overlap
     expected = {"cell_reading": f"cell-reading-v{table_import.CELL_READING_VERSION}",
-                "table_structure": table_structure_reading.POLICY, "amount_sign": "amount-sign-reading-v20",
+                "table_structure": table_structure_reading.POLICY, "amount_sign": "amount-sign-reading-v23",
                 "xlsx_long_numbers": "xlsx-long-number-reading-v1",
                 # The 交易余额 column was read by the balance reading (T3).
                 "balance_reading": "balance-reading-v1",
@@ -291,7 +291,8 @@ CARRIER_CASES = {
 CARRIER_EXPECTED = {
     "transaction": ([(2, "imported", "transaction_valid", True)], ["120.00"]),
     "identity": ([(2, "unresolved", "formula_value", False)], []),
-    "header": ([(1, "unresolved", "unknown_table", False), (2, "unresolved", "unknown_table", False)], []),
+    # The heading is known, without an amount, and is no waiting row (test_heading_without_money).
+    "header": ([(2, "unresolved", "unknown_table", False)], []),
 }
 
 

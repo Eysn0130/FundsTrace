@@ -354,7 +354,7 @@ def test_what_may_be_a_posting(monkeypatch, rows, answer):
     monkeypatch.setattr(unread_postings.imports, "get_source_file", lambda *_: (nullcontext(), "a.csv"))
     monkeypatch.setattr(unread_postings.import_originals, "iter_region_rows", lambda *_: (
         (number, {column: ("text", text) for column, text in enumerate(row, 1)}) for number, row in enumerate(rows, 1)))
-    assert unread_postings._lists_postings("c", "s", {"suffix": ".csv", "parser_version": "p", "last_row": len(rows)}) is answer
+    assert unread_postings._lists_postings("c", "s", {"suffix": ".csv", "parser_version": "p", "last_row": len(rows)})[0] is answer
 
 
 @pytest.mark.parametrize("last,state", [("369.00", "seen"), ("399.00", "cut"), ("409.00", "cut")])

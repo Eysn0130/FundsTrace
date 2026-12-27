@@ -17,7 +17,10 @@ def _canvas(client, cid):
     graph = client.get("/api/graph", params={"case_id": cid}).json()
     return {"nodes": sorted(node["account"] for node in graph["nodes"]),
             "edges": sorted((edge["source"], edge["target"], edge["cnt"], edge["total"]) for edge in graph["edges"]),
-            "unread": graph["ledgers_unread"],
+            # Payments whose other party nobody names, or whose prints contradict: subtotals of the own account.
+            "alone": sorted((node["account"], line["direction"], line["cnt"], line["total"])
+                            for node in graph["nodes"] for line in node.get("terminal_subtotals") or ()),
+            "undrawn": graph["undrawn"]["count"], "unread": graph["ledgers_unread"],
             "marks": {node["account"]: node["possible_repeats"] for node in graph["nodes"]
                       if node["possible_repeats"] != {"accounts": [], "legs": 0}}}
 
@@ -369,7 +372,7 @@ def test_a_write_that_touches_no_joined_number_leaves_the_identities_standing(cl
         assert bool(db.q_raw("select 1 from standing_ledger_identities where case_id=?", [cid])) != touches
     taken = []
     take_up = account_identity._take_up
-    monkeypatch.setattr(account_identity, "_take_up", lambda case_id: (taken.append(case_id), take_up(case_id)))
+    monkeypatch.setattr(account_identity, "_take_up", lambda case_id, *former: (taken.append(case_id), take_up(case_id, *former)))
     account_identity.ensure_all()
     assert account_identity.wait_idle(120)
     canvas = _canvas(client, cid)

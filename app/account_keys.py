@@ -114,13 +114,15 @@ def _spellings(case_id):
             select payer_account a,trim(payer_name) n from flows where case_id=?
             union all select payee_account,trim(payee_name) from flows where case_id=?
             union all select self_account,trim(self_name) from flows where case_id=?
+            -- And the numbers another print of a posting names for its other end.
+            union all select account,"name" from counterparty_copies where case_id=? and held is null
             union all select own_card,null from flow_source_cards where case_id=?
             union all select own_account,null from flow_source_cards where case_id=?
             -- The numbers whose card or account the case has judged (evidence_resolution), by their key.
             union all select unnest([card,account]),null from card_accounts where case_id=? and account not like 'fte\\_%' escape '\\'
             -- A table with typed evidence reads a number in groups whole even where no row writes it plain.
             union all select account_number,null from resolution_entities where case_id=?)
-        where coalesce(a,'')<>'' group by a""", [case_id] * 7)
+        where coalesce(a,'')<>'' group by a""", [case_id] * 8)
     return {row["raw"]: set(row["stated"] or ()) for row in rows}
 
 
@@ -267,13 +269,13 @@ def _partials(case_id):
     """``{(flow_id, raw): (account, basis, matches)}`` for the partial numbers of the case's records, and for
     each record a "same" answer reads on an own account (mirror_pairs.judged_readings)."""
     import bisect
-    from . import mirror_pairs
+    from . import counterparty_copies, mirror_pairs
     judged = mirror_pairs.judged_readings(case_id)
 
-    rows = db.q_raw("""select f.id,f.payer_account,f.payee_account,f.self_account,
+    rows = db.q_raw(f"""select f.id,f.payer_account,f.payee_account,f.self_account,
             trim(coalesce(f.payer_name,'')) payer_name,trim(coalesce(f.payee_name,'')) payee_name,
             trim(coalesce(f.self_name,'')) self_name
-        from flows f where f.case_id=?
+        from {counterparty_copies.filled("flows")} f where f.case_id=?
             and regexp_matches(concat_ws('|',f.payer_account,f.payee_account),'[*＊]|[0-9][eE][+]?[0-9]')""",
         [case_id])
     wanted = {}

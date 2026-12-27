@@ -10,6 +10,7 @@ from decimal import Decimal
 import pytest
 
 from app import account_identity, db
+from app.same_side_pairs import undecided_count
 from test_account_identity import _borrower, _collects, _employee, _personal, _shared_out, _swept, _swept_hourly
 from test_cross_source_support import register
 from test_ledger_fold_evidence import _check
@@ -52,7 +53,8 @@ def test_one_batch_under_several_own_numbers_reads_as_one_import_of_it(client, m
 
 def test_rows_only_one_of_the_numbers_states_are_counted(client, make_case):
     """Each number also holds a posting the other lacks, and one export leaves some cells blank: the rows
-    alike count once, the two others once each, and what is written stands in for what is blank."""
+    alike count once and the two others once each. A row whose counterparty or transaction number is blank in one
+    of them is not certain to be the other's: both count, and it is asked about (rulings of 2026-12-26)."""
     cid = make_case("copies stray")
     rows = _busy(120)
     mine, theirs = rows[:40] + rows[41:], rows[:80] + rows[81:]
@@ -62,10 +64,14 @@ def test_rows_only_one_of_the_numbers_states_are_counted(client, make_case):
     theirs = [(stamp, "" if number in (5, 6) else counter, side, amount, balance, "" if number in (7, 8, 20, 21) else serial)
               for number, (stamp, counter, side, amount, balance, serial) in enumerate(theirs)]
     register(client, cid, _sheet("both.csv", [(ACCOUNT, mine), (THIRD, theirs)]))
-    canvas = _check(client, cid, 120, 238, _total(rows))
-    assert len({ACCOUNT, THIRD} & set(canvas["nodes"])) == 1
-    # No posting is left without its counterparty.
-    assert {end for edge in canvas["edges"] for end in edge[:2]} <= {ACCOUNT, THIRD, *COUNTERS}
+    unsure = [rows[at] for at in (5, 6, 7, 8, 20, 21)]
+    canvas = _check(client, cid, 126, 238, _total([*rows, *unsure]))
+    assert undecided_count(cid) == 6
+    # Each holds a posting of its own within the days both cover: two accounts that share rows, not one.
+    assert {ACCOUNT, THIRD} <= set(canvas["nodes"])
+    # Only the rows written without a counterparty stand without one.
+    unnamed = [edge for edge in canvas["edges"] if not set(edge[:2]) <= {ACCOUNT, THIRD, *COUNTERS}]
+    assert unnamed and all(any(end.startswith("ftn_") for end in edge[:2]) for edge in unnamed)
 
 
 def _without(book, column):
@@ -76,10 +82,15 @@ def _without(book, column):
     return name, "\n".join(",".join(line[:at] + line[at + 1:]) for line in lines).encode()
 
 
+# What fills a column of transaction numbers and is none: counters, one with a gap, a batch, the date of the row.
+FORMS = ("N{:07d}", "{:010d}", "{1}", "BATCH2026", "{2:%Y%m%d}", "{2:%Y%m%d}{0:03d}",
+         "{2.year}/{2.month}/{2.day}", "{3}", "{3} beside a word")
+
+
 @pytest.mark.parametrize("legs,serials", [
-    (_employee(3), "batch"), (_employee(3), "own"), (_employee(3), "none"), (_swept(100, 4), "batch"), (_swept(100, 4), "own"),
+    (_employee(3), "batch"), (_employee(3), "own"), (_employee(3), "none"), (_employee(3), "row {}"), (_employee(3), "N{}"), *((_employee(3), form) for form in FORMS), (_swept(100, 4), "batch"), (_swept(100, 4), "own"),
     (_borrower(3), "batch"), (_borrower(3), "own"), (_collects(20, 8), "batch")],
-    ids=["wages", "wages_own", "wages_none", "swept", "swept_own", "borrower", "borrower_own", "collects"])
+    ids=["wages", "wages_own", "wages_none", "wages_counted", "wages_counted_by_letter", *(f"wages {form}" for form in FORMS), "swept", "swept_own", "borrower", "borrower_own", "collects"])
 def test_accounts_one_batch_pays_and_debits_stay_two(client, make_case, legs, serials):
     """Two accounts that only batches move (wages, deductions and interest, a daily sweep, receipts), alike for
     years to the second and to the cent, whether the sums return or differ every time: every posting counts, and
@@ -89,7 +100,8 @@ def test_accounts_one_batch_pays_and_debits_stay_two(client, make_case, legs, se
     books = []
     for own in (ACCOUNT, THIRD):
         rows = [(leg.clock[1], leg.counter, "贷" if leg.direction > 0 else "借", leg.amount, leg.balance,
-                 leg.serial if serials == "batch" else f"SYN-{own[-3:]}-{number:04d}")
+                 leg.serial if serials == "batch" else "工资" if number == 7 and "word" in serials
+                 else serials.split(" ")[0].format(number + 1, 10000001 + number, leg.clock[1], 10000001 + number + (number > 40)) if "{" in serials or serials in FORMS else f"SYN-{own[-3:]}-{number:04d}")
                 for number, leg in enumerate(legs)]
         books.append((own, rows))
     register(client, cid, _sheet("batches.csv", books, serial=serials != "none",
@@ -363,12 +375,12 @@ def test_the_counts_for_a_real_case_name_no_number_and_agree_with_the_records(cl
     from ledger_identity_counts import report
     cid = make_case("copies report")
     rows = _busy(120)
-    register(client, cid, _sheet("both.csv", [(ACCOUNT, rows[:40] + rows[41:]), (THIRD, rows[:80] + rows[81:])]))
+    register(client, cid, _sheet("both.csv", [(ACCOUNT, rows), (THIRD, rows)]))
     register(client, cid, _book("short.csv", "本方账号", OTHER_CARD, rows[:12]))
     found = report(cid)
-    assert (found["records"], found["counted"], found["counted_without_identities"]) == (250, 132, 250)
+    assert (found["records"], found["counted"], found["counted_without_identities"]) == (252, 132, 252)
     [ledger] = found["classes"]
-    assert ledger == {"members": 2, "rows": [119, 119], "alone": [1, 1], "records": 238, "expected": 120, "counted": 120,
+    assert ledger == {"members": 2, "rows": [120, 120], "alone": [0, 0], "records": 240, "expected": 120, "counted": 120,
                       "money_agrees": True}
     assert found["pairs_by_verdict"] == {"copy_short_rows": 2, "same": 1}
     assert [pair["one_table"] for pair in found["pairs"] if pair["verdict"] == "same"] == [True]
