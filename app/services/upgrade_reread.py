@@ -328,13 +328,17 @@ from .cases import ServiceError
 #      same-side-pending-v17): no original is read otherwise, and cases kept from before are counted again.
 #      A waiting row that its table prints a second time names the row of its first print (row_direction_open.again),
 #      and the list of waiting payments shows it once.
-REREAD_GENERATION = 77
+#  78  amount-sign-reading-v24: a payment its bank prints below its reversal within one second is taken back where the
+#      balances of that second put it first; formerly both counted. A reversal or payment printed again goes out with
+#      its pair; formerly the second print counted. Of several equal payments of one day the one a reversal may as well
+#      take back carries a question.
+REREAD_GENERATION = 78
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {77: "c08df03682089048b87fb2e91f22d59a"}
+READINGS_PINNED = {78: "1f7639c32f0895c90f5011cb879907e5"}
 
 
 def readings_digest():
