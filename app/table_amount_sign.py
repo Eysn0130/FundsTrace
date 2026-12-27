@@ -1451,6 +1451,7 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
     for fact in facts:
         if _pairable(fact):
             books[_book(fact), fact["amount"]].append(fact)
+    by_line = {(fact["path"], fact["row"]): fact for fact in facts}
     numbers = {(fact["path"], fact["number"]) for fact in facts if fact["number"]}
     from .table_import import _MONEY_QUESTION, _QUESTION_FIELDS
     # The rows held for a question of their own. One whose amount is the question is kept with the status "other", as a
@@ -1828,36 +1829,114 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
         printed = {(_says(fact), _printed(fact)) for fact in ends}
         return (fact for fact in ledgers.within(original, back) if (_says(fact), _printed(fact)) not in printed and not outside(fact))
 
+    def partner(fact):
+        """The other half of a pair told so far, here or by one file (``mate``, case_reversals), or None."""
+        return fact.get("mate") or by_line.get((fact["path"], found.get((fact["path"], fact["row"]))))
+
+    def way(fact):
+        """The way a row moved: a reversal of a pair the other way than its payment, whatever flag it copies."""
+        paid = fact.get("reversal") and partner(fact)
+        return _turned(ledgers.way(paid)) if paid else ledgers.way(fact)
+
+    def unbroken(first, last, given=()):
+        """Whether the balances run from one row to a later one through every row between, each printing of a posting
+        once: at the end of each moment some row states what the amounts leave. ``given``: a reversal not yet told and its payment."""
+        rows = [first, *{(_says(fact), _printed(fact)): fact for fact in between(first, last)}.values(), last]
+        ways = [_turned(ledgers.way(given[1])) if given and _printed(fact) == _printed(given[0]) else way(fact) for fact in rows]
+        if None in ways or any(ledgers.balance(fact) is None or not fact["amount"] for fact in rows):
+            return False
+        stands = ledgers.balance(first)
+        steps = sorted(zip(rows[1:], ways[1:]), key=lambda step: ledgers.moment(step[0]))
+        for _, together in groupby(steps, key=lambda step: ledgers.moment(step[0])):
+            together = list(together)
+            stands += sum(ledgers.change(*step) for step in together)
+            if stands not in (ledgers.balance(fact) for fact, _ in together):
+                return False
+        return stands == ledgers.balance(last)
+
+    def aside(original, back):
+        """The rows, each printing once, between a payment and its reversal whose own reversal comes after it, or None where a row between
+        belongs to no pair told so far, or to one that begins before the payment."""
+        inside, later = {}, {}
+        for fact in between(original, back):
+            inside[id(fact)] = mate = partner(fact)
+            if mate is None:
+                return None
+        for fact in between(original, back):
+            mate = inside[id(fact)]
+            if id(mate) not in inside:
+                if not mate.get("reversal") or _printed(mate) == _printed(back) or ledgers.moment(mate) < ledgers.moment(back) or _book(mate) != _book(back):
+                    return None
+                later[_printed(fact)] = fact
+        return [*later.values()]
+
+    def restored(original, back, latest):
+        """Whether the balance is exactly what stood before a payment, every row between belonging to a pair that cancels
+        out: between them, or after the reversal, where the balances run on without a gap to the last of those. Past a
+        payment that still counts none is restored so: only the ``latest`` one is asked."""
+        if ledgers.balance(original) is None or not ledgers.stood(original):
+            return False
+        returned = ledgers.returned(original, back)
+        if not returned and _printed(original) != _printed(latest) and ledgers.moment(latest) not in (ledgers.moment(original), ledgers.moment(back)):
+            return False
+        if (later := aside(original, back)) is None:
+            return False
+        if not later:
+            return returned
+        left = ledgers.balance(original) - ledgers.change(original, ledgers.way(original))
+        return (ledgers.balance(back) == left + sum(ledgers.change(fact, way(fact)) for fact in later)
+                and unbroken(original, max(map(partner, later), key=lambda fact: (ledgers.moment(fact), ledgers.place(fact))), (back, original)))
+
+    def spoken_against(original, back):
+        """Whether the page prints a row nobody can date between a payment and its reversal, or the reversal bears the
+        number of another row that still counts, of the days from the payment on where the number is a short one."""
+        first, last = sorted((original["row"], back["row"]))
+        if any(first < row < last for row in ledgers.loose.get(back["path"], ())):
+            return True
+        if not numbered(back) or tied(original, back):
+            return False
+        bearers = (by_line.get((back["path"], row)) for row in ledgers.bearing.get((back["path"], back["number"]), ()))
+        return any(fact is not None and fact is not back and (fact["path"], fact["row"]) not in taken and _book(fact) == _book(back)
+                   and _printed(fact) != _printed(original) and fact["time"]
+                   and (_serial(back["number"]) or original["time"][:10] <= fact["time"][:10] <= back["time"][:10]) for fact in bearers)
+
     def returned_past(back, rows):
         """The payment of another party, as written, that a row written as a reversal returns the balance past, or None
-        (ruling of 2026-12-27): the balance is exactly what stood before it, every row between belongs to a pair that
-        cancels out between them, and no other payment of the amount stands in the week before. Nor may a free row of
-        the amount before it name the party of the reversal or bear its number, or one nobody can read be the payment."""
+        (rulings of 2026-12-27): ``restored``, and no other payment of the amount in the week before may be the one. An
+        earlier one is not where its balance says that the money did not come back past it and the balances run from it
+        to the payment without a gap. Nor may a free row of the amount before it name the party of the reversal or bear
+        its number, or one nobody can read be the payment."""
         if not back.get("reversal") or ledgers.balance(back) is None:
             return None
         earlier = rows[:bisect_right(rows, ledgers.moment(back), key=ledgers.moment)][::-1]
         before = [fact for fact in takewhile(lambda fact: _days(fact, back) <= ADJACENT_DAYS, earlier)
                   if (fact["path"], fact["row"]) not in taken and not _says(fact)]
-        original = next((fact for fact in before if ledgers.balance(fact) is not None and ledgers.returned(fact, back)
-                         and ledgers.stood(fact)), None)
-        if (original is None or len({_printed(fact) for fact in before if ledgers.way(fact) == ledgers.way(original)}) != 1
-                or another(original, back) or ledgers.stayed(original, back)
+        original = next((fact for fact in before if restored(fact, back, before[0])), None)
+        if (original is None or another(original, back) or ledgers.stayed(original, back)
                 or not follows(original, back) and (ledgers.refuted(original, back) or unlikely(original, back))):
+            return None
+        if spoken_against(original, back):
+            return None
+        # One 冲正 its table prints twice takes back one payment, never two.
+        if any(mate is not None and _printed(mate) != _printed(original) for mate in (
+                partner(copy) for copy in copies[_book(back), True, _printed(back)] if copy is not back)):
+            return None
+
+        def named_by(fact):
+            return _same_party(fact, back) or numbered(back) and numbered(fact) == numbered(back)
+        others = {_printed(fact): fact for fact in before if ledgers.way(fact) == ledgers.way(original) and _printed(fact) != _printed(original)}
+        if any(named_by(fact) or ledgers.balance(fact) is None or ledgers.returned(fact, back)
+               or (ledgers.moment(fact), ledgers.place(fact)) > (ledgers.moment(original), ledgers.place(original))
+               for fact in others.values()):
+            return None
+        # The balances from the earliest of them run through the later ones.
+        if others and not unbroken(min(others.values(), key=lambda fact: (ledgers.moment(fact), ledgers.place(fact))), original):
             return None
         if not _may_be_one(original, back) and (unread(back) or "unread" in back and back["unread"]() or any(
                 fact is not original and not _says(fact) and (fact["path"], fact["row"]) not in taken and _printed(fact) != _printed(original)
-                and (_same_party(fact, back) or numbered(back) and numbered(fact) == numbered(back)) for fact in earlier)):
+                and named_by(fact) for fact in earlier)):
             return None
-        partners, halves = {}, Counter()
-        for fact in between(original, back):
-            if fact.get("kept"):
-                # One half of a pair a file settled (case_reversals): the other must stand between them too.
-                halves[_book(fact), fact["amount"]] += 1 if fact["reversal"] else -1
-                continue
-            partners[fact["row"]] = found.get((fact["path"], fact["row"]))
-            if partners[fact["row"]] is None:
-                return None
-        return original if partners.keys() >= set(partners.values()) and not any(halves.values()) else None
+        return original
 
     def pair(back, original):
         """Of a row printed again, the copy nearest the reversal is taken: each printing keeps its own pair."""
@@ -1911,7 +1990,7 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
     waiting = [(back, rows) for rows in books.values() for back in rows if back.get("reversal")] if any(
         map(_says, facts)) else []
     waiting.sort(key=lambda item: (ledgers.moment(item[0]), ledgers.place(item[0])) if item[0]["time"] else ("", 0))
-    told, loose = True, {}
+    told, loose, waits = True, {}, set()
     while told:
         told = False
         for back, rows in waiting:
@@ -1919,9 +1998,10 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
                 pair(back, original)
                 told = True
                 # A pair that rests on such a one between its rows waits with it.
-                if "strange" not in back and (not _may_be_one(original, back) or loose and any(
-                        (fact["path"], fact["row"]) in loose for fact in between(original, back))):
+                if "strange" not in back and (not _may_be_one(original, back) or waits and any(
+                        (fact["path"], fact["row"]) in waits for fact in between(original, back))):
                     loose[back["path"], back["row"]] = found[back["path"], back["row"]]
+                    waits |= {(back["path"], back["row"]), (back["path"], found[back["path"], back["row"]])}
     # Plainly two parties, or a pair about such a one, tied by the balance alone: another file may hold a payment to the party named, so only the
     # whole case takes it back (case_reversals, whose facts tell ``strange``). One file names the row and asks.
     for key, row in loose.items():
