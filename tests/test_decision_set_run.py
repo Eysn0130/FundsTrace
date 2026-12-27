@@ -83,3 +83,64 @@ def test_the_reviews_own_answer_is_written_only_for_a_yes_of_the_path_or_a_no_of
         assert written is None and why == {"accepts": False, "reasons": [reason], "said_no": False}
     # A 0 without a reason is not taken for a refusal.
     assert line({"review_path_accepts": 0}, 5) == (None, {"accepts": False, "reasons": [], "said_no": False})
+
+
+def test_the_pass_after_the_counted_part_takes_the_asked_cases_the_review_never_saw(runner):
+    answered = [{"id": name} for name in ("a", "b", "c", "d", "e")]
+    detailed = [
+        {"id": "a", "first_requests": [{}], "looks": [], "reviews": []},        # asked, stopped by the lines
+        {"id": "b", "first_requests": [{}], "looks": [{}], "reviews": [{}]},    # the review was asked
+        {"id": "c", "first_requests": [], "looks": [], "reviews": []},          # no model was asked
+        {"id": "d", "first_requests": [{}], "looks": [{}], "reviews": []},      # a look that broke off: asked
+        {"id": "e", "first_requests": [{}], "looks": [{}], "reviews": [{}]},    # an earlier try of e ...
+        {"id": "e", "first_requests": [{}], "looks": [], "reviews": []},        # ... and the one that counts
+        {"id": "f", "first_requests": [{}], "looks": [], "reviews": []},        # in the details only: not answered
+    ]
+    assert runner.stopped_by_the_lines(answered, detailed) == ["a", "e"]
+    assert runner.stopped_by_the_lines([], detailed) == [] and runner.stopped_by_the_lines(answered, []) == []
+
+
+def test_beyond_the_lines_the_review_is_asked_and_nothing_else_changes(runner):
+    from collections import namedtuple
+    from types import SimpleNamespace
+
+    Plan = namedtuple("Plan", "outcome first_yes ask_review")
+    calls = []
+
+    def plan(kind, readings, first_threshold=None):
+        calls.append((kind, readings, first_threshold))
+        return Plan(*readings)
+
+    form = SimpleNamespace(plan=plan)
+    kept, beyond = runner.beyond_the_lines(form)
+    assert kept is plan and form.plan is plan  # the form is changed only by the pass itself, and put back
+    # A place the lines stopped: the review is asked; the outcome, by which the program refuses, is the same.
+    assert beyond("kind", ("unsupported", False, False), .75) == Plan("unsupported", False, True)
+    # A place the review is asked about anyway, and an agreement that is the answer, are left as they are.
+    assert beyond("kind", ("review", False, True)) == Plan("review", False, True)
+    assert beyond("kind", ("agreed", True, False)) == Plan("agreed", True, True)
+    assert calls[0] == ("kind", ("unsupported", False, False), .75)
+
+
+def test_what_the_review_said_beyond_the_lines(runner):
+    line = runner.looked_line
+    look = lambda reason=None: {"answer": None if reason else "OWN", "reason": reason}
+    said = lambda passed, reason=None: {"said": [passed, reason]}
+    # The review itself said yes, for every place it was asked about.
+    assert line([look()], [said(True)]) == (True, None)
+    assert line([look(), look()], [said(True), said(True)]) == (True, None)
+    # It said no: it named another meaning, or said it cannot tell. One no among several places is a no.
+    assert line([look()], [said(False, "review_disagree")]) == (False, "review_disagree")
+    assert line([look()], [said(False, "review_abstained")]) == (False, "review_abstained")
+    assert line([look(), look()], [said(True), said(False, "review_disagree")]) == (False, "review_disagree")
+    # It ended otherwise: no answer of the review, with the reason.
+    for reason in ("review_invalid", "review_evidence_missing", "review_timeout", "input_over_budget"):
+        assert line([look()], [said(False, reason)]) == (None, reason)
+    assert line([look("investigation_timeout")], []) == (None, "investigation_timeout")
+    assert line([look("investigation_reply_invalid")], [said(False, "investigation_reply_invalid")]) == (
+        None, "investigation_reply_invalid")
+    # It was not asked, or the question was withdrawn meanwhile.
+    assert line([], []) == (None, "review_not_asked") and line([look()], []) == (None, "review_not_asked")
+    assert line([None], []) == (None, "stale") and line([look()], [None]) == (None, "stale")
+    # What a case's answer holds, per kind, for the comparison with the counted part.
+    assert runner.GIVEN == {"import-party": ("column",), "number": ("joined", "routes")} and set(runner.GIVEN) == set(runner.KINDS)
