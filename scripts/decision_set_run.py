@@ -309,7 +309,7 @@ def number(client, app, question, folder, recorder, timeout):
     recorder.clear()
     found = decision_set_number.answer(client, case, question, contents, timeout=timeout)
     details = {"first_requests": recorder.first_requests, "readings": recorder.readings, "looks": recorder.looks,
-               "reviews": recorder.reviews}
+               "reviews": recorder.reviews, "attempts": found["attempts"]}
     answer = {name: found[name] for name in ("asked", "path", "joined", "routes")}
     reviewed = found.get("reviewed")
     return answer, details, None if reviewed is None else {

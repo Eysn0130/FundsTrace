@@ -23,7 +23,7 @@ class Unfinished(Exception):
 def entry(runtime, *, first, set_sha256):
     """The measuring entry of this type on this runtime, so that the program writes while the set is run."""
     return calibration.Entry(number_question.DOMAIN, number_question.CLAIM, number_question.WITNESSED, number_question.questions()[0],
-                             calibration.model_revision(runtime, review.REVIEW_VERSION), first, 1.0,
+                             calibration.model_revision(runtime, review.REVIEW_VERSION), first, None,
                              calibration.HOLDOUT_MINIMUM, 0, set_sha256, review_measure=calibration.BOTH_ORDERS)
 
 
@@ -111,10 +111,10 @@ def _steps(client, case_id, credits, canvas_id):
 
 
 def answer(client, case_id, case, contents, *, timeout=1800):
-    """{"id", "asked", "path", "joined", "routes", "reviewed"} of one case. ``client`` calls the product's application in
+    """{"id", "asked", "path", "joined", "routes", "reviewed", "attempts"} of one case. ``client`` calls the product's application in
     this process; ``case_id`` is a new, empty case; ``contents``: {file: bytes}.
 
-    ``reviewed``: None where no review was asked, else {"joined", "routes"} as the review path alone gives them. A question
+    ``reviewed``: None where no review was asked, or where one ended without its own yes or no; else {"joined", "routes"} as the review path alone gives them. A question
     whose review path says no then joins nothing, and a step it opened is as it was before the questions."""
     for name in case["files"]:
         _import(client, case_id, name, contents[name], timeout)
@@ -150,11 +150,12 @@ def answer(client, case_id, case, contents, *, timeout=1800):
     path = ("review" if any(one.get("review_headings") for one in counts.values())
             else "first" if any(one.get("first_formed") for one in counts.values()) else None)
     reviewed = None
-    if path == "review":
+    if path == "review" and all("review_path_yes" in one for one in counts.values() if one.get("review_headings")):
         # A question no review was asked about stands as it does: another computer does not ask one either.
         refused = {pair for pair in pairs for flow_id in pair
                    if (one := counts.get(payments.get(flow_id), {})).get("review_headings") and not one.get("review_path_yes")}
         gone = {flow_id for pair in refused for flow_id in pair}
         alone = [old if gone.intersection(new) else new for old, new in zip(before, steps)]
         reviewed = {"joined": joined(set(pairs) - refused), "routes": named(alone)}
-    return {"id": case["id"], "asked": path is not None, "path": path, "joined": joined(pairs), "routes": named(steps), "reviewed": reviewed}
+    return {"id": case["id"], "asked": path is not None, "path": path, "joined": joined(pairs), "routes": named(steps), "reviewed": reviewed,
+            "attempts": [{name: row[name] for name in ("outcome", "reason", "counts")} for _, row in sorted(attempts.items())]}

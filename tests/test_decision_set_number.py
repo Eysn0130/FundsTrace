@@ -22,6 +22,8 @@ def test_a_case_is_answered_by_its_original_places(client, make_case, local, mon
     monkeypatch.setattr(calibration, "ENTRIES", ())  # the shipped table: the run brings its own entry
     got = decision_set_number.answer(client, make_case("SYN set"), CASE, _files("本户卡片"), timeout=120)
     own = meaning == "OWN"
+    [attempt] = got.pop("attempts")
+    assert attempt["outcome"] == ("adopted" if own else "undecided")
     assert got == {"id": "s1", "asked": True, "path": "first", "joined": [[["one.csv", 4], ["two.csv", 3]]] if own else [],
                    "routes": [[["one.csv", 3], [["one.csv", 4]] if own else []], [["two.csv", 3], [["two.csv", 4]]]], "reviewed": None}
 
