@@ -153,6 +153,15 @@ def _stated(answer):
     return None if stated is None else dict(stated)
 
 
+def _against(meaning, kind, readings):
+    """Whether, by this computer's figures, a first model names another meaning than the allowing one in both
+    orders at the dissent line. A held-out run applies no dissent and counts such a place all the same; a sealed
+    result lists these places apart, so that a wrong yes the line would hide on this computer stays visible.
+    None where the program knows no such line."""
+    line = getattr(meaning, "DISSENT", None)
+    return None if line is None else bool(meaning.outcome(kind, dict(readings), dissent=line).against)
+
+
 class Recorder:
     """What the two first models and the review model answered while a case's question was asked. It wraps the
     shared functions of `heading_meaning` and changes nothing they do or return."""
@@ -185,6 +194,7 @@ class Recorder:
             self.readings.append(None if found is None else [
                 {"readings": {tag: [item.meaning, item.confidence, getattr(item, "support", None)]
                               for tag, item in place.items()},
+                 "against": _against(self.meaning, kind, place),
                  "requests": list(place.digests)} for place in found])
             return found
 
