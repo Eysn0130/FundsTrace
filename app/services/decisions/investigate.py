@@ -515,7 +515,8 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
     `abstain` names the options that say the originals cannot tell: such an answer given while a locating tool
     could not be read leaves the question unfinished, to be asked again.
     `trace` is a tester's `review_trace` function, or None: it is told each turn, each call with its result and
-    how the review ended. It changes nothing of the review.
+    how the review ended. It changes nothing of the review. `heading_meaning.look` hands in a function of its own
+    and takes from the "tool" events what the review model received (`result`, with `summary.finding_sha256`).
     """
     try:
         result = _agent(provider, decision, text, question, options, tools, schemas, binding, active,
