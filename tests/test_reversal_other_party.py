@@ -2,6 +2,8 @@
 
 What is expected follows from the balances and numbers the rows write. 1500 stands before every case."""
 import itertools
+from collections import Counter
+from decimal import Decimal
 
 import pytest
 
@@ -78,7 +80,9 @@ def test_the_balances_rule_out_an_earlier_payment_and_set_a_fee_pair_aside(clien
     """1500 - 100 - 100 + 100 = 1400: back past the second only. 1500 - 100 - 2 + 100 + 2 = 1500: neither pair moved money."""
     cid, table = make_case("更早同额与后冲手续费"), [FIRST, *rows, _last(last)]
     _load(client, cid, table[::-1] if turned else table)
-    assert sorted(_flows(client, cid)) == sorted(left) and _asked(cid) == []
+    assert sorted(_flows(client, cid)) == sorted(left)
+    # Which of two payments to two parties came back only the user can say.
+    assert _asked(cid) == (["S199"] if TWO in rows else [])
 
 
 @pytest.mark.parametrize("prints", ((1, 1, 1), (1, 1, 2), (1, 2, 2), (2, 2, 2), (2, 1, 2)))
@@ -87,7 +91,8 @@ def test_a_reversal_printed_twice_takes_one_payment_back(client, make_case, prin
     cid, back = make_case("冲正重印只退一笔"), _other(LOWER_BACK, 丁, name)
     rows = [row for row, count in zip((TWO, LOWER, back), prints) for _ in range(count)]
     _load(client, cid, [FIRST, *rows, _last("1395.00")])
-    assert _flows(client, cid) == [(OWN, 戊, "100.00")] and _asked(cid) == []
+    assert _flows(client, cid) == [(OWN, 戊, "100.00")] and set(_asked(cid)) == {"S199"}
+    assert any("冲正没有写明冲正哪一笔" in (note or "") for note in _notes(cid))
 
 
 def test_an_earlier_payment_to_the_party_it_names_is_the_one(client, make_case):
@@ -256,3 +261,47 @@ def test_a_pair_about_one_that_goes_elsewhere_waits_with_it(client, make_case, t
     flows = _flows(client, cid)
     assert [flow for flow in flows if flow[2] == "100.00"] == [乙付]
     assert len([flow for flow in flows if flow[2] == "50.00"]) == 2 and "S211" in _asked(cid)
+
+
+def test_two_equal_payments_to_one_party_leave_nothing_to_ask(client, make_case):
+    cid = make_case("两笔同额同一对方")
+    _load(client, cid, [FIRST, _other(TWO, PARTIES["乙"], "乙"), LOWER, LOWER_BACK, _last("1395.00")])
+    assert _flows(client, cid) == [乙付] and _asked(cid) == []
+
+
+def test_every_party_the_balance_alone_chose_is_asked_about():
+    """Invented ledgers of which it is known what came back: the total is never wrong, and a wrong party never silent."""
+    import random
+    from datetime import datetime, timedelta
+    from app import case_reversals
+    wrong = asked = 0
+    for seed in range(600):
+        chance, stands, rows, paid = random.Random(seed), 100000, [], []
+        for at in range(chance.randint(5, 12)):
+            back = len(paid) > 1 and chance.random() < .3
+            one = chance.choice(paid) if back else None
+            amount = 10000 if back or chance.random() < .6 else chance.choice((700, 1300))
+            way = "in" if back or amount == 1300 else "out"
+            stands += amount if way == "in" else -amount
+            party = "62000000000000" + (f"9{at}" if back else chance.choice("123") + "1")
+            rows.append(case_reversals._fact(
+                currency="CNY", own=OWN, amount=f"{amount / 100:.2f}", sign="+", flag=way, balance=f"{stands / 100:.2f}", chain_balance=True,
+                time=str(datetime(2025, 3, 1, 9) + timedelta(minutes=at)), midnight=False, number="", counter=party, counter_name="", sub="",
+                position=("a", "", at + 1), record=("a", at + 1), rows=[(("a", at + 1), at + 1)], sources={"a"}, told={"a"} if back else set(),
+                reversal=back, proposed=back, unread=lambda: False))
+            if back:
+                paid.remove(one)
+                rows[-1]["truth"] = one["position"][2]
+            elif amount == 10000:
+                paid.append(rows[-1])
+        by_row, truth = {fact["position"][2]: fact for fact in rows}, {fact["truth"] for fact in rows if "truth" in fact}
+        found = {flow: value for (_, flow), value in case_reversals._pairs(rows).items()}
+        out = {flow for flow, value in found.items() if value[1]}
+        moved = [Decimal(by_row[row]["amount"]) * (1 if by_row[row]["flag"] == "in" else -1) for row in out]
+        assert sum(moved) == 0, seed
+        gone = {row for row in out if by_row[row]["flag"] == "out"}
+        if sum("truth" in by_row[row] for row in out) == len(truth) and Counter(
+                by_row[row]["counter"] for row in gone) != Counter(by_row[row]["counter"] for row in truth):
+            wrong += 1
+            asked += any(value[0] == "equal_beside" for value in found.values())
+    assert wrong > 60 and asked == wrong, (wrong, asked)

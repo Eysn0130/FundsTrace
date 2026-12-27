@@ -1757,17 +1757,24 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
 
     def equal(original, back, free):
         """The nearest other payment of the week that the reversal may as well take back and that counts, or None. Not
-        where a number or the balance names the one taken, nor one that a party named on both sides sets apart; and of
-        one moment there is nothing to choose."""
-        if tied(original, back) or ledgers.returned(original, back):
+        where a number names the one taken, nor one that a party named on both sides sets apart; and of one moment
+        there is nothing to choose. After equal payments the balance returns past the last whichever came back: it
+        settles the total, and the party only where the reversal names the one taken or both went to one (2026-12-27)."""
+        exact = ledgers.returned(original, back) or (back["path"], back["row"]) in past
+        if tied(original, back) or exact and _same_party(original, back):
             return None
         named = _same_party(original, back)
+
+        def other(fact):
+            if exact:
+                return (_printed(fact) != _printed(original) and bool(_party(fact) or _party(original))
+                        and not _same_party(fact, original))
+            return ledgers.moment(fact) != ledgers.moment(original) and (_same_party if named else _one_party)(fact, back)
         for fact in reversed(free[:bisect_right(free, ledgers.moment(back), key=ledgers.moment)]):
             if _days(fact, back) > ADJACENT_DAYS:
                 break
             if ((fact["path"], fact["row"]) not in rivals
-                    and ledgers.moment(fact) != ledgers.moment(original) and ledgers.way(fact) == ledgers.way(original)
-                    and (_same_party if named else _one_party)(fact, back)
+                    and ledgers.way(fact) == ledgers.way(original) and other(fact)
                     and (fact["time"] <= back["time"] or fact.get("midnight") or back.get("midnight"))
                     and not ledgers.refuted(fact, back) and not another(fact, back)
                     and (fact["time"] != back["time"] or leads(fact, back) is not False)):
@@ -1990,13 +1997,14 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
     waiting = [(back, rows) for rows in books.values() for back in rows if back.get("reversal")] if any(
         map(_says, facts)) else []
     waiting.sort(key=lambda item: (ledgers.moment(item[0]), ledgers.place(item[0])) if item[0]["time"] else ("", 0))
-    told, loose, waits = True, {}, set()
+    told, loose, waits, past = True, {}, set(), set()
     while told:
         told = False
         for back, rows in waiting:
             if (back["path"], back["row"]) not in taken and (original := returned_past(back, rows)):
                 pair(back, original)
                 told = True
+                past.add((back["path"], back["row"]))
                 # A pair that rests on such a one between its rows waits with it.
                 if "strange" not in back and (not _may_be_one(original, back) or waits and any(
                         (fact["path"], fact["row"]) in waits for fact in between(original, back))):
