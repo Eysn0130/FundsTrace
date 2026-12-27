@@ -457,9 +457,10 @@ def _one_number(case_id, links, classes, settled, apart, withheld):
     """([(payment, receipt)] proved one transfer, [(payment, receipt)] that wait) of one bank number, written time and
     amount in two books, where nothing else in the case has all three and one row at least names as its other end a
     number that is no book here: a card or account registered to somebody without one, or to several, a number cut or with
-    something behind it. Two rows that both moved one book are no such pair (_both_moved). Two books hardly write that by chance, so nobody counts both unasked. It is proved where each end
+    something behind it. Two books hardly write that by chance, so nobody counts both unasked. It is proved where each end
     is the other's book, or a card that book alone prints on its own rows (_printed), and the number may prove a transfer
-    (mirror_same_number). A row that names a third book is that book's."""
+    (mirror_same_number). A row that names a third book is that book's, and two rows that both moved one book are no such
+    pair (_both_moved)."""
     from . import event_resolution, mirror_same_number
     copies = sorted(flow_id for flow_id, kept in classes.kept.items() if flow_id != kept)
     # Of every record a hash and nothing longer: a large case numbers a million. A fee may bear its payment's number.
@@ -495,14 +496,14 @@ def _one_number(case_id, links, classes, settled, apart, withheld):
                 (row["payee_account"], row["raw_payee_account"]) if _paying(row) else (row["payer_account"], row["raw_payer_account"]))
             row["card"], row["cls"] = _whole(row["number"]), row["id"]
         ends = (payer, payee), (payee, payer)
-        if own.keys().isdisjoint((payer["id"], payee["id"])) and _both_moved(payer, payee, classes):
-            continue
         if (all(row["other"] == other["self_account"] for row, other in ends)
                 or payer["currency"] != payee["currency"] or payer["basis"] != payee["basis"]
                 or mirror_pairs._numbers_contradict(references, payer["id"], payee["id"])
                 or any(mirror_same_number._only_time(row, dated) for row in (payer, payee))):
             continue
         printed = [_printed(links, names, row, other) for row, other in ends]
+        if not any(printed) and own.keys().isdisjoint((payer["id"], payee["id"])) and _both_moved(payer, payee, classes):
+            continue
         if any(row["other"] != other["self_account"] and row["other"] in books and not shown for (row, other), shown in zip(ends, printed)):
             continue
         open_pairs.append((payer, payee))

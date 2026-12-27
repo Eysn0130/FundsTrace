@@ -93,6 +93,21 @@ def test_another_book_beside_such_a_statement_is_still_asked_about(client, make_
     assert len(asked) == 3 and all(row["books"] == 2 for row in asked)
 
 
+@pytest.mark.parametrize("listed", [True, False])
+def test_a_print_without_a_party_takes_no_meeting_away(client, make_case, listed):
+    """One of the two lists leaves out whom a payment went to, so its two prints both count. The number still ties it to the
+    receipt in another book, which names a number nobody knows."""
+    cid, rows = make_case("SYN listed twice, one party left out"), _passed_on()
+    at, _, _, amount, _, serial = rows[31]
+    register(client, cid, _listed_twice(rows, [(row[0], "", *row[2:]) if row is rows[31] else row for row in rows]) if listed
+             else _book("statement.csv", "本方账号", ACCOUNT, rows), timeout=120)
+    register(client, cid, _book("theirs.csv", "本方账号", THIRD, [(at, PAYER[:-1] + "9", "贷", amount, amount + 100, serial)], holder="王五"), timeout=120)
+    _read(cid)
+    asked = db.q_raw("""select m.group_key from mirror_group_members m join flows f on f.id=m.flow_id
+        where m.case_id=? and f.self_account=?""", [cid, THIRD])
+    assert len(asked) == 1
+
+
 def test_a_second_export_of_the_receipt_is_no_reason_to_ask_again(client, make_case):
     """The user says that a payment to an unknown number is this receipt. The same account's card export comes later."""
     cid, rows = make_case("SYN answered, then the card"), _busy()

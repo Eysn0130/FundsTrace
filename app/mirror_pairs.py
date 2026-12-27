@@ -3914,21 +3914,23 @@ def _meetings(case_id, classes, settled, busy=frozenset(), apart=frozenset()):
     Thousands of equal rows in one second meet each other, all with all. They make one question, so of the meetings
     without a number only as many pairs are listed as join the same records (_joining). ``busy``: payments that meet
     by a number alone. ``apart``: pairs told apart."""
-    # A statement a table lists under two numbers is one book: its receipt is no other book's, whichever print is read.
-    source, params = mirror_relations.one_book_source(*mirror_relations.comparison_source(classes.books, case_id), classes.one_book)
+    source, params = mirror_relations.comparison_source(classes.books, case_id)
     window = TOLERANCE // timedelta(microseconds=1)
     copies = {flow_id: kept for flow_id, kept in classes.kept.items() if flow_id != kept}
     found = db.q_raw(f"""with copies as (
             select unnest(?::bigint[]) copy,unnest(?::bigint[]) kept
+        ), books as (
+            -- A statement listed under two numbers is one book: its receipt is no other book's, whichever print is read.
+            select unnest(?::varchar[]) delivered,unnest(?::varchar[]) book
         ), read as materialized (
             -- Every print of a payment judged one is read (one may write the number, another the balance), and counted once.
-            select id,coalesce(copies.kept,id) posting,self_account own,trim(self_name) own_name,self_account=payer_account paying,amount,currency,
+            select id,coalesce(copies.kept,id) posting,self_account own,coalesce(books.book,self_account) book,trim(self_name) own_name,self_account=payer_account paying,amount,currency,
                 upper(trim(translate(nfc_normalize(coalesce(trade_no,'')),'０１２３４５６７８９','0123456789'),chr(32)||chr(9)||chr(10)||chr(13)||chr(160)||chr(12288))) written,trade_time_utc is not null utc,
                 epoch_us(coalesce(trade_time_utc,trade_time)) clock,
                 trim(coalesce(case when self_account=payer_account then payee_name else payer_name end,'')) peer,
                 coalesce(case when self_account=payer_account then payee_account else payer_account end,'')=''
                     and coalesce(case when self_account=payer_account then raw_payee_account else raw_payer_account end,'')='' bare
-            from {source} left join copies on copies.copy=id where case_id=? and amount>0 and currency in {_CURRENCIES_SQL} and trade_time is not null
+            from {source} left join copies on copies.copy=id left join books on books.delivered=self_account where case_id=? and amount>0 and currency in {_CURRENCIES_SQL} and trade_time is not null
               and self_account<>'' and self_account in (payer_account,payee_account)
               -- Midnight without a zone may be a day alone (_precision cannot tell two rows of no counterparty), and all
               -- of a day's would stand at one clock.
@@ -3940,25 +3942,25 @@ def _meetings(case_id, classes, settled, busy=frozenset(), apart=frozenset()):
                 min(posting) over uses=max(posting) over uses once
             from read window uses as (partition by own,paying,written)
         ), moments as materialized (
-            select distinct own,paying,amount,currency,utc,clock from posted where bare
+            select distinct own,book,paying,amount,currency,utc,clock from posted where bare
         ), around as (
             -- Neighbouring windows as a key: a common amount must not meet every row that has it.
             select unnest([clock//{window}-1,clock//{window},clock//{window}+1]) slot,* from moments where not paying
         ), beside as materialized (
             select p.own payer_own,r.own payee_own,p.clock payer_clock,r.clock payee_clock,p.amount,p.currency,p.utc
             from moments p join around r on r.slot=p.clock//{window} and r.amount=p.amount and r.currency=p.currency and r.utc=p.utc
-            where p.paying and r.own<>p.own and abs(r.clock-p.clock)<={window}
+            where p.paying and r.book<>p.book and abs(r.clock-p.clock)<={window}
         ), met as (
             select payer_own own,true paying,amount,currency,utc,payer_clock clock from beside
             union select payee_own,false,amount,currency,utc,payee_clock from beside
         ), numbered as (
             select p.id,p.posting,r.id other,r.posting other_posting,p.number,r.number other_number from posted p join posted r
                 on r.number=p.number and r.amount=p.amount and r.currency=p.currency and r.utc=p.utc
-            where p.paying and not r.paying and p.once and r.once and p.number<>'' and r.own<>p.own and abs(r.clock-p.clock)<={window}
-        ) select id,posting,null other,null other_posting,own,paying,amount,currency,utc,clock,number,null other_number,peer,own_name
+            where p.paying and not r.paying and p.once and r.once and p.number<>'' and r.book<>p.book and abs(r.clock-p.clock)<={window}
+        ) select id,posting,null other,null other_posting,book own,paying,amount,currency,utc,clock,number,null other_number,peer,own_name
             from posted where posting in (select posting from posted join met using(own,paying,amount,currency,utc,clock) where bare)
         union all select id,posting,other,other_posting,null,null,null,null,null,null,number,other_number,null,null from numbered""",
-        [list(copies), list(copies.values()), *params, case_id])
+        [list(copies), list(copies.values()), list(classes.one_book), list(classes.one_book.values()), *params, case_id])
     if not found:
         return []
     ids = sorted({row[end] for row in found for end in ("id", "other")} - {None})
