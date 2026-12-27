@@ -151,6 +151,8 @@ def test_only_a_person_takes_another_books_receipt_out_of_the_way(client, make_c
     pair = _ids(cid, 777, A, B)
     _say(cid, pair, "same", **(_by_model(cid, pair) if actor == "model" else {}))
     assert sorted(_state(client, cid)[0]) == ["decided_same"] + ["number"] * (4 if actor == "user" else 0)
+    # The proof behind a question hears the other book as well.
+    assert number_proof.prove(cid, N, B).reason == number_proof.confirm(cid, N, B).reason == ("one_book_only" if actor == "user" else "another_book")
 
 
 @pytest.mark.parametrize("actor", ["user", "model"])
@@ -182,3 +184,33 @@ def test_only_a_person_explains_a_third_books_row_beside_a_pair(client, make_cas
     [got] = [row["id"] for row in db.q_raw("select id from ledger_key_flows where case_id=? and raw_payer_account=?", [cid, unknown])]
     _say(cid, [paid, got], "same", **(_by_model(cid, [paid, got]) if actor == "model" else {}))
     assert sorted(_state(client, cid)[0]) == ["decided_same"] + ["number"] * (3 if actor == "user" else 0)
+    with db._lock, db.case_transaction(cid):
+        assert number_proof.confirm(cid, N, D).proved is (actor == "user")
+
+
+@pytest.mark.parametrize("actor", ["user", "model"])
+@pytest.mark.parametrize("answered", [True, False])
+def test_a_payment_decided_to_be_another_books_says_whose_the_number_is(client, make_case, actor, answered):
+    """The first payment and a receipt in the book of ``other`` from a number nothing explains are said to be one. B's book may
+    have a receipt of it as well (``answered``); four more payments answer there."""
+    unknown, other, more = "6222000066660007", "7000000000000606", ("2041-03-20 10:00:00", A, "880.00")
+    [_, clock, amount] = PAYMENTS[0]
+    members = _members([one for one in PAYMENTS if answered or one != PAYMENTS[0]], extra={
+        A: [(more[0], "出", N, more[2]), *([] if answered else [(clock, "出", N, amount)])], B: [(more[0][:-1] + "2", "进", A, more[2])]})
+    cid = _case(client, make_case, *members, _book(other, "", (clock[:-1] + "1", "进", unknown, amount)))
+    pair = [_ids(cid, amount, A)[0], _ids(cid, amount, other)[0]]
+    _force(cid, pair, actor)
+    assert "number" not in _state(client, cid)[0]
+    assert number_proof.prove(cid, N, B).reason == "another_book"
+
+
+def _force(cid, pair, actor):
+    """Store an answer about two rows as ``decide`` does, whatever question the case asks today."""
+    revision = mirror_pairs._model_revision(cid)
+    basis = {"facts": {}, "score_same": None, **({"model_proof": {"revision": revision, "claim": "SYN", "scope_digest": "a" * 64}} if actor == "model" else {})}
+    import json
+    with db._lock, db.case_transaction(cid):
+        answered = mirror_pairs.answered_cards(cid)
+        mirror_pairs._store(cid, {"verdict": "same", "actor": actor, "score_same": None, "basis": json.dumps(basis),
+                                  "stated": [(pair, dict(zip(pair, ("payer", "payee"))), None)], "sources": mirror_pairs._sources(cid, set(pair))})
+        mirror_pairs._apply_answers(cid, answered)
