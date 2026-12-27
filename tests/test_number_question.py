@@ -273,19 +273,87 @@ def test_the_library_changed_between_two_looks_leaves_nothing_written(client, ma
     assert not db.q_raw("select 1 from mirror_decisions where case_id=?", [cid])
 
 
-@pytest.mark.parametrize("said,outcome,alone", [
-    ((_look("OWN"), ("OWN", "OWN")), ("adopted", None), 1),
-    ((_look("OTHER"), ()), ("adopted", None), 0),
-    (((_LOOK, gate.says({"answer": "nonsense"})), ()), ("adopted", None), None)], ids=["yes", "no", "invalid"])
-def test_a_held_out_run_records_the_review_beside_an_agreement(client, make_case, local, monkeypatch, said, outcome, alone):  # noqa: F811
+_YES, _NO = (_look("OWN"), ("OWN", "OWN")), (_look("OTHER"), ())
+_BAD, _OPEN = ((_LOOK, gate.says({"answer": "nonsense"})), ()), (_look("OWN"), ("OWN", "OPEN"))
+
+
+def _path(cid):
+    """What the review path alone gave: (1, 0 or None, why not)."""
+    [row] = db.q_raw("select counts_json from model_attempts where case_id=? and position like 'number:%'", [cid])
+    counts = json.loads(row["counts_json"])
+    return counts.get("review_path_accepts"), {key[12:] for key in counts if key.startswith("review_path_")} - {"accepts"}
+
+
+@pytest.mark.parametrize("said,alone,why", [(_YES, 1, None), (_NO, 0, "review_disagree"), (_BAD, 0, "investigation_reply_invalid")],
+                         ids=["yes", "no", "invalid"])
+def test_a_held_out_run_records_the_review_beside_an_agreement(client, make_case, local, monkeypatch, said, alone, why):  # noqa: F811
     monkeypatch.setattr(heading_meaning, "HELD_OUT", True)
     cid, _ = _route(client, make_case, "主卡号码")
     runtime, _ = _models(local, monkeypatch, {"主卡号码": "OWN"}, sure=.8)
     _reviewer(runtime, said)
-    assert _ask(client, cid) == [outcome]
-    [row] = db.q_raw("select counts_json from model_attempts where case_id=? and position like 'number:%'", [cid])
-    counts = json.loads(row["counts_json"])
-    assert (counts["review_headings"], counts.get("review_path_yes")) == (1, alone)
+    # Only the second of these is the review's own no.
+    assert _ask(client, cid) == [("adopted", None)] and _path(cid) == (alone, {why} - {None})
+
+
+def _ending(monkeypatch, reason=None, *, unread=False, at=1):
+    """The look or, with a reason, the answers of the heading asked `at`-th end this way."""
+    look, answers, looks = heading_meaning.look, heading_meaning.ask_review, []
+
+    def looked(*args, **kwargs):
+        found = look(*args, **kwargs)
+        looks.append(found)
+        return found._replace(result=found.result._replace(unread=True)) if unread and len(looks) == at else found
+
+    def answered(*args, **kwargs):
+        found = answers(*args, **kwargs)
+        return found._replace(failure=reason) if reason and len(looks) == at else found
+    monkeypatch.setattr(heading_meaning, "look", looked)
+    monkeypatch.setattr(heading_meaning, "ask_review", answered)
+
+
+def test_a_no_given_while_a_call_could_not_be_answered_is_no_answer(client, make_case, local, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(heading_meaning, "HELD_OUT", True)
+    cid, _ = _route(client, make_case, "主卡号码")
+    runtime, _ = _models(local, monkeypatch, {"主卡号码": "OWN"}, sure=.6)
+    _reviewer(runtime, _OPEN)
+    _ending(monkeypatch, unread=True)
+    assert _ask(client, cid) == [("failed", "investigation_tool_failed")] and _path(cid) == (None, set())
+
+
+def test_a_yes_given_while_a_call_could_not_be_answered_stands_on_the_proof(client, make_case, local, monkeypatch):  # noqa: F811
+    cid, _ = _route(client, make_case, "主卡号码")
+    runtime, _ = _models(local, monkeypatch, {"主卡号码": "OWN"}, sure=.6)
+    _reviewer(runtime, _YES)
+    _ending(monkeypatch, unread=True)
+    assert _ask(client, cid) == [("adopted", None)]
+
+
+@pytest.mark.parametrize("reason,outcome,path", [
+    ("input_over_budget", ("adopted", None), (0, {"input_over_budget"})),
+    ("review_timeout", ("failed", "review_timeout"), (None, set()))])
+def test_only_a_review_that_broke_off_takes_the_agreement_with_it(client, make_case, local, monkeypatch, reason, outcome, path):  # noqa: F811
+    monkeypatch.setattr(heading_meaning, "HELD_OUT", True)
+    cid, _ = _route(client, make_case, "主卡号码")
+    runtime, _ = _models(local, monkeypatch, {"主卡号码": "OWN"}, sure=.8)
+    _reviewer(runtime, _YES)
+    _ending(monkeypatch, reason)
+    assert _ask(client, cid) == [outcome] and _path(cid) == path
+
+
+@pytest.mark.parametrize("rounds,broken,outcome,path", [
+    ((_NO, _YES), None, ("adopted", None), (0, {"review_disagree"})),
+    ((_YES, _NO), None, ("undecided", "review_disagree"), (0, {"review_disagree"})),
+    ((_YES, _YES), 1, ("failed", "review_timeout"), (None, set())),
+    ((_NO, _YES), 2, ("failed", "review_timeout"), (None, set())),
+], ids=["no-beside-the-agreement", "no-on-the-unsure", "broken-beside-the-agreement", "broken-on-the-unsure"])
+def test_a_held_out_run_with_an_agreed_and_an_unsure_heading(client, make_case, local, monkeypatch, rounds, broken, outcome, path):  # noqa: F811
+    monkeypatch.setattr(heading_meaning, "HELD_OUT", True)
+    cid, _ = _route(client, make_case, "主卡号码", "户内卡号")
+    runtime, _ = _models(local, monkeypatch, {"主卡号码": "OWN", "户内卡号": "OWN"}, sure={"主卡号码": .8, "户内卡号": .6})
+    _reviewer(runtime, *rounds)
+    if broken:
+        _ending(monkeypatch, "review_timeout", at=broken)
+    assert _ask(client, cid) == [outcome] and _path(cid) == path
 
 
 def test_every_payment_or_none_is_written(client, make_case, local, monkeypatch):  # noqa: F811
