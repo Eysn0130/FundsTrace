@@ -14,20 +14,22 @@ import re
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 
-from . import account_keys, counterparty, db, mirror_doubts, mirror_pairs
+from . import account_keys, counterparty, db, mirror_doubts, mirror_pairs, mirror_relations
 
 
 def pairs(case_id, rows, dated, classes, open_to, told, references):
     """[(payer row, payee row)] of ``rows`` that one serial number proves one transfer each. ``open_to(row)``: nothing
     known of the record forbids folding it; ``told``: the pairs a user told apart; ``references``: what each record
     declares."""
+    if classes.one_book:
+        rows = [_one_book(row, classes.one_book) for row in rows]
     sides = defaultdict(lambda: ([], []))
     for row in rows:
         number = _number(row, dated)
         if number is not None and open_to(row) and _names_other(row):
             sides[number][row["self_account"] != row["payer_account"]].append(row)
     found = [(left[0], right[0]) for left, right in sides.values() if len(left) == len(right) == 1
-             and _alike(left[0], right[0], classes.owed) and frozenset((left[0]["id"], right[0]["id"])) not in told
+             and _alike(*classes.listed([(left[0], right[0])])[0], classes.owed) and frozenset((left[0]["id"], right[0]["id"])) not in told
              and not (_only_time(left[0], dated) or _only_time(right[0], dated))
              and not mirror_pairs._numbers_contradict(references, left[0]["id"], right[0]["id"])]
     minute = lambda row: (_relation(row), mirror_pairs._clock(row).replace(second=0, microsecond=0))
@@ -36,19 +38,27 @@ def pairs(case_id, rows, dated, classes, open_to, told, references):
     if not found:
         return []
     alone, counting = _written_once(case_id, found, classes), _own_counts(case_id, found, classes)
-    extents = mirror_doubts._extents(case_id, {row["self_account"] for pair in found for row in pair})
+    extents = mirror_doubts._extents(case_id, {row["self_account"] for pair in found for row in pair}, classes.one_book)
     found = [pair for pair in found if pair[0]["id"] in alone and not _where_books_meet(*pair, dated, extents)
              and (pair[0]["self_account"], pair[1]["self_account"]) not in counting]
     gaps = mirror_pairs._reciprocal_gaps(case_id, found, references, classes)
-    broken = mirror_pairs._broken(case_id, found, dated, classes.unposted, owed=classes.owed,
-                                  account_claims=classes.ledger_claims[1], strict=True)
+    broken = mirror_pairs._broken(case_id, classes.listed(found), dated, classes.unposted, owed=classes.owed,
+                                  account_claims=classes.ledger_claims[1], strict=True, numbers=classes.one_book)
     # Two transfers leave a row out of each book. Where one is proved to lack a row, only the other proved whole tells
     # the two rows are one; and nothing does where a clock writes no seconds.
     asked = [[pair] for pair, lacking in zip(found, broken) if any(lacking) and dated.minute.isdisjoint(row["id"] for row in pair)]
-    whole = {payer["id"] for ((payer, _),) in mirror_pairs._one_whole(case_id, asked, dated, classes.unposted, owed=classes.owed,
-                                                                      account_claims=classes.ledger_claims[1])}
+    whole = {payer["id"] for ((payer, _),) in mirror_pairs._one_whole(
+        case_id, [classes.listed(group) for group in asked], dated, classes.unposted, owed=classes.owed,
+        account_claims=classes.ledger_claims[1], numbers=classes.one_book)}
     return [pair for pair, lacking in zip(found, broken) if pair[0]["id"] not in gaps and not all(lacking)
             and (not any(lacking) or pair[0]["id"] in whole)]
+
+
+def _one_book(row, numbers):
+    """The row with every number of one ledger read as the first of them; ``book`` stays the one it was delivered under."""
+    first = lambda number: numbers.get(number, number)
+    return {**row, "book": row.get("book") or row["self_account"], "written": [tuple(map(first, ends)) for ends in row.get("written", ())],
+            **{end: first(row[end]) for end in ("self_account", "payer_account", "payee_account")}}
 
 
 def _number(row, dated):
@@ -152,16 +162,19 @@ def _own_counts(case_id, found, classes):
                 between[ends].add((payer["self_account"], payee["self_account"]))
                 between[ends[::-1]].add((payee["self_account"], payer["self_account"]))
     written, batches = defaultdict(lambda: defaultdict(set)), defaultdict(set)
+    source, params = mirror_relations.one_book_source(db.case_flows(case_id), [], classes.one_book)
+    # One posting in several lists of a book is no number written twice.
+    copies = sorted(classes.kept) if classes.one_book else []
     for row in db.q_raw(f"""with n as materialized (
                 select id,self_account own,trim(trade_no) number,amount,currency,self_account=payer_account paying,
                        payer_account,payee_account,coalesce(trade_time_utc,trade_time) clock
-                from {db.case_flows(case_id)} where case_id=? and self_account in (select unnest(?::varchar[]))
+                from {source} where case_id=? and self_account in (select unnest(?::varchar[]))
                   and trim(coalesce(trade_no,''))<>''
             ), shared as (select number from n group by 1 having count(distinct own)>1),
-               repeated as (select own,payer_account,payee_account,number from n group by all having count(*)>1)
+               repeated as (select own,payer_account,payee_account,number from n where id not in (select unnest(?::bigint[])) group by all having count(*)>1)
             select n.* from n where number in (select number from shared)
                 or (own,payer_account,payee_account,number) in (select (own,payer_account,payee_account,number) from repeated)""",
-                        [case_id, accounts]):
+                        [*params, case_id, accounts, copies]):
         if mirror_pairs._plain_serial({"trade_no": row["number"]}) is None:
             continue
         written[row["number"]][row["own"]].add((row["amount"], row["currency"], row["paying"], row["clock"]))

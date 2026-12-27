@@ -21,7 +21,7 @@ from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from datetime import timedelta
 
-from . import account_identity, account_keys, balance_chain, counterparty, db, evidence_resolution, mirror_doubts, mirror_pairs
+from . import account_identity, account_keys, balance_chain, counterparty, db, evidence_resolution, mirror_doubts, mirror_pairs, mirror_relations
 
 RULE = "card"
 # Rows this near a card's row are read with it: the farthest a lone record speaks (mirror_pairs.WHOLE_REACH), and a day
@@ -459,7 +459,8 @@ def _one_number(case_id, links, classes, settled, apart, withheld):
     number that is no book here: a card or account registered to somebody without one, or to several, a number cut or with
     something behind it. Two books hardly write that by chance, so nobody counts both unasked. It is proved where each end
     is the other's book, or a card that book alone prints on its own rows (_printed), and the number may prove a transfer
-    (mirror_same_number). A row that names a third book is that book's."""
+    (mirror_same_number). A row that names a third book is that book's, and two rows that both moved one book are no such
+    pair (_both_moved)."""
     from . import event_resolution, mirror_same_number
     copies = sorted(flow_id for flow_id, kept in classes.kept.items() if flow_id != kept)
     # Of every record a hash and nothing longer: a large case numbers a million. A fee may bear its payment's number.
@@ -501,6 +502,8 @@ def _one_number(case_id, links, classes, settled, apart, withheld):
                 or any(mirror_same_number._only_time(row, dated) for row in (payer, payee))):
             continue
         printed = [_printed(links, names, row, other) for row, other in ends]
+        if not any(printed) and own.keys().isdisjoint((payer["id"], payee["id"])) and _both_moved(payer, payee, classes):
+            continue
         if any(row["other"] != other["self_account"] and row["other"] in books and not shown for (row, other), shown in zip(ends, printed)):
             continue
         open_pairs.append((payer, payee))
@@ -513,6 +516,17 @@ def _one_number(case_id, links, classes, settled, apart, withheld):
                    "payer_account": payer["self_account"], "payee_account": payee["self_account"]} for payer, payee in sure for row in (payer, payee)],
         dated, classes, lambda row: True, set(), references)} if sure else set()
     return [pair for pair in sure if pair[0]["id"] in proved], [pair for pair in open_pairs if pair[0]["id"] not in proved]
+
+
+def _both_moved(payer, payee, classes):
+    """Whether the two are rows of one book, whichever of its numbers each stands under, and its balance shows that both moved
+    it: money that came in and went out again, no transfer to another book. Not where a row names the book itself."""
+    book = lambda number: classes.one_book.get(number, number)
+    own = book(payer["self_account"])
+    if book(payee["self_account"]) != own or own in (book(payer["other"]), book(payee["other"])) or None in (payer["balance"], payee["balance"]):
+        return False
+    owed = (payer["self_account"], payer["currency"]) in classes.owed
+    return payer["balance"] == payee["balance"] + (payer["amount"] if owed else -payer["amount"])
 
 
 def _printed(links, names, row, other):
@@ -949,6 +963,8 @@ def _answers(case_id, same):
     links = _Links(case_id)
     # The books are here whether or not anything says whose a card is.
     own = links.own or set().union(*_books(case_id).values())
+    numbers = mirror_relations.one_book(case_id)
+    book = lambda number: numbers.get(number, number)
     from . import scoped_flows
     ids = sorted({flow_id for pair in same for flow_id in pair})
     rows = {row["id"]: row for row in db.q_raw(f"""select f.id,f.payer_account,f.payee_account,f.self_account,f.raw_self_account,
@@ -974,7 +990,9 @@ def _answers(case_id, same):
         # The number of a card the other's book lists beside its own account is asked about, whoever else has it (_UNKNOWN).
         tied = [other["self_account"] in links.of(card) | links.listed.get(card, set())
                 for row, other, _ in off for card in [_whole(row["number"])]]
-        if any(not known and row[role + "_account"] in own for known, (row, _, role) in zip(tied, off)):
+        # Nor is another number of the very book the other row stands in another book.
+        if any(not known and row[role + "_account"] in own and book(row[role + "_account"]) != book(other["self_account"])
+               for known, (row, other, role) in zip(tied, off)):
             waiting.append((payer_id, payee_id))
             continue
         for row, other, role in off:
@@ -1012,11 +1030,18 @@ def rivals(case_id, same):
         return {}
     wanted = sorted({(row["amount"], row["currency"], not row["paying"], row["clock"]) for row, _ in pairs})
     beside = defaultdict(list)
-    for row in db.q_raw(f"""with asked as materialized (select unnest(?::decimal(38,2)[]) amount,unnest(?::varchar[]) currency,
+    near = db.q_raw(f"""with asked as materialized (select unnest(?::decimal(38,2)[]) amount,unnest(?::varchar[]) currency,
                 unnest(?::boolean[]) paying,unnest(?::timestamp[]) clock)
         select distinct f.* from (select {columns} from ledger_key_flows f where f.case_id=? and f.self_account<>'') f join asked a
             on a.amount=f.amount and a.currency=f.currency and a.paying=f.paying and f.clock between a.clock-{_AROUND} and a.clock+{_AROUND}
-        where f.id not in (select unnest(?::bigint[]))""", [*map(list, zip(*wanted)), case_id, judged]):
+        where f.id not in (select unnest(?::bigint[]))""", [*map(list, zip(*wanted)), case_id, judged])
+    kept = {row["flow_id"]: row["kept_id"] for row in db.q_raw(
+        "select flow_id,kept_id from same_side_folds where case_id=? and flow_id in (select unnest(?::bigint[]))",
+        [case_id, sorted({*judged, *(row["id"] for row in near)})])}
+    answered = {kept.get(flow_id, flow_id) for flow_id in judged}
+    for row in near:
+        if kept.get(row["id"], row["id"]) in answered:
+            continue  # Another print of the very payment or receipt.
         beside[row["amount"], row["currency"], row["paying"], row["clock"].replace(second=0, microsecond=0)].append(row)
     if not beside:
         return {}

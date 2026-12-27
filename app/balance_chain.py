@@ -985,6 +985,22 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
     return answers
 
 
+def lacks_the_row(index, key, start, end, moved, *, owed=False):
+    """Whether the ledger's own balances miss just the movement ``moved`` (out below zero) between the nearest record
+    before ``start`` and the nearest after ``end``, in one place: not where the order of the records is open, or one stands twice.
+    ``index``: the ``_movement_index`` of the ledger."""
+    timelines, intervals, undated, withheld, reach = index
+    clocks, ordered = timelines.get(key, ([], []))
+    before, first, last, beyond = _around((clocks, ordered, reach, intervals.get((key, "own"), ())), start, end)
+    rows = ordered[before:beyond]
+    if (key in undated or before == first or last == beyond or len(_runs(rows, reach)) < len(rows)
+            or any(row["balance"] is None or row["id"] in withheld or len(_moves(row)) > 1 for row in rows)):
+        return False
+    way = -1 if owed else 1
+    gaps = [way * (Decimal(row["balance"]) - Decimal(last["balance"])) - _moves(row)[0] for last, row in zip(rows, rows[1:])]
+    return [gap for gap in gaps if gap] == [moved]
+
+
 def _around(ledger, start, end):
     """(before, first, last, beyond): places in one ledger's records, in time order. From ``first`` to ``last`` stand
     those whose written times reach into [start, end], with all whose times overlap theirs; from ``before`` and to
@@ -1184,7 +1200,8 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None, 
                 if row[side]:
                     row[side] = account_claims.get(row["raw_" + side], row[side])
         own, currency = row["self_account"], row["currency"]
-        row["book"] = own
+        # Between two numbers of one book both ends become one: the row keeps the way it went.
+        row["book"], row["paying"] = own, own == row["payer_account"]
         for side in ("self_account", "payer_account", "payee_account") if numbers else ():
             row[side] = numbers.get(row[side], row[side])
         if row["trade_time"] is None:
@@ -1207,23 +1224,31 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None, 
     # cannot erase a competing movement, a different balance or a clock
     # of different precision, even if a user linked the records. One of the two may leave
     # the counterparty out, and each may print the account under another of its numbers.
-    copies = set()
+    # A row of another list of one book (``numbers``) stays in its own list, and speaks once against another ledger.
+    copies, listed_again = set(), set()
     if same_side:
         affected = set(same_side) | set(same_side.values())
         by_id = {r["id"]: r for r in records if r["id"] in affected}
-        fields = ("book", "payer_account", "payee_account", "currency", "amount",
-                  "balance", "trade_time", "trade_time_utc")
+        fields = ("payer_account", "payee_account", "currency", "amount", "balance", "trade_time", "trade_time_utc")
 
         def listed(copy, kept):
             # A table of payers and payees states the kept row once more and names no book of its own.
             return (not copy["self_account"] and copy["balance"] in (None, kept["balance"])
-                    and all(copy[name] == kept[name] for name in fields if name not in ("book", "balance")))
+                    and all(copy[name] == kept[name] for name in fields if name != "balance"))
 
-        copies = {key for key, kept in same_side.items() if key in by_id and kept in by_id
-                  and (key in days) == (kept in days) and (key in minutes) == (kept in minutes)
-                  and (all(by_id[key][name] == by_id[kept][name] or name in ("payer_account", "payee_account")
-                           and not (by_id[key][name] and by_id[kept][name]) for name in fields)
-                       or listed(by_id[key], by_id[kept]))}
+        for key, kept in same_side.items():
+            if not (key in by_id and kept in by_id and (key in days) == (kept in days) and (key in minutes) == (kept in minutes)):
+                continue
+            row, other = by_id[key], by_id[kept]
+            if listed(row, other):
+                copies.add(key)
+            elif all(row[name] == other[name] or name in ("payer_account", "payee_account") and not (row[name] and other[name])
+                     for name in fields):
+                if row["book"] == other["book"]:
+                    copies.add(key)
+                elif (row["book"] and other["book"] and row["self_account"] == other["self_account"]
+                      and all(row[name] == other[name] for name in fields)):
+                    listed_again.add(key)
 
     def reach(row):
         stamp, flow_id = row["trade_time"], int(row["id"])
@@ -1239,8 +1264,8 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None, 
     intervals.first = numbers.get
     intervals.cards, intervals.words = _claimed_cards(case_id, [row for rows in books.values() for row in rows])
     for (key, basis), records in books.items():
-        if copies:
-            records = [row for row in records if row["id"] not in copies]
+        if gone := copies if basis == "own" else copies | listed_again:
+            records = [row for row in records if row["id"] not in gone]
         if basis == "own":
             records.sort(key=lambda row: (row["trade_time"], int(row["id"])))
             timelines[key] = ([row["trade_time"] for row in records], records)
@@ -1413,7 +1438,7 @@ def _missing_movements(key, start, end, rows, intervals, reserved):
 
 
 def _paying(row):
-    return row["self_account"] == row["payer_account"]
+    return row["paying"] if "paying" in row else row["self_account"] == row["payer_account"]
 
 
 def _moves(row):
