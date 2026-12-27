@@ -1105,15 +1105,15 @@ def _answers(case_id, same):
 
 def _prints(case_id, ids):
     """[(record, another print of its posting that writes the same number for the other end)] for the records ``ids``."""
-    if not ids:
+    prints = [(row["one"], row["other"]) for row in db.q_raw("""select a.flow_id one,b.flow_id other from same_side_folds a
+            join same_side_folds b on b.case_id=a.case_id and b.kept_id=a.kept_id and b.flow_id<>a.flow_id
+            where a.case_id=? and a.flow_id in (select unnest(?::bigint[])) order by one,other""", [case_id, sorted(ids)])] if ids else []
+    if not prints:
         return []
-    return [(row["one"], row["other"]) for row in db.q_raw("""with folds as (select flow_id,kept_id from same_side_folds where case_id=?),
-            prints as (select a.flow_id one,b.flow_id other from folds a join folds b on b.kept_id=a.kept_id and b.flow_id<>a.flow_id
-                where a.flow_id in (select unnest(?::bigint[])))
-        select p.one,p.other from prints p join flows f on f.case_id=? and f.id=p.one join flows g on g.case_id=? and g.id=p.other
-        where coalesce(if(f.self_account=f.payer_account,f.payee_account,f.payer_account),'')
-            =coalesce(if(g.self_account=g.payer_account,g.payee_account,g.payer_account),'')
-        order by p.one,p.other""", [case_id, sorted(ids), case_id, case_id])]
+    written = {row["id"]: account_keys.spelling_key(row["number"]) or row["number"] for row in db.q_raw(
+        """select id,coalesce(if(self_account=payer_account,payee_account,payer_account),'') number from flows
+           where case_id=? and id in (select unnest(?::bigint[]))""", [case_id, sorted({flow_id for pair in prints for flow_id in pair})])}
+    return [(one, other) for one, other in prints if written.get(one) == written.get(other)]
 
 
 def _near(one, other):
