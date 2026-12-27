@@ -6,7 +6,7 @@ import json
 import pytest
 
 from app import db
-from app.services.decisions import calibration, heading_meaning, import_assessed, import_party_proof, import_queue
+from app.services.decisions import calibration, evidence_import, heading_meaning, import_assessed, import_party_proof, import_queue
 from test_automatic_table_import import preview
 from test_decisions_import_queue import asked_column, models, staged  # noqa: F401
 from test_folder_evidence import complete
@@ -40,10 +40,10 @@ def book(client, case, made, party, *, name=None, own="合成甲"):
                     ready=True)["result"]["batch_id"]
 
 
-def table(made, cell=lambda at, party: account(party), *, heading=ASKED, named=lambda at, party: f"合成{party}", more=None):
+def table(made, cell=lambda at, party: account(party), *, heading=ASKED, named=lambda at, party: f"合成{party}", more=None, beside="备查号码"):
     rows = [f"{at},{OWN},合成甲,{cell(n, to)},{named(n, to)},出,{amount},CNY,{number},转账{',' + more(n, to) if more else ''}\n"
             for n, (at, to, amount, number) in enumerate(made)]
-    return (HEAD.format(heading, ",备查号码" if more else "") + "".join(rows)).encode()
+    return (HEAD.format(heading, f",{beside}" if more else "") + "".join(rows)).encode()
 
 
 def _calibrate(client, monkeypatch, *paths):
@@ -128,6 +128,60 @@ GUARANTOR = "6229990000000{:03d}".format
         "short number of another", "masked number of another", "phone", "fitting masks", "masked names", "one payee", "own holder", "rows without a name"])
 def test_what_the_second_books_do_not_prove_is_not_asked(client, make_case, books, options):
     assert asked(client, make_case(), MADE, books, **options)[1] == {}
+
+
+@pytest.mark.parametrize("beside,cell,asks", [
+    # A freight table: the carrier's account beside the consignee's. Neither is settled, so neither is asked about.
+    ("承运商账户", lambda at, party: GUARANTOR(at % 5), False),
+    # Account numbers under a heading that says nothing; the own number on some rows only; nothing written; two rows only.
+    ("备查号码", lambda at, party: GUARANTOR(at % 5), False), ("备用卡号", lambda at, party: OWN if at % 2 else GUARANTOR(at), False),
+    ("备用卡号", lambda at, party: "", False), ("备用卡号", lambda at, party: OWN if at < 2 else "", False),
+    ("备用卡号", lambda at, party: "622200******0018", False),
+    # The carrier's 户号 is no merchant's number, and a customer's number may be an account.
+    ("承运商户号", lambda at, party: GUARANTOR(at % 5), False), ("客户号", lambda at, party: GUARANTOR(at % 5), False),
+    # Placeholders fill nothing, and a mask is no word.
+    ("承运商账户", lambda at, party: "-", False), ("承运商账户", lambda at, party: "null", False), ("承运商账户", lambda at, party: "******", False),
+    # Headings that name the number together with something else.
+    ("CARRIER_ACC_NO", lambda at, party: "6229******01", False), ("承运商账号及开户行", lambda at, party: "6229990000000001 合成银行", False),
+    ("承运商账号/户名", lambda at, party: "", False), ("承运账户名下卡号", lambda at, party: "", False), ("承运商户口号码", lambda at, party: "", False),
+    # The account together with its bank or its holder, and one that says it was hidden.
+    ("承运商账户及开户行", lambda at, party: f"{GUARANTOR(at % 5)} 合成银行", False), ("承运商账户/户名", lambda at, party: f"{GUARANTOR(at % 5)} 合成丙", False),
+    ("CarrierAccountName/No", lambda at, party: f"合成丙 {GUARANTOR(at % 5)}", False), ("承运商账户标识", lambda at, party: "6229******01", False),
+    ("承运商账户", lambda at, party: "已脱敏", False), ("CARRIER_AC_NO", lambda at, party: "6229******01", False),
+    ("Carrier Acc. No.", lambda at, party: "6229******01", False), ("Carrier Acc.", lambda at, party: "", False),
+    ("承运商账户及开户行", lambda at, party: "622999xxxxxx0001 合成银行", False),
+    # Traditional characters.
+    ("承運商帳戶", lambda at, party: "6229******01", False), ("承運商帳號", lambda at, party: "", False),
+    # A name, a bank or a kind beside an account word stays what its cells say.
+    ("承运商账户名称", lambda at, party: "合*公司", True), ("承运商账户开户行", lambda at, party: "合成银行", True), ("承运商账户类型", lambda at, party: "01", True),
+    # The import reads two columns as the own account and has settled neither.
+    ("交易账卡号", lambda at, party: GUARANTOR(at % 5), False), ("客户账号", lambda at, party: GUARANTOR(at % 5), False),
+    ("客户账号", lambda at, party: OWN, True),
+    # The row's own number on every row, words, and a number of another kind are no second account.
+    ("备用卡号", lambda at, party: OWN, True), ("账户类型", lambda at, party: "", True), ("卡片等级", lambda at, party: "金卡", True),
+    ("商户编号", lambda at, party: f"8983301541100{at:02d}", True)])
+def test_another_account_column_that_is_not_settled_leaves_the_question_to_the_user(client, make_case, beside, cell, asks):
+    case = make_case()
+    _, questions = asked(client, case, MADE, (0, 1, 2), more=cell, beside=beside)
+    assert (list(questions) == ["C4"]) is asks and (asks or questions == {})
+
+
+def test_the_rival_is_looked_for_again_before_an_answer_is_used():
+    """An answer given before the rule existed, or before a neighbouring column lost its meaning, is refused by the proof."""
+    def region(**decided):
+        return evidence_import.region("t", 1, {1: "本方账号", 2: "收货人账户", 3: "承运商账户"},
+                                      [(n + 2, {1: OWN, 2: account(n), 3: GUARANTOR(n)}) for n in range(6)],
+                                      decided={1: "self_account", **{int(n[1:]): use for n, use in decided.items()}})
+    assert import_party_proof.rivals(region(), 2) == (3,) and import_party_proof.rivals(region(), 3) == (2,)
+    assert import_party_proof.rivals(region(c3="summary"), 2) == ()
+
+
+@pytest.mark.parametrize("heading,named", [
+    ("彼方账户名称", True), ("往来户名", True), ("交易伙伴姓名", True), ("PeerAccountName", True), ("PEER_ACCT_NM", True), ("往来账户/户名", True),
+    ("交易伙伴账号", False), ("往来号码", False), ("PEER_ACCT", False), ("往来名下账户", False)])
+def test_a_heading_that_names_a_name_is_never_asked_as_a_number(heading, named):
+    assert heading_meaning.names_a_name(heading) is named
+    assert heading_meaning.asks(heading_meaning.PARTY_ACCOUNT, heading, "several") is not named
 
 
 @pytest.mark.parametrize("heading,speaks", [

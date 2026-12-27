@@ -16,6 +16,10 @@ from .table_import import _ISO_CURRENCIES
 # A currency is known when it is one of these. Anything else a source wrote (01, 本外币, nothing) may be the one
 # asked about: a list of ways to say "unknown" would take a code nobody can read for another currency.
 KNOWN_CURRENCIES = tuple(sorted(_ISO_CURRENCIES))
+# Metals an account may be kept in, by weight: the codes of ISO 4217 and the gold books' own.
+METALS = ("GLD", "XAG", "XAU", "XPD", "XPT")
+# What is written plainly enough to be none of another currency's ledger.
+NAMED_CURRENCIES = (*KNOWN_CURRENCIES, *METALS)
 MAX_LEDGER_ROWS = 100_000
 MAX_WITNESS_CELLS = 500_000
 POLICY = "source-evidence-book-ledger-v4"
@@ -29,6 +33,11 @@ UNSETTLED = """(s.state<>'resolved' or coalesce(e.kind,'') not in ('account','su
 _WINDOW = """(coalesce(f.trade_time_utc,f.trade_time) between ? and ? or coalesce(f.trade_time_utc,f.trade_time) is null
             or (f.trade_time_utc is null and f.trade_time=date_trunc('day',f.trade_time)
                 and f.trade_time>=date_trunc('day',?::timestamp) and f.trade_time<?))"""
+
+
+def limitations(*loaded):
+    """What the ranges over these ledgers (``read``) leave open."""
+    return [*EVIDENCE_LIMITATIONS, *(["open_rows_of_another_currency"] if any(item.get("open_rows_beside") for item in loaded) else [])]
 
 
 def units(value):
@@ -70,7 +79,7 @@ def source_currency_gaps(case_id, account, ids=(), *, start=None, end=None):
         ), picked as materialized (
           select f.id,f.trade_time,f.trade_time_utc from flows f
           where f.case_id=? and (f.id in (select unnest(?::bigint[])) or
-            (? and f.id in (select id from own) and
+            (? and f.id in (select id from own) and upper(trim(coalesce(f.currency,''))) not in (select unnest(?::varchar[])) and
               ((f.trade_time_utc is not null)<>? or coalesce(f.trade_time_utc,f.trade_time) between ? and ?
                or (? and f.trade_time=date_trunc('day',?::timestamp))
                or coalesce(f.trade_time_utc,f.trade_time) is null)))
@@ -93,7 +102,7 @@ def source_currency_gaps(case_id, account, ids=(), *, start=None, end=None):
             or json_extract_string(r.details_json,'$.currency_basis')=? and exists(select 1 from import_sources s
               where s.case_id=? and s.source_id=r.source_id and s.readings_json is null))""",
         [case_id, account, case_id, account,
-         case_id, list(ids), has_window, zoned, scan_start, end, has_window and not zoned, start, case_id, case_id, case_id,
+         case_id, list(ids), has_window, list(METALS), zoned, scan_start, end, has_window and not zoned, start, case_id, case_id, case_id,
          "来源币种未明确，按原始记录保留", UNBOUND_CURRENCY_BASIS, DEFAULT_CNY_BASIS, case_id])
     if not has_window or not gaps:
         return gaps
@@ -121,8 +130,22 @@ def unknown_currency(text):
     return (text or "").strip().upper() not in _ISO_CURRENCIES
 
 
+def another_currency(written, currency):
+    """Whether a row that is not posted states plainly that it is of another currency than the one asked about. CNY
+    does not: the import may have supplied it for a blank cell. Nor does a code nobody can read."""
+    code = (written or "").strip().upper()
+    return code in NAMED_CURRENCIES and code not in (currency.strip().upper(), "CNY")
+
+
 def _with_blanks(case_id, book):
     """``book`` with the zero rows whose original writes no currency in CNY, as the same rows that write 人民币."""
+    from . import ledger_navigation
+    blank = ledger_navigation._of_case("blank zeros", case_id, lambda: _blank_zeros(case_id))
+    return (f"(select b.* replace(case when b.id in ({','.join(map(str, blank))}) then 'CNY' else b.currency end as currency)"
+            f" from {book} b)") if blank else book
+
+
+def _blank_zeros(case_id):
     from .source_ledger import BLANK_CURRENCY, unread_currency_members
     found = db.q_raw("""with zero as materialized (
             select f.id,fs.source_id,fs.source_row from flows f join flow_sources fs on fs.case_id=f.case_id and fs.flow_id=f.id
@@ -133,9 +156,7 @@ def _with_blanks(case_id, book):
           and json_extract_string(r.details_json,'$.currency_basis') in (select unnest(?::varchar[])))""",
         [case_id, case_id, list(BLANK_CURRENCY)])
     unread = unread_currency_members(case_id, {table["s"] for row in found for table in row["tables"]})
-    blank = [row["flow_id"] for row in found if not any((table["s"], table["m"]) in unread for table in row["tables"])]
-    return (f"(select b.* replace(case when b.id in ({','.join(map(str, blank))}) then 'CNY' else b.currency end as currency)"
-            f" from {book} b)") if blank else book
+    return [row["flow_id"] for row in found if not any((table["s"], table["m"]) in unread for table in row["tables"])]
 
 
 def read(case_id, account, currency, start, end):
@@ -157,7 +178,7 @@ def read(case_id, account, currency, start, end):
         bool_or(f.trade_time_utc is null and f.trade_time is not null) bare from {book} f
         left join resolved_endpoints s on s.case_id=f.case_id and s.flow_id=f.id and s.role='self'
         where f.case_id=? and (f.currency=? or upper(trim(coalesce(f.currency,''))) not in (select unnest(?::varchar[])))
-          and (f.self_account=? or s.entity_id=?)""", [case_id, currency, list(KNOWN_CURRENCIES), account, account])[0]
+          and (f.self_account=? or s.entity_id=?)""", [case_id, currency, list(NAMED_CURRENCIES), account, account])[0]
     if kinds["zoned"] and kinds["bare"]:
         return {"status": "unknown", "reasons": ["mixed_time_basis"], "rows": []}
     if kinds["zoned"] and (start.tzinfo is None or end.tzinfo is None):
@@ -221,7 +242,7 @@ def read(case_id, account, currency, start, end):
         where f.case_id=? and upper(trim(coalesce(f.currency,''))) not in (select unnest(?::varchar[]))
           and """ + _WINDOW + """
           and (f.self_account=? or s.entity_id=?) limit 1""",
-        [case_id,list(KNOWN_CURRENCIES),*window,account,account]):
+        [case_id,list(NAMED_CURRENCIES),*window,account,account]):
         reasons.append("currency_evidence_unknown")
     # When the last observed posting has only a possible date, an exact
     # midnight query would omit currency gaps later on the same source day.
@@ -244,22 +265,13 @@ def read(case_id, account, currency, start, end):
           and (f.currency=? or upper(trim(coalesce(f.currency,''))) not in (select unnest(?::varchar[])))
           and """ + _WINDOW + """
           and """ + UNSETTLED + """
-        limit 1""", [case_id,currency,list(KNOWN_CURRENCIES),*window]):
+        limit 1""", [case_id,currency,list(NAMED_CURRENCIES),*window]):
         reasons.append("account_ledger_identity_unknown")
-    # Cancelled originals may exist only in the journal, with no flow_id or
-    # reliable interval/account binding. Do not silently remove their history.
-    if db.q_raw("""select 1 from import_records r left join import_source_operations o
-            on o.case_id=r.case_id and o.source_id=r.source_id
-            where r.case_id=? and r.disposition='cancelled' and o.active is distinct from false limit 1""", [case_id]):
-        reasons.append("cancellation_availability_not_established")
-    # An unparsed financial record has no reliable account/interval binding.
-    # A caller's completeness assertion cannot override a known source gap.
-    # Historical feedback v1 calls the same unresolved financial state review.
-    if db.q_raw("""select 1 from import_records r left join import_source_operations o
-            on o.case_id=r.case_id and o.source_id=r.source_id
-            where r.case_id=? and r.disposition in ('review','unresolved')
-            and o.active is distinct from false limit 1""", [case_id]):
-        reasons.append("unresolved_source_records")
+    # What the journal holds and the ledger does not post holds back the accounts whose money it could change. A
+    # caller's completeness assertion cannot override such a gap.
+    from . import ledger_navigation
+    held, beside = ledger_navigation.unposted_of(case_id, account, currency)
+    reasons += held
     if db.q_raw("select 1 from event_members where case_id=? and status='conflict' limit 1", [case_id]):
         from . import event_resolution
         for offset in range(0,len(rows),4096):
@@ -276,7 +288,8 @@ def read(case_id, account, currency, start, end):
             row["amount"] = units(row["amount"])
         except (TypeError, ValueError):
             reasons.append("amount_evidence_unknown")
-    return {"status": "unknown" if reasons else "ready", "reasons": sorted(set(reasons)), "rows": rows}
+    return {"status": "unknown" if reasons else "ready", "reasons": sorted(set(reasons)), "rows": rows,
+            **({"open_rows_beside": beside} if beside else {})}
 
 
 def source_order(group, metadata):
@@ -372,7 +385,7 @@ def calculate(case_id, request, *, prepared=None):
               "interval": {"start": request.start, "end": request.end}, "conditions": conditions,
               "condition_basis": "source_evidence", "assessment": assessment,
               "model_scope": principal_evidence.book_scope(assessment),
-              "limitations": list(EVIDENCE_LIMITATIONS),
+              "limitations": limitations(loaded),
               "ledger_count": len(rows), "targets": [], **loaded}
     if loaded["status"] != "ready":
         return output
