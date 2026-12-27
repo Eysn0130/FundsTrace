@@ -132,7 +132,7 @@ _MOVES = f"""typed as (select flow_id,role,coalesce(nullif(endpoint_card,''),nul
             l.sure,coalesce(x.own,false) inside from (
         select f.id,f.self_account own,case when f.self_account=f.payer_account then f.payee_account else f.payer_account end other,
             f.self_account=f.payer_account paying,f.amount,f.currency,
-            coalesce(f.trade_time_utc,f.trade_time) clock,
+            coalesce(f.trade_time_utc,f.trade_time) clock,f.trade_time_utc is null bare,
             case when f.self_account=f.payer_account then 'payee' else 'payer' end as role,
             case when f.self_account=f.payer_account then f.raw_payee_account else f.raw_payer_account end raw
         from ledger_key_flows f where f.case_id=? and f.amount>0 and f.currency in {mirror_pairs._CURRENCIES_SQL}
