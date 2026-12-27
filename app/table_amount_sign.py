@@ -2209,7 +2209,7 @@ class _Ledgers:
         for fact in facts:
             if not fact["time"] or not fact["own"]:
                 self.loose[fact["path"]].append(fact["row"])
-        self.rows, self.read, self.codes, self.clocked, self.courses = defaultdict(list), {}, {}, {}, {}
+        self.rows, self.read, self.codes, self.clocked, self.dated, self.courses = defaultdict(list), {}, {}, {}, {}, {}
         for fact in facts:
             if fact["time"]:
                 self.rows[_book(fact)].append(fact)
@@ -2261,13 +2261,30 @@ class _Ledgers:
             rows, times, _ = self.clocks(key[0])
             first, last = bisect_left(times, back["time"]), bisect_right(times, back["time"])
             earlier, run = rows[bisect_left(times, times[first - 1]):first] if first else [], rows[first:last]
-            later = rows[last:bisect_right(times, times[last])] if last < len(times) else []
+            later = self.next_rows(key[0], back["time"][:10], rows[last:bisect_right(times, times[last])] if last < len(times) else [])
             passages, stayed = self.passages(earlier, run, later) if (
                 earlier and len(run) <= COURSE_ROWS and all(fact["amount"] and self.balance(fact) is not None for fact in run)) else (None, False)
+            once = list({_printed(fact): fact for fact in run}.values())
+            if stayed and len(once) < len(run) and self.passages(earlier, once, later)[0]:
+                # Without the row printed again the second ends where the next row goes on.
+                passages, stayed = self.passages(earlier, run, [])[0], False
             self.courses[key] = run, passages, stayed
         run, passages, _ = self.courses[key]
         found = next((passages[at] for at, fact in enumerate(run) if fact["row"] == back["row"]), None) if passages else None
         return run, *(found or (None, set()))
+
+    def next_rows(self, book, day, later):
+        """The rows of which one is the next after a second of a day: those of the next clock, and those that write
+        the day alone up to its day, or of the next such day where no clock follows."""
+        if book not in self.dated:
+            self.dated[book] = sorted((fact for fact in self.rows[book] if fact.get("midnight")), key=lambda fact: fact["time"][:10])
+        dated = self.dated[book]
+        first = bisect_left(dated, day, key=lambda fact: fact["time"][:10])
+        if not dated[first:first + 1]:
+            return later
+        after = bisect_right(dated, day, key=lambda fact: fact["time"][:10])
+        until = later[0]["time"][:10] if later else dated[min(after, len(dated) - 1)]["time"][:10]
+        return [*later, *dated[first:bisect_right(dated, until, key=lambda fact: fact["time"][:10])]]
 
     def stayed(self, original, back):
         """Whether the row after the second of a payment and its reversal shows that the money stayed out: the balances

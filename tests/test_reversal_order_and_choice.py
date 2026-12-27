@@ -324,3 +324,31 @@ def test_the_row_after_the_second_says_where_it_ended(client, make_case, order, 
     cid = make_case("同秒之后")
     _load(client, cid, [FIRST, *(second[at] for at in order), _row("11:00:00", "5.00", after, "出", "丙", "消费", 104)])
     assert ((OWN, PARTIES["乙"], "100.00") not in _money_flows(client, cid)) is back
+
+
+PAIR = [_row("10:00:00", "100.00", "1300.00", "出", "乙", "消费", 201), _row("10:00:00", "100.00", "1400.00", "出", "乙", "冲正消费", 202)]
+
+
+@pytest.mark.parametrize("again", ((0, 1, 0), (0, 0, 1), (1, 0, 0), (0, 1, 1)))
+def test_a_row_printed_again_does_not_end_its_second(client, make_case, again):
+    """1400 - 100 = 1300, + 100 = 1400, - 5 = 1395: the third print moved nothing."""
+    cid = make_case("同秒多印一行")
+    _load(client, cid, [FIRST, _row("09:30:00", "100.00", "1400.00", "出", "丙", "消费", 150), *(PAIR[at] for at in again),
+                        _row("11:00:00", "5.00", "1395.00", "出", "丙", "消费", 400)])
+    assert all(payee != PARTIES["乙"] for _, payee, _ in _money_flows(client, cid)) and _asked(cid) == []
+
+
+def _dated(day, amount, balance, number):
+    return [OWN, day, *_row("", amount, balance, "出", "丙", "消费", number)[2:]]
+
+
+@pytest.mark.parametrize("rows,back", (
+    # 1400 - 100 = 1300 of the day alone, then - 100 = 1200: the pair ended on 1400.
+    ([_dated("2025-03-02", "100.00", "1300.00", 301), _dated("2025-03-03 09:00:00", "100.00", "1200.00", 302)], True),
+    # 1300 - 5 = 1295: the second ended on what the payment left.
+    ([_dated("2025-03-02", "5.00", "1295.00", 301)], False),
+    ([_dated("2025-03-02", "5.00", "1295.00", 301), _dated("2025-03-03 09:00:00", "5.00", "1290.00", 302)], False)))
+def test_a_row_of_the_day_alone_may_be_the_next(client, make_case, rows, back):
+    cid = make_case("次日只写日期")
+    _load(client, cid, [FIRST, _row("09:30:00", "100.00", "1400.00", "出", "丙", "消费", 150), *PAIR, *rows])
+    assert ((OWN, PARTIES["乙"], "100.00") not in _money_flows(client, cid)) is back
