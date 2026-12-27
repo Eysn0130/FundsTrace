@@ -193,10 +193,11 @@ class Pending:
     # Checked in the final transaction before calling adopt. A reason withholds permission.
     authorize: Callable[[Decision], "str | None"] | None = None
     # What the domain settles from the originals before any model is taken: None goes on to the models, a reason
-    # code ends the item. Runs without a lease or a database lock, outside the run budget, possibly for minutes.
+    # code ends the item, and a `Decision` is the program's own answer, without first answers, written as any other
+    # (`together` only). Runs without a lease or a database lock, outside the run budget, possibly for minutes.
     # It is handed `stop`, to be looked at often: once true, whatever it returns is discarded. It should keep what
     # it has read, since an item that only made way for one the user asked is run again from here.
-    before: Callable[[Callable[[], bool]], "str | None"] | None = None
+    before: Callable[[Callable[[], bool]], "Decision | str | None"] | None = None
     # Names the question again under the models as they are now, when it is submitted and once the built-in check
     # of the first answers ended: that settles only when they are loaded, after questions were queued. Any other
     # change of the models makes a waiting question stale.
@@ -962,6 +963,15 @@ class DecisionQueue:
             return False, revision
         return True, revision
 
+    def _keep(self, item, decision, revision):
+        """Keep an answer that passed until no question of its case is left (`_write_together`)."""
+        with self._cond:
+            if (cut := self._cut_reason(item)) is None:
+                self._tries.setdefault(int(item.case_id), _Tries())
+                self._ready.setdefault(int(item.case_id), []).append(_Ready(item, decision, revision))
+                return self._cond.notify_all()
+        return self._ended_by(item, cut, revision)
+
     def _run(self, item):
         if item.review_owner is not None:
             # The earlier card may have finished before revocation reached
@@ -987,6 +997,10 @@ class DecisionQueue:
                     return None
             if (cut := self._cut_reason(item)) is not None:
                 return self._ended_by(item, cut, revision)
+            if isinstance(settled, Decision):
+                if item.together is None or settled.first or not settled.gate.passed:
+                    raise ValueError("an answer without models is written together with the others")
+                return self._keep(item, settled, revision)
             if settled is not None:
                 return self._record(item, *_outcome(settled), revision=revision)
             # Minutes may have passed: the conversation, a large write, the models and the question itself are looked
@@ -1073,12 +1087,7 @@ class DecisionQueue:
             outcome, reason = _outcome(gate.reason)
             return self._record(item, outcome, reason, decision, revision)
         if item.together is not None:
-            with self._cond:
-                if (cut := self._cut_reason(item)) is None:
-                    self._tries.setdefault(int(item.case_id), _Tries())
-                    self._ready.setdefault(int(item.case_id), []).append(_Ready(item, decision, revision))
-                    return self._cond.notify_all()
-            return self._ended_by(item, cut, revision)
+            return self._keep(item, decision, revision)
         # Adoption and its receipt commit together, or neither does. A refusal
         # rolls back whatever the domain wrote before refusing. An adoption may rebuild the whole case: it
         # borrows write headroom first, outside the transaction, and a large case asks the models to make
