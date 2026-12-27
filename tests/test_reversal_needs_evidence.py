@@ -457,12 +457,14 @@ def test_a_reversal_stays_in_its_subaccount(client, make_case, cards, paired):
     assert found == ({4, 5} if paired else set())
 
 
-def test_two_named_parties_without_accounts_are_no_pair(client, make_case):
+def test_two_named_parties_without_accounts_are_a_pair_where_the_balance_comes_back(client, make_case):
+    """Whatever party the 冲正 names: the balance is exactly what stood before the payment (ruling of 2026-12-27). The
+    whole case settles it, so the file itself leaves both rows in."""
     headers = ["交易时间", "本方账号", "对方户名", "交易金额", "收付标志", "余额", "交易币种", "交易流水号", "摘要"]
     paired, flows, _ = _read(client, make_case, [
         ["2030-06-01 09:00:00", A, "合成甲", "20.00", "出", "85.00", "CNY", "SYN-LONG-7", "转账"],
         ["2030-06-01 09:00:40", A, "合成乙", "20.00", "进", "105.00", "CNY", "SYN-LONG-7", "冲正"]], headers)
-    assert not paired and [amount for *_, amount in flows] == ["20.00", "20.00"]
+    assert not paired and flows == []
 
 
 def test_rows_that_only_share_a_number_survive_a_case_package(client, make_case):
