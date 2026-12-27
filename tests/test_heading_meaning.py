@@ -113,6 +113,9 @@ def test_other_headings_are_still_asked(heading):
     ("主卡-持卡人卡号", "shut"), ("主卡/持卡人卡号", "shut"), ("实际（持有人）账号", "shut"),
     ("户主卡号", "rule"), ("账户主卡号", "rule"), ("户主本人卡号", "rule"), ("开户人（银行）账号", "rule"), ("本人（现用）卡号", "rule"),
     ("本人主卡卡号", "rule"), ("本人新卡号", "rule"), ("户主现有卡号", "rule"), ("账户持有人账号", "rule"),
+    # The holder together with a kind of account or card may be the holder's other account.
+    ("本人储蓄卡号", "shut"), ("本人信用卡号", "shut"), ("本户定期账号", "shut"), ("本账户活期账号", "shut"), ("持卡人借记卡号", "shut"),
+    ("本方存单账号", "shut"), ("OwnSavingsAccountNo", "shut"), ("MyDebitCardNumber", "shut"),
     # shut: a word that by its form names a person, a body or a role.
     ("业主账号", "shut"), ("车主账号", "shut"), ("会员卡号", "shut"), ("经办人卡号", "shut"), ("承租人账号", "shut"),
     ("医院账号", "shut"), ("公司账号", "shut"), ("LandlordAccount", "shut"),

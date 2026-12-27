@@ -1665,7 +1665,8 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
         if tied(original, back):
             return False
         first = leads(original, back) if original["time"] == back["time"] and not original.get("midnight") else None
-        return first is False or first is None and ledgers.behind(original, back) or ledgers.unmoved(original, back)
+        return first is False or first is None and ledgers.behind(original, back) or (
+            ledgers.unmoved(original, back) and not ledgers.moving(back))
 
     def apart(original, back):
         """How many days apart, with no number to tie them and no balance returned to. Where no row is between, equal
@@ -1710,7 +1711,7 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
                         # 冲账 alone is no evidence: the balance or the number is, as between rows of two days.
                         or not back.get("reversal") and not (
                             taken_back and not apart(original, back) and (tied(original, back) or ledgers.returned(original, back)))
-                        or not _one_party(original, back) or another(original, back)):
+                        or not _one_party(original, back) or another(original, back) or ledgers.stayed(original, back)):
                     continue
                 proof = follows(original, back)
                 if not proof and (ledgers.refuted(original, back) or ledgers.kept(original, back)):
@@ -1774,7 +1775,7 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
             original for original in day if (original["path"], original["row"]) not in taken and not _says(original)
             and ledgers.moment(original) <= ledgers.moment(back)
             and (ledgers.way(original) != went or not by_balance and original["sign"] != back["sign"]) and not another(original, back)
-            and (follows(original, back) or not ledgers.refuted(original, back) and not ledgers.kept(original, back)
+            and not ledgers.stayed(original, back) and (follows(original, back) or not ledgers.refuted(original, back) and not ledgers.kept(original, back)
                  and not unlikely(original, back))]
         if not back.get("reversal"):
             before = [original for original in before if tied(original, back) or ledgers.returned(original, back)]
@@ -2209,7 +2210,7 @@ class _Ledgers:
         for fact in facts:
             if not fact["time"] or not fact["own"]:
                 self.loose[fact["path"]].append(fact["row"])
-        self.rows, self.read, self.codes, self.clocked, self.courses = defaultdict(list), {}, {}, {}, {}
+        self.rows, self.read, self.codes, self.clocked, self.dated, self.courses = defaultdict(list), {}, {}, {}, {}, {}
         for fact in facts:
             if fact["time"]:
                 self.rows[_book(fact)].append(fact)
@@ -2253,23 +2254,74 @@ class _Ledgers:
     def course(self, back):
         """The rows of the second of a row, and for every order in which their balances run on from a row of the moment
         before through all of them the rows that stand before it, one bit each, and the ways it moves the balance in
-        them; None and no way where no order does or there are too many to weigh. The rows of a second are steps from one balance to the next, so few orders are open even in
+        them; None and no way where no order does or there are too many to weigh. Where a row of the next moment runs on
+        from a balance of the second, an order that ends on another balance is none (2026-12-27). The rows of a second are steps from one balance to the next, so few orders are open even in
         a long one."""
         key = _book(back), back["time"]
         if key not in self.courses:
             rows, times, _ = self.clocks(key[0])
             first, last = bisect_left(times, back["time"]), bisect_right(times, back["time"])
             earlier, run = rows[bisect_left(times, times[first - 1]):first] if first else [], rows[first:last]
-            self.courses[key] = run, self.passages(earlier, run) if (
-                earlier and len(run) <= COURSE_ROWS and all(fact["amount"] and self.balance(fact) is not None for fact in run)) else None
-        run, passages = self.courses[key]
+            later = self.next_rows(key[0], back["time"][:10], rows[last:bisect_right(times, times[last])] if last < len(times) else [])
+            asked = earlier and self.weighable(run)
+            # Where the second before has an order of its own, this one goes on from the row that ends it.
+            ended, start = earlier, bisect_left(times, times[first - 1]) if first else 0
+            if asked and len(earlier) > 1:
+                ended = self.closing(rows[bisect_left(times, times[start - 1]):start] if start else [], earlier)
+            passages, stayed = self.passages(ended, run, later) if asked and ended else (None, False)
+            proven = passages is not None
+            if asked and not proven and ended is not earlier:
+                passages, stayed = self.passages(earlier, run, later)
+            once = list({_printed(fact): fact for fact in run}.values())
+            if asked and passages is None and len(once) < len(run):
+                # A row printed again moved nothing: where the second ends is told without it.
+                closes, without = self.passages(earlier, once, later)
+                if closes and stayed:
+                    passages = self.passages(earlier, run, [])[0]
+                stayed = without or stayed and not closes
+            self.courses[key] = run, passages, stayed, proven
+        run, passages, *_ = self.courses[key]
         found = next((passages[at] for at, fact in enumerate(run) if fact["row"] == back["row"]), None) if passages else None
         return run, *(found or (None, set()))
 
-    def passages(self, earlier, run):
-        """[({the rows passed before each row, one bit each}, {the ways it moves})] over every order of ``course``, or None."""
+    def weighable(self, run):
+        return len(run) <= COURSE_ROWS and all(fact["amount"] and self.balance(fact) is not None for fact in run)
+
+    def closing(self, earlier, run):
+        """The rows that end a second in the orders its balances allow, a row printed again asked once; [] where none do."""
+        run = list({_printed(fact): fact for fact in run}.values())
+        passages = self.passages(earlier, run, [])[0] if earlier and self.weighable(run) else None
+        whole = (1 << len(run)) - 1
+        return [fact for at, fact in enumerate(run) if whole ^ 1 << at in passages[at][0]] if passages else []
+
+    def next_rows(self, book, day, later):
+        """The rows of which one is the next after a second of a day: those of the next clock, and those that write
+        the day alone up to its day, or of the next such day where no clock follows."""
+        if book not in self.dated:
+            self.dated[book] = sorted((fact for fact in self.rows[book] if fact.get("midnight")), key=lambda fact: fact["time"][:10])
+        dated = self.dated[book]
+        first = bisect_left(dated, day, key=lambda fact: fact["time"][:10])
+        if not dated[first:first + 1]:
+            return later
+        after = bisect_right(dated, day, key=lambda fact: fact["time"][:10])
+        until = later[0]["time"][:10] if later else dated[min(after, len(dated) - 1)]["time"][:10]
+        return [*later, *dated[first:bisect_right(dated, until, key=lambda fact: fact["time"][:10])]]
+
+    def stayed(self, original, back):
+        """Whether the row after the second of a payment and its reversal shows that the money stayed out: the balances
+        of the second run on in some order, but in none that ends where the next moment goes on (2026-12-27)."""
+        if original["time"] != back["time"] or original.get("midnight") or back.get("midnight"):
+            return False
+        self.course(back)
+        return self.courses[_book(back), back["time"]][2]
+
+    def passages(self, earlier, run, later):
+        """[({the rows passed before each row, one bit each}, {the ways it moves})] over every order of ``course``, or
+        None; and whether there are orders, but none that ends where the next moment goes on."""
         starts, whole = {self.balance(fact) for fact in earlier}, (1 << len(run)) - 1
         after = [[at for at, fact in enumerate(run) if fact is not one and self.follows([one, fact])] for one in run]
+        ends = ({at for at, fact in enumerate(run) if any(self.follows([fact, next_row]) for next_row in later)}
+                or set(range(len(run))))
 
         def ways(fact, stood):
             """The ways the row may move one of these balances to its own: a reversal either way, another as it reads."""
@@ -2285,13 +2337,13 @@ class _Ledgers:
             for step in steps:
                 if step not in found:
                     if len(found) == COURSE_STATES:
-                        return None
+                        return None, False
                     found[step] = None
                     waiting.append(step)
         through, before = set(), [(set(), set()) for _ in run]
         for state in sorted(found, key=lambda state: -state[0].bit_count()):
             steps = [step for step in found[state] if step in through]
-            if steps or state[0] == whole:
+            if steps or state[0] == whole and state[1] in ends:
                 through.add(state)
                 passed, at = state
                 before[at][0].add(passed & ~(1 << at))
@@ -2299,7 +2351,7 @@ class _Ledgers:
                     before[to][1].update(ways(run[to], {self.balance(run[at])}))
                 if passed == 1 << at:
                     before[at][1].update(ways(run[at], starts))
-        return before if through else None
+        return (before, False) if through else (None, any(passed == whole for passed, _ in found))
 
     def moment(self, fact):
         day = fact["time"][:10]
@@ -2422,6 +2474,11 @@ class _Ledgers:
         where it can."""
         unsaid = not fact["flag"] and not fact["column"] or (fact["path"], fact["row"]) in self.constant
         return unsaid and self.went(fact) or _read(fact, self.majorities)
+
+    def moving(self, back):
+        """Whether the balances of the second before a row and of its own prove that it moved money, though the row above
+        it on the page leaves its balance too: the page printed the second before in another order."""
+        return self.course(back)[1] is not None and self.courses[_book(back), back["time"]][3]
 
     def unmoved(self, original, back):
         """Whether the reversal leaves the balance the row above it left: what it took back is a row left out, not

@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from app import db, ledger_navigation
+from app import analysis_snapshot, db, ledger_navigation
 from test_proven_destinations import A, C, D, E, NAMES, graph, imported, statement, trace
 from test_trace_ledger_end import _load
 from test_trace_retained_balance import _UNTIL, _carded, _start, _step
@@ -129,6 +129,7 @@ def test_a_further_identity_column_that_names_the_account_counts(client, make_ca
     assert not ledger_navigation.unposted_may_cancel(*asked)
     db.x("""update import_identity_cells set others_json=? where case_id=? and side=?""",
          [json.dumps([{"column": 11, "value": A, "kind": "account"}]), cid, side])
+    analysis_snapshot.invalidate(cid, refresh_source_index=False)  # As every write to a case does.
     assert ledger_navigation.unposted_may_cancel(*asked)
 
 
