@@ -746,7 +746,8 @@ def test_a_card_only_listed_beside_the_account_is_reason_to_ask_and_never_to_fol
     card = lambda at: f"62220009{at:04d}0000"
     scenes = {  # {amount: (the receipt's clock, flag, counterparty, its name), whether the two wait}
         501: (("10:00:05", "进", A, ""), True), 502: (("10:00:05", "进", "", ""), True), 503: (("10:00:05", "进", "", "合成戊"), True),
-        504: (("10:09:05", "进", A, ""), False), 505: (("10:00:05", "出", A, ""), False), 506: (("10:00:05", "进", D, ""), False)}
+        504: (("10:09:05", "进", A, ""), False), 505: (("10:00:05", "出", A, ""), False), 506: (("10:00:05", "进", D, ""), True),
+        507: (("10:00:05", "进", "7000000205040001", ""), False)}  # nothing says whose D is, the other has a book here
     register(client, cid, _sheet(A, CA, *(("10:00:00", "出", card(at), "", at) for at in scenes)))
     for at, ((clock, flag, peer, name), _) in scenes.items():  # the card with spaces in it once
         register(client, cid, _sheet(f"70000002{at:04d}0001", card(at) if at != 502 else "6222 0009 0502 0000", (clock, flag, peer, name, at),
@@ -760,17 +761,43 @@ def test_a_card_only_listed_beside_the_account_is_reason_to_ask_and_never_to_fol
     assert _groups(again).keys() == groups.keys()
 
 
-@pytest.mark.parametrize("name", ["", "合成乙"])
-def test_a_listed_card_that_the_account_table_holds_as_an_account_is_still_asked_about(client, make_case, name):
-    """The table says that the number is an account, and the book of B lists it beside its own: one of the two is meant."""
-    card = lambda at: f"62220009{at:04d}0000"
-    cid = make_case("SYN listed card, account of the table")
-    accepted(client, cid, [_holders(*((card(at), "", name) for at in (501, 502)))], scope_bank=None)
-    register(client, cid, _sheet(A, CA, *(("10:00:00", "出", card(at), "", at) for at in (501, 502))))
+@pytest.mark.parametrize("said", ["an account", "a named account", "an account without a book", "an account whose book has no receipt",
+                                  "an account whose book has the receipt", "an account, and both books have the receipt", "a book of its own"])
+def test_a_listed_card_that_something_gives_to_another_is_still_asked_about(client, make_case, said):
+    """The book of B lists the number beside its own account and has the receipt. The account table says that the number is
+    an account, or another account's card: one of the two is meant, and nobody but the user can say which. The answer holds."""
+    cid, numbers = make_case("SYN listed card, told otherwise by the table"), {at: f"62220009{at:04d}0000" for at in (501, 502)}
+    held, folds = said.startswith(("an account w", "an account, ")), "the receipt" in said and "no receipt" not in said
+    if said == "a book of its own":
+        for number in numbers.values():
+            register(client, cid, _sheet(number, ""))
+    else:
+        accepted(client, cid, [_holders(*((D, number, "合成丁") if held else (number, "", "合成乙" if "named" in said else "")
+                                          for number in numbers.values()))], scope_bank=None)
+    register(client, cid, _sheet(A, CA, *(("10:00:00", "出", number, "", at) for at, number in numbers.items())))
+    if "whose book" in said or "both books" in said:
+        register(client, cid, _sheet(D, "", *([("10:00:05", "进", A, "", at) for at in numbers] if folds else [])))
     for at, peer in ((501, A), (502, "")):  # the receipt names A, or nobody
-        register(client, cid, _sheet(f"70000002{at:04d}0001", card(at), ("10:00:05", "进", peer, "", at)))
-    assert {at: [verdict for _, verdict, *_ in groups] for at, groups in _groups(cid).items()} == {501: [None], 502: [None]}
-    assert db.q_raw("select count(*) n from mirror_pairs where case_id=?", [cid])[0]["n"] == 0
+        if "has the" not in said:
+            register(client, cid, _sheet(f"70000002{at:04d}0001", numbers[at], ("10:00:05", "进", peer, "", at)))
+        else:  # another day: no receipt of this payment
+            register(client, cid, _sheet(f"70000002{at:04d}0001", numbers[at]))
+    waiting = lambda: {at: [verdict for _, verdict, *_ in groups] for at, groups in _groups(cid).items()}
+    folded = lambda: [row["rule"] for row in db.q_raw("select rule from mirror_pairs where case_id=? and flow_id<>kept_id", [cid])]
+    if folds:
+        # Of two books that both name A back, either may be the payment's.
+        both = {501: [None]} if "both books" in said else {}
+        assert waiting() == both and len(folded()) == 2 - len(both)
+        return
+    assert (waiting(), folded()) == ({501: [None], 502: [None]}, [])
+    from app import analysis_snapshot
+    for group in db.q_raw("select group_key,list(flow_id) ids from mirror_group_members where case_id=? group by 1", [cid]):
+        mirror_pairs.decide(cid, group["group_key"], group["ids"], "same", analysis_snapshot.revision(cid), scope="pair")
+    assert db.q_raw("select count(*) n from mirror_pairs where case_id=? and flow_id<>kept_id", [cid])[0]["n"] == 2
+    assert not any(None in verdicts for verdicts in waiting().values())
+    with db.transaction():
+        mirror_pairs.rebuild(cid)
+    assert len(folded()) == 2
 
 
 def test_a_name_with_another_mark_is_the_same_name(client, make_case):

@@ -83,13 +83,10 @@ class _Links:
         listed = listed_cards(case_id)
         self.listed = defaultdict(set)
         # Every number something here says whose it is, with a book here or without: a card of an account, an account of
-        # the account table. A card listed as its own account is not among them: that does not say whose it is. Nor is an
-        # account of the table that a book lists beside its own: the two say different things of it.
-        beside_own = {card for _, card in listed}
+        # the account table. A card listed as its own account is not among them: that does not say whose it is.
         self.known = {key for key in map(_whole, [row["own_card"] for row in printed]
                                          + [row["card"] for row in stated if _whole(row["card"]) != _whole(row["account"])]
-                                         + [row["account"] for row in stated if account_keys.identifier_shape(row["account"]) != "card"
-                                            and _whole(row["account"]) not in beside_own]) if key}
+                                         + [row["account"] for row in stated if account_keys.identifier_shape(row["account"]) != "card"]) if key}
         if not printed and not stated and not listed:
             return
         self.books = _books(case_id)
@@ -227,14 +224,18 @@ def _naming(rows, book, silent="false", nameless="nameless"):
     return f"""select case when p.paying then p.id else r.id end payer,case when p.paying then r.id else p.id end payee,
                 p.number,p.paying payer_names,p.own own,r.own peer,p.amount,p.currency,r.clock,{silent} silent from {rows} r join {nameless} p
             on {book} and r.amount=p.amount and r.currency=p.currency and r.paying<>p.paying and r.own<>p.own
+            and (p.free or (p.number,r.own) in (select (card,account) from listed))
             and r.clock between p.clock-{_AROUND} and p.clock+{_AROUND}"""
 
 
 # Three joins, each on the book: one that takes any name of it compares every row of an amount. The last is of rows that name
-# nobody at all, in a book that lists the very card.
-_UNKNOWN = f"""nameless as materialized (select id,own,paying,amount,currency,clock,number from moves where regexp_full_match(number,'[0-9]{{{account_keys.ACCOUNT_DIGITS},}}') and {_KEY.format("other")}=number
-                and number not in (select unnest(?::varchar[])) and other not in (select distinct own from moves)),
-            listed as (select unnest(?::varchar[]) card,unnest(?::varchar[]) account),
+# nobody at all, in a book that lists the very card. A number that something here explains otherwise (not ``free``) is still
+# asked about against the book that lists it: the two say different things of it.
+_UNKNOWN = f"""listed as (select unnest(?::varchar[]) card,unnest(?::varchar[]) account),
+            nameless as materialized (select * from (select id,own,paying,amount,currency,clock,number,
+                    {_KEY.format("other")}=number and number not in (select unnest(?::varchar[])) and other not in (select distinct own from moves) as free
+                from moves where regexp_full_match(number,'[0-9]{{{account_keys.ACCOUNT_DIGITS},}}') and (not inside or number not in (select card from listed)))
+                where free or number in (select card from listed)),
             bearing as (select card,account from tied union select card,account from listed),
             mute as (select id,own,paying,amount,currency,clock from moves where not regexp_matches(coalesce(number,''),'[0-9]')
                 and coalesce(other,'') not in (select distinct own from moves)),
@@ -327,7 +328,7 @@ def opposed(case_id, ids):
             and v.paying<>c.paying and v.own<>c.own and v.clock between c.clock-{near} and c.clock+{near}
         union all select distinct case when payer_names then payee else payer end,case when payer_names then payer else payee end,
                 case when (number,peer) in (select (card,account) from listed) then null else number end from unknown""",
-        [*_moves_of(case_id), [card for card, _ in pairs], [account for _, account in pairs], sorted(ids), sorted(links.known), *_columns(links.listings())])
+        [*_moves_of(case_id), [card for card, _ in pairs], [account for _, account in pairs], sorted(ids), *_columns(links.listings()), sorted(links.known)])
     found = {row["id"] for row in rows if row["peer"] is None}
     if unnamed := [(row["id"], row["peer"]) for row in rows if row["peer"] is not None
                    and (row["number"] is None or _whole(row["number"]) and not {row["id"], row["peer"]}.isdisjoint(ids))]:
@@ -416,7 +417,7 @@ def _unknown(case_id, links, classes, settled, asked, groups):
                     {beside("own", "peer", "k.payer_names", "true")} union all {beside("peer", "own", "not k.payer_names", "false")}) group by all)
             select distinct u.payer,u.payee,u.number,u.payer_names,u.peer,u.silent,u.silent or coalesce(c.outright,0)<coalesce(c.alike,0) short
             from unknown u left join counts c using ({key})""",
-                                     [*_moves_of(case_id), [card for card, _ in tied], [account for _, account in tied], sorted(links.known), *_columns(links.listings()), sorted(settled)])
+                                     [*_moves_of(case_id), [card for card, _ in tied], [account for _, account in tied], *_columns(links.listings()), sorted(links.known), sorted(settled)])
              if _whole(row["number"]) and settled.isdisjoint((row["payer"], row["payee"]))
              and (asked.isdisjoint((row["payer"], row["payee"])) or row["short"])]
     together = lambda row: row["payer"] in groups and groups[row["payer"]] == groups.get(row["payee"])
@@ -926,7 +927,7 @@ def refused(case_id, same):
 def _answers(case_id, same):
     """Read the cards of the pairs the user judged one (``same``: (payer, payee) record pairs) as the other's account:
     on that record alone. What the case says of the card may change later; the answer about these two records stands,
-    but for an end that names another book here, or where the case now reads each of the two as a
+    but for an end that names another book here and is no card the other's book lists, or where the case now reads each of the two as a
     move within its own account, which is no transfer to the other book. The answer then waits.
 
     ({(record, role): (account, basis)} of the ends so read, the pairs that wait)."""
@@ -955,7 +956,9 @@ def _answers(case_id, same):
             continue
         off = [(row, other, role) for row, other, role in ((payer, payee, "payee"), (payee, payer, "payer"))
                if row[role + "_account"] != other["self_account"]]
-        tied = [other["self_account"] in links.of(_whole(row["number"])) for row, other, _ in off]
+        # The number of a card the other's book lists beside its own account is asked about, whoever else has it (_UNKNOWN).
+        tied = [other["self_account"] in links.of(card) | links.listed.get(card, set())
+                for row, other, _ in off for card in [_whole(row["number"])]]
         if any(not known and row[role + "_account"] in own for known, (row, _, role) in zip(tied, off)):
             waiting.append((payer_id, payee_id))
             continue
