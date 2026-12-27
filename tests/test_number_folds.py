@@ -1,5 +1,7 @@
 """What the proof of a number (``number_proof``) does to the case: its payments with a receipt of their own are counted
 once, nothing else of the number is read, and it all goes back with the files or the answers it rests on."""
+import json
+
 import pytest
 
 from app import account_keys, analysis_snapshot, db, mirror_pairs, number_proof
@@ -204,13 +206,36 @@ def test_a_payment_decided_to_be_another_books_says_whose_the_number_is(client, 
     assert number_proof.prove(cid, N, B).reason == "another_book"
 
 
-def _force(cid, pair, actor):
+def _force(cid, pair, actor, verdict="same"):
     """Store an answer about two rows as ``decide`` does, whatever question the case asks today."""
     revision = mirror_pairs._model_revision(cid)
     basis = {"facts": {}, "score_same": None, **({"model_proof": {"revision": revision, "claim": "SYN", "scope_digest": "a" * 64}} if actor == "model" else {})}
-    import json
     with db._lock, db.case_transaction(cid):
         answered = mirror_pairs.answered_cards(cid)
-        mirror_pairs._store(cid, {"verdict": "same", "actor": actor, "score_same": None, "basis": json.dumps(basis),
+        mirror_pairs._store(cid, {"verdict": verdict, "actor": actor, "score_same": None, "basis": json.dumps(basis),
                                   "stated": [(pair, dict(zip(pair, ("payer", "payee"))), None)], "sources": mirror_pairs._sources(cid, set(pair))})
         mirror_pairs._apply_answers(cid, answered)
+
+
+@pytest.mark.parametrize("holder,answered,folded", [("X", True, 0), ("X", False, 0), ("B", True, 4)])
+def test_a_bank_number_shared_with_another_books_receipt_says_whose_the_number_is(client, make_case, holder, answered, folded):
+    """The first payment and one receipt have one bank number, second and amount. In X's book it is from a number nothing
+    explains, and B's book may have a receipt two seconds later (``answered``). In B's own it is that very receipt."""
+    serial, unknown, other = {"交易流水号": "TX30000001"}, "6222000066660007", "7000000000000606"
+    first = PAYMENTS[0]
+    writes = lambda book: [(clock, "出", N, amount, *([serial] if (own, clock, amount) == first else []))  # noqa: E731
+                           for own, clock, amount in PAYMENTS if own == book]
+    receipts = [(first[1] if one == first and holder == "B" else one[1][:-1] + "2", "进", one[0], one[2],
+                 *([serial] if one == first and holder == "B" else [])) for one in PAYMENTS if one != first or answered]
+    more = [] if answered else [("2041-03-20 10:00:00", A, "880.00")]
+    books = [_book(A, "", *writes(A), *((clock, "出", N, amount) for clock, _, amount in more)), _book(E, "", *writes(E)),
+             _book(B, "", *receipts, *((clock[:-1] + "2", "进", payer, amount) for clock, payer, amount in more))]
+    if holder == "X":
+        books.append(_book(other, "", (first[1], "进", unknown, first[2], serial)))
+    cid = _case(client, make_case, *books)
+    assert _state(client, cid)[0].count("number") == folded
+    assert number_proof.prove(cid, N, B).proved is bool(folded)
+    if holder == "X" and answered:
+        # Told apart, the two say nothing of each other.
+        _force(cid, [_ids(cid, first[2], A)[0], _ids(cid, first[2], other)[0]], "user", "separate")
+        assert _state(client, cid)[0].count("number") == 4

@@ -151,10 +151,28 @@ class Case:
                 left join standing_ledger_identities i on i.case_id=f.case_id and i.member=f.self_account
             where f.case_id=? and f.id in (select unnest(?::bigint[]))""",
             [self.case_id, sorted({other for row in rows for other in peers.get(row["id"], ())} - {None, *(row["id"] for row in rows)})])}
-        whose = defaultdict(set)
+        whose, twins = defaultdict(set), self._twins({row["id"] for row in rows})
         for row in rows:
-            whose[row["number"]] |= {of[other] for other in peers.get(row["id"], ()) if other in of}
+            whose[row["number"]] |= {of[other] for other in peers.get(row["id"], ()) if other in of} | set(twins.get(row["id"], {}).values())
         return whose
+
+    def _twins(self, ids):
+        """{record: {the row on the other side of another book with its bank number, second and amount: that book}}, unless told
+        apart. Two books hardly write that by chance, so the two are one transfer or a question, and never two others' halves."""
+        found = defaultdict(dict)
+        for row in db.q_raw("""with a as (select id,trim(trade_no) number,amount,self_account,self_account=payer_account paying,
+                    coalesce(trade_time_utc,trade_time) clock,trade_time from ledger_key_flows
+                where case_id=? and id in (select unnest(?::bigint[])) and coalesce(trim(trade_no),'')<>'')
+            select a.id,b.id twin,coalesce(i.ledger,b.self_account) book,a.number trade_no,a.clock,a.trade_time from ledger_key_flows b join a
+                on trim(b.trade_no)=a.number and b.amount=a.amount and coalesce(b.trade_time_utc,b.trade_time)=a.clock
+                    and (b.self_account=b.payer_account)<>a.paying and b.self_account<>a.self_account
+                left join standing_ledger_identities i on i.case_id=b.case_id and i.member=b.self_account
+            where b.case_id=? and coalesce(b.self_account,'')<>'' and b.id not in (
+                select flow_id from same_side_folds where case_id=? and flow_id<>kept_id)""",
+                            [self.case_id, sorted(ids), self.case_id, self.case_id]) if ids else ():
+            if mirror_pairs._plain_serial(row) is not None and frozenset((row["id"], row["twin"])) not in self.apart:
+                found[row["id"]][row["twin"]] = row["book"]
+        return found
 
     def _known(self):
         """Every number the case ties to some account already: a book's own, a card or account a file or the account
@@ -250,7 +268,7 @@ class Case:
         if not rows:
             return
         ids = sorted({row[side] for row in rows for side in ("writer", "other")})
-        met = self._met(ids)
+        met, twins = self._met(ids), self._twins(ids)
         whole = mirror_cards._read_open(case_id, {row[side]: (row["number"], None, False) for row in rows for side in ("other", "writer")})
         dated, records = mirror_cards._dated(case_id, whole), {row["id"]: row for row in whole}
         self.records, self.dated = records, dated
@@ -265,7 +283,8 @@ class Case:
             unsaid = None in peers and all(peer in (None, own) for peer, own in zip(peers, (row["other"], row["writer"])))
             by_model = not still and all(peer == own or one in self.modelled for one, peer, own in (
                 (row["writer"], peers[0], row["other"]), (row["other"], peers[1], row["writer"])))
-            free = (still and not row["rivals"] and left[row["writer"]] == right[row["other"]] == 1 and one is not None and two is not None
+            shared = {twin for one, own in ((row["writer"], row["other"]), (row["other"], row["writer"])) for twin in twins.get(one, ()) if twin != own}
+            free = (still and not shared and not row["rivals"] and left[row["writer"]] == right[row["other"]] == 1 and one is not None and two is not None
                     and dated.isdisjoint((row["writer"], row["other"])) and self.marked.isdisjoint((row["writer"], row["other"]))
                     and not (self._another(one["payee_name" if row["paying"] else "payer_name"], two)
                              or self._another(two["payer_name" if row["paying"] else "payee_name"], one))
