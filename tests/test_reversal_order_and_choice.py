@@ -267,7 +267,7 @@ def test_balances_that_put_the_second_payment_after_the_reversal_leave_the_earli
                                                 [int(cid)])] == ["S202", "S204"] and _asked(cid) == []
 
 
-@pytest.mark.parametrize("split", (0, 4))
+@pytest.mark.parametrize("split", (0, 3))
 @pytest.mark.parametrize("order", ((0, 1, 2), (1, 0, 2)))
 def test_one_payment_and_two_like_reversals_of_a_second_leave_one_reversal(client, make_case, split, order):
     """1400 + 100 = 1500, - 100 = 1400, + 100 = 1500: one of the two, whichever, stands after the payment."""
