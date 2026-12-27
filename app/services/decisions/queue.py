@@ -15,7 +15,7 @@ A case's undecided positions reach the queue without the user opening them
 (`feed`): each domain lists its own (`register_feed`), and the worker builds
 the question of the next one only when nothing else is waiting, so a large case
 neither fills memory nor holds up a question the user asks. A domain whose write calculates the whole
-case has its answers kept until no question of the case is left, and written with one calculation
+case has its answers kept until no question of the case is left or they fill one call (`TOGETHER`), and written with one calculation
 (`Together`); a question the user asks meanwhile waits for it, a write of the user's ends it. A background item that
 already holds the models is not cut for the user's; one still at its originals makes way.
 """
@@ -203,7 +203,7 @@ class Pending:
     # of the first answers ended: that settles only when they are loaded, after questions were queued. Any other
     # change of the models makes a waiting question stale.
     rebind: Callable[[], None] | None = None
-    # For a domain whose write calculates the whole case: such answers are kept until no question of the case is left and
+    # For a domain whose write calculates the whole case: such answers are kept until no question of the case is left or they fill one call, and
     # are written with one calculation (`DecisionQueue._write_together`). `adopt` is not called then.
     together: "Together | None" = None
     # Set by the queue.

@@ -585,11 +585,11 @@ def test_a_page_at_the_library_puts_the_write_back(client, make_case, local, mon
             pass
     keep = queue._Ready.__new__
 
-    def kept(cls, item, decision, revision):
+    def kept(cls, item, decision, *more):
         decision.wiki.grant = SimpleNamespace(publication_lock=Library())
         monkeypatch.setattr(decision.wiki, "current", lambda: True)
         decision.wiki.case = item.case_id
-        return keep(cls, item, decision, revision)
+        return keep(cls, item, decision, *more)
     monkeypatch.setattr(queue._Ready, "__new__", kept)
     assert _ask(client, cid) == [("adopted", None)] * 2
     assert taken == [False] * 3 and calls == [2, 2]
