@@ -59,13 +59,26 @@ take the computer's adapter. A case whose review used another start is written t
 `--first-only` asks the two first models and no review, and writes first.jsonl; with `--no-repack` every model
 server is started with that switch, for the differently rounded run of the first models.
 
-`--looked` is a pass of its own, started after the counted part is finished for the range, with the same
-`--held-out`, `--start` and runtime. In the product a case whose first models' lines do not stand never reaches the
-review. This pass asks the review about every such case all the same, each of them alike, to show how the
-review does where the lines would not have helped. It reads answers.jsonl and details.jsonl, runs each of those
-cases once more with the one difference that the review is asked beyond the lines, and writes looked.jsonl and
-looked-details.jsonl only. The program still refuses what the lines refuse, so the case's answer must come out as
-in the counted part; if it does not, the pass stops. It can neither pass nor fail a question type.
+`--looked` is a pass of its own, started after the counted part is finished for the range. In the product a case
+whose first models' lines do not stand never reaches the review. This pass asks the review about every such case
+all the same, each of them alike, to show how the review does where the lines would not have helped. It can
+neither pass nor fail a question type.
+- It refuses to start unless every case of the range has its answer and was counted under the same kind, form,
+  review version, `--held-out` and `--start` as the pass is started with. Do not start a counted run in the same
+  output folder while it runs.
+- It takes the cases in which the first models were asked, the review was not, and the lines are why, by the
+  readings the counted part recorded. It reads answers.jsonl and details.jsonl and never touches them or
+  reviewed.jsonl and failed.jsonl; it writes looked.jsonl and looked-details.jsonl only.
+- Each of those cases is run again from its beginning in this run's own data folder, so the first models are asked
+  again; the one thing changed is that a place the form would not send to the review is sent to it. The program
+  still refuses what the lines refuse, so the case's answer must come out as in the counted part.
+- Where the first models' answers come out so that the lines stand this time, the case is written without an
+  answer of the review ("lines_stood") and the pass goes on. Where the lines stopped the case again and the
+  program gives another answer all the same, that case is written ("answer_differs") and the pass stops: it has
+  changed more than whom it asks.
+- "yes" is true only where the review itself said yes for every place of the case, by the wiring's own call of
+  the form's gate with its own citation; false where it named another meaning or said it cannot tell; null with
+  the reason where it ended otherwise (a look that broke off, a bad reply, no table, another start).
 
 `--device` and `--split` are for development only: the first puts the review model on a display adapter the
 product would not pick (the Mac's), and the answers then count for no start that ships; the second keeps the
@@ -185,19 +198,29 @@ def _against(meaning, kind, readings):
 
 class Recorder:
     """What the two first models and the review model answered while a case's question was asked. It wraps the
-    shared functions of `heading_meaning` and changes nothing they do or return."""
+    shared functions of `heading_meaning` and changes nothing they do or return, with one exception that only
+    the pass after the counted part switches on (`beyond`): a place the form would not send to the review is
+    sent to it."""
 
     def __init__(self):
         from app.services import desktop_model_trial as native
         from app.services.decisions import heading_meaning
 
         self.native, self.meaning = native, heading_meaning
-        self.kept = {name: getattr(heading_meaning, name) for name in ("ask", "look", "ask_review")}
+        self.kept = {name: getattr(heading_meaning, name) for name in ("ask", "look", "ask_review", "plan", "review_gate")}
         self.kept_first = native.first_answers
+        self.beyond = False
         self.clear()
 
     def clear(self):
-        self.first_requests, self.readings, self.looks, self.reviews = [], [], [], []
+        self.first_requests, self.readings, self.looks, self.reviews, self.plans = [], [], [], [], []
+        self._gates = []
+
+    @property
+    def gates(self):
+        """[whether it is a yes, the reason where it is none] of each review, as the wiring's own call of the
+        form's gate said it for a measured unit (its own citation included), in the order of the reviews."""
+        return [[said.passed, said.reason] for _, said in self._gates]
 
     def __enter__(self):
         kept, first_answers = self.kept, self.kept_first
@@ -220,6 +243,14 @@ class Recorder:
                  "requests": list(place.digests)} for place in found])
             return found
 
+        def plan(kind, readings, first_threshold=None):
+            found = kept["plan"](kind, readings, first_threshold)
+            asked = found.ask_review or self.beyond and not found.first_yes
+            # Per place: whether the agreement is the answer, whether the form sends it to the review, and
+            # whether it is sent in this run (the same, except beyond the lines).
+            self.plans.append([found.first_yes, found.ask_review, asked])
+            return found if asked == found.ask_review else found._replace(ask_review=True)
+
         def look(provider, kind, heading, fact, decision, tools, schemas, binding, active, **more):
             began = time.monotonic()
             found = kept["look"](provider, kind, heading, fact, decision, tools, schemas, binding, active, **more)
@@ -233,15 +264,25 @@ class Recorder:
         def ask_review(provider, kind, heading, fact, active, **more):
             began = time.monotonic()
             found = kept["ask_review"](provider, kind, heading, fact, active, **more)
-            # What the review itself said, by the form's own gate, with the place taken as cited and the unit as
-            # measured: [whether it is a yes, the reason where it is none].
-            said = None if found is None else self.meaning.review_gate(kind, found, measured=True, cited=True)
-            self.reviews.append(None if found is None else {
-                **found._asdict(), "said": [said.passed, said.reason], "seconds": round(time.monotonic() - began, 1)})
+            self.reviews.append(None if found is None else {**found._asdict(), "seconds": round(time.monotonic() - began, 1)})
             return found
 
+        def review_gate(kind, reviewed, *, measured, cited):
+            said = kept["review_gate"](kind, reviewed, measured=measured, cited=cited)
+            if measured is True:
+                # One verdict per review, the latest: a wiring may ask the gate about the same review twice.
+                for position, (seen, _) in enumerate(self._gates):
+                    if seen is reviewed:
+                        self._gates[position] = (reviewed, said)
+                        break
+                else:
+                    self._gates.append((reviewed, said))
+            return said
+
         self.native.first_answers = recording_first
-        self.meaning.ask, self.meaning.look, self.meaning.ask_review = ask, look, ask_review
+        for name, function in (("ask", ask), ("look", look), ("ask_review", ask_review), ("plan", plan),
+                               ("review_gate", review_gate)):
+            setattr(self.meaning, name, function)
         return self
 
     def __exit__(self, *_):
@@ -327,14 +368,19 @@ def import_party(client, app, question, folder, recorder, timeout):
     asked = bool(recorder.first_requests or recorder.looks or recorder.reviews)
     looked = bool(recorder.looks or recorder.reviews)
     details = {"first_rows": books, "first_requests": recorder.first_requests, "readings": recorder.readings,
-               "looks": recorder.looks, "reviews": recorder.reviews, "attempts": attempts, "decisions": decisions,
-               "by_rule": bool(by_rule is not None and not decisions)}
+               "plans": recorder.plans, "looks": recorder.looks, "reviews": recorder.reviews, "attempts": attempts,
+               "decisions": decisions, "by_rule": bool(by_rule is not None and not decisions)}
     answer = {"asked": asked, "path": "review" if looked else "first" if asked else None,
               "column": taken[0] if taken else None}
     # The review path's own answer, where the review was asked: the wiring counts it for every review that
     # finished (`review_path_accepts`, 1 or 0), also where the first models had settled the case.
     from app.services.decisions import heading_meaning
 
+    if (getattr(heading_meaning, "HELD_OUT", False) and not looked and any(sent for _, _, sent in recorder.plans)
+            and any(attempt["outcome"] == "failed" for attempt in attempts)):
+        # The form sent the case to the review, the review never started, and an attempt failed (the review host
+        # was down, a procedure did not load). That is no refusal: the case is unfinished and is run again.
+        raise Unfinished("review_not_started")
     reviewed = None
     counted = [(attempt["position"], attempt["counts"]) for attempt in attempts
                if "review_path_accepts" in attempt["counts"]]
@@ -382,8 +428,8 @@ def number(client, app, question, folder, recorder, timeout):
     contents = {name: (folder / name).read_bytes() for name in question["files"]}
     recorder.clear()
     found = decision_set_number.answer(client, case, question, contents, timeout=timeout)
-    details = {"first_requests": recorder.first_requests, "readings": recorder.readings, "looks": recorder.looks,
-               "reviews": recorder.reviews, "attempts": found["attempts"]}
+    details = {"first_requests": recorder.first_requests, "readings": recorder.readings, "plans": recorder.plans,
+               "looks": recorder.looks, "reviews": recorder.reviews, "attempts": found["attempts"]}
     if found["review_path"]:
         details["review_path"] = found["review_path"]
     answer = {name: found[name] for name in ("asked", "path", "joined", "routes")}
@@ -401,46 +447,75 @@ KINDS = {"import-party": import_party, "number": number}
 GIVEN = {"import-party": ("column",), "number": ("joined", "routes")}
 
 
-def stopped_by_the_lines(answered, detailed):
-    """The ids, in the order of `answered`, of the finished cases in which the first models were asked and the
-    review was not: the first models' lines stopped them. `answered` are the lines of answers.jsonl, `detailed`
-    those of details.jsonl (a later line for a case is the one that counts)."""
+# The question a kind of case asks about a heading, by the form's name for it.
+ASKS = {"import-party": "PARTY_ACCOUNT", "number": "OWN_NUMBER"}
+
+
+def lines_stopped(meaning, kind, detail):
+    """Whether the first models' lines stopped a place of a counted case: by the readings its details hold, the
+    form's `plan` sends at least one asked place neither to the review nor takes the agreement as the answer.
+    False for a case without readings."""
+    stopped = False
+    for places in detail.get("readings") or ():
+        for place in places or ():
+            readings = {tag: meaning.Reading(*(float(value) if value in ("inf", "-inf") else value for value in values))
+                        for tag, values in place["readings"].items()}
+            found = meaning.plan(getattr(meaning, ASKS[kind]), readings)
+            stopped |= not found.ask_review and not found.first_yes
+    return stopped
+
+
+def stopped_by_the_lines(answered, detailed, stopped):
+    """The ids, in the order of `answered`, of the finished cases in which the first models were asked, the
+    review was not, and the lines are why: `stopped(detail)` says so of a case's details. `answered` are the
+    lines of answers.jsonl, `detailed` those of details.jsonl (a later line for a case is the one that counts).
+    A case whose review was not asked for another reason (the review host was down, the table's end unknown) is
+    not one of them."""
     last = {entry["id"]: entry for entry in detailed}
     return [entry["id"] for entry in answered if entry["id"] in last
             and last[entry["id"]].get("first_requests") and not last[entry["id"]].get("looks")
-            and not last[entry["id"]].get("reviews")]
+            and not last[entry["id"]].get("reviews") and stopped(last[entry["id"]])]
 
 
-def beyond_the_lines(meaning):
-    """(the form's `plan`, a `plan` for the pass after the counted part). The second asks the review about every
-    place the first models were asked about, also where their lines do not stand. Nothing else changes: the
-    wirings still go by `may_write`, which refuses what the lines refuse, so nothing can be written."""
-    kept = meaning.plan
-
-    def plan(kind, readings, first_threshold=None):
-        found = kept(kind, readings, first_threshold)
-        return found if found.ask_review else found._replace(ask_review=True)
-
-    return kept, plan
-
-
-def looked_line(looks, reviews):
-    """(yes, reason) for looked.jsonl from what the recorder saw of a case's review: True where the review itself
-    said yes for every place it was asked about; False where it said no (it named another meaning or said it
-    cannot tell); None with the reason where it ended otherwise or was not asked."""
+def looked_line(looks, reviews, gates):
+    """(yes, reason) from what the recorder saw of a case's review: True where the review itself said yes for
+    every place it was asked about, by the wiring's own call of the form's gate; False where it said no (it
+    named another meaning or said it cannot tell); None with the reason where it ended otherwise or was not
+    asked."""
     if any(one is None for one in (*looks, *reviews)):
         return None, "stale"
+    if gates:
+        refused = [reason for passed, reason in gates if not passed]
+        other = [reason for reason in refused if reason not in REVIEW_SAID_NO]
+        return (True, None) if not refused else (None, other[0]) if other else (False, refused[0])
     broken = [look["reason"] for look in looks if look.get("reason")]
-    if broken:
-        # A look that ended without an answer is no answer of the review.
-        return None, broken[0]
-    if not reviews:
-        return None, "review_not_asked"
-    refused = [review["said"][1] for review in reviews if not review["said"][0]]
-    if not refused:
-        return True, None
-    other = [reason for reason in refused if reason not in REVIEW_SAID_NO]
-    return (None, other[0]) if other else (False, refused[0])
+    # A look that ended without an answer is no answer of the review.
+    return None, broken[-1] if broken else "review_not_asked"
+
+
+def looked_outcome(error, plans, differs, start_ok, looks, reviews, gates):
+    """(yes, reason, whether the pass must stop) for one case of the pass after the counted part.
+
+    `error`: what the case raised, or None. `plans`: the recorder's, per place [the agreement is the answer, the
+    form sends it to the review, it is sent in this run]. `differs`: the program gave another answer than in the
+    counted part. `start_ok`: the review ran on the start this run is made for.
+
+    The first models are asked again in this pass. Where their readings now let the form itself send every place
+    to the review, the lines did not stop the case this time: what the review says then is the product's own
+    path, not a look beyond the lines, and whatever the program gives is its own. Such a case is written with no
+    answer and the pass goes on. Only where the lines stopped the case again and the program still gives another
+    answer has the pass changed more than whom it asks: that line is written, and the pass stops."""
+    if error is not None:
+        return None, (str(error) if type(error).__name__ == "Unfinished" else type(error).__name__), False
+    if not plans:
+        return None, "not_asked_again", False
+    if not any(not first_yes and not by_form for first_yes, by_form, _ in plans):
+        return None, "lines_stood", False
+    if differs:
+        return None, "answer_differs", True
+    if not start_ok:
+        return None, "another_start", False
+    return (*looked_line(looks, reviews, gates), False)
 
 
 def main():
@@ -460,23 +535,21 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     answers, reviewed, failed, details, firsts = (out / name for name in (
         "answers.jsonl", "reviewed.jsonl", "failed.jsonl", "details.jsonl", "first.jsonl"))
-    if not args.first_only:
+    if not args.first_only and not args.looked:
         # Both answer files are there from the start of a run, empty if there is nothing yet.
         answers.touch()
         reviewed.touch()
     done = {entry["id"] for entry in _lines(firsts if args.first_only else answers)}
     looked, looked_details, counted, beyond = out / "looked.jsonl", out / "looked-details.jsonl", {}, set()
     if args.looked:
-        # After the counted part, never beside it: every case of the range has its answer.
+        # After the counted part, never beside it: every case of the range has its answer. The counted files are
+        # read and never touched.
         wanted = [question["id"] for position, question in enumerate(questions, 1) if args.first <= position <= last]
         missing = [one for one in wanted if one not in done]
-        if missing:
+        if not answers.is_file() or missing:
             raise SystemExit(f"the counted part is not finished: {len(missing)} of this range not answered; "
                              "nothing was run")
         counted = {entry["id"]: entry for entry in _lines(answers)}
-        beyond = set(stopped_by_the_lines([counted[one] for one in wanted], _lines(details)))
-        looked.touch()
-        done = {entry["id"] for entry in _lines(looked)}
     data = tempfile.mkdtemp(prefix="set-run-", dir=args.data)
     os.environ.update(FUND_DATA_DIR=str(Path(data) / "data"), MPLCONFIGDIR=data)
     os.environ.setdefault("FUNDS_TRACE_LICENSE_SECRET", "synthetic-regression-key-not-for-use")
@@ -525,6 +598,18 @@ def main():
            "development_device": args.device, "development_split": args.split, "range": [args.first, last]}
     if args.looked:
         run["looked"] = True
+        # The cases the lines stopped, by the counted part's own readings; and that part was made as this pass
+        # is: the same setting, start and form.
+        last_details = {entry["id"]: entry for entry in _lines(details)}
+        other = [one for one in wanted if any((last_details.get(one, {}).get("run") or {}).get(name) != run[name]
+                                                 for name in ("kind", "form", "review", "held_out", "start"))]
+        if other:
+            raise SystemExit(f"{len(other)} cases of this range were counted under another setting, start or form "
+                             "than this pass is started with; nothing was run")
+        beyond = set(stopped_by_the_lines([counted[one] for one in wanted], last_details.values(),
+                                          lambda detail: lines_stopped(heading_meaning, args.kind, detail)))
+        looked.touch()
+        done = {entry["id"] for entry in _lines(looked)}
         print(f"set of {len(questions)} cases, {args.first} to {last}; the lines stopped {len(beyond)} asked cases, "
               f"{len(beyond & done)} already looked at; "
               f"seal: {'not there' if checked is None else f'{checked} files checked'}", flush=True)
@@ -532,7 +617,6 @@ def main():
         print(f"set of {len(questions)} cases, {args.first} to {last}; {len(done)} already answered; "
               f"seal: {'not there' if checked is None else f'{checked} files checked'}", flush=True)
     elsewhere = 0
-    kept_plan, plan_beyond = beyond_the_lines(heading_meaning)
     with TestClient(app, raise_server_exceptions=False) as client:
         runtime = app.state.model_runtime = model_runtime.from_bootstrap(config)
         if args.split:
@@ -545,8 +629,7 @@ def main():
                 # one after another.
                 raise SystemExit("the models or the review host are not ready: nothing was run")
             with Recorder() as recorder:
-                if args.looked:
-                    heading_meaning.plan = plan_beyond
+                recorder.beyond = args.looked
                 for position, question in enumerate(questions, 1):
                     if not args.first <= position <= last or question["id"] in done:
                         continue
@@ -565,26 +648,25 @@ def main():
                         facts = {}
                     start = {key: facts[key] for key in START_KEYS if key in facts}
                     if args.looked:
-                        # What the review itself said, and nothing of the counted files. A case that broke is
-                        # written with no answer: this pass counts for nothing and is not repeated for it.
-                        if error is None:
-                            given = [name for name in GIVEN[args.kind] if answer.get(name) != counted[question["id"]].get(name)]
-                            if given:
-                                # The program gave another answer than in the counted part: the pass changed
-                                # more than whom it asks, and nothing of it can be trusted.
-                                raise SystemExit(f"case {position}: beyond the lines the program gave another answer "
-                                                 "than in the counted part; the pass is stopped")
-                            yes, reason = looked_line(recorder.looks, recorder.reviews)
-                            if args.start and (start.get("backend") != args.start):
-                                # Not the start this run is made for: what the review said there is not written.
-                                yes, reason = None, "another_start"
-                        else:
-                            yes, reason = None, (str(error) if type(error).__name__ == "Unfinished" else type(error).__name__)
-                        _write(looked_details, {"id": question["id"], "number": position, "looks": recorder.looks,
+                        # What the review itself said, and nothing of the counted files. A case without an
+                        # answer of the review is written as such: this pass counts for nothing and is not
+                        # repeated for it.
+                        differs = error is None and any(
+                            answer.get(name) != counted[question["id"]].get(name) for name in GIVEN[args.kind])
+                        yes, reason, stop = looked_outcome(
+                            error, recorder.plans, differs, not args.start or start.get("backend") == args.start,
+                            recorder.looks, recorder.reviews, recorder.gates)
+                        _write(looked_details, {"id": question["id"], "number": position, **(more if error is None else {}),
+                                                "plans": recorder.plans, "gates": recorder.gates, "looks": recorder.looks,
                                                 "reviews": recorder.reviews, "readings": recorder.readings,
                                                 "start": start, "run": run, "seconds": seconds})
                         _write(looked, {"id": question["id"], "yes": yes, "reason": reason})
                         print(f"{position}/{len(questions)} looked {seconds}s", flush=True)
+                        if stop:
+                            # The lines stopped the case again and the program still gave another answer than in
+                            # the counted part: the pass changed more than whom it asks.
+                            raise SystemExit(f"case {position}: beyond the lines the program gave another answer "
+                                             "than in the counted part; the pass is stopped")
                         continue
                     if args.first_only:
                         # What the two first models answered, whatever the program did with it afterwards.
@@ -618,7 +700,6 @@ def main():
         finally:
             from app.services.decisions import import_queue
 
-            heading_meaning.plan = kept_plan
             import_queue.settle(app, 60)
             queue = getattr(app.state, "decision_queue", None)
             if queue is not None:
