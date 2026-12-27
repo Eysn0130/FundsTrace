@@ -547,6 +547,15 @@ def off_chain(case_id, flow_ids):
                                    [case_id, sorted(map(int, flow_ids))]))
 
 
+def _stated_book(pending, evidence):
+    """(account key, currency) a journal row states of itself: by the facts kept for the chain, or, as a cancelled
+    payment keeps none, by the observation it was read as. None where it says neither."""
+    facts, read = json.loads(pending or "{}"), json.loads(evidence or "{}")
+    row = read.get("row") or {}
+    return (facts.get("account") or account_key(row.get("self_account")),
+            facts.get("currency") or read.get("source_currency") or row.get("currency"))
+
+
 def reversed_apart(case_id, *, batch_id=None):
     """The rows of the reversal class that post nothing, as both rows of a proven pair do: [(account key, currency,
     first moment, last)], None where the row does not say. The clock is the one written, in whatever zone.
@@ -556,6 +565,7 @@ def reversed_apart(case_id, *, batch_id=None):
     fields = ",".join(f"json_extract_string(r.details_json,'$.{field}') {field}" for field in REVERSAL_DETAILS)
     found = []
     for row in db.q_raw(f"""select {fields},json_extract_string(r.details_json,'$.{PENDING_FIELD}') pending,
+                json_extract_string(r.details_json,'$.source_ledger_evidence') evidence,
                 json_extract_string(r.details_json,'$.source_time_evidence') clocks,
                 json_extract_string(r.details_json,'$.source_time_evidence_limited') limited
             from import_records r left join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id
@@ -564,15 +574,25 @@ def reversed_apart(case_id, *, batch_id=None):
                          [case_id, sorted(COUNTED_DISPOSITIONS), *([] if batch_id is None else [batch_id])]):
         if not reversal_break({field: row[field] for field in REVERSAL_DETAILS if row[field] is not None}):
             continue
-        facts = json.loads(row["pending"] or "{}")
         clocks = [item for item in json.loads(row["clocks"] or "{}").get("values", ()) if item["role"] in {"transaction", "unspecified"}]
         # The date and the time of day may be written in two columns.
         stamp = (table_import._time(" ".join(item["wall_clock"] or "" for item in clocks))
                  if clocks and not row["limited"] else None)
         last = stamp and (datetime.combine(stamp.date(), time.max) if stamp.time() == time.min
                           else stamp.replace(second=stamp.second or 59, microsecond=999_999))
-        found.append((facts.get("account"), facts.get("currency"), stamp, last))
+        found.append((*_stated_book(row["pending"], row["evidence"]), stamp, last))
     return found
+
+
+def cancelled_apart(case_id):
+    """The matched cancellations, whose payment and what undid it are kept in the journal alone:
+    {(account key, currency)}, None where the row does not say."""
+    from . import db
+    return {_stated_book(row["pending"], row["evidence"]) for row in db.q_raw(f"""
+        select json_extract_string(r.details_json,'$.{PENDING_FIELD}') pending,
+            json_extract_string(r.details_json,'$.source_ledger_evidence') evidence
+        from import_records r left join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id
+        where r.case_id=? and r.disposition='cancelled' and o.active is distinct from false""", [case_id])}
 
 
 def _wall_span(row):

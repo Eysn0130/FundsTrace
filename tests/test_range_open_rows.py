@@ -1,0 +1,246 @@
+"""An open row holds back the ranges of the accounts whose money it could change, and of no other.
+
+Each test begins with a range that is there, adds rows the import keeps out of the ledger, and expects by what those
+rows write of themselves whether the range of A still is."""
+from datetime import datetime
+import io
+import json
+
+import pytest
+
+from app import balance_chain, db, principal_ledger
+from app.services import trace_group_evidence
+from test_proven_destinations import A, B, C, D, E, NAMES, imported, rows_by, statement
+from test_trace_retained_balance import CARD, _carded
+from test_trace_route import ledger
+
+HELD, CANCELLED = "unresolved_source_records", "cancellation_availability_not_established"
+UNBOOKED, MASKED = "6222000099990009", "6222********0009"
+# D's own ledger, so that its number is that of another account of the case.
+_BOOK = statement(D, ("2025-01-02 09:00:00", E, "出", "9.00"))
+
+
+@pytest.fixture(autouse=True)
+def names(monkeypatch):
+    for number in (CARD, UNBOOKED, MASKED, "", "-", "6222********0001", "尾号0001", "ATM"):
+        monkeypatch.setitem(NAMES, number, "")
+
+
+def _with(content, heading, values):
+    lines = content.decode().splitlines()
+    return "".join(f"{line},{value}\n" for line, value in zip(lines, [heading, *values], strict=True)).encode()
+
+
+def _own(own, peer):
+    return _with(statement(own, ("2026-05-19 09:00:00", peer, "进", "100.00"), ("2026-05-19 10:00:00", C, "出", "60.00")),
+                 "交易后账面余额", ["100.00", "40.00"])
+
+
+def _open(own, peer, *, side="?", amount="3.00", currency="CNY", clock="2026-05-19 09:30:00", balance=""):
+    """One row the import cannot post, for its direction or its amount cannot be read."""
+    content = statement(own, (clock, peer, side, amount)).replace(b",CNY,", f",{currency},".encode())
+    return content if balance is None else _with(content, "余额", [balance])
+
+
+def _range(cid, account=A):
+    ids = [row["id"] for row in db.q_raw("""select id from flows where case_id=? and self_account=? and currency='CNY'
+        and trade_time>='2026-05-19' order by trade_time""", [cid, account])][:2]
+    rows = sorted(db.q("select * from effective_flows where case_id=? and id in (select unnest(?::bigint[]))", [cid, ids]),
+                  key=lambda row: row["trade_time"])
+    return trace_group_evidence.evidence(account, rows[:1], rows[1:], trace_group_evidence.prepare(cid, account, rows))
+
+
+def _started(client, make_case, *books):
+    cid = make_case("SYN open rows")
+    imported(client, cid, _own(A, B), "a.csv")
+    for place, content in enumerate(books):
+        imported(client, cid, content, f"book{place}.csv")
+    assert _range(cid)["conditional_group_share"] == {"min": "60.00", "max": "60.00"}
+    return cid
+
+
+def _add(client, cid, content, disposition="unresolved"):
+    batch = imported(client, cid, content, "open.csv")["result"]["batch_id"]
+    assert db.q_raw("select count(*) n from import_records where case_id=? and disposition=?", [cid, disposition])[0]["n"]
+    return batch
+
+
+def _held(cid, reason=HELD):
+    found = _range(cid)
+    assert (found["conditional_group_share"] is None) is (reason in found["reasons"])
+    return found["conditional_group_share"] is None
+
+
+# (its own account, its other end, what it writes besides), and whether A's range must go.
+_TABLE = {
+    "own row of the account": (A, C, {}, True),
+    "own row, years away": (A, C, {"clock": "2020-05-19 09:30:00"}, True),
+    "own row, its amount unread": (A, C, {"side": "出", "amount": "约三元"}, True),
+    "another ledger, another party": (D, E, {}, False),
+    "another ledger, no party": (D, "", {}, False),
+    "another ledger, a dash for the party": (D, "-", {}, False),
+    "another ledger, its amount unread": (D, E, {"side": "出", "amount": "约三元"}, False),
+    "another ledger that names the account": (D, A, {}, True),
+    "another ledger, a masked party that may be the account": (D, "6222********0001", {}, True),
+    "another ledger, a masked party that is not": (D, MASKED, {}, False),
+    "another ledger, the last digits of the account": (D, "尾号0001", {}, True),
+    "no own number": ("", E, {}, True),
+    "no number at all": ("", "", {}, True),
+    "own number hidden": (MASKED, E, {}, True),
+    "own number of no ledger here": (UNBOOKED, E, {}, True),
+    "the account in dollars": (A, C, {"currency": "USD"}, False),
+    "the account in grams of gold": (A, C, {"currency": "GLD", "side": "出", "amount": "1.234", "balance": "9.1"}, False),
+    "the account in what may be any currency": (A, C, {"currency": "本外币", "side": "出", "amount": "1.234"}, True),
+    "the account in a code nobody can read": (A, C, {"currency": "01", "side": "出", "amount": "1.234"}, True),
+    "the account, no currency written": (A, C, {"currency": ""}, True),
+    "no own number, in dollars": ("", E, {"currency": "USD"}, False),
+    # The journal keeps gold as the currency only of a row that reads whole but for the grams.
+    "the account in gold, no balance printed": (A, C, {"currency": "GLD", "side": "出", "amount": "1.234"}, True),
+    "own row, no balance column": (A, C, {"balance": None}, True),
+    "another ledger, no balance column": (D, E, {"balance": None}, False),
+    "the account in dollars, no balance column": (A, C, {"currency": "USD", "balance": None}, False),
+}
+
+
+@pytest.mark.parametrize("balance", [True, False], ids=["a balance column", "no balance column"])
+def test_an_open_row_holds_back_only_what_it_could_change(client, make_case, balance):
+    """All in one file, asked one at a time: the others are set to a class that moves no money."""
+    cid = _started(client, make_case, _BOOK)
+    lines = [(name, _open(own, peer, **written).splitlines(), held) for name, (own, peer, written, held) in _TABLE.items()
+             if (written.get("balance", "") is not None) is balance]
+    batch = _add(client, cid, b"\n".join([lines[0][1][0], *(row for _, (_, row), _ in lines)]) + b"\n")
+    rows = db.q_raw("select source_id,record_no,disposition from import_records where case_id=? and source_id=(select source_id "
+                    "from import_source_operations where case_id=? and batch_id=?) order by source_row", [cid, cid, batch])
+    assert [row["disposition"] for row in rows] == ["unresolved"] * len(lines)
+    assert _held(cid)
+    db.x("update import_records set disposition='non_monetary' where case_id=? and disposition='unresolved'", [cid])
+    assert not _held(cid)
+    wrong = {}
+    for (name, _, held), row in zip(lines, rows, strict=True):
+        db.x("update import_records set disposition='unresolved' where source_id=? and record_no=?", [row["source_id"], row["record_no"]])
+        if _held(cid) is not held:
+            wrong[name] = held
+        db.x("update import_records set disposition='non_monetary' where source_id=? and record_no=?", [row["source_id"], row["record_no"]])
+    assert not wrong
+
+
+def test_a_card_of_the_account_is_the_account(client, make_case):
+    cid = _started(client, make_case, _carded(statement(A, ("2025-01-02 09:00:00", E, "出", "9.00"))))
+    _add(client, cid, _open(CARD, E))
+    assert _held(cid)
+
+
+def test_a_table_that_keeps_no_other_end_may_be_of_anyone(client, make_case):
+    """Nothing in it says that the other end is not the account."""
+    cid = _started(client, make_case, _BOOK)
+    lines = [line.split(",") for line in _open(D, E, balance=None).decode().splitlines()]
+    _add(client, cid, ("\n".join(",".join(line[:3] + line[5:]) for line in lines) + "\n").encode())
+    assert _held(cid)
+
+
+@pytest.mark.parametrize("first", ["book", "open row"])
+def test_the_book_a_row_names_frees_the_others_whenever_it_comes(client, make_case, first):
+    cid = _started(client, make_case)
+    files = [(_BOOK, "book.csv"), (_open(D, E), "open.csv")]
+    batches = [imported(client, cid, content, name)["result"]["batch_id"] for content, name in (files if first == "book" else files[::-1])]
+    assert not _held(cid)
+    client.delete(f"/api/batches/{batches[first != 'book']}", params={"case_id": cid}).raise_for_status()
+    assert _held(cid)
+
+
+def test_an_enclosed_table_without_postings_holds_back_nothing(client, make_case):
+    from openpyxl import Workbook
+    from test_trace_ledger_end import _load
+    cid = _started(client, make_case)
+    for note, held in ((["本次查询结果仅供参考"], False), (["1", C, "90.00"], True)):
+        book, stream = Workbook(), io.BytesIO()
+        for line in _BOOK.decode().splitlines():
+            book.active.append(line.split(","))
+        other = book.create_sheet("附表")
+        for line in [["编号", "对方", "本次数额"], note] if held else [note, ["第 1 页"]]:
+            other.append(line)
+        book.save(stream)
+        _load(client, cid, stream.getvalue(), f"b{held}.xlsx")
+        assert db.q_raw("select count(*) n from import_records where case_id=? and disposition='unresolved'", [cid])[0]["n"]
+        assert _held(cid) is held
+
+
+def test_the_range_names_the_open_rows_of_its_account_in_another_currency(client, make_case):
+    cid = _started(client, make_case, _BOOK)
+    _add(client, cid, _open(A, C, currency="USD") + _open(D, E).split(b"\n", 1)[1] + _open(D, E, currency="USD").split(b"\n", 1)[1])
+    found = _range(cid)
+    assert found["conditional_group_share"] == {"min": "60.00", "max": "60.00"} and found["open_rows_beside"] == 1
+    assert "本账户另有 1 条其他币种的来源记录待核" in found["judgment"]
+    asked = cid, A, "CNY", datetime(2026, 5, 19), datetime(2026, 5, 20)
+    assert principal_ledger.limitations(principal_ledger.read(*asked))[-1] == "open_rows_of_another_currency"
+    # They are open still, and hold back the ledger that is theirs.
+    assert db.q_raw("select count(*) n from import_records where case_id=? and disposition='unresolved'", [cid]) == [{"n": 3}]
+    assert principal_ledger.read(cid, A, "USD", *asked[3:])["reasons"] == ["no_own_ledger_entries", HELD]
+
+
+def test_a_posted_row_in_gold_is_none_of_the_yuan_ledger(client, make_case):
+    cid = _started(client, make_case)
+    imported(client, cid, _open(A, C, side="出", currency="GLD"), "gold.csv")
+    assert db.q_raw("select count(*) n from flows where case_id=? and currency='GLD'", [cid]) == [{"n": 1}]
+    assert not _held(cid)
+    imported(client, cid, _open(A, C, side="出", currency="本外币", clock="2026-05-19 09:40:00"), "unread.csv")
+    assert _range(cid)["conditional_group_share"] is None
+
+
+def test_an_original_that_is_gone_says_nothing_of_its_rows(client, make_case, monkeypatch):
+    from app.services import imports
+    from app.services.cases import ServiceError
+    cid = _started(client, make_case, _BOOK)
+    _add(client, cid, _open(D, E))
+    assert not _held(cid)
+
+    def gone(*_):
+        raise ServiceError(404, "source_missing", "")
+    monkeypatch.setattr(imports, "_source_session", gone)
+    assert _held(cid)
+
+
+_PAIRS = {
+    "own": ({"account": A}, True), "of another ledger": ({"account": D}, False), "of no ledger here": ({"account": UNBOOKED}, True),
+    "no account": ({"account": None}, True), "nothing kept": (None, True), "own, in dollars": ({"account": A, "currency": "USD"}, False),
+    "own, currency unread": ({"account": A, "currency": "01"}, True)}
+
+
+def test_a_payment_and_what_cancelled_it_hold_back_the_account_they_are_booked_in(client, make_case):
+    """The import keeps such a pair in the journal alone. What it kept of the account is set here by hand."""
+    cid = _started(client, make_case, _BOOK)
+    _add(client, cid, _open(D, E))
+    for name, (facts, held) in _PAIRS.items():
+        if facts:
+            facts = {"currency": "CNY", **facts, "account": facts["account"] and balance_chain.account_key(facts["account"])}
+        db.x("""update import_records set disposition='cancelled',reason_code='matched_cancellation',details_json=? where case_id=?
+            and disposition in ('unresolved','cancelled')""", [json.dumps({balance_chain.PENDING_FIELD: json.dumps(facts)} if facts else {}), cid])
+        assert _held(cid, CANCELLED) is held, name
+
+
+@pytest.mark.parametrize("pair", [False, True], ids=["an open row years away", "a cancelled pair"])
+def test_a_traced_step_follows_the_book_that_frees_it(client, make_case, pair):
+    """The step is decided anew with the import and the withdrawal, not only when the whole case is."""
+    from app.services import tracing
+    from test_proven_destinations import graph, trace
+    cid = make_case("SYN open rows of a traced step")
+    imported(client, cid, ledger(-100, ("2026-05-01 09:00:00", B, "进", "100.03"), ("2026-05-01 10:00:00", C, "出", "20.01"),
+                                 ("2026-05-01 11:00:00", D, "出", "30.02")), "a.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    ids = rows_by(client, cid)
+    anchor, out = ids[B, A, "100.03"], [ids[A, C, "20.01"], ids[A, D, "30.02"]]
+    imported(client, cid, _open(E, "", clock="2026-05-01 10:30:00" if pair else "2020-05-01 09:30:00"), "open.csv")
+    if pair:
+        db.x("""update import_records set disposition='cancelled',reason_code='matched_cancellation' where case_id=?
+            and disposition='unresolved'""", [cid])
+    assert trace(client, cid, anchor)["picked_ids"] == []
+
+    def drawn():
+        kept = set(graph(client, cid)["tracked_ids"])
+        db.x("update trace_status set stale=true where case_id=?", [cid])
+        assert tracing.refresh(cid) and set(graph(client, cid)["tracked_ids"]) == kept
+        return kept
+    batch = imported(client, cid, statement(E, ("2025-01-02 09:00:00", D, "出", "9.00")), "book.csv")["result"]["batch_id"]
+    assert drawn() == {int(anchor), *map(int, out)}
+    client.delete(f"/api/batches/{batch}", params={"case_id": cid}).raise_for_status()
+    assert drawn() == {int(anchor)}

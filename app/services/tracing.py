@@ -61,7 +61,8 @@ BATCH_STEP_LIMIT = 10
 # v33: a number under an account heading in other words (户口号, 户头号, ACNO, 手续费账号) keeps the step open too, and no rule reads it.
 # v34: a waiting row in another ledger of the case that writes none of the account's numbers, and an unread table whose
 # original lists no postings, hide no money of the account: they no longer hold its steps open.
-TRACE_POLICY = "trace-window-v34"
+# v35: what the journal holds and the ledger does not post holds back the ranges of the accounts it could change alone.
+TRACE_POLICY = "trace-window-v35"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 
@@ -2456,9 +2457,15 @@ def _waiting_changed(case_id, batch_id, ties=(), *, gone=False):
             where t.case_id=?""", [case_id])):
         return 0
     brought = ledger_navigation.waiting_rows(case_id, batch_id=batch_id)
-    brought += _of_changed_books(case_id, batch_id, gone)
+    # Whether such a row holds a whole ledger back is asked of every one of the case, whenever it was
+    # (``ledger_navigation.unposted_of``): a book that came or went, or a number tied, reaches every destination.
+    moved = _of_changed_books(case_id, batch_id, gone)
+    brought += moved
     undone = balance_chain.reversed_apart(case_id, batch_id=batch_id)
-    if not brought and not undone and not ties:
+    if not moved and (owners := {owner for owner, _ in balance_chain.cancelled_apart(case_id) if owner}):
+        books = ledger_navigation.written_books(case_id, None if gone else batch_id)
+        moved = any((owner in books) is not gone for owner in owners)
+    if not brought and not undone and not ties and not moved:
         return 0
     reached, every, others, all_undone = [], set(), None, None
     for account, numbers in ledger_navigation.known_numbers(case_id, {step["account"] for step in steps if step["account"]}).items():
@@ -2473,7 +2480,7 @@ def _waiting_changed(case_id, batch_id, ties=(), *, gone=False):
         if any(row.clock is None and row.ends & numbers for row in rows):
             every.add(account)
         own = ledger_navigation.undone_owners(case_id, account, numbers, {owner for owner, *_ in marks}) if marks else ()
-        clocks = [*(row.clock for row in rows), *(clock for owner, _, clock, _ in marks if owner in own)]
+        clocks = [*([None] if moved or named else ()), *(row.clock for row in rows), *(clock for owner, _, clock, _ in marks if owner in own)]
         for clock in {clock and clock.replace(hour=0, minute=0, second=0, microsecond=0) for clock in clocks}:
             reached.append({"accounts": {account}, "clock": clock, "own": None, "zoned": False, "waiting": True,
                             "slack": ledger_navigation.WAITING_SLACK + timedelta(days=1)})

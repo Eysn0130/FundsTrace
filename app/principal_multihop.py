@@ -26,7 +26,7 @@ def calculate(case_id, request, *, trial_originals=False):
     start, end = datetime.fromisoformat(request.start), datetime.fromisoformat(request.end)
     assessments, reasons = [], []
     status = "ready"
-    accounts, by_account, rows, opening = {}, {}, {}, {}
+    accounts, by_account, rows, opening, ledgers = {}, {}, {}, {}, []
     for item in request.accounts:
         loaded = principal_ledger.read(case_id, item.account, request.currency, start, end)
         conditions, evidence = principal_evidence.assess(case_id, loaded["rows"])
@@ -36,6 +36,7 @@ def calculate(case_id, request, *, trial_originals=False):
         by_account[item.account] = loaded["rows"]
         rows.update((row["id"], row) for row in loaded["rows"])
         reasons.extend(loaded["reasons"])
+        ledgers.append(loaded)
         if loaded["status"] == "limited":
             status = "limited"
         elif loaded["status"] != "ready" and status != "limited":
@@ -61,7 +62,7 @@ def calculate(case_id, request, *, trial_originals=False):
             "model_scope": {"kind": "recorded_book_network", "boundary": "first_exit",
                 "capacity": "nonnegative_book_balance", "real_world_attribution": "unknown",
                 "note": "仅追踪已记录账面模型中首次离开所选账户前的份额；再入账不恢复已退出的来源标签。"},
-            "limitations": [*principal_ledger.EVIDENCE_LIMITATIONS, "external_boundary_returns_unknown"],
+            "limitations": [*principal_ledger.limitations(*ledgers), "external_boundary_returns_unknown"],
             "assessment": [{"condition": "boundary", "status": "unknown", "kind": "missing_evidence", "source_ids": [],
                             "message": "现实外部回流未知；首次退出仅是本次账面模型的归属边界，不证明资金终止"}],
             "reasons": [], "interval": {"start": request.start, "end": request.end}}

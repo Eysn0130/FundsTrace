@@ -1023,7 +1023,13 @@ def test_withdrawn_cancellation_history_cannot_keep_a_live_balance_route_blocked
     from test_cross_source_support import register, withdraw
     cid, anchor, out, _ = _case(client, make_case)
     assert trace(client, cid, anchor)["picked_ids"] == out
-    other = register(client, cid, ("other.zip", source(round_trip())[1]))
+    # Booked in the traced account itself; one booked in another holds nothing open.
+    own = [{**row, "交易账号": A} for row in round_trip()]
+    apart = register(client, cid, ("apart.zip", source(round_trip())[1]))
+    assert db.q_raw("select count(*) n from import_records where case_id=? and disposition='cancelled'", [cid]) == [{"n": 2}]
+    assert set(graph(client, cid)["tracked_ids"]) == set(map(int, [anchor, *out]))
+    assert withdraw(client, cid, apart) == 200
+    other = register(client, cid, ("other.zip", source(own)[1]))
     assert db.q_raw("select count(*) n from import_records where case_id=? and disposition='cancelled'", [cid]) == [{"n": 2}]
     assert graph(client, cid)["tracked_ids"] == [int(anchor)]
     assert withdraw(client, cid, other) == 200

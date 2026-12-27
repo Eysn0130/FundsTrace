@@ -1043,13 +1043,15 @@ def waiting_rows(case_id, *, batch_id=None):
                 where r.case_id=? and r.disposition in ('unresolved','review')
                   and {'o.active is distinct from false' if batch_id is None else 'o.batch_id=?'}),
             cells as (select i.source_id,i.record_no,count(distinct i.side)=2 told,
+                    max(coalesce(nullif(i.account_value,''),nullif(i.card_value,''))) filter (where i.side='self') own,
                     list_concat(list(i.account_value),list(i.card_value),list(i.joined_value),
                         flatten(list(coalesce(json_extract_string(i.others_json,'$[*].value'),[])))) written
                 from import_identity_cells i join waiting w on w.source_id=i.source_id and w.record_no=i.record_no
                 where i.case_id=? group by all)
-            select r.source_id,r.member_path,r.reason_code,c.told,c.written,
+            select r.source_id,r.member_path,r.reason_code,c.told,c.written,c.own,
                 json_extract_string(r.details_json,'$.source_ledger_evidence') e,
                 json_extract_string(r.details_json,'$.balance_chain_row') facts,
+                json_extract_string(r.details_json,'$.canonical_currency') canonical,
                 json_extract_string(r.details_json,'$.source_time_evidence') clocks,
                 json_extract_string(r.details_json,'$.source_time_evidence_limited') clocks_limited,
                 concat_ws(',',r.reason_code,json_extract_string(r.details_json,'$.validation_issues')) issues
@@ -1074,8 +1076,9 @@ def waiting_rows(case_id, *, batch_id=None):
             units = abs(principal_ledger.units(value)) if value and issues - {""} <= _ONE_WAY else None
         except (TypeError, ValueError, InvalidOperation):
             units = None
-        owner = facts.get("account") or balance_chain.account_key(raw.get("self_account"))
-        found.append(_Waiting(None if "invalid_currency" in issues else raw.get("currency") or facts.get("currency"), stamp,
+        # A table without a balance column keeps no facts for the chain; the row's own cells say whose it is.
+        owner = facts.get("account") or balance_chain.account_key(raw.get("self_account") or row["own"])
+        found.append(_Waiting(None if "invalid_currency" in issues else raw.get("currency") or facts.get("currency") or row["canonical"], stamp,
                               frozenset(account_keys.spelling_key(end) or end for end in (*ends, *(row["written"] or ())) if end),
                               named, units, owner if row["told"] and "conflicting_field" not in issues else None,
                               (row["source_id"], row["member_path"])
@@ -1113,28 +1116,17 @@ def own_numbers(case_id, account):
 
 
 def may_concern(row, currency, numbers):
-    """Whether a waiting row may be of the account known by ``numbers`` in this currency. A written foreign
-    currency is the row's own; CNY may be what the import supplied for a blank one."""
-    return (not row.currency or row.currency in (currency, "CNY")) and (not row.whole or bool(row.ends & numbers))
+    """Whether a waiting row may be of the account known by ``numbers`` in this currency
+    (``principal_ledger.another_currency``)."""
+    return not principal_ledger.another_currency(row.currency, currency) and (not row.whole or bool(row.ends & numbers))
 
 
-def unposted_may_cancel(case_id, account, currency, low, high):
-    """Whether waiting source rows could move money of a closed ledger between two times without its balances showing it.
-
-    Each balance of a closed ledger is the previous one moved by the amount, so what it does not show must
-    bring its sum back to nothing: one row that writes money both ways, as one whose amounts nobody could
-    read may, or several. Rows of another account, currency or period are left out by what their own
-    originals state, and so is one of no amount; the rest must have no signed sum of zero.
+def _concerning(case_id, account, currency, rows):
+    """Those of the waiting rows that may be of this account in this currency, by what their originals state.
 
     A row in another ledger of the case (``written_books``) that writes no number this account may have is that
     ledger's, whoever its other party is: one it leaves out is none of this account's. Lines of a table whose
     original lists no postings (``unread_postings.may_list_postings``) move no money."""
-    low, high = _shift(low.replace(tzinfo=None), -WAITING_SLACK), _shift(high.replace(tzinfo=None), WAITING_SLACK)
-    rows = [row for row in _once(("waiting", case_id), lambda: waiting_rows(case_id))
-            if row.units != 0 and (row.clock is None or low <= row.clock <= high)]
-    # One that does not name its account may be of any: this one's numbers are read only where they decide.
-    if any(row.units is None and not (row.whole or row.owner or row.table) and may_concern(row, currency, set()) for row in rows):
-        return True
     numbers = own_numbers(case_id, account) if rows else set()
     rows = [row for row in rows if may_concern(row, currency, numbers)]
     if owners := {row.owner for row in rows if row.owner}:
@@ -1144,6 +1136,52 @@ def unposted_may_cancel(case_id, account, currency, low, high):
     if any(row.table for row in rows):
         silent = _silent_tables(case_id, {row.table for row in rows if row.table})
         rows = [row for row in rows if row.table not in silent]
+    return rows
+
+
+def unposted_of(case_id, account, currency):
+    """What the journal holds and the ledger does not post, asked of one account in one currency:
+    (why its ledger cannot be read as whole, how many rows that write a number of its state another currency).
+
+    A payment and what cancelled it are of the account they are booked in alone: the other side has its own record. Of
+    a waiting row see ``_concerning``. What does not say whose it is may be anyone's, and what the rows say stands only
+    while their originals do."""
+    from . import balance_chain
+    from .services.decisions import pending_clock
+    held = {row["disposition"] for row in _once(("held", case_id), lambda: db.q_raw("""
+        select distinct case when r.disposition='cancelled' then 'cancelled' else 'waiting' end disposition from import_records r
+        left join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id
+        where r.case_id=? and r.disposition in ('cancelled','review','unresolved') and o.active is distinct from false""", [case_id]))}
+    reasons, beside = [], 0
+    if "cancelled" in held:
+        owners = {owner for owner, unit in _once(("cancelled", case_id), lambda: balance_chain.cancelled_apart(case_id))
+                  if not principal_ledger.another_currency(unit, currency)}
+        if owners and undone_owners(case_id, account, own_numbers(case_id, account), owners):
+            reasons.append("cancellation_availability_not_established")
+    if "waiting" in held:
+        rows = _once(("waiting", case_id), lambda: waiting_rows(case_id))
+        numbers = own_numbers(case_id, account)
+        beside = sum(bool(row.ends & numbers) and principal_ledger.another_currency(row.currency, currency) for row in rows)
+        if _concerning(case_id, account, currency, rows) or not _once(
+                ("waiting originals", case_id), lambda: pending_clock.originals_stand(case_id)):
+            reasons.append("unresolved_source_records")
+    return reasons, beside
+
+
+def unposted_may_cancel(case_id, account, currency, low, high):
+    """Whether waiting source rows could move money of a closed ledger between two times without its balances showing it.
+
+    Each balance of a closed ledger is the previous one moved by the amount, so what it does not show must
+    bring its sum back to nothing: one row that writes money both ways, as one whose amounts nobody could
+    read may, or several. Rows of another account, currency or period are left out by what their own
+    originals state (``_concerning``), and so is one of no amount; the rest must have no signed sum of zero."""
+    low, high = _shift(low.replace(tzinfo=None), -WAITING_SLACK), _shift(high.replace(tzinfo=None), WAITING_SLACK)
+    rows = [row for row in _once(("waiting", case_id), lambda: waiting_rows(case_id))
+            if row.units != 0 and (row.clock is None or low <= row.clock <= high)]
+    # One that does not name its account may be of any: this one's numbers are read only where they decide.
+    if any(row.units is None and not (row.whole or row.owner or row.table) and may_concern(row, currency, set()) for row in rows):
+        return True
+    rows = _concerning(case_id, account, currency, rows)
     if any(row.units is None for row in rows):
         return True
     sums = set()
@@ -1234,7 +1272,7 @@ def undone_between(case_id, account, currency, low, high):
     from . import balance_chain
     low, high = _shift(low.replace(tzinfo=None), -WAITING_SLACK), _shift(high.replace(tzinfo=None), WAITING_SLACK)
     owners = {owner for owner, unit, first, last in _once(("reversed", case_id), lambda: balance_chain.reversed_apart(case_id))
-              if (not unit or unit in (currency, "CNY")) and (first is None or first <= high and last >= low)}
+              if not principal_ledger.another_currency(unit, currency) and (first is None or first <= high and last >= low)}
     return bool(owners) and bool(undone_owners(case_id, account, own_numbers(case_id, account), owners))
 
 
