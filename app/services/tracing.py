@@ -418,7 +418,8 @@ def _holds(case_id, flow_id, identity):
 _KEPT = {"trace_requests": "canvas_id,anchor_id,direction,drawn_ids,origin,withdrawn",
          "trace_pending": "canvas_id,anchor_id,direction,reason,candidate_ids",
          "trace_judgments": "anchor_id,direction,chosen_id,anchor_identity,chosen_identity,judged_at,state",
-         "untracked_flows": "canvas_id,flow_id"}
+         "untracked_flows": "canvas_id,flow_id",
+         "trace_verifications": "flow_id,receipt_json"}
 HELD = tuple("reread_" + table for table in _KEPT)
 
 
@@ -432,7 +433,7 @@ def hold(case_id):
 
 def carry(case_id):
     """After a new reading wrote its records (``reread_pairs``: old, new, same facts): the held steps, dots,
-    judgments and removals go on the records that took the place of theirs.
+    judgments, removals and checks against the original go on the records that took the place of theirs.
 
     A step keeps its question, never its answer: the case waits and the refresh decides it on the new
     records. A judgment stays only where its anchor and every chosen record state the same facts; otherwise
@@ -445,6 +446,8 @@ def carry(case_id):
         int(flow) for row in held["trace_pending"] for flow in (row["anchor_id"], *json.loads(row["candidate_ids"]))} | {
         row[key] for row in held["trace_judgments"] for key in ("anchor_id", "chosen_id")} | {
         row["flow_id"] for row in held["untracked_flows"]}
+    checks = [(row["flow_id"], json.loads(row["receipt_json"])) for row in held["trace_verifications"]]
+    named |= {int(flow) for old, receipt in checks for flow in (old, receipt.get("anchor_id")) if flow}
     successors, same = defaultdict(list), set()
     for row in db.q_raw("""select old_id,new_id,bool_and(same_pair) same_pair from reread_pairs
             where old_id in (select unnest(?::bigint[])) group by old_id,new_id order by old_id,same_pair desc,new_id""",
@@ -463,6 +466,11 @@ def carry(case_id):
 
     def unchanged(old):
         return old in present and old not in successors or bool(follow[old]) and (old, follow[old][0]) in same
+    from . import trace_review
+    # A check is of the original row: it holds for the record that has this row now and states the same facts.
+    trace_review.carry_verifications(case_id, [
+        (follow[old][0], next(iter(follow[int(receipt["anchor_id"])]), None) if receipt.get("anchor_id") else None, receipt)
+        for old, receipt in checks if old in successors and unchanged(old)])
     for row in held["untracked_flows"]:
         if row["canvas_id"] in canvases:
             removed(case_id, row["canvas_id"], follow[row["flow_id"]])

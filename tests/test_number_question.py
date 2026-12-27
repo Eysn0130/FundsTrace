@@ -7,7 +7,7 @@ import pytest
 
 from app import analysis_snapshot, db, mirror_pairs
 from app.services.decisions import calibration, evidence_number, heading_meaning, number_question, registry
-from app.services.desktop_model_trial import Choice
+from app.services.desktop_model_trial import Stated
 from test_official_review_tools import agent_review, calls, gate
 from test_product_card_queue import calibrate, local  # noqa: F401
 from test_proven_destinations import A, B, C, D, E, NAMES, imported, trace
@@ -62,7 +62,7 @@ def _models(local, monkeypatch, names, *, sure=.99):  # noqa: F811
     runtime = local()
     calibrate(monkeypatch, runtime, "pair", number_question.CLAIM, number_question.WITNESSED, number_question.questions()[0])
     [*others, entry] = calibration.ENTRIES
-    monkeypatch.setattr(calibration, "ENTRIES", (*others, entry._replace(review_threshold=1.0, review_measure=calibration.BOTH_ORDERS)))
+    monkeypatch.setattr(calibration, "ENTRIES", (*others, entry._replace(review_threshold=None, review_measure=calibration.BOTH_ORDERS)))
     asked = []
 
     def choose(tag, material, question, options):
@@ -70,7 +70,9 @@ def _models(local, monkeypatch, names, *, sure=.99):  # noqa: F811
         [heading] = [heading for heading in names if heading in material]
         asked.append((tag, heading))
         meaning = names[heading]
-        return Choice(meaning if type(meaning) is str else meaning[tag == "d3-nano"], sure)
+        meaning = meaning if type(meaning) is str else meaning[tag == "d3-nano"]
+        # What the review needs is the probability of the allowing meaning, which a low confidence of the answer leaves standing.
+        return Stated(meaning, sure[heading] if type(sure) is dict else sure, {"OWN": .97 if meaning == "OWN" else .01})
     runtime.single_choice = choose
     return runtime, asked
 
@@ -166,7 +168,7 @@ def _look(meaning, *, first=(_LOOK,)):
     ({"主卡号码": "OWN", "户内卡号": "OWN"}, ((_look("OWN"), ("OWN", "OWN")), (_look("OPEN"), ("OPEN", "OPEN"))), ("undecided", "review_abstained")),
     ({"主卡号码": "OWN", "户内卡号": "OWN"}, ((_look("OWN"), ("OWN", "OWN")), (_look("OWN"), ("OWN", "OWN"))), ("adopted", None)),
     ({"主卡号码": "OWN"}, (((_LOOK, gate.says({"answer": "nonsense"})), ("OWN", "OWN")),), ("undecided", "investigation_reply_invalid")),
-    ({"主卡号码": "OWN", "户内卡号": "OWN"}, ((_look("OWN"), ("OWN", "OWN")), (_look("OWN"), ("nonsense", "OWN"))), ("failed", "review_invalid")),
+    ({"主卡号码": "OWN", "户内卡号": "OWN"}, ((_look("OWN"), ("OWN", "OWN")), (_look("OWN"), ("nonsense", "OWN"))), ("undecided", "investigation_reply_invalid")),
     ({"主卡号码": "OWN", "户内卡号": "OWN"}, ((_look("OWN"), ("OWN", "OWN")), (_look("OTHER"), ("OTHER", "OTHER"))),
      ("undecided", "review_disagree")),
 ], ids=["vetoed", "yes", "look-open", "look-other", "not-looked", "open-once", "moved", "one-open", "both", "look-invalid", "one-invalid", "one-against"])
@@ -192,12 +194,21 @@ def test_a_second_column_nobody_judged_leaves_the_first_without_a_question(clien
 
 def test_one_sure_heading_does_not_speak_for_an_unsure_one(client, make_case, local, monkeypatch):  # noqa: F811
     cid, _ = _route(client, make_case, "本户卡片", "车主卡号")
-    runtime, _ = _models(local, monkeypatch, {"本户卡片": "OWN", "车主卡号": "OWN"})
-    sure = runtime.single_choice
-    runtime.single_choice = lambda tag, material, *rest: sure(tag, material, *rest)._replace(confidence=.6 if "车主卡号" in material else .99)
+    runtime, _ = _models(local, monkeypatch, {"本户卡片": "OWN", "车主卡号": "OWN"}, sure={"本户卡片": .99, "车主卡号": .6})
     seen = _reviewer(runtime, (_look("OTHER"), ("OTHER", "OTHER")))
     assert _ask(client, cid) == [("undecided", "review_disagree")]
-    assert seen and all("车主卡号" in text and "本户卡片" not in text for text in seen[:1])
+    assert seen and all('表头是"车主卡号"' in text and '表头是"本户卡片"' not in text for text in seen)
+
+
+def test_the_same_heading_in_two_tables_is_looked_at_in_each(client, make_case, local, monkeypatch):  # noqa: F811
+    """The review sees the table around a heading: what it says of one table is no answer for another."""
+    cid, _ = _route(client, make_case, "本户卡片")
+    later = _book(B, 5000, ("08:00:00", SHOP, "进", 7), ("18:00:00", D, "进", 8), extra=[("柜面号", "17"), ("本户卡片", N)])
+    imported(client, cid, later.replace(DAY.encode(), b"2026-03-09 "), "later.csv")
+    runtime, asked = _models(local, monkeypatch, {"本户卡片": "OWN"}, sure=.6)
+    seen = _reviewer(runtime, (_look("OWN"), ("OWN", "OWN")), (_look("OTHER"), ("OTHER", "OTHER")))
+    assert _ask(client, cid) == [("undecided", "review_disagree")]
+    assert len(asked) == 4 and {"柜面号" in text for text in seen} == {False, True}
 
 
 def test_a_number_the_book_writes_nowhere_reaches_no_model(client, make_case, local, monkeypatch):  # noqa: F811
@@ -265,7 +276,7 @@ def test_the_library_changed_between_two_looks_leaves_nothing_written(client, ma
 @pytest.mark.parametrize("said,outcome,alone", [
     ((_look("OWN"), ("OWN", "OWN")), ("adopted", None), 1),
     ((_look("OTHER"), ()), ("adopted", None), 0),
-    (((_LOOK, gate.says({"answer": "nonsense"})), ()), ("adopted", None), 0)], ids=["yes", "no", "invalid"])
+    (((_LOOK, gate.says({"answer": "nonsense"})), ()), ("adopted", None), None)], ids=["yes", "no", "invalid"])
 def test_a_held_out_run_records_the_review_beside_an_agreement(client, make_case, local, monkeypatch, said, outcome, alone):  # noqa: F811
     monkeypatch.setattr(heading_meaning, "HELD_OUT", True)
     cid, _ = _route(client, make_case, "主卡号码")
@@ -274,7 +285,7 @@ def test_a_held_out_run_records_the_review_beside_an_agreement(client, make_case
     assert _ask(client, cid) == [outcome]
     [row] = db.q_raw("select counts_json from model_attempts where case_id=? and position like 'number:%'", [cid])
     counts = json.loads(row["counts_json"])
-    assert (counts["review_headings"], counts["review_path_yes"]) == (1, alone)
+    assert (counts["review_headings"], counts.get("review_path_yes")) == (1, alone)
 
 
 def test_every_payment_or_none_is_written(client, make_case, local, monkeypatch):  # noqa: F811
