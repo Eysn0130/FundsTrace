@@ -506,7 +506,8 @@ def _witnessed(case_id, number, book, witness, found=None):
         return "witness_not_a_column"
     way = heading_meaning.route(heading_meaning.OWN_NUMBER, place.heading, settled=evidence_number.SETTLED_OWN[place.role])
     if not (way.ask or way.meaning == heading_meaning.OWN_NUMBER.yes):
-        return "witness_heading"
+        # Its words name somebody else, or nobody can be asked what they name.
+        return "witness_heading" if way.step == "shut" else "witness_not_asked"
     if not _NUMBERED.search(_plain(place.heading)) or _FOREIGN.search(_plain(place.heading)):
         return "witness_heading"
     # Another column that writes the number as somebody else's or as one of old contradicts this one, whatever else its
