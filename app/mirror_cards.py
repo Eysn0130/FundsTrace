@@ -1025,11 +1025,18 @@ def rivals(case_id, same):
         return {}
     wanted = sorted({(row["amount"], row["currency"], not row["paying"], row["clock"]) for row, _ in pairs})
     beside = defaultdict(list)
-    for row in db.q_raw(f"""with asked as materialized (select unnest(?::decimal(38,2)[]) amount,unnest(?::varchar[]) currency,
+    near = db.q_raw(f"""with asked as materialized (select unnest(?::decimal(38,2)[]) amount,unnest(?::varchar[]) currency,
                 unnest(?::boolean[]) paying,unnest(?::timestamp[]) clock)
         select distinct f.* from (select {columns} from ledger_key_flows f where f.case_id=? and f.self_account<>'') f join asked a
             on a.amount=f.amount and a.currency=f.currency and a.paying=f.paying and f.clock between a.clock-{_AROUND} and a.clock+{_AROUND}
-        where f.id not in (select unnest(?::bigint[]))""", [*map(list, zip(*wanted)), case_id, judged]):
+        where f.id not in (select unnest(?::bigint[]))""", [*map(list, zip(*wanted)), case_id, judged])
+    kept = {row["flow_id"]: row["kept_id"] for row in db.q_raw(
+        "select flow_id,kept_id from same_side_folds where case_id=? and flow_id in (select unnest(?::bigint[]))",
+        [case_id, sorted({*judged, *(row["id"] for row in near)})])}
+    answered = {kept.get(flow_id, flow_id) for flow_id in judged}
+    for row in near:
+        if kept.get(row["id"], row["id"]) in answered:
+            continue  # Another print of the very payment or receipt.
         beside[row["amount"], row["currency"], row["paying"], row["clock"].replace(second=0, microsecond=0)].append(row)
     if not beside:
         return {}

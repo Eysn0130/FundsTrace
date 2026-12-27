@@ -3914,7 +3914,8 @@ def _meetings(case_id, classes, settled, busy=frozenset(), apart=frozenset()):
     Thousands of equal rows in one second meet each other, all with all. They make one question, so of the meetings
     without a number only as many pairs are listed as join the same records (_joining). ``busy``: payments that meet
     by a number alone. ``apart``: pairs told apart."""
-    source, params = mirror_relations.comparison_source(classes.books, case_id)
+    # A statement a table lists under two numbers is one book: its receipt is no other book's, whichever print is read.
+    source, params = mirror_relations.one_book_source(*mirror_relations.comparison_source(classes.books, case_id), classes.one_book)
     window = TOLERANCE // timedelta(microseconds=1)
     copies = {flow_id: kept for flow_id, kept in classes.kept.items() if flow_id != kept}
     found = db.q_raw(f"""with copies as (
