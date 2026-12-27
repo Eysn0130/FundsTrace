@@ -1,13 +1,14 @@
 """A number the case has no book for, asked about once for a pair and a route. Synthetic only, no model process.
 
 The two first models are stand-ins here: what a heading names is given by the test."""
+import hashlib
 import json
 import time
 from types import SimpleNamespace
 
 import pytest
 
-from app import analysis_snapshot, db, foreground, mirror_pairs
+from app import analysis_snapshot, db, foreground, mirror_pairs, number_proof
 from app.services.decisions import calibration, claims, evidence_number, heading_meaning, number_question, queue, registry
 from app.services import upgrade_reread
 from app.services.desktop_model_trial import Stated
@@ -76,7 +77,7 @@ def _models(local, monkeypatch, names, *, sure=.99):  # noqa: F811
         meaning = meaning if type(meaning) is str else meaning[tag == "d3-nano"]
         # What the review needs is the probability of the allowing meaning, which a low confidence of the answer leaves standing.
         own = meaning == "OWN"
-        return Stated(meaning, sure[heading] if type(sure) is dict else sure, {"OWN": .97 if own else .01, "OTHER": .001 if own else .9})
+        return Stated(meaning, sure[heading] if type(sure) is dict else sure, {"OWN": .97 if own else .01, "OTHER": .001 if own else .9, "FORMER": .01, "NOT": .01})
     runtime.single_choice = choose
     return runtime, asked
 
@@ -624,6 +625,9 @@ def test_the_background_asks_both_layers_of_a_route_by_itself(client, make_case,
 def test_the_question_names_its_parts(local):  # noqa: F811
     [version] = number_question.questions()
     assert len(version) <= 256 and heading_meaning.VERSION in version
+    # The proof's words decide which headings are asked at all. Another list is another question: no calibration of this one fits it.
+    words = "\0".join(getattr(number_proof, name).pattern for name in ("_NUMBERED", "_FOREIGN", "_TEXT"))
+    assert number_proof.WORDS == "proof-words-" + hashlib.sha256(words.encode()).hexdigest()[:16] and version.split("|").count(number_proof.WORDS) == 1
 
 
 @pytest.mark.parametrize("role,outcome", [
