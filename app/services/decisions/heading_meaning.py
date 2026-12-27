@@ -136,7 +136,9 @@ OWN_NUMBER = Kind(
     # "no account number", and no line looked there. So "own" must also lead every other meaning (`lead`). The
     # value comes from the allowance between computers, not from that heading: a held-out run may count only a
     # yes whose first meaning no other computer can see level with another one, which is a lead of one whole
-    # allowance on its own computer; the product's line is, as for every line, one allowance above that.
+    # allowance on its own computer; the product's line is, as for every line, one allowance above that. It was
+    # set after that heading's figure (1.31) was known and stops it by 0.04 only, less than two computers were seen
+    # to differ: what keeps such a heading out is the proof's word list (`number_proof`), not this line.
     words="own-number", rival="OTHER", ratio=5.5, lead=2 * calibration.DRIFT)
 # Does a column of a new table write the other party's account? (import)
 PARTY_ACCOUNT = Kind(
