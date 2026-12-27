@@ -278,3 +278,16 @@ def test_one_payment_and_two_like_reversals_of_a_second_leave_one_reversal(clien
     _load(client, cid, *([rows[:split], rows[split:]] if split else [rows]))
     left = [row["trade_no"] for row in db.q_raw("select trade_no from effective_flows where case_id=? and amount=100 order by trade_no", [int(cid)])]
     assert left in (["S150", "S202"], ["S150", "S203"]) and _asked(cid) == left[1:]
+
+
+@pytest.mark.parametrize("order", list(itertools.permutations(range(4)))[::3])
+@pytest.mark.parametrize("number,others", ((201, 0), (202, 0), (202, 2)))
+def test_a_pair_printed_twice_within_its_second_goes_out_whole(client, make_case, order, number, others):
+    """Two prints of a payment and two of its reversal: no reversal takes back another print of itself."""
+    paid, back = _row("10:00:00", "100.00", "1300.00", "出", "乙", "消费", 201), _row("10:00:00", "100.00", "1400.00", "出", "乙", "冲正消费", number)
+    more = [_row("10:00:00", "11.00", "1389.00", "出", "甲", "消费", 301), _row("10:00:00", "18.00", "1371.00", "出", "甲", "消费", 302)][:others]
+    second = [(paid, back, paid, back)[at] for at in order]
+    cid = make_case("一秒内成对印两遍")
+    _load(client, cid, [FIRST, _row("09:30:00", "100.00", "1400.00", "出", "丙", "消费", 150), *second[:2], *more, *second[2:],
+                        _row("11:00:00", "5.00", f"{1366 if others else 1395}.00", "出", "丙", "消费", 400)])
+    assert all(payee != PARTIES["乙"] for _, payee, _ in _money_flows(client, cid)) and _asked(cid) == []

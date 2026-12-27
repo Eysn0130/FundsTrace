@@ -1639,8 +1639,8 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
 
     def follows(original, back):
         """Whether the balances of its second prove that a reversal gave back a payment before it. What the rows beside
-        the two on the page would say is no evidence then."""
-        return (original["time"] == back["time"] and not original.get("midnight") and not back.get("midnight")
+        the two on the page would say is no evidence then. A row that says it is a reversal is no such payment."""
+        return (not _says(original) and original["time"] == back["time"] and not original.get("midnight") and not back.get("midnight")
                 and None not in (way := ledgers.way(original), ledgers.course(back)[1]) and ledgers.course(back)[2] == {_turned(way)}
                 and leads(original, back) is True)
 
@@ -1697,8 +1697,9 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
                 # -20.00 出 takes 20.00 出 back, where no balance says how it went.
                 taken_back = other_way or not went and original["sign"] != back["sign"]
                 if (original is back or (original["path"], original["row"]) in taken
-                        # Two rows that both say so and moved one way are two reversals.
+                        # Two rows that both say so and moved one way are two reversals, and two prints are one.
                         or not other_way and (went or _says(original))
+                        or _says(original) and _printed(original) == _printed(back)
                         # 冲账 alone is no evidence: the balance or the number is, as between rows of two days.
                         or not back.get("reversal") and not (
                             taken_back and not apart(original, back) and (tied(original, back) or ledgers.returned(original, back)))
