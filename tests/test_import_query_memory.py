@@ -229,6 +229,29 @@ def test_the_numbers_of_a_registered_source_are_read_in_a_small_budget(database,
         assert said._registered == {"SYN-wide": {"SYN9", "SYNown", "SYNboth"}}
 
 
+def test_the_records_that_outlive_a_withdrawn_file_are_not_held(database, wide_case):
+    """A file printed twice leaves as many records as it has rows; whose book each is, its details say a page at a time."""
+    from app.services import import_posting_overlap
+    x = database.x
+    x("insert into batches(id,case_id) values (77,?)", [wide_case])
+    x("update import_source_operations set batch_id=77")
+    x("insert into import_sources by name select * replace ('SYN-again' as source_id) from import_sources")
+    x("insert into import_source_operations by name select * replace ('SYN-again' as source_id,null as batch_id) from import_source_operations")
+    x("insert into import_members by name select * replace ('SYN-again' as source_id,'SYN-b' as sha256) from import_members")
+    x("insert into import_records by name select * replace ('SYN-again' as source_id,'duplicate' as disposition) from import_records")
+    x("insert into flow_sources by name select * replace ('SYN-again' as source_id,'duplicate' as disposition) from flow_sources")
+    said = json.dumps({"source_ledger_evidence": json.dumps({"row": {"self_account": "SYN-B", "self_name": "合成"}})}, ensure_ascii=False)
+    x("update import_records set details_json=? where source_id='SYN-again' and record_no in (5,?)", [said, RECORDS])
+    x("update import_records set details_json='{' where source_id='SYN-again' and record_no=6")
+    database.con().execute("checkpoint")
+    database.con().execute("set memory_limit='96MiB'")
+    with database.import_transaction(single_thread=True):
+        found = import_posting_overlap.reattribute_withdrawn_ledgers(wide_case, 77, None)
+    assert len(found) == RECORDS and {flow for flow, what in found.items() if what != "kept"} == {1_000_005, 1_000_000 + RECORDS}
+    assert {tuple(row.values()) for row in database.q_raw("select self_account,self_name from flows where id in (1000005,1000006)")} == {
+        ("SYN-B", "合成"), ("SYN-A", None)}
+
+
 def _nodes(plan):
     yield plan
     for child in plan.get("children", ()):
