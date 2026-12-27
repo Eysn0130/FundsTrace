@@ -435,6 +435,9 @@ def _closing(gap=""):
 @pytest.mark.parametrize("heading,rows,gap,held", [
     (_ONE_COLUMN, [{"交易金额": ""}], "", False), (_ONE_COLUMN, [{"交易金额": "八", "交易账号": ""}], "", False),
     (_ONE_COLUMN, [{"交易金额": "3.00", "交易账号": A}], "", False),
+    # Its own balance is one the account has, or one it never had by the others.
+    (_ONE_COLUMN, [{"交易金额": "八", "交易账号": A, "余额": "600.00"}], "", False), (_ONE_COLUMN, [{"交易金额": "八", "交易账号": A, "余额": "7.00"}], "", True),
+    (_ONE_COLUMN, [{"交易金额": "八", "交易账号": A, "余额": "539.00"}], "", True),
     # The one posting the balances miss.
     (_ONE_COLUMN, [{"交易金额": "3.00"}], "gap", True), (_ONE_COLUMN, [{"交易金额": ""}], "gap", True),
     # Closed balances do not show what came and went.

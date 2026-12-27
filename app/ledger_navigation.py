@@ -1036,6 +1036,8 @@ class _Waiting(NamedTuple):
     owner: str | None       # the digest of the own number it writes, only where it keeps what its other end writes too
     table: tuple | None     # (source, member) of a line whose cells answer to no column
     single: bool = False        # its table has one column of amounts: it moves money once, one way, also by an amount nobody read
+    own: str = ""           # the own number it writes
+    balance: str | None = None  # and the balance beside it
 
 
 # What the import notes of a row whose counterparty's account is blank.
@@ -1100,7 +1102,8 @@ def waiting_rows(case_id, *, batch_id=None):
         kept = (named or one_party and (row["told"] or counter and row["other_end"] == _NO_OTHER_END)) and "conflicting_field" not in issues
         found.append(_Waiting(_printed_metal(row["question"]) if "invalid_currency" in issues else raw.get("currency") or facts.get("currency") or row["canonical"], stamp,
                               frozenset(account_keys.spelling_key(end) or end for end in (*ends, *(row["written"] or ())) if end),
-                              units, owner if kept else None, table, single))
+                              units, owner if kept else None, table, single,
+                              account_keys.spelling_key(raw.get("self_account") or row["own"]) or "", facts.get("balance")))
     return found
 
 
@@ -1227,6 +1230,16 @@ def maybe_one(case_id, numbers):
     return found
 
 
+def _balances_at(records, clock):
+    """The balances an account had on the day of ``clock``, by its records in time order: with none, ever."""
+    printed = [(row["trade_time"], Decimal(row["balance"])) for row in records if row["balance"] is not None and row["trade_time"]]
+    if clock is None:
+        return {balance for _, balance in printed}
+    day = clock.date()
+    return {balance for stamp, balance in printed if stamp.date() == day} | {
+        balance for _, balance in [item for item in printed if item[0].date() < day][-1:]}
+
+
 def balances_close(case_id, account, currency, rows, start, end):
     """Whether the account's own balances show that none of the open rows is missing between ``start`` and ``end``, of
     which ``rows`` are its records: they close from the record before those to the one after, and what a closed chain
@@ -1301,7 +1314,10 @@ def unposted_may_cancel(case_id, account, currency, low, high):
         return True
     rows = _concerning(case_id, account, currency, rows)
     if any(row.units is None for row in rows):
-        return len(rows) > 1 or not rows[0].single
+        # Under a number of the account it also prints the balance the account had, or the closed ledger is not all of it.
+        [row] = rows if len(rows) == 1 else [None]
+        return not (row and row.single) or row.balance is not None and row.own in own_numbers(case_id, account) and (
+            Decimal(row.balance) not in _balances_at(_movements(case_id, (account, currency))[0].get((account, currency), ([], []))[1], row.clock))
     sums = set()
     for row in rows:
         reached = {row.units, -row.units} | {total + move for total in sums for move in (row.units, -row.units)}
