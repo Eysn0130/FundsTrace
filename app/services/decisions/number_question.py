@@ -7,7 +7,7 @@ records are then one transfer, ``mirror_pairs.decide`` writes each of them, and 
 Asked is only what the rule could not close for want of figures (``number_proof.FEW``), and only where an original of the book writes
 the number in a place the proof would take as a witness. What the place's heading names is all the models are asked
 (``heading_meaning``): the two first models, and the review where they do not settle it. No model ever names a number or an
-amount, a heading that a first model reads as something else cannot be overruled, and nothing is written that the proof,
+amount, a heading to which a first model gives the book's own too little is not put to the review, and nothing is written that the proof,
 called again inside the writing transaction, does not hold.
 """
 from collections import OrderedDict
@@ -32,7 +32,7 @@ DOMAIN, KIND = "pair", heading_meaning.OWN_NUMBER
 VERSION = "number-question-v1"
 CLAIM, WITNESSED = mirror_pairs.NUMBER_CLAIM, number_proof.STATED
 OPEN = "OPEN"
-# The most different headings one question asks about.
+# The most different headings one question asks about. The same heading in another table is another one: a review sees the table.
 HEADINGS = 4
 # The most payments one answer writes: each of them reads the pairs of the whole case again.
 PAYMENTS = 10
@@ -159,7 +159,7 @@ def _stated(case_id, item, place, found=None):
 
 
 def _places(case_id, item, check):
-    """What the search found; {(heading, fact): [place, ...]} of the places the proof takes and a model can be asked about; and
+    """What the search found; {((heading, fact), its table): [place, ...]} of the places the proof takes and a model can be asked about; and
     why there is no question, or None. Every column of the book that writes the number alone in a cell must pass: one the
     proof refuses, or that nobody can be asked about, leaves the others without a question too."""
     found = evidence_number.search(case_id, item.number, _own_numbers(case_id, item.book), check=check)
@@ -174,7 +174,7 @@ def _places(case_id, item, check):
         asked = " ".join(place.heading.split()), "every_row"
         if (answer.proved and place.alone == place.rows == place.of and heading_meaning.asks(KIND, *asked)
                 and heading_meaning.review_packet(KIND, *asked) is not None):
-            headings.setdefault(asked, []).append(place)
+            headings.setdefault((asked, (place.headings, place.column)), []).append(place)
         elif answer.proved or place.alone:
             # "Contradicted": this place would do, but for another column.
             against |= answer.reason == "witness_heading"
@@ -200,7 +200,7 @@ def _verified(case_id, item, places, found=None):
     return claims.Verified("insufficient", claim=CLAIM, reason="proof_failed"), None
 
 
-def _looked(provider, case_id, item, heading, decision, places, active):
+def _looked(provider, case_id, item, heading, table, decision, places, active):
     """(what the review named after it looked for the number in the book's originals, whether the search it was given showed
     it one of these places)."""
     def check():
@@ -215,7 +215,7 @@ def _looked(provider, case_id, item, heading, decision, places, active):
         return finding
     looked = heading_meaning.look(
         provider, KIND, *heading, decision, {evidence_number.TOOL: tool._replace(run=run)}, {evidence_number.TOOL: tool.target_schema},
-        {"case_id": case_id}, active, context=CONTEXT, trace=review_trace.sink("number", active))
+        {"case_id": case_id}, active, context=CONTEXT, table=table, trace=review_trace.sink("number", active))
     result = looked.result
     delivered = _delivered(provider.official_review_receipt["tool_calls"], reads) if reads and result.terminal_matched else None
     wanted = {evidence_number.place_id(place) for place in places}
@@ -308,7 +308,7 @@ def ask(app, case_id, position):
         unit = DOMAIN, version, calibration.model_revision(now, review.REVIEW_VERSION)
         binding = {"source_revision": source, "analysis_revision": revision, "policy": VERSION, "packet_version": version,
                    "question_version": version, "threshold": calibration.binding(*unit),
-                   "review": review.binding(now, measured=calibration.reviews_measured(*unit))}
+                   "review": review.binding(now, measured=any(map(calibration.review_in_both_orders, calibration.unit_entries(*unit))))}
 
     rebind()
 
@@ -355,7 +355,7 @@ def ask(app, case_id, position):
         def ended(reason, first, **counts):
             return queue.Decision(gates.Gate(False, None, reason), first, {"headings": len(headings), "first_formed": 1, **counts}, digest)
 
-        asked = heading_meaning.ask(provider, KIND, [heading for heading, _ in headings], active)
+        asked = heading_meaning.ask(provider, KIND, [heading for (heading, _), _ in headings], active)
         if asked is None or not active():
             return "stale"
         # The gates of this computer. An entry's first threshold comes carried to it already (calibration.lookup).
@@ -367,7 +367,7 @@ def ask(app, case_id, position):
         agreed = [one for one in read if one[0].first_yes]
         first = formed((agreed or read)[0][1])
         # One place that says something else speaks against every other, and no review overrules it.
-        if any(plan.outcome.vetoed or not (plan.first_yes or plan.ask_review) for plan, _, _ in read):
+        if any(not (plan.first_yes or plan.ask_review) for plan, _, _ in read):
             return ended(DENIED if any(one.meaning == KIND.yes for _, readings, _ in read for one in readings.values()) else OTHER, first)
 
         def granted(entries, *, reviewed):
@@ -387,19 +387,19 @@ def ask(app, case_id, position):
         # Every heading must name the book's own number: the first one that does not ends the question. In a held-out run
         # the review is asked beside an agreement too, and what it says there is recorded only (`review_path_yes`).
         counts, reviews, gate, alone = dict(decision.counts), 0, None, True
-        for place, (heading, _) in zip(read, headings):
+        for place, ((heading, table), _) in zip(read, headings):
             if not place[0].ask_review:
                 continue
             # Every look is an attempt of its own on the case's library; the decision keeps the first one's to the write.
             attempt = replace(decision, first=heading_meaning.formed(KIND, place[1]),
                               wiki=ReviewLibrary() if reviews else decision.wiki)
-            looked, cited = _looked(provider, case_id, item, heading, attempt, place[2], active)
+            looked, cited = _looked(provider, case_id, item, heading, table, attempt, place[2], active)
             if not active() or attempt.wiki.case is not None and attempt.wiki.grant != decision.wiki.grant:
                 return "stale"
             reviews += 1
             for name, value in looked.result.counts.items():
                 counts[name] = counts.get(name, 0) + value
-            reviewed = heading_meaning.ask_review(provider, KIND, *heading, active, looked=looked)
+            reviewed = heading_meaning.ask_review(provider, KIND, *heading, active, looked=looked, table=table)
             if reviewed is None or not active():
                 return "stale"
             for order in heading_meaning.ORDERS:
