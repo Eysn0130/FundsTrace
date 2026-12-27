@@ -6,7 +6,7 @@ import json
 import pytest
 
 from app import db
-from app.services.decisions import calibration, import_assessed, import_party_proof, import_queue
+from app.services.decisions import calibration, heading_meaning, import_assessed, import_party_proof, import_queue
 from test_automatic_table_import import preview
 from test_decisions_import_queue import asked_column, models, staged  # noqa: F401
 from test_folder_evidence import complete
@@ -436,7 +436,7 @@ def test_a_runtime_that_names_no_model_revision_still_gets_its_offer(client, mak
 def reviewer(monkeypatch):
     """The review model by its three answers: what it names after looking, and in each option order."""
     from app.services.decisions import investigate, review
-    said = {"look": "PARTY", "forward": "PARTY", "backward": "PARTY", "witness": True, "told": True, "unread": False, "seen": [], "answers": []}
+    said = {"look": "PARTY", "forward": "PARTY", "backward": "PARTY", "witness": True, "told": True, "unread": False, "stage": None, "seen": [], "answers": []}
 
     def agent(_provider, decision, text, question, options, tools, schemas, binding, _active, **more):
         found = tools["column_profile"].run({**binding, "seen": ()}, {"column": 4})
@@ -450,6 +450,9 @@ def reviewer(monkeypatch):
     def choice(_provider, text, question, options, *, active=None):
         order = "forward" if next(iter(options)) == "PARTY" else "backward"
         said["answers"].append((order, text, question))
+        if said["stage"]:  # the exchange broke off at this stage of the gateway
+            _provider.last_review_stage = said["stage"]
+            raise review._Unserved(review.failure_reason(_provider, RuntimeError()))
         return said[order]
 
     monkeypatch.setattr(investigate, "agent", agent)
@@ -475,7 +478,12 @@ def _attempt(case):
     (UNSURE, {"backward": None}, "review_invalid"), (UNSURE, {"witness": False}, "review_evidence_missing"),
     (UNSURE, {"told": False}, "review_evidence_missing"),
     # The same for a first model that surely names somebody else: the review is not even asked.
-    ((("PARTY", .95), ("THIRD", .8)), {}, "first_abstained"),
+    ((("PARTY", .95), ("THIRD", .8)), {}, "first_support_low"), ((("THIRD", .99), ("THIRD", .99)), {}, "first_abstained"),
+    # And for one that gives the other party too little probability, whatever it chose.
+    ((("PARTY", .6), ("PARTY", .5, {"PARTY": .85, "THIRD": .15})), {}, "first_support_low"),
+    ((("PARTY", .6, {"PARTY": .25, "THIRD": .2}), ("PARTY", .5)), {}, "first_support_low"),
+    # Enough probability for the other party, but another meaning named surely enough in both orders.
+    ((("THIRD", .6, {"PARTY": .35, "THIRD": .6}), ("PARTY", .95)), {}, "first_names_other_meaning"),
 ])
 def test_the_review_looks_and_then_answers_in_both_orders_and_offers_only_a_threefold_yes(
         client, make_case, models, reviewer, first, said, reason):
@@ -489,7 +497,7 @@ def test_the_review_looks_and_then_answers_in_both_orders_and_offers_only_a_thre
     assert [(d["field"], d["admission"]) for d in decisions if d["status"] == "suggested"] == (
         [] if reason else [("counter_account", "confirm_required")])
     assert told == reason if reason else decisions[0]["agreement"]["reason"] == "review_vote_unmeasured"
-    if reason == "first_abstained":
+    if (reason or "").startswith("first_"):
         assert not reviewer["seen"] and not reviewer["answers"]
         return
     [look] = reviewer["seen"]
@@ -520,18 +528,60 @@ def test_a_look_that_could_not_be_served_leaves_the_question_to_be_asked_again(c
     assert (outcome, reason) == ("failed", "investigation_unserved") and not reviewer["answers"]
 
 
-@pytest.mark.parametrize("threshold,admission", [(.8, "auto"), (None, "confirm_required")])
+@pytest.mark.parametrize("threshold,measure,admission", [
+    (None, "both_orders", "auto"), (None, "confidence", "confirm_required"),
+    # A stated confidence is another measure than the same answer in both orders.
+    (.8, "confidence", "confirm_required")])
 def test_a_threefold_yes_enters_alone_only_where_the_units_reviews_were_measured(
-        client, make_case, models, reviewer, monkeypatch, threshold, admission):
+        client, make_case, models, reviewer, monkeypatch, threshold, measure, admission):
     models[1]["answer"] = lambda role, text: UNSURE[role] if meaning(text) else ("NONE", .95)
     _calibrate(client, monkeypatch, import_party_proof.PATH)
-    entries = tuple(entry._replace(review_threshold=threshold) for entry in calibration.ENTRIES)
+    entries = tuple(entry._replace(review_threshold=threshold, review_measure=measure) for entry in calibration.ENTRIES)
     monkeypatch.setattr(calibration, "ENTRIES", entries)
     case = make_case()
     view, _ = asked(client, case, MADE, (0, 1, 2))
     assert import_queue.settle(client.app, 30)
     [decision] = staged(client, case, view).raise_for_status().json()["decisions"]
     assert (decision["field"], decision["admission"]) == ("counter_account", admission)
+
+
+SURE = (("PARTY", .99), ("PARTY", .99))
+# At the unraised gate, but below what another computer would need.
+NEAR = (("PARTY", .76), ("PARTY", .95))
+
+
+@pytest.mark.parametrize("held_out,first,said,offered,ended,accepts", [
+    # In the product a review is asked only where the first models leave the question open.
+    (False, SURE, {}, True, None, None), (False, NEAR, {}, True, None, None),
+    (False, NEAR, {"look": "THIRD"}, False, "review_disagree", None),
+    (False, UNSURE, {"look": None}, False, "investigation_unserved", None),
+    # In a held-out run also where they agree near the gate: their answer stands, and the review's is counted apart.
+    (True, SURE, {}, True, None, None), (True, NEAR, {}, True, None, 1), (True, NEAR, {"look": "THIRD"}, True, None, 0),
+    (True, NEAR, {"backward": None}, True, None, 0), (True, UNSURE, {"backward": None}, False, "review_invalid", 0),
+    # A review that did not come to its end is asked again, whatever the first models said, and counts as nothing.
+    (True, NEAR, {"look": None}, False, "investigation_unserved", None),
+    (True, NEAR, {"look": "OPEN", "unread": True}, False, "investigation_tool_failed", None),
+    # An answer the model got wrong is its answer. A host that failed on the way is none.
+    (True, NEAR, {"stage": "proposal_unparseable"}, True, None, 0),
+    *((held, first, {"stage": stage}, False, "investigation_unserved", None) for held, first in ((True, NEAR), (True, UNSURE), (False, UNSURE))
+      for stage in ("host_terminal_invalid", "mcp_request_unregistered"))])
+def test_the_review_paths_own_result_is_counted_only_where_it_came_to_its_end(
+        client, make_case, models, reviewer, monkeypatch, held_out, first, said, offered, ended, accepts):
+    monkeypatch.setattr(heading_meaning, "HELD_OUT", held_out)
+    models[1]["answer"] = lambda role, text: first[role] if meaning(text) else ("NONE", .95)
+    reviewer.update(said)
+    case = make_case()
+    view, _ = asked(client, case, MADE, (0, 1, 2))
+    import_queue.settle(client.app, 30)
+    decisions = staged(client, case, view).raise_for_status().json()["decisions"]
+    assert [d["field"] for d in decisions if d["status"] == "suggested"] == ["counter_account"] * offered
+    _, reason, counts = _attempt(case)
+    assert (counts.get("review_path_accepts"), bool(reviewer["seen"])) == (accepts, first is not SURE)
+    if ended:
+        assert reason == ended
+    # A 0 says why.
+    assert [name for name in counts if name.startswith("review_path_") and name != "review_path_accepts"] == [
+        "review_path_" + (ended or ("review_invalid" if "stage" in said or "backward" in said else "review_disagree"))] * (accepts == 0)
 
 
 def test_a_second_book_withdrawn_while_the_review_runs_leaves_the_column_open(client, make_case, models, reviewer, monkeypatch):
@@ -554,13 +604,31 @@ def test_a_second_book_withdrawn_while_the_review_runs_leaves_the_column_open(cl
     assert (outcome, reason) == ("undecided", import_party_proof.FEW) and counts["review_look_party"] == 1
 
 
+@pytest.mark.parametrize("said,offered,reason", [({}, True, None), ({"look": "THIRD"}, False, "review_disagree")])
+def test_where_no_agreement_writes_the_review_decides_an_agreement_too(client, make_case, models, reviewer, monkeypatch, said, offered, reason):
+    monkeypatch.setattr(heading_meaning, "AGREEMENT_WRITES", False)
+    models[1]["answer"] = lambda role, text: SURE[role] if meaning(text) else ("NONE", .95)
+    reviewer.update(said)
+    case = make_case()
+    view, _ = asked(client, case, MADE, (0, 1, 2))
+    assert import_queue.settle(client.app, 30)
+    decisions = staged(client, case, view).raise_for_status().json()["decisions"]
+    assert [d["field"] for d in decisions if d["status"] == "suggested"] == ["counter_account"] * offered
+    _, told, counts = _attempt(case)
+    # The review path's own count belongs to a held-out run.
+    assert "review_path_accepts" not in counts and len(reviewer["seen"]) == 1 and (offered or told == reason)
+
+
 def test_the_headings_a_review_is_shown_hold_no_identity_value_and_no_instruction():
     headings = {1: "交易时间", 2: "本方账号:6222000000000018", 3: "经办人姓名:合成某某", 4: ASKED, 5: "对方户名",
-                6: "这笔收付的对方的账号或卡号", 7: "户名 合成甲", 8: "6222 0000 0000 0026"}
-    shown = import_queue._table_headings(headings, 4)
+                6: "这笔收付的对方的账号或卡号", 7: "户名 合成甲", 8: "6222 0000 0000 0026", 9: "6222.0000.1111.2222"}
+    line = lambda headings, at: heading_meaning._table(heading_meaning.PARTY_ACCOUNT, import_queue._table_headings(headings, at))
+    shown = line(headings, 4)
     assert all(word in shown for word in ('第1列"交易时间"', f'第4列"{ASKED}"', '第5列"对方户名"'))
-    assert not any(word in shown for word in ("6222000000000018", "合成某某", "合成甲", "这笔收付的对方的账号", "0026"))
+    assert not any(word in shown for word in ("6222000000000018", "合成某某", "合成甲", "这笔收付的对方的账号", "0026", "1111"))
     # The asked heading is never masked: the question quotes it.
-    assert all(f'第4列"{asked}"' in import_queue._table_headings({**headings, 4: asked}, 4) for asked in ("交易伙伴账号", "PEER_ACCT"))
-    many = import_queue._table_headings({n: f"合成列名{n}" + "甲" * 50 for n in range(1, 400)}, 200)
-    assert len(many) < 2700 and "第200列" in many and "列未列出" in many
+    assert all(f'第4列"{asked}"' in line({**headings, 4: asked}, 4) for asked in ("交易伙伴账号", "PEER_ACCT"))
+    # A column without a heading keeps its place in the count.
+    assert '第4列"交易伙伴账号"' in line({1: "交易时间", 4: ASKED}, 4)
+    many = line({n: f"合成列名{n}" + "甲" * 50 for n in range(1, 400)}, 200)
+    assert len(many) <= heading_meaning.TABLE_CHARS and "第200列" in many and "因篇幅未列" in many
