@@ -1776,7 +1776,9 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
             if ((fact["path"], fact["row"]) not in rivals
                     and ledgers.way(fact) == ledgers.way(original) and other(fact)
                     and (fact["time"] <= back["time"] or fact.get("midnight") or back.get("midnight"))
-                    and not ledgers.refuted(fact, back) and not another(fact, back)
+                    # Of the first moment of a book no row before it says how a payment moved: its flag does.
+                    and (exact and ledgers.moment(fact) == ledgers.moment(ledgers.rows[_book(fact)][0]) or not ledgers.refuted(fact, back))
+                    and not another(fact, back)
                     and (fact["time"] != back["time"] or leads(fact, back) is not False)):
                 return fact
         return None

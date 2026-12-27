@@ -269,6 +269,12 @@ def test_two_equal_payments_to_one_party_leave_nothing_to_ask(client, make_case)
     assert _flows(client, cid) == [乙付] and _asked(cid) == []
 
 
+def test_two_payments_of_the_first_second_of_a_book_are_asked_about(client, make_case):
+    cid, first = make_case("开头同秒两笔"), [TWO[0], PAID[1], *TWO[2:]]
+    _load(client, cid, [first, LOWER, LOWER_BACK, _last("1395.00")])
+    assert _flows(client, cid) == [(OWN, 戊, "100.00")] and _asked(cid) == ["S199"]
+
+
 def test_every_party_the_balance_alone_chose_is_asked_about():
     """Invented ledgers of which it is known what came back: the total is never wrong, and a wrong party never silent."""
     import random
