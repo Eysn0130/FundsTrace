@@ -1125,30 +1125,35 @@ def _one_party_column(source_id):
     return bool(fields) and not any(field.startswith(("payer_", "payee_")) and field.endswith(("account", "card")) for field in fields)
 
 
-def known_numbers(case_id, accounts):
+def known_numbers(case_id, accounts, *, in_parts=False):
     """{account: every number that may be its own}: its written spellings, cards and joined numbers, and a
-    card other accounts claim as well. Nobody knows whose that card is, so it is not nobody's concern."""
+    card other accounts claim as well. Nobody knows whose that card is, so it is not nobody's concern.
+
+    ``in_parts``: for many accounts, the case's records are read one part after another (``scoped_flows.found``)."""
     accounts = sorted(accounts)
     if not accounts:
         return {}
     known = {account: {account_keys.spelling_key(account) or account} for account in accounts}
-    flows = scoped_flows.of(case_id, accounts)
-    cards = f"""union select f.self_account,c.own_card from flow_source_cards c join {flows} f on f.id=c.flow_id
-            where c.case_id=? and c.own_account=f.raw_self_account and f.self_account in (select * from wanted)""" if db.q_raw(
-        "select 1 from flow_source_cards where case_id=? limit 1", [case_id]) else ""
     # Kept while it runs are the names written another way alone: those of all records of a large case would not fit.
-    for row in db.q_raw(f"""with wanted as (select unnest(?::varchar[]) account),
+    written = """with wanted as (select unnest(?::varchar[]) account),
             named as materialized (select distinct unnest([self_account,payer_account,payee_account]) account,
                 unnest([raw_self_account,raw_payer_account,raw_payee_account]) raw from {flows}
                 where (self_account,payer_account,payee_account) is distinct from (raw_self_account,raw_payer_account,raw_payee_account))
+        select account,raw from named where account in (select * from wanted)"""
+    values = [accounts]
+    if db.q_raw("select 1 from flow_source_cards where case_id=? limit 1", [case_id]):
+        written += """ union select f.self_account,c.own_card from flow_source_cards c join {flows} f on f.id=c.flow_id
+            where c.case_id=? and c.own_account=f.raw_self_account and f.self_account in (select * from wanted)"""
+        values.append(case_id)
+    found = (scoped_flows.found(case_id, written, values, view="effective_flows") if in_parts
+             else db.q_raw(written.replace("{flows}", scoped_flows.of(case_id, accounts)), values))
+    found += db.q_raw("""with wanted as (select unnest(?::varchar[]) account)
         select account,raw_account raw from effective_account_subjects where case_id=? and account in (select * from wanted)
-        union select account,raw from named where account in (select * from wanted)
         union select account,card from (select unnest(accounts) account,card from card_account_conflicts where case_id=?)
             where account in (select * from wanted)
         union select entity_id,unnest([endpoint_account,endpoint_card]) from resolved_endpoints
-            where case_id=? and entity_id in (select * from wanted)
-            {cards}""",
-                        [accounts, *[case_id] * (4 if cards else 3)]):
+            where case_id=? and entity_id in (select * from wanted)""", [accounts, *[case_id] * 3])
+    for row in found:
         if row["raw"]:
             known[row["account"]].add(account_keys.spelling_key(row["raw"]) or row["raw"])
     return known
@@ -1157,9 +1162,11 @@ def known_numbers(case_id, accounts):
 def own_numbers(case_id, account):
     """Every number the case knows the account by (``known_numbers``)."""
     def read():
-        # Asked of one account it reads the case's records as asked of every own account: those are read together.
-        kept = _of_case("numbers", case_id, lambda: known_numbers(case_id, _own_accounts(case_id)))
-        return kept[account] if account in kept else known_numbers(case_id, [account])[account]
+        # Asked of one account it often reads all of the case's records, as asked of every own account: those are read
+        # together where the answer is kept, which it is not within a transaction.
+        together = {} if getattr(db._transaction_state, "depth", 0) else _of_case(
+            "numbers", case_id, lambda: known_numbers(case_id, _own_accounts(case_id), in_parts=True))
+        return together[account] if account in together else known_numbers(case_id, [account])[account]
     return _once(("numbers", case_id, account), read)
 
 

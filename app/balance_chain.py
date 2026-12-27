@@ -611,8 +611,8 @@ def _wall_span(row):
     return stamp, stamp
 
 
-def _cached(case_id, revision, part, compute):
-    """One case's chain facts, kept for its current analysis revision only."""
+def _cached(case_id, revision, part, compute, most=None):
+    """One case's chain facts, kept for its current analysis revision only; one of more than ``most`` items is not kept."""
     from . import db
     if revision is None or getattr(db._transaction_state, "depth", 0):
         return compute()
@@ -628,6 +628,8 @@ def _cached(case_id, revision, part, compute):
             _CACHE.move_to_end(key)
             return _CACHE[key][1]
     value = compute()
+    if most is not None and len(value) > most:
+        return value
     with _CACHE_LOCK:
         for stale in [item for item in _CACHE if item[:2] == (database, case_id) and item[2] != revision]:
             del _CACHE[stale]
@@ -637,11 +639,15 @@ def _cached(case_id, revision, part, compute):
     return value
 
 
+# Beyond so many rows what a journal says is read again for each question: Python would hold it outside the engine's limit.
+_MOST_KEPT = 50_000
+
+
 def kept(case_id, part, compute):
     """What the journal of a case says as a whole, kept like its chain facts."""
     from . import db
     state = db.q_raw("select revision from analysis_state where case_id=?", [case_id])
-    return _cached(case_id, state[0]["revision"] if state else None, ("journal", part), compute)
+    return _cached(case_id, state[0]["revision"] if state else None, ("journal", part), compute, _MOST_KEPT)
 
 
 def _cached_member(case_id, revision, source_id, member_path):

@@ -8,7 +8,7 @@ import json
 
 import pytest
 
-from app import balance_chain, db, ledger_navigation, principal_ledger, table_amount_sign
+from app import analysis_snapshot, balance_chain, db, ledger_navigation, principal_ledger, table_amount_sign
 from app.services import trace_group_evidence
 import test_feedback_import_api as archives
 from test_automatic_table_import import preview
@@ -68,6 +68,12 @@ def _add(client, cid, content, disposition="unresolved"):
     return batch
 
 
+def _edit(cid, statement, params):
+    """The journal changed by hand, and as every write to a case it moves the revision."""
+    db.x(statement, params)
+    analysis_snapshot.invalidate(cid, refresh_source_index=False)
+
+
 def _held(cid, reason=HELD):
     found = _range(cid)
     assert (found["conditional_group_share"] is None) is (reason in found["reasons"])
@@ -124,15 +130,34 @@ def test_an_open_row_holds_back_only_what_it_could_change(client, make_case, gro
                     "from import_source_operations where case_id=? and batch_id=?) order by source_row", [cid, cid, batch])
     assert [row["disposition"] for row in rows] == ["unresolved"] * len(lines)
     assert _held(cid)
-    db.x("update import_records set disposition='non_monetary' where case_id=? and disposition='unresolved'", [cid])
+    _edit(cid, "update import_records set disposition='non_monetary' where case_id=? and disposition='unresolved'", [cid])
     assert not _held(cid)
     wrong = {}
     for (name, _, held), row in zip(lines, rows, strict=True):
-        db.x("update import_records set disposition='unresolved' where source_id=? and record_no=?", [row["source_id"], row["record_no"]])
+        _edit(cid, "update import_records set disposition='unresolved' where source_id=? and record_no=?", [row["source_id"], row["record_no"]])
         if _held(cid) is not held:
             wrong[name] = held
-        db.x("update import_records set disposition='non_monetary' where source_id=? and record_no=?", [row["source_id"], row["record_no"]])
+        _edit(cid, "update import_records set disposition='non_monetary' where source_id=? and record_no=?", [row["source_id"], row["record_no"]])
     assert not wrong
+
+
+@pytest.mark.parametrize("peer", [E, A])
+def test_cells_read_again_in_place_are_asked_again(client, make_case, tmp_path, peer):
+    """An upgrade that reads a file alike writes its identity cells anew; only where they say something else has the case changed."""
+    from app.services import upgrade_reread
+    cid = _started(client, make_case, _BOOK)
+    _add(client, cid, _open(D, E))
+    assert not _held(cid)
+    before = analysis_snapshot.revision(cid)
+    cells = tmp_path / "cells.parquet"
+    columns = ",".join(f"replace(account_value,'{E}','{peer}') account_value" if name == "account_value" else name
+                       for name in upgrade_reread._IDENTITY_COLUMNS)
+    db.con().execute(f"""copy (select source_id,{columns} from import_identity_cells where case_id={cid} and source_id in
+        (select source_id from import_records where case_id={cid} and disposition='unresolved')) to '{cells}' (format parquet)""")
+    with db.transaction():
+        upgrade_reread._mark_read(cid, [], (), cells)
+    assert _held(cid) is (peer == A)
+    assert (analysis_snapshot.revision(cid) == before) is (peer == E)
 
 
 def test_a_card_of_the_account_is_the_account(client, make_case):
@@ -149,7 +174,7 @@ def test_the_numbers_of_all_accounts_read_together_are_those_read_one_by_one(cli
     imported(client, cid, _carded(statement(A, ("2025-01-02 09:00:00", E, "出", "9.00"))), "card.csv")
     imported(client, cid, _own(D, CARD), "d.csv")
     accounts = ledger_navigation._own_accounts(cid)
-    together = ledger_navigation.known_numbers(cid, accounts)
+    together = ledger_navigation.known_numbers(cid, accounts, in_parts=True)
     assert CARD in together[A] and {A, D} <= {*accounts}
     assert together == {account: ledger_navigation.known_numbers(cid, [account])[account] for account in accounts}
 
@@ -295,7 +320,7 @@ def test_a_payment_and_what_cancelled_it_hold_back_the_account_they_are_booked_i
     for name, (facts, held) in _PAIRS.items():
         if facts:
             facts = {"currency": "CNY", **facts, "account": facts["account"] and balance_chain.account_key(facts["account"])}
-        db.x("""update import_records set disposition='cancelled',reason_code='matched_cancellation',details_json=? where case_id=?
+        _edit(cid, """update import_records set disposition='cancelled',reason_code='matched_cancellation',details_json=? where case_id=?
             and disposition in ('unresolved','cancelled')""", [json.dumps({balance_chain.PENDING_FIELD: json.dumps(facts)} if facts else {}), cid])
         assert _held(cid, CANCELLED) is held, name
 
@@ -315,7 +340,7 @@ def test_a_traced_step_follows_the_book_that_frees_it(client, make_case, monkeyp
     anchor, out = ids[B, A, "100.03"], [ids[A, C, "20.01"], ids[A, D, "30.02"]]
     imported(client, cid, _open(own, "", clock="2026-05-01 10:30:00" if pair else "2020-05-01 09:30:00"), "open.csv")
     if pair:
-        db.x("""update import_records set disposition='cancelled',reason_code='matched_cancellation' where case_id=?
+        _edit(cid, """update import_records set disposition='cancelled',reason_code='matched_cancellation' where case_id=?
             and disposition='unresolved'""", [cid])
     assert trace(client, cid, anchor)["picked_ids"] == []
 
