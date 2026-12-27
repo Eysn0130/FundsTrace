@@ -1192,6 +1192,12 @@ def _project(evidence, collect_endpoints, staging):
         case.card_accounts = short | claims | {
             number: {nodes.get(account, account)} for number, account in currency_ledgers.items()}
 
+    @lru_cache(maxsize=128)
+    def given(card):
+        """The other accounts the registers of the case give a card, and those with their subaccounts."""
+        ledgers = card_ledgers[card] - {card}
+        return ledgers, ledgers | {child for (_, parent), children in children_by_parent.items() if parent in ledgers for child in children}
+
     # A ledger recurs as both self and one side of many observations. Cache
     # only within this replay: the mutable targets belong to these declarations.
     @lru_cache(maxsize=128)
@@ -1339,8 +1345,8 @@ def _project(evidence, collect_endpoints, staging):
                 # it, and two accounts that rows write beside the card still contradict each other.
                 stated = targets - {card}
                 if targets and not stated:
-                    stated = card_ledgers[card] - {card}
-                    allowed |= stated | {child for (_, parent), children in children_by_parent.items() if parent in stated for child in children}
+                    stated, theirs = given(card)
+                    allowed |= theirs
                     stated = stated or len(beside.get(card, set()) | counter_cards.get(card, set())) > 1
                 conflict = bool(number and stated and number not in allowed) or mixed and ambiguity and bool(card_targets.get((bank, number), set()))
                 state = "conflict" if conflict else "unscoped" if bank.startswith("unscoped:") else "identifier_undetermined" if kind == "identifier" else "card_only" if kind == "card" else "resolved"
