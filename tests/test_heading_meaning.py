@@ -387,8 +387,12 @@ def test_whatever_another_computer_does_the_held_out_run_has_counted(monkeypatch
     (each figure up to one drift away, the choice changing where the figures allow): where the product there
     asks the review, the held-out run asked it; where the product there takes the agreement, the held-out run
     counted the agreement; and whatever the product there writes, the held-out run's answer holds too. The
-    readings model d1-2B, whose confidence is the probability of what it chose; nothing in the plan needs that
-    tie, it only keeps the combinations to ones a model can give."""
+    readings model d1-2B, whose confidence is the probability of what it chose. The plan needs that tie in one
+    place only: the held-out run skips the review where both models are at the gate raised twice (about 0.978),
+    which must mean that the allowing meaning stays the choice one drift away. For d1-2B that holds by identity.
+    D3-nano's confidence is one minus the normalised entropy; over four options 0.978 forces its top probability
+    to about 0.995, one drift lower still about 0.96, so its choice cannot change either. If D3-nano's measure
+    of confidence is ever changed, this step has to be argued again."""
     monkeypatch.setattr(meaning, "AGREEMENT_WRITES", agreement_writes)
     one = _readings_of_one_model()
     checked = against = 0
