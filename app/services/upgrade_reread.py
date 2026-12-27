@@ -681,7 +681,42 @@ _KEY = ("original", "member_path", "member", "source_row")
 _K = ",".join(_KEY)
 _TEMP = ("reread_sources", "reread_before", "reread_after", "reread_before_src", "reread_after_src",
          "reread_bflows", "reread_aflows", "reread_unmatched", "reread_kept", "reread_tangled", "reread_keys", "reread_pairs", "reread_records",
-         "reread_tracked", "reread_elsewhere", "reread_owned", "reread_edges", *tracing.HELD)
+         "reread_tracked", "reread_elsewhere", "reread_owned", "reread_edges", "reread_counted", *tracing.HELD)
+
+
+# More records than this are compared through files: of 1.63 million, the comparison tables kept 1.7 GB in memory, and
+# more once the user's work was carried over, out of the 2 GB the whole write has. The engine has no overflow folder.
+_FILED_ROWS = 250_000
+# Records whose facts are read together (``_capture``): their joins hold the facts of these alone.
+_CAPTURED_ROWS = 131_072
+# The folder of these files while a large case is compared (under the write lock), else None.
+_filed = None
+
+
+def _keep(name, select, params=(), *, first=True):
+    """Keep the rows of ``select`` as comparison table ``name``, added to those kept before unless ``first``.
+    Of a large case it is a view of files. A file holds no 128-bit whole number: none of these tables has one."""
+    if _filed is None:
+        db.x((f"create temp table {name} as " if first else f"insert into {name} ") + select, list(params))
+        return
+    at = len(list(_filed.glob(f"{name}-*.parquet")))
+    db.x(f"copy ({select}) to {_quoted(_filed / f'{name}-{at:05d}.parquet')} (format parquet, row_group_size {_ROW_GROUP})", list(params))
+    if first:
+        db.x(f"create temp view {name} as select * from read_parquet({_quoted(_filed / f'{name}-*.parquet')}, hive_partitioning=false)")
+
+
+def _open_files(case_id):
+    """The folder for a large case's comparison, registered apart from the write: a start after a stopped one deletes it."""
+    global _filed
+    rows = db.q_raw("""select count(*) n from import_records where case_id=? and source_id in (select old_source from reread_sources)""",
+                    [case_id])[0]["n"]
+    if rows <= _FILED_ROWS:
+        return
+    folder = revision_root() / str(case_id) / uuid.uuid4().hex
+    with db.con().cursor() as beside:
+        beside.execute("insert into reread_folder_gc(path,registered_at) values (?,?)", [str(folder), _now()])
+    folder.mkdir(parents=True)
+    _filed = folder
 
 
 def _hold(case_id, replacing, pair=_PAIR_COLUMNS):
@@ -701,6 +736,7 @@ def _hold(case_id, replacing, pair=_PAIR_COLUMNS):
         join import_sources s on s.case_id=o.case_id and s.sha256=o.sha256 and s.size_bytes=o.size_bytes
         where o.case_id=? and s.source_id in (select unnest(?::varchar[]))
           and o.source_id not in (select unnest(?::varchar[]))""", [case_id, olds, [*olds, *news]])
+    _open_files(case_id)
     _capture("reread_before", case_id, "old_source", pair)
     db.x("create temp table reread_tracked as select flow_id,canvas_id,tracked_at from tracked_flows where case_id=?",
          [case_id])
@@ -717,14 +753,13 @@ def _follow(case_id, pair=_PAIR_COLUMNS):
     # digest only routes the work, never proves two postings equal.
     for index, predicate in _row_partitions():
         for side, source in (("b", "reread_before"), ("a", "reread_after")):
-            write = f"create temp table reread_{side}flows as" if index == 0 else f"insert into reread_{side}flows"
-            db.x(f"""{write}
+            _keep(f"reread_{side}flows", f"""
                 select {_K}, flow_id, bool_or(counted) counted, any_value(fact_digest) fact_digest,
                        any_value(fact_hi) fact_hi, any_value(fact_lo) fact_lo, any_value(display_digest) display_digest,
                        any_value(both_hi) both_hi, any_value(both_lo) both_lo, any_value(pair_digest) pair_digest,
                        any_value(amount) amount, any_value(currency) currency, any_value(payer_account) payer_account,
                        any_value(payee_account) payee_account, any_value(trade_time) trade_time, any_value(balance) balance
-                from {source} where flow_id is not null and {predicate} group by {_K}, flow_id""")
+                from {source} where flow_id is not null and {predicate} group by {_K}, flow_id""", first=index == 0)
 
 
 # Number cells other registrations gained: an upload stores those of registered
@@ -752,24 +787,32 @@ def _capture(name, case_id, side, pair):
     record = ("to_json(struct_pack(k := r.record_key, d := case when r.disposition in ('imported','duplicate') then 'linked' "
               "else r.disposition end, c := r.reason_code, j := r.details_json, hi := c.hi, lo := c.lo))")
     sources = f"(select {side} from reread_sources)"
+    db.x(f"""create temp table reread_counted as select id from source_effective_flows
+        where case_id=? and id in (select flow_id from flow_sources
+            where case_id=? and disposition in ('imported','duplicate') and source_id in {sources})""", [case_id, case_id])
     # import_transaction fixes join order. Restrict the links before
-    # building any hash table of wide flow facts. The effective view still
-    # evaluates cancellation and ledger membership against the entire case.
-    db.x(f"""create temp table {name} as
+    # building any hash table of wide flow facts.
+    for index, (some, low, high) in enumerate(_record_pages(case_id, sources)):
+        here, params = "", [case_id, some]
+        if high is not None:
+            here, params = "and {} between ?::bigint and ?::bigint", [case_id, some, low, high]
+        _keep(name, f"""
         with links as materialized (
             select case_id, source_id, source_row, flow_id from flow_sources
-            where case_id=? and disposition in ('imported','duplicate') and source_id in {sources}),
+            where case_id=? and disposition in ('imported','duplicate') and source_id in (select unnest(?::varchar[]))
+              {here.format('source_row')}),
         facts_here as materialized (
             select id,case_id,{','.join((*_FACT_COLUMNS, *_DISPLAY_COLUMNS))}
             from flows where case_id=? and id in (select flow_id from links)),
-        counted_here as materialized (
-            select id,case_id from source_effective_flows
-            where case_id=? and id in (select flow_id from links)),
+        counted_here as materialized (select id from reread_counted where id in (select flow_id from links)),
+        rows_here as materialized (select source_id, member_path, source_row from import_records
+            where case_id=? and source_id in (select unnest(?::varchar[])) {here.format('record_no')}),
         cells as (
             select source_id, member_path, source_row, sum(md5_number_upper(cell)) hi, sum(md5_number_lower(cell)) lo
             from (select *, to_json(struct_pack(h := header_row, w := header_width, c := column_index, t := heading,
                                                 l := literal, k := kind)) cell
-                  from source_number_cells where case_id=? and source_id in {sources}) group by all)
+                  from source_number_cells semi join rows_here using (source_id, member_path, source_row)
+                  where case_id=? and source_id in (select unnest(?::varchar[]))) group by all)
         select s.sha256 original, r.member_path, m.sha256 member, r.source_row, r.source_id, r.record_no, s.filename,
                md5_number_upper({record}) record_hi, md5_number_lower({record}) record_lo,
                f.id flow_id, e.id is not null counted,
@@ -779,18 +822,19 @@ def _capture(name, case_id, side, pair):
                case when f.id is not null then hash({display}) end display_digest,
                case when f.id is not null then md5_number_upper({both}) end both_hi,
                case when f.id is not null then md5_number_lower({both}) end both_lo,
-               case when f.id is not null then md5_number({pair}) end pair_digest,
+               case when f.id is not null then md5({pair}) end pair_digest,
                cast(f.amount as varchar) amount, f.currency, f.payer_account, f.payee_account,
                cast(f.trade_time as varchar) trade_time, cast(f.balance as varchar) balance
         from import_records r
-        semi join {sources} wanted on wanted.{side}=r.source_id
         join import_sources s on s.case_id=r.case_id and s.source_id=r.source_id
         join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
         left join cells c on c.source_id=r.source_id and c.member_path=r.member_path and c.source_row=r.source_row
         left join links fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
         left join facts_here f on f.case_id=fs.case_id and f.id=fs.flow_id
-        left join counted_here e on e.case_id=f.case_id and e.id=f.id
-        where r.case_id=?""", [case_id] * 5)
+        left join counted_here e on e.id=f.id
+        where r.case_id=? and r.source_id in (select unnest(?::varchar[])) {here.format('r.record_no')}""",
+              [*params, case_id, *params, case_id, some, *params], first=index == 0)
+    db.con().execute("drop table reread_counted")
     db.x(f"""create temp table {name}_src as
         with described as (
             select i.source_id, i.readings_json reading,
@@ -808,9 +852,32 @@ def _capture(name, case_id, side, pair):
         select source_id, reading, md5_number(to_json(facts)) digest from described""", [case_id])
 
 
+def _record_pages(case_id, sources):
+    """[(sources, first and last record, or None for all)]: about ``_CAPTURED_ROWS`` records at a time, small sources
+    together; one page at least."""
+    pages, together, n = [], [], 0
+    for row in db.q_raw(f"""select source_id, count(*) n, max(record_no) last from import_records
+            where case_id=? and source_id in {sources} group by source_id order by source_id""", [case_id]):
+        if row["n"] > _CAPTURED_ROWS:
+            pages += [([row["source_id"]], low, low + _CAPTURED_ROWS - 1) for low in range(0, row["last"] + 1, _CAPTURED_ROWS)]
+            continue
+        if together and n + row["n"] > _CAPTURED_ROWS:
+            pages.append((together, None, None))
+            together, n = [], 0
+        together.append(row["source_id"])
+        n += row["n"]
+    return [*pages, *([(together, None, None)] if together or not pages else [])]
+
+
 def _drop_temp():
+    global _filed
+    views = {name for name, in db.con().execute("select view_name from duckdb_views() where temporary and not internal").fetchall()}
     for name in _TEMP:
-        db.con().execute(f"drop table if exists {name}")
+        db.con().execute(f"drop {'view' if name in views else 'table'} if exists {name}")
+    if _filed is not None:
+        folder, _filed = _filed, None
+        # What stays (a file another program has open) is still registered, and deleted with the next revision folder.
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def _release(error=None):
@@ -877,8 +944,7 @@ def _diff():
     from decimal import Decimal
     # Counted flows no counted flow of equal business facts answers, ranked within their row.
     for index, predicate in _row_partitions():
-        write = "create temp table reread_unmatched as" if index == 0 else "insert into reread_unmatched"
-        db.x(f"""{write}
+        _keep("reread_unmatched", f"""
             with b as (select *, row_number() over (partition by {_K}, fact_digest order by flow_id) n from reread_bflows where counted and {predicate}),
                  a as (select *, row_number() over (partition by {_K}, fact_digest order by flow_id) n from reread_aflows where counted and {predicate}),
                  ub as (select b.* from b anti join a using ({_K}, fact_digest, n)),
@@ -888,7 +954,7 @@ def _diff():
                  sizes as (select {_K}, count(*) filter (where side='b') ub, count(*) filter (where side='a') ua
                            from both_sides group by {_K})
             select ranked.*, case when rank <= least(ub, ua) then 'changed' when side='a' then 'added' else 'removed' end kind
-            from ranked join sizes using ({_K})""")
+            from ranked join sizes using ({_K})""", first=index == 0)
     # Per original row, fixed-size fingerprints instead of lists (lists of every flow and record per
     # row exceed the engine's 1 GiB budget on a million rows, measured, and cannot spill): the count
     # and the sums of both 64-bit halves of each element's MD5 over its canonical JSON, apart for
@@ -900,8 +966,7 @@ def _diff():
                                f"uh := sum({hi}) filter (where not counted), ul := sum({lo}) filter (where not counted))")
     for index, predicate in _row_partitions():
         where = f"where {predicate}"
-        write = "create temp table reread_keys as" if index == 0 else "insert into reread_keys"
-        db.x(f"""{write}
+        _keep("reread_keys", f"""
         with fb as (select {_K}, {multiset('fact_hi', 'fact_lo')} fi, {multiset('both_hi', 'both_lo')} di
                     from reread_bflows {where} group by {_K}),
              fa as (select {_K}, {multiset('fact_hi', 'fact_lo')} fi, {multiset('both_hi', 'both_lo')} di
@@ -917,7 +982,7 @@ def _diff():
                           left join rb using ({_K}) left join ra using ({_K}))
         select {_K}, case when is_content then 'content' when bfi is distinct from afi then 'other'
                           when bdi is distinct from adi then 'display' else 'other' end kind
-        from compared where is_content or bfi is distinct from afi or bri is distinct from ari or bdi is distinct from adi""")
+        from compared where is_content or bfi is distinct from afi or bri is distinct from ari or bdi is distinct from adi""", first=index == 0)
     rows = db.q_raw("select count(*) filter (where kind='display') display, count(*) filter (where kind='other') other from reread_keys")[0]
     elsewhere = abs(db.q_raw("""select coalesce(sum(case side when 'a' then n else -n end), 0) n
         from reread_elsewhere""")[0]["n"])
@@ -1125,8 +1190,7 @@ def _pair_flows():
     accounts, time and balance) are unchanged.
     """
     for index, predicate in _row_partitions():
-        write = "create temp table reread_pairs as" if index == 0 else "insert into reread_pairs"
-        db.x(f"""{write}
+        _keep("reread_pairs", f"""
             with b as (select {_K}, flow_id, fact_digest, display_digest, pair_digest,
                           row_number() over (partition by {_K}, fact_digest, display_digest order by flow_id) n
                        from reread_bflows where {predicate}),
@@ -1147,13 +1211,12 @@ def _pair_flows():
                         from a2 anti join (select {_K}, new_id flow_id from facts) w using ({_K}, flow_id)),
                  rest as (select {_K}, rb.flow_id old_id, ra.flow_id new_id, rb.pair_digest = ra.pair_digest same_pair
                           from rb join ra using ({_K}, k))
-            select * from whole union all select * from facts union all select * from rest""")
+            select * from whole union all select * from facts union all select * from rest""", first=index == 0)
     # Each replaced record (old source, record) -> the record of its new registration with the same
     # original row on the paired flow (review H-1: an original registered twice keeps both records).
     on = lambda left, right: " and ".join(f"{left}.{column}={right}.{column}" for column in _KEY)
     for index, predicate in _row_partitions():
-        write = "create temp table reread_records as" if index == 0 else "insert into reread_records"
-        db.x(f"""{write}
+        _keep("reread_records", f"""
             with b as (select r.source_id old_source, r.record_no old_row, r.flow_id old_id, s.new_source, {', '.join(f'r.{c}' for c in _KEY)},
                               row_number() over (partition by s.new_source, {', '.join(f'r.{c}' for c in _KEY)}, r.flow_id
                                                  order by r.record_no) n
@@ -1165,7 +1228,7 @@ def _pair_flows():
                          and source_id in (select new_source from reread_sources where replaced))
             select b.old_source, b.old_row, b.old_id, a.new_source, a.new_row, p.new_id, p.same_pair
             from b join (select * from reread_pairs where {predicate}) p on {on('p', 'b')} and p.old_id=b.old_id
-            join a on a.new_source=b.new_source and {on('a', 'b')} and a.new_id=p.new_id and a.n=b.n""")
+            join a on a.new_source=b.new_source and {on('a', 'b')} and a.new_id=p.new_id and a.n=b.n""", first=index == 0)
 
 
 def _quoted(path):
