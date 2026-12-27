@@ -45,9 +45,9 @@ def _same(cid):
     return {row["flow_id"] for row in db.q_raw("select flow_id from mirror_pairs where case_id=? and rule='decided_same'", [cid])}
 
 
-def _together(cid, *numbers):
+def _together(cid, *numbers, **options):
     return mirror_pairs.decide_pairs(cid, [lambda number=number: (_pairs(cid, number), _proof(cid, number)) for number in numbers],
-                                     analysis_snapshot.revision(cid))
+                                     analysis_snapshot.revision(cid), **options)
 
 
 def test_together_they_say_what_they_say_one_by_one(case, monkeypatch):
@@ -94,9 +94,9 @@ def test_a_waiting_person_goes_first(case, monkeypatch):
     monkeypatch.setattr(foreground, "kept_waiting", lambda _seconds: True)
     with pytest.raises(foreground.GaveWay):
         _together(cid, N, N2)
-    monkeypatch.undo()
     assert _state(cid) == before and analysis_snapshot.revision(cid) == revision
-    assert all(_together(cid, N, N2)["written"])
+    # After giving way again and again it runs to its end.
+    assert all(_together(cid, N, N2, to_the_end=True)["written"])
 
 
 def test_its_receipts_are_recorded_with_it_or_not_at_all(case):

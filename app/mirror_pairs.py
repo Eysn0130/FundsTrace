@@ -5256,7 +5256,7 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
     return {"decision_id": decision_id, "group_key": group, "verdict": verdict, "analysis_revision": revision}
 
 
-def decide_pairs(case_id, decisions, expected_revision, receipts=None):
+def decide_pairs(case_id, decisions, expected_revision, receipts=None, *, to_the_end=False):
     """Write several proved model decisions, each "same" for one or more pairs, with one calculation of the case.
 
     ``decisions``: functions of no argument, called in turn inside the transaction, so that each looks at its originals and
@@ -5271,14 +5271,15 @@ def decide_pairs(case_id, decisions, expected_revision, receipts=None):
     whether its pairs stand as the same is read there. An error a decision function raises undoes everything as well.
 
     Background work: a write of the user's that waits meanwhile ends it before its commit (``foreground.GaveWay``), and
-    nothing is written. Not called inside a transaction: a large case is calculated under the headroom borrowed here."""
+    nothing is written. ``to_the_end``: it does not give way, for a caller that did so again and again
+    (``upgrade_reread.RETRY_AFTER``) and starts while nobody writes. Not called inside a transaction: a large case is calculated under the headroom borrowed here."""
     import threading
     from . import analysis_snapshot, foreground
     from .services import tracing, upgrade_reread
     from .services.cases import ServiceError
     if getattr(db._transaction_state, "depth", 0):
         raise RuntimeError("several decisions are written in a transaction of their own")
-    written, taken, gives_way = [], set(), upgrade_reread._GivesWay(threading.Event())
+    written, taken, gives_way = [], set(), upgrade_reread._GivesWay(None if to_the_end else threading.Event())
     with (db.case_headroom("pair_decision", case_id), tracing.following(case_id), db._lock,
           db.case_transaction(case_id) as connection, gives_way.writing(connection)):
         if analysis_snapshot.revision(case_id) != expected_revision:
@@ -5306,7 +5307,7 @@ def decide_pairs(case_id, decisions, expected_revision, receipts=None):
         result = {"written": written, "analysis_revision": _apply_answers(case_id, answered) if stored else expected_revision}
         if receipts is not None:
             receipts(result)
-        if foreground.kept_waiting(0):  # also one that came too late to interrupt the calculation
+        if not to_the_end and foreground.kept_waiting(0):  # also one that came too late to interrupt the calculation
             raise foreground.GaveWay()
     return result
 
