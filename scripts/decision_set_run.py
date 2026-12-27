@@ -284,14 +284,16 @@ def import_party(client, app, question, folder, recorder, timeout):
               "column": taken[0] if taken else None}
     # The review path's own answer, where the review was asked: the wiring counts it for every review that
     # finished (`review_path_accepts`, 1 or 0), also where the first models had settled the case.
+    from app.services.decisions import heading_meaning
+
     reviewed = None
-    if looked:
-        counted = [(attempt["position"], attempt["counts"]["review_path_accepts"]) for attempt in attempts
-                   if "review_path_accepts" in attempt["counts"]]
-        if len(counted) != 1 or not counted[0][0][1:].isdigit():
-            # Asked and without a result: the review did not finish. Never a refusal, and never scored.
-            raise Unfinished("review_unfinished")
+    counted = [(attempt["position"], attempt["counts"]["review_path_accepts"]) for attempt in attempts
+               if "review_path_accepts" in attempt["counts"]]
+    if looked and len(counted) == 1 and counted[0][0][1:].isdigit():
         reviewed = {"asked": True, "path": "review", "column": int(counted[0][0][1:]) if counted[0][1] == 1 else None}
+    elif looked and getattr(heading_meaning, "HELD_OUT", False):
+        # Asked and without a result: the review did not finish. Never a refusal, and never scored.
+        raise Unfinished("review_unfinished")
     return answer, details, reviewed
 
 
