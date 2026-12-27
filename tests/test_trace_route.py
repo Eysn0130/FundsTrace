@@ -1030,7 +1030,9 @@ def test_withdrawn_cancellation_history_cannot_keep_a_live_balance_route_blocked
     assert set(graph(client, cid)["tracked_ids"]) == set(map(int, [anchor, *out]))
     assert withdraw(client, cid, apart) == 200
     other = register(client, cid, ("other.zip", source(own)[1]))
-    assert db.q_raw("select count(*) n from import_records where case_id=? and disposition='cancelled'", [cid]) == [{"n": 2}]
+    # The journal keeps the withdrawn pair beside the one that stands.
+    assert db.q_raw("""select count(*) n from import_records r join import_source_operations o on o.case_id=r.case_id
+        and o.source_id=r.source_id where r.case_id=? and r.disposition='cancelled' and o.active""", [cid]) == [{"n": 2}]
     assert graph(client, cid)["tracked_ids"] == [int(anchor)]
     assert withdraw(client, cid, other) == 200
     _reopen()
