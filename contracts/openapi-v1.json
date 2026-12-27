@@ -8980,7 +8980,8 @@
               "mutual",
               "mutual_name",
               "serial",
-              "card"
+              "card",
+              "number"
             ],
             "title": "Rule",
             "type": "string"
