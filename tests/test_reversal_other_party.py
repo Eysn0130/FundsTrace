@@ -21,7 +21,7 @@ def _other(row, account, name):
 
 def _flows(client, cid):
     """What counts beside the opening receipt and the last payment."""
-    return [flow for flow in _money_flows(client, cid) if flow != IN and flow[2] != "5.00"]
+    return [flow for flow in _money_flows(client, cid) if flow != IN and flow[2] not in ("5.00", "1600.00")]
 
 
 def _last(balance, clock="11:00:00"):
@@ -127,7 +127,7 @@ def test_a_payment_that_fits_the_written_party_better_leaves_the_question(client
 
 
 NAMED = _to("2025-02-28", "09:00:00", "100.00", "1500.00", 150)
-BEFORE = ["2025-02-28 08:00:00", "2025-02-28 08:00:00", "1600.00", "1600.00", *FIRST[4:8], "S90", *FIRST[9:]]
+BEFORE = [FIRST[0], "2025-02-28 08:00:00", "1600.00", "1600.00", *FIRST[4:8], "S90", *FIRST[9:]]
 SHORT, LONG = [FIRST, PAID, BACK, _last("1495.00")], [BEFORE, NAMED, PAID, BACK, _last("1495.00")]
 OLDER = _to("2025-01-28", "09:00:00", "100.00", "700.00", 140)
 UNDONE = [NAMED, _to("2025-02-28", "09:00:30", "100.00", "1600.00", 151)]
@@ -169,3 +169,41 @@ def test_a_run_of_payments_taken_back_in_the_opposite_order_leaves_whole(client,
     first = [*FIRST[:2], "2000.00", "2000.00", *FIRST[4:]]
     _load(client, cid, [first, *([*row[:3], f"{float(row[3]) + 500:.2f}", *row[4:]] for row in (*paid, *back))])
     assert [flow for flow in _money_flows(client, cid) if flow[2] != "2000.00"] == [] and _asked(cid) == []
+
+
+UNREAD = _to("2025-02-28", "09:00:00", "1OO.OO", "1500.00", 150)
+TIMELESS = [NAMED[0], "时间不明", *NAMED[2:]]
+AFTER = [FIRST[0], "2025-03-22 09:00:00", "100.00", "1395.00", *_last("0")[4:8], "S500", *_last("0")[9:]]
+
+
+@pytest.mark.parametrize("why,files", (
+    ("beside it, with an unrelated file", [[BEFORE, UNREAD, PAID, BACK, _last("1495.00")], [AFTER]]),
+    ("without a time", [[BEFORE, TIMELESS, PAID, BACK, _last("1495.00")], [AFTER]]),
+    ("in another file", [[UNREAD], SHORT])))
+def test_a_row_of_the_case_nobody_can_read_may_be_the_payment(client, make_case, why, files):
+    for at, order in enumerate(itertools.permutations(files)):
+        cid = make_case(f"另一份读不出的付款{at}")
+        _load(client, cid, *order)
+        flows = _flows(client, cid)
+        assert 乙付 in flows and (丁, OWN, "100.00") in flows and "S202" in _asked(cid), (why, at, flows)
+
+
+def test_a_冲账_of_another_party_is_one_question(client, make_case):
+    from app.source_ledger import reversal_counts
+    cid = make_case("冲账对方不同只问一次")
+    _load(client, cid, [FIRST, PAID, [cell.replace("冲正", "冲账") for cell in BACK], _last("1495.00")])
+    assert 乙付 in _flows(client, cid) and reversal_counts(int(cid))["possible_reversal"] == 1
+
+
+@pytest.mark.parametrize("turned", (False, True))
+def test_a_pair_about_one_that_goes_elsewhere_waits_with_it(client, make_case, turned):
+    """The 冲正 of 100 takes back the payment to 丁, so the 100 to 乙 stands between the 50 and its 冲正."""
+    outer = [_row("09:59:00", "50.00", "1450.00", "出", "丙", "转账", 210), _row("10:01:00", "50.00", "1500.00", "进", "丙", "冲正", 211)]
+    outer[1] = _other(outer[1], 戊, "合成戊")
+    inner = [[*PAID[:3], "1350.00", *PAID[4:]], [*BACK[:3], "1450.00", *BACK[4:]]]
+    files = [[NAMED], [FIRST, outer[0], *inner, outer[1], _last("1495.00")]]
+    cid = make_case("外层随内层")
+    _load(client, cid, *(files[::-1] if turned else files))
+    flows = _flows(client, cid)
+    assert [flow for flow in flows if flow[2] == "100.00"] == [乙付]
+    assert len([flow for flow in flows if flow[2] == "50.00"]) == 2 and "S211" in _asked(cid)

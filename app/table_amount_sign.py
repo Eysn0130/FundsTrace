@@ -246,7 +246,7 @@ MARK_UNMOVED = "冲正标志列写明已冲正，余额也没有变动，不计�
 MARK_NOTE = "写明已冲正，冲正行未找到"
 MARK_ALONE = "冲正标志列写明已冲正，但没有找到冲正行，余额也没有显示未动账"
 OFFSET_PARTY = "写明冲账，余额退回原数或流水号相同，但两行写的对方不同"
-RETURNED_PARTY = "余额正好退回该行付款之前，但两行写的对方不同"
+RETURNED_PARTY = "余额正好退回该行付款之前，但冲正写的对方不同"
 NAMED_BESIDE = "{}冲正写的对方与本行相同，按余额却与一笔没写对方的付款配对，被冲正的可能是本行"
 EQUAL_BESIDE = "{}冲正没有写明冲正哪一笔，已与时间更近的另一笔同额付款配对，被冲正的可能是本行"
 MINUS_REASON = "标志写“出”而金额带负号，没有余额可证，本账也有不带负号的付款，可能是退回的款项"
@@ -1844,7 +1844,7 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
                 or another(original, back) or ledgers.stayed(original, back)
                 or not follows(original, back) and (ledgers.refuted(original, back) or unlikely(original, back))):
             return None
-        if not _may_be_one(original, back) and (unread(back) or any(
+        if not _may_be_one(original, back) and (unread(back) or "unread" in back and back["unread"]() or any(
                 fact is not original and not _says(fact) and (fact["path"], fact["row"]) not in taken and _printed(fact) != _printed(original)
                 and (_same_party(fact, back) or numbered(back) and numbered(fact) == numbered(back)) for fact in earlier)):
             return None
@@ -1918,9 +1918,11 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
             if (back["path"], back["row"]) not in taken and (original := returned_past(back, rows)):
                 pair(back, original)
                 told = True
-                if "strange" not in back and not _may_be_one(original, back):
+                # A pair that rests on such a one between its rows waits with it.
+                if "strange" not in back and (not _may_be_one(original, back) or loose and any(
+                        (fact["path"], fact["row"]) in loose for fact in between(original, back))):
                     loose[back["path"], back["row"]] = found[back["path"], back["row"]]
-    # Plainly two parties, tied by the balance alone: another file may hold a payment to the party named, so only the
+    # Plainly two parties, or a pair about such a one, tied by the balance alone: another file may hold a payment to the party named, so only the
     # whole case takes it back (case_reversals, whose facts tell ``strange``). One file names the row and asks.
     for key, row in loose.items():
         del found[key], found[key[0], row]

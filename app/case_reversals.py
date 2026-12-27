@@ -62,7 +62,7 @@ def _marked(case_id):
             json_extract_string(r.details_json,'$.{sign.POSTING_FIELD}') posting,
             json_extract_string(r.details_json,'$.{sign.ROLE_FIELD}') as role,
             json_extract_string(r.details_json,'$.{sign.PAIR_ROW_FIELD}') partner_row,
-            json_extract_string(r.details_json,'$.{sign.SUSPECT_FIELD}') suspect_row
+            contains(r.details_json,'{sign.RETURNED_PARTY}') proposed
         from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
         where r.case_id=? and r.disposition<>'removed' and contains(r.details_json,'"{sign.POSTING_FIELD}"')
           and {active_support_sql('p')} order by r.source_id,r.record_no""", [case_id])
@@ -92,6 +92,7 @@ def rebuild(case_id):
         return False
     found, facts = {}, _facts(case_id, keys, accounts, kept, alone, idle)
     _tell_strange(case_id, facts, keys)
+    _tell_unread(case_id, facts, keys)
     taken = {}
     books = [_pairs(facts[book]) for book in sorted(facts)]
     for certain in (True, False):
@@ -122,7 +123,7 @@ def _accounts(case_id, keys, alone, kept, idle):
         return set()
     # A number the text names is weighed against every number of the case, which one file does not show (_tell_strange).
     # So is a payment that the balance alone ties to a 冲正 of another party: no other file may hold a better one.
-    citing = {keys.get(row["own"], row["own"]) for row in alone if (row["cites"] or row["suspect_row"]) and row["own"] and row["amount"] and row["time"]}
+    citing = {keys.get(row["own"], row["own"]) for row in alone if (row["cites"] or row["proposed"]) and row["own"] and row["amount"] and row["time"]}
     raws = defaultdict(set)
     for raw, key in keys.items():
         raws[key].add(raw)
@@ -203,15 +204,35 @@ def _tell_strange(case_id, books, keys):
     strange = [fact for facts in left.values() for fact in facts]
     if not strange:
         return
+    unread = _unread_of(case_id, books)
+    for fact in strange:
+        fact["strange"] = not any((own is None or own in names[account_of[id(fact)]]) and _may_be(fact, amount, at)
+                                  for own, amount, at in unread) and ("unnumbered" if id(fact) in unnumbered else True)
+
+
+def _unread_of(case_id, books):
+    """``_unread``, and the money of a currency nobody can read, which stands in a book of its own."""
     unread = _unread(case_id)
-    # Money of a currency nobody can read stands in a book of its own.
     for (account, currency), facts in books.items():
         if (currency or "").strip().upper() not in KNOWN_CURRENCIES:
             unread += [(balance_chain.account_key(account), Decimal(fact["amount"]), datetime.fromisoformat(fact["time"]))
                        for fact in facts if fact["time"] and not fact["reversal"]]
-    for fact in strange:
-        fact["strange"] = not any((own is None or own in names[account_of[id(fact)]]) and _may_be(fact, amount, at)
-                                  for own, amount, at in unread) and ("unnumbered" if id(fact) in unnumbered else True)
+    return unread
+
+
+def _tell_unread(case_id, books, keys):
+    """Let each 冲正 say whether a row of the case nobody could read may be its payment (``unread``). Asked only where
+    the balance alone would tie it to a payment of another party (``returned_past``), so read only then."""
+    unread, raws = lru_cache(maxsize=1)(lambda: _unread_of(case_id, books)), defaultdict(set)
+    for raw, key in keys.items():
+        raws[key].add(balance_chain.account_key(raw))
+
+    def of(fact, names):
+        return lambda: any((own is None or own in names) and _may_be(fact, amount, at) for own, amount, at in unread())
+    for (account, _), facts in books.items():
+        for fact in facts:
+            if fact["reversal"]:
+                fact["unread"] = of(fact, raws[account] | {balance_chain.account_key(account)})
 
 
 # The rows of the case the journal holds without a posting of their own, or as a repeat of one.
@@ -505,6 +526,7 @@ def _of_class(rows, flows, own, keys, said, eligible):
                 chain_balance=eligible[balanced["source_id"]] and not balanced["aside"], owed=any(link["owed"] for link in rows),
                 reversal=any(row["role"] == "reversal" and not row["offset"] for row in words),
                 reversed=any(row["reversed"] for row in words), offset=any(row["offset"] for row in words),
+                proposed=any(row["proposed"] for row in words),
                 original_number=next((row["original_number"] for row in words if row["original_number"]), ""))
     # Whether every print of it went through is asked: it may not be what a reversal takes back.
     fact["doubt"] = "asked" if all(link["asked"] for link in rows) else None
@@ -598,7 +620,7 @@ def _number(text):
 def _fact(**known):
     known["number"] = _number(known.get("number"))
     return {"path": "", "header": 0, "status": sign.DECIDED, "reason": None, "refund": False, "doubt": None,
-            "held": False, "column": None, "witness": None, "original_number": "", "strange": False, "rivals": (), "owed": False, "kept": None, "idle": False, "offset": False, "reversed": False, **known}
+            "held": False, "column": None, "witness": None, "original_number": "", "strange": False, "proposed": False, "rivals": (), "owed": False, "kept": None, "idle": False, "offset": False, "reversed": False, **known}
 
 
 def _of_flow(flow, link, keys):
@@ -733,8 +755,8 @@ def _answered(fact, other):
     if fact.get("strange") or other.get("strange"):
         # One file asks about a number it does not hold; the numbers of the whole case tell more.
         return False
-    if not sign._may_be_one(fact, other):
-        # Nor does one file settle a pair whose parties are plainly two: another may hold a payment to the party named.
+    if fact["proposed"] or other["proposed"]:
+        # Nor does one file settle what only the balance ties: another may hold a payment to the party named.
         return False
     together, told = fact["sources"] & other["sources"], fact["told"] | other["told"]
     return bool(together & told if told else together)
