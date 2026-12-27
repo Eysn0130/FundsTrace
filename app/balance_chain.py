@@ -1207,23 +1207,30 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None, 
     # cannot erase a competing movement, a different balance or a clock
     # of different precision, even if a user linked the records. One of the two may leave
     # the counterparty out, and each may print the account under another of its numbers.
-    copies = set()
+    # A row of another list of one book (``numbers``) stays in its own list, and speaks once against another ledger.
+    copies, listed_again = set(), set()
     if same_side:
         affected = set(same_side) | set(same_side.values())
         by_id = {r["id"]: r for r in records if r["id"] in affected}
-        fields = ("book", "payer_account", "payee_account", "currency", "amount",
-                  "balance", "trade_time", "trade_time_utc")
+        fields = ("payer_account", "payee_account", "currency", "amount", "balance", "trade_time", "trade_time_utc")
 
         def listed(copy, kept):
             # A table of payers and payees states the kept row once more and names no book of its own.
             return (not copy["self_account"] and copy["balance"] in (None, kept["balance"])
-                    and all(copy[name] == kept[name] for name in fields if name not in ("book", "balance")))
+                    and all(copy[name] == kept[name] for name in fields if name != "balance"))
 
-        copies = {key for key, kept in same_side.items() if key in by_id and kept in by_id
-                  and (key in days) == (kept in days) and (key in minutes) == (kept in minutes)
-                  and (all(by_id[key][name] == by_id[kept][name] or name in ("payer_account", "payee_account")
-                           and not (by_id[key][name] and by_id[kept][name]) for name in fields)
-                       or listed(by_id[key], by_id[kept]))}
+        for key, kept in same_side.items():
+            if not (key in by_id and kept in by_id and (key in days) == (kept in days) and (key in minutes) == (kept in minutes)):
+                continue
+            row, other = by_id[key], by_id[kept]
+            if listed(row, other):
+                copies.add(key)
+            elif all(row[name] == other[name] or name in ("payer_account", "payee_account") and not (row[name] and other[name])
+                     for name in fields):
+                if row["book"] == other["book"]:
+                    copies.add(key)
+                elif row["book"] and other["book"] and row["self_account"] == other["self_account"]:
+                    listed_again.add(key)
 
     def reach(row):
         stamp, flow_id = row["trade_time"], int(row["id"])
@@ -1239,8 +1246,8 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None, 
     intervals.first = numbers.get
     intervals.cards, intervals.words = _claimed_cards(case_id, [row for rows in books.values() for row in rows])
     for (key, basis), records in books.items():
-        if copies:
-            records = [row for row in records if row["id"] not in copies]
+        if gone := copies if basis == "own" else copies | listed_again:
+            records = [row for row in records if row["id"] not in gone]
         if basis == "own":
             records.sort(key=lambda row: (row["trade_time"], int(row["id"])))
             timelines[key] = ([row["trade_time"] for row in records], records)

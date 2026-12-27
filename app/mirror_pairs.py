@@ -275,14 +275,15 @@ def _rule_candidates(case_id, books=None):
     return _two_ledger_rows(case_id, books, cross_basis=False)
 
 
-def _two_ledger_rows(case_id, books, *, cross_basis):
+def _two_ledger_rows(case_id, books, *, cross_basis, numbers=None):
     """Find the complete two-sided keys before expanding the selected observations.
 
     The proof world admits conflicts and possible matches across time bases.
     Ordinary rule keys require one basis and exclude conflicts. Neither path
-    filters out same-side copies before deciding which ledgers meet.
+    filters out same-side copies before deciding which ledgers meet. ``numbers``:
+    those read as one book (``mirror_relations.one_book_source``).
     """
-    source, params = mirror_relations.comparison_source(books, case_id)
+    source, params = mirror_relations.one_book_source(*mirror_relations.comparison_source(books, case_id), numbers)
     key = "payer_account,payee_account,amount,currency"
     excluded = "m.status='confirmed'" if cross_basis else "m.status in ('confirmed','conflict')"
     basis = "case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis"
@@ -314,7 +315,7 @@ def _two_ledger_rows(case_id, books, *, cross_basis):
                 f.trade_time,f.trade_time_utc,f.summary,f.trade_no,f.balance,
                 f.raw_payer_account,f.raw_payee_account,f.raw_self_account,f.payer_card,f.payee_card,f.self_card,
                 f.self_source_card,f.payer_display_account,f.payee_display_account,f.self_display_account,
-                {basis}{conflict}
+                f.book,f.named,{basis}{conflict}
             from {source} f where f.case_id=? and f.id in (select unnest(?::bigint[]))
             order by coalesce(f.trade_time_utc,f.trade_time),f.id""",
                         [*params, case_id, [row["id"] for row in chosen]])
@@ -1853,10 +1854,18 @@ def _sweep(union, payers, payees, dated, widen):
         active[side][:] = [entry for entry in active[side] if entry[0] >= low] + [(end, flow_id)]
 
 
-def _world(case_id, books, paired):
-    """Every record of a relation both ledgers write, whatever its basis; marked reversals included."""
-    rows = _two_ledger_rows(case_id, books, cross_basis=True)
-    return [row for row in rows if row["id"] not in paired]
+def _world(case_id, classes, paired, key):
+    """One record of each payment of a relation both ledgers write, whatever its basis; marked reversals included. The
+    numbers one ledger was delivered under are one book here; ``copies``: {number: the payment's record in its list}."""
+    rows = [row for row in _two_ledger_rows(case_id, classes.books, cross_basis=True, numbers=classes.one_book)
+            if row["id"] not in paired]
+    chosen, copies = classes.distinct(rows, key), defaultdict(dict)
+    for row in sorted(rows, key=lambda row: classes.rank(row["id"])):
+        copies[row["cls"], key(row), row["self_account"]].setdefault(row["book"], row)
+    for row in chosen:
+        row["copies"] = copies[row["cls"], key(row), row["self_account"]]
+        row["in_conflict"] = any(one["in_conflict"] for one in row["copies"].values())
+    return chosen
 
 
 def _reciprocal_gaps(case_id, found, references, classes):
@@ -1881,12 +1890,13 @@ def _reciprocal_gaps(case_id, found, references, classes):
         return -r["amount"] if r["payer_account"] == r["self_account"] else r["amount"]
 
     wanted = {row["id"] for pair in pairs for row in pair}
-    accounts = sorted({row["self_account"] for pair in pairs for row in pair})
+    accounts = sorted({classes.one_book.get(row["self_account"], row["self_account"]) for pair in pairs for row in pair})
+    source, params = mirror_relations.one_book_source(db.case_flows(case_id), [], classes.one_book)
     rows = db.q_raw(f"""select id, self_account, payer_account, payee_account, amount, currency,
         balance, trade_time, trade_time_utc,
         case when trade_time_utc is null then 'unqualified' else 'utc' end basis
-        from {db.case_flows(case_id)} where case_id=? and self_account in (select unnest(?::varchar[]))
-        order by coalesce(trade_time_utc,trade_time)""", [case_id, accounts])
+        from {source} where case_id=? and self_account in (select unnest(?::varchar[]))
+        order by coalesce(trade_time_utc,trade_time)""", [*params, case_id, accounts])
     # Count each payment once, including same-side judgments already in force.
     rows = [r for r in rows if r["id"] not in classes.kept]
     stamps = {r["id"]: r["trade_time"] for r in rows}
@@ -2114,12 +2124,18 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
     classes = classes or _Classes(case_id)
     reversals, paired = classes.reversals
     key = lambda row: (row["payer_account"], row["payee_account"], row["amount"], row["currency"])
-    rows = [row for row in classes.distinct(_world(case_id, classes.books, paired), key) if row["cls"] not in held]
+    rows = [row for row in _world(case_id, classes, paired, key) if row["cls"] not in held]
     if not rows:
         return []
+    # A reversal mark or a reference on any list's record of a payment holds for the payment.
+    reversals = reversals | {row["id"] for row in rows if any(one["id"] in reversals for one in row["copies"].values())}
     dated = _precision(case_id, rows)
     from . import event_resolution
-    references = event_resolution.declared_references(case_id, [row["id"] for row in rows])
+    references = event_resolution.declared_references(case_id, sorted({one["id"] for row in rows for one in (row, *row["copies"].values())}))
+    for row in rows:
+        stated = [found for one in row["copies"].values() if (found := references.get(one["id"]))]
+        if len(row["copies"]) > 1 and stated:
+            references[row["id"]] = {scope: set().union(*(found.get(scope, ()) for found in stated)) for found in stated for scope in found}
     positions = _posting_positions(case_id, rows, classes.owed)
     told = [frozenset(pair) for pair in classes.expand(apart)]
     spanning = Counter(row["cls"] for row in rows)
@@ -2323,7 +2339,7 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
             found.extend(chosen)
     if unclosed:
         closed = {(payer["id"], payee["id"]) for payer, payee in
-                  _closed_between(case_id, [pair for _, proposed, _ in unclosed for pair in proposed], dated, classes=classes,
+                  _closed_between(case_id, classes.listed(pair for _, proposed, _ in unclosed for pair in proposed), dated, classes=classes,
                                   account_claims=classes.ledger_claims[1])}
         for chosen, proposed, rest in unclosed:
             found.extend(chosen)
@@ -2357,7 +2373,7 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
             weak_numbers.pop(flow_id, None)
         isolated = [(a, b) for a, b in isolated if a["id"] not in supported]
         # An isolated pair with both ledgers closed needs no shared number.
-        for payer, _ in _closed_between(case_id, isolated, dated, classes=classes, account_claims=classes.ledger_claims[1]):
+        for payer, _ in _closed_between(case_id, classes.listed(isolated), dated, classes=classes, account_claims=classes.ledger_claims[1]):
             weak_numbers.pop(payer["id"], None)
     gaps = _reciprocal_gaps(case_id, found, references, classes)
     if balance_conflicts is not None:
@@ -2392,10 +2408,10 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
     timed = _lone_nearby(by_key, key, timed, dated, reversals, wait, same_day, independent)
     asked, gone = [pair for pair in timed if not independent(*pair)], set()
     from . import mirror_doubts
-    doubted = mirror_doubts.doubted(case_id, [[pair] for pair in asked], classes)
+    doubted = mirror_doubts.doubted(case_id, [[pair] for pair in asked], classes, classes.one_book)
     broken = {payer["id"] for (payer, _), lacking in
-              zip(asked, _broken(case_id, asked, dated, classes.unposted, owed=classes.owed,
-                                          account_claims=classes.ledger_claims[1])) if all(lacking)}
+              zip(asked, _broken(case_id, classes.listed(asked), dated, classes.unposted, owed=classes.owed,
+                                 account_claims=classes.ledger_claims[1], numbers=classes.one_book)) if all(lacking)}
     for pair in asked:
         if pair[0]["id"] in doubted | broken:
             wait("counter_records" if pair[0]["id"] in doubted else "both_ledgers_broken", pair)
@@ -3220,8 +3236,11 @@ def _closed_between(case_id, pairs, dated, *, classes, account_claims=None, name
     windows = list(_ledger_spans(pairs, dated))
     spans = [(row["self_account"], row["currency"], low, high) for row, (low, high) in windows]
     identified = [(payer["id"], payee["id"]) for payer, payee in pairs] if named else None
-    closed = balance_chain.closed_by_time(case_id, spans, account_claims=account_claims, named_pairs=identified,
-                                          same_side=same_side_representatives(case_id), owed=classes.owed) if spans else []
+    same_side = same_side_representatives(case_id)
+    index = balance_chain._movement_index(case_id, {span[:2] for span in spans}, account_claims=account_claims, same_side=same_side,
+                                          numbers=classes.one_book) if spans else None
+    closed = balance_chain.closed_by_time(case_id, spans, account_claims=account_claims, named_pairs=identified, index=index,
+                                          same_side=same_side, owed=classes.owed) if spans else []
     closed = _all_read(case_id, windows, closed)
     return [pair for index, pair in enumerate(pairs) if closed[2 * index] and closed[2 * index + 1]]
 
@@ -3306,8 +3325,9 @@ def _shifted(case_id, pairs, by_key, key, folded, dated, classes):
     asked = [[pairs[number]] for numbers in members.values()
              if len(numbers) > 1 and (numbers[-1] >= len(pairs) or _regular([pairs[number] for number in numbers], dated))
              for number in numbers if number < len(pairs)]
-    whole = {payer["id"] for ((payer, _),) in _one_whole(case_id, asked, dated, classes.unposted, owed=classes.owed, beside=beside,
-                                                         account_claims=classes.ledger_claims[1])}
+    whole = {payer["id"] for ((payer, _),) in _one_whole(
+        case_id, [classes.listed(group) for group in asked], dated, classes.unposted, owed=classes.owed, beside=classes.listed(beside),
+        account_claims=classes.ledger_claims[1], numbers=classes.one_book)}
     return {payer["id"] for ((payer, _),) in asked} - whole
 
 
@@ -4606,6 +4626,25 @@ class _Classes:
     @cached_property
     def one_book(self):
         return mirror_relations.one_book(self.case_id)
+
+    @cached_property
+    def _list_sizes(self):
+        return {row["self_account"]: row["n"] for row in db.q_raw(
+            f"""select self_account,count(*) n from {db.case_flows(self.case_id)}
+                where case_id=? and self_account in (select unnest(?::varchar[])) group by 1""",
+            [self.case_id, sorted(self.one_book)])} if self.one_book else {}
+
+    def listed(self, pairs):
+        """The pairs with each record as the longest list of its book writes it, where the book was delivered under several
+        numbers (``one_book``): the balances are proved in one list, and the longest leaves the fewest rows out."""
+        def under(row):
+            lists = [one for one in row.get("copies", {}).values()
+                     if (one["trade_time"], one["trade_time_utc"]) == (row["trade_time"], row["trade_time_utc"])]
+            if len(lists) < 2 and row.get("book") in (None, row["self_account"]):
+                return row
+            one = min(lists or [row], key=lambda one: (-self._list_sizes.get(one["book"], 0), one["book"]))
+            return {**row, "self_account": one["book"], "raw_self_account": one["raw_self_account"], "balance": one["balance"]}
+        return [(under(payer), under(payee)) for payer, payee in pairs]
 
     @cached_property
     def owed(self):
