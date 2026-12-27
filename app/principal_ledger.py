@@ -265,9 +265,9 @@ def read(case_id, account, currency, start, end):
     # do not show that nothing is missing among their records.
     from . import ledger_navigation
 
-    def unsettled(*bounds):
+    def unsettled(amount, *bounds):
         return db.q_raw(f"""select s.entity_id,coalesce(e.kind,'') kind,s.state,s.reason,s.endpoint_account account,
-                s.endpoint_card card,f.self_account own,f.amount,count(*) n
+                s.endpoint_card card,f.self_account own,{amount} amount,count(*) n
             from resolved_endpoints s
             join {book} f on f.case_id=s.case_id and f.id=s.flow_id
             left join resolution_entities e on e.case_id=s.case_id and e.entity_id=s.entity_id
@@ -277,7 +277,7 @@ def read(case_id, account, currency, start, end):
 
     def beside(low, high):
         """The units of those that may be of the account; None where one cannot be read or they are too many."""
-        entries = unsettled(low, high, low, low)
+        entries = unsettled("f.amount", low, high, low, low)
         found = [entry for entry, may_be in zip(entries, ledger_navigation.unsettled_may_be(case_id, account, entries)) if may_be is not False]
         if sum(entry["n"] for entry in found) > MAX_OPEN_ENTRIES:
             return None
@@ -287,7 +287,7 @@ def read(case_id, account, currency, start, end):
             return None
 
     outside = 0
-    entries = unsettled(*window)
+    entries = unsettled("null", *window)
     answers = ledger_navigation.unsettled_may_be(case_id, account, entries)
     if True in answers or None in answers and not ledger_navigation.balances_close(case_id, account, currency, rows, start, end, beside):
         reasons.append("account_ledger_identity_unknown")

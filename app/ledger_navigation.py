@@ -3,6 +3,7 @@ from bisect import bisect_left, bisect_right
 from contextlib import contextmanager, suppress
 from datetime import datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
+from functools import lru_cache
 from itertools import groupby
 import operator
 from typing import NamedTuple
@@ -1279,10 +1280,24 @@ def unsettled_may_be(case_id, account, entries):
             on e.case_id=s.case_id and e.entity_id=s.entity_id
             where s.case_id=? and s.role='self' and {principal_ledger.UNSETTLED}""", [case_id])], in_parts=True))
 
-    def answer(entry):
-        written = {account_keys.spelling_key(number) or number for number in (entry["account"], entry["card"], entry["own"]) if number}
-        if entry["entity_id"] == account or any(_written_in(number, numbers) for number in written | known[entry["entity_id"]]):
+    def fits(number):
+        """Whether a spelling may be of the account: None where it says nothing of it."""
+        if _written_in(number, numbers):
             return True
+        if (not number.strip("-—–/\\ ") or number.startswith("fte_")  # The program's own key of an entity.
+                or account_keys.partial_number(number) is not None or _whole(number) and len(number) >= account_keys.FULL_DIGITS):
+            return False
+        ending = re.search(r"([0-9]{3,})[^0-9]*$", number)  # The last digits, however the others are left out.
+        return any(whole.endswith(ending[1]) for whole in numbers) if ending else None
+
+    @lru_cache(maxsize=None)
+    def tied(entity, *written):
+        answers = {fits(number) for number in {account_keys.spelling_key(value) or value for value in written if value} | known[entity]}
+        return True if entity == account or True in answers else None if None in answers else False
+
+    def answer(entry):
+        if (tie := tied(entry["entity_id"], entry["account"], entry["card"], entry["own"])) is not False:
+            return tie
         stated = (entry["kind"] == "account" and entry["state"] in ("conflict", "unscoped", "resolved")
                   and entry["reason"] != "mixed_identifier_undetermined" and _whole(entry["account"] or ""))
         return False if stated and _whole(account) else None

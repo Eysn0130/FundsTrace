@@ -57,7 +57,8 @@ def test_a_conflicting_account_that_writes_the_accounts_card_holds_it_back(clien
     assert entity["status"] == "conflict" and _held(cid)
 
 
-@pytest.mark.parametrize("card,held", [("6222********0001", True), ("6222********0002", False)])
+@pytest.mark.parametrize("card,held", [("6222********0001", True), ("6222********0002", False),
+                                       ("尾号0001", True), ("0001", True), ("6222…0001", True), ("*0001", True), ("尾号0002", False)])
 def test_a_masked_card_that_fits_the_accounts_own_holds_it_back(client, make_case, card, held):
     cid = _case(client, make_case, _book(N, CARD_N) + [_row(N, card, "3 10:00:00", "出", "7.00", "", "N9")], [(M, CARD_N)])
     assert _held(cid) is held
