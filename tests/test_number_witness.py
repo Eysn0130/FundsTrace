@@ -224,7 +224,7 @@ def test_a_column_the_import_settled_as_own_still_needs_the_whole_proof(opened):
 
 
 @pytest.mark.parametrize("role,heading,reason", [
-    ("read", "本户卡片", "witness_not_a_column"), ("candidate", "本户卡片", "witness_not_a_column"), ("unread", "业主账号", "witness_heading"), ("unread", "入账账号", "witness_heading")])
+    ("read", "本户卡片", "witness_not_a_column"), ("candidate", "本户卡片", "witness_not_a_column"), ("unread", "业主账号", "witness_heading"), ("unread", "入账账号", "witness_not_asked")])
 def test_another_use_an_undecided_one_and_a_word_for_somebody_state_nothing(opened, role, heading, reason):
     cid, found = opened()
     assert number_proof.prove(cid, N, B, witness=found.add(heading=heading, role=role)).reason == reason

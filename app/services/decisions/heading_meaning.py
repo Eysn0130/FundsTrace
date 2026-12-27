@@ -162,7 +162,8 @@ for _kind in KINDS.values():
 #         number, one of them names the account's holder or the account itself, and a word for account, card or
 #         book stands outside that word. The program decides it as the book's own number; no model is asked.
 #   shut: a word that by its form names a person, a body or a role, or one of the plain words for the other side
-#         of a payment. The place stays open; no model is asked.
+#         of a payment; or the holder together with a kind of account or card, which may be the holder's other one.
+#         The place stays open; no model is asked.
 #   ask:  everything else. The models are asked, under the support, ratio and dissent lines.
 # A rule that asked the models only about known words would leave them nothing to decide, and a sealed set could
 # not show that they work; so the unknown word goes to them unless its form already says "somebody".
@@ -196,6 +197,9 @@ _OTHER_SIDE = re.compile("对方|对手")
 _LETTERS = "".join(sorted({*_HOLDER, *_STATE, *_NOUN} - {"|"}))  # Letters, not words: a word can be cut in many ways.
 _WHICH_HOLDER = re.compile(rf"(?:实际|新|现|当前|在用|正在|(?<!户)主|(?<=户)主(?=银行|[卡账帐]))[{_LETTERS}]*(?:户主|持卡人|持有人|开户人)"
                            rf"|(?:actual|new|current|main|primary)(?:[\W_]|{_ENGLISH})*holder", re.I)
+# A kind of account or card. Beside a word for the holder it may name the same person's other account: 本人储蓄账号 on
+# the statement of a credit card (coordinator's ruling of 2026-12-27). Such a heading is not decided by its words.
+_A_KIND = re.compile("借记|贷记|信用|储蓄|活期|定期|结算|理财|芯片|磁条|电子|虚拟|实体|实物|存单|debit|savings|current", re.I)
 GROUPS = ("unasked", "rule", "shut", "ask")
 
 
@@ -213,7 +217,8 @@ def _own_number_group(heading):
         return "shut"
     if _WHICH_HOLDER.search(re.sub(r"[\s_\-/().]+", "", heading)):
         return "shut"
-    return _group_by_words(heading)
+    found = _group_by_words(heading)
+    return "shut" if found == "rule" and _A_KIND.search(heading) else found
 
 
 def _group_by_words(heading):
@@ -231,15 +236,27 @@ def _group_by_words(heading):
     return "shut" if _SOMEBODY.search(before) or _SOMEBODY_ENGLISH.search(english) else "ask"
 
 
+# A heading that names a name (彼方账户名称, 对端户名, AccountName, ACCT_NM): such a column is never a number column.
+_A_NAME = re.compile(r"名称|名稱|[户戶姓]名|名字|名$|name|(?<![A-Za-z])nm(?![A-Za-z])|(?-i:(?<=[a-z])Nm(?![a-z]))", re.I)
+
+
+def names_a_name(heading):
+    """Whether a heading names a name, whatever number words stand beside it. A rule, not a question."""
+    return bool(_A_NAME.search(re.sub(r"[\s/()]+", "", unicodedata.normalize("NFKC", str(heading or "")))))
+
+
 def _party_group(heading):
     """The group of a heading for import's question: "shut" or "ask".
 
     Shut is a heading the own-number lists decide as the book's own number (本户账号, 我司账号, ThisAccountNo): it
-    names the book, not the other party; so does one that says which of its holders is meant. Import has no group decided by rule, since the plain words for the other
+    names the book, not the other party; so does one that says which of its holders is meant. Shut is one that names
+    a name as well (`names_a_name`): it heads no numbers. Import has no group decided by rule, since the plain words for the other
     party are the import's own rules' business and are read there; and none shut by the form of a word, since
     the other party is itself named by words of that form (往来人, 相对方, 交易对象), so the form cannot tell a
     party from a backer. The models and the review told them apart on the wide test."""
     heading = unicodedata.normalize("NFKC", heading)
+    if names_a_name(heading):
+        return "shut"
     return "shut" if not _OTHER_SIDE.search(heading) and _group_by_words(heading) == "rule" else "ask"
 
 
@@ -248,8 +265,9 @@ _WORDS_SHA256 = {"own-number": sha256("\0".join((
     _HOLDER, _STATE, _NOUN, _ENGLISH, _SAYS_ACCOUNT.pattern, _A_MERE_CODE.pattern, _OUR_BANK, _SOMEBODY.pattern,
     _SOMEBODY_ENGLISH.pattern, _NOT_SOMEBODY, _NUMBER_WORDS, _OTHER_SIDE.pattern)).encode()).hexdigest()}
 # Import's lists are the own-number lists read another way, without the words for which holder is meant.
-_WORDS_SHA256["party-account"] = sha256(("own-rule-shut\0" + _WORDS_SHA256["own-number"]).encode()).hexdigest()
-_WORDS_SHA256["own-number"] = sha256(f"{_WORDS_SHA256['own-number']}\0{_WHICH_HOLDER.pattern}".encode()).hexdigest()
+_WORDS_SHA256["party-account"] = sha256("\0".join((
+    "own-rule-shut", _WORDS_SHA256["own-number"], _A_NAME.pattern)).encode()).hexdigest()
+_WORDS_SHA256["own-number"] = sha256(f"{_WORDS_SHA256['own-number']}\0{_WHICH_HOLDER.pattern}\0{_A_KIND.pattern}".encode()).hexdigest()
 for _kind in KINDS.values():
     if _kind.words is not None and _kind.words not in _WORDS:
         raise ValueError("a kind's word lists are registered")

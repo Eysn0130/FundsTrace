@@ -505,10 +505,10 @@ def _witnessed(case_id, number, book, witness, found=None):
     if place.role not in evidence_number.SETTLED_OWN:
         return "witness_not_a_column"
     way = heading_meaning.route(heading_meaning.OWN_NUMBER, place.heading, settled=evidence_number.SETTLED_OWN[place.role])
+    if way.step == "shut" or not _NUMBERED.search(_plain(place.heading)) or _FOREIGN.search(_plain(place.heading)):
+        return "witness_heading"
     if not (way.ask or way.meaning == heading_meaning.OWN_NUMBER.yes):
-        return "witness_heading"
-    if not _NUMBERED.search(_plain(place.heading)) or _FOREIGN.search(_plain(place.heading)):
-        return "witness_heading"
+        return "witness_not_asked"  # Nobody can be asked what it names.
     # Another column that writes the number as somebody else's or as one of old contradicts this one, whatever else its
     # cells hold; a free text only where the number stands by itself.
     if any(_FOREIGN.search(_plain(one.heading)) and (one.alone or _NUMBERED.search(_plain(one.heading)) or not _TEXT.search(_plain(one.heading)))

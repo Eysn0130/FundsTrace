@@ -4,8 +4,8 @@ A payment whose number, amount, currency and second another book writes the othe
 column holds that book's own account on such rows, for several different people by the names the rows write, and
 nothing speaks against it, the count and the models' reading of the heading say the same from two sides. The count alone
 never decides: a guarantor's column agrees as well where every proved payee stands for itself. So the heading must say
-something, no other column may agree, no number of the column may belong to somebody the row does not name, and the
-accepted rows keep everything they state. A cell that is no whole number gives its row no account
+something, no other column may agree, no other account column may stand undecided beside it (`rivals`), no number of the
+column may belong to somebody the row does not name, and the accepted rows keep everything they state. A cell that is no whole number gives its row no account
 (table_import.ADMITTED_PARTY). The proof rests on the rest of the case: it is made again inside the write.
 
 The count is `second_book.count`; the least numbers and what speaks against a column are here."""
@@ -15,10 +15,10 @@ from typing import NamedTuple
 import unicodedata
 
 from ... import account_identity, counterparty, db, table_import
-from . import claims, registry, second_book
+from . import claims, heading_meaning, registry, second_book
 
 FIELD = "counter_account"
-VERSION = "party-second-book-v2"
+VERSION = "party-second-book-v3"
 PATH = f"{FIELD}__second_book"
 # The least a question needs (coordinator's ruling, 2026-12-26): payments, and the people they went to or came from. One
 # payee who stands for itself agrees on every payment and with every account it has.
@@ -30,7 +30,8 @@ TWO_NAMES = 10
 FEW = "assessed_party_unproved"
 AGAINST = "assessed_party_contradicted"
 HEADING = "assessed_party_heading"
-registry.register_reasons({FEW, AGAINST, HEADING}, kind="improvable")
+BESIDE = "assessed_party_beside_account"
+registry.register_reasons({FEW, AGAINST, HEADING, BESIDE}, kind="improvable")
 _AGREES, _APART, _NO_NUMBER = "second_book_agrees", "second_book_apart", "no_full_numbers"
 claims.register_kinds({_AGREES, _APART, _NO_NUMBER, "party_names_agree"})
 
@@ -48,6 +49,63 @@ _NOTHING_SAID = re.compile(
     r"(?:字段|列|栏目?|项目?|数据|信息|内容|备用|预留|扩展|其他|其它|未命名|unnamed|column|field|col|ext|reserved?|data|value)"
     r"|银行|交易|业务|客户|资金|储蓄|存款|流水|明细|记录|bank|trade|txn|trans(?:action)?|customer|fund"
     r"|[账帐][号户]|卡号|户号|号码|编号|编码|代码|代号|标识|序号|号|码|account|acct|acc|card|number|num|no|id|code", re.I)
+
+
+# A heading that speaks of an account or a card. Booking and transferring (记账, 转账) are no account, a merchant's or a
+# customer's number (商户号, 客户号) is none either.
+_BOOKING = re.compile(r"[转轉记記挂冲补入到出对结销登过][账帐賬](?![号號户戶])")
+_ACCOUNT_WORDS = re.compile(r"[账帐賬]|卡|存折|折号|(?<![商客])[户戶][号號]|acc(?:oun)?t|a/c|card|iban", re.I)
+# What such a heading may name of the account other than its number.
+_OF_AN_ACCOUNT = re.compile(
+    r"是否|(?:日期?|时间|時間|金额|金額|余额|餘額|类型|類型|类别|類別|种类|種類|类|种|性质|状态码?|狀態|标志|标识|标示|标记|币种|币别"
+    r"|银行|銀行|开户行|分行|支行|行号|网点|机构号?|归属地|归属省|归属市|柜员号?|控制人|序号|次序|摘要|说明|备注|地点|方式|渠道"
+    r"|date|time|amount|amt|balance|bal|type|status|currency|ccy|bank|branch)$", re.I)
+# A heading that names a number of another kind: it says what the column holds, so digits in it are no account.
+_OTHER_NUMBER = re.compile(r"(?:商户|客户|订单|凭证|传票|流水|日志|证件|身份证|发票|合同|柜员|网点|机构|终端|设备|交易参考|批次)"
+                           r"(?:编号|号码|代码|号)$")
+
+
+def heading_of_account(heading):
+    """Whether a heading speaks of an account or card number: a word for one, no name, and nothing else of an account."""
+    plain = re.sub(r"[\s_()\[\]]+", "", unicodedata.normalize("NFKC", str(heading or "")))
+    return (bool(_ACCOUNT_WORDS.search(_BOOKING.sub("", plain))) and not heading_meaning.names_a_name(heading)
+            and not _OF_AN_ACCOUNT.search(plain) and not _OTHER_NUMBER.search(plain))
+
+
+def _names_other_number(heading):
+    plain = re.sub(r"[\s_()\[\]]+", "", unicodedata.normalize("NFKC", str(heading or "")))
+    return bool(_OTHER_NUMBER.search(plain)) and not _ACCOUNT_WORDS.search(_BOOKING.sub("", plain))
+
+
+def rivals(region, column):
+    """The other columns that may be the other party's account as well, so that `column` is not asked about.
+
+    The question looks at one heading, and neither the first models nor the review weigh two against each other: of a
+    consignee's account beside a carrier's each may pass alone. So every other column counts that the import has left
+    without a meaning and that is an account column, by its cells or by its heading:
+
+    - by its cells: they write at least `LEAST_PARTIES` different whole account numbers, under any heading but one that
+      names another kind of number (`_OTHER_NUMBER`: 商户号, 凭证号), since a heading fixes what its column holds;
+    - by its heading (`heading_of_account`), unless its cells tell otherwise.
+
+    No rival is a column that writes the row's own account or card wherever it writes anything, nor, under a heading
+    that speaks of an account, one that writes words without a single number; both take at least `LEAST_ROWS` filled
+    cells. One that writes the own number only on some rows is a rival, and so is one with too few cells to judge."""
+    own = [[_full(text) for text in region.cells[n]] for n, role in region.decided.items()
+           if role in ("self_account", "self_card") and n in region.cells]
+    found = []
+    for n in sorted({*region.headings, *region.cells} - {column, *region.decided}):
+        written = [(index, str(text).strip()) for index, text in enumerate(region.cells.get(n, ())) if str(text or "").strip()]
+        numbers = [(index, _full(text)) for index, text in written]
+        judged = len(written) >= LEAST_ROWS
+        if judged and all(number and any(number == cells[index] for cells in own) for index, number in numbers):
+            continue
+        heading = region.headings.get(n, "")
+        by_cells = len({number for _, number in numbers if number}) >= LEAST_PARTIES and not _names_other_number(heading)
+        wordy = judged and not any(re.search(r"\d", text) for _, text in written)
+        if by_cells or heading_of_account(heading) and not wordy:
+            found.append(n)
+    return tuple(found)
 
 
 def heading_speaks(heading):
@@ -204,6 +262,8 @@ def verify(case_id, region, column, *, partners=None, holders=None):
         return refused("insufficient", HEADING)
     if not possible(region, column):
         return refused("refuted", SHAPE)
+    if rivals(region, column):
+        return refused("insufficient", BESIDE)
     partners = second_book.partners(case_id, region) if partners is None else partners
     count = second_book.count(case_id, region, column, partners)
     if not count or not count.proved:
@@ -239,7 +299,7 @@ def verify(case_id, region, column, *, partners=None, holders=None):
 
 def proved(case_id, region):
     """[(column, its `claims.Verified`)] of the columns of a region the check supports: what may be asked about."""
-    columns = [n for n in sorted(region.cells) if possible(region, n)]
+    columns = [n for n in sorted(region.cells) if possible(region, n) and not rivals(region, n)]
     if not columns or not (partners := second_book.partners(case_id, region)):
         return []
     holders = _holders(case_id)
