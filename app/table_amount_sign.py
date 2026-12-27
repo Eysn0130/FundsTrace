@@ -1865,7 +1865,7 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
         for fact in between(original, back):
             mate = inside[id(fact)]
             if id(mate) not in inside:
-                if not mate.get("reversal") or ledgers.moment(mate) < ledgers.moment(back) or _book(mate) != _book(back):
+                if not mate.get("reversal") or _printed(mate) == _printed(back) or ledgers.moment(mate) < ledgers.moment(back) or _book(mate) != _book(back):
                     return None
                 later[_printed(fact)] = fact
         return [*later.values()]
@@ -1902,13 +1902,20 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
         if (original is None or another(original, back) or ledgers.stayed(original, back)
                 or not follows(original, back) and (ledgers.refuted(original, back) or unlikely(original, back))):
             return None
+        # One 冲正 its table prints twice takes back one payment, never two.
+        if any(mate is not None and _printed(mate) != _printed(original) for mate in (
+                partner(copy) for copy in copies[_book(back), True, _printed(back)] if copy is not back)):
+            return None
 
         def named_by(fact):
             return _same_party(fact, back) or numbered(back) and numbered(fact) == numbered(back)
         others = {_printed(fact): fact for fact in before if ledgers.way(fact) == ledgers.way(original) and _printed(fact) != _printed(original)}
         if any(named_by(fact) or ledgers.balance(fact) is None or ledgers.returned(fact, back)
                or (ledgers.moment(fact), ledgers.place(fact)) > (ledgers.moment(original), ledgers.place(original))
-               or not unbroken(fact, original) for fact in others.values()):
+               for fact in others.values()):
+            return None
+        # The balances from the earliest of them run through the later ones.
+        if others and not unbroken(min(others.values(), key=lambda fact: (ledgers.moment(fact), ledgers.place(fact))), original):
             return None
         if not _may_be_one(original, back) and (unread(back) or "unread" in back and back["unread"]() or any(
                 fact is not original and not _says(fact) and (fact["path"], fact["row"]) not in taken and _printed(fact) != _printed(original)

@@ -81,6 +81,15 @@ def test_the_balances_rule_out_an_earlier_payment_and_set_a_fee_pair_aside(clien
     assert sorted(_flows(client, cid)) == sorted(left) and _asked(cid) == []
 
 
+@pytest.mark.parametrize("prints", ((1, 1, 1), (1, 1, 2), (1, 2, 2), (2, 2, 2), (2, 1, 2)))
+@pytest.mark.parametrize("name", ("合成丁", "待清算款项"))
+def test_a_reversal_printed_twice_takes_one_payment_back(client, make_case, prints, name):
+    cid, back = make_case("冲正重印只退一笔"), _other(LOWER_BACK, 丁, name)
+    rows = [row for row, count in zip((TWO, LOWER, back), prints) for _ in range(count)]
+    _load(client, cid, [FIRST, *rows, _last("1395.00")])
+    assert _flows(client, cid) == [(OWN, 戊, "100.00")] and _asked(cid) == []
+
+
 def test_an_earlier_payment_to_the_party_it_names_is_the_one(client, make_case):
     """The party both rows write goes before the balance, as with a payment to that party in another file."""
     cid = make_case("更早一笔对方相同")
