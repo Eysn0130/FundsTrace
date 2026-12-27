@@ -8,7 +8,7 @@ import datetime
 from . import transaction_time
 from collections import defaultdict
 from contextlib import asynccontextmanager, contextmanager
-from functools import partial
+from functools import partial, wraps
 from html import escape
 import shutil
 import tempfile
@@ -299,6 +299,27 @@ def _case_transaction(case_id):
     with db.transaction() as connection:
         require_case(case_id)
         yield connection
+
+
+def _with_more_memory(write):
+    """Decorates a write that decides traced steps in one transaction: short of memory, it is done again with the memory
+    a writer can borrow, and then holding back every account whose numbers it would have to read, until the step is asked
+    for again or the case changes. It must be the transaction alone: whatever follows its commit is not done again."""
+    @wraps(write)
+    def writing(body):
+        try:
+            return write(body)
+        except duckdb.OutOfMemoryException:
+            pass
+        try:
+            with db.memory_headroom("trace_steps"):
+                return write(body)
+        except duckdb.OutOfMemoryException as error:
+            diagnostics.record("trace_steps_held_back", error=error, case_id=body.case_id)
+        from . import ledger_navigation
+        with ledger_navigation.numbers_unread():
+            return write(body)
+    return writing
 
 
 def _require_canvas(case_id, canvas_id):
@@ -1514,6 +1535,7 @@ def focus_node_set(body: FocusIn):
         return {"ok": True, "account": acct, "on": False}
 
 @app.post("/api/track")
+@_with_more_memory
 def track(body: TrackIn):
     with _case_transaction(body.case_id):
         _require_canvas(body.case_id, body.canvas_id)
@@ -1557,6 +1579,7 @@ def untrack(body: TrackIn):
 
 
 @app.put("/api/track/state")
+@_with_more_memory
 def restore_track_state(body: TrackStateIn):
     """按预期集合原子恢复当前画布追踪；过期历史不得覆盖新的追踪操作。"""
     with _case_transaction(body.case_id):
@@ -1631,6 +1654,24 @@ def track_bulk(body: BulkTrackIn):
     - direction=target 资金去向：看【收款方】(必须是主账号)在锚点之后转出的钱 → 收款方视角
     - direction=source 资金来源：看【付款方】(必须是主账号)在锚点之前收到的钱 → 付款方视角
     对应方不是主账号 → 该锚点拒绝追踪并在 skipped 中说明（本笔仍上图）。"""
+    result, reviews = _traced(body)
+    if reviews and body.expected_ids is not None:
+        # The canvas editor first validates its tracked_ids against the
+        # graph. A fast local answer must not race that initial read.
+        result["trace_reviews"] = reviews
+    elif reviews:
+        from .services.decisions import trace_route
+        by_anchor = {str(item["anchor_id"]): item for item in result["detail"]}
+        for item in reviews:
+            if check := trace_route.schedule(app, body.case_id, body.canvas_id, int(item["anchor_id"]),
+                                             expected=item["ticket"]):
+                by_anchor[item["anchor_id"]]["model_check"] = check
+    return result
+
+
+@_with_more_memory
+def _traced(body):
+    """(the answer, the questions the models may be asked of it) of ``track_bulk``, once drawn and committed."""
     with _case_transaction(body.case_id):
         _require_canvas(body.case_id, body.canvas_id)
         if body.expected_ids is not None:
@@ -1777,17 +1818,7 @@ def track_bulk(body: BulkTrackIn):
         if body.direction == "target" and decisions.runtime_present(app.state):
             from .services.decisions import trace_route
             reviews = trace_route.issue(body.case_id, body.canvas_id, detail)
-    if reviews and body.expected_ids is not None:
-        # The canvas editor first validates its tracked_ids against the
-        # graph. A fast local answer must not race that initial read.
-        result["trace_reviews"] = reviews
-    elif reviews:
-        by_anchor = {str(item["anchor_id"]): item for item in detail}
-        for item in reviews:
-            if check := trace_route.schedule(app, body.case_id, body.canvas_id, int(item["anchor_id"]),
-                                             expected=item["ticket"]):
-                by_anchor[item["anchor_id"]]["model_check"] = check
-    return result
+    return result, reviews
 
 
 class TraceReviewTicket(BaseModel):
@@ -1831,6 +1862,7 @@ class TraceAnswerIn(BaseModel):
 
 
 @app.post("/api/track/answer")
+@_with_more_memory
 def answer_track(body: TraceAnswerIn):
     """The user answers an open step in the review opened at it: these records, none of them, or takes the answer back."""
     from .services import tracing
