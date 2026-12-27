@@ -61,9 +61,49 @@ def test_both_rows_keep_the_party_each_writes(client, make_case):
 TWO = _other(_row("09:50:00", "100.00", "1400.00", "出", "丙", "转账", 199), 戊, "合成戊")
 
 
+LOWER, LOWER_BACK = [*PAID[:3], "1300.00", *PAID[4:]], [*BACK[:3], "1400.00", *BACK[4:]]
+# The fee comes back after the payment does.
+SHORT_BACK = [*BACK[:3], "1498.00", *BACK[4:]]
+LATE_FEE_BACK = _row("10:00:40", "2.00", "1500.00", "进", "丙", "冲正手续费", 204)
+
+
+@pytest.mark.parametrize("turned", (False, True))
+@pytest.mark.parametrize("rows,last,left", (
+    ([TWO, LOWER, LOWER_BACK], "1395.00", [(OWN, 戊, "100.00")]),
+    ([TWO, _row("09:55:00", "7.00", "1393.00", "出", "丙", "转账", 208), [*PAID[:3], "1293.00", *PAID[4:]], [*BACK[:3], "1393.00", *BACK[4:]]],
+     "1388.00", [(OWN, 戊, "100.00"), (OWN, PARTIES["丙"], "7.00")]),
+    ([PAID, FEE[0], SHORT_BACK, LATE_FEE_BACK], "1495.00", []),
+    ([PAID, PAID, FEE[0], FEE[0], SHORT_BACK, SHORT_BACK, LATE_FEE_BACK, LATE_FEE_BACK], "1495.00", [])))
+def test_the_balances_rule_out_an_earlier_payment_and_set_a_fee_pair_aside(client, make_case, rows, last, left, turned):
+    """1500 - 100 - 100 + 100 = 1400: back past the second only. 1500 - 100 - 2 + 100 + 2 = 1500: neither pair moved money."""
+    cid, table = make_case("更早同额与后冲手续费"), [FIRST, *rows, _last(last)]
+    _load(client, cid, table[::-1] if turned else table)
+    assert sorted(_flows(client, cid)) == sorted(left) and _asked(cid) == []
+
+
+def test_an_earlier_payment_to_the_party_it_names_is_the_one(client, make_case):
+    """The party both rows write goes before the balance, as with a payment to that party in another file."""
+    cid = make_case("更早一笔对方相同")
+    _load(client, cid, [FIRST, _other(TWO, 丁, "合成丁"), LOWER, LOWER_BACK, _last("1395.00")])
+    assert _flows(client, cid) == [乙付] and _asked(cid) == []
+
+
+def test_two_pairs_that_prove_only_each_other_prove_nothing(client, make_case):
+    """Each 冲正 names a party of neither payment, and each pair is whole only once the other is."""
+    cid = make_case("两对互为凭据")
+    _load(client, cid, [FIRST, PAID, FEE[0], SHORT_BACK, _other(LATE_FEE_BACK, 戊, "合成戊"), _last("1495.00")])
+    assert 乙付 in _flows(client, cid) and _asked(cid) == ["S202", "S204"]
+
+
 @pytest.mark.parametrize("why,rows,last,asked", (
     ("a receipt without the word", [PAID, [*BACK[:7], "转账", *BACK[8:10], "消费", *BACK[11:]]], "1495.00", []),
-    ("two equal payments before it", [TWO, [*PAID[:3], "1300.00", *PAID[4:]], [*BACK[:3], "1400.00", *BACK[4:]]], "1395.00", ["S202"]),
+    ("an earlier equal payment without a balance", [[*TWO[:3], "", *TWO[4:]], LOWER, LOWER_BACK], "1395.00", ["S202"]),
+    ("an earlier equal payment, a gap after it", [
+        TWO, [*LOWER[:3], "1290.00", *LOWER[4:]], [*LOWER_BACK[:3], "1390.00", *LOWER_BACK[4:]]], "1385.00", ["S202"]),
+    ("a row that is no pair, before a fee that comes back later", [
+        PAID, FEE[0], _row("10:00:25", "7.00", "1391.00", "出", "丙", "转账", 208), [*BACK[:3], "1491.00", *BACK[4:]], LATE_FEE_BACK[:3] + ["1493.00"] + LATE_FEE_BACK[4:]],
+     "1488.00", ["S202"]),
+    ("a gap before the later 冲正 of the fee", [PAID, FEE[0], SHORT_BACK, [*LATE_FEE_BACK[:3], "1503.00", *LATE_FEE_BACK[4:]]], "1498.00", ["S202"]),
     ("back by chance through rows that are no pair", [
         PAID, _row("10:00:10", "50.00", "1450.00", "进", "甲", "转入", 205), _row("10:00:20", "50.00", "1400.00", "出", "丙", "转账", 206), BACK],
      "1495.00", ["S202"]),

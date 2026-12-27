@@ -660,6 +660,9 @@ def _pairs(facts):
     originals = {fact["record"]: fact for fact in known}
     known, doubles = _once(known)
     gone = {id(fact) for fact in doubles}
+    for fact in known:
+        if mate := originals.get(fact["partner"]):
+            fact["mate"] = mate.get("same", mate)
     # A row another file holds as one half of a pair goes with that pair.
     by_day = defaultdict(list)
     for fact in facts:
@@ -824,6 +827,7 @@ def _once(postings):
             met.append(posting)
         else:
             same["sources"] |= posting["sources"]
+            posting["same"] = same
             doubles.append(posting)
     return kept, doubles
 
