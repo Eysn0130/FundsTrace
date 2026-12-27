@@ -524,11 +524,12 @@ def computer(monkeypatch):
     return room
 
 
-def gone(store, seconds):
+def gone(store, seconds, path=None):
+    """Whether the store is closed, and its file (``path``), which is removed a moment later, no longer there."""
     deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline and not store._closed:
+    while time.monotonic() < deadline and not (store._closed and (path is None or not Path(path).exists())):
         time.sleep(.01)
-    return store._closed
+    return store._closed and (path is None or not Path(path).exists())
 
 
 def test_a_computer_with_room_keeps_the_preview_for_the_time_it_is_read(client, database, make_case, monkeypatch, computer):
@@ -549,7 +550,7 @@ def test_a_preview_is_given_up_once_the_computer_has_no_room(client, make_case, 
     store, path = parsed[0].attrs["table_plan"]["_plan_store"], scratch_of(parsed)
     assert not gone(store, .2)
     computer[short] = value
-    assert gone(store, 5) and cache._slot is None and not Path(path).exists()
+    assert gone(store, 5, path) and cache._slot is None
 
 
 def test_a_preview_nobody_confirms_is_given_up_in_the_end(client, make_case, monkeypatch, computer):
