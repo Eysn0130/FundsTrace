@@ -64,6 +64,12 @@ def test_a_masked_card_that_fits_the_accounts_own_holds_it_back(client, make_cas
     assert _held(cid) is held
 
 
+@pytest.mark.parametrize("card,held", [("6222000011…", True), ("尾号0001 2026", True), ("尾号0002", False)])
+def test_a_card_that_leaves_its_end_open_holds_back_where_the_balances_do_not_close(client, make_case, card, held):
+    others = _book(N, CARD_N) + [_row(N, card, "3 10:00:00", "出", "7.00", "", "N9")]
+    assert _held(_case(client, make_case, others, [(M, CARD_N)], gap=3)) is held
+
+
 @pytest.mark.parametrize("day,held", [("4 08:00:00", True), ("9 08:00:00", False)])
 def test_an_unsettled_record_beside_the_period_and_an_open_row_in_it_may_cancel(client, make_case, day, held):
     cid = _case(client, make_case, [_row("", CARD_N, day, "进", "3.00", "", "C0")])

@@ -1288,7 +1288,10 @@ def unsettled_may_be(case_id, account, entries):
                 or account_keys.partial_number(number) is not None or _whole(number) and len(number) >= account_keys.FULL_DIGITS):
             return False
         ending = re.search(r"([0-9]{3,})[^0-9]*$", number)  # The last digits, however the others are left out.
-        return any(whole.endswith(ending[1]) for whole in numbers) if ending else None
+        if ending and any(whole.endswith(ending[1]) for whole in numbers):
+            return True
+        # Another ending says no only where it is all the text writes: "6222000011…" or "尾号0001 2026" may still fit.
+        return False if ending and re.fullmatch(r"[^0-9]*[0-9]+", number) else None
 
     @lru_cache(maxsize=None)
     def tied(entity, *written):
