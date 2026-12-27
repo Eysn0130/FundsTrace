@@ -6,7 +6,7 @@ from time import monotonic, sleep
 
 import pytest
 
-from app import account_identity, db
+from app import account_identity, db, ledger_navigation
 from app.services import tracing
 from test_cross_source_support import register, withdraw
 from test_ledger_identity import ACCOUNT, CARD, THIRD, _book, _busy
@@ -81,3 +81,20 @@ def test_a_step_stays_with_its_payment_when_a_table_prints_the_book_under_a_seco
     assert after == before
     assert withdraw(client, cid, listed) == 200
     assert _settled(client, cid) == before
+
+
+def test_books_that_may_be_one_have_the_steps_decided_again_when_they_come_and_go(client, make_case, monkeypatch):
+    """Too few rows join them, and an open row of one may still be the other's (``ledger_navigation.maybe_one``)."""
+    cid, _ = _traced(client, make_case, _book("acc.csv", "本方账号", ACCOUNT, _busy(12), serial=False))
+    retraced, retrace = [], account_identity._retrace
+    monkeypatch.setattr(account_identity, "_retrace", lambda case: (retraced.append(case), retrace(case)))
+    assert account_identity.maybe_one(cid) == set()
+    card = register(client, cid, _book("card.csv", "本方卡号", CARD, _busy(12), serial=False))
+    assert account_identity.wait_idle(60)
+    assert account_identity.maybe_one(cid) == {frozenset({ACCOUNT, CARD})} and retraced
+    assert ledger_navigation.maybe_one(cid, {ACCOUNT}) >= {ACCOUNT, CARD}
+    retraced.clear()
+    assert withdraw(client, cid, card) == 200
+    assert account_identity.wait_idle(60)
+    assert account_identity.maybe_one(cid) == set() and retraced
+    assert ledger_navigation.maybe_one(cid, {ACCOUNT}) == {ACCOUNT}

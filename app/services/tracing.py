@@ -2474,7 +2474,8 @@ def _waiting_changed(case_id, batch_id, ties=(), *, gone=False):
     reached, every, others, all_undone = [], set(), None, None
     for account, numbers in ledger_navigation.known_numbers(case_id, {step["account"] for step in steps if step["account"]}).items():
         rows, marks = brought, undone
-        if named := [tie for tie in ties if tie & numbers]:
+        one = ledger_navigation.maybe_one(case_id, numbers) if ties else numbers
+        if named := [tie for tie in ties if tie & one]:
             every.add(account)
             numbers = numbers.union(*named)
             others = ledger_navigation.waiting_rows(case_id) if others is None else others

@@ -403,6 +403,7 @@ def test_a_row_without_stored_cells_is_of_its_own_book_where_its_other_end_is_bl
 
 
 @pytest.mark.parametrize("pairs,held", [([(A, D, "same")], True), ([(A, D, "copy_serial_differs")], True), ([(A, D, "number_differs")], False),
+                                        ([(A, D, "names_differ")], True),
                                         ([(A, E, "copy_serial_differs"), (E, D, "counted_once")], True)])
 def test_a_book_that_may_be_the_accounts_own_shares_its_open_rows(client, make_case, pairs, held):
     cid = _started(client, make_case, _BOOK)
@@ -411,6 +412,15 @@ def test_a_book_that_may_be_the_accounts_own_shares_its_open_rows(client, make_c
     for left, right, verdict in pairs:
         _edit(cid, "insert into ledger_identity_pairs(case_id,left_key,right_key,verdict,shared,detail) values (?,?,?,?,9,'')", [cid, *sorted((left, right)), verdict])
     assert _held(cid) is held
+
+
+def test_a_card_of_a_book_that_may_be_the_accounts_own_shares_its_open_rows_too(client, make_case):
+    """The card has records of its own, so that it is a book of the case as well."""
+    cid = _started(client, make_case, _carded(_BOOK), statement(CARD, ("2025-01-03 09:00:00", E, "出", "8.00")))
+    _add(client, cid, _table(_ONE_COLUMN, {"交易时间": _NEAR, "交易账号": CARD, "交易金额": "3.00", "币种": "CNY"}))
+    assert not _held(cid)
+    _edit(cid, "insert into ledger_identity_pairs(case_id,left_key,right_key,verdict,shared,detail) values (?,?,?,'copy_serial_differs',9,'')", [cid, *sorted((A, D))])
+    assert _held(cid)
 
 
 def _closing(gap=""):

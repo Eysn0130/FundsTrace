@@ -1208,22 +1208,22 @@ def _concerning(case_id, account, currency, rows):
     if owners := {row.owner for row in rows if row.owner}:
         booked = _of_case("books", case_id, lambda: written_books(case_id))
         # Two books that may be one share what either of them lacks.
-        one = _maybe_one(case_id, numbers)
+        one = maybe_one(case_id, numbers)
         others = {owner for owner in owners if owner in booked and booked[owner] not in one}
-        rows = [row for row in rows if row.owner not in others or _may_name(row, numbers)]
+        rows = [row for row in rows if row.owner not in others or _may_name(row, one)]
     if any(row.table for row in rows):
         silent = _silent_tables(case_id, {row.table for row in rows if row.table})
         rows = [row for row in rows if row.table not in silent]
     return rows
 
 
-def _maybe_one(case_id, numbers):
+def maybe_one(case_id, numbers):
     """``numbers`` and those of every book the case holds to be one with theirs, or may yet (``speaks_against``)."""
     from . import account_identity
     pairs = _of_case("identities", case_id, lambda: account_identity.maybe_one(case_id))
     found = set(numbers)
     while more := {number for pair in pairs if pair & found for number in pair} - found:
-        found |= more
+        found = found.union(more, *(own_numbers(case_id, number) for number in more))
     return found
 
 
