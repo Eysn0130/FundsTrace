@@ -706,20 +706,23 @@ def test_a_payment_the_balances_miss_leaves_no_bounds_with_or_without_a_record_t
     """A's balances fall by 50.00 more than its payments between 10:00 and 11:00, and an unknown card paid just that."""
     cid, ids, _ = _case(client, make_case, _missing(_sealed(1000), 50))
     trace(client, cid, ids[B, A, "100.03"])
-    assert _kept(client, cid, ids[B, A, "100.03"]) == (["no_exact_amount"], set())
+    day = cid, A, "CNY", datetime(2026, 5, 1), datetime(2026, 5, 1, 23)
+    assert _kept(client, cid, ids[B, A, "100.03"]) == (["no_exact_amount"], set()) and principal_ledger.read(*day)["reasons"] == []
     _by_card(client, cid)
     assert _kept(client, cid, ids[B, A, "100.03"]) == (["no_exact_amount"], set())
-    assert principal_ledger.read(cid, A, "CNY", datetime(2026, 5, 1), datetime(2026, 5, 1, 23))["reasons"] == ["account_ledger_identity_unknown"]
+    assert principal_ledger.read(*day)["reasons"] == ["account_ledger_identity_unknown"]
 
 
-def test_a_record_of_no_settled_account_decides_the_step_again(client, make_case):
-    """The card pays 50.00 and receives it a minute later: had A made both, its balances would not show it."""
+@pytest.mark.parametrize("opening", [1000, 0], ids=["bounded", "drawn"])
+def test_a_record_of_no_settled_account_decides_the_step_again(client, make_case, opening):
+    """The card pays 50.00 and receives it a minute later: had A made both, its balances would not show it, and the
+    50.00 that came back could pay all of the 30.02."""
     from app.services import tracing
-    cid, ids, _ = _case(client, make_case, _sealed(1000))
+    cid, ids, _ = _case(client, make_case, _sealed(opening))
     anchor = ids[B, A, "100.03"]
     trace(client, cid, anchor)
     before = _kept(client, cid, anchor)
-    assert before == ([], set())
+    assert before[0] == [] and len(before[1]) == (0 if opening else 2)
     _by_card(client, cid, back=True)
     found = _kept(client, cid, anchor)
     assert found == (["no_exact_amount"], set()) and not graph(client, cid)["trace_stale"]
