@@ -206,6 +206,29 @@ def test_the_rows_a_file_pairs_off_are_not_held(database, wide_case):
                          [wide_case, wide_case]).fetchall() == [(RECORDS, RECORDS, "9")]
 
 
+def test_the_numbers_of_a_registered_source_are_read_in_a_small_budget(database, wide_case):
+    """Whether a source writes a number beside different postings: the number its original states goes before the one booked,
+    and a payment without a record of its own says nothing. Reading a large case again stopped here (1.8 GB of details)."""
+    from app.services import import_posting_overlap
+    x = database.x
+    x("update import_records set details_json=replace(details_json,'also_states','former') where record_no>4")
+    x("""update import_records set details_json=replace(details_json,'{\\"former\\"','{\\"own_number\\":\\"SYNown\\",\\"former\\"')
+        where record_no in (5,6)""")
+    x("update flows set trade_no='SYNboth' where id in (1000010,1000011,1000012,1000013)")
+    x("update flows set trade_no='SYNsame' where id in (1000014,1000015)")
+    x("update flows set trade_no='SYNgone' where id in (1000016,1000017)")
+    x("update flows set trade_no='' where id in (1000018,1000019)")
+    x("update flows set amount=2 where id in (1000002,1000006,1000011,1000017,1000019)")
+    x("delete from import_records where record_no=17")
+    database.con().execute("checkpoint")
+    database.con().execute("set memory_limit='96MiB'")
+    with database.import_transaction(single_thread=True):
+        said = import_posting_overlap._UntellingNumbers(wide_case, [], {}, {}, [])
+        assert [said.repeated("SYN-wide", number) for number in ("SYN9", "SYNown", "SYNboth", "SYNsame", "SYNgone", "", "SYN20")] == [
+            True, True, True, False, False, False, False]
+        assert said._registered == {"SYN-wide": {"SYN9", "SYNown", "SYNboth"}}
+
+
 def _nodes(plan):
     yield plan
     for child in plan.get("children", ()):
