@@ -11,7 +11,8 @@ record (``mirror_card_ends``, read by effective_flows): the card stays its own n
 is read. Two rows that may be one transfer but are not certain to be (the table gives the card to another account, the
 names are two people's, another row may be either's) wait for judgment (``mirror_card_doubts``), never silently
 counted twice. So do two rows of which one names a number, a card's or an account's, nothing in the case explains and the other
-names the first one's book (``_unknown``): only the user can say whose that number is. Both tables are derived with the mirror pairs and never packaged.
+names the first one's book (``_unknown``): only the user can say whose that number is, but where the payments of several books
+and days leave one book alone (``number_proof``). Both tables are derived with the mirror pairs and never packaged.
 """
 from __future__ import annotations
 
@@ -744,21 +745,29 @@ def _held(case_id):
         "select flow_id,role,account,basis from mirror_card_ends where case_id=?", [case_id])}
 
 
-def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked=None):
-    """([(payer row, payee row)] this rule proves one transfer, whether any two wait); stores what it read.
+def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked=None, peers=None):
+    """([(rule, (payer row, payee row))] this rule or that of a number proves one transfer, whether any two wait); stores
+    what it read.
 
     ``settled``: the records a user or an older rule decided; ``apart``: the pairs told apart; ``withheld``: records
-    whose balances already speak against their pair; ``asked``: {record: group} of those that wait in one already."""
+    whose balances already speak against their pair; ``asked``: {record: group} of those that wait in one already;
+    ``peers``: {record: its counterpart} of the settled ones where that is known."""
     asked = asked or {}
     answered = _held(case_id)
     step = _Step(case_id, classes, settled, apart, serials, withheld)
     found, waiting = step.pairs() if step.rows else ([], [])
     taken = {row["id"] for pair in found for row in pair} | settled
+    from . import number_proof
+    written = {**step._ends(found), **answered}
+    _write(case_id, written)
+    peers = {**dict.fromkeys(taken), **(peers or {}), **{one["id"]: other["id"] for pair in found for one, other in (pair, pair[::-1])}}
+    numbered, ends = number_proof.folds(case_id, step.links, classes, peers, apart, serials, withheld, written)
+    _write(case_id, {**ends, **written})
+    taken |= {row["id"] for pair in numbered for row in pair}
     # With what waits here already, so that a record several may belong to is asked about with all of them.
     waiting += _unknown(case_id, step.links, classes, taken, asked.keys() | step.asked(waiting), asked)
-    if not found and not waiting:
+    if not found and not numbered and not waiting:
         return [], False
-    _write(case_id, {**step._ends(found), **answered})
     # A pair told apart may be listed twice: at once, and as what is left to either (_late).
     partners = defaultdict(set)
     for payer, payee in waiting:
@@ -776,7 +785,8 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked
         db.x("""insert into mirror_card_doubts(case_id,flow_id,peer_id,account,alone)
                 select ?,unnest(?::bigint[]),unnest(?::bigint[]),unnest(?::varchar[]),unnest(?::boolean[])""",
              [case_id, *map(list, zip(*keys)), [doubts[key][0] for key in keys], [doubts[key][1] for key in keys]])
-    return [step._read(*pair) for pair in found], bool(doubts)
+    return ([(rule, step._read(*({**row, "cls": row["id"]} for row in pair)))
+             for rule, pairs in ((RULE, found), (number_proof.CODE, numbered)) for pair in pairs], bool(doubts))
 
 
 def answer(case_id, same):

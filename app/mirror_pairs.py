@@ -107,7 +107,9 @@ from .table_import import _ISO_CURRENCIES
 # the receipt that answers it (mirror_cards._UNKNOWN); before, both were counted without a word.
 # v54: one ledger delivered under several numbers and counted once is one book to the rule of v39, whichever of them the
 # other book names (mirror_relations.one_book). A name alone parts no two books that meet on many days (mirror_mutual).
-POLICY = "ledger-mirror-pairs-v54"
+# v55: a number nothing explains, which only one book answers on several days, in several amounts and to several books,
+# has its answered payments folded, each by its own receipt (number_proof).
+POLICY = "ledger-mirror-pairs-v55"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)
@@ -4907,12 +4909,17 @@ def rebuild(case_id):
                                  serials, withheld | disputed)
     # Last, the records no rule above folds: a card paid here, its account's own book there.
     settled = {classes.rep(flow_id) for pair in (*found, *_keeping(three, classes)) for flow_id in pair[:2]} | held
+    # Of pairs folded by count alone nobody says which receipt is whose.
+    grouped = set().union(*together)
+    peers = {one: other for pair in (*found, *_keeping(three + judged, classes)) if pair[0] not in grouped
+             for one, other in (pair[:2], pair[1::-1])}
     carded, waiting = mirror_cards.folds(case_id, classes, settled, classes.expand(frozenset(apart)), serials, balance_conflicts,
                                          {classes.rep(flow_id): number for number, group in enumerate((*groups, *locked))
-                                          if group["verdict"] != "separate" for flow_id in group["members"]})
+                                          if group["verdict"] != "separate" for flow_id in group["members"]},
+                                         peers)
     if carded or waiting:
-        found += _keeping([(mirror_cards.RULE, *((row["cls"], _clock(row)) for row in pair)) for pair in carded], classes)
-        settled |= {row["cls"] for pair in carded for row in pair}
+        found += _keeping([(rule, *((row["cls"], _clock(row)) for row in pair)) for rule, pair in carded], classes)
+        settled |= {row["cls"] for _, pair in carded for row in pair}
         for cached in ("pending_rows", "pending_coverage"):
             classes.__dict__.pop(cached, None)
         asked = {classes.rep(row["id"]) for row in classes.pending_rows if row["carded"]}
@@ -5249,7 +5256,7 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
     return {"decision_id": decision_id, "group_key": group, "verdict": verdict, "analysis_revision": revision}
 
 
-def decide_pairs(case_id, decisions, expected_revision, receipts=None):
+def decide_pairs(case_id, decisions, expected_revision, receipts=None, *, to_the_end=False):
     """Write several proved model decisions, each "same" for one or more pairs, with one calculation of the case.
 
     ``decisions``: functions of no argument, called in turn inside the transaction, so that each looks at its originals and
@@ -5260,17 +5267,19 @@ def decide_pairs(case_id, decisions, expected_revision, receipts=None):
     may be taken back alone. Returns ``{"written": [the IDs of each one's decisions, or None], "analysis_revision"}``.
 
     ``receipts``: called once with that result, after the calculation and before the commit, to record it with the
-    decisions or not at all; what it raises undoes everything. It changes no pair.
+    decisions or not at all; what it raises undoes everything. It changes no pair. "Written" says that a decision is stored;
+    whether its pairs stand as the same is read there. An error a decision function raises undoes everything as well.
 
     Background work: a write of the user's that waits meanwhile ends it before its commit (``foreground.GaveWay``), and
-    nothing is written. Not called inside a transaction: a large case is calculated under the headroom borrowed here."""
+    nothing is written. ``to_the_end``: it does not give way, for a caller that did so again and again
+    (``upgrade_reread.RETRY_AFTER``) and starts while nobody writes. Not called inside a transaction: a large case is calculated under the headroom borrowed here."""
     import threading
-    from . import analysis_snapshot
+    from . import analysis_snapshot, foreground
     from .services import tracing, upgrade_reread
     from .services.cases import ServiceError
     if getattr(db._transaction_state, "depth", 0):
         raise RuntimeError("several decisions are written in a transaction of their own")
-    written, taken, gives_way = [], set(), upgrade_reread._GivesWay(threading.Event())
+    written, taken, gives_way = [], set(), upgrade_reread._GivesWay(None if to_the_end else threading.Event())
     with (db.case_headroom("pair_decision", case_id), tracing.following(case_id), db._lock,
           db.case_transaction(case_id) as connection, gives_way.writing(connection)):
         if analysis_snapshot.revision(case_id) != expected_revision:
@@ -5298,6 +5307,8 @@ def decide_pairs(case_id, decisions, expected_revision, receipts=None):
         result = {"written": written, "analysis_revision": _apply_answers(case_id, answered) if stored else expected_revision}
         if receipts is not None:
             receipts(result)
+        if not to_the_end and foreground.kept_waiting(0):  # also one that came too late to interrupt the calculation
+            raise foreground.GaveWay()
     return result
 
 
@@ -5603,7 +5614,7 @@ def groups_for_rows(case_id, flow_ids):
 
 
 RULE_NAMES = {"120s": "120 秒规则", "same_day": "同日规则", "three_day": "三日规则", "mutual": "双方互写规则", "mutual_name": "双方互写规则",
-              "serial": "同流水号规则", "card": "卡号对应规则"}
+              "serial": "同流水号规则", "card": "卡号对应规则", "number": "号码对应规则"}
 # Folded by count alone (mirror_fold_groups): kept_id and peer_id of such a pair only keep a transfer from being counted
 # twice, and never say which receipt is whose.
 GROUP_RULE = "mutual_group"
@@ -5658,6 +5669,8 @@ def rule_pairs(case_id, flow_ids):
                 basis += "；两边所写户名不同，但都写全了对方号码，两本账这样逐笔对上的至少有三天、三种金额"
         elif row["rule"] == "card":
             basis += "，一本账写的卡号属于另一本账的账号，两分钟内一付一收，只有这一对"
+        elif row["rule"] == "number":
+            basis += "，几本账写同一个号码的付款或收款，在本案只有这一本账各有一笔同额、两分钟内、互写对方的对应，这一笔是其中之一"
         elif row["rule"] == "serial":
             basis += "，两本账所记的流水号、时刻、金额都相同，各写明对方账号，本案没有别的流水用这个号码，据此"
         elif same_reference:

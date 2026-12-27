@@ -8068,11 +8068,13 @@ function beginMirrorSubmission(selection, context) {
   };
 }
 
-// An answer the server did not take is always said so in its case, also once its card is closed or another one is open.
+// An answer the server did not take is said so on its canvas also once its card is closed or another one is open.
+// Without a status the server's reply was lost: the answer may have been taken.
 function failedMirrorAnswer(operation, error, answered) {
   const message = error.message || '认定未完成';
   if (operation.current()) toast(message, 'err');
-  else if (!answered && operation.canRefresh()) toast(`上一次认定未完成：${message}`, 'err');
+  else if (!answered && operation.canRefresh()) toast(error.status ? `上一次认定未完成：${message}`
+    : '上一次认定是否完成未知，请重新打开追踪核对', 'err');
 }
 
 /* With ``pair`` ([payer id, payee id]) the answer is about that pair only. */
