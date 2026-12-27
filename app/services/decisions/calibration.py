@@ -84,7 +84,9 @@ class FirstRerun(NamedTuple):
     Apple-silicon Mac: on Intel and AMD processors D3 answers byte for byte the same with and without it)."""
     # The sealed cases asked again: the whole set.
     cases: int
-    # Wrong acceptances among the agreements at the unraised gate under these answers. One fails the unit.
+    # Wrong acceptances under these answers: among the places that pass the first models' lines as a held-out
+    # run counts them, with the review's answer of the shipped run; where the agreement writes by itself
+    # (`heading_meaning.AGREEMENT_WRITES`), among the agreements at the unraised gate. One fails the unit.
     errors: int
     # Whether each model's answers, with the probabilities it stated, differ from the shipped run's in at
     # least one byte. A model that answers the same throughout was not rounded differently: the run is void.
