@@ -40,7 +40,7 @@ STATED, FEW = "stated_link", ("few_books", "few_days", "few_amounts")
 # no longer the account's, or for a number of another kind. What none of these words tells is not told here.
 _NUMBERED = re.compile("[账帐卡折]|户号|(?i:card|account|acct|a/c)")
 _FOREIGN = re.compile(
-    "对方|对手|交易方|收款|付款|收方|付方|转入|转出|汇入|汇出|来源|去向|受益|担保|社保|医保|加油|会员|积分|购物|储值|校园|学生|饭卡|门禁|交通卡|公交|电话卡|手机卡|礼品|子女|配偶|亲属|家属|监护|附属|代办|代理|经办|委托|受托|上级|归集|母|他行|他人|第三方|关联|绑定|"
+    "对方|对手|交易方|收款|付款|收方|付方|转入|转出|汇入|汇出|来源|去向|受益|担保|到期|过期|收费|扣费|代扣|缴费|保证人|社保|医保|加油|会员|积分|购物|储值|校园|学生|饭卡|门禁|交通卡|公交|电话卡|手机卡|礼品|子女|配偶|亲属|家属|监护|附属|代办|代理|经办|委托|受托|上级|归集|母|他行|他人|第三方|关联|绑定|"
     "借方|贷方|联名|共管|清算|原|旧|前|曾|销|注销|作废|挂失|换|历史|失效|停用|停止|冻结|"
     "商户|凭证|流水|单号|订单|批次|序号|柜员|网点|机构|终端|设备|手机|电话|证件|身份|合同|协议|支票|票据|摘要|备注|说明|附言|用途|类型|种类|名称|户名|余额|"
     "(?i:other|counter|payee|payer|beneficiary|opposite|merchant|former|old|previous|closed|linked|sender|recipient|voucher|serial|type|name|balance)")

@@ -69,10 +69,10 @@ def test_a_place_makes_up_for_too_few_payments(opened, heading):
 
 
 @pytest.mark.parametrize("heading", [
-    "", "商户代码", "凭证号", "交易发生地", "摘要说明", "原卡号", "已销户卡号", "对方账号", "担保人账号", "代办人卡号", "收款账号", "停用卡号", "受益人卡号", "子女卡号", "社保卡号", "加油卡号", "附属卡号", "Former card"])
+    "", "商户代码", "凭证号", "交易发生地", "摘要说明", "原卡号", "已销户卡号", "对方账号", "担保人账号", "代办人卡号", "收款账号", "停用卡号", "受益人卡号", "子女卡号", "社保卡号", "加油卡号", "到期卡号", "收费账号", "保证人账号", "附属卡号", "Former card"])
 def test_a_heading_that_speaks_of_something_else_lifts_nothing(opened, heading):
     cid, found = opened()
-    assert number_proof.prove(cid, N, B, witness=found.add(heading=heading)) == (False, "witness_heading", ())
+    assert number_proof.prove(cid, N, B, witness=found.add(heading=heading)) == (False, "witness_heading", (), ())
 
 
 @pytest.mark.parametrize("more,reason", [
@@ -125,7 +125,7 @@ def test_what_the_rows_around_say_is_heard_before_a_write(opened):
     cid, found = opened(extra={D: [("2041-03-01 10:06:00", "出", B, "300.00")]})
     witness = found.add()
     assert number_proof.prove(cid, N, B, witness=witness).proved
-    assert number_proof.confirm(cid, N, B, witness=witness) == (False, "no_free_pair", ()) and not _read(cid)
+    assert number_proof.confirm(cid, N, B, witness=witness) == (False, "no_free_pair", (), ()) and not _read(cid)
 
 
 def test_enough_payments_need_no_place(opened):
@@ -182,7 +182,7 @@ def test_a_second_row_is_a_rival_whatever_its_cells_leave_open(opened, members):
     cid, found = opened(members=members)
     witness = found.add()
     for prove in (number_proof.prove, number_proof.confirm):
-        assert prove(cid, N, B, witness=witness) == (False, "no_free_pair", ())
+        assert prove(cid, N, B, witness=witness) == (False, "no_free_pair", (), ())
 
 
 def test_the_number_under_another_persons_name_speaks_against_every_place(opened):
