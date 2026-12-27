@@ -337,6 +337,7 @@ from .cases import ServiceError
 #  79  amount-sign-reading-v25: a payment and its reversal in a second of more than six rows leave the count where the
 #      balances put the payment first; formerly both counted. A payment of the reversal's own second is taken before one
 #      hours earlier, and an equal payment of another day of the week carries the question which of them came back.
+#      No reversal takes back another print of itself: a payment and its reversal printed twice in one second leave whole.
 REREAD_GENERATION = 79
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS

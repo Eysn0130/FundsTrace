@@ -1610,7 +1610,8 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
             return sum(1 << at for at, fact in enumerate(run) if fact["amount"] == back["amount"] and alike(fact) and (
                 (fact["path"], fact["row"]) not in taken or found.get((fact["path"], fact["row"])) in here))
         if _says(original):  # A 冲账 that a 冲正 takes back is alike with nothing.
-            stands = {bool(seen & bits(lambda fact: fact["row"] == original["row"])) for seen in before}
+            itself = bits(lambda fact: fact["row"] == original["row"])
+            stands = {bool(seen & itself) for seen in before}
             return stands.pop() if len(stands) == 1 else None
         paid = bits(lambda fact: not _says(fact) and ledgers.way(fact) == ledgers.way(original) and _party(fact) == _party(original))
         backs = bits(lambda fact: fact["row"] != back["row"] and fact.get("reversal") and _party(fact) == _party(back))
