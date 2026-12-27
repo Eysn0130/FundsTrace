@@ -262,7 +262,7 @@ def _checked_again(case_id, item, grant):
         "ground": [list(pair) for pair in sure.ground]}
 
 
-def _write(case_id, checks, receipts):
+def _write(case_id, checks, receipts, *, to_the_end=False):
     """Write the answers of a case with one calculation (`queue.Together`)."""
     held = [None] * len(checks)
 
@@ -277,9 +277,10 @@ def _write(case_id, checks, receipts):
             raise RuntimeError("an answer was written and does not stand")
         receipts(result)
     try:
-        mirror_pairs.decide_pairs(case_id, [partial(looked, at) for at in range(len(checks))], analysis_snapshot.revision(case_id), standing)
+        mirror_pairs.decide_pairs(case_id, [partial(looked, at) for at in range(len(checks))], analysis_snapshot.revision(case_id), standing,
+                                  to_the_end=to_the_end)
     except ServiceError as gone:
-        if gone.status != 409:
+        if gone.code != "analysis_revision_stale":
             raise
         raise foreground.GaveWay from None  # The user wrote just before: each answer is looked at anew.
 

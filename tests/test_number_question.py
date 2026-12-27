@@ -3,6 +3,7 @@
 The two first models are stand-ins here: what a heading names is given by the test."""
 import json
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -409,7 +410,8 @@ def _two_numbers(client, make_case, local, monkeypatch):  # noqa: F811
         assert client.post("/api/main-accounts", json={"case_id": cid, "account": account}).status_code == 200
     _models(local, monkeypatch, {"本户卡片": "OWN", "主卡号码": "OWN"})
     calls, write = [], mirror_pairs.decide_pairs
-    monkeypatch.setattr(mirror_pairs, "decide_pairs", lambda case_id, decisions, *rest: calls.append(len(decisions)) or write(case_id, decisions, *rest))
+    monkeypatch.setattr(mirror_pairs, "decide_pairs", lambda case_id, decisions, *rest, **more: (
+        calls.append(len(decisions)) or write(case_id, decisions, *rest, **more)))
     return cid, calls
 
 
@@ -433,16 +435,16 @@ def test_a_write_the_user_waits_for_leaves_the_answers_kept(client, make_case, l
     cid, calls = _two_numbers(client, make_case, local, monkeypatch)
     write, gave = mirror_pairs.decide_pairs, []
 
-    def waited(*args):
-        if not gave:
-            gave.append(queue.for_app(client.app).state(cid)["pending"])
+    def waited(*args, to_the_end):
+        if len(gave) < 2:
+            gave.append((queue.for_app(client.app).state(cid)["pending"], to_the_end))
             raise foreground.GaveWay
-        return write(*args)
+        return write(*args, to_the_end=to_the_end)
     monkeypatch.setattr(mirror_pairs, "decide_pairs", waited)
-    monkeypatch.setattr(upgrade_reread, "RETRY_AFTER", (.1,))
+    monkeypatch.setattr(upgrade_reread, "RETRY_AFTER", (.1, .1))
     assert _ask(client, cid) == [("adopted", None)] * 2
     # The pairs stay marked as being worked on, and no model is asked again.
-    assert len(gave[0]) == 2 and calls == [2]
+    assert [(len(pending), to_the_end) for pending, to_the_end in gave] == [(2, False), (2, False)] and calls == [2]
 
 
 def test_an_answer_that_no_longer_holds_leaves_the_others_written(client, make_case, local, monkeypatch):  # noqa: F811
@@ -452,6 +454,101 @@ def test_an_answer_that_no_longer_holds_leaves_the_others_written(client, make_c
         confirm(case_id, number, *rest, **more)._replace(proved=number == N)))
     assert sorted(_ask(client, cid)) == sorted([("adopted", None), ("undecided", "proof_failed")])
     assert calls == [2] and len(_written(cid)) == 1
+
+
+def test_after_the_last_wait_the_write_does_not_give_way(client, make_case, local, monkeypatch):  # noqa: F811
+    cid, _ = _two_numbers(client, make_case, local, monkeypatch)
+    write, ends = mirror_pairs.decide_pairs, []
+
+    def waited(*args, to_the_end):
+        ends.append(to_the_end)
+        if not to_the_end:
+            raise foreground.GaveWay
+        return write(*args, to_the_end=to_the_end)
+    monkeypatch.setattr(mirror_pairs, "decide_pairs", waited)
+    monkeypatch.setattr(upgrade_reread, "RETRY_AFTER", (.1, .1))
+    assert _ask(client, cid) == [("adopted", None)] * 2 and ends == [False, False, True]
+
+
+def test_an_answer_whose_check_breaks_fails_alone(client, make_case, local, monkeypatch):  # noqa: F811
+    cid, calls = _two_numbers(client, make_case, local, monkeypatch)
+    confirm = number_question.number_proof.confirm
+
+    def broken(case_id, number, *rest, **more):
+        if number != N:
+            raise RuntimeError("synthetic")
+        return confirm(case_id, number, *rest, **more)
+    monkeypatch.setattr(number_question.number_proof, "confirm", broken)
+    assert sorted(_ask(client, cid)) == [("adopted", None), ("failed", "decision_error")]
+    assert sorted(calls) in ([1, 2], [2]) and len(_written(cid)) == 1
+
+
+def test_a_write_that_breaks_for_no_single_answer_is_done_one_at_a_time(client, make_case, local, monkeypatch):  # noqa: F811
+    cid, calls = _two_numbers(client, make_case, local, monkeypatch)
+    record, failed = queue.DecisionQueue._record, []
+
+    def breaks(self, item, outcome, *rest):
+        if outcome == "adopted" and not failed:
+            failed.append(True)
+            raise RuntimeError("synthetic")
+        return record(self, item, outcome, *rest)
+    monkeypatch.setattr(queue.DecisionQueue, "_record", breaks)
+    # The first receipt breaks: nothing of the call stands. Alone, the first is written, and the case it was asked about with
+    # the second is another one now.
+    outcomes = _ask(client, cid)
+    assert ("adopted", None) in outcomes and all(outcome != "failed" for outcome, _ in outcomes)
+    assert calls[:2] == [2, 1] and len(_written(cid)) == outcomes.count(("adopted", None))
+
+
+def test_a_case_that_waits_for_quiet_holds_up_no_other(client, make_case, local, monkeypatch):  # noqa: F811
+    """Neither another case's kept answers nor the cases that wait for the models."""
+    service = queue.DecisionQueue(lambda: queue._ABSENT)
+    first, second = queue._Tries(), queue._Tries()
+    first.gave, first.since = 1, time.monotonic()
+    service._ready.update({1: ["kept"], 2: ["kept"]})
+    service._tries.update({1: first, 2: second})
+    monkeypatch.setattr(foreground, "busy", lambda: False)
+    monkeypatch.setattr(foreground, "idle_for", lambda: 0.)
+    with service._cond:
+        assert service._due() == 2
+        del service._ready[2]
+        assert service._due() is None
+        first.since -= upgrade_reread.RETRY_LIMIT
+        assert service._due() == 1
+        first.since = time.monotonic()
+        service._held.add(3)
+    monkeypatch.setattr(queue, "_HELD_SECONDS", .3)
+    assert service._next() is queue._FEED and set(service._feeding) == {3}
+
+
+def test_a_page_at_the_library_puts_the_write_back(client, make_case, local, monkeypatch):  # noqa: F811
+    cid, calls = _two_numbers(client, make_case, local, monkeypatch)
+    monkeypatch.setattr(upgrade_reread, "RETRY_AFTER", (.1,) * 9)
+    taken = []
+
+    class Library:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def acquire(self, blocking):
+            taken.append(blocking)
+            return len(taken) > 1
+
+        def release(self):
+            pass
+    keep = queue._Ready.__new__
+
+    def kept(cls, item, decision, revision):
+        decision.wiki.grant = SimpleNamespace(publication_lock=Library())
+        monkeypatch.setattr(decision.wiki, "current", lambda: True)
+        decision.wiki.case = item.case_id
+        return keep(cls, item, decision, revision)
+    monkeypatch.setattr(queue._Ready, "__new__", kept)
+    assert _ask(client, cid) == [("adopted", None)] * 2
+    assert taken == [False] * 3 and calls == [2, 2]
 
 
 def test_a_changed_case_drops_what_was_kept(client, make_case, local, monkeypatch):  # noqa: F811
