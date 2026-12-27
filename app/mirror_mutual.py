@@ -25,7 +25,8 @@ the one delivered book the other row names, which must hold the posting itself.
 One book's clock may be the time it was written, not the time of the transfer. A receipt more than TOLERANCE after its
 payment on the same day, by LATER at most, is one transfer with it (``mutual_later``, v56) where the two are alone: both
 write the other's number in full, neither book has another row of the amount that may be the other's for LATER_REACH either
-side, in either direction, and both books go on that far. No book need be whole here, but none may be proved to lack a row,
+side, in either direction, and both books go on that far. Nor may another row of the amount be a better half of either,
+whomever it names (``_Relation._better``): a clearing number, or a card nobody has explained, may stand for the party. No book need be whole here, but none may be proved to lack a row,
 and what else speaks against a pair does here too, a name that is somebody else's whatever number both write.
 """
 from __future__ import annotations
@@ -326,7 +327,7 @@ class _Relation:
 
     def __init__(self, key, books, names, dated, reach):
         payer, payee, amount, currency = key
-        self.dated, self.reach = dated, reach
+        self.dated, self.reach, self.books = dated, reach, (books[payer, amount].rows, books[payee, amount].rows)
         near = [[row for row in books[own, amount].may_name(peer, names) if row["currency"] in (None, "", currency)]
                 for own, peer in ((payer, payee), (payee, payer))]
         ours = lambda row: (row["payer_account"], row["payee_account"], row["currency"]) == (payer, payee, currency)  # noqa: E731
@@ -371,14 +372,37 @@ class _Relation:
             for receipt in self.sides[1]:
                 if not self._follows(payment, receipt) or settled.keys() & {payment["id"], receipt["id"]}:
                     continue
-                low, high = mirror_pairs._clamped(payment["clock"], -LATER_REACH), mirror_pairs._clamped(receipt["clock"], LATER_REACH)
-                if ({row["id"] for row in every if low <= row["clock"] <= high} == {payment["id"], receipt["id"]}
+                if ({row["id"] for row in every if self._between(row, payment, receipt, LATER_REACH, LATER_REACH)} == {payment["id"], receipt["id"]}
+                        and not self._better(payment, receipt, settled)
                         and self._stands(payment, receipt, settled, apart, marked, references, meet=self._follows)
                         and all(map(_whole, (payment["raw_payee_account"], receipt["raw_payer_account"])))
                         and serials.against(payment, receipt) is None
                         and not self._serial_elsewhere(payment, receipt)):
                     found.append((payment, receipt))
         return found
+
+    def _between(self, row, payment, receipt, before, after):
+        """Whether the row may stand between so long before the payment and so long after the receipt, by all its cell allows."""
+        if row["clock"] is None:
+            return True
+        low, high = self.reach[row["id"]]
+        return low <= mirror_pairs._clamped(receipt["clock"], after) and high >= mirror_pairs._clamped(payment["clock"], -before)
+
+    def _better(self, payment, receipt, settled):
+        """Whether another open row of the amount may be the other half of either: a payment or receipt about the time of the
+        two or between them, money that came back to the payer meanwhile, or one of the pair's bank number at any time."""
+        near, numbers = mirror_pairs.TOLERANCE, {mirror_pairs._plain_serial(row) for row in (payment, receipt)} - {None}
+        for own, rows in zip((payment, receipt), self.books):
+            for row in rows:
+                if (row["id"] in (payment["id"], receipt["id"]) or settled.get(row["id"]) is not None
+                        or row["currency"] not in (None, "", payment["currency"])):
+                    continue
+                if _paying(row) == _paying(own):
+                    if self._between(row, payment, receipt, near, near) or mirror_pairs._plain_serial(row) in numbers:
+                        return True
+                elif own is payment and self._between(row, payment, receipt, timedelta(0), near):
+                    return True
+        return False
 
     def _follows(self, payment, receipt):
         """Whether the receipt was booked over TOLERANCE and at most LATER after the payment, on the same day."""

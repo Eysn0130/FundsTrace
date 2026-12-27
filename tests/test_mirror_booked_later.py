@@ -9,6 +9,7 @@ from test_mirror_mutual import _answer
 from test_mirror_second_review import HEAD, book
 
 A, B, C, D = "6217000000000101", "6217000000000202", "6217000000000303", "6217000000000404"
+CLEARING = "243300133"
 NAMES = {A: "合成甲", B: "合成乙", C: "合成丙", D: "合成丁戊", "": ""}
 P, R = ("10:00:00", B, -43), ("10:09:30", A, 43)
 LOST = "lost"
@@ -44,7 +45,9 @@ def _rules(cid):
     ([P], [("16:00:00", A, 43)], 1),
     # The same again four days later, and another amount and another party meanwhile.
     ([P, ("2041-03-19 10:00:00", B, -43)], [R, ("2041-03-19 11:00:00", A, 43)], 2),
-    ([P, ("10:05:00", B, -44), ("10:05:00", C, -43)], [R, ("10:20:00", A, 44)], 2),
+    ([P, ("10:05:00", B, -44), ("11:00:00", C, -43)], [R, ("10:20:00", A, 44)], 2),
+    # The amount came in just before the payment, and went on just after the receipt.
+    ([("09:59:00", C, 43), P], [R, ("10:10:00", C, -43)], 1),
     # A name left out, a sign for none, a masked one, one of the holder's with a slip; a remark decides nothing.
     ([(*P, {"name": ""})], [(*R, {"name": "-"})], 1),
     ([(*P, {"name": "合**", "summary": "退款"})], [R], 1),
@@ -69,6 +72,8 @@ def test_a_lone_receipt_booked_later_the_same_day_is_the_payments(client, make_c
     ([P, ("11:00:00", "", -43)], [R]),
     ([P], [R, ("12:00:00", "6217********0101", 43)]),
     ([P, ("11:00:00", C, -43, {"name": NAMES[B]})], [R]),
+    # A day without a time, three days before.
+    ([P, ("2041-03-12", B, -43)], [R]),
     # Two of each: which receipt is whose is not known.
     ([P, ("10:03:00", B, -43)], [R, ("10:12:30", A, 43)]),
     # Another amount or currency; an end not written, or not in full.
@@ -116,3 +121,20 @@ def test_the_pair_shows_its_basis_and_is_taken_back(client, make_case):
     assert count() == 1
     _answer(client, cid, mirror_pairs.rule_groups(cid, ids)[0], ids, "separate")
     assert _rules(cid) == [] and count() == 2
+
+
+@pytest.mark.parametrize("whole", [(), (A, B)])
+@pytest.mark.parametrize("ours,theirs", [
+    # Two transfers, each written by one of the books with the bank's clearing number for the party.
+    ([P, ("12:00:00", CLEARING, -43)], [("10:00:02", CLEARING, 43), ("12:00:02", A, 43)]),
+    ([P, ("12:00:00", CLEARING, -43)], [("10:09:00", CLEARING, 43), ("12:09:00", A, 43)]),
+    # The better receipt alone, the better payment alone.
+    ([P], [("10:00:02", CLEARING, 43), ("12:00:02", A, 43)]),
+    ([P, ("12:00:00", CLEARING, -43)], [("12:00:02", A, 43)]),
+    # The bank gave it back meanwhile.
+    ([P, ("10:02:00", CLEARING, 43)], [("15:00:00", A, 43)]),
+    # A receipt of the payment's bank number, two days later.
+    ([(*P, {"serial": "SYN20410315A"})], [("12:00:02", A, 43), ("2041-03-17 12:00:00", CLEARING, 43, {"serial": "SYN20410315A"})]),
+])
+def test_a_better_half_under_another_number_keeps_the_pair_waiting(client, make_case, ours, theirs, whole):
+    assert mirror_mutual.LATER_RULE not in _rules(_case(client, make_case, ours, theirs, whole=whole))
