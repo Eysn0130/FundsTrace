@@ -1903,7 +1903,7 @@ def _held_rows(case_id, account, zoned):
             numbers = ledger_navigation.held_if_unread(())(ledger_navigation.own_numbers)(case_id, account)
 
         def names(end):
-            """Whether a cell writes the account's number; None: it names no one in full, or the numbers could not be read."""
+            """Whether a cell writes the account's number; None: it names no one in full, or the numbers are not read (``()``)."""
             if not numbers:
                 return None
             if (partial := account_keys.partial_number(end)) is not None:
@@ -1915,7 +1915,7 @@ def _held_rows(case_id, account, zoned):
             if any(named is False for side, named in said if side == "self") or {
                     side for side, named in said if named is False} >= {"payer", "payee"}:
                 continue
-            if row["reason_code"] in unread:
+            if row["reason_code"] in unread and numbers != ():
                 if sources is None:
                     sources = {held["source_id"] for held in db.q_raw("""select distinct s.source_id from flow_sources s
                         join ledger_key_flows f on f.case_id=s.case_id and f.id=s.flow_id where s.case_id=? and f.self_account=?""",

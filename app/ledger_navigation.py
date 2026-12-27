@@ -1143,15 +1143,42 @@ def _columns(source_id):
             "amount" in fields and not fields & {"income_amt", "expense_amt"})
 
 
+class NumbersUnread(Exception):
+    """The numbers of an account are not read (``numbers_unread``)."""
+
+
+@contextmanager
+def numbers_unread():
+    """What this thread decides here reads no account's numbers and holds the account back wherever they would tell: the
+    last resort for a write that ran out of memory over them, which has undone its transaction (``held_if_unread``)."""
+    _reading.unread = True
+    try:
+        yield
+    finally:
+        _reading.unread = False
+
+
+def _numbers_wanted():
+    if getattr(_reading, "unread", False):
+        raise NumbersUnread
+
+
 def held_if_unread(answer):
     """For a reader that asks whether something may stand in the way: where the memory is short for what it has to read,
-    such as an account's numbers, nobody knows, and it gives the ``answer`` that holds the account back."""
+    such as an account's numbers, nobody knows, and it gives the ``answer`` that holds the account back.
+
+    Not within a transaction or a snapshot: the engine has given it up with the failure, and whoever opened it reads
+    again with more memory, or with ``numbers_unread``."""
     def of(read):
         @wraps(read)
         def reading(*args, **named):
             try:
                 return read(*args, **named)
+            except NumbersUnread:
+                return answer
             except duckdb.OutOfMemoryException:
+                if db.in_read_snapshot() or getattr(db._transaction_state, "depth", 0):
+                    raise
                 logging.getLogger(__name__).warning("%s: short of memory, the account is held back", read.__name__)
                 return answer
         return reading
@@ -1164,6 +1191,7 @@ def known_numbers(case_id, accounts):
     accounts = sorted(accounts)
     if not accounts:
         return {}
+    _numbers_wanted()
     known = {account: {account_keys.spelling_key(account) or account} for account in accounts}
     # Kept while it runs are the names written another way alone: those of all records of a large case would not fit.
     wanted = "with wanted as (select unnest(?::varchar[]) account)"
@@ -1489,6 +1517,7 @@ def undone_owners(case_id, account, numbers, owners):
     written, or None), those that may be this account, known by ``numbers``: all but a whole number only other
     ledgers of the case write as their own. One written in part, or as no ledger here writes its own, may be."""
     from . import balance_chain
+    _numbers_wanted()
     written = _once(("spellings", case_id), lambda: [
         (row["self_account"], account_keys.spelling_key(number) or number, balance_chain.account_key(number)) for row in scoped_flows.found(
             case_id, "select distinct self_account,raw_self_account from {flows}", [], view="effective_flows")

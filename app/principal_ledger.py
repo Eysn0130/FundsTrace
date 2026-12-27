@@ -300,7 +300,8 @@ def read(case_id, account, currency, start, end):
         reasons.append("account_ledger_identity_unknown")
     # What the journal holds and the ledger does not post holds back the accounts whose money it could change. A
     # caller's completeness assertion cannot override such a gap.
-    held, other_currency, closed = ledger_navigation.held_if_unread((["unresolved_source_records"], 0, 0))(ledger_navigation.unposted_of)(
+    either = ["cancellation_availability_not_established", "unresolved_source_records"], 0, 0
+    held, other_currency, closed = ledger_navigation.held_if_unread(either)(ledger_navigation.unposted_of)(
         case_id, account, currency, rows, start, end, beside)
     reasons += held
     closed += outside or 0
