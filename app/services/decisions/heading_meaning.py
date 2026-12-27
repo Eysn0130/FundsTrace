@@ -193,11 +193,12 @@ class Reading(NamedTuple):
 
 
 def reading(kind, forward, backward):
-    """One model's `Reading` from its two answers (`Choice`, or None where one did not come)."""
+    """One model's `Reading` from its two answers (`Choice`, or None where one did not come). The support comes
+    from the probabilities an answer carries (`native.Stated`); a plain `Choice` gives none."""
     if not all(isinstance(answer, Choice) and answer.choice in kind.meanings for answer in (forward, backward)):
         return Reading(None, None, None)
-    stated = [normalized_confidence(answer.probabilities.get(kind.yes)) if answer.probabilities is not None else None
-              for answer in (forward, backward)]
+    stated = [None if (given := getattr(answer, "probabilities", None)) is None
+              else normalized_confidence(given.get(kind.yes)) for answer in (forward, backward)]
     support = None if None in stated else min(stated)
     if forward.choice != backward.choice:
         return Reading(None, None, support)

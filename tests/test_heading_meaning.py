@@ -120,7 +120,7 @@ def test_an_answer_counts_only_if_it_is_the_same_in_both_orders():
 
 
 def test_the_support_is_the_lower_probability_of_the_allowing_meaning_whatever_was_chosen():
-    stated = lambda choice, confidence, own: Choice(choice, confidence, {"OWN": own, "FORMER": .05, "OTHER": 1 - own - .05})
+    stated = lambda choice, confidence, own: native.Stated(choice, confidence, {"OWN": own, "FORMER": .05, "OTHER": 1 - own - .05})
     # Chosen in both orders: the lower of the two probabilities.
     assert meaning.reading(OWN, stated("OWN", .9, .92), stated("OWN", .8, .85)) == R("OWN", .8, .85)
     # Another meaning chosen, or the answer moved with the order: the support is still what the model gave "own".
@@ -128,9 +128,9 @@ def test_the_support_is_the_lower_probability_of_the_allowing_meaning_whatever_w
     assert meaning.reading(OWN, stated("OTHER", .5, .4), stated("OWN", .6, .6)) == R(None, None, .4)
     # A model that stated no probabilities, or none for the allowing meaning, gives no support.
     assert meaning.reading(OWN, Choice("OWN", .9), stated("OWN", .8, .85)).support is None
-    assert meaning.reading(OWN, Choice("OWN", .9, {"FORMER": .1}), stated("OWN", .8, .85)).support is None
+    assert meaning.reading(OWN, native.Stated("OWN", .9, {"FORMER": .1}), stated("OWN", .8, .85)).support is None
     # The party kind's allowing meaning is another one.
-    party = lambda p: Choice("PARTY", .9, {"PARTY": p, "THIRD": 1 - p})
+    party = lambda p: native.Stated("PARTY", .9, {"PARTY": p, "THIRD": 1 - p})
     assert meaning.reading(meaning.PARTY_ACCOUNT, party(.95), party(.91)).support == .91
 
 
@@ -143,8 +143,19 @@ def test_the_first_answers_keep_every_options_probability_as_the_model_server_st
     for answer in ({}, {"probabilities": {}}, {"probabilities": {"OWN": .9, "PARTY": .1}},
                    {"probabilities": {"OWN": 1.5}}, {"probabilities": {"OWN": "high"}}, {"probabilities": [.9, .1]}):
         assert native._probabilities(answer, options) is None
-    # A first answer without them is what it always was.
-    assert Choice("OWN", .9) == Choice("OWN", .9, None) and Choice("OWN", .9).probabilities is None
+    # An answer that carries them is a first answer like any other: two values, equal to the plain one, so
+    # nothing that takes it apart or compares it sees a difference. A copy carries none.
+    carried = native.Stated("OWN", .9, {"OWN": .9, "FORMER": .1})
+    name, confidence = carried
+    assert (name, confidence) == ("OWN", .9) and carried == Choice("OWN", .9) and len(carried) == 2
+    assert isinstance(carried, Choice) and carried.probabilities == {"OWN": .9, "FORMER": .1}
+    assert carried._replace(confidence=.5).probabilities is None and native.Stated("OWN", .9).probabilities is None
+    assert not hasattr(Choice("OWN", .9), "probabilities")
+    # The model server's reply becomes such an answer.
+    reply = {"model": "d1-2b", "usage": {"input_tokens": 1, "output_tokens": 1}, "answers": {"choice": {
+        "type": "choice", "choice": "OWN", "confidence": .9, "probabilities": {"OWN": .9, "FORMER": .1}}}}
+    checked = native._checked_response("d1-2b", reply, options)
+    assert checked == Choice("OWN", .9) and checked.probabilities == {"OWN": .9, "FORMER": .1}
 
 
 @pytest.mark.parametrize("d1,d3,state,named,unsupported", [
