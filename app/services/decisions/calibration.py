@@ -448,6 +448,8 @@ def binding(domain, question, model, *, entries=None):
 
 
 def reviews_measured(domain, question, model, *, entries=None):
-    """Whether any unit under this question and model has measured review votes."""
+    """Whether any unit under this question and model has review votes measured by a stated confidence. A
+    review measured in both option orders has no threshold and is not such a vote: its own gate reads it
+    (`heading_meaning.review_measured`), and a review that states a confidence finds it unmeasured."""
     return any(entry.review_threshold is not None
                for entry in unit_entries(domain, question, model, entries=entries))

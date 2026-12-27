@@ -543,6 +543,23 @@ def test_the_investigation_threshold_never_falls_below_the_routing_threshold(
     assert decision.counts["claim_rivals"] == decision.counts["claim_excluded"] == 1
 
 
+@pytest.mark.parametrize("changes,passed,reason", [
+    ({"review_threshold": None, "review_measure": calibration.BOTH_ORDERS}, False, "review_vote_unmeasured"),
+    ({"review_threshold": .9}, True, None),
+])
+def test_an_entry_measured_in_both_orders_opens_nothing_for_a_review_that_states_a_confidence(
+        client, make_case, monkeypatch, changes, passed, reason):
+    """The card queue's review states a confidence and is read against a threshold. An entry whose review was
+    measured in both option orders has none, so a stated 1.0 passes nothing; with a threshold it does."""
+    entry = _unit_entry(**changes)
+    monkeypatch.setattr(calibration, "ENTRIES", (entry,))
+    assert calibration.review_in_both_orders(calibration.lookup(*entry[:5])) is not passed
+    assert calibration.reviews_measured(*UNIT) is passed
+    decision = _ask_split(client, make_case, lambda code: HELD if code == "C7" else "insufficient", 1.0)
+    assert (decision.review_gate.passed, decision.review_gate.reason) == (passed, reason)
+    assert (decision.payload is not None) is passed
+
+
 def test_each_lookup_reads_the_check_of_the_option_it_adopts(client, make_case, monkeypatch):
     """The blind choice C8 has a calibrated path. The investigation's C7 cannot borrow it."""
     monkeypatch.setattr(calibration, "ENTRIES", (_unit_entry(review_threshold=.99),))
