@@ -15,6 +15,8 @@ BACK_AT = ("09:00:40", B, "20.00", "进", "105.00", "")
     ("one number, the balance between", [PAID, ("09:00:20", C, "3.00", "出", "82.00", "SYN-8", "转账"),
                                          ("15:00:00", B, "20.00", "进", "102.00", "SYN-LONG-7", "冲账")]),
     ("a reversal that names the account itself", [PAID, (*BACK_AT[:1], A, *BACK_AT[2:], "冲正")]),
+    # The balance is exactly what it was before the payment: whatever party is written (ruling of 2026-12-27).
+    ("a reversal of another party", [PAID, (*BACK_AT[:1], C, *BACK_AT[2:], "冲正")]),
     ("a reversal just after that names the account itself, no balance", [
         (*PAID[:4], "", *PAID[5:]), (*BACK_AT[:1], A, *BACK_AT[2:4], "", "", "冲正")]),
     ("a 冲账 with the payment's flag and number and a minus, no balance", [
@@ -32,7 +34,7 @@ def test_a_proven_original_is_taken_back(client, make_case, why, rows):
         PAID, ("09:00:20", C, "3.00", "出", "82.00", "SYN-8", "转账"), ("15:00:00", B, "20.00", "进", "102.00", "", "冲账")], False),
     ("冲账 with nothing before it", [("09:00:00", B, "20.00", "进", "125.00", "", "冲账")], False),
     ("a 冲账 that failed", [PAID, (*BACK_AT, "冲账失败")], False),
-    ("a reversal of another party", [PAID, (*BACK_AT[:1], C, *BACK_AT[2:], "冲正")], True),
+    ("a reversal of another party, no balance", [(*PAID[:4], "", *PAID[5:]), (*BACK_AT[:1], C, *BACK_AT[2:4], "", "", "冲正")], True),
     ("a reversal that leaves the payment's balance, and the next row goes on from it", [
         PAID, (*BACK_AT[:4], "85.00", "", "冲正"), ("09:05:00", C, "1.00", "出", "84.00", "SYN-8", "转账"),
         ("09:06:00", C, "20.00", "进", "104.00", "SYN-10", "转账"), ("09:07:00", C, "1.00", "进", "105.00", "SYN-11", "转账")], None),

@@ -665,6 +665,7 @@ def _pairs(facts):
                 for row in fact["rows"]:
                     found[row] = (posting["kept"], certain, *(posting["partner"] if certain else posting["record"]), _flows(fact))
     facts = [fact for fact in facts if id(fact) not in gone]
+    _named_elsewhere([posting for posting, _ in known], originals, facts, found)
     if any((sign._says(fact) or fact["reversed"]) and not fact["kept"] for fact in facts):
         printed = [fact for fact in printed if id(fact) not in gone]
         for row, fact in enumerate(printed):
@@ -722,6 +723,20 @@ def _pairs(facts):
                 for row in fact["rows"]:
                     found[row] = ("reversal", False, *other["record"], _flows(fact) | _flows(other))
     return found
+
+
+def _named_elsewhere(known, originals, facts, found):
+    """Mark the payment of another file that a reversal may as well take back: one file paired it by the balance alone
+    with a payment to a party plainly written otherwise, and this one names the reversal's own (2026-12-27)."""
+    for back in known:
+        paid = originals.get(back["partner"]) if back["reversal"] else None
+        if paid is None or sign._may_be_one(paid, back):
+            continue
+        free = [fact for fact in facts if not fact["kept"] and not sign._says(fact) and fact["amount"] == back["amount"]
+                and fact["time"] <= back["time"] and not fact["sources"] & back["sources"]
+                and sign._read(fact, {}) == sign._read(paid, {}) and sign._same_party(fact, back)]
+        for record in max(free, key=lambda fact: fact["time"])["rows"] if free else ():
+            found.setdefault(record, ("equal_beside", False, *back["record"], _flows(max(free, key=lambda fact: fact["time"]))))
 
 
 def _answered(fact, other):

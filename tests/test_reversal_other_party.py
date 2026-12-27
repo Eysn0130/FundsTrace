@@ -102,3 +102,41 @@ def test_one_number_is_no_proof_against_the_balances_or_a_plain_other_party(clie
     cid = make_case("冲销同号两笔")
     _load(client, cid, [FIRST, *rows, _last(last)])
     assert (OWN, PARTIES["乙"], "100.00") in _flows(client, cid) and len(_flows(client, cid)) == 2, why
+
+
+def _to(day, clock, amount, balance, number, account=丁, name="合成丁"):
+    """A payment to the party the 冲正 names."""
+    row = _other(_row(clock, amount, balance, "出", "乙", "转账", number), account, name)
+    return [row[0], f"{day} {clock}", *row[2:]]
+
+
+@pytest.mark.parametrize("why,early", (
+    ("ten days before, to the party it names", _to("2025-02-19", "09:00:00", "100.00", "900.00", 150)),
+    ("ten days before, of its number", _to("2025-02-19", "09:00:00", "100.00", "900.00", 58213947, 戊, "合成戊")),
+    ("the day before, an amount nobody can read", _to("2025-02-28", "09:00:00", "1OO.OO", "900.00", 150))))
+def test_a_payment_that_fits_the_written_party_better_leaves_the_question(client, make_case, why, early):
+    cid = make_case("另有对方相同的付款")
+    back = [*BACK[:8], "S58213947", *BACK[9:]]  # An issued number: a short counter starts again each day.
+    _load(client, cid, [early, FIRST, PAID, back, _last("1495.00")])
+    flows = _flows(client, cid)
+    assert (OWN, PARTIES["乙"], "100.00") in flows and (丁, OWN, "100.00") in flows, why
+    assert "S58213947" in _asked(cid), why
+
+
+@pytest.mark.parametrize("turned", (False, True))
+def test_a_payment_to_the_written_party_in_another_file_is_asked_about(client, make_case, turned):
+    """The book proves that 100 came back; which of the two payments it was, only the user can say."""
+    cid, files = make_case("另一份有对方相同的付款"), [[_to("2025-02-28", "09:00:00", "100.00", "900.00", 150)], [FIRST, PAID, BACK, _last("1495.00")]]
+    _load(client, cid, *(files[::-1] if turned else files))
+    assert _flows(client, cid) == [(OWN, 丁, "100.00")] and _asked(cid) == ["S150"]
+    assert any("冲正没有写明冲正哪一笔" in (note or "") for note in _notes(cid))
+
+
+@pytest.mark.parametrize("size", (60,))
+def test_a_run_of_payments_taken_back_in_the_opposite_order_leaves_whole(client, make_case, size):
+    paid = [_row(f"10:{at:02d}:00", f"{at + 1}.00", f"{1500 - (at + 1) * (at + 2) // 2}.00", "出", "乙", "转账", 1000 + at) for at in range(size)]
+    back = [_other(_row(f"11:{size - 1 - at:02d}:00", f"{at + 1}.00", f"{1500 - at * (at + 1) // 2}.00", "进", "乙", "冲正", 2000 + at), 丁, "合成丁") for at in reversed(range(size))]
+    cid = make_case("整批倒序冲正")
+    first = [*FIRST[:2], "2000.00", "2000.00", *FIRST[4:]]
+    _load(client, cid, [first, *([*row[:3], f"{float(row[3]) + 500:.2f}", *row[4:]] for row in (*paid, *back))])
+    assert [flow for flow in _money_flows(client, cid) if flow[2] != "2000.00"] == [] and _asked(cid) == []
