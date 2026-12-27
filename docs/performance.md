@@ -653,7 +653,7 @@ XLSX 的行由 [Rust 模块](../native/README.md)拆成单元格，openpyxl 仍�
 
 升级后首次打开、用户改判同笔或同侧、后台写回结论，都会整案重算同笔。这些操作原来按交互方式执行：四线程，连接次序由引擎自选。150 万条记录的案件在 2 GiB 预算下放不下，案件库因此打不开。现在案件记录数乘 5 KiB 达到当时预算的，改按导入的方式执行：单线程，不让引擎改连接次序；小案不变。撤回原件遇到正在读取的画面时，大案最多等 60 秒再用这种方式，等待期间其他写操作也要等；仍等不到就照原方式继续，这时内存仍可能不够，撤回会整笔退回，可稍后再试。
 
-A preview of a file (2026-12-27) follows the same rule: comparing the file with a large case (`imports._reading_transaction`) runs single-threaded and in the order the queries are written. Left to the planner, a case of few large files, for example 1.6 million records in six, had every record's details held in memory by one join, and the preview failed at 2 GiB whatever the size of the file. The same case in 160 files did not fail.
+Comparing a file with a large case follows the same order wherever it is done (`db.as_written`, 2026-12-27): in a preview, a changed mapping, an answered question or an upgrade re-read. Left to the planner, a case of few large files, for example 1.6 million records in six, had every record's details held in memory by one join, and the preview failed at 2 GiB whatever the size of the file. The same case in 160 files did not fail. The setting is the instance's, so it is in force for one query at a time and while no page is open: such a query waits for an open page, and a page waits for the query, some seconds.
 
 “待核候选”一句另行收窄：各账本写明的户名先单独取，全案只留一份窄表。
 

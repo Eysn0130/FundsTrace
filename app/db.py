@@ -4,6 +4,7 @@ import datetime
 import decimal
 import json
 import os
+import re
 import sys
 import threading
 from contextlib import ExitStack, contextmanager, nullcontext, suppress
@@ -646,6 +647,54 @@ def case_transaction(case_id):
     with _lock:
         limit = _active_headroom[0] if _active_headroom is not None else _current_limit(con())
     return import_transaction(single_thread=True) if serial_write(case_id, limit) else transaction()
+
+
+@contextmanager
+def as_written(case_id):
+    """Every query of this thread within the block joins in the order it is written, where the case is too large for
+    the budget in force (``case_transaction``): what compares a file with its case, before or while it is written.
+
+    Left to the planner, one join of a case of few large files holds every record's details in memory. The setting is
+    the instance's, and a page of such a case read in the written order may hold them as well: it is therefore in force
+    for one query at a time, with no page open (``_AsWritten``)."""
+    from .services.upgrade_reread import serial_write
+    outer = getattr(_transaction_state, "as_written", None)
+    if outer is None and not in_read_snapshot():
+        with _lock:
+            con()
+            connection = _con
+            # Under an import's settings every statement joins as written already, and no page is waited for.
+            if ("join_order" not in connection.execute("select current_setting('disabled_optimizers')").fetchone()[0]
+                    and serial_write(case_id, _current_limit(connection))):
+                _transaction_state.as_written = _AsWritten(connection)
+    try:
+        yield
+    finally:
+        _transaction_state.as_written = outer
+
+
+class _AsWritten:
+    """The shared connection, for a thread within ``as_written``. A page that opens during a query waits for it."""
+
+    _QUERY = re.compile(r"\s*(?:select|with|explain)\b", re.I)
+
+    def __init__(self, connection):
+        self._shared = connection
+
+    def __getattr__(self, name):
+        return getattr(self._shared, name)
+
+    def execute(self, sql, *parameters):
+        if not self._QUERY.match(sql):
+            return self._shared.execute(sql, *parameters)
+        # The setting goes through a connection of its own: a query that fails aborts the transaction of the shared one.
+        with _between_readers(), self._shared.cursor() as beside:
+            found = beside.execute("select current_setting('disabled_optimizers')").fetchone()[0]
+            beside.execute("set disabled_optimizers=?", [duckdb_engine.policy(found, "join_order", "build_side_probe_side")])
+            try:
+                return self._shared.execute(sql, *parameters)
+            finally:
+                beside.execute("set disabled_optimizers=?", [found])
 
 
 @contextmanager
@@ -2084,7 +2133,8 @@ def con():
                 raise
             _start_ckpt()
             _read_ready = (_con, DB_PATH)
-        return _con
+        written = getattr(_transaction_state, "as_written", None)
+        return written if written is not None and written._shared is _con else _con
 
 
 _ckpt_started = False
@@ -2193,6 +2243,7 @@ def q_raw(sql, params=None):
 def _stated(connection):
     """Count a statement of this thread on the connection: it replaces the result an open ``raw_rows`` still reads."""
     counts = _read_state.__dict__.setdefault("statements", {})
+    connection = getattr(connection, "_shared", connection)
     counts[id(connection)] = counts.get(id(connection), 0) + 1
     return counts
 
@@ -2216,6 +2267,7 @@ def raw_rows(sql, params=None, *, frames=False):
         connection = reader if reader is not None else con()
         cur = connection.execute(sql, params or [])
         counts = _stated(connection)
+        connection = getattr(connection, "_shared", connection)
         turn = counts[id(connection)]
         cols = [d[0] for d in cur.description] if cur.description else []
         exhausted = False

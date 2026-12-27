@@ -7,6 +7,7 @@ small budget, and the plan of every statement the imports below run over the jou
 import json
 import re
 import sys
+import threading
 import time
 from datetime import datetime
 
@@ -75,24 +76,59 @@ def test_a_few_records_are_read_in_a_small_budget(database, wide_case, name):
         c.execute("create temp table held as select details_json from import_records")
 
 
-def test_a_file_is_compared_with_a_large_case_as_an_import_reads_it(database, wide_case):
-    """A preview's queries: left to the planner, a case of one large file has its whole journal held."""
-    from app.services import imports
+POLICY = "select current_setting('disabled_optimizers'),current_setting('threads')"
+
+
+def test_a_file_is_compared_with_a_large_case_in_the_written_order(database, wide_case):
+    """Left to the planner, a case of one large file has its whole journal held. The order is the instance's: it is
+    in force for one query at a time, and never while a page is open."""
     asked = {1_000_000 + i for i in range(1, 40)}
-    policy = "select current_setting('disabled_optimizers'),current_setting('threads')"
-    resting = database.con().execute(policy).fetchone()
+    beside = database.con().cursor()
+    resting = beside.execute(POLICY).fetchone()
     database.con().execute("set memory_limit='64MiB'")
     with pytest.raises(duckdb.OutOfMemoryException), database.transaction():
         _ask("stated by each row", wide_case, asked)
-    with imports._reading_transaction(wide_case) as c:
-        assert "join_order" in c.execute(policy).fetchone()[0]
+    with database.transaction(), database.as_written(wide_case):
+        assert "join_order" in database.con().execute(POLICY).fetchone()[0]
         _ask("stated by each row", wide_case, asked)
-    assert database.con().execute(policy).fetchone() == resting
-    # A case that fits the budget, an unknown one and none keep the interactive policy.
-    database.con().execute("set memory_limit='1GiB'")
-    for case in (wide_case, str(wide_case), "SYN", 10**9, None):
-        with imports._reading_transaction(case) as c:
-            assert c.execute(policy).fetchone() == resting
+        assert beside.execute(POLICY).fetchone() == resting
+    # A query that fails aborts the transaction, and still puts the setting back.
+    with pytest.raises(duckdb.OutOfMemoryException), database.transaction(), database.as_written(wide_case):
+        database.q_raw("select f.flow_id,r.details_json from flow_sources f join import_records r on r.record_no=f.source_row")
+    assert database.con().execute(POLICY).fetchone() == resting
+    opened, close, read = threading.Event(), threading.Event(), []
+
+    def page():
+        with database.read_snapshot():
+            opened.set()
+            read.append(close.wait(10) and database.q_raw(POLICY)[0])
+    reader = threading.Thread(target=page)
+    reader.start()
+    assert opened.wait(10)
+    threading.Timer(.3, close.set).start()
+    with database.as_written(wide_case):
+        assert "join_order" in database.con().execute(POLICY).fetchone()[0] and close.is_set()
+    reader.join()
+    assert tuple(read[0].values()) == resting
+
+
+def test_only_a_case_too_large_for_the_budget_is_read_in_the_written_order(database, wide_case):
+    resting = database.con().execute(POLICY).fetchone()
+    with database.as_written(wide_case):  # 24,000 records in 1 GiB or more
+        assert database.con().execute(POLICY).fetchone() == resting
+    database.con().execute("set memory_limit='64MiB'")
+    with database.import_transaction(), database.as_written(wide_case):
+        # Under an import's settings nothing is set, and no open page is waited for.
+        assert type(database.con()) is type(database._con)
+    with database.as_written(wide_case):
+        with database.as_written(wide_case):
+            pass
+        assert "join_order" in database.con().execute(POLICY).fetchone()[0]
+        with pytest.raises(RuntimeError, match="another statement"), database.raw_rows("select * from range(100000)") as rows:
+            next(rows)
+            database.q_raw("select 1")
+            list(rows)
+    assert database.con().execute(POLICY).fetchone() == resting
 
 
 @pytest.mark.parametrize("name,budget", [("rows to review", 48), ("every row, all marked", 160), ("why a row is reviewed", 48), ("a reversal", 64),
@@ -270,6 +306,10 @@ def test_no_query_of_these_imports_holds_the_journal(client, database, make_case
         if ready := preview.get("ready_evidence") or preview.get("layout_review"):
             body["ready_revision"] = ready["revision"]
         place = f"/api/v1/cases/{case}/imports/{preview['import_id']}"
+        again = client.post(place + "/preview", json={k: v for k, v in body.items() if k != "mark_accounts"})
+        assert again.status_code == 200, again.text
+        if ready := again.json().get("ready_evidence") or again.json().get("layout_review"):
+            body["ready_revision"] = ready["revision"]
         assert client.post(place + "/commit", json=body).status_code == 200
         while (job := client.get(place).json())["stage"] not in {"done", "error"}:
             time.sleep(.05)
