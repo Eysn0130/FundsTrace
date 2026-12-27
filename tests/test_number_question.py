@@ -103,6 +103,8 @@ def test_a_heading_both_models_read_as_the_books_own_opens_the_route(client, mak
     assert number_question.pending(cid) == []
     # The user takes it back: the route ends where it did, and the program does not say it again.
     named = [ids[A, A, N], ids[B, A, B]]
+    [basis] = db.q_raw("select basis_json from mirror_decisions where case_id=? and actor='model'", [cid])
+    assert json.loads(basis["basis_json"])["model_proof"]["ground"] == [named]
     [group] = mirror_pairs.groups_for_rows(cid, named[:1])
     mirror_pairs.decide(cid, group["group_key"], named, "separate", analysis_snapshot.revision(cid))
     assert B not in _walk(client, cid, first)[0]
@@ -110,9 +112,9 @@ def test_a_heading_both_models_read_as_the_books_own_opens_the_route(client, mak
 
 
 @pytest.mark.parametrize("names,reason", [
-    ({"子女卡号": "OTHER"}, number_question.OTHER),
-    ({"过期卡号": "FORMER"}, number_question.OTHER),
-    ({"本户卡片": "OWN", "过期卡号": "FORMER"}, number_question.DENIED),
+    ({"房东账号": "OTHER"}, number_question.OTHER),
+    ({"弃用卡号": "FORMER"}, number_question.OTHER),
+    ({"本户卡片": "OWN", "弃用卡号": "FORMER"}, number_question.DENIED),
     ({"本户卡片": ("OWN", "OTHER")}, number_question.DENIED),
 ])
 def test_a_heading_that_names_something_else_opens_nothing(client, make_case, local, monkeypatch, names, reason):  # noqa: F811

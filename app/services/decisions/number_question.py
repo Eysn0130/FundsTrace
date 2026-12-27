@@ -30,7 +30,7 @@ from .evidence import Unavailable
 
 DOMAIN, KIND = "pair", heading_meaning.OWN_NUMBER
 VERSION = "number-question-v1"
-CLAIM, WITNESSED = "NUMBER-SAME", number_proof.STATED
+CLAIM, WITNESSED = mirror_pairs.NUMBER_CLAIM, number_proof.STATED
 OPEN = "OPEN"
 # The most different headings one question asks about.
 HEADINGS = 4
@@ -266,7 +266,9 @@ def _write(case_id, item, grant, revision):
             proof = {"policy": VERSION, "revision": source, "group_key": group, "records": 2,
                      "basis": check.path, "level": "proved", "claim": check.claim, "path": check.path,
                      "scope_digest": check.scope_digest, "unit": calibration.unit_code(grant.entry),
-                     "witnesses": [list(evidence_number.place_id(witness))], "first_requests": list(grant.requests)}
+                     "witnesses": [list(evidence_number.place_id(witness))], "first_requests": list(grant.requests),
+                     # Every open pair of the number and the book: the user's word against one takes all of the answer away.
+                     "ground": [list(pair) for pair in sure.ground]}
             mirror_pairs.decide(case_id, group, (payment, receipt), "same", analysis_snapshot.revision(case_id),
                                 scope="pair", actor="model", model_proof=proof)
         standing, _ = mirror_pairs._standing_facts(case_id)
