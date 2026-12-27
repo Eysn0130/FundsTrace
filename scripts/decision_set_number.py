@@ -152,7 +152,9 @@ def answer(client, case_id, case, contents, *, timeout=1800):
         sorted(place for flow_id in pair for place in places[flow_id]) for pair in found)]
     counts = {position: row["counts"] for position, row in attempts.items()}
     path = ("review" if any(one.get("review_headings") for one in counts.values())
-            else "first" if any(one.get("first_formed") for one in counts.values()) else None)
+            else "first" if any(one.get("first_formed") for one in counts.values())
+            # The program settled every place by the import's reading or the heading's words: no answer of a model to count.
+            else "settled" if any(one.get("decided") for one in counts.values()) else None)
     reviewed = ended = None
     asked = [one for one in counts.values() if one.get("review_headings")]
     if asked and heading_meaning.HELD_OUT:
@@ -168,5 +170,5 @@ def answer(client, case_id, case, contents, *, timeout=1800):
         gone = {flow_id for pair in refused for flow_id in pair}
         alone = [old if gone.intersection(new) else new for old, new in zip(before, steps)]
         reviewed = {"joined": joined(set(pairs) - refused), "routes": named(alone)}
-    return {"id": case["id"], "asked": path is not None, "path": path, "joined": joined(pairs), "routes": named(steps), "reviewed": reviewed,
+    return {"id": case["id"], "asked": path in ("first", "review"), "path": path, "joined": joined(pairs), "routes": named(steps), "reviewed": reviewed,
             "review_path": ended, "attempts": [{name: row[name] for name in ("outcome", "reason", "counts")} for _, row in sorted(attempts.items())]}

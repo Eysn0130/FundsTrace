@@ -153,6 +153,11 @@ def _stated(answer):
     return None if stated is None else dict(stated)
 
 
+def _number(value):
+    """A figure as JSON can hold it: a ratio without bound is written as a word."""
+    return value if value is None or abs(value) != float("inf") else ("inf" if value > 0 else "-inf")
+
+
 def _against(meaning, kind, readings):
     """Whether, by this computer's figures, a first model names another meaning than the allowing one in both
     orders at the dissent line. A held-out run applies no dissent and counts such a place all the same; a sealed
@@ -192,8 +197,9 @@ class Recorder:
         def ask(provider, kind, places, active):
             found = kept["ask"](provider, kind, places, active)
             self.readings.append(None if found is None else [
-                {"readings": {tag: [item.meaning, item.confidence, getattr(item, "support", None)]
-                              for tag, item in place.items()},
+                # Per model: the meaning, the confidence, the support and the ratio over the kind's rival.
+                {"readings": {tag: [item.meaning, item.confidence, getattr(item, "support", None),
+                                    _number(getattr(item, "ratio", None))] for tag, item in place.items()},
                  "against": _against(self.meaning, kind, place),
                  "requests": list(place.digests)} for place in found])
             return found

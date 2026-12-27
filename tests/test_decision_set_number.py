@@ -16,26 +16,27 @@ def _files(heading):
 CASE = {"id": "s1", "files": ["one.csv", "two.csv", "three.csv"], "books": [A, B, C], "credits": [["one.csv", 3], ["two.csv", 3]]}
 
 
-@pytest.mark.parametrize("meaning", ["OWN", "OTHER"])
-def test_a_case_is_answered_by_its_original_places(client, make_case, local, monkeypatch, meaning):  # noqa: F811
-    _models(local, monkeypatch, {"本户卡片": meaning})
+@pytest.mark.parametrize("heading,own", [("本户卡片", True), ("主卡号码", False)], ids=["settled", "another's"])
+def test_a_case_is_answered_by_its_original_places(client, make_case, local, monkeypatch, heading, own):  # noqa: F811
+    """What the program settles itself is told from a model's answer: a sealed run counts no model's yes there."""
+    _models(local, monkeypatch, {"主卡号码": "OTHER"})
     monkeypatch.setattr(calibration, "ENTRIES", ())  # the shipped table: the run brings its own entry
-    got = decision_set_number.answer(client, make_case("SYN set"), CASE, _files("本户卡片"), timeout=120)
-    own = meaning == "OWN"
+    got = decision_set_number.answer(client, make_case("SYN set"), CASE, _files(heading), timeout=120)
     [attempt] = got.pop("attempts")
     assert attempt["outcome"] == ("adopted" if own else "undecided")
-    assert got == {"id": "s1", "asked": True, "path": "first", "joined": [[["one.csv", 4], ["two.csv", 3]]] if own else [],
+    assert got == {"id": "s1", "asked": not own, "path": "settled" if own else "first", "joined": [[["one.csv", 4], ["two.csv", 3]]] if own else [],
                    "routes": [[["one.csv", 3], [["one.csv", 4]] if own else []], [["two.csv", 3], [["two.csv", 4]]]], "reviewed": None, "review_path": None}
 
 
 def _held_out(client, make_case, local, monkeypatch, said):  # noqa: F811
     monkeypatch.setattr(heading_meaning, "HELD_OUT", True)
-    runtime, _ = _models(local, monkeypatch, {"本户卡片": "OWN"}, sure=.8)
+    runtime, _ = _models(local, monkeypatch, {"主卡号码": "OWN"}, sure=.8)
     _reviewer(runtime, said)
-    got = decision_set_number.answer(client, make_case("SYN set"), CASE, _files("本户卡片"), timeout=120)
+    got = decision_set_number.answer(client, make_case("SYN set"), CASE, _files("主卡号码"), timeout=120)
     whole = {"joined": [[["one.csv", 4], ["two.csv", 3]]], "routes": [[["one.csv", 3], [["one.csv", 4]]], [["two.csv", 3], [["two.csv", 4]]]]}
-    # What the program gives is the agreement's answer, whatever the review says.
-    assert {name: got[name] for name in ("asked", "path", *whole)} == {"asked": True, "path": "review", **whole}
+    # The first models' agreement writes nothing: only the review's yes joins.
+    given = whole if said is _YES else {"joined": [], "routes": [[["one.csv", 3], []], whole["routes"][1]]}
+    assert {name: got[name] for name in ("asked", "path", *whole)} == {"asked": True, "path": "review", **given}
     return got["reviewed"], got["review_path"], whole
 
 
@@ -59,7 +60,7 @@ def test_a_malformed_reply_is_no_refusal(client, make_case, local, monkeypatch):
 def test_a_yes_that_only_the_proof_stopped_is_no_refusal(client, make_case, local, monkeypatch):  # noqa: F811
     """The proof is gone once the review has answered: the review said yes, so it refused nothing."""
     monkeypatch.setattr(heading_meaning, "HELD_OUT", True)
-    runtime, _ = _models(local, monkeypatch, {"本户卡片": "OWN"}, sure=.6)
+    runtime, _ = _models(local, monkeypatch, {"主卡号码": "OWN"}, sure=.6)
     _reviewer(runtime, _YES)
     answers, verified, said = heading_meaning.ask_review, number_question._verified, []
 
@@ -69,13 +70,13 @@ def test_a_yes_that_only_the_proof_stopped_is_no_refusal(client, make_case, loca
     monkeypatch.setattr(heading_meaning, "ask_review", answered)
     monkeypatch.setattr(number_question, "_verified", lambda *args: (
         (claims.Verified("insufficient", claim=number_question.CLAIM, reason="proof_failed"), None) if said else verified(*args)))
-    got = decision_set_number.answer(client, make_case("SYN set"), CASE, _files("本户卡片"), timeout=120)
+    got = decision_set_number.answer(client, make_case("SYN set"), CASE, _files("主卡号码"), timeout=120)
     assert said and got["joined"] == [] and got["reviewed"] is None
     assert got["review_path"] == {"accepts": False, "reasons": ["proof_failed"], "said_no": False}
 
 
 def test_a_case_without_a_place_asks_no_model_and_an_unfinished_one_has_no_answer(client, make_case, local, monkeypatch):  # noqa: F811
-    runtime, asked = _models(local, monkeypatch, {"本户卡片": "OWN"})
+    runtime, asked = _models(local, monkeypatch, {"主卡号码": "OWN"})
     got = decision_set_number.answer(client, make_case("SYN set"), CASE, _files("原卡号"), timeout=120)
     assert (got["asked"], got["path"], got["joined"], asked) == (False, None, [], [])
 
@@ -83,4 +84,4 @@ def test_a_case_without_a_place_asks_no_model_and_an_unfinished_one_has_no_answe
         raise RuntimeError("synthetic")
     runtime.single_choice = broken
     with pytest.raises(decision_set_number.Unfinished, match="^question"):
-        decision_set_number.answer(client, make_case("SYN set two"), CASE, _files("本户卡片"), timeout=120)
+        decision_set_number.answer(client, make_case("SYN set two"), CASE, _files("主卡号码"), timeout=120)
