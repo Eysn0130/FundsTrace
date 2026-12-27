@@ -11,7 +11,7 @@ from fastapi import UploadFile
 import openpyxl
 import pytest
 
-from app import db, diagnostics, xlsx_cells
+from app import db, diagnostics, duckdb_engine, xlsx_cells
 from app.services import imports
 from test_import_tasks import body, poll, upload
 
@@ -118,7 +118,7 @@ def deep(depth):
 
 
 def test_a_failure_for_want_of_memory_keeps_the_budget_and_nothing_else_of_the_message(database):
-    engine = db.duckdb.connect(config={"memory_limit": "20MB", "temp_directory": ""})
+    engine = duckdb_engine.connect(config={"memory_limit": "20MB", "temp_directory": ""})
     with pytest.raises(db.duckdb.OutOfMemoryException) as failed:
         engine.execute(f"create table t as select range||'{SECRET}' v from range(9000000)")
     diagnostics.record("import_failed", error=failed.value)
