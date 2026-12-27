@@ -1638,7 +1638,7 @@ def _pass(case_id, end):
     keeps waiting. Interrupted, the case keeps waiting too, and the next
     refresh does it all again: the result is that of one complete pass.
     Returns whether the case is current. Call it outside a transaction."""
-    ledger_navigation.read_unread_tables(case_id)
+    ledger_navigation.read_unread_tables(case_id, end=end)
     if _catch_up(case_id, end=end):
         return True
     # Each transaction first sees that the case is still there: a deleted case stops the pass (Low 1).

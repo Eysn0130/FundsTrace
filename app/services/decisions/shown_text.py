@@ -317,6 +317,14 @@ def _named(folded, options):
     return False
 
 
+def names(text, options):
+    """Whether a text writes one of a question's own options: its code as a word, or its wording. For a text the
+    program itself composed (a tool's result shown again), where the program's own sentences about the review
+    are no steering but a quoted heading may still name an answer."""
+    folded = _folded(text)
+    return bool(folded) and _named(folded, options)
+
+
 def steers(text, options=()):
     """Whether a text talks about the review, the answer, the options or adoption. Such a sentence is never
     evidence, whichever way it points. `options` are the question's own choices (codes and wording)."""
