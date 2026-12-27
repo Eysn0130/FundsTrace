@@ -8001,11 +8001,13 @@ async function submitSameSideDecision(selection, key, verdict, pair, scope = 'pa
   const context = selection.context, group = (selection.data?.same_side_groups || []).find(item => item.group_key === key);
   const operation = group && beginMirrorSubmission(selection, context);
   if (!operation) return;
+  let answered = false;
   const offset = group.pair_page?.offset || 0;
   try {
     const result = await api(`/api/v1/cases/${encodeURIComponent(context.caseId)}/same-side-decisions`, {
       method: 'POST', ...jsonOpts({ group_key: key, verdict, scope, analysis_revision: selection.data.analysis_revision,
         member_ids: (scope === 'group' ? group.member_ids : pair).map(String) }) });
+    answered = true;
     if (result?.group_key !== key || !operation.canRefresh()) return;
     if (operation.current()) selection.reloadingDecision = true;
     await loadGraph();
@@ -8023,7 +8025,7 @@ async function submitSameSideDecision(selection, key, verdict, pair, scope = 'pa
       }
     }
   } catch (error) {
-    if (operation.current()) toast(error.message || '认定未完成', 'err');
+    failedMirrorAnswer(operation, error, answered);
   } finally {
     operation.release();
   }
@@ -8117,17 +8119,28 @@ function beginMirrorSubmission(selection, context) {
   };
 }
 
+// An answer the server did not take is said so on its canvas also once its card is closed or another one is open.
+// Without a status the server's reply was lost: the answer may have been taken.
+function failedMirrorAnswer(operation, error, answered) {
+  const message = error.message || '认定未完成';
+  if (operation.current()) toast(message, 'err');
+  else if (!answered && operation.canRefresh()) toast(error.status ? `上一次认定未完成：${message}`
+    : '上一次认定是否完成未知，请重新打开追踪核对', 'err');
+}
+
 /* With ``pair`` ([payer id, payee id]) the answer is about that pair only. */
 async function submitMirrorDecision(selection, key, verdict, pair = null) {
   const context = selection.context, group = (selection.data?.mirror_groups || []).find(item => item.group_key === key);
   const operation = group && beginMirrorSubmission(selection, context);
   if (!operation) return;
+  let answered = false;
   try {
     const body = pair ? { group_key: key, member_ids: pair.map(String), verdict, scope: 'pair',
       analysis_revision: selection.data.analysis_revision }
       : { group_key: key, member_ids: group.member_ids.map(String), verdict, analysis_revision: selection.data.analysis_revision };
     const result = await api(`/api/v1/cases/${encodeURIComponent(context.caseId)}/mirror-decisions`, {
       method: 'POST', ...jsonOpts(body) });
+    answered = true;
     if (result?.group_key !== key || !operation.canRefresh()) return;
     if (!operation.current()) {
       await loadGraph(); await refreshMirrorRows(context);
@@ -8149,7 +8162,7 @@ async function submitMirrorDecision(selection, key, verdict, pair = null) {
       $('#ctxTableScroll').scrollTop = scroll;
     }
   } catch (error) {
-    if (operation.current()) toast(error.message || '认定未完成', 'err');
+    failedMirrorAnswer(operation, error, answered);
   } finally {
     operation.release();
   }
