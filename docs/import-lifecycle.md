@@ -317,6 +317,8 @@ G6 普通文件选择支持多选，逐个执行上传、预览及首次自动�
 
 **Generation 78, reversals (`amount-sign-reading-v24`).** After a reread a payment that its bank prints below its reversal within one second leaves the count with it where the balances of that second put the payment first; before, both counted and were asked. A reversal or payment that a table prints again goes out with its pair; before, the second print counted. Of several equal payments of one day, the one a reversal may as well take back still counts and now carries a question. The rules stand in [money-contract.md](money-contract.md). It can be reverted as any reread.
 
+**Generation 78, bare quotation marks.** By `table-structure-reading-v23`, a table that quotes every cell and holds an undoubled quotation mark inside one is read; before, the file, or its member of an archive, was refused whole. The reread adds the rows of such members of archives already imported. A line whose cells cannot be told waits alone. No row that was read before is read otherwise.
+
 **第 71 代的短账、对方账号卡号与单行表。** 按 `amount-sign-reading-v20` 认读：同一张表里已有一本账经余额证明收付标志写反、又没有一本证明写对时，太短的账自己的余额也只按相反方向接得上的，随之更正，没写明是存款的出一题；看不出的照标志计入并出一题。按 `table-structure-reading-v20` 认读：“对方账号卡号”“对方账卡号”一类一列写账号或卡号的，都读作对方账号；只有一行流水而只少了末列备注的表照常计入。原件不变，可一键退回。
 
 **第 74 代的“进”带负号与首笔之后的一行。** 按 `amount-sign-reading-v21` 认读：没有余额的账里“进 -20”只在支出证明它是还款时计为收入，否则改为待决并提问；没写方向、紧接首笔的一行，按余额能定的定方向，首笔仍待决。重读旧案时，前者可能把已计入的行改为待决，后者把待决的行计入，都列在重读结果里，可一键退回。

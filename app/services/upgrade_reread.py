@@ -332,13 +332,15 @@ from .cases import ServiceError
 #      balances of that second put it first; formerly both counted. A reversal or payment printed again goes out with
 #      its pair; formerly the second print counted. Of several equal payments of one day the one a reversal may as well
 #      take back carries a question.
+#  78  table-structure-reading-v23: a table that quotes every cell and holds a bare quotation mark inside one ("abc"de") is
+#      read; before, the file or the member of an archive was refused whole. A line whose cells cannot be told waits alone.
 REREAD_GENERATION = 78
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {78: "1f7639c32f0895c90f5011cb879907e5"}
+READINGS_PINNED = {78: "d5599e0b47739945d6c73c3e37df3755"}
 
 
 def readings_digest():
