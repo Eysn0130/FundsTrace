@@ -230,6 +230,31 @@ def test_two_books_that_fit_are_no_question(client, make_case):
     assert _walk(client, cid, ids[A, SHOP, A]) == ([A], "pending")
 
 
+def test_originals_not_read_to_the_end_are_no_answer_and_are_asked_again(client, make_case, local, monkeypatch):  # noqa: F811
+    cid, _ = _route(client, make_case, "本户卡片")
+    _, asked = _models(local, monkeypatch, {"本户卡片": "OWN"})
+    search = evidence_number.search
+    monkeypatch.setattr(evidence_number, "search", lambda *args, **kwargs: search(*args, **kwargs)._replace(complete=False))
+    assert _ask(client, cid) == [("failed", number_question.UNREAD)] and asked == []
+
+
+def test_the_library_changed_between_two_looks_leaves_nothing_written(client, make_case, local, monkeypatch):  # noqa: F811
+    cid, _ = _route(client, make_case, "主卡号码", "户内卡号")
+    runtime, _ = _models(local, monkeypatch, {"主卡号码": "OWN", "户内卡号": "OWN"}, sure=.6)
+    _reviewer(runtime, (_look("OWN"), ("OWN", "OWN")), (_look("OWN"), ("OWN", "OWN")))
+    looks, look = [], heading_meaning.look
+
+    def changing(provider, kind, heading, fact, decision, *rest, **more):
+        found = look(provider, kind, heading, fact, decision, *rest, **more)
+        looks.append(heading)
+        if len(looks) == 2:
+            decision.wiki.grant = "published since"
+        return found
+    monkeypatch.setattr(heading_meaning, "look", changing)
+    assert _ask(client, cid) == [("stale", "stale")] and len(looks) == 2
+    assert not db.q_raw("select 1 from mirror_decisions where case_id=?", [cid])
+
+
 def test_every_payment_or_none_is_written(client, make_case, local, monkeypatch):  # noqa: F811
     cid, ids = _route(client, make_case, "本户卡片")
     _models(local, monkeypatch, {"本户卡片": "OWN"})
