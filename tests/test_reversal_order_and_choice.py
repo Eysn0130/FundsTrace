@@ -312,3 +312,15 @@ def test_a_written_off_row_is_taken_back_within_its_second(client, make_case, ab
     _load(client, cid, [FIRST, _row("09:30:00", "100.00", "1400.00", "出", "丙", "消费", 150), *(rows[::-1] if above else rows),
                         _row("11:00:00", "5.00", "1395.00", "出", "丙", "消费", 400)])
     assert all(PARTIES["乙"] not in ends[:2] for ends in _money_flows(client, cid))
+
+
+@pytest.mark.parametrize("order", list(itertools.permutations(range(3))))
+@pytest.mark.parametrize("after,back", (("1465.00", True), ("1365.00", False), ("900.00", True)))
+def test_the_row_after_the_second_says_where_it_ended(client, make_case, order, after, back):
+    """1500 - 30 = 1470, - 100 = 1370, + 100 = 1470. Next - 5 = 1465 goes on from the end and 900 from no row of the
+    second, but 1365 only from the 1370 that the payment left: then the 100 never came back."""
+    second = [_row("10:00:00", "30.00", "1470.00", "出", "丙", "消费", 101), _row("10:00:00", "100.00", "1370.00", "出", "乙", "消费", 102),
+              _row("10:00:00", "100.00", "1470.00", "出", "乙", "冲正消费", 103)]
+    cid = make_case("同秒之后")
+    _load(client, cid, [FIRST, *(second[at] for at in order), _row("11:00:00", "5.00", after, "出", "丙", "消费", 104)])
+    assert ((OWN, PARTIES["乙"], "100.00") not in _money_flows(client, cid)) is back

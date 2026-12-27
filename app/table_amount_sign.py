@@ -1710,7 +1710,7 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
                         # 冲账 alone is no evidence: the balance or the number is, as between rows of two days.
                         or not back.get("reversal") and not (
                             taken_back and not apart(original, back) and (tied(original, back) or ledgers.returned(original, back)))
-                        or not _one_party(original, back) or another(original, back)):
+                        or not _one_party(original, back) or another(original, back) or ledgers.stayed(original, back)):
                     continue
                 proof = follows(original, back)
                 if not proof and (ledgers.refuted(original, back) or ledgers.kept(original, back)):
@@ -1774,7 +1774,7 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
             original for original in day if (original["path"], original["row"]) not in taken and not _says(original)
             and ledgers.moment(original) <= ledgers.moment(back)
             and (ledgers.way(original) != went or not by_balance and original["sign"] != back["sign"]) and not another(original, back)
-            and (follows(original, back) or not ledgers.refuted(original, back) and not ledgers.kept(original, back)
+            and not ledgers.stayed(original, back) and (follows(original, back) or not ledgers.refuted(original, back) and not ledgers.kept(original, back)
                  and not unlikely(original, back))]
         if not back.get("reversal"):
             before = [original for original in before if tied(original, back) or ledgers.returned(original, back)]
@@ -2253,23 +2253,37 @@ class _Ledgers:
     def course(self, back):
         """The rows of the second of a row, and for every order in which their balances run on from a row of the moment
         before through all of them the rows that stand before it, one bit each, and the ways it moves the balance in
-        them; None and no way where no order does or there are too many to weigh. The rows of a second are steps from one balance to the next, so few orders are open even in
+        them; None and no way where no order does or there are too many to weigh. Where a row of the next moment runs on
+        from a balance of the second, an order that ends on another balance is none (2026-12-27). The rows of a second are steps from one balance to the next, so few orders are open even in
         a long one."""
         key = _book(back), back["time"]
         if key not in self.courses:
             rows, times, _ = self.clocks(key[0])
             first, last = bisect_left(times, back["time"]), bisect_right(times, back["time"])
             earlier, run = rows[bisect_left(times, times[first - 1]):first] if first else [], rows[first:last]
-            self.courses[key] = run, self.passages(earlier, run) if (
-                earlier and len(run) <= COURSE_ROWS and all(fact["amount"] and self.balance(fact) is not None for fact in run)) else None
-        run, passages = self.courses[key]
+            later = rows[last:bisect_right(times, times[last])] if last < len(times) else []
+            passages, stayed = self.passages(earlier, run, later) if (
+                earlier and len(run) <= COURSE_ROWS and all(fact["amount"] and self.balance(fact) is not None for fact in run)) else (None, False)
+            self.courses[key] = run, passages, stayed
+        run, passages, _ = self.courses[key]
         found = next((passages[at] for at, fact in enumerate(run) if fact["row"] == back["row"]), None) if passages else None
         return run, *(found or (None, set()))
 
-    def passages(self, earlier, run):
-        """[({the rows passed before each row, one bit each}, {the ways it moves})] over every order of ``course``, or None."""
+    def stayed(self, original, back):
+        """Whether the row after the second of a payment and its reversal shows that the money stayed out: the balances
+        of the second run on in some order, but in none that ends where the next moment goes on (2026-12-27)."""
+        if original["time"] != back["time"] or original.get("midnight") or back.get("midnight"):
+            return False
+        self.course(back)
+        return self.courses[_book(back), back["time"]][2]
+
+    def passages(self, earlier, run, later):
+        """[({the rows passed before each row, one bit each}, {the ways it moves})] over every order of ``course``, or
+        None; and whether there are orders, but none that ends where the next moment goes on."""
         starts, whole = {self.balance(fact) for fact in earlier}, (1 << len(run)) - 1
         after = [[at for at, fact in enumerate(run) if fact is not one and self.follows([one, fact])] for one in run]
+        ends = ({at for at, fact in enumerate(run) if any(self.follows([fact, next_row]) for next_row in later)}
+                or set(range(len(run))))
 
         def ways(fact, stood):
             """The ways the row may move one of these balances to its own: a reversal either way, another as it reads."""
@@ -2285,13 +2299,13 @@ class _Ledgers:
             for step in steps:
                 if step not in found:
                     if len(found) == COURSE_STATES:
-                        return None
+                        return None, False
                     found[step] = None
                     waiting.append(step)
         through, before = set(), [(set(), set()) for _ in run]
         for state in sorted(found, key=lambda state: -state[0].bit_count()):
             steps = [step for step in found[state] if step in through]
-            if steps or state[0] == whole:
+            if steps or state[0] == whole and state[1] in ends:
                 through.add(state)
                 passed, at = state
                 before[at][0].add(passed & ~(1 << at))
@@ -2299,7 +2313,7 @@ class _Ledgers:
                     before[to][1].update(ways(run[to], {self.balance(run[at])}))
                 if passed == 1 << at:
                     before[at][1].update(ways(run[at], starts))
-        return before if through else None
+        return (before, False) if through else (None, any(passed == whole for passed, _ in found))
 
     def moment(self, fact):
         day = fact["time"][:10]
