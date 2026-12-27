@@ -52,7 +52,7 @@
       posting_order_unknown: '同刻记账先后尚无可比来源依据',
       boundary_date_precision_unknown: '存在仅能核实日期的流水，同一天的记账先后仍待核',
       opening_balance_unknown: '首笔记录前的账面余额缺少依据',
-      internal_transfer_requires_confirmed_opposite_ledgers: '内部转账尚未由双方本方记录证实为同笔',
+      internal_transfer_requires_confirmed_opposite_ledgers: '所选账户之间有转账尚未认定为同一笔，或收款时间早于付款',
       network_originals_unavailable: '本次跨账计算涉及的原件不能完整核回',
       internal_event_missing_own_entry: '内部转账缺少范围内双方本方记录',
       unresolved_source_records: '案内有尚未界定账簿或时段的来源记录',

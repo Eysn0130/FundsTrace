@@ -109,8 +109,8 @@ def _zip(members):
 def _calibrate(client, monkeypatch, *paths):
     model = calibration.model_revision(client.app.state.model_runtime, review.REVIEW_VERSION)
     monkeypatch.setattr(calibration, "ENTRIES", tuple(calibration.Entry(
-        "import", import_assessed.CLAIM, path, import_assessed.question(narrowed), model, 0.8, None, 300, 0, "0" * 64)
-        for path in paths for narrowed in (False, True)))
+        "import", import_assessed.CLAIM, path, import_assessed.question(*kind), model, 0.8, None, 300, 0, "0" * 64)
+        for path in paths for kind in ((False,), (True,), (False, True))))
 
 
 def _renamed(changes):

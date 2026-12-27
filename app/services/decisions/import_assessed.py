@@ -14,7 +14,7 @@ exactly its unit (`calibration`). No cell value, heading text or model reply
 leaves this module, only codes, positions, counts and digests.
 """
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 import datetime as dt
 from decimal import Decimal
 from hashlib import sha256
@@ -808,39 +808,65 @@ def verify(region, field, column, profile):
     return claims.checked(claims.Verified("supported", CLAIM, f"{field}__{path}", None, tuple(facts), exclusions, scope))
 
 
+def check(case_id, region, field, column, profile):
+    """`claims.Verified` for a use an answer may name: of one column use, or of the other party's account, which only
+    the case's other books can tell."""
+    from . import import_party_proof
+
+    if field == import_party_proof.FIELD:
+        return import_party_proof.verify(case_id, region, column)
+    return verify(region, field, column, profile)
+
+
 class Base(NamedTuple):
     """The rows a preview already accepts and what they state, to be kept by any column it gains."""
     # {member path: [[first row, last row], ...]}
     rows: Mapping
     accepted: int
     digest: str
+    # {member path: [digest, digest without the other party's account, how many rows state one]}: a column that names it
+    # may change nothing else of its own table, and nothing at all of another.
+    members: Mapping = {}
+    # The directions the user had given rows of the original when it was read: a later one moves a row, not the column.
+    answers: Sequence = ()
 
 
 _CORE = ("currency", "payer_account", "payee_account", "payer_name", "payee_name", "self_account", "self_name")
 
 
-def _core(plan):
-    """{(member, source row): the posting's day, money and parties} of the accepted records."""
+def _core(plan, *, apart=False):
+    """{(member, source row): the posting's day, money and parties} of the accepted records. `apart`: without the other
+    party's account, and with whether the row states one."""
     by_record = {row["_source_row"]: row for row in plan["rows"]}
     found = {}
     for record in plan["records"]:
         row = by_record.get(record["record_no"]) if record["disposition"] == "accepted" else None
         if row is not None:
-            found[record["member_path"], record["source_row"]] = _digest([
-                row["trade_time"].date().isoformat(), str(row["amount"]), *(str(row.get(name) or "") for name in _CORE)])
+            own = str(row.get("self_account") or "")
+            other = "payee_account" if str(row.get("payer_account") or "") == own else "payer_account"
+            told = _digest([row["trade_time"].date().isoformat(), str(row["amount"]),
+                            *(str(row.get(name) or "") for name in _CORE if not (apart and name == other)), *([other] if apart else [])])
+            found[record["member_path"], record["source_row"]] = (told, bool(row.get(other))) if apart else told
     return found
 
 
 def base(plan):
-    core = _core(plan)
-    ranges = {}
+    core, apart = _core(plan), _core(plan, apart=True)
+    ranges, members = {}, {}
     for member, row in sorted(core):
         spans = ranges.setdefault(member, [])
         if spans and spans[-1][1] == row - 1:
             spans[-1][1] = row
         else:
             spans.append([row, row])
-    return Base(ranges, len(core), _digest([[member, row, core[member, row]] for member, row in sorted(core)]))
+        members.setdefault(member, []).append(row)
+    return Base(ranges, len(core), _digest([[member, row, core[member, row]] for member, row in sorted(core)]),
+                {member: _stated(core, apart, member, rows) for member, rows in members.items()})
+
+
+def _stated(core, apart, member, rows):
+    return [_digest([[row, core[member, row]] for row in rows]), _digest([[row, apart[member, row][0]] for row in rows]),
+            sum(apart[member, row][1] for row in rows)]
 
 
 def opened(entries):
@@ -848,8 +874,9 @@ def opened(entries):
     return {(entry["member_path"], entry["header_row"]) for entry in entries if entry["field"] in OPENING}
 
 
-def keeps(before, plan, regions):
-    """Whether `plan` still states everything `before` accepted, and accepts further rows only in `regions`."""
+def keeps(before, plan, regions, party=frozenset()):
+    """Whether `plan` still states everything `before` accepted, and accepts further rows only in `regions`. `party`: the
+    members a choice names the other party's account in; where no accepted row stated one, that alone may be new."""
     core = _core(plan)
     kept = [(member, row) for member, spans in sorted(before["rows"].items())
             for first, last in spans for row in range(first, last + 1)]
@@ -860,11 +887,34 @@ def keeps(before, plan, regions):
         heading = max((n for n in headings.get(member, ()) if n < row), default=None)
         if (member, heading) not in regions:
             return False
-    return _digest([[member, row, core[member, row]] for member, row in kept]) == before["digest"]
+    if _digest([[member, row, core[member, row]] for member, row in kept]) == before["digest"]:
+        return True
+    if not party or not before.get("members"):
+        return False
+    apart, rows = _core(plan, apart=True), {}
+    for member, row in kept:
+        rows.setdefault(member, []).append(row)
+    for member, its in rows.items():
+        whole, beside, named = before["members"][member]
+        now = _stated(core, apart, member, its)
+        if now[0] != whole and (member not in party or named or now[1] != beside):
+            return False
+    return True
 
 
-def question(narrowed):
-    """The question version a unit is calibrated under: packet, options and this check."""
+def names_party(entries):
+    """The members one of these column choices names the other party's account in."""
+    from . import import_party_proof
+    return {entry["member_path"] for entry in entries if entry["field"] == import_party_proof.FIELD}
+
+
+def question(narrowed, second_book=False):
+    """The question version a unit is calibrated under: packet, options and this check. A second-book question also
+    asks the first models what the heading names."""
+    if second_book:
+        from . import heading_meaning
+        # A unit is named without a plus sign.
+        return "|".join((import_columns.SECOND_BOOK_QUESTION.replace("+", "|"), heading_meaning.VERSION, VERSION))
     asked = import_columns.SCOPED_QUESTION_VERSION if narrowed else import_columns.COLUMN_VERSION
     return f"{import_columns.COLUMN_VERSION}|{asked}|{VERSION}"
 
@@ -884,12 +934,24 @@ def _reader(session, request, profile):
     return read
 
 
+def answered_since(session, request, before, judge):
+    """`judge` on the original read with the answers `before` was read with, or None where none was given or taken
+    back since. An answer can move other rows too (its prints, a reversal), so the two are never told apart by row."""
+    from .. import import_column_decision as decisions, imports
+
+    then = list(before.get("answers") or ())
+    if then == list(request.get(decisions.ROWS) or ()):
+        return None
+    return _reader(session, {**request, decisions.ROWS: then}, imports._table_profile(session))(decisions.frozen(request), judge)
+
+
 def standing(session):
     """The rows this preview accepts as it stands (`Base`)."""
     from .. import import_column_decision as decisions, imports
 
     request = json.loads(session["request_json"] or "{}")
-    return _reader(session, request, imports._table_profile(session))(decisions.frozen(request), base)
+    return _reader(session, request, imports._table_profile(session))(decisions.frozen(request), base)._replace(
+        answers=request.get(decisions.ROWS) or [])
 
 
 def trial(case_id, import_id, revision, scope, field, column):
@@ -911,10 +973,11 @@ def trial(case_id, import_id, revision, scope, field, column):
     earlier, read = decisions.frozen(request), _reader(session, request, imports._table_profile(session))
 
     try:
-        before = read(earlier, base)
+        before = read(earlier, base)._replace(answers=request.get(decisions.ROWS) or [])
         choice = {"member_path": scope["member_path"], "header_row": scope["header_row"],
-                  "field": field, "column": column, "basis": decisions.CONFIRMED}
-        kept = read([*earlier, choice], lambda plan: keeps(before._asdict(), plan, opened([choice])))
+                  "field": field, "column": column, "basis": decisions.CONFIRMED,
+                  "decision": {"agreement": {"second_book": bool(scope.get("second_book"))}}}
+        kept = read([*earlier, choice], lambda plan: keeps(before._asdict(), plan, opened([choice]), party=names_party([choice])))
     except (ServiceError, table_import.TableImportError):
         return FACTS_CHANGED if import_queue._current(case_id, import_id, revision) else None
     if import_queue._current(case_id, import_id, revision) is None:
