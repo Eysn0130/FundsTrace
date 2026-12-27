@@ -1,4 +1,4 @@
-"""Ordinary statement structures read by rule (table-structure-reading-v22).
+"""Ordinary statement structures read by rule (table-structure-reading-v23).
 
 Maintainer rulings of 2026-12-04: what a statement states plainly is read by
 rule, without further interpretation; what a rule cannot decide is left for a
@@ -35,6 +35,10 @@ decision and is never shown as a pending layout.
   not of 变动金额, 交易金额 or an income or expense column. Where the figures
   differ the balance says which one moved; where it does not, 原币金额 and its
   currency are taken and the row is asked (original_currency).
+- F94 (v23, 2026-12-27): in a table that quotes every cell, a line with a bare
+  quotation mark inside a cell ("abc"de") that still shows as many cells as
+  the table has columns is read with the mark in the cell's text. A line that
+  does not is this row's matter alone, held with its text (table_quotes).
 - F93 (v15, 2026-12-24): common ways to write a transaction time or amount
   (importer.NEAR_SYNONYMS: 业务日期时间, 账面数额, a pair 存入数额 / 取出数额 ...)
   are read where nothing else in the row names that item. A table without a
@@ -117,8 +121,8 @@ import re
 import unicodedata
 
 
-VERSION = 22
-POLICY = "table-structure-reading-v22"
+VERSION = 23
+POLICY = "table-structure-reading-v23"
 SESSION_KEY = "_table_structure_reading"
 # The name under which a committed source records this reading (its receipt
 # and provenance), with POLICY as its version.
@@ -166,9 +170,9 @@ PLAN_FLAG = "_table_structure_read"
 # and a number's cell without a digit as blank.
 # It also keeps a table without a known amount open to a choice also where the unknown heading of its amounts writes its
 # unit (款项多少(元), 款项多少(万元)). It books nothing by itself; the chosen column is read in that unit.
-# Decoding is unchanged.
+# v23 reads a table whose cells hold bare quotation marks (bare_quotes, table_quotes); before, the file was refused.
 # Earlier versions a replay reads under their own number.
-_REPLAYED = tuple(range(2, 22))
+_REPLAYED = tuple(range(2, 23))
 # A version's place is its number: a gap made originals recorded under v12 be read as if by none, and what they
 # print again counted twice.
 POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-structure-reading-v3",
@@ -177,7 +181,8 @@ POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-s
             "table-structure-reading-v10", "table-structure-reading-v11", "table-structure-reading-v12",
             "table-structure-reading-v13", "table-structure-reading-v14", "table-structure-reading-v15", "table-structure-reading-v16",
             "table-structure-reading-v17", "table-structure-reading-v18", "table-structure-reading-v19",
-            "table-structure-reading-v20", "table-structure-reading-v21", POLICY)
+            "table-structure-reading-v20", "table-structure-reading-v21",
+            "table-structure-reading-v22", POLICY)
 
 
 # Set on a plan whose original this reading decoded under a profile it then
@@ -286,6 +291,12 @@ def plain_headings():
 def counted_rows():
     """Whether a number column that only counts the rows of its table is a row number, whatever it is headed."""
     return _since(22)
+
+
+def bare_quotes():
+    """F94. A replay of an earlier version refuses the file, as it did; a closed layout keeps its version in _FIXED."""
+    version = _ACTIVE.get() or _FIXED.get()
+    return version is True or not version or version >= 23
 
 
 def units_under_any_heading():
