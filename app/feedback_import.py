@@ -20,7 +20,7 @@ import zipfile
 import zlib
 
 from app.feedback_cancellations import CancellationIndex, Observation, PAIR_FIELDS, POLICY, cancellation_text
-from . import feedback_limits, money, source_transaction_status, table_amount_sign, table_status, table_time_formats
+from . import feedback_limits, money, source_transaction_status, table_amount_sign, table_quotes, table_status, table_structure_reading, table_time_formats
 
 
 # Rule changes must not give unchanged physical occurrences new identities.
@@ -353,6 +353,10 @@ def _decode(payload, *, profile=PROFILE):
         allowed = "\t\r\n\x1c" if profile in TEXT_PROFILES else "\t\r\n"
         if any(ord(char) < 32 and char not in allowed for char in text):
             raise FeedbackImportError("binary_member")
+        if table_structure_reading.bare_quotes():
+            read = table_quotes.readable(text)
+            # This closed layout holds no record of another width: a line whose cells cannot be told is refused with it.
+            text = text if getattr(read, "opened", None) else read
         return text, encoding
     raise FeedbackImportError("invalid_encoding")
 
