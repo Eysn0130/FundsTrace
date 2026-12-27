@@ -40,7 +40,7 @@ STATED, FEW = "stated_link", ("few_books", "few_days", "few_amounts")
 # no longer the account's, or for a number of another kind. What none of these words tells is not told here.
 _NUMBERED = re.compile("[账帐卡折]|户号|(?i:card|account|acct|a/c)")
 _FOREIGN = re.compile(
-    "对方|对手|交易方|收款|付款|收方|付方|转入|转出|汇入|汇出|来源|去向|受益|担保|子女|配偶|亲属|家属|监护|附属|代办|代理|经办|委托|受托|上级|归集|母|他行|他人|第三方|关联|绑定|"
+    "对方|对手|交易方|收款|付款|收方|付方|转入|转出|汇入|汇出|来源|去向|受益|担保|到期|过期|收费|扣费|代扣|缴费|保证人|社保|医保|加油|会员|积分|购物|储值|校园|学生|饭卡|门禁|交通卡|公交|电话卡|手机卡|礼品|子女|配偶|亲属|家属|监护|附属|代办|代理|经办|委托|受托|上级|归集|母|他行|他人|第三方|关联|绑定|"
     "借方|贷方|联名|共管|清算|原|旧|前|曾|销|注销|作废|挂失|换|历史|失效|停用|停止|冻结|"
     "商户|凭证|流水|单号|订单|批次|序号|柜员|网点|机构|终端|设备|手机|电话|证件|身份|合同|协议|支票|票据|摘要|备注|说明|附言|用途|类型|种类|名称|户名|余额|"
     "(?i:other|counter|payee|payer|beneficiary|opposite|merchant|former|old|previous|closed|linked|sender|recipient|voucher|serial|type|name|balance)")
@@ -70,6 +70,9 @@ class Answer(NamedTuple):
     reason: str
     # ((payment, receipt), ...): the records shown to be one transfer. Empty unless proved.
     payments: tuple = ()
+    # ((payment, receipt), ...): every open pair of the number and the book, proved or not. Who writes the answer keeps them:
+    # when one is told apart, the answer has lost its ground.
+    ground: tuple = ()
 
 
 class Pair(NamedTuple):
@@ -136,10 +139,11 @@ class Case:
         # A busy book moves one amount thousands of times, so the clocks are joined by the piece they lie in and its
         # neighbours; and of a large case only the rows of the amounts met are held.
         piece = f"cast(floor(epoch({{}})/{int(mirror_pairs.TOLERANCE.total_seconds())}) as bigint)"
-        rows = db.q_raw(f"""with {mirror_cards._MOVES},
+        cards = [card for card, _ in tied], [account for _, account in tied], wanted if wanted is not None else sorted(self.known)
+        base = lambda moves, books: f"""with {moves},
                 copies as materialized (select flow_id from same_side_folds where case_id=? and flow_id<>kept_id),
                 tied as (select unnest(?::varchar[]) card,unnest(?::varchar[]) account),
-                own as materialized (select distinct own from moves),
+                own as materialized ({books}),
                 named as materialized (select m.id,m.own,m.other named,m.paying,m.amount,m.currency,m.clock,m.bare from moves m
                         where not m.inside and m.other in (select own from own)
                     union select m.id,m.own,t.account,m.paying,m.amount,m.currency,m.clock,m.bare from moves m join tied t on t.card=m.number
@@ -152,7 +156,22 @@ class Case:
                     from (select *,unnest([-1,0,1])+{piece.format("clock")} piece from named) r join writes w on w.own=r.named
                         and w.amount=r.amount and w.currency=r.currency and w.piece=r.piece and w.paying<>r.paying and w.own<>r.own
                         and r.clock between w.clock-{_WITHIN} and w.clock+{_WITHIN}
-                    where w.id not in (select flow_id from copies) and r.id not in (select flow_id from copies)),
+                    where w.id not in (select flow_id from copies) and r.id not in (select flow_id from copies))"""
+        # First the amounts met and every book; then the rows of these amounts alone, with all that stands beside them.
+        amounts, own = [], []
+        for row in db.q_raw(f"""{base(mirror_cards._MOVES, "select distinct own from moves")},
+                -- A number some row gives an account beside it is that account's, whoever holds it.
+                stated as (select distinct number from moves where not inside and number in (select number from met)
+                    and {mirror_cards._KEY.format("other")} not in ('',number)
+                    and id not in (select flow_id from mirror_card_ends where case_id=?))
+            select distinct 'amount' kind,cast(amount as varchar) said from met union all select 'own',own from own
+                union all select 'stated',number from stated""", [*mirror_cards._moves_of(case_id), case_id, *cards, case_id]):
+            self.known |= {row["said"]} if row["kind"] == "stated" else set()
+            if row["kind"] != "stated":
+                (amounts if row["kind"] == "amount" else own).append(row["said"])
+        if not amounts:
+            return
+        rows = db.q_raw(f"""{base(mirror_cards._SOME_MOVES, "select unnest(?::varchar[]) own")},
                 lone as materialized (select * from met qualify count(*) over (partition by writer)=1 and count(*) over (partition by other)=1),
                 -- The books beside the two that the receiving row's number may mean as well.
                 meant as materialized (select distinct m.writer,m.other,n.named own from lone m join named n on n.id=m.other
@@ -186,16 +205,10 @@ class Case:
                     select m.writer,m.other,{_meets("s.clock", "s.bare", "m.other_clock", "m.other_bare", _WITHIN)}
                     from (select l.*,t.own meant,unnest(['',l.book]) named from lone l join meant t using (writer,other)) m
                         join says s on s.own=m.meant and s.named=m.named and s.amount=m.amount and s.currency=m.currency and s.paying=m.paying
-                        and {_meets("s.clock", "s.bare", "m.other_clock", "m.other_bare", _LONE)}),
-                -- A number some row gives an account beside it is that account's, whoever holds it.
-                stated as (select distinct number from moves where not inside and number in (select number from met)
-                    and {mirror_cards._KEY.format("other")} not in ('',number)
-                    and id not in (select flow_id from mirror_card_ends where case_id=?))
-            select m.*,coalesce(k.close,false) rivals,k.writer is not null crowded,m.number in (select number from stated) stated from met m
+                        and {_meets("s.clock", "s.bare", "m.other_clock", "m.other_bare", _LONE)})
+            select m.*,coalesce(k.close,false) rivals,k.writer is not null crowded from met m
                 left join (select writer,other,bool_or(close) close from near group by all) k using (writer,other)""",
-                       [*mirror_cards._moves_of(case_id), case_id, [card for card, _ in tied], [account for _, account in tied],
-                         wanted if wanted is not None else sorted(self.known), case_id])
-        self.known |= {row["number"] for row in rows if row["stated"]}
+                       [*mirror_cards._moves_of(case_id, amounts), case_id, *cards[:2], own, cards[2]])
         rows = [row for row in rows if _written(row["number"]) == row["number"] and row["number"] not in self.known]
         if not rows:
             return
@@ -223,6 +236,16 @@ class Case:
                 or apart(two["payer_name" if row["paying"] else "payee_name"], one))
             self.pairs[row["number"]].append((Pair(row["writer"], row["other"], row["own"], row["clock"].date(), row["amount"],
                                                    row["book"], row["paying"], still, free, free and not row["crowded"]), against))
+
+    def _somebody_else(self, number, book):
+        """Whether a row of the case writes the number with the name of plainly another person than any the book has."""
+        holders = mirror_cards._holders(self.links.holders(book))
+        written = db.q_raw(f"""select distinct case when f.self_account=f.payer_account then f.payee_name else f.payer_name end as name
+            from ledger_key_flows f where f.case_id=? and f.id not in (select flow_id from own_transfers where case_id=?)
+                and {mirror_cards._KEY.format("case when f.self_account=f.payer_account then f.raw_payee_account else f.raw_payer_account end")}=?""",
+                           [self.case_id, self.case_id, number])
+        return bool(holders) and any(mirror_cards._strange(name, holders) or all(mirror_cards._another_person(name, one) for one in holders)
+                                     for name in mirror_cards._holders({row["name"] for row in written if row["name"]}))
 
     def _another(self, name, row):
         """mirror_cards._Step._another: the name written for the other end is plainly another person's (张三 and 张三丰)."""
@@ -268,6 +291,8 @@ class Case:
             if value < least:
                 if witness is None:
                     return Answer(False, reason)
+                if self._somebody_else(key, book):
+                    return Answer(False, "witness_other_name")
                 if refused := _witnessed(self.case_id, key, book, witness, found):
                     return Answer(False, refused)
                 pairs = [pair for pair in pairs if pair.alone]
@@ -277,7 +302,9 @@ class Case:
                 break
         else:
             proof = RULE
-        return Answer(True, proof, tuple(sorted((pair.writer, pair.other) if pair.paying else (pair.other, pair.writer) for pair in pairs)))
+        def ordered(pairs):
+            return tuple(sorted((pair.writer, pair.other) if pair.paying else (pair.other, pair.writer) for pair in pairs))
+        return Answer(True, proof, ordered(pairs), ordered(pair for pair, _ in met if pair.open))
 
     def _own(self):
         if not hasattr(self, "_books"):
@@ -312,13 +339,22 @@ def confirm(case_id, number, book, *, witness=None):
     serials. Inside the caller's write transaction, right before it writes; the originals are searched again. The payments
     are those that pass, and too few of them prove nothing."""
     case = Case(case_id, [number])
-    answer = case.answer(number, book, witness=witness)
+    # The originals are read once, at the first need: this is one transaction.
+    read = []
+    def once():
+        if not read:
+            read.append(_search(case_id, _written(number), book))
+        return read[0]
+
+    def asked(less=frozenset()):
+        return case.answer(number, book, less, witness=witness, found=once)
+    answer = asked()
     if not answer.proved:
         return answer
     classes = mirror_pairs._Classes(case_id)
     case.marked = frozenset().union(*classes.reversals)
     less = {flow_id for pair in answer.payments for flow_id in pair if not case.marked.isdisjoint(pair)}
-    if less and not (answer := case.answer(number, book, less, witness=witness)).proved:
+    if less and not (answer := asked(less)).proved:
         return answer
     serials = mirror_pairs._Serials(case_id, mirror_pairs._mark_reused(
         mirror_pairs._rule_candidates(case_id, classes.books), classes.reused_numbers))
@@ -331,7 +367,7 @@ def confirm(case_id, number, book, *, witness=None):
             if not against:
                 break
             less |= against
-            answer = case.answer(number, book, less, witness=witness)
+            answer = asked(less)
     finally:
         mirror_cards._write(case_id, held)
     return answer
@@ -341,23 +377,26 @@ def _plain(heading):
     return re.sub(r"\s+", "", unicodedata.normalize("NFKC", heading or ""))
 
 
+def _search(case_id, number, book):
+    """The book's originals read for the number. Numbers proved one ledger are one book, and each of its files writes its own."""
+    from .services.decisions import evidence_number
+    own = sorted({value for row in db.q_raw("""select distinct f.self_account,f.raw_self_account from ledger_key_flows f
+            left join standing_ledger_identities i on i.case_id=f.case_id and i.member=f.self_account
+            where f.case_id=? and coalesce(i.ledger,f.self_account)=?""", [case_id, book]) for value in row.values() if value})
+    return evidence_number.search(case_id, number, own, check=lambda: None)
+
+
 def _witnessed(case_id, number, book, witness, found=None):
     """Why this place does not state the link, or None: the number stands there now, alone in its cell, in every row the
     table has, all of them this book's and with two other ends at least, under a heading that speaks of an account or a card
     and of nobody else's; and neither a column of the book nor a payment of its own names the number as another party's."""
-    from .services.decisions import evidence_number
     ledger = """from ledger_key_flows f left join standing_ledger_identities i on i.case_id=f.case_id and i.member=f.self_account"""
     other = "case when f.self_account=f.payer_account then f.raw_payee_account else f.raw_payer_account end"
     if any(_written(row["number"]) == number for row in db.q_raw(f"""select distinct {other} number {ledger}
             where f.case_id=? and coalesce(i.ledger,f.self_account)=? and f.id not in (select flow_id from own_transfers where case_id=?)""",
             [case_id, book, case_id])):
         return "witness_other_party"
-    if found is None:
-        # Numbers proved one ledger are one book, and each of its files writes its own.
-        own = sorted({value for row in db.q_raw(
-            f"select distinct f.self_account,f.raw_self_account {ledger} where f.case_id=? and coalesce(i.ledger,f.self_account)=?",
-            [case_id, book]) for value in row.values() if value})
-        found = evidence_number.search(case_id, number, own, check=lambda: None)
+    found = _search(case_id, _written(number), book) if found is None else found() if callable(found) else found
     # What was not read may speak against it.
     if not found.complete:
         return "witness_incomplete"
