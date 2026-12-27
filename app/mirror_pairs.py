@@ -3819,15 +3819,20 @@ def _note_serials(case_id, groups, serials):
     if not serials.notes:
         return
     rows = _pair_sources(case_id, sorted({row["id"] for note in serials.notes.values() for row in note}))
-    for group in groups:
+    # A large case has thousands of notes and of groups: each note is looked up only in the groups of its own rows.
+    holding, noted = defaultdict(list), set()
+    for index, group in enumerate(groups):
         members = set(group["members"])
-        for pair, (row, chosen, same) in sorted(serials.notes.items(), key=lambda item: sorted(item[0])):
-            if pair <= members and same["id"] in members:
+        for member in members:
+            holding[member].append((index, group, members))
+    for pair, (_, chosen, same) in sorted(serials.notes.items(), key=lambda item: sorted(item[0])):
+        for index, group, members in holding.get(same["id"], ()):
+            if index not in noted and pair <= members:  # A group names the first of its notes alone.
+                noted.add(index)
                 group["facts"]["serial_conflict"] = {
                     "nearest_row": (rows.get(chosen["id"]) or {}).get("source_row"),
                     "same_serial_row": (rows.get(same["id"]) or {}).get("source_row")}
                 group["score"] = min(group["score"], 15)
-                break
 
 
 def named_three_day_pair(case_id, ids):
