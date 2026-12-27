@@ -26,7 +26,7 @@ from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 
 from . import account_identity, account_keys, counterparty, db, mirror_doubts, mirror_pairs, mirror_relations, mirror_same_number
 
@@ -104,18 +104,24 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset()):
 
 
 def _another_at_once(payer, payee, books, numbers, dated):
-    """Whether the payer's book pays the same amount to another number about then, or the payee's gets it from another,
-    whatever name either writes: the name that is not the holder's may be meant for that one."""
-    near = lambda row, other: (row["clock"] is None or (row["clock"].date() == other["clock"].date() if row["id"] in dated  # noqa: E731
-                                                        else abs(row["clock"] - other["clock"]) <= mirror_pairs.LONE_REACH))
-    return any(_paying(row) == _paying(own) and _other_end(row) != _other_end(own)
-               and row["currency"] in (None, "", own["currency"]) and (near(row, payer) or near(row, payee))
-               for own in (payer, payee)
-               for row in books[numbers.get(own["self_account"], own["self_account"]), own["amount"]].rows)
-
-
-def _other_end(row):
-    return row["payee_account"] if _paying(row) else row["payer_account"]
+    """Whether the payer's book may pay the same amount to another number about then, or the payee's get it from another,
+    whatever name either writes: the name that is not the holder's may be meant for that one. A bare midnight here is a day
+    without a time: such a row need not have an opposite one, where ``mirror_pairs._precision`` looks."""
+    days = mirror_pairs._Dated(dated)
+    days.minute = getattr(dated, "minute", frozenset())
+    for own, end in ((payer, "payee_account"), (payee, "payer_account")):
+        # The pair stands under the numbers it was delivered with, the rows of the books under each ledger's first.
+        for row in books[numbers.get(own["self_account"], own["self_account"]), own["amount"]].rows:
+            if (_paying(row) != (own is payer) or numbers.get(row[end], row[end]) == numbers.get(own[end], own[end])
+                    or row["currency"] not in (None, "", own["currency"])):
+                continue
+            if row["clock"] is None:
+                return True
+            if row["trade_time"].time() == time.min:
+                days.add(row["id"])
+            if any(mirror_pairs._may_meet(row, one, days, mirror_pairs.LONE_REACH) for one in (payer, payee)):
+                return True
+    return False
 
 
 def _strange(case_id, groups, references, dated, classes):

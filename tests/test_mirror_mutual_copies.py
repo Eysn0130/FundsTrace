@@ -169,7 +169,8 @@ ELSE = "6217000000000955"
 
 def _again(client, make_case, days=3, same=False, paid=None, got=None):
     """As above, but the two books meet on several days, each time in an amount of its own (or in the ``same``).
-    ``paid``, ``got``: (seconds later, name) of a row of that book with somebody else on each day, of the same amount."""
+    ``paid``, ``got``: (seconds later, name) of a row of that book with somebody else on each day, of the same amount;
+    ``paid`` may write "day" or "midnight" in place of a time."""
     sums, clocks = [SUM + (0 if same else at) for at in range(days)], [AT + timedelta(days=at) for at in range(days)]
     rows, balance = [], Decimal(20000)
     receipts = [(clock + timedelta(seconds=4), PAYS, "贷", amount, None, f"SYN-IN-{at}") for at, (clock, amount) in enumerate(zip(clocks, sums))]
@@ -180,10 +181,13 @@ def _again(client, make_case, days=3, same=False, paid=None, got=None):
         rows.append((clock, peer, side, amount, balance, serial))
     cid, late = make_case("Synthetic name again and again"), len(rows) - 5
     moves = [(clock, THIRD, "借", amount) for clock, amount in zip(clocks, sums)]
-    moves += [(clock + timedelta(seconds=paid[0]), ELSE, "借", amount) for clock, amount in zip(clocks, sums) if paid]
+    moves += [(clock.replace(hour=0, minute=0, second=0) if paid[0] in ("day", "midnight") else clock + timedelta(seconds=paid[0]),
+               ELSE, "借", amount) for clock, amount in zip(clocks, sums) if paid]
     name, book = _own("payer.csv", PAYS, moves, named="王五")
     if paid:
         book = book.replace(f"{ELSE},王五".encode(), f"{ELSE},{paid[1]}".encode())
+    if paid and paid[0] == "day":
+        book = book.replace(b" 00:00:00,", b",")
     register(client, cid, (name, book))
     register(client, cid, _own("third.csv", "6217000000000900", [(AT + timedelta(days=25), THIRD, "借", "9.00")], holder="孙七", named="王五"))
     register(client, cid, _sheet("listed.csv", [(ACCOUNT, rows), (THIRD, rows[:late] + rows[late + 1:])]))
@@ -236,3 +240,27 @@ def test_two_accounts_with_receipts_of_their_own_are_never_read_for_each_other(c
         met = db.q_raw("""select f.payee_account paid,g.self_account own,g.trade_time clock from mirror_pairs m join flows f on f.id=m.flow_id
             join flows g on g.id=m.peer_id where m.case_id=? and m.flow_id<>m.peer_id and f.self_account=?""", [cid, PAYS])
         assert {(row["own"], (row["clock"] - AT).seconds) for row in met} == expected and all(row["paid"] == row["own"] for row in met)
+
+
+@pytest.mark.parametrize("written", ["day", "midnight"])
+def test_another_payment_without_a_time_may_be_the_one_meant(client, make_case, written):
+    assert _pairs(_again(client, make_case, paid=(written, "赵六"))) == []
+
+
+@pytest.mark.parametrize("beside", [False, True])
+@pytest.mark.parametrize("named", [ACCOUNT, THIRD])
+def test_the_ledger_that_pays_may_be_the_one_under_several_numbers(client, make_case, named, beside):
+    """It pays PAYS on three days and, ``beside``, the same to another number three seconds later; PAYS' book names ``named``."""
+    clocks = [AT + timedelta(days=at) for at in range(3)]
+    moves = [(clock, PAYS, "借", SUM + at, None, f"SYN-OUT-{at}") for at, clock in enumerate(clocks)]
+    moves += [(clock + timedelta(seconds=3), ELSE, "借", SUM + at, None, f"SYN-ELSE-{at}") for at, clock in enumerate(clocks) if beside]
+    rows, balance = [], Decimal(20000)
+    for clock, peer, side, amount, _, serial in sorted([*_busy(), *moves]):
+        balance += amount if side == "贷" else -amount
+        rows.append((clock, peer, side, amount, balance, serial))
+    cid, late = make_case("Synthetic ledger of several numbers that pays"), len(rows) - 5
+    register(client, cid, _own("payee.csv", PAYS, [(clock + timedelta(seconds=5), named, "贷", SUM + at) for at, clock in enumerate(clocks)], named="王五"))
+    register(client, cid, _sheet("listed.csv", [(ACCOUNT, rows), (THIRD, rows[:late] + rows[late + 1:])]))
+    _settle(cid)
+    found = _pairs(cid)
+    assert found == [] if beside else len(found) == 3 and set(found) <= {"mutual", "mutual_name"}

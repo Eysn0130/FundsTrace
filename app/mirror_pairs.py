@@ -1675,15 +1675,15 @@ def _reach(row, dated):
     return stamp, _clamped(stamp, _MINUTE if row["id"] in getattr(dated, "minute", ()) else _SECOND)
 
 
-def _may_meet(row, other, dated):
-    """Whether the two records may stand within TOLERANCE of each other, whatever their precision or basis."""
+def _may_meet(row, other, dated, within=TOLERANCE):
+    """Whether the two records may stand within TOLERANCE (or ``within``) of each other, whatever their precision or basis."""
     (low, high), (other_low, other_high) = _reach(row, dated), _reach(other, dated)
     if row["basis"] != other["basis"]:
         if row["basis"] == "unqualified":
             low, high = _clamped(low, -_BARE_AHEAD), _clamped(high, _BARE_BEHIND)
         else:
             other_low, other_high = _clamped(other_low, -_BARE_AHEAD), _clamped(other_high, _BARE_BEHIND)
-    return other_low <= _clamped(high, TOLERANCE) and low <= _clamped(other_high, TOLERANCE)
+    return other_low <= _clamped(high, within) and low <= _clamped(other_high, within)
 
 
 # How long before the payer's book a payee's book may stand and still be one transfer read on two
