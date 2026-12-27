@@ -24,7 +24,7 @@ import tempfile
 import unicodedata
 import zlib
 
-from . import account_keys, analysis_snapshot, counterparty, db, table_direction_recheck, table_tiered_headers
+from . import account_keys, analysis_snapshot, counterparty, db, table_direction_recheck, table_quotes, table_tiered_headers
 from .table_import import PAYMENT_SOURCE_PROFILE, CSV_TAIL_FINANCIAL_PROFILES, DEPOSIT_CSV_TRIAL_PROFILES, TRIAL_MEMBER_ARCHIVE_PROFILE, TRIAL_TABLE_PROFILES
 
 POLICY = "typed-account-evidence-v1"
@@ -1956,7 +1956,7 @@ def declared_auxiliary_family(source):
                              frozenset(headers) == frozenset(feedback_import.SCHEMAS[role])), None)
                 if role is None or encoding is None:
                     return False
-                rows = csv.reader(io.StringIO(payload.decode(encoding), newline=""), strict=True)
+                rows = csv.reader(io.StringIO(table_quotes.readable(payload.decode(encoding)), newline=""), strict=True)
                 next(rows)
                 for row in rows:
                     if not any(row):
@@ -2025,7 +2025,7 @@ def complete_family(source):
                             payload = stream.read(feedback_import.EVIDENCE_MAX_MEMBER_BYTES + 1)
                         if len(payload) > feedback_import.EVIDENCE_MAX_MEMBER_BYTES:
                             return False
-                        rows = csv.reader(io.StringIO(payload.decode(encoding), newline=""), strict=True)
+                        rows = csv.reader(io.StringIO(table_quotes.readable(payload.decode(encoding)), newline=""), strict=True)
                         next(rows)
                         for cells in rows:
                             if len(cells) == len(headers):
