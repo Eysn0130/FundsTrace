@@ -582,7 +582,16 @@ def _same_day(case_id, links, classes, settled, asked):
             naming as (select book,{key},count(*) n from named group by all),
             silent as (select own,{key},count(*) n from vague group by all),
             quiet as (select {key},sum(n) n from silent group by all),
-            back as (select own,book,{key} from named group by all),
+            -- Rows that name a book by a number: a holder's name alone may mean any book of that holder.
+            back as (select own,other book,{key} from free where other in (select own from books) and other<>own
+                union select f.own,t.account,{key} from free f join tied t on t.card=f.number where t.account<>f.own),
+            -- A row one of whose books has too many alike is alone with none of them.
+            crowded as (select distinct n.id from named n
+                join silent s on s.own=n.book and s.amount=n.amount and s.currency=n.currency and s.on_day=n.on_day and s.paying<>n.paying
+                join naming a on a.book=n.book and a.amount=n.amount and a.currency=n.currency and a.on_day=n.on_day and a.paying=n.paying
+                left join quiet q on q.amount=n.amount and q.currency=n.currency and q.on_day=n.on_day and q.paying=n.paying
+                left join silent m on m.own=n.book and m.amount=n.amount and m.currency=n.currency and m.on_day=n.on_day and m.paying=n.paying
+                where s.n>{_ALIKE} or a.n>{_ALIKE} or coalesce(q.n,0)-coalesce(m.n,0)>{_ALIKE}),
             pairs as (select n.id one,v.id other,v.own book,{key.replace("amount", "v.amount").replace("currency", "v.currency").replace("on_day", "v.on_day").replace("paying", "v.paying")},
                     coalesce(q.n,0)-coalesce(mine.n,0) beside,not regexp_matches(v.number,'[0-9]') blank
                 from named n join vague v on v.own=n.book and v.amount=n.amount and v.currency=n.currency and v.on_day=n.on_day and v.paying<>n.paying
@@ -591,7 +600,7 @@ def _same_day(case_id, links, classes, settled, asked):
                     left join quiet q on q.amount=v.amount and q.currency=v.currency and q.on_day=v.on_day and q.paying=n.paying
                     left join silent mine on mine.own=v.own and mine.amount=v.amount and mine.currency=v.currency and mine.on_day=v.on_day and mine.paying=n.paying
                 -- A row of that book that names this one back is the likelier other side, and other rules ask about it.
-                where not exists (select 1 from back b where b.own=n.book and b.book=n.own and b.amount=n.amount and b.currency=n.currency
+                where n.id not in (select id from crowded) and not exists (select 1 from back b where b.own=n.book and b.book=n.own and b.amount=n.amount and b.currency=n.currency
                     and b.on_day=n.on_day and b.paying=v.paying))
         select one,other,false alone,blank from pairs where beside<={_ALIKE}
         union select u.id,p.other,true,false from pairs p join vague u on u.amount=p.amount and u.currency=p.currency and u.on_day=p.on_day
@@ -614,13 +623,15 @@ def _same_day(case_id, links, classes, settled, asked):
         if row is None or other is None:
             continue
         payer, payee = (row, other) if _paying(row) else (other, row)
-        if (mirror_pairs.posting_order(payer, payee, dated) != mirror_pairs.VIOLATES
+        books = {classes.one_book.get(one_row["self_account"], one_row["self_account"]) for one_row in (row, other)}
+        if (len(books) == 2 and mirror_pairs.posting_order(payer, payee, dated) != mirror_pairs.VIOLATES
                 and not mirror_pairs._numbers_contradict(references, payer["id"], payee["id"])
                 and not apart(payer["payee_name"], payee) and not apart(payee["payer_name"], payer)):
             beside[row["id"]].add(other["id"])
             beside[other["id"]].add(row["id"])
-            # A masked number that fitted the other's book is asked about by its digits (mirror_pairs); else it is another's.
-            masked = "*" in (other["payee_account" if _paying(other) else "payer_account"] or "")
+            # A number written in part that fitted the other's book is asked about by its digits (mirror_pairs); else it is another's.
+            said = other["raw_payee_account" if _paying(other) else "raw_payer_account"] or ""
+            masked = "*" in said or account_keys.partial_number(said)
             if not one["alone"] and not masked and (one["blank"] or not dated.isdisjoint((row["id"], other["id"]))):
                 named.add((payer["id"], payee["id"]))
     pairs = []
