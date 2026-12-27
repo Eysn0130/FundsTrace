@@ -51,59 +51,70 @@ _NOTHING_SAID = re.compile(
     r"|[账帐][号户]|卡号|户号|号码|编号|编码|代码|代号|标识|序号|号|码|account|acct|acc|card|number|num|no|id|code", re.I)
 
 
-# A heading that speaks of an account or a card. Booking and transferring (记账, 转账) are no account, a merchant's or a
-# customer's number (商户号, 客户号) is none either.
-_BOOKING = re.compile(r"[转轉记記挂冲补入到出对结销登过][账帐賬](?![号號户戶])")
-_ACCOUNT_WORDS = re.compile(r"[账帐賬]|卡|存折|折号|(?<![商客])[户戶][号號]|acc(?:oun)?t|a/c|card|iban", re.I)
-# What such a heading may name of the account other than its number.
+# A heading that speaks of an account or a card. Booking and transferring (记账, 转账) are no account.
+_BOOKING = re.compile(r"[转轉记記挂冲补入到出对結结销登过][账帐賬](?![号號户戶])")
+_ACCOUNT_WORDS = re.compile(r"[账帐賬]|卡|存折|折号|(?<!客)[户戶][号號]|[户戶][口头頭]|acc(?:oun)?t|acc(?=n|id|$)|a/c|card|iban", re.I)
+# One that names the number itself: whatever else it says (账号及开户行, 账号/户名), the column writes an account.
+_ACCOUNT_NUMBER = re.compile(r"[账帐賬卡折][号號]|[户戶][口头頭]?[号號]码?|(?:acc(?:oun)?t?|a/c|card)(?:no|num|nbr|id)|iban", re.I)
+# What a heading without such a word may name of the account other than its number.
 _OF_AN_ACCOUNT = re.compile(
-    r"是否|(?:日期?|时间|時間|金额|金額|余额|餘額|类型|類型|类别|類別|种类|種類|类|种|性质|状态码?|狀態|标志|标识|标示|标记|币种|币别"
-    r"|银行|銀行|开户行|分行|支行|行号|网点|机构号?|归属地|归属省|归属市|柜员号?|控制人|序号|次序|摘要|说明|备注|地点|方式|渠道"
-    r"|date|time|amount|amt|balance|bal|type|status|currency|ccy|bank|branch)$", re.I)
-# A heading that names a number of another kind: it says what the column holds, so digits in it are no account.
-_OTHER_NUMBER = re.compile(r"(?:商户|客户|订单|凭证|传票|流水|日志|证件|身份证|发票|合同|柜员|网点|机构|终端|设备|交易参考|批次)"
-                           r"(?:编号|号码|代码|号)$")
+    r"是否|(?:日期?|时间|時間|金额|金額|余额|餘額|类型|類型|类别|類別|种类|種類|性质|状态码?|狀態|标志|标识|标示|标记|币种|币别"
+    r"|银行|銀行|开户行|机构|序号|归属地|归属省|归属市|柜员|date|time|amount|amt|balance|bal|type|status|currency|ccy|bank)$", re.I)
+# A heading that as a whole names a number of another kind: it says what the column holds, so digits in it are no
+# account. As a whole, since 承运商户号 is the carrier's 户号. A customer's number is not among them.
+_OTHER_NUMBER = re.compile(r"(?:交易|银联|特约|收单)?(?:(?:商户|订单|凭证|传票|流水|日志|证件|身份证|发票|合同|柜员|网点|机构|终端)"
+                           r"(?:编号|号码|代码|号))")
+# An account and a card named at once (交易账卡号, 账/卡号): the import does not settle which.
+_MIXED = re.compile(r"[账帐賬][号號]?[/、或]?卡|卡[号號]?[/、或]?[账帐賬]")
+_ONLY_LAID_OUT = re.compile(r"[\s_()\[\]]+")
+
+
+def _plain(heading):
+    return _ONLY_LAID_OUT.sub("", unicodedata.normalize("NFKC", str(heading or "")))
 
 
 def heading_of_account(heading):
-    """Whether a heading speaks of an account or card number: a word for one, no name, and nothing else of an account."""
-    plain = re.sub(r"[\s_()\[\]]+", "", unicodedata.normalize("NFKC", str(heading or "")))
-    return (bool(_ACCOUNT_WORDS.search(_BOOKING.sub("", plain))) and not heading_meaning.names_a_name(heading)
-            and not _OF_AN_ACCOUNT.search(plain) and not _OTHER_NUMBER.search(plain))
-
-
-def _names_other_number(heading):
-    plain = re.sub(r"[\s_()\[\]]+", "", unicodedata.normalize("NFKC", str(heading or "")))
-    return bool(_OTHER_NUMBER.search(plain)) and not _ACCOUNT_WORDS.search(_BOOKING.sub("", plain))
+    """Whether a heading speaks of an account or card number: it names the number, or it has a word for an account
+    and names neither a name nor something else of the account. A doubtful one counts as speaking of it."""
+    plain = _plain(heading)
+    if _OTHER_NUMBER.fullmatch(plain):
+        return False
+    return bool(_ACCOUNT_NUMBER.search(plain) or _ACCOUNT_WORDS.search(_BOOKING.sub("", plain))
+                and not heading_meaning.names_a_name(heading) and not _OF_AN_ACCOUNT.search(plain))
 
 
 def rivals(region, column):
     """The other columns that may be the other party's account as well, so that `column` is not asked about.
 
     The question looks at one heading, and neither the first models nor the review weigh two against each other: of a
-    consignee's account beside a carrier's each may pass alone. So every other column counts that the import has left
-    without a meaning and that is an account column, by its cells or by its heading:
+    consignee's account beside a carrier's each may pass alone. So every other column counts that the import has not
+    settled and that is an account column, by its cells or by its heading:
 
     - by its cells: they write at least `LEAST_PARTIES` different whole account numbers, under any heading but one that
-      names another kind of number (`_OTHER_NUMBER`: 商户号, 凭证号), since a heading fixes what its column holds;
+      as a whole names another kind of number (`_OTHER_NUMBER`: 商户号, 凭证号), since a heading fixes what its column holds;
     - by its heading (`heading_of_account`), unless its cells tell otherwise.
 
-    No rival is a column that writes the row's own account or card wherever it writes anything, nor, under a heading
-    that speaks of an account, one that writes words without a single number; both take at least `LEAST_ROWS` filled
-    cells. One that writes the own number only on some rows is a rival, and so is one with too few cells to judge."""
-    own = [[_full(text) for text in region.cells[n]] for n, role in region.decided.items()
-           if role in ("self_account", "self_card") and n in region.cells]
+    Not settled is a column without a meaning, and one of several the import reads as the same own account or card, or
+    whose heading names an account and a card at once.
+
+    No rival is a column that writes the row's own account or card, as another column has it, wherever it writes
+    anything, nor, under a heading that speaks of an account, one that writes words without a digit or a mask; both
+    take at least `LEAST_ROWS` filled cells, and a placeholder (-, 无, null) fills none. One that writes the own number
+    only on some rows is a rival, and so is one with too few cells to judge."""
+    uses = {n: role for n, role in region.decided.items() if role in ("self_account", "self_card")}
+    own = {n: [_full(text) for text in region.cells[n]] for n in uses if n in region.cells}
+    open_own = {n for n, role in uses.items() if list(uses.values()).count(role) > 1 or _MIXED.search(_plain(region.headings.get(n)))}
     found = []
-    for n in sorted({*region.headings, *region.cells} - {column, *region.decided}):
-        written = [(index, str(text).strip()) for index, text in enumerate(region.cells.get(n, ())) if str(text or "").strip()]
+    for n in sorted(({*region.headings, *region.cells} - {*region.decided} | open_own) - {column}):
+        written = [(index, text) for index, text in enumerate(region.cells.get(n, ())) if counterparty.given(text)]
         numbers = [(index, _full(text)) for index, text in written]
-        judged = len(written) >= LEAST_ROWS
-        if judged and all(number and any(number == cells[index] for cells in own) for index, number in numbers):
+        judged, heading = len(written) >= LEAST_ROWS, region.headings.get(n, "")
+        if judged and all(number and any(number == cells[index] for other, cells in own.items() if other != n) for index, number in numbers):
             continue
-        heading = region.headings.get(n, "")
-        by_cells = len({number for _, number in numbers if number}) >= LEAST_PARTIES and not _names_other_number(heading)
-        wordy = judged and not any(re.search(r"\d", text) for _, text in written)
-        if by_cells or heading_of_account(heading) and not wordy:
+        by_cells = (len({number for _, number in numbers if number}) >= LEAST_PARTIES
+                    and not _OTHER_NUMBER.fullmatch(_plain(heading)))
+        wordy = judged and not any(re.search(r"[\d*＊×•●#]|[xX]{3}", text) for _, text in written)
+        if n in open_own or by_cells or heading_of_account(heading) and not wordy:
             found.append(n)
     return tuple(found)
 

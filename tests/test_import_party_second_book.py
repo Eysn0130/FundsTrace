@@ -137,6 +137,16 @@ def test_what_the_second_books_do_not_prove_is_not_asked(client, make_case, book
     ("备查号码", lambda at, party: GUARANTOR(at % 5), False), ("备用卡号", lambda at, party: OWN if at % 2 else GUARANTOR(at), False),
     ("备用卡号", lambda at, party: "", False), ("备用卡号", lambda at, party: OWN if at < 2 else "", False),
     ("备用卡号", lambda at, party: "622200******0018", False),
+    # The carrier's 户号 is no merchant's number, and a customer's number may be an account.
+    ("承运商户号", lambda at, party: GUARANTOR(at % 5), False), ("客户号", lambda at, party: GUARANTOR(at % 5), False),
+    # Placeholders fill nothing, and a mask is no word.
+    ("承运商账户", lambda at, party: "-", False), ("承运商账户", lambda at, party: "null", False), ("承运商账户", lambda at, party: "******", False),
+    # Headings that name the number together with something else.
+    ("CARRIER_ACC_NO", lambda at, party: "6229******01", False), ("承运商账号及开户行", lambda at, party: "6229990000000001 合成银行", False),
+    ("承运商账号/户名", lambda at, party: "", False), ("承运账户名下卡号", lambda at, party: "", False), ("承运商户口号码", lambda at, party: "", False),
+    # The import reads two columns as the own account and has settled neither.
+    ("交易账卡号", lambda at, party: GUARANTOR(at % 5), False), ("客户账号", lambda at, party: GUARANTOR(at % 5), False),
+    ("客户账号", lambda at, party: OWN, True),
     # The row's own number on every row, words, and a number of another kind are no second account.
     ("备用卡号", lambda at, party: OWN, True), ("账户类型", lambda at, party: "", True), ("卡片等级", lambda at, party: "金卡", True),
     ("商户编号", lambda at, party: f"8983301541100{at:02d}", True)])
