@@ -34,6 +34,9 @@ import decision_set_run as frame
 LOOK = 0
 LINES = os.environ.get("FORM_REVIEW") == "lines"
 PLACES = os.environ.get("FORM_PLACES") == "all"
+# With FORM_RIVALS=off import's question is asked beside another unsettled account column too. It shows what that rule
+# holds back; a run that decides anything leaves it on.
+RIVALS = os.environ.get("FORM_RIVALS") != "off"
 
 
 class Recorder(frame.Recorder):
@@ -149,6 +152,8 @@ def party(client, app, question, folder, recorder, timeout):
 
     if PLACES:
         import_party_proof.heading_speaks = lambda heading: True  # This process measures; the form's own refusals stay.
+    if not RIVALS:
+        import_party_proof.rivals = lambda region, column: ()
     first = [(folder / name).read_bytes() for name in question["first"]]
     key = tuple(sha256(content).hexdigest() for content in first)
     if key not in _cases:
