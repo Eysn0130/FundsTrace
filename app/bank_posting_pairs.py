@@ -677,6 +677,7 @@ def balance_correspondences(case_id, pairs):
         return set()
     candidates, books, unlocated = _inputs(case_id)
     effective, current = _projection_inputs(case_id, candidates, books)
+    books = {scope: source_ledger.Book(rows) for scope, rows in books.items()}
     lookup = defaultdict(list)
     independent = set()
     for row in candidates:
@@ -811,6 +812,8 @@ def _pair_projection(candidates, books, unlocated, effective, current_rows, excl
             unscoped.add(row["reference"])
         row["effective"] = str(row["flow_id"]) in effective
     events, memberships = [], {}
+    # What the proofs ask of each whole ledger is kept only for them.
+    books = {scope: source_ledger.Book(rows) for scope, rows in books.items()}
     ordered = sorted(candidates, key=lambda row: row["reference"])
     ordered.sort(key=lambda row: row["bank"])
     for (bank, reference), group in groupby(ordered, key=lambda row: (row["bank"], row["reference"])):
@@ -949,7 +952,8 @@ def _prove(pair, books, unlocated, effective, current_rows, *, require_projected
     sides = []
     for row in pair:
         evidence = row["evidence"]
-        change = source_ledger._balance_change(row, books[source_ledger._scope(row)],
+        book = source_ledger.Book.of(books[source_ledger._scope(row)])
+        change = source_ledger._balance_change(row, book,
             unlocated=(row["source_id"], row["member_path"]) in unlocated)
         # A booked row read by its sign keeps its negative original: the
         # balance moves by its magnitude in its direction.
@@ -958,7 +962,7 @@ def _prove(pair, books, unlocated, effective, current_rows, *, require_projected
         if (change["status"] != "observed" or change["basis"] != "unique_preceding_source_time"
                 or money_decimal(change["difference"]) != expected):
             return None, "bank_pair_independent_balance_witness_missing"
-        witness = next(item for item in books[source_ledger._scope(row)] if item["source_row"] == change["previous_source_row"])
+        witness = book.at(change["previous_source_row"])
         if not _matches_source(witness["evidence"]["row"], current_rows.get(str(witness["flow_id"]))):
             return None, "bank_pair_current_balance_witness_changed"
         if witnesses is not None:
