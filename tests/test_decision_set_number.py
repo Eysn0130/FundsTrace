@@ -1,9 +1,9 @@
 """The set runner's number part answers by original places. Synthetic only, no model process."""
 import pytest
 
-from app.services.decisions import calibration
+from app.services.decisions import calibration, heading_meaning
 from scripts import decision_set_number
-from test_number_question import A, B, C, D, N, SHOP, _book, _models, local  # noqa: F401
+from test_number_question import A, B, C, D, N, SHOP, _book, _look, _models, _reviewer, local  # noqa: F401
 
 
 def _files(heading):
@@ -23,7 +23,18 @@ def test_a_case_is_answered_by_its_original_places(client, make_case, local, mon
     got = decision_set_number.answer(client, make_case("SYN set"), CASE, _files("本户卡片"), timeout=120)
     own = meaning == "OWN"
     assert got == {"id": "s1", "asked": True, "path": "first", "joined": [[["one.csv", 4], ["two.csv", 3]]] if own else [],
-                   "routes": [[["one.csv", 3], [["one.csv", 4]] if own else []], [["two.csv", 3], [["two.csv", 4]]]]}
+                   "routes": [[["one.csv", 3], [["one.csv", 4]] if own else []], [["two.csv", 3], [["two.csv", 4]]]], "reviewed": None}
+
+
+@pytest.mark.parametrize("meaning", ["OWN", "OTHER"])
+def test_a_held_out_run_also_says_what_the_review_alone_gives(client, make_case, local, monkeypatch, meaning):  # noqa: F811
+    monkeypatch.setattr(heading_meaning, "HELD_OUT", True)
+    runtime, _ = _models(local, monkeypatch, {"本户卡片": "OWN"}, sure=.8)
+    _reviewer(runtime, (_look(meaning), (meaning, meaning) if meaning == "OWN" else ()))
+    got = decision_set_number.answer(client, make_case("SYN set"), CASE, _files("本户卡片"), timeout=120)
+    whole = {"joined": [[["one.csv", 4], ["two.csv", 3]]], "routes": [[["one.csv", 3], [["one.csv", 4]]], [["two.csv", 3], [["two.csv", 4]]]]}
+    assert {name: got[name] for name in ("asked", "path", *whole)} == {"asked": True, "path": "review", **whole}
+    assert got["reviewed"] == (whole if meaning == "OWN" else {"joined": [], "routes": [[["one.csv", 3], []], whole["routes"][1]]})
 
 
 def test_a_case_without_a_place_asks_no_model_and_an_unfinished_one_has_no_answer(client, make_case, local, monkeypatch):  # noqa: F811

@@ -10,7 +10,7 @@ import json
 import time
 
 from app import analysis_snapshot, db
-from app.services.decisions import calibration, heading_meaning, number_question, queue, review
+from app.services.decisions import calibration, heading_meaning, number_question, queue, registry, review
 
 # How often a case is read again after an answer changed it. Each read asks what became open.
 ROUNDS = 12
@@ -20,18 +20,18 @@ class Unfinished(Exception):
     """The case has no answer; the text is a code, never content of the case."""
 
 
-def entry(runtime, *, first, reviewed, set_sha256):
+def entry(runtime, *, first, set_sha256):
     """The measuring entry of this type on this runtime, so that the program writes while the set is run."""
     return calibration.Entry(number_question.DOMAIN, number_question.CLAIM, number_question.WITNESSED, number_question.questions()[0],
-                             calibration.model_revision(runtime, review.REVIEW_VERSION), first, reviewed,
-                             calibration.HOLDOUT_MINIMUM, 0, set_sha256)
+                             calibration.model_revision(runtime, review.REVIEW_VERSION), first, 1.0,
+                             calibration.HOLDOUT_MINIMUM, 0, set_sha256, review_measure=calibration.BOTH_ORDERS)
 
 
 @contextmanager
 def measuring(runtime):
     """While a set is run the program writes this type's answers as the product will after a passed run: with the least
     gate the held-out run may count at. The shipped table has no entry before that, and then nothing is asked."""
-    kept, own = calibration.ENTRIES, entry(runtime, first=heading_meaning.GATE, reviewed=heading_meaning.GATE, set_sha256="0" * 64)
+    kept, own = calibration.ENTRIES, entry(runtime, first=heading_meaning.GATE, set_sha256="0" * 64)
     calibration.ENTRIES = (*(one for one in kept if (one.domain, one.claim, one.path) != own[:3]), own)
     try:
         yield
@@ -63,10 +63,12 @@ def _import(client, case_id, name, content, timeout):
 
 
 def _settle(client, case_id, timeout):
-    """Read the canvas, as a user does, until its background questions change nothing more."""
-    service, deadline = queue.for_app(client.app), time.monotonic() + timeout
+    """Read the canvas, as a user does, until its background questions change nothing more: ({question: its last attempt},
+    {payment: the question that asks about it})."""
+    service, deadline, payments = queue.for_app(client.app), time.monotonic() + timeout, {}
     for _ in range(ROUNDS):
         revision = analysis_snapshot.revision(case_id)
+        payments |= {int(writer): item.position for item in number_question.candidates(case_id, revision) for writer in item.writers}
         _ok(client.get("/api/graph", params={"case_id": case_id}), "graph")
         if not service.wait_idle(max(0, deadline - time.monotonic())):
             raise Unfinished("questions_timeout")
@@ -74,37 +76,46 @@ def _settle(client, case_id, timeout):
             break
     else:
         raise Unfinished("questions_keep_changing")
-    last = {row["position"]: row for row in db.q_raw(
+    last = {row["position"]: {**row, "counts": json.loads(row["counts_json"] or "{}")} for row in db.q_raw(
         "select position,outcome,reason,counts_json from model_attempts where case_id=? and domain=? order by recorded_at,rowid",
         [case_id, number_question.DOMAIN])}
     for row in last.values():
-        if row["outcome"] in ("failed", "stale"):
+        if (row["outcome"] in ("failed", "stale")
+                or row["outcome"] != "adopted" and row["reason"] and registry.reason_class(row["reason"]) == "unfinished"):
             raise Unfinished("question_" + (row["reason"] or row["outcome"]))
-    waiting = set(number_question.pending(case_id)) - last.keys()
-    if waiting:
+    if set(number_question.pending(case_id)) - last.keys():
         raise Unfinished("question_not_asked")
-    counts = [json.loads(row["counts_json"] or "{}") for row in last.values()]
-    if any(one.get("review_headings") for one in counts):
-        return "review"
-    return "first" if any(one.get("first_formed") for one in counts) else None
+    return last, payments
 
 
-def _joined(case_id, places):
-    """The pairs that stand as one transfer by this question's answer."""
+def _joined(case_id):
+    """The pairs of records that stand as one transfer by this question's answer."""
     from app import mirror_pairs
 
-    standing, pairs = mirror_pairs._decisions(case_id), {}
-    for row in db.q_raw("""select d.decision_id,d.verdict,json_extract_string(try_cast(d.basis_json as json),'$.model_proof.claim') claim,
-            m.source_id,m.source_row from mirror_decisions d join mirror_decision_members m
-            on m.case_id=d.case_id and m.decision_id=d.decision_id where d.case_id=? and d.actor='model'""", [case_id]):
+    standing, found = mirror_pairs._decisions(case_id), []
+    for row in db.q_raw("""select decision_id,verdict,json_extract_string(try_cast(basis_json as json),'$.model_proof.claim') claim
+            from mirror_decisions where case_id=? and actor='model'""", [case_id]):
         if row["claim"] == number_question.CLAIM and row["verdict"] == "same" and row["decision_id"] in standing:
-            pairs.setdefault(row["decision_id"], set()).add(places[row["source_id"], int(row["source_row"])])
-    return sorted(sorted(pair) for pair in pairs.values())
+            found.append(frozenset(standing[row["decision_id"]]["sides"]))
+    return found
+
+
+def _steps(client, case_id, credits, canvas_id):
+    """The payments the program follows from each credit, one step. Drawn on ``canvas_id``."""
+    found = []
+    for flow_id in credits:
+        [step] = _ok(client.post("/api/track/bulk", json={"case_id": case_id, "canvas_id": canvas_id, "flow_ids": [flow_id],
+                                                          "direction": "target", "x": 5}), "trace")["detail"]
+        found.append(tuple(sorted(map(int, step.get("picked_ids") or ()))))
+    return found
 
 
 def answer(client, case_id, case, contents, *, timeout=1800):
-    """{"id", "asked", "path", "joined", "routes"} of one case. ``client`` calls the product's application in this process;
-    ``case_id`` is a new, empty case; ``contents``: {file: bytes}. The case has its database for itself."""
+    """{"id", "asked", "path", "joined", "routes", "reviewed"} of one case. ``client`` calls the product's application in
+    this process; ``case_id`` is a new, empty case; ``contents``: {file: bytes}.
+
+    ``reviewed``: None where no review was asked, else {"joined", "routes"} as the review path alone gives them. A question
+    whose review path says no then joins nothing, and a step it opened is as it was before the questions."""
     for name in case["files"]:
         _import(client, case_id, name, contents[name], timeout)
     for account in case["books"]:
@@ -113,27 +124,37 @@ def answer(client, case_id, case, contents, *, timeout=1800):
         "select source_id,filename from import_sources where case_id=?", [case_id])}
     if sorted(names.values()) != sorted(case["files"]):
         raise Unfinished("files_not_imported")
-    with measuring(client.app.state.model_runtime):
-        path = _settle(client, case_id, timeout)
-        return {"id": case["id"], "asked": path is not None, "path": path, **_places(client, case_id, case, names)}
-
-
-def _places(client, case_id, case, names):
     # The physical line of each stored record, the heading line included.
-    places = {(row["source_id"], int(row["record_no"])): (names[row["source_id"]], int(row["source_row"])) for row in db.q_raw(
+    lines = {(row["source_id"], int(row["record_no"])): (names[row["source_id"]], int(row["source_row"])) for row in db.q_raw(
         "select source_id,record_no,source_row from import_records where case_id=?", [case_id])}
-    rows, origins = {}, {}
-    for row in db.q_raw("select source_id,source_row,flow_id from flow_sources where case_id=?", [case_id]):
-        place = places[row["source_id"], int(row["source_row"])]
+    rows, places = {}, {}
+    for row in db.q_raw("select source_id,source_row,flow_id from flow_sources where case_id=? order by source_id,source_row", [case_id]):
+        place = lines[row["source_id"], int(row["source_row"])]
         rows[place] = int(row["flow_id"])
-        origins.setdefault(int(row["flow_id"]), []).append(place)
-    routes = []
-    for credit in case["credits"]:
-        if tuple(credit) not in rows:
-            raise Unfinished("credit_not_imported")
-        [step] = _ok(client.post("/api/track/bulk", json={"case_id": case_id, "flow_ids": [rows[tuple(credit)]],
-                                                          "direction": "target", "x": 5}), "trace")["detail"]
-        # A payment is named by its own row in the payer's file: `picked_ids` are the payer's records.
-        paid = sorted({place for flow_id in step.get("picked_ids") or () for place in origins[int(flow_id)]})
-        routes.append([list(credit), [list(place) for place in paid]])
-    return {"joined": [[list(place) for place in pair] for pair in _joined(case_id, places)], "routes": routes}
+        places.setdefault(int(row["flow_id"]), []).append(place)
+    if not {tuple(credit) for credit in case["credits"]} <= rows.keys():
+        raise Unfinished("credit_not_imported")
+    credits = [rows[tuple(credit)] for credit in case["credits"]]
+    # A canvas of its own, so that the one a user reads is untouched before the questions.
+    aside = int(_ok(client.post("/api/canvases/save", json={"case_id": case_id, "name": "before", "snapshot": {}}), "canvas")["id"])
+    before = _steps(client, case_id, credits, aside)
+    with measuring(client.app.state.model_runtime):
+        attempts, payments = _settle(client, case_id, timeout)
+        steps, pairs = _steps(client, case_id, credits, 0), _joined(case_id)
+    # A payment is named by its own row in the payer's file: what a step picks are the payer's records.
+    named = lambda found: [[list(credit), [list(place) for place in sorted(place for flow_id in step for place in places[flow_id])]]
+                           for credit, step in zip(case["credits"], found)]
+    joined = lambda found: [[list(place) for place in pair] for pair in sorted(
+        sorted(place for flow_id in pair for place in places[flow_id]) for pair in found)]
+    counts = {position: row["counts"] for position, row in attempts.items()}
+    path = ("review" if any(one.get("review_headings") for one in counts.values())
+            else "first" if any(one.get("first_formed") for one in counts.values()) else None)
+    reviewed = None
+    if path == "review":
+        # A question no review was asked about stands as it does: another computer does not ask one either.
+        refused = {pair for pair in pairs for flow_id in pair
+                   if (one := counts.get(payments.get(flow_id), {})).get("review_headings") and not one.get("review_path_yes")}
+        gone = {flow_id for pair in refused for flow_id in pair}
+        alone = [old if gone.intersection(new) else new for old, new in zip(before, steps)]
+        reviewed = {"joined": joined(set(pairs) - refused), "routes": named(alone)}
+    return {"id": case["id"], "asked": path is not None, "path": path, "joined": joined(pairs), "routes": named(steps), "reviewed": reviewed}
