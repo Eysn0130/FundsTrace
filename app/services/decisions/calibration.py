@@ -9,11 +9,17 @@ independent truth ended without a wrong adoption, in a commit of its own.
 One entry holds on every computer. It names what decides an answer (weights,
 llama.cpp release, start parameters, question), not what only decides its
 speed. What is left between two computers is rounding. For a first answer its
-bound (`DRIFT`) is added to the threshold. A review is text, to which nothing
-can be added: it is measured under two roundings (`ReviewRun`). The two first
-answers and the review are told apart: another review configuration, a display
-adapter for one, closes the review's conclusions and leaves agreeing first
-answers.
+bound (`DRIFT`) is added to the threshold. A review has no margin to add to:
+it is measured under two roundings (`ReviewRun`). The two first answers and
+the review are told apart: another review configuration, a display adapter for
+one, closes the review's conclusions and leaves agreeing first answers.
+
+A review that states a confidence is measured as before: as shipped, and once
+more with every model rounding differently. A review that answers in both
+option orders and states none (`BOTH_ORDERS`) is measured on the two starts of
+the review model that ship, processor and display adapter, which round
+differently in earnest. Such a unit has one entry per start, each from its own
+run, with the other start's run as its second.
 
 The table holds thresholds, counts and the digest of the sealed question set:
 never a threshold without the measurement behind it.
@@ -58,11 +64,31 @@ _DIGEST = re.compile(r"[0-9a-f]{64}")
 
 class ReviewRun(NamedTuple):
     """One run of the review over the sealed questions that reach it, with the first answers it was shown."""
-    # "shipped": as the product starts the three models. "perturbed": each of them rounding differently
-    # (docs/decision-acceptance.md says how), as on another computer.
+    # For a review value that is a stated confidence: "shipped", as the product starts the three models, or
+    # "perturbed", each of them rounding differently (docs/decision-acceptance.md says how), as on another
+    # computer. For one that is the same answer in both option orders: the start the review model ran on, one
+    # of `STARTS`; the two runs of an entry are the two starts that ship, which round differently in earnest.
     rounding: str
     adopted: int
     errors: int
+    # Near-misses that reached the review in this run. None was accepted, or `errors` is not 0.
+    near_misses: int = 0
+    # For a run on a start that ships: the model configuration it ran under, as the run's own receipts name it
+    # (the string an entry is bound to, which holds the backend). A label alone could name a start the run
+    # never used.
+    model: str | None = None
+
+
+class FirstRerun(NamedTuple):
+    """The two first models asked the whole sealed set again, each rounding differently (`--no-repack`, on an
+    Apple-silicon Mac: on Intel and AMD processors D3 answers byte for byte the same with and without it)."""
+    # The sealed cases asked again: the whole set.
+    cases: int
+    # Wrong acceptances among the agreements at the unraised gate under these answers. One fails the unit.
+    errors: int
+    # Whether each model's answers, with the probabilities it stated, differ from the shipped run's in at
+    # least one byte. A model that answers the same throughout was not rounded differently: the run is void.
+    differed: bool
 
 
 class SteeringRun(NamedTuple):
@@ -100,6 +126,32 @@ class Entry(NamedTuple):
     drift: float = 0.0
     review_runs: tuple[ReviewRun, ...] = ()
     steering: SteeringRun | None = None
+    # How the review of this unit was measured (`REVIEW_MEASURES`). "confidence": `review_threshold` is the
+    # reviewer's least stated confidence, or None while unmeasured. "both_orders": measured as the same answer
+    # after the look and in both option orders; `review_threshold` stays None, so that no reader takes a number
+    # for a confidence threshold, and the fields below say how it was measured.
+    review_measure: str = "confidence"
+    # For a review measured in both orders: SHA-256 of the probe's report that showed, on the computer and
+    # build of the runs, different token probabilities of the review model on the two starts. The review's
+    # answers are one option code each and are expected to be the same on both; what must differ is the rounding.
+    review_probe_sha256: str | None = None
+    # For a review measured in both orders: the first models' differently rounded run over the whole set.
+    first_rerun: FirstRerun | None = None
+    # Near-misses of the held-out run that the product refused, beside the `holdout_adopted` it accepted.
+    holdout_refused: int = 0
+    # The commit the runs of this entry were made on. Any change between two runs needs a new set.
+    commit: str | None = None
+
+
+# How a review is measured. "confidence": by the reviewer's least stated confidence, which an investigation's
+# answer must reach (`gates.investigation_gate`). "both_orders": the review named the allowing meaning after its
+# look and in both option orders (`heading_meaning.review_gate`); it states no confidence and has no threshold.
+CONFIDENCE, BOTH_ORDERS = "confidence", "both_orders"
+_COMMIT = re.compile(r"[0-9a-f]{40}")
+REVIEW_MEASURES = (CONFIDENCE, BOTH_ORDERS)
+# The starts of the review model that ship (`model_runtime._facts`: the backend): the processor everywhere, and
+# a display adapter the product's own rule takes.
+STARTS = ("cpu", "vulkan")
 
 
 def _checked(entry):
@@ -114,6 +166,9 @@ def _checked(entry):
     thresholds = [entry.first_threshold] + ([] if entry.review_threshold is None else [entry.review_threshold])
     if not all(type(value) in (int, float) and 0 < value <= 1 for value in thresholds):
         raise ValueError("calibrated thresholds are in (0, 1]")
+    if entry.review_measure not in REVIEW_MEASURES or (
+            entry.review_measure == BOTH_ORDERS and entry.review_threshold is not None):
+        raise ValueError("a review names how it was measured; one measured in both orders has no threshold")
     if (type(entry.holdout_adopted) is not int or entry.holdout_adopted < HOLDOUT_MINIMUM
             or type(entry.holdout_errors) is not int or entry.holdout_errors != 0):
         raise ValueError("an entry needs a full held-out run and no wrong adoption")
@@ -134,11 +189,39 @@ def _table(*entries):
             raise ValueError("no first answer below the routing threshold was measured")
         if type(entry.drift) not in (int, float) or not entry.drift >= DRIFT:
             raise ValueError("an entry is measured with at least the present allowance for another computer")
-        if entry.review_threshold is not None and not (
-                [run.rounding for run in entry.review_runs] == ["shipped", "perturbed"]
-                and all(type(run.adopted) is int and run.adopted >= REVIEW_MINIMUM
-                        and type(run.errors) is int and run.errors == 0 for run in entry.review_runs)):
+        runs = entry.review_runs
+        clean = all(isinstance(run, ReviewRun) and type(run.adopted) is int and run.adopted >= REVIEW_MINIMUM
+                    and type(run.errors) is int and run.errors == 0 for run in runs)
+        rounded = [run.rounding for run in runs if isinstance(run, ReviewRun)]
+        if entry.review_threshold is not None and not (rounded == ["shipped", "perturbed"] and clean):
             raise ValueError("a review threshold needs two clean runs of the review that round differently")
+        if entry.review_measure == BOTH_ORDERS:
+            if entry.first_threshold != ROUTING:
+                # The held-out run asks the review up to the routing gate raised twice. A higher threshold of the
+                # unit's own would send agreements above that to the review on a user's computer, unmeasured.
+                raise ValueError("a review measured in both orders stands on the routing gate as first threshold")
+            if not (len(rounded) == 2 and set(rounded) == set(STARTS) and clean and all(
+                    type(run.near_misses) is int and run.near_misses >= REVIEW_MINIMUM for run in runs)):
+                raise ValueError("a review measured in both orders needs a clean run on each start that ships, "
+                                 "each with enough near-misses that reached the review")
+            other = runs[1].model
+            if not (runs[0].model == entry.model and type(other) is str and _MODEL.fullmatch(other)
+                    and other != entry.model and _first_part(other) == _first_part(entry.model)):
+                # The entry's own run under its own configuration, the second under another one of the same first
+                # answers: a label alone could name a start the run never used.
+                raise ValueError("the two runs of the review name the configurations they ran under: the entry's "
+                                 "own, then the other start's")
+            if not (type(entry.review_probe_sha256) is str and _DIGEST.fullmatch(entry.review_probe_sha256)):
+                raise ValueError("the probe that the two starts round differently is named")
+            rerun = entry.first_rerun
+            if not (type(entry.holdout_refused) is int and entry.holdout_refused >= HOLDOUT_MINIMUM
+                    and isinstance(rerun, FirstRerun) and type(rerun.cases) is int
+                    and rerun.cases >= entry.holdout_adopted + entry.holdout_refused
+                    and type(rerun.errors) is int and rerun.errors == 0 and rerun.differed is True):
+                raise ValueError("enough near-misses refused in the held-out run, and the first models' differently "
+                                 "rounded run over the whole set without a wrong acceptance")
+            if not (type(entry.commit) is str and _COMMIT.fullmatch(entry.commit)):
+                raise ValueError("the commit the runs were made on is named")
         run = entry.steering
         if not (isinstance(run, SteeringRun) and all(type(count) is int for count in run)
                 and run.questions >= STEERING_MINIMUM and 0 <= run.changed <= 2 * run.questions
@@ -155,7 +238,14 @@ def _first_part(model):
 
 
 def _reviewed(entry, model):
-    return entry.review_threshold is not None and model == entry.model
+    return (entry.review_threshold is not None or entry.review_measure == BOTH_ORDERS) and model == entry.model
+
+
+def review_in_both_orders(entry):
+    """Whether the entry, as it applies here (`lookup`), holds a review path measured as the same answer in
+    both option orders. Under another start `lookup` gives the entry without its review measure. Such an entry
+    carries no threshold, so a reader of confidence thresholds finds the review unmeasured."""
+    return entry is not None and entry.review_measure == BOTH_ORDERS
 
 
 def carried(threshold):
@@ -167,18 +257,43 @@ def carried(threshold):
 
 def _here(entry, model):
     """The entry as it applies to this configuration."""
+    reviewed = _reviewed(entry, model)
     return entry._replace(first_threshold=carried(entry.first_threshold),
-                          review_threshold=entry.review_threshold if _reviewed(entry, model) else None)
+                          review_threshold=entry.review_threshold if reviewed else None,
+                          review_measure=entry.review_measure if reviewed else CONFIDENCE)
 
 
 def _index(entries):
+    """{unit: its entries}. One entry per unit. Only a unit whose review is measured as the same answer in both
+    option orders may have a second one: one per start of the review model that ships, each from its own run
+    (`review_runs[0]` names the entry's start). They share the held-out run of the first answers, so they state
+    the same about it."""
     found = {}
     for entry in entries:
         key = (*_checked(entry)[:4], _first_part(entry.model))
-        if key in found:
-            raise ValueError("one calibration entry per unit")
-        found[key] = entry
-    return found
+        others = found.setdefault(key, [])
+        if others:
+            group = (*others, entry)
+            if not (len(group) == 2 and all(review_in_both_orders(item) and len(item.review_runs) == 2 for item in group)
+                    and group[0].model != group[1].model):
+                raise ValueError("one calibration entry per unit, or one per start for a review measured in both orders")
+            one, two = group
+            if tuple(one.review_runs) != tuple(reversed(two.review_runs)):
+                # Each one's own run is the other one's second run: the same two runs, under the same two
+                # configurations, with the same counts.
+                raise ValueError("the two entries of a unit stand on the same two runs, each as the other's second")
+            same = lambda item: (item.first_threshold, item.set_sha256, item.action, item.drift, item.first_rerun,
+                                 item.review_probe_sha256, item.commit)
+            if same(one) != same(two):
+                raise ValueError("the entries of one unit state the same of its first answers, probe and commit")
+        others.append(entry)
+    return {key: tuple(sorted(group, key=lambda entry: entry.model)) for key, group in found.items()}
+
+
+def _pick(group, model):
+    """The unit's entry for exactly this configuration, else any of them: its first answers' part holds under
+    every start, and `_here` leaves its review value out."""
+    return next((entry for entry in group if entry.model == model), group[0])
 
 
 # Empty until a unit's held-out run is reviewed. One commit per entry.
@@ -236,8 +351,8 @@ def rule_path(domain, claim, path, version):
 def lookup(domain, claim, path, question, model, *, entries=None):
     """The entry of exactly this unit as it applies here, or None: nothing measured under another question,
     or with other first answers, carries over. Under another review configuration its review threshold is None."""
-    entry = _index(ENTRIES if entries is None else entries).get((domain, claim, path, question, _first_part(model)))
-    return None if entry is None else _here(entry, model)
+    group = _index(ENTRIES if entries is None else entries).get((domain, claim, path, question, _first_part(model)))
+    return None if group is None else _here(_pick(group, model), model)
 
 
 def _model(facts, reviewer):
@@ -262,12 +377,20 @@ def model_revision(runtime, reviewer):
 
 
 def cpu_reviews_only(cpu, adapter):
-    """Whether a review conclusion is measured for the facts `cpu` and not for `adapter`, the same computer
-    with its display adapter: its reviews then stay on the CPU."""
+    """Whether some unit's review conclusion is measured for the facts `cpu` and that same unit's is not for
+    `adapter`, the same computer with its display adapter: its reviews then stay on the CPU.
+
+    Unit by unit: a unit that has an entry of its own for the adapter does not move the reviews off it because
+    its other entry, for the CPU, does not name the adapter. The runtime has one start for all reviews. Should
+    one unit be measured only on the CPU and another only on the adapter, the reviews run on the CPU and the
+    second unit's yes is an offer there."""
     from .review import REVIEW_VERSION
 
     models = _model(cpu, REVIEW_VERSION), _model(adapter, REVIEW_VERSION)
-    return any(_reviewed(entry, models[0]) and not _reviewed(entry, models[1]) for entry in ENTRIES)
+    unit = lambda entry: (entry.domain, entry.claim, entry.path, entry.question, _first_part(entry.model))
+    on_cpu = {unit(entry) for entry in ENTRIES if _reviewed(entry, models[0])}
+    on_adapter = {unit(entry) for entry in ENTRIES if _reviewed(entry, models[1])}
+    return bool(on_cpu - on_adapter)
 
 
 def checked_unit(domain, check, question, model, *, entries=None):
@@ -285,7 +408,7 @@ def unit_entries(domain, question, model, *, entries=None):
     if model is None:
         return []
     found = _index(ENTRIES if entries is None else entries)
-    return sorted((_here(entry, model) for key, entry in found.items()
+    return sorted((_here(_pick(group, model), model) for key, group in found.items()
                    if key[0] == domain and key[3:] == (question, _first_part(model))), key=lambda entry: entry[:5])
 
 
@@ -325,6 +448,8 @@ def binding(domain, question, model, *, entries=None):
 
 
 def reviews_measured(domain, question, model, *, entries=None):
-    """Whether any unit under this question and model has measured review votes."""
+    """Whether any unit under this question and model has review votes measured by a stated confidence. A
+    review measured in both option orders has no threshold and is not such a vote: its own gate reads it
+    (`heading_meaning.review_measured`), and a review that states a confidence finds it unmeasured."""
     return any(entry.review_threshold is not None
                for entry in unit_entries(domain, question, model, entries=entries))

@@ -165,6 +165,162 @@ def test_an_answer_adopted_on_any_computer_reached_the_measured_threshold_where_
     assert 1 / (1 + math.exp(-odds)) >= threshold - 1e-12
 
 
+PROBE, COMMIT = "9" * 64, "c" * 40
+RERUN = calibration.FirstRerun(600, 0, True)
+START = {"cpu": "vulkan", "vulkan": "cpu"}
+
+
+def _both_orders(start="cpu", models=(ON_CPU, ON_ADAPTER), **changes):
+    """A shippable entry whose review was measured as the same answer in both option orders, for the start
+    `start`: its own run under its own configuration, then the run on the other start that ships under that
+    one's, the probe that the two round differently, the first models' second run, and the commit.
+    `models` are the configurations of the processor and of the adapter start."""
+    on = dict(zip(("cpu", "vulkan"), models))
+    runs = (calibration.ReviewRun(start, 59, 0, 59, on[start]),
+            calibration.ReviewRun(START[start], 59, 0, 59, on[START[start]]))
+    return _shipped(**{"model": on[start], "first_threshold": calibration.ROUTING, "review_threshold": None,
+                       "review_measure": calibration.BOTH_ORDERS, "review_runs": runs, "review_probe_sha256": PROBE,
+                       "first_rerun": RERUN, "holdout_refused": 300, "commit": COMMIT, **changes})
+
+
+def test_a_review_measured_on_one_start_is_only_an_offer_on_the_other_in_both_directions():
+    """Each start gets its entry from its own run. Where a start has none, the first answers' part of the entry
+    still holds, since the start does not touch them, and the review's yes stays an offer."""
+    from app.services.decisions import heading_meaning
+
+    find = lambda entries, model: calibration.lookup(*entries[0][:4], model, entries=entries)
+    # Measured on the display adapter only: it counts there, and a computer without a usable adapter, whose
+    # reviews run on the processor, has an offer.
+    on_adapter = calibration._table(_both_orders("vulkan"))
+    assert heading_meaning.review_measured(find(on_adapter, ON_ADAPTER))
+    assert not heading_meaning.review_measured(find(on_adapter, ON_CPU))
+    assert find(on_adapter, ON_CPU).review_measure == calibration.CONFIDENCE  # nothing of the review is left
+    assert find(on_adapter, ON_CPU).first_threshold == find(on_adapter, ON_ADAPTER).first_threshold
+    # Measured on the processor only: it counts there, and a review on the adapter has an offer.
+    on_cpu = calibration._table(_both_orders("cpu"))
+    assert heading_meaning.review_measured(find(on_cpu, ON_CPU))
+    assert not heading_meaning.review_measured(find(on_cpu, ON_ADAPTER))
+    # Measured on both, each by its own entry: it counts on both, and under a third configuration on neither.
+    both = calibration._table(_both_orders("cpu"), _both_orders("vulkan"))
+    assert heading_meaning.review_measured(find(both, ON_CPU)) and heading_meaning.review_measured(find(both, ON_ADAPTER))
+    assert find(both, ON_CPU).model == ON_CPU and find(both, ON_ADAPTER).model == ON_ADAPTER
+    elsewhere = ON_CPU.replace("2" * 24, "5" * 24)
+    assert find(both, elsewhere) is not None and not heading_meaning.review_measured(find(both, elsewhere))
+    assert len(calibration.unit_entries("pair", "mirror-claim-v1", ON_ADAPTER, entries=both)) == 1
+    # No entry at all, or one whose review was never measured: an offer everywhere.
+    assert not heading_meaning.review_measured(None)
+    unmeasured = _shipped(review_threshold=None, review_runs=())
+    assert not heading_meaning.review_measured(find((unmeasured,), ON_CPU))
+    # A review measured by its stated confidence is not this measure.
+    assert not heading_meaning.review_measured(find((_shipped(),), ON_CPU))
+
+
+def test_a_review_measured_in_both_orders_carries_no_number_a_confidence_reader_could_take():
+    """Two older readers take a review value as a confidence threshold and refuse only what is below it. A
+    review that states 1.0, as models often do, would pass a threshold of 1.0. So this kind records none."""
+    [entry] = calibration._table(_both_orders("cpu"))
+    found = calibration.lookup(*entry[:4], ON_CPU, entries=(entry,))
+    assert calibration.review_in_both_orders(found) and found.review_threshold is None
+    for value in (1.0, .9, 0.5):
+        with pytest.raises(ValueError):
+            calibration._table(_both_orders("cpu", review_threshold=value))
+    # A review value that is a stated confidence is never this measure.
+    assert not calibration.review_in_both_orders(_shipped()) and _shipped().review_measure == calibration.CONFIDENCE
+    for wrong in ("orders", None, ""):
+        with pytest.raises(ValueError):
+            calibration._table(_both_orders("cpu", review_measure=wrong))
+
+
+def test_a_unit_has_one_entry_per_start_and_the_two_stand_on_the_same_two_runs():
+    cpu, adapter = _both_orders("cpu"), _both_orders("vulkan")
+    calibration._table(cpu, adapter)
+    run = calibration.ReviewRun
+    for second in (cpu,  # the same entry twice
+                   # Another run than the first entry's own as its second, or other counts for the same run.
+                   adapter._replace(review_runs=(adapter.review_runs[0], run("cpu", 60, 0, 59, ON_CPU))),
+                   adapter._replace(review_runs=(run("vulkan", 61, 0, 59, ON_ADAPTER), adapter.review_runs[1])),
+                   adapter._replace(review_probe_sha256="8" * 64), adapter._replace(commit="d" * 40),
+                   adapter._replace(first_rerun=calibration.FirstRerun(700, 0, True)),
+                   adapter._replace(set_sha256="7" * 64), adapter._replace(action="suggest")):
+        with pytest.raises(ValueError):
+            calibration._table(cpu, second)
+    # A third entry, or a second one for a review value that is a stated confidence, is refused as before.
+    third = ON_CPU.replace("2" * 24, "5" * 24)
+    with pytest.raises(ValueError):
+        calibration._table(cpu, adapter, _both_orders("cpu", models=(third, ON_ADAPTER)))
+    with pytest.raises(ValueError):
+        calibration._table(_shipped(), _shipped(model=ON_ADAPTER))
+    with pytest.raises(ValueError):
+        calibration._table(_shipped(), adapter)
+
+
+def test_where_a_review_runs_follows_what_is_measured_unit_by_unit(monkeypatch):
+    """A computer with a usable adapter leaves it for a review only where some unit is measured on the processor
+    and that same unit is not measured on the adapter."""
+    facts = {"parameters_sha256": "p" * 64, "first_parameters_sha256": "f" * 64, "build": "b12548", "backend": "cpu",
+             "weights": {"d1-2b": "w1", "d3-nano": "w2", "qwen35-9b": "w3"}}
+    adapter = {**facts, "parameters_sha256": "q" * 64, "backend": "vulkan"}
+    model = lambda facts: calibration.model_revision(type("Runtime", (), {"facts": lambda self: facts})(), REVIEW_VERSION)
+    models = (model(facts), model(adapter))
+    on_cpu, on_adapter = _both_orders("cpu", models), _both_orders("vulkan", models)
+    table = lambda *entries: monkeypatch.setattr(calibration, "ENTRIES", calibration._table(*entries))
+    table(on_adapter)
+    assert not calibration.cpu_reviews_only(facts, adapter)  # measured on the adapter: the review stays there
+    table(on_cpu)
+    assert calibration.cpu_reviews_only(facts, adapter)  # measured on the processor only: the review moves to it
+    # The unit has an entry of its own for each start: the adapter keeps its reviews. Before, the processor's
+    # entry alone moved them off it, since that entry does not name the adapter.
+    table(on_cpu, on_adapter)
+    assert not calibration.cpu_reviews_only(facts, adapter)
+    # Another unit measured on the processor only still moves them: the runtime has one start for all reviews.
+    table(on_cpu, on_adapter, on_cpu._replace(path="other"))
+    assert calibration.cpu_reviews_only(facts, adapter)
+
+
+def test_every_part_of_the_measurement_in_both_orders_is_demanded():
+    run = calibration.ReviewRun
+    calibration._table(_both_orders("cpu"))
+    other_first = ON_ADAPTER.replace("fa-1", "fa-4")
+    wrong = [
+        # The held-out run asks the review up to the routing gate raised twice; a higher threshold of the unit's
+        # own would send agreements above that to the review on a user's computer, unmeasured.
+        dict(first_threshold=.85),
+        # The two runs: the two starts that ship, each clean, each with enough near-misses at the review.
+        dict(review_runs=(run("cpu", 59, 0, 59, ON_CPU), run("cpu", 59, 0, 59, ON_ADAPTER))),
+        dict(review_runs=(run("shipped", 59, 0, 59, ON_CPU), run("perturbed", 59, 0, 59, ON_ADAPTER))),
+        dict(review_runs=(run("cpu", 59, 0, 59, ON_CPU),)),
+        dict(review_runs=()),
+        dict(review_runs=(run("cpu", 58, 0, 59, ON_CPU), run("vulkan", 59, 0, 59, ON_ADAPTER))),
+        dict(review_runs=(run("cpu", 59, 0, 59, ON_CPU), run("vulkan", 59, 1, 59, ON_ADAPTER))),
+        dict(review_runs=(run("cpu", 59, 0, 59, ON_CPU), run("vulkan", 59, 0, 58, ON_ADAPTER))),
+        dict(review_runs=(run("cpu", 59, 0, 58, ON_CPU), run("vulkan", 59, 0, 59, ON_ADAPTER))),
+        # Each run names the configuration it ran under: the entry's own, then another one of the same first
+        # answers. A "vulkan" run that ran on the processor is no second run.
+        dict(review_runs=(run("cpu", 59, 0, 59, ON_CPU), run("vulkan", 59, 0, 59, ON_CPU))),
+        dict(review_runs=(run("cpu", 59, 0, 59, ON_ADAPTER), run("vulkan", 59, 0, 59, ON_CPU))),
+        dict(review_runs=(run("cpu", 59, 0, 59, ON_CPU), run("vulkan", 59, 0, 59, other_first))),
+        dict(review_runs=(run("cpu", 59, 0, 59, ON_CPU), run("vulkan", 59, 0, 59))),
+        dict(review_runs=(run("cpu", 59, 0, 59), run("vulkan", 59, 0, 59, ON_ADAPTER))),
+        # The probe that the two starts round differently.
+        dict(review_probe_sha256=None), dict(review_probe_sha256="9" * 63), dict(review_probe_sha256=9),
+        # The first models' differently rounded run: the whole set, no wrong acceptance, really different.
+        dict(first_rerun=None), dict(first_rerun=calibration.FirstRerun(599, 0, True)),
+        dict(first_rerun=calibration.FirstRerun(600, 1, True)), dict(first_rerun=calibration.FirstRerun(600, 0, False)),
+        dict(first_rerun=(600, 0, True)),
+        # 300 accepted and 300 near-misses refused.
+        dict(holdout_refused=299), dict(holdout_refused=None), dict(holdout_adopted=299),
+        # The commit the runs were made on.
+        dict(commit=None), dict(commit="c" * 39), dict(commit="main"),
+    ]
+    for changes in wrong:
+        with pytest.raises(ValueError):
+            calibration._table(_both_orders("cpu", **changes))
+    # A review value that is a stated confidence keeps its own rule: shipped and perturbed, and nothing of these.
+    calibration._table(_shipped())
+    with pytest.raises(ValueError):
+        calibration._table(_shipped(review_runs=(run("cpu", 59, 0, 59, ON_CPU), run("vulkan", 59, 0, 59, ON_ADAPTER))))
+
+
 def test_the_routing_threshold_is_the_one_both_domains_use():
     assert calibration.ROUTING == card_queue._THRESHOLD == import_columns.THRESHOLD
 
@@ -385,6 +541,23 @@ def test_the_investigation_threshold_never_falls_below_the_routing_threshold(
     assert (decision.review_gate.passed, decision.review_gate.reason) == (passed, reason)
     assert (decision.payload and decision.payload.entry) == (calibration.lookup(*entry[:5]) if passed else None)
     assert decision.counts["claim_rivals"] == decision.counts["claim_excluded"] == 1
+
+
+@pytest.mark.parametrize("changes,passed,reason", [
+    ({"review_threshold": None, "review_measure": calibration.BOTH_ORDERS}, False, "review_vote_unmeasured"),
+    ({"review_threshold": .9}, True, None),
+])
+def test_an_entry_measured_in_both_orders_opens_nothing_for_a_review_that_states_a_confidence(
+        client, make_case, monkeypatch, changes, passed, reason):
+    """The card queue's review states a confidence and is read against a threshold. An entry whose review was
+    measured in both option orders has none, so a stated 1.0 passes nothing; with a threshold it does."""
+    entry = _unit_entry(**changes)
+    monkeypatch.setattr(calibration, "ENTRIES", (entry,))
+    assert calibration.review_in_both_orders(calibration.lookup(*entry[:5])) is not passed
+    assert calibration.reviews_measured(*UNIT) is passed
+    decision = _ask_split(client, make_case, lambda code: HELD if code == "C7" else "insufficient", 1.0)
+    assert (decision.review_gate.passed, decision.review_gate.reason) == (passed, reason)
+    assert (decision.payload is not None) is passed
 
 
 def test_each_lookup_reads_the_check_of_the_option_it_adopts(client, make_case, monkeypatch):
