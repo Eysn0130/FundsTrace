@@ -476,7 +476,7 @@ def ask(app, case_id, position):
         return _checked_again(case_id, item, decision.payload)
 
     pending_item = queue.Pending(case_id, DOMAIN, position, evidence, answer, None, authorize=authorize, before=before, rebind=rebind,
-                                 together=queue.Together(checked, _write, lambda decision: len(decision.payload.payments)))
+                                 together=queue.Together(checked, _write, lambda decision: len(_left(case_id, decision.payload.payments))))
     service = queue.for_app(app)
     service.submit(pending_item)
     return {"domain": DOMAIN, "position": position, "state": "pending"}
