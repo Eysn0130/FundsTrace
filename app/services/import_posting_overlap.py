@@ -973,16 +973,19 @@ class _UntellingNumbers:
         return number in self._incoming
 
     def repeated(self, source, number):
-        """Whether a registered source does."""
+        """Whether a registered source does. What its records say is taken from their details before anything is joined:
+        a lateral look at them keeps every record's details in memory, 1.8 GB for 600,000 rows."""
         from . import import_reprints
         if source not in self._registered:
             self._registered[source] = {row[0] for row in db.con().execute("""
                 select coalesce(json_extract_string(said.support,?),json_extract_string(said.support,?),v.trade_no) number
-                from import_records r join flow_sources f on f.case_id=r.case_id and f.source_id=r.source_id and f.source_row=r.record_no
-                join flows v on v.case_id=f.case_id and v.id=f.flow_id,
-                lateral (select case when contains(r.details_json,'duplicate_support') then json_extract(json_extract_string(
-                    r.details_json,'$.table_structure_basis'),'$.duplicate_support') end support) said
-                where f.case_id=? and f.source_id=? group by number
+                from flows v join (
+                    select f.case_id,f.flow_id,r.support from (
+                        select case_id,source_id,record_no,case when contains(details_json,'duplicate_support') then json_extract(
+                            json_extract_string(details_json,'$.table_structure_basis'),'$.duplicate_support') end support
+                        from import_records where case_id=? and source_id=?) r
+                    join flow_sources f on f.case_id=r.case_id and f.source_id=r.source_id and f.source_row=r.record_no) said
+                on said.case_id=v.case_id and said.flow_id=v.id group by number
                 having number<>'' and count(distinct hash(coalesce(v.trade_time_utc,v.trade_time),v.amount,v.currency,
                     coalesce(v.payer_account,''),coalesce(v.payee_account,'')))>1""",
                 [f"$.{import_reprints.OWN_NUMBER}", f"$.{import_reprints.ALSO_STATES}.trade_no", self._case, source]).fetchall()}
