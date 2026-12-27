@@ -17,8 +17,9 @@ One posting printed in two exports is one posting here: the records judged one p
 read once, and a row that repeats a posting another file already holds with its counterpart (``reversal_posting``)
 goes with that posting, where the balance or the number says that it is the same.
 
-Two rows of one file pair here only where the 冲正 names a number no row of the case can bear (``_tell_strange``): the
-file alone cannot know that, and asks.
+Two rows of one file pair here only where the 冲正 names a number no row of the case can bear (``_tell_strange``), or
+where the balance alone ties it to a payment of a party plainly written otherwise (``returned_past``, 2026-12-27): the
+file alone cannot know whether another one holds a better payment, and asks.
 
 A row recorded as not successful moved nothing, so a reversal of it takes nothing back: it is asked before any
 payment that went through, as in one file (``table_amount_sign._never_moved``), and the reversal leaves the totals.
@@ -60,7 +61,8 @@ def _marked(case_id):
     return db.q_raw(f"""select r.source_id,r.record_no,r.member_path,r.source_row,r.reason_code in ('{sign.PAIRED}','matched_cancellation') kept,
             json_extract_string(r.details_json,'$.{sign.POSTING_FIELD}') posting,
             json_extract_string(r.details_json,'$.{sign.ROLE_FIELD}') as role,
-            json_extract_string(r.details_json,'$.{sign.PAIR_ROW_FIELD}') partner_row
+            json_extract_string(r.details_json,'$.{sign.PAIR_ROW_FIELD}') partner_row,
+            json_extract_string(r.details_json,'$.{sign.SUSPECT_FIELD}') suspect_row
         from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
         where r.case_id=? and r.disposition<>'removed' and contains(r.details_json,'"{sign.POSTING_FIELD}"')
           and {active_support_sql('p')} order by r.source_id,r.record_no""", [case_id])
@@ -119,7 +121,8 @@ def _accounts(case_id, keys, alone, kept, idle):
     if not wanted:
         return set()
     # A number the text names is weighed against every number of the case, which one file does not show (_tell_strange).
-    citing = {keys.get(row["own"], row["own"]) for row in alone if row["cites"] and row["own"] and row["amount"] and row["time"]}
+    # So is a payment that the balance alone ties to a 冲正 of another party: no other file may hold a better one.
+    citing = {keys.get(row["own"], row["own"]) for row in alone if (row["cites"] or row["suspect_row"]) and row["own"] and row["amount"] and row["time"]}
     raws = defaultdict(set)
     for raw, key in keys.items():
         raws[key].add(raw)
@@ -665,7 +668,6 @@ def _pairs(facts):
                 for row in fact["rows"]:
                     found[row] = (posting["kept"], certain, *(posting["partner"] if certain else posting["record"]), _flows(fact))
     facts = [fact for fact in facts if id(fact) not in gone]
-    _named_elsewhere([posting for posting, _ in known], originals, facts, found)
     if any((sign._says(fact) or fact["reversed"]) and not fact["kept"] for fact in facts):
         printed = [fact for fact in printed if id(fact) not in gone]
         for row, fact in enumerate(printed):
@@ -725,25 +727,14 @@ def _pairs(facts):
     return found
 
 
-def _named_elsewhere(known, originals, facts, found):
-    """Mark the payment of another file that a reversal may as well take back: one file paired it by the balance alone
-    with a payment to a party plainly written otherwise, and this one names the reversal's own (2026-12-27)."""
-    for back in known:
-        paid = originals.get(back["partner"]) if back["reversal"] else None
-        if paid is None or sign._may_be_one(paid, back):
-            continue
-        free = [fact for fact in facts if not fact["kept"] and not sign._says(fact) and fact["amount"] == back["amount"]
-                and fact["time"] <= back["time"] and not fact["sources"] & back["sources"]
-                and sign._read(fact, {}) == sign._read(paid, {}) and sign._same_party(fact, back)]
-        for record in max(free, key=lambda fact: fact["time"])["rows"] if free else ():
-            found.setdefault(record, ("equal_beside", False, *back["record"], _flows(max(free, key=lambda fact: fact["time"]))))
-
-
 def _answered(fact, other):
     """Whether one file holds both rows and writes what either says of a reversal. A longer file that prints both and
     leaves the word out has answered nothing."""
     if fact.get("strange") or other.get("strange"):
         # One file asks about a number it does not hold; the numbers of the whole case tell more.
+        return False
+    if not sign._may_be_one(fact, other):
+        # Nor does one file settle a pair whose parties are plainly two: another may hold a payment to the party named.
         return False
     together, told = fact["sources"] & other["sources"], fact["told"] | other["told"]
     return bool(together & told if told else together)
@@ -858,13 +849,15 @@ def note(case_id, flow_id):
                 x.partner_record,p.filename from case_reversals x
             join import_sources p on p.case_id=x.case_id and p.source_id=x.partner_source
             where x.case_id=? and x.flow_id=? order by x.source_id,x.record_no""", [case_id, int(flow_id)]):
-        places = {(record["source_id"], record["record_no"]): record for record in db.q_raw("""
-            select source_id,record_no,member_path,source_row,reason_code from import_records
-            where case_id=? and (source_id=? and record_no=? or source_id=? and record_no=?)""",
+        places = {(record["source_id"], record["record_no"]): record for record in db.q_raw(f"""
+            select source_id,record_no,member_path,source_row,reason_code,
+                contains(details_json,'{sign.RETURNED_PARTY}') otherwise
+            from import_records where case_id=? and (source_id=? and record_no=? or source_id=? and record_no=?)""",
             [case_id, found["own_source"], found["own_record"], found["source_id"], found["partner_record"]])}
         if partner := places.get((found["source_id"], found["partner_record"])):
             own = places.get((found["own_source"], found["own_record"]))
-            row = {**found, **partner, "beside": own is not None and own["source_id"] == partner["source_id"]
+            row = {**found, **partner, "otherwise": partner["otherwise"] or own is not None and own["otherwise"],
+                   "beside": own is not None and own["source_id"] == partner["source_id"]
                    and own["member_path"] == partner["member_path"]}
             break
     if row is None:
@@ -873,6 +866,9 @@ def note(case_id, flow_id):
     if row["paired"] and row["reason_code"] == "failed_transaction":
         return (f"本行冲正的是{file}第 {row['source_row']} 行，那一行写明没有成功或已冲正，钱没有动（跨文件核对）；"
                 "本行保留原行，不计入统计和画布。")
+    if row["paired"] and row["beside"] and row["otherwise"]:
+        return (f"本行与同一份文件第 {row['source_row']} 行是同一对冲正：两行写的对方不同，但余额正好退回付款之前；"
+                "两条都保留原行，不计入统计和画布。")
     if row["paired"] and row["beside"]:
         return (f"本行与同一份文件第 {row['source_row']} 行是同一对冲正：摘要写明的编号在本案流水里都对不上，"
                 "按余额只有那一行对得上；两条都保留原行，不计入统计和画布。")

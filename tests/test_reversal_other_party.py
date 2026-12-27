@@ -16,6 +16,9 @@ def _other(row, account, name):
     return [*row[:5], account, name, *row[7:]]
 
 
+乙付 = (OWN, PARTIES["乙"], "100.00")
+
+
 def _flows(client, cid):
     """What counts beside the opening receipt and the last payment."""
     return [flow for flow in _money_flows(client, cid) if flow != IN and flow[2] != "5.00"]
@@ -123,13 +126,39 @@ def test_a_payment_that_fits_the_written_party_better_leaves_the_question(client
     assert "S58213947" in _asked(cid), why
 
 
-@pytest.mark.parametrize("turned", (False, True))
-def test_a_payment_to_the_written_party_in_another_file_is_asked_about(client, make_case, turned):
-    """The book proves that 100 came back; which of the two payments it was, only the user can say."""
-    cid, files = make_case("另一份有对方相同的付款"), [[_to("2025-02-28", "09:00:00", "100.00", "900.00", 150)], [FIRST, PAID, BACK, _last("1495.00")]]
-    _load(client, cid, *(files[::-1] if turned else files))
-    assert _flows(client, cid) == [(OWN, 丁, "100.00")] and _asked(cid) == ["S150"]
-    assert any("冲正没有写明冲正哪一笔" in (note or "") for note in _notes(cid))
+NAMED = _to("2025-02-28", "09:00:00", "100.00", "1500.00", 150)
+BEFORE = ["2025-02-28 08:00:00", "2025-02-28 08:00:00", "1600.00", "1600.00", *FIRST[4:8], "S90", *FIRST[9:]]
+SHORT, LONG = [FIRST, PAID, BACK, _last("1495.00")], [BEFORE, NAMED, PAID, BACK, _last("1495.00")]
+OLDER = _to("2025-01-28", "09:00:00", "100.00", "700.00", 140)
+UNDONE = [NAMED, _to("2025-02-28", "09:00:30", "100.00", "1600.00", 151)]
+UNDONE[1][4], UNDONE[1][7], UNDONE[1][10] = BACK[4], BACK[7], BACK[10]
+
+
+@pytest.mark.parametrize("why,files,left", (
+    ("alone in a third file", [[NAMED], SHORT], [乙付]),
+    ("in the longer of two exports", [SHORT, LONG], [乙付]),
+    ("in the longer of two exports, the shorter without its first row", [SHORT[1:], LONG], [乙付]),
+    ("the pair in two files", [[NAMED], SHORT, [*SHORT, _row("12:00:00", "5.00", "1490.00", "出", "丙", "消费", 401)]], [乙付]),
+    ("taken back by its own 冲正", [UNDONE, SHORT], []),
+    # The one of a month ago may be meant as well: all three count, and the 冲正 is asked.
+    ("two of them, the later taken back", [UNDONE, SHORT, [OLDER]], [乙付, (OWN, 丁, "100.00"), (丁, OWN, "100.00")])))
+def test_a_payment_to_the_written_party_in_another_file_is_the_one(client, make_case, why, files, left):
+    """The 冲正 names 丁: one payment of 100 leaves with it, the one to 丁 where the case holds one still free."""
+    for at, order in enumerate(itertools.permutations(files)):
+        cid = make_case(f"另一份有对方相同的付款{at}")
+        _load(client, cid, *order)
+        flows = [flow for flow in _flows(client, cid) if flow[2] == "100.00"]
+        assert flows == left and _asked(cid) == (["S202"] if len(left) > 1 else []), (why, [files.index(one) for one in order], flows)
+
+
+@pytest.mark.parametrize("paid,back,word", ((PAID, BACK, "同一份文件"),))
+def test_the_detail_says_why_the_two_are_a_pair(client, make_case, paid, back, word):
+    from app import case_reversals
+    cid = make_case("冲正对方不同的说明")
+    _load(client, cid, [FIRST, paid, back, _last("1495.00")])
+    notes = [case_reversals.note(cid, row["flow_id"]) for row in db.q_raw("select flow_id from case_reversals where case_id=?", [int(cid)])]
+    assert len(notes) == 2 and all(word in note and "余额正好退回付款之前" in note for note in notes), (
+        notes, db.q_raw("select details_json from import_records where case_id=? and source_row=4", [int(cid)]))
 
 
 @pytest.mark.parametrize("size", (60,))

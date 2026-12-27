@@ -15,8 +15,8 @@ BACK_AT = ("09:00:40", B, "20.00", "进", "105.00", "")
     ("one number, the balance between", [PAID, ("09:00:20", C, "3.00", "出", "82.00", "SYN-8", "转账"),
                                          ("15:00:00", B, "20.00", "进", "102.00", "SYN-LONG-7", "冲账")]),
     ("a reversal that names the account itself", [PAID, (*BACK_AT[:1], A, *BACK_AT[2:], "冲正")]),
-    # The balance is exactly what it was before the payment: whatever party is written (ruling of 2026-12-27).
-    ("a reversal of another party", [PAID, (*BACK_AT[:1], C, *BACK_AT[2:], "冲正")]),
+    # A reversal of another party that returns the balance exactly is settled by the whole case, not by its file
+    # (ruling of 2026-12-27): tests/test_reversal_other_party.py.
     ("a reversal just after that names the account itself, no balance", [
         (*PAID[:4], "", *PAID[5:]), (*BACK_AT[:1], A, *BACK_AT[2:4], "", "", "冲正")]),
     ("a 冲账 with the payment's flag and number and a minus, no balance", [

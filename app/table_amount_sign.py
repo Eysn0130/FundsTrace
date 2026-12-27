@@ -246,6 +246,7 @@ MARK_UNMOVED = "冲正标志列写明已冲正，余额也没有变动，不计�
 MARK_NOTE = "写明已冲正，冲正行未找到"
 MARK_ALONE = "冲正标志列写明已冲正，但没有找到冲正行，余额也没有显示未动账"
 OFFSET_PARTY = "写明冲账，余额退回原数或流水号相同，但两行写的对方不同"
+RETURNED_PARTY = "余额正好退回该行付款之前，但两行写的对方不同"
 NAMED_BESIDE = "{}冲正写的对方与本行相同，按余额却与一笔没写对方的付款配对，被冲正的可能是本行"
 EQUAL_BESIDE = "{}冲正没有写明冲正哪一笔，已与时间更近的另一笔同额付款配对，被冲正的可能是本行"
 MINUS_REASON = "标志写“出”而金额带负号，没有余额可证，本账也有不带负号的付款，可能是退回的款项"
@@ -1441,7 +1442,8 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
     else the nearest; of an earlier day, with nothing but amount and party to tie it, only where it stands just
     before the reversal, at most a week, and the balance returns to what it was, or where both rows name that party, and of more than a day before only where every row of the amount does. Where none can be told, the
     reversal counts and is marked for 2+1. ``doubts`` receives {(path, row): the row it may take back} of each 冲账
-    whose original only the party speaks against. ``rivals`` receives {(path, row) of a payment that counts: the row of
+    whose original only the party speaks against, and in one file of each 冲正 that only the balance ties to a payment
+    of a party plainly written otherwise: the whole case settles that one (``returned_past``). ``rivals`` receives {(path, row) of a payment that counts: the row of
     the reversal it may belong to}: of several equal payments the nearest is taken, and where neither a number
     nor the balance names it another of the week may as well be the one (2026-12-27)."""
     found, taken, apart_from, returned_by = {}, set(taken), {}, {}
@@ -1846,12 +1848,16 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
                 fact is not original and not _says(fact) and (fact["path"], fact["row"]) not in taken and _printed(fact) != _printed(original)
                 and (_same_party(fact, back) or numbered(back) and numbered(fact) == numbered(back)) for fact in earlier)):
             return None
-        partners = {}
+        partners, halves = {}, Counter()
         for fact in between(original, back):
+            if fact.get("kept"):
+                # One half of a pair a file settled (case_reversals): the other must stand between them too.
+                halves[_book(fact), fact["amount"]] += 1 if fact["reversal"] else -1
+                continue
             partners[fact["row"]] = found.get((fact["path"], fact["row"]))
             if partners[fact["row"]] is None:
                 return None
-        return original if partners.keys() >= set(partners.values()) else None
+        return original if partners.keys() >= set(partners.values()) and not any(halves.values()) else None
 
     def pair(back, original):
         """Of a row printed again, the copy nearest the reversal is taken: each printing keeps its own pair."""
@@ -1905,14 +1911,21 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
     waiting = [(back, rows) for rows in books.values() for back in rows if back.get("reversal")] if any(
         map(_says, facts)) else []
     waiting.sort(key=lambda item: (ledgers.moment(item[0]), ledgers.place(item[0])) if item[0]["time"] else ("", 0))
-    told = True
+    told, loose = True, {}
     while told:
         told = False
         for back, rows in waiting:
             if (back["path"], back["row"]) not in taken and (original := returned_past(back, rows)):
                 pair(back, original)
                 told = True
+                if "strange" not in back and not _may_be_one(original, back):
+                    loose[back["path"], back["row"]] = found[back["path"], back["row"]]
+    # Plainly two parties, tied by the balance alone: another file may hold a payment to the party named, so only the
+    # whole case takes it back (case_reversals, whose facts tell ``strange``). One file names the row and asks.
+    for key, row in loose.items():
+        del found[key], found[key[0], row]
     if doubts is not None:
+        doubts.update(loose)
         doubts.update({key: row for key, row in apart_from.items() if key not in found and (key[0], row) not in taken})
     if rivals is not None:
         for rows in books.values():
@@ -2952,7 +2965,7 @@ def _unmatched_marks(facts, paired, outcomes, included, posting, doubts=None):
     """F69: a reversal row left without its original is marked so, and each
     row just beside it in its ledger or under its own number, with an equal amount and no direction, is marked as
     possibly reversed by it. included: the reversal rows to mark. A 冲账 in ``doubts`` names the row it may take back;
-    that row, a plain posting, bears no mark. Any other 冲账 without its original is a plain posting too, and keeps
+    that row, a plain posting, bears no mark; so does a 冲正 that only the balance ties to its row. Any other 冲账 without its original is a plain posting too, and keeps
     what it writes for the files its original may be in."""
     marks = {(fact["path"], fact["row"]): {"role": "reversal", "note": UNMATCHED_NOTE, "suspect": (
                  doubts[fact["path"], fact["row"]], OFFSET_PARTY), "posting": posting(fact)}
@@ -2983,7 +2996,7 @@ def _unmatched_marks(facts, paired, outcomes, included, posting, doubts=None):
             # Counted or waiting, an unmatched reversal is dotted and counted
             # in exports (review of be8b34c), with its neighbour when unique.
             mark = {"role": "reversal", "note": UNMATCHED_NOTE,
-                    "suspect": (beside[0]["row"], why) if len(beside) == 1 else (None, "原交易未定"),
+                    "suspect": (doubts[key], RETURNED_PARTY) if doubts and key in doubts else (beside[0]["row"], why) if len(beside) == 1 else (None, "原交易未定"),
                     "posting": posting(fact)}
             marks[key] = mark
             for item in beside:
