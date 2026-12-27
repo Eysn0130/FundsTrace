@@ -47,15 +47,15 @@ _ROWS = """
         where r.case_id=? and r.source_id in (select unnest(?::varchar[])) {where}
           and r.disposition not in ('auxiliary','attachment') and r.reason_code not in (select unnest(?::varchar[]))
     ), held as (
-        select r.source_id, r.record_no,
-               json_extract_string(r.details_json, '$.source_ledger_evidence')::json as evidence
+        select source_id, record_no, evidence->>'$.row.self_account' as self_account, evidence->>'$.row.trade_time' as trade_time
+        from (select r.source_id, r.record_no, json_extract_string(r.details_json, '$.source_ledger_evidence')::json as evidence
         from import_records r where r.case_id=? and r.source_id in (select unnest(?::varchar[])) {where}
-          and r.disposition not in ('imported','duplicate','auxiliary','attachment','non_transaction')
+          and r.disposition not in ('imported','duplicate','auxiliary','attachment','non_transaction'))
     ), ledger_rows as (
         select k.source_id, k.member_path, k.source_row, k.flow_id,
-               nullif(trim(coalesce(k.self_account, h.evidence->>'$.row.self_account',
+               nullif(trim(coalesce(k.self_account, h.self_account,
                                     i.account_value, i.card_value, '')), '') as account,
-               coalesce(k.trade_time, try_cast(h.evidence->>'$.row.trade_time' as timestamp)) as stamp
+               coalesce(k.trade_time, try_cast(h.trade_time as timestamp)) as stamp
         from kept k
         left join held h on k.flow_id is null and h.source_id=k.source_id and h.record_no=k.record_no
         left join import_identity_cells i on k.flow_id is null and i.case_id=? and i.source_id=k.source_id

@@ -5814,16 +5814,15 @@ def reattribute_withdrawn_ledgers(case, batch, snapshot):
           from flows f join (select l.* from links l join shared using(flow_id)) l on f.id=l.flow_id
           where f.case_id=? and coalesce(f.self_account,'')<>''
         )
-        select l.flow_id,l.source_id,l.withdrawn,l.disposition,r.member_path,r.source_row,m.sha256,r.details_json,
-               s.mapping_json,s.parser_version,s.sha256 source_sha256,s.size_bytes,
+        select l.flow_id,l.source_id,l.record_no,l.withdrawn,l.disposition,r.member_path,r.source_row,m.sha256,
                l.self_account,l.self_name,l.payer_account,l.payer_name,l.payee_account,l.payee_name
         from import_records r right join chosen l
           on r.case_id=l.case_id and r.source_id=l.source_id and r.record_no=l.record_no
         join import_sources s on s.case_id=l.case_id and s.source_id=l.source_id
         left join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
         order by l.flow_id,l.source_id,l.record_no""", [case, batch, case, case, case])
-    flows, sources, stated = {}, {}, {}
-    for (fid, src, withdrawn, disposition, member, number, sha, details, mapping, profile, source_sha, size,
+    flows, sources, stated, remaining = {}, {}, {}, defaultdict(dict)
+    for (fid, src, record, withdrawn, disposition, member, number, sha,
          own, own_name, payer, payer_name, payee, payee_name) in cursor.fetchall():
         entry = flows.setdefault(fid, {"own": own, "sides": {payer or "": payer_name or "", payee or "": payee_name or ""},
                                        "created": set(), "remaining": []})
@@ -5832,20 +5831,34 @@ def reattribute_withdrawn_ledgers(case, batch, snapshot):
                 entry["created"].add((sha, number))
             continue
         entry["remaining"].append((src, member, number, sha))
-        try:
-            details = json.loads(details) if details else {}
-            recorded = _recorded_owner(details)
-        except (ValueError, KeyError, TypeError) as error:
-            _recheck_failed(src, error)
-            continue
-        if recorded is not None:
-            stated[src, member, number] = recorded
-            continue
-        members, positions, columns, _ = sources.setdefault(src, ({}, defaultdict(set), {}, (profile, mapping, source_sha, size)))
-        if member is not None:
-            members[member] = sha
-            positions[member].add(number)
-            columns[member, number] = details.get("source_account_column")
+        remaining[src][record] = member, number, sha
+    # A file printed twice in a large case leaves hundreds of thousands of these records: their details are read a page
+    # at a time, each looked at once.
+    for src, places in remaining.items():
+        original = db.con().execute("""select parser_version,mapping_json,sha256,size_bytes from import_sources
+            where case_id=? and source_id=?""", [case, src]).fetchone()
+        numbers = sorted(places)
+        for start in range(0, len(numbers), 4096):
+            page = numbers[start:start + 4096]
+            said = dict(db.con().execute("""select record_no,details_json from import_records where case_id=? and source_id=?
+                and record_no between ?::bigint and ?::bigint and record_no in (select unnest(?::bigint[]))""",
+                [case, src, page[0], page[-1], page]).fetchall())
+            for record in page:
+                member, number, sha = places[record]
+                try:
+                    details = json.loads(said[record]) if said.get(record) else {}
+                    recorded = _recorded_owner(details)
+                except (ValueError, KeyError, TypeError) as error:
+                    _recheck_failed(src, error)
+                    continue
+                if recorded is not None:
+                    stated[src, member, number] = recorded
+                    continue
+                members, positions, columns, _ = sources.setdefault(src, ({}, defaultdict(set), {}, original))
+                if member is not None:
+                    members[member] = sha
+                    positions[member].add(number)
+                    columns[member, number] = details.get("source_account_column")
     checked = {fid: entry for fid, entry in flows.items()
                if not any((sha, number) in entry["created"] for _, _, number, sha in entry["remaining"])}
     decisions = {fid: "kept" for fid in flows.keys() - checked.keys()}
