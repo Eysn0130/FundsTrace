@@ -90,13 +90,14 @@ def test_append_replay_conflict_and_batch_delete_recompute_only_affected_groups(
     assert client.delete(f"/api/batches/{initial['batch_id']}", params={"case_id": cid}).status_code == 200
     # The replay still supports E2; only the other three original groups vanish.
     assert all(source is not None for source in calls.sources)
-    calls.only({"SYN-E2"})
+    # The other file has rows of the same account, amount and day: it is taken out and read again without this one.
+    assert [set(group) for group in calls.groups] == [{"SYN-E2"}, set(), {"SYN-NEW1"}]
     assert events.summary(cid)["confirmed_events"] == 2
     assert events.summary(cid)["reference_observations"] == 4
     assert_full_equal(database, cid)
     calls.clear()
     assert client.delete(f"/api/batches/{replay['batch_id']}", params={"case_id": cid}).status_code == 200
-    assert len(calls.groups) == 1 and calls.groups[0] == []
+    assert [set(group) for group in calls.groups] == [set(), set(), {"SYN-NEW1"}]
     assert events.summary(cid)["confirmed_events"] == 1
     assert events.summary(cid)["reference_observations"] == 2
     assert_full_equal(database, cid)
