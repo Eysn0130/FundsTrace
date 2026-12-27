@@ -21,7 +21,7 @@ ANSWERS is a folder this run writes into:
     answers.jsonl       one line per finished case, appended when the case is finished and never changed.
                         Import: {"id", "asked", "column"}: whether any model was asked, and the column (from 1)
                         the program itself took as the other party's account, or null. Number question:
-                        {"id", "asked", "joined", "routes"}
+                        {"id", "asked", "path", "joined", "routes"}
     failed.jsonl        a case that failed (error, timeout) or whose review used another start than `--expect`
                         names: {"id", "error"}. It is not in answers.jsonl and is run again by the next start of
                         this command
@@ -263,7 +263,7 @@ def number(client, app, question, folder, recorder, timeout):
     found = decision_set_number.answer(client, case, question, contents, timeout=timeout)
     details = {"first_requests": recorder.first_requests, "readings": recorder.readings, "looks": recorder.looks,
                "reviews": recorder.reviews}
-    return {"asked": found["asked"], "joined": found["joined"], "routes": found["routes"]}, details
+    return {name: found[name] for name in ("asked", "path", "joined", "routes")}, details
 
 
 # A kind's function takes (client, app, question, folder of the case's files, recorder, timeout) and returns
