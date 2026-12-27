@@ -27,7 +27,7 @@ from ..cases import ServiceError
 from ..desktop_model_trial import Choice
 from . import calibration, claims, gates, heading_meaning, import_agreement, import_assessed, import_columns, import_identity, import_options, import_party_proof, import_proofs, investigate, registry, review
 from . import procedures, review_trace, shown_text
-from .queue import Evidence, Pending, for_app, runtime_revision
+from .queue import Evidence, Pending, _outcome, for_app, runtime_revision
 
 
 _log = logging.getLogger(__name__)
@@ -882,7 +882,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
     named_as = {}
 
     def named(provider):
-        """(the first answers of a second-book question, whether they settle it without a review). The two models
+        """(the first answers of a second-book question, whether no review is asked). The two models
         are asked what the heading names, not which use the column has (heading_meaning); the program forms this
         question's answers from their readings."""
         kind = heading_meaning.PARTY_ACCOUNT
@@ -892,25 +892,42 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             return "stale", True
         [readings] = found
         readings_receipt.update(readings.receipt())
-        # Without a unit nothing is written: the answer is an offer at the routing gate, as a held-out run counts it.
         measured = unit[2] and calibration.lookup(DOMAIN, import_assessed.CLAIM, import_party_proof.PATH, *unit[1:])
-        lines = ({"threshold": heading_meaning.GATE, "veto": heading_meaning.GATE} if not measured
-                 else heading_meaning.product(measured.first_threshold))
-        outcome = heading_meaning.outcome(kind, readings, **lines)
+        plan = heading_meaning.plan(kind, readings, measured.first_threshold if measured else None)
+        outcome = plan.outcome
         named_as.update(readings=readings, outcome=outcome)
         first = heading_meaning.Formed({
             tag: Choice(PARTY_FIELD if reading.meaning == kind.yes else import_columns.ABSTAIN,
                         0. if reading.meaning is None else reading.confidence) for tag, reading in readings.items()})
-        if outcome.state == "agreed" and outcome.meaning == kind.yes:
+        if plan.first_yes:
             gate = gates.Gate(True, PARTY_FIELD, None)
         elif outcome.state == "agreed" or outcome.vetoed:
             # What a first model surely names something else is never written, whatever a review says.
             gate = gates.Gate(False, None, "first_abstained")
         else:
-            gate = gates.first_agreement(first, threshold=lines["threshold"], abstain=(import_columns.ABSTAIN,))
+            gate = gates.first_agreement(first, threshold=(heading_meaning.held_out() if heading_meaning.HELD_OUT else
+                                                           heading_meaning.product(measured.first_threshold if measured else None))
+                                         ["threshold"], abstain=(import_columns.ABSTAIN,))
         return (import_columns.Decision(gate, first, asked.counts, asked.sha256,
                                         {"field": PARTY_FIELD, "column": asked.column} if gate.passed else None),
-                outcome.state == "agreed" or outcome.vetoed)
+                not plan.ask_review)
+
+    def path_ended(decision, reason, counts, **said):
+        """The attempt after its review: `reason` why the review path gives no yes, None for a yes. A review that
+        came to its end leaves `review_path_accepts`, 1 or 0: what this path alone gives. One that did not leaves none.
+
+        Only in a held-out run is the review also asked where the first models agree (`heading_meaning.plan`). Their
+        agreement then stays the answer. A review that did not come to its end is asked again there too: finished
+        without it, the attempt would hide that this case was never measured."""
+        # An answer that names no option is the model's own: asked again it is the same.
+        ended = not reason or reason == "review_invalid" or _outcome(reason)[0] in registry.SETTLED and (
+            reason != "investigation_tool_failed")
+        if ended:
+            counts = {**counts, "review_path_accepts": int(not reason)}
+            if decision.gate.passed:
+                return replace(decision, counts=counts)
+        return replace(decision, counts=counts, **said,
+                       review_gate=gates.Gate(False, None, reason) if reason else gates.Gate(True, PARTY_FIELD, None))
 
     def looked_at(provider, decision, tools, schemas, target, context, witness):
         """A second-book question after the first models left it open. The review looks at the table with its tools,
@@ -927,7 +944,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         counts = {**decision.counts, **result.counts,
                   **({"review_column_delivered": target_column} if result.witness_delivered else {})}
         if looked.reason:
-            return replace(decision, review_gate=gates.Gate(False, None, looked.reason), counts=counts)
+            return path_ended(decision, looked.reason, counts)
         found = heading_meaning.ask_review(provider, kind, heading, "several", active, looked=looked)
         if found is None or not active():
             return "stale"
@@ -938,7 +955,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         if isinstance(check, str):
             return check
         entry_ = calibration.checked_unit(DOMAIN, check, *unit[1:])
-        measured = entry_ is not None and entry_.review_threshold is not None
+        measured = heading_meaning.review_measured(entry_)
         cited = result.terminal_matched and result.witness_delivered
         gate = heading_meaning.review_gate(kind, found, measured=measured, cited=cited)
         # Without a measured unit nothing is written: the same yes is an offer, which the user confirms.
@@ -949,10 +966,10 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         if reason and result.unread and found.failure is None:
             result = investigate.left_unread(result)
             reason, counts = result.reason, {**counts, **result.counts}
-        if not reason and gate.passed:
+        if not reason and gate.passed and not decision.gate.passed:
             granted[PARTY_FIELD] = entry_
-        return replace(decision, review=PARTY_FIELD if found.look == kind.yes and found.both_orders(kind) else import_columns.ABSTAIN, counts=counts,
-                       review_gate=gates.Gate(False, None, reason) if reason else gates.Gate(True, PARTY_FIELD, None))
+        return path_ended(decision, reason, counts, review=PARTY_FIELD if found.look == kind.yes and found.both_orders(kind)
+                          else import_columns.ABSTAIN)
 
     def answered(provider, evidence):
         decision, settled = (named(provider) if scope.get("second_book")
@@ -960,15 +977,16 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         if settled or isinstance(decision, str):
             return decision
         if evidence.binding["review"] == "none":
+            if scope.get("second_book"):
+                if decision.gate.passed:  # A held-out run without a review model measures nothing.
+                    return replace(decision, review_gate=gates.Gate(False, None, review.UNAVAILABLE))
+                return replace(decision, counts={**decision.counts, "review_pending": 1})
             if gates.reviewable(decision.first, decision.gate, threshold=import_columns.THRESHOLD,
                                 abstain=(import_columns.ABSTAIN,)):
                 return replace(decision, counts={**decision.counts, "review_pending": 1})
             return decision
         second_book = bool(scope.get("second_book"))
         if second_book:
-            if not gates.reviewable(decision.first, decision.gate, threshold=import_columns.THRESHOLD,
-                                    abstain=(import_columns.ABSTAIN,)):
-                return decision
             if not review.ready(provider):
                 return replace(decision, review_gate=gates.Gate(False, None, review.UNAVAILABLE))
             decision = replace(decision, counts={**decision.counts, "review_asked": 1})
@@ -1037,7 +1055,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                 if second_book:
                     reviewed_as = looked_at(provider, decision, tools, schemas, target, _table_headings(
                         headings, target_column) + rows.brief(), witness)
-                    if isinstance(reviewed_as, str) or not reviewed_as.review_gate.passed:
+                    if isinstance(reviewed_as, str) or not (reviewed_as.review_gate and reviewed_as.review_gate.passed):
                         return reviewed_as
                     return replace(reviewed_as, payload={"field": PARTY_FIELD, "column": asked.column})
                 procedure = procedures.block(COLUMN_PROCEDURE)

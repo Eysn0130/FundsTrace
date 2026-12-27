@@ -6,7 +6,7 @@ import json
 import pytest
 
 from app import db
-from app.services.decisions import calibration, import_assessed, import_party_proof, import_queue
+from app.services.decisions import calibration, heading_meaning, import_assessed, import_party_proof, import_queue
 from test_automatic_table_import import preview
 from test_decisions_import_queue import asked_column, models, staged  # noqa: F401
 from test_folder_evidence import complete
@@ -520,18 +520,52 @@ def test_a_look_that_could_not_be_served_leaves_the_question_to_be_asked_again(c
     assert (outcome, reason) == ("failed", "investigation_unserved") and not reviewer["answers"]
 
 
-@pytest.mark.parametrize("threshold,admission", [(.8, "auto"), (None, "confirm_required")])
+@pytest.mark.parametrize("threshold,measure,admission", [
+    (1.0, "both_orders", "auto"), (None, "both_orders", "confirm_required"),
+    # A stated confidence is another measure than the same answer in both orders.
+    (.8, "confidence", "confirm_required")])
 def test_a_threefold_yes_enters_alone_only_where_the_units_reviews_were_measured(
-        client, make_case, models, reviewer, monkeypatch, threshold, admission):
+        client, make_case, models, reviewer, monkeypatch, threshold, measure, admission):
     models[1]["answer"] = lambda role, text: UNSURE[role] if meaning(text) else ("NONE", .95)
     _calibrate(client, monkeypatch, import_party_proof.PATH)
-    entries = tuple(entry._replace(review_threshold=threshold) for entry in calibration.ENTRIES)
+    entries = tuple(entry._replace(review_threshold=threshold, review_measure=measure) for entry in calibration.ENTRIES)
     monkeypatch.setattr(calibration, "ENTRIES", entries)
     case = make_case()
     view, _ = asked(client, case, MADE, (0, 1, 2))
     assert import_queue.settle(client.app, 30)
     [decision] = staged(client, case, view).raise_for_status().json()["decisions"]
     assert (decision["field"], decision["admission"]) == ("counter_account", admission)
+
+
+SURE = (("PARTY", .99), ("PARTY", .99))
+# At the unraised gate, but below what another computer would need.
+NEAR = (("PARTY", .76), ("PARTY", .95))
+
+
+@pytest.mark.parametrize("held_out,first,said,offered,ended,accepts", [
+    # In the product a review is asked only where the first models leave the question open.
+    (False, SURE, {}, True, None, None), (False, NEAR, {}, True, None, 1), (False, NEAR, {"look": "THIRD"}, False, "review_disagree", 0),
+    (False, UNSURE, {"look": None}, False, "investigation_unserved", None),
+    # In a held-out run also where they agree near the gate: their answer stands, and the review's is counted apart.
+    (True, SURE, {}, True, None, None), (True, NEAR, {}, True, None, 1), (True, NEAR, {"look": "THIRD"}, True, None, 0),
+    (True, NEAR, {"backward": None}, True, None, 0), (True, UNSURE, {"backward": None}, False, "review_invalid", 0),
+    # A review that did not come to its end is asked again, whatever the first models said, and counts as nothing.
+    (True, NEAR, {"look": None}, False, "investigation_unserved", None),
+    (True, NEAR, {"look": "OPEN", "unread": True}, False, "investigation_tool_failed", None)])
+def test_the_review_paths_own_result_is_counted_only_where_it_came_to_its_end(
+        client, make_case, models, reviewer, monkeypatch, held_out, first, said, offered, ended, accepts):
+    monkeypatch.setattr(heading_meaning, "HELD_OUT", held_out)
+    models[1]["answer"] = lambda role, text: first[role] if meaning(text) else ("NONE", .95)
+    reviewer.update(said)
+    case = make_case()
+    view, _ = asked(client, case, MADE, (0, 1, 2))
+    import_queue.settle(client.app, 30)
+    decisions = staged(client, case, view).raise_for_status().json()["decisions"]
+    assert [d["field"] for d in decisions if d["status"] == "suggested"] == ["counter_account"] * offered
+    _, reason, counts = _attempt(case)
+    assert (counts.get("review_path_accepts"), bool(reviewer["seen"])) == (accepts, first is not SURE)
+    if ended:
+        assert reason == ended
 
 
 def test_a_second_book_withdrawn_while_the_review_runs_leaves_the_column_open(client, make_case, models, reviewer, monkeypatch):
