@@ -58,6 +58,26 @@ def test_a_heading_is_asked_about_whole_or_not_at_all():
     assert meaning.packet(meaning.PARTY_ACCOUNT, "对方账号", "several") is not None
 
 
+@pytest.mark.parametrize("heading", [
+    "收款人账号", "付款人账号", "转入账号", "转出卡号", "汇款人卡号", "汇入账户", "入账账号", "付方账号", "收方卡号", "借方账号",
+    "贷方账号", "资金来源账号", "资金去向号码", "对方收款账号", "Payee Account", "BENEFICIARY ACCT", "Debit A/C", "credit_account"])
+def test_a_heading_that_names_one_side_of_a_payment_is_never_asked_as_the_other_partys_account(heading):
+    # On the rows of one direction the payer, or the payee, is the book itself. No model is asked: the review
+    # model took two such headings for the other party's account in both orders.
+    assert meaning.packet(PARTY, heading, "several") is None and not meaning.asks(PARTY, heading, "several")
+    assert meaning.review_packet(PARTY, heading, "several") is None
+    with pytest.raises(ValueError):
+        meaning.ask(Models(), PARTY, [(heading, "several")], lambda: True)
+    # The rule belongs to the kind: asked whether it names the book's own number, such a heading is read.
+    assert meaning.packet(OWN, heading, "every_row") is not None
+
+
+@pytest.mark.parametrize("heading", ["对方账号", "对手方卡号", "往来户账号", "交易伙伴账号", "钱款来去之处账号", "彼方卡号",
+                                     "PEER_ACCT", "Counterparty Account", "Accredited Acct", "担保人账号"])
+def test_other_headings_are_still_asked(heading):
+    assert meaning.packet(PARTY, heading, "several") is not None
+
+
 def test_what_the_column_holds_is_said_only_as_the_caller_checked_it():
     assert "每一行写的都是同一个号码" in meaning.packet(OWN, "查询用卡", "every_row")[0]
     # No fact is assumed, and none is offered that no caller can check yet.

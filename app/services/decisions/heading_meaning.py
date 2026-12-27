@@ -28,13 +28,14 @@ caller hands it the result of its proof. A domain's question version carries `ve
 """
 from hashlib import sha256
 import math
+import re
 from typing import Mapping, NamedTuple
 
 from .. import desktop_model_trial as native
 from ..desktop_model_trial import Choice, normalized_confidence
 from . import calibration, gates, investigate, procedures, review, shown_text
 
-VERSION = "heading-meaning-v4|" + shown_text.VERSION + "|" + investigate.FORMED_VERSION
+VERSION = "heading-meaning-v5|" + shown_text.VERSION + "|" + investigate.FORMED_VERSION
 # No agreement below this passes (`calibration.ROUTING`), on each model's own scale. The held-out run counts at
 # it; the product asks more (`product`).
 GATE = calibration.ROUTING
@@ -62,6 +63,9 @@ class Kind(NamedTuple):
     meanings: Mapping[str, str]  # code -> what it says, in the order shown
     yes: str  # the meaning that allows the answer the domain would write
     procedure: str | None = None  # the review's procedure for this question (`procedures.REGISTRY`), if it has one
+    # Headings no model is asked about for this kind, whatever else they say: the program can tell that no answer
+    # of theirs could allow the write. A pattern, searched in the heading without regard to case.
+    unasked: str | None = None
 
 
 # Is a number another number of the same book? (same transaction, tracing)
@@ -88,7 +92,13 @@ PARTY_ACCOUNT = Kind(
      "OWN": "本账户自己的账号或卡号",
      "THIRD": "第三方的号码：担保人、代办人、经办人、收费方、上级单位等",
      "NOT": "不是账号或卡号：凭证号、商户代码、流水号、证件号、手机号等"},
-    "PARTY", "party-account")
+    "PARTY", "party-account",
+    # One side of a payment only: the payer, or the payee. On the rows of one direction that side is the book
+    # itself, so such a column is the other party's on half of its rows at most, and read as the other party's
+    # account it would give every other row the book's own number. Asked, the review model took 收款人账号 and
+    # 转入账号 for the other party's in both option orders, with the procedure telling it otherwise.
+    unasked=(r"付款|收款|汇款|汇入|汇出|转入|转出|入账|出账|来款|打款|付方|收方|借方|贷方|来源|去向"
+             r"|(?<![a-z])(?:payer|payee|remitter|beneficiary|sender|receiver|debtor|creditor|debit|credit)(?![a-z])"))
 KINDS = {kind.name: kind for kind in (OWN_NUMBER, PARTY_ACCOUNT)}
 for _kind in KINDS.values():
     if _kind.yes not in _kind.meanings or not _kind.facts or OPEN in _kind.meanings:
@@ -102,7 +112,8 @@ def packet(kind, heading, fact, order="forward"):
     The heading is the statement's own text. It is quoted as data, with the sentence that says so. It is asked
     about whole: one longer than `HEADING_CHARS`, an empty one, and one that talks about the review, writes a
     meaning's code as a word of its own (also beside Chinese text or punctuation) or repeats a meaning's wording
-    are not asked about, and their place stays open."""
+    are not asked about, and their place stays open. Neither is one the kind rules out by itself
+    (`Kind.unasked`)."""
     if order not in ORDERS:
         raise ValueError("an order is forward or backward")
     if fact not in kind.facts:
@@ -110,6 +121,8 @@ def packet(kind, heading, fact, order="forward"):
     written = " ".join(str(heading or "").split())
     quoted = shown_text.as_data(written, options=(*kind.meanings, *kind.meanings.values()), limit=HEADING_CHARS)
     if not written or quoted.removed or quoted.cut:
+        return None
+    if kind.unasked is not None and re.search(kind.unasked, written, re.IGNORECASE):
         return None
     codes = list(kind.meanings) if order == "forward" else list(reversed(kind.meanings))
     material = shown_text.PREFACE + kind.setting.format(heading=quoted.text, fact=kind.facts[fact])
@@ -217,7 +230,8 @@ _FACTS_NOTES = 60
 def version(kind):
     """What a domain's question version carries for this kind: the form, the review's fixed wording around the
     question, and the kind's procedure by the bytes it is delivered as. A changed procedure is another question."""
-    fixed = sha256("\0".join((_OPEN, _FACTS, _FACTS_CUT, _FACTS_LEFT, _FACTS_NAMED, str(FACTS_CHARS))).encode())
+    fixed = sha256("\0".join((_OPEN, _FACTS, _FACTS_CUT, _FACTS_LEFT, _FACTS_NAMED, str(FACTS_CHARS),
+                               kind.unasked or "")).encode())
     procedure = "" if kind.procedure is None else procedures.DELIVERY + ":" + procedures.digest(kind.procedure)
     return "|".join((VERSION, kind.name, fixed.hexdigest()[:16], procedure))
 
@@ -302,7 +316,11 @@ def look(provider, kind, heading, fact, decision, tools, schemas, binding, activ
 
     A look that ends without an answer is unfinished, with the investigation's own reason; so is one whose
     answer other than the allowing meaning came while a call could not be answered (`investigate.left_unread`).
-    A shipped procedure that is not the registered one fails closed as a failed tool."""
+    A shipped procedure that is not the registered one fails closed as a failed tool.
+
+    A question that looks at several places hands each look a decision with a review library of its own
+    (`decision.wiki`): the library serves one investigation per decision, and a second look on the same one
+    ends as a failed tool."""
     found, place = packet(kind, heading, fact), _place(kind, heading, fact)
     if found is None or shown_text.names(place[1], (OPEN, _OPEN)):
         return None
