@@ -75,7 +75,8 @@ def _models(local, monkeypatch, names, *, sure=.99):  # noqa: F811
         meaning = names[heading]
         meaning = meaning if type(meaning) is str else meaning[tag == "d3-nano"]
         # What the review needs is the probability of the allowing meaning, which a low confidence of the answer leaves standing.
-        return Stated(meaning, sure[heading] if type(sure) is dict else sure, {"OWN": .97 if meaning == "OWN" else .01})
+        own = meaning == "OWN"
+        return Stated(meaning, sure[heading] if type(sure) is dict else sure, {"OWN": .97 if own else .01, "OTHER": .001 if own else .9})
     runtime.single_choice = choose
     return runtime, asked
 
@@ -95,20 +96,22 @@ def _open(cid):
     return len(db.q_raw("select 1 from mirror_groups where case_id=? and verdict is null", [cid]))
 
 
-def test_a_heading_both_models_read_as_the_books_own_opens_the_route(client, make_case, local, monkeypatch):  # noqa: F811
+def test_a_heading_whose_words_say_the_books_own_opens_the_route_without_a_model(client, make_case, local, monkeypatch):  # noqa: F811
     cid, ids = _route(client, make_case, "本户卡片")
     first = ids[A, SHOP, A]
     assert _walk(client, cid, first) == ([A], "pending")
     _, asked = _models(local, monkeypatch, {"本户卡片": "OWN"})
     assert _ask(client, cid) == [("adopted", None)]
-    assert len(asked) == 4
+    assert asked == []
     assert _walk(client, cid, first)[0] == [A, B, C, D]
     # What is answered is not asked again under the new revision.
     assert number_question.pending(cid) == []
     # The user takes it back: the route ends where it did, and the program does not say it again.
     named = [ids[A, A, N], ids[B, A, B]]
     [basis] = db.q_raw("select basis_json from mirror_decisions where case_id=? and actor='model'", [cid])
-    assert json.loads(basis["basis_json"])["model_proof"]["ground"] == [named]
+    proof = json.loads(basis["basis_json"])["model_proof"]
+    # No model's word is in it: no unit that a wrong answer would pause, and no request.
+    assert proof["ground"] == [named] and "unit" not in proof and proof["first_requests"] == [] and proof["witnesses"]
     [group] = mirror_pairs.groups_for_rows(cid, named[:1])
     mirror_pairs.decide(cid, group["group_key"], named, "separate", analysis_snapshot.revision(cid))
     assert B not in _walk(client, cid, first)[0]
@@ -119,7 +122,7 @@ def test_a_heading_both_models_read_as_the_books_own_opens_the_route(client, mak
     ({"房东账号": "OTHER"}, number_question.OTHER),
     ({"弃用卡号": "FORMER"}, number_question.OTHER),
     ({"本户卡片": "OWN", "弃用卡号": "FORMER"}, number_question.DENIED),
-    ({"本户卡片": ("OWN", "OTHER")}, number_question.DENIED),
+    ({"主卡号码": ("OWN", "OTHER")}, number_question.DENIED),
 ])
 def test_a_heading_that_names_something_else_opens_nothing(client, make_case, local, monkeypatch, names, reason):  # noqa: F811
     cid, ids = _route(client, make_case, *names)
@@ -169,11 +172,12 @@ def _look(meaning, *, first=(_LOOK,)):
     ({"主卡号码": "OWN"}, ((_look("OWN"), ("OWN", "FORMER")),), ("undecided", "review_disagree")),
     ({"主卡号码": "OWN", "户内卡号": "OWN"}, ((_look("OWN"), ("OWN", "OWN")), (_look("OPEN"), ("OPEN", "OPEN"))), ("undecided", "review_abstained")),
     ({"主卡号码": "OWN", "户内卡号": "OWN"}, ((_look("OWN"), ("OWN", "OWN")), (_look("OWN"), ("OWN", "OWN"))), ("adopted", None)),
+    ({"主卡号码": "OWN", "本户卡片": "OWN"}, ((_look("OWN"), ("OWN", "OWN")),), ("adopted", None)),
     ({"主卡号码": "OWN"}, (((_LOOK, gate.says({"answer": "nonsense"})), ("OWN", "OWN")),), ("undecided", "investigation_reply_invalid")),
     ({"主卡号码": "OWN", "户内卡号": "OWN"}, ((_look("OWN"), ("OWN", "OWN")), (_look("OWN"), ("nonsense", "OWN"))), ("undecided", "investigation_reply_invalid")),
     ({"主卡号码": "OWN", "户内卡号": "OWN"}, ((_look("OWN"), ("OWN", "OWN")), (_look("OTHER"), ("OTHER", "OTHER"))),
      ("undecided", "review_disagree")),
-], ids=["vetoed", "yes", "look-open", "look-other", "not-looked", "open-once", "moved", "one-open", "both", "look-invalid", "one-invalid", "one-against"])
+], ids=["vetoed", "yes", "look-open", "look-other", "not-looked", "open-once", "moved", "one-open", "both", "beside-a-decided-one", "look-invalid", "one-invalid", "one-against"])
 def test_an_unsure_heading_is_the_reviews(client, make_case, local, monkeypatch, names, rounds, outcome):  # noqa: F811
     cid, ids = _route(client, make_case, *names)
     runtime, _ = _models(local, monkeypatch, names, sure=.60 if rounds else .99)
@@ -195,19 +199,19 @@ def test_a_second_column_nobody_judged_leaves_the_first_without_a_question(clien
 
 
 def test_one_sure_heading_does_not_speak_for_an_unsure_one(client, make_case, local, monkeypatch):  # noqa: F811
-    cid, _ = _route(client, make_case, "本户卡片", "车主卡号")
-    runtime, _ = _models(local, monkeypatch, {"本户卡片": "OWN", "车主卡号": "OWN"}, sure={"本户卡片": .99, "车主卡号": .6})
+    cid, _ = _route(client, make_case, "本户卡片", "户内卡号")
+    runtime, _ = _models(local, monkeypatch, {"本户卡片": "OWN", "户内卡号": "OWN"}, sure={"本户卡片": .99, "户内卡号": .6})
     seen = _reviewer(runtime, (_look("OTHER"), ("OTHER", "OTHER")))
     assert _ask(client, cid) == [("undecided", "review_disagree")]
-    assert seen and all('表头是"车主卡号"' in text and '表头是"本户卡片"' not in text for text in seen)
+    assert seen and all('表头是"户内卡号"' in text and '表头是"本户卡片"' not in text for text in seen)
 
 
 def test_the_same_heading_in_two_tables_is_looked_at_in_each(client, make_case, local, monkeypatch):  # noqa: F811
     """The review sees the table around a heading: what it says of one table is no answer for another."""
-    cid, _ = _route(client, make_case, "本户卡片")
-    later = _book(B, 5000, ("08:00:00", SHOP, "进", 7), ("18:00:00", D, "进", 8), extra=[("柜面号", "17"), ("本户卡片", N)])
+    cid, _ = _route(client, make_case, "主卡号码")
+    later = _book(B, 5000, ("08:00:00", SHOP, "进", 7), ("18:00:00", D, "进", 8), extra=[("柜面号", "17"), ("主卡号码", N)])
     imported(client, cid, later.replace(DAY.encode(), b"2026-03-09 "), "later.csv")
-    runtime, asked = _models(local, monkeypatch, {"本户卡片": "OWN"}, sure=.6)
+    runtime, asked = _models(local, monkeypatch, {"主卡号码": "OWN"}, sure=.6)
     seen = _reviewer(runtime, (_look("OWN"), ("OWN", "OWN")), (_look("OTHER"), ("OTHER", "OTHER")))
     assert _ask(client, cid) == [("undecided", "review_disagree")]
     assert len(asked) == 4 and {"柜面号" in text for text in seen} == {False, True}
@@ -289,6 +293,7 @@ def _path(cid):
 @pytest.mark.parametrize("said,alone,why", [(_YES, 1, None), (_NO, 0, "review_disagree"), (_BAD, 0, "investigation_reply_invalid")],
                          ids=["yes", "no", "invalid"])
 def test_a_held_out_run_records_the_review_beside_an_agreement(client, make_case, local, monkeypatch, said, alone, why):  # noqa: F811
+    monkeypatch.setattr(heading_meaning, "AGREEMENT_WRITES", True)
     monkeypatch.setattr(heading_meaning, "HELD_OUT", True)
     cid, _ = _route(client, make_case, "主卡号码")
     runtime, _ = _models(local, monkeypatch, {"主卡号码": "OWN"}, sure=.8)
@@ -367,6 +372,7 @@ def test_a_yes_of_a_review_nobody_measured_writes_nothing(client, make_case, loc
     ("input_over_budget", ("adopted", None), (0, {"input_over_budget"})),
     ("review_timeout", ("failed", "review_timeout"), (None, set()))])
 def test_only_a_review_that_broke_off_takes_the_agreement_with_it(client, make_case, local, monkeypatch, reason, outcome, path):  # noqa: F811
+    monkeypatch.setattr(heading_meaning, "AGREEMENT_WRITES", True)
     monkeypatch.setattr(heading_meaning, "HELD_OUT", True)
     cid, _ = _route(client, make_case, "主卡号码")
     runtime, _ = _models(local, monkeypatch, {"主卡号码": "OWN"}, sure=.8)
@@ -382,6 +388,7 @@ def test_only_a_review_that_broke_off_takes_the_agreement_with_it(client, make_c
     ((_NO, _YES), 2, ("failed", "review_timeout"), (None, set())),
 ], ids=["no-beside-the-agreement", "no-on-the-unsure", "broken-beside-the-agreement", "broken-on-the-unsure"])
 def test_a_held_out_run_with_an_agreed_and_an_unsure_heading(client, make_case, local, monkeypatch, rounds, broken, outcome, path):  # noqa: F811
+    monkeypatch.setattr(heading_meaning, "AGREEMENT_WRITES", True)
     monkeypatch.setattr(heading_meaning, "HELD_OUT", True)
     cid, _ = _route(client, make_case, "主卡号码", "户内卡号")
     runtime, _ = _models(local, monkeypatch, {"主卡号码": "OWN", "户内卡号": "OWN"}, sure={"主卡号码": .8, "户内卡号": .6})
@@ -407,10 +414,10 @@ def _two_numbers(client, make_case, local, monkeypatch, third=False):  # noqa: F
                                 *([("12:00:00", L, "出", 50)] if third else []), ("18:00:00", SHOP, "进", 2)), "a.csv")
     imported(client, cid, _book(B, 2000, ("08:00:00", SHOP, "进", 1), ("10:00:02", A, "进", 300), ("11:00:02", A, "进", 200),
                                 *([("12:00:02", A, "进", 50)] if third else []), ("18:00:00", SHOP, "进", 2),
-                                extra=[("本户卡片", N), ("主卡号码", M), *([("户内卡号", L)] if third else [])]), "b.csv")
+                                extra=[("本户卡片", N), ("本人卡号码", M), *([("己方卡号", L)] if third else [])]), "b.csv")
     for account in (A, B):
         assert client.post("/api/main-accounts", json={"case_id": cid, "account": account}).status_code == 200
-    _models(local, monkeypatch, {"本户卡片": "OWN", "主卡号码": "OWN", "户内卡号": "OWN"})
+    _models(local, monkeypatch, {})
     calls, write = [], mirror_pairs.decide_pairs
     monkeypatch.setattr(mirror_pairs, "decide_pairs", lambda case_id, decisions, *rest, **more: (
         calls.append(len(decisions)) or write(case_id, decisions, *rest, **more)))
@@ -598,13 +605,15 @@ def test_the_background_asks_both_layers_of_a_route_by_itself(client, make_case,
     for account in (A, B, C):
         client.post("/api/main-accounts", json={"case_id": cid, "account": account}).raise_for_status()
     [row] = db.q_raw("select id from effective_flows where case_id=? and raw_self_account=? and raw_payer_account=? and amount=300", [cid, A, SHOP])
-    _models(local, monkeypatch, {"本户卡片": "OWN", "主卡号码": "OWN"})
+    # The first number's column says it by its words; the second one's is the models'.
+    runtime, _ = _models(local, monkeypatch, {"主卡号码": "OWN"})
+    _reviewer(runtime, _YES)
     assert _walk(client, cid, row["id"]) == ([A], "pending")
     # While a number is asked about, the canvas marks the open pair of its payment.
     [group] = mirror_pairs.groups_for_rows(cid, [row["id"] for row in db.q_raw(
         "select id from effective_flows where case_id=? and raw_payee_account=?", [cid, N])])
-    seen, plain = [], number_question.heading_meaning.ask
-    monkeypatch.setattr(number_question.heading_meaning, "ask", lambda *args: (seen.append(queue.for_app(client.app).state(cid)["pending"]), plain(*args))[1])
+    seen, plain = [], number_question._places
+    monkeypatch.setattr(number_question, "_places", lambda *args: (seen.append(queue.for_app(client.app).state(cid)["pending"]), plain(*args))[1])
     client.get("/api/graph", params={"case_id": cid}).raise_for_status()
     assert queue.for_app(client.app).wait_idle(180)
     assert _walk(client, cid, row["id"])[0] == [A, B, C, D]
@@ -615,3 +624,61 @@ def test_the_background_asks_both_layers_of_a_route_by_itself(client, make_case,
 def test_the_question_names_its_parts(local):  # noqa: F811
     [version] = number_question.questions()
     assert len(version) <= 256 and heading_meaning.VERSION in version
+
+
+@pytest.mark.parametrize("role,outcome", [
+    ("own", ("adopted", None)), ("read", ("undecided", heading_meaning.NOT_ASKED)), ("candidate", ("undecided", heading_meaning.NOT_ASKED)),
+    ("unknown", ("undecided", heading_meaning.NOT_ASKED)), ("other", ("undecided", heading_meaning.NOT_ASKED))])
+def test_what_the_import_settled_comes_before_the_words_and_the_models(client, make_case, local, monkeypatch, role, outcome):  # noqa: F811
+    cid, ids = _route(client, make_case, "主卡号码")
+    _, asked = _models(local, monkeypatch, {"主卡号码": "OWN"})
+    search = evidence_number.search
+
+    def settled(*args, **kwargs):
+        found = search(*args, **kwargs)
+        return found._replace(places=tuple(place._replace(role=role) if place.heading == "主卡号码" else place for place in found.places))
+    monkeypatch.setattr(evidence_number, "search", settled)
+    assert _ask(client, cid) == [outcome] and asked == []
+    assert (_walk(client, cid, ids[A, SHOP, A])[0] == [A, B, C, D]) == (role == "own")
+
+
+def test_a_second_batch_of_a_number_passes_by_the_same_place(client, make_case, local, monkeypatch):  # noqa: F811
+    cid, _ = _route(client, make_case, "本户卡片")
+    _models(local, monkeypatch, {})
+    assert _ask(client, cid) == [("adopted", None)]
+    for at, content in enumerate((
+            _book(A, 1003, ("08:00:00", SHOP, "进", 500), ("10:00:00", N, "出", 410), ("18:00:00", SHOP, "进", 2)),
+            _book(B, 2003, ("08:00:00", SHOP, "进", 1), ("10:00:02", A, "进", 410), ("18:00:00", SHOP, "进", 2), extra=[("本户卡片", N)]))):
+        imported(client, cid, content.replace(DAY.encode(), b"2026-03-09 "), f"later-{at}.csv")
+    assert [one.number for one in number_question.candidates(cid, analysis_snapshot.revision(cid))] == [N]
+    assert _ask(client, cid) == [("adopted", None)] * 2
+    assert len({frozenset(facts["sides"]) for facts in mirror_pairs._decisions(cid).values()}) == 2
+    assert number_question.pending(cid) == []
+
+
+def test_a_models_answer_and_a_settled_one_are_written_together(client, make_case, local, monkeypatch):  # noqa: F811
+    M = "6222000088880008"
+    cid = make_case("SYN number question")
+    imported(client, cid, _book(A, 1000, ("08:00:00", SHOP, "进", 600), ("10:00:00", N, "出", 300), ("11:00:00", M, "出", 200),
+                                ("18:00:00", SHOP, "进", 2)), "a.csv")
+    imported(client, cid, _book(B, 2000, ("08:00:00", SHOP, "进", 1), ("10:00:02", A, "进", 300), ("11:00:02", A, "进", 200),
+                                ("18:00:00", SHOP, "进", 2), extra=[("本户卡片", N), ("主卡号码", M)]), "b.csv")
+    for account in (A, B):
+        client.post("/api/main-accounts", json={"case_id": cid, "account": account}).raise_for_status()
+    runtime, asked = _models(local, monkeypatch, {"主卡号码": "OWN"})
+    _reviewer(runtime, _YES)
+    calls, write = [], mirror_pairs.decide_pairs
+    monkeypatch.setattr(mirror_pairs, "decide_pairs", lambda case_id, decisions, *rest, **more: (
+        calls.append(len(decisions)) or write(case_id, decisions, *rest, **more)))
+    assert _ask(client, cid) == [("adopted", None)] * 2 and calls == [2] and {heading for _, heading in asked} == {"主卡号码"}
+    proofs = [json.loads(row["basis_json"])["model_proof"] for row in db.q_raw(
+        "select basis_json from mirror_decisions where case_id=? and actor='model'", [cid])]
+    [unit] = [proof["unit"] for proof in proofs if "unit" in proof]
+    # Only what a model said can pause its unit when the user takes it back.
+    paused = []
+    monkeypatch.setattr(calibration, "pause", paused.append)
+    for facts in list(mirror_pairs._decisions(cid).values()):
+        rows = list(facts["sides"])
+        [group] = mirror_pairs.groups_for_rows(cid, rows)
+        mirror_pairs.decide(cid, group["group_key"], rows, "separate", analysis_snapshot.revision(cid))
+    assert paused == [unit]
