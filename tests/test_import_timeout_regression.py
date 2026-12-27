@@ -55,10 +55,12 @@ def test_public_staged_validation_reads_each_journal_once_per_phase(
         assert job["result"]["ok"] == (count if attempt == 0 else 0)
         assert job["result"]["rows_dup"] == (0 if attempt == 0 else count)
         assert reads == {"manifest": positions, "journal": positions}
-        assert database.con().execute("select count(*),sum(amount),count(*) filter(where balance is null) from flows where case_id=?", [cid]).fetchone() == (
+        # Asked with the lock: work in the background shares the connection.
+        [booked] = database.q_raw("select count(*) n,sum(amount) total,count(*) filter(where balance is null) blank from flows where case_id=?", [cid])
+        assert (booked["n"], booked["total"], booked["blank"]) == (
             count, Decimal("90071992547409.93") + Decimal("12.34") * (count - 1), count // 2)
-        assert database.con().execute("select count(*) from flow_sources where case_id=?", [cid]).fetchone()[0] == (attempt + 1) * count
-        assert database.con().execute("select count(*) from import_records where case_id=?", [cid]).fetchone()[0] == (attempt + 1) * count
+        assert database.q_raw("select count(*) n from flow_sources where case_id=?", [cid])[0]["n"] == (attempt + 1) * count
+        assert database.q_raw("select count(*) n from import_records where case_id=?", [cid])[0]["n"] == (attempt + 1) * count
     assert snapshot(database, other) == before_other
     page = client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations"}).json()
     assert page["total"] == count
@@ -130,4 +132,4 @@ def test_manifest_fusion_still_checks_entire_source_journal(
     assert job["stage"] == "error" and job["error_code"] == "import_integrity_failed"
     assert snapshot(database, cid) == before
     assert complete(client, cid, view)["stage"] == "done"
-    assert database.con().execute("select count(*) from import_records where case_id=?", [cid]).fetchone()[0] == 4
+    assert database.q_raw("select count(*) n from import_records where case_id=?", [cid])[0]["n"] == 4
