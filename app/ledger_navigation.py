@@ -1313,11 +1313,13 @@ def unposted_may_cancel(case_id, account, currency, low, high):
            and not principal_ledger.another_currency(row.currency, currency) for row in rows):
         return True
     rows = _concerning(case_id, account, currency, rows)
+    # One under a number of the account prints the balance the account had, or the closed ledger is not all of it.
+    if own := [row for row in rows if row.balance is not None and row.own in own_numbers(case_id, account)]:
+        records = _movements(case_id, (account, currency))[0].get((account, currency), ([], []))[1]
+        if any(Decimal(row.balance) not in _balances_at(records, row.clock) for row in own):
+            return True
     if any(row.units is None for row in rows):
-        # Under a number of the account it also prints the balance the account had, or the closed ledger is not all of it.
-        [row] = rows if len(rows) == 1 else [None]
-        return not (row and row.single) or row.balance is not None and row.own in own_numbers(case_id, account) and (
-            Decimal(row.balance) not in _balances_at(_movements(case_id, (account, currency))[0].get((account, currency), ([], []))[1], row.clock))
+        return len(rows) > 1 or not rows[0].single
     sums = set()
     for row in rows:
         reached = {row.units, -row.units} | {total + move for total in sums for move in (row.units, -row.units)}
