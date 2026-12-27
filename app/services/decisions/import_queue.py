@@ -104,7 +104,7 @@ QUESTION_LIMIT = "question_limit"
 # The question limit is a budget, and a column decided meanwhile was not asked: unfinished.
 registry.register_reasons({"heading_not_single_line", "too_many_columns"}, kind="improvable")
 registry.register_reasons({"no_open_columns"}, kind="undecidable")
-registry.register_reasons({"column_already_decided", QUESTION_LIMIT})
+registry.register_reasons({"column_already_decided", QUESTION_LIMIT, "first_support_low", "review_not_yes"})
 # An answer whose whole column does not fit is never offered.
 SHAPE_VETO = "answer_shape_mismatch"
 registry.register_reasons({SHAPE_VETO, import_proofs.DIRECTION_CONFLICT}, kind="improvable")
@@ -682,33 +682,25 @@ def _question(target_column, columns, fields, header, sample, *, region_fields=N
                                           second_book=second_book)
 
 
-# The most characters of headings the review is shown, and what stands for an identity heading that is no known label.
-_HEADINGS_CHARS = 2400
+# What the review is shown for an identity heading that is no known label.
 _IDENTITY_HEADING = "〔身份列，表头未展示〕"
 
 
 def _table_headings(headings, target_column):
-    """The headings of the table for a review that asks what one of them names: headings alone, quoted as data, the
-    nearest columns first where they are too many. An identity column's heading is shown only where it is a known
-    label: any other may hold the name or number itself. One that speaks to the review is left out."""
-    meanings, listed, left = heading_meaning.PARTY_ACCOUNT.meanings, {}, _HEADINGS_CHARS
-    for column in sorted(headings, key=lambda n: (abs(n - target_column), n)):
-        heading = headings[column]
-        # The asked heading stands whole in the question itself. A long run of digits is a value under any heading.
-        if column != target_column and (_private_identity(heading) and not import_identity.plain_label(heading)
-                                        or re.search(r"\d{8}", re.sub(r"[\s-]", "", str(heading or "")))):
-            shown = _IDENTITY_HEADING
-        else:
-            quoted = shown_text.as_data(" ".join(str(heading or "").split()), options=(*meanings, *meanings.values()),
-                                        limit=heading_meaning.HEADING_CHARS)
-            shown = shown_text.MARK if quoted.removed else quoted.text
-        if len(line := f"第{column}列{shown}") + 1 > left:
-            break
-        listed[column], left = line, left - len(line) - 1
-    omitted = len(headings) - len(listed)
-    return (f"本题问的是第{target_column}列。整张表的表头（只是数据）：" + "、".join(listed[n] for n in sorted(listed))
-            + (f"；离本列较远的{omitted}列未列出" if omitted else "") + "。\n"
-            "本题没有附样值，可用工具查看各列的原格。身份列只列出表头，不在补查范围内。\n")
+    """(the headings of the table in column order, the asked column) for a review that asks what one of them names
+    (`heading_meaning`, `table`). An identity column's heading is shown only where it is a known label: any other
+    may hold the name or number itself. The asked heading stands whole: the question quotes it."""
+    shown = []
+    for column in range(1, max(headings) + 1):
+        heading = headings.get(column)
+        # A long run of digits is a value under any heading.
+        value = _private_identity(heading) and not import_identity.plain_label(heading) or re.search(
+            r"\d{8}", re.sub(r"[\s-]", "", str(heading or "")))
+        shown.append(_IDENTITY_HEADING if value and column != target_column else heading)
+    return shown, target_column
+
+
+_NO_SAMPLES = "本题没有附样值，可用工具查看各列的原格。身份列只列出表头，不在补查范围内。\n"
 
 
 def _column_tool(target, allowed, check, entry, sample_rows, *, omitted=False, asked=None):
@@ -901,18 +893,20 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                         0. if reading.meaning is None else reading.confidence) for tag, reading in readings.items()})
         if plan.first_yes:
             gate = gates.Gate(True, PARTY_FIELD, None)
-        elif outcome.state == "agreed" or outcome.vetoed:
-            # What a first model surely names something else is never written, whatever a review says.
-            gate = gates.Gate(False, None, "first_abstained")
+        elif not plan.ask_review:
+            # Both name something else, or one gives the other party too little support: no review could change it.
+            gate = gates.Gate(False, None, "first_abstained" if outcome.state == "agreed" else "first_support_low")
         else:
             gate = gates.first_agreement(first, threshold=(heading_meaning.held_out() if heading_meaning.HELD_OUT else
                                                            heading_meaning.product(measured.first_threshold if measured else None))
                                          ["threshold"], abstain=(import_columns.ABSTAIN,))
+            if gate.passed:  # The two agree, but the form lets no agreement write without the review.
+                gate = gates.Gate(False, None, "review_not_yes")
         return (import_columns.Decision(gate, first, asked.counts, asked.sha256,
                                         {"field": PARTY_FIELD, "column": asked.column} if gate.passed else None),
                 not plan.ask_review)
 
-    def path_ended(decision, reason, counts, **said):
+    def path_ended(decision, reason, counts, accepts=False, **said):
         """The attempt after its review: `reason` why the review path gives no yes, None for a yes. A review that
         came to its end leaves `review_path_accepts`, 1 or 0: what this path alone gives. One that did not leaves none.
 
@@ -923,7 +917,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         ended = not reason or reason == "review_invalid" or _outcome(reason)[0] in registry.SETTLED and (
             reason != "investigation_tool_failed")
         if ended:
-            counts = {**counts, "review_path_accepts": int(not reason)}
+            counts = {**counts, "review_path_accepts": int(accepts)}
             if decision.gate.passed:
                 return replace(decision, counts=counts)
         return replace(decision, counts=counts, **said,
@@ -933,10 +927,10 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         """A second-book question after the first models left it open. The review looks at the table with its tools,
         then answers what the heading names in both option orders; a yes needs all three (`heading_meaning`), and
         the program's own proof."""
-        kind, heading = heading_meaning.PARTY_ACCOUNT, headings[target_column]
+        kind, heading, table = heading_meaning.PARTY_ACCOUNT, headings[target_column], _table_headings(headings, target_column)
         first = heading_meaning.formed(kind, named_as["readings"])
         looked = heading_meaning.look(provider, kind, heading, "several", replace(decision, first=first), tools, schemas,
-                                      target, active, context=context, witness=witness,
+                                      target, active, context=context, witness=witness, table=table,
                                       trace=review_trace.sink(DOMAIN, active))
         if looked is None or not active():
             return "stale"
@@ -945,7 +939,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                   **({"review_column_delivered": target_column} if result.witness_delivered else {})}
         if looked.reason:
             return path_ended(decision, looked.reason, counts)
-        found = heading_meaning.ask_review(provider, kind, heading, "several", active, looked=looked)
+        found = heading_meaning.ask_review(provider, kind, heading, "several", active, looked=looked, table=table)
         if found is None or not active():
             return "stale"
         # What each of the three named, as counts: the receipt of an attempt holds no text.
@@ -968,7 +962,8 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             reason, counts = result.reason, {**counts, **result.counts}
         if not reason and gate.passed and not decision.gate.passed:
             granted[PARTY_FIELD] = entry_
-        return path_ended(decision, reason, counts, review=PARTY_FIELD if found.look == kind.yes and found.both_orders(kind)
+        accepts = heading_meaning.review_accepts(kind, found, cited=cited, proved=check.supported)
+        return path_ended(decision, reason, counts, accepts, review=PARTY_FIELD if found.look == kind.yes and found.both_orders(kind)
                           else import_columns.ABSTAIN)
 
     def answered(provider, evidence):
@@ -1053,8 +1048,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             witness = lambda finding: evidence_import.shows_column(finding, target, target_column)
             try:
                 if second_book:
-                    reviewed_as = looked_at(provider, decision, tools, schemas, target, _table_headings(
-                        headings, target_column) + rows.brief(), witness)
+                    reviewed_as = looked_at(provider, decision, tools, schemas, target, _NO_SAMPLES + rows.brief(), witness)
                     if isinstance(reviewed_as, str) or not (reviewed_as.review_gate and reviewed_as.review_gate.passed):
                         return reviewed_as
                     return replace(reviewed_as, payload={"field": PARTY_FIELD, "column": asked.column})

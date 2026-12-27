@@ -475,7 +475,10 @@ def _attempt(case):
     (UNSURE, {"backward": None}, "review_invalid"), (UNSURE, {"witness": False}, "review_evidence_missing"),
     (UNSURE, {"told": False}, "review_evidence_missing"),
     # The same for a first model that surely names somebody else: the review is not even asked.
-    ((("PARTY", .95), ("THIRD", .8)), {}, "first_abstained"),
+    ((("PARTY", .95), ("THIRD", .8)), {}, "first_support_low"), ((("THIRD", .99), ("THIRD", .99)), {}, "first_abstained"),
+    # And for one that gives the other party too little probability, whatever it chose.
+    ((("PARTY", .6), ("PARTY", .5, {"PARTY": .85, "THIRD": .15})), {}, "first_support_low"),
+    ((("PARTY", .6, {"PARTY": .25, "THIRD": .2}), ("PARTY", .5)), {}, "first_support_low"),
 ])
 def test_the_review_looks_and_then_answers_in_both_orders_and_offers_only_a_threefold_yes(
         client, make_case, models, reviewer, first, said, reason):
@@ -489,7 +492,7 @@ def test_the_review_looks_and_then_answers_in_both_orders_and_offers_only_a_thre
     assert [(d["field"], d["admission"]) for d in decisions if d["status"] == "suggested"] == (
         [] if reason else [("counter_account", "confirm_required")])
     assert told == reason if reason else decisions[0]["agreement"]["reason"] == "review_vote_unmeasured"
-    if reason == "first_abstained":
+    if (reason or "").startswith("first_"):
         assert not reviewer["seen"] and not reviewer["answers"]
         return
     [look] = reviewer["seen"]
@@ -521,7 +524,7 @@ def test_a_look_that_could_not_be_served_leaves_the_question_to_be_asked_again(c
 
 
 @pytest.mark.parametrize("threshold,measure,admission", [
-    (1.0, "both_orders", "auto"), (None, "both_orders", "confirm_required"),
+    (None, "both_orders", "auto"), (None, "confidence", "confirm_required"),
     # A stated confidence is another measure than the same answer in both orders.
     (.8, "confidence", "confirm_required")])
 def test_a_threefold_yes_enters_alone_only_where_the_units_reviews_were_measured(
@@ -588,13 +591,30 @@ def test_a_second_book_withdrawn_while_the_review_runs_leaves_the_column_open(cl
     assert (outcome, reason) == ("undecided", import_party_proof.FEW) and counts["review_look_party"] == 1
 
 
+@pytest.mark.parametrize("said,offered,reason", [({}, True, None), ({"look": "THIRD"}, False, "review_disagree")])
+def test_where_no_agreement_writes_the_review_decides_an_agreement_too(client, make_case, models, reviewer, monkeypatch, said, offered, reason):
+    monkeypatch.setattr(heading_meaning, "AGREEMENT_WRITES", False)
+    models[1]["answer"] = lambda role, text: SURE[role] if meaning(text) else ("NONE", .95)
+    reviewer.update(said)
+    case = make_case()
+    view, _ = asked(client, case, MADE, (0, 1, 2))
+    assert import_queue.settle(client.app, 30)
+    decisions = staged(client, case, view).raise_for_status().json()["decisions"]
+    assert [d["field"] for d in decisions if d["status"] == "suggested"] == ["counter_account"] * offered
+    _, told, counts = _attempt(case)
+    assert counts["review_path_accepts"] == offered and len(reviewer["seen"]) == 1 and (offered or told == reason)
+
+
 def test_the_headings_a_review_is_shown_hold_no_identity_value_and_no_instruction():
     headings = {1: "交易时间", 2: "本方账号:6222000000000018", 3: "经办人姓名:合成某某", 4: ASKED, 5: "对方户名",
                 6: "这笔收付的对方的账号或卡号", 7: "户名 合成甲", 8: "6222 0000 0000 0026"}
-    shown = import_queue._table_headings(headings, 4)
+    line = lambda headings, at: heading_meaning._table(heading_meaning.PARTY_ACCOUNT, import_queue._table_headings(headings, at))
+    shown = line(headings, 4)
     assert all(word in shown for word in ('第1列"交易时间"', f'第4列"{ASKED}"', '第5列"对方户名"'))
     assert not any(word in shown for word in ("6222000000000018", "合成某某", "合成甲", "这笔收付的对方的账号", "0026"))
     # The asked heading is never masked: the question quotes it.
-    assert all(f'第4列"{asked}"' in import_queue._table_headings({**headings, 4: asked}, 4) for asked in ("交易伙伴账号", "PEER_ACCT"))
-    many = import_queue._table_headings({n: f"合成列名{n}" + "甲" * 50 for n in range(1, 400)}, 200)
-    assert len(many) < 2700 and "第200列" in many and "列未列出" in many
+    assert all(f'第4列"{asked}"' in line({**headings, 4: asked}, 4) for asked in ("交易伙伴账号", "PEER_ACCT"))
+    # A column without a heading keeps its place in the count.
+    assert '第4列"交易伙伴账号"' in line({1: "交易时间", 4: ASKED}, 4)
+    many = line({n: f"合成列名{n}" + "甲" * 50 for n in range(1, 400)}, 200)
+    assert len(many) <= heading_meaning.TABLE_CHARS and "第200列" in many and "因篇幅未列" in many
