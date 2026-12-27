@@ -135,3 +135,34 @@ def test_another_book_is_heard_where_an_answer_is_asked_again(client, make_case)
     accepted(client, cid, [_book(D, "", ("2041-03-09 10:00:30", "进", A, "777.00"))], scope_bank=None)
     assert _state(client, cid)[0] == [] and _read_as(cid) == {}
     assert number_proof.prove(cid, N, B).reason == "another_book"
+
+
+def _by_model(cid, pair, claim="SYN"):
+    return dict(actor="model", model_proof={"revision": mirror_pairs._model_revision(cid), "claim": claim, "scope_digest": "a" * 64})
+
+
+@pytest.mark.parametrize("actor", ["user", "model"])
+def test_only_a_person_takes_another_books_receipt_out_of_the_way(client, make_case, actor):
+    """The fifth payment has a receipt in B's book and one in D's: the rule folds nothing until a person says it is B's."""
+    extra = {A: [("2041-03-09 10:00:00", "出", N, "777.00")], B: [("2041-03-09 10:00:02", "进", A, "777.00")],
+             D: [("2041-03-09 10:00:30", "进", A, "777.00")]}
+    cid = _case(client, make_case, *_members(extra=extra))
+    assert _state(client, cid)[0] == []
+    pair = _ids(cid, 777, A, B)
+    _say(cid, pair, "same", **(_by_model(cid, pair) if actor == "model" else {}))
+    assert sorted(_state(client, cid)[0]) == ["decided_same"] + ["number"] * (4 if actor == "user" else 0)
+
+
+@pytest.mark.parametrize("actor", ["user", "model"])
+def test_only_a_persons_answer_counts_for_the_others(client, make_case, monkeypatch, actor):
+    """Three payments are just enough for the rule. One of them was answered before the rule looked at them."""
+    with monkeypatch.context() as before:
+        before.setattr(number_proof, "folds", lambda *_args: ([], {}))
+        cid = _case(client, make_case, *_members(PAYMENTS[:3]))
+        pair = _ids(cid, PAYMENTS[0][2], A, B)
+        _say(cid, pair, "same", **(_by_model(cid, pair) if actor == "model" else {}))
+        assert _state(client, cid)[0] == ["decided_same"]
+    with db._lock, db.case_transaction(cid):
+        mirror_pairs.rebuild(cid)
+        analysis_snapshot.invalidate(cid, refresh_source_index=False)
+    assert sorted(_state(client, cid)[0]) == ["decided_same"] + ["number"] * (2 if actor == "user" else 0)

@@ -89,7 +89,7 @@ class Pair(NamedTuple):
     free: bool
     # Free, and no second row may stand within _LONE of it either.
     alone: bool
-    # One of the rows is decided, but not with which: by count, or by an answer a later row now speaks against.
+    # One of the rows is decided, but not with which: by count, by a model, or by an answer a later row now speaks against.
     unsaid: bool
 
 
@@ -384,7 +384,8 @@ def folds(case_id, links, classes, settled, apart, serials, withheld=frozenset()
     """([(payment, receipt)] the open numbers' proofs by payments show to be one transfer each, {(record, role): (account,
     basis)} of the ends they are read by). What the pairs of the older rules must pass, these must too. ``written``: the ends
     the case reads already; the caller stores what is returned with them. ``settled``: as ``Case`` takes it. A payment decided
-    already counts for its book, and against another one, but is not returned."""
+    already counts for its book, and against another one, but is not returned; one a model decided comes without its
+    counterpart (``mirror_pairs.rebuild``), so it does not count, and another book's receipt of it is still heard."""
     reversals, paired = classes.reversals
     case = Case(case_id, links=links, settled=settled, apart=apart, marked=frozenset({*reversals, *paired, *withheld}))
     less, asked = frozenset(), [(number, book) for number, met in case.pairs.items() for book in {pair.book for pair, _ in met}]
