@@ -492,15 +492,15 @@ def test_a_minus_beside_out_that_no_balance_reads_is_a_payment(client, make_case
 
 @pytest.mark.parametrize("newest_first", [False, True])
 def test_a_reversal_of_the_second_its_payment_was_made_is_read_by_the_printed_order(client, make_case, newest_first):
-    """出 10, 出 -10 冲正 in one second to two parties, 出 10 again: the balances close row by row."""
+    """出 10, 出 -10 冲正 in one second to two parties, 出 10 again: the balances close row by row. 96 - 10 = 86, + 10 = 96:
+    the 冲正 is money back and takes the first 10 back, whatever party it names (ruling of 2026-12-27)."""
     rows = [[f"2030-02-01 {clock}", A, other, amount, flag, balance, "CNY", text] for clock, other, amount, flag, balance, text in (
         ("08:00:00", C, "5.00", "进", "100.00", "转账"), ("08:30:00", C, "4.00", "出", "96.00", "转账"),
         ("09:00:00", C, "10.00", "出", "86.00", "转账"), ("09:00:00", B, "-10.00", "出", "96.00", "冲正"),
         ("09:05:00", C, "10.00", "出", "86.00", "转账"), ("10:00:00", C, "3.00", "进", "89.00", "转账"))]
     case_id, records = _read(client, make_case, rows[::-1] if newest_first else rows)
     assert not _undecided(records)
-    assert _money_flows(client, case_id) == [(A, C, "10.00"), (A, C, "10.00"), (A, C, "4.00"), (B, A, "10.00"),
-                                             (C, A, "3.00"), (C, A, "5.00")]
+    assert _money_flows(client, case_id) == [(A, C, "10.00"), (A, C, "4.00"), (C, A, "3.00"), (C, A, "5.00")]
 
 
 def test_a_reversal_in_a_debt_of_one_date_is_never_read_as_a_deposits(client, make_case):

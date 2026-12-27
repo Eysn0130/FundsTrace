@@ -370,12 +370,15 @@ REV_HEAD = "交易时间,本方账号,本方户名,对方账号,对方户名,借
 def _reversal_books(original):
     """A pays B 20.00 at 08:00:09. B's ledger pays 20.00 at 08:00:05 (SYN-B0) and books 20.00 from A at
     08:00:15 typed 转账冲正. ``original``: "named", SYN-B0 paid A and the summary names it; "unnamed", it paid A;
-    "absent", it paid C, so nothing in the table is what the reversal took back."""
+    "absent", it paid C and B writes no balance, so nothing in the table is what the reversal took back. (With balances
+    that return exactly it is, whatever party is named: ruling of 2026-12-27, test_same_pair_reversal_marks.)"""
     a = ("a.csv", (REV_HEAD + "2041-03-02 08:00:09,SYN-A-0001,甲,SYN-B-0002,乙,借,20.00,100.00,SYN-A1,转账,\n").encode())
     note = "冲正原交易流水号：SYN-B0" if original == "named" else ""
     paid = "SYN-C-0003,丙" if original == "absent" else "SYN-A-0001,甲"
     b = ("b.csv", (REV_HEAD + f"2041-03-02 08:00:05,SYN-B-0002,乙,{paid},借,20.00,80.00,SYN-B0,转账,\n"
                    f"2041-03-02 08:00:15,SYN-B-0002,乙,SYN-A-0001,甲,贷,20.00,100.00,SYN-B1,转账冲正,{note}\n").encode())
+    if original == "absent":
+        b = b[0], b[1].replace(b",80.00,", b",,").replace(b",100.00,", b",,")
     return a, b
 
 

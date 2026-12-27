@@ -2924,7 +2924,7 @@ def _read(case_id):
     nothing and the case is read again. Until the second commits, readers
     count each record as written.
     """
-    from . import db
+    from . import analysis_snapshot, db
     from .services import tracing, upgrade_reread
     # Asked to stop, the worker touches the database no more: it may be closing (``stop``).
     _step()
@@ -2961,8 +2961,13 @@ def _read(case_id):
             stood = bool(db.q_raw("select 1 from ledger_identity_state where case_id=? and policy=?",
                                   [case_id, POLICY]))
             former = _marked(case_id) if stood else set()
-            against = _speaking_against(case_id)
+            against, open_pairs = _speaking_against(case_id), maybe_one(case_id)
             refresh(case_id, compared)
+            if maybe_one(case_id) != open_pairs:
+                # An open row of one of the two may be the other's (``ledger_navigation.maybe_one``).
+                _retrace(case_id)
+                with upgrade_reread.same_write(case_id):
+                    analysis_snapshot.invalidate(case_id, refresh_source_index=False)
             # The write derived its folds while these were still spoken against: their rows may be one again.
             cleared = {number for pair in against - _speaking_against(case_id) for number in pair}
             if stood and _taking_up(case_id):
@@ -3035,6 +3040,18 @@ def _retrace(case_id):
 def speaks_against(verdict):
     """Whether a pair's verdict holds something against one book, and not merely that it is not shown."""
     return bool(verdict) and verdict not in ("same", ONCE) and not verdict.startswith(("copy_", "class_copy_"))
+
+
+def maybe_one(case_id):
+    """The pairs of numbers whose ledgers are one, or may be: they coincide, and nothing shows them to be two. What
+    could not be settled or compared shows nothing, and neither does a holder written otherwise, nor a third book
+    that only one of the two agrees with (``class_``). Each number is there as stored and as it is compared."""
+    from . import account_keys, db
+    return {frozenset(spelling for number in (row["one"], row["other"]) for spelling in (number, account_keys.spelling_key(number)) if spelling)
+            for row in db.q_raw("""select member one,ledger other,'same' verdict from ledger_identities where case_id=?
+                union all select left_key,right_key,verdict from ledger_identity_pairs where case_id=?""", [case_id, case_id])
+            if not speaks_against(row["verdict"]) or row["verdict"].startswith("class_")
+            or row["verdict"] in ("transfers_unsettled", "balance_withheld", "names_differ")}
 
 
 def _counted_against(case_id):

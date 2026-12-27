@@ -3,6 +3,7 @@ from bisect import bisect_left, bisect_right
 from contextlib import contextmanager, suppress
 from datetime import datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
+from functools import lru_cache
 from itertools import groupby
 import operator
 from typing import NamedTuple
@@ -1020,6 +1021,8 @@ _CANCEL_BUDGET = 100_000
 # list does not know included, leaves open whether it writes money in and money out.
 _ONE_WAY = {"missing_identity", "missing_direction", "invalid_direction", "missing_time", "invalid_time",
             "conflicting_time", "invalid_currency", "unknown_status"}
+# Nor does the sign of an amount that was read: the money moves one way or the other, by what stands there.
+_SIGNED = {"negative_amount", "sign_direction_conflict"}
 _UNCLOCKED = {"conflicting_time", "invalid_time", "missing_time"}
 # Two days cover any zone, a clock's own imprecision and a date without a time.
 WAITING_SLACK = timedelta(days=2)
@@ -1033,8 +1036,13 @@ class _Waiting(NamedTuple):
     units: int | None       # None: it may write any amount, both ways
     owner: str | None       # the digest of the own number it writes, only where it keeps what its other end writes too
     table: tuple | None     # (source, member) of a line whose cells answer to no column
+    single: bool = False        # its table has one column of amounts: it moves money once, one way, also by an amount nobody read
+    own: str = ""           # the own number it writes
+    balance: str | None = None  # and the balance beside it
 
 
+# What the import notes of a row whose counterparty's account is blank.
+_NO_OTHER_END = "来源未提供对手账号；保留为空，不以姓名代造账号"
 # Lines kept waiting because nobody could read their table, or them under its headings.
 _UNREAD_TABLE = {"unknown_table", "column_count_mismatch"}
 
@@ -1042,7 +1050,7 @@ _UNREAD_TABLE = {"unknown_table", "column_count_mismatch"}
 def waiting_rows(case_id, *, batch_id=None):
     """The rows of the case (or of one batch, withdrawn or not) the ledger does not post."""
     from . import balance_chain, table_import
-    found, one_party = [], {}
+    found, tables = [], {}
     for row in db.q_raw(f"""with waiting as materialized (select r.* from import_records r
                 left join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id
                 where r.case_id=? and r.disposition in ('unresolved','review')
@@ -1057,6 +1065,7 @@ def waiting_rows(case_id, *, batch_id=None):
                 json_extract_string(r.details_json,'$.source_ledger_evidence') e,
                 json_extract_string(r.details_json,'$.balance_chain_row') facts,
                 json_extract_string(r.details_json,'$.canonical_currency') canonical,
+                json_extract_string(r.details_json,'$.counterparty_basis') other_end,
                 json_extract_string(r.details_json,'$.amount_sign_question') question,
                 json_extract_string(r.details_json,'$.source_time_evidence') clocks,
                 json_extract_string(r.details_json,'$.source_time_evidence_limited') clocks_limited,
@@ -1077,20 +1086,25 @@ def waiting_rows(case_id, *, batch_id=None):
         ends = [raw.get(name) for name in ("self_account", "payer_account", "payee_account")]
         named = all(ends) and not issues & {"missing_identity", "conflicting_field"} and not any(
             account_keys.unusable_identifier(end) or account_keys.partial_number(end) for end in ends)
-        value = raw.get("amount") or facts.get("amount")
+        if row["source_id"] not in tables:
+            tables[row["source_id"]] = _columns(row["source_id"])
+        one_party, counter, single = tables[row["source_id"]]
+        table = ((row["source_id"], row["member_path"]) if row["reason_code"] in _UNREAD_TABLE and not raw and not facts else None)
+        single = single and table is None
+        # The facts write 0 where the amount is blank or unreadable as well: only the reasons tell a printed zero.
+        value = (raw.get("amount") or facts.get("amount") or "").removeprefix("-" if single else "")
         try:
-            units = abs(principal_ledger.units(value)) if value and issues - {""} <= _ONE_WAY else None
+            units = principal_ledger.units(value) if value and issues - {""} <= _ONE_WAY | (_SIGNED if single else set()) else None
         except (TypeError, ValueError, InvalidOperation):
             units = None
         # A table without a balance column keeps no facts for the chain; the row's own cells say whose it is.
-        if row["source_id"] not in one_party:
-            one_party[row["source_id"]] = _one_party_column(row["source_id"])
         owner = facts.get("account") or balance_chain.account_key(raw.get("self_account") or row["own"])
+        # Without cells of its own, the import's note tells that the counterparty's column is blank.
+        kept = (named or one_party and (row["told"] or counter and row["other_end"] == _NO_OTHER_END)) and "conflicting_field" not in issues
         found.append(_Waiting(_printed_metal(row["question"]) if "invalid_currency" in issues else raw.get("currency") or facts.get("currency") or row["canonical"], stamp,
                               frozenset(account_keys.spelling_key(end) or end for end in (*ends, *(row["written"] or ())) if end),
-                              units, owner if (named or row["told"] and one_party[row["source_id"]]) and "conflicting_field" not in issues else None,
-                              (row["source_id"], row["member_path"])
-                              if row["reason_code"] in _UNREAD_TABLE and not raw and not facts else None))
+                              units, owner if kept else None, table, single,
+                              account_keys.spelling_key(raw.get("self_account") or row["own"]) or "", facts.get("balance")))
     return found
 
 
@@ -1107,9 +1121,10 @@ def _printed_metal(question):
     return next(iter(written)) if len(written) == 1 and written <= set(principal_ledger.METALS) else None
 
 
-def _one_party_column(source_id):
-    """Whether the tables of a source name the other end in the counterparty's column alone, as the import read them. A
-    posted row takes it from a payer's or payee's column too, and what an open one writes there the journal leaves out."""
+def _columns(source_id):
+    """Of the tables of a source, as the import read them: whether they name the other end in no payer's or payee's
+    column, which a posted row takes it from too while the journal leaves out what an open one writes there; whether
+    they have a counterparty's column; and whether one column holds the amounts."""
     fields = set()
     for row in db.q_raw("""select s.mapping_json own,cast(json_extract(i.result_json,'$.table_summary.documents[*].mapping') as varchar[]) each,
                 json_extract_string(i.result_json,'$.table_summary.mapping_evidence[*].field') later
@@ -1121,8 +1136,10 @@ def _one_party_column(source_id):
             try:
                 fields |= {field for field, column in json.loads(text or "{}").items() if column}
             except (AttributeError, ValueError):
-                return False
-    return bool(fields) and not any(field.startswith(("payer_", "payee_")) and field.endswith(("account", "card")) for field in fields)
+                return False, False, False
+    ends = {field.split("_")[0] for field in fields if field.startswith(("payer_", "payee_", "counter_")) and field.endswith(("account", "card"))}
+    return (bool(fields) and ends <= {"counter"}, "counter" in ends,
+            "amount" in fields and not fields & {"income_amt", "expense_amt"})
 
 
 def known_numbers(case_id, accounts, *, in_parts=False):
@@ -1186,23 +1203,115 @@ def _concerning(case_id, account, currency, rows):
     """Those of the waiting rows that may be of this account in this currency, by what their originals state.
 
     A row in another ledger of the case (``written_books``) that writes no number this account may have is that
-    ledger's, whoever its other party is: one it leaves out is none of this account's. Lines of a table whose
-    original lists no postings (``unread_postings.may_list_postings``) move no money."""
+    ledger's, whoever its other party is: one it leaves out is none of this account's. One under a number no ledger is
+    booked under may be: neither another number nor another holder's name shows that it is not. A row of no amount and
+    lines of a table whose original lists no postings (``unread_postings.may_list_postings``) move no money."""
+    rows = [row for row in rows if row.units != 0]
     numbers = own_numbers(case_id, account) if rows else set()
     rows = [row for row in rows if not principal_ledger.another_currency(row.currency, currency)]
     if owners := {row.owner for row in rows if row.owner}:
         booked = _of_case("books", case_id, lambda: written_books(case_id))
-        others = {owner for owner in owners if owner in booked and booked[owner] not in numbers}
-        rows = [row for row in rows if row.owner not in others or _may_name(row, numbers)]
+        # Two books that may be one share what either of them lacks.
+        one = maybe_one(case_id, numbers)
+        others = {owner for owner in owners if owner in booked and booked[owner] not in one}
+        rows = [row for row in rows if row.owner not in others or _may_name(row, one)]
     if any(row.table for row in rows):
         silent = _silent_tables(case_id, {row.table for row in rows if row.table})
         rows = [row for row in rows if row.table not in silent]
     return rows
 
 
-def unposted_of(case_id, account, currency):
+def maybe_one(case_id, numbers):
+    """``numbers`` and those of every book the case holds to be one with theirs, or may yet (``speaks_against``)."""
+    from . import account_identity
+    pairs = _of_case("identities", case_id, lambda: account_identity.maybe_one(case_id))
+    found = set(numbers)
+    while more := {number for pair in pairs if pair & found for number in pair} - found:
+        found = found.union(more, *(own_numbers(case_id, number) for number in more))
+    return found
+
+
+def _balances_at(records, clock):
+    """The balances an account had on the day of ``clock``, by its records in time order: with none, ever."""
+    printed = [(row["trade_time"], Decimal(row["balance"])) for row in records if row["balance"] is not None and row["trade_time"]]
+    if clock is None:
+        return {balance for _, balance in printed}
+    day = clock.date()
+    return {balance for stamp, balance in printed if stamp.date() == day} | {
+        balance for _, balance in [item for item in printed if item[0].date() < day][-1:]}
+
+
+def balances_close(case_id, account, currency, rows, start, end, others=None):
+    """Whether the account's own balances show that none of the open rows is missing between ``start`` and ``end``, of
+    which ``rows`` are its records: they close from the record before those to the one after, and what a closed chain
+    cannot show, open rows that take each other back, there is none of (``unposted_may_cancel``). ``others(low, high)``:
+    the units of posted rows between two times that may be of the account as well, None where they are too many."""
+    from . import balance_chain
+    key = account, currency
+    # The chain is read in written times: they and the instants agree only within one offset.
+    if not rows or any(row["trade_time"] is None for row in rows) or len(
+            {row["trade_time_utc"] and row["trade_time_wall"] - row["trade_time_utc"] for row in rows}) != 1:
+        return False
+    clocks = [clock.replace(tzinfo=None) for clock in (start, end, *(row["trade_time"] for row in rows))]
+    beside = others(_shift(min(clocks), -WAITING_SLACK), _shift(max(clocks), WAITING_SLACK)) if others else ()
+    if beside is None or unposted_may_cancel(case_id, *key, min(clocks), max(clocks), beside):
+        return False
+    index = _movements(case_id, key)
+    if not {str(row["id"]) for row in rows} <= {str(row["id"]) for row in index[0].get(key, ([], []))[1]}:
+        return False
+    written = [row["trade_time_wall"] for row in rows]
+    return balance_chain.closed_by_time(case_id, [(*key, min(written), max(written))], index=index, rebuilt=_once("rebuilt", dict))[0]
+
+
+def unsettled_may_be(case_id, account, entries):
+    """Whether posted rows whose own account is not settled may be of this account, one answer an entry: True for one of
+    it, or of one it shares a number with, that writes a part of its number, or that may be one book with it; None for
+    one that does not say whose it is; else False.
+
+    ``entries``: the entity of the row, its kind, and how the row was read and what numbers it writes. An account number
+    written whole is another account's unless the case ties the two. A card alone, or a number not known to be an
+    account's, is nobody's yet."""
+    if not entries:
+        return []
+    numbers = maybe_one(case_id, own_numbers(case_id, account))
+    # Read together: a large case has many such accounts, and each would read all of its records.
+    known = _of_case("unsettled numbers", case_id, lambda: known_numbers(case_id, [row["entity_id"] for row in db.q_raw(
+        f"""select distinct s.entity_id from resolved_endpoints s left join resolution_entities e
+            on e.case_id=s.case_id and e.entity_id=s.entity_id
+            where s.case_id=? and s.role='self' and {principal_ledger.UNSETTLED}""", [case_id])], in_parts=True))
+
+    def fits(number):
+        """Whether a spelling may be of the account: None where it says nothing of it."""
+        if _written_in(number, numbers):
+            return True
+        if (not number.strip("-—–/\\ ") or number.startswith("fte_")  # The program's own key of an entity.
+                or account_keys.partial_number(number) is not None or _whole(number) and len(number) >= account_keys.FULL_DIGITS):
+            return False
+        ending = re.search(r"([0-9]{3,})[^0-9]*$", number)  # The last digits, however the others are left out.
+        if ending and any(whole.endswith(ending[1]) for whole in numbers):
+            return True
+        # Another ending says no only where it is all the text writes: "6222000011…" or "尾号0001 2026" may still fit.
+        return False if ending and re.fullmatch(r"[^0-9]*[0-9]+", number) else None
+
+    @lru_cache(maxsize=None)
+    def tied(entity, *written):
+        answers = {fits(number) for number in {account_keys.spelling_key(value) or value for value in written if value} | known[entity]}
+        return True if entity == account or True in answers else None if None in answers else False
+
+    def answer(entry):
+        if (tie := tied(entry["entity_id"], entry["account"], entry["card"], entry["own"])) is not False:
+            return tie
+        stated = (entry["kind"] == "account" and entry["state"] in ("conflict", "unscoped", "resolved")
+                  and entry["reason"] != "mixed_identifier_undetermined" and _whole(entry["account"] or ""))
+        return False if stated and _whole(account) else None
+
+    return [answer(entry) for entry in entries]
+
+
+def unposted_of(case_id, account, currency, rows, start, end, others=None):
     """What the journal holds and the ledger does not post, asked of one account in one currency:
-    (why its ledger cannot be read as whole, how many rows that write a number of its state another currency).
+    (why its ledger cannot be read as whole, how many rows that write a number of its state another currency, how many
+    more the balances leave aside between ``start`` and ``end``, of which ``rows`` are the records: ``balances_close``).
 
     A payment and what cancelled it are of the account they are booked in alone: the other side has its own record. Of
     a waiting row see ``_concerning``. What does not say whose it is may be anyone's, and what the waiting rows say
@@ -1214,46 +1323,54 @@ def unposted_of(case_id, account, currency):
         select distinct case when r.disposition='cancelled' then 'cancelled' else 'waiting' end disposition from import_records r
         left join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id
         where r.case_id=? and r.disposition in ('cancelled','review','unresolved') and o.active is distinct from false""", [case_id]))}
-    reasons, beside = [], 0
+    reasons, beside, closed = [], 0, 0
     if "cancelled" in held:
         owners = {owner for owner, unit in _of_case("cancelled", case_id, lambda: balance_chain.cancelled_apart(case_id))
                   if not principal_ledger.another_currency(unit, currency)}
         if owners and undone_owners(case_id, account, own_numbers(case_id, account), owners):
             reasons.append("cancellation_availability_not_established")
     if "waiting" in held:
-        rows = _of_case("waiting", case_id, lambda: waiting_rows(case_id))
+        records, rows = rows, _of_case("waiting", case_id, lambda: waiting_rows(case_id))
         numbers = own_numbers(case_id, account)
         beside = sum(bool(row.ends & numbers) and principal_ledger.another_currency(row.currency, currency) for row in rows)
         try:
-            stand = not _concerning(case_id, account, currency, rows) and _once(
-                ("waiting originals", case_id), lambda: pending_clock.originals_stand(case_id))
+            concerning = _concerning(case_id, account, currency, rows)
+            stand = _once(("waiting originals", case_id), lambda: pending_clock.originals_stand(case_id)) and (
+                not concerning or balances_close(case_id, account, currency, records, start, end, others))
+            closed = len(concerning)
         except (ServiceError, OSError):
             stand = False
         if not stand:
             reasons.append("unresolved_source_records")
-    return reasons, beside
+    return reasons, beside, 0 if reasons else closed
 
 
-def unposted_may_cancel(case_id, account, currency, low, high):
+def unposted_may_cancel(case_id, account, currency, low, high, beside=()):
     """Whether waiting source rows could move money of a closed ledger between two times without its balances showing it.
 
     Each balance of a closed ledger is the previous one moved by the amount, so what it does not show must
     bring its sum back to nothing: one row that writes money both ways, as one whose amounts nobody could
-    read may, or several. Rows of another account, currency or period are left out by what their own
-    originals state (``_concerning``), and so is one of no amount; the rest must have no signed sum of zero."""
+    read may, or several. One that moves money once does not alone, whatever its amount, but beside any other.
+    Rows of another account, currency or period are left out by what their own originals state (``_concerning``),
+    and so is one of no amount; the rest must have no signed sum of zero, those ``beside`` (their units) included."""
     low, high = _shift(low.replace(tzinfo=None), -WAITING_SLACK), _shift(high.replace(tzinfo=None), WAITING_SLACK)
     rows = [row for row in _of_case("waiting", case_id, lambda: waiting_rows(case_id))
             if row.units != 0 and (row.clock is None or low <= row.clock <= high)]
     # One that does not name its account may be of any: this one's numbers are read only where they decide.
-    if any(row.units is None and not (row.owner or row.table)
+    if any(row.units is None and not (row.owner or row.table or row.single)
            and not principal_ledger.another_currency(row.currency, currency) for row in rows):
         return True
     rows = _concerning(case_id, account, currency, rows)
+    # One under a number of the account prints the balance the account had, or the closed ledger is not all of it.
+    if own := [row for row in rows if row.balance is not None and row.own in own_numbers(case_id, account)]:
+        records = _movements(case_id, (account, currency))[0].get((account, currency), ([], []))[1]
+        if any(Decimal(row.balance) not in _balances_at(records, row.clock) for row in own):
+            return True
     if any(row.units is None for row in rows):
-        return True
+        return len(rows) + len(beside) > 1 or not rows[0].single
     sums = set()
-    for row in rows:
-        reached = {row.units, -row.units} | {total + move for total in sums for move in (row.units, -row.units)}
+    for units in (*(row.units for row in rows), *beside):
+        reached = {units, -units} | {total + move for total in sums for move in (units, -units)}
         if 0 in reached:
             return True
         sums |= reached
@@ -1262,14 +1379,26 @@ def unposted_may_cancel(case_id, account, currency, low, high):
     return False
 
 
+# The own accounts of the records that are booked: those an open row alone states of itself make no book.
+_POSTED = """with waiting as materialized (select source_id,record_no from import_records
+        where case_id=? and disposition in ('unresolved','review')),
+    stated as materialized (select fs.flow_id from flow_sources fs join waiting w on w.source_id=fs.source_id and w.record_no=fs.source_row
+        where fs.case_id=?),
+    posted as (select fs.flow_id from flow_sources fs left join waiting w on w.source_id=fs.source_id and w.record_no=fs.source_row
+        where fs.case_id=? and fs.flow_id in (select flow_id from stated) and w.source_id is null)
+    select distinct self_account from flows where case_id=? and coalesce(self_account,'')<>''
+        and (id not in (select flow_id from stated) or id in (select flow_id from posted))"""
+
+
 def written_books(case_id, batch_id=None):
     """{digest: spelling key} of the whole numbers the case's records (or one batch's) write as their own account.
     Read as stored: the ledger each belongs to would take seconds a step on a large case, and a number that may be
-    of the account asked about is among its ``known_numbers``."""
+    of the account asked about is among its ``known_numbers``. What an open row states of itself can be stored there
+    too (``source_ledger``), and makes no book."""
     from . import balance_chain
     return {balance_chain.account_key(row["self_account"]): account_keys.spelling_key(row["self_account"]) or row["self_account"]
-            for row in db.q_raw(f"""select distinct self_account from flows where case_id=? and coalesce(self_account,'')<>''
-                {'' if batch_id is None else 'and batch_id=?'}""", [case_id, *([] if batch_id is None else [batch_id])])
+            for row in db.q_raw(f"""{_POSTED} {'' if batch_id is None else 'and batch_id=?'}""",
+                                [*[case_id] * 4, *([] if batch_id is None else [batch_id])])
             if _whole(row["self_account"])}
 
 
@@ -1277,9 +1406,9 @@ def booked_owners(case_id, batch_id=None, *, others=False):
     """The digest of every own account the case's records (or one batch's, or with ``others`` those of all but that
     batch) write, a number or not (``undone_owners``)."""
     from . import balance_chain
-    return {balance_chain.account_key(row["self_account"]) for row in db.q_raw(f"""select distinct self_account from flows
-        where case_id=? and coalesce(self_account,'')<>'' {'' if batch_id is None else f"and batch_id is {'' if others else 'not '}distinct from ?"}""",
-        [case_id, *([] if batch_id is None else [batch_id])])}
+    return {balance_chain.account_key(row["self_account"]) for row in db.q_raw(
+        f"""{_POSTED} {'' if batch_id is None else f"and batch_id is {'' if others else 'not '}distinct from ?"}""",
+        [*[case_id] * 4, *([] if batch_id is None else [batch_id])])}
 
 
 def _whole(number):
@@ -1287,18 +1416,21 @@ def _whole(number):
     return account_keys.whole_number(number) and account_keys.spelling_key(number) is not None and not account_keys.masked(number)
 
 
+def _written_in(end, numbers):
+    """Whether a cell writes one of these numbers: alone, with a currency, a sub-account or anything else beside it, or
+    a part of it that fits."""
+    if end in numbers or any(number in end for number in numbers if len(number) >= account_keys.FULL_DIGITS):
+        return True
+    part = account_keys.partial_number(end)
+    return part is not None and any(map(part[2], numbers))
+
+
 def _may_name(row, numbers):
     """Whether an end of a waiting row writes one of these numbers, or anything but a whole number that may be one."""
-    long = [number for number in numbers if len(number) >= account_keys.FULL_DIGITS]
     for end in row.ends:
         if not end.strip("-—–/\\ "):
             continue  # A dash for no one.
-        if any(number in end for number in long):
-            return True  # With a currency, a sub-account or anything else beside it.
-        if (part := account_keys.partial_number(end)) is not None:
-            if any(map(part[2], numbers)):
-                return True
-        elif end in numbers or not _whole(end):
+        if _written_in(end, numbers) or account_keys.partial_number(end) is None and not _whole(end):
             return True
         elif len(end) < account_keys.FULL_DIGITS and any(number.endswith(end) for number in numbers):
             return True  # The last digits alone.

@@ -17,8 +17,9 @@ One posting printed in two exports is one posting here: the records judged one p
 read once, and a row that repeats a posting another file already holds with its counterpart (``reversal_posting``)
 goes with that posting, where the balance or the number says that it is the same.
 
-Two rows of one file pair here only where the 冲正 names a number no row of the case can bear (``_tell_strange``): the
-file alone cannot know that, and asks.
+Two rows of one file pair here only where the 冲正 names a number no row of the case can bear (``_tell_strange``), or
+where the balance alone ties it to a payment of a party plainly written otherwise (``returned_past``, 2026-12-27): the
+file alone cannot know whether another one holds a better payment, and asks.
 
 A row recorded as not successful moved nothing, so a reversal of it takes nothing back: it is asked before any
 payment that went through, as in one file (``table_amount_sign._never_moved``), and the reversal leaves the totals.
@@ -60,7 +61,8 @@ def _marked(case_id):
     return db.q_raw(f"""select r.source_id,r.record_no,r.member_path,r.source_row,r.reason_code in ('{sign.PAIRED}','matched_cancellation') kept,
             json_extract_string(r.details_json,'$.{sign.POSTING_FIELD}') posting,
             json_extract_string(r.details_json,'$.{sign.ROLE_FIELD}') as role,
-            json_extract_string(r.details_json,'$.{sign.PAIR_ROW_FIELD}') partner_row
+            json_extract_string(r.details_json,'$.{sign.PAIR_ROW_FIELD}') partner_row,
+            contains(r.details_json,'{sign.RETURNED_PARTY}') proposed
         from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
         where r.case_id=? and r.disposition<>'removed' and contains(r.details_json,'"{sign.POSTING_FIELD}"')
           and {active_support_sql('p')} order by r.source_id,r.record_no""", [case_id])
@@ -90,6 +92,7 @@ def rebuild(case_id):
         return False
     found, facts = {}, _facts(case_id, keys, accounts, kept, alone, idle)
     _tell_strange(case_id, facts, keys)
+    _tell_elsewhere(case_id, facts, keys)
     taken = {}
     books = [_pairs(facts[book]) for book in sorted(facts)]
     for certain in (True, False):
@@ -119,7 +122,8 @@ def _accounts(case_id, keys, alone, kept, idle):
     if not wanted:
         return set()
     # A number the text names is weighed against every number of the case, which one file does not show (_tell_strange).
-    citing = {keys.get(row["own"], row["own"]) for row in alone if row["cites"] and row["own"] and row["amount"] and row["time"]}
+    # So is a payment that the balance alone ties to a 冲正 of another party: no other file may hold a better one.
+    citing = {keys.get(row["own"], row["own"]) for row in alone if (row["cites"] or row["proposed"]) and row["own"] and row["amount"] and row["time"]}
     raws = defaultdict(set)
     for raw, key in keys.items():
         raws[key].add(raw)
@@ -200,15 +204,61 @@ def _tell_strange(case_id, books, keys):
     strange = [fact for facts in left.values() for fact in facts]
     if not strange:
         return
+    unread = _unread_of(case_id, books)
+    for fact in strange:
+        fact["strange"] = not any((own is None or own in names[account_of[id(fact)]]) and _may_be(fact, amount, at)
+                                  for own, amount, at in unread) and ("unnumbered" if id(fact) in unnumbered else True)
+
+
+def _unread_of(case_id, books):
+    """``_unread``, and the money of a currency nobody can read, which stands in a book of its own."""
     unread = _unread(case_id)
-    # Money of a currency nobody can read stands in a book of its own.
     for (account, currency), facts in books.items():
         if (currency or "").strip().upper() not in KNOWN_CURRENCIES:
             unread += [(balance_chain.account_key(account), Decimal(fact["amount"]), datetime.fromisoformat(fact["time"]))
                        for fact in facts if fact["time"] and not fact["reversal"]]
-    for fact in strange:
-        fact["strange"] = not any((own is None or own in names[account_of[id(fact)]]) and _may_be(fact, amount, at)
-                                  for own, amount, at in unread) and ("unnumbered" if id(fact) in unnumbered else True)
+    return unread
+
+
+def _of_another_account(case_id, flows):
+    """Whether the files state one of these flows to be one event with the other side of it in another own account: by a member of the
+    same event, or by a reference both declare in one scope (event_resolution)."""
+    if not flows:
+        return False
+    from .event_resolution import declared_references
+    others = {row["id"]: row["one"] for row in db.q_raw("""with these as materialized (
+                select f.self_account own,abs(f.amount) amount,f.self_account=f.payer_account pays,m.event_id from flows f
+                left join event_members m on m.case_id=f.case_id and m.flow_id=f.id
+                where f.case_id=? and f.id in (select unnest(?::bigint[])))
+            select f.id,coalesce(m.event_id in (select event_id from these where event_id is not null),false) one from flows f
+            left join event_members m on m.case_id=f.case_id and m.flow_id=f.id
+            where f.case_id=? and abs(f.amount) in (select amount from these) and f.self_account not in (select own from these)
+              and (f.self_account=f.payer_account) not in (select pays from these)""",
+        [case_id, sorted(flows), case_id])}
+    if any(others.values()):
+        return True
+    stated = declared_references(case_id, {*flows, *others}) if others and declared_references(case_id, flows) else {}
+
+    def references(ids):
+        return {(scope, reference) for flow_id in ids for scope, named in stated.get(flow_id, {}).items() for reference in named}
+    return bool(references(flows) & references(others))
+
+
+def _tell_elsewhere(case_id, books, keys):
+    """Let each 冲正 say whether the case holds what speaks against a payment of another party that the balance alone
+    ties to it (``elsewhere``): a row nobody could read that may be its payment, or a row of another account that the
+    files state to be one event with it, so that it moved money of its own. Read only where ``returned_past`` asks."""
+    unread, raws = lru_cache(maxsize=1)(lambda: _unread_of(case_id, books)), defaultdict(set)
+    for raw, key in keys.items():
+        raws[key].add(balance_chain.account_key(raw))
+
+    def of(fact, names):
+        return lru_cache(maxsize=1)(lambda: _of_another_account(case_id, _flows(fact)) or any(
+            (own is None or own in names) and _may_be(fact, amount, at) for own, amount, at in unread()))
+    for (account, _), facts in books.items():
+        for fact in facts:
+            if fact["reversal"]:
+                fact["elsewhere"] = of(fact, raws[account] | {balance_chain.account_key(account)})
 
 
 # The rows of the case the journal holds without a posting of their own, or as a repeat of one.
@@ -502,6 +552,7 @@ def _of_class(rows, flows, own, keys, said, eligible):
                 chain_balance=eligible[balanced["source_id"]] and not balanced["aside"], owed=any(link["owed"] for link in rows),
                 reversal=any(row["role"] == "reversal" and not row["offset"] for row in words),
                 reversed=any(row["reversed"] for row in words), offset=any(row["offset"] for row in words),
+                proposed=any(row["proposed"] for row in words),
                 original_number=next((row["original_number"] for row in words if row["original_number"]), ""))
     # Whether every print of it went through is asked: it may not be what a reversal takes back.
     fact["doubt"] = "asked" if all(link["asked"] for link in rows) else None
@@ -595,7 +646,7 @@ def _number(text):
 def _fact(**known):
     known["number"] = _number(known.get("number"))
     return {"path": "", "header": 0, "status": sign.DECIDED, "reason": None, "refund": False, "doubt": None,
-            "held": False, "column": None, "witness": None, "original_number": "", "strange": False, "rivals": (), "owed": False, "kept": None, "idle": False, "offset": False, "reversed": False, **known}
+            "held": False, "column": None, "witness": None, "original_number": "", "strange": False, "proposed": False, "rivals": (), "owed": False, "kept": None, "idle": False, "offset": False, "reversed": False, **known}
 
 
 def _of_flow(flow, link, keys):
@@ -635,6 +686,9 @@ def _pairs(facts):
     originals = {fact["record"]: fact for fact in known}
     known, doubles = _once(known)
     gone = {id(fact) for fact in doubles}
+    for fact in known:
+        if mate := originals.get(fact["partner"]):
+            fact["mate"] = mate.get("same", mate)
     # A row another file holds as one half of a pair goes with that pair.
     by_day = defaultdict(list)
     for fact in facts:
@@ -730,6 +784,9 @@ def _answered(fact, other):
     if fact.get("strange") or other.get("strange"):
         # One file asks about a number it does not hold; the numbers of the whole case tell more.
         return False
+    if fact["proposed"] or other["proposed"]:
+        # Nor does one file settle what only the balance ties: another may hold a payment to the party named.
+        return False
     together, told = fact["sources"] & other["sources"], fact["told"] | other["told"]
     return bool(together & told if told else together)
 
@@ -796,6 +853,7 @@ def _once(postings):
             met.append(posting)
         else:
             same["sources"] |= posting["sources"]
+            posting["same"] = same
             doubles.append(posting)
     return kept, doubles
 
@@ -843,13 +901,15 @@ def note(case_id, flow_id):
                 x.partner_record,p.filename from case_reversals x
             join import_sources p on p.case_id=x.case_id and p.source_id=x.partner_source
             where x.case_id=? and x.flow_id=? order by x.source_id,x.record_no""", [case_id, int(flow_id)]):
-        places = {(record["source_id"], record["record_no"]): record for record in db.q_raw("""
-            select source_id,record_no,member_path,source_row,reason_code from import_records
-            where case_id=? and (source_id=? and record_no=? or source_id=? and record_no=?)""",
+        places = {(record["source_id"], record["record_no"]): record for record in db.q_raw(f"""
+            select source_id,record_no,member_path,source_row,reason_code,
+                contains(details_json,'{sign.RETURNED_PARTY}') otherwise
+            from import_records where case_id=? and (source_id=? and record_no=? or source_id=? and record_no=?)""",
             [case_id, found["own_source"], found["own_record"], found["source_id"], found["partner_record"]])}
         if partner := places.get((found["source_id"], found["partner_record"])):
             own = places.get((found["own_source"], found["own_record"]))
-            row = {**found, **partner, "beside": own is not None and own["source_id"] == partner["source_id"]
+            row = {**found, **partner, "otherwise": partner["otherwise"] or own is not None and own["otherwise"],
+                   "beside": own is not None and own["source_id"] == partner["source_id"]
                    and own["member_path"] == partner["member_path"]}
             break
     if row is None:
@@ -858,6 +918,9 @@ def note(case_id, flow_id):
     if row["paired"] and row["reason_code"] == "failed_transaction":
         return (f"本行冲正的是{file}第 {row['source_row']} 行，那一行写明没有成功或已冲正，钱没有动（跨文件核对）；"
                 "本行保留原行，不计入统计和画布。")
+    if row["paired"] and row["beside"] and row["otherwise"]:
+        return (f"本行与同一份文件第 {row['source_row']} 行是同一对冲正：两行写的对方不同，但余额正好退回付款之前；"
+                "两条都保留原行，不计入统计和画布。")
     if row["paired"] and row["beside"]:
         return (f"本行与同一份文件第 {row['source_row']} 行是同一对冲正：摘要写明的编号在本案流水里都对不上，"
                 "按余额只有那一行对得上；两条都保留原行，不计入统计和画布。")

@@ -251,9 +251,6 @@ def test_of_another_day_another_party_or_a_row_between_leaves_it_open(client, ma
     ("the one the balance returns past", [
         ("09:00:00", B, "20.00", "出", "85.00", "", "转账"), ("09:00:00", B, "20.00", "进", "105.00", "", "转账"),
         ("09:00:40", B, "20.00", "出", "85.00", "", "冲正")], 4),
-    ("of one second and two parties, whichever the balance returns past", [
-        ("09:00:00", B, "20.00", "出", "85.00", "", "转账"), ("09:00:00", C, "20.00", "出", "65.00", "", "转账"),
-        ("09:00:40", "", "20.00", "进", "85.00", "", "冲正")], None),
     ("of one second, alike in all that is counted", [
         ("09:00:00", B, "20.00", "出", "", "", "转账"), ("09:00:00", B, "20.00", "出", "", "", "转账"),
         ("09:00:40", B, "20.00", "进", "", "", "冲正")], 4),
@@ -264,6 +261,14 @@ def test_of_another_day_another_party_or_a_row_between_leaves_it_open(client, ma
 def test_which_row_a_reversal_takes_back(client, make_case, why, rows, original):
     paired, *_ = _book(client, make_case, rows, "")
     assert paired == ({original, 5} if original else set()), why
+
+
+def test_of_one_second_and_two_parties_the_balance_settles_the_total_and_the_party_is_asked(client, make_case):
+    """105 - 20 - 20 + 20 = 85: one payment stands. Which of the two came back the rows do not say (ruling of 2026-12-27)."""
+    paired, _, records = _book(client, make_case, [
+        ("09:00:00", B, "20.00", "出", "85.00", "", "转账"), ("09:00:00", C, "20.00", "出", "65.00", "", "转账"),
+        ("09:00:40", "", "20.00", "进", "85.00", "", "冲正")], "")
+    assert paired == {4, 5} and "冲正没有写明冲正哪一笔" in str(records[3]["details"])
 
 
 @pytest.mark.parametrize("kind,text,paired", [
@@ -457,12 +462,14 @@ def test_a_reversal_stays_in_its_subaccount(client, make_case, cards, paired):
     assert found == ({4, 5} if paired else set())
 
 
-def test_two_named_parties_without_accounts_are_no_pair(client, make_case):
+def test_two_named_parties_without_accounts_are_a_pair_where_the_balance_comes_back(client, make_case):
+    """Whatever party the 冲正 names: the balance is exactly what stood before the payment (ruling of 2026-12-27). The
+    whole case settles it, so the file itself leaves both rows in."""
     headers = ["交易时间", "本方账号", "对方户名", "交易金额", "收付标志", "余额", "交易币种", "交易流水号", "摘要"]
     paired, flows, _ = _read(client, make_case, [
         ["2030-06-01 09:00:00", A, "合成甲", "20.00", "出", "85.00", "CNY", "SYN-LONG-7", "转账"],
         ["2030-06-01 09:00:40", A, "合成乙", "20.00", "进", "105.00", "CNY", "SYN-LONG-7", "冲正"]], headers)
-    assert not paired and [amount for *_, amount in flows] == ["20.00", "20.00"]
+    assert not paired and flows == []
 
 
 def test_rows_that_only_share_a_number_survive_a_case_package(client, make_case):

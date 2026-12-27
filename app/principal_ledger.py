@@ -21,6 +21,8 @@ METALS = ("GLD", "XAG", "XAU", "XPD", "XPT")
 # What is written plainly enough to be none of another currency's ledger.
 NAMED_CURRENCIES = (*KNOWN_CURRENCIES, *METALS)
 MAX_LEDGER_ROWS = 100_000
+# Of more posted rows that do not say whose they are nobody asks whether some take each other back.
+MAX_OPEN_ENTRIES = 1000
 MAX_WITNESS_CELLS = 500_000
 POLICY = "source-evidence-book-ledger-v4"
 EVIDENCE_LIMITATIONS = ("ledger_coverage_unknown", "credit_availability_unknown", "funds_availability_unknown")
@@ -37,7 +39,8 @@ _WINDOW = """(coalesce(f.trade_time_utc,f.trade_time) between ? and ? or coalesc
 
 def limitations(*loaded):
     """What the ranges over these ledgers (``read``) leave open."""
-    return [*EVIDENCE_LIMITATIONS, *(["open_rows_of_another_currency"] if any(item.get("open_rows_beside") for item in loaded) else [])]
+    return [*EVIDENCE_LIMITATIONS, *(["open_rows_of_another_currency"] if any(item.get("open_rows_beside") for item in loaded) else []),
+            *(["open_rows_outside_closed_balances"] if any(item.get("open_rows_closed") for item in loaded) else [])]
 
 
 def units(value):
@@ -165,9 +168,9 @@ def read(case_id, account, currency, start, end):
     A legacy explicit self-account without typed metadata can identify observed
     entries but does not certify ledger coverage or historical availability.
     Known card carriers, ambiguous identifiers and conflicts cannot be promoted
-    to accounting ledgers merely by asserting complete coverage. Until uncertain
-    own entries can be excluded by evidence, they conservatively block the same
-    currency/interval, including when the selected account itself is resolved.
+    to accounting ledgers merely by asserting complete coverage. Uncertain own
+    entries block the same currency/interval of every account they could belong
+    to (``ledger_navigation.unsettled_may_be``), also when it is itself resolved.
     """
     if unknown_currency(currency):
         return {"status": "unknown", "reasons": ["currency_evidence_unknown"], "rows": []}
@@ -258,20 +261,43 @@ def read(case_id, account, currency, start, end):
     # An unresolved own entry may belong to the selected ledger. Checking only
     # the selected rows would omit precisely those competing movements whose
     # card/account relation has not been established. Names do not decide identity.
-    if db.q_raw(f"""select 1 from resolved_endpoints s
-        join {book} f on f.case_id=s.case_id and f.id=s.flow_id
-        left join resolution_entities e on e.case_id=s.case_id and e.entity_id=s.entity_id
-        where s.case_id=? and s.role='self'
-          and (f.currency=? or upper(trim(coalesce(f.currency,''))) not in (select unnest(?::varchar[])))
-          and """ + _WINDOW + """
-          and """ + UNSETTLED + """
-        limit 1""", [case_id,currency,list(NAMED_CURRENCIES),*window]):
+    # It holds back every account it could belong to; where it does not say whose it is, those whose own balances
+    # do not show that nothing is missing among their records.
+    from . import ledger_navigation
+
+    def unsettled(amount, *bounds):
+        return db.q_raw(f"""select s.entity_id,coalesce(e.kind,'') kind,s.state,s.reason,s.endpoint_account account,
+                s.endpoint_card card,f.self_account own,{amount} amount,count(*) n
+            from resolved_endpoints s
+            join {book} f on f.case_id=s.case_id and f.id=s.flow_id
+            left join resolution_entities e on e.case_id=s.case_id and e.entity_id=s.entity_id
+            where s.case_id=? and s.role='self'
+              and (f.currency=? or upper(trim(coalesce(f.currency,''))) not in (select unnest(?::varchar[])))
+              and {_WINDOW} and {UNSETTLED} group by all""", [case_id, currency, list(NAMED_CURRENCIES), *bounds])
+
+    def beside(low, high):
+        """The units of those that may be of the account; None where one cannot be read or they are too many."""
+        entries = unsettled("f.amount", low, high, low, low)
+        found = [entry for entry, may_be in zip(entries, ledger_navigation.unsettled_may_be(case_id, account, entries)) if may_be is not False]
+        if sum(entry["n"] for entry in found) > MAX_OPEN_ENTRIES:
+            return None
+        try:
+            return [value for entry in found for value in [units(entry["amount"])] * entry["n"] if value]
+        except (TypeError, ValueError, ArithmeticError):
+            return None
+
+    outside = 0
+    entries = unsettled("null", *window)
+    answers = ledger_navigation.unsettled_may_be(case_id, account, entries)
+    if True in answers or None in answers and not ledger_navigation.balances_close(case_id, account, currency, rows, start, end, beside):
         reasons.append("account_ledger_identity_unknown")
+    else:
+        outside = sum(entry["n"] for entry, may_be in zip(entries, answers) if may_be is None)
     # What the journal holds and the ledger does not post holds back the accounts whose money it could change. A
     # caller's completeness assertion cannot override such a gap.
-    from . import ledger_navigation
-    held, beside = ledger_navigation.unposted_of(case_id, account, currency)
+    held, other_currency, closed = ledger_navigation.unposted_of(case_id, account, currency, rows, start, end, beside)
     reasons += held
+    closed += outside
     if db.q_raw("select 1 from event_members where case_id=? and status='conflict' limit 1", [case_id]):
         from . import event_resolution
         for offset in range(0,len(rows),4096):
@@ -289,7 +315,7 @@ def read(case_id, account, currency, start, end):
         except (TypeError, ValueError):
             reasons.append("amount_evidence_unknown")
     return {"status": "unknown" if reasons else "ready", "reasons": sorted(set(reasons)), "rows": rows,
-            **({"open_rows_beside": beside} if beside else {})}
+            **({"open_rows_beside": other_currency} if other_currency else {}), **({"open_rows_closed": closed} if closed else {})}
 
 
 def source_order(group, metadata):
