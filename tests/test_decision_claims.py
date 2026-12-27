@@ -285,14 +285,17 @@ def test_every_part_of_the_measurement_in_both_orders_is_demanded():
         # The held-out run asks the review up to the routing gate raised twice; a higher threshold of the unit's
         # own would send agreements above that to the review on a user's computer, unmeasured.
         dict(first_threshold=.85),
-        # The two runs: the two starts that ship, each clean, each with enough near-misses at the review.
+        # The two runs: the two starts that ship, each clean, each stating how many near-misses reached the review.
         dict(review_runs=(run("cpu", 59, 0, 59, ON_CPU), run("cpu", 59, 0, 59, ON_ADAPTER))),
         dict(review_runs=(run("shipped", 59, 0, 59, ON_CPU), run("perturbed", 59, 0, 59, ON_ADAPTER))),
         dict(review_runs=(run("cpu", 59, 0, 59, ON_CPU),)),
         dict(review_runs=()),
         dict(review_runs=(run("cpu", 58, 0, 59, ON_CPU), run("vulkan", 59, 0, 59, ON_ADAPTER))),
         dict(review_runs=(run("cpu", 59, 0, 59, ON_CPU), run("vulkan", 59, 1, 59, ON_ADAPTER))),
-        # How many near-misses reached the review is stated for each run.
+        # How many near-misses reached the review is stated for each run: left out is not "none".
+        dict(review_runs=(run("cpu", 59, 0, model=ON_CPU), run("vulkan", 59, 0, model=ON_ADAPTER))),
+        dict(review_runs=(run("cpu", 59, 0, 0, ON_CPU), run("vulkan", 59, 0, model=ON_ADAPTER))),
+        dict(review_runs=(run("cpu", 59, 0, True, ON_CPU), run("vulkan", 59, 0, 0, ON_ADAPTER))),
         dict(review_runs=(run("cpu", 59, 0, 59, ON_CPU), run("vulkan", 59, 0, None, ON_ADAPTER))),
         dict(review_runs=(run("cpu", 59, 0, -1, ON_CPU), run("vulkan", 59, 0, 59, ON_ADAPTER))),
         dict(review_runs=(run("cpu", 59, 0, "0", ON_CPU), run("vulkan", 59, 0, 59, ON_ADAPTER))),

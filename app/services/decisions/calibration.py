@@ -72,11 +72,11 @@ class ReviewRun(NamedTuple):
     adopted: int
     errors: int
     # Near-misses that reached the review in this run, inside the chain as the product runs it. None was
-    # accepted, or `errors` is not 0. Stated also when it is 0: in the heading form the first models' lines are
-    # there to stop a near-miss before the review, so no least number is demanded (one was, for an older form in
-    # which the review decided between the first models; only a set whose near-misses get past the lines could
-    # meet it).
-    near_misses: int = 0
+    # accepted, or `errors` is not 0. For a review measured in both orders it must be stated, also when it is 0
+    # (left out, it is None and the entry is refused): in the heading form the first models' lines are there to
+    # stop a near-miss before the review, so no least number is demanded. Earlier forms of that question demanded
+    # 59; only a set whose near-misses get past the lines could meet that.
+    near_misses: int | None = None
     # For a run on a start that ships: the model configuration it ran under, as the run's own receipts name it
     # (the string an entry is bound to, which holds the backend). A label alone could name a start the run
     # never used.
