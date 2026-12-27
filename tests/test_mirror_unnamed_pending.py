@@ -127,12 +127,13 @@ def _names(row, account, **cells):
 @pytest.mark.parametrize("ours,theirs,groups", [
     ([BEFORE, PAID, AFTER], [_names(GOT, THIRD), SPENT], 1),  # The receipt names the clearing account.
     ([BEFORE, _names(PAID, THIRD), AFTER], [_names(GOT, THIRD), SPENT], 1),
-    ([BEFORE, PAID, AFTER], [_names(GOT, THIRD, _9="SYN-Z105"), SPENT], 0),  # Two numbers.
+    ([BEFORE, PAID, AFTER], [_names(GOT, THIRD, _9="SYN-Z105"), SPENT], 1),  # Two numbers: each bank may give its own (v59).
     ([_names(BEFORE, THIRD, _9=PAID[9]), PAID, AFTER], [_names(GOT, THIRD), SPENT], 1),  # The number once more, on a receipt.
     # A counter code that comes back on the same side is no number of one payment. Where second and amount agree with it
     # and nothing else in the case has all three, the two are asked about all the same (v56): never both in silence.
     ([BEFORE, PAID, (*AFTER[:9], PAID[9], *AFTER[10:])], [_names(GOT, THIRD), SPENT], 1),
-    ([BEFORE, PAID, (*AFTER[:9], PAID[9], *AFTER[10:])], [_names(GOT, THIRD, _0=SECOND_LATER["_0"]), SPENT], 0),
+    # A second later the number of the receipt still is one nothing here explains, so it may be the payer's own (v59).
+    ([BEFORE, PAID, (*AFTER[:9], PAID[9], *AFTER[10:])], [_names(GOT, THIRD, _0=SECOND_LATER["_0"]), SPENT], 1),
 ])
 def test_two_that_name_a_third_account_wait_by_a_number_each_book_writes_once(client, make_case, ours, theirs, groups):
     cid = _case(client, make_case, ours, theirs)
