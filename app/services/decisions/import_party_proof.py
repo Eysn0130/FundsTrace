@@ -69,7 +69,7 @@ _OTHER_NUMBER = re.compile(r"(?:交易|银联|特约|收单)?(?:(?:商户|订单
 _MIXED = re.compile(r"[账帐賬帳][号號]?[/、或]?卡|卡[号號]?[/、或]?[账帐賬帳]")
 # A cell that shows an account: a long run of digits, digits beside a mask, nothing but a mask, or the words for one hidden.
 _HIDDEN = r"脱敏|脫敏|隐藏|隱藏|屏蔽|保密"
-_SHOWS_ACCOUNT = re.compile(rf"\d{{10}}|\d(?:[*＊×•●#]|[xX]{2})|[*＊×•●#]\d|^[\W_xX]+$|{_HIDDEN}")
+_SHOWS_ACCOUNT = re.compile(rf"\d{{10}}|\d(?:[*＊×•●#]|[xX]{{2}})|[*＊×•●#]\d|^[\W_xX]+$|{_HIDDEN}")
 _ONLY_LAID_OUT = re.compile(r"[\s_()\[\].#:]+")
 
 
