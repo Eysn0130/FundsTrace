@@ -129,14 +129,33 @@ def test_the_own_number_question_sorts_a_heading_before_any_model(heading, group
             meaning.ask(Models(), OWN, [(heading, "every_row")], lambda: True)
 
 
+@pytest.mark.parametrize("heading,group", [
+    # Shut: what the own-number lists decide as the book's own number names the book, not the other party.
+    ("本方账号", "shut"), ("本户账号", "shut"), ("我司账号", "shut"), ("该户卡号", "shut"), ("ThisAccountNo", "shut"),
+    # Asked: the other party is named by the same forms as a backer or a clerk, so the form of a word shuts
+    # nothing here, and no word decides by rule either.
+    ("往来人账号", "ask"), ("相对方卡号", "ask"), ("交易对象账号", "ask"), ("对端卡号", "ask"), ("往来号码", "ask"),
+    ("OtherPartyAccountNo", "ask"), ("对手方卡号", "ask"), ("被保险人账号", "ask"), ("共同借款人卡号", "ask"),
+    ("业主账号", "ask"), ("账号", "ask"), ("持卡人", "ask"),
+    ("收款人账号", "unasked"), ("转入账号", "unasked"),
+])
+def test_imports_question_shuts_only_what_names_the_book_itself(heading, group):
+    assert (PARTY.words, OWN.words) == ("party-account", "own-number")
+    assert meaning.group(PARTY, heading) == group
+    asked = group == "ask"
+    assert meaning.asks(PARTY, heading, "several") is asked
+    assert (meaning.review_packet(PARTY, heading, "several") is not None) is asked
+    assert meaning.route(PARTY, heading) == meaning.Route(group, None, asked)  # never decided by the words
+
+
 def test_a_kind_without_word_lists_has_only_what_the_form_never_asks_and_the_rest():
-    # Import's question gets its own lists from the party part of the wide test; until then nothing is sorted.
-    assert PARTY.words is None and OWN.words == "own-number"
+    bare = PARTY._replace(words=None)
     for heading in ("本方账号", "业主账号", "对手账号", "账号", "往来号码"):
-        assert meaning.group(PARTY, heading) == "ask"
-    assert meaning.group(PARTY, "收款人账号") == "unasked"
-    # The word lists are part of the question's version.
+        assert meaning.group(bare, heading) == "ask"
+    assert meaning.group(bare, "收款人账号") == "unasked"
+    # The word lists are part of the question's version, each kind's own.
     assert meaning.version(OWN) != meaning.version(OWN._replace(words=None))
+    assert meaning.version(PARTY) != meaning.version(bare)
 
 
 def test_the_import_settles_first_then_the_words_then_the_models():
@@ -223,7 +242,7 @@ def _d3(own, other, former=.01):
 
 
 def test_the_ratio_is_the_lower_log_ratio_of_the_allowing_meaning_to_the_kinds_rival():
-    assert (OWN.rival, OWN.ratio, PARTY.rival, PARTY.ratio, meaning.RATIO_MODEL) == ("OTHER", 5.5, "THIRD", None, "d3-nano")
+    assert (OWN.rival, OWN.ratio, PARTY.rival, PARTY.ratio, meaning.RATIO_MODEL) == ("OTHER", 5.5, "THIRD", 3.25, "d3-nano")
     stated = lambda own, other: native.Stated("OWN", .9, {"OWN": own, "OTHER": other, "FORMER": .01})
     # The lower of the two orders.
     found = meaning.reading(OWN, stated(.97, .001), stated(.95, .004))
@@ -260,10 +279,13 @@ def test_d3_nano_must_give_the_allowing_meaning_its_ratio_over_the_rival(monkeyp
     assert meaning.outcome(OWN, {"d1-2b": d1, "d3-nano": meaning.Reading("OWN", .95, .95, None)}).unsupported
     # Only D3-nano's ratio counts: d1-2B reads headings too poorly for a line of this kind.
     assert not meaning.outcome(OWN, {"d1-2b": R("OWN", .77, .77, -3.), "d3-nano": true}).unsupported
-    # A kind without a ratio line goes by the support lines alone.
-    party = {"d1-2b": R("PARTY", .8, .8, 0.), "d3-nano": R("PARTY", .95, .95, 0.)}
-    assert not meaning.outcome(PARTY, party).unsupported
-    assert meaning.outcome(PARTY._replace(ratio=3.), party).unsupported
+    # Import's line is its own: a true heading of the other party lies between 3.3 and 4.5, the nearest
+    # near-miss at 1.5. A kind without a ratio line goes by the support lines alone.
+    party = lambda ratio: {"d1-2b": R("PARTY", .8, .8, 0.), "d3-nano": R("PARTY", .95, .95, ratio)}
+    assert not meaning.outcome(PARTY, party(3.25)).unsupported and meaning.outcome(PARTY, party(3.2)).unsupported
+    assert not meaning.outcome(PARTY, party(1.9), **meaning.held_out()).unsupported
+    assert meaning.outcome(PARTY, party(1.46), **meaning.held_out()).unsupported  # an insured person's account
+    assert not meaning.outcome(PARTY._replace(ratio=None), party(0.)).unsupported
     # The line and the rival are part of the question's version.
     assert len({meaning.version(OWN), meaning.version(OWN._replace(ratio=5.)), meaning.version(OWN._replace(rival="FORMER"))}) == 3
 

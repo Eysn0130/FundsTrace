@@ -142,9 +142,11 @@ PARTY_ACCOUNT = Kind(
      "THIRD": "第三方的号码：担保人、代办人、经办人、收费方、上级单位等",
      "NOT": "不是账号或卡号：凭证号、商户代码、流水号、证件号、手机号等"},
     "PARTY", "party-account",
-    # A role beside the payment (a backer, a clerk) is the rival. Its ratio line and its word lists are set from
-    # the party part of the wide test; until then it has neither, and the support lines alone stand.
-    unasked=ONE_SIDE, both_sides=BOTH_SIDES, rival="THIRD")
+    # A role beside the payment (a backer, a clerk) is the rival. On the party part of the wide test the review
+    # said yes to none of 100 near-misses, and the sealed count was clean without a ratio line; one near-miss (an
+    # insured person's account) still passed the lowered support lines and three stood just under them. At 3.25
+    # none passes before the review, and the nearest stands further off than two computers were seen to differ.
+    unasked=ONE_SIDE, both_sides=BOTH_SIDES, words="party-account", rival="THIRD", ratio=3.25)
 KINDS = {kind.name: kind for kind in (OWN_NUMBER, PARTY_ACCOUNT)}
 for _kind in KINDS.values():
     if _kind.yes not in _kind.meanings or not _kind.facts or OPEN in _kind.meanings:
@@ -218,10 +220,23 @@ def _own_number_group(heading):
     return "shut" if _SOMEBODY.search(before) or _SOMEBODY_ENGLISH.search(english) else "ask"
 
 
-_WORDS = {"own-number": _own_number_group}
+def _party_group(heading):
+    """The group of a heading for import's question: "shut" or "ask".
+
+    Shut is a heading the own-number lists decide as the book's own number (本户账号, 我司账号, ThisAccountNo): it
+    names the book, not the other party. Import has no group decided by rule, since the plain words for the other
+    party are the import's own rules' business and are read there; and none shut by the form of a word, since
+    the other party is itself named by words of that form (往来人, 相对方, 交易对象), so the form cannot tell a
+    party from a backer. The models and the review told them apart on the wide test."""
+    return "shut" if _own_number_group(heading) == "rule" else "ask"
+
+
+_WORDS = {"own-number": _own_number_group, "party-account": _party_group}
 _WORDS_SHA256 = {"own-number": sha256("\0".join((
     _HOLDER, _STATE, _NOUN, _ENGLISH, _SAYS_ACCOUNT.pattern, _A_MERE_CODE.pattern, _OUR_BANK, _SOMEBODY.pattern,
     _SOMEBODY_ENGLISH.pattern, _NOT_SOMEBODY, _NUMBER_WORDS, _OTHER_SIDE.pattern)).encode()).hexdigest()}
+# Import's lists are the own-number lists read another way.
+_WORDS_SHA256["party-account"] = sha256(("own-rule-shut\0" + _WORDS_SHA256["own-number"]).encode()).hexdigest()
 for _kind in KINDS.values():
     if _kind.words is not None and _kind.words not in _WORDS:
         raise ValueError("a kind's word lists are registered")
@@ -247,7 +262,7 @@ def group(kind, heading):
 
     "unasked": the form never asks about it (`packet`), and the place stays open. "rule": the program decides it
     as the kind's allowing meaning from the words alone. "shut": the place stays open. "ask": the models are
-    asked. A kind without word lists has only "unasked" and "ask"."""
+    asked. A kind without word lists has only "unasked" and "ask"; import's has no "rule"."""
     written = " ".join(str(heading or "").split())
     if not _asked_whole(kind, written):
         return "unasked"
