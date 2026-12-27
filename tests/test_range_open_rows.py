@@ -8,8 +8,9 @@ import json
 
 import pytest
 
-from app import balance_chain, db, principal_ledger
+from app import balance_chain, db, ledger_navigation, principal_ledger, table_amount_sign
 from app.services import trace_group_evidence
+import test_feedback_import_api as archives
 from test_automatic_table_import import preview
 from test_feedback_import_api import complete
 from test_proven_destinations import A, B, C, D, E, NAMES, imported, rows_by, statement
@@ -143,6 +144,16 @@ def test_a_card_of_the_account_is_the_account(client, make_case):
     assert _held(cid)
 
 
+def test_the_numbers_of_all_accounts_read_together_are_those_read_one_by_one(client, make_case):
+    cid = make_case("SYN numbers together")
+    imported(client, cid, _carded(statement(A, ("2025-01-02 09:00:00", E, "出", "9.00"))), "card.csv")
+    imported(client, cid, _own(D, CARD), "d.csv")
+    accounts = ledger_navigation._own_accounts(cid)
+    together = ledger_navigation.known_numbers(cid, accounts)
+    assert CARD in together[A] and {A, D} <= {*accounts}
+    assert together == {account: ledger_navigation.known_numbers(cid, [account])[account] for account in accounts}
+
+
 def test_a_number_in_another_column_counts_no_more_than_on_a_posted_row(client, make_case):
     """The party is what the party's column says; a payment another ledger books with it blank holds back nothing either."""
     cid = _started(client, make_case, _BOOK)
@@ -231,6 +242,28 @@ def test_a_posted_row_in_gold_is_none_of_the_yuan_ledger(client, make_case):
     assert not _held(cid)
     imported(client, cid, _open(A, C, side="出", currency="本外币", clock="2026-05-19 09:40:00"), "unread.csv")
     assert _range(cid)["conditional_group_share"] is None
+
+
+@pytest.mark.parametrize("currency,held", [("GLD", False), ("XAU", False), ("Q7", True)])
+def test_an_account_with_rows_in_gold_alone_holds_back_no_yuan(client, make_case, currency, held):
+    """The import cannot read such a code, books none of the rows, and so has no ledger of theirs either."""
+    cid = _started(client, make_case)
+    rows = [archives.transaction(**{"交易卡号": UNBOOKED, "交易币种": currency, "交易流水号": f"SYN-G{place}",
+                                    "交易时间": f"2026-05-19 09:3{place}:00"}) for place in range(2)]
+    complete(client, cid, archives.preview(client, cid, archives.archive(rows)))
+    [found] = db.q_raw("""select count(*) kept from import_records where case_id=? and disposition='unresolved'
+        and reason_code='invalid_currency'""", [cid])
+    assert found["kept"] == 2
+    assert _held(cid) is held
+
+
+def test_gold_is_read_only_where_nothing_beside_it_writes_another_currency():
+    def printed(*currencies, flag="出"):
+        cells = [{"role": "flag", "raw": flag}, *({"role": "currency", "raw": raw} for raw in currencies)]
+        return ledger_navigation._printed_metal(table_amount_sign.question({"cny", "other"}, cells, "", field="currency"))
+    assert printed("GLD") == printed("gld ", "") == "GLD"
+    assert printed("GLD", "CNY") is printed("GLD", "XAU") is printed("GLD", "01") is printed("GLD", flag="出-美元") is None
+    assert printed("USD") is printed("01") is printed() is ledger_navigation._printed_metal(None) is None
 
 
 @pytest.mark.parametrize("status", [404, 503], ids=["gone", "not readable for now"])

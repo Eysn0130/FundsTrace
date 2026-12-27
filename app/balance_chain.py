@@ -637,6 +637,13 @@ def _cached(case_id, revision, part, compute):
     return value
 
 
+def kept(case_id, part, compute):
+    """What the journal of a case says as a whole, kept like its chain facts."""
+    from . import db
+    state = db.q_raw("select revision from analysis_state where case_id=?", [case_id])
+    return _cached(case_id, state[0]["revision"] if state else None, ("journal", part), compute)
+
+
 def _cached_member(case_id, revision, source_id, member_path):
     return _cached(case_id, revision, (source_id, member_path), lambda: _member(case_id, source_id, member_path))
 
