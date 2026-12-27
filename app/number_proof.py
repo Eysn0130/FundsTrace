@@ -17,7 +17,7 @@ at least ``AMOUNTS`` amounts, from at least ``BOOKS`` books that write the numbe
 were fixed before they were tried on a case they were not found on; do not tune them.
 
 A row of the number with no counterpart says nothing against a book: that is common for numbers known to be right. Nothing
-here is stored, and nothing is read as proved because a model said so.
+here is stored but by the caller of ``folds``, and nothing is read as proved because a model said so.
 
 What is proved is that these payments and receipts are one transfer each, no more: the number may be a card of several
 accounts, or one money is collected under. No other payment to the number is read, and the number is never tied to the account.
@@ -31,8 +31,8 @@ import unicodedata
 
 from . import account_keys, counterparty, db, mirror_cards, mirror_doubts, mirror_pairs
 
-# The reason of a proof by payments alone.
-RULE = "one_book_only"
+# The reason of a proof by payments alone, and the rule code of the pairs folded by it.
+RULE, CODE = "one_book_only", "number"
 DAYS, AMOUNTS, BOOKS = 3, 3, 2
 # The reason of a proof a place in the original made up for, and the reasons it may make up for: every other one stands.
 STATED, FEW = "stated_link", ("few_books", "few_days", "few_amounts")
@@ -89,6 +89,8 @@ class Pair(NamedTuple):
     free: bool
     # Free, and no second row may stand within _LONE of it either.
     alone: bool
+    # One of the rows is decided, but not with which: by count, or by an answer a later row now speaks against.
+    unsaid: bool
 
 
 def _written(number):
@@ -103,7 +105,8 @@ class Case:
     """One case's open numbers and the rows that may answer for them, read once."""
 
     def __init__(self, case_id, numbers=None, *, links=None, settled=None, apart=frozenset(), marked=frozenset()):
-        """``settled``: the records already decided, in place of the stored pairs, which a rebuild is about to replace;
+        """``settled``: {record: its counterpart, None where that is not said} of the records already decided, in place of
+        the stored pairs, which a rebuild is about to replace;
         ``apart``: the pairs told apart; ``marked``: records that are no transfer, or whose balances speak against theirs."""
         self.case_id, self.links = case_id, links or mirror_cards._Links(case_id)
         self.settled, self.marked = settled, marked
@@ -223,19 +226,21 @@ class Case:
         left, right = Counter(row["writer"] for row in rows), Counter(row["other"] for row in rows)
         for row in rows:
             one, two = records.get(row["writer"]), records.get(row["other"])
-            still = met.get(row["writer"], row["other"]) == row["other"] and met.get(row["other"], row["writer"]) == row["writer"]
+            peers = met.get(row["writer"], row["other"]), met.get(row["other"], row["writer"])
+            still = peers == (row["other"], row["writer"])
+            unsaid = None in peers and all(peer in (None, own) for peer, own in zip(peers, (row["other"], row["writer"])))
             free = (still and not row["rivals"] and left[row["writer"]] == right[row["other"]] == 1 and one is not None and two is not None
                     and dated.isdisjoint((row["writer"], row["other"])) and self.marked.isdisjoint((row["writer"], row["other"]))
                     and not (self._another(one["payee_name" if row["paying"] else "payer_name"], two)
                              or self._another(two["payer_name" if row["paying"] else "payee_name"], one))
                     and not (one["event"] or two["event"]) and one["basis"] == two["basis"]
                     and mirror_pairs.posting_order(*((one, two) if row["paying"] else (two, one)), dated) != mirror_pairs.VIOLATES)
-            against = frozenset((row["writer"], row["other"])) in self.apart or one is not None and two is not None and (
+            against = "apart" if frozenset((row["writer"], row["other"])) in self.apart else one is not None and two is not None and (
                 mirror_pairs._numbers_contradict(references, row["writer"], row["other"])
                 or apart(one["payee_name" if row["paying"] else "payer_name"], two)
                 or apart(two["payer_name" if row["paying"] else "payee_name"], one))
             self.pairs[row["number"]].append((Pair(row["writer"], row["other"], row["own"], row["clock"].date(), row["amount"],
-                                                   row["book"], row["paying"], still, free, free and not row["crowded"]), against))
+                                                   row["book"], row["paying"], still, free, free and not row["crowded"], unsaid), against))
 
     def _somebody_else(self, number, book):
         """Whether a row of the case writes the number with the name of plainly another person than any the book has."""
@@ -259,15 +264,17 @@ class Case:
     def _met(self, ids):
         """{record: its counterpart, None where that is not said} of those among ``ids`` that are decided."""
         if self.settled is not None:
-            return dict.fromkeys(self.settled.intersection(ids))
+            return {one: self.settled[one] for one in ids if one in self.settled}
         met = {row["flow_id"]: row["peer_id"] for row in db.q_raw(
             "select flow_id,peer_id from mirror_pairs where case_id=? and flow_id in (select unnest(?::bigint[]))", [self.case_id, ids])}
         return met | dict.fromkeys(row["flow_id"] for row in db.q_raw(
             "select flow_id from mirror_fold_groups where case_id=? and flow_id in (select unnest(?::bigint[]))", [self.case_id, ids]))
 
-    def answer(self, number, book, less=frozenset(), *, witness=None, found=None):
+    def answer(self, number, book, less=frozenset(), *, witness=None, found=None, unasked=False):
         """Whether ``number`` is proved another number of ``book`` (an account as the case's books are named), without the rows
-        ``less``. ``witness``, ``found``: as ``prove`` takes them."""
+        ``less``. ``witness``, ``found``: as ``prove`` takes them. ``unasked``: for a fold nobody is asked about, only pairs
+        count that no second row may stand within _LONE of, and another book is also heard where its pair is ``unsaid``. A
+        pair the user told apart speaks against the book whatever became of its records."""
         key = _written(number)
         if key is None:
             return Answer(False, "number_unusable")
@@ -278,11 +285,11 @@ class Case:
         met = self.pairs.get(key, ())
         if not any(pair.book == book for pair, _ in met):
             return Answer(False, "no_receipt")
-        if any(pair.book != book and pair.open for pair, _ in met):
+        if any(pair.book != book and (pair.open or unasked and pair.unsaid) for pair, _ in met):
             return Answer(False, "another_book")
-        if any(against for pair, against in met if pair.book == book and pair.open):
+        if any(against and pair.open or against == "apart" for pair, against in met if pair.book == book):
             return Answer(False, "contradicted")
-        pairs = [pair for pair, _ in met if pair.free and less.isdisjoint((pair.writer, pair.other))]
+        pairs = [pair for pair, _ in met if (pair.alone if unasked else pair.free) and less.isdisjoint((pair.writer, pair.other))]
         if not pairs:
             return Answer(False, "no_free_pair")
         for reason, value, least in (("few_books", len({pair.own for pair in pairs}), BOOKS),
@@ -373,6 +380,26 @@ def confirm(case_id, number, book, *, witness=None):
     return answer
 
 
+def folds(case_id, links, classes, settled, apart, serials, withheld=frozenset(), written=None):
+    """([(payment, receipt)] the open numbers' proofs by payments show to be one transfer each, {(record, role): (account,
+    basis)} of the ends they are read by). What the pairs of the older rules must pass, these must too. ``written``: the ends
+    the case reads already; the caller stores what is returned with them. ``settled``: as ``Case`` takes it. A payment decided
+    already counts for its book, and against another one, but is not returned."""
+    reversals, paired = classes.reversals
+    case = Case(case_id, links=links, settled=settled, apart=apart, marked=frozenset({*reversals, *paired, *withheld}))
+    less, asked = frozenset(), [(number, book) for number, met in case.pairs.items() for book in {pair.book for pair, _ in met}]
+    while proved := {key: answer.payments for key in asked if (answer := case.answer(*key, less, unasked=True)).proved
+                     and not settled.keys() >= {one for pair in answer.payments for one in pair}}:
+        # What speaks against a pair takes it out of its proof as well; without it the rows around the others may read
+        # otherwise: until none fails.
+        found, ends = _shown(case, proved)
+        against = _against(case, found, classes, serials, {**(written or {}), **ends})
+        if not against:
+            return found, ends
+        less |= against
+    return [], {}
+
+
 def _plain(heading):
     return re.sub(r"\s+", "", unicodedata.normalize("NFKC", heading or ""))
 
@@ -446,12 +473,14 @@ def _against(case, found, classes, serials, ends):
 
 
 def _shown(case, proved):
-    """The pairs of ``proved`` ({(number, book): pairs of records}) and {(record, role): (account, basis)} of the
+    """The pairs of ``proved`` ({(number, book): pairs of records}) not decided yet and {(record, role): (account, basis)} of the
     ends they are read by."""
     found, ends = [], {}
     for (number, book), payments in proved.items():
         books = len({case.records[flow_id]["self_account"] for pair in payments for flow_id in pair} - {book})
         for ids in payments:
+            if case.settled is not None and ids[0] in case.settled:
+                continue
             payment, receipt = (case.records[flow_id] for flow_id in ids)
             found.append((payment, receipt))
             writer, role = (receipt, "payer") if payment["self_account"] == book else (payment, "payee")
