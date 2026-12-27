@@ -104,7 +104,8 @@ QUESTION_LIMIT = "question_limit"
 # The question limit is a budget, and a column decided meanwhile was not asked: unfinished.
 registry.register_reasons({"heading_not_single_line", "too_many_columns"}, kind="improvable")
 registry.register_reasons({"no_open_columns"}, kind="undecidable")
-registry.register_reasons({"column_already_decided", QUESTION_LIMIT, "first_support_low", "review_not_yes"})
+registry.register_reasons({"column_already_decided", QUESTION_LIMIT, "first_support_low", "first_names_other_meaning",
+                           "review_not_yes"})
 # An answer whose whole column does not fit is never offered.
 SHAPE_VETO = "answer_shape_mismatch"
 registry.register_reasons({SHAPE_VETO, import_proofs.DIRECTION_CONFLICT}, kind="improvable")
@@ -894,8 +895,10 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         if plan.first_yes:
             gate = gates.Gate(True, PARTY_FIELD, None)
         elif not plan.ask_review:
-            # Both name something else, or one gives the other party too little support: no review could change it.
-            gate = gates.Gate(False, None, "first_abstained" if outcome.state == "agreed" else "first_support_low")
+            # No review could change it: both name something else, or one gives the other party too little support or
+            # names something else too surely.
+            gate = gates.Gate(False, None, "first_abstained" if outcome.state == "agreed" else
+                              heading_meaning.may_write(kind, outcome, review_yes=True, proved=True)[1])
         else:
             gate = gates.first_agreement(first, threshold=(heading_meaning.held_out() if heading_meaning.HELD_OUT else
                                                            heading_meaning.product(measured.first_threshold if measured else None))
@@ -907,16 +910,16 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                 not plan.ask_review)
 
     def path_ended(decision, reason, counts, accepts=False, **said):
-        """The attempt after its review: `reason` why the review path gives no yes, None for a yes. A review that
-        came to its end leaves `review_path_accepts`, 1 or 0: what this path alone gives. One that did not leaves none.
+        """The attempt after its review: `reason` why the review path gives no yes, None for a yes.
 
-        Only in a held-out run is the review also asked where the first models agree (`heading_meaning.plan`). Their
-        agreement then stays the answer. A review that did not come to its end is asked again there too: finished
-        without it, the attempt would hide that this case was never measured."""
+        In a held-out run a review that came to its end leaves `review_path_accepts`, 1 or 0: what this path alone
+        gives. One that did not leaves none. Only there is the review also asked where the first models agree
+        (`heading_meaning.plan`). Their agreement then stays the answer. A review that did not come to its end is asked
+        again there too: finished without it, the attempt would hide that this case was never measured."""
         # An answer that names no option is the model's own: asked again it is the same.
         ended = not reason or reason == "review_invalid" or _outcome(reason)[0] in registry.SETTLED and (
             reason != "investigation_tool_failed")
-        if ended:
+        if heading_meaning.HELD_OUT and ended:
             counts = {**counts, "review_path_accepts": int(accepts)}
             if decision.gate.passed:
                 return replace(decision, counts=counts)
@@ -962,7 +965,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             reason, counts = result.reason, {**counts, **result.counts}
         if not reason and gate.passed and not decision.gate.passed:
             granted[PARTY_FIELD] = entry_
-        accepts = heading_meaning.review_accepts(kind, found, cited=cited, proved=check.supported)
+        accepts = heading_meaning.HELD_OUT and heading_meaning.review_accepts(kind, found, cited=cited, proved=check.supported)
         return path_ended(decision, reason, counts, accepts, review=PARTY_FIELD if found.look == kind.yes and found.both_orders(kind)
                           else import_columns.ABSTAIN)
 

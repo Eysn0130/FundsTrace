@@ -479,6 +479,8 @@ def _attempt(case):
     # And for one that gives the other party too little probability, whatever it chose.
     ((("PARTY", .6), ("PARTY", .5, {"PARTY": .85, "THIRD": .15})), {}, "first_support_low"),
     ((("PARTY", .6, {"PARTY": .25, "THIRD": .2}), ("PARTY", .5)), {}, "first_support_low"),
+    # Enough probability for the other party, but another meaning named surely enough in both orders.
+    ((("THIRD", .6, {"PARTY": .35, "THIRD": .6}), ("PARTY", .95)), {}, "first_names_other_meaning"),
 ])
 def test_the_review_looks_and_then_answers_in_both_orders_and_offers_only_a_threefold_yes(
         client, make_case, models, reviewer, first, said, reason):
@@ -547,7 +549,8 @@ NEAR = (("PARTY", .76), ("PARTY", .95))
 
 @pytest.mark.parametrize("held_out,first,said,offered,ended,accepts", [
     # In the product a review is asked only where the first models leave the question open.
-    (False, SURE, {}, True, None, None), (False, NEAR, {}, True, None, 1), (False, NEAR, {"look": "THIRD"}, False, "review_disagree", 0),
+    (False, SURE, {}, True, None, None), (False, NEAR, {}, True, None, None),
+    (False, NEAR, {"look": "THIRD"}, False, "review_disagree", None),
     (False, UNSURE, {"look": None}, False, "investigation_unserved", None),
     # In a held-out run also where they agree near the gate: their answer stands, and the review's is counted apart.
     (True, SURE, {}, True, None, None), (True, NEAR, {}, True, None, 1), (True, NEAR, {"look": "THIRD"}, True, None, 0),
@@ -602,7 +605,8 @@ def test_where_no_agreement_writes_the_review_decides_an_agreement_too(client, m
     decisions = staged(client, case, view).raise_for_status().json()["decisions"]
     assert [d["field"] for d in decisions if d["status"] == "suggested"] == ["counter_account"] * offered
     _, told, counts = _attempt(case)
-    assert counts["review_path_accepts"] == offered and len(reviewer["seen"]) == 1 and (offered or told == reason)
+    # The review path's own count belongs to a held-out run.
+    assert "review_path_accepts" not in counts and len(reviewer["seen"]) == 1 and (offered or told == reason)
 
 
 def test_the_headings_a_review_is_shown_hold_no_identity_value_and_no_instruction():
