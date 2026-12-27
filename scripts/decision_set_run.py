@@ -104,6 +104,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
 # The file that marks a data folder as a held-out run's own: `heading_meaning.HELD_OUT_MARK`, named here because
 # the folder is marked before the program is loaded. The run stops if the program knows another name.
 HELD_OUT_MARK = "held-out-run"
+FIRST_FILE = "a first file was not imported: "
 START_KEYS = ("backend", "device", "offload_layers", "build", "server_build", "parameters_sha256",
               "first_parameters_sha256", "threads", "qwen_threads", "answers_differ")
 
@@ -144,9 +145,10 @@ def _lines(path):
     """The whole lines of a JSON-lines file. A last line cut by a stop is not one."""
     found = []
     if path.exists():
-        for line in path.read_text("utf-8").splitlines():
+        # By bytes and by this one line end: a stop may cut a character, and a name may hold another kind of line end.
+        for line in path.read_bytes().split(b"\n"):
             try:
-                entry = json.loads(line)
+                entry = json.loads(line.decode("utf-8"))
             except ValueError:
                 continue
             if isinstance(entry, dict) and "id" in entry:
@@ -161,7 +163,7 @@ def _setting(run):
 
 def uncountable(out):
     """{reason: the answered cases it holds for} of a run's folder. A run with any is not to be counted.
-    "no_details", "not_held_out", "another_setting" than the first case, "review_not_recorded" (the review was asked and
+    "answered_twice", "no_details", "not_held_out", "another_setting" than the first case, "review_not_recorded" (the review was asked and
     its own answer is missing), and "review_line_wrong" (more than one line, or one the details speak against)."""
     out, found = Path(out), {}
     answered = [entry["id"] for entry in _lines(out / "answers.jsonl")]
@@ -169,7 +171,9 @@ def uncountable(out):
     # The last details written for a case are those of its answer.
     details = {entry["id"]: entry for entry in _lines(out / "details.jsonl")}
     first = next((_setting(details[name].get("run")) for name in answered if name in details), None)
-    for name in answered:
+    if twice := sorted({name for name in answered if answered.count(name) > 1}):
+        found["answered_twice"] = twice
+    for name in dict.fromkeys(answered):
         entry = details.get(name)
         if entry is None:
             found.setdefault("no_details", []).append(name)
@@ -186,14 +190,17 @@ def uncountable(out):
     return found
 
 
-def _mend(out):
+def _mend(out, *, counted=True):
     """Before the first case of a start: what a stop left half done. A line that was cut gets its end, so that the next one
-    stands by itself, and a line of reviewed.jsonl whose case has no answer line is moved to dropped.jsonl."""
+    stands by itself, and a line of reviewed.jsonl whose case has no answer line is moved to dropped.jsonl.
+    ``counted`` false: the files of the counted part are left as they are."""
     for path in out.glob("*.jsonl"):
-        content = path.read_bytes()
+        content = path.read_bytes() if counted or path.name.startswith(("looked", "first")) else b""
         if content and not content.endswith(b"\n"):
             with open(path, "ab") as file:
                 file.write(b"\n")
+    if not counted:
+        return
     answered, lines = {entry["id"] for entry in _lines(out / "answers.jsonl")}, _lines(out / "reviewed.jsonl")
     early = [entry for entry in lines if entry["id"] not in answered]
     if early:
@@ -218,8 +225,9 @@ def _program():
     return whole.hexdigest()
 
 
-def _drain(app, timeout=300):
-    """After a case that failed: nothing it asked may still be running, or it would answer into the next case's record."""
+def _drain(app, error, timeout=300):
+    """After a case that failed and is listed: nothing it asked may still be running, or it would answer into the next
+    case's record. An import that was not waited out could still ask later: the run stops there."""
     from app import db
     from app.services.decisions import import_queue
 
@@ -227,7 +235,7 @@ def _drain(app, timeout=300):
     if queue is not None:
         for row in db.q_raw("select id from cases"):
             queue.drop_case(int(row["id"]))
-    if not import_queue.settle(app, timeout):
+    if not import_queue.settle(app, timeout) or str(error) in ("import_timeout", FIRST_FILE + "timeout"):
         raise SystemExit("a failed case does not stop asking: the run is stopped. Start it again")
 
 
@@ -424,7 +432,7 @@ def import_party(client, app, question, folder, recorder, timeout):
         view = _preview(client, case, folder / name)
         job = _job(client, case, view) if "import_id" in view else {"stage": "preview_refused", "code": view.get("code")}
         if job["stage"] != "done":
-            raise RuntimeError(f"a first file was not imported: {job['stage']}")
+            raise RuntimeError(FIRST_FILE + job["stage"])
         books.append((job.get("result") or {}).get("ok"))
     if not import_queue.settle(app, timeout):
         raise TimeoutError("the questions of the first files did not finish")
@@ -440,7 +448,9 @@ def import_party(client, app, question, folder, recorder, timeout):
         "select position, outcome, reason, gate_passed, runtime_revision, counts_json from model_attempts "
         "where case_id=? order by recorded_at, rowid", [case]) if revision and row["position"].startswith(revision[:12] + ":")}
     for row in last.values():
-        if row["outcome"] in ("failed", "stale", "not_enabled"):
+        # `review_invalid`: the model's own bad answer, the same if asked again. Of the party question it leaves its counts, and
+        # where they are missing the check below says so; another column's question does not touch this answer.
+        if row["outcome"] in ("failed", "stale", "not_enabled") and row["reason"] != "review_invalid":
             raise Unfinished("question_" + (row["reason"] or row["outcome"]))
     attempts = [{"position": row["position"].split(":")[-1], "outcome": row["outcome"], "reason": row["reason"],
                  "gate_passed": row["gate_passed"], "runtime_revision": row["runtime_revision"],
@@ -476,11 +486,6 @@ def import_party(client, app, question, folder, recorder, timeout):
     # finished (`review_path_accepts`, 1 or 0), also where the first models had settled the case.
     from app.services.decisions import heading_meaning
 
-    if (getattr(heading_meaning, "HELD_OUT", False) and not looked and any(sent for _, _, sent in recorder.plans)
-            and any(attempt["outcome"] == "failed" for attempt in attempts)):
-        # The form sent the case to the review, the review never started, and an attempt failed (the review host
-        # was down, a procedure did not load). That is no refusal: the case is unfinished and is run again.
-        raise Unfinished("review_not_started")
     reviewed = None
     counted = [(attempt["position"], attempt["counts"]) for attempt in attempts
                if "review_path_accepts" in attempt["counts"]]
@@ -632,14 +637,16 @@ def main():
         raise SystemExit("--looked follows a held-out run of all three models on a start that ships: use it "
                          "with --held-out, without --first-only and --device")
     checked = _sealed(folder)
+    if args.held_out and not args.start:
+        raise SystemExit("a held-out run is made for one start of the review model: name it with --start")
     if args.held_out and (checked is None or _unlisted(folder, questions)):
         raise SystemExit("a held-out run needs seal.json with every case's files in it: nothing was run")
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     answers, reviewed, failed, details, firsts = (out / name for name in (
         "answers.jsonl", "reviewed.jsonl", "failed.jsonl", "details.jsonl", "first.jsonl"))
+    _mend(out, counted=not args.first_only and not args.looked)
     if not args.first_only and not args.looked:
-        _mend(out)
         # Both answer files are there from the start of a run, empty if there is nothing yet.
         answers.touch()
         reviewed.touch()
@@ -699,7 +706,9 @@ def main():
         config.pop("review", None)  # no review host: the two first models answer and nothing follows
     from app.services.decisions import number_question
 
-    run = {"kind": args.kind, "form": heading_meaning.VERSION, "program": _program(),
+    # The set by its own files: another one in the same folder would be another run.
+    digest = lambda name: sha256((folder / name).read_bytes()).hexdigest() if (folder / name).is_file() else None
+    run = {"set": [digest("questions.jsonl"), digest("seal.json")], "kind": args.kind, "form": heading_meaning.VERSION, "program": _program(),
            "question": [heading_meaning.version(getattr(heading_meaning, ASKS[args.kind])),
                         *(number_question.questions() if args.kind == "number" else ())],
            "weights": {role: entry["sha256"] for role, entry in sorted(config["weights"].items())}, "review": review.REVIEW_VERSION,
@@ -712,7 +721,7 @@ def main():
         last_details = {entry["id"]: entry for entry in _lines(details)}
         other = [one for one in wanted if any((last_details.get(one, {}).get("run") or {}).get(name) != run[name]
                                                  for name in ("kind", "form", "review", "held_out", "start",
-                                                              "program", "question", "weights"))]
+                                                              "program", "question", "weights", "set"))]
         if other:
             raise SystemExit(f"{len(other)} cases of this range were counted under another setting, start or form "
                              "than this pass is started with; nothing was run")
@@ -724,8 +733,9 @@ def main():
               f"{len(beyond & done)} already looked at; "
               f"seal: {'not there' if checked is None else f'{checked} files checked'}", flush=True)
     else:
-        if any(_setting(entry.get("run")) != _setting(run) for entry in _lines(firsts if args.first_only else details)
-               if entry["id"] in done):
+        # The last details of a case are those of its answer; earlier ones may be of a start that gave none.
+        last_details = {entry["id"]: entry for entry in _lines(firsts if args.first_only else details)}
+        if any(_setting(entry.get("run")) != _setting(run) for name, entry in last_details.items() if name in done):
             raise SystemExit("this folder's cases were answered under another program, question, model or setting: "
                              "nothing was run. Start in a new folder")
         print(f"set of {len(questions)} cases, {args.first} to {last}; {len(done)} already answered; "
@@ -761,8 +771,6 @@ def main():
                     except Exception:  # noqa: BLE001
                         facts = {}
                     start = {key: facts[key] for key in START_KEYS if key in facts}
-                    if error is not None:
-                        _drain(app)
                     if args.looked:
                         # What the review itself said, and nothing of the counted files. A case without an
                         # answer of the review is written as such: this pass counts for nothing and is not
@@ -778,6 +786,8 @@ def main():
                                                 "start": start, "run": run, "seconds": seconds})
                         _write(looked, {"id": question["id"], "yes": yes, "reason": reason})
                         print(f"{position}/{len(questions)} looked {seconds}s", flush=True)
+                        if error is not None:
+                            _drain(app, error)
                         if stop:
                             # The lines stopped the case again and the program still gave another answer than in
                             # the counted part: the pass changed more than whom it asks.
@@ -789,6 +799,8 @@ def main():
                         _write(firsts, {"id": question["id"], "first_requests": recorder.first_requests,
                                         "readings": recorder.readings, "start": start, "run": run, "seconds": seconds})
                         print(f"{position}/{len(questions)} {seconds}s", flush=True)
+                        if error is not None:
+                            _drain(app, error)
                         continue
                     if error is not None:
                         # A kind's own "unfinished" carries a code that holds nothing of the case; any other
@@ -801,6 +813,7 @@ def main():
                             "readings": recorder.readings, "plans": recorder.plans, "looks": recorder.looks,
                             "reviews": recorder.reviews, "gates": recorder.gates, "start": start, "run": run})
                         print(f"{position}/{len(questions)} failed ({type(error).__name__})", flush=True)
+                        _drain(app, error)
                         continue
                     detail = {"id": question["id"], "number": position, **more, "start": start, "run": run, "seconds": seconds}
                     if args.start:

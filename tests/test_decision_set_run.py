@@ -127,7 +127,11 @@ def test_what_a_stop_left_half_done_is_put_right_before_the_next_case(runner, tm
         runner._write(reviewed, {"id": name, "asked": True})
     with open(answers, "a", encoding="utf-8") as out:
         out.write('{"id": "c", "ask')
+    with open(tmp_path / "details.jsonl", "ab") as out:
+        out.write('{"id": "c", "file": "一'.encode()[:-1])  # inside a character
     runner._mend(tmp_path)
+    runner._write(tmp_path / "details.jsonl", {"id": "e", "file": "一\u2028二"})
+    assert runner._lines(tmp_path / "details.jsonl") == [{"id": "e", "file": "一\u2028二"}]
     runner._write(answers, {"id": "d"})
     assert [entry["id"] for entry in runner._lines(answers)] == ["a", "d"]
     assert [entry["id"] for entry in runner._lines(reviewed)] == ["a"]
@@ -274,36 +278,47 @@ def test_a_failed_case_asks_nothing_more_before_the_next_one(runner, client, mak
     dropped, idle, case = [], [True], make_case("SYN set")
     monkeypatch.setattr(client.app.state, "decision_queue", SimpleNamespace(drop_case=dropped.append), raising=False)
     monkeypatch.setattr(import_queue, "settle", lambda app, timeout: idle[0])
-    runner._drain(client.app)
+    runner._drain(client.app, RuntimeError("synthetic"))
     assert case in dropped
-    idle[0] = False
-    with pytest.raises(SystemExit):
-        runner._drain(client.app)
+    # An import that runs on, or a question that does: the run stops.
+    for error, waits in ((runner.Unfinished("import_timeout"), True), (RuntimeError("synthetic"), False)):
+        idle[0] = waits
+        with pytest.raises(SystemExit):
+            runner._drain(client.app, error)
 
 
-@pytest.mark.parametrize("outcome,reason", [("failed", "model_timeout"), ("stale", "evidence_changed"), ("undecided", "review_disagree")])
-def test_an_import_question_that_did_not_end_is_no_answer(runner, client, make_case, monkeypatch, outcome, reason):
+BAD = '{"review_path_accepts": 0, "review_path_review_invalid": 1}'
+
+
+@pytest.mark.parametrize("outcome,reason,counts,ends", [
+    ("failed", "model_timeout", "{}", False), ("stale", "evidence_changed", "{}", False), ("undecided", "first_support_low", "{}", True),
+    ("failed", "review_invalid", BAD, True), ("failed", "review_invalid", "{}", False)],
+    ids=["failed", "stale", "answered", "the-models-bad-reply", "a-bad-reply-without-its-counts"])
+def test_an_import_question_that_did_not_end_is_no_answer(runner, client, make_case, monkeypatch, outcome, reason, counts, ends):
     """The table's own question decides, and a finished one of the first files does not stand in for it."""
     from types import SimpleNamespace
 
     from app import db
-    from app.services.decisions import import_queue
+    from app.services.decisions import heading_meaning, import_queue
     made = make_case("SYN set")
+    monkeypatch.setattr(heading_meaning, "HELD_OUT", True)
     monkeypatch.setattr(runner, "_preview", lambda *_: {"import_id": "i", "ready_evidence": {"revision": "f" * 64}, "columns": ["a"], "mapping": {}})
     monkeypatch.setattr(import_queue, "settle", lambda *_: True)
     rows = [{"position": "e" * 12 + ":0:1:c1", "outcome": "undecided", "reason": "review_disagree", "gate_passed": None, "runtime_revision": "r",
              "counts_json": '{"review_path_accepts": 0, "review_path_review_disagree": 1}'},
-            {"position": "f" * 12 + ":0:1:c1", "outcome": outcome, "reason": reason, "gate_passed": None, "runtime_revision": "r", "counts_json": "{}"}]
+            {"position": "f" * 12 + ":0:1:c1", "outcome": outcome, "reason": reason, "gate_passed": None, "runtime_revision": "r", "counts_json": counts}]
     monkeypatch.setattr(db, "q_raw", lambda *_: rows)
     replies = SimpleNamespace(post=lambda *_, **__: SimpleNamespace(json=lambda: {"id": made}),
                               get=lambda *_, **__: SimpleNamespace(status_code=200, json=lambda: {"decisions": []}))
-    recorder = SimpleNamespace(clear=lambda: None, first_requests=[{}], readings=[], plans=[], looks=[], reviews=[])
+    recorder = SimpleNamespace(clear=lambda: None, first_requests=[{}], readings=[], plans=[],
+                               looks=[{}] if reason == "review_invalid" else [], reviews=[])
     ask = lambda: runner.import_party(replies, None, {"first": [], "table": "t"}, Path("."), recorder, 1)
-    if outcome == "undecided":
+    if ends:
         _, details, reviewed = ask()
-        assert [one["position"] for one in details["attempts"]] == ["c1"] and "review_path" not in details and reviewed is None
+        assert [one["position"] for one in details["attempts"]] == ["c1"] and reviewed is None
+        assert details.get("review_path") == (None if counts == "{}" else {"accepts": False, "reasons": ["review_invalid"], "said_no": False})
     else:
-        with pytest.raises(runner.Unfinished, match="question_" + reason):
+        with pytest.raises(runner.Unfinished, match="review_unfinished" if reason == "review_invalid" else "question_" + reason):
             ask()
 
 
@@ -338,12 +353,23 @@ def test_a_run_from_its_first_case_to_its_end_and_a_restart_under_another_settin
     out = tmp_path / "out"
     call = ["run", "number", "--set", str(tmp_path / "set"), "--out", str(out), "--runtime", str(tmp_path / "runtime.json")]
     start = lambda *more: (monkeypatch.setattr("sys.argv", [*call, *more]), runner.main())
-    start("--held-out")
+    held = ("--held-out", "--start", "cpu")
+    with pytest.raises(SystemExit, match="--start"):
+        start("--held-out")
+    # A start that gave no answer, under another setting: its details stay and do not count against the answers after them.
+    out.mkdir()
+    runner._write(out / "details.jsonl", {"id": "a", "start_as_expected": False, "run": {"start": "vulkan"}})
+    start(*held)
     assert "END; 1 of this range not answered" in capsys.readouterr().out and [one["id"] for one in runner._lines(out / "failed-details.jsonl")] == ["b"]
     with pytest.raises(SystemExit, match="another program"):
         start()
     broken[0] = False
-    start("--held-out")
+    kept = (tmp_path / "set/questions.jsonl").read_text()
+    (tmp_path / "set/questions.jsonl").write_text(kept + "\n")  # another set, with the same ids
+    with pytest.raises(SystemExit, match="another program"):
+        start(*held)
+    (tmp_path / "set/questions.jsonl").write_text(kept)
+    start(*held)
     assert "END; 0 of" in capsys.readouterr().out and runner.uncountable(out) == {}
     assert [one["id"] for one in runner._lines(out / "reviewed.jsonl")] == ["a", "b"]
     # The same cases without the sealed setting, in a folder of their own: answered, and not to be counted.
@@ -353,4 +379,4 @@ def test_a_run_from_its_first_case_to_its_end_and_a_restart_under_another_settin
     assert ended.value.code == 3 and "not_held_out in 2 cases" in capsys.readouterr().out
     (tmp_path / "set/seal.json").unlink()
     with pytest.raises(SystemExit, match="seal.json"):
-        start("--held-out")
+        start(*held)
