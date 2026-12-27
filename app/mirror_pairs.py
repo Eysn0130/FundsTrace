@@ -5180,8 +5180,9 @@ def rebuild(case_id):
                                  serials, withheld | disputed)
     # Last, the records no rule above folds: a card paid here, its account's own book there.
     settled = {classes.rep(flow_id) for pair in (*found, *_keeping(three, classes)) for flow_id in pair[:2]} | held
-    # Of pairs folded by count alone nobody says which receipt is whose.
-    grouped = set().union(*together)
+    # Of pairs folded by count alone nobody says which receipt is whose. Nor does a model's answer say so to a rule that
+    # asks nobody: its records are taken, but neither count for it nor take another book's receipt out of the way.
+    grouped = set().union(*together, *(pair for pair, *_ in same if decisions[facts[pair][1]]["actor"] == "model"))
     peers = {one: other for pair in (*found, *_keeping(three + judged, classes)) if pair[0] not in grouped
              for one, other in (pair[:2], pair[1::-1])}
     carded, waiting = mirror_cards.folds(case_id, classes, settled, classes.expand(frozenset(apart)), serials, balance_conflicts,
