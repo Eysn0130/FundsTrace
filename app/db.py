@@ -617,7 +617,7 @@ def import_transaction(*, single_thread=False):
                 workers = min(workers, _active_headroom[1])
                 if workers > 1:
                     workers = min(workers, write_resources.idle_cpus())
-            current = c.execute(
+            current = _con.execute(  # Not through ``as_written``, whose order would be taken for the resting one.
                 "select current_setting('disabled_optimizers'),current_setting('threads')").fetchone()
             # Those of an import that still waits for a page to put them back are not the ones to go back to.
             if _resting_policy is None or _resting_policy[0] is not _con:
@@ -674,7 +674,8 @@ def as_written(case_id):
 
 
 class _AsWritten:
-    """The shared connection, for a thread within ``as_written``. A page that opens during a query waits for it."""
+    """The shared connection, for a thread within ``as_written``. A page that opens during a query waits for it.
+    A data frame named in a statement is not found through it: it is looked up in the frame that calls the engine."""
 
     _QUERY = re.compile(r"\s*(?:select|with|explain)\b", re.I)
 

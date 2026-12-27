@@ -123,6 +123,9 @@ def test_only_a_case_too_large_for_the_budget_is_read_in_the_written_order(datab
     with database.as_written(wide_case):
         with database.as_written(wide_case):
             pass
+        with database.import_transaction():
+            pass
+        assert database._con.execute(POLICY).fetchone() == resting
         assert "join_order" in database.con().execute(POLICY).fetchone()[0]
         with pytest.raises(RuntimeError, match="another statement"), database.raw_rows("select * from range(100000)") as rows:
             next(rows)
