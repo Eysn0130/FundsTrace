@@ -52,10 +52,11 @@ _NOTHING_SAID = re.compile(
 
 
 # A heading that speaks of an account or a card. Booking and transferring (记账, 转账) are no account.
-_BOOKING = re.compile(r"[转轉记記挂冲补入到出对結结销登过][账帐賬](?![号號户戶])")
-_ACCOUNT_WORDS = re.compile(r"[账帐賬]|卡|存折|折号|(?<!客)[户戶][号號]|[户戶][口头頭]|acc(?:oun)?t|acc(?=n|id|$)|a/c|card|iban", re.I)
+_BOOKING = re.compile(r"[转轉记記挂冲补入到出对結结销登过][账帐賬帳](?![号號户戶])")
+_ACCOUNT_WORDS = re.compile(r"[账帐賬帳]|卡|存[折摺]|折[号號]|(?<!客)[户戶][号號]|[户戶][口头頭]"
+                            r"|acc(?:oun)?t|acc(?=n|id|$)|a/c|ac(?=no|num)|(?-i:(?<=[a-z])AC$)|card|iban", re.I)
 # One that names the number itself: whatever else it says (账号及开户行, 账号/户名), the column writes an account.
-_ACCOUNT_NUMBER = re.compile(r"[账帐賬卡折][号號]|[户戶][口头頭]?[号號]码?|(?:acc(?:oun)?t?|a/c|card)(?:no|num|nbr|id)|iban", re.I)
+_ACCOUNT_NUMBER = re.compile(r"[账帐賬帳卡折][号號]|[户戶][口头頭]?[号號]码?|(?:acc(?:oun)?t?|a/c|ac|card)(?:no|num|nbr|id)|iban", re.I)
 # What a heading without such a word may name of the account other than its number.
 _OF_AN_ACCOUNT = re.compile(
     r"是否|(?:日期?|时间|時間|金额|金額|余额|餘額|类型|類型|类别|類別|种类|種類|性质|状态码?|狀態|标志|标识|标示|标记|币种|币别"
@@ -65,12 +66,19 @@ _OF_AN_ACCOUNT = re.compile(
 _OTHER_NUMBER = re.compile(r"(?:交易|银联|特约|收单)?(?:(?:商户|订单|凭证|传票|流水|日志|证件|身份证|发票|合同|柜员|网点|机构|终端)"
                            r"(?:编号|号码|代码|号))")
 # An account and a card named at once (交易账卡号, 账/卡号): the import does not settle which.
-_MIXED = re.compile(r"[账帐賬][号號]?[/、或]?卡|卡[号號]?[/、或]?[账帐賬]")
+_MIXED = re.compile(r"[账帐賬帳][号號]?[/、或]?卡|卡[号號]?[/、或]?[账帐賬帳]")
+# A cell that shows an account: a long run of digits, digits beside a mask, nothing but a mask, or the words for one hidden.
+_HIDDEN = r"脱敏|脫敏|隐藏|隱藏|屏蔽|保密"
+_SHOWS_ACCOUNT = re.compile(rf"\d{{10}}|\d[*＊×•●#]|[*＊×•●#]\d|^[\W_xX]+$|{_HIDDEN}")
 _ONLY_LAID_OUT = re.compile(r"[\s_()\[\]]+")
 
 
 def _plain(heading):
     return _ONLY_LAID_OUT.sub("", unicodedata.normalize("NFKC", str(heading or "")))
+
+
+def _shows_account(text):
+    return bool(_SHOWS_ACCOUNT.search(re.sub(r"[\s-]+", "", str(text))))
 
 
 def heading_of_account(heading):
@@ -92,7 +100,9 @@ def rivals(region, column):
 
     - by its cells: they write at least `LEAST_PARTIES` different whole account numbers, under any heading but one that
       as a whole names another kind of number (`_OTHER_NUMBER`: 商户号, 凭证号), since a heading fixes what its column holds;
-    - by its heading (`heading_of_account`), unless its cells tell otherwise.
+    - by its heading (`heading_of_account`), unless its cells tell otherwise;
+    - by both: the heading has a word for an account, whatever else it names, and a cell shows an account, whole, masked or
+      together with a bank or a name (`_shows_account`).
 
     Not settled is a column without a meaning, and one of several the import reads as the same own account or card, or
     whose heading names an account and a card at once.
@@ -113,8 +123,10 @@ def rivals(region, column):
             continue
         by_cells = (len({number for _, number in numbers if number}) >= LEAST_PARTIES
                     and not _OTHER_NUMBER.fullmatch(_plain(heading)))
-        wordy = judged and not any(re.search(r"[\d*＊×•●#]|[xX]{3}", text) for _, text in written)
-        if n in open_own or by_cells or heading_of_account(heading) and not wordy:
+        wordy = judged and not any(re.search(rf"[\d*＊×•●#]|[xX]{{3}}|{_HIDDEN}", text) for _, text in written)
+        # An account word beside another one (账户及开户行, 账户/户名): its cells tell which of them they hold.
+        shown = _ACCOUNT_WORDS.search(_BOOKING.sub("", _plain(heading))) and any(_shows_account(text) for _, text in written)
+        if n in open_own or by_cells or shown and not _OTHER_NUMBER.fullmatch(_plain(heading)) or heading_of_account(heading) and not wordy:
             found.append(n)
     return tuple(found)
 
