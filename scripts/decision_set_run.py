@@ -314,7 +314,11 @@ def main():
         if args.split:
             runtime._split = True
         try:
-            print("runtime", runtime.status(), flush=True)
+            status = runtime.status()
+            print("runtime", status, flush=True)
+            # Every case that needs the review would fail, one after the other, and the others would count.
+            if status["state"] != "ready" or status["review"]["state"] != "ready":
+                raise SystemExit("the models or the review host are not ready; nothing was run")
             with Recorder() as recorder:
                 for position, question in enumerate(questions, 1):
                     if not args.first <= position <= last or question["id"] in done:
