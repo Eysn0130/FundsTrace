@@ -81,7 +81,7 @@ def test_the_two_records_wait_together_until_answered(client, make_case, ours, t
 
 
 @pytest.mark.parametrize("ours,theirs", [
-    ([BEFORE, PAID, AFTER], [_blank(GOT, _0="2041-03-15 10:02:01"), SPENT]),
+    ([BEFORE, PAID, AFTER], [_blank(GOT, _0="2041-03-16 10:02:01"), SPENT]),  # The next day (test_mirror_same_day).
     ([BEFORE, PAID, AFTER], [_blank(GOT, _6="43.01"), SPENT]),
     ([BEFORE, PAID, AFTER], [_blank(GOT, _8="USD"), SPENT]),
     ([BEFORE, PAID, AFTER], [_blank(PAID, _1=B, _2=NAMES[B]), SPENT]),  # Both pay.

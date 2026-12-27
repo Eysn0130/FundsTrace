@@ -120,7 +120,9 @@ from .table_import import _ISO_CURRENCIES
 # rows whose balance shows both moved one book raise no question; a row only another list holds needs its gap in the named one.
 # v63: a receipt booked later the same day than its payment folds with it, where the two are alone in both books
 # (mirror_mutual.LATER_RULE).
-POLICY = "ledger-mirror-pairs-v63"
+# v64: a pair of one day that only one of the two rows ties to the other's book is asked about, also where the other writes
+# only a day, no number, or one nothing explains (mirror_cards._same_day); before, both counted without a word.
+POLICY = "ledger-mirror-pairs-v64"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)
