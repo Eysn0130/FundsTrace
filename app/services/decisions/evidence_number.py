@@ -25,12 +25,13 @@ import unicodedata
 import zipfile
 
 from ... import account_keys, db, import_originals
+from ...importer import OWN_IDENTITY_SYNONYMS
 from .. import imports, trace_review
 from ..cases import ServiceError
 from . import evidence_import, shown_text
 from .evidence import Finding, Tool, Unavailable
 
-VERSION = "evidence-number-v4"
+VERSION = "evidence-number-v5"
 TOOL = "number_in_original"
 # The most physical rows of a book's originals one search reads, and the most places it lists.
 ROWS = 400_000
@@ -50,6 +51,25 @@ _OTHER = frozenset({"counter_account", "counter_card"})
 _ROLE = {"own": "登记为本方账号或卡号", "other": "登记为对方账号或卡号", "read": "登记为其他用途",
          "candidate": "用途有并列候选，未定", "unread": "未登记用途", "unknown": "这张表的列用途没有逐列登记，读法不明",
          "outside": "不在流水行里（表头之上、表内说明行或表后），没有所属表头"}
+
+
+# What the import has settled of a place for the question whether it writes the book's own number (`heading_meaning.route`):
+# yes, or nothing at all. Every other role is no question.
+SETTLED_OWN = {"own": True, "unread": None}
+# A heading that names an account's and a card's number at once (交易账卡号, 账号/卡号) does not say which it writes: the import's
+# own list of such headings, and other spellings of them.
+_BOTH = r"(?:[/|、,\-(]|或者?|以?及|[和与])"
+_MIXED = re.compile(rf"[账帐][户]?号?{_BOTH}(?:银行)?卡|(?<!对)[账帐]号?卡号|卡号?{_BOTH}(?:银行)?[账帐]|卡号[账帐]"
+                    r"|(?:account|acct)(?:no|number|num)?\.?[/|(&\-]\(?card|card(?:no|number|num)?\.?[/|(&\-]\(?(?:account|acct)", re.IGNORECASE)
+
+
+def _plain(heading):
+    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(heading or "")))
+
+
+# How the import tells two columns under one and the same heading apart: neither is known to be the statement's own.
+_TWIN = re.compile(r"\[列\d+\]$")
+_MIXED_LISTED = frozenset(map(_plain, OWN_IDENTITY_SYNONYMS["self_mixed"]))
 
 
 class Place(NamedTuple):
@@ -116,21 +136,36 @@ def book_members(case_id, accounts):
 
 def _roles(evidence):
     """{(heading row, column): role} of the columns the import's receipt places, and the heading rows it places
-    any column under. Only a role with one candidate that the user did not set by hand counts as read, as the
-    tracing reader takes it; a column with competing candidates is "candidate"."""
-    sure, open_, headers = {}, set(), set()
+    any column under. What a person chose for a column is its use. Without that, a use with one candidate counts as
+    read, and a column with competing candidates is "candidate"; but where two columns compete and every use given to
+    one is the statement's own account or card, that column is the statement's own whichever of them the import took,
+    unless its heading names an account and a card at once or another column has the very same one."""
+    chosen, sure, named, headings, unknown, headers = {}, {}, {}, {}, set(), set()
     for item in evidence:
         if not item.get("field") or item.get("header_row") is None or item.get("column_index") is None:
             continue
         at = (str(item["header_row"]), str(item["column_index"]))
         headers.add(at[0])
-        if str(item.get("candidate_count", "1")) != "1" or item.get("basis") == "manual_override":
-            open_.add(at)
-        else:
+        named.setdefault(at, set()).add(item["field"])
+        if item.get("choice_unknown"):  # An old import kept the place, not who chose it (`trace_review`).
+            unknown.add(at)
+        headings[at] = _plain(item.get("column"))
+        if item.get("basis") == "manual_override" and not item.get("choice_unknown"):
+            chosen.setdefault(at, set()).add(item["field"])
+        elif str(item.get("candidate_count", "1")) == "1" and not item.get("choice_unknown"):
             sure.setdefault(at, set()).add(item["field"])
-    roles = {at: "own" if fields & _OWN else "other" if fields & _OTHER else "read" for at, fields in sure.items()}
-    roles.update({at: "candidate" for at in open_ if at not in roles})
-    return roles, headers
+
+    def role(at):
+        fields = chosen.get(at) or sure.get(at) or set()
+        if fields & _OTHER:
+            return "other"
+        if at in chosen and fields <= _OWN:
+            return "own"
+        if at not in unknown and named[at] <= _OWN:
+            open_ = headings[at] in _MIXED_LISTED or _MIXED.search(headings[at]) or at not in sure and _TWIN.search(headings[at])
+            return "candidate" if open_ else "own"
+        return "read" if fields and not fields & _OWN else "candidate"
+    return {at: role(at) for at in named}, headers
 
 
 def search(case_id, number, accounts, *, check, row_limit=ROWS):
