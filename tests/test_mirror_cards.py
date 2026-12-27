@@ -746,7 +746,7 @@ def test_a_card_only_listed_beside_the_account_is_reason_to_ask_and_never_to_fol
     card = lambda at: f"62220009{at:04d}0000"
     scenes = {  # {amount: (the receipt's clock, flag, counterparty, its name), whether the two wait}
         501: (("10:00:05", "进", A, ""), True), 502: (("10:00:05", "进", "", ""), True), 503: (("10:00:05", "进", "", "合成戊"), True),
-        504: (("10:09:05", "进", A, ""), False), 505: (("10:00:05", "出", A, ""), False), 506: (("10:00:05", "进", D, ""), True),
+        504: (("10:09:05", "进", A, ""), True), 505: (("10:00:05", "出", A, ""), False), 506: (("10:00:05", "进", D, ""), True),
         507: (("10:00:05", "进", "7000000205040001", ""), False)}  # nothing says whose D is, the other has a book here
     register(client, cid, _sheet(A, CA, *(("10:00:00", "出", card(at), "", at) for at in scenes)))
     for at, ((clock, flag, peer, name), _) in scenes.items():  # the card with spaces in it once
@@ -801,16 +801,17 @@ def test_a_listed_card_that_something_gives_to_another_is_still_asked_about(clie
 
 
 def test_a_name_with_another_mark_is_the_same_name(client, make_case):
-    """A pays 阿里木·买买提 and writes no account; B's book writes the name with another mark. Another name is another person."""
+    """A pays 阿里木·买买提 and writes no account; B's book writes the name with another mark. A name that may be cut
+    short is asked about and never folds (v64); another name is another person."""
     cid = make_case("SYN middle dot")
     rows = [(f"70000003{at:04d}0001", f"70000003{at:04d}0002", 600 + at, paid, own) for at, (paid, own) in enumerate((
         ("阿里木·买买提", "阿里木·买买提"), ("阿里木•买买提", "阿里木·买买提"), ("阿里木买买提", "阿里木・买买提"),
         ("阿里木 买买提", "阿里木．买买提"), ("阿里木·买买", "阿里木·买买提"), ("合成戊", "阿里木·买买提")))]
     _plain(cid, client, "付", [(one, "", "10:00:00", "出", "", paid, amount, "合成甲") for one, _, amount, paid, _ in rows])
     _plain(cid, client, "收", [(two, "", "10:00:05", "进", one, "", amount, own) for one, two, amount, _, own in rows])
-    met = _groups(cid).keys() | {row["amount"] for row in db.q_raw(
+    paired = {row["amount"] for row in db.q_raw(
         "select f.amount::int amount from mirror_pairs p join flows f on f.id=p.flow_id where p.case_id=?", [cid])}
-    assert met == {600, 601, 602, 603}
+    assert _groups(cid).keys() | paired == {600, 601, 602, 603, 604} and 604 not in paired
 
 
 def test_python_and_sql_leave_the_same_of_a_name():
