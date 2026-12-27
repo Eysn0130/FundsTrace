@@ -30,7 +30,7 @@ from ..cases import ServiceError
 from . import evidence_import, shown_text
 from .evidence import Finding, Tool, Unavailable
 
-VERSION = "evidence-number-v4"
+VERSION = "evidence-number-v5"
 TOOL = "number_in_original"
 # The most physical rows of a book's originals one search reads, and the most places it lists.
 ROWS = 400_000
@@ -50,6 +50,13 @@ _OTHER = frozenset({"counter_account", "counter_card"})
 _ROLE = {"own": "登记为本方账号或卡号", "other": "登记为对方账号或卡号", "read": "登记为其他用途",
          "candidate": "用途有并列候选，未定", "unread": "未登记用途", "unknown": "这张表的列用途没有逐列登记，读法不明",
          "outside": "不在流水行里（表头之上、表内说明行或表后），没有所属表头"}
+
+
+# What the import has settled of a place for the question whether it writes the book's own number (`heading_meaning.route`):
+# yes, or nothing at all. Every other role is no question.
+SETTLED_OWN = {"own": True, "unread": None}
+# A heading that names an account's and a card's number at once (交易账卡号, 账号/卡号) does not say which it writes.
+_MIXED = re.compile(r"[账帐][号户]?[/、或]卡|[账帐]号?卡号|卡号?[/、或][账帐]|卡号[账帐]")
 
 
 class Place(NamedTuple):
@@ -116,21 +123,31 @@ def book_members(case_id, accounts):
 
 def _roles(evidence):
     """{(heading row, column): role} of the columns the import's receipt places, and the heading rows it places
-    any column under. Only a role with one candidate that the user did not set by hand counts as read, as the
-    tracing reader takes it; a column with competing candidates is "candidate"."""
-    sure, open_, headers = {}, set(), set()
+    any column under. What a person chose for a column is its use. Without that, a use with one candidate counts as
+    read, and a column with competing candidates is "candidate"; but where two columns compete and every use given to
+    one is the statement's own account or card, that column is the statement's own whichever of them the import took,
+    unless its heading names an account and a card at once."""
+    chosen, sure, named, headings, headers = {}, {}, {}, {}, set()
     for item in evidence:
         if not item.get("field") or item.get("header_row") is None or item.get("column_index") is None:
             continue
         at = (str(item["header_row"]), str(item["column_index"]))
         headers.add(at[0])
-        if str(item.get("candidate_count", "1")) != "1" or item.get("basis") == "manual_override":
-            open_.add(at)
-        else:
+        named.setdefault(at, set()).add(item["field"])
+        headings[at] = unicodedata.normalize("NFKC", str(item.get("column") or ""))
+        if item.get("basis") == "manual_override":
+            chosen.setdefault(at, set()).add(item["field"])
+        elif str(item.get("candidate_count", "1")) == "1":
             sure.setdefault(at, set()).add(item["field"])
-    roles = {at: "own" if fields & _OWN else "other" if fields & _OTHER else "read" for at, fields in sure.items()}
-    roles.update({at: "candidate" for at in open_ if at not in roles})
-    return roles, headers
+
+    def role(at):
+        fields = chosen.get(at) or sure.get(at) or set()
+        if fields & _OTHER:
+            return "other"
+        if (chosen.get(at) or named[at]) <= _OWN:
+            return "own" if at in chosen or not _MIXED.search(re.sub(r"\s+", "", headings[at])) else "candidate"
+        return "read" if fields and not fields & _OWN else "candidate"
+    return {at: role(at) for at in named}, headers
 
 
 def search(case_id, number, accounts, *, check, row_limit=ROWS):

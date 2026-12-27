@@ -102,6 +102,28 @@ def test_a_line_above_the_heading_and_a_block_below_the_table_are_read_and_place
     assert listed.numbers["as_own"] == 0 and listed.numbers["as_outside"] == 2
 
 
+@pytest.mark.parametrize("items,role", [
+    # Two columns compete and all is the statement's own: it is, whichever of them the import took.
+    ((("self_card", "查询卡号", 2, "exact_header_alias"),), "own"),
+    ((("self_card", "交易卡号", 2, "exact_header_alias"), ("self_account", "交易卡号", 2, "exact_header_alias")), "own"),
+    ((("self_card", "交易账卡号", 2, "exact_header_alias"),), "candidate"),
+    ((("self_account", "交易账／卡号", 1, "exact_header_alias"),), "candidate"),
+    ((("self_card", "账户卡号", 1, "exact_header_alias"),), "own"),
+    ((("self_card", "卡号", 1, "exact_header_alias"), ("counter_card", "卡号", 2, "exact_header_alias")), "candidate"),
+    ((("self_card", "卡号", 1, "exact_header_alias"), ("counter_card", "卡号", 1, "exact_header_alias")), "other"),
+    ((("counter_account", "卡号", 2, "exact_header_alias"),), "candidate"),
+    # What a person chose is the use, whatever else was possible.
+    ((("self_card", "备用号码", 2, "manual_override"), ("counter_card", "备用号码", 2, "exact_header_alias")), "own"),
+    ((("self_card", "账号/卡号", 1, "manual_override"),), "own"),
+    ((("counter_card", "本方卡号", 1, "manual_override"), ("self_card", "本方卡号", 1, "exact_header_alias")), "other"),
+    ((("summary", "本方卡号", 1, "manual_override"),), "read"),
+])
+def test_a_column_of_own_numbers_alone_is_the_statements_own(items, role):
+    roles, _ = evidence_number._roles([{"field": field, "column": heading, "header_row": 1, "column_index": 3,
+                                        "candidate_count": count, "basis": basis} for field, heading, count, basis in items])
+    assert roles == {("1", "3"): role}
+
+
 def test_a_column_is_reported_as_read_only_where_the_import_placed_it_with_one_candidate():
     roles, headers = evidence_number._roles([
         {"field": "self_card", "header_row": 1, "column_index": 2, "candidate_count": 1, "basis": "exact_header_alias"},
@@ -109,7 +131,7 @@ def test_a_column_is_reported_as_read_only_where_the_import_placed_it_with_one_c
         {"field": "counter_card", "header_row": 1, "column_index": 5, "candidate_count": 1, "basis": "manual_override"},
         {"field": "summary", "header_row": 1, "column_index": 9},
         {"field": "amount", "column": "交易金额"}])  # evidence by name only places no column
-    assert roles == {("1", "2"): "own", ("1", "4"): "candidate", ("1", "5"): "candidate", ("1", "9"): "read"}
+    assert roles == {("1", "2"): "own", ("1", "4"): "candidate", ("1", "5"): "other", ("1", "9"): "read"}
     assert headers == {"1"}
     # A table whose receipt places no column at all: nothing is known of any column's reading.
     assert evidence_number._roles([{"field": "amount", "column": "交易金额"}]) == ({}, set())

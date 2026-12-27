@@ -500,8 +500,12 @@ def _witnessed(case_id, number, book, witness, found=None):
         place.source_id, place.member_path, place.header_row, place.column) == tuple(witness)), None)
     if place is None:
         return "witness_missing"
-    if place.role not in ("own", "read", "unread"):
+    from .services.decisions import evidence_number, heading_meaning
+    # The import's own reading of the column comes first: one it reads as something else, or holds undecided, states nothing.
+    if place.role not in evidence_number.SETTLED_OWN:
         return "witness_not_a_column"
+    if heading_meaning.route(heading_meaning.OWN_NUMBER, place.heading, settled=evidence_number.SETTLED_OWN[place.role]).step == "shut":
+        return "witness_heading"
     if not _NUMBERED.search(_plain(place.heading)) or _FOREIGN.search(_plain(place.heading)):
         return "witness_heading"
     # Another column that writes the number as somebody else's or as one of old contradicts this one, whatever else its
