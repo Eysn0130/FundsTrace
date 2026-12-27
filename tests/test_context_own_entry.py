@@ -138,7 +138,7 @@ def test_payee_context_and_default_bulk_keep_independent_lookups(client, book, o
 
 def test_none_is_reused_but_next_context_rechecks_after_conflict_and_withdrawal(client, database, make_case, own_calls):
     cid = make_case("Synthetic own-entry lifetime")
-    observations = import_events(client, cid, pair("SYN-OWN-LIFETIME"))
+    observations = import_events(client, cid, pair("SYN-OWN-LIFETIME1"))
     anchor = next(row for row in observations if row["raw_self_account"] == "SYN-B")
     own = next(row for row in observations if row["raw_self_account"] == "SYN-A")
     account = anchor["payer_account"]
@@ -147,7 +147,7 @@ def test_none_is_reused_but_next_context_rechecks_after_conflict_and_withdrawal(
     assert first["principal"]["reasons"] == ["no_proven_earlier_credit_candidates"]
     assert {row["context_relation"] for row in first["rows"]} == {"anchor", "same_transaction"}
     _, receipt = accepted(client, cid, [("synthetic-late-conflict.csv", csv_rows(
-        pair("SYN-OWN-LIFETIME", amount="101.00")[:1]))], scope_bank=None)
+        pair("SYN-OWN-LIFETIME1", amount="101.00")[:1]))], scope_bank=None)
     own_calls.clear()
     changed = context(client, cid, anchor, "payer")
     assert changed["analysis_revision"] != first["analysis_revision"]
