@@ -48,7 +48,8 @@ from .evidence import Unavailable as EvidenceUnavailable
 # does not fit is told of and not delivered, an optional tool that cannot answer is told of, a call repeated
 # with the same arguments is pointed to its earlier result, wrong arguments may be corrected more than once,
 # and the case tables are listed in the task.
-VERSION = "investigate-v12"
+# v13: a sentence written before a reading tool's call is dropped and the call is served; it ended the review.
+VERSION = "investigate-v13"
 # The opening of an investigation whose first answers the program formed (`desktop_model_trial.FormedFirst`): the
 # question is called this question's, not a first request, and no first answer is shown or to be checked.
 FORMED_VERSION = "formed-v1"

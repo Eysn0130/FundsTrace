@@ -522,10 +522,12 @@ class _ReviewExchange:
                     raise
                 # A sentence before a tool call ("I look at the samples next"). The server's grammar binds the call,
                 # not the text before it, and at temperature 0 the same turn would come again. The text is dropped
-                # as reasoning is: it is no answer and never reaches the host, a later turn or the receipt. The
-                # call then passes every check a call without text passes.
-                body = wire.without_text(body)
+                # as reasoning is: it is no answer and never reaches the host, a later turn or the receipt (a
+                # tester's trace, where one is on, holds it). The call then passes every check a call without text
+                # passes.
+                body, text = wire.without_text(body)
                 entry["text_dropped"] = True
+                self._trace("text_dropped", turn=len(self.requests), text=text)
                 return body, wire.terminal(body, self.provider.protocol)
         except wire.TerminalFailure as exc:
             if (approved.get("tools") and self.answer_schema is not None and self.provider.answer_format == "json_schema"

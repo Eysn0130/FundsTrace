@@ -669,9 +669,10 @@ def split_reasoning(raw):
 
 
 def without_text(raw):
-    """A complete stream that wrote text beside one tool call (`TextBesideCall`), without that text. The call, its
-    frames and the finish reason stay as they came; `terminal` reads the result again under every rule."""
-    frames = []
+    """(stream, text): a complete stream that wrote text beside one tool call (`TextBesideCall`), without that text,
+    and the text. The call, its frames and the finish reason stay as they came; `terminal` reads the result again
+    under every rule."""
+    frames, text = [], []
     for line in raw.splitlines():
         if not line.strip() or line == b":":
             continue
@@ -679,10 +680,10 @@ def without_text(raw):
         if data != b"[DONE]":
             frame = decode(data)
             for choice in frame["choices"]:
-                choice["delta"].pop("content", None)
+                text.append(choice["delta"].pop("content", None) or "")
             data = _json(frame).encode()
         frames.append(b"data: " + data + b"\n\n")
-    return b"".join(frames)
+    return b"".join(frames), "".join(text)
 
 
 def _chat_terminal(raw):

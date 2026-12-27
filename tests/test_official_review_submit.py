@@ -355,10 +355,17 @@ def test_text_before_an_evidence_call_is_dropped_and_the_call_is_served(text):
 
 def test_a_call_with_text_passes_the_same_checks_as_one_without():
     tool, ran = _tool()
-    # Arguments outside the schema are answered with their line, and the budget counts the call.
+    # Arguments outside the schema are answered with their line.
     answer, _, seen = _review([_spoken_call(target="elsewhere", call_id="call_1"), calls(wire.SUBMIT, GOOD, "call_2")],
                               (tool, _submit()), answer_schema=investigate.submission_schema(SUBMISSION))
     assert answer == ACCEPTED and ran == [] and "未执行" in seen[1]["messages"][-1]["content"]
+
+
+def test_text_and_a_call_on_the_turn_without_tools_end_the_review():
+    tool, ran = _tool()
+    answer, provider, _ = _review([calls(GROUP, "G1"), _spoken_call()], (tool, _submit()), tool_budget=1,
+                                  answer_schema=investigate.submission_schema(SUBMISSION))
+    assert (answer, ran, provider.last_review_stage) == (None, ["G1"], "native_stream_rejected")
 
 
 @pytest.mark.parametrize("reply", [_spoken_call("other_tool"), _mixed_turn(complete=False)])
