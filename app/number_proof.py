@@ -142,18 +142,21 @@ class Case:
                 union select flow_id,{mirror_cards._KEY.format("coalesce(nullif(endpoint_card,''),endpoint_account)")}
                 from resolved_endpoints where case_id=? and role in ('payer','payee'))
             where number in (select unnest(?::varchar[]))""", [self.case_id, self.case_id, numbers])
+        # What is decided stands under the record kept of a payment, whichever of its records writes the number.
+        kept = mirror_pairs.same_side_representatives(self.case_id)
+        payments = {row["id"]: kept.get(row["id"], row["id"]) for row in rows}
         peers = defaultdict(set)
         for one, other in (pair for two in same for pair in (two, two[::-1])):
             peers[one].add(other)
-        for one, other in self._met(sorted({row["id"] for row in rows})).items():
+        for one, other in self._met(sorted(set(payments.values()))).items():
             peers[one].add(other)
         of = {row["id"]: row["book"] for row in db.q_raw("""select f.id,coalesce(i.ledger,f.self_account) book from ledger_key_flows f
                 left join standing_ledger_identities i on i.case_id=f.case_id and i.member=f.self_account
             where f.case_id=? and f.id in (select unnest(?::bigint[]))""",
-            [self.case_id, sorted({other for row in rows for other in peers.get(row["id"], ())} - {None, *(row["id"] for row in rows)})])}
+            [self.case_id, sorted({other for one in payments.values() for other in peers.get(one, ()) if other not in (None, one)})])}
         whose, twins = defaultdict(set), self._twins({row["id"] for row in rows})
         for row in rows:
-            whose[row["number"]] |= {of[other] for other in peers.get(row["id"], ()) if other in of} | set(twins.get(row["id"], {}).values())
+            whose[row["number"]] |= {of[other] for other in peers.get(payments[row["id"]], ()) if other in of} | set(twins.get(row["id"], {}).values())
         return whose
 
     def _twins(self, ids):
