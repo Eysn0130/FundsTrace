@@ -146,3 +146,23 @@ def test_proving_stores_nothing(client, make_case):
     before = state()
     _answer(cid)
     assert state() == before
+
+
+def test_a_payment_by_day_alone_beside_each_leaves_no_pair_free(client, make_case):
+    extra = {}
+    for book, clock, amount in PAYMENTS:
+        extra.setdefault(book, []).append((clock[:10], "出", "", amount))
+    assert _near(client, make_case, _members(extra=extra)) == (False, "no_free_pair", ())
+
+
+@pytest.mark.parametrize("account", ["110000000000303", "110000000000777"], ids=["a book here", "no book here"])
+def test_a_number_written_with_another_account_is_known(client, make_case, account):
+    """The payment writes the number as a card and an account beside it."""
+    from test_counterparty_copies import CARD_HEAD, carried, load
+    paid, book, rest = "110000000000101", "110000000000202", ("2041-02-01 10:00:00", "110000000000909", "", "1.00", "收")
+    cid = int(make_case("SYN"))
+    for own, row in ((paid, ("2041-03-01 10:00:00", account, N, "300.00", "支")), (book, ("2041-03-01 10:00:02", paid, "", "300.00", "收")),
+                     ("110000000000303", ("2041-04-01 10:00:00", "110000000000909", "", "1.00", "收"))):
+        load(client, cid, carried("csv", [(CARD_HEAD, [[clock, own, to, card, "", money, way, "CNY", f"S{own[-3:]}{at}", ""]
+                                                       for at, (clock, to, card, money, way) in enumerate((rest, row))])])[0])
+    assert _answer(cid, book=book).reason in {"number_known", "no_receipt"}
