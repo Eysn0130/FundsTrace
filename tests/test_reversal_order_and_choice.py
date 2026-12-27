@@ -8,6 +8,7 @@ import pytest
 from app import db, source_ledger
 from test_amount_direction_rules import _csv, _import, _money_flows
 from test_case_reversals import _dots
+from test_table_cancellations import source, transaction
 
 HEAD = ["交易账号", "交易时间", "交易金额", "交易余额", "收付标志", "交易对手账卡号", "对手户名", "摘要说明", "交易流水号", "日志号",
         "交易类型", "交易是否成功", "币种"]
@@ -84,6 +85,38 @@ def test_a_second_print_of_a_paired_row_goes_out_with_the_pair(client, make_case
     cid = make_case("冲正印两遍")
     _load(client, cid, rows)
     assert _money_flows(client, cid) == [(OWN, PARTIES["丙"], "20.00"), IN] and _asked(cid) == []
+
+
+BETWEEN = _row("10:00:30", "30.00", "1370.00", "出", "丙", "消费", 150)
+BACK_LATER = _row("10:30:00", "100.00", "1470.00", "出", "乙", "冲正消费", 151)
+
+
+# One row alike without a balance is no proven second print; a run of them is.
+@pytest.mark.parametrize("again,balances", (([PAID], True), ([PAID, BETWEEN], True), ([PAID, BETWEEN], False)))
+def test_the_first_print_of_a_payment_goes_out_where_the_reversal_follows_the_second(client, make_case, again, balances):
+    cid, rows = make_case("付款印两遍后冲正"), [FIRST, PAID, BETWEEN, *again, BACK_LATER]
+    _load(client, cid, [row if balances else [*row[:3], "", *row[4:]] for row in rows])
+    assert _money_flows(client, cid)[-1] == IN and all(payee != PARTIES["乙"] for _, payee, _ in _money_flows(client, cid))
+
+
+def test_of_two_payments_printed_twice_one_is_left(client, make_case):
+    cid, (first, one, two, back) = make_case("两笔各印两遍"), _several()
+    _load(client, cid, [first, one, two, one, two, back])
+    assert _money_flows(client, cid) == [(OWN, PARTIES["乙"], "100.00"), IN] and _asked(cid) == ["S201"]
+
+
+@pytest.mark.parametrize("name", ("rows.zip", "rows.csv"))
+@pytest.mark.parametrize("number", ("SYN-REVERSAL1", "SYN-PAID1"))
+@pytest.mark.parametrize("again", ((1,), (2,), (1, 2)))
+def test_a_second_print_goes_out_in_the_registered_layout(client, make_case, name, number, again):
+    cid = make_case("三十二列印两遍")
+    rows = [transaction(), transaction(**{"交易时间": "2026-01-01 10:01:00", "交易金额": "10.00", "交易余额": "90.00", "交易流水号": "SYN-PAID1"}),
+            transaction(**{"交易时间": "2026-01-01 10:02:00", "交易金额": "-10.00", "交易余额": "100.00", "摘要说明": "冲正", "交易流水号": number}),
+            transaction(**{"交易时间": "2026-01-01 10:05:00", "交易金额": "2.00", "交易余额": "98.00", "交易流水号": "SYN-SPENT1"})]
+    payload, package = source([*rows, *(rows[index] for index in again)])
+    _import(client, cid, name, package if name.endswith("zip") else payload)
+    assert [amount for *_, amount in _money_flows(client, cid)] == ["1.00", "2.00"]
+    assert source_ledger.reversal_counts(int(cid))["possible_reversal"] == 0
 
 
 @pytest.mark.parametrize("files", list(itertools.permutations(([FIRST, PAID, SPENT], [BACK, SPENT, BACK]))))

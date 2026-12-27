@@ -18248,9 +18248,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 overrides = overrides or {"direction": {}, "status": {}, "marks": {}}
                 for name, found in ended.items():
                     overrides[name] = {**overrides[name], **found}
-            fallback, held_marks, rescue, postings = (
+            fallback, held_marks, rescue, postings, prints = (
                 {key: value for key, value in (overrides.pop(name, None) or {}).items() if key[0] not in adapted}
-                if overrides else None for name in ("fallback", "held_marks", "rescue", "postings"))
+                if overrides else None for name in ("fallback", "held_marks", "rescue", "postings", "prints"))
             for name in ("direction", "marks") if overrides and adapted else ():
                 # Nor does such a member state a reason its adapter did not follow.
                 overrides[name] = {key: value for key, value in overrides[name].items() if key[0] not in adapted}
@@ -18258,13 +18258,13 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 # A strict-pairing format always meets its pairing, whatever
                 # the reading changed (review: NOFALL).
                 overrides = {"direction": {}, "status": {}, "marks": {}}
-            if fallback or held_marks or rescue or postings or any(fact.get("strict") for fact in sign_facts):
+            if fallback or held_marks or rescue or postings or prints or any(fact.get("strict") for fact in sign_facts):
                 # B3: the strict pairing reads its held rows first; the rows it
                 # leaves unpaired take these decisions (table_cancellations.resolve_strict).
                 fallback = {"base": {"direction": overrides["direction"], "status": overrides["status"],
                                      "marks": overrides.get("marks", {})},
                             "extra": fallback or {}, "marks": held_marks or {},
-                            "rescue": rescue or {}, "postings": postings or {}}
+                            "rescue": rescue or {}, "postings": postings or {}, "prints": prints or {}}
             if overrides and (overrides["direction"] or overrides["status"] or overrides.get("marks") or overrides.get("asked")
                               or overrides.get("unread") or overrides.get("again")):
                 plan["rows"].clear()

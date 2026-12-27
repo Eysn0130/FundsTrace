@@ -3286,6 +3286,11 @@ def flagged_books(facts):
             for ledger, moved, verdict, against, same in books]
 
 
+def _prints(folded):
+    """{(path, row): the row of the first print} of every print of a posting a table prints again, the first too."""
+    return {**{(path, first): first for (path, _), first in folded.items()}, **folded}
+
+
 def _printed_once(facts, folded):
     """flagged_books of the first prints, each copy (``folded``) read as its first: a row printed again proves no more."""
     if not folded:
@@ -4288,7 +4293,7 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
     if paired:
         # A row of a pair that is printed again goes out with it: neither print moved money of its own (2026-12-27).
         halves = {(key[0], folded.get(key, key[1])): partner for key, partner in paired.items()}
-        paired.update({key: halves[key[0], first] for key, first in folded.items()
+        paired.update({key: halves[key[0], first] for key, first in _prints(folded).items()
                        if key not in paired and (key[0], first) in halves and key not in apart and not watched_rows.get(key)})
     against_flag, likely = {}, {}
     returned = table_restorations.spread(table_restorations.find(
@@ -4838,8 +4843,11 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
              and fact.get("own") == by_key[first := (key[0], folded[key])].get("own")
              and not {key, first} & (paired.keys() | rescue.keys())
              and fact["status"] != DECIDED and outcomes.get(key, ("question",))[0] == "question"}
-    if (not overrides and not status_final and not fallback and not marks and not held_marks and not rescue
+    # The strict pairing of a registered table asks for them: a print of a row it pairs goes out with the pair.
+    prints = _prints({key: first for key, first in folded.items() if by_key[key].get("strict")}) if PAIRS else {}
+    if (not overrides and not status_final and not fallback and not marks and not held_marks and not rescue and not prints
             and not asked and not unread and not postings and not again):
         return None
     return {"direction": overrides, "status": status_final, "asked": asked, "owed": debts, "unread": unread, "fallback": fallback,
-            "marks": marks, "held_marks": held_marks, "rescue": rescue, "postings": postings, "again": again}
+            "marks": marks, "held_marks": held_marks, "rescue": rescue, "postings": postings, "again": again,
+            "prints": prints}
