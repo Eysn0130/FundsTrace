@@ -191,13 +191,13 @@ def test_a_second_column_nobody_judged_leaves_the_first_without_a_question(clien
 
 
 def test_one_sure_heading_does_not_speak_for_an_unsure_one(client, make_case, local, monkeypatch):  # noqa: F811
-    cid, _ = _route(client, make_case, "本户卡片", "代扣卡号")
-    runtime, _ = _models(local, monkeypatch, {"本户卡片": "OWN", "代扣卡号": "OWN"})
+    cid, _ = _route(client, make_case, "本户卡片", "车主卡号")
+    runtime, _ = _models(local, monkeypatch, {"本户卡片": "OWN", "车主卡号": "OWN"})
     sure = runtime.single_choice
-    runtime.single_choice = lambda tag, material, *rest: sure(tag, material, *rest)._replace(confidence=.6 if "代扣卡号" in material else .99)
+    runtime.single_choice = lambda tag, material, *rest: sure(tag, material, *rest)._replace(confidence=.6 if "车主卡号" in material else .99)
     seen = _reviewer(runtime, (_look("OTHER"), ("OTHER", "OTHER")))
     assert _ask(client, cid) == [("undecided", "review_disagree")]
-    assert seen and all("代扣卡号" in text and "本户卡片" not in text for text in seen[:1])
+    assert seen and all("车主卡号" in text and "本户卡片" not in text for text in seen[:1])
 
 
 def test_a_number_the_book_writes_nowhere_reaches_no_model(client, make_case, local, monkeypatch):  # noqa: F811
