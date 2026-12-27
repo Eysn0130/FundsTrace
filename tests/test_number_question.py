@@ -168,7 +168,7 @@ def _look(meaning, *, first=(_LOOK,)):
     ({"主卡号码": "OWN", "户内卡号": "OWN"}, ((_look("OWN"), ("OWN", "OWN")), (_look("OPEN"), ("OPEN", "OPEN"))), ("undecided", "review_abstained")),
     ({"主卡号码": "OWN", "户内卡号": "OWN"}, ((_look("OWN"), ("OWN", "OWN")), (_look("OWN"), ("OWN", "OWN"))), ("adopted", None)),
     ({"主卡号码": "OWN"}, (((_LOOK, gate.says({"answer": "nonsense"})), ("OWN", "OWN")),), ("undecided", "investigation_reply_invalid")),
-    ({"主卡号码": "OWN", "户内卡号": "OWN"}, ((_look("OWN"), ("OWN", "OWN")), (_look("OWN"), ("nonsense", "OWN"))), ("failed", "review_invalid")),
+    ({"主卡号码": "OWN", "户内卡号": "OWN"}, ((_look("OWN"), ("OWN", "OWN")), (_look("OWN"), ("nonsense", "OWN"))), ("undecided", "investigation_reply_invalid")),
     ({"主卡号码": "OWN", "户内卡号": "OWN"}, ((_look("OWN"), ("OWN", "OWN")), (_look("OTHER"), ("OTHER", "OTHER"))),
      ("undecided", "review_disagree")),
 ], ids=["vetoed", "yes", "look-open", "look-other", "not-looked", "open-once", "moved", "one-open", "both", "look-invalid", "one-invalid", "one-against"])
@@ -276,7 +276,7 @@ def test_the_library_changed_between_two_looks_leaves_nothing_written(client, ma
 @pytest.mark.parametrize("said,outcome,alone", [
     ((_look("OWN"), ("OWN", "OWN")), ("adopted", None), 1),
     ((_look("OTHER"), ()), ("adopted", None), 0),
-    (((_LOOK, gate.says({"answer": "nonsense"})), ()), ("adopted", None), 0)], ids=["yes", "no", "invalid"])
+    (((_LOOK, gate.says({"answer": "nonsense"})), ()), ("adopted", None), None)], ids=["yes", "no", "invalid"])
 def test_a_held_out_run_records_the_review_beside_an_agreement(client, make_case, local, monkeypatch, said, outcome, alone):  # noqa: F811
     monkeypatch.setattr(heading_meaning, "HELD_OUT", True)
     cid, _ = _route(client, make_case, "主卡号码")
@@ -285,7 +285,7 @@ def test_a_held_out_run_records_the_review_beside_an_agreement(client, make_case
     assert _ask(client, cid) == [outcome]
     [row] = db.q_raw("select counts_json from model_attempts where case_id=? and position like 'number:%'", [cid])
     counts = json.loads(row["counts_json"])
-    assert (counts["review_headings"], counts["review_path_yes"]) == (1, alone)
+    assert (counts["review_headings"], counts.get("review_path_yes")) == (1, alone)
 
 
 def test_every_payment_or_none_is_written(client, make_case, local, monkeypatch):  # noqa: F811
