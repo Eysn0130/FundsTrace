@@ -115,6 +115,17 @@ def test_without_a_balance_in_either_book_the_pair_waits(client, make_case, whol
     assert _rules(_case(client, make_case, [P], [R], whole=whole)) == [mirror_mutual.LATER_RULE] * folded
 
 
+@pytest.mark.parametrize("own", [A, B])
+@pytest.mark.parametrize("missing,folded", [(False, 1), (True, 0)])
+def test_halves_of_two_transfers_are_not_joined_where_the_balances_know_the_row_that_is_gone(client, make_case, own, missing, folded):
+    """A paid B at 10:00 and at 13:00. The first receipt and the second payment were not delivered. The balances of the one
+    book that has any still count its row, so it is not whole; where no such row was, the same two rows are one transfer."""
+    ours, theirs = [P], [("13:00:05", A, 43)]
+    if missing:
+        (ours if own == A else theirs).append(("13:00:00", B, -43, LOST) if own == A else ("10:00:05", A, 43, LOST))
+    assert _rules(_case(client, make_case, ours, theirs, whole=(own,))) == [mirror_mutual.LATER_RULE] * folded
+
+
 def test_balances_that_prove_nothing_leave_the_pair_waiting(client, make_case):
     """A column of zeros, or a balance on the pair's own row alone, tells of no missing row."""
     before, after = ("2041-03-14 09:00:00", C, -5, {"balance": "0.00"}), ("2041-03-16 09:00:00", C, -6, {"balance": "0.00"})
