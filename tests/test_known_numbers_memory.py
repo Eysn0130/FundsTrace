@@ -5,8 +5,9 @@ from datetime import datetime
 import duckdb
 import pytest
 
-from app import analysis_snapshot, db, ledger_navigation, principal_ledger, scoped_flows
+from app import analysis_snapshot, db, ledger_navigation, main, principal_ledger, scoped_flows
 from app.services import tracing
+from app.services.decisions import trace_route
 
 import test_range_open_rows as open_rows
 from test_range_open_rows import names  # noqa: F401 (a fixture)
@@ -108,7 +109,7 @@ def test_a_failure_within_a_transaction_or_snapshot_goes_to_whoever_opened_it(cl
 
 @pytest.mark.parametrize("failures", [1, 100])
 def test_the_trace_button_answers_where_the_numbers_cannot_be_read(client, make_case, monkeypatch, failures):
-    """Done again with more memory it traces; without the numbers it holds the account back, and is decided again later."""
+    """Done again with more memory it traces; without the numbers it holds the account back until it is asked again."""
     cid = unsettled._case(client, make_case, unsettled._book(N, CARD_N), [(M, CARD_N)])
     client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
     [paid] = db.q_raw("select id from flows where case_id=? and self_account=? and amount=100", [cid, A])
@@ -132,8 +133,17 @@ def test_the_trace_button_answers_where_the_numbers_cannot_be_read(client, make_
         analysis_snapshot.invalidate(cid, refresh_source_index=False)
         found = principal()
         assert (found == whole) is (failures == 1), found
-        assert tracing.marked_stale(cid) is (failures > 1)
-        if failures > 1:
-            assert client.post("/api/track/refresh", json={"case_id": cid}).json()["trace_stale"]
-    assert client.post("/api/track/refresh", json={"case_id": cid}).json() == {"ok": True, "trace_stale": False}
+    assert not tracing.marked_stale(cid)  # What waits to be decided again would bar the canvas from being exported.
     assert principal() == whole
+
+
+def test_what_follows_the_commit_of_a_trace_is_not_done_again(client, make_case, monkeypatch):
+    cid = unsettled._case(client, make_case, unsettled._book(N, CARD_N), [(M, CARD_N)])
+    [paid] = db.q_raw("select id from flows where case_id=? and self_account=? and amount=100", [cid, A])
+    done = []
+    monkeypatch.setattr(main.decisions, "runtime_present", lambda state: True)
+    monkeypatch.setattr(trace_route, "issue", lambda *_: done.append("traced") or [{"anchor_id": str(paid["id"]), "ticket": "0" * 64}])
+    monkeypatch.setattr(trace_route, "schedule", _short)
+    with pytest.raises(duckdb.OutOfMemoryException):
+        main.track_bulk(main.BulkTrackIn(case_id=cid, flow_ids=[paid["id"]], direction="target"))
+    assert done == ["traced"]
