@@ -146,7 +146,7 @@ def _another_at_once(payer, payee, books, numbers, dated):
     days.minute = getattr(dated, "minute", frozenset())
     for own, end in ((payer, "payee_account"), (payee, "payer_account")):
         # The pair stands under the numbers it was delivered with, the rows of the books under each ledger's first.
-        for row in books[numbers.get(own["self_account"], own["self_account"]), own["amount"]].rows:
+        for row in books[numbers.get(own["self_account"], own["self_account"]), own["amount"]].about(payer["clock"], payee["clock"]):
             if (_paying(row) != (own is payer) or numbers.get(row[end], row[end]) == numbers.get(own[end], own[end])
                     or row["currency"] not in (None, "", own["currency"])):
                 continue
@@ -324,6 +324,15 @@ class _Book:
         found = {row["id"]: row for rows in (self.numbers.get(peer, ()), self.nobody, *(
             self.names.get(name, ()) for name in names[peer] if name)) for row in rows}
         return sorted(found.values(), key=lambda row: row["place"])
+
+    def about(self, *clocks):
+        """The rows that may stand near one of these times, however they are written, and all without a time. Two rows whose
+        clocks are over three days apart never meet (``mirror_pairs._may_meet``: a day each, a time zone, some minutes)."""
+        stamp, reach = lambda row: row["clock"] or datetime.min, timedelta(days=3)  # noqa: E731
+        first = bisect_left(self.rows, mirror_pairs._clamped(min(clocks), -reach), key=stamp)
+        yield from (row for row in self.rows[:bisect_right(self.rows, datetime.min, key=stamp)] if row["clock"] is None)
+        yield from (row for row in self.rows[first:bisect_right(self.rows, mirror_pairs._clamped(max(clocks), reach), key=stamp)]
+                    if row["clock"] is not None)
 
     def open(self, settled, reach):
         """The rows without a settled partner, found by time and by serial. Made once: ``settled`` is the same for a whole run."""

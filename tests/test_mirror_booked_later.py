@@ -167,3 +167,12 @@ def test_the_pair_shows_its_basis_and_is_taken_back(client, make_case):
 ])
 def test_a_better_half_under_another_number_keeps_the_pair_waiting(client, make_case, ours, theirs, whole):
     assert mirror_mutual.LATER_RULE not in _rules(_case(client, make_case, ours, theirs, whole=whole))
+
+
+def test_many_equal_transfers_a_day_are_not_compared_pair_by_pair(client, make_case, monkeypatch):
+    """300 payments a second apart, each booked ten minutes later: 45,000 pairs lie within six hours, none is alone."""
+    compared, follows = [], mirror_mutual._Relation._follows
+    monkeypatch.setattr(mirror_mutual._Relation, "_follows", lambda self, *pair: compared.append(pair) or follows(self, *pair))
+    clock = lambda minute, n: f"10:{minute + n // 60:02d}:{n % 60:02d}"  # noqa: E731
+    cid = _case(client, make_case, [(clock(0, n), B, -43) for n in range(300)], [(clock(10, n), A, 43) for n in range(300)])
+    assert mirror_mutual.LATER_RULE not in _rules(cid) and not compared
