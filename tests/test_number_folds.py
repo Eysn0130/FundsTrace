@@ -2,7 +2,7 @@
 once, nothing else of the number is read, and it all goes back with the files or the answers it rests on."""
 import pytest
 
-from app import account_keys, analysis_snapshot, db, mirror_pairs
+from app import account_keys, analysis_snapshot, db, mirror_pairs, number_proof
 from test_folder_evidence import accepted
 from test_mirror_cards import A, B, D, SHOP, _book, _case, _state
 from test_number_proof import E, N, PAYMENTS, _members
@@ -123,3 +123,15 @@ def test_a_pair_called_the_same_again_counts_for_the_others(client, make_case):
     assert _state(client, cid)[0] == []
     _say(cid, pair, "same")
     assert sorted(_state(client, cid)[0]) == ["decided_same", "number", "number"]
+
+
+def test_another_book_is_heard_where_an_answer_is_asked_again(client, make_case):
+    """The user called the fifth payment and B's receipt one transfer; then D's book comes with a receipt of it too."""
+    extra = {A: [("2041-03-09 10:00:00", "出", N, "777.00")], B: [("2041-03-09 10:00:02", "进", A, "777.00")]}
+    cid = _case(client, make_case, *_members(extra=extra))
+    assert _state(client, cid)[0] == ["number"] * 5
+    _say(cid, _ids(cid, 777, A, B), "same")
+    assert sorted(_state(client, cid)[0]) == ["decided_same"] + ["number"] * 4
+    accepted(client, cid, [_book(D, "", ("2041-03-09 10:00:30", "进", A, "777.00"))], scope_bank=None)
+    assert _state(client, cid)[0] == [] and _read_as(cid) == {}
+    assert number_proof.prove(cid, N, B).reason == "another_book"

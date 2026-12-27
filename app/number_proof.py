@@ -89,6 +89,8 @@ class Pair(NamedTuple):
     free: bool
     # Free, and no second row may stand within _LONE of it either.
     alone: bool
+    # One of the rows is decided, but not with which: by count, or by an answer a later row now speaks against.
+    unsaid: bool
 
 
 def _written(number):
@@ -224,7 +226,9 @@ class Case:
         left, right = Counter(row["writer"] for row in rows), Counter(row["other"] for row in rows)
         for row in rows:
             one, two = records.get(row["writer"]), records.get(row["other"])
-            still = met.get(row["writer"], row["other"]) == row["other"] and met.get(row["other"], row["writer"]) == row["writer"]
+            peers = met.get(row["writer"], row["other"]), met.get(row["other"], row["writer"])
+            still = peers == (row["other"], row["writer"])
+            unsaid = None in peers and all(peer in (None, own) for peer, own in zip(peers, (row["other"], row["writer"])))
             free = (still and not row["rivals"] and left[row["writer"]] == right[row["other"]] == 1 and one is not None and two is not None
                     and dated.isdisjoint((row["writer"], row["other"])) and self.marked.isdisjoint((row["writer"], row["other"]))
                     and not (self._another(one["payee_name" if row["paying"] else "payer_name"], two)
@@ -236,7 +240,7 @@ class Case:
                 or apart(one["payee_name" if row["paying"] else "payer_name"], two)
                 or apart(two["payer_name" if row["paying"] else "payee_name"], one))
             self.pairs[row["number"]].append((Pair(row["writer"], row["other"], row["own"], row["clock"].date(), row["amount"],
-                                                   row["book"], row["paying"], still, free, free and not row["crowded"]), against))
+                                                   row["book"], row["paying"], still, free, free and not row["crowded"], unsaid), against))
 
     def _somebody_else(self, number, book):
         """Whether a row of the case writes the number with the name of plainly another person than any the book has."""
@@ -269,8 +273,8 @@ class Case:
     def answer(self, number, book, less=frozenset(), *, witness=None, found=None, unasked=False):
         """Whether ``number`` is proved another number of ``book`` (an account as the case's books are named), without the rows
         ``less``. ``witness``, ``found``: as ``prove`` takes them. ``unasked``: for a fold nobody is asked about, only pairs
-        count that no second row may stand within _LONE of, and one the user told apart speaks against the book whatever became
-        of its records."""
+        count that no second row may stand within _LONE of, and another book is also heard where its pair is ``unsaid``. A
+        pair the user told apart speaks against the book whatever became of its records."""
         key = _written(number)
         if key is None:
             return Answer(False, "number_unusable")
@@ -281,9 +285,9 @@ class Case:
         met = self.pairs.get(key, ())
         if not any(pair.book == book for pair, _ in met):
             return Answer(False, "no_receipt")
-        if any(pair.book != book and pair.open for pair, _ in met):
+        if any(pair.book != book and (pair.open or unasked and pair.unsaid) for pair, _ in met):
             return Answer(False, "another_book")
-        if any(against and pair.open or unasked and against == "apart" for pair, against in met if pair.book == book):
+        if any(against and pair.open or against == "apart" for pair, against in met if pair.book == book):
             return Answer(False, "contradicted")
         pairs = [pair for pair, _ in met if (pair.alone if unasked else pair.free) and less.isdisjoint((pair.writer, pair.other))]
         if not pairs:
