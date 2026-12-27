@@ -114,3 +114,27 @@ def test_its_receipts_are_recorded_with_it_or_not_at_all(case):
     assert _state(cid) == before and analysis_snapshot.revision(cid) == revision
     kept = []
     assert mirror_pairs.decide_pairs(cid, [check], revision, receipts=kept.append) == kept[0]
+
+
+def test_a_person_who_came_in_the_last_moment_goes_first_too(case):
+    """The user's write begins to wait while the receipts are written, too late to interrupt a statement."""
+    import threading
+    import time
+    cid = case()
+    revision, [first, _] = analysis_snapshot.revision(cid), _pairs(cid, N)
+    [group], done = mirror_pairs._groups_of(cid, [first]).values(), []
+
+    def person():
+        with foreground.request("POST", f"/api/v1/cases/{cid}/mirror-decisions"):
+            done.append(mirror_pairs.decide(cid, group, list(first), "separate", revision, scope="pair"))
+    thread = threading.Thread(target=person)
+
+    def receipts(_result):
+        thread.start()
+        while not foreground.kept_waiting(0.2):
+            time.sleep(0.02)
+    with pytest.raises(foreground.GaveWay):
+        mirror_pairs.decide_pairs(cid, [lambda: (_pairs(cid, N), _proof(cid, N))], revision, receipts=receipts)
+    thread.join(60)
+    assert done and _same(cid) == set()
+    assert [row["actor"] for row in db.q_raw("select actor from mirror_decisions where case_id=?", [cid])] == ["user"]

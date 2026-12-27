@@ -595,7 +595,7 @@ for (const side of ['mirror', 'same-side']) for (const succeeds of [false, true]
       else pending[0].reject(new Error('synthetic'));
       await first;
       assert.equal(calls.length, 1);
-      assert.deepEqual(refreshed, succeeds ? ['graph', 'rows'] : ['上一次认定未完成：synthetic']);
+      assert.deepEqual(refreshed, succeeds ? ['graph', 'rows'] : ['上一次认定是否完成未知，请重新打开追踪核对']);
       assert.equal(state.ctx, next);
       assert.deepEqual(next.keepPicks, ['99']);
       assert.equal(next.mirrorSubmitting, undefined);
@@ -721,7 +721,7 @@ for (const [where, open, sameCase, shown] of [['card open', true, true, true], [
       loadGraph: () => assert.fail('nothing changed'), api: async () => {
         if (!open) state.ctx = null;
         here = sameCase;
-        throw new Error('分析已更新，请重新打开追踪核对后再认定');
+        throw Object.assign(new Error('分析已更新，请重新打开追踪核对后再认定'), { status: 409 });
       } });
     vm.runInContext(reviewCode, context);
     const selection = state.ctx = { context: { caseId: 1 }, data: { analysis_revision: 'r1', mirror_groups: [{ group_key: 'g1', member_ids: ['1', '2'] }] } };

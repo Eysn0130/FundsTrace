@@ -5260,12 +5260,13 @@ def decide_pairs(case_id, decisions, expected_revision, receipts=None):
     may be taken back alone. Returns ``{"written": [the IDs of each one's decisions, or None], "analysis_revision"}``.
 
     ``receipts``: called once with that result, after the calculation and before the commit, to record it with the
-    decisions or not at all; what it raises undoes everything. It changes no pair.
+    decisions or not at all; what it raises undoes everything. It changes no pair. "Written" says that a decision is stored;
+    whether its pairs stand as the same is read there. An error a decision function raises undoes everything as well.
 
     Background work: a write of the user's that waits meanwhile ends it before its commit (``foreground.GaveWay``), and
     nothing is written. Not called inside a transaction: a large case is calculated under the headroom borrowed here."""
     import threading
-    from . import analysis_snapshot
+    from . import analysis_snapshot, foreground
     from .services import tracing, upgrade_reread
     from .services.cases import ServiceError
     if getattr(db._transaction_state, "depth", 0):
@@ -5298,6 +5299,8 @@ def decide_pairs(case_id, decisions, expected_revision, receipts=None):
         result = {"written": written, "analysis_revision": _apply_answers(case_id, answered) if stored else expected_revision}
         if receipts is not None:
             receipts(result)
+        if foreground.kept_waiting(0):  # also one that came too late to interrupt the calculation
+            raise foreground.GaveWay()
     return result
 
 
