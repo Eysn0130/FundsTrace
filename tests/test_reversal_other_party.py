@@ -285,6 +285,16 @@ def test_on_a_day_without_clocks_the_next_row_says_whether_the_money_stayed_out(
     assert sorted(_flows(client, cid)) == (sorted([乙付, (丁, OWN, "100.00")]) if left else [])
 
 
+@pytest.mark.parametrize("turned", (False, True))
+@pytest.mark.parametrize("balances,left", ((("1500.00", "1600.00"), 1), (("1400.00", "1500.00"), 0)))
+def test_the_last_day_of_a_book_without_clocks_is_told_by_the_day_before(client, make_case, balances, left, turned):
+    """1500 + 100 = 1600, - 100 = 1500: the 冲正 came first and the payment stayed out. 1500 - 100 + 100: it came back."""
+    day = [[row[0], "2025-03-02", row[2], balance, *row[4:]] for row, balance in zip((PAID, BACK), balances)]
+    cid = make_case("末日只有日期的冲正")
+    _load(client, cid, [FIRST, *(day[::-1] if turned else day)])
+    assert sorted(_flows(client, cid)) == (sorted([乙付, (丁, OWN, "100.00")]) if left else [])
+
+
 def test_every_party_the_balance_alone_chose_is_asked_about():
     """Invented ledgers of which it is known what came back: the total is never wrong, and a wrong party never silent."""
     import random
@@ -304,7 +314,7 @@ def test_every_party_the_balance_alone_chose_is_asked_about():
                 currency="CNY", own=OWN, amount=f"{amount / 100:.2f}", sign="+", flag=way, balance=f"{stands / 100:.2f}", chain_balance=True,
                 time=str(datetime(2025, 3, 1, 9) + timedelta(minutes=at)), midnight=False, number="", counter=party, counter_name="", sub="",
                 position=("a", "", at + 1), record=("a", at + 1), rows=[(("a", at + 1), at + 1)], sources={"a"}, told={"a"} if back else set(),
-                reversal=back, proposed=back, unread=lambda: False))
+                reversal=back, proposed=back, elsewhere=lambda: False))
             if back:
                 paid.remove(one)
                 rows[-1]["truth"] = one["position"][2]

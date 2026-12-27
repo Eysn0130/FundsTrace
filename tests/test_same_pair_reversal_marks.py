@@ -109,14 +109,17 @@ def test_the_rules_read_only_s0s_marks_in_every_carrier_and_order(client, make_c
     cid = make_case(f"Synthetic reversal marks {scene} {carrier} {b_first}")
     _carry(client, cid, carrier, *((book, A) if b_first else (A, book)))
     assert _state(client, cid) == ((2, "40.00", 1) if scene == "lookalike" else expected)
-    if scene in {"lookalike", "compete"}:
+    if scene in {"lookalike", "compete", "returned"}:
         # In both controls an ordinary receipt now has sufficient proof, and
-        # the additional unproved reversal does not keep it from folding.
+        # the additional unproved reversal does not keep it from folding. Of
+        # "returned" the reference says that B's row is A's payment: it moved
+        # money of its own, and SYN-B0 to C stays.
         a = _clearing(A, "SYN-ORDER-907")
-        b = _clearing(book, "SYN-ORDER-907", *([""] if scene == "compete" else []))
+        orders = {"compete": ["SYN-ORDER-907", ""], "returned": ["", "SYN-ORDER-907"]}.get(scene, ["SYN-ORDER-907"])
+        b = _clearing(book, *orders)
         scoped = make_case(f"Synthetic clearing reversal marks {scene} {carrier} {b_first}")
         _carry(client, scoped, carrier, *((b, a) if b_first else (a, b)))
-        assert _state(client, scoped) == ((2, "40.00", 0) if scene == "compete" else expected)
+        assert _state(client, scoped) == ((2, "40.00", 0) if scene in {"compete", "returned"} else expected)
 
 
 @pytest.mark.parametrize("b_first", [False, True])
