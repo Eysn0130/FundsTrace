@@ -1,10 +1,12 @@
 """The numbers of an account are read within the interactive budget, and an account whose numbers cannot be is held back."""
+from contextlib import suppress
 from datetime import datetime
 
 import duckdb
 import pytest
 
 from app import analysis_snapshot, db, ledger_navigation, principal_ledger, scoped_flows
+from app.services import tracing
 
 import test_range_open_rows as open_rows
 from test_range_open_rows import names  # noqa: F401 (a fixture)
@@ -15,6 +17,10 @@ RECORDS, MiB = 100_000, 1024**2
 
 
 def _short(*_, **__):
+    """As the engine fails: a transaction around it is given up with the statement."""
+    ledger_navigation._numbers_wanted()
+    with suppress(duckdb.Error):
+        db.q_raw("select error('SYN')")
     raise duckdb.OutOfMemoryException("SYN short of memory")
 
 
@@ -88,3 +94,46 @@ def test_an_open_row_holds_back_the_range_where_the_numbers_cannot_be_read(clien
     held = open_rows._range(cid)
     assert not held.get("conditional_group_share") and open_rows.HELD in str(held), held
     assert ledger_navigation.unposted_may_cancel(cid, open_rows.A, "CNY", datetime(2026, 5, 19), datetime(2026, 5, 20))
+    found = principal_ledger.read(cid, open_rows.A, "CNY", datetime(2026, 5, 19), datetime(2026, 5, 19, 23))
+    assert set(found["reasons"]) == {open_rows.HELD, open_rows.CANCELLED}  # Neither alone says why.
+
+
+def test_a_failure_within_a_transaction_or_snapshot_goes_to_whoever_opened_it(client, make_case, monkeypatch):
+    cid = unsettled._case(client, make_case, unsettled._book(N, CARD_N), [(M, CARD_N)])
+    monkeypatch.setattr(ledger_navigation, "known_numbers", _short)
+    for opened in (db.transaction, db.read_snapshot):
+        with pytest.raises(duckdb.OutOfMemoryException), opened():
+            unsettled._held(cid)
+
+
+@pytest.mark.parametrize("failures", [1, 100])
+def test_the_trace_button_answers_where_the_numbers_cannot_be_read(client, make_case, monkeypatch, failures):
+    """Done again with more memory it traces; without the numbers it holds the account back, and is decided again later."""
+    cid = unsettled._case(client, make_case, unsettled._book(N, CARD_N), [(M, CARD_N)])
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    [paid] = db.q_raw("select id from flows where case_id=? and self_account=? and amount=100", [cid, A])
+    body = {"case_id": cid, "flow_ids": [paid["id"]], "direction": "target", "x": 5}
+
+    def principal():
+        answer = client.post("/api/track/bulk", json=body)
+        assert answer.status_code == 200, answer.text
+        return {key: value for key, value in answer.json()["detail"][0]["principal"].items() if key != "revision"}
+
+    whole, read, calls = principal(), ledger_navigation.known_numbers, []
+    analysis_snapshot.invalidate(cid, refresh_source_index=False)
+    client.post("/api/track/refresh", json={"case_id": cid}).raise_for_status()
+
+    def short(*asked):
+        calls.append(asked)
+        return _short() if len(calls) <= failures else read(*asked)
+
+    with monkeypatch.context() as failing:
+        failing.setattr(ledger_navigation, "known_numbers", short)
+        analysis_snapshot.invalidate(cid, refresh_source_index=False)
+        found = principal()
+        assert (found == whole) is (failures == 1), found
+        assert tracing.marked_stale(cid) is (failures > 1)
+        if failures > 1:
+            assert client.post("/api/track/refresh", json={"case_id": cid}).json()["trace_stale"]
+    assert client.post("/api/track/refresh", json={"case_id": cid}).json() == {"ok": True, "trace_stale": False}
+    assert principal() == whole

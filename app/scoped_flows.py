@@ -33,6 +33,8 @@ from . import counterparty_copies, source_ledger
 LARGEST_SHARE = 1 / 3
 # A question about the computed names of every record is put to so many records at a time (``found``).
 LARGEST_PART = 600_000
+# More accounts than this are looked for in every record instead (``found_of``): ``of`` writes each into the query.
+MANY_ACCOUNTS = 2_000
 
 
 def _listed(accounts):
@@ -104,7 +106,8 @@ def found_of(case_id, accounts, queries):
     the largest part do not fit into the interactive budget."""
     from . import db
     view = "effective_flows"
-    parts = [of(case_id, accounts)] if laid_out() or not _whole(case_id, accounts, view) else _parts(case_id, view)
+    many = len(accounts) > MANY_ACCOUNTS or _whole(case_id, accounts, view)
+    parts = [of(case_id, accounts)] if laid_out() or not many else _parts(case_id, view)
     return [row for query, params in queries for flows in parts for row in db.q_raw(query.replace("{flows}", flows), params)]
 
 

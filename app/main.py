@@ -8,7 +8,7 @@ import datetime
 from . import transaction_time
 from collections import defaultdict
 from contextlib import asynccontextmanager, contextmanager
-from functools import partial
+from functools import partial, wraps
 from html import escape
 import shutil
 import tempfile
@@ -299,6 +299,31 @@ def _case_transaction(case_id):
     with db.transaction() as connection:
         require_case(case_id)
         yield connection
+
+
+def _with_more_memory(write):
+    """Decorates a write that decides traced steps in one transaction: short of memory, it is done again with the memory
+    a writer can borrow, and then holding back every account whose numbers it would have to read. What it held back so
+    waits to be decided again (``tracing.refresh``)."""
+    @wraps(write)
+    def writing(body):
+        try:
+            return write(body)
+        except duckdb.OutOfMemoryException:
+            pass
+        try:
+            with db.memory_headroom("trace_steps"):
+                return write(body)
+        except duckdb.OutOfMemoryException as error:
+            diagnostics.record("trace_steps_held_back", error=error, case_id=body.case_id)
+        from . import ledger_navigation
+        from .services import tracing
+        with ledger_navigation.numbers_unread():
+            result = write(body)
+        with _case_transaction(body.case_id):
+            tracing.mark_stale(body.case_id)
+        return result
+    return writing
 
 
 def _require_canvas(case_id, canvas_id):
@@ -1507,6 +1532,7 @@ def focus_node_set(body: FocusIn):
         return {"ok": True, "account": acct, "on": False}
 
 @app.post("/api/track")
+@_with_more_memory
 def track(body: TrackIn):
     with _case_transaction(body.case_id):
         _require_canvas(body.case_id, body.canvas_id)
@@ -1550,6 +1576,7 @@ def untrack(body: TrackIn):
 
 
 @app.put("/api/track/state")
+@_with_more_memory
 def restore_track_state(body: TrackStateIn):
     """按预期集合原子恢复当前画布追踪；过期历史不得覆盖新的追踪操作。"""
     with _case_transaction(body.case_id):
@@ -1619,6 +1646,7 @@ class BulkTrackIn(BaseModel):
 
 
 @app.post("/api/track/bulk")
+@_with_more_memory
 def track_bulk(body: BulkTrackIn):
     """批量追踪（本笔交易一并上图）：
     - direction=target 资金去向：看【收款方】(必须是主账号)在锚点之后转出的钱 → 收款方视角
@@ -1824,6 +1852,7 @@ class TraceAnswerIn(BaseModel):
 
 
 @app.post("/api/track/answer")
+@_with_more_memory
 def answer_track(body: TraceAnswerIn):
     """The user answers an open step in the review opened at it: these records, none of them, or takes the answer back."""
     from .services import tracing
@@ -1861,7 +1890,12 @@ def track_refresh(body: CaseIdIn):
         waiting = tracing.needs_refresh(body.case_id)
     # Chunk by chunk, each in its own transaction (Mid 1 of the review of 2a9c0a7).
     # A refresh under way (in the background) is waited for at most 20 seconds; the page asks again later.
-    current = tracing.refresh(body.case_id, wait=tracing.REFRESH_WAIT) if waiting else True
+    try:
+        current = tracing.refresh(body.case_id, wait=tracing.REFRESH_WAIT) if waiting else True
+    except duckdb.OutOfMemoryException as error:
+        # The steps stay as they were decided and the case keeps waiting.
+        diagnostics.record("trace_refresh_failed", error=error, case_id=body.case_id)
+        current = False
     # Automatically drawn steps this or a background refresh took off the canvas, said once (Mid 1).
     withdrawn = tracing.take_withdrawn(body.case_id)
     return {"ok": True, "trace_stale": not current, **({"trace_withdrawn": {"steps": withdrawn}} if withdrawn else {})}
