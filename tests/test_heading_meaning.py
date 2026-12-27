@@ -103,6 +103,11 @@ def test_other_headings_are_still_asked(heading):
     # A heading that names only the holder is a name, not a number: shut. So is "this account" without a number
     # word. (A template maps a column headed 持卡人 as the other party's name.)
     ("持卡人", "shut"), ("账户持有人", "shut"), ("本账户", "shut"),
+    # The actual, new or present holder, or the main card's, may be another person than the statement's.
+    ("实际持有人账号", "shut"), ("实际持卡人卡号", "shut"), ("新户主账号", "shut"), ("新持有人卡号", "shut"), ("现持有人账号", "shut"),
+    ("现在的持卡人卡号", "shut"), ("当前账户持有人账号", "shut"), ("在用持卡人卡号", "shut"), ("主持卡人卡号", "shut"), ("主卡持卡人卡号", "shut"),
+    ("主卡 持有人卡号", "shut"), ("新开户人账号", "shut"), ("NewHolderAccount", "shut"), ("CurrentAccountHolderNo", "shut"),
+    ("本人主卡卡号", "rule"), ("本人新卡号", "rule"), ("户主现有卡号", "rule"), ("账户持有人账号", "rule"),
     # shut: a word that by its form names a person, a body or a role.
     ("业主账号", "shut"), ("车主账号", "shut"), ("会员卡号", "shut"), ("经办人卡号", "shut"), ("承租人账号", "shut"),
     ("医院账号", "shut"), ("公司账号", "shut"), ("LandlordAccount", "shut"),
@@ -132,6 +137,7 @@ def test_the_own_number_question_sorts_a_heading_before_any_model(heading, group
 @pytest.mark.parametrize("heading,group", [
     # Shut: what the own-number lists decide as the book's own number names the book, not the other party.
     ("本方账号", "shut"), ("本户账号", "shut"), ("我司账号", "shut"), ("该户卡号", "shut"), ("ThisAccountNo", "shut"),
+    ("实际持有人账号", "shut"),
     # Asked: the other party is named by the same forms as a backer or a clerk, so the form of a word shuts
     # nothing here, and no word decides by rule either.
     ("往来人账号", "ask"), ("相对方卡号", "ask"), ("交易对象账号", "ask"), ("对端卡号", "ask"), ("往来号码", "ask"),

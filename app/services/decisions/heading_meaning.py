@@ -191,6 +191,10 @@ _NOT_SOMEBODY = "户主|持卡人|持有人|开户人|本人|本方|己方|我�
 _NUMBER_WORDS = r"(?:银行)?(?:账户|帐户|账号|帐号|卡片|卡号|卡折|存折|卡|号码|号)+$"
 # The plain words for the other side of a payment that the administrator's templates prove.
 _OTHER_SIDE = re.compile("对方|对手")
+# A word that tells one holder from another, right before the word for the holder: the actual, the new or the present one, or
+# the main card's, is named because somebody else is or was the holder too (coordinator's ruling of 2026-12-27).
+_WHICH_HOLDER = re.compile(r"(?:实际|新|现(?:有|用|在)?|当前|在用|主卡?)的?(?:户主|持卡人|(?:账户|帐户)?持有人|开户人)"
+                           r"|(?:actual|new|current|main|primary)[\W_]*(?:card|account|acct)?[\W_]*holder", re.I)
 GROUPS = ("unasked", "rule", "shut", "ask")
 
 
@@ -206,6 +210,12 @@ def _own_number_group(heading):
     heading = unicodedata.normalize("NFKC", heading)
     if _OTHER_SIDE.search(heading):
         return "shut"
+    if _WHICH_HOLDER.search(re.sub(r"\s+", "", heading)):
+        return "shut"
+    return _group_by_words(heading)
+
+
+def _group_by_words(heading):
     known = _every_word_known(heading)
     if (known and _NAMES_HOLDER.search(re.sub(_OUR_BANK, "", heading)) and _SAYS_ACCOUNT.search(heading)
             and not _A_MERE_CODE.search(heading)):
@@ -224,19 +234,21 @@ def _party_group(heading):
     """The group of a heading for import's question: "shut" or "ask".
 
     Shut is a heading the own-number lists decide as the book's own number (本户账号, 我司账号, ThisAccountNo): it
-    names the book, not the other party. Import has no group decided by rule, since the plain words for the other
+    names the book, not the other party; so does one that says which of its holders is meant. Import has no group decided by rule, since the plain words for the other
     party are the import's own rules' business and are read there; and none shut by the form of a word, since
     the other party is itself named by words of that form (往来人, 相对方, 交易对象), so the form cannot tell a
     party from a backer. The models and the review told them apart on the wide test."""
-    return "shut" if _own_number_group(heading) == "rule" else "ask"
+    heading = unicodedata.normalize("NFKC", heading)
+    return "shut" if not _OTHER_SIDE.search(heading) and _group_by_words(heading) == "rule" else "ask"
 
 
 _WORDS = {"own-number": _own_number_group, "party-account": _party_group}
 _WORDS_SHA256 = {"own-number": sha256("\0".join((
     _HOLDER, _STATE, _NOUN, _ENGLISH, _SAYS_ACCOUNT.pattern, _A_MERE_CODE.pattern, _OUR_BANK, _SOMEBODY.pattern,
     _SOMEBODY_ENGLISH.pattern, _NOT_SOMEBODY, _NUMBER_WORDS, _OTHER_SIDE.pattern)).encode()).hexdigest()}
-# Import's lists are the own-number lists read another way.
+# Import's lists are the own-number lists read another way, without the words for which holder is meant.
 _WORDS_SHA256["party-account"] = sha256(("own-rule-shut\0" + _WORDS_SHA256["own-number"]).encode()).hexdigest()
+_WORDS_SHA256["own-number"] = sha256(f"{_WORDS_SHA256['own-number']}\0{_WHICH_HOLDER.pattern}".encode()).hexdigest()
 for _kind in KINDS.values():
     if _kind.words is not None and _kind.words not in _WORDS:
         raise ValueError("a kind's word lists are registered")
