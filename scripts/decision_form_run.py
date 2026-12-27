@@ -68,7 +68,7 @@ class Recorder(frame.Recorder):
                 one["probabilities"][tag][kind.yes] < line for one in self.first for tag, line in support.items())
             for readings in found:
                 # No meaning, and support enough for the review to be asked (`heading_meaning.plan`).
-                nothing = meaning.Readings({tag: meaning.Reading(None, None, *((0.0, None) if self.below else (1.0, float("inf")))) for tag in readings})
+                nothing = meaning.Readings({tag: meaning.Reading(None, None, *((0.0, None, None) if self.below else (1.0, float("inf"), float("inf")))) for tag in readings})
                 nothing.digests, nothing.receipts = readings.digests, readings.receipts
                 silent.append(nothing)
             return tuple(silent)
