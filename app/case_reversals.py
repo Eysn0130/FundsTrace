@@ -212,6 +212,7 @@ def _tell_strange(case_id, books, keys):
 
 
 # The rows of the case the journal holds without a posting of their own, or as a repeat of one.
+# Parameters: the case, twice.
 _KEPT_OUT = f"""select r.source_id,r.record_no,json_extract_string(r.details_json,'$.source_field_evidence') cells,
         json_extract_string(r.details_json,'$.source_ledger_evidence') evidence,
         json_extract_string(r.details_json,'$.{balance_chain.PENDING_FIELD}') facts,
@@ -219,8 +220,10 @@ _KEPT_OUT = f"""select r.source_id,r.record_no,json_extract_string(r.details_jso
         json_extract_string(r.details_json,'$.source_time_evidence') clocks,
         json_extract_string(r.details_json,'$.source_time_evidence_limited') limited,
         contains(coalesce(json_extract_string(r.details_json,'$.validation_issues'),''),'missing_amount') blank
-    from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
-    where r.case_id=? and r.disposition not in ('imported','removed') and {active_support_sql('p')}"""
+    from import_records r
+    -- The active files on their own: asked of each row, the engine holds the rows with all their details (tests/test_import_query_memory.py).
+    semi join (select p.source_id from import_sources p where p.case_id=? and {active_support_sql('p')}) p on p.source_id=r.source_id
+    where r.case_id=? and r.disposition not in ('imported','removed')"""
 # The number each states: in the cell kept of it, or in what was read of the row.
 _KEPT_OUT_NUMBERS = f"""select * exclude (cell),json_extract_string(cell,'$.raw') number from (
             select * exclude (cells),unnest(json_extract(cells,'$[*]')) cell from ({_KEPT_OUT}) where json_valid(cells))
@@ -234,7 +237,7 @@ def _named(case_id, forms, parts):
     numbers = f"""with written as materialized (select distinct number from (
             select trade_no number from flows where case_id=? union all select number from ({_KEPT_OUT_NUMBERS})) where coalesce(number,'')<>''),
         plain as (select number,ltrim(regexp_replace(lower(translate(number,'０１２３４５６７８９','0123456789')),'[^0-9a-z]','','g'),'0') bare from written)"""
-    whole, scope = [(bare, form) for bare in forms for form in forms[bare]], [case_id] * 3
+    whole, scope = [(bare, form) for bare in forms for form in forms[bare]], [case_id] * 5
     borne = {row["bare"] for row in db.q_raw(f"""{numbers}
             select distinct c.bare from plain p join (select unnest(?::varchar[]) bare,unnest(?::varchar[]) form) c
               on length(p.bare)>=length(c.form) and contains(p.bare,c.form)""", [*scope, *map(list, zip(*whole))])}
@@ -255,15 +258,18 @@ def _named(case_id, forms, parts):
 def _kept_out(case_id, numbers):
     """``(number, account key, amount, time)`` of the rows without a posting of their own that write one of the numbers,
     None for what is not known: of the posting a repeat goes with, else as read, of a failed payment too, else what the row shows."""
-    for row in db.q_raw(f"""select distinct n.number,n.facts,n.posting,n.clocks,n.limited,n.blank,json_valid(n.evidence) and f.id is null as told,
+    # The few rows that write one are found first, then their postings: all three tables are as long as the case.
+    for row in db.q_raw(f"""with met as materialized (select * from ({_KEPT_OUT_NUMBERS}) where number in (select unnest(?::varchar[]))),
+                linked as materialized (select s.source_id,s.source_row,s.flow_id from flow_sources s
+                    where s.case_id=? and (s.source_id,s.source_row) in (select (source_id,record_no) from met)),
+                posted as materialized (select id,self_account,amount,trade_time from flows where case_id=? and id in (select flow_id from linked))
+            select distinct n.number,n.facts,n.posting,n.clocks,n.limited,n.blank,json_valid(n.evidence) and f.id is null as told,
                 coalesce(f.self_account,case when json_valid(n.evidence) then json_extract_string(n.evidence,'$.row.self_account') end) own,
                 abs(coalesce(f.amount,case when json_valid(n.evidence) then try_cast(json_extract_string(n.evidence,'$.row.amount') as decimal(38,2)) end)) amount,
                 coalesce(f.trade_time,case when json_valid(n.evidence) then try_cast(json_extract_string(n.evidence,'$.row.trade_time') as timestamp) end) trade_time,
                 f.id is not null posted
-            from ({_KEPT_OUT_NUMBERS}) n
-            left join flow_sources s on s.case_id=? and s.source_id=n.source_id and s.source_row=n.record_no
-            left join flows f on f.case_id=s.case_id and f.id=s.flow_id
-            where n.number in (select unnest(?::varchar[]))""", [case_id, case_id, case_id, numbers]):
+            from met n left join linked s on s.source_id=n.source_id and s.source_row=n.record_no left join posted f on f.id=s.flow_id""",
+                        [*[case_id] * 4, numbers, case_id, case_id]):
         if row["posted"] or row["told"]:
             yield row["number"], balance_chain.account_key(row["own"]), row["amount"], row["trade_time"]
         elif stated := sign.read_posting(row["posting"]):
@@ -325,9 +331,10 @@ def _unread(case_id):
                 json_extract_string(r.details_json,'$.source_time_evidence') clocks,
                 json_extract_string(r.details_json,'$.source_time_evidence_limited') limited,
                 contains(coalesce(json_extract_string(r.details_json,'$.validation_issues'),''),'missing_amount') blank
-            from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
-            where r.case_id=? and r.disposition='unresolved' and contains(r.details_json,'"{balance_chain.PENDING_FIELD}"')
-              and {active_support_sql('p')}""", [case_id]):
+            from import_records r
+            semi join (select p.source_id from import_sources p where p.case_id=? and {active_support_sql('p')}) p on p.source_id=r.source_id
+            where r.case_id=? and r.disposition='unresolved' and contains(r.details_json,'"{balance_chain.PENDING_FIELD}"')""",
+                        [case_id, case_id]):
         found.append(_shown(row))
     return found
 
@@ -438,35 +445,21 @@ def _facts(case_id, keys, accounts, kept, alone, idle):
     for flow_id in flows:
         if links.get(flow_id):
             classes[folds.get(flow_id, flow_id)].append(flow_id)
+    copied = []
     for members in classes.values():
         rows = sorted((link for flow_id in members for link in links[flow_id]),
                       key=lambda link: (*prints[link["source_id"], link["member_path"]], link["source_row"], link["member_path"]))
         for own in sorted({keys.get(number, number) for flow_id in members if (number := flows[flow_id]["own"])} & accounts):
-            first = next(link for link in rows if keys.get(number := flows[link["flow_id"]]["own"], number) == own)
-            fact = _of_flow(flows[first["flow_id"]], first, keys)
+            fact = _of_class(rows, flows, own, keys, said, eligible)
             if fact is None:
                 continue
             met |= {(link["source_id"], link["record_no"]) for link in rows}
-            # A copy that leaves its balance or number blank says nothing against one that writes it.
-            balanced = next((link for link in rows if flows[link["flow_id"]]["balance"] is not None), first)
-            if fact["balance"] is None and flows[balanced["flow_id"]]["balance"] is not None:
-                fact["balance"] = format(flows[balanced["flow_id"]]["balance"], ".2f")
-            fact["number"] = fact["number"] or next((number for link in rows
-                                                     if (number := _number(flows[link["flow_id"]]["trade_no"]))), "")
-            words = [said[key] for link in rows if (key := (link["source_id"], link["record_no"])) in said]
-            if words:
-                # As the row writes it: a minus counted by its flag is a plus among the flows.
-                fact.update({key: words[0][key] for key in ("flag", "sign", "held")})
-            fact.update(rows=[((link["source_id"], link["record_no"]), link["flow_id"]) for link in rows],
-                        sources={_file(link) for link in rows}, own=own,
-                        told={_file(row) for row in words if row["role"] == "reversal" or row["offset"] or row["reversed"]},
-                        chain_balance=eligible[balanced["source_id"]] and not balanced["aside"], owed=any(link["owed"] for link in rows),
-                        reversal=any(row["role"] == "reversal" and not row["offset"] for row in words),
-                        reversed=any(row["reversed"] for row in words), offset=any(row["offset"] for row in words),
-                        original_number=next((row["original_number"] for row in words if row["original_number"]), ""))
-            # Whether every print of it went through is asked: it may not be what a reversal takes back.
-            fact["doubt"] = "asked" if all(link["asked"] for link in rows) else None
             books[own, fact["currency"]].append(fact)
+            tables = {_file(link) for link in rows if (word := said.get((link["source_id"], link["record_no"])))
+                      and word["role"] == "reversal" and not word["offset"]}
+            plain, worded = ([link for link in rows if (_file(link) in tables) is told] for told in (False, True))
+            if plain and worded:
+                copied.append((fact, *(_of_class(part, flows, own, keys, said, eligible) for part in (plain, worded))))
     for row in (*kept, *idle, *(row for row in alone if (row["source_id"], row["record_no"]) not in met)):
         own, record = keys.get(row["own"], row["own"]), (row["source_id"], row["record_no"])
         if own in accounts and row["time"] and row["amount"]:
@@ -476,6 +469,7 @@ def _facts(case_id, keys, accounts, kept, alone, idle):
                 counter=keys.get(row["counter"], row["counter"]), own=own, rows=[] if row["kept"] or _failed(row) else [(record, None)],
                 sources={_file(row)}, told={_file(row)}, position=_position(row), record=record, reversal=row["role"] == "reversal" and not row["offset"], offset=row["offset"], reversed=row["reversed"],
                 partner=(row["source_id"], row.get("partner")), kept=row["role"] if row["kept"] else None, idle=_failed(row)))
+    _part_copied_flags(books, copied)
     _name_currencies(books)
     # One ledger is money held or money owed whole: what the table of one file shows is so in the others.
     owing = {(keys.get(row["own"], row["own"]), row["currency"] or "CNY") for row in (*kept, *alone) if row["owed"]}
@@ -484,6 +478,60 @@ def _facts(case_id, keys, accounts, kept, alone, idle):
             for fact in facts:
                 fact["owed"] = True
     return books
+
+
+def _of_class(rows, flows, own, keys, said, eligible):
+    """The fact of one posting of an own account, of all the rows that print it, None where the pairing may not read it."""
+    first = next((link for link in rows if keys.get(number := flows[link["flow_id"]]["own"], number) == own), None)
+    fact = first and _of_flow(flows[first["flow_id"]], first, keys)
+    if not fact:
+        return None
+    # A copy that leaves its balance or number blank says nothing against one that writes it.
+    balanced = next((link for link in rows if flows[link["flow_id"]]["balance"] is not None), first)
+    if fact["balance"] is None and flows[balanced["flow_id"]]["balance"] is not None:
+        fact["balance"] = format(flows[balanced["flow_id"]]["balance"], ".2f")
+    fact["number"] = fact["number"] or next((number for link in rows
+                                             if (number := _number(flows[link["flow_id"]]["trade_no"]))), "")
+    words = [said[key] for link in rows if (key := (link["source_id"], link["record_no"])) in said]
+    if words:
+        # As the row writes it: a minus counted by its flag is a plus among the flows.
+        fact.update({key: words[0][key] for key in ("flag", "sign", "held")})
+    fact.update(rows=[((link["source_id"], link["record_no"]), link["flow_id"]) for link in rows],
+                sources={_file(link) for link in rows}, own=own,
+                told={_file(row) for row in words if row["role"] == "reversal" or row["offset"] or row["reversed"]},
+                chain_balance=eligible[balanced["source_id"]] and not balanced["aside"], owed=any(link["owed"] for link in rows),
+                reversal=any(row["role"] == "reversal" and not row["offset"] for row in words),
+                reversed=any(row["reversed"] for row in words), offset=any(row["offset"] for row in words),
+                original_number=next((row["original_number"] for row in words if row["original_number"]), ""))
+    # Whether every print of it went through is asked: it may not be what a reversal takes back.
+    fact["doubt"] = "asked" if all(link["asked"] for link in rows) else None
+    return fact
+
+
+def _part_copied_flags(books, copied):
+    """Read a payment and its 冲正 apart that two files print alike but for the word (2026-12-26): a bank may repeat
+    the flag, the number and the balance of the payment on its 冲正, of the same second even, and the rows then stand as
+    one posting. They are two unless the 冲正 has a payment of its own, one that moved the other way: then the file
+    without the word printed the 冲正 itself. A payment before it that moved the same way may be that one as well, for
+    the 冲正 copies the flag: it counts, and is asked about (``rival``)."""
+    copied = [entry for entry in copied if None not in entry[1:]]
+    alike, parted = defaultdict(list), {}
+    if copied:
+        wanted = {(fact["own"], fact["currency"], fact["amount"]) for fact, _, _ in copied}
+        for facts in books.values():
+            for fact in facts:
+                if (key := (fact["own"], fact["currency"], fact["amount"])) in wanted and not sign._says(fact):
+                    alike[key].append(fact)
+    for fact, plain, worded in copied:
+        way = sign._read(fact, {})
+        before = [other for other in alike[fact["own"], fact["currency"], fact["amount"]]
+                  if (other["time"] <= fact["time"] or other["midnight"] and other["time"][:10] == fact["time"][:10])
+                  and sign._days(other, fact) <= sign.ADJACENT_DAYS and sign._may_be_one(other, fact)]
+        if all(sign._read(other, {}) in (None, way) for other in before):
+            worded["rivals"] = before
+            parted[id(fact)] = [plain, worded]
+    for book in {(fact["own"], fact["currency"]) for fact, _, _ in copied} if parted else ():
+        books[book] = [part for fact in books[book] for part in parted.get(id(fact), (fact,))]
 
 
 def _file(row):
@@ -531,7 +579,8 @@ def _name_currencies(books):
             # The two rows of a pair stand in one currency, whichever of them the other original prints.
             found = said[fact["record"]] | (said.get(fact["partner"], set()) if fact["kept"] else set())
             found = found.pop() if len(found) == 1 else currency
-            books[own, found].append({**fact, "currency": found})
+            fact["currency"] = found  # In place: a 冲正 may hold the row among its rivals.
+            books[own, found].append(fact)
 
 
 def _position(row):
@@ -546,7 +595,7 @@ def _number(text):
 def _fact(**known):
     known["number"] = _number(known.get("number"))
     return {"path": "", "header": 0, "status": sign.DECIDED, "reason": None, "refund": False, "doubt": None,
-            "held": False, "column": None, "witness": None, "original_number": "", "strange": False, "owed": False, "kept": None, "idle": False, "offset": False, "reversed": False, **known}
+            "held": False, "column": None, "witness": None, "original_number": "", "strange": False, "rivals": (), "owed": False, "kept": None, "idle": False, "offset": False, "reversed": False, **known}
 
 
 def _of_flow(flow, link, keys):
@@ -648,6 +697,16 @@ def _pairs(facts):
             if not fact["kept"] and not (_answered(fact, other) and _answered(printed[paired["", row]], other)):
                 for record in fact["rows"]:
                     found.setdefault(record, ("possibly_reversed", False, *other["record"], _flows(fact)))
+        here = set()
+        for fact in facts:
+            if fact.get("rivals") and ("", fact["row"]) in paired:
+                # The nearest that still counts may be what came back, and the row its 冲正 repeats a print of it.
+                # One whose currency another file named stands in that book, and is answered there.
+                here = here or set(map(id, facts))
+                free = [other for other in fact["rivals"] if id(other) in here and ("", other["row"]) not in paired and not other["kept"]]
+                near = max(free, key=lambda other: (other["time"], other["row"])) if free else None
+                for record in near["rows"] if near else ():
+                    found.setdefault(record, ("possibly_reversed", False, *fact["record"], _flows(near)))
         for mark, row in doubts.items():
             # A 冲账 that only the party speaks against counts, and is asked about with the row it may take back.
             fact, other = printed[mark[1]], printed[row]
@@ -770,15 +829,23 @@ def _name(case_id, row):
 
 def note(case_id, flow_id):
     """What the detail of a flow found here says: its own row, the row it pairs with and the file that holds it."""
-    rows = db.q_raw("""select x.paired,x.role,r.source_row,r.reason_code,r.source_id,r.member_path,p.filename,
-            exists(select 1 from import_records o where o.case_id=x.case_id and o.source_id=x.source_id and o.record_no=x.record_no
-                and o.source_id=r.source_id and o.member_path=r.member_path) beside
-        from case_reversals x join import_records r on r.case_id=x.case_id and r.source_id=x.partner_source and r.record_no=x.partner_record
-        join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
-        where x.case_id=? and x.flow_id=? order by x.source_id,x.record_no limit 1""", [case_id, int(flow_id)])
-    if not rows:
+    # Two rows of the journal, sought by their places: joined, all of it would be held while an import runs.
+    row = None
+    for found in db.q_raw("""select x.paired,x.role,x.source_id own_source,x.record_no own_record,x.partner_source source_id,
+                x.partner_record,p.filename from case_reversals x
+            join import_sources p on p.case_id=x.case_id and p.source_id=x.partner_source
+            where x.case_id=? and x.flow_id=? order by x.source_id,x.record_no""", [case_id, int(flow_id)]):
+        places = {(record["source_id"], record["record_no"]): record for record in db.q_raw("""
+            select source_id,record_no,member_path,source_row,reason_code from import_records
+            where case_id=? and (source_id=? and record_no=? or source_id=? and record_no=?)""",
+            [case_id, found["own_source"], found["own_record"], found["source_id"], found["partner_record"]])}
+        if partner := places.get((found["source_id"], found["partner_record"])):
+            own = places.get((found["own_source"], found["own_record"]))
+            row = {**found, **partner, "beside": own is not None and own["source_id"] == partner["source_id"]
+                   and own["member_path"] == partner["member_path"]}
+            break
+    if row is None:
         return None
-    row = rows[0]
     file = _name(case_id, row)
     if row["paired"] and row["reason_code"] == "failed_transaction":
         return (f"本行冲正的是{file}第 {row['source_row']} 行，那一行写明没有成功或已冲正，钱没有动（跨文件核对）；"

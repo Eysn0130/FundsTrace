@@ -49,7 +49,7 @@ def test_distinct_independently_balanced_postings_are_exact_and_keep_all_source_
     assert len(proofs) == 2
     for proof in proofs:
         proof = json.loads(proof["evidence_json"])
-        assert proof["policy"] == "independent-native31-single-posting-v4"
+        assert proof["policy"] == "independent-native31-single-posting-v5"
         assert proof["balance_change"]["difference"] == "-12.34"
         assert proof["meaning"] == "local_booked_movement_only; external_settlement_unproved"
     for row in selected:
@@ -513,12 +513,7 @@ def test_a_posting_no_book_of_the_card_answers_still_stands_alone(client, databa
     assert {"SYN-SINGLE-1", "SYN-THEIRS-1"} <= _confirmed(database, _shared_card(client, make_case, **opposite))
 
 
-@pytest.mark.parametrize("number,when,single", [("6222000077770005", "2039-04-05 09:00:31", False),
-                                                ("6222000077770006", "2039-04-05 09:00:31", True),
-                                                ("6222000077770005", "2039-04-05 09:09:00", True)],
-                         ids=["card", "check digit", "late"])
-def test_a_payment_to_a_card_nobody_explains_does_not_stand_alone_beside_its_receipt(
-        client, database, make_case, number, when, single):
+def _unexplained(client, make_case, number, when):
     cid = make_case("SYN card nothing explains")
     ours = [dict(row, **{"交易对手账卡号": number}) for row in entries()[:2]]
     first = dict(ours[0], **{"交易账号": THEIRS, "交易卡号": "", "收付标志": "进", "交易对手账卡号": "SYN-SINGLE-A",
@@ -526,8 +521,33 @@ def test_a_payment_to_a_card_nobody_explains_does_not_stand_alone_beside_its_rec
     receipt = dict(first, **{"交易时间": when, "交易金额": "12.34", "交易余额": "512.34", "交易流水号": "SYN-THEIRS-1"})
     add_source(client, cid, encoded(ours), "ours.csv")
     add_source(client, cid, encoded([first, receipt]), "theirs.csv")
+    return cid
+
+
+@pytest.mark.parametrize("number,when,single", [("6222000077770005", "2039-04-05 09:00:31", False),
+                                                ("6222000077770006", "2039-04-05 09:00:31", False),
+                                                ("6222000077770005", "2039-04-05 09:09:00", True),
+                                                ("7000000055555", "2039-04-05 09:09:00", True),
+                                                ("7000000", "2039-04-05 09:00:31", True)],
+                         ids=["card", "account", "late", "account late", "short"])
+def test_a_payment_to_a_number_nobody_explains_does_not_stand_alone_beside_its_receipt(
+        client, database, make_case, number, when, single):
+    cid = _unexplained(client, make_case, number, when)
     assert _confirmed(database, cid) >= {"SYN-SINGLE-1", "SYN-THEIRS-1"} if single else not _confirmed(database, cid)
     assert len(database.q_raw("select flow_id from mirror_group_members where case_id=?", [cid])) == (0 if single else 2)
+
+
+def test_a_pair_confirmed_apart_before_any_account_number_was_asked_about_is_judged_again(client, database, make_case, monkeypatch):
+    from app import event_resolution, mirror_cards, mirror_pairs
+    with monkeypatch.context() as before:
+        before.setattr(mirror_cards, "opposed", lambda case_id, ids: set())
+        before.setattr(event_resolution, "BANK_SUMMARY_POLICY", "scoped-source-postings-v6")
+        cid = _unexplained(client, make_case, "7000000055555", "2039-04-05 09:00:31")
+    assert _confirmed(database, cid) >= {"SYN-SINGLE-1", "SYN-THEIRS-1"}
+    event_resolution.ensure_bank_projection()
+    mirror_pairs.ensure()
+    assert not _confirmed(database, cid)
+    assert len(database.q_raw("select flow_id from mirror_group_members where case_id=?", [cid])) == 2
 
 
 def test_a_receipt_from_a_number_nobody_has_still_competes(client, database, make_case):

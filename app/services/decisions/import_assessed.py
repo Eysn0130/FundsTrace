@@ -317,7 +317,11 @@ def _chain(region, roles):
     least one can be computed, False where a written step contradicts the
     reading, None where the equation cannot be read: no balance, a row without
     a movement, no direction, or an order the steps or the clock leave open.
-    None never excludes a competitor."""
+    None never excludes a competitor.
+
+    To be corrected before any path of this check is opened: a blank balance carries its movement on in the order of
+    the file only, which is wrong where the file lists the newest row first (import_balance_proof._segment sums each
+    order for itself)."""
     from . import import_queue
 
     if (combination := _combination(region, roles)) is None:

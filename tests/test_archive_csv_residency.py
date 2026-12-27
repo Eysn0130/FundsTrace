@@ -120,6 +120,7 @@ def test_ordinary_member_releases_consumed_csv_cells(monkeypatch, profile):
 
     monkeypatch.setattr(table_import, "_csv", decoded)
     monkeypatch.setattr(table_import, "_interpret_candidates", interpreted)
+    monkeypatch.setattr(table_import, "_PAGE_GAP", 0)  # Else the last few rows stay, for a page that goes on numbering.
     plan = table_archive.parse(io.BytesIO(archive([("source.csv", csv_bytes([HEAD, *ROWS]))])), profile=profile)
     try:
         # The row being read stays until the next one, and the header for good: the units and merged cells of the

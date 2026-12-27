@@ -106,7 +106,8 @@ SESSION_KEY = "_amount_sign_interpretation"
 # contradict can be answered.
 # A reversal that names a number no row bears takes back the payment directly before it by the clock (_reversal_pairs),
 # but none without a number where the balances do not close; a payment to the party a reversal names is asked about where
-# the balances gave the reversal to one that names nobody (_named_beside).
+# the balances gave the reversal to one that names nobody (_named_beside). Many rows of one flag that the balances of a
+# ledger deny, as fee refunds booked 出, move as the balances say (table_restorations, _Book.several).
 VERSION = 23
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
@@ -1242,12 +1243,15 @@ def valid_question(value):
 
 
 def open_facts(value):
-    """The stored facts of a row whose direction is open (``OPEN_ROW``), or None when they are not such facts."""
+    """The stored facts of a row whose direction is open (``OPEN_ROW``), or None when they are not such facts.
+    ``again``, where the table prints the row a second time: the original row of its first print."""
     try:
         item = json.loads(value)
     except (RecursionError, TypeError, ValueError):
         return None
-    if (not isinstance(item, dict) or set(item) != {"account", "currency", "amount", "balance"}
+    if not isinstance(item, dict) or type(item.pop("again", 1)) is not int:
+        return None
+    if (set(item) != {"account", "currency", "amount", "balance"}
             or any(not (fact is None or isinstance(fact, str)) for fact in item.values())
             or any(item[key] is not None and not re.fullmatch(sign + r"\d{1,30}(\.\d{1,10})?", item[key], re.ASCII)
                    for key, sign in (("amount", ""), ("balance", "-?")))):
@@ -1465,7 +1469,20 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None):
         return bool(named and (_another_number(named, original["number"])
                                or placeholder_number(original["number"]) and (unproven or ledgers.unclosed(original, back))
                                and not lone(original, back))
-                    and not (back.get("strange") and proven(original, back)))
+                    and not (back.get("strange") and (proven(original, back) or both_say(original, back))))
+
+    def both_say(original, back):
+        """Whether the table marks this payment as reversed and it and the 冲正 fit nothing else (2026-12-26): both state
+        it in words, so a number no row of the case bears speaks against neither. The balances may still deny it."""
+        def fits(fact, other):
+            return _days(fact, other) <= ADJACENT_DAYS and ledgers.moment(fact) <= ledgers.moment(other) and _may_be_one(fact, other)
+        if not (original.get("reversed") and fits(original, back)) or ledgers.unclosed(original, back):
+            return False
+        alike = books[_book(back), back["amount"]]
+        return not any(fact.get("reversed") and fact is not original and fits(fact, back)
+                       or fact.get("reversal") and fact is not back and (fact["path"], fact["row"]) not in taken and fits(original, fact)
+                       for fact in alike) and not any(
+            fact.get("reversed") and fact["amount"] in (None, "", back["amount"]) and _may_be_one(fact, back) for fact in vague)
 
     def lone(original, back):
         """Whether the balances do not run at the payment either, and of all payments of the week it alone fits the
@@ -4777,8 +4794,15 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
     postings = {(fact["path"], fact["row"]): posting(fact) for fact in [*facts, *refused]
                 if fact.get("strict") and fact["amount"] in amounts} if PAIRS else {}
     overrides, fallback = changed(final), changed(fallback)
+    # A copy whose direction stays open waits with its first print: the answer given there settles both. Only what is
+    # counted as one payment afterwards: one transaction number, not a count of the rows, in one own account's table.
+    again = {key: folded[key] for fact in facts if (key := (fact["path"], fact["row"])) in folded
+             and fact["number"] and not fact.get("row_number") and not placeholder_number(fact["number"])
+             and fact.get("own") == by_key[first := (key[0], folded[key])].get("own")
+             and not {key, first} & (paired.keys() | rescue.keys())
+             and fact["status"] != DECIDED and outcomes.get(key, ("question",))[0] == "question"}
     if (not overrides and not status_final and not fallback and not marks and not held_marks and not rescue
-            and not asked and not unread and not postings):
+            and not asked and not unread and not postings and not again):
         return None
     return {"direction": overrides, "status": status_final, "asked": asked, "owed": debts, "unread": unread, "fallback": fallback,
-            "marks": marks, "held_marks": held_marks, "rescue": rescue, "postings": postings}
+            "marks": marks, "held_marks": held_marks, "rescue": rescue, "postings": postings, "again": again}

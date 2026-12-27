@@ -1026,21 +1026,35 @@ class _Waiting(NamedTuple):
     ends: frozenset         # the numbers it writes
     whole: bool             # both ends are written, so that it is of no other account
     units: int | None       # None: it may write any amount, both ways
+    owner: str | None       # the digest of the own number it writes, only where it also keeps what its other end writes
+    table: tuple | None     # (source, member) of a line whose cells answer to no column
+
+
+# Lines kept waiting because nobody could read their table, or them under its headings.
+_UNREAD_TABLE = {"unknown_table", "column_count_mismatch"}
 
 
 def waiting_rows(case_id, *, batch_id=None):
     """The rows of the case (or of one batch, withdrawn or not) the ledger does not post."""
-    from . import table_import
+    from . import balance_chain, table_import
     found = []
-    for row in db.q_raw(f"""select json_extract_string(r.details_json,'$.source_ledger_evidence') e,
+    for row in db.q_raw(f"""with waiting as materialized (select r.* from import_records r
+                left join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id
+                where r.case_id=? and r.disposition in ('unresolved','review')
+                  and {'o.active is distinct from false' if batch_id is None else 'o.batch_id=?'}),
+            cells as (select i.source_id,i.record_no,count(distinct i.side)=2 told,
+                    list_concat(list(i.account_value),list(i.card_value),list(i.joined_value),
+                        flatten(list(coalesce(json_extract_string(i.others_json,'$[*].value'),[])))) written
+                from import_identity_cells i join waiting w on w.source_id=i.source_id and w.record_no=i.record_no
+                where i.case_id=? group by all)
+            select r.source_id,r.member_path,r.reason_code,c.told,c.written,
+                json_extract_string(r.details_json,'$.source_ledger_evidence') e,
                 json_extract_string(r.details_json,'$.balance_chain_row') facts,
                 json_extract_string(r.details_json,'$.source_time_evidence') clocks,
                 json_extract_string(r.details_json,'$.source_time_evidence_limited') clocks_limited,
                 concat_ws(',',r.reason_code,json_extract_string(r.details_json,'$.validation_issues')) issues
-            from import_records r left join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id
-            where r.case_id=? and r.disposition in ('unresolved','review')
-              and {'o.active is distinct from false' if batch_id is None else 'o.batch_id=?'}""",
-                        [case_id] + ([] if batch_id is None else [batch_id])):
+            from waiting r left join cells c on c.source_id=r.source_id and c.record_no=r.record_no""",
+                        [case_id, *([] if batch_id is None else [batch_id]), case_id]):
         try:
             data, facts = json.loads(row["e"] or "{}"), json.loads(row["facts"] or "{}")
             clocks = {item.get("utc") or item.get("wall_clock") for item in json.loads(row["clocks"] or "{}").get("values", ())
@@ -1060,8 +1074,12 @@ def waiting_rows(case_id, *, batch_id=None):
             units = abs(principal_ledger.units(value)) if value and issues - {""} <= _ONE_WAY else None
         except (TypeError, ValueError, InvalidOperation):
             units = None
+        owner = facts.get("account") or balance_chain.account_key(raw.get("self_account"))
         found.append(_Waiting(None if "invalid_currency" in issues else raw.get("currency") or facts.get("currency"), stamp,
-                              frozenset(account_keys.spelling_key(end) or end for end in ends if end), named, units))
+                              frozenset(account_keys.spelling_key(end) or end for end in (*ends, *(row["written"] or ())) if end),
+                              named, units, owner if row["told"] and "conflicting_field" not in issues else None,
+                              (row["source_id"], row["member_path"])
+                              if row["reason_code"] in _UNREAD_TABLE and not raw and not facts else None))
     return found
 
 
@@ -1106,15 +1124,26 @@ def unposted_may_cancel(case_id, account, currency, low, high):
     Each balance of a closed ledger is the previous one moved by the amount, so what it does not show must
     bring its sum back to nothing: one row that writes money both ways, as one whose amounts nobody could
     read may, or several. Rows of another account, currency or period are left out by what their own
-    originals state, and so is one of no amount; the rest must have no signed sum of zero."""
+    originals state, and so is one of no amount; the rest must have no signed sum of zero.
+
+    A row in another ledger of the case (``written_books``) that writes no number this account may have is that
+    ledger's, whoever its other party is: one it leaves out is none of this account's. Lines of a table whose
+    original lists no postings (``unread_postings.may_list_postings``) move no money."""
     low, high = _shift(low.replace(tzinfo=None), -WAITING_SLACK), _shift(high.replace(tzinfo=None), WAITING_SLACK)
     rows = [row for row in _once(("waiting", case_id), lambda: waiting_rows(case_id))
             if row.units != 0 and (row.clock is None or low <= row.clock <= high)]
     # One that does not name its account may be of any: this one's numbers are read only where they decide.
-    if any(row.units is None and not row.whole and may_concern(row, currency, set()) for row in rows):
+    if any(row.units is None and not (row.whole or row.owner or row.table) and may_concern(row, currency, set()) for row in rows):
         return True
     numbers = own_numbers(case_id, account) if rows else set()
     rows = [row for row in rows if may_concern(row, currency, numbers)]
+    if owners := {row.owner for row in rows if row.owner}:
+        booked = _once(("books", case_id), lambda: written_books(case_id))
+        others = {owner for owner in owners if owner in booked and booked[owner] not in numbers}
+        rows = [row for row in rows if row.owner not in others or _may_name(row, numbers)]
+    if any(row.table for row in rows):
+        silent = _silent_tables(case_id, {row.table for row in rows if row.table})
+        rows = [row for row in rows if row.table not in silent]
     if any(row.units is None for row in rows):
         return True
     sums = set()
@@ -1126,6 +1155,63 @@ def unposted_may_cancel(case_id, account, currency, low, high):
         if len(sums) > _CANCEL_BUDGET:
             return True
     return False
+
+
+def written_books(case_id, batch_id=None):
+    """{digest: spelling key} of the whole numbers the case's records (or one batch's) write as their own account.
+    Read as stored: the ledger each belongs to would take seconds a step on a large case, and a number that may be
+    of the account asked about is among its ``known_numbers``."""
+    from . import balance_chain
+    return {balance_chain.account_key(row["self_account"]): account_keys.spelling_key(row["self_account"]) or row["self_account"]
+            for row in db.q_raw(f"""select distinct self_account from flows where case_id=? and coalesce(self_account,'')<>''
+                {'' if batch_id is None else 'and batch_id=?'}""", [case_id, *([] if batch_id is None else [batch_id])])
+            if _whole(row["self_account"])}
+
+
+def _whole(number):
+    """Whether a cell writes one account number whole, no digit of it hidden in whatever way."""
+    return account_keys.whole_number(number) and account_keys.spelling_key(number) is not None and not account_keys.masked(number)
+
+
+def _may_name(row, numbers):
+    """Whether an end of a waiting row writes one of these numbers, or anything but a whole number that may be one."""
+    for end in row.ends:
+        if (part := account_keys.partial_number(end)) is not None:
+            if any(map(part[2], numbers)):
+                return True
+        elif end in numbers or not _whole(end):
+            return True
+        elif len(end) < account_keys.FULL_DIGITS and any(number.endswith(end) for number in numbers):
+            return True  # The last digits alone.
+    return False
+
+
+def _silent_tables(case_id, tables):
+    """Those of the tables nobody could read whose originals list no postings, dated or not. One that cannot be read
+    now, for whatever reason, may list some; it is asked again the next time."""
+    from .services.cases import ServiceError
+    from .services.decisions import unread_postings
+
+    def may_list(table):
+        try:
+            return unread_postings.may_list_postings(case_id, *table, undated=True)
+        except (ServiceError, OSError):
+            return True
+    return {table for table in sorted(tables) if not _once(("postings", case_id, table), lambda table=table: may_list(table))}
+
+
+def read_unread_tables(case_id, *, end=None):
+    """Read the originals of the tables nobody could read, which are then remembered: call it outside the
+    connection lock before steps are decided, so that a large file is not read within it. Nothing is read once
+    ``end`` is set, also where it was set while another writer was waited for."""
+    if end is not None and end.is_set():
+        return
+    # Without a traced step, two main accounts are what makes the first ones.
+    if not db.q_raw("""select 1 from trace_requests where case_id=?
+            union all (select 1 from main_accounts where case_id=? offset 1) limit 1""", [case_id, case_id]):
+        return
+    if end is None or not end.is_set():
+        _silent_tables(case_id, {row.table for row in waiting_rows(case_id) if row.table})
 
 
 def undone_owners(case_id, account, numbers, owners):

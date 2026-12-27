@@ -256,7 +256,7 @@ TWICE = ["交易时间", "本方账号", "本方户名", "对方账号", "对方
 
 
 def _posting(own, currency):
-    return ["2026-01-06 10:00:02", own, "合成甲", OTHER, "合成乙", "进", "500.00", "550.00", currency, "SYN7001"]
+    return ["2026-01-06 10:00:02", own, "合成甲", OTHER, "合成乙", "进", "500.00", "550.00", currency, "SYN-L-20308920"]
 
 
 @pytest.mark.parametrize("order", ["two", "two one", "one two"])
@@ -326,7 +326,7 @@ def test_an_account_block_before_a_part_of_other_columns_reads_as_each_version_d
                       "6222000000009005,2026-01-05 10:00:00,借,6222000000000001,1040.00,20.00,转账"], structure) == expected
 
 
-@pytest.mark.parametrize("party,serial,counted", [(OTHER, "", 1), ("6222000000000034", "", 2), (OTHER, "SYN7002", 2)])
+@pytest.mark.parametrize("party,serial,counted", [(OTHER, "", 1), ("6222000000000034", "", 2), (OTHER, "SYN-L-20316839", 2)])
 @pytest.mark.parametrize("unread_first", [True, False])
 def test_a_print_without_a_balance_beside_an_unread_currency(client, make_case, unread_first, party, serial, counted):
     """One lacks the balance and one the currency: one posting where all else is alike, two where a party or a number differs."""

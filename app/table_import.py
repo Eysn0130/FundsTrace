@@ -9308,15 +9308,15 @@ def _pending_row_facts(row, candidates, headers, candidate):
     return _open_row_facts(row, candidates, headers, candidate) if _chain_columns(candidates, headers) else None
 
 
-def _open_row_facts(row, candidates, headers, candidate):
+def _open_row_facts(row, candidates, headers, candidate, again=None):
     """Account, currency, amount and balance a pending row shows. A blank or
     unreadable balance or amount is None: the row then only breaks its own
-    stream."""
+    stream. ``again``: the row that prints it first, where the table prints it twice."""
     from . import balance_chain
     balance = _chain_balance(row, candidates.get("balance", ()), headers)
     if candidate is not None:
         result = candidate["result"]
-        return balance_chain.pending_facts(result["self_account"], result["currency"], result["amount"], balance)
+        return balance_chain.pending_facts(result["self_account"], result["currency"], result["amount"], balance, again)
     owners = candidates.get("self_account", ())
     if _ranked(candidates):
         # By tier, as the row's own identity is read (identity_complement).
@@ -9336,7 +9336,7 @@ def _open_row_facts(row, candidates, headers, candidate):
     amounts = {abs(value) for value in read if value is not None and value != 0}
     amount = (None if any(value is None for value in read) or len(amounts) > 1
               else next(iter(amounts)) if amounts else Decimal(0))
-    return balance_chain.pending_facts(account, currency, amount, balance)
+    return balance_chain.pending_facts(account, currency, amount, balance, again)
 
 
 def _alert_key(value):
@@ -12631,6 +12631,16 @@ def _pending_query_names(document, headers, candidates, profile, header_row, *, 
             "reason": "查询条件不能确定本方户名，请核对原列。", "cells": cells})
 
 
+def _map_transaction_number(mapping, candidates, labels):
+    """Map the column of the transaction's own number, or none: one that only counts the rows was left out of them."""
+    number = next((item["index"] for item in candidates.get("trade_no", ())
+                   if item.get("reference_role") == "source_transaction_id"), None)
+    if number is None:
+        mapping.pop("trade_no", None)
+    else:
+        mapping["trade_no"] = labels[number]
+
+
 def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_reference=False,
             profile=IDENTITY_PROFILE, tiered_proof=None, manual_mapping_evidence=False, currency_deselected=False,
             reported_bank_name_roles=False, direction_alternatives=False, model_columns=None, region_rows=None):
@@ -13028,8 +13038,7 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
                                       else "source_slip_reference" if name == _norm("传票号")
                                       else "source_log_reference" if name == _norm("日志号")
                                       else "source_transaction_id")
-        current_mapping["trade_no"] = labels[next(item["index"] for item in candidates["trade_no"]
-                                                  if item.get("reference_role") == "source_transaction_id")]
+        _map_transaction_number(current_mapping, candidates, labels)
     elif (coded_bank_csv or automatic_uniform37 or feedback39_reference_family or feedback_references or (reference_policy == TRANSACTION_REFERENCE_POLICY
             and closed_reference_family)
             or source_role in {"transaction_explicit", "transaction_query_only"} and not (mapping and "trade_no" in mapping)):
@@ -13063,8 +13072,7 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
                 item["reference_profile"] = UNIFORM_FEEDBACK_35_REFERENCE_PROFILE
                 if uniform35_padding:
                     item["reference_blank_indices"] = (35, 36)
-        current_mapping["trade_no"] = labels[next(item["index"] for item in candidates["trade_no"]
-                                                  if item["reference_role"] == "source_transaction_id")]
+        _map_transaction_number(current_mapping, candidates, labels)
         if profile in NATIVE_OBSERVATION_PROFILES and (closed_bank31 or closed_native28):
             candidates["voucher_type"] = [{"index": index, "source_name": _text(headers[index]),
                 "factor": Decimal(1), "unit": "元/默认基础单位", "signed": False,
@@ -18028,7 +18036,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             if (disposition == "unresolved" and interpreted and (asked := details.get(table_amount_sign.QUESTION))
                     and json.loads(asked)["field"] == "direction"):
                 details[table_amount_sign.OPEN_ROW] = _open_row_facts(
-                    money_row, row_candidates, headers, precision_candidates.get((sheet["path"], index)))
+                    money_row, row_candidates, headers, precision_candidates.get((sheet["path"], index)),
+                    ((amount_sign_overrides or {}).get("again") or {}).get((sheet["path"], index)))
             if disposition == "accepted" and one_code and (asked := details.get(table_amount_sign.QUESTION)) and not json.loads(asked)["reason"].startswith(
                     table_amount_sign.UNREACHED_REASON):
                 asked_codes[one_code] = None
@@ -18257,7 +18266,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                             "extra": fallback or {}, "marks": held_marks or {},
                             "rescue": rescue or {}, "postings": postings or {}}
             if overrides and (overrides["direction"] or overrides["status"] or overrides.get("marks") or overrides.get("asked")
-                              or overrides.get("unread")):
+                              or overrides.get("unread") or overrides.get("again")):
                 plan["rows"].clear()
                 plan["records"].clear()
                 note_rows.clear()

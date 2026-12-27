@@ -22,7 +22,7 @@ from test_event_import import transaction
 def row(payer, payee, amount, balance, stamp, ref, order=""):
     return transaction("B", **{
         "付款账号": payer, "收款账号": payee, "交易金额": amount, "本笔交易后账面余额": balance,
-        "交易时间": stamp, "记账顺序号": order, "交易流水号": f"SYN-B-{ref}", "跨账簿事件参考号": ref})
+        "交易时间": stamp, "记账顺序号": order, "交易流水号": f"SYN-B1-{ref}", "跨账簿事件参考号": ref})
 
 
 def ledger(client, make_case, orders=("", "", ""), chained=False):
@@ -31,9 +31,9 @@ def ledger(client, make_case, orders=("", "", ""), chained=False):
         row("W", "B", "50.00", "50.00", "2026-01-01 10:00:00", "EARLY", orders[0]),
         row("X", "B", "100.00", "150.00" if chained or any(orders) else "", "2026-01-02 00:00:00", "IN", orders[1]),
         row("B", "Z", "100.00", "50.00", "2026-01-02 09:00:00", "OUT", orders[2])])
-    assert client.post("/api/main-accounts", json={"case_id": cid, "account": imported["SYN-B-IN"]["self_account"]}).status_code == 200
-    return cid, {name: imported[f"SYN-B-{name}"]["id"] for name in ("EARLY", "IN", "OUT")} | {
-        "account": imported["SYN-B-IN"]["self_account"]}
+    assert client.post("/api/main-accounts", json={"case_id": cid, "account": imported["SYN-B1-IN"]["self_account"]}).status_code == 200
+    return cid, {name: imported[f"SYN-B1-{name}"]["id"] for name in ("EARLY", "IN", "OUT")} | {
+        "account": imported["SYN-B1-IN"]["self_account"]}
 
 
 def bulk(client, cid, anchor, direction):
@@ -114,7 +114,7 @@ def crowded(client, make_case, outs, chained=False):
         rows.append(row("B", f"D{hour}", "10.00", f"{balance}.00", f"2026-01-02 {hour:02d}:00:00", f"OUT{hour}"))
     rows.append(row("B", "Z", "50.00", f"{balance - 50}.00", "2026-01-03 10:00:00", "NEXT"))
     imported = import_books(client, cid, rows)
-    assert client.post("/api/main-accounts", json={"case_id": cid, "account": imported["SYN-B-IN"]["self_account"]}).status_code == 200
+    assert client.post("/api/main-accounts", json={"case_id": cid, "account": imported["SYN-B1-IN"]["self_account"]}).status_code == 200
     return cid, imported
 
 
@@ -123,8 +123,8 @@ def crowded(client, make_case, outs, chained=False):
 def test_the_midnight_anchor_s_day_does_not_take_the_ranks_of_the_next_day(client, make_case, outs, chained):
     """However many debits share the midnight credit's day, the next day's debit is a proved later spend."""
     cid, imported = crowded(client, make_case, outs, chained)
-    anchor, following = imported["SYN-B-IN"]["id"], imported["SYN-B-NEXT"]["id"]
-    debits = [imported[f"SYN-B-OUT{hour}"]["id"] for hour in range(8, 8 + outs)]
+    anchor, following = imported["SYN-B1-IN"]["id"], imported["SYN-B1-NEXT"]["id"]
+    debits = [imported[f"SYN-B1-OUT{hour}"]["id"] for hour in range(8, 8 + outs)]
     relations, ordering, _ = context(client, cid, anchor, "payee")
     if chained:
         # The closed chain posts IN first; the five nearest later debits follow in order.
@@ -153,18 +153,18 @@ def test_a_cut_inside_a_day_with_a_midnight_names_its_boundary(client, make_case
         row("V", "B", "30.00", "60.00", "2026-01-02 10:00:00", "TEN"),
         row("U", "B", "40.00", "100.00", "2026-01-02 11:00:00", "ELEVEN"),
         row("B", "Z", "50.00", "50.00", "2026-01-03 10:00:00", "NEXT")])
-    assert client.post("/api/main-accounts", json={"case_id": cid, "account": imported["SYN-B-NEXT"]["self_account"]}).status_code == 200
-    response = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(imported["SYN-B-NEXT"]["id"])],
+    assert client.post("/api/main-accounts", json={"case_id": cid, "account": imported["SYN-B1-NEXT"]["self_account"]}).status_code == 200
+    response = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(imported["SYN-B1-NEXT"]["id"])],
                                                     "direction": "source", "x": 2})
     [detail] = response.json()["detail"]
-    assert sorted(detail["candidate_ids"], key=int) == sorted([imported["SYN-B-TEN"]["id"], imported["SYN-B-ELEVEN"]["id"]], key=int)
+    assert sorted(detail["candidate_ids"], key=int) == sorted([imported["SYN-B1-TEN"]["id"], imported["SYN-B1-ELEVEN"]["id"]], key=int)
     assert detail["ordering"] == {"status": "partial", "reasons": ["neighbor_boundary_order_unknown"]}
     # Three credits leave no cut inside 01-02.
-    response = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(imported["SYN-B-NEXT"]["id"])],
+    response = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(imported["SYN-B1-NEXT"]["id"])],
                                                     "direction": "source", "x": 3})
     [detail] = response.json()["detail"]
     assert detail["ordering"] == {"status": "ok", "reasons": []}
-    body = client.get(f"/api/context/{imported['SYN-B-NEXT']['id']}", params={"case_id": cid, "side": "payer", "x": 2}).json()
+    body = client.get(f"/api/context/{imported['SYN-B1-NEXT']['id']}", params={"case_id": cid, "side": "payer", "x": 2}).json()
     assert "neighbor_boundary_order_unknown" in body["ordering"]["reasons"]
 
 
@@ -174,12 +174,12 @@ def test_an_anchor_day_beyond_the_reading_bound_is_reported_not_cut(client, make
     monkeypatch.setattr(ledger_navigation, "MAX_NEIGHBORS", 4)
     limited = {"status": "limited", "reasons": ["neighbor_interval_resource_limit"]}
     # One nearest record keeps the ranked read within the bound; the anchor's day of seven records is not.
-    response = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(imported["SYN-B-IN"]["id"])],
+    response = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(imported["SYN-B1-IN"]["id"])],
                                                     "direction": "target", "x": 1})
     [detail] = response.json()["detail"]
     assert (detail["candidate_ids"], detail["ordering"]) == ([], limited)
-    body = client.get(f"/api/context/{imported['SYN-B-IN']['id']}", params={"case_id": cid, "side": "payee", "x": 1}).json()
-    assert (body["ordering"], [str(item["id"]) for item in body["rows"]]) == (limited, [imported["SYN-B-IN"]["id"]])
+    body = client.get(f"/api/context/{imported['SYN-B1-IN']['id']}", params={"case_id": cid, "side": "payee", "x": 1}).json()
+    assert (body["ordering"], [str(item["id"]) for item in body["rows"]]) == (limited, [imported["SYN-B1-IN"]["id"]])
 
 
 def test_a_cut_after_the_anchor_names_its_boundary_in_the_window_as_in_tracking(client, make_case):
@@ -191,8 +191,8 @@ def test_a_cut_after_the_anchor_names_its_boundary_in_the_window_as_in_tracking(
         row("B", "Z", "10.00", "90.00", "2026-01-03 00:00:00", "MID"),
         row("B", "Y", "20.00", "70.00", "2026-01-03 10:00:00", "TEN"),
         row("B", "W", "30.00", "40.00", "2026-01-03 11:00:00", "ELEVEN")])
-    assert client.post("/api/main-accounts", json={"case_id": cid, "account": imported["SYN-B-IN"]["self_account"]}).status_code == 200
-    anchor, midnight = imported["SYN-B-IN"]["id"], imported["SYN-B-MID"]["id"]
+    assert client.post("/api/main-accounts", json={"case_id": cid, "account": imported["SYN-B1-IN"]["self_account"]}).status_code == 200
+    anchor, midnight = imported["SYN-B1-IN"]["id"], imported["SYN-B1-MID"]["id"]
     boundary = {"status": "partial", "reasons": ["neighbor_boundary_order_unknown"]}
     response = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(anchor)], "direction": "target", "x": 1})
     [detail] = response.json()["detail"]

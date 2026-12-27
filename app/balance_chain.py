@@ -403,11 +403,12 @@ def account_key(account):
     return hashlib.sha256(json.dumps([ACCOUNT_KEY_POLICY, account], ensure_ascii=False).encode()).hexdigest() if account else None
 
 
-def pending_facts(account, currency, amount, balance):
+def pending_facts(account, currency, amount, balance, again=None):
     """The stored facts of a pending row, shared by import and analysis."""
     return json.dumps({"account": account_key(account), "currency": currency,
                        "amount": None if amount is None else format(abs(amount), "f"),
-                       "balance": None if balance is None else format(balance, "f")},
+                       "balance": None if balance is None else format(balance, "f"),
+                       **({} if again is None else {"again": again})},
                       ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
