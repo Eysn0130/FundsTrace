@@ -23,7 +23,7 @@ from ... import analysis_snapshot, db, mirror_pairs, number_proof
 from .. import model_runtime
 from ..cases import ServiceError
 from ..desktop_model_trial import Choice
-from . import calibration, claims, evidence_number, gates, heading_meaning, queue, registry, review, review_trace
+from . import calibration, claims, evidence_number, gates, heading_meaning, investigate, queue, registry, review, review_trace
 from .card_queue import _delivered, question_version
 from .knowledge_review import ReviewLibrary
 from .evidence import Unavailable
@@ -229,6 +229,11 @@ def _left(case_id, payments):
     return tuple(pair for pair in payments if frozenset(pair) not in same)
 
 
+def _broken_off(reason):
+    """Whether a review that ended for this reason is recorded as failed, to be asked again, and not as an answer."""
+    return queue._OUTCOMES.get(reason, "undecided") != "undecided" or reason == investigate.UNREAD[0]
+
+
 def _groups(case_id, payments):
     """{(payment, receipt): the group the case asks about them in} of those it asks about at all, in exactly one."""
     rows = db.q_raw("""select a.flow_id one,b.flow_id other,min(a.group_key) group_key from mirror_group_members a
@@ -399,7 +404,7 @@ def ask(app, case_id, position):
                 counts[f"review_{order}_yes"] = counts.get(f"review_{order}_yes", 0) + int(getattr(reviewed, order) == KIND.yes)
             said = heading_meaning.review_gate(KIND, reviewed, measured=heading_meaning.review_measured(entry), cited=cited)
             alone &= said.passed
-            if not said.passed and (not place[0].first_yes or registry.reason_class(said.reason) == "unfinished"):
+            if not said.passed and (not place[0].first_yes or _broken_off(said.reason)):
                 # A review that was asked and did not end is no refusal: the whole question is unfinished.
                 gate = said
                 break
