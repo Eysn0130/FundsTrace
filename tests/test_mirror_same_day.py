@@ -94,11 +94,14 @@ def test_a_number_nothing_explains_waits_later_that_day(client, make_case, when,
     assert folded(cid) == 0 and groups(cid) == [moved(cid)]
 
 
-def test_the_questions_for_the_models_stay_the_same(client, make_case, monkeypatch):
-    """One payment to the number is answered at once, which is a number question; two more are answered later that day."""
+@pytest.mark.parametrize("amounts,open_groups", [(("77.31", "78.32"), 3), (("4300.17", "4300.17"), 1)])
+def test_the_questions_for_the_models_stay_the_same(client, make_case, monkeypatch, amounts, open_groups):
+    """One payment to the number is answered at once, which is a number question; two more are answered later that day,
+    of other amounts or of the same, where the rows wait in one group."""
+    two, three = amounts
     cid = make_case("Synthetic number question")
-    book(client, cid, A, [(PAID, X, "", True), ("2041-03-17 10:00:00", X, "", True, "77.31"), ("2041-03-18 10:00:00", X, "", True, "78.32")])
-    book(client, cid, B, [(GOT, A, "张三", False), ("2041-03-17 10:30:00", A, "张三", False, "77.31"), ("2041-03-18 15:00:00", A, "张三", False, "78.32")])
+    book(client, cid, A, [(PAID, X, "", True), ("2041-03-17 10:00:00", X, "", True, two), ("2041-03-18 10:00:00", X, "", True, three)])
+    book(client, cid, B, [(GOT, A, "张三", False), ("2041-03-17 10:30:00", A, "张三", False, two), ("2041-03-18 15:00:00", A, "张三", False, three)])
 
     def asked():
         number_question._kept.clear()
@@ -107,7 +110,7 @@ def test_the_questions_for_the_models_stay_the_same(client, make_case, monkeypat
     monkeypatch.setattr(mirror_cards, "_same_day", lambda *args: [])
     with db.transaction():
         mirror_pairs.rebuild(cid)
-    assert (count, len(groups(cid))) == (3, 1)
+    assert (count, len(groups(cid))) == (open_groups, 1)
     assert asked() == with_rule and len(with_rule[1]) == 1
 
 

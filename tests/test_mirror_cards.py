@@ -194,20 +194,20 @@ TO_UNKNOWN = ("10:00:00", "出", UNKNOWN, "300.00")
     ([TO_UNKNOWN], [_book(B, "", GOT)], [_holders((UNKNOWN, UNKNOWN, "合成丁"))], 2, 1),
     # The receipt names a number nobody explains, the payment the receipt's account.
     ([("10:00:00", "出", B, "300.00")], [_book(B, "", ("10:00:02", "进", "7000000000000", "300.00"))], [], 2, 1),
-    # The receipt names another payer; the amounts differ; both are payments; the receipt is too late.
+    # The receipt names another payer; the amounts differ; both are payments. A receipt later that day waits too (v57).
     ([TO_UNKNOWN], [_book(B, "", ("10:00:02", "进", D, "300.00"))], [], 2, 0),
     ([TO_UNKNOWN], [_book(B, "", (*GOT[:3], "300.01"))], [], 2, 0),
     ([TO_UNKNOWN], [_book(B, "", ("10:00:02", "出", A, "300.00"))], [], 2, 0),
-    ([TO_UNKNOWN], [_book(B, "", ("10:02:01", *GOT[1:]))], [], 2, 0),
+    ([TO_UNKNOWN], [_book(B, "", ("10:02:01", *GOT[1:]))], [], 2, 1),
     # The number is no card's, by its check digit or its length: an account's, and as likely another number of the book's.
     ([("10:00:00", "出", UNKNOWN[:-1] + str((int(UNKNOWN[-1]) + 1) % 10), "300.00")], [_book(B, "", GOT)], [], 2, 1),
     ([("10:00:00", "出", "7000000000000", "300.00")], [_book(B, "", GOT)], [], 2, 1),
-    ([("10:00:00", "出", "7000000000000", "300.00")], [_book(B, "", ("10:02:01", *GOT[1:]))], [], 2, 0),
-    # A number too short for an account, or one that shows its end alone, names nobody.
-    ([("10:00:00", "出", "7000000", "300.00")], [_book(B, "", GOT)], [], 2, 0),
+    ([("10:00:00", "出", "7000000000000", "300.00")], [_book(B, "", ("10:02:01", *GOT[1:]))], [], 2, 1),
+    # A number too short for an account names nobody, as an empty cell does; one that shows its end alone is not this book's.
+    ([("10:00:00", "出", "7000000", "300.00")], [_book(B, "", GOT)], [], 2, 1),
     ([("10:00:00", "出", "7000********0005", "300.00")], [_book(B, "", GOT)], [], 2, 0),
-    # Only the day is written.
-    ([("2041-03-15", *TO_UNKNOWN[1:])], [_book(B, "", ("2041-03-15", *GOT[1:]))], [], 2, 0),
+    # Only the day is written: asked about since v57.
+    ([("2041-03-15", *TO_UNKNOWN[1:])], [_book(B, "", ("2041-03-15", *GOT[1:]))], [], 2, 1),
     # The payment names a person who is not the receipt's.
     ([(*TO_UNKNOWN, {"对手户名": "合成戊己"})], [_book(B, "", GOT)], [_holders((B, "", "张三丰"))], 2, 0),
 ], ids=["one", "two-minutes", "two-receipts", "two-payments", "registered", "account-registered", "account-and-card-registered", "card-as-account", "card-as-both", "receipt-names-it", "other-payer", "amount", "direction", "late", "check-digit",
