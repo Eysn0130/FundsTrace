@@ -139,7 +139,8 @@ def shown(case_id, position):
 
 
 def questions():
-    return (question_version(VERSION, *filter(None, heading_meaning.version(KIND).split("|")), evidence_number.VERSION),)
+    """The proof's words decide which headings are asked at all, and a held-out run counts only those: they are part of the question."""
+    return (question_version(VERSION, *filter(None, heading_meaning.version(KIND).split("|")), evidence_number.VERSION, number_proof.WORDS),)
 
 
 def _witness(place):

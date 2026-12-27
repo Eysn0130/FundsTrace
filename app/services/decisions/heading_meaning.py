@@ -95,6 +95,9 @@ class Kind(NamedTuple):
     # must give, the lower of both option orders (`RATIO_MODEL`). None: the kind has no ratio line yet.
     rival: str | None = None
     ratio: float | None = None
+    # The least ratio ln(P(yes) / P(other)) D3-nano must give over every other meaning, the rival included. None:
+    # the kind compares with its rival only.
+    lead: float | None = None
 
 
 # One side of a payment only: the payer, or the payee. On the rows of one direction that side is the book itself
@@ -129,7 +132,14 @@ OWN_NUMBER = Kind(
     # The near-miss the wide test found both first models and the review take for the book's own number is an
     # account headed by another person or body (an owner's, a tenant's): "somebody else's" is the rival. The line
     # was chosen so that a sealed run, which counts one allowance lower, stays clear of every near-miss seen.
-    words="own-number", rival="OTHER", ratio=5.5)
+    # The rival is not the only wrong answer: a card's sequence number stood far from "somebody else's" and close to
+    # "no account number", and no line looked there. So "own" must also lead every other meaning (`lead`). The
+    # value comes from the allowance between computers, not from that heading: a held-out run may count only a
+    # yes whose first meaning no other computer can see level with another one, which is a lead of one whole
+    # allowance on its own computer; the product's line is, as for every line, one allowance above that. It was
+    # set after that heading's figure (1.31) was known and stops it by 0.04 only, less than two computers were seen
+    # to differ: what keeps such a heading out is the proof's word list (`number_proof`), not this line.
+    words="own-number", rival="OTHER", ratio=5.5, lead=2 * calibration.DRIFT)
 # Does a column of a new table write the other party's account? (import)
 PARTY_ACCOUNT = Kind(
     "party-account",
@@ -152,7 +162,8 @@ for _kind in KINDS.values():
     if _kind.yes not in _kind.meanings or not _kind.facts or OPEN in _kind.meanings:
         raise ValueError("a kind allows one of its own meanings and states a fact")
     if (_kind.rival is not None and (_kind.rival not in _kind.meanings or _kind.rival == _kind.yes)
-            or _kind.ratio is not None and (_kind.rival is None or type(_kind.ratio) not in (int, float))):
+            or _kind.ratio is not None and (_kind.rival is None or type(_kind.ratio) not in (int, float))
+            or _kind.lead is not None and type(_kind.lead) not in (int, float)):
         raise ValueError("a kind's rival is another of its meanings, and a ratio line needs one")
 
 
@@ -397,11 +408,13 @@ class Reading(NamedTuple):
     moved with the order or did not come; the lower of its two confidences; and `support`, the lower of the two
     probabilities it gave the kind's allowing meaning, whichever meaning it chose, or None where it stated no
     probabilities; and `ratio`, the lower of the two ln(P(allowing meaning) / P(the kind's rival)), or None where
-    the kind names no rival or a probability was not stated."""
+    the kind names no rival or a probability was not stated; and `lead`, the lowest ln(P(allowing meaning) /
+    P(other meaning)) over all other meanings and both orders, or None where one of them was not stated."""
     meaning: str | None
     confidence: float | None
     support: float | None = None
     ratio: float | None = None
+    lead: float | None = None
 
     def sure(self, meaning=None, *, threshold=GATE):
         """Whether the model named a meaning (`meaning`, or any) the same in both orders and at `threshold`."""
@@ -423,10 +436,13 @@ def reading(kind, forward, backward):
     support = None if None in stated else min(stated)
     rivals = [given(answer, kind.rival) for answer in (forward, backward)]
     ratio = None if None in stated or None in rivals else min(_log_ratio(yes, rival) for yes, rival in zip(stated, rivals))
+    others = [(yes, given(answer, meaning)) for answer, yes in zip((forward, backward), stated)
+              for meaning in kind.meanings if meaning != kind.yes]
+    lead = None if any(None in pair for pair in others) else min(_log_ratio(*pair) for pair in others)
     if forward.choice != backward.choice:
-        return Reading(None, None, support, ratio)
+        return Reading(None, None, support, ratio, lead)
     confidences = [normalized_confidence(answer.confidence) for answer in (forward, backward)]
-    return Reading(forward.choice, None if None in confidences else min(confidences), support, ratio)
+    return Reading(forward.choice, None if None in confidences else min(confidences), support, ratio, lead)
 
 
 def _log_ratio(yes, rival):
@@ -442,7 +458,7 @@ class Outcome(NamedTuple):
     state: str
     meaning: str | None
     # The two first models do not give the allowing meaning the support a review's yes needs (`SUPPORT`), or
-    # D3-nano does not give it the kind's ratio over the rival (`Kind.ratio`): a review's yes about this place
+    # D3-nano does not give it the kind's ratio over the rival (`Kind.ratio`) or lead over the others (`Kind.lead`): a review's yes about this place
     # cannot be written, and its review is not asked.
     unsupported: bool
     # A first model names another meaning than the allowing one, in both orders and at the dissent line
@@ -508,7 +524,7 @@ HELD_OUT = _held_out_run()
 
 def held_out():
     """What `outcome` goes by in a held-out run: {"threshold", "support", "dissent", "ratio_allowance"}. The
-    first gate is the unraised routing gate, the support lines and the kind's ratio line are one drift lower than
+    first gate is the unraised routing gate, the support lines and the kind's ratio and lead lines are one drift lower than
     the product's, and no dissent is applied: the run counts zero error at these, and the product then asks more
     (`product`)."""
     return {"threshold": GATE, "support": MappingProxyType({tag: lowered(line) for tag, line in SUPPORT.items()}),
@@ -567,7 +583,7 @@ def outcome(kind, readings, *, threshold=GATE, support=SUPPORT, dissent=DISSENT,
     for the probability of the allowing meaning; a model that stated no probabilities gives no support.
     `dissent` is the confidence from which a first model's other meaning, named in both orders, takes a
     review's yes away; None in a held-out run, which applies none. `ratio_allowance` is taken off the kind's
-    ratio line (`Kind.ratio`, for `RATIO_MODEL`): 0 in the product, the drift in a held-out run. The defaults are
+    ratio line and its lead line (`Kind.ratio`, `Kind.lead`, for `RATIO_MODEL`): 0 in the product, the drift in a held-out run. The defaults are
     the unraised gate with the product's support, ratio and dissent lines; at that gate they take more agreements
     than the product does, so a caller passes `product(...)` or `held_out()`, as `plan` does."""
     if set(readings) != set(gates.FIRST) or not all(isinstance(item, Reading) for item in readings.values()):
@@ -582,10 +598,10 @@ def outcome(kind, readings, *, threshold=GATE, support=SUPPORT, dissent=DISSENT,
     one, other = (readings[tag] for tag in gates.FIRST)
     unsupported = not all(readings[tag].support is not None and readings[tag].support >= line
                           for tag, line in support.items())
-    if kind.ratio is not None:
+    for line, stated in ((kind.ratio, readings[RATIO_MODEL].ratio), (kind.lead, readings[RATIO_MODEL].lead)):
         # A model that stated no probabilities gives no ratio, and then nothing is supported.
-        stated = readings[RATIO_MODEL].ratio
-        unsupported |= stated is None or stated < kind.ratio - ratio_allowance
+        if line is not None:
+            unsupported |= stated is None or stated < line - ratio_allowance
     against = dissent is not None and any(item.sure(threshold=dissent) and item.meaning != kind.yes
                                           for item in (one, other))
     if one.sure(threshold=threshold) and other.sure(threshold=threshold) and one.meaning == other.meaning:
@@ -640,7 +656,7 @@ def version(kind):
                                _TABLE, _TABLE_LEFT, str(TABLE_CHARS), str(kind.look_text),
                                *(f"{tag}={line}" for tag, line in sorted(SUPPORT.items())), str(AGREEMENT_WRITES),
                                str(DISSENT), kind.words or "", _WORDS_SHA256.get(kind.words, ""),
-                               f"{RATIO_MODEL}:{kind.rival}:{kind.ratio!r}",
+                               f"{RATIO_MODEL}:{kind.rival}:{kind.ratio!r}" + ("" if kind.lead is None else f":{kind.lead!r}"),
                                kind.unasked or "", kind.both_sides or "")).encode())
     procedure = "" if kind.procedure is None else procedures.DELIVERY + ":" + procedures.digest(kind.procedure)
     # The look is an investigation: a change of its protocol is a change of this question.
