@@ -275,6 +275,16 @@ def test_two_payments_of_the_first_second_of_a_book_are_asked_about(client, make
     assert _flows(client, cid) == [(OWN, 戊, "100.00")] and _asked(cid) == ["S199"]
 
 
+@pytest.mark.parametrize("turned", (False, True))
+@pytest.mark.parametrize("last,left", (("1395.00", 1), ("1495.00", 0)))
+def test_on_a_day_without_clocks_the_next_row_says_whether_the_money_stayed_out(client, make_case, last, left, turned):
+    """1500 - 100 = 1400: gone on from 1400 the money is out and both count; gone on from 1500 it came back."""
+    day = [[row[0], "2025-03-02", *row[2:]] for row in (PAID, BACK)]
+    cid = make_case("只有日期的冲正")
+    _load(client, cid, [FIRST, *(day[::-1] if turned else day), [OWN, "2025-03-03 08:00:00", *_last(last)[2:]]])
+    assert sorted(_flows(client, cid)) == (sorted([乙付, (丁, OWN, "100.00")]) if left else [])
+
+
 def test_every_party_the_balance_alone_chose_is_asked_about():
     """Invented ledgers of which it is known what came back: the total is never wrong, and a wrong party never silent."""
     import random

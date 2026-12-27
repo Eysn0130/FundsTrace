@@ -1896,6 +1896,22 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
         return (ledgers.balance(back) == left + sum(ledgers.change(fact, way(fact)) for fact in later)
                 and unbroken(original, max(map(partner, later), key=lambda fact: (ledgers.moment(fact), ledgers.place(fact))), (back, original)))
 
+    def went_on(original, back):
+        """Whether the rows of the one moment of a payment and its reversal, or of the next, go on from the balance the
+        payment left and none from the one the reversal left: then the money stayed out, whichever the page prints first.
+        A row of a pair told so far says nothing of it."""
+        if ledgers.moment(original) != ledgers.moment(back):
+            return False
+        rows = ledgers.rows[_book(back)]
+        first = bisect_left(rows, ledgers.moment(back), key=ledgers.moment)
+        last = bisect_right(rows, ledgers.moment(back), key=ledgers.moment)
+        if last < len(rows):
+            last = bisect_right(rows, ledgers.moment(rows[last]), key=ledgers.moment)
+        starts = {ledgers.balance(fact) - ledgers.change(fact, way(fact)) for fact in rows[first:last]
+                  if _printed(fact) not in (_printed(original), _printed(back)) and partner(fact) is None
+                  and ledgers.balance(fact) is not None and fact["amount"] and way(fact)}
+        return ledgers.balance(original) in starts and ledgers.balance(back) not in starts
+
     def spoken_against(original, back):
         """Whether the page prints a row nobody can date between a payment and its reversal, or the reversal bears the
         number of another row that still counts, of the days from the payment on where the number is a short one."""
@@ -1924,7 +1940,7 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
         if (original is None or another(original, back) or ledgers.stayed(original, back)
                 or not follows(original, back) and (ledgers.refuted(original, back) or unlikely(original, back))):
             return None
-        if spoken_against(original, back):
+        if went_on(original, back) or spoken_against(original, back):
             return None
         # One 冲正 its table prints twice takes back one payment, never two.
         if any(mate is not None and _printed(mate) != _printed(original) for mate in (
