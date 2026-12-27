@@ -2463,7 +2463,7 @@ def _waiting_changed(case_id, batch_id, ties=(), *, gone=False):
     brought += moved
     undone = balance_chain.reversed_apart(case_id, batch_id=batch_id)
     if not moved and (owners := {owner for owner, _ in balance_chain.cancelled_apart(case_id) if owner}):
-        books = ledger_navigation.written_books(case_id, None if gone else batch_id)
+        books = ledger_navigation.booked_owners(case_id, None if gone else batch_id)
         moved = any((owner in books) is not gone for owner in owners)
     if not brought and not undone and not ties and not moved:
         return 0
@@ -2476,7 +2476,6 @@ def _waiting_changed(case_id, batch_id, ties=(), *, gone=False):
             others = ledger_navigation.waiting_rows(case_id) if others is None else others
             all_undone = balance_chain.reversed_apart(case_id) if all_undone is None else all_undone
             rows, marks = [*brought, *others], [*undone, *all_undone]
-        rows = [row for row in rows if not row.whole or row.ends & numbers]
         if any(row.clock is None and row.ends & numbers for row in rows):
             every.add(account)
         own = ledger_navigation.undone_owners(case_id, account, numbers, {owner for owner, *_ in marks}) if marks else ()

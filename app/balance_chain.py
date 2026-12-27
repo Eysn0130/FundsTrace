@@ -550,7 +550,10 @@ def off_chain(case_id, flow_ids):
 def _stated_book(pending, evidence):
     """(account key, currency) a journal row states of itself: by the facts kept for the chain, or, as a cancelled
     payment keeps none, by the observation it was read as. None where it says neither."""
-    facts, read = json.loads(pending or "{}"), json.loads(evidence or "{}")
+    try:
+        facts, read = json.loads(pending or "{}"), json.loads(evidence or "{}")
+    except ValueError:
+        return None, None
     row = read.get("row") or {}
     return (facts.get("account") or account_key(row.get("self_account")),
             facts.get("currency") or read.get("source_currency") or row.get("currency"))
