@@ -123,12 +123,18 @@ def test_what_the_second_books_do_not_prove_is_not_asked(client, make_case, book
 
 
 @pytest.mark.parametrize("heading,speaks", [
-    ("资金去向号码", False), ("收款人账号", False), ("转入账号", False), ("交易伙伴账号", True), ("PEER_ACCT", True), ("字段7", False), ("账号二", False), ("A", False), ("", False),
+    ("资金去向号码", True), ("交易伙伴账号", True), ("PEER_ACCT", True), ("字段7", False), ("账号二", False), ("A", False), ("", False),
     ("担保人账号", False), ("代收账号", False), ("子账户号码", False), ("手续费账号", False), ("原账号", False), ("本方备用账号", False),
     *((word, False) for word in ("保人账号", "旧账号", "增信方账号", "换卡前卡号", "副卡卡号", "附属卡号", "中介账号", "居间人账号", "通道账号", "上手账号",
                                 "第三方账号", "控制人账号", "配偶账号", "垫款人账号", "退款账号", "冲正账号", "银行账号", "交易账号", "开户账号", "登记卡号"))])
 def test_a_heading_that_says_nothing_or_names_another_holder_is_never_asked(heading, speaks):
     assert import_party_proof.heading_speaks(heading) is speaks
+
+
+@pytest.mark.parametrize("heading", ["资金去向号码", "收款人账号"])
+def test_a_heading_that_names_one_side_of_a_payment_is_left_to_the_user(client, make_case, heading):
+    """On half of the rows the payer, or the payee, is the book itself. No model is asked, whatever the books say."""
+    assert asked(client, make_case(), MADE, (0, 1, 2), heading=heading)[1] == {}
 
 
 @pytest.mark.parametrize("own,books,asks", [("合成甲", (0, 1, 2), True), ("", (0, 1, 2), False), ("", (0, 1, 2, 3), True)])
@@ -301,7 +307,7 @@ def test_only_two_models_that_name_the_other_party_in_both_orders_offer_the_colu
         receipt = decision["agreement"]["first_readings"]
         assert receipt["first_formed"] == 1 and len({item["request_sha256"] for item in receipt["requests"]}) == 2
     # Each model was asked for this heading in both orders, and shown nothing else of the table.
-    texts = [text for text in map(str, models[0]) if "资金去向号码" in text and "PARTY" in text]
+    texts = [text for text in map(str, models[0]) if ASKED in text and "PARTY" in text]
     assert len(texts) == 4 and not any(OWN in text or "合成" in text for text in texts)
 
 
@@ -429,12 +435,14 @@ def test_a_runtime_that_names_no_model_revision_still_gets_its_offer(client, mak
 def reviewer(monkeypatch):
     """The review model by its three answers: what it names after looking, and in each option order."""
     from app.services.decisions import investigate, review
-    said = {"look": "PARTY", "forward": "PARTY", "backward": "PARTY", "witness": True, "unread": False, "seen": [], "answers": []}
+    said = {"look": "PARTY", "forward": "PARTY", "backward": "PARTY", "witness": True, "told": True, "unread": False, "seen": [], "answers": []}
 
     def agent(_provider, decision, text, question, options, tools, schemas, binding, _active, **more):
         found = tools["column_profile"].run({**binding, "seen": ()}, {"column": 4})
         said["seen"].append({"text": text, "question": question, "options": dict(options), "tools": set(tools), "found": found.text,
                              "supplement": more["supplement"], "first": {tag: one.choice for tag, one in decision.first.items()}})
+        if said["told"]:  # as the review gate tells a result it delivered
+            more["trace"]("tool", tool="column_profile", result=found.text, summary={"finding_sha256": "0" * 64})
         return investigate.AgentResult(said["look"], None if said["look"] else "investigation_unserved", 1, partial=(1, 1), terminal_matched=True,
                                        witness_delivered=said["witness"] and more["witness"](found), unread=said["unread"])
 
@@ -464,6 +472,7 @@ def _attempt(case):
     (UNSURE, {"look": "THIRD"}, "review_disagree"), (UNSURE, {"look": "OPEN"}, "review_abstained"),
     (UNSURE, {"forward": "THIRD"}, "review_disagree"), (UNSURE, {"backward": "OPEN"}, "review_abstained"),
     (UNSURE, {"backward": None}, "review_invalid"), (UNSURE, {"witness": False}, "review_evidence_missing"),
+    (UNSURE, {"told": False}, "review_evidence_missing"),
     # The same for a first model that surely names somebody else: the review is not even asked.
     ((("PARTY", .95), ("THIRD", .8)), {}, "first_abstained"),
 ])
@@ -489,12 +498,14 @@ def test_the_review_looks_and_then_answers_in_both_orders_and_offers_only_a_thre
     assert {"column_profile", "column_samples", "column_cell"} <= look["tools"]
     shown = "".join((look["text"], look["question"], look["supplement"], *(text for _, text, _ in reviewer["answers"])))
     assert "其他账本核对" not in shown and OWN not in shown and "合成甲" not in shown
-    assert [order for order, _, _ in reviewer["answers"]] == ["forward", "backward"]
+    # The two answers are asked only where they can still make a yes.
+    answered = reviewer["look"] == "PARTY" and reviewer["told"]
+    assert [order for order, _, _ in reviewer["answers"]] == ["forward", "backward"] * answered
     assert all(look["found"] in text for _, text, _ in reviewer["answers"])
     # What each of the three named stays with the attempt.
-    for part in ("look", "forward", "backward"):
-        if named := reviewer[part]:
-            assert counts[f"review_{part}_{named.lower()}"] == 1
+    named = {f"review_{part}_{reviewer[part].lower()}" for part in ("look", *(("forward", "backward") if answered else ()))
+             if reviewer[part]}
+    assert {name for name in counts if name.startswith(("review_look_", "review_forward_", "review_backward_"))} == named
 
 
 def test_a_look_that_could_not_be_served_leaves_the_question_to_be_asked_again(client, make_case, models, reviewer):
