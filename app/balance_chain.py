@@ -985,16 +985,19 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
     return answers
 
 
-def lacks_a_row(index, key, start, end, *, owed=False):
-    """Whether the ledger's own balances prove a row missing between the nearest record before ``start`` and the nearest
-    after ``end``. ``index``: the ``_movement_index`` of the ledger."""
+def lacks_the_row(index, key, start, end, moved, *, owed=False):
+    """Whether the ledger's own balances miss just the movement ``moved`` (out below zero) between the nearest record
+    before ``start`` and the nearest after ``end``: not where the order of the records there is open, or one stands twice.
+    ``index``: the ``_movement_index`` of the ledger."""
     timelines, intervals, undated, withheld, reach = index
     clocks, ordered = timelines.get(key, ([], []))
     before, first, last, beyond = _around((clocks, ordered, reach, intervals.get((key, "own"), ())), start, end)
     rows = ordered[before:beyond]
-    if key in undated or before == first or last == beyond or any(row["balance"] is None or row["id"] in withheld for row in rows):
+    if (key in undated or before == first or last == beyond or len(_runs(rows, reach)) < len(rows)
+            or any(row["balance"] is None or row["id"] in withheld or len(_moves(row)) > 1 for row in rows)):
         return False
-    return not _chains_by_time(rows, [reach(row) for row in rows], TIE_ORDERS, lambda: True, owed)
+    step = Decimal(rows[-1]["balance"]) - Decimal(rows[0]["balance"])
+    return (-step if owed else step) - sum(_moves(row)[0] for row in rows[1:]) == moved
 
 
 def _around(ledger, start, end):

@@ -87,22 +87,36 @@ def test_a_receipt_the_named_list_leaves_out_joins(client, make_case):
     assert _found(cid) == ({"120s": 30}, 0)
 
 
-def test_a_named_list_whole_without_the_receipt_is_no_match(client, make_case):
-    """The receipt and an equal payment stand in the other list alone, and the balances of the named list run on."""
+def _passed_through(client, make_case, *, also=(), number=None):
+    """A receipt and an equal payment stand in the other list alone, and the balances of the named list do not miss them."""
     ours, theirs = _moves()
     got = theirs[21]
+    if number:
+        place = next(place for place, move in enumerate(ours) if move[3] == -got[3])
+        ours[place] = (got[0], *ours[place][1:4], got[4])
     spent = (got[0] + timedelta(minutes=30), SHOP, "合成商店", -got[3], "SYN-D990017")
-    cid = _import(client, make_case, NUMBERS[:2], ours, [*theirs, spent], short=False, lacking={(B, got[4]), (B, spent[4])})
+    cid = _import(client, make_case, NUMBERS[:2], ours, [*theirs, spent], short=False,
+                  lacking={(B, got[4]), (B, spent[4]), *((B, theirs[place][4]) for place in also)})
     assert mirror_relations.one_book(cid) == dict.fromkeys(NUMBERS[:2], B)
-    rows = db.q_raw("""select f.self_account own from mirror_pairs p join flows f on f.id in (p.flow_id,p.kept_id)
-        where p.case_id=? and p.flow_id<>p.kept_id and f.amount=?""", [cid, got[3]])
-    assert A not in {row["own"] for row in rows}
+    return cid
+
+
+@pytest.mark.parametrize("also,verdict", [((), "same"), ((), "separate"), ((22,), None)])
+def test_a_named_list_whole_without_the_receipt_is_no_match(client, make_case, also, verdict):
+    """``also``: a purchase the named list leaves out as well. The gap it makes is not the receipt's."""
+    cid = _passed_through(client, make_case, also=also)
     assert _found(cid) == ({"120s": 29}, 1)
-    [group] = db.q_raw("""select g.group_key,list(m.flow_id) ids from mirror_groups g join mirror_group_members m
-        on m.case_id=g.case_id and m.group_key=g.group_key where g.case_id=? and g.verdict is null group by 1""", [cid])
-    mirror_pairs.decide(cid, group["group_key"], group["ids"], "same", analysis_snapshot.revision(cid), scope="pair")
-    _read(cid)
-    assert _found(cid) == ({"120s": 29, "decided_same": 1}, 0)
+    if verdict:
+        [group] = db.q_raw("""select g.group_key,list(m.flow_id) ids from mirror_groups g join mirror_group_members m
+            on m.case_id=g.case_id and m.group_key=g.group_key where g.case_id=? and g.verdict is null group by 1""", [cid])
+        mirror_pairs.decide(cid, group["group_key"], group["ids"], verdict, analysis_snapshot.revision(cid), scope="pair")
+        _read(cid)
+        assert _found(cid) == ({"120s": 29, **({"decided_same": 1} if verdict == "same" else {})}, 0)
+
+
+def test_one_serial_and_second_in_both_books_is_enough(client, make_case):
+    """A bank number that nothing else bears names the transfer, whichever list writes it."""
+    assert _found(_passed_through(client, make_case, number=True)) == ({"120s": 29, "serial": 1}, 0)
 
 
 def test_a_receipt_reversed_in_one_list_is_no_match(client, make_case, monkeypatch):

@@ -1860,8 +1860,8 @@ def _world(case_id, classes, paired, key):
     rows = _two_ledger_rows(case_id, classes.books, cross_basis=True, numbers=classes.one_book)
     slot = lambda row: (classes.rep(row["id"]), key(row), row["self_account"])
     # A payment one list shows reversed is reversed in every list.
-    gone = {slot(row) for row in rows if row["id"] in paired and row["self_account"] in classes.one_book}
-    rows = [row for row in rows if row["id"] not in paired and (not gone or slot(row) not in gone)]
+    rows = [row for row in rows if row["id"] not in paired
+            and (row["self_account"] not in classes.one_book or paired.isdisjoint(classes.of(row["id"])))]
     chosen, copies = classes.distinct(rows, key), defaultdict(dict)
     for row in sorted((row for row in rows if row["self_account"] in classes.one_book), key=lambda row: classes.rank(row["id"])):
         copies[slot(row)].setdefault(row["book"], row)
@@ -1873,7 +1873,7 @@ def _world(case_id, classes, paired, key):
 
 def _left_out(case_id, pairs, dated, classes):
     """The payer record IDs of the pairs one record of which is not in the list of the number the other names, and that
-    list is not proved by its balances to lack a row there: what only another list of the book writes may then have been
+    list is not proved by its balances to lack just this row: what only another list of the book writes may then have been
     moved under another number."""
     from . import balance_chain
     asked = [(payer, row, named) for payer, payee in pairs for row, other in ((payer, payee), (payee, payer))
@@ -1886,7 +1886,8 @@ def _left_out(case_id, pairs, dated, classes):
     for payer, row, named in asked:
         low, high = _reach(row, dated)
         offset = row["trade_time"] - _clock(row)
-        if not any(balance_chain.lacks_a_row(index, key, _clamped(low, offset), _clamped(high, offset), owed=key in classes.owed)
+        moved = -row["amount"] if row["self_account"] == row["payer_account"] else row["amount"]
+        if not any(balance_chain.lacks_the_row(index, key, _clamped(low, offset), _clamped(high, offset), moved, owed=key in classes.owed)
                    for key in ((number, row["currency"]) for number in sorted(named))):
             found.add(payer["id"])
     return found
