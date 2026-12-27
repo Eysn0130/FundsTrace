@@ -230,8 +230,9 @@ def _left(case_id, payments):
 
 
 def _broken_off(reason):
-    """Whether a review that ended for this reason is recorded as failed, to be asked again, and not as an answer."""
-    return queue._OUTCOMES.get(reason, "undecided") != "undecided" or reason == investigate.UNREAD[0]
+    """Whether a review that ended for this reason did not come to its end, so that the question is asked again. One over its
+    budget did: on the same input it would be again."""
+    return queue._OUTCOMES.get(reason) in ("failed", "stale") or reason == investigate.UNREAD[0]
 
 
 def _groups(case_id, payments):
@@ -386,8 +387,8 @@ def ask(app, case_id, position):
         decision = ended("confidence_below_gate" if unsure else "first_disagree", first)
         # Every heading must name the book's own number: the first one that does not ends the question. In a held-out run
         # the review is asked beside an agreement too, and what its path alone gives is recorded only: `review_path_accepts`,
-        # 1 or 0, and beside a 0 `review_path_<reason>` for each way it ended.
-        counts, reviews, gate, ends = dict(decision.counts), 0, None, set()
+        # 1 or 0, and beside a 0 `review_path_<reason>` for each way it ended. A review that broke off leaves neither.
+        counts, reviews, gate, ends, unread = dict(decision.counts), 0, None, set(), None
         for place, ((heading, table), _) in zip(read, headings):
             if not place[0].ask_review:
                 continue
@@ -397,18 +398,24 @@ def ask(app, case_id, position):
             looked, cited = _looked(provider, case_id, item, heading, table, attempt, place[2], active)
             if not active() or attempt.wiki.case is not None and attempt.wiki.grant != decision.wiki.grant:
                 return "stale"
-            reviews += 1
-            for name, value in looked.result.counts.items():
-                counts[name] = counts.get(name, 0) + value
+            reviews, result = reviews + 1, looked.result
             reviewed = heading_meaning.ask_review(provider, KIND, *heading, active, looked=looked, table=table)
             if reviewed is None or not active():
                 return "stale"
             for order in heading_meaning.ORDERS:
                 counts[f"review_{order}_yes"] = counts.get(f"review_{order}_yes", 0) + int(getattr(reviewed, order) == KIND.yes)
-            said = heading_meaning.review_gate(KIND, reviewed, measured=heading_meaning.review_measured(entry), cited=cited)
+            # Whether this path was measured is asked once, for all headings together, below.
+            said = heading_meaning.review_gate(KIND, reviewed, measured=True, cited=cited)
             if said.reason == "review_invalid" and (reviewed.failure is None or review.refused_answer(provider)):
                 # The model itself answered badly, as in an investigation: on the same input it would again.
                 said = said._replace(reason="investigation_reply_invalid")
+            if result.unread and reviewed.failure is None:
+                # A call could not be answered: whatever is not adopted now is no answer (`investigate.left_unread`).
+                unread = investigate.left_unread(result)
+                if not said.passed:
+                    result, said = unread, said._replace(reason=unread.reason)
+            for name, value in result.counts.items():
+                counts[name] = counts.get(name, 0) + value
             if not said.passed:
                 ends.add(said.reason)
             if not said.passed and (not place[0].first_yes or _broken_off(said.reason)):
@@ -420,9 +427,13 @@ def ask(app, case_id, position):
         grant = None
         if gate is None:
             grant, refused = granted(read, reviewed=len(agreed) < len(read))
-            if grant is None:
-                ends.add(refused or "review_vote_unmeasured")
-        if reviews and heading_meaning.HELD_OUT:
+            if refused:
+                ends.add(unread.reason if unread else refused)
+                if unread and len(agreed) < len(read):
+                    refused, counts = unread.reason, {**counts, "review_stage_" + unread.stage: 1}
+            elif grant and len(agreed) < len(read) and not heading_meaning.review_measured(entry):
+                grant = None
+        if reviews and heading_meaning.HELD_OUT and not any(map(_broken_off, ends)):
             counts.update({"review_path_accepts": int(not ends), **{f"review_path_{reason}": 1 for reason in ends}})
         if gate is None:
             if len(agreed) == len(read):
