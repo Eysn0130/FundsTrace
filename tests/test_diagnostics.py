@@ -11,7 +11,7 @@ from fastapi import UploadFile
 import openpyxl
 import pytest
 
-from app import diagnostics, xlsx_cells
+from app import db, diagnostics, xlsx_cells
 from app.services import imports
 from test_import_tasks import body, poll, upload
 
@@ -115,6 +115,23 @@ def deep(depth):
     if depth:
         deep(depth - 1)
     raise ValueError(SECRET)
+
+
+def test_a_failure_for_want_of_memory_keeps_the_budget_and_nothing_else_of_the_message(database):
+    engine = db.duckdb.connect(config={"memory_limit": "20MB", "temp_directory": ""})
+    with pytest.raises(db.duckdb.OutOfMemoryException) as failed:
+        engine.execute(f"create table t as select range||'{SECRET}' v from range(9000000)")
+    diagnostics.record("import_failed", error=failed.value)
+    try:
+        raise RuntimeError(SECRET) from failed.value
+    except RuntimeError as error:
+        diagnostics.record("import_failed", error=error)
+    direct, wrapped = records()
+    for memory in (direct["memory"], wrapped["causes"][0]["memory"]):
+        assert memory["limit"] == "19.0 MiB" and memory["used"].endswith(" MiB") and set(memory) <= {"used", "limit", "available"}
+    assert SECRET not in written()
+    diagnostics.record("import_failed", error=db.duckdb.OutOfMemoryException(f"of another kind {SECRET}"))
+    assert "memory" not in records()[-1] and SECRET not in written()
 
 
 def test_a_long_trace_keeps_where_the_application_called_in_and_where_it_failed(database):
