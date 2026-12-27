@@ -1,6 +1,6 @@
 """Two books that write each other, the receipt booked later the same day than the payment (``mutual_later``, v56).
 
-A pays 43 to B on 15 March. Neither book writes balances unless a case says so."""
+A pays 43 to B on 15 March. Only the books in ``whole`` write balances."""
 import pytest
 
 from app import db, mirror_mutual, mirror_pairs
@@ -29,7 +29,7 @@ def _ledger(own, moves, balances=False, first="2041-02-10 09:00:00", last="2041-
     return rows
 
 
-def _case(client, make_case, ours, theirs, whole=(), third=(), **options):
+def _case(client, make_case, ours, theirs, whole=(A,), third=(), **options):
     cid = make_case("Synthetic receipts booked later")
     for own, moves in ((A, ours), (B, theirs), *([(C, third)] if third else [])):
         register(client, cid, book(f"{own}.csv", _ledger(own, moves, own in whole, **options), head=HEAD))
@@ -108,8 +108,13 @@ def test_a_third_book_with_a_movement_of_its_own_keeps_the_pair_waiting(client, 
     assert _rules(cid) == []
 
 
+@pytest.mark.parametrize("whole,folded", [((), 0), ((A,), 1), ((B,), 1)])
+def test_without_a_balance_in_either_book_the_pair_waits(client, make_case, whole, folded):
+    assert _rules(_case(client, make_case, [P], [R], whole=whole)) == [mirror_mutual.LATER_RULE] * folded
+
+
 def test_receipts_within_two_minutes_keep_the_rule_they_had(client, make_case):
-    assert _rules(_case(client, make_case, [P], [("10:01:00", A, 43)])) == []
+    assert _rules(_case(client, make_case, [P], [("10:01:00", A, 43)], whole=())) == []
 
 
 def test_the_pair_shows_its_basis_and_is_taken_back(client, make_case):
@@ -123,7 +128,7 @@ def test_the_pair_shows_its_basis_and_is_taken_back(client, make_case):
     assert _rules(cid) == [] and count() == 2
 
 
-@pytest.mark.parametrize("whole", [(), (A, B)])
+@pytest.mark.parametrize("whole", [(B,), (A, B)])
 @pytest.mark.parametrize("ours,theirs", [
     # Two transfers, each written by one of the books with the bank's clearing number for the party.
     ([P, ("12:00:00", CLEARING, -43)], [("10:00:02", CLEARING, 43), ("12:00:02", A, 43)]),
