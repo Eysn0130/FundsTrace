@@ -90,3 +90,58 @@ def test_below_the_sealed_lines_the_review_is_not_asked(client, local, monkeypat
             answer, details, _ = runner.number(client, client.app, question, folder / "cases" / question["id"], recorder, 60)
         assert answer == {"asked": True} and len(details["first"]) == 2
         assert [len(details[kept]) for kept in ("looks", "blind", "reviews")] == [reviews] * 3 and bool(seen) == bool(reviews)
+
+
+def _run(client, monkeypatch, runner, runtime, folder, question):
+    monkeypatch.setattr(client.app.state, "model_runtime", runtime, raising=False)
+    with runner.Recorder() as recorder:
+        return runner.number(client, client.app, question, folder / "cases" / question["id"], recorder, 60)
+
+
+def test_only_what_the_program_itself_did_not_ask_is_not_asked(client, local, monkeypatch, tmp_path, runner):  # noqa: F811
+    folder, [question] = _questions(tmp_path) if not FOLDER else pytest.skip("a rehearsal")
+    runtime = local()
+    calibrate(monkeypatch, runtime, "pair", number_question.CLAIM, number_question.WITNESSED, number_question.questions()[0])
+
+    # A first model that fails in its first order: no reading, and still no "not asked".
+    def gone(*_):
+        raise TimeoutError
+    runtime.single_choice = gone
+    with pytest.raises(runner.frame.Unfinished, match="question_"):
+        _run(client, monkeypatch, runner, runtime, folder, question)
+    # A question the queue never took up.
+    stated = {"OWN": .01, "FORMER": .01, "OTHER": .97, "NOT": .01}
+    runtime.single_choice = lambda *_: Stated("OTHER", .97, stated)
+    said = {"answers": {"choice": {"choice": "OTHER", "probabilities": stated}}}
+    runtime._first_review = SimpleNamespace(pair=SimpleNamespace(responses={"d1-2b": said, "d3-nano": said}))
+    monkeypatch.setattr(runner, "LINES", True)
+    with monkeypatch.context() as away:
+        away.setattr(number_question, "pending", lambda _case: ["number:never"])
+        with pytest.raises(runner.frame.Unfinished, match="question_not_put"):
+            _run(client, monkeypatch, runner, runtime, folder, question)
+    # A heading the word list refuses: the program's own reason stands in the details.
+    two = (folder / "cases/h0/two.csv").read_bytes()
+    (folder / "cases/h0/two.csv").write_bytes(two.replace("主卡号码".encode(), "卡序号".encode()))
+    answer, details, _ = _run(client, monkeypatch, runner, runtime, folder, question)
+    assert answer == {"asked": False} and not details["first"] and details["attempts"] == [["undecided", number_question.OTHER]]
+    assert (details["review"], details["places"]) == ("lines", "asked")
+
+
+def test_a_look_whose_tool_failed_is_no_answer(client, local, monkeypatch, tmp_path, runner):  # noqa: F811
+    folder, [question] = _questions(tmp_path) if not FOLDER else pytest.skip("a rehearsal")
+    runtime = local()
+    calibrate(monkeypatch, runtime, "pair", number_question.CLAIM, number_question.WITNESSED, number_question.questions()[0])
+    stated = {"OWN": .97, "FORMER": .01, "OTHER": .001, "NOT": .01}
+    runtime.single_choice = lambda *_: Stated("OWN", .97, stated)
+    said = {"answers": {"choice": {"choice": "OWN", "probabilities": stated}}}
+    runtime._first_review = SimpleNamespace(pair=SimpleNamespace(responses={"d1-2b": said, "d3-nano": said}))
+    _reviewer(runtime, (_look("OWN"), ("OWN",) * 4))
+    look = number_question.heading_meaning.look
+
+    def failed(*args, **more):
+        found = look(*args, **more)
+        broken = number_question.investigate.AgentResult(None, "investigation_tool_failed", stage="tool")
+        return found._replace(answer=None, reason=broken.reason, result=broken)
+    monkeypatch.setattr(number_question.heading_meaning, "look", failed)
+    with pytest.raises(runner.frame.Unfinished, match="investigation_tool_failed"):
+        _run(client, monkeypatch, runner, runtime, folder, question)

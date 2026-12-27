@@ -103,8 +103,25 @@ class Recorder(frame.Recorder):
         return self
 
 
-def _told(recorder):
-    """(the answer line, the details) of one heading. A turn that broke off leaves no answer: the case is run again."""
+def _attempts(case):
+    """[[outcome, reason], ...]: how the product's own record says each question of the case ended. One that broke off, by the
+    product's rule for asking again, or was never put is no answer: the case is run again. None at all: the program found no question."""
+    from app import db
+    from app.services.decisions import number_question
+
+    last = {row["position"]: [row["outcome"], row["reason"]] for row in db.q_raw(
+        "select position,outcome,reason from model_attempts where case_id=? and domain=? order by recorded_at,rowid", [case, number_question.DOMAIN])}
+    for outcome, reason in last.values():
+        if outcome not in ("adopted", "undecided", "over_budget") or reason == number_question.UNREAD:
+            raise frame.Unfinished("question_" + (reason or outcome))
+    if set(number_question.pending(case)) - last.keys():
+        raise frame.Unfinished("question_not_put")
+    return list(last.values())
+
+
+def _told(recorder, attempts=None):
+    """(the answer line, the details) of one heading. A turn that broke off leaves no answer: the case is run again. With
+    `attempts` the product's record has already said that the review came to its end, whatever it said there."""
     from app.services.decisions import queue
 
     asked = bool(recorder.readings)
@@ -115,12 +132,13 @@ def _told(recorder):
                   *([recorder.reviews] if named and named["answer"] else ())]
         if any(len(kept) != 1 or kept[0] is None for kept in wanted) or len(recorder.first) != 2 or None in recorder.first:
             raise frame.Unfinished("form_incomplete")
-        if named and named["answer"] is None and named["reason"] in queue._OUTCOMES:
+        if attempts is None and named and named["answer"] is None and named["reason"] in queue._OUTCOMES:
             raise frame.Unfinished("form_" + named["reason"])
-        if broken := next((one["failure"] for one in (*recorder.reviews, *recorder.blind) if one["failure"]), None):
+        if attempts is None and (broken := next((one["failure"] for one in (*recorder.reviews, *recorder.blind) if one["failure"]), None)):
             raise frame.Unfinished("form_" + broken)
     return {"asked": asked}, {"first": recorder.first, "readings": recorder.readings, "looks": recorder.looks, "reviews": recorder.reviews,
-                              "blind": recorder.blind}, None
+                              "blind": recorder.blind,
+                              "attempts": attempts, "review": "lines" if LINES else "every", "places": "all" if PLACES else "asked"}, None
 
 
 def number(client, app, question, folder, recorder, timeout):
@@ -140,7 +158,8 @@ def number(client, app, question, folder, recorder, timeout):
         own._ok(client.get("/api/graph", params={"case_id": case}), "graph")
         if not own.queue.for_app(app).wait_idle(timeout):
             raise TimeoutError("the question did not finish")
-    return _told(recorder)
+        attempts = _attempts(case)
+    return _told(recorder, attempts)
 
 
 _cases = {}
