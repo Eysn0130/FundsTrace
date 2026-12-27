@@ -315,6 +315,8 @@ G6 普通文件选择支持多选，逐个执行上传、预览及首次自动�
 
 **第 77 代的冲正原交易。** 按 `amount-sign-reading-v23` 认读：写明冲正、所写编号对不上任何一行的，按时刻取它之前最近、余额接得上的那笔同一对方同额付款，不按表里的位置（见 [automatic-import.md](automatic-import.md)）。重读后，原来照计的冲正与原交易两行都不计；原来配错的改配。付款没有编号而余额接不上的，不与写了编号的冲正配对，两条照计并标待判；冲正写明对方却按余额配走没写对方的付款时，旁边付给该对方的同额付款标待判。
 
+**Generation 81, reversals that name another party (`amount-sign-reading-v26`).** After a reread a payment and its written reversal leave the count also where the two write their counterparty otherwise: if the balance returns exactly to what stood before the payment and every row between belongs to a pair that cancels out, or if both rows bear one issued number, what they write may be one party and no balance shows two movements. Before, both counted. Each row keeps the party it writes. It can be reverted as any reread.
+
 **Generation 80, accounts listed twice (`posting-identity-v18`).** After a reread an account that its table lists whole more than once counts once also where the printed times and the balances disagree; before, a few of its repeated rows counted twice and were asked. It can be reverted as any reread.
 
 **Generation 79, reversals (`amount-sign-reading-v25`).** After a reread a payment and its reversal in a second of more than six rows leave the count where the balances of the second put the payment first; before, both counted and were asked. A reversal takes a payment of its own second before one hours earlier, and an equal payment of another day of the week may carry the question which of them came back. It can be reverted as any reread.

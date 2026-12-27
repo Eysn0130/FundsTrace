@@ -343,13 +343,17 @@ from .cases import ServiceError
 #      same balance above it; formerly both counted.
 #  80  posting-identity-v18: an account that its table lists whole more than once counts once also where its times and
 #      balances disagree; formerly a few of the repeated rows counted twice and were asked.
-REREAD_GENERATION = 80
+#  81  amount-sign-reading-v26: a written reversal and its payment leave the count where the two write their party
+#      otherwise, if the balance returns exactly to what stood before the payment and every row between belongs to a
+#      pair that cancels out, or if both bear one issued number and what they write may be one party; formerly both
+#      counted.
+REREAD_GENERATION = 81
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {80: "2bd264a1301c6d8db1656181716a5521"}
+READINGS_PINNED = {81: "b1df944b7d2dbddb266f42d289f6e09b"}
 
 
 def readings_digest():
