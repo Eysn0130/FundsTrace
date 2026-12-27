@@ -210,18 +210,7 @@ def test_a_question_that_is_withdrawn_while_the_originals_are_read_returns_nothi
         evidence_number.tool(case, CARD, {"B1": [A]}, check=check).run({}, {"book": "B1"})
 
 
-# --- the import question states what the second books say ---------------------------------------------------
-
-def test_the_import_question_states_the_counts_of_the_second_books():
-    line = import_columns.second_book_line(7, {"rows": 5, "parties": 4, "silent": 2})
-    assert "第7列有5行" in line and "4个不同的对方" in line and "另有2行" in line and "不能单独认定" in line
-    assert "另有0行" in import_columns.second_book_line(7, {"rows": 5, "parties": 4})
-    for counted in ({"rows": 3, "parties": 4}, {"rows": 0, "parties": 0}, {"rows": "5", "parties": 4},
-                    {"rows": 5, "parties": 0}, {"rows": 5, "parties": 4, "silent": -1},
-                    {"rows": 5, "parties": 4, "against": 1}):
-        with pytest.raises(ValueError):
-            import_columns.second_book_line(7, counted)
-
+# --- the import question of a column the second books prove ---------------------------------------------------
 
 def test_a_question_with_the_counts_is_a_form_of_its_own():
     Column = import_columns.Column
@@ -230,9 +219,10 @@ def test_a_question_with_the_counts_is_a_form_of_its_own():
     plain = import_columns.column_material(2, columns, ["counter_account"], **options)
     counted = import_columns.column_material(2, columns, ["counter_account"], second_book={"rows": 5, "parties": 4},
                                              **options)
-    assert plain.text in counted.text and "本案其他账本核对" in counted.text and "本案其他账本核对" not in plain.text
+    # No model is shown the counts: they would speak for the party's account whatever the heading says.
+    assert plain.text == counted.text
     assert counted.sha256 != plain.sha256 and counted.options == plain.options
-    assert import_columns.SECOND_BOOK_QUESTION == import_columns.COLUMN_VERSION + "+second-book-v1"
+    assert import_columns.SECOND_BOOK_QUESTION == import_columns.COLUMN_VERSION + "+second-book-v2"
     # Without the counts the present question is what it was.
     assert plain == import_columns.column_material(2, columns, ["counter_account"], second_book=None, **options)
     # Only the present question may carry them.

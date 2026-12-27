@@ -914,7 +914,7 @@ def question(narrowed, second_book=False):
     if second_book:
         from . import heading_meaning
         # A unit is named without a plus sign.
-        return "|".join((import_columns.SECOND_BOOK_QUESTION.replace("+", "|"), heading_meaning.VERSION, VERSION))
+        return "|".join((import_columns.SECOND_BOOK_QUESTION.replace("+", "|"), heading_meaning.version(heading_meaning.PARTY_ACCOUNT).replace("+", "|"), VERSION))
     asked = import_columns.SCOPED_QUESTION_VERSION if narrowed else import_columns.COLUMN_VERSION
     return f"{import_columns.COLUMN_VERSION}|{asked}|{VERSION}"
 
@@ -934,15 +934,25 @@ def _reader(session, request, profile):
     return read
 
 
-def answered_since(session, request, before, judge):
-    """`judge` on the original read with the answers `before` was read with, or None where none was given or taken
-    back since. An answer can move other rows too (its prints, a reversal), so the two are never told apart by row."""
+def unkept(session, request, plan, bases, regions, party):
+    """Whether one of these `bases` is not kept (`keeps`). A direction the user gave a row, or took back, since a base
+    was read is not the column's doing: it is judged on the original read with the answers of then, once for all bases
+    of the same answers. An answer can move other rows too (its prints, a reversal), so the two are never told apart
+    by row."""
     from .. import import_column_decision as decisions, imports
 
-    then = list(before.get("answers") or ())
-    if then == list(request.get(decisions.ROWS) or ()):
-        return None
-    return _reader(session, {**request, decisions.ROWS: then}, imports._table_profile(session))(decisions.frozen(request), judge)
+    groups = {}
+    for before in bases:
+        then = list(before.get("answers") or ())
+        groups.setdefault(json.dumps(then, sort_keys=True), (then, []))[1].append(before)
+    for then, held in groups.values():
+        def judge(reading):
+            return all(keeps(before, reading, regions, party=party) for before in held)
+        if not (judge(plan) if then == list(request.get(decisions.ROWS) or ()) else
+                _reader(session, {**request, decisions.ROWS: then}, imports._table_profile(session))(
+                    decisions.frozen(request), judge)):
+            return True
+    return False
 
 
 def standing(session):
