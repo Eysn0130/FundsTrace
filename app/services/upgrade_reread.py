@@ -483,6 +483,9 @@ PACKAGE_SAFE_RECORDS = 1_800_000
 # two of the largest originals); the others are parsed at the write, one at a
 # time, each released after its own rows are written (review L3).
 _PARSED_RECORDS = 500_000
+# How many rows of a case are captured in one statement, a larger source apart: withdrawing one file of
+# a large case captures all that were judged beside it, and their facts are joined in memory.
+_CAPTURED_RECORDS = 500_000
 _FOLDER = re.compile(r"[0-9a-f]{32}")
 _worker = None
 _running = None  # the worker thread while it drains; guarded by _worker_lock
@@ -736,6 +739,20 @@ _ELSEWHERE = """select (select count(*) from source_number_cells where case_id=?
         from reread_sources union select new_source from reread_sources))"""
 
 
+def _captured_together(case_id, side):
+    """The compared sources in groups of at most ``_CAPTURED_RECORDS`` rows, a larger one alone; never none."""
+    groups, held = [[]], 0
+    for row in db.q_raw(f"""select w.source_id, count(r.source_id) n from (select distinct {side} source_id from reread_sources) w
+            left join (select source_id from import_records where case_id=?) r on r.source_id=w.source_id
+            group by all order by w.source_id""", [case_id]):
+        if groups[-1] and held + row["n"] > _CAPTURED_RECORDS:
+            groups.append([])
+            held = 0
+        groups[-1].append(row["source_id"])
+        held += row["n"]
+    return groups
+
+
 def _capture(name, case_id, side, pair):
     """Every record of the compared sources with its complete persisted facts, in the engine (never in Python).
 
@@ -752,13 +769,16 @@ def _capture(name, case_id, side, pair):
     record = ("to_json(struct_pack(k := r.record_key, d := case when r.disposition in ('imported','duplicate') then 'linked' "
               "else r.disposition end, c := r.reason_code, j := r.details_json, hi := c.hi, lo := c.lo))")
     sources = f"(select {side} from reread_sources)"
+    here = "(select unnest(?::varchar[]))"
     # import_transaction fixes join order. Restrict the links before
     # building any hash table of wide flow facts. The effective view still
     # evaluates cancellation and ledger membership against the entire case.
-    db.x(f"""create temp table {name} as
+    for index, group in enumerate(_captured_together(case_id, side)):
+        write = f"create temp table {name} as" if index == 0 else f"insert into {name}"
+        db.x(f"""{write}
         with links as materialized (
             select case_id, source_id, source_row, flow_id from flow_sources
-            where case_id=? and disposition in ('imported','duplicate') and source_id in {sources}),
+            where case_id=? and disposition in ('imported','duplicate') and source_id in {here}),
         facts_here as materialized (
             select id,case_id,{','.join((*_FACT_COLUMNS, *_DISPLAY_COLUMNS))}
             from flows where case_id=? and id in (select flow_id from links)),
@@ -769,7 +789,7 @@ def _capture(name, case_id, side, pair):
             select source_id, member_path, source_row, sum(md5_number_upper(cell)) hi, sum(md5_number_lower(cell)) lo
             from (select *, to_json(struct_pack(h := header_row, w := header_width, c := column_index, t := heading,
                                                 l := literal, k := kind)) cell
-                  from source_number_cells where case_id=? and source_id in {sources}) group by all)
+                  from source_number_cells where case_id=? and source_id in {here}) group by all)
         select s.sha256 original, r.member_path, m.sha256 member, r.source_row, r.source_id, r.record_no, s.filename,
                md5_number_upper({record}) record_hi, md5_number_lower({record}) record_lo,
                f.id flow_id, e.id is not null counted,
@@ -783,14 +803,14 @@ def _capture(name, case_id, side, pair):
                cast(f.amount as varchar) amount, f.currency, f.payer_account, f.payee_account,
                cast(f.trade_time as varchar) trade_time, cast(f.balance as varchar) balance
         from import_records r
-        semi join {sources} wanted on wanted.{side}=r.source_id
+        semi join (select unnest(?::varchar[]) source_id) wanted on wanted.source_id=r.source_id
         join import_sources s on s.case_id=r.case_id and s.source_id=r.source_id
         join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
         left join cells c on c.source_id=r.source_id and c.member_path=r.member_path and c.source_row=r.source_row
         left join links fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
         left join facts_here f on f.case_id=fs.case_id and f.id=fs.flow_id
         left join counted_here e on e.case_id=f.case_id and e.id=f.id
-        where r.case_id=?""", [case_id] * 5)
+        where r.case_id=?""", [case_id, group, case_id, case_id, case_id, group, group, case_id])
     db.x(f"""create temp table {name}_src as
         with described as (
             select i.source_id, i.readings_json reading,

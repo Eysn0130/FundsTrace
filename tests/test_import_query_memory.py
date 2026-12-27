@@ -374,3 +374,51 @@ def test_no_query_of_these_imports_holds_the_journal(client, database, make_case
     assert {place.split(":")[0] for place in seen.values()} >= {"_pair_sources", "_reversals", "declared_references"}
     assert any(previewed)
     assert not held
+
+
+def test_the_files_beside_a_withdrawn_one_are_compared_in_groups(database, wide_case, monkeypatch):
+    """What is held of each row is the same however many files one statement reads, and one group fits a small budget."""
+    from app.services import upgrade_reread
+    files = [f"SYN-wide-{number}" for number in range(6)]
+    with database.transaction() as c:
+        c.execute("""insert into import_sources by name select * exclude(i) replace('SYN-wide-'||i as source_id,'SYN-wide-'||i as filename,'SYN'||i as sha256)
+            from import_sources,range(6) t(i) where source_id='SYN-wide'""")
+        c.execute("""insert into import_members by name select * exclude(i) replace('SYN-wide-'||i as source_id)
+            from import_members,range(6) t(i) where source_id='SYN-wide'""")
+        c.execute("update import_records set source_id='SYN-wide-'||(record_no%6)")
+        c.execute("update flow_sources set source_id='SYN-wide-'||(source_row%6)")
+        # Two files state one payment, one file has rows without any, and one reads a number cell.
+        c.execute("update flow_sources set flow_id=1000002,disposition='duplicate' where source_row in (3,8)")
+        c.execute("delete from flow_sources where source_id='SYN-wide-5' and source_row>9000")
+        c.execute("""insert into source_number_cells(case_id,source_id,member_path,source_row,header_row,header_width,column_index,heading,literal,kind)
+            select case_id,source_id,member_path,source_row,1,9,2,'卡号','SYN-C','card' from import_records where record_no<50""")
+        c.execute("update flows set summary=repeat(md5(id::varchar),40)")
+    database.con().execute("checkpoint")
+
+    def dropped():
+        with database._lock:
+            upgrade_reread._drop_temp()
+
+    def captured(rows):
+        monkeypatch.setattr(upgrade_reread, "_CAPTURED_RECORDS", rows)
+        dropped()
+        with database.import_transaction(single_thread=True):
+            upgrade_reread._hold(wide_case, {file: file for file in files}, upgrade_reread._PAIR_COLUMNS)
+            return database.con().execute("select count(*),count(flow_id),count(*) filter (counted),count(distinct source_id) from reread_before").fetchone()
+
+    groups = upgrade_reread._captured_together
+    try:
+        assert captured(RECORDS)[:2] == (RECORDS, RECORDS - (RECORDS - 9000) // 6)
+        database.x("create temp table held_at_once as select * from reread_before")
+        captured(RECORDS // 6)
+        assert groups(wide_case, "old_source") == [[file] for file in files]
+        for one, other in (("held_at_once", "reread_before"), ("reread_before", "held_at_once")):
+            assert database.q_raw(f"select count(*) n from (from {one} except all from {other})") == [{"n": 0}]
+        database.x("drop table held_at_once")
+        dropped()
+        database.con().execute("set memory_limit='144MiB'")
+        captured(RECORDS // 6)
+        with pytest.raises(duckdb.OutOfMemoryException):
+            captured(RECORDS)
+    finally:
+        dropped()
