@@ -46,6 +46,15 @@ def test_a_repeated_card_number_neither_names_nor_contradicts_an_account(client,
     assert ("account_ledger_identity_unknown" in ready["reasons"]) is ("conflict" in states.values())
 
 
+@pytest.mark.parametrize("bank", ["Synthetic bank branch", ""])
+@pytest.mark.parametrize("number,state", [(OTHER, "conflict"), (OWN, "resolved")])
+def test_what_another_register_gives_the_card_counts_whatever_bank_it_writes(client, database, make_case, bank, number, state):
+    cid = make_case("SYN register repeats card, another bank text")
+    accepted(client, cid, [("flows.csv", _rows(OWN)), ("accounts.csv", table("account", [
+        account(number=CARD, card=CARD), account(number=number, card=CARD, bank=bank)]))])
+    assert _states(database, cid) == {OWN: state}
+
+
 def test_a_row_without_an_account_is_read_by_such_a_register_as_before(client, database, make_case):
     cid = make_case("SYN register repeats card alone")
     accepted(client, cid, [("flows.csv", _rows("")), ("accounts.csv", _register(CARD))])

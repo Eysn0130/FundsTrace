@@ -1335,8 +1335,13 @@ def _project(evidence, collect_endpoints, staging):
                 for parent in targets:
                     allowed.update(children_by_parent.get((bank, parent), ()))
                 # A register that writes the card in its account column too states no account: it speaks for none and
-                # against none. Then two accounts that rows write beside the card still contradict each other.
-                stated = targets - {card} or (len(beside.get(card, set()) | counter_cards.get(card, set())) > 1 and targets)
+                # against none. Then what other registers of the case give the card counts, whatever bank stands beside
+                # it, and two accounts that rows write beside the card still contradict each other.
+                stated = targets - {card}
+                if targets and not stated:
+                    stated = card_ledgers[card] - {card}
+                    allowed |= stated | {child for (_, parent), children in children_by_parent.items() if parent in stated for child in children}
+                    stated = stated or len(beside.get(card, set()) | counter_cards.get(card, set())) > 1
                 conflict = bool(number and stated and number not in allowed) or mixed and ambiguity and bool(card_targets.get((bank, number), set()))
                 state = "conflict" if conflict else "unscoped" if bank.startswith("unscoped:") else "identifier_undetermined" if kind == "identifier" else "card_only" if kind == "card" else "resolved"
                 target["status"] = min(target["status"] or state, state, key=_STATE_RANK.__getitem__)
