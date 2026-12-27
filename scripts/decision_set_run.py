@@ -11,6 +11,7 @@ picks the review model's start by its own rule, and the review runs in the produ
     python scripts/decision_set_run.py import-party|number --set QUESTIONS --out ANSWERS --runtime runtime.json \\
         [--held-out] [--start cpu|vulkan] [--first 1 --last 600] [--data DIR] [--timeout 900]
         [--first-only] [--no-repack] [--device NAME] [--split]
+    python scripts/decision_set_run.py import-party|number --looked --held-out --set QUESTIONS --out ANSWERS ...
 
 QUESTIONS is a questions folder as the question-set side writes it:
     questions.jsonl     one line per case, run in this order. Import: {"id", "first": [files], "table": file}.
@@ -35,6 +36,10 @@ ANSWERS is a folder this run writes into, one folder per run:
                         reasons and counts, the staged decisions, the start and server build the runtime
                         reports, and the seconds. No heading, no cell and no tool text
     first.jsonl         only with --first-only: per case, the first models' answers and nothing else
+    looked.jsonl        only with --looked: per case, what the review itself said about a case the first models'
+                        lines stopped: {"id", "yes": true, false or null, "reason"}. Not scored for or against
+                        a question type
+    looked-details.jsonl  only with --looked: per case, by code only, as details.jsonl
 
 runtime.json is what the desktop hands the backend at start: {"server", "lowMemory", "weights": {role: {"path",
 "bytes", "sha256"}}, "review": {"runtime", "node"}}.
@@ -55,6 +60,27 @@ take the computer's adapter. A case whose review used another start is written t
 
 `--first-only` asks the two first models and no review, and writes first.jsonl; with `--no-repack` every model
 server is started with that switch, for the differently rounded run of the first models.
+
+`--looked` is a pass of its own, started after the counted part is finished for the range. In the product a case
+whose first models' lines do not stand never reaches the review. This pass asks the review about every such case
+all the same, each of them alike, to show how the review does where the lines would not have helped. It can
+neither pass nor fail a question type.
+- It refuses to start unless every case of the range has its answer and was counted under the same kind, form,
+  review version, `--held-out` and `--start` as the pass is started with. Do not start a counted run in the same
+  output folder while it runs.
+- It takes the cases in which the first models were asked, the review was not, and the lines are why, by the
+  readings the counted part recorded. It reads answers.jsonl and details.jsonl and never touches them or
+  reviewed.jsonl and failed.jsonl; it writes looked.jsonl and looked-details.jsonl only.
+- Each of those cases is run again from its beginning in this run's own data folder, so the first models are asked
+  again; the one thing changed is that a place the form would not send to the review is sent to it. The program
+  still refuses what the lines refuse, so the case's answer must come out as in the counted part.
+- Where the first models' answers come out so that the lines stand this time, the case is written without an
+  answer of the review ("lines_stood") and the pass goes on. Where the lines stopped the case again and the
+  program gives another answer all the same, that case is written ("answer_differs") and the pass stops: it has
+  changed more than whom it asks.
+- "yes" is true only where the review itself said yes for every place of the case, by the wiring's own call of
+  the form's gate with its own citation; false where it named another meaning or said it cannot tell; null with
+  the reason where it ended otherwise (a look that broke off, a bad reply, no table, another start).
 
 `--device` and `--split` are for development only: the first puts the review model on a display adapter the
 product would not pick (the Mac's), and the answers then count for no start that ships; the second keeps the
@@ -92,6 +118,9 @@ def _arguments():
     parser.add_argument("--no-repack", action="store_true", help="start every model server with --no-repack")
     parser.add_argument("--data", help="where this run keeps its cases (a new folder inside it); default: a temporary one")
     parser.add_argument("--timeout", type=float, default=900, help="seconds a case's questions may take")
+    parser.add_argument("--looked", action="store_true",
+                        help="after the counted part: ask the review about every asked case the lines stopped; "
+                             "writes looked.jsonl only")
     parser.add_argument("--device", help="development only: a display adapter for the review model")
     parser.add_argument("--split", action="store_true",
                         help="development only: unload the first two models before the review model loads, as the "
@@ -188,19 +217,29 @@ def _against(meaning, kind, readings):
 
 class Recorder:
     """What the two first models and the review model answered while a case's question was asked. It wraps the
-    shared functions of `heading_meaning` and changes nothing they do or return."""
+    shared functions of `heading_meaning` and changes nothing they do or return, with one exception that only
+    the pass after the counted part switches on (`beyond`): a place the form would not send to the review is
+    sent to it."""
 
     def __init__(self):
         from app.services import desktop_model_trial as native
         from app.services.decisions import heading_meaning
 
         self.native, self.meaning = native, heading_meaning
-        self.kept = {name: getattr(heading_meaning, name) for name in ("ask", "look", "ask_review")}
+        self.kept = {name: getattr(heading_meaning, name) for name in ("ask", "look", "ask_review", "plan", "review_gate")}
         self.kept_first = native.first_answers
+        self.beyond = False
         self.clear()
 
     def clear(self):
-        self.first_requests, self.readings, self.looks, self.reviews = [], [], [], []
+        self.first_requests, self.readings, self.looks, self.reviews, self.plans = [], [], [], [], []
+        self._gates = []
+
+    @property
+    def gates(self):
+        """[whether it is a yes, the reason where it is none] of each review, as the wiring's own call of the
+        form's gate said it for a measured unit (its own citation included), in the order of the reviews."""
+        return [[said.passed, said.reason] for _, said in self._gates]
 
     def __enter__(self):
         kept, first_answers = self.kept, self.kept_first
@@ -216,12 +255,21 @@ class Recorder:
         def ask(provider, kind, places, active):
             found = kept["ask"](provider, kind, places, active)
             self.readings.append(None if found is None else [
-                # Per model: the meaning, the confidence, the support and the ratio over the kind's rival.
+                # Per model: the meaning, the confidence, the support, the ratio over the kind's rival and the lead over
+                # every other meaning, in the order of `Reading`'s fields.
                 {"readings": {tag: [item.meaning, item.confidence, getattr(item, "support", None),
-                                    _number(getattr(item, "ratio", None))] for tag, item in place.items()},
+                                    _number(getattr(item, "ratio", None)), _number(getattr(item, "lead", None))] for tag, item in place.items()},
                  "against": _against(self.meaning, kind, place),
                  "requests": list(place.digests)} for place in found])
             return found
+
+        def plan(kind, readings, first_threshold=None):
+            found = kept["plan"](kind, readings, first_threshold)
+            asked = found.ask_review or self.beyond and not found.first_yes
+            # Per place: whether the agreement is the answer, whether the form sends it to the review, and
+            # whether it is sent in this run (the same, except beyond the lines).
+            self.plans.append([found.first_yes, found.ask_review, asked])
+            return found if asked == found.ask_review else found._replace(ask_review=True)
 
         def look(provider, kind, heading, fact, decision, tools, schemas, binding, active, **more):
             began = time.monotonic()
@@ -239,8 +287,22 @@ class Recorder:
             self.reviews.append(None if found is None else {**found._asdict(), "seconds": round(time.monotonic() - began, 1)})
             return found
 
+        def review_gate(kind, reviewed, *, measured, cited):
+            said = kept["review_gate"](kind, reviewed, measured=measured, cited=cited)
+            if measured is True:
+                # One verdict per review, the latest: a wiring may ask the gate about the same review twice.
+                for position, (seen, _) in enumerate(self._gates):
+                    if seen is reviewed:
+                        self._gates[position] = (reviewed, said)
+                        break
+                else:
+                    self._gates.append((reviewed, said))
+            return said
+
         self.native.first_answers = recording_first
-        self.meaning.ask, self.meaning.look, self.meaning.ask_review = ask, look, ask_review
+        for name, function in (("ask", ask), ("look", look), ("ask_review", ask_review), ("plan", plan),
+                               ("review_gate", review_gate)):
+            setattr(self.meaning, name, function)
         return self
 
     def __exit__(self, *_):
@@ -326,14 +388,19 @@ def import_party(client, app, question, folder, recorder, timeout):
     asked = bool(recorder.first_requests or recorder.looks or recorder.reviews)
     looked = bool(recorder.looks or recorder.reviews)
     details = {"first_rows": books, "first_requests": recorder.first_requests, "readings": recorder.readings,
-               "looks": recorder.looks, "reviews": recorder.reviews, "attempts": attempts, "decisions": decisions,
-               "by_rule": bool(by_rule is not None and not decisions)}
+               "plans": recorder.plans, "looks": recorder.looks, "reviews": recorder.reviews, "attempts": attempts,
+               "decisions": decisions, "by_rule": bool(by_rule is not None and not decisions)}
     answer = {"asked": asked, "path": "review" if looked else "first" if asked else None,
               "column": taken[0] if taken else None}
     # The review path's own answer, where the review was asked: the wiring counts it for every review that
     # finished (`review_path_accepts`, 1 or 0), also where the first models had settled the case.
     from app.services.decisions import heading_meaning
 
+    if (getattr(heading_meaning, "HELD_OUT", False) and not looked and any(sent for _, _, sent in recorder.plans)
+            and any(attempt["outcome"] == "failed" for attempt in attempts)):
+        # The form sent the case to the review, the review never started, and an attempt failed (the review host
+        # was down, a procedure did not load). That is no refusal: the case is unfinished and is run again.
+        raise Unfinished("review_not_started")
     reviewed = None
     counted = [(attempt["position"], attempt["counts"]) for attempt in attempts
                if "review_path_accepts" in attempt["counts"]]
@@ -381,8 +448,8 @@ def number(client, app, question, folder, recorder, timeout):
     contents = {name: (folder / name).read_bytes() for name in question["files"]}
     recorder.clear()
     found = decision_set_number.answer(client, case, question, contents, timeout=timeout)
-    details = {"first_requests": recorder.first_requests, "readings": recorder.readings, "looks": recorder.looks,
-               "reviews": recorder.reviews, "attempts": found["attempts"]}
+    details = {"first_requests": recorder.first_requests, "readings": recorder.readings, "plans": recorder.plans,
+               "looks": recorder.looks, "reviews": recorder.reviews, "attempts": found["attempts"]}
     if found["review_path"]:
         details["review_path"] = found["review_path"]
     answer = {name: found[name] for name in ("asked", "path", "joined", "routes")}
@@ -396,6 +463,79 @@ def number(client, app, question, folder, recorder, timeout):
 # path's own answer in the same fields, or None where the review was not asked). It raises for a case that
 # failed, `Unfinished` with a code where it knows why.
 KINDS = {"import-party": import_party, "number": number}
+# What a case's answer holds besides whether and by which path a model was asked: what the program gives.
+GIVEN = {"import-party": ("column",), "number": ("joined", "routes")}
+
+
+# The question a kind of case asks about a heading, by the form's name for it.
+ASKS = {"import-party": "PARTY_ACCOUNT", "number": "OWN_NUMBER"}
+
+
+def lines_stopped(meaning, kind, detail):
+    """Whether the first models' lines stopped a place of a counted case: by the readings its details hold, the
+    form's `plan` sends at least one asked place neither to the review nor takes the agreement as the answer.
+    False for a case without readings."""
+    stopped = False
+    for places in detail.get("readings") or ():
+        for place in places or ():
+            readings = {tag: meaning.Reading(*(float(value) if value in ("inf", "-inf") else value for value in values))
+                        for tag, values in place["readings"].items()}
+            found = meaning.plan(getattr(meaning, ASKS[kind]), readings)
+            stopped |= not found.ask_review and not found.first_yes
+    return stopped
+
+
+def stopped_by_the_lines(answered, detailed, stopped):
+    """The ids, in the order of `answered`, of the finished cases in which the first models were asked, the
+    review was not, and the lines are why: `stopped(detail)` says so of a case's details. `answered` are the
+    lines of answers.jsonl, `detailed` those of details.jsonl (a later line for a case is the one that counts).
+    A case whose review was not asked for another reason (the review host was down, the table's end unknown) is
+    not one of them."""
+    last = {entry["id"]: entry for entry in detailed}
+    return [entry["id"] for entry in answered if entry["id"] in last
+            and last[entry["id"]].get("first_requests") and not last[entry["id"]].get("looks")
+            and not last[entry["id"]].get("reviews") and stopped(last[entry["id"]])]
+
+
+def looked_line(looks, reviews, gates):
+    """(yes, reason) from what the recorder saw of a case's review: True where the review itself said yes for
+    every place it was asked about, by the wiring's own call of the form's gate; False where it said no (it
+    named another meaning or said it cannot tell); None with the reason where it ended otherwise or was not
+    asked."""
+    if any(one is None for one in (*looks, *reviews)):
+        return None, "stale"
+    if gates:
+        refused = [reason for passed, reason in gates if not passed]
+        other = [reason for reason in refused if reason not in REVIEW_SAID_NO]
+        return (True, None) if not refused else (None, other[0]) if other else (False, refused[0])
+    broken = [look["reason"] for look in looks if look.get("reason")]
+    # A look that ended without an answer is no answer of the review.
+    return None, broken[-1] if broken else "review_not_asked"
+
+
+def looked_outcome(error, plans, differs, start_ok, looks, reviews, gates):
+    """(yes, reason, whether the pass must stop) for one case of the pass after the counted part.
+
+    `error`: what the case raised, or None. `plans`: the recorder's, per place [the agreement is the answer, the
+    form sends it to the review, it is sent in this run]. `differs`: the program gave another answer than in the
+    counted part. `start_ok`: the review ran on the start this run is made for.
+
+    The first models are asked again in this pass. Where their readings now let the form itself send every place
+    to the review, the lines did not stop the case this time: what the review says then is the product's own
+    path, not a look beyond the lines, and whatever the program gives is its own. Such a case is written with no
+    answer and the pass goes on. Only where the lines stopped the case again and the program still gives another
+    answer has the pass changed more than whom it asks: that line is written, and the pass stops."""
+    if error is not None:
+        return None, (str(error) if type(error).__name__ == "Unfinished" else type(error).__name__), False
+    if not plans:
+        return None, "not_asked_again", False
+    if not any(not first_yes and not by_form for first_yes, by_form, _ in plans):
+        return None, "lines_stood", False
+    if differs:
+        return None, "answer_differs", True
+    if not start_ok:
+        return None, "another_start", False
+    return (*looked_line(looks, reviews, gates), False)
 
 
 def main():
@@ -407,16 +547,29 @@ def main():
         raise SystemExit(f"the set has {len(questions)} cases; --first and --last must lie within them")
     if args.no_repack and not args.first_only:
         raise SystemExit("--no-repack is for the first models' own run: use it with --first-only")
+    if args.looked and (not args.held_out or args.first_only or args.device):
+        raise SystemExit("--looked follows a held-out run of all three models on a start that ships: use it "
+                         "with --held-out, without --first-only and --device")
     checked = _sealed(folder)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     answers, reviewed, failed, details, firsts = (out / name for name in (
         "answers.jsonl", "reviewed.jsonl", "failed.jsonl", "details.jsonl", "first.jsonl"))
-    if not args.first_only:
+    if not args.first_only and not args.looked:
         # Both answer files are there from the start of a run, empty if there is nothing yet.
         answers.touch()
         reviewed.touch()
     done = {entry["id"] for entry in _lines(firsts if args.first_only else answers)}
+    looked, looked_details, counted, beyond = out / "looked.jsonl", out / "looked-details.jsonl", {}, set()
+    if args.looked:
+        # After the counted part, never beside it: every case of the range has its answer. The counted files are
+        # read and never touched.
+        wanted = [question["id"] for position, question in enumerate(questions, 1) if args.first <= position <= last]
+        missing = [one for one in wanted if one not in done]
+        if not answers.is_file() or missing:
+            raise SystemExit(f"the counted part is not finished: {len(missing)} of this range not answered; "
+                             "nothing was run")
+        counted = {entry["id"]: entry for entry in _lines(answers)}
     data = tempfile.mkdtemp(prefix="set-run-", dir=args.data)
     os.environ.update(FUND_DATA_DIR=str(Path(data) / "data"), MPLCONFIGDIR=data)
     os.environ.setdefault("FUNDS_TRACE_LICENSE_SECRET", "synthetic-regression-key-not-for-use")
@@ -463,8 +616,26 @@ def main():
     run = {"kind": args.kind, "form": heading_meaning.VERSION, "review": review.REVIEW_VERSION,
            "held_out": args.held_out, "start": args.start, "first_only": args.first_only, "no_repack": args.no_repack,
            "development_device": args.device, "development_split": args.split, "range": [args.first, last]}
-    print(f"set of {len(questions)} cases, {args.first} to {last}; {len(done)} already answered; "
-          f"seal: {'not there' if checked is None else f'{checked} files checked'}", flush=True)
+    if args.looked:
+        run["looked"] = True
+        # The cases the lines stopped, by the counted part's own readings; and that part was made as this pass
+        # is: the same setting, start and form.
+        last_details = {entry["id"]: entry for entry in _lines(details)}
+        other = [one for one in wanted if any((last_details.get(one, {}).get("run") or {}).get(name) != run[name]
+                                                 for name in ("kind", "form", "review", "held_out", "start"))]
+        if other:
+            raise SystemExit(f"{len(other)} cases of this range were counted under another setting, start or form "
+                             "than this pass is started with; nothing was run")
+        beyond = set(stopped_by_the_lines([counted[one] for one in wanted], last_details.values(),
+                                          lambda detail: lines_stopped(heading_meaning, args.kind, detail)))
+        looked.touch()
+        done = {entry["id"] for entry in _lines(looked)}
+        print(f"set of {len(questions)} cases, {args.first} to {last}; the lines stopped {len(beyond)} asked cases, "
+              f"{len(beyond & done)} already looked at; "
+              f"seal: {'not there' if checked is None else f'{checked} files checked'}", flush=True)
+    else:
+        print(f"set of {len(questions)} cases, {args.first} to {last}; {len(done)} already answered; "
+              f"seal: {'not there' if checked is None else f'{checked} files checked'}", flush=True)
     elsewhere = 0
     with TestClient(app, raise_server_exceptions=False) as client:
         runtime = app.state.model_runtime = model_runtime.from_bootstrap(config)
@@ -478,8 +649,11 @@ def main():
                 # one after another.
                 raise SystemExit("the models or the review host are not ready: nothing was run")
             with Recorder() as recorder:
+                recorder.beyond = args.looked
                 for position, question in enumerate(questions, 1):
                     if not args.first <= position <= last or question["id"] in done:
+                        continue
+                    if args.looked and question["id"] not in beyond:
                         continue
                     began, error = time.monotonic(), None
                     try:
@@ -493,6 +667,27 @@ def main():
                     except Exception:  # noqa: BLE001
                         facts = {}
                     start = {key: facts[key] for key in START_KEYS if key in facts}
+                    if args.looked:
+                        # What the review itself said, and nothing of the counted files. A case without an
+                        # answer of the review is written as such: this pass counts for nothing and is not
+                        # repeated for it.
+                        differs = error is None and any(
+                            answer.get(name) != counted[question["id"]].get(name) for name in GIVEN[args.kind])
+                        yes, reason, stop = looked_outcome(
+                            error, recorder.plans, differs, not args.start or start.get("backend") == args.start,
+                            recorder.looks, recorder.reviews, recorder.gates)
+                        _write(looked_details, {"id": question["id"], "number": position, **(more if error is None else {}),
+                                                "plans": recorder.plans, "gates": recorder.gates, "looks": recorder.looks,
+                                                "reviews": recorder.reviews, "readings": recorder.readings,
+                                                "start": start, "run": run, "seconds": seconds})
+                        _write(looked, {"id": question["id"], "yes": yes, "reason": reason})
+                        print(f"{position}/{len(questions)} looked {seconds}s", flush=True)
+                        if stop:
+                            # The lines stopped the case again and the program still gave another answer than in
+                            # the counted part: the pass changed more than whom it asks.
+                            raise SystemExit(f"case {position}: beyond the lines the program gave another answer "
+                                             "than in the counted part; the pass is stopped")
+                        continue
                     if args.first_only:
                         # What the two first models answered, whatever the program did with it afterwards.
                         _write(firsts, {"id": question["id"], "first_requests": recorder.first_requests,
@@ -530,6 +725,10 @@ def main():
             if queue is not None:
                 queue.close()
             runtime.close()
+    if args.looked:
+        print(f"END; {len(beyond - {entry['id'] for entry in _lines(looked)})} of the {len(beyond)} cases the lines "
+              "stopped not looked at", flush=True)
+        return
     wanted = {question["id"] for position, question in enumerate(questions, 1) if args.first <= position <= last}
     left = len(wanted - {entry["id"] for entry in _lines(firsts if args.first_only else answers)})
     print(f"END; {left} of this range not answered"
