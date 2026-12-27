@@ -214,23 +214,9 @@ def flag_rows(first, places):
     return sorted(rows)
 
 
-# The present question when it states what the case's second books say of the target column (`second_book_line`):
-# a form of its own, measured apart, so that nothing earned without the line admits a question that carries it.
-SECOND_BOOK_QUESTION = COLUMN_VERSION + "+second-book-v1"
-
-
-def second_book_line(column, counted):
-    """What the case's other books say of the target column, as the import check counted it: the rows whose
-    payment also stands in a second book and whose cell is that book's own number, how many different parties
-    they are, and (`silent`) how many such rows have a cell that tells nothing. Counts only. They support the
-    other party's account and prove nothing by themselves: a guarantor's or a fee account can agree by chance on
-    a few rows, so the heading is still to be read. A column with no such row has no line."""
-    rows, parties, silent = counted["rows"], counted["parties"], counted.get("silent", 0)
-    if (set(counted) - {"rows", "parties", "silent"} or any(type(count) is not int for count in (rows, parties, silent))
-            or rows < 1 or not 1 <= parties <= rows or silent < 0):
-        raise ValueError("invalid second-book counts")
-    return (f"本案其他账本核对：第{column}列有{rows}行的值正是该笔收付在对方账本里的本方账号，涉及{parties}个不同的对方；"
-            f"另有{silent}行的值看不出是不是。这只支持“对方账号”，不能单独认定；表头另指担保、手续费、子账户等其他主体时不选。")
+# The question of a column that the case's second books prove. The program counts the matching rows and proves the
+# column by them; no model is shown the counts. Seeing them, a review took a backer's account for the party's.
+SECOND_BOOK_QUESTION = COLUMN_VERSION + "+second-book-v2"
 
 
 def column_material(column, columns, fields, *, header_row, sample_rows, version=COLUMN_VERSION, region_fields=None,
@@ -244,8 +230,8 @@ def column_material(column, columns, fields, *, header_row, sample_rows, version
     target shows a short value only, never a long text or an account number.
     `unread` {field: import_options.Unread} states the cells of the whole
     target column that cannot be read as an offered use.
-    `second_book` {"rows": n, "parties": n, "silent": n} states what the case's other books say of the target column
-    (`second_book_line`); it is part of the text and so of the digest.
+    `second_book` {"rows": n, "parties": n, "silent": n} is what the case's other books say of the target column:
+    part of the digest, never of the text.
     """
     targets = _TARGETS if version == FIVE_FIELD_VERSION else COLUMN_TARGETS
     if version in _OLD_ROLES and version not in _ENTRY_AMOUNT:
@@ -286,7 +272,6 @@ def column_material(column, columns, fields, *, header_row, sample_rows, version
     if second_book is not None:
         if version != COLUMN_VERSION:
             raise ValueError("second-book counts belong to the present question only")
-        notes.append(second_book_line(column, second_book))
     remaining = (MAX_MATERIAL_CHARS - len(intro) - len(question) - sum(len(k) + len(v) for k, v in options.items())
                  - sum(len(note) + 1 for note in notes))
     lines = {}
@@ -322,7 +307,7 @@ def column_material(column, columns, fields, *, header_row, sample_rows, version
     else:
         review = opened
     if second_book is not None:
-        packet.append(SECOND_BOOK_QUESTION)
+        packet.append([SECOND_BOOK_QUESTION, sorted(second_book.items())])
     if region_fields is not None:
         # Even identical visible options cannot turn a narrowed question into
         # a measured single-role question when the proof rebuilds the packet.

@@ -721,14 +721,10 @@ def check_applied(session, request, plan):
     for entry in frozen(request):
         if (entry["member_path"], entry["header_row"], entry["field"], entry["column"], entry["basis"]) not in evidence:
             raise ServiceError(422, "column_decision_not_applied", "映射未能用于所指表区，请重新预览")
-        if _assessed(entry):
-            # The column may add its own facts; whatever the preview accepted before still stands.
-            # A direction the user gave a row since is not the column's doing: it is judged on the reading without it.
-            before = entry["decision"]["proof"]["base"]
-            judge = lambda reading: import_assessed.keeps(before, reading, opened, party=party)
-            kept = import_assessed.answered_since(session, request, before, judge)
-            if not (judge(plan) if kept is None else kept):
-                raise ServiceError(422, "column_decision_not_applied", "采用映射会改变原行或其他已核字段，请重新预览")
+    # A column may add its own facts; whatever the preview accepted before still stands.
+    if import_assessed.unkept(session, request, plan, [entry["decision"]["proof"]["base"] for entry in frozen(request)
+                                                       if _assessed(entry)], opened, party):
+        raise ServiceError(422, "column_decision_not_applied", "采用映射会改变原行或其他已核字段，请重新预览")
 
 
 def check_qualified(request):

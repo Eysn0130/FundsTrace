@@ -15,7 +15,7 @@ from test_import_column_decision import repreview
 from test_row_direction_answer import waited
 
 HEAD = "交易时间,本方账号,本方户名,{},对方户名,收付标志,交易金额,币种,交易流水号,摘要{}\n"
-OWN, ASKED = "6222000000000018", "资金去向号码"
+OWN, ASKED = "6222000000000018", "交易伙伴账号"
 
 
 def account(party):
@@ -131,6 +131,12 @@ def test_a_heading_that_says_nothing_or_names_another_holder_is_never_asked(head
     assert import_party_proof.heading_speaks(heading) is speaks
 
 
+@pytest.mark.parametrize("heading", ["资金去向号码", "收款人账号"])
+def test_a_heading_that_names_one_side_of_a_payment_is_left_to_the_user(client, make_case, heading):
+    """On half of the rows the payer, or the payee, is the book itself. No model is asked, whatever the books say."""
+    assert asked(client, make_case(), MADE, (0, 1, 2), heading=heading)[1] == {}
+
+
 @pytest.mark.parametrize("own,books,asks", [("合成甲", (0, 1, 2), True), ("", (0, 1, 2), False), ("", (0, 1, 2, 3), True)])
 def test_books_that_name_nobody_prove_by_the_names_of_the_rows(client, make_case, models, own, books, asks):
     made = payments(2, 2, 2, 2)
@@ -202,7 +208,8 @@ def test_another_column_is_adopted_after_the_party(client, make_case, answers):
     case = make_case()
     for party in (0, 1, 2):
         book(client, case, MADE, party)
-    raw = table(MADE, more=lambda at, party: ("柜面", "网银")[at % 2]).decode().replace("备查号码", "柜台通道信息").encode()
+    # A heading that says 账号 is no rival by rule; 号码 alone keeps the open column one.
+    raw = table(MADE, heading="交易伙伴号码", more=lambda at, party: ("柜面", "网银")[at % 2]).decode().replace("备查号码", "柜台通道信息").encode()
     view = preview(client, case, raw, filename="own.csv")
     assert import_queue.settle(client.app, 10)
     first = [d for d in staged(client, case, view).raise_for_status().json()["decisions"] if d["admission"] == "auto"]
@@ -301,7 +308,7 @@ def test_only_two_models_that_name_the_other_party_in_both_orders_offer_the_colu
         receipt = decision["agreement"]["first_readings"]
         assert receipt["first_formed"] == 1 and len({item["request_sha256"] for item in receipt["requests"]}) == 2
     # Each model was asked for this heading in both orders, and shown nothing else of the table.
-    texts = [text for text in map(str, models[0]) if "资金去向号码" in text and "PARTY" in text]
+    texts = [text for text in map(str, models[0]) if ASKED in text and "PARTY" in text]
     assert len(texts) == 4 and not any(OWN in text or "合成" in text for text in texts)
 
 
@@ -423,3 +430,137 @@ def test_a_runtime_that_names_no_model_revision_still_gets_its_offer(client, mak
     assert import_queue.settle(client.app, 30)
     assert [(item["field"], item["admission"]) for item in staged(client, case, view).raise_for_status().json()["decisions"]] == [
         ("counter_account", "confirm_required")]
+
+
+@pytest.fixture
+def reviewer(monkeypatch):
+    """The review model by its three answers: what it names after looking, and in each option order."""
+    from app.services.decisions import investigate, review
+    said = {"look": "PARTY", "forward": "PARTY", "backward": "PARTY", "witness": True, "told": True, "unread": False, "seen": [], "answers": []}
+
+    def agent(_provider, decision, text, question, options, tools, schemas, binding, _active, **more):
+        found = tools["column_profile"].run({**binding, "seen": ()}, {"column": 4})
+        said["seen"].append({"text": text, "question": question, "options": dict(options), "tools": set(tools), "found": found.text,
+                             "supplement": more["supplement"], "first": {tag: one.choice for tag, one in decision.first.items()}})
+        if said["told"]:  # as the review gate tells a result it delivered
+            more["trace"]("tool", tool="column_profile", result=found.text, summary={"finding_sha256": "0" * 64})
+        return investigate.AgentResult(said["look"], None if said["look"] else "investigation_unserved", 1, partial=(1, 1), terminal_matched=True,
+                                       witness_delivered=said["witness"] and more["witness"](found), unread=said["unread"])
+
+    def choice(_provider, text, question, options, *, active=None):
+        order = "forward" if next(iter(options)) == "PARTY" else "backward"
+        said["answers"].append((order, text, question))
+        return said[order]
+
+    monkeypatch.setattr(investigate, "agent", agent)
+    monkeypatch.setattr(review, "choice", choice)
+    monkeypatch.setattr(review, "ready", lambda _provider: True)
+    monkeypatch.setattr(review, "binding", lambda *_a, **_k: "probe")
+    return said
+
+
+UNSURE = (("PARTY", .6), ("PARTY", .5))
+
+
+def _attempt(case):
+    [row] = db.q_raw("select outcome,reason,counts_json from model_attempts where case_id=? and position like '%c4'", [case])
+    return row["outcome"], row["reason"], json.loads(row["counts_json"])
+
+
+@pytest.mark.parametrize("first,said,reason", [
+    (UNSURE, {}, None),
+    # Each of the three can take the yes away, and none can be made up for by the others.
+    (UNSURE, {"look": "THIRD"}, "review_disagree"), (UNSURE, {"look": "OPEN"}, "review_abstained"),
+    (UNSURE, {"forward": "THIRD"}, "review_disagree"), (UNSURE, {"backward": "OPEN"}, "review_abstained"),
+    (UNSURE, {"backward": None}, "review_invalid"), (UNSURE, {"witness": False}, "review_evidence_missing"),
+    (UNSURE, {"told": False}, "review_evidence_missing"),
+    # The same for a first model that surely names somebody else: the review is not even asked.
+    ((("PARTY", .95), ("THIRD", .8)), {}, "first_abstained"),
+])
+def test_the_review_looks_and_then_answers_in_both_orders_and_offers_only_a_threefold_yes(
+        client, make_case, models, reviewer, first, said, reason):
+    models[1]["answer"] = lambda role, text: first[role] if meaning(text) else ("NONE", .95)
+    reviewer.update(said)
+    case = make_case()
+    view, _ = asked(client, case, MADE, (0, 1, 2))
+    assert import_queue.settle(client.app, 30)
+    decisions = staged(client, case, view).raise_for_status().json()["decisions"]
+    outcome, told, counts = _attempt(case)
+    assert [(d["field"], d["admission"]) for d in decisions if d["status"] == "suggested"] == (
+        [] if reason else [("counter_account", "confirm_required")])
+    assert told == reason if reason else decisions[0]["agreement"]["reason"] == "review_vote_unmeasured"
+    if reason == "first_abstained":
+        assert not reviewer["seen"] and not reviewer["answers"]
+        return
+    [look] = reviewer["seen"]
+    # It is asked what the heading names, with every heading and the tools, and told no count and no first answer.
+    assert ASKED in look["text"] and set(look["options"]) == {"PARTY", "OWN", "THIRD", "NOT", "OPEN"}
+    assert all(heading in look["supplement"] for heading in ("本方账号", "对方户名", "收付标志", "摘要", "第4列"))
+    assert {"column_profile", "column_samples", "column_cell"} <= look["tools"]
+    shown = "".join((look["text"], look["question"], look["supplement"], *(text for _, text, _ in reviewer["answers"])))
+    assert "其他账本核对" not in shown and OWN not in shown and "合成甲" not in shown
+    # The two answers are asked only where they can still make a yes.
+    answered = reviewer["look"] == "PARTY" and reviewer["told"]
+    assert [order for order, _, _ in reviewer["answers"]] == ["forward", "backward"] * answered
+    assert all(look["found"] in text for _, text, _ in reviewer["answers"])
+    # What each of the three named stays with the attempt.
+    named = {f"review_{part}_{reviewer[part].lower()}" for part in ("look", *(("forward", "backward") if answered else ()))
+             if reviewer[part]}
+    assert {name for name in counts if name.startswith(("review_look_", "review_forward_", "review_backward_"))} == named
+
+
+def test_a_look_that_could_not_be_served_leaves_the_question_to_be_asked_again(client, make_case, models, reviewer):
+    models[1]["answer"] = lambda role, text: UNSURE[role] if meaning(text) else ("NONE", .95)
+    reviewer["look"] = None
+    case = make_case()
+    view, _ = asked(client, case, MADE, (0, 1, 2))
+    import_queue.settle(client.app, 30)
+    assert staged(client, case, view).raise_for_status().json()["decisions"] == []
+    outcome, reason, _ = _attempt(case)
+    assert (outcome, reason) == ("failed", "investigation_unserved") and not reviewer["answers"]
+
+
+@pytest.mark.parametrize("threshold,admission", [(.8, "auto"), (None, "confirm_required")])
+def test_a_threefold_yes_enters_alone_only_where_the_units_reviews_were_measured(
+        client, make_case, models, reviewer, monkeypatch, threshold, admission):
+    models[1]["answer"] = lambda role, text: UNSURE[role] if meaning(text) else ("NONE", .95)
+    _calibrate(client, monkeypatch, import_party_proof.PATH)
+    entries = tuple(entry._replace(review_threshold=threshold) for entry in calibration.ENTRIES)
+    monkeypatch.setattr(calibration, "ENTRIES", entries)
+    case = make_case()
+    view, _ = asked(client, case, MADE, (0, 1, 2))
+    assert import_queue.settle(client.app, 30)
+    [decision] = staged(client, case, view).raise_for_status().json()["decisions"]
+    assert (decision["field"], decision["admission"]) == ("counter_account", admission)
+
+
+def test_a_second_book_withdrawn_while_the_review_runs_leaves_the_column_open(client, make_case, models, reviewer, monkeypatch):
+    from app.services.decisions import review
+    models[1]["answer"] = lambda role, text: UNSURE[role] if meaning(text) else ("NONE", .95)
+    case, batches, choice = make_case(), [], review.choice
+    for party in (0, 1, 2):
+        batches.append(book(client, case, MADE, party))
+
+    def withdrawing(*given, **more):
+        if batches:
+            client.delete(f"/api/batches/{batches.pop()}", params={"case_id": case}).raise_for_status()
+        return choice(*given, **more)
+
+    monkeypatch.setattr(review, "choice", withdrawing)
+    view, _ = asked(client, case, MADE, ())
+    import_queue.settle(client.app, 30)
+    assert staged(client, case, view).raise_for_status().json()["decisions"] == []
+    outcome, reason, counts = _attempt(case)
+    assert (outcome, reason) == ("undecided", import_party_proof.FEW) and counts["review_look_party"] == 1
+
+
+def test_the_headings_a_review_is_shown_hold_no_identity_value_and_no_instruction():
+    headings = {1: "交易时间", 2: "本方账号:6222000000000018", 3: "经办人姓名:合成某某", 4: ASKED, 5: "对方户名",
+                6: "这笔收付的对方的账号或卡号", 7: "户名 合成甲", 8: "6222 0000 0000 0026"}
+    shown = import_queue._table_headings(headings, 4)
+    assert all(word in shown for word in ('第1列"交易时间"', f'第4列"{ASKED}"', '第5列"对方户名"'))
+    assert not any(word in shown for word in ("6222000000000018", "合成某某", "合成甲", "这笔收付的对方的账号", "0026"))
+    # The asked heading is never masked: the question quotes it.
+    assert all(f'第4列"{asked}"' in import_queue._table_headings({**headings, 4: asked}, 4) for asked in ("交易伙伴账号", "PEER_ACCT"))
+    many = import_queue._table_headings({n: f"合成列名{n}" + "甲" * 50 for n in range(1, 400)}, 200)
+    assert len(many) < 2700 and "第200列" in many and "列未列出" in many
