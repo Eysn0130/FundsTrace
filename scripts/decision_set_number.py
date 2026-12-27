@@ -14,6 +14,8 @@ from app.services.decisions import calibration, heading_meaning, number_question
 
 # How often a case is read again after an answer changed it. Each read asks what became open.
 ROUNDS = 12
+# The reasons with which the review itself said no, as `decision_set_run.REVIEW_SAID_NO`.
+SAID_NO = ("review_disagree", "review_abstained")
 
 
 class Unfinished(Exception):
@@ -23,7 +25,7 @@ class Unfinished(Exception):
 def entry(runtime, *, first, set_sha256):
     """The measuring entry of this type on this runtime, so that the program writes while the set is run."""
     return calibration.Entry(number_question.DOMAIN, number_question.CLAIM, number_question.WITNESSED, number_question.questions()[0],
-                             calibration.model_revision(runtime, review.REVIEW_VERSION), first, 1.0,
+                             calibration.model_revision(runtime, review.REVIEW_VERSION), first, None,
                              calibration.HOLDOUT_MINIMUM, 0, set_sha256, review_measure=calibration.BOTH_ORDERS)
 
 
@@ -111,11 +113,13 @@ def _steps(client, case_id, credits, canvas_id):
 
 
 def answer(client, case_id, case, contents, *, timeout=1800):
-    """{"id", "asked", "path", "joined", "routes", "reviewed"} of one case. ``client`` calls the product's application in
+    """{"id", "asked", "path", "joined", "routes", "reviewed", "review_path", "attempts"} of one case. ``client`` calls the product's application in
     this process; ``case_id`` is a new, empty case; ``contents``: {file: bytes}.
 
-    ``reviewed``: None where no review was asked, else {"joined", "routes"} as the review path alone gives them. A question
-    whose review path says no then joins nothing, and a step it opened is as it was before the questions."""
+    ``review_path``: how the review path ended in a held-out run, {"accepts", "reasons", "said_no"}; None where no review was
+    asked. ``reviewed``: {"joined", "routes"} as that path alone gives them, only where each question's path gave its yes or the
+    review itself said no; any other end is no answer of the review, and its reason stands in ``review_path``. A question whose
+    review said no joins nothing, and a step it opened is as it was before the questions."""
     for name in case["files"]:
         _import(client, case_id, name, contents[name], timeout)
     for account in case["books"]:
@@ -149,12 +153,20 @@ def answer(client, case_id, case, contents, *, timeout=1800):
     counts = {position: row["counts"] for position, row in attempts.items()}
     path = ("review" if any(one.get("review_headings") for one in counts.values())
             else "first" if any(one.get("first_formed") for one in counts.values()) else None)
-    reviewed = None
-    if path == "review":
+    reviewed = ended = None
+    asked = [one for one in counts.values() if one.get("review_headings")]
+    if asked and heading_meaning.HELD_OUT:
+        if not all("review_path_accepts" in one for one in asked):
+            raise Unfinished("review_unfinished")
+        why = [{key[len("review_path_"):] for key, value in one.items() if key.startswith("review_path_") and value == 1} - {"accepts"}
+               for one in asked if not one["review_path_accepts"]]
+        ended = {"accepts": not why, "reasons": sorted(set().union(*why)), "said_no": bool(why) and all(one and one <= set(SAID_NO) for one in why)}
+    if ended and (ended["accepts"] or ended["said_no"]):
         # A question no review was asked about stands as it does: another computer does not ask one either.
         refused = {pair for pair in pairs for flow_id in pair
-                   if (one := counts.get(payments.get(flow_id), {})).get("review_headings") and not one.get("review_path_yes")}
+                   if (one := counts.get(payments.get(flow_id), {})).get("review_headings") and not one["review_path_accepts"]}
         gone = {flow_id for pair in refused for flow_id in pair}
         alone = [old if gone.intersection(new) else new for old, new in zip(before, steps)]
         reviewed = {"joined": joined(set(pairs) - refused), "routes": named(alone)}
-    return {"id": case["id"], "asked": path is not None, "path": path, "joined": joined(pairs), "routes": named(steps), "reviewed": reviewed}
+    return {"id": case["id"], "asked": path is not None, "path": path, "joined": joined(pairs), "routes": named(steps), "reviewed": reviewed,
+            "review_path": ended, "attempts": [{name: row[name] for name in ("outcome", "reason", "counts")} for _, row in sorted(attempts.items())]}

@@ -41,9 +41,10 @@ A case already in answers.jsonl is skipped, so a run that was stopped (a restart
 where it stopped; the case it was in is run again from its beginning. `--first` and `--last` (counted from 1 over
 the lines of questions.jsonl) let several computers share a set.
 
-`--held-out` is how an acceptance set is run (docs/decision-acceptance.md): the first gate and the veto at the
-unraised routing gate, and the review asked wherever another computer would send the question to it, also where
-the two first models already agree. It sets FUNDS_TRACE_HELD_OUT_RUN for the program it loads.
+`--held-out` is how an acceptance set is run (docs/decision-acceptance.md): the first gate at the unraised
+routing gate, the support lines one allowance lower, and the review asked wherever another computer would send
+the question to it, also where the two first models already agree. It sets FUNDS_TRACE_HELD_OUT_RUN for the
+program it loads and marks the run's own data folder, the only place where the program honours the setting.
 
 `--start` names the start of the review model the run is made for. `cpu`: the program is told that no display
 adapter is usable, so the review runs on the processor on every computer. `vulkan`: the product's own rule must
@@ -68,6 +69,9 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
+# The file that marks a data folder as a held-out run's own: `heading_meaning.HELD_OUT_MARK`, named here because
+# the folder is marked before the program is loaded. The run stops if the program knows another name.
+HELD_OUT_MARK = "held-out-run"
 START_KEYS = ("backend", "device", "offload_layers", "build", "server_build", "parameters_sha256",
               "first_parameters_sha256", "threads", "qwen_threads", "answers_differ")
 
@@ -143,6 +147,21 @@ def _sealed(folder):
     return checked
 
 
+def _stated(answer):
+    """The probabilities a first answer carries, by option, or None where the program keeps none."""
+    stated = getattr(answer, "probabilities", None)
+    return None if stated is None else dict(stated)
+
+
+def _against(meaning, kind, readings):
+    """Whether, by this computer's figures, a first model names another meaning than the allowing one in both
+    orders at the dissent line. A held-out run applies no dissent and counts such a place all the same; a sealed
+    result lists these places apart, so that a wrong yes the line would hide on this computer stays visible.
+    None where the program knows no such line."""
+    line = getattr(meaning, "DISSENT", None)
+    return None if line is None else bool(meaning.outcome(kind, dict(readings), dissent=line).against)
+
+
 class Recorder:
     """What the two first models and the review model answered while a case's question was asked. It wraps the
     shared functions of `heading_meaning` and changes nothing they do or return."""
@@ -164,14 +183,18 @@ class Recorder:
 
         def recording_first(provider, material, question, options, active):
             answers = first_answers(provider, material, question, options, active)
+            # Each answer with every option's probability as the model server stated it: they are part of the
+            # answer when two runs of the first models are compared, and the support line reads them.
             self.first_requests.append({"order": list(options), "answers": None if answers is None else {
-                tag: [answer.choice, answer.confidence] for tag, answer in answers.items()}})
+                tag: [answer.choice, answer.confidence, _stated(answer)] for tag, answer in answers.items()}})
             return answers
 
         def ask(provider, kind, places, active):
             found = kept["ask"](provider, kind, places, active)
             self.readings.append(None if found is None else [
-                {"readings": {tag: [item.meaning, item.confidence] for tag, item in place.items()},
+                {"readings": {tag: [item.meaning, item.confidence, getattr(item, "support", None)]
+                              for tag, item in place.items()},
+                 "against": _against(self.meaning, kind, place),
                  "requests": list(place.digests)} for place in found])
             return found
 
@@ -287,14 +310,39 @@ def import_party(client, app, question, folder, recorder, timeout):
     from app.services.decisions import heading_meaning
 
     reviewed = None
-    counted = [(attempt["position"], attempt["counts"]["review_path_accepts"]) for attempt in attempts
+    counted = [(attempt["position"], attempt["counts"]) for attempt in attempts
                if "review_path_accepts" in attempt["counts"]]
     if looked and len(counted) == 1 and counted[0][0][1:].isdigit():
-        reviewed = {"asked": True, "path": "review", "column": int(counted[0][0][1:]) if counted[0][1] == 1 else None}
+        position, counts = counted[0]
+        reviewed, why = review_line(counts, int(position[1:]))
+        details["review_path"] = why
     elif looked and getattr(heading_meaning, "HELD_OUT", False):
         # Asked and without a result: the review did not finish. Never a refusal, and never scored.
         raise Unfinished("review_unfinished")
     return answer, details, reviewed
+
+
+# The reasons with which the review itself said no: it named another meaning, or said it cannot tell.
+REVIEW_SAID_NO = ("review_disagree", "review_abstained")
+
+
+def review_line(counts, column):
+    """(the review's own answer for `reviewed.jsonl` or None, what to note in the details) from an attempt's
+    counts. The wiring leaves `review_path_accepts`, 1 or 0, for a review that came to its end, and beside a 0
+    `review_path_<reason>`.
+
+    A line is written only where the review path gave the answer, or where the review itself said no. A review
+    that ended otherwise (a reply the model got wrong, an input over the budget, a look without a result, a yes
+    the program's proof refused) gave no answer of its own: it is neither an acceptance nor a refused near-miss,
+    so it gets no line and is listed in the details with its reason, where a yes that only the proof stopped
+    stays visible."""
+    reasons = sorted(key[len("review_path_"):] for key, value in counts.items()
+                     if key.startswith("review_path_") and key != "review_path_accepts" and value == 1)
+    if counts["review_path_accepts"] == 1:
+        return {"asked": True, "path": "review", "column": column}, {"accepts": True, "reasons": reasons}
+    said_no = bool(reasons) and all(reason in REVIEW_SAID_NO for reason in reasons)
+    return ({"asked": True, "path": "review", "column": None} if said_no else None,
+            {"accepts": False, "reasons": reasons, "said_no": said_no})
 
 
 def number(client, app, question, folder, recorder, timeout):
@@ -309,7 +357,9 @@ def number(client, app, question, folder, recorder, timeout):
     recorder.clear()
     found = decision_set_number.answer(client, case, question, contents, timeout=timeout)
     details = {"first_requests": recorder.first_requests, "readings": recorder.readings, "looks": recorder.looks,
-               "reviews": recorder.reviews}
+               "reviews": recorder.reviews, "attempts": found["attempts"]}
+    if found["review_path"]:
+        details["review_path"] = found["review_path"]
     answer = {name: found[name] for name in ("asked", "path", "joined", "routes")}
     reviewed = found.get("reviewed")
     return answer, details, None if reviewed is None else {
@@ -347,6 +397,11 @@ def main():
     os.environ.setdefault("FUNDS_TRACE_LICENSE_SECRET", "synthetic-regression-key-not-for-use")
     if args.held_out:
         os.environ["FUNDS_TRACE_HELD_OUT_RUN"] = "1"
+        # The program honours the setting only in a data folder marked as a run's own
+        # (`heading_meaning.HELD_OUT_MARK`), so that a held-out run writes nowhere else.
+        marked = Path(data) / "data"
+        marked.mkdir(parents=True, exist_ok=True)
+        (marked / HELD_OUT_MARK).touch()
     else:
         os.environ.pop("FUNDS_TRACE_HELD_OUT_RUN", None)
 
@@ -358,7 +413,8 @@ def main():
     from app.services import model_runtime, qwen_device
     from app.services.decisions import heading_meaning, review
 
-    if args.held_out and getattr(heading_meaning, "HELD_OUT", None) is not True:
+    if args.held_out and (getattr(heading_meaning, "HELD_OUT", None) is not True
+                          or getattr(heading_meaning, "HELD_OUT_MARK", HELD_OUT_MARK) != HELD_OUT_MARK):
         raise SystemExit("this program knows no held-out setting, or it is a distributed build: nothing was run")
     parameters = {name: list(values) for name, values in model_runtime.PARAMETERS.items()}
     if args.device:

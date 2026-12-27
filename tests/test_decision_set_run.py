@@ -64,3 +64,22 @@ def test_a_run_does_not_start_while_a_model_or_the_review_host_is_missing(runner
     # A run of the first models alone needs no review host.
     assert runner._ready({**ready, "review": {"state": "pending", "reason": "review_isolation_unavailable"}}, first_only=True)
     assert not runner._ready({**ready, "state": "unavailable"}, first_only=True)
+
+
+def test_the_reviews_own_answer_is_written_only_for_a_yes_of_the_path_or_a_no_of_the_review(runner):
+    line = runner.review_line
+    # The review path gave the answer: the column.
+    assert line({"review_path_accepts": 1}, 5) == ({"asked": True, "path": "review", "column": 5},
+                                                   {"accepts": True, "reasons": []})
+    # The review itself said no: a refusal, which counts as a refused near-miss.
+    for reason in ("review_disagree", "review_abstained"):
+        written, why = line({"review_path_accepts": 0, f"review_path_{reason}": 1, "review_tool_calls": 2}, 5)
+        assert written == {"asked": True, "path": "review", "column": None} and why["said_no"] and why["reasons"] == [reason]
+    # It ended otherwise: no answer of its own, so no line; the reason stays in the details. A yes that only the
+    # program's proof stopped is one of these and stays visible there.
+    for reason in ("review_invalid", "investigation_reply_invalid", "input_over_budget", "review_evidence_missing",
+                   "second_book_gone"):
+        written, why = line({"review_path_accepts": 0, f"review_path_{reason}": 1}, 5)
+        assert written is None and why == {"accepts": False, "reasons": [reason], "said_no": False}
+    # A 0 without a reason is not taken for a refusal.
+    assert line({"review_path_accepts": 0}, 5) == (None, {"accepts": False, "reasons": [], "said_no": False})
