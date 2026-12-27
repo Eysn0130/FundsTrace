@@ -36,8 +36,7 @@ import unicodedata
 # are missing is one of them too. A stretch listed again shows this many different balances. Rows that write no balance have only their
 # seconds, and accounts that a schedule pays show the same seconds month after month: they need more.
 SHOWN, SECONDS_SHOWN = 5, 20
-# A ledger of fewer different rows is not told to be listed whole twice (``listed_whole``): two payments and the money
-# back between them, left out of the table, read so by chance.
+# A ledger that writes fewer different seconds is not told to be listed whole twice (``listed_whole``).
 WHOLE = 10
 # Distances looked at in one table, the most frequent first.
 DISTANCES = 32
@@ -104,15 +103,18 @@ def listed_whole(lines):
     ``lines``: all rows of one own account and currency in one sheet. Each is listed equally often, in cells all equal,
     with its amount and the balance after it. Taken once each the rows run from one opening balance to one other
     closing balance in a single chain: every balance is left as often as it is reached, but for those two. Then the
-    account cannot have moved twice as listed, since it would have to open there twice. No clock is asked, which may
-    disagree with the balances. A ledger that ends where it opened may have gone round twice: nothing is told.
+    account cannot have moved twice as listed, since it would have to open there twice. The order of the clocks is not
+    asked, which may disagree with the balances. A ledger that ends where it opened may have gone round twice: nothing
+    is told. Money that brought the account back may also stand in a row nobody could read, on another sheet or under
+    a card: rows that write only the day can be sent, returned and sent again so. Hence ``WHOLE`` different seconds
+    must be written, for in each of them the money would have had to come back.
     """
     listed = defaultdict(list)
     for line in lines:
         if line.cells is None or line.balance is None or line.change is None:
             return {}
         listed[line.cells].append(line)
-    if len(listed) < WHOLE or len({len(rows) for rows in listed.values()}) != 1 or len(listed) == len(lines):
+    if len({line.moment for line in lines if line.exact}) < WHOLE or len({len(rows) for rows in listed.values()}) != 1 or len(listed) == len(lines):
         return {}
     more, beside = Counter(), defaultdict(set)
     for (line, *_) in listed.values():

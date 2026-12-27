@@ -1797,9 +1797,10 @@ def relisted(plan, incoming, by_position, actual, records, roles, prints, moved,
 
     def printed(pos):
         """The first of the rows equal to this one in every cell, those told to be prints already among them."""
-        first = pos
-        while first in prints and prints[first][0] != first:
+        first, passed = pos, {pos}
+        while first in prints and prints[first][0] not in passed:
             first = prints[first][0]
+            passed.add(first)
         if first == pos:
             return alike.get(pos, -pos)
         return alike.get(first, -first) if equal(pos, first) else -pos
