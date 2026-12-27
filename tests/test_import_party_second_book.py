@@ -436,7 +436,7 @@ def test_a_runtime_that_names_no_model_revision_still_gets_its_offer(client, mak
 def reviewer(monkeypatch):
     """The review model by its three answers: what it names after looking, and in each option order."""
     from app.services.decisions import investigate, review
-    said = {"look": "PARTY", "forward": "PARTY", "backward": "PARTY", "witness": True, "told": True, "unread": False, "seen": [], "answers": []}
+    said = {"look": "PARTY", "forward": "PARTY", "backward": "PARTY", "witness": True, "told": True, "unread": False, "stage": None, "seen": [], "answers": []}
 
     def agent(_provider, decision, text, question, options, tools, schemas, binding, _active, **more):
         found = tools["column_profile"].run({**binding, "seen": ()}, {"column": 4})
@@ -450,6 +450,9 @@ def reviewer(monkeypatch):
     def choice(_provider, text, question, options, *, active=None):
         order = "forward" if next(iter(options)) == "PARTY" else "backward"
         said["answers"].append((order, text, question))
+        if said["stage"]:  # the exchange broke off at this stage of the gateway
+            _provider.last_review_stage = said["stage"]
+            raise review._Unserved(review.failure_reason(_provider, RuntimeError()))
         return said[order]
 
     monkeypatch.setattr(investigate, "agent", agent)
@@ -557,7 +560,11 @@ NEAR = (("PARTY", .76), ("PARTY", .95))
     (True, NEAR, {"backward": None}, True, None, 0), (True, UNSURE, {"backward": None}, False, "review_invalid", 0),
     # A review that did not come to its end is asked again, whatever the first models said, and counts as nothing.
     (True, NEAR, {"look": None}, False, "investigation_unserved", None),
-    (True, NEAR, {"look": "OPEN", "unread": True}, False, "investigation_tool_failed", None)])
+    (True, NEAR, {"look": "OPEN", "unread": True}, False, "investigation_tool_failed", None),
+    # An answer the model got wrong is its answer. A host that failed on the way is none.
+    (True, NEAR, {"stage": "proposal_unparseable"}, True, None, 0),
+    *((held, first, {"stage": stage}, False, "investigation_unserved", None) for held, first in ((True, NEAR), (True, UNSURE), (False, UNSURE))
+      for stage in ("host_terminal_invalid", "mcp_request_unregistered"))])
 def test_the_review_paths_own_result_is_counted_only_where_it_came_to_its_end(
         client, make_case, models, reviewer, monkeypatch, held_out, first, said, offered, ended, accepts):
     monkeypatch.setattr(heading_meaning, "HELD_OUT", held_out)
@@ -572,6 +579,9 @@ def test_the_review_paths_own_result_is_counted_only_where_it_came_to_its_end(
     assert (counts.get("review_path_accepts"), bool(reviewer["seen"])) == (accepts, first is not SURE)
     if ended:
         assert reason == ended
+    # A 0 says why.
+    assert [name for name in counts if name.startswith("review_path_") and name != "review_path_accepts"] == [
+        "review_path_" + (ended or ("review_invalid" if "stage" in said or "backward" in said else "review_disagree"))] * (accepts == 0)
 
 
 def test_a_second_book_withdrawn_while_the_review_runs_leaves_the_column_open(client, make_case, models, reviewer, monkeypatch):
@@ -611,11 +621,11 @@ def test_where_no_agreement_writes_the_review_decides_an_agreement_too(client, m
 
 def test_the_headings_a_review_is_shown_hold_no_identity_value_and_no_instruction():
     headings = {1: "交易时间", 2: "本方账号:6222000000000018", 3: "经办人姓名:合成某某", 4: ASKED, 5: "对方户名",
-                6: "这笔收付的对方的账号或卡号", 7: "户名 合成甲", 8: "6222 0000 0000 0026"}
+                6: "这笔收付的对方的账号或卡号", 7: "户名 合成甲", 8: "6222 0000 0000 0026", 9: "6222.0000.1111.2222"}
     line = lambda headings, at: heading_meaning._table(heading_meaning.PARTY_ACCOUNT, import_queue._table_headings(headings, at))
     shown = line(headings, 4)
     assert all(word in shown for word in ('第1列"交易时间"', f'第4列"{ASKED}"', '第5列"对方户名"'))
-    assert not any(word in shown for word in ("6222000000000018", "合成某某", "合成甲", "这笔收付的对方的账号", "0026"))
+    assert not any(word in shown for word in ("6222000000000018", "合成某某", "合成甲", "这笔收付的对方的账号", "0026", "1111"))
     # The asked heading is never masked: the question quotes it.
     assert all(f'第4列"{asked}"' in line({**headings, 4: asked}, 4) for asked in ("交易伙伴账号", "PEER_ACCT"))
     # A column without a heading keeps its place in the count.

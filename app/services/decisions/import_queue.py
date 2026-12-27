@@ -105,7 +105,7 @@ QUESTION_LIMIT = "question_limit"
 registry.register_reasons({"heading_not_single_line", "too_many_columns"}, kind="improvable")
 registry.register_reasons({"no_open_columns"}, kind="undecidable")
 registry.register_reasons({"column_already_decided", QUESTION_LIMIT, "first_support_low", "first_names_other_meaning",
-                           "review_not_yes"})
+                           "first_agree_other_meaning", "review_not_yes"})
 # An answer whose whole column does not fit is never offered.
 SHAPE_VETO = "answer_shape_mismatch"
 registry.register_reasons({SHAPE_VETO, import_proofs.DIRECTION_CONFLICT}, kind="improvable")
@@ -696,7 +696,7 @@ def _table_headings(headings, target_column):
         heading = headings.get(column)
         # A long run of digits is a value under any heading.
         value = _private_identity(heading) and not import_identity.plain_label(heading) or re.search(
-            r"\d{8}", re.sub(r"[\s-]", "", str(heading or "")))
+            r"\d{8}", re.sub(r"[\W_]", "", str(heading or "")))
         shown.append(_IDENTITY_HEADING if value and column != target_column else heading)
     return shown, target_column
 
@@ -896,8 +896,9 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             gate = gates.Gate(True, PARTY_FIELD, None)
         elif not plan.ask_review:
             # No review could change it: both name something else, or one gives the other party too little support or
-            # names something else too surely.
-            gate = gates.Gate(False, None, "first_abstained" if outcome.state == "agreed" else
+            # names something else too surely (`may_write` says which).
+            gate = gates.Gate(False, None, "first_abstained" if outcome.state == "agreed" and
+                              outcome.meaning != kind.yes else
                               heading_meaning.may_write(kind, outcome, review_yes=True, proved=True)[1])
         else:
             gate = gates.first_agreement(first, threshold=(heading_meaning.held_out() if heading_meaning.HELD_OUT else
@@ -913,14 +914,15 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         """The attempt after its review: `reason` why the review path gives no yes, None for a yes.
 
         In a held-out run a review that came to its end leaves `review_path_accepts`, 1 or 0: what this path alone
-        gives. One that did not leaves none. Only there is the review also asked where the first models agree
-        (`heading_meaning.plan`). Their agreement then stays the answer. A review that did not come to its end is asked
-        again there too: finished without it, the attempt would hide that this case was never measured."""
-        # An answer that names no option is the model's own: asked again it is the same.
+        gives; `review_path_<reason>` beside a 0 says why. One that did not end leaves none. Only there is the review
+        also asked where the first models agree (`heading_meaning.plan`). Their agreement then stays the answer. A
+        review that did not come to its end is asked again there too: finished without it, the attempt would hide that
+        this case was never measured."""
+        # `review_invalid` is here the model's own bad answer (`looked_at`): asked again it is the same.
         ended = not reason or reason == "review_invalid" or _outcome(reason)[0] in registry.SETTLED and (
             reason != "investigation_tool_failed")
         if heading_meaning.HELD_OUT and ended:
-            counts = {**counts, "review_path_accepts": int(accepts)}
+            counts = {**counts, "review_path_accepts": int(accepts), **({f"review_path_{reason}": 1} if reason else {})}
             if decision.gate.passed:
                 return replace(decision, counts=counts)
         return replace(decision, counts=counts, **said,
@@ -945,6 +947,9 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         found = heading_meaning.ask_review(provider, kind, heading, "several", active, looked=looked, table=table)
         if found is None or not active():
             return "stale"
+        if found.failure == "review_invalid" and not review.refused_answer(provider):
+            # The host or its protocol failed, not the model's answer: as for the look, nothing was served.
+            found = found._replace(failure="investigation_unserved")
         # What each of the three named, as counts: the receipt of an attempt holds no text.
         counts.update({f"review_{part}_{named.lower()}": 1 for part, named in (
             ("look", found.look), ("forward", found.forward), ("backward", found.backward)) if named})
