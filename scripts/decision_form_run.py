@@ -17,8 +17,8 @@ number, and its queue asks. Only what follows is widened, for the measurement:
 With FORM_REVIEW=lines the review model is asked nothing where a first model gives the allowing meaning less than a
 sealed run's support line (`heading_meaning.held_out`): no yes can come of such a heading, and most of a run's time is
 spent on changing the models. Such a line holds the first models' answers alone.
-With FORM_PLACES=all form-number also asks about headings the program itself refuses or has settled, so that the models
-are measured on every heading of a set; which of them the product would ask is counted apart from this run.
+With FORM_PLACES=all a run also asks about headings the proof's word lists refuse, so that the models are measured on
+every heading the form asks about and the import has not settled; which of them the product would ask is counted apart from this run.
 Nothing here decides anything. No case is traced and no answer is written into an original.
 
 A line of answers.jsonl is {"id", "asked"}; what the models said stands in details.jsonl, by code only.
@@ -145,8 +145,10 @@ _cases = {}
 
 def party(client, app, question, folder, recorder, timeout):
     """The question of one table's column, in a case that already holds the first files."""
-    from app.services.decisions import import_queue
+    from app.services.decisions import import_party_proof, import_queue
 
+    if PLACES:
+        import_party_proof.heading_speaks = lambda heading: True  # This process measures; the form's own refusals stay.
     first = [(folder / name).read_bytes() for name in question["first"]]
     key = tuple(sha256(content).hexdigest() for content in first)
     if key not in _cases:
