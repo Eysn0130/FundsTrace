@@ -1,10 +1,12 @@
 """A number the case has no book for, asked about once for a pair and a route. Synthetic only, no model process.
 
 The two first models are stand-ins here: what a heading names is given by the test."""
+import json
+
 import pytest
 
 from app import analysis_snapshot, db, mirror_pairs
-from app.services.decisions import evidence_number, heading_meaning, number_question
+from app.services.decisions import calibration, evidence_number, heading_meaning, number_question, registry
 from app.services.desktop_model_trial import Choice
 from test_official_review_tools import agent_review, calls, gate
 from test_product_card_queue import calibrate, local  # noqa: F401
@@ -59,6 +61,8 @@ def _models(local, monkeypatch, names, *, sure=.99):  # noqa: F811
     """The two first models, who say what a heading names: {heading: meaning, or (meaning of d1-2b, of d3-nano)}."""
     runtime = local()
     calibrate(monkeypatch, runtime, "pair", number_question.CLAIM, number_question.WITNESSED, number_question.questions()[0])
+    [*others, entry] = calibration.ENTRIES
+    monkeypatch.setattr(calibration, "ENTRIES", (*others, entry._replace(review_threshold=1.0, review_measure=calibration.BOTH_ORDERS)))
     asked = []
 
     def choose(tag, material, question, options):
@@ -230,12 +234,13 @@ def test_two_books_that_fit_are_no_question(client, make_case):
     assert _walk(client, cid, ids[A, SHOP, A]) == ([A], "pending")
 
 
-def test_originals_not_read_to_the_end_are_no_answer_and_are_asked_again(client, make_case, local, monkeypatch):  # noqa: F811
+def test_originals_not_read_to_the_end_leave_the_question_unfinished(client, make_case, local, monkeypatch):  # noqa: F811
     cid, _ = _route(client, make_case, "本户卡片")
     _, asked = _models(local, monkeypatch, {"本户卡片": "OWN"})
     search = evidence_number.search
     monkeypatch.setattr(evidence_number, "search", lambda *args, **kwargs: search(*args, **kwargs)._replace(complete=False))
-    assert _ask(client, cid) == [("failed", number_question.UNREAD)] and asked == []
+    assert _ask(client, cid) == [("undecided", number_question.UNREAD)] and asked == []
+    assert registry.reason_class(number_question.UNREAD) == "unfinished"
 
 
 def test_the_library_changed_between_two_looks_leaves_nothing_written(client, make_case, local, monkeypatch):  # noqa: F811
@@ -253,6 +258,21 @@ def test_the_library_changed_between_two_looks_leaves_nothing_written(client, ma
     monkeypatch.setattr(heading_meaning, "look", changing)
     assert _ask(client, cid) == [("stale", "stale")] and len(looks) == 2
     assert not db.q_raw("select 1 from mirror_decisions where case_id=?", [cid])
+
+
+@pytest.mark.parametrize("said,outcome,alone", [
+    ((_look("OWN"), ("OWN", "OWN")), ("adopted", None), 1),
+    ((_look("OTHER"), ()), ("adopted", None), 0),
+    (((_LOOK, gate.says({"answer": "nonsense"})), ()), ("adopted", None), 0)], ids=["yes", "no", "invalid"])
+def test_a_held_out_run_records_the_review_beside_an_agreement(client, make_case, local, monkeypatch, said, outcome, alone):  # noqa: F811
+    monkeypatch.setattr(heading_meaning, "HELD_OUT", True)
+    cid, _ = _route(client, make_case, "主卡号码")
+    runtime, _ = _models(local, monkeypatch, {"主卡号码": "OWN"}, sure=.8)
+    _reviewer(runtime, said)
+    assert _ask(client, cid) == [outcome]
+    [row] = db.q_raw("select counts_json from model_attempts where case_id=? and position like 'number:%'", [cid])
+    counts = json.loads(row["counts_json"])
+    assert (counts["review_headings"], counts["review_path_yes"]) == (1, alone)
 
 
 def test_every_payment_or_none_is_written(client, make_case, local, monkeypatch):  # noqa: F811

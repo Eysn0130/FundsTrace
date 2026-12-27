@@ -354,12 +354,13 @@ def ask(app, case_id, position):
         # The gates of this computer. An entry's first threshold comes carried to it already (calibration.lookup).
         check, _ = _verified(case_id, item, [place for _, places in headings for place in places], *searched)
         entry = calibration.checked_unit(DOMAIN, claims.checked(check), version, unit[2]) if check.supported else None
-        gate = heading_meaning.product(entry.first_threshold if entry else None)
-        read = [(heading_meaning.outcome(KIND, readings, **gate), readings, places) for readings, (_, places) in zip(asked, headings)]
-        agreed = [one for one in read if one[0].state == "agreed" and one[0].meaning == KIND.yes]
+        # What each heading's answers lead to, in the product and in a held-out run alike (`heading_meaning.plan`).
+        read = [(heading_meaning.plan(KIND, readings, entry.first_threshold if entry else None), readings, places)
+                for readings, (_, places) in zip(asked, headings)]
+        agreed = [one for one in read if one[0].first_yes]
         first = formed((agreed or read)[0][1])
         # One place that says something else speaks against every other, and no review overrules it.
-        if any(outcome.vetoed for outcome, _, _ in read):
+        if any(plan.outcome.vetoed or not (plan.first_yes or plan.ask_review) for plan, _, _ in read):
             return ended(DENIED if any(one.meaning == KIND.yes for _, readings, _ in read for one in readings.values()) else OTHER, first)
 
         def granted(entries, *, reviewed):
@@ -368,23 +369,19 @@ def ask(app, case_id, position):
             check, answer = _verified(case_id, item, places, *searched)
             check = claims.checked(check)
             requests = tuple(digest for _, readings, _ in entries for digest in readings.digests)
-            if not all(heading_meaning.may_write(KIND, outcome, review_yes=reviewed, proved=check.supported)[0]
-                       for outcome, _, _ in entries):
+            if not all(heading_meaning.may_write(KIND, plan.outcome, review_yes=reviewed, proved=check.supported)[0]
+                       for plan, _, _ in entries):
                 return None, "proof_failed"
             entry = calibration.checked_unit(DOMAIN, check, version, unit[2])
             return (None, None) if entry is None else (_Given(entry, check, places, answer.payments, requests), None)
 
-        if len(agreed) == len(read):
-            grant, refused = granted(agreed, reviewed=False)
-            if grant is None:
-                return ended(refused or "first_vote_unmeasured", first)
-            return replace(ended(None, first, **claims.counts(grant.check)), gate=gates.Gate(True, BOOK, None), payload=grant)
         unsure = all(one.meaning == KIND.yes for _, readings, _ in read for one in readings.values())
         decision = ended("confidence_below_gate" if unsure else "first_disagree", first)
-        # Every heading must name the book's own number: the first one that does not ends the question.
-        counts, reviews, gate, grant = dict(decision.counts), 0, None, None
+        # Every heading must name the book's own number: the first one that does not ends the question. In a held-out run
+        # the review is asked beside an agreement too, and what it says there is recorded only (`review_path_yes`).
+        counts, reviews, gate, alone = dict(decision.counts), 0, None, True
         for place, (heading, _) in zip(read, headings):
-            if place in agreed:
+            if not place[0].ask_review:
                 continue
             # Every look is an attempt of its own on the case's library; the decision keeps the first one's to the write.
             attempt = replace(decision, first=heading_meaning.formed(KIND, place[1]),
@@ -400,12 +397,23 @@ def ask(app, case_id, position):
                 return "stale"
             for order in heading_meaning.ORDERS:
                 counts[f"review_{order}_yes"] = counts.get(f"review_{order}_yes", 0) + int(getattr(reviewed, order) == KIND.yes)
-            gate = heading_meaning.review_gate(KIND, reviewed, measured=entry is not None and entry.review_threshold is not None, cited=cited)
-            if not gate.passed:
+            said = heading_meaning.review_gate(KIND, reviewed, measured=heading_meaning.review_measured(entry), cited=cited)
+            alone &= said.passed
+            if not said.passed and (not place[0].first_yes or registry.reason_class(said.reason) == "unfinished"):
+                # A review that was asked and did not end is no refusal: the whole question is unfinished.
+                gate = said
                 break
-        counts["review_headings"] = reviews
-        if gate.passed:
-            grant, refused = granted(read, reviewed=True)
+        if reviews:
+            counts["review_headings"] = reviews
+        grant = None
+        if gate is None:
+            grant, refused = granted(read, reviewed=len(agreed) < len(read))
+            if reviews:
+                counts["review_path_yes"] = int(alone and grant is not None)
+            if len(agreed) == len(read):
+                if grant is None:
+                    return replace(decision, gate=gates.Gate(False, None, refused or "first_vote_unmeasured"), counts=counts)
+                return replace(decision, gate=gates.Gate(True, BOOK, None), payload=grant, counts={**counts, **claims.counts(grant.check)})
             gate = gates.Gate(True, BOOK, None) if grant else gates.Gate(False, None, refused or "review_vote_unmeasured")
         return replace(decision, review=BOOK if gate.passed else OPEN, investigation=Choice(BOOK if grant else OPEN, None), review_gate=gate,
                        payload=grant, counts={**counts, **(claims.counts(grant.check) if grant else {})})
