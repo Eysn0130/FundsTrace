@@ -46,6 +46,8 @@ def _rules(cid):
     # The same again four days later, and another amount and another party meanwhile.
     ([P, ("2041-03-19 10:00:00", B, -43)], [R, ("2041-03-19 11:00:00", A, 43)], 2),
     ([P, ("10:05:00", B, -44), ("11:00:00", C, -43)], [R, ("10:20:00", A, 44)], 2),
+    # The same amount to somebody else, too early for this receipt.
+    ([("03:00:00", C, -43), P], [R], 1),
     # The amount came in just before the payment, and went on just after the receipt.
     ([("09:59:00", C, 43), P], [R, ("10:10:00", C, -43)], 1),
     # A name left out, a sign for none, a masked one, one of the holder's with a slip; a remark decides nothing.
@@ -140,6 +142,10 @@ def test_the_pair_shows_its_basis_and_is_taken_back(client, make_case):
     # Two transfers, each written by one of the books with the bank's clearing number for the party.
     ([P, ("12:00:00", CLEARING, -43)], [("10:00:02", CLEARING, 43), ("12:00:02", A, 43)]),
     ([P, ("12:00:00", CLEARING, -43)], [("10:09:00", CLEARING, 43), ("12:09:00", A, 43)]),
+    # Both booked over an hour late: the payment before may be the receipt's, the receipt after the payment's.
+    ([("08:00:00", CLEARING, -43), P], [("10:09:30", A, 43), ("11:00:00", CLEARING, 43)]),
+    ([("08:00:00", CLEARING, -43), P], [("10:09:30", A, 43)]),
+    ([P], [("10:09:30", A, 43), ("11:00:00", CLEARING, 43)]),
     # The better receipt alone, the better payment alone.
     ([P], [("10:00:02", CLEARING, 43), ("12:00:02", A, 43)]),
     ([P, ("12:00:00", CLEARING, -43)], [("12:00:02", A, 43)]),
