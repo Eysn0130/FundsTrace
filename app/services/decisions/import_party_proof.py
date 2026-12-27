@@ -94,8 +94,9 @@ def heading_of_account(heading):
 def rivals(region, column):
     """The other columns that may be the other party's account as well, so that `column` is not asked about.
 
-    The question looks at one heading, and neither the first models nor the review weigh two against each other: of a
-    consignee's account beside a carrier's each may pass alone. So every other column counts that the import has not
+    A precaution: the question offers one heading and no choice between two, and of a consignee's account beside a
+    carrier's each may pass alone. No test has shown that the models would take the wrong one; the rule can only leave a
+    column open. Every other column counts that the import has not
     settled and that is an account column, by its cells or by its heading:
 
     - by its cells: they write at least `LEAST_PARTIES` different whole account numbers, under any heading but one that
