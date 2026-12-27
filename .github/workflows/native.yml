@@ -28,6 +28,7 @@ on:
       - tests/test_diagnostics.py
       - tests/test_table_xls_reader.py
       - tests/test_review_xlsx_date_cells.py
+      - tests/test_bare_quotation_marks.py
       - tests/test_spreadsheet_xml_path.py
       - scripts/compare_workbooks.py
       - .github/workflows/native.yml
@@ -88,6 +89,8 @@ jobs:
             files: tests/test_reversal_needs_evidence.py
           - part: currency
             files: tests/test_open_currency.py
+          - part: quotation marks
+            files: tests/test_bare_quotation_marks.py
     name: imports (${{ matrix.part }})
     runs-on: ubuntu-24.04
     timeout-minutes: 40
