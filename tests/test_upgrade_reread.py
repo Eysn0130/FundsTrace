@@ -1923,7 +1923,7 @@ def test_two_rows_once_taken_for_a_reversal_by_their_number_count_again_and_are_
                                                        ("5.00", "支", "SYN-LONG-8")]))
     cid = make_case("Synthetic number without evidence")
     with monkeypatch.context() as former:
-        former.setattr(table_amount_sign, "_reversal_pairs", lambda facts, ledgers, taken=(), doubts=None: {
+        former.setattr(table_amount_sign, "_reversal_pairs", lambda facts, ledgers, taken=(), doubts=None, rivals=None: {
             (fact["path"], fact["row"]): 5 - fact["row"] for fact in facts if fact["number"] == "SYN-LONG-7"})
         former.setattr(table_amount_sign, "READING", "amount-sign-reading-v4")
         load(client, cid, text)
