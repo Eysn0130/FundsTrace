@@ -2,7 +2,7 @@
 
 A payment to such a number waits in both: as a pair that may be one transfer, and as a step of a route whose next layer
 nobody can open. It is asked once, by case, revision, number and book, and answered for both: ``number_proof`` says which
-records are then one transfer, ``mirror_pairs.decide`` writes each of them, and the steps that rest on them are decided again.
+records are then one transfer, ``mirror_pairs.decide_pairs`` writes them, and the steps that rest on them are decided again.
 
 Asked is only what the rule could not close for want of figures (``number_proof.FEW``), and only where an original of the book writes
 the number in a place the proof would take as a witness. What the place's heading names is all the models are asked
@@ -12,14 +12,13 @@ called again inside the writing transaction, does not hold.
 """
 from collections import OrderedDict
 from dataclasses import replace
+from functools import partial
 from hashlib import sha256
 import json
 import threading
 from typing import NamedTuple
 
-from fastapi import HTTPException
-
-from ... import analysis_snapshot, db, mirror_pairs, number_proof
+from ... import analysis_snapshot, db, foreground, mirror_pairs, number_proof
 from .. import model_runtime
 from ..cases import ServiceError
 from ..desktop_model_trial import Choice
@@ -34,7 +33,7 @@ CLAIM, WITNESSED = mirror_pairs.NUMBER_CLAIM, number_proof.STATED
 OPEN = "OPEN"
 # The most different headings one question asks about. The same heading in another table is another one: a review sees the table.
 HEADINGS = 4
-# The most payments one answer writes: each of them reads the pairs of the whole case again.
+# The most payments one answer writes.
 PAYMENTS = 10
 NO_PLACE, NO_PAIR, OTHER, DENIED, UNREAD = (
     "number_unwitnessed", "number_pair_not_offered", "number_heading_other", "number_heading_disputed", "number_search_unread")
@@ -244,42 +243,46 @@ def _groups(case_id, payments):
     return {(int(row["one"]), int(row["other"])): row["group_key"] for row in rows}
 
 
-def _write(case_id, item, grant, revision):
-    """Write the payments that stand against their surroundings too as one transfer each with its receipt. All of these, or
-    nothing."""
-    with db._lock, db.case_transaction(case_id):
-        if analysis_snapshot.revision(case_id) != revision:
-            return False
-        # The originals are read again here, once for a place that holds.
-        witness, sure = next(((place, sure) for place in grant.places if (sure := number_proof.confirm(
-            case_id, item.number, item.book, witness=_witness(place))).proved and sure.reason == number_proof.STATED), (None, None))
-        if sure is None or not set(sure.payments) <= set(grant.payments):
-            raise _Unwritten
-        check, payments = grant.check, _left(case_id, sure.payments)
-        if not payments:
-            raise _Unwritten
-        for payment, receipt in sorted(payments):
-            # Each answer builds the groups again.
-            group = _groups(case_id, [(payment, receipt)]).get((payment, receipt))
-            if group is None:
-                raise _Unwritten
-            source = mirror_pairs._model_revision(case_id)
-            proof = {"policy": VERSION, "revision": source, "group_key": group, "records": 2,
-                     "basis": check.path, "level": "proved", "claim": check.claim, "path": check.path,
-                     "scope_digest": check.scope_digest, "unit": calibration.unit_code(grant.entry),
-                     "witnesses": [list(evidence_number.place_id(witness))], "first_requests": list(grant.requests),
-                     # Every open pair of the number and the book: the user's word against one takes all of the answer away.
-                     "ground": [list(pair) for pair in sure.ground]}
-            mirror_pairs.decide(case_id, group, (payment, receipt), "same", analysis_snapshot.revision(case_id),
-                                scope="pair", actor="model", model_proof=proof)
-        standing, _ = mirror_pairs._standing_facts(case_id)
-        if any(standing.get(frozenset(pair), ("",))[0] != "same" for pair in payments):
-            raise _Unwritten
-        return True
+def _checked_again(case_id, item, grant):
+    """What this answer writes, looked at inside the transaction that writes it (`mirror_pairs.decide_pairs`): (the payments that
+    stand against their surroundings too, each with its receipt; their proof), or the reason why nothing is written."""
+    # The originals are read again here, once for a place that holds.
+    witness, sure = next(((place, sure) for place in grant.places if (sure := number_proof.confirm(
+        case_id, item.number, item.book, witness=_witness(place))).proved and sure.reason == number_proof.STATED), (None, None))
+    if sure is None or not set(sure.payments) <= set(grant.payments):
+        return "proof_failed"
+    check, payments = grant.check, _left(case_id, sure.payments)
+    if not payments:
+        return "proof_failed"
+    return sorted(payments), {
+        "policy": VERSION, "revision": mirror_pairs._model_revision(case_id), "records": 2, "basis": check.path, "level": "proved",
+        "claim": check.claim, "path": check.path, "scope_digest": check.scope_digest, "unit": calibration.unit_code(grant.entry),
+        "witnesses": [list(evidence_number.place_id(witness))], "first_requests": list(grant.requests),
+        # Every open pair of the number and the book: the user's word against one takes all of the answer away.
+        "ground": [list(pair) for pair in sure.ground]}
 
 
-class _Unwritten(Exception):
-    """One of the payments could not be written: none is."""
+def _write(case_id, checks, receipts, *, to_the_end=False):
+    """Write the answers of a case with one calculation (`queue.Together`)."""
+    held = [None] * len(checks)
+
+    def looked(at):
+        held[at] = checks[at]()
+        return held[at]
+
+    def standing(result):
+        same = _same(case_id)
+        if any(frozenset(pair) not in same for found, written in zip(held, result["written"], strict=True) if written is not None
+               for pair in found[0]):
+            raise RuntimeError("an answer was written and does not stand")
+        receipts(result)
+    try:
+        mirror_pairs.decide_pairs(case_id, [partial(looked, at) for at in range(len(checks))], analysis_snapshot.revision(case_id), standing,
+                                  to_the_end=to_the_end)
+    except ServiceError as gone:
+        if gone.code != "analysis_revision_stale":
+            raise
+        raise foreground.GaveWay from None  # The user wrote just before: each answer is looked at anew.
 
 
 class _Given(NamedTuple):
@@ -453,17 +456,11 @@ def ask(app, case_id, position):
             return "assessed_paused"
         return None if grant.entry.action == "write" else queue.SUGGESTION_ONLY
 
-    def adopt(decision, _snapshot):
-        try:
-            return None if _write(case_id, item, decision.payload, revision) else "evidence_changed"
-        except _Unwritten:
-            return "proof_failed"
-        except (HTTPException, ServiceError) as gone:
-            if getattr(gone, "status_code", getattr(gone, "status", None)) in (404, 409):
-                return "stale"
-            raise
+    def checked(decision):
+        return _checked_again(case_id, item, decision.payload)
 
-    pending_item = queue.Pending(case_id, DOMAIN, position, evidence, answer, adopt, authorize=authorize, before=before, rebind=rebind)
+    pending_item = queue.Pending(case_id, DOMAIN, position, evidence, answer, None, authorize=authorize, before=before, rebind=rebind,
+                                 together=queue.Together(checked, _write))
     service = queue.for_app(app)
     service.submit(pending_item)
     return {"domain": DOMAIN, "position": position, "state": "pending"}
