@@ -1200,14 +1200,18 @@ def _silent_tables(case_id, tables):
     return {table for table in sorted(tables) if not _once(("postings", case_id, table), lambda table=table: may_list(table))}
 
 
-def read_unread_tables(case_id):
+def read_unread_tables(case_id, *, end=None):
     """Read the originals of the tables nobody could read, which are then remembered: call it outside the
-    connection lock before steps are decided, so that a large file is not read within it."""
+    connection lock before steps are decided, so that a large file is not read within it. Nothing is read once
+    ``end`` is set, also where it was set while another writer was waited for."""
+    if end is not None and end.is_set():
+        return
     # Without a traced step, two main accounts are what makes the first ones.
     if not db.q_raw("""select 1 from trace_requests where case_id=?
             union all (select 1 from main_accounts where case_id=? offset 1) limit 1""", [case_id, case_id]):
         return
-    _silent_tables(case_id, {row.table for row in waiting_rows(case_id) if row.table})
+    if end is None or not end.is_set():
+        _silent_tables(case_id, {row.table for row in waiting_rows(case_id) if row.table})
 
 
 def undone_owners(case_id, account, numbers, owners):
