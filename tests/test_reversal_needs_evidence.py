@@ -251,9 +251,6 @@ def test_of_another_day_another_party_or_a_row_between_leaves_it_open(client, ma
     ("the one the balance returns past", [
         ("09:00:00", B, "20.00", "出", "85.00", "", "转账"), ("09:00:00", B, "20.00", "进", "105.00", "", "转账"),
         ("09:00:40", B, "20.00", "出", "85.00", "", "冲正")], 4),
-    ("of one second and two parties, whichever the balance returns past", [
-        ("09:00:00", B, "20.00", "出", "85.00", "", "转账"), ("09:00:00", C, "20.00", "出", "65.00", "", "转账"),
-        ("09:00:40", "", "20.00", "进", "85.00", "", "冲正")], None),
     ("of one second, alike in all that is counted", [
         ("09:00:00", B, "20.00", "出", "", "", "转账"), ("09:00:00", B, "20.00", "出", "", "", "转账"),
         ("09:00:40", B, "20.00", "进", "", "", "冲正")], 4),
@@ -264,6 +261,14 @@ def test_of_another_day_another_party_or_a_row_between_leaves_it_open(client, ma
 def test_which_row_a_reversal_takes_back(client, make_case, why, rows, original):
     paired, *_ = _book(client, make_case, rows, "")
     assert paired == ({original, 5} if original else set()), why
+
+
+def test_of_one_second_and_two_parties_the_balance_settles_the_total_and_the_party_is_asked(client, make_case):
+    """105 - 20 - 20 + 20 = 85: one payment stands. Which of the two came back the rows do not say (ruling of 2026-12-27)."""
+    paired, _, records = _book(client, make_case, [
+        ("09:00:00", B, "20.00", "出", "85.00", "", "转账"), ("09:00:00", C, "20.00", "出", "65.00", "", "转账"),
+        ("09:00:40", "", "20.00", "进", "85.00", "", "冲正")], "")
+    assert paired == {4, 5} and "冲正没有写明冲正哪一笔" in str(records[3]["details"])
 
 
 @pytest.mark.parametrize("kind,text,paired", [
