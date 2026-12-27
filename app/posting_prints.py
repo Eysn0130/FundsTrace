@@ -3,7 +3,7 @@
 Reading ``posting-identity-v14`` (rulings of 2026-12-24). A table can state one posting more than once:
 
 * a row listed a second time anywhere in the file: next to it, thousands of rows further down, at no fixed
-  distance (``relisted``);
+  distance (``relisted``), or every row of one account as often as any other (``listed_whole``);
 * a whole stretch of rows listed again, cell for cell, at one distance (``blocks``);
 * the rows of one account listed once for each of its cards, or under several holder names (``listings``);
 * an earlier import of the same rows that left a column unread, or another export of the ledger that leaves
@@ -36,6 +36,9 @@ import unicodedata
 # are missing is one of them too. A stretch listed again shows this many different balances. Rows that write no balance have only their
 # seconds, and accounts that a schedule pays show the same seconds month after month: they need more.
 SHOWN, SECONDS_SHOWN = 5, 20
+# A ledger of fewer different rows is not told to be listed whole twice (``listed_whole``): two payments and the money
+# back between them, left out of the table, read so by chance.
+WHOLE = 10
 # Distances looked at in one table, the most frequent first.
 DISTANCES = 32
 # One second of several rows in so many that prints its closing balance beside every one shows that the bank does.
@@ -93,6 +96,41 @@ def relisted(ledgers):
     if len(proved) + signs["running"] >= SHOWN and signs["running"] >= signs["closing"] * CLOSING:
         proved |= found["alone"]
     return proved
+
+
+def listed_whole(lines):
+    """``{position: position}``: every further print of the rows of a ledger that its table lists whole more than once.
+
+    ``lines``: all rows of one own account and currency in one sheet. Each is listed equally often, in cells all equal,
+    with its amount and the balance after it. Taken once each the rows run from one opening balance to one other
+    closing balance in a single chain: every balance is left as often as it is reached, but for those two. Then the
+    account cannot have moved twice as listed, since it would have to open there twice. No clock is asked, which may
+    disagree with the balances. A ledger that ends where it opened may have gone round twice: nothing is told.
+    """
+    listed = defaultdict(list)
+    for line in lines:
+        if line.cells is None or line.balance is None or line.change is None:
+            return {}
+        listed[line.cells].append(line)
+    if len(listed) < WHOLE or len({len(rows) for rows in listed.values()}) != 1 or len(listed) == len(lines):
+        return {}
+    more, beside = Counter(), defaultdict(set)
+    for (line, *_) in listed.values():
+        opened = line.balance - line.change
+        more[opened] += 1
+        more[line.balance] -= 1
+        beside[opened].add(line.balance)
+        beside[line.balance].add(opened)
+    if sorted(times for times in more.values() if times) != [-1, 1]:
+        return {}
+    met, waiting = set(), [next(iter(beside))]
+    while waiting:
+        if (balance := waiting.pop()) not in met:
+            met.add(balance)
+            waiting.extend(beside[balance] - met)
+    if len(met) != len(beside):
+        return {}
+    return {line.pos: rows[0].pos for rows in listed.values() for line in rows[1:]}
 
 
 def _moments(lines):
