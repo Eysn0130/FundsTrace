@@ -742,9 +742,9 @@ _ELSEWHERE = """select (select count(*) from source_number_cells where case_id=?
 def _captured_together(case_id, side):
     """The compared sources in groups of at most ``_CAPTURED_RECORDS`` rows, a larger one alone; never none."""
     groups, held = [[]], 0
-    for row in db.q_raw(f"""select w.source_id, count(r.source_id) n from (select distinct {side} source_id from reread_sources) w
-            left join (select source_id from import_records where case_id=?) r on r.source_id=w.source_id
-            group by all order by w.source_id""", [case_id]):
+    for row in db.q_raw(f"""select w.source_id, coalesce(r.n,0) n from (select distinct {side} source_id from reread_sources) w
+            left join (select source_id, count(*) n from import_records where case_id=? group by source_id) r on r.source_id=w.source_id
+            order by w.source_id""", [case_id]):
         if groups[-1] and held + row["n"] > _CAPTURED_RECORDS:
             groups.append([])
             held = 0
