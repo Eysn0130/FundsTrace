@@ -118,7 +118,9 @@ from .table_import import _ISO_CURRENCIES
 # has its answered payments folded, each by its own receipt (number_proof).
 # v62: all lists of one statement are one book to the meeting question, the 120-second rule and the same-number rule. Two
 # rows whose balance shows both moved one book raise no question; a row only another list holds needs its gap in the named one.
-POLICY = "ledger-mirror-pairs-v62"
+# v63: a receipt booked later the same day than its payment folds with it, where the two are alone in both books
+# (mirror_mutual.LATER_RULE).
+POLICY = "ledger-mirror-pairs-v63"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)
@@ -3388,12 +3390,12 @@ def _regular(pairs, dated):
     return len(gaps) > 1 and all(abs(gap - (times := round(gap / least)) * least) <= (times + 1) * off for gap in gaps)
 
 
-def _one_whole(case_id, groups, dated, unposted, *, owed, beside=(), account_claims=None, both=False, numbers=None):
+def _one_whole(case_id, groups, dated, unposted, *, owed, beside=(), account_claims=None, both=False, numbers=None, excused=frozenset()):
     """The groups of pairs one of whose ledgers (``both``: each of them) is proved by its balances to lack no row that would make any
     of them other transfers. What a third ledger shows it lacks counts as far as the records its balances were carried from.
     A record the balances themselves gave its direction proves nothing (balance_chain.read_from_balances).
     ``owed``: the ledgers whose balances are a debt (balance_chain.owed_ledgers), here and in ``_broken``; ``numbers``:
-    those read as one book (mirror_relations.one_book).
+    those read as one book (mirror_relations.one_book); ``excused``: as balance_chain.closed_by_time takes it.
 
     The one ledger is whole around every pair of a stretch, those not to be folded here (``beside``) among them: where the
     payer's book starts after the first of several transfers and the payee's ends before the last, each payment
@@ -3416,7 +3418,7 @@ def _one_whole(case_id, groups, dated, unposted, *, owed, beside=(), account_cla
     for side in (0, 1):
         asked = [(stretch, windows[2 * number + side]) for number, stretch in enumerate(stretches) if stretch not in whole]
         closed = balance_chain.closed_by_time(case_id, [(row["self_account"], row["currency"], *span) for _, (row, span) in asked],
-                                              index=index, wide=True, owed=owed)
+                                              index=index, wide=True, owed=owed, excused=excused)
         closed = _all_read(case_id, [window for _, window in asked], closed, overlaps)
         proved = {stretch for stretch, _ in asked} - {stretch for (stretch, _), held in zip(asked, closed) if not held}
         if both:
@@ -5983,7 +5985,7 @@ def groups_for_rows(case_id, flow_ids):
     return [{**item, "member_ids": sorted(item["payer_ids"] + item["payee_ids"], key=int)} for item in groups.values()]
 
 
-RULE_NAMES = {"120s": "120 秒规则", "same_day": "同日规则", "three_day": "三日规则", "mutual": "双方互写规则", "mutual_name": "双方互写规则",
+RULE_NAMES = {"120s": "120 秒规则", "same_day": "同日规则", "three_day": "三日规则", "mutual": "双方互写规则", "mutual_name": "双方互写规则", "mutual_later": "双方互写规则",
               "serial": "同流水号规则", "card": "卡号对应规则", "number": "号码对应规则"}
 # Folded by count alone (mirror_fold_groups): kept_id and peer_id of such a pair only keep a transfer from being counted
 # twice, and never say which receipt is whose.
@@ -6038,6 +6040,8 @@ def rule_pairs(case_id, flow_ids):
             basis += "，两本账各写明对方账号，两分钟内一付一收，前后 15 天没有别的对应，其中一本账的余额连续、没有缺行"
             if row["rule"] == "mutual_name":
                 basis += "；两边所写户名不同，但都写全了对方号码，两本账这样逐笔对上的至少有三天、三种金额"
+        elif row["rule"] == "mutual_later":
+            basis += "，两本账各写全对方账号，同日先付后收，相隔不超过 6 小时，前后 3 天两本账都没有别的对应"
         elif row["rule"] == "card":
             basis += "，一本账写的卡号属于另一本账的账号，两分钟内一付一收，只有这一对"
         elif row["rule"] == "number":
