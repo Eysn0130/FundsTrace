@@ -3,13 +3,14 @@ from bisect import bisect_left, bisect_right
 from contextlib import contextmanager, suppress
 from datetime import datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
-from functools import lru_cache
+from functools import lru_cache, wraps
 from itertools import groupby
 import operator
 from typing import NamedTuple
 
 from . import account_keys, counterparty, db, event_resolution, principal_ledger, scoped_flows, time_precision, transaction_time
 import json
+import logging
 import re
 import threading
 
@@ -1142,28 +1143,39 @@ def _columns(source_id):
             "amount" in fields and not fields & {"income_amt", "expense_amt"})
 
 
-def known_numbers(case_id, accounts, *, in_parts=False):
-    """{account: every number that may be its own}: its written spellings, cards and joined numbers, and a
-    card other accounts claim as well. Nobody knows whose that card is, so it is not nobody's concern.
+def held_if_unread(answer):
+    """For a reader that asks whether something may stand in the way: where the memory is short for what it has to read,
+    such as an account's numbers, nobody knows, and it gives the ``answer`` that holds the account back."""
+    def of(read):
+        @wraps(read)
+        def reading(*args, **named):
+            try:
+                return read(*args, **named)
+            except duckdb.OutOfMemoryException:
+                logging.getLogger(__name__).warning("%s: short of memory, the account is held back", read.__name__)
+                return answer
+        return reading
+    return of
 
-    ``in_parts``: for many accounts, the case's records are read one part after another (``scoped_flows.found``)."""
+
+def known_numbers(case_id, accounts):
+    """{account: every number that may be its own}: its written spellings, cards and joined numbers, and a
+    card other accounts claim as well. Nobody knows whose that card is, so it is not nobody's concern."""
     accounts = sorted(accounts)
     if not accounts:
         return {}
     known = {account: {account_keys.spelling_key(account) or account} for account in accounts}
     # Kept while it runs are the names written another way alone: those of all records of a large case would not fit.
-    written = """with wanted as (select unnest(?::varchar[]) account),
+    wanted = "with wanted as (select unnest(?::varchar[]) account)"
+    written = [(wanted + """,
             named as materialized (select distinct unnest([self_account,payer_account,payee_account]) account,
                 unnest([raw_self_account,raw_payer_account,raw_payee_account]) raw from {flows}
                 where (self_account,payer_account,payee_account) is distinct from (raw_self_account,raw_payer_account,raw_payee_account))
-        select account,raw from named where account in (select * from wanted)"""
-    values = [accounts]
+        select account,raw from named where account in (select * from wanted)""", [accounts])]
     if db.q_raw("select 1 from flow_source_cards where case_id=? limit 1", [case_id]):
-        written += """ union select f.self_account,c.own_card from flow_source_cards c join {flows} f on f.id=c.flow_id
-            where c.case_id=? and c.own_account=f.raw_self_account and f.self_account in (select * from wanted)"""
-        values.append(case_id)
-    found = (scoped_flows.found(case_id, written, values, view="effective_flows") if in_parts
-             else db.q_raw(written.replace("{flows}", scoped_flows.of(case_id, accounts)), values))
+        written.append((wanted + """ select distinct f.self_account account,c.own_card raw from flow_source_cards c join {flows} f on f.id=c.flow_id
+            where c.case_id=? and c.own_account=f.raw_self_account and f.self_account in (select * from wanted)""", [accounts, case_id]))
+    found = scoped_flows.found_of(case_id, accounts, written)
     found += db.q_raw("""with wanted as (select unnest(?::varchar[]) account)
         select account,raw_account raw from effective_account_subjects where case_id=? and account in (select * from wanted)
         union select account,card from (select unnest(accounts) account,card from card_account_conflicts where case_id=?)
@@ -1182,7 +1194,7 @@ def own_numbers(case_id, account):
         # Asked of one account it often reads all of the case's records, as asked of every own account: those are read
         # together where the answer is kept, which it is not within a transaction.
         together = {} if getattr(db._transaction_state, "depth", 0) else _of_case(
-            "numbers", case_id, lambda: known_numbers(case_id, _own_accounts(case_id), in_parts=True))
+            "numbers", case_id, lambda: known_numbers(case_id, _own_accounts(case_id)))
         return together[account] if account in together else known_numbers(case_id, [account])[account]
     return _once(("numbers", case_id, account), read)
 
@@ -1278,7 +1290,7 @@ def unsettled_may_be(case_id, account, entries):
     known = _of_case("unsettled numbers", case_id, lambda: known_numbers(case_id, [row["entity_id"] for row in db.q_raw(
         f"""select distinct s.entity_id from resolved_endpoints s left join resolution_entities e
             on e.case_id=s.case_id and e.entity_id=s.entity_id
-            where s.case_id=? and s.role='self' and {principal_ledger.UNSETTLED}""", [case_id])], in_parts=True))
+            where s.case_id=? and s.role='self' and {principal_ledger.UNSETTLED}""", [case_id])]))
 
     def fits(number):
         """Whether a spelling may be of the account: None where it says nothing of it."""
@@ -1345,6 +1357,7 @@ def unposted_of(case_id, account, currency, rows, start, end, others=None):
     return reasons, beside, 0 if reasons else closed
 
 
+@held_if_unread(True)
 def unposted_may_cancel(case_id, account, currency, low, high, beside=()):
     """Whether waiting source rows could move money of a closed ledger between two times without its balances showing it.
 
@@ -1485,6 +1498,7 @@ def undone_owners(case_id, account, numbers, owners):
     return owners - ({digest for _, number, digest in written if not account_keys.partial_number(number)} - ours)
 
 
+@held_if_unread(True)
 def undone_between(case_id, account, currency, low, high):
     """Whether a payment and what undid it, which post nothing, could stand among the records between two times: the
     account held less, or more, for a while, and the balances that follow one another then do not show in which order."""
@@ -1513,6 +1527,7 @@ def zone_unread(case_id, account, anchor):
     return bool(zoned) and _once(("zone unread", case_id, account, bare), read)
 
 
+@held_if_unread(True)
 def _untimed(case_id, account, currency, amount=None):
     """Whether an imported row of the account in this currency stays out of the flows for want of a time:
     it may stand anywhere, so it competes with every step (v21, external review 4, T3). Read from the

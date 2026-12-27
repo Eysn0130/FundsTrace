@@ -1900,10 +1900,12 @@ def _held_rows(case_id, account, zoned):
             raw, facts, clocks = {}, {}, set()
         ends = [(side, end) for side, end in [*(row["ends"] or ()), *((side, raw.get(side + "_account")) for side in ("self", "payer", "payee"))] if end]
         if ends and numbers is None:
-            numbers = ledger_navigation.own_numbers(case_id, account)
+            numbers = ledger_navigation.held_if_unread(())(ledger_navigation.own_numbers)(case_id, account)
 
         def names(end):
-            """Whether a cell writes the account's number; None: it names no one in full."""
+            """Whether a cell writes the account's number; None: it names no one in full, or the numbers could not be read."""
+            if not numbers:
+                return None
             if (partial := account_keys.partial_number(end)) is not None:
                 return any(map(partial[2], numbers)) or None
             return None if account_keys.unusable_identifier(end) else (account_keys.spelling_key(end) or end) in numbers

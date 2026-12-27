@@ -286,18 +286,24 @@ def read(case_id, account, currency, start, end):
         except (TypeError, ValueError, ArithmeticError):
             return None
 
-    outside = 0
-    entries = unsettled("null", *window)
-    answers = ledger_navigation.unsettled_may_be(case_id, account, entries)
-    if True in answers or None in answers and not ledger_navigation.balances_close(case_id, account, currency, rows, start, end, beside):
+    @ledger_navigation.held_if_unread(None)
+    def left_aside():
+        """How many of them the balances leave aside; None where they hold the account back."""
+        entries = unsettled("null", *window)
+        answers = ledger_navigation.unsettled_may_be(case_id, account, entries)
+        if True in answers or None in answers and not ledger_navigation.balances_close(case_id, account, currency, rows, start, end, beside):
+            return None
+        return sum(entry["n"] for entry, may_be in zip(entries, answers) if may_be is None)
+
+    outside = left_aside()
+    if outside is None:
         reasons.append("account_ledger_identity_unknown")
-    else:
-        outside = sum(entry["n"] for entry, may_be in zip(entries, answers) if may_be is None)
     # What the journal holds and the ledger does not post holds back the accounts whose money it could change. A
     # caller's completeness assertion cannot override such a gap.
-    held, other_currency, closed = ledger_navigation.unposted_of(case_id, account, currency, rows, start, end, beside)
+    held, other_currency, closed = ledger_navigation.held_if_unread((["unresolved_source_records"], 0, 0))(ledger_navigation.unposted_of)(
+        case_id, account, currency, rows, start, end, beside)
     reasons += held
-    closed += outside
+    closed += outside or 0
     if db.q_raw("select 1 from event_members where case_id=? and status='conflict' limit 1", [case_id]):
         from . import event_resolution
         for offset in range(0,len(rows),4096):
