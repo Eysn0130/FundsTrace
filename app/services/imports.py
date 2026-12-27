@@ -11,6 +11,7 @@ import csv
 from contextlib import ExitStack, closing, nullcontext
 from copy import deepcopy
 from decimal import Decimal, localcontext
+import functools
 import hashlib
 import io
 import json
@@ -730,6 +731,16 @@ def _matching_member_digests(case_id, plan):
         where case_id=? and sha256 in (select unnest(?::varchar[]))""", [case_id, digests]).fetchall()]
 
 
+def _reads_as_written(bind):
+    """A comparison of a file with its case asks the same of a large case wherever it is made (``db.as_written``)."""
+    @functools.wraps(bind)
+    def bound(case_id, *args, **options):
+        with db.as_written(case_id) if case_id is not None else nullcontext():
+            return bind(case_id, *args, **options)
+    return bound
+
+
+@_reads_as_written
 def _bind_feedback_plan(case_id, parsed, excluded=()):
     """Prevent changed auxiliary identity from adding the same physical money.
 
@@ -1687,6 +1698,7 @@ def _bind_shared_cancellation_plan_history(case_id, plan, stats, excluded=()):
         stats.update(plan["stats"])
 
 
+@_reads_as_written
 def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), retained_reasons=None, commit=False, excluded_sources=(),
                      preview_changes=None, check_repeat_v2=False, reviewed=False):
     plan = parsed[0].attrs.get("table_plan")
