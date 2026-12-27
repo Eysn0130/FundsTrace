@@ -97,6 +97,7 @@ def test_the_first_print_of_a_payment_goes_out_where_the_reversal_follows_the_se
     cid, rows = make_case("付款印两遍后冲正"), [FIRST, PAID, BETWEEN, *again, BACK_LATER]
     _load(client, cid, [row if balances else [*row[:3], "", *row[4:]] for row in rows])
     assert _money_flows(client, cid)[-1] == IN and all(payee != PARTIES["乙"] for _, payee, _ in _money_flows(client, cid))
+    assert _asked(cid) == []
 
 
 def test_of_two_payments_printed_twice_one_is_left(client, make_case):
