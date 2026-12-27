@@ -559,9 +559,9 @@ _DAY_MOVES = _MOVES.replace("f.trade_time_utc is null bare,", """f.trade_time_ut
 
 def _same_day(case_id, links, classes, settled, asked):
     """[(payment, receipt)] of one day, amount and currency in two books, of which one names the other's book, by a number
-    of it or by its holder's exact name beside a number nothing explains, and the other says nobody the case explains: it
-    writes no number, or one of the two is written to the day alone, where no rule above looks. Each is the only one that
-    may be the other's that day. They wait: amount and day prove nothing. ``settled``: the records decided; ``asked``:
+    of it or by its holder's exact name beside a number nothing explains, and the other says nobody the case explains:
+    no number, or one nothing explains. The rules above ask about such rows within two minutes only. Each is the only one
+    that may be the other's that day. They wait: amount and day prove nothing. ``settled``: the records decided; ``asked``:
     those that wait already."""
     tied, holders = links.pairs(), links.named()
     key = "amount,currency,on_day,paying"
@@ -593,7 +593,7 @@ def _same_day(case_id, links, classes, settled, asked):
                 left join silent m on m.own=n.book and m.amount=n.amount and m.currency=n.currency and m.on_day=n.on_day and m.paying=n.paying
                 where s.n>{_ALIKE} or a.n>{_ALIKE} or coalesce(q.n,0)-coalesce(m.n,0)>{_ALIKE}),
             pairs as (select n.id one,v.id other,v.own book,{key.replace("amount", "v.amount").replace("currency", "v.currency").replace("on_day", "v.on_day").replace("paying", "v.paying")},
-                    coalesce(q.n,0)-coalesce(mine.n,0) beside,not regexp_matches(v.number,'[0-9]') blank
+                    coalesce(q.n,0)-coalesce(mine.n,0) beside
                 from named n join vague v on v.own=n.book and v.amount=n.amount and v.currency=n.currency and v.on_day=n.on_day and v.paying<>n.paying
                     join naming a on a.book=v.own and a.amount=n.amount and a.currency=n.currency and a.on_day=n.on_day and a.paying=n.paying and a.n<={_ALIKE}
                     join silent s on s.own=v.own and s.amount=v.amount and s.currency=v.currency and s.on_day=v.on_day and s.paying=v.paying and s.n<={_ALIKE}
@@ -602,8 +602,8 @@ def _same_day(case_id, links, classes, settled, asked):
                 -- A row of that book that names this one back is the likelier other side, and other rules ask about it.
                 where n.id not in (select id from crowded) and not exists (select 1 from back b where b.own=n.book and b.book=n.own and b.amount=n.amount and b.currency=n.currency
                     and b.on_day=n.on_day and b.paying=v.paying))
-        select one,other,false alone,blank from pairs where beside<={_ALIKE}
-        union select u.id,p.other,true,false from pairs p join vague u on u.amount=p.amount and u.currency=p.currency and u.on_day=p.on_day
+        select one,other,false alone from pairs where beside<={_ALIKE}
+        union select u.id,p.other,true from pairs p join vague u on u.amount=p.amount and u.currency=p.currency and u.on_day=p.on_day
             and u.paying<>p.paying and u.own<>p.book where p.beside between 1 and {_ALIKE}""",
                      [*_moves_of(case_id), [card for card, _ in tied], [account for _, account in tied], sorted(links.known), sorted(settled),
                       [account for account, _ in holders], [name for _, name in holders]])
@@ -632,7 +632,7 @@ def _same_day(case_id, links, classes, settled, asked):
             # A number written in part that fitted the other's book is asked about by its digits (mirror_pairs); else it is another's.
             said = other["raw_payee_account" if _paying(other) else "raw_payer_account"] or ""
             masked = "*" in said or account_keys.partial_number(said)
-            if not one["alone"] and not masked and (one["blank"] or not dated.isdisjoint((row["id"], other["id"]))):
+            if not one["alone"] and not masked:
                 named.add((payer["id"], payee["id"]))
     pairs = []
     for one, other in sorted(named):
