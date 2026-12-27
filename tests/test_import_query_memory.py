@@ -403,16 +403,18 @@ def test_the_files_beside_a_withdrawn_one_are_compared_in_groups(database, wide_
         monkeypatch.setattr(upgrade_reread, "_CAPTURED_RECORDS", rows)
         dropped()
         with database.import_transaction(single_thread=True):
-            upgrade_reread._hold(wide_case, {file: file for file in files}, upgrade_reread._PAIR_COLUMNS)
-            return database.con().execute("select count(*),count(flow_id),count(*) filter (counted),count(distinct source_id) from reread_before").fetchone()
+            upgrade_reread._hold(wide_case, {file: file for file in files})
+            upgrade_reread._capture("reread_after", wide_case, "new_source", upgrade_reread._PAIR_COLUMNS)
+            return database.con().execute("select count(*),count(flow_id) from reread_before").fetchone()
 
     groups = upgrade_reread._captured_together
     try:
-        assert captured(RECORDS)[:2] == (RECORDS, RECORDS - (RECORDS - 9000) // 6)
+        assert captured(RECORDS) == (RECORDS, RECORDS - (RECORDS - 9000) // 6)
         database.x("create temp table held_at_once as select * from reread_before")
         captured(RECORDS // 6)
         assert groups(wide_case, "old_source") == [[file] for file in files]
-        for one, other in (("held_at_once", "reread_before"), ("reread_before", "held_at_once")):
+        for one, other in (("held_at_once", "reread_before"), ("reread_before", "held_at_once"),
+                           ("held_at_once", "reread_after"), ("reread_after", "held_at_once")):
             assert database.q_raw(f"select count(*) n from (from {one} except all from {other})") == [{"n": 0}]
         database.x("drop table held_at_once")
         dropped()
