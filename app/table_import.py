@@ -5127,18 +5127,14 @@ _BLOCK_CLOSING = frozenset((table_structure_reading.TOTAL_REASON, table_structur
 
 
 _PLAIN_SUM = re.compile(r"[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{1,4}")
-_PLAIN_TOTAL = frozenset(("合计", "总计", "小计", "累计", "本页合计", "本页小计", "本月合计"))
 
 
 def _open_payment(pieces, candidates):
-    """Whether a line whose cells cannot be told is a payment for certain, or a total, and so says nothing of other rows:
+    """Whether a line whose cells cannot be told is a payment for certain, and so says nothing of other rows:
     a time stands under the heading's own time column, before the first cell in doubt, and a sum somewhere."""
     told = list(takewhile(lambda cell: '"' not in cell, map(_text, pieces)))
-    if not any(_time(_value(told, item)) is not None for item in candidates.get("trade_time", ())):
-        rest = [cell for cell in told[1:] if cell]
-        return bool(candidates and told and told[0] in _PLAIN_TOTAL
-                    and all(_PLAIN_SUM.fullmatch(cell) or cell == "CNY" for cell in rest))
-    return any(_PLAIN_SUM.fullmatch(_text(cell)) for cell in pieces)
+    return (any(_time(_value(told, item)) is not None for item in candidates.get("trade_time", ()))
+            and any(_PLAIN_SUM.fullmatch(_text(cell)) for cell in pieces))
 
 
 def _reprint_continues(since, candidates, profile, headers, own_account, foreign_above=(None, None)):
