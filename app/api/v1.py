@@ -788,7 +788,8 @@ def decision_status(case_id: CaseId, request: Request, response: Response):
 
     def committed(cid):
         revision = analysis_snapshot.revision(cid)
-        ended = [item for item in registry.ended(cid, ("pair", "trace"))
+        ended = [item for found in registry.ended(cid, ("pair", "trace"))
+                 for item in ({**found, "position": place} for place in queue.shown(cid, found["domain"], found["position"]))
                  if (item["domain"], item["position"]) not in asking]
         return revision, ended
 

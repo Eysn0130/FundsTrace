@@ -1,0 +1,435 @@
+"""Is a number the case has no book for another number of one of its books? One question for same transaction and tracing.
+
+A payment to such a number waits in both: as a pair that may be one transfer, and as a step of a route whose next layer
+nobody can open. It is asked once, by case, revision, number and book, and answered for both: ``number_proof`` says which
+records are then one transfer, ``mirror_pairs.decide`` writes each of them, and the steps that rest on them are decided again.
+
+Asked is only what the rule could not close for want of figures (``number_proof.FEW``), and only where an original of the book writes
+the number in a place the proof would take as a witness. What the place's heading names is all the models are asked
+(``heading_meaning``): the two first models, and the review where they do not settle it. No model ever names a number or an
+amount, a heading that a first model reads as something else cannot be overruled, and nothing is written that the proof,
+called again inside the writing transaction, does not hold.
+"""
+from collections import OrderedDict
+from dataclasses import replace
+from hashlib import sha256
+import json
+import threading
+from typing import NamedTuple
+
+from fastapi import HTTPException
+
+from ... import analysis_snapshot, db, mirror_pairs, number_proof
+from .. import model_runtime
+from ..cases import ServiceError
+from ..desktop_model_trial import Choice
+from . import calibration, claims, evidence_number, gates, heading_meaning, queue, registry, review, review_trace
+from .card_queue import _delivered, question_version
+from .knowledge_review import ReviewLibrary
+from .evidence import Unavailable
+
+DOMAIN, KIND = "pair", heading_meaning.OWN_NUMBER
+VERSION = "number-question-v1"
+CLAIM, WITNESSED = "NUMBER-SAME", number_proof.STATED
+OPEN = "OPEN"
+# The most different headings one question asks about.
+HEADINGS = 4
+# The most payments one answer writes: each of them reads the pairs of the whole case again.
+PAYMENTS = 10
+NO_PLACE, NO_PAIR, OTHER, DENIED = (
+    "number_unwitnessed", "number_pair_not_offered", "number_heading_other", "number_heading_disputed")
+BOOK = "B1"
+# What the review's look is told about its tool.
+CONTEXT = f"\n这一列里反复写着的号码记作 N，这个账户的账本记作 {BOOK}。工具 {evidence_number.TOOL} 查 N 写在 {BOOK} 自己原件的哪些地方、在什么表头下。\n"
+registry.register_reasons({NO_PLACE, NO_PAIR, OTHER, DENIED, heading_meaning.NOT_ASKED}, kind="improvable")
+claims.register_kinds({"number_place"})
+
+
+class Candidate(NamedTuple):
+    position: str
+    number: str
+    book: str
+    # The records that write the number and may be one transfer with a record of the book.
+    writers: tuple
+    # How many of them have a record of the book as their possible other side.
+    matched: int
+
+
+_kept: "OrderedDict[tuple, tuple]" = OrderedDict()
+_marks: "dict[tuple, tuple]" = {}
+_lock = threading.Lock()
+
+
+def _digest(*parts):
+    return sha256(json.dumps(parts, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+
+
+def _same(case_id):
+    """The pairs of records that stand as one transfer by an answer, a user's or a model's."""
+    return {pair for pair, fact in mirror_pairs._standing_facts(case_id)[0].items() if fact[0] == "same"}
+
+
+def candidates(case_id, revision):
+    """Every open question of the case at this revision. Reads the stored records only, never an original."""
+    key = str(db.DB_PATH), int(case_id), revision
+    with _lock:
+        if key in _kept:
+            return _kept[key]
+    case = number_proof.Case(case_id)
+    found, same = [], _same(case_id)
+    for number, met in case.pairs.items():
+        books = {pair.book for pair, _ in met}
+        for book in sorted(books):
+            # A number whose payments all stand as one transfer already has its answer.
+            if (case.answer(number, book).reason in number_proof.FEW
+                    and any(frozenset((pair.writer, pair.other)) not in same for pair, _ in met if pair.book == book and pair.free)):
+                found.append(Candidate("number:" + _digest(int(case_id), number, book)[:32], number, book,
+                                       tuple(sorted({pair.writer for pair, _ in met if pair.book == book})),
+                                       len({pair.writer for pair, _ in met if pair.book == book})))
+    with _lock:
+        _kept.clear()
+        _kept[key] = tuple(found)
+        return _kept[key]
+
+
+def _awaited(case_id, writers):
+    """{record: 0 where it is drawn on a canvas and leads to a number without a book, 1 where a step into its own book
+    is open} of these records."""
+    ids = sorted(writers)
+    rows = db.q_raw("""with asked as (select unnest(?::bigint[]) id)
+        select a.id, exists(select 1 from tracked_flows t where t.case_id=? and t.flow_id=a.id) drawn
+        from asked a join ledger_key_flows w on w.case_id=? and w.id=a.id
+        where drawn or exists(select 1 from trace_pending p join effective_flows_among(?,
+                (select coalesce(list(anchor_id),[]) from trace_pending where case_id=?)) f on f.id=p.anchor_id
+            where p.case_id=? and w.self_account in (f.payer_account,f.payee_account))""",
+                    [ids, case_id, case_id, case_id, case_id, case_id]) if ids else []
+    return {int(row["id"]): 0 if row["drawn"] else 1 for row in rows}
+
+
+def pending(case_id, _canvas_id=None):
+    """The positions to ask, those a route waits on first."""
+    revision = analysis_snapshot.revision(case_id)
+    found = candidates(case_id, revision)
+    groups = _writers_groups(case_id, {flow_id for item in found for flow_id in item.writers})
+    with _lock:
+        for key in [key for key in _marks if key[:2] == (str(db.DB_PATH), int(case_id))]:
+            del _marks[key]
+        _marks.update({(str(db.DB_PATH), int(case_id), item.position): tuple(dict.fromkeys(
+            registry.pair_position(key) for flow_id in item.writers for key in groups.get(flow_id, ()))) for item in found})
+    awaited = _awaited(case_id, {flow_id for item in found for flow_id in item.writers})
+    return [item.position for item in sorted(
+        found, key=lambda item: (min((awaited.get(flow_id, 2) for flow_id in item.writers), default=2), item.position))]
+
+
+def _writers_groups(case_id, writers):
+    """{record: the keys of the open pairs it stands in}."""
+    groups = {}
+    for row in db.q_raw("""select m.flow_id,g.group_key from mirror_group_members m join mirror_groups g
+            on g.case_id=m.case_id and g.group_key=m.group_key where m.case_id=? and g.verdict is null
+            and m.flow_id in (select unnest(?::bigint[])) order by 1,2""", [case_id, sorted(writers)]) if writers else []:
+        groups.setdefault(int(row["flow_id"]), []).append(row["group_key"])
+    return groups
+
+
+def shown(case_id, position):
+    """The open pairs a canvas marks while this number is asked about."""
+    with _lock:
+        return _marks.get((str(db.DB_PATH), int(case_id), position), ())
+
+
+def questions():
+    return (question_version(VERSION, *filter(None, heading_meaning.version(KIND).split("|")), evidence_number.VERSION),)
+
+
+def _witness(place):
+    return place.source_id, place.member_path, place.header_row, place.column
+
+
+def _own_numbers(case_id, book):
+    """The spellings under which the case registers the book, by which its originals are found."""
+    return sorted({value for row in db.q_raw("select distinct self_account,raw_self_account from ledger_key_flows where case_id=? and self_account=?",
+                                             [case_id, book]) for value in row.values() if value})
+
+
+def _stated(case_id, item, place, found=None):
+    """The proof with this place, only where it is the place that makes it: what the rule proves alone is the rule's."""
+    answer = number_proof.prove(case_id, item.number, item.book, witness=_witness(place), found=found)
+    return answer if answer.reason == number_proof.STATED else answer._replace(proved=False)
+
+
+def _places(case_id, item, check):
+    """What the search found; {(heading, fact): [place, ...]} of the places the proof takes and a model can be asked about; and
+    why there is no question, or None. Every column of the book that writes the number alone in a cell must pass: one the
+    proof refuses, or that nobody can be asked about, leaves the others without a question too."""
+    found = evidence_number.search(case_id, item.number, _own_numbers(case_id, item.book), check=check)
+    headings, unasked, against = OrderedDict(), False, False
+    for place in found.places:
+        if place.role == "outside":
+            continue
+        answer = _stated(case_id, item, place, found)
+        # The sentence told to the models is checked on every ledger row of the table.
+        asked = " ".join(place.heading.split()), "every_row"
+        if (answer.proved and found.complete and place.alone == place.rows == place.of and heading_meaning.asks(KIND, *asked)):
+            headings.setdefault(asked, []).append(place)
+        elif answer.proved or place.alone:
+            # "Contradicted": this place would do, but for another column.
+            against |= answer.reason == "witness_heading"
+            unasked |= answer.reason != "witness_heading"
+    if against:
+        return found, {}, DENIED if headings or unasked else OTHER
+    if unasked:
+        return found, {}, heading_meaning.NOT_ASKED
+    return found, headings, None if headings else NO_PLACE
+
+
+def _verified(case_id, item, places, found=None):
+    """The proof as the domain's check, by the first place that still holds. ``found``: the search of this revision; without
+    it the originals are read again."""
+    for place in places:
+        answer = _stated(case_id, item, place, found)
+        if answer.proved:
+            where = evidence_number.place_id(place)
+            fact = claims.Fact("number_place", (where,), {"payments": len(answer.payments), "rows": place.rows},
+                               _digest(where, sorted(answer.payments)))
+            return claims.Verified("supported", claim=CLAIM, path=WITNESSED, facts=(fact,),
+                                   scope_digest=_digest(item.number, item.book, sorted(answer.payments))), answer
+    return claims.Verified("insufficient", claim=CLAIM, reason="proof_failed"), None
+
+
+def _looked(provider, case_id, item, heading, decision, places, active):
+    """(what the review named after it looked for the number in the book's originals, whether the search it was given showed
+    it one of these places)."""
+    def check():
+        if not active():
+            raise Unavailable("stale")
+    tool = evidence_number.tool(case_id, item.number, {BOOK: _own_numbers(case_id, item.book)}, check=check, name="号码 N")
+    reads = []
+
+    def run(binding, target):
+        finding = tool.run(binding, target)
+        reads.append((evidence_number.TOOL, sha256(finding.text.encode()).hexdigest(), finding.cited))
+        return finding
+    looked = heading_meaning.look(
+        provider, KIND, *heading, decision, {evidence_number.TOOL: tool._replace(run=run)}, {evidence_number.TOOL: tool.target_schema},
+        {"case_id": case_id}, active, context=CONTEXT, trace=review_trace.sink("number", active))
+    result = looked.result
+    delivered = _delivered(provider.official_review_receipt["tool_calls"], reads) if reads and result.terminal_matched else None
+    wanted = {evidence_number.place_id(place) for place in places}
+    return looked, (bool(delivered) and result.partial == (len(delivered), len(delivered))
+                    and any(wanted.intersection(shown) for _, _, shown in delivered))
+
+
+def _left(case_id, payments):
+    """Those of the payments that no answer has made one transfer yet."""
+    same = _same(case_id)
+    return tuple(pair for pair in payments if frozenset(pair) not in same)
+
+
+def _groups(case_id, payments):
+    """{(payment, receipt): the group the case asks about them in} of those it asks about at all, in exactly one."""
+    rows = db.q_raw("""select a.flow_id one,b.flow_id other,min(a.group_key) group_key from mirror_group_members a
+            join mirror_group_members b on b.case_id=a.case_id and b.group_key=a.group_key
+            join (select unnest(?::bigint[]) one,unnest(?::bigint[]) other) p on p.one=a.flow_id and p.other=b.flow_id
+        where a.case_id=? group by a.flow_id,b.flow_id having count(*)=1""", [*map(list, zip(*payments)), case_id]) if payments else []
+    return {(int(row["one"]), int(row["other"])): row["group_key"] for row in rows}
+
+
+def _write(case_id, item, grant, revision):
+    """Write the payments that stand against their surroundings too as one transfer each with its receipt. All of these, or
+    nothing."""
+    with db._lock, db.case_transaction(case_id):
+        if analysis_snapshot.revision(case_id) != revision:
+            return False
+        # The originals are read again here, once for a place that holds.
+        sure = next((sure for place in grant.places if (sure := number_proof.confirm(
+            case_id, item.number, item.book, witness=_witness(place))).proved and sure.reason == number_proof.STATED), None)
+        if sure is None or not set(sure.payments) <= set(grant.payments):
+            raise _Unwritten
+        check, payments = grant.check, _left(case_id, sure.payments)
+        if not payments:
+            raise _Unwritten
+        for payment, receipt in sorted(payments):
+            # Each answer builds the groups again.
+            group = _groups(case_id, [(payment, receipt)]).get((payment, receipt))
+            if group is None:
+                raise _Unwritten
+            source = mirror_pairs._model_revision(case_id)
+            proof = {"policy": VERSION, "revision": source, "group_key": group, "records": 2,
+                     "basis": check.path, "level": "proved", "claim": check.claim, "path": check.path,
+                     "scope_digest": check.scope_digest, "unit": calibration.unit_code(grant.entry),
+                     "witnesses": sorted(map(list, check.facts[0].places)), "first_requests": list(grant.requests)}
+            mirror_pairs.decide(case_id, group, (payment, receipt), "same", analysis_snapshot.revision(case_id),
+                                scope="pair", actor="model", model_proof=proof)
+        standing, _ = mirror_pairs._standing_facts(case_id)
+        if any(standing.get(frozenset(pair), ("",))[0] != "same" for pair in payments):
+            raise _Unwritten
+        return True
+
+
+class _Unwritten(Exception):
+    """One of the payments could not be written: none is."""
+
+
+class _Given(NamedTuple):
+    """`card_queue.Grant`, with the places that carry it, the payments it was asked for and the digests of the requests the first models answered."""
+    entry: calibration.Entry
+    check: claims.Verified
+    places: tuple
+    payments: tuple
+    requests: tuple
+
+
+def ask(app, case_id, position):
+    """Build the question of one position and hand it to the queue; None when it is gone."""
+    with db._lock:
+        revision = analysis_snapshot.revision(case_id)
+        source = mirror_pairs._model_revision(case_id)
+    item = next((one for one in candidates(case_id, revision) if one.position == position), None)
+    if item is None:
+        return None
+    [version] = questions()
+    digest = _digest(VERSION, version, item.number, item.book, source)
+    headings, searched, unit, binding = [], [], None, None
+
+    def rebind():
+        nonlocal unit, binding
+        now = model_runtime.current(app)
+        unit = DOMAIN, version, calibration.model_revision(now, review.REVIEW_VERSION)
+        binding = {"source_revision": source, "analysis_revision": revision, "policy": VERSION, "packet_version": version,
+                   "question_version": version, "threshold": calibration.binding(*unit),
+                   "review": review.binding(now, measured=calibration.reviews_measured(*unit))}
+
+    rebind()
+
+    def evidence():
+        with db._lock:
+            if analysis_snapshot.revision(case_id) != revision or mirror_pairs._model_revision(case_id) != source:
+                return "stale"
+        if (calibration.model_revision(model_runtime.current(app), review.REVIEW_VERSION) != unit[2]
+                or calibration.binding(*unit) != binding["threshold"]):
+            return "stale"
+        return queue.Evidence(binding, digest)
+
+    def before(stop):
+        def check():
+            if stop() or evidence() == "stale":
+                raise Unavailable("stale")
+        try:
+            found, held, reason = _places(case_id, item, check)
+            headings[:], searched[:] = held.items(), [found]
+        except Unavailable as gone:
+            return gone.args[0] if gone.args and gone.args[0] in registry.reasons() else "stale"
+        if reason is not None:
+            return reason
+        if len(headings) > HEADINGS:
+            return queue.OVER_BUDGET
+        # What could not be written is not asked.
+        _, answer = _verified(case_id, item, [place for _, places in headings for place in places], found)
+        if answer is None:
+            return "proof_failed"
+        left = _left(case_id, answer.payments)
+        if len(left) > PAYMENTS:
+            return queue.OVER_BUDGET
+        return None if left and _groups(case_id, left).keys() == set(left) else NO_PAIR
+
+    def answer(provider, snapshot):
+        def active():
+            return not service._cancelled_now(pending_item) and evidence() == snapshot and not service._cancelled_now(pending_item)
+
+        def formed(readings):
+            """The first answers to this question, as the program reads them from what a heading was said to name."""
+            return heading_meaning.Formed({tag: Choice(BOOK if one.meaning == KIND.yes else OPEN, one.confidence)
+                                           for tag, one in readings.items()})
+
+        def ended(reason, first, **counts):
+            return queue.Decision(gates.Gate(False, None, reason), first, {"headings": len(headings), "first_formed": 1, **counts}, digest)
+
+        asked = heading_meaning.ask(provider, KIND, [heading for heading, _ in headings], active)
+        if asked is None or not active():
+            return "stale"
+        # The gates of this computer. An entry's first threshold comes carried to it already (calibration.lookup).
+        check, _ = _verified(case_id, item, [place for _, places in headings for place in places], *searched)
+        entry = calibration.checked_unit(DOMAIN, claims.checked(check), version, unit[2]) if check.supported else None
+        gate = heading_meaning.product(entry.first_threshold if entry else None)
+        read = [(heading_meaning.outcome(KIND, readings, **gate), readings, places) for readings, (_, places) in zip(asked, headings)]
+        agreed = [one for one in read if one[0].state == "agreed" and one[0].meaning == KIND.yes]
+        first = formed((agreed or read)[0][1])
+        # One place that says something else speaks against every other, and no review overrules it.
+        if any(outcome.vetoed for outcome, _, _ in read):
+            return ended(DENIED if any(one.meaning == KIND.yes for _, readings, _ in read for one in readings.values()) else OTHER, first)
+
+        def granted(entries, *, reviewed):
+            """(the grant of these places, why there is none)."""
+            places = tuple(place for _, _, held in entries for place in held)
+            check, answer = _verified(case_id, item, places, *searched)
+            check = claims.checked(check)
+            requests = tuple(digest for _, readings, _ in entries for digest in readings.digests)
+            if not all(heading_meaning.may_write(KIND, outcome, review_yes=reviewed, proved=check.supported)[0]
+                       for outcome, _, _ in entries):
+                return None, "proof_failed"
+            entry = calibration.checked_unit(DOMAIN, check, version, unit[2])
+            return (None, None) if entry is None else (_Given(entry, check, places, answer.payments, requests), None)
+
+        if len(agreed) == len(read):
+            grant, refused = granted(agreed, reviewed=False)
+            if grant is None:
+                return ended(refused or "first_vote_unmeasured", first)
+            return replace(ended(None, first, **claims.counts(grant.check)), gate=gates.Gate(True, BOOK, None), payload=grant)
+        unsure = all(one.meaning == KIND.yes for _, readings, _ in read for one in readings.values())
+        decision = ended("confidence_below_gate" if unsure else "first_disagree", first)
+        # Every heading must name the book's own number: the first one that does not ends the question.
+        counts, reviews, gate, grant = dict(decision.counts), 0, None, None
+        for place, (heading, _) in zip(read, headings):
+            if place in agreed:
+                continue
+            # Every look is an attempt of its own on the case's library; the decision keeps the first one's to the write.
+            attempt = replace(decision, first=heading_meaning.formed(KIND, place[1]),
+                              wiki=ReviewLibrary() if reviews else decision.wiki)
+            looked, cited = _looked(provider, case_id, item, heading, attempt, place[2], active)
+            if not active() or attempt.wiki.grant != decision.wiki.grant:
+                return "stale"
+            reviews += 1
+            for name, value in looked.result.counts.items():
+                counts[name] = counts.get(name, 0) + value
+            reviewed = heading_meaning.ask_review(provider, KIND, *heading, active, looked=looked)
+            if reviewed is None or not active():
+                return "stale"
+            for order in heading_meaning.ORDERS:
+                counts[f"review_{order}_yes"] = counts.get(f"review_{order}_yes", 0) + int(getattr(reviewed, order) == KIND.yes)
+            gate = heading_meaning.review_gate(KIND, reviewed, measured=entry is not None and entry.review_threshold is not None, cited=cited)
+            if not gate.passed:
+                break
+        counts["review_headings"] = reviews
+        if gate.passed:
+            grant, refused = granted(read, reviewed=True)
+            gate = gates.Gate(True, BOOK, None) if grant else gates.Gate(False, None, refused or "review_vote_unmeasured")
+        return replace(decision, review=BOOK if gate.passed else OPEN, investigation=Choice(BOOK if grant else OPEN, None), review_gate=gate,
+                       payload=grant, counts={**counts, **(claims.counts(grant.check) if grant else {})})
+
+    def authorize(decision):
+        grant = decision.payload
+        if (not isinstance(grant, _Given) or (decision.review_gate or decision.gate).choice != BOOK
+                or calibration.lookup(DOMAIN, grant.entry.claim, grant.entry.path, version, unit[2]) != grant.entry):
+            return "evidence_changed"
+        if calibration.paused(grant.entry):
+            return "assessed_paused"
+        return None if grant.entry.action == "write" else queue.SUGGESTION_ONLY
+
+    def adopt(decision, _snapshot):
+        try:
+            return None if _write(case_id, item, decision.payload, revision) else "evidence_changed"
+        except _Unwritten:
+            return "proof_failed"
+        except (HTTPException, ServiceError) as gone:
+            if getattr(gone, "status_code", getattr(gone, "status", None)) in (404, 409):
+                return "stale"
+            raise
+
+    pending_item = queue.Pending(case_id, DOMAIN, position, evidence, answer, adopt, authorize=authorize, before=before, rebind=rebind)
+    service = queue.for_app(app)
+    service.submit(pending_item)
+    return {"domain": DOMAIN, "position": position, "state": "pending"}
+
+
+# The one background question of its domain: a pair is asked about through the number its payment names.
+queue.register_feed(DOMAIN, pending, ask, questions, shown)
