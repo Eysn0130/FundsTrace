@@ -105,7 +105,9 @@ from .table_import import _ISO_CURRENCIES
 # v52: the \N of a database export names nobody (counterparty.export_null).
 # v53: a row that names any number written whole which nothing in the case explains, not a card's alone, is asked about with
 # the receipt that answers it (mirror_cards._UNKNOWN); before, both were counted without a word.
-POLICY = "ledger-mirror-pairs-v53"
+# v54: one ledger delivered under several numbers and counted once is one book to the rule of v39, whichever of them the
+# other book names (mirror_relations.one_book). A name alone parts no two books that meet on many days (mirror_mutual).
+POLICY = "ledger-mirror-pairs-v54"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
@@ -1673,15 +1675,15 @@ def _reach(row, dated):
     return stamp, _clamped(stamp, _MINUTE if row["id"] in getattr(dated, "minute", ()) else _SECOND)
 
 
-def _may_meet(row, other, dated):
-    """Whether the two records may stand within TOLERANCE of each other, whatever their precision or basis."""
+def _may_meet(row, other, dated, within=TOLERANCE):
+    """Whether the two records may stand within TOLERANCE (or ``within``) of each other, whatever their precision or basis."""
     (low, high), (other_low, other_high) = _reach(row, dated), _reach(other, dated)
     if row["basis"] != other["basis"]:
         if row["basis"] == "unqualified":
             low, high = _clamped(low, -_BARE_AHEAD), _clamped(high, _BARE_BEHIND)
         else:
             other_low, other_high = _clamped(other_low, -_BARE_AHEAD), _clamped(other_high, _BARE_BEHIND)
-    return other_low <= _clamped(high, TOLERANCE) and low <= _clamped(other_high, TOLERANCE)
+    return other_low <= _clamped(high, within) and low <= _clamped(other_high, within)
 
 
 # How long before the payer's book a payee's book may stand and still be one transfer read on two
@@ -3219,7 +3221,7 @@ def _all_read(case_id, windows, closed, overlaps=None):
     return result
 
 
-def _swap_windows(case_id, pairs, dated, account_claims):
+def _swap_windows(case_id, pairs, dated, account_claims, numbers=None):
     """(windows, index): where a row must be missing from each pair's payer ledger and from its payee ledger for the
     two records to be of two different transfers (v39).
 
@@ -3233,7 +3235,7 @@ def _swap_windows(case_id, pairs, dated, account_claims):
         windows.append((row, (low, _clamped(high, WHOLE_REACH)) if number % 2 else (_clamped(low, -WHOLE_REACH), high)))
     return windows, balance_chain._movement_index(
         case_id, {(row["self_account"], row["currency"]) for row, _ in windows},
-        account_claims=account_claims, same_side=same_side_representatives(case_id))
+        account_claims=account_claims, same_side=same_side_representatives(case_id), numbers=numbers)
 
 
 def _stretches(pairs, dated):
@@ -3314,11 +3316,12 @@ def _regular(pairs, dated):
     return len(gaps) > 1 and all(abs(gap - (times := round(gap / least)) * least) <= (times + 1) * off for gap in gaps)
 
 
-def _one_whole(case_id, groups, dated, unposted, *, owed, beside=(), account_claims=None, both=False):
+def _one_whole(case_id, groups, dated, unposted, *, owed, beside=(), account_claims=None, both=False, numbers=None):
     """The groups of pairs one of whose ledgers (``both``: each of them) is proved by its balances to lack no row that would make any
     of them other transfers. What a third ledger shows it lacks counts as far as the records its balances were carried from.
     A record the balances themselves gave its direction proves nothing (balance_chain.read_from_balances).
-    ``owed``: the ledgers whose balances are a debt (balance_chain.owed_ledgers), here and in ``_broken``.
+    ``owed``: the ledgers whose balances are a debt (balance_chain.owed_ledgers), here and in ``_broken``; ``numbers``:
+    those read as one book (mirror_relations.one_book).
 
     The one ledger is whole around every pair of a stretch, those not to be folded here (``beside``) among them: where the
     payer's book starts after the first of several transfers and the payee's ends before the last, each payment
@@ -3332,7 +3335,7 @@ def _one_whole(case_id, groups, dated, unposted, *, owed, beside=(), account_cla
     firsts = [stretches[at] for at in accumulate(map(len, groups[:-1]), initial=0)]
     held = set(firsts)
     pairs, stretches = zip(*((pair, stretch) for pair, stretch in zip(pairs, stretches) if stretch in held))
-    windows, (*index, withheld, reach) = _swap_windows(case_id, pairs, dated, account_claims)
+    windows, (*index, withheld, reach) = _swap_windows(case_id, pairs, dated, account_claims, numbers)
     index = *index, withheld | balance_chain.read_from_balances(case_id), reach
     spans, whole, first = defaultdict(list), set(), set()
     for _, scope, period, _ in unposted:
@@ -3351,7 +3354,7 @@ def _one_whole(case_id, groups, dated, unposted, *, owed, beside=(), account_cla
     return [group for group, stretch in zip(groups, firsts) if stretch in whole]
 
 
-def _broken(case_id, pairs, dated, unposted, *, owed, account_claims=None, strict=False):
+def _broken(case_id, pairs, dated, unposted, *, owed, account_claims=None, strict=False, numbers=None):
     """For each pair, whether each of its two ledgers lacks a row that could make the two records two transfers:
     [(payer's, payee's)]. Its balances prove it, or a row that was not entered there bears the amount, or none that
     can be read. One of another amount may be what its balances miss, and then they prove nothing; but ``strict`` takes
@@ -3360,7 +3363,7 @@ def _broken(case_id, pairs, dated, unposted, *, owed, account_claims=None, stric
     from . import balance_chain
     if not pairs:
         return []
-    windows, index = _swap_windows(case_id, pairs, dated, account_claims)
+    windows, index = _swap_windows(case_id, pairs, dated, account_claims, numbers)
     spans = defaultdict(lambda: defaultdict(list))
     for amount, scope, period, named in unposted:
         if amount is None and not named:
@@ -4306,6 +4309,10 @@ class _Classes:
         return mirror_relations.ledger_claims(self.case_id)
 
     @cached_property
+    def one_book(self):
+        return mirror_relations.one_book(self.case_id)
+
+    @cached_property
     def owed(self):
         from . import balance_chain
         return balance_chain.owed_ledgers(self.case_id, account_claims=self.ledger_claims[1], same_side=self.kept)
@@ -4853,7 +4860,7 @@ def rebuild(case_id):
     from . import mirror_mutual
     mutual = mirror_mutual.folds(case_id, classes, decided, classes.expand(frozenset(apart)), serials, balance_conflicts)
     classes.retired.difference_update(row["cls"] for group in mutual for pair in group for row in pair)
-    found += _keeping([(mirror_mutual.RULE if len(group) == 1 else mirror_mutual.GROUP_RULE,
+    found += _keeping([(mirror_mutual.rule(group),
                         *((row["cls"], _clock(row)) for row in pair)) for group in mutual for pair in group], classes)
     together = [{row["cls"] for pair in group for row in pair} for group in mutual if len(group) > 1]
     used = {flow_id for kept, folded, _ in found for flow_id in (kept, folded)}
@@ -5468,7 +5475,7 @@ def groups_for_rows(case_id, flow_ids):
     return [{**item, "member_ids": sorted(item["payer_ids"] + item["payee_ids"], key=int)} for item in groups.values()]
 
 
-RULE_NAMES = {"120s": "120 秒规则", "same_day": "同日规则", "three_day": "三日规则", "mutual": "双方互写规则",
+RULE_NAMES = {"120s": "120 秒规则", "same_day": "同日规则", "three_day": "三日规则", "mutual": "双方互写规则", "mutual_name": "双方互写规则",
               "serial": "同流水号规则", "card": "卡号对应规则"}
 # Folded by count alone (mirror_fold_groups): kept_id and peer_id of such a pair only keep a transfer from being counted
 # twice, and never say which receipt is whose.
@@ -5518,8 +5525,10 @@ def rule_pairs(case_id, flow_ids):
         ours, theirs = references.get(row["flow_id"]) or {}, references.get(row["peer_id"]) or {}
         same_reference = any(set(values) & set(theirs.get(scope, ())) for scope, values in ours.items())
         basis = RULE_NAMES[row["rule"]]
-        if row["rule"] == "mutual":
+        if row["rule"] in ("mutual", "mutual_name"):
             basis += "，两本账各写明对方账号，两分钟内一付一收，前后 15 天没有别的对应，其中一本账的余额连续、没有缺行"
+            if row["rule"] == "mutual_name":
+                basis += "；两边所写户名不同，但都写全了对方号码，两本账这样逐笔对上的至少有三天、三种金额"
         elif row["rule"] == "card":
             basis += "，一本账写的卡号属于另一本账的账号，两分钟内一付一收，只有这一对"
         elif row["rule"] == "serial":
