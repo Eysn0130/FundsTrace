@@ -160,7 +160,7 @@ def test_a_large_withdrawal_waits_a_while_for_a_reader_and_then_goes_on(client, 
 
     class Admission:
         def acquire(self, blocking=True, timeout=-1):
-            if threading.current_thread().name != "ledger-identity":  # its own loans, beside the withdrawal
+            if blocking and threading.current_thread().name != "ledger-identity":  # its own loans, beside the withdrawal
                 waited.append(timeout)
             return False if busy else admission.acquire(blocking, timeout)
 

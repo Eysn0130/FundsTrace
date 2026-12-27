@@ -8978,6 +8978,7 @@
               "same_day",
               "three_day",
               "mutual",
+              "mutual_name",
               "serial",
               "card"
             ],

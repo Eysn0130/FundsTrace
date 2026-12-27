@@ -388,7 +388,10 @@ def test_table_without_a_currency_column_is_cny_evidence_and_can_be_withdrawn(cl
 
     removed = client.delete(f"/api/batches/{saved['result']['batch_id']}", params={"case_id": cid})
     assert removed.status_code == 200, removed.text
-    assert review(client, cid, anchor)["suggestions"]["sources"] == []
+    # The file that remains was read again without the other one: its payment stands under another number.
+    [left] = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
+    assert left["trade_no"] == "SYN-OLD-DEBIT"
+    assert review(client, cid, left["id"])["suggestions"]["sources"] == []
 
 
 def test_joint_share_matches_independent_exhaustive_unit_allocation():
