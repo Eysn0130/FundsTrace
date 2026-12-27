@@ -72,7 +72,7 @@ def test_the_only_payment_and_receipt_are_one_transfer(client, make_case, ours, 
     ([P, ("2041-03-29 10:00:00", B, -43)], [R]),
     ([P], [R, ("2041-03-02 10:00:00", A, 43)]),
     # As many of each, and one of them far from its own.
-    ([P, ("2041-03-20 10:00:00", B, -43)], [R, ("2041-03-20 10:02:01", A, 43)]),
+    ([P, ("2041-03-20 10:00:00", B, -43)], [R, ("2041-03-20 16:00:01", A, 43)]),
     # A row of the amount whose other end is blank, masked, or bears the peer's name under another number.
     ([P, ("2041-03-17 10:00:00", "", -43)], [R]),
     ([P], [R, ("2041-03-17 10:00:00", "", 43)]),
@@ -81,8 +81,8 @@ def test_the_only_payment_and_receipt_are_one_transfer(client, make_case, ours, 
     # What went back stands in one book only.
     ([P, ("2041-03-18 10:00:00", B, 43)], [R]),
     ([P], [R, ("2041-03-18 10:00:00", A, -43)]),
-    # Over two minutes, a receipt well before its payment, a day without a clock.
-    ([P], [("10:02:01", A, 43)]),
+    # Over six hours (up to then: test_mirror_booked_later), a receipt well before its payment, a day without a clock.
+    ([P], [("16:00:01", A, 43)]),
     ([P], [("09:59:29", A, 43)]),
     ([("2041-03-15", B, -43)], [("2041-03-15", A, 43)]),
     # Only one side writes the other.
