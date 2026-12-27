@@ -212,7 +212,7 @@ def _review_table_summary(receipt):
         # selected column was recorded as an exact hint. Keep the location
         # as a competing mapping, without giving it source-role authority.
         summary["mapping_evidence"] = [
-            {**entry, "basis": "manual_override"}
+            {**entry, "basis": "manual_override", "choice_unknown": True}
             if entry.get("field") in ACCOUNT_CARD_FIELDS and entry.get("basis") == "exact_header_alias" else entry
             for entry in (summary.get("mapping_evidence") or [])
         ]

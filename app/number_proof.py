@@ -504,7 +504,8 @@ def _witnessed(case_id, number, book, witness, found=None):
     # The import's own reading of the column comes first: one it reads as something else, or holds undecided, states nothing.
     if place.role not in evidence_number.SETTLED_OWN:
         return "witness_not_a_column"
-    if heading_meaning.route(heading_meaning.OWN_NUMBER, place.heading, settled=evidence_number.SETTLED_OWN[place.role]).step == "shut":
+    way = heading_meaning.route(heading_meaning.OWN_NUMBER, place.heading, settled=evidence_number.SETTLED_OWN[place.role])
+    if not (way.ask or way.meaning == heading_meaning.OWN_NUMBER.yes):
         return "witness_heading"
     if not _NUMBERED.search(_plain(place.heading)) or _FOREIGN.search(_plain(place.heading)):
         return "witness_heading"

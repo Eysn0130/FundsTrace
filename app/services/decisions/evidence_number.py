@@ -25,6 +25,7 @@ import unicodedata
 import zipfile
 
 from ... import account_keys, db, import_originals
+from ...importer import OWN_IDENTITY_SYNONYMS
 from .. import imports, trace_review
 from ..cases import ServiceError
 from . import evidence_import, shown_text
@@ -55,8 +56,18 @@ _ROLE = {"own": "登记为本方账号或卡号", "other": "登记为对方账�
 # What the import has settled of a place for the question whether it writes the book's own number (`heading_meaning.route`):
 # yes, or nothing at all. Every other role is no question.
 SETTLED_OWN = {"own": True, "unread": None}
-# A heading that names an account's and a card's number at once (交易账卡号, 账号/卡号) does not say which it writes.
-_MIXED = re.compile(r"[账帐][号户]?[/、或]卡|[账帐]号?卡号|卡号?[/、或][账帐]|卡号[账帐]")
+# A heading that names an account's and a card's number at once (交易账卡号, 账号/卡号) does not say which it writes: the import's
+# own list of such headings, and other spellings of them.
+_BOTH = r"(?:[/|、,\-(]|或者?|以?及|[和与])"
+_MIXED = re.compile(rf"[账帐][户]?号?{_BOTH}(?:银行)?卡|(?<!对)[账帐]号?卡号|卡号?{_BOTH}(?:银行)?[账帐]|卡号[账帐]"
+                    r"|(?:account|acct)(?:no|number|num)?\.?[/|(&\-]\(?card|card(?:no|number|num)?\.?[/|(&\-]\(?(?:account|acct)", re.IGNORECASE)
+
+
+def _plain(heading):
+    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(heading or "")))
+
+
+_MIXED_LISTED = frozenset(map(_plain, OWN_IDENTITY_SYNONYMS["self_mixed"]))
 
 
 class Place(NamedTuple):
@@ -127,25 +138,29 @@ def _roles(evidence):
     read, and a column with competing candidates is "candidate"; but where two columns compete and every use given to
     one is the statement's own account or card, that column is the statement's own whichever of them the import took,
     unless its heading names an account and a card at once."""
-    chosen, sure, named, headings, headers = {}, {}, {}, {}, set()
+    chosen, sure, named, headings, unknown, headers = {}, {}, {}, {}, set(), set()
     for item in evidence:
         if not item.get("field") or item.get("header_row") is None or item.get("column_index") is None:
             continue
         at = (str(item["header_row"]), str(item["column_index"]))
         headers.add(at[0])
         named.setdefault(at, set()).add(item["field"])
-        headings[at] = unicodedata.normalize("NFKC", str(item.get("column") or ""))
-        if item.get("basis") == "manual_override":
+        if item.get("choice_unknown"):  # An old import kept the place, not who chose it (`trace_review`).
+            unknown.add(at)
+        headings[at] = _plain(item.get("column"))
+        if item.get("basis") == "manual_override" and not item.get("choice_unknown"):
             chosen.setdefault(at, set()).add(item["field"])
-        elif str(item.get("candidate_count", "1")) == "1":
+        elif str(item.get("candidate_count", "1")) == "1" and not item.get("choice_unknown"):
             sure.setdefault(at, set()).add(item["field"])
 
     def role(at):
         fields = chosen.get(at) or sure.get(at) or set()
         if fields & _OTHER:
             return "other"
-        if (chosen.get(at) or named[at]) <= _OWN:
-            return "own" if at in chosen or not _MIXED.search(re.sub(r"\s+", "", headings[at])) else "candidate"
+        if at in chosen and fields <= _OWN:
+            return "own"
+        if at not in unknown and named[at] <= _OWN:
+            return "candidate" if headings[at] in _MIXED_LISTED or _MIXED.search(headings[at]) else "own"
         return "read" if fields and not fields & _OWN else "candidate"
     return {at: role(at) for at in named}, headers
 

@@ -371,7 +371,7 @@ def ask(app, case_id, position):
                                            for tag, one in readings.items()})
 
         def ended(reason, first, **counts):
-            return queue.Decision(gates.Gate(False, None, reason), first, {"headings": len(headings), "first_formed": 1, **counts}, digest)
+            return queue.Decision(gates.Gate(False, None, reason), first, {"headings": len(headings), "decided": len(decided), "first_formed": 1, **counts}, digest)
 
         asked = heading_meaning.ask(provider, KIND, [heading for (heading, _), _ in headings], active)
         if asked is None or not active():

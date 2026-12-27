@@ -647,9 +647,38 @@ def test_a_second_batch_of_a_number_passes_by_the_same_place(client, make_case, 
     _models(local, monkeypatch, {})
     assert _ask(client, cid) == [("adopted", None)]
     for at, content in enumerate((
-            _book(A, 1000, ("08:00:00", SHOP, "进", 500), ("10:00:00", N, "出", 410), ("18:00:00", SHOP, "进", 2)),
-            _book(B, 2000, ("08:00:00", SHOP, "进", 1), ("10:00:02", A, "进", 410), ("18:00:00", SHOP, "进", 2), extra=[("本户卡片", N)]))):
-        imported(client, cid, content.replace(DAY.encode(), b"2026-03-05 "), f"later-{at}.csv")
+            _book(A, 1003, ("08:00:00", SHOP, "进", 500), ("10:00:00", N, "出", 410), ("18:00:00", SHOP, "进", 2)),
+            _book(B, 2003, ("08:00:00", SHOP, "进", 1), ("10:00:02", A, "进", 410), ("18:00:00", SHOP, "进", 2), extra=[("本户卡片", N)]))):
+        imported(client, cid, content.replace(DAY.encode(), b"2026-03-09 "), f"later-{at}.csv")
     assert [one.number for one in number_question.candidates(cid, analysis_snapshot.revision(cid))] == [N]
-    assert ("adopted", None) in _ask(client, cid) and len(_written(cid)) == 2
+    assert _ask(client, cid) == [("adopted", None)] * 2
+    assert len({frozenset(facts["sides"]) for facts in mirror_pairs._decisions(cid).values()}) == 2
     assert number_question.pending(cid) == []
+
+
+def test_a_models_answer_and_a_settled_one_are_written_together(client, make_case, local, monkeypatch):  # noqa: F811
+    M = "6222000088880008"
+    cid = make_case("SYN number question")
+    imported(client, cid, _book(A, 1000, ("08:00:00", SHOP, "进", 600), ("10:00:00", N, "出", 300), ("11:00:00", M, "出", 200),
+                                ("18:00:00", SHOP, "进", 2)), "a.csv")
+    imported(client, cid, _book(B, 2000, ("08:00:00", SHOP, "进", 1), ("10:00:02", A, "进", 300), ("11:00:02", A, "进", 200),
+                                ("18:00:00", SHOP, "进", 2), extra=[("本户卡片", N), ("主卡号码", M)]), "b.csv")
+    for account in (A, B):
+        client.post("/api/main-accounts", json={"case_id": cid, "account": account}).raise_for_status()
+    runtime, asked = _models(local, monkeypatch, {"主卡号码": "OWN"})
+    _reviewer(runtime, _YES)
+    calls, write = [], mirror_pairs.decide_pairs
+    monkeypatch.setattr(mirror_pairs, "decide_pairs", lambda case_id, decisions, *rest, **more: (
+        calls.append(len(decisions)) or write(case_id, decisions, *rest, **more)))
+    assert _ask(client, cid) == [("adopted", None)] * 2 and calls == [2] and {heading for _, heading in asked} == {"主卡号码"}
+    proofs = [json.loads(row["basis_json"])["model_proof"] for row in db.q_raw(
+        "select basis_json from mirror_decisions where case_id=? and actor='model'", [cid])]
+    [unit] = [proof["unit"] for proof in proofs if "unit" in proof]
+    # Only what a model said can pause its unit when the user takes it back.
+    paused = []
+    monkeypatch.setattr(calibration, "pause", paused.append)
+    for facts in list(mirror_pairs._decisions(cid).values()):
+        rows = list(facts["sides"])
+        [group] = mirror_pairs.groups_for_rows(cid, rows)
+        mirror_pairs.decide(cid, group["group_key"], rows, "separate", analysis_snapshot.revision(cid))
+    assert paused == [unit]

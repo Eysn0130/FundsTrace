@@ -7,6 +7,7 @@ writes the book's second number, in a column the import left unread, ties that n
 tool reached such a column. (The count over the case's second books is the import line's own file and test.)"""
 import pytest
 
+from app.importer import OWN_IDENTITY_SYNONYMS
 from app.services.decisions import evidence_number, heading_meaning, import_columns, investigate
 from test_proven_destinations import A, B, C, NAMES, imported
 
@@ -102,7 +103,7 @@ def test_a_line_above_the_heading_and_a_block_below_the_table_are_read_and_place
     assert listed.numbers["as_own"] == 0 and listed.numbers["as_outside"] == 2
 
 
-@pytest.mark.parametrize("items,role", [
+_ROLES = [
     # Two columns compete and all is the statement's own: it is, whichever of them the import took.
     ((("self_card", "查询卡号", 2, "exact_header_alias"),), "own"),
     ((("self_card", "交易卡号", 2, "exact_header_alias"), ("self_account", "交易卡号", 2, "exact_header_alias")), "own"),
@@ -117,7 +118,29 @@ def test_a_line_above_the_heading_and_a_block_below_the_table_are_read_and_place
     ((("self_card", "账号/卡号", 1, "manual_override"),), "own"),
     ((("counter_card", "本方卡号", 1, "manual_override"), ("self_card", "本方卡号", 1, "exact_header_alias")), "other"),
     ((("summary", "本方卡号", 1, "manual_override"),), "read"),
-])
+]
+
+
+def test_a_heading_that_names_account_and_card_at_once_is_not_settled():
+    def role(heading):
+        return evidence_number._roles([{"field": "self_account", "column": heading, "header_row": 1, "column_index": 3,
+                                        "candidate_count": 2, "basis": "exact_header_alias"}])[0]["1", "3"]
+    # Every one the import lists as writing either, and other spellings.
+    for heading in (*OWN_IDENTITY_SYNONYMS["self_mixed"], "账号(卡号)", "账号及卡号", "账号或银行卡号", "账户/银行卡号", "账号|卡号", "账号-卡号",
+                    "Account/CardNo", "Card No./Account No."):
+        assert role(heading) == "candidate", heading
+    for heading in ("查询卡号", "账户卡号", "本方账号", "对账卡号", "Card No.", "Account Card No"):
+        assert role(heading) == "own", heading
+
+
+def test_an_old_import_that_kept_no_word_on_who_chose_a_column_settles_nothing():
+    """Such receipts are read with every account or card column marked as chosen by hand."""
+    items = [{"field": "self_card", "column": "卡号", "header_row": 1, "column_index": 3, "candidate_count": 1,
+              "basis": "manual_override", "choice_unknown": True}]
+    assert evidence_number._roles(items)[0] == {("1", "3"): "candidate"}
+
+
+@pytest.mark.parametrize("items,role", _ROLES)
 def test_a_column_of_own_numbers_alone_is_the_statements_own(items, role):
     roles, _ = evidence_number._roles([{"field": field, "column": heading, "header_row": 1, "column_index": 3,
                                         "candidate_count": count, "basis": basis} for field, heading, count, basis in items])
