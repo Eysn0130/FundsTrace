@@ -67,6 +67,8 @@ def _plain(heading):
     return re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(heading or "")))
 
 
+# How the import tells two columns under one and the same heading apart: neither is known to be the statement's own.
+_TWIN = re.compile(r"\[列\d+\]$")
 _MIXED_LISTED = frozenset(map(_plain, OWN_IDENTITY_SYNONYMS["self_mixed"]))
 
 
@@ -137,7 +139,7 @@ def _roles(evidence):
     any column under. What a person chose for a column is its use. Without that, a use with one candidate counts as
     read, and a column with competing candidates is "candidate"; but where two columns compete and every use given to
     one is the statement's own account or card, that column is the statement's own whichever of them the import took,
-    unless its heading names an account and a card at once."""
+    unless its heading names an account and a card at once or another column has the very same one."""
     chosen, sure, named, headings, unknown, headers = {}, {}, {}, {}, set(), set()
     for item in evidence:
         if not item.get("field") or item.get("header_row") is None or item.get("column_index") is None:
@@ -160,7 +162,8 @@ def _roles(evidence):
         if at in chosen and fields <= _OWN:
             return "own"
         if at not in unknown and named[at] <= _OWN:
-            return "candidate" if headings[at] in _MIXED_LISTED or _MIXED.search(headings[at]) else "own"
+            open_ = headings[at] in _MIXED_LISTED or _MIXED.search(headings[at]) or at not in sure and _TWIN.search(headings[at])
+            return "candidate" if open_ else "own"
         return "read" if fields and not fields & _OWN else "candidate"
     return {at: role(at) for at in named}, headers
 

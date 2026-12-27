@@ -191,10 +191,11 @@ _NOT_SOMEBODY = "户主|持卡人|持有人|开户人|本人|本方|己方|我�
 _NUMBER_WORDS = r"(?:银行)?(?:账户|帐户|账号|帐号|卡片|卡号|卡折|存折|卡|号码|号)+$"
 # The plain words for the other side of a payment that the administrator's templates prove.
 _OTHER_SIDE = re.compile("对方|对手")
-# A word that tells one holder from another, right before the word for the holder: the actual, the new or the present one, or
+# A word that tells one holder from another, before the word for the holder with none but the letters of known words between: the actual, the new or the present one, or
 # the main card's, is named because somebody else is or was the holder too (coordinator's ruling of 2026-12-27).
-_WHICH_HOLDER = re.compile(r"(?:实际|新|现(?:有|用|在)?|当前|在用|主卡?)的?(?:户主|持卡人|(?:账户|帐户)?持有人|开户人)"
-                           r"|(?:actual|new|current|main|primary)[\W_]*(?:card|account|acct)?[\W_]*holder", re.I)
+_LETTERS = "".join(sorted({*_HOLDER, *_STATE, *_NOUN} - {"|"}))  # Letters, not words: a word can be cut in many ways.
+_WHICH_HOLDER = re.compile(rf"(?:实际|新|现|当前|在用|正在|(?<!户)主)[{_LETTERS}]*(?:户主|持卡人|持有人|开户人)"
+                           rf"|(?:actual|new|current|main|primary)(?:[\W_]|{_ENGLISH})*holder", re.I)
 GROUPS = ("unasked", "rule", "shut", "ask")
 
 

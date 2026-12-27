@@ -5,9 +5,12 @@ Asked on a single table, two models took a third party's or a fee account for th
 and the one review inside the Harness confirmed one: nothing it could read told them apart. A statement that
 writes the book's second number, in a column the import left unread, ties that number to the book, and no review
 tool reached such a column. (The count over the case's second books is the import line's own file and test.)"""
+import json
+
 import pytest
 
 from app.importer import OWN_IDENTITY_SYNONYMS
+from app.services import trace_review
 from app.services.decisions import evidence_number, heading_meaning, import_columns, investigate
 from test_proven_destinations import A, B, C, NAMES, imported
 
@@ -113,6 +116,8 @@ _ROLES = [
     ((("self_card", "卡号", 1, "exact_header_alias"), ("counter_card", "卡号", 2, "exact_header_alias")), "candidate"),
     ((("self_card", "卡号", 1, "exact_header_alias"), ("counter_card", "卡号", 1, "exact_header_alias")), "other"),
     ((("counter_account", "卡号", 2, "exact_header_alias"),), "candidate"),
+    # One heading written twice proves no owner.
+    ((("self_account", "账号 [列3]", 2, "exact_header_alias"),), "candidate"),
     # What a person chose is the use, whatever else was possible.
     ((("self_card", "备用号码", 2, "manual_override"), ("counter_card", "备用号码", 2, "exact_header_alias")), "own"),
     ((("self_card", "账号/卡号", 1, "manual_override"),), "own"),
@@ -138,6 +143,14 @@ def test_an_old_import_that_kept_no_word_on_who_chose_a_column_settles_nothing()
     items = [{"field": "self_card", "column": "卡号", "header_row": 1, "column_index": 3, "candidate_count": 1,
               "basis": "manual_override", "choice_unknown": True}]
     assert evidence_number._roles(items)[0] == {("1", "3"): "candidate"}
+    # The reader of the receipts is the one that says so.
+    told = {"table_summary": {"mapping_evidence": [{**items[0], "basis": "exact_header_alias"}]}}
+    told["table_summary"]["mapping_evidence"][0].pop("choice_unknown")
+
+    def role(request):
+        summary = trace_review._review_table_summary({"result_json": json.dumps(told), "request_json": json.dumps(request)})
+        return evidence_number._roles(summary["mapping_evidence"])[0]["1", "3"]
+    assert role({"_table_overrides": {"x": 1}}) == "candidate" and role({}) == "own"
 
 
 @pytest.mark.parametrize("items,role", _ROLES)
