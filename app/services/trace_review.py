@@ -2181,6 +2181,32 @@ def _store_verification(case_id, *receipts):
               [json.dumps(receipt, ensure_ascii=False) for receipt in receipts]])
 
 
+def carry_verifications(case_id, receipts):
+    """``receipts`` [(record, anchor or None, receipt)] of records that a new reading of their original replaced by these:
+    each stands where its record has the original row it read, unless that was checked again meanwhile."""
+    ids = sorted({flow_id for flow_id, _, _ in receipts})
+    if not ids:
+        return
+    sources = {}
+    for row in db.q("""select fs.flow_id,fs.source_id,s.sha256,r.member_path,m.sha256 member_sha256,r.source_row
+            from flow_sources fs join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
+            join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+            join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
+            where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[])) and r.disposition<>'removed'
+              and fs.flow_id not in (select flow_id from trace_verifications where case_id=?)
+            order by fs.source_id""", [case_id, ids, case_id]):
+        sources.setdefault((row["flow_id"], row["sha256"], row["member_path"], row["member_sha256"], int(row["source_row"])),
+                           row["source_id"])
+    revision, carried = analysis_snapshot.revision(case_id), {}
+    for flow_id, anchor_id, receipt in receipts:
+        citation = receipt.get("citation")
+        if flow_id not in carried and (source_id := sources.get((flow_id, *(receipt.get("record") or ())))):
+            carried[flow_id] = {**receipt, "analysis_revision": revision, "flow_id": str(flow_id),
+                                "anchor_id": str(anchor_id) if anchor_id else None,
+                                "citation": {**citation, "source_id": source_id} if citation else None}
+    _store_verification(case_id, *carried.values())
+
+
 def _stored(case_id, flow_ids):
     """The written-back receipts that still hold: by their original row, else by the current revision."""
     ids = sorted({int(flow_id) for flow_id in flow_ids})
