@@ -109,6 +109,9 @@ def test_other_headings_are_still_asked(heading):
     ("主卡 持有人卡号", "shut"), ("新开户人账号", "shut"), ("主账号持有人账号", "shut"), ("主银行卡持卡人卡号", "shut"),
     ("主卡片持卡人卡号", "shut"), ("实际使用持卡人卡号", "shut"), ("实际登记持有人账号", "shut"), ("CurrentDebitCardHolderNumber", "shut"),
     ("NewBankAccountHolderNo", "shut"), ("登记持有人账号", "rule"), ("新华行持卡人卡号", "ask"), ("NewHolderAccount", "shut"), ("CurrentAccountHolderNo", "shut"),
+    ("本户主卡持卡人卡号", "shut"), ("账户主卡持卡人卡号", "shut"), ("账户主账号持有人账号", "shut"), ("主卡（持卡人）卡号", "shut"),
+    ("主卡-持卡人卡号", "shut"), ("主卡/持卡人卡号", "shut"), ("实际（持有人）账号", "shut"),
+    ("户主卡号", "rule"), ("账户主卡号", "rule"), ("户主本人卡号", "rule"), ("开户人（银行）账号", "rule"), ("本人（现用）卡号", "rule"),
     ("本人主卡卡号", "rule"), ("本人新卡号", "rule"), ("户主现有卡号", "rule"), ("账户持有人账号", "rule"),
     # shut: a word that by its form names a person, a body or a role.
     ("业主账号", "shut"), ("车主账号", "shut"), ("会员卡号", "shut"), ("经办人卡号", "shut"), ("承租人账号", "shut"),

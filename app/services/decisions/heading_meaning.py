@@ -194,7 +194,7 @@ _OTHER_SIDE = re.compile("对方|对手")
 # A word that tells one holder from another, before the word for the holder with none but the letters of known words between: the actual, the new or the present one, or
 # the main card's, is named because somebody else is or was the holder too (coordinator's ruling of 2026-12-27).
 _LETTERS = "".join(sorted({*_HOLDER, *_STATE, *_NOUN} - {"|"}))  # Letters, not words: a word can be cut in many ways.
-_WHICH_HOLDER = re.compile(rf"(?:实际|新|现|当前|在用|正在|(?<!户)主)[{_LETTERS}]*(?:户主|持卡人|持有人|开户人)"
+_WHICH_HOLDER = re.compile(rf"(?:实际|新|现|当前|在用|正在|(?<!户)主|(?<=户)主(?=银行|[卡账帐]))[{_LETTERS}]*(?:户主|持卡人|持有人|开户人)"
                            rf"|(?:actual|new|current|main|primary)(?:[\W_]|{_ENGLISH})*holder", re.I)
 GROUPS = ("unasked", "rule", "shut", "ask")
 
@@ -211,7 +211,7 @@ def _own_number_group(heading):
     heading = unicodedata.normalize("NFKC", heading)
     if _OTHER_SIDE.search(heading):
         return "shut"
-    if _WHICH_HOLDER.search(re.sub(r"\s+", "", heading)):
+    if _WHICH_HOLDER.search(re.sub(r"[\s_\-/().]+", "", heading)):
         return "shut"
     return _group_by_words(heading)
 

@@ -328,7 +328,11 @@ from .cases import ServiceError
 #      same-side-pending-v17): no original is read otherwise, and cases kept from before are counted again.
 #      A waiting row that its table prints a second time names the row of its first print (row_direction_open.again),
 #      and the list of waiting payments shows it once.
-#  78  table-structure-reading-v23: a table that quotes every cell and holds a bare quotation mark inside one ("abc"de") is
+#  78  amount-sign-reading-v24: a payment its bank prints below its reversal within one second is taken back where the
+#      balances of that second put it first; formerly both counted. A reversal or payment printed again goes out with
+#      its pair; formerly the second print counted. Of several equal payments of one day the one a reversal may as well
+#      take back carries a question.
+#      table-structure-reading-v23: a table that quotes every cell and holds a bare quotation mark inside one ("abc"de") is
 #      read; before, the file or the member of an archive was refused whole. A line whose cells cannot be told waits alone.
 REREAD_GENERATION = 78
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
@@ -336,7 +340,7 @@ REREAD_GENERATION = 78
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {78: "f9fa5c871a46257521dd190cadf55150"}
+READINGS_PINNED = {78: "d5599e0b47739945d6c73c3e37df3755"}
 
 
 def readings_digest():
