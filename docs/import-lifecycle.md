@@ -315,6 +315,10 @@ G6 普通文件选择支持多选，逐个执行上传、预览及首次自动�
 
 **第 77 代的冲正原交易。** 按 `amount-sign-reading-v23` 认读：写明冲正、所写编号对不上任何一行的，按时刻取它之前最近、余额接得上的那笔同一对方同额付款，不按表里的位置（见 [automatic-import.md](automatic-import.md)）。重读后，原来照计的冲正与原交易两行都不计；原来配错的改配。付款没有编号而余额接不上的，不与写了编号的冲正配对，两条照计并标待判；冲正写明对方却按余额配走没写对方的付款时，旁边付给该对方的同额付款标待判。
 
+**Generation 80, accounts listed twice (`posting-identity-v18`).** After a reread an account that its table lists whole more than once counts once also where the printed times and the balances disagree; before, a few of its repeated rows counted twice and were asked. It can be reverted as any reread.
+
+**Generation 79, reversals (`amount-sign-reading-v25`).** After a reread a payment and its reversal in a second of more than six rows leave the count where the balances of the second put the payment first; before, both counted and were asked. A reversal takes a payment of its own second before one hours earlier, and an equal payment of another day of the week may carry the question which of them came back. It can be reverted as any reread.
+
 **Generation 78, reversals (`amount-sign-reading-v24`).** After a reread a payment that its bank prints below its reversal within one second leaves the count with it where the balances of that second put the payment first; before, both counted and were asked. A reversal or payment that a table prints again goes out with its pair; before, the second print counted. Of several equal payments of one day, the one a reversal may as well take back still counts and now carries a question. The rules stand in [money-contract.md](money-contract.md). It can be reverted as any reread.
 
 **Generation 78, bare quotation marks.** By `table-structure-reading-v23`, a table that quotes every cell and holds an undoubled quotation mark inside one is read; before, the file, or its member of an archive, was refused whole. The reread adds the rows of such members of archives already imported. A line whose cells cannot be told waits alone. No row that was read before is read otherwise.
@@ -665,7 +669,7 @@ G6数据工具复用顶栏二级菜单；导入确认面板位于原生顶层，
     - 其余证明不了的都计入，并在两笔之间出题，由用户判断。撤回其中一份来源后，仍在的来源照样出题。
     - 两张卡的户名写得不同的，不合并。同一张卡下几个户名各列一遍的，按下文“同一本账各列一遍”。
   - 本方账本表区开头相邻两行逐格相同时，没有进组余额可供下项证明。只有紧随其后的同账本、同币种交易按[余额链](money-contract.md#余额链)从保留行闭合，且时间严格在后，才按 D3 认定重复。已见一次变动进入相同的期末余额却缺后续见证，或表区开头的相同行后立即换账本，第二行待核。只有两条相同行的孤立节选不据此折叠。表区首尾的余额判断都要求原件能确定先后，且同一成员、同一本方账号和币种下没有第三笔能插在两行之间。该范围内混用有时区和无时区的原件时钟时，不能证明孤立，不据此折叠。均有时区时按 UTC 比较。只写日期或不带时区的零点按整日考虑竞争，只写到分钟的取整分钟，写到秒的取整秒，有非零小数秒的取原时点。前一行最晚可能时刻须早于后一行最早可能时刻。例如 `10:00` 与 `10:00:30` 不能据此定先后，`10:00:00` 与 `10:00:30` 可以。
-  - 互为副本的行（`posting-identity-v17`，判断在 `app/posting_prints.py`，绑定在 `app/services/import_reprints.py`）。判为同一笔的行跟随其中先计入的一行，或已登记的流水：规范事实取那一笔的，本行自己读出的不同字段记在 `table_structure_basis.duplicate_support`，原格不动。撤回那一份来源后，仍有效的副本继续支撑同一条流水。
+  - 互为副本的行（`posting-identity-v18`，判断在 `app/posting_prints.py`，绑定在 `app/services/import_reprints.py`）。判为同一笔的行跟随其中先计入的一行，或已登记的流水：规范事实取那一笔的，本行自己读出的不同字段记在 `table_structure_basis.duplicate_support`，原格不动。撤回那一份来源后，仍有效的副本继续支撑同一条流水。
     - 同一本账各列一遍：同一文件、同一本方账号下，除本方卡号和户名外规范事实相同的行，按卡和户名分组，逐次一一对应。未映射原格中的编号不同即为两笔。两行卡号不同的，流水号和交易后余额都写明才逐行认；同一张卡的，没有流水号时须到秒的时刻和交易后余额相同。没有这些依据的，整组须有至少 5 个不同余额或 20 个不同的秒，只有户名不同的至少 5 个秒。
     - 整张表再列：同一次导入（各工作表、压缩包内各文件、同批各文件）里解码后逐格相同的两张表只算一张，放在逐行举证之前。比表头上方说明、表头和各行每格，不看文件名、字节、换行、编码、BOM、引号写法，也不看编号、余额是否写了、有几行同一秒；行尾空格和末尾空行不算不同。同一工作表内另起表头的一段须不止一种行。只共有一部分行的两张表不是整张再列，各行按下列规则逐一判断。原件读不回时，须至少 20 种行读出的各栏全同。
     - 整段再列：连续各行每格原文与固定距离之前的行相同。依据是至少 5 个不同余额并有 5 个不同的秒（或重复处余额接不上），没有余额的至少 20 个不同的秒。

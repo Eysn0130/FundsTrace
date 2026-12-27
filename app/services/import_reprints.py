@@ -1792,22 +1792,40 @@ def relisted(plan, incoming, by_position, actual, records, roles, prints, moved,
 
     members = {plan["records"][pos - 1]["member_path"] for pos in alike}
     members = {member for member in members if headings[member] and all(map(balance_chain.eligible_heading, headings[member]))}
-    sheets = defaultdict(lambda: defaultdict(list))
+    sheets, whole = defaultdict(lambda: defaultdict(list)), defaultdict(list)
     unposted = unposted or {}
+
+    def printed(pos):
+        """The first of the rows equal to this one in every cell, those told to be prints already among them."""
+        first, passed = pos, {pos}
+        while first in prints and prints[first][0] not in passed:
+            first = prints[first][0]
+            passed.add(first)
+        if first == pos:
+            return alike.get(pos, -pos)
+        return alike.get(first, -first) if equal(pos, first) else -pos
+
+    def equal(*positions):
+        same = {original_cells(actual.get((records[at].member, records[at].number))) for at in positions}
+        return len(same) == 1 and None not in same
     for pos in sorted((*by_position, *unposted)) if members else ():
-        if pos in prints or (key := ledger(pos))[0] not in members or not key[1]:
+        if (key := ledger(pos))[0] not in members or not key[1]:
             continue
         row, details = unposted.get(pos) or by_position[pos], plan["records"][pos - 1]["details"]
         if (when := same_ledger_repeat.moment(row)) is None:
+            whole[key].append(posting_prints.Line(pos, 0, None, None, False, None, None))
             continue
         basis, stamp = when[0]
         last = stamp.replace(hour=23, minute=59, second=59, microsecond=999_999) if when[1] else same_ledger_repeat.latest(stamp, details)
         change = same_ledger_repeat.movement(row)
         if change is not None and details.get(balance_chain.BOOK_KIND_FIELD) == balance_chain.LIABILITY_BOOK:
             change = -change    # The balance states what is owed.
-        sheets[key[0]][key[1:]].append(posting_prints.Line(
-            pos, plan["records"][pos - 1]["source_row"], alike.get(pos, -pos), when[0],
-            last - stamp < dt.timedelta(seconds=1), same_ledger_repeat.decimal(row.get("balance")), change, (basis, last)))
+        line = posting_prints.Line(
+            pos, plan["records"][pos - 1]["source_row"], printed(pos), when[0],
+            last - stamp < dt.timedelta(seconds=1), same_ledger_repeat.decimal(row.get("balance")), change, (basis, last))
+        whole[key].append(line)
+        if pos not in prints:
+            sheets[key[0]][key[1:]].append(line)
     found = {}
     for ledgers in sheets.values():
         # A time without an offset has no place among times that state one: of a ledger that writes both, any row
@@ -1815,6 +1833,15 @@ def relisted(plan, incoming, by_position, actual, records, roles, prints, moved,
         found.update(posting_prints.relisted([
             lines if len({line.moment[0] for line in lines}) == 1 else [line._replace(cells=-line.pos) for line in lines]
             for lines in ledgers.values()]))
+    for lines in whole.values():
+        if alike.keys().isdisjoint(line.pos for line in lines):
+            continue
+        told, kept = posting_prints.listed_whole(lines), {}
+        if not all(equal(pos, first) for pos, first in told.items()):
+            continue
+        for pos in sorted({*told, *told.values()}):
+            if pos not in prints and (first := kept.setdefault(told.get(pos, pos), pos)) != pos:
+                found.setdefault(pos, first)
     return found
 
 

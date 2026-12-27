@@ -221,9 +221,10 @@ def test_request_opening_and_availability_do_not_change_source_derived_model(cli
     assert (declared["status"], declared["targets"]) == ("inconsistency", [])
 
 
-def test_cancellation_journal_does_not_disappear_from_public_book_model(client, make_case):
+def test_cancellation_journal_does_not_disappear_from_public_book_model(client, make_case, monkeypatch):
+    import test_cancellation_import_lifecycle
     from test_cancellation_import_lifecycle import paired_source
-    from test_feedback_import_api import preview, complete
+    from test_feedback_import_api import complete, preview, transaction
 
     cid = make_case("Synthetic retained cancellation gap")
     rows = [book_row("B", "EXT", "B", "100.00", "100.00", 0, 1, "SOURCE"),
@@ -233,6 +234,13 @@ def test_cancellation_journal_does_not_disappear_from_public_book_model(client, 
     job = complete(client, cid, preview(client, cid, paired_source()))
     assert job["stage"] == "done", job
     assert client.get(f"/api/v1/cases/{cid}/stats").json()["import_coverage"]["cancelled_records"] == 2
+    # The pair is booked in SYN-A alone: it moved nothing of this ledger.
+    assert client.post("/api/analysis/principal", json=body).json()["status"] == "ok"
+    monkeypatch.setattr(test_cancellation_import_lifecycle, "transaction", lambda **changes: transaction(
+        **{"交易账号": body["account"], "交易卡号": "", **changes}))
+    job = complete(client, cid, preview(client, cid, paired_source(account=False)))
+    assert job["stage"] == "done", job
+    assert client.get(f"/api/v1/cases/{cid}/stats").json()["import_coverage"]["cancelled_records"] == 4
     value = client.post("/api/analysis/principal", json=body).json()
     assert value["status"] == "unknown" and value["targets"] == []
     assert "cancellation_availability_not_established" in value["reasons"]

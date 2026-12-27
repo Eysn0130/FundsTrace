@@ -155,7 +155,7 @@ def _shared_wall_clock_source(case_id, account, currency):
     join evidence_sources p on p.case_id=s.case_id and p.source_id=s.source_id and p.active
     where r.disposition in ('imported','duplicate')
     group by s.source_id,r.member_path""",
-        [case_id, currency, list(principal_ledger.KNOWN_CURRENCIES), account, account, case_id])
+        [case_id, currency, list(principal_ledger.NAMED_CURRENCIES), account, account, case_id])
     members = {}
     for book in books:
         members.setdefault(book["source_id"], set()).add(book["member_path"])
@@ -472,6 +472,8 @@ def evidence(account, incoming, outgoing, interval, *, retain_scope=False, prove
         judgment = f"{reason}，按所选收支金额，最多可关联 {currency} {limit}。"
     elif joint is not None:
         judgment = _allocation_summary(currency, opening, competitors, lower, upper, sum(outtake))
+        if beside := interval.get("open_rows_beside"):
+            judgment += f"本账户另有 {beside} 条其他币种的来源记录待核，不影响本次 {currency} 金额。"
     elif not checks["currency_amount"] or unproved_interval:
         judgment = "区间内有金额或币种无法核定的记录，不能与本笔直接相加。"
     elif not checks["order"]:
@@ -489,7 +491,7 @@ def evidence(account, incoming, outgoing, interval, *, retain_scope=False, prove
             "opening_balance": _money(opening) if checks["own_balance"] else None,
             "closing_balance": _money(closing) if checks["own_balance"] else None,
             "other_entries": competitors, "adjacent_balances": opposite,
-            "conditional_group_share": joint, "evidence_row_ids": refs, "other_evidence_limited": len(values) > 6,
+            "conditional_group_share": joint, "open_rows_beside": interval.get("open_rows_beside", 0), "evidence_row_ids": refs, "other_evidence_limited": len(values) > 6,
             **({"_range_record_ids": [str(row["id"]) for row in rows]} if retain_scope and checks["interval_records"] else {}),
             "interval": {"start": transaction_time.text(start), "end": transaction_time.text(end),
                          "basis": time_basis},

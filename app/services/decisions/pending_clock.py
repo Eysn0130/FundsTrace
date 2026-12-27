@@ -211,6 +211,11 @@ def _stands(session):
 @db.read_lock()
 def originals_stand(case_id):
     """Whether every source with waiting rows still holds the original they were read from."""
+    return check_originals(case_id)
+
+
+def check_originals(case_id):
+    """``originals_stand``, each file read outside the connection lock where the caller does not hold it."""
     sources = db.q_raw("""select distinct r.source_id from import_records r
         left join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id
         where r.case_id=? and r.disposition in ('unresolved','review') and o.active is distinct from false""", [case_id])
