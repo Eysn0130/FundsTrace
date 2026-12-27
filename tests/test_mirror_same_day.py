@@ -48,12 +48,23 @@ def folded(cid):
     return db.q_raw("select count(*) n from mirror_pairs where case_id=? and flow_id<>peer_id", [cid])[0]["n"]
 
 
+def registered(monkeypatch, holders):
+    """The account table gives these accounts these holders."""
+    made = mirror_cards._Links.__init__
+
+    def init(self, case_id):
+        made(self, case_id)
+        for account, name in holders.items():
+            self.names[account].add(name)
+    monkeypatch.setattr(mirror_cards._Links, "__init__", init)
+
+
 PAID, GOT = "2041-03-15 10:00:00", "2041-03-15 10:00:20"
 
 
 @pytest.mark.parametrize("lang", ["zh", "en"])
 @pytest.mark.parametrize("ours,theirs", [(True, False), (False, True), (True, True)])
-@pytest.mark.parametrize("number,name,back", [(X, "", True), (X, "李*", True), (X, "李四", False), (B, "李四", False)])
+@pytest.mark.parametrize("number,name,back", [(X, "", True), (X, "李*", True), (X, "李四", False), (X, "李四", True), (B, "李四", False)])
 def test_a_row_written_to_the_day_alone_waits_with_the_one_that_may_be_its_own(client, make_case, lang, ours, theirs, number, name, back):
     cid = make_case("Synthetic day alone")
     book(client, cid, A, [(PAID, number, name, True)], lang=lang, day=ours)
@@ -76,11 +87,7 @@ def test_a_row_with_a_time_and_no_number_waits_later_that_day(client, make_case,
 def test_a_holder_only_the_account_table_names(client, make_case, monkeypatch):
     """The receipt names the payer's holder, whom the payer's own rows never write."""
     cid = make_case("Synthetic register")
-    held = mirror_cards._Links.holders
-
-    def holders(self, account):
-        return held(self, account) | ({"张三"} if account == A else set())
-    monkeypatch.setattr(mirror_cards._Links, "holders", holders)
+    registered(monkeypatch, {A: "张三"})
     book(client, cid, A, [(PAID, B, "李四", True)], holder="")
     book(client, cid, B, [(GOT, "", "张三", False)])
     assert groups(cid) == [moved(cid)]
@@ -96,6 +103,7 @@ def test_a_holder_only_the_account_table_names(client, make_case, monkeypatch):
     ((PAID, "", "", True), [(GOT, "", "", False)], True),  # Amount and day alone.
     ((PAID, X, "", True), [(GOT, "", "", False)], True),
     ((PAID, B, "李四", True), [(GOT, "6222********0404", "", False)], True),  # A number that is not A's.
+    ((PAID, B, "李四", True), [(GOT, "6.2284E+17", "", False)], True),  # Nor these digits.
     ((PAID, X, "", True), [("2041-03-15 10:20:00", A, "张三", False)], False),  # Both write a number and a time.
 ])
 def test_what_speaks_against_it_or_says_too_little_asks_nothing(client, make_case, payment, receipts, day):
@@ -112,6 +120,29 @@ def test_a_second_payment_that_may_be_the_receipts_leaves_it_unasked(client, mak
     book(client, cid, C, [third])
     book(client, cid, B, [(GOT, "", "", False)], day=True)
     assert groups(cid) == []
+
+
+@pytest.mark.parametrize("in_b,in_c", [(1, 1), (1, 9), (9, 1)])
+def test_a_holder_of_two_books_leaves_open_which_was_paid(client, make_case, in_b, in_c):
+    cid = make_case("Synthetic two books of one holder")
+    book(client, cid, A, [(PAID, X, "李四", True)])
+    for own, count in ((B, in_b), (C, in_c)):
+        book(client, cid, own, [(f"2041-03-15 1{k}:00:00", "", "", False) for k in range(count)], day=True, holder="李四")
+    assert groups(cid) == []
+
+
+@pytest.mark.parametrize("names_back", [False, True])
+def test_the_book_that_names_the_payer_is_not_hidden_behind_another(client, make_case, monkeypatch, names_back):
+    """The holder of B and C stands in the account table alone; C's receipt writes the payer's number."""
+    cid = make_case("Synthetic register of two")
+    registered(monkeypatch, {B: "李四", C: "李四"})
+    book(client, cid, A, [(PAID, X, "李四", True)])
+    book(client, cid, B, [(GOT, "", "", False)], day=True, holder="")
+    if names_back:
+        book(client, cid, C, [(GOT, A, "张三", False)], day=True, holder="")
+    found = groups(cid)
+    # Two may be it, and neither is offered as the only one.
+    assert found == ([] if names_back else [moved(cid)])
 
 
 def test_a_pair_that_waits_already_is_asked_about_once(client, make_case):
