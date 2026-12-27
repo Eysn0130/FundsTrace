@@ -673,14 +673,15 @@ def _pairs(facts):
         owing, answered = {("", fact["row"]) for fact in printed if fact["owed"]}, {("", fact["row"]) for fact in facts if fact["kept"]}
         ledgers = sign._Ledgers(facts, {}, owing, frozenset(), idle)
         never, unclear = sign._never_moved(facts, idle, answered, owing) if idle else ({}, set())
-        doubts, apart = {}, {*answered, *never, *unclear}
-        paired = sign._told_pairs(facts, ledgers, apart, doubts, idle)
+        doubts, rivals, apart = {}, {}, {*answered, *never, *unclear}
+        paired = sign._told_pairs(facts, ledgers, apart, doubts, idle, rivals)
         # One that may as well take back another row takes back none, as in one file, and another may then take its payment.
         while paired and (fresh := sign._of_waiting(facts, idle, ledgers, paired, {*answered, *never})):
             apart |= fresh
             unclear |= fresh
             doubts.clear()
-            paired = sign._told_pairs(facts, ledgers, apart, doubts, idle)
+            rivals.clear()
+            paired = sign._told_pairs(facts, ledgers, apart, doubts, idle, rivals)
         paired.update(never)
         if idle:
             left = [fact for fact in idle if ("", fact["row"]) not in never]
@@ -697,6 +698,13 @@ def _pairs(facts):
             if not fact["kept"] and not (_answered(fact, other) and _answered(printed[paired["", row]], other)):
                 for record in fact["rows"]:
                     found.setdefault(record, ("possibly_reversed", False, *other["record"], _flows(fact)))
+        for mark, row in rivals.items():
+            # Counted, and asked about: its reversal took the nearest of several equal payments.
+            fact, other = printed[mark[1]], printed[row]
+            if mark not in paired and ("", row) in paired and not fact["kept"] and not (
+                    _answered(fact, other) and _answered(printed[paired["", row]], other)):
+                for record in fact["rows"]:
+                    found.setdefault(record, ("equal_beside", False, *other["record"], _flows(fact)))
         here = set()
         for fact in facts:
             if fact.get("rivals") and ("", fact["row"]) in paired:
@@ -858,6 +866,8 @@ def note(case_id, flow_id):
                 "两条都保留原行，不计入统计和画布。")
     if row["role"] == "possibly_reversed":
         return sign.NAMED_BESIDE.format(f"{file}第 {row['source_row']} 行") + "；本行照常计入，待判定。"
+    if row["role"] == "equal_beside":
+        return sign.EQUAL_BESIDE.format(f"{file}第 {row['source_row']} 行") + "；本行照常计入，待判定。"
     if not row["reason_code"] or row["reason_code"] not in (sign.PAIRED, "matched_cancellation"):
         return f"本行可能冲正{file}第 {row['source_row']} 行：{sign.OFFSET_PARTY}；本行照常计入，待判定。"
     return (f"{file}第 {row['source_row']} 行与本行时间对得上、金额相同，在那份文件里已配成一对冲正；"
