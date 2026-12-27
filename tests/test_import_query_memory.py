@@ -75,6 +75,26 @@ def test_a_few_records_are_read_in_a_small_budget(database, wide_case, name):
         c.execute("create temp table held as select details_json from import_records")
 
 
+def test_a_file_is_compared_with_a_large_case_as_an_import_reads_it(database, wide_case):
+    """A preview's queries: left to the planner, a case of one large file has its whole journal held."""
+    from app.services import imports
+    asked = {1_000_000 + i for i in range(1, 40)}
+    policy = "select current_setting('disabled_optimizers'),current_setting('threads')"
+    resting = database.con().execute(policy).fetchone()
+    database.con().execute("set memory_limit='64MiB'")
+    with pytest.raises(duckdb.OutOfMemoryException), database.transaction():
+        _ask("stated by each row", wide_case, asked)
+    with imports._reading_transaction(wide_case) as c:
+        assert "join_order" in c.execute(policy).fetchone()[0]
+        _ask("stated by each row", wide_case, asked)
+    assert database.con().execute(policy).fetchone() == resting
+    # A case that fits the budget, an unknown one and none keep the interactive policy.
+    database.con().execute("set memory_limit='1GiB'")
+    for case in (wide_case, str(wide_case), "SYN", 10**9, None):
+        with imports._reading_transaction(case) as c:
+            assert c.execute(policy).fetchone() == resting
+
+
 @pytest.mark.parametrize("name,budget", [("rows to review", 48), ("every row, all marked", 160), ("why a row is reviewed", 48), ("a reversal", 64),
                                          ("a party a copy names", 16), ("parties the copies name apart", 48)])
 def test_a_page_reads_a_few_records_in_a_small_budget(database, wide_case, name, budget):
@@ -236,12 +256,17 @@ def _book(own, other, sign, second, *, crossed=False, note="合成"):
 
 
 def test_no_query_of_these_imports_holds_the_journal(client, database, make_case, monkeypatch):
-    seen, held, connect = {}, [], database.con
+    from app.services import upgrade_reread
+    seen, held, previewed, connect = {}, [], [], database.con
     case = make_case("SYN-plans")
+    # As for a large case, whose previews are read as an import reads them too.
+    monkeypatch.setattr(upgrade_reread, "_record_count", lambda case_id: 10**9)
 
     def imported(name, data):
+        known = len(seen)
         preview = client.post(f"/api/v1/cases/{case}/imports/preview", files={"file": (name, data)}).json()
         body = {"mode": preview["mode"], "mapping": preview["mapping"], "mark_accounts": []}
+        previewed.append(len(seen) - known)
         if ready := preview.get("ready_evidence") or preview.get("layout_review"):
             body["ready_revision"] = ready["revision"]
         place = f"/api/v1/cases/{case}/imports/{preview['import_id']}"
@@ -258,4 +283,5 @@ def test_no_query_of_these_imports_holds_the_journal(client, database, make_case
     imported("SYN-payer-again.csv", _book(PAYER, PAYEE, "出", 0, note=""))
     assert database.q_raw("select count(*) n from mirror_groups where facts_json like '%serial_conflict%'")[0]["n"]
     assert {place.split(":")[0] for place in seen.values()} >= {"_pair_sources", "_reversals", "declared_references"}
+    assert any(previewed)
     assert not held

@@ -1687,6 +1687,15 @@ def _bind_shared_cancellation_plan_history(case_id, plan, stats, excluded=()):
         stats.update(plan["stats"])
 
 
+def _reading_transaction(case_id):
+    """The transaction in which a file read is compared with the case: a preview's, before anything is written.
+
+    It asks what the commit asks (``_bind_table_plan``), so a case too large for the resting budget is read as an
+    import reads it. Left to the planner, the join of a case of few large files holds every record's details in memory."""
+    known = db.q_raw("select id from cases where cast(id as varchar)=?", [str(case_id)]) if case_id is not None else ()
+    return db.case_transaction(known[0]["id"]) if known else db.transaction()
+
+
 def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), retained_reasons=None, commit=False, excluded_sources=(),
                      preview_changes=None, check_repeat_v2=False, reviewed=False):
     plan = parsed[0].attrs.get("table_plan")
@@ -2792,7 +2801,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
             request[import_column_decision.ROWS] = row_directions
         evidence_resolution.operation_context(parsed, session["sha256"])
         pure_stamp = None if is_pdf else import_preview_cache.stamp(parsed)
-        with db.transaction(), ExitStack() as preview_changes:
+        with _reading_transaction(cid), ExitStack() as preview_changes:
             if books:
                 books.verify_ready_case(cid)
             if cancelled.is_set():
@@ -3056,7 +3065,7 @@ def _before_reference_rule(source, session, request, proof):
 
 def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_physical_layout=False, trial_roles=False,
                trial_layout_decision=None, field_note_policy=None, reference_trial=None, reference_rule=False, subaccount_choice=None, posting_ballot=None):
-    with db.transaction():
+    with _reading_transaction(case_id):
         session = _session(case_id, import_id, surface, bind=True)
         if session["stage"] in _active_stages or session["stage"] == "done":
             raise ServiceError(409, "import_already_started", "任务已开始或已完成，请查看导入进度")
