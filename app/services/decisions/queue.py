@@ -76,6 +76,9 @@ class Feed(NamedTuple):
     pending: Callable[[int, "int | None"], "list[str]"]
     ask: Callable[[Any, int, str], Any]
     questions: Callable[[], "tuple[str, ...]"]
+    # `shown(case_id, position)`: the positions a canvas marks while this one is asked, where the question stands for
+    # others. Called under the queue's lock: it reads no database and answers from what `pending` has listed.
+    shown: "Callable[[int, str], tuple[str, ...]] | None" = None
 
 
 @dataclass(eq=False)
@@ -115,18 +118,30 @@ def _measured(domain, runtime):
                for entry in calibration.unit_entries(domain, question, model))
 
 
-def register_feed(domain, pending, ask, questions):
+def register_feed(domain, pending, ask, questions, shown=None):
     """A domain's own feed, registered when its module loads. Domains are listed in `registry.DOMAINS` order."""
     if domain not in registry.DOMAINS:
         raise ValueError("unregistered decision domain")
-    _feeds[domain] = Feed(pending, ask, questions)
+    _feeds[domain] = Feed(pending, ask, questions, shown)
+
+
+def shown(case_id, domain, position):
+    """Where a question at work is displayed: at its own position, or where its domain says. A hint only: it never
+    breaks the read that asks for it."""
+    feed = _feeds.get(domain)
+    try:
+        places = feed.shown(case_id, position) if feed is not None and feed.shown is not None else ()
+    except Exception as error:
+        _log.error("2+1 display failed: %s", type(error).__name__)
+        places = ()
+    return places or (position,)
 
 
 def _load_domains():
     """The domains register their feeds when loaded. Not loaded while no answer of theirs could be written back:
     loading them takes a moment, and it is a canvas that is being read."""
     if _calibrated("pair") or _calibrated("trace"):
-        from . import pair_group, trace_route  # noqa: F401
+        from . import number_question, trace_route  # noqa: F401
 
 
 # Every binding names these; an import also its preview revision.
@@ -522,6 +537,7 @@ class DecisionQueue:
             if self._asking is not None and fed is not None and self._asking_for is fed:
                 pending.append(self._asking[1:])
             pending = list(dict.fromkeys([*pending, *(fed.positions if fed is not None and fed.positions else ())]))
+            pending = list(dict.fromkeys((domain, place) for domain, position in pending for place in shown(case_id, domain, position)))
             listing = fed is not None and fed.positions is None and bool({"pair", "trace"} & {*_feeds} - self._idle)
         waiting = None
         if pending:
