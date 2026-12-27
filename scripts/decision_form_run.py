@@ -1,0 +1,157 @@
+"""Development run of the two heading questions alone: what each model says of a heading, whatever the others said.
+
+Not packaged and never run by the product. It is `decision_set_run.py` with another recorder and two kinds of its
+own, so it takes the same options, skips what is already answered and goes on after a stop:
+
+    python scripts/decision_form_run.py form-number|form-party --set QUESTIONS --out ANSWERS --runtime runtime.json \\
+        [--start cpu|vulkan] [--first 1 --last 600] [--data DIR] [--timeout 900] [--device NAME] [--split]
+
+The questions come up by the product's own path: the files are imported, the program finds the column and proves the
+number, and its queue asks. Only what follows is widened, for the measurement:
+  - the two first models answer in both option orders, and the probability of every option is kept (`first`);
+  - the review model gives its two answers for every heading, without a look (`blind`);
+  - where D3-nano gives the allowing meaning at least LOOK in either order, the review also looks with the
+    question's own tools, and gives its two answers again with the look's results in front, whatever it named.
+Nothing here decides anything. No case is traced and no answer is written into an original.
+
+A line of answers.jsonl is {"id", "asked"}; what the models said stands in details.jsonl, by code only.
+form-party reads its first files once for all questions that name the same ones.
+"""
+from hashlib import sha256
+import time
+
+import json
+
+import decision_set_run as frame
+
+LOOK = .5
+
+class Recorder(frame.Recorder):
+    """Keeps the first models' readings and hands the program readings that say nothing, so that it asks the review."""
+
+    def clear(self):
+        super().clear()
+        self.blind, self.first, self.looked = [], [], None
+
+    def __enter__(self):
+        super().__enter__()
+        meaning, ask, look = self.meaning, self.meaning.ask, self.meaning.look
+        kept, first_answers = self.kept["ask_review"], self.native.first_answers
+
+        def told(provider, material, question, options, active):
+            answers = first_answers(provider, material, question, options, active)
+            exchange = getattr(provider, "_first_review", None)
+            self.first.append(None if answers is None or exchange is None else {"order": list(options), "probabilities": {
+                tag: json.loads(text)["answers"]["choice"].get("probabilities") if isinstance(text, (str, bytes))
+                else text["answers"]["choice"].get("probabilities") for tag, text in exchange.pair.responses.items()}})
+            return answers
+
+        def unread(provider, kind, places, active):
+            found = ask(provider, kind, places, active)
+            if found is None:
+                return None
+            silent = []
+            for readings in found:
+                nothing = meaning.Readings({tag: meaning.Reading(None, None) for tag in readings})
+                nothing.digests, nothing.receipts = readings.digests, readings.receipts
+                silent.append(nothing)
+            return tuple(silent)
+
+        def answers(into, provider, kind, place, active, looked):
+            began = time.monotonic()
+            found = kept(provider, kind, *place, active, looked=looked, measure=True)
+            into.append(None if found is None else {**found._asdict(), "seconds": round(time.monotonic() - began, 1)})
+            return found
+
+        def looking(provider, kind, heading, fact, decision, tools, schemas, binding, active, **more):
+            known = [one["probabilities"]["d3-nano"][kind.yes] for one in self.first if one]
+            self.looked = not known or max(known) >= LOOK
+            found = None
+            if self.looked:
+                found = look(provider, kind, heading, fact, decision, tools, schemas, binding, active, **more)
+            if found is None or found.answer is None:
+                answers(self.blind, provider, kind, (heading, fact), active, None)
+            if self.looked:
+                return found
+            failed = meaning.investigate.AgentResult(None, "investigation_reply_invalid", stage="not_looked")
+            return meaning.Look(None, failed.reason, (), failed, meaning._place(kind, heading, fact))
+
+        def measured(provider, kind, heading, fact, active, *, looked=None, measure=False):
+            if looked is None or looked.answer is None:
+                return kept(provider, kind, heading, fact, active, looked=looked)
+            answers(self.blind, provider, kind, (heading, fact), active, None)
+            return answers(self.reviews, provider, kind, (heading, fact), active, looked)
+
+        self.native.first_answers = told
+        meaning.ask, meaning.look, meaning.ask_review = unread, looking, measured
+        return self
+
+
+def _told(recorder):
+    """(the answer line, the details) of one heading. A turn that broke off leaves no answer: the case is run again."""
+    from app.services.decisions import queue
+
+    asked = bool(recorder.readings)
+    if asked:
+        named = recorder.looks[0] if recorder.looks else None
+        wanted = [recorder.readings, recorder.blind, *([recorder.looks] if recorder.looked else ()),
+                  *([recorder.reviews] if named and named["answer"] else ())]
+        if any(len(kept) != 1 or kept[0] is None for kept in wanted) or len(recorder.first) != 2 or None in recorder.first:
+            raise frame.Unfinished("form_incomplete")
+        if named and named["answer"] is None and named["reason"] in queue._OUTCOMES:
+            raise frame.Unfinished("form_" + named["reason"])
+        if broken := next((one["failure"] for one in (*recorder.reviews, *recorder.blind) if one["failure"]), None):
+            raise frame.Unfinished("form_" + broken)
+    return {"asked": asked}, {"first": recorder.first, "readings": recorder.readings, "looks": recorder.looks, "reviews": recorder.reviews,
+                              "blind": recorder.blind}, None
+
+
+def number(client, app, question, folder, recorder, timeout):
+    """The number question of one case: every file imported, the books set as main accounts, the canvas read once."""
+    import decision_set_number as own
+
+    case = int(client.post("/api/v1/cases", json={"name": f"form-{time.time_ns()}"}).json()["id"])
+    for name in question["files"]:
+        own._import(client, case, name, (folder / name).read_bytes(), timeout)
+    for account in question["books"]:
+        own._ok(client.post("/api/main-accounts", json={"case_id": case, "account": account}), "main_account")
+    recorder.clear()
+    with own.measuring(client.app.state.model_runtime):
+        own._ok(client.get("/api/graph", params={"case_id": case}), "graph")
+        if not own.queue.for_app(app).wait_idle(timeout):
+            raise TimeoutError("the question did not finish")
+    return _told(recorder)
+
+
+_cases = {}
+
+
+def party(client, app, question, folder, recorder, timeout):
+    """The question of one table's column, in a case that already holds the first files."""
+    from app.services.decisions import import_queue
+
+    first = [(folder / name).read_bytes() for name in question["first"]]
+    key = tuple(sha256(content).hexdigest() for content in first)
+    if key not in _cases:
+        case = int(client.post("/api/v1/cases", json={"name": f"form-{time.time_ns()}"}).json()["id"])
+        for name in question["first"]:
+            job = frame._job(client, case, frame._preview(client, case, folder / name))
+            if job["stage"] != "done":
+                raise RuntimeError(f"a first file was not imported: {job['stage']}")
+        if not import_queue.settle(app, timeout):
+            raise TimeoutError("the questions of the first files did not finish")
+        _cases[key] = case
+    recorder.clear()
+    view = frame._preview(client, _cases[key], folder / question["table"])
+    if "import_id" not in view:
+        raise RuntimeError(f"the table could not be opened: {view.get('code')}")
+    if not import_queue.settle(app, timeout):
+        raise TimeoutError("the table's question did not finish")
+    return _told(recorder)
+
+
+frame.Recorder = Recorder
+frame.KINDS = {"form-number": number, "form-party": party}
+
+if __name__ == "__main__":
+    frame.main()
