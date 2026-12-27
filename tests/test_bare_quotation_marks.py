@@ -132,6 +132,14 @@ def test_a_heading_without_marks_changes_nothing():
     assert cells_of(read)[0] == HEAD and cells_of(read)[6][-1] == 'a"b'
 
 
+@pytest.mark.parametrize("at", [2, 9])
+def test_a_line_with_cells_without_quotes_is_no_line_of_one_cell(at):
+    lines = [f'"2024-01-{day:02d} 09:00:00",-10.00,{10000 - 10 * day}.00,"房租{day}"' for day in range(1, 11)]
+    lines[at] = lines[at][:-1] + '"x"'
+    written = text('"交易时间","交易金额","余额","摘要说明"', *lines)
+    assert table_quotes.readable(written) is written
+
+
 def test_a_table_that_does_not_quote_every_cell_is_not_touched():
     plain = ",".join
     written = text(plain(HEAD), *(plain(cells) for cells in rows(5)), plain([*rows()[5][:-1], '"a"b"']))
@@ -256,7 +264,7 @@ def test_a_marked_line_of_a_second_table_is_read_by_its_own_heading():
 
 
 @pytest.mark.parametrize("bad", [
-    '"合计","","","","","","7.00","CNY","a"b"', line([*rows()[6][:-2], '合计"x"']), '"","","","","","","","","a"b"'])
+    '"合计","","","","","","7.00","CNY","a"b"', line([*rows()[6][:-2], '合计"x"'])])
 def test_an_open_line_is_no_total(client, make_case, bad):
     case = make_case()
     view = preview(client, case, table((7, bad)).encode())
@@ -268,7 +276,11 @@ def test_an_open_line_is_no_total(client, make_case, bad):
 
 
 @pytest.mark.parametrize("bad", [
-    line(HEAD[:-1]).replace("余额", '余"额'), '"账号：","SYN-0002"x","户名：","李四"', '"币种：","美元"x"'])
+    line(HEAD[:-1]).replace("余额", '余"额'), '"账号：","SYN-0002"x","户名：","李四"', '"币种：","美元"x"',
+    '"账号：","SYN-0002","起始日期","2024-01-08","户名","李"四"', '"账号：SYN-0002","查询日期：","2024-01-08","a"b"',
+    '"单位：万元","打印日期","2024-01-08","x"y"', '"以下金额均为万元","x"y"',
+    '"客户姓名：","李四","客户号","SYN-0002","x"y"', '"6222000000000999","李四","x"y"',
+    '"2024-01-08","账号：SYN-0002","x"y"', '"","","","","","","","","a"b"', '"合计","单位：万元","x"y"'])
 def test_a_line_that_may_speak_of_the_rows_below_it_is_not_passed_over(bad):
     raw = table((7, bad)).encode()
     with pytest.raises(table_import.TableImportError, match="CSV引号或记录结构损坏"):
@@ -365,7 +377,7 @@ def test_the_rust_staging_gives_the_same_rows(client, make_case, monkeypatch):
     from app import import_staging
     if import_staging._native is None:
         pytest.skip("run scripts/build_native.py first")
-    raw, found = table(noted(7, 'a"b"c'), noted(8, '"'), (9, line(rows()[8][:5]) + ',"a"b"')).encode(), []
+    raw, found = table(noted(7, 'a"b"c'), noted(8, '"'), (9, line(rows()[8][:7]) + ',"a"b"')).encode(), []
     for module in (import_staging._native, None):
         monkeypatch.setattr(import_staging, "_native", module)
         case = make_case(f"Rust {module is not None}")

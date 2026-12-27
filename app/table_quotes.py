@@ -141,8 +141,8 @@ def _read(text, mark, record):
         if not before or len(line) < 2 or line[0] != '"' or line[-1] != '"':
             return None  # It may go on in the next line, or be the rest of the one before.
         pieces, _ = _pieces(line, mark)
-        if waits and len(pieces) == 1:
-            return None  # The line before may go on here.
+        if len(pieces) == 1 and (waits or f'"{mark}' in line[1:-1] or f'{mark}"' in line[1:-1]):
+            return None  # The line before may go on here, or it writes cells without quotes.
         if len(pieces) == 1 or _fits(line, mark, columns):  # A line of one cell is a note between the rows.
             waits, sound = False, sound + 1
         else:

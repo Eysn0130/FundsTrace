@@ -20,7 +20,7 @@ from functools import lru_cache
 import hashlib
 import io
 from ipaddress import ip_address
-from itertools import chain, islice, pairwise, zip_longest
+from itertools import chain, islice, pairwise, takewhile, zip_longest
 import json
 from pathlib import Path
 import re
@@ -5126,8 +5126,19 @@ _BLOCK_CLOSING = frozenset((table_structure_reading.TOTAL_REASON, table_structur
                             table_structure_reading.TOTAL_PENDING_REASON, "blank_record"))
 
 
-# Words of a line that says something of the rows below it.
-_STATES_OF_ROWS = re.compile(r"[账帐卡]\s*[号户]|户\s*名|单\s*位|币\s*[种别]")
+_PLAIN_SUM = re.compile(r"[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{1,4}")
+_PLAIN_TOTAL = frozenset(("合计", "总计", "小计", "累计", "本页合计", "本页小计", "本月合计"))
+
+
+def _open_payment(pieces, candidates):
+    """Whether a line whose cells cannot be told is a payment for certain, or a total, and so says nothing of other rows:
+    a time stands under the heading's own time column, before the first cell in doubt, and a sum somewhere."""
+    told = list(takewhile(lambda cell: '"' not in cell, map(_text, pieces)))
+    if not any(_time(_value(told, item)) is not None for item in candidates.get("trade_time", ())):
+        rest = [cell for cell in told[1:] if cell]
+        return bool(candidates and told and told[0] in _PLAIN_TOTAL
+                    and all(_PLAIN_SUM.fullmatch(cell) or cell == "CNY" for cell in rest))
+    return any(_PLAIN_SUM.fullmatch(_text(cell)) for cell in pieces)
 
 
 def _reprint_continues(since, candidates, profile, headers, own_account, foreign_above=(None, None)):
@@ -6588,6 +6599,7 @@ def _strict_source_csv(text, profile, trimmed_cells=None, misaligned_rows=None, 
             except feedback_import.FeedbackImportError:
                 if delimiter != "\t" or not middle or not _quotes_in_calls_only(text, profile):
                     raise
+            told = None  # Not two readings at once.
             rows = _collect_rows(csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True))
         except (csv.Error, feedback_import.FeedbackImportError):
             continue
@@ -16591,11 +16603,6 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         # A line whose cells cannot be told is no heading, total or note and tells nothing of the rows beside it.
         open_lines = sheet.get("open_lines", {})
         if open_lines:
-            for number, kept in open_lines.items():
-                if (not any(_time(cell) is not None for cell in raw_rows[number - 1])
-                        and _STATES_OF_ROWS.search(unicodedata.normalize("NFKC", kept["text"]))):
-                    # No payment: it may state the account, the currency or the columns of the rows below it.
-                    raise TableImportError("CSV引号或记录结构损坏，文件未接纳")
             raw_rows = [[] if number in open_lines else row for number, row in enumerate(raw_rows, 1)]
         header_no, initial_tier = _initial_region(raw_rows, profile, tiers)
         upper_row, upper_labels = None, None
@@ -16984,6 +16991,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                       if orphans and index != pending_leaf else None)
             if index in open_lines:
                 kept = open_lines[index]
+                if not _open_payment(sheet["rows"][index - 1], candidates if header_no is not None and index > header_no + 1 else {}):
+                    # It may state the account, the unit, the currency or the columns of the rows below it.
+                    raise TableImportError("CSV引号或记录结构损坏，文件未接纳")
                 disposition, reason = "unresolved", "row_width"
                 details.update(financial_effect="undetermined", reason=(
                     f"本行（文件第 {kept['line']} 行）的引号没有成对，分不清各格的起止，原文可查，待核后办理。"))
