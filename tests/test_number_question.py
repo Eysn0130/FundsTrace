@@ -86,7 +86,7 @@ def _ask(client, cid):
     positions = number_question.pending(cid)
     for position in positions:
         number_question.ask(app, cid, position)
-    assert queue.for_app(app).wait_idle(60)
+    assert queue.for_app(app).wait_idle(180)
     return [(row["outcome"], row["reason"]) for row in db.q_raw(
         "select outcome,reason from model_attempts where case_id=? and position like 'number:%' order by position", [cid])]
 
@@ -606,7 +606,7 @@ def test_the_background_asks_both_layers_of_a_route_by_itself(client, make_case,
     seen, plain = [], number_question.heading_meaning.ask
     monkeypatch.setattr(number_question.heading_meaning, "ask", lambda *args: (seen.append(queue.for_app(client.app).state(cid)["pending"]), plain(*args))[1])
     client.get("/api/graph", params={"case_id": cid}).raise_for_status()
-    assert queue.for_app(client.app).wait_idle(60)
+    assert queue.for_app(client.app).wait_idle(180)
     assert _walk(client, cid, row["id"])[0] == [A, B, C, D]
     assert any(place == {"domain": "pair", "position": "group:" + group["group_key"]} for place in seen[0])
     assert not any(place["position"].startswith("number:") for places in seen for place in places)

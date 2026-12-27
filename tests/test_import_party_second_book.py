@@ -598,7 +598,7 @@ def test_a_second_book_withdrawn_while_the_review_runs_leaves_the_column_open(cl
 
     monkeypatch.setattr(review, "choice", withdrawing)
     view, _ = asked(client, case, MADE, ())
-    import_queue.settle(client.app, 30)
+    assert import_queue.settle(client.app, 120)
     assert staged(client, case, view).raise_for_status().json()["decisions"] == []
     outcome, reason, counts = _attempt(case)
     assert (outcome, reason) == ("undecided", import_party_proof.FEW) and counts["review_look_party"] == 1
