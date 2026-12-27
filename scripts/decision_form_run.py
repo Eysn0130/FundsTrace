@@ -9,9 +9,11 @@ own, so it takes the same options, skips what is already answered and goes on af
 The questions come up by the product's own path: the files are imported, the program finds the column and proves the
 number, and its queue asks. Only what follows is widened, for the measurement:
   - the two first models answer in both option orders, and the probability of every option is kept (`first`);
-  - the review model gives its two answers for every heading, without a look (`blind`);
+  - the review model gives its two answers for every heading with all headings of the table in front and nothing of
+    a look (`blind`), which is also what it is asked in the form that does not show the look's results again;
   - where D3-nano gives the allowing meaning at least LOOK in either order, the review also looks with the
-    question's own tools, and gives its two answers again with the look's results in front, whatever it named.
+    question's own tools, and gives its two answers again with the look's results in front as well, whatever it
+    named (`reviews`). At LOOK 0 it looks for every heading.
 Nothing here decides anything. No case is traced and no answer is written into an original.
 
 A line of answers.jsonl is {"id", "asked"}; what the models said stands in details.jsonl, by code only.
@@ -24,7 +26,7 @@ import json
 
 import decision_set_run as frame
 
-LOOK = .5
+LOOK = 0
 
 class Recorder(frame.Recorder):
     """Keeps the first models' readings and hands the program readings that say nothing, so that it asks the review."""
@@ -52,14 +54,15 @@ class Recorder(frame.Recorder):
                 return None
             silent = []
             for readings in found:
-                nothing = meaning.Readings({tag: meaning.Reading(None, None) for tag in readings})
+                # No meaning, and support enough for the review to be asked (`heading_meaning.plan`).
+                nothing = meaning.Readings({tag: meaning.Reading(None, None, 1.0) for tag in readings})
                 nothing.digests, nothing.receipts = readings.digests, readings.receipts
                 silent.append(nothing)
             return tuple(silent)
 
-        def answers(into, provider, kind, place, active, looked):
+        def answers(into, provider, kind, place, active, looked, table):
             began = time.monotonic()
-            found = kept(provider, kind, *place, active, looked=looked, measure=True)
+            found = kept(provider, kind, *place, active, looked=looked, measure=True, table=table)
             into.append(None if found is None else {**found._asdict(), "seconds": round(time.monotonic() - began, 1)})
             return found
 
@@ -70,17 +73,17 @@ class Recorder(frame.Recorder):
             if self.looked:
                 found = look(provider, kind, heading, fact, decision, tools, schemas, binding, active, **more)
             if found is None or found.answer is None:
-                answers(self.blind, provider, kind, (heading, fact), active, None)
+                answers(self.blind, provider, kind, (heading, fact), active, None, more.get("table"))
             if self.looked:
                 return found
             failed = meaning.investigate.AgentResult(None, "investigation_reply_invalid", stage="not_looked")
             return meaning.Look(None, failed.reason, (), failed, meaning._place(kind, heading, fact))
 
-        def measured(provider, kind, heading, fact, active, *, looked=None, measure=False):
+        def measured(provider, kind, heading, fact, active, *, looked=None, measure=False, table=None):
             if looked is None or looked.answer is None:
-                return kept(provider, kind, heading, fact, active, looked=looked)
-            answers(self.blind, provider, kind, (heading, fact), active, None)
-            return answers(self.reviews, provider, kind, (heading, fact), active, looked)
+                return kept(provider, kind, heading, fact, active, looked=looked, table=table)
+            answers(self.blind, provider, kind, (heading, fact), active, None, table)
+            return answers(self.reviews, provider, kind, (heading, fact), active, looked, table)
 
         self.native.first_answers = told
         meaning.ask, meaning.look, meaning.ask_review = unread, looking, measured

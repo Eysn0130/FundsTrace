@@ -1,0 +1,68 @@
+"""The development run of the number question's headings, with stand-ins for all three models. Synthetic only."""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from app.services.decisions import number_question
+from app.services.desktop_model_trial import Stated
+from test_number_question import A, B, C, N, SHOP, _book, _look, _reviewer, local  # noqa: F401
+from test_product_card_queue import calibrate
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+FOLDER = os.environ.get("FORM_QUESTIONS")  # a question folder to rehearse whole, before it goes to the real models
+
+
+@pytest.fixture
+def runner(monkeypatch):
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    for name in ("decision_set_run", "decision_set_number", "decision_form_run"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    spec = importlib.util.spec_from_file_location("decision_form_run", SCRIPTS / "decision_form_run.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _questions(folder):
+    if FOLDER:
+        return Path(FOLDER), [json.loads(line) for line in (Path(FOLDER) / "questions.jsonl").open()]
+    one = _book(A, 1000, ("08:00:00", SHOP, "进", 1), ("09:00:00", SHOP, "进", 300), ("10:00:00", N, "出", 300), ("18:00:00", SHOP, "进", 2))
+    two = _book(B, 2000, ("08:00:00", SHOP, "进", 1), ("10:00:02", A, "进", 300), ("11:00:00", C, "出", 300), ("18:00:00", SHOP, "进", 2),
+                extra=[("账户状态", ""), ("主卡号码", N), ("开户网点", "")])
+    at = folder / "cases/h0"
+    at.mkdir(parents=True)
+    (at / "one.csv").write_bytes(one)
+    (at / "two.csv").write_bytes(two)
+    return folder, [{"id": "h0", "files": ["one.csv", "two.csv"], "books": [A, B], "credits": []}]
+
+
+def test_every_heading_gets_both_first_models_a_look_and_the_two_answers_twice(client, local, monkeypatch, tmp_path, runner):  # noqa: F811
+    folder, questions = _questions(tmp_path)
+    runtime = local()
+    calibrate(monkeypatch, runtime, "pair", number_question.CLAIM, number_question.WITNESSED, number_question.questions()[0])
+    # Both first models are sure of another meaning: the review is asked all the same.
+    runtime.single_choice = lambda tag, material, question, options: Stated("OTHER", .97, {"OWN": .01, "FORMER": .01, "OTHER": .97, "NOT": .01})
+    # What the real runtime keeps of an exchange, from which the runner reads every option's probability.
+    said = {"answers": {"choice": {"choice": "OTHER", "probabilities": {"OWN": .01, "FORMER": .01, "OTHER": .97, "NOT": .01}}}}
+    runtime._first_review = SimpleNamespace(pair=SimpleNamespace(responses={"d1-2b": said, "d3-nano": said}))
+    seen, failed = _reviewer(runtime, *[(_look("OWN"), ("OWN",) * 4) for _ in questions]), []
+    monkeypatch.setattr(client.app.state, "model_runtime", runtime, raising=False)
+    with runner.Recorder() as recorder:
+        for question in questions:
+            before = len(seen)
+            try:
+                answer, details, _ = runner.number(client, client.app, question, folder / "cases" / question["id"], recorder, 60)
+                assert answer == {"asked": True} and len(details["looks"]) == len(details["blind"]) == len(details["reviews"]) == 1
+                assert details["blind"][0]["table"] and details["reviews"][0]["table"] and details["reviews"][0]["received"]
+                shown = seen[before + 1]
+                assert "这张表的全部表头" in shown and len(seen) - before == 5
+            except Exception as error:
+                if not FOLDER:
+                    raise
+                failed.append((question["id"], repr(error)[:160]))
+    assert not failed, f"{len(failed)} of {len(questions)}: {failed[:12]}"
