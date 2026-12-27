@@ -248,7 +248,7 @@ def test_a_review_of_formed_first_answers_names_no_first_request_and_checks_no_f
 
     def opening(wrap):
         p = Recording()
-        heading_meaning.ask(p, heading_meaning.PARTY_ACCOUNT, [("往来号码", "several")], lambda: True)
+        heading_meaning.ask(p, heading_meaning.PARTY_ACCOUNT, [("往来号码", heading_meaning.Told("several", (21, 9, 3, 3, 9, 0, 0)))], lambda: True)
         assert p.first_transport == {}  # the heading question's exchange is not the review's
         first = wrap({"d1-2b": trial.Choice("direction", .95), "d3-nano": trial.Choice("status", .73)})
         vote = gates.first_agreement(first, threshold=.75, abstain=("DEFER",))

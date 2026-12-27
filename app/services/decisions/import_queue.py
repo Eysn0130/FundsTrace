@@ -587,6 +587,12 @@ def plan(case_id, import_id, preview, *, layout=None):
     return asks, skipped
 
 
+def _party_fact(counts):
+    """What a second-book question says of its column: `possible` counted three different whole numbers in it, and
+    `import_party_proof.told` how it fits the case's other books."""
+    return heading_meaning.Told("several", tuple(counts[name] for name in heading_meaning.PARTY_ACCOUNT.counts))
+
+
 def _party_asks(case_id, import_id, preview, session, manifest, revision, members, regions, reserved, ends, readings, profile):
     """The questions for the other party's account: one column of a table that names none, whose cells are the accounts
     of the books that write the same payments (import_party_proof). The count is taken before anything is asked."""
@@ -617,11 +623,12 @@ def _party_asks(case_id, import_id, preview, session, manifest, revision, member
                  "region_last_row": ends[member, header], "preview_revision": revision}
         if not (region := _whole_region(case_id, import_id, scope)):
             continue
-        told = import_party_proof.proved(case_id, region)
-        if len(told) != 1:
+        proved = import_party_proof.proved(case_id, region)
+        if len(proved) != 1:
             continue
-        [(column, check)] = told
-        if not heading_meaning.asks(heading_meaning.PARTY_ACCOUNT, region.headings[column], "several"):
+        [(column, _check)] = proved
+        counts = import_party_proof.told(case_id, region, column)
+        if not counts or not heading_meaning.asks(heading_meaning.PARTY_ACCOUNT, region.headings[column], _party_fact(counts)):
             continue  # The column stays open for the user.
         entry, decided = regions[member, header], reserved.get((member, header), {})
         with imports._source(session, snapshot=True) as snapshot:
@@ -631,7 +638,7 @@ def _party_asks(case_id, import_id, preview, session, manifest, revision, member
         asks.append((f"{revision[:12]}:{members.index(member)}:{header}:c{column}", (member, header, f"C{column}"), columns, {
             **scope, "sample_rows": sample, "first": len(sample), "readings": readings, "decided": set(decided), "unread": {},
             "region_fields": (PARTY_FIELD,), "fields": (PARTY_FIELD,),
-            "second_book": {name: check.facts[0].numbers[name] for name in ("rows", "parties", "silent")}}, {item.column: item.heading or "" for item in columns}))
+            "second_book": counts}, {item.column: item.heading or "" for item in columns}))
     return asks
 
 
@@ -879,8 +886,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         are asked what the heading names, not which use the column has (heading_meaning); the program forms this
         question's answers from their readings."""
         kind = heading_meaning.PARTY_ACCOUNT
-        # `possible` counted three different whole numbers in the column.
-        found = heading_meaning.ask(provider, kind, [(headings[target_column], "several")], active)
+        found = heading_meaning.ask(provider, kind, [(headings[target_column], _party_fact(scope["second_book"]))], active)
         if found is None:
             return "stale", True
         [readings] = found
@@ -915,7 +921,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
 
         In a held-out run a review that came to its end leaves `review_path_accepts`, 1 or 0: what this path alone
         gives; `review_path_<reason>` beside a 0 says why. One that did not end leaves none. Only there is the review
-        also asked where the first models agree (`heading_meaning.plan`). Their agreement then stays the answer. A
+        also asked where the first models agree (`heading_meaning.plan`); their agreement is no answer by itself. A
         review that did not come to its end is asked again there too: finished without it, the attempt would hide that
         this case was never measured."""
         # `review_invalid` is here the model's own bad answer (`looked_at`): asked again it is the same.
@@ -929,12 +935,12 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                        review_gate=gates.Gate(False, None, reason) if reason else gates.Gate(True, PARTY_FIELD, None))
 
     def looked_at(provider, decision, tools, schemas, target, context, witness):
-        """A second-book question after the first models left it open. The review looks at the table with its tools,
+        """A second-book question where the first models' lines stand. The review looks at the table with its tools,
         then answers what the heading names in both option orders; a yes needs all three (`heading_meaning`), and
         the program's own proof."""
         kind, heading, table = heading_meaning.PARTY_ACCOUNT, headings[target_column], _table_headings(headings, target_column)
-        first = heading_meaning.formed(kind, named_as["readings"])
-        looked = heading_meaning.look(provider, kind, heading, "several", replace(decision, first=first), tools, schemas,
+        first, fact = heading_meaning.formed(kind, named_as["readings"]), _party_fact(scope["second_book"])
+        looked = heading_meaning.look(provider, kind, heading, fact, replace(decision, first=first), tools, schemas,
                                       target, active, context=context, witness=witness, table=table,
                                       trace=review_trace.sink(DOMAIN, active))
         if looked is None or not active():
@@ -944,7 +950,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                   **({"review_column_delivered": target_column} if result.witness_delivered else {})}
         if looked.reason:
             return path_ended(decision, looked.reason, counts)
-        found = heading_meaning.ask_review(provider, kind, heading, "several", active, looked=looked, table=table)
+        found = heading_meaning.ask_review(provider, kind, heading, fact, active, looked=looked, table=table)
         if found is None or not active():
             return "stale"
         if found.failure == "review_invalid" and not review.refused_answer(provider):

@@ -157,7 +157,14 @@ PARTY_ACCOUNT = Kind(
     # said yes to none of 100 near-misses, and the sealed count was clean without a ratio line; one near-miss (an
     # insured person's account) still passed the lowered support lines and three stood just under them. At 3.25
     # none passes before the review, and the nearest stands further off than two computers were seen to differ.
-    unasked=ONE_SIDE, both_sides=BOTH_SIDES, words="party-account", rival="THIRD", ratio=3.25)
+    unasked=ONE_SIDE, both_sides=BOTH_SIDES, words="party-account", rival="THIRD", ratio=3.25,
+    # What the case's other books say, in the same words whatever they say (`import_party_proof.told`). A heading may
+    # name the other party by its role (a tenant, a farmer); that the numbers fit row by row is then what tells it
+    # from a role beside the payment, and nothing in the heading does. The numbers alone never allow a write.
+    counted="程序拿本案另外几本账本逐行核对过这一列。全表{rows}行，其中{found}行的同一笔收付也记在另一本账本里，"
+            "涉及{books}本账本、{parties}个不同的账户。这{found}行里，这一列写的号码正是那本账本的账户的有{agree}行，"
+            "写了别的号码的有{against}行，看不出的有{open}行。",
+    counts=("rows", "found", "books", "parties", "agree", "against", "open"))
 KINDS = {kind.name: kind for kind in (OWN_NUMBER, PARTY_ACCOUNT)}
 for _kind in KINDS.values():
     if _kind.yes not in _kind.meanings or not _kind.facts or OPEN in _kind.meanings:

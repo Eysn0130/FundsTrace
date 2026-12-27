@@ -72,7 +72,7 @@ def test_the_question_is_asked_where_four_payments_of_three_parties_prove_it_and
     _calibrate(client, monkeypatch, import_party_proof.PATH)
     case = make_case()
     view, questions = asked(client, case, MADE, (0, 1, 2))
-    assert questions == {"C4": {"rows": 6, "parties": 3, "silent": 0}} and view["table_summary"]["accepted"] == len(MADE)
+    assert questions == {"C4": {"rows": len(MADE), "found": 6, "books": 3, "parties": 3, "agree": 6, "against": 0, "open": 0}} and view["table_summary"]["accepted"] == len(MADE)
     assert import_queue.settle(client.app, 10)
     [decision] = staged(client, case, view).raise_for_status().json()["decisions"]
     assert (decision["field"], decision["admission"]) == ("counter_account", "auto")
@@ -181,7 +181,7 @@ def test_the_rival_is_looked_for_again_before_an_answer_is_used():
     ("交易伙伴账号", False), ("往来号码", False), ("PEER_ACCT", False), ("往来名下账户", False)])
 def test_a_heading_that_names_a_name_is_never_asked_as_a_number(heading, named):
     assert heading_meaning.names_a_name(heading) is named
-    assert heading_meaning.asks(heading_meaning.PARTY_ACCOUNT, heading, "several") is not named
+    assert heading_meaning.asks(heading_meaning.PARTY_ACCOUNT, heading, heading_meaning.Told("several", (12, 6, 3, 3, 6, 0, 0))) is not named
 
 
 @pytest.mark.parametrize("heading,speaks", [

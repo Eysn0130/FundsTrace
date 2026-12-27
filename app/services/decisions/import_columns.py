@@ -215,8 +215,8 @@ def flag_rows(first, places):
 
 
 # The question of a column that the case's second books prove. The program counts the matching rows and proves the
-# column by them; no model is shown the counts. Seeing them, a review took a backer's account for the party's.
-SECOND_BOOK_QUESTION = COLUMN_VERSION + "+second-book-v2"
+# column by them; the heading question says them (`heading_meaning.PARTY_ACCOUNT`), this packet only carries them.
+SECOND_BOOK_QUESTION = COLUMN_VERSION + "+second-book-v3"
 
 
 def column_material(column, columns, fields, *, header_row, sample_rows, version=COLUMN_VERSION, region_fields=None,
@@ -230,7 +230,7 @@ def column_material(column, columns, fields, *, header_row, sample_rows, version
     target shows a short value only, never a long text or an account number.
     `unread` {field: import_options.Unread} states the cells of the whole
     target column that cannot be read as an offered use.
-    `second_book` {"rows": n, "parties": n, "silent": n} is what the case's other books say of the target column:
+    `second_book` {name: count} (`import_party_proof.told`) is what the case's other books say of the target column:
     part of the digest, never of the text.
     """
     targets = _TARGETS if version == FIVE_FIELD_VERSION else COLUMN_TARGETS

@@ -321,6 +321,15 @@ def verify(case_id, region, column, *, partners=None, holders=None):
     return claims.checked(claims.Verified("supported", CLAIM, PATH, None, facts, tuple(exclusions), scope))
 
 
+def told(case_id, region, column):
+    """What the question says of the column (`heading_meaning.Kind.counts`): of the table's rows, how many are written in
+    another book, in how many books and by how many accounts, and on how many of them the column writes that account,
+    another number, or nothing that tells. None where nothing can be counted."""
+    count = second_book.count(case_id, region, column)
+    return count and {"rows": len(region.rows), "found": count.proved + count.against + count.partial, "books": count.books,
+                      "parties": count.parties, "agree": count.proved, "against": count.against, "open": count.partial}
+
+
 def proved(case_id, region):
     """[(column, its `claims.Verified`)] of the columns of a region the check supports: what may be asked about."""
     columns = [n for n in sorted(region.cells) if possible(region, n) and not rivals(region, n)]
