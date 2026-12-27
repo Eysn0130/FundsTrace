@@ -1036,7 +1036,7 @@ _UNREAD_TABLE = {"unknown_table", "column_count_mismatch"}
 def waiting_rows(case_id, *, batch_id=None):
     """The rows of the case (or of one batch, withdrawn or not) the ledger does not post."""
     from . import balance_chain, table_import
-    found = []
+    found, one_party = [], {}
     for row in db.q_raw(f"""with waiting as materialized (select r.* from import_records r
                 left join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id
                 where r.case_id=? and r.disposition in ('unresolved','review')
@@ -1076,13 +1076,30 @@ def waiting_rows(case_id, *, batch_id=None):
         except (TypeError, ValueError, InvalidOperation):
             units = None
         # A table without a balance column keeps no facts for the chain; the row's own cells say whose it is.
+        if row["source_id"] not in one_party:
+            one_party[row["source_id"]] = _one_party_column(row["source_id"])
         owner = facts.get("account") or balance_chain.account_key(raw.get("self_account") or row["own"])
         found.append(_Waiting(None if "invalid_currency" in issues else raw.get("currency") or facts.get("currency") or row["canonical"], stamp,
                               frozenset(account_keys.spelling_key(end) or end for end in (*ends, *(row["written"] or ())) if end),
-                              units, owner if (row["told"] or named) and "conflicting_field" not in issues else None,
+                              units, owner if (named or row["told"] and one_party[row["source_id"]]) and "conflicting_field" not in issues else None,
                               (row["source_id"], row["member_path"])
                               if row["reason_code"] in _UNREAD_TABLE and not raw and not facts else None))
     return found
+
+
+def _one_party_column(source_id):
+    """Whether the tables of a source name the other end in the counterparty's column alone, as the import read them. A
+    posted row takes it from a payer's or payee's column too, and what an open one writes there the journal leaves out."""
+    fields = set()
+    for row in db.q_raw("""select s.mapping_json own,cast(json_extract(i.result_json,'$.table_summary.documents[*].mapping') as varchar[]) each
+            from import_sources s left join import_sessions i on i.case_id=s.case_id and i.import_id=s.source_id where s.source_id=?""",
+                        [source_id]):
+        for text in (row["own"], *(row["each"] or ())):
+            try:
+                fields |= {field for field, column in json.loads(text or "{}").items() if column}
+            except (AttributeError, ValueError):
+                return False
+    return bool(fields) and not any(field.startswith(("payer_", "payee_")) and field.endswith(("account", "card")) for field in fields)
 
 
 def known_numbers(case_id, accounts):
@@ -1265,7 +1282,7 @@ def read_unread_tables(case_id, *, end=None):
         from .services.decisions import pending_clock
         _silent_tables(case_id, {row.table for row in waiting_rows(case_id) if row.table})
         try:
-            pending_clock.originals_stand(case_id)
+            pending_clock.check_originals(case_id)
         except (ServiceError, OSError):
             pass  # Asked again where it decides.
 

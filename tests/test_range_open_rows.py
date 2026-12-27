@@ -112,7 +112,7 @@ def test_an_open_row_holds_back_only_what_it_could_change(client, make_case, gro
     cid = _started(client, make_case, _BOOK)
     # A row that waits for its time alone keeps both ends, its way and its amount.
     timeless = {"side": "出", "clock": "约九点"} if group == "no readable time" else {}
-    lines = [(name, _open(own, peer, **{**written, **timeless}).splitlines(), held) 
+    lines = [(name, _open(own, peer, **{**written, **timeless}).splitlines(), held)
              # Nor does the journal then keep gold as the currency.
              for name, (own, peer, written, held) in {**_TABLE, **({_GOLD: (*_TABLE[_GOLD][:3], True)} if timeless else {})}.items()
              if (written.get("balance", "") is None) is (group == "no balance column")]
@@ -165,6 +165,21 @@ def test_the_book_a_row_names_frees_the_others_whenever_it_comes(client, make_ca
     batches = [imported(client, cid, content, name)["result"]["batch_id"] for content, name in (files if first == "book" else files[::-1])]
     assert not _held(cid)
     client.delete(f"/api/batches/{batches[first != 'book']}", params={"case_id": cid}).raise_for_status()
+    assert _held(cid)
+
+
+def test_a_second_party_column_counts_as_on_a_posted_row(client, make_case):
+    """The journal keeps nothing of what an open row writes in it: it may be the account."""
+    cid = _started(client, make_case, _BOOK)
+
+    def beside(value, **written):
+        first, line = _open(D, "", balance=None, **written).decode().splitlines()
+        return f"{first},收款卡号\n{line},{value}\n".encode()
+    batch = imported(client, cid, beside(A, side="出"), "posted.csv")["result"]["batch_id"]
+    assert _range(cid)["reasons"] == ["other_ledger_movement"]
+    client.delete(f"/api/batches/{batch}", params={"case_id": cid}).raise_for_status()
+    assert not _held(cid)
+    _add(client, cid, beside(A, amount="4.00"))
     assert _held(cid)
 
 
