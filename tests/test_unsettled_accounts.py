@@ -57,6 +57,21 @@ def test_a_conflicting_account_that_writes_the_accounts_card_holds_it_back(clien
     assert entity["status"] == "conflict" and _held(cid)
 
 
+@pytest.mark.parametrize("card,held", [("6222********0001", True), ("6222********0002", False)])
+def test_a_masked_card_that_fits_the_accounts_own_holds_it_back(client, make_case, card, held):
+    cid = _case(client, make_case, _book(N, CARD_N) + [_row(N, card, "3 10:00:00", "出", "7.00", "", "N9")], [(M, CARD_N)])
+    assert _held(cid) is held
+
+
+@pytest.mark.parametrize("day,held", [("4 08:00:00", True), ("9 08:00:00", False)])
+def test_an_unsettled_record_beside_the_period_and_an_open_row_in_it_may_cancel(client, make_case, day, held):
+    cid = _case(client, make_case, [_row("", CARD_N, day, "进", "3.00", "", "C0")])
+    accepted(client, cid, [("open.csv", table("transaction", [_row("", "", "3 10:00:00", "出", "3.00", "", "W0")]))])
+    assert db.q_raw("select count(*) n from import_records where case_id=? and disposition='unresolved'", [cid]) == [{"n": 1}]
+    found = principal_ledger.read(cid, A, "CNY", datetime(2026, 1, 3), datetime(2026, 1, 3, 23))
+    assert found["reasons"] == (["unresolved_source_records"] if held else [])
+
+
 @pytest.mark.parametrize("verdict,held", [("copy_serial_differs", True), ("same", True), ("number_differs", False)])
 def test_a_conflicting_account_that_may_be_one_book_with_the_account_holds_it_back(client, make_case, verdict, held):
     cid = _case(client, make_case, _book(N, CARD_N), [(M, CARD_N)])

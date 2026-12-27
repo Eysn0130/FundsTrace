@@ -265,8 +265,9 @@ def read(case_id, account, currency, start, end):
     # do not show that nothing is missing among their records.
     from . import ledger_navigation
 
-    def unsettled(columns, *bounds):
-        return db.q_raw(f"""select s.entity_id,coalesce(e.kind,'') kind,s.endpoint_account account,{columns},count(*) n
+    def unsettled(*bounds):
+        return db.q_raw(f"""select s.entity_id,coalesce(e.kind,'') kind,s.state,s.reason,s.endpoint_account account,
+                s.endpoint_card card,f.self_account own,f.amount,count(*) n
             from resolved_endpoints s
             join {book} f on f.case_id=s.case_id and f.id=s.flow_id
             left join resolution_entities e on e.case_id=s.case_id and e.entity_id=s.entity_id
@@ -275,8 +276,9 @@ def read(case_id, account, currency, start, end):
               and {_WINDOW} and {UNSETTLED} group by all""", [case_id, currency, list(NAMED_CURRENCIES), *bounds])
 
     def beside(low, high):
-        """The units of those that do not say whose they are; None where one cannot be read or they are too many."""
-        found = [entry for entry in unsettled("f.amount", low, high, low, low) if not ledger_navigation.names_its_account(entry)]
+        """The units of those that may be of the account; None where one cannot be read or they are too many."""
+        entries = unsettled(low, high, low, low)
+        found = [entry for entry, may_be in zip(entries, ledger_navigation.unsettled_may_be(case_id, account, entries)) if may_be is not False]
         if sum(entry["n"] for entry in found) > MAX_OPEN_ENTRIES:
             return None
         try:
@@ -285,15 +287,15 @@ def read(case_id, account, currency, start, end):
             return None
 
     outside = 0
-    if entries := unsettled("s.endpoint_card card,f.self_account own", *window):
-        may_be = ledger_navigation.unsettled_may_be(case_id, account, entries)
-        if may_be or may_be is None and not ledger_navigation.balances_close(case_id, account, currency, rows, start, end, beside):
-            reasons.append("account_ledger_identity_unknown")
-        elif may_be is None:
-            outside = sum(entry["n"] for entry in entries if not ledger_navigation.names_its_account(entry))
+    entries = unsettled(*window)
+    answers = ledger_navigation.unsettled_may_be(case_id, account, entries)
+    if True in answers or None in answers and not ledger_navigation.balances_close(case_id, account, currency, rows, start, end, beside):
+        reasons.append("account_ledger_identity_unknown")
+    else:
+        outside = sum(entry["n"] for entry, may_be in zip(entries, answers) if may_be is None)
     # What the journal holds and the ledger does not post holds back the accounts whose money it could change. A
     # caller's completeness assertion cannot override such a gap.
-    held, other_currency, closed = ledger_navigation.unposted_of(case_id, account, currency, rows, start, end)
+    held, other_currency, closed = ledger_navigation.unposted_of(case_id, account, currency, rows, start, end, beside)
     reasons += held
     closed += outside
     if db.q_raw("select 1 from event_members where case_id=? and status='conflict' limit 1", [case_id]):

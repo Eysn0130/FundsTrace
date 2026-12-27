@@ -1399,7 +1399,7 @@ def _kept_ledgers(case_id, accounts):
 def _open_records(case_id):
     """The records that may keep a whole ledger from being read (``principal_ledger.read``): of an own
     account not settled, or with events that contradict each other."""
-    return db.q_raw(f"""select (select sum(hash(s.flow_id,s.entity_id,s.endpoint_account,s.endpoint_card)) from resolved_endpoints s left join resolution_entities e
+    return db.q_raw(f"""select (select sum(hash(s.flow_id,s.entity_id,s.state,s.reason,s.endpoint_account,s.endpoint_card,e.kind,json_extract_string(e.details_json,'$.status'))) from resolved_endpoints s left join resolution_entities e
                 on e.case_id=s.case_id and e.entity_id=s.entity_id
             where s.case_id=? and s.role='self' and {principal_ledger.UNSETTLED}) unsettled,
         (select sum(hash(flow_id)) from event_members where case_id=? and status='conflict') conflicting""", [case_id, case_id])

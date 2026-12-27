@@ -1262,32 +1262,35 @@ def balances_close(case_id, account, currency, rows, start, end, others=None):
     return balance_chain.closed_by_time(case_id, [(*key, min(written), max(written))], index=index, rebuilt=_once("rebuilt", dict))[0]
 
 
-def names_its_account(entry):
-    """Whether a posted row whose own account is not settled writes it as an account, whole (``unsettled_may_be``)."""
-    return entry["kind"] == "account" and _whole(entry["account"] or "")
-
-
 def unsettled_may_be(case_id, account, entries):
-    """Whether posted rows whose own account is not settled may be of this account: True where one is of it or of one
-    it shares a number with or may be one book with, None where one does not say whose it is, else False.
+    """Whether posted rows whose own account is not settled may be of this account, one answer an entry: True for one of
+    it, or of one it shares a number with, that writes a part of its number, or that may be one book with it; None for
+    one that does not say whose it is; else False.
 
-    ``entries``: of each such account its entity, kind, and the numbers its rows write. An account number written whole
-    is another account's unless the case ties the two. A card alone, or a number not known to be an account's, is
-    nobody's yet."""
-    numbers, open_entry = maybe_one(case_id, own_numbers(case_id, account)), not _whole(account)
+    ``entries``: the entity of the row, its kind, and how the row was read and what numbers it writes. An account number
+    written whole is another account's unless the case ties the two. A card alone, or a number not known to be an
+    account's, is nobody's yet."""
+    if not entries:
+        return []
+    numbers = maybe_one(case_id, own_numbers(case_id, account))
     # Read together: a large case has many such accounts, and each would read all of its records.
-    asked = frozenset(entry["entity_id"] for entry in entries)
-    known = _once(("unsettled numbers", case_id, asked), lambda: _of_case(
-        ("unsettled numbers", asked), case_id, lambda: known_numbers(case_id, asked, in_parts=len(asked) > 1)))
-    for entry in entries:
-        written = {account_keys.spelling_key(number) or number for number in (entry["entity_id"], entry["account"], entry["card"], entry["own"]) if number}
-        if entry["entity_id"] == account or (written | known[entry["entity_id"]]) & numbers:
+    known = _of_case("unsettled numbers", case_id, lambda: known_numbers(case_id, [row["entity_id"] for row in db.q_raw(
+        f"""select distinct s.entity_id from resolved_endpoints s left join resolution_entities e
+            on e.case_id=s.case_id and e.entity_id=s.entity_id
+            where s.case_id=? and s.role='self' and {principal_ledger.UNSETTLED}""", [case_id])], in_parts=True))
+
+    def answer(entry):
+        written = {account_keys.spelling_key(number) or number for number in (entry["account"], entry["card"], entry["own"]) if number}
+        if entry["entity_id"] == account or any(_written_in(number, numbers) for number in written | known[entry["entity_id"]]):
             return True
-        open_entry |= not names_its_account(entry)
-    return None if open_entry else False
+        stated = (entry["kind"] == "account" and entry["state"] in ("conflict", "unscoped", "resolved")
+                  and entry["reason"] != "mixed_identifier_undetermined" and _whole(entry["account"] or ""))
+        return False if stated and _whole(account) else None
+
+    return [answer(entry) for entry in entries]
 
 
-def unposted_of(case_id, account, currency, rows, start, end):
+def unposted_of(case_id, account, currency, rows, start, end, others=None):
     """What the journal holds and the ledger does not post, asked of one account in one currency:
     (why its ledger cannot be read as whole, how many rows that write a number of its state another currency, how many
     more the balances leave aside between ``start`` and ``end``, of which ``rows`` are the records: ``balances_close``).
@@ -1315,7 +1318,7 @@ def unposted_of(case_id, account, currency, rows, start, end):
         try:
             concerning = _concerning(case_id, account, currency, rows)
             stand = _once(("waiting originals", case_id), lambda: pending_clock.originals_stand(case_id)) and (
-                not concerning or balances_close(case_id, account, currency, records, start, end))
+                not concerning or balances_close(case_id, account, currency, records, start, end, others))
             closed = len(concerning)
         except (ServiceError, OSError):
             stand = False
@@ -1395,18 +1398,21 @@ def _whole(number):
     return account_keys.whole_number(number) and account_keys.spelling_key(number) is not None and not account_keys.masked(number)
 
 
+def _written_in(end, numbers):
+    """Whether a cell writes one of these numbers: alone, with a currency, a sub-account or anything else beside it, or
+    a part of it that fits."""
+    if end in numbers or any(number in end for number in numbers if len(number) >= account_keys.FULL_DIGITS):
+        return True
+    part = account_keys.partial_number(end)
+    return part is not None and any(map(part[2], numbers))
+
+
 def _may_name(row, numbers):
     """Whether an end of a waiting row writes one of these numbers, or anything but a whole number that may be one."""
-    long = [number for number in numbers if len(number) >= account_keys.FULL_DIGITS]
     for end in row.ends:
         if not end.strip("-—–/\\ "):
             continue  # A dash for no one.
-        if any(number in end for number in long):
-            return True  # With a currency, a sub-account or anything else beside it.
-        if (part := account_keys.partial_number(end)) is not None:
-            if any(map(part[2], numbers)):
-                return True
-        elif end in numbers or not _whole(end):
+        if _written_in(end, numbers) or account_keys.partial_number(end) is None and not _whole(end):
             return True
         elif len(end) < account_keys.FULL_DIGITS and any(number.endswith(end) for number in numbers):
             return True  # The last digits alone.
