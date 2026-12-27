@@ -163,16 +163,18 @@ def _own_counts(case_id, found, classes):
                 between[ends[::-1]].add((payee["self_account"], payer["self_account"]))
     written, batches = defaultdict(lambda: defaultdict(set)), defaultdict(set)
     source, params = mirror_relations.one_book_source(db.case_flows(case_id), [], classes.one_book)
+    # One posting in several lists of a book is no number written twice.
+    copies = sorted(classes.kept) if classes.one_book else []
     for row in db.q_raw(f"""with n as materialized (
                 select id,self_account own,trim(trade_no) number,amount,currency,self_account=payer_account paying,
                        payer_account,payee_account,coalesce(trade_time_utc,trade_time) clock
                 from {source} where case_id=? and self_account in (select unnest(?::varchar[]))
                   and trim(coalesce(trade_no,''))<>''
             ), shared as (select number from n group by 1 having count(distinct own)>1),
-               repeated as (select own,payer_account,payee_account,number from n group by all having count(*)>1)
+               repeated as (select own,payer_account,payee_account,number from n where id not in (select unnest(?::bigint[])) group by all having count(*)>1)
             select n.* from n where number in (select number from shared)
                 or (own,payer_account,payee_account,number) in (select (own,payer_account,payee_account,number) from repeated)""",
-                        [*params, case_id, accounts]):
+                        [*params, case_id, accounts, copies]):
         if mirror_pairs._plain_serial({"trade_no": row["number"]}) is None:
             continue
         written[row["number"]][row["own"]].add((row["amount"], row["currency"], row["paying"], row["clock"]))

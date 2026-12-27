@@ -21,7 +21,7 @@ from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from datetime import timedelta
 
-from . import account_identity, account_keys, balance_chain, counterparty, db, evidence_resolution, mirror_doubts, mirror_pairs
+from . import account_identity, account_keys, balance_chain, counterparty, db, evidence_resolution, mirror_doubts, mirror_pairs, mirror_relations
 
 RULE = "card"
 # Rows this near a card's row are read with it: the farthest a lone record speaks (mirror_pairs.WHOLE_REACH), and a day
@@ -963,6 +963,8 @@ def _answers(case_id, same):
     links = _Links(case_id)
     # The books are here whether or not anything says whose a card is.
     own = links.own or set().union(*_books(case_id).values())
+    numbers = mirror_relations.one_book(case_id)
+    book = lambda number: numbers.get(number, number)
     from . import scoped_flows
     ids = sorted({flow_id for pair in same for flow_id in pair})
     rows = {row["id"]: row for row in db.q_raw(f"""select f.id,f.payer_account,f.payee_account,f.self_account,f.raw_self_account,
@@ -988,7 +990,9 @@ def _answers(case_id, same):
         # The number of a card the other's book lists beside its own account is asked about, whoever else has it (_UNKNOWN).
         tied = [other["self_account"] in links.of(card) | links.listed.get(card, set())
                 for row, other, _ in off for card in [_whole(row["number"])]]
-        if any(not known and row[role + "_account"] in own for known, (row, _, role) in zip(tied, off)):
+        # Nor is another number of the very book the other row stands in another book.
+        if any(not known and row[role + "_account"] in own and book(row[role + "_account"]) != book(other["self_account"])
+               for known, (row, other, role) in zip(tied, off)):
             waiting.append((payer_id, payee_id))
             continue
         for row, other, role in off:

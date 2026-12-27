@@ -1857,15 +1857,39 @@ def _sweep(union, payers, payees, dated, widen):
 def _world(case_id, classes, paired, key):
     """One record of each payment of a relation both ledgers write, whatever its basis; marked reversals included. The
     numbers one ledger was delivered under are one book here; ``copies``: {number: the payment's record in its list}."""
-    rows = [row for row in _two_ledger_rows(case_id, classes.books, cross_basis=True, numbers=classes.one_book)
-            if row["id"] not in paired]
+    rows = _two_ledger_rows(case_id, classes.books, cross_basis=True, numbers=classes.one_book)
+    slot = lambda row: (classes.rep(row["id"]), key(row), row["self_account"])
+    # A payment one list shows reversed is reversed in every list.
+    gone = {slot(row) for row in rows if row["id"] in paired and row["self_account"] in classes.one_book}
+    rows = [row for row in rows if row["id"] not in paired and (not gone or slot(row) not in gone)]
     chosen, copies = classes.distinct(rows, key), defaultdict(dict)
-    for row in sorted(rows, key=lambda row: classes.rank(row["id"])):
-        copies[row["cls"], key(row), row["self_account"]].setdefault(row["book"], row)
+    for row in sorted((row for row in rows if row["self_account"] in classes.one_book), key=lambda row: classes.rank(row["id"])):
+        copies[slot(row)].setdefault(row["book"], row)
     for row in chosen:
-        row["copies"] = copies[row["cls"], key(row), row["self_account"]]
+        row["copies"] = copies.get(slot(row)) or {row["book"]: row}
         row["in_conflict"] = any(one["in_conflict"] for one in row["copies"].values())
     return chosen
+
+
+def _left_out(case_id, pairs, dated, classes):
+    """The payer record IDs of the pairs one record of which is not in the list of the number the other names, and that
+    list is not proved by its balances to lack a row there: what only another list of the book writes may then have been
+    moved under another number."""
+    from . import balance_chain
+    asked = [(payer, row, named) for payer, payee in pairs for row, other in ((payer, payee), (payee, payer))
+             if (named := {one["named"] for one in other["copies"].values()}).isdisjoint(row["copies"])]
+    if not asked:
+        return set()
+    index = balance_chain._movement_index(case_id, {(number, row["currency"]) for _, row, named in asked for number in named},
+                                          account_claims=classes.ledger_claims[1], same_side=classes.kept, numbers=classes.one_book)
+    found = set()
+    for payer, row, named in asked:
+        low, high = _reach(row, dated)
+        offset = row["trade_time"] - _clock(row)
+        if not any(balance_chain.lacks_a_row(index, key, _clamped(low, offset), _clamped(high, offset), owed=key in classes.owed)
+                   for key in ((number, row["currency"]) for number in sorted(named))):
+            found.add(payer["id"])
+    return found
 
 
 def _reciprocal_gaps(case_id, found, references, classes):
@@ -2136,7 +2160,9 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
         stated = [found for one in row["copies"].values() if (found := references.get(one["id"]))]
         if len(row["copies"]) > 1 and stated:
             references[row["id"]] = {scope: set().union(*(found.get(scope, ()) for found in stated)) for found in stated for scope in found}
-    positions = _posting_positions(case_id, rows, classes.owed)
+    # The rows stand under each ledger's first number, ``owed`` under those it was delivered with.
+    positions = _posting_positions(case_id, rows, classes.owed | {
+        (classes.one_book[account], currency) for account, currency in classes.owed if account in classes.one_book})
     told = [frozenset(pair) for pair in classes.expand(apart)]
     spanning = Counter(row["cls"] for row in rows)
     from . import mirror_same_number
@@ -2379,9 +2405,14 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
     if balance_conflicts is not None:
         balance_conflicts.update(gaps)
     timed, daily = [], []
+    left_out = _left_out(case_id, [pair for pair in found if not _shares(references, pair[0]["id"], pair[1]["id"])], dated, classes)
     for payer, payee in found:
         if payer["id"] in gaps:
             wait("reciprocal_balance_gaps", (payer, payee))
+            continue
+        if payer["id"] in left_out:
+            wait("listed_elsewhere", (payer, payee))
+            classes.left_out.add((payer["cls"], payee["cls"]))
             continue
         # A date-only row can compete across midnight but cannot prove a
         # same-day pair there. Even with a shared reference, leave it to
@@ -2507,7 +2538,7 @@ def proof_census(case_id):
         return Counter(), Counter(reason for reason, _ in reasons)
     rows = [row for _, payer, payee, _, _ in found for row in (payer, payee)]
     dated = _precision(case_id, rows)
-    closed = {(pair[0]["id"], pair[1]["id"]) for pair in _closed_between(case_id, [(p, q) for _, p, q, _, _ in found], dated, classes=classes)}
+    closed = {(pair[0]["id"], pair[1]["id"]) for pair in _closed_between(case_id, classes.listed((p, q) for _, p, q, _, _ in found), dated, classes=classes)}
     tally = Counter((kind, (payer["id"], payee["id"]) in closed, alone) for kind, payer, payee, _, alone in found)
     order = [(payer, payee) for kind, payer, payee, _, _ in found
              if kind in {"order_one", "order_many", "same_day"} and (payer["id"], payee["id"]) not in closed]
@@ -3235,7 +3266,7 @@ def _closed_between(case_id, pairs, dated, *, classes, account_claims=None, name
     from . import balance_chain
     windows = list(_ledger_spans(pairs, dated))
     spans = [(row["self_account"], row["currency"], low, high) for row, (low, high) in windows]
-    identified = [(payer["id"], payee["id"]) for payer, payee in pairs] if named else None
+    identified = [{one for row in pair for one in (row["id"], classes.rep(row["id"]))} for pair in pairs] if named else None
     same_side = same_side_representatives(case_id)
     index = balance_chain._movement_index(case_id, {span[:2] for span in spans}, account_claims=account_claims, same_side=same_side,
                                           numbers=classes.one_book) if spans else None
@@ -4093,6 +4124,7 @@ def _with_meetings(case_id, classes, settled, apart, groups):
     # A group may hold another record of the payment than the one kept (_Classes.distinct).
     waits = {classes.rep(flow_id): flow_id for flow_id in sorted(place, key=lambda flow_id: (flow_id in asked, flow_id))}
     met = _meetings(case_id, classes, settled, {payment for payment, flow_id in waits.items() if flow_id in asked}, apart)
+    met += [(*pair, True) for pair in sorted(classes.left_out) if settled.isdisjoint(pair) and (*pair, True) not in met]
     if not met:
         return groups
     apart = classes.expand(apart)
@@ -4612,6 +4644,7 @@ class _Classes:
     def __init__(self, case_id):
         self.case_id = case_id
         self.retired = set()
+        self.left_out = set()  # (payment, receipt) of _left_out: no relation ties them, so they are asked about by themselves
         self.kept = same_side_representatives(case_id)
         self.members = defaultdict(set)
         for flow_id, kept in self.kept.items():

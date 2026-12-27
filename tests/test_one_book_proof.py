@@ -9,7 +9,7 @@ from decimal import Decimal
 
 import pytest
 
-from app import db, mirror_relations
+from app import analysis_snapshot, db, mirror_pairs, mirror_relations
 from test_cross_source_support import register
 from test_ledger_identity import _read
 
@@ -85,6 +85,37 @@ def test_a_receipt_the_named_list_leaves_out_joins(client, make_case):
     cid = _import(client, make_case, NUMBERS[:2], ours, theirs, short=False, lacking={(B, theirs[21][4])})
     assert mirror_relations.one_book(cid) == dict.fromkeys(NUMBERS[:2], B)
     assert _found(cid) == ({"120s": 30}, 0)
+
+
+def test_a_named_list_whole_without_the_receipt_is_no_match(client, make_case):
+    """The receipt and an equal payment stand in the other list alone, and the balances of the named list run on."""
+    ours, theirs = _moves()
+    got = theirs[21]
+    spent = (got[0] + timedelta(minutes=30), SHOP, "合成商店", -got[3], "SYN-D990017")
+    cid = _import(client, make_case, NUMBERS[:2], ours, [*theirs, spent], short=False, lacking={(B, got[4]), (B, spent[4])})
+    assert mirror_relations.one_book(cid) == dict.fromkeys(NUMBERS[:2], B)
+    rows = db.q_raw("""select f.self_account own from mirror_pairs p join flows f on f.id in (p.flow_id,p.kept_id)
+        where p.case_id=? and p.flow_id<>p.kept_id and f.amount=?""", [cid, got[3]])
+    assert A not in {row["own"] for row in rows}
+    assert _found(cid) == ({"120s": 29}, 1)
+    [group] = db.q_raw("""select g.group_key,list(m.flow_id) ids from mirror_groups g join mirror_group_members m
+        on m.case_id=g.case_id and m.group_key=g.group_key where g.case_id=? and g.verdict is null group by 1""", [cid])
+    mirror_pairs.decide(cid, group["group_key"], group["ids"], "same", analysis_snapshot.revision(cid), scope="pair")
+    _read(cid)
+    assert _found(cid) == ({"120s": 29, "decided_same": 1}, 0)
+
+
+def test_a_receipt_reversed_in_one_list_is_no_match(client, make_case, monkeypatch):
+    ours, theirs = _moves()
+    real, serial = mirror_pairs._reversals, theirs[21][4]
+
+    def marked(cid):
+        marks, paired = real(cid)
+        return marks, paired | {row["id"] for row in db.q_raw(
+            "select id from flows where case_id=? and trade_no=? and self_account=?", [cid, serial, B])}
+    monkeypatch.setattr(mirror_pairs, "_reversals", marked)
+    cid = _import(client, make_case, NUMBERS[:2], ours, theirs)
+    assert _found(cid)[0] == {"120s": 29}
 
 
 def test_two_books_with_equal_rows_stay_apart(client, make_case):

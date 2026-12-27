@@ -985,6 +985,18 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
     return answers
 
 
+def lacks_a_row(index, key, start, end, *, owed=False):
+    """Whether the ledger's own balances prove a row missing between the nearest record before ``start`` and the nearest
+    after ``end``. ``index``: the ``_movement_index`` of the ledger."""
+    timelines, intervals, undated, withheld, reach = index
+    clocks, ordered = timelines.get(key, ([], []))
+    before, first, last, beyond = _around((clocks, ordered, reach, intervals.get((key, "own"), ())), start, end)
+    rows = ordered[before:beyond]
+    if key in undated or before == first or last == beyond or any(row["balance"] is None or row["id"] in withheld for row in rows):
+        return False
+    return not _chains_by_time(rows, [reach(row) for row in rows], TIE_ORDERS, lambda: True, owed)
+
+
 def _around(ledger, start, end):
     """(before, first, last, beyond): places in one ledger's records, in time order. From ``first`` to ``last`` stand
     those whose written times reach into [start, end], with all whose times overlap theirs; from ``before`` and to
@@ -1229,7 +1241,8 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None, 
                      for name in fields):
                 if row["book"] == other["book"]:
                     copies.add(key)
-                elif row["book"] and other["book"] and row["self_account"] == other["self_account"]:
+                elif (row["book"] and other["book"] and row["self_account"] == other["self_account"]
+                      and all(row[name] == other[name] for name in fields)):
                     listed_again.add(key)
 
     def reach(row):
