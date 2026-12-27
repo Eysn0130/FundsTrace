@@ -457,7 +457,7 @@ def _one_number(case_id, links, classes, settled, apart, withheld):
     """([(payment, receipt)] proved one transfer, [(payment, receipt)] that wait) of one bank number, written time and
     amount in two books, where nothing else in the case has all three and one row at least names as its other end a
     number that is no book here: a card or account registered to somebody without one, or to several, a number cut or with
-    something behind it. Two books hardly write that by chance, so nobody counts both unasked. It is proved where each end
+    something behind it. Two rows that both moved one book are no such pair (_both_moved). Two books hardly write that by chance, so nobody counts both unasked. It is proved where each end
     is the other's book, or a card that book alone prints on its own rows (_printed), and the number may prove a transfer
     (mirror_same_number). A row that names a third book is that book's."""
     from . import event_resolution, mirror_same_number
@@ -495,6 +495,8 @@ def _one_number(case_id, links, classes, settled, apart, withheld):
                 (row["payee_account"], row["raw_payee_account"]) if _paying(row) else (row["payer_account"], row["raw_payer_account"]))
             row["card"], row["cls"] = _whole(row["number"]), row["id"]
         ends = (payer, payee), (payee, payer)
+        if own.keys().isdisjoint((payer["id"], payee["id"])) and _both_moved(payer, payee, classes):
+            continue
         if (all(row["other"] == other["self_account"] for row, other in ends)
                 or payer["currency"] != payee["currency"] or payer["basis"] != payee["basis"]
                 or mirror_pairs._numbers_contradict(references, payer["id"], payee["id"])
@@ -513,6 +515,17 @@ def _one_number(case_id, links, classes, settled, apart, withheld):
                    "payer_account": payer["self_account"], "payee_account": payee["self_account"]} for payer, payee in sure for row in (payer, payee)],
         dated, classes, lambda row: True, set(), references)} if sure else set()
     return [pair for pair in sure if pair[0]["id"] in proved], [pair for pair in open_pairs if pair[0]["id"] not in proved]
+
+
+def _both_moved(payer, payee, classes):
+    """Whether the two are rows of one book, whichever of its numbers each stands under, and its balance shows that both moved
+    it: money that came in and went out again, no transfer to another book. Not where a row names the book itself."""
+    book = lambda number: classes.one_book.get(number, number)
+    own = book(payer["self_account"])
+    if book(payee["self_account"]) != own or own in (book(payer["other"]), book(payee["other"])) or None in (payer["balance"], payee["balance"]):
+        return False
+    owed = (payer["self_account"], payer["currency"]) in classes.owed
+    return payer["balance"] == payee["balance"] + (payer["amount"] if owed else -payer["amount"])
 
 
 def _printed(links, names, row, other):
