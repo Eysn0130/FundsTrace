@@ -2,6 +2,7 @@
 
 Whatever is expected here follows from the balances or the numbers the rows write, never from what the program answers."""
 import itertools
+import random
 
 import pytest
 
@@ -179,3 +180,88 @@ def test_the_choice_is_asked_over_two_files_and_goes_with_the_reversal(client, m
     _load(client, cid, *(held[name] for name in files))
     assert _money_flows(client, cid) == [(OWN, PARTIES["乙"], "100.00"), IN] and _asked(cid) == ["S201"]
     assert any("冲正没有写明冲正哪一笔" in (note or "") for note in _notes(cid))
+
+
+def _on(day, row):
+    return [row[0], row[1].replace("2025-03-01", f"2025-{day}"), *row[2:]]
+
+
+def _busy(seed):
+    """A payment of 100.00, its reversal, another pair and one to five payments of one second, in one true order whose
+    balances run on, printed in another with the reversal above its payment. (rows, the amounts that stay)."""
+    draw = random.Random(seed)
+    lone = [("乙", 100, "消费"), ("乙", -100, "冲正消费")]
+    pair = [("丙", 55, "消费"), ("丙", -55, "冲正消费")]
+    others = [("甲", amount, "消费") for amount in (11, 18, 25, 32, 39)[:draw.choice((2, 3, 4, 5))]]
+    waiting, order, balance = [lone, pair, *([other] for other in others)], [], 1430
+    while any(waiting):
+        order.append(draw.choice([line for line in waiting if line]).pop(0))
+    rows = []
+    for number, (party, amount, summary) in enumerate(order, 200):
+        balance -= amount
+        rows.append(_row("10:00:00", f"{abs(amount)}.00", f"{balance}.00", "出", party, summary, number))
+    draw.shuffle(rows)
+    paid, back = (next(at for at, row in enumerate(rows) if row[6] == "乙" and ("冲正" in row[7]) == worded) for worded in (False, True))
+    if paid < back:
+        rows[paid], rows[back] = rows[back], rows[paid]
+    return ([FIRST, _row("09:30:00", "70.00", "1430.00", "出", "丙", "消费", 150), *rows,
+             _row("11:00:00", "5.00", f"{balance - 5}.00", "出", "甲", "消费", 400)], sorted(["500.00", "70.00", "5.00", *(f"{amount}.00" for _, amount, _ in others)]))
+
+
+# 5, 10, 12, 29, 33 stood in seconds of more than six rows; in 19, 22 and 38 a row beside the pair on the page spoke against it.
+@pytest.mark.parametrize("seed", (5, 10, 12, 19, 22, 29, 33, 38, *range(100, 112)))
+def test_the_order_is_found_among_the_other_rows_of_a_busy_second(client, make_case, seed):
+    (rows, left), cid = _busy(seed), make_case("一秒多笔")
+    _load(client, cid, rows)
+    assert sorted(amount for *_, amount in _money_flows(client, cid)) == left and _asked(cid) == []
+
+
+def test_a_reversal_that_moved_first_among_many_rows_stays_and_is_asked(client, make_case):
+    """1430 + 100 = 1530 is the only way into the second: the money came in before the equal payment went out."""
+    rows, balance = [], 1430
+    for number, (party, amount, summary) in enumerate((("乙", -100, "冲正消费"), ("甲", 11, "消费"), ("甲", 18, "消费"), ("甲", 25, "消费"),
+                                                       ("甲", 32, "消费"), ("甲", 39, "消费"), ("乙", 100, "消费")), 200):
+        balance -= amount
+        rows.append(_row("10:00:00", f"{abs(amount)}.00", f"{balance}.00", "出", party, summary, number))
+    cid = make_case("一秒多笔先冲正")
+    _load(client, cid, [FIRST, _row("09:30:00", "70.00", "1430.00", "出", "丙", "消费", 150), rows[2], rows[6], rows[0], *rows[3:6], rows[1]])
+    assert [amount for *_, amount in _money_flows(client, cid)].count("100.00") == 2 and _asked(cid) == ["S200"]
+
+
+@pytest.mark.parametrize("day,asked", (("02-28", ["S201"]), ("02-23", ["S201"]), ("02-20", [])))
+def test_an_equal_payment_of_another_day_of_the_week_is_asked_about(client, make_case, day, asked):
+    """The reversal follows its payment within two seconds, and its balance goes back past neither."""
+    cid = make_case("他日同额")
+    _load(client, cid, [_on("02-10", FIRST), _on(day, _row("10:00:00", "100.00", "1400.00", "出", "乙", "消费", 201)),
+                        _row("10:20:00", "100.00", "1300.00", "出", "乙", "消费", 202), _row("10:20:02", "100.00", "1350.00", "出", "乙", "冲正消费", 203)])
+    assert _money_flows(client, cid) == [(OWN, PARTIES["乙"], "100.00"), IN] and _asked(cid) == asked
+
+
+@pytest.mark.parametrize("summary,balance,party", (("冲正消费，原交易流水号S202", "1350.00", "乙"), ("冲正消费", "1400.00", "乙"), ("冲正消费", "1350.00", "丙")),
+                         ids=["the text names the number", "the balance goes back past the one taken", "the other is to another party"])
+def test_another_day_is_not_asked_about_where_the_rows_say_which(client, make_case, summary, balance, party):
+    cid = make_case("他日同额能定")
+    _load(client, cid, [_on("02-10", FIRST), _on("02-28", _row("10:00:00", "100.00", "1400.00", "出", party, "消费", 201)),
+                        _row("10:20:00", "100.00", "1300.00", "出", "乙", "消费", 202), _row("10:20:02", "100.00", balance, "出", "乙", summary, 203)])
+    assert _asked(cid) == [] and [row["trade_no"] for row in db.q_raw(
+        "select trade_no from effective_flows where case_id=? and amount=100", [int(cid)])] == ["S201"]
+
+
+# 1300 - 100 = 1200, - 100 = 1100, + 100 = 1200: the reversal came last and goes back past the one taken. The others follow from nothing.
+@pytest.mark.parametrize("balances,asked", ((("1200.00", "1200.00", "1100.00"), []), (("1950.00", "1290.00", "1177.00"), ["S201"])))
+def test_a_payment_of_the_same_second_goes_before_one_hours_earlier(client, make_case, balances, asked):
+    cid, (back, one, two) = make_case("同秒优先"), balances
+    _load(client, cid, [_on("02-28", FIRST), _row("05:40:00", "100.00", "1400.00", "出", "乙", "消费", 201), _row("09:00:00", "100.00", "1300.00", "出", "丙", "消费", 202),
+                        _row("10:00:00", "100.00", back, "出", "乙", "冲正消费", 203), _row("10:00:00", "100.00", one, "出", "乙", "消费", 204),
+                        _row("10:00:00", "100.00", two, "出", "乙", "消费", 205)])
+    left = [row["trade_no"] for row in db.q_raw("select trade_no from effective_flows where case_id=? and amount=100 order by trade_no", [int(cid)])]
+    assert left in (["S201", "S202", "S204"], ["S201", "S202", "S205"]) and _asked(cid) == asked
+
+
+def test_balances_that_put_the_second_payment_after_the_reversal_leave_the_earlier_one_taken(client, make_case):
+    """1300 + 100 = 1400, then 1400 - 100 = 1300: in its second the reversal moved first."""
+    cid = make_case("同秒在后")
+    _load(client, cid, [_on("02-28", FIRST), _row("05:40:00", "100.00", "1400.00", "出", "乙", "消费", 201), _row("09:00:00", "100.00", "1300.00", "出", "丙", "消费", 202),
+                        _row("10:00:00", "100.00", "1400.00", "出", "乙", "冲正消费", 203), _row("10:00:00", "100.00", "1300.00", "出", "乙", "消费", 204)])
+    assert [row["trade_no"] for row in db.q_raw("select trade_no from effective_flows where case_id=? and amount=100 order by trade_no",
+                                                [int(cid)])] == ["S202", "S204"] and _asked(cid) == []
