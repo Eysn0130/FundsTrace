@@ -1027,19 +1027,20 @@ def _dotted(client, case_id):
 
 
 def test_review2_m1_a_counted_unmatched_reversal_is_dotted_in_every_carrier(client, make_case):
-    """10 出 to B (100 -> 90), 10 出 to C (80) and -10 出 冲正 to D (back to
-    90): no row before it pays that party, so no original is found. The
-    冲正 is counted by its balance (10.00 in): 1 + 10 + 10 + 10 = 31.00, and
-    it is dotted and counted in exports."""
+    """10 出 to B (100 -> 90), 10 出 to C (80) and -9 出 冲正 to D (89): no row
+    before it has that amount, so no original is found. The 冲正 is counted by
+    its balance (9.00 in): 1 + 10 + 10 + 9 = 30.00, and it is dotted and
+    counted in exports. (With -10 back to 90 it takes the 10 to C back,
+    whatever party it names: ruling of 2026-12-27, test_reversal_other_party.)"""
     from app import table_amount_sign
     from test_export_pending_note import descriptions
     headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "余额", "交易币种", "交易流水号", "摘要"]
     rows = [["2030-07-03 09:00:00", A, B, "1.00", "出", "100.00", "CNY", "SYN-U0", "转账"],
             ["2030-07-03 10:00:00", A, B, "10.00", "出", "90.00", "CNY", "SYN-U1", "转账"],
             ["2030-07-03 11:00:00", A, C, "10.00", "出", "80.00", "CNY", "SYN-U2", "转账"],
-            ["2030-07-03 12:00:00", A, D, "-10.00", "出", "90.00", "CNY", "SYN-U3", "冲正"]]
+            ["2030-07-03 12:00:00", A, D, "-9.00", "出", "89.00", "CNY", "SYN-U3", "冲正"]]
     for carrier, case_id, view in _carriers(client, make_case, "Unmatched counted", headers, rows):
-        assert _totals(_stats(client, case_id)) == {"CNY": "31.00"}, carrier
+        assert _totals(_stats(client, case_id)) == {"CNY": "30.00"}, carrier
         details = _records(client, case_id, view)[5]["details"]
         assert table_amount_sign.reversal_marks(details) == ("reversal", None, False), carrier
         dots, ids = _dotted(client, case_id)
@@ -1049,19 +1050,20 @@ def test_review2_m1_a_counted_unmatched_reversal_is_dotted_in_every_carrier(clie
             assert "本案 1 条记录可能为冲正（含未配对的冲正行）、未能证明" in png
 
 
-@pytest.mark.parametrize("variant,total", [("counterparty", "15.00"), ("amount", "14.00")])
+@pytest.mark.parametrize("variant,total", [("counterparty", "1.00"), ("amount", "14.00")])
 def test_review2_m1_a_strict_reversal_without_its_original_is_dotted(client, make_case, variant, total):
-    """32 columns: the 冲正 names another counterparty (1 + 7 + 7), or
-    returns 6.00 of 7.00 (1 + 7 + 6): no original, counted by its balance,
-    dotted in every carrier."""
+    """32 columns: the 冲正 returns 6.00 of 7.00 (1 + 7 + 6): no original,
+    counted by its balance, dotted in every carrier. One that names another
+    counterparty and returns the balance exactly takes the 7.00 back: 1.00,
+    no dot (ruling of 2026-12-27). Its file names the row, the case settles it."""
     from app import table_amount_sign
     reversal = ({"交易对手账卡号": "SYN-ELSEWHERE", "对手身份证号": "SYN-ELSEWHERE-ID"} if variant == "counterparty"
                 else {"交易金额": "-6.00", "交易余额": "99.00"})
     for carrier, case_id, view in _strict_carriers(client, make_case, f"Strict {variant}", _own_number_reversal(reversal=reversal)):
         assert _totals(_stats(client, case_id)) == {"CNY": total}, carrier
         details = _records(client, case_id, view)[4]["details"]
-        assert table_amount_sign.reversal_marks(details) == ("reversal", None, False), carrier
-        assert _dotted(client, case_id)[0] == 1, carrier
+        assert table_amount_sign.reversal_marks(details) == ("reversal", 3 if variant == "counterparty" else None, False), carrier
+        assert _dotted(client, case_id)[0] == (variant == "amount"), carrier
 
 
 def test_review2_m2_a_balance_that_does_not_close_denies_no_written_reversal(client, make_case):
