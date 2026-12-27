@@ -10,7 +10,7 @@ import json
 import time
 
 from app import analysis_snapshot, db
-from app.services.decisions import calibration, heading_meaning, number_question, queue, registry, review
+from app.services.decisions import calibration, heading_meaning, number_question, queue, review
 
 # How often a case is read again after an answer changed it. Each read asks what became open.
 ROUNDS = 12
@@ -80,8 +80,8 @@ def _settle(client, case_id, timeout):
         "select position,outcome,reason,counts_json from model_attempts where case_id=? and domain=? order by recorded_at,rowid",
         [case_id, number_question.DOMAIN])}
     for row in last.values():
-        if (row["outcome"] in ("failed", "stale")
-                or row["outcome"] != "adopted" and row["reason"] and registry.reason_class(row["reason"]) == "unfinished"):
+        # What the program itself asks again, or could not read to the end, is no answer.
+        if row["outcome"] not in ("adopted", "undecided") or row["reason"] == number_question.UNREAD:
             raise Unfinished("question_" + (row["reason"] or row["outcome"]))
     if set(number_question.pending(case_id)) - last.keys():
         raise Unfinished("question_not_asked")
@@ -136,7 +136,7 @@ def answer(client, case_id, case, contents, *, timeout=1800):
         raise Unfinished("credit_not_imported")
     credits = [rows[tuple(credit)] for credit in case["credits"]]
     # A canvas of its own, so that the one a user reads is untouched before the questions.
-    aside = int(_ok(client.post("/api/canvases/save", json={"case_id": case_id, "name": "before", "snapshot": {}}), "canvas")["id"])
+    aside = int(_ok(client.post("/api/canvases/save", json={"case_id": case_id, "name": "before", "snapshot": {}}), "canvas")["canvas_id"])
     before = _steps(client, case_id, credits, aside)
     with measuring(client.app.state.model_runtime):
         attempts, payments = _settle(client, case_id, timeout)
