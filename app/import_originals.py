@@ -45,14 +45,16 @@ def fits_physical_review(rows):
 def _csv_records(wrapper, delimiter):
     budget = [0]
 
-    def lines(stream):
-        while line := stream.readline(MAX_PAGE_BYTES + 1):
+    wrapper = table_quotes.original(wrapper, delimiter)
+
+    def lines():
+        while line := wrapper.readline(MAX_PAGE_BYTES + 1):
             budget[0] += len(line)
             if budget[0] > MAX_PAGE_BYTES:
                 raise ValueError('原始记录内容较大，请另存原件查看')
             yield line
 
-    for row in table_quotes.records(wrapper, delimiter, lines):
+    for row in csv.reader(lines(), delimiter=delimiter, strict=True):
         yield row
         budget[0] = 0
 

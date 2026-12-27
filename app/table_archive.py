@@ -725,8 +725,8 @@ def _declared_intake_table(payload, path, header, encoding, delimiter):
         return None
     role, required = declared
     try:
-        reader = csv.reader(io.StringIO(payload.decode(encoding, errors="strict"), newline=""),
-                            delimiter=delimiter, strict=True)
+        reader = csv.reader(io.StringIO(table_import.table_quotes.readable(payload.decode(encoding, errors="strict")),
+                                        newline=""), delimiter=delimiter, strict=True)
         next(reader)
         for row in reader:
             if len(row) != len(header) or not all(value.strip() for value in row[:required]):

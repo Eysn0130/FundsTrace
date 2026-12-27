@@ -6589,7 +6589,10 @@ def _strict_source_csv(text, profile, trimmed_cells=None, misaligned_rows=None, 
             continue
         if not rows:
             continue
-        header, _, mode = _locate_header(rows, profile)
+        opened = getattr(text, "opened", {})
+        # A line whose cells cannot be told is neither a heading, a note nor a record cut short.
+        told = [[] if number in opened else row for number, row in enumerate(rows, 1)] if opened else rows
+        header, _, mode = _locate_header(told, profile)
         known_auxiliary = frozenset(cell.strip() for cell in rows[0]) in auxiliary and len(rows[0]) == len(set(rows[0]))
         auxiliary_rows = (profile in AUXILIARY_ROWS_ARCHIVE_PROFILES and known_auxiliary
                           and table_archive._auxiliary_role([cell.strip() for cell in rows[0]], profile)[0]
@@ -6608,11 +6611,8 @@ def _strict_source_csv(text, profile, trimmed_cells=None, misaligned_rows=None, 
         valid = not (auxiliary_rows and header is not None)
         # A width difference anywhere else keeps the existing rule.
         trimmed, closing, misaligned, last_full, cut = {}, (), [], 0, {}
-        opened = getattr(text, "opened", {})
         if structure and header is not None:
-            # A line whose cells cannot be told is neither a note nor a record cut short.
-            closing = _closing_notes([[] if number in opened else row for number, row in enumerate(rows, 1)]
-                                     if opened else rows, start)
+            closing = _closing_notes(told, start)
             if middle:
                 last_full = max((number for number, row in enumerate(rows[start + 1:], start + 2)
                                  if len(row) >= width and not any(cell.strip() for cell in row[width:])
@@ -6624,13 +6624,16 @@ def _strict_source_csv(text, profile, trimmed_cells=None, misaligned_rows=None, 
                             rows, start, start + 1, _boundary_candidates(rows[start], profile)):
                         rows[start + 1].append("")
                         cut[start + 2], last_full = (1, {}, ()), start + 2
+                last_full = max(last_full, *opened) if last_full and opened else last_full
                 if last_full and not cut and table_structure_reading.cut_tails_and_twin_headings():
                     # Totals and printed notes may follow the last transaction.
                     last = max(number for number, row in enumerate(rows, 1)
                                if number not in closing and number not in opened and any(cell.strip() for cell in row))
                     region, found = (_last_region(rows, start, last - 1, _boundary_candidates(rows[start], profile), profile)
                                      if len(rows[last - 1]) < width or not text.endswith(("\n", "\r")) else (start, {}))
-                    if last > start + 1 and len(rows[last - 1]) < width and (
+                    if last < max(opened, default=0):
+                        pass  # Another record follows it.
+                    elif last > start + 1 and len(rows[last - 1]) < width and (
                             # A page printed again without the blank end of the first header has records as wide as its own.
                             len(rows[last - 1]) < len(rows[region]) or not table_structure_reading.exported_codes()):
                         lost, untaken, doubts = _cut_tail(rows, region, last - 1, found,
@@ -6724,8 +6727,8 @@ def _physical_lines(text, delimiter, numbers):
     for number, _record in enumerate(reader, 1):
         end = reader.line_num
         if number in wanted:
-            found[number] = {"line": start, "text": opened.get(number, "\n".join(lines[start - 1:end]))[:512],
-                             **({"quotes": True} if number in opened else {})}
+            found[number] = {"line": start, "text": (opened[number]["text"] if number in opened
+                                                     else "\n".join(lines[start - 1:end]))[:512]}
             if len(found) == len(wanted):
                 break
         start = end + 1
@@ -6767,6 +6770,8 @@ def _csv(raw, suffix, profile=IDENTITY_PROFILE):
             sheet["misaligned_rows"] = misaligned
         if cut:
             sheet["cut_tail"] = cut
+        if getattr(text, "opened", None):
+            sheet["open_lines"] = text.opened
         return [sheet]
     choices = []
     for delimiter in ("\t", ",", ";", "|"):
@@ -6801,7 +6806,8 @@ def _csv(raw, suffix, profile=IDENTITY_PROFILE):
             rows = _collect_rows(csv.reader(stream, delimiter=delimiter, strict=True))
     except csv.Error:
         raise TableImportError("CSV引号或记录结构损坏，文件未接纳") from None
-    return [{"path": "table.csv", "name": "", "rows": rows, "sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw), "encoding": encoding, "delimiter": delimiter}]
+    return [{"path": "table.csv", "name": "", "rows": rows, "sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw), "encoding": encoding, "delimiter": delimiter,
+             **({"open_lines": text.opened} if getattr(text, "opened", None) else {})}]
 
 
 class _DecodedCSV:
@@ -15152,7 +15158,8 @@ def _confirmed_csv_sheet(raw, layout):
     except (ValueError, csv.Error, feedback_import.FeedbackImportError):
         raise TableImportError("无法用已确认的范围复读 CSV 原件") from None
     return {"path": "table.csv", "name": "", "rows": rows, "sha256": layout["sha256"],
-            "size": len(raw), "encoding": encoding, "delimiter": delimiter}
+            "size": len(raw), "encoding": encoding, "delimiter": delimiter,
+            **({"open_lines": text.opened} if getattr(text, "opened", None) else {})}
 
 
 def _confirmed_mapping(headers, region, profile):
@@ -16576,6 +16583,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             if profile in EVIDENCE_PROFILES:
                 raw_rows.clear()
             continue
+        # A line whose cells cannot be told is no heading, total or note and tells nothing of the rows beside it.
+        open_lines = sheet.get("open_lines", {})
+        if open_lines:
+            raw_rows = [[] if number in open_lines else row for number, row in enumerate(raw_rows, 1)]
         header_no, initial_tier = _initial_region(raw_rows, profile, tiers)
         upper_row, upper_labels = None, None
         if structure and initial_tier is None and suffix == ".xlsx" and not sections:
@@ -16943,14 +16954,13 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                             note["details"].pop("validation_issues", None)
                             note["details"].update(financial_effect="not_a_flow", reason="以下各行的本方账号说明，不计入资金统计")
                             note.update(disposition="auxiliary", reason_code="preamble")
-            if index in misaligned_rows and header_no is not None and index > header_no + 1:
+            if index in misaligned_rows and index not in open_lines and header_no is not None and index > header_no + 1:
                 # F23: a record of another width between full ones is this row's
                 # matter alone; extra cells go back into one text column only
                 # when the merged row is valid and its own balances close.
-                # Pieces of a line with bare quotation marks do not say which text was one cell.
-                column, merged = (None, None) if "quotes" in misaligned_rows[index] else _merged_misaligned_row(
-                    row, headers, candidates, actual_mode, profile, active_reference_policy, source_contract,
-                    sign_contracts.get(sheet["path"]), sheet["delimiter"])
+                column, merged = _merged_misaligned_row(row, headers, candidates, actual_mode, profile,
+                                                        active_reference_policy, source_contract,
+                                                        sign_contracts.get(sheet["path"]), sheet["delimiter"])
                 structure_notes["misaligned_row"] = {"line": misaligned_rows[index]["line"], **(
                     {"merged_column": column + 1} if merged else {"text": misaligned_rows[index]["text"]})}
                 if merged:
@@ -16962,7 +16972,14 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             orphan = (_orphan_tier_boundary(row, orphans.get(index),
                                            candidates if header_no is None or index > header_no + 1 else {})
                       if orphans and index != pending_leaf else None)
-            if initial_tier and index == initial_tier["parent_row"]:
+            if index in open_lines:
+                kept = open_lines[index]
+                disposition, reason = "unresolved", "row_width"
+                details.update(financial_effect="undetermined", reason=(
+                    f"本行（文件第 {kept['line']} 行）的引号没有成对，分不清各格的起止，原文可查，待核后办理。"))
+                if structure:
+                    structure_notes["misaligned_row"] = {"line": kept["line"], "text": kept["text"][:512]}
+            elif initial_tier and index == initial_tier["parent_row"]:
                 document["tier_parent_rows"].append(index)
                 disposition, reason = "non_transaction", table_tiered_headers.PARENT_REASON
                 details[table_tiered_headers.PROOF_FIELD] = table_tiered_headers.encode(initial_tier)

@@ -6,7 +6,6 @@ the original writes, and records and physical lines keep their numbers. Nothing 
 sound, or whose records cannot be told apart with certainty, is returned as it is, and is refused as before.
 """
 import csv
-from collections import Counter
 from functools import lru_cache
 import io
 import re
@@ -15,11 +14,13 @@ import re
 SEPARATORS = (",", "\t", ";", "|")
 _HEAD_LINES = 32
 _LINE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n|\Z)")
+_LINE_BREAK = re.compile(r"\r\n|\r|\n")
 
 
 class ReadText(str):
-    """A text with its bare marks doubled. ``opened``: {record: its line as the original writes it}, the lines whose
-    cells cannot be told. Such a record holds the pieces of its line and never as many as the table has columns."""
+    """A text with its bare marks doubled. ``opened``: {record: its physical line, its text as the original writes it
+    and how many cells it seems to have}, the lines whose cells cannot be told. Such a record holds the pieces of its
+    line, filled up to a width no other record of the text has."""
     opened = {}
 
 
@@ -72,9 +73,19 @@ def readable(text):
     at = 0
     while at < len(text) and (found := record.match(text, at)):
         at = found.end()
-    if at >= len(text):
+    if at >= len(text) or _strict(text, mark):
         return text
     return _read(text, mark, record) or text
+
+
+def _strict(text, mark):
+    """Whether the strict reader takes the text. It also takes marks inside a cell that opens with none (="001")."""
+    try:
+        for _ in csv.reader(io.StringIO(text, newline=""), delimiter=mark, strict=True):
+            pass
+    except csv.Error:
+        return False
+    return True
 
 
 def _read(text, mark, record):
@@ -82,56 +93,55 @@ def _read(text, mark, record):
     parts, at = [], 0
     while at < len(text):
         if found := record.match(text, at):
-            parts.append((at, found.end(), len(_cells(found[0], mark))))
+            written, width = found[0], len(_cells(found[0], mark))
+            line = written.rstrip("\r\n")
+            if '""' in line and not _pieces(line, mark)[1] and any('"' in cell for cell in _cells(written, mark)):
+                # A record by the rules of CSV, in a table that does not follow them: which cell a separator beside a
+                # mark belongs to cannot be told either.
+                if "\n" in line or "\r" in line:
+                    return None
+                width = None
         else:
-            found = _LINE.match(text, at)
-            parts.append((at, found.end(), None))
+            found, width = _LINE.match(text, at), None
+            if _strict(found[0], mark):
+                return None  # A mark inside a cell that opens with none: no table that quotes every cell.
+        parts.append((at, found.end(), width))
         at = found.end()
-    widths = Counter(width for _, _, width in parts if width is not None and width > 1)
-    if not widths:
-        return None
-    [(columns, _)] = widths.most_common(1)
-    if next(index for index, part in enumerate(parts) if part[2] == columns) > next(
-            index for index, part in enumerate(parts) if part[2] is None):
-        return None
+    # The width of the nearest records before and after each, headings among them: tables may follow each other.
+    widths, near, after = {width for _, _, width in parts if width}, [None] * len(parts), 0
+    for index in range(len(parts) - 1, -1, -1):
+        near[index] = after
+        after = after if (parts[index][2] or 0) < 2 else parts[index][2]
+    free = max(widths, default=0) + 1
 
-    def fits(line):
-        if len(line) < 2 or line[0] != '"' or line[-1] != '"':
-            return False
-        pieces, certain = _pieces(line, mark)
-        return certain and len(pieces) == columns
-
-    result, opened, waits, sound = [], {}, False, 0
+    result, opened, waits, sound, before, physical = [], {}, False, 0, 0, 1
     for number, (start, end, width) in enumerate(parts, 1):
         written = text[start:end]
         line = written.rstrip("\r\n")
-        if width is not None and '""' in line and not _pieces(line, mark)[1] and any(
-                '"' in cell for cell in _cells(written, mark)):
-            # A record by the rules of CSV, in a table that does not follow them: which cell a separator beside a mark
-            # belongs to cannot be told either.
-            if "\n" in line or "\r" in line:
-                return None
-            width = None
+        breaks = _LINE_BREAK.findall(written)
+        first, physical = physical, physical + len(breaks)
+        columns = {before, near[number - 1]} - {0}
         if width is not None:
             result.append(written)
             if not line:
                 continue
             several = "\n" in line or "\r" in line
-            if several and any(fits(each) for each in re.split(r"\r\n|\r|\n", line)):
+            if several and any(_fits(each, mark, columns | {width}) for each in _LINE_BREAK.split(line)):
                 return None  # One cell with line breaks, or records of their own.
-            if waits and (line[0] != '"' or line[-1] != '"' or width != columns and (
-                    several or _patterns(mark)[1].fullmatch(line) is None)):
+            if waits and (line[0] != '"' or line[-1] != '"' or several and width != before
+                          or not several and width != before and _patterns(mark)[1].fullmatch(line) is None):
                 return None  # The line before may go on here.
-            waits, sound = False, sound + 1
+            waits, sound, before = False, sound + 1, width if width > 1 else before
             continue
-        if len(line) < 2 or line[0] != '"' or line[-1] != '"':
+        if not before or len(line) < 2 or line[0] != '"' or line[-1] != '"':
             return None  # It may go on in the next line, or be the rest of the one before.
-        pieces, certain = _pieces(line, mark)
-        if certain and len(pieces) == columns:
+        pieces, _ = _pieces(line, mark)
+        if _fits(line, mark, columns):
             waits, sound = False, sound + 1
         else:
-            opened[number], waits = line, True
-            if len(pieces) == columns:
+            opened[number], waits = {"line": first, "text": line, "cells": len(pieces)}, True
+            pieces.extend([""] * (free - len(pieces)))
+            while len(pieces) in widths:
                 pieces.append("")
         result.append(_quoted(pieces, mark) + written[len(line):])
     if 2 * len(opened) > sound:
@@ -141,38 +151,21 @@ def _read(text, mark, record):
     return read
 
 
-def original(stream):
-    """The decoded stream itself, rewound, or one of its text with the bare marks doubled."""
+def _fits(line, mark, columns):
+    if len(line) < 2 or line[0] != '"' or line[-1] != '"':
+        return False
+    pieces, certain = _pieces(line, mark)
+    return certain and len(pieces) in columns
+
+
+def original(stream, mark):
+    """The decoded stream itself, rewound, or one of its text with the bare marks doubled: what the import reads."""
     head = stream.read(65536)
     stream.seek(0)
-    if separator(head) is None:
+    if separator(head) != mark:
         return stream
-    text = stream.read()
-    if isinstance(read := readable(text), ReadText):
+    read = readable(stream.read())
+    if isinstance(read, ReadText):
         return io.StringIO(read, newline="")
     stream.seek(0)
     return stream
-
-
-def records(stream, mark, lines):
-    """The records of a decoded stream of the original, as ``readable`` reads them, each through ``lines``. Only a table
-    that breaks off under the strict reading is read whole."""
-    done = 0
-    try:
-        for row in csv.reader(lines(stream), delimiter=mark, strict=True):
-            done += 1
-            yield row
-        return
-    except csv.Error:
-        stream.seek(0)
-        if separator(stream.read(65536)) != mark:
-            raise
-        stream.seek(0)
-        text = stream.read()
-        read = readable(text)
-        if read is text:
-            raise
-    again = io.StringIO(read, newline="")
-    for number, row in enumerate(csv.reader(lines(again), delimiter=mark, strict=True), 1):
-        if number > done:
-            yield row

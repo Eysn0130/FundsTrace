@@ -98,7 +98,7 @@ def test_a_cell_with_line_breaks_beside_a_bare_mark_reads_as_before():
 ])
 def test_a_line_whose_cells_cannot_be_told_is_one_record_of_another_width(written):
     read = table_quotes.readable(table((7, written)))
-    assert read.opened == {8: written}
+    assert read.opened == {8: {"line": 8, "text": written, "cells": read.opened[8]["cells"]}}
     found = cells_of(read)
     assert len(found) == 21 and len(found[7]) != len(HEAD)
     assert found[:7] + found[8:] == [HEAD, *rows()[:6], *rows()[7:]]
@@ -110,7 +110,7 @@ def test_a_separator_beside_a_doubled_mark_is_not_given_to_either_cell():
     assert len(cells_of(unclear)[0]) == len(HEAD)
     assert table_quotes.readable(table((7, unclear))) == table((7, unclear))
     read = table_quotes.readable(table((7, unclear), noted(9, 'abc"de')))
-    assert read.opened == {8: unclear} and cells_of(read)[9][-1] == 'abc"de'
+    assert read.opened[8]["text"] == unclear and cells_of(read)[9][-1] == 'abc"de'
 
 
 @pytest.mark.parametrize("changed", [
@@ -173,7 +173,7 @@ def test_a_line_that_cannot_be_read_waits_alone(client, make_case, number, writt
     assert (waiting["source_row"], waiting["reason_code"]) == (number + 1, "row_width")
     note = json.loads(waiting["details"][table_structure_reading.DETAIL_FIELD])["misaligned_row"]
     assert note == {"line": number + 1, "text": bad}
-    assert f"第 {number + 1} 行" in waiting["details"]["reason"]
+    assert f"文件第 {number + 1} 行" in waiting["details"]["reason"]
 
 
 def feedback(count=20, marked=None, bad=None):
@@ -212,6 +212,76 @@ def test_a_feedback_table_keeps_its_other_rows(client, make_case, carrier, bad):
     assert stats["import_coverage"]["unresolved_records"] == bool(bad)
 
 
+HALVES = ["交易时间", "本方账号", "本方户名", "对方账号", "对方户名", "借方金额", "贷方金额", "余额", "币种", "摘要"]
+
+
+def paid(first, last, *more):
+    """Payments out of ``first``.00 to ``last``.00."""
+    balance, found = 10000 - sum(range(first)), []
+    for number in range(first, last + 1):
+        balance -= number
+        found.append([f"2024-01-{number:02d} 09:00:00", "SYN-0001", "张三", f"SYN-1{number:03d}", "李四",
+                      f"{number}.00", "", f"{balance}.00", "CNY", f"转账{number}", *more])
+    return found
+
+
+def without_its_balance(cells):
+    """The line lost a cell; its party's name ends with a mark and a comma, so that it seems to have them all."""
+    return line([*cells[:4], '李",', *cells[5:7], *cells[8:]])
+
+
+@pytest.mark.parametrize("lines, number, total", [
+    # Lines of two cells outnumber the payments.
+    ([line([f"项目{n}", f"值{n}"]) for n in range(9)] + [line(HALVES)]
+     + [without_its_balance(cells) if n == 3 else line(cells) for n, cells in enumerate(paid(1, 6))], 14, "17.00"),
+    # A second table with a column more.
+    ([line(HALVES), *map(line, paid(1, 12)), line([*HALVES, "渠道"])]
+     + [without_its_balance(cells) if n == 2 else line(cells) for n, cells in enumerate(paid(13, 18, "网银"))], 17, "156.00"),
+])
+def test_an_open_line_is_never_counted_whatever_width_it_seems_to_have(client, make_case, lines, number, total):
+    case = make_case()
+    view = preview(client, case, text(*lines).encode())
+    _job, flows, stats = committed(client, case, view)
+    assert stats["amount_totals"] == [{"currency": "CNY", "amount": total}]
+    assert {row["payer_account"] for row in flows} == {"SYN-0001"}
+    [waiting] = [record for record in records(client, case, view) if record["disposition"] == "unresolved"]
+    assert (waiting["source_row"], waiting["reason_code"]) == (number, "row_width")
+
+
+def test_a_marked_line_of_a_second_table_is_read_by_its_own_heading():
+    second = paid(13, 18, "网银")
+    second[2][4] = '李"四'
+    read = table_quotes.readable(text(line(HALVES), *map(line, paid(1, 12)), line([*HALVES, "渠道"]), *map(line, second)))
+    assert read.opened == {} and cells_of(read)[-6:] == second
+
+
+@pytest.mark.parametrize("bad", [
+    '"合计","","","","","","7.00","CNY","a"b"', line(HEAD[:-1]).replace("余额", '余"额'), '"备注：本行"张三"的说明"',
+    line([*rows()[6][:-2], '合计"x"']), '"","","","","","","","","a"b"'])
+def test_an_open_line_is_no_total_heading_or_note(client, make_case, bad):
+    case = make_case()
+    view = preview(client, case, table((7, bad)).encode())
+    _job, _flows, stats = committed(client, case, view)
+    assert stats["amount_totals"] == [{"currency": "CNY", "amount": "203.00"}]
+    [waiting] = [record for record in records(client, case, view) if record["disposition"] != "imported"
+                 and record["reason_code"] != "transaction_valid"]
+    assert (waiting["source_row"], waiting["disposition"], waiting["reason_code"]) == (8, "unresolved", "row_width")
+
+
+def test_a_cell_written_as_a_formula_leaves_the_text_as_it_is():
+    """="00124" opens with no mark: the strict reader takes it, and so did every reader that uses only that."""
+    written = table((7, line(rows()[6]).replace('"SYN-1007"', '="00124"')))
+    assert cells_of(written)[7][3] == '="00124"'
+    assert table_quotes.readable(written) is written
+
+
+def test_the_confirmed_columns_keep_an_open_line_apart():
+    raw = text(line(HALVES), *(without_its_balance(cells) if n == 3 else line(cells)
+                               for n, cells in enumerate(paid(1, 6)))).encode()
+    sheet = table_import._confirmed_csv_sheet(raw, {"encoding": "utf-8-sig", "sha256": ""})
+    assert list(sheet["open_lines"]) == [5] and len(sheet["rows"][4]) != len(HALVES)
+
+
 # Its originals and earlier readings --------------------------------------
 
 def test_the_original_row_shows_the_cells_that_were_read():
@@ -222,6 +292,16 @@ def test_the_original_row_shows_the_cells_that_were_read():
         found = list(found)
     assert found == cells_of(table_quotes.readable(raw))
     assert found[7][-1] == 'abc"de' and found[20] == rows()[19]
+
+
+def test_the_original_view_agrees_with_the_import_and_reads_a_long_table(monkeypatch):
+    # A record by the rules of CSV before the first line that is none, and a mark far behind the limit of one record.
+    unclear = line([*rows()[6][:3], '1"', ',"a', *rows()[6][5:]])
+    raw = table((7, unclear), noted(19, 'abc"de'))
+    monkeypatch.setattr(import_originals, "MAX_PAGE_BYTES", 400)
+    assert len(raw) > 1000
+    found = list(import_originals._csv_records(io.StringIO(raw, newline=""), ","))
+    assert found == cells_of(table_quotes.readable(raw)) and len(found) == 21 and found[19][-1] == 'abc"de'
 
 
 def test_an_earlier_reading_refuses_the_table_as_it_did():

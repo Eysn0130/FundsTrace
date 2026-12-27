@@ -313,7 +313,7 @@ def _source_records(payload, csv_format, *, release_consumed):
         with io.TextIOWrapper(io.BytesIO(payload), encoding=csv_format["encoding"],
                               errors="strict", newline="") as stream:
             csv.field_size_limit(max(csv.field_size_limit(), table_import.MAX_FIELD))
-            reader = csv.reader(table_quotes.original(stream), delimiter=csv_format["delimiter"], strict=True)
+            reader = csv.reader(table_quotes.original(stream, csv_format["delimiter"]), delimiter=csv_format["delimiter"], strict=True)
             def records():
                 for number, cells in enumerate(reader, start=1):
                     table_import._check_row(cells, number)
