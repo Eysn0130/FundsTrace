@@ -615,4 +615,3 @@ def test_the_background_asks_both_layers_of_a_route_by_itself(client, make_case,
 def test_the_question_names_its_parts(local):  # noqa: F811
     [version] = number_question.questions()
     assert len(version) <= 256 and heading_meaning.VERSION in version
-
