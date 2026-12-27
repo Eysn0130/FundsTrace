@@ -239,3 +239,17 @@ def test_a_bank_number_shared_with_another_books_receipt_says_whose_the_number_i
         # Told apart, the two say nothing of each other.
         _force(cid, [_ids(cid, first[2], A)[0], _ids(cid, first[2], other)[0]], "user", "separate")
         assert _state(client, cid)[0].count("number") == 4
+
+
+def test_a_decided_payment_is_found_by_whichever_of_its_records_writes_the_number(client, make_case):
+    """One payment of A's stands twice in its book, as number M and as N, and is decided to be the one in the book of ``other``."""
+    unknown, other = "6222000066660007", "7000000000000606"
+    cid = _case(client, make_case, *_members(extra={A: [("2041-03-20 10:00:00", "出", unknown, "880.00"), ("2041-03-20 15:00:00", "出", N, "880.00")]}),
+                _book(other, "", ("2041-03-20 10:00:01", "进", A, "880.00")))
+    [kept, copy] = [row["id"] for row in db.q_raw(
+        "select id from flows where case_id=? and amount=880 and self_account=? order by trade_time", [cid, A])]
+    [receipt] = _ids(cid, 880, other)
+    _force(cid, [kept, receipt], "user")
+    assert number_proof.prove(cid, N, B).proved
+    db.x("insert into same_side_folds(case_id,flow_id,kept_id) values (?,?,?)", [cid, copy, kept])
+    assert number_proof.prove(cid, N, B).reason == "another_book"
