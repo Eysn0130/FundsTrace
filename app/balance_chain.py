@@ -1141,15 +1141,22 @@ def rows_about(rows, accounts):
             or not numbers.isdisjoint((row["raw_payer_account"], row["raw_payee_account"]))]
 
 
-def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None, records=None):
+def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None, records=None, numbers=None):
     """Index account and counterpart movements once, before judging any window. ``records``: the
-    ``movement_rows`` of these ledgers, when the caller has read them; they are changed here."""
+    ``movement_rows`` of these ledgers, when the caller has read them; they are changed here.
+    ``numbers``: those read as one book (mirror_relations.one_book). What is written of one is written of each; each
+    keeps its own rows and balances."""
     from . import time_precision
+    numbers = numbers or {}
+    asked = defaultdict(list)
+    for account, currency in by_ledger:
+        asked[numbers.get(account, account), currency].append(account)
     # A third ledger may show a missing movement even when no row of the own ledger names it.
     # Read both in one batch, independently of any folds left over from the previous rebuild.
     books = defaultdict(list)
     if records is None:
-        records = movement_rows(case_id, sorted({account for account, _ in by_ledger}))
+        records = movement_rows(case_id, sorted({account for account, _ in by_ledger} | {
+            number for number, first in numbers.items() if any((first, currency) in asked for _, currency in by_ledger)}))
     statements = [data for row in records if row["statement_json"]
                   and (data := read_statement(row["statement_json"])) is not None]
     undated = set()
@@ -1177,6 +1184,9 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None, 
                 if row[side]:
                     row[side] = account_claims.get(row["raw_" + side], row[side])
         own, currency = row["self_account"], row["currency"]
+        row["book"] = own
+        for side in ("self_account", "payer_account", "payee_account") if numbers else ():
+            row[side] = numbers.get(row[side], row[side])
         if row["trade_time"] is None:
             undated.update((account, currency) for account in (own, row["payer_account"], row["payee_account"]))
             continue
@@ -1184,9 +1194,12 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None, 
             books[(own, currency), "own"].append(row)
         if row["payer_account"] != row["payee_account"]:
             for account in (row["payer_account"], row["payee_account"]):
-                if account != own and (account, currency) in by_ledger:
+                if account != row["self_account"]:
                     basis = "utc" if row["trade_time_utc"] is not None else "unqualified"
-                    books[(account, currency), basis].append(row)
+                    for number in asked.get((account, currency), ()):
+                        books[(number, currency), basis].append(row)
+    undated |= {(number, currency) for account, currency in undated if numbers
+                for number in asked.get((numbers.get(account, account), currency), ())}
     stamps = {int(row["id"]): row["trade_time"] for rows in books.values() for row in rows}
     days = {int(key) for key in time_precision.day_only(case_id, stamps)}
     minutes = {int(key) for key in time_precision.whole_minutes(case_id, stamps)}
@@ -1198,13 +1211,13 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None, 
     if same_side:
         affected = set(same_side) | set(same_side.values())
         by_id = {r["id"]: r for r in records if r["id"] in affected}
-        fields = ("self_account", "payer_account", "payee_account", "currency", "amount",
+        fields = ("book", "payer_account", "payee_account", "currency", "amount",
                   "balance", "trade_time", "trade_time_utc")
 
         def listed(copy, kept):
             # A table of payers and payees states the kept row once more and names no book of its own.
             return (not copy["self_account"] and copy["balance"] in (None, kept["balance"])
-                    and all(copy[name] == kept[name] for name in fields if name not in ("self_account", "balance")))
+                    and all(copy[name] == kept[name] for name in fields if name not in ("book", "balance")))
 
         copies = {key for key, kept in same_side.items() if key in by_id and kept in by_id
                   and (key in days) == (kept in days) and (key in minutes) == (kept in minutes)
@@ -1223,6 +1236,7 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None, 
     # Within one precision both ends of the intervals are in the same order. Index each
     # separately so a single date-only record never forces every search to scan a whole day.
     timelines, intervals = {}, _Movements(lambda: defaultdict(list))
+    intervals.first = numbers.get
     intervals.cards, intervals.words = _claimed_cards(case_id, [row for rows in books.values() for row in rows])
     for (key, basis), records in books.items():
         if copies:
@@ -1393,7 +1407,7 @@ def _missing_movements(key, start, end, rows, intervals, reserved):
         left[movement[2]] += slots
     for slots in left.values():
         slots.sort(key=lambda record: record[1], reverse=True)
-    return not all(booked(left[other[2][2]], other, lambda record: intervals.books(record, other, int(other[2][0] == key[0])))
+    return not all(booked(left[other[2][2]], other, lambda record: intervals.books(record, other, int(other[2][0] == intervals.first(key[0], key[0]))))
                    for other in required)
 
 

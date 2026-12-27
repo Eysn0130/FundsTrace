@@ -138,6 +138,70 @@ def _between_readers():
         yield
 
 
+@contextmanager
+def _lock_between_readers():
+    """The writers' lock and no private reader open: gives the connection, for settings of the shared instance.
+
+    A read may last minutes. The one open now is waited for without the writers' lock, so that whoever changes no such
+    setting reads and writes meanwhile. Only once: if another writer has the lock then, this one waits for its turn and
+    for the readers with the lock in hand, or a steady run of pages and writes would keep it away. A caller that holds
+    the lock already waits with it."""
+    waits = not _lock._is_owned()
+    with ExitStack() as held:
+        held.enter_context(_lock)
+        con()  # Opened before the admission, which its own rebuilds take.
+        if waits and _read_admission.acquire(blocking=False):
+            held.callback(_read_admission.release)
+        elif waits:
+            held.pop_all().close()
+            with _read_admission:
+                # The lock comes before the admission: here it is only tried, never waited for.
+                if _lock._take(False, -1):
+                    held.callback(_lock.release)
+                    held.enter_context(_read_admission)
+            if not _lock._is_owned():
+                held.enter_context(_lock)
+        with _between_readers():
+            yield con()
+
+
+_resting_policy = None  # (connection, disabled optimizers, threads) to put back, while an import's are in force
+
+
+def _rest():
+    """Put the settings back that an import changed. Called under the writers' lock, between the readers."""
+    global _resting_policy
+    if _resting_policy is not None and _resting_policy[0] is _con:
+        c, (_, optimizers, threads) = con(), _resting_policy
+        c.execute("set disabled_optimizers=?", [optimizers])
+        if c.execute("select current_setting('threads')").fetchone()[0] != threads:
+            c.execute("set threads=?", [threads])
+    _resting_policy = None
+
+
+def _rest_now():
+    """``_rest`` where no page is open: the holder of the writers' lock does not wait for one."""
+    if _read_admission.acquire(blocking=False):
+        try:
+            with _brief_admission:
+                _rest()
+        finally:
+            _read_admission.release()
+
+
+def _rest_later():
+    """``_rest`` once the open page has ended, where ``_rest_now`` could not. Writers go on meanwhile; an import among
+    them runs under its own settings and puts back the same ones. If that import has its turn first, this one, already
+    committed, returns after it."""
+    if _resting_policy is not None:
+        try:
+            with _lock_between_readers():
+                _rest()
+        except RuntimeError:
+            if not _closed:  # The settings ended with the database.
+                raise
+
+
 def _connect(path):
     # This must be set at open, before DuckDB creates a 2.0-only file.
     # Readers sharing the same instance must use an identical configuration.
@@ -453,43 +517,45 @@ def memory_headroom(reason: str, *, relieve=False, wait=True):
 def _headroom(reason, *, wait=True):
     """memory_headroom's loan, under the loans lock; see there."""
     global _active_headroom, _headroom_text, _headroom_thread
-    with _lock:
-        c = con()
-        admitted = _read_admission.acquire(timeout=-1 if wait is True else float(wait))
+    with ExitStack() as held:
+        if wait is True:
+            c, admitted = held.enter_context(_lock_between_readers()), True
+        else:
+            held.enter_context(_lock)
+            c, admitted = con(), _read_admission.acquire(timeout=float(wait))
+            if admitted:
+                held.callback(_read_admission.release)
         if admitted:
-            try:
-                text = _limit_text(c)
-                previous = _current_limit(c)
-                if _memory_text is not None and text == _headroom_text:
-                    # A previous reset failed: put back the budget from before first. While the
-                    # engine still refuses, nothing is raised further and nothing is reset after.
-                    try:
-                        with _brief_admission:
-                            _set_memory_limit(c, previous)
-                        _headroom_text = None
-                        text = _limit_text(c)
-                    except Exception as error:  # noqa: BLE001 - retried by the next loan
-                        from . import diagnostics
-                        diagnostics.record("memory_headroom_reset_failed", error=error, code=reason)
-                if _headroom_text is not None and text == _headroom_text:
-                    target = previous = memory_bytes(text)
-                    workers = 1
-                else:
-                    growth = _write_growth()
-                    used = 0
-                    if growth and previous >= 1024**3:
-                        used = c.execute("select coalesce(sum(memory_usage_bytes),0) from duckdb_memory()").fetchone()[0]
-                    target = headroom_bytes(previous, used=used, growth=growth)
-                    # Allow one worker per spare 512 MiB, bounded by both actual
-                    # physical headroom and the unoccupied part of the DuckDB budget.
-                    workers = max(1, min(growth, target - used) // (512 * 1024**2))
-                    if target != previous:
-                        with _brief_admission:
-                            c.execute(f"set memory_limit='{int(target)}B'")
-                # Set before a snapshot can open: a page beside this write reads it (analysis_snapshot.beside_writes).
-                _active_headroom, _headroom_thread = (target, workers), threading.get_ident()
-            finally:
-                _read_admission.release()
+            text = _limit_text(c)
+            previous = _current_limit(c)
+            if _memory_text is not None and text == _headroom_text:
+                # A previous reset failed: put back the budget from before first. While the
+                # engine still refuses, nothing is raised further and nothing is reset after.
+                try:
+                    with _brief_admission:
+                        _set_memory_limit(c, previous)
+                    _headroom_text = None
+                    text = _limit_text(c)
+                except Exception as error:  # noqa: BLE001 - retried by the next loan
+                    from . import diagnostics
+                    diagnostics.record("memory_headroom_reset_failed", error=error, code=reason)
+            if _headroom_text is not None and text == _headroom_text:
+                target = previous = memory_bytes(text)
+                workers = 1
+            else:
+                growth = _write_growth()
+                used = 0
+                if growth and previous >= 1024**3:
+                    used = c.execute("select coalesce(sum(memory_usage_bytes),0) from duckdb_memory()").fetchone()[0]
+                target = headroom_bytes(previous, used=used, growth=growth)
+                # Allow one worker per spare 512 MiB, bounded by both actual
+                # physical headroom and the unoccupied part of the DuckDB budget.
+                workers = max(1, min(growth, target - used) // (512 * 1024**2))
+                if target != previous:
+                    with _brief_admission:
+                        c.execute(f"set memory_limit='{int(target)}B'")
+            # Set before a snapshot can open: a page beside this write reads it (analysis_snapshot.beside_writes).
+            _active_headroom, _headroom_thread = (target, workers), threading.get_ident()
     if not admitted:
         yield None
         return
@@ -500,8 +566,7 @@ def _headroom(reason, *, wait=True):
         if target != previous:
             raised_text = None
             try:
-                with _lock, _between_readers():
-                    c = con()
+                with _lock_between_readers() as c:
                     raised_text = _limit_text(c)
                     _set_memory_limit(c, previous)
                     _headroom_text = None
@@ -535,35 +600,35 @@ def import_transaction(*, single_thread=False):
     transaction (when SET itself is no longer allowed).
     """
     _require_writable()
-    with _lock:
-        if getattr(_transaction_state, "depth", 0):
-            # An enclosing operation owns both its transaction and query policy.
-            with transaction() as c:
-                yield c
-            return
-        c = con()
-        workers = 1 if single_thread else 4
-        if _active_headroom is not None and _headroom_thread == threading.get_ident() and workers > 1:
-            workers = min(workers, _active_headroom[1])
-            if workers > 1:
-                workers = min(workers, write_resources.idle_cpus())
+    if getattr(_transaction_state, "depth", 0):
+        # An enclosing operation owns both its transaction and query policy.
+        with transaction() as c:
+            yield c
+        return
+    global _resting_policy
+    with ExitStack() as after, ExitStack() as held:
         # Both settings are global to the instance. Mutate them only between
         # complete private-reader lifetimes, not during optimization.
-        with _between_readers():
-            previous, threads = c.execute(
+        with _lock_between_readers() as c:
+            held.enter_context(_lock)
+            workers = 1 if single_thread else 4
+            if _active_headroom is not None and _headroom_thread == threading.get_ident() and workers > 1:
+                workers = min(workers, _active_headroom[1])
+                if workers > 1:
+                    workers = min(workers, write_resources.idle_cpus())
+            current = c.execute(
                 "select current_setting('disabled_optimizers'),current_setting('threads')").fetchone()
-            c.execute("set disabled_optimizers=?", [duckdb_engine.policy(previous, "join_order", "build_side_probe_side")])
-        try:
-            if threads > workers:
-                with _between_readers():
-                    c.execute("set threads=?", [workers])
-            with transaction() as c:
-                yield c
-        finally:
-            with _between_readers():
-                c.execute("set disabled_optimizers=?", [previous])
-                if threads > workers:
-                    c.execute("set threads=?", [threads])
+            # Those of an import that still waits for a page to put them back are not the ones to go back to.
+            if _resting_policy is None or _resting_policy[0] is not _con:
+                _resting_policy = (_con, *current)
+            _, optimizers, threads = _resting_policy
+            after.callback(_rest_later)
+            held.callback(_rest_now)
+            c.execute("set disabled_optimizers=?", [duckdb_engine.policy(optimizers, "join_order", "build_side_probe_side")])
+            if min(threads, workers) != current[1]:
+                c.execute("set threads=?", [min(threads, workers)])
+        with transaction() as c:
+            yield c
 
 
 def case_transaction(case_id):

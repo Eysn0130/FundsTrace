@@ -14,7 +14,7 @@ exactly its unit (`calibration`). No cell value, heading text or model reply
 leaves this module, only codes, positions, counts and digests.
 """
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 import datetime as dt
 from decimal import Decimal
 from hashlib import sha256
@@ -827,6 +827,8 @@ class Base(NamedTuple):
     # {member path: [digest, digest without the other party's account, how many rows state one]}: a column that names it
     # may change nothing else of its own table, and nothing at all of another.
     members: Mapping = {}
+    # The directions the user had given rows of the original when it was read: a later one moves a row, not the column.
+    answers: Sequence = ()
 
 
 _CORE = ("currency", "payer_account", "payee_account", "payer_name", "payee_name", "self_account", "self_name")
@@ -912,7 +914,7 @@ def question(narrowed, second_book=False):
     if second_book:
         from . import heading_meaning
         # A unit is named without a plus sign.
-        return "|".join((import_columns.SECOND_BOOK_QUESTION.replace("+", "|"), heading_meaning.VERSION, VERSION))
+        return "|".join((import_columns.SECOND_BOOK_QUESTION.replace("+", "|"), heading_meaning.version(heading_meaning.PARTY_ACCOUNT).replace("+", "|"), VERSION))
     asked = import_columns.SCOPED_QUESTION_VERSION if narrowed else import_columns.COLUMN_VERSION
     return f"{import_columns.COLUMN_VERSION}|{asked}|{VERSION}"
 
@@ -932,12 +934,34 @@ def _reader(session, request, profile):
     return read
 
 
+def unkept(session, request, plan, bases, regions, party):
+    """Whether one of these `bases` is not kept (`keeps`). A direction the user gave a row, or took back, since a base
+    was read is not the column's doing: it is judged on the original read with the answers of then, once for all bases
+    of the same answers. An answer can move other rows too (its prints, a reversal), so the two are never told apart
+    by row."""
+    from .. import import_column_decision as decisions, imports
+
+    groups = {}
+    for before in bases:
+        then = list(before.get("answers") or ())
+        groups.setdefault(json.dumps(then, sort_keys=True), (then, []))[1].append(before)
+    for then, held in groups.values():
+        def judge(reading):
+            return all(keeps(before, reading, regions, party=party) for before in held)
+        if not (judge(plan) if then == list(request.get(decisions.ROWS) or ()) else
+                _reader(session, {**request, decisions.ROWS: then}, imports._table_profile(session))(
+                    decisions.frozen(request), judge)):
+            return True
+    return False
+
+
 def standing(session):
     """The rows this preview accepts as it stands (`Base`)."""
     from .. import import_column_decision as decisions, imports
 
     request = json.loads(session["request_json"] or "{}")
-    return _reader(session, request, imports._table_profile(session))(decisions.frozen(request), base)
+    return _reader(session, request, imports._table_profile(session))(decisions.frozen(request), base)._replace(
+        answers=request.get(decisions.ROWS) or [])
 
 
 def trial(case_id, import_id, revision, scope, field, column):
@@ -959,7 +983,7 @@ def trial(case_id, import_id, revision, scope, field, column):
     earlier, read = decisions.frozen(request), _reader(session, request, imports._table_profile(session))
 
     try:
-        before = read(earlier, base)
+        before = read(earlier, base)._replace(answers=request.get(decisions.ROWS) or [])
         choice = {"member_path": scope["member_path"], "header_row": scope["header_row"],
                   "field": field, "column": column, "basis": decisions.CONFIRMED,
                   "decision": {"agreement": {"second_book": bool(scope.get("second_book"))}}}

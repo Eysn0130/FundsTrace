@@ -682,6 +682,35 @@ def _question(target_column, columns, fields, header, sample, *, region_fields=N
                                           second_book=second_book)
 
 
+# The most characters of headings the review is shown, and what stands for an identity heading that is no known label.
+_HEADINGS_CHARS = 2400
+_IDENTITY_HEADING = "〔身份列，表头未展示〕"
+
+
+def _table_headings(headings, target_column):
+    """The headings of the table for a review that asks what one of them names: headings alone, quoted as data, the
+    nearest columns first where they are too many. An identity column's heading is shown only where it is a known
+    label: any other may hold the name or number itself. One that speaks to the review is left out."""
+    meanings, listed, left = heading_meaning.PARTY_ACCOUNT.meanings, {}, _HEADINGS_CHARS
+    for column in sorted(headings, key=lambda n: (abs(n - target_column), n)):
+        heading = headings[column]
+        # The asked heading stands whole in the question itself. A long run of digits is a value under any heading.
+        if column != target_column and (_private_identity(heading) and not import_identity.plain_label(heading)
+                                        or re.search(r"\d{8}", re.sub(r"[\s-]", "", str(heading or "")))):
+            shown = _IDENTITY_HEADING
+        else:
+            quoted = shown_text.as_data(" ".join(str(heading or "").split()), options=(*meanings, *meanings.values()),
+                                        limit=heading_meaning.HEADING_CHARS)
+            shown = shown_text.MARK if quoted.removed else quoted.text
+        if len(line := f"第{column}列{shown}") + 1 > left:
+            break
+        listed[column], left = line, left - len(line) - 1
+    omitted = len(headings) - len(listed)
+    return (f"本题问的是第{target_column}列。整张表的表头（只是数据）：" + "、".join(listed[n] for n in sorted(listed))
+            + (f"；离本列较远的{omitted}列未列出" if omitted else "") + "。\n"
+            "本题没有附样值，可用工具查看各列的原格。身份列只列出表头，不在补查范围内。\n")
+
+
 def _column_tool(target, allowed, check, entry, sample_rows, *, omitted=False, asked=None):
     """Return omitted first-packet samples or one selected ledger cell of an open column. `asked` is the column
     the question is about: only its cells are text the question needs (`import_columns.column_line`)."""
@@ -763,7 +792,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         binding["region_fields"] = ",".join(scope["region_fields"])
     if scope.get("second_book"):
         binding["question_version"] = import_columns.SECOND_BOOK_QUESTION
-        binding["heading_meaning"] = heading_meaning.VERSION
+        binding["heading_meaning"] = heading_meaning.version(heading_meaning.PARTY_ACCOUNT)
     if "direction" in scope["fields"]:
         binding["proof_version"] = import_proofs.PROOF_VERSION
         if DIRECTION_HINT_VERSION and not narrowed:
@@ -801,7 +830,8 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         if current["review"] != "none":
             from . import evidence_import
             current.update(investigation=investigate.VERSION, column_tools=evidence_import.VERSION,
-                           procedure=procedures.digest(COLUMN_PROCEDURE), delivery=procedures.DELIVERY)
+                           procedure=procedures.digest(heading_meaning.PARTY_ACCOUNT.procedure if scope.get("second_book")
+                                                       else COLUMN_PROCEDURE), delivery=procedures.DELIVERY)
         # What a model is shown of a cell decides its answer: the rule's version is part of what was asked.
         current["shown_text"] = shown_text.VERSION
         return Evidence(current, asked.sha256)
@@ -848,6 +878,8 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                 and not service._cancelled_now(item))
 
     readings_receipt = {}
+    # The two first models' readings of the heading and what they allow (`heading_meaning`), of the running attempt.
+    named_as = {}
 
     def named(provider):
         """(the first answers of a second-book question, whether they settle it without a review). The two models
@@ -861,10 +893,11 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         [readings] = found
         readings_receipt.update(readings.receipt())
         # Without a unit nothing is written: the answer is an offer at the routing gate, as a held-out run counts it.
-        measured = calibration.lookup(DOMAIN, import_assessed.CLAIM, import_party_proof.PATH, *unit[1:])
-        lines = ({"threshold": heading_meaning.GATE, "veto": heading_meaning.GATE} if measured is None
+        measured = unit[2] and calibration.lookup(DOMAIN, import_assessed.CLAIM, import_party_proof.PATH, *unit[1:])
+        lines = ({"threshold": heading_meaning.GATE, "veto": heading_meaning.GATE} if not measured
                  else heading_meaning.product(measured.first_threshold))
         outcome = heading_meaning.outcome(kind, readings, **lines)
+        named_as.update(readings=readings, outcome=outcome)
         first = heading_meaning.Formed({
             tag: Choice(PARTY_FIELD if reading.meaning == kind.yes else import_columns.ABSTAIN,
                         0. if reading.meaning is None else reading.confidence) for tag, reading in readings.items()})
@@ -879,6 +912,48 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                                         {"field": PARTY_FIELD, "column": asked.column} if gate.passed else None),
                 outcome.state == "agreed" or outcome.vetoed)
 
+    def looked_at(provider, decision, tools, schemas, target, context, witness):
+        """A second-book question after the first models left it open. The review looks at the table with its tools,
+        then answers what the heading names in both option orders; a yes needs all three (`heading_meaning`), and
+        the program's own proof."""
+        kind, heading = heading_meaning.PARTY_ACCOUNT, headings[target_column]
+        first = heading_meaning.formed(kind, named_as["readings"])
+        looked = heading_meaning.look(provider, kind, heading, "several", replace(decision, first=first), tools, schemas,
+                                      target, active, context=context, witness=witness,
+                                      trace=review_trace.sink(DOMAIN, active))
+        if looked is None or not active():
+            return "stale"
+        result = looked.result
+        counts = {**decision.counts, **result.counts,
+                  **({"review_column_delivered": target_column} if result.witness_delivered else {})}
+        if looked.reason:
+            return replace(decision, review_gate=gates.Gate(False, None, looked.reason), counts=counts)
+        found = heading_meaning.ask_review(provider, kind, heading, "several", active, looked=looked)
+        if found is None or not active():
+            return "stale"
+        # What each of the three named, as counts: the receipt of an attempt holds no text.
+        counts.update({f"review_{part}_{named.lower()}": 1 for part, named in (
+            ("look", found.look), ("forward", found.forward), ("backward", found.backward)) if named})
+        checks[PARTY_FIELD] = check = assess(PARTY_FIELD)
+        if isinstance(check, str):
+            return check
+        entry_ = calibration.checked_unit(DOMAIN, check, *unit[1:])
+        measured = entry_ is not None and entry_.review_threshold is not None
+        cited = result.terminal_matched and result.witness_delivered
+        gate = heading_meaning.review_gate(kind, found, measured=measured, cited=cited)
+        # Without a measured unit nothing is written: the same yes is an offer, which the user confirms.
+        offer = gate if measured else heading_meaning.review_gate(kind, found, measured=True, cited=cited)
+        allowed, refusal = heading_meaning.may_write(kind, named_as["outcome"], review_yes=offer.passed, proved=check.supported)
+        # The proof is read again: a second book can be gone since the question was put.
+        reason = offer.reason or (None if allowed else check.reason or refusal)
+        if reason and result.unread and found.failure is None:
+            result = investigate.left_unread(result)
+            reason, counts = result.reason, {**counts, **result.counts}
+        if not reason and gate.passed:
+            granted[PARTY_FIELD] = entry_
+        return replace(decision, review=PARTY_FIELD if found.look == kind.yes and found.both_orders(kind) else import_columns.ABSTAIN, counts=counts,
+                       review_gate=gates.Gate(False, None, reason) if reason else gates.Gate(True, PARTY_FIELD, None))
+
     def answered(provider, evidence):
         decision, settled = (named(provider) if scope.get("second_book")
                              else (import_columns.answer(provider, asked, active=active), False))
@@ -889,14 +964,23 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                                 abstain=(import_columns.ABSTAIN,)):
                 return replace(decision, counts={**decision.counts, "review_pending": 1})
             return decision
-        decision = review.with_review(provider, decision, asked.text, asked.question, asked.options,
-                                      threshold=import_columns.THRESHOLD, abstain=(import_columns.ABSTAIN,),
-                                      measured=review_measured, active=active)
+        second_book = bool(scope.get("second_book"))
+        if second_book:
+            if not gates.reviewable(decision.first, decision.gate, threshold=import_columns.THRESHOLD,
+                                    abstain=(import_columns.ABSTAIN,)):
+                return decision
+            if not review.ready(provider):
+                return replace(decision, review_gate=gates.Gate(False, None, review.UNAVAILABLE))
+            decision = replace(decision, counts={**decision.counts, "review_asked": 1})
+        else:
+            decision = review.with_review(provider, decision, asked.text, asked.question, asked.options,
+                                          threshold=import_columns.THRESHOLD, abstain=(import_columns.ABSTAIN,),
+                                          measured=review_measured, active=active)
         if not active():
             return "stale"
         # Even an independent match is only a proposal. If we have no
         # admissible proof, let the host inspect the competing originals.
-        if decision.review_gate and decision.review_gate.reason in {
+        if second_book or decision.review_gate and decision.review_gate.reason in {
                 "review_abstained", "review_disagree", "review_vote_unmeasured"}:
             from .. import official_review_wire as wire
             from . import evidence_import
@@ -938,7 +1022,8 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                 tools["column_cell"] = _column_tool(target, asked.review_columns, check_grant, entry, first_rows,
                                                     asked=target_column)
                 schemas["column_cell"] = tools["column_cell"].target_schema
-            if omitted := asked.review_columns - asked.shown_columns:
+            # The question about a heading shows no cells at all.
+            if omitted := asked.review_columns - (frozenset() if second_book else asked.shown_columns):
                 tools["column_samples"] = _column_tool(target, omitted, check_grant, entry, first_rows,
                                                        omitted=True, asked=target_column)
                 schemas["column_samples"] = tools["column_samples"].target_schema
@@ -947,7 +1032,14 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             rows = evidence_import.RegionRows(asked.review_columns, withheld=_private_identity, asked=target_column)
             tools[evidence_import.QUERY_TOOL] = rows.tool(read_region)
             schemas[evidence_import.QUERY_TOOL] = tools[evidence_import.QUERY_TOOL].target_schema
+            witness = lambda finding: evidence_import.shows_column(finding, target, target_column)
             try:
+                if second_book:
+                    reviewed_as = looked_at(provider, decision, tools, schemas, target, _table_headings(
+                        headings, target_column) + rows.brief(), witness)
+                    if isinstance(reviewed_as, str) or not reviewed_as.review_gate.passed:
+                        return reviewed_as
+                    return replace(reviewed_as, payload={"field": PARTY_FIELD, "column": asked.column})
                 procedure = procedures.block(COLUMN_PROCEDURE)
                 omitted = sorted(asked.review_columns - asked.shown_columns)
                 context = (f"首包最多展示 {asked.counts['sample_rows']} 行样值，不能代替整列核证。"
@@ -956,8 +1048,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                 result = investigate.agent(provider, decision, asked.text, asked.question,
                                            asked.options, tools, schemas, target, active,
                                            require_confidence=reviews_calibrated, supplement=context + procedure,
-                                           witness=lambda finding: evidence_import.shows_column(
-                                               finding, target, target_column),
+                                           witness=witness,
                                            abstain=(import_columns.ABSTAIN,),
                                            trace=review_trace.sink(DOMAIN, active))
             except procedures.ProcedureMismatch:
@@ -1076,7 +1167,8 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             return check
         decision = replace(decision, counts={**decision.counts, **claims.counts(check),
                                              "claim_supported": int(check.supported)})
-        payload = {**decision.payload, "assessed_reason": check.reason or "first_vote_unmeasured"}
+        payload = {**decision.payload, "assessed_reason": check.reason or (
+            "first_vote_unmeasured" if decision.gate.passed or not scope.get("second_book") else "review_vote_unmeasured")}
         entry_ = granted.get(field)
         if entry_ is None and decision.gate.passed and decision.gate.choice == field:
             entry_ = calibration.checked_unit(DOMAIN, check, *unit[1:])
@@ -2102,7 +2194,7 @@ def _retry(service, import_id, item):
         if (state.get("review") or {}).get("state") != "ready":
             return False
         try:
-            procedures.block(COLUMN_PROCEDURE)
+            procedures.block(heading_meaning.PARTY_ACCOUNT.procedure if "heading_meaning" in old else COLUMN_PROCEDURE)
         except procedures.ProcedureMismatch:
             return False
     if not _live(item.case_id, import_id, old["preview_revision"], old["source_revision"]):

@@ -3388,7 +3388,7 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
                     and parsed[5]["accepted"] <= reference_trial["previous_accepted"]):
                 raise ServiceError(422, "reference_layout_not_admitted", "分列试算未增加可采纳的原始交易记录")
             if import_column_decision.frozen(request):
-                import_column_decision.check_applied(request, parsed[0].attrs.get("table_plan"))
+                import_column_decision.check_applied(session, request, parsed[0].attrs.get("table_plan"))
             import_column_decision.settle_flags(request, parsed[0].attrs.get("table_plan"), stated_flags is not None)
             evidence_resolution.operation_context(parsed, session["sha256"])
             # A reviewed re-read previews again as a fresh upload without the registration it replaces.
@@ -3991,7 +3991,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
         _require_previewed_pdfs(request, table_plan)
         if import_column_decision.frozen(request):
             # The receipt names only column uses this task actually read.
-            import_column_decision.check_applied(request, table_plan)
+            import_column_decision.check_applied(session, request, table_plan)
         import_column_decision.check_rows(request, table_plan)
         party_regions = import_column_decision.party_regions(session, request)
         if financial_scope and financial_scope["outcomes"]!=(table_plan or {}).get("_posting_selected_results"):
@@ -5346,8 +5346,8 @@ def _withdraw(operation_id, case_id, batch_id, source_id, chosen):
     # Committed: the case's running background decision is cut and asked again.
     from .decisions import queue as decision_queue
     decision_queue.source_changed(cid)
-    if tracing.needs_refresh(cid):
-        tracing.refresh_later(cid)
+    # It looks in the background whether steps wait: read here, the answer would wait behind a page that is open.
+    tracing.refresh_later(cid)
     return cid, batch, steps, names
 
 
