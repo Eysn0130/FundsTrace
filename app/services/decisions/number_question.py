@@ -36,12 +36,13 @@ OPEN = "OPEN"
 HEADINGS = 4
 # The most payments one answer writes: each of them reads the pairs of the whole case again.
 PAYMENTS = 10
-NO_PLACE, NO_PAIR, OTHER, DENIED = (
-    "number_unwitnessed", "number_pair_not_offered", "number_heading_other", "number_heading_disputed")
+NO_PLACE, NO_PAIR, OTHER, DENIED, UNREAD = (
+    "number_unwitnessed", "number_pair_not_offered", "number_heading_other", "number_heading_disputed", "number_search_unread")
 BOOK = "B1"
 # What the review's look is told about its tool.
 CONTEXT = f"\n这一列里反复写着的号码记作 N，这个账户的账本记作 {BOOK}。工具 {evidence_number.TOOL} 查 N 写在 {BOOK} 自己原件的哪些地方、在什么表头下。\n"
 registry.register_reasons({NO_PLACE, NO_PAIR, OTHER, DENIED, heading_meaning.NOT_ASKED}, kind="improvable")
+registry.register_reasons({UNREAD}, kind="unfinished")
 claims.register_kinds({"number_place"})
 
 
@@ -162,6 +163,8 @@ def _places(case_id, item, check):
     why there is no question, or None. Every column of the book that writes the number alone in a cell must pass: one the
     proof refuses, or that nobody can be asked about, leaves the others without a question too."""
     found = evidence_number.search(case_id, item.number, _own_numbers(case_id, item.book), check=check)
+    if not found.complete:
+        return found, {}, UNREAD
     headings, unasked, against = OrderedDict(), False, False
     for place in found.places:
         if place.role == "outside":
@@ -169,7 +172,8 @@ def _places(case_id, item, check):
         answer = _stated(case_id, item, place, found)
         # The sentence told to the models is checked on every ledger row of the table.
         asked = " ".join(place.heading.split()), "every_row"
-        if (answer.proved and found.complete and place.alone == place.rows == place.of and heading_meaning.asks(KIND, *asked)):
+        if (answer.proved and place.alone == place.rows == place.of and heading_meaning.asks(KIND, *asked)
+                and heading_meaning.review_packet(KIND, *asked) is not None):
             headings.setdefault(asked, []).append(place)
         elif answer.proved or place.alone:
             # "Contradicted": this place would do, but for another column.
@@ -241,8 +245,8 @@ def _write(case_id, item, grant, revision):
         if analysis_snapshot.revision(case_id) != revision:
             return False
         # The originals are read again here, once for a place that holds.
-        sure = next((sure for place in grant.places if (sure := number_proof.confirm(
-            case_id, item.number, item.book, witness=_witness(place))).proved and sure.reason == number_proof.STATED), None)
+        witness, sure = next(((place, sure) for place in grant.places if (sure := number_proof.confirm(
+            case_id, item.number, item.book, witness=_witness(place))).proved and sure.reason == number_proof.STATED), (None, None))
         if sure is None or not set(sure.payments) <= set(grant.payments):
             raise _Unwritten
         check, payments = grant.check, _left(case_id, sure.payments)
@@ -257,7 +261,7 @@ def _write(case_id, item, grant, revision):
             proof = {"policy": VERSION, "revision": source, "group_key": group, "records": 2,
                      "basis": check.path, "level": "proved", "claim": check.claim, "path": check.path,
                      "scope_digest": check.scope_digest, "unit": calibration.unit_code(grant.entry),
-                     "witnesses": sorted(map(list, check.facts[0].places)), "first_requests": list(grant.requests)}
+                     "witnesses": [list(evidence_number.place_id(witness))], "first_requests": list(grant.requests)}
             mirror_pairs.decide(case_id, group, (payment, receipt), "same", analysis_snapshot.revision(case_id),
                                 scope="pair", actor="model", model_proof=proof)
         standing, _ = mirror_pairs._standing_facts(case_id)
@@ -386,7 +390,7 @@ def ask(app, case_id, position):
             attempt = replace(decision, first=heading_meaning.formed(KIND, place[1]),
                               wiki=ReviewLibrary() if reviews else decision.wiki)
             looked, cited = _looked(provider, case_id, item, heading, attempt, place[2], active)
-            if not active() or attempt.wiki.grant != decision.wiki.grant:
+            if not active() or attempt.wiki.case is not None and attempt.wiki.grant != decision.wiki.grant:
                 return "stale"
             reviews += 1
             for name, value in looked.result.counts.items():
