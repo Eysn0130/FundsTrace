@@ -1598,8 +1598,8 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
 
     def leads(original, back):
         """Whether the balances put a payment of one second before its reversal: True where in every order they allow
-        more payments like it than reversals like this one stand before, False where in none; None where they allow no
-        order or do not agree. Payments alike in party and amount are one here: whichever is taken, the money stays."""
+        more payments like it than reversals like this one stand before, False where in none a payment like it does;
+        None where they allow no order or leave it open. Payments alike in party and amount are one here: whichever is taken, the money stays."""
         run, before, _ = ledgers.course(back)
         if before is None:
             return None
@@ -1608,8 +1608,10 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
                        and (fact["path"], fact["row"]) not in taken and alike(fact))
         paid = bits(lambda fact: not _says(fact) and ledgers.way(fact) == ledgers.way(original) and _party(fact) == _party(original))
         backs = bits(lambda fact: fact["row"] != back["row"] and fact.get("reversal") and _party(fact) == _party(back))
-        found = {(seen & paid).bit_count() > (seen & backs).bit_count() for seen in before}
-        return found.pop() if len(found) == 1 else None
+        if all((seen & paid).bit_count() > (seen & backs).bit_count() for seen in before):
+            return True
+        # Of two like reversals either may be the one the only payment came before.
+        return None if any(seen & paid for seen in before) else False
 
     def runs(earlier, run, like, back):
         """The payment nearest before the reversal where the balances follow from a row ``earlier`` through the whole
@@ -1734,17 +1736,17 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
         party, alike = _party(near[0]), (*best[:2], *best[3:])
         return near[0] if all(_party(other) == party for rank, other in seen if (*rank[:2], *rank[3:]) == alike) else None
 
-    def equal(original, back, rows):
+    def equal(original, back, free):
         """The nearest other payment of the week that the reversal may as well take back and that counts, or None. Not
         where a number or the balance names the one taken, nor one that a party named on both sides sets apart; and of
         one moment there is nothing to choose."""
         if tied(original, back) or ledgers.returned(original, back):
             return None
         named = _same_party(original, back)
-        for fact in reversed(rows[:bisect_right(rows, ledgers.moment(back), key=ledgers.moment)]):
+        for fact in reversed(free[:bisect_right(free, ledgers.moment(back), key=ledgers.moment)]):
             if _days(fact, back) > ADJACENT_DAYS:
                 break
-            if ((fact["path"], fact["row"]) not in taken and (fact["path"], fact["row"]) not in rivals and not _says(fact)
+            if ((fact["path"], fact["row"]) not in rivals
                     and ledgers.moment(fact) != ledgers.moment(original) and ledgers.way(fact) == ledgers.way(original)
                     and (_same_party if named else _one_party)(fact, back)
                     and (fact["time"] <= back["time"] or fact.get("midnight") or back.get("midnight"))
@@ -1834,9 +1836,10 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
     if rivals is not None:
         for rows in books.values():
             by_row = {fact["row"]: fact for fact in rows}
+            free = [fact for fact in rows if (fact["path"], fact["row"]) not in taken and not _says(fact)]
             for back in rows:
                 original = by_row.get(found.get((back["path"], back["row"])))
-                if original is not None and back.get("reversal") and not _says(original) and (fact := equal(original, back, rows)):
+                if original is not None and back.get("reversal") and not _says(original) and (fact := equal(original, back, free)):
                     rivals[fact["path"], fact["row"]] = back["row"]
     return found
 

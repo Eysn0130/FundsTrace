@@ -265,3 +265,16 @@ def test_balances_that_put_the_second_payment_after_the_reversal_leave_the_earli
                         _row("10:00:00", "100.00", "1400.00", "出", "乙", "冲正消费", 203), _row("10:00:00", "100.00", "1300.00", "出", "乙", "消费", 204)])
     assert [row["trade_no"] for row in db.q_raw("select trade_no from effective_flows where case_id=? and amount=100 order by trade_no",
                                                 [int(cid)])] == ["S202", "S204"] and _asked(cid) == []
+
+
+@pytest.mark.parametrize("split", (0, 4))
+@pytest.mark.parametrize("order", ((0, 1, 2), (1, 0, 2)))
+def test_one_payment_and_two_like_reversals_of_a_second_leave_one_reversal(client, make_case, split, order):
+    """1400 + 100 = 1500, - 100 = 1400, + 100 = 1500: one of the two, whichever, stands after the payment."""
+    second = [_row("10:00:00", "100.00", "1400.00", "出", "乙", "消费", 201), _row("10:00:00", "100.00", "1500.00", "出", "乙", "冲正消费", 202),
+              _row("10:00:00", "100.00", "1500.00", "出", "乙", "冲正消费", 203)]
+    rows = [FIRST, _row("09:30:00", "100.00", "1400.00", "出", "丙", "消费", 150), *(second[at] for at in order), _row("11:00:00", "5.00", "1495.00", "出", "丙", "消费", 400)]
+    cid = make_case("一笔两冲正")
+    _load(client, cid, *([rows[:split], rows[split:]] if split else [rows]))
+    left = [row["trade_no"] for row in db.q_raw("select trade_no from effective_flows where case_id=? and amount=100 order by trade_no", [int(cid)])]
+    assert left in (["S150", "S202"], ["S150", "S203"]) and _asked(cid) == left[1:]
