@@ -2458,13 +2458,16 @@ def _waiting_changed(case_id, batch_id, ties=(), *, gone=False):
         return 0
     brought = ledger_navigation.waiting_rows(case_id, batch_id=batch_id)
     # Whether such a row holds a whole ledger back is asked of every one of the case, whenever it was
-    # (``ledger_navigation.unposted_of``): a book that came or went, or a number tied, reaches every destination.
-    moved = _of_changed_books(case_id, batch_id, gone)
-    brought += moved
+    # (``ledger_navigation.unposted_of``): a book that came or went, or a number tied, reaches every destination. One
+    # that other imports hold as well neither came nor went.
+    beside = _of_changed_books(case_id, batch_id, gone)
+    brought += beside
+    before = set() if gone else ledger_navigation.booked_owners(case_id, batch_id, others=True)
+    moved = any(row.owner not in before for row in beside)
     undone = balance_chain.reversed_apart(case_id, batch_id=batch_id)
     if not moved and (owners := {owner for owner, _ in balance_chain.cancelled_apart(case_id) if owner}):
         books = ledger_navigation.booked_owners(case_id, None if gone else batch_id)
-        moved = any((owner in books) is not gone for owner in owners)
+        moved = any((owner in books) is not gone and owner not in before for owner in owners)
     if not brought and not undone and not ties and not moved:
         return 0
     reached, every, others, all_undone = [], set(), None, None

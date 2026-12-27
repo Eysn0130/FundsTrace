@@ -1273,11 +1273,12 @@ def written_books(case_id, batch_id=None):
             if _whole(row["self_account"])}
 
 
-def booked_owners(case_id, batch_id=None):
-    """The digest of every own account the case's records (or one batch's) write, a number or not (``undone_owners``)."""
+def booked_owners(case_id, batch_id=None, *, others=False):
+    """The digest of every own account the case's records (or one batch's, or with ``others`` those of all but that
+    batch) write, a number or not (``undone_owners``)."""
     from . import balance_chain
     return {balance_chain.account_key(row["self_account"]) for row in db.q_raw(f"""select distinct self_account from flows
-        where case_id=? and coalesce(self_account,'')<>'' {'' if batch_id is None else 'and batch_id=?'}""",
+        where case_id=? and coalesce(self_account,'')<>'' {'' if batch_id is None else f"and batch_id is {'' if others else 'not '}distinct from ?"}""",
         [case_id, *([] if batch_id is None else [batch_id])])}
 
 
