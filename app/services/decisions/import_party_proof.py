@@ -54,7 +54,7 @@ _NOTHING_SAID = re.compile(
 # A heading that speaks of an account or a card. Booking and transferring (记账, 转账) are no account.
 _BOOKING = re.compile(r"[转轉记記挂冲补入到出对結结销登过][账帐賬帳](?![号號户戶])")
 _ACCOUNT_WORDS = re.compile(r"[账帐賬帳]|卡|存[折摺]|折[号號]|(?<!客)[户戶][号號]|[户戶][口头頭]"
-                            r"|acc(?:oun)?t|acc(?=n|id|$)|a/c|ac(?=no|num)|(?-i:(?<=[a-z])AC$)|card|iban", re.I)
+                            r"|acc(?:oun)?t|acnt|acc(?=n|id|$)|a/c|ac(?=no|num)|(?-i:(?<=[a-z])AC$)|card|iban", re.I)
 # One that names the number itself: whatever else it says (账号及开户行, 账号/户名), the column writes an account.
 _ACCOUNT_NUMBER = re.compile(r"[账帐賬帳卡折][号號]|[户戶][口头頭]?[号號]码?|(?:acc(?:oun)?t?|a/c|ac|card)(?:no|num|nbr|id)|iban", re.I)
 # What a heading without such a word may name of the account other than its number.
@@ -69,8 +69,8 @@ _OTHER_NUMBER = re.compile(r"(?:交易|银联|特约|收单)?(?:(?:商户|订单
 _MIXED = re.compile(r"[账帐賬帳][号號]?[/、或]?卡|卡[号號]?[/、或]?[账帐賬帳]")
 # A cell that shows an account: a long run of digits, digits beside a mask, nothing but a mask, or the words for one hidden.
 _HIDDEN = r"脱敏|脫敏|隐藏|隱藏|屏蔽|保密"
-_SHOWS_ACCOUNT = re.compile(rf"\d{{10}}|\d[*＊×•●#]|[*＊×•●#]\d|^[\W_xX]+$|{_HIDDEN}")
-_ONLY_LAID_OUT = re.compile(r"[\s_()\[\]]+")
+_SHOWS_ACCOUNT = re.compile(rf"\d{{10}}|\d(?:[*＊×•●#]|[xX]{{2}})|[*＊×•●#]\d|^[\W_xX]+$|{_HIDDEN}")
+_ONLY_LAID_OUT = re.compile(r"[\s_()\[\].#:]+")
 
 
 def _plain(heading):
@@ -94,8 +94,9 @@ def heading_of_account(heading):
 def rivals(region, column):
     """The other columns that may be the other party's account as well, so that `column` is not asked about.
 
-    The question looks at one heading, and neither the first models nor the review weigh two against each other: of a
-    consignee's account beside a carrier's each may pass alone. So every other column counts that the import has not
+    A precaution: the question offers one heading and no choice between two, and of a consignee's account beside a
+    carrier's each may pass alone. No test has shown that the models would take the wrong one; the rule can only leave a
+    column open. Every other column counts that the import has not
     settled and that is an account column, by its cells or by its heading:
 
     - by its cells: they write at least `LEAST_PARTIES` different whole account numbers, under any heading but one that
