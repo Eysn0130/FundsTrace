@@ -109,8 +109,10 @@ def test_the_users_answer_goes_with_a_row_two_accounts_print(client, make_case, 
 @pytest.mark.parametrize("order,answered", [
     (("one", "payee", "two"), 2), (("two", "payee", "one"), 3), (("payee", "one", "two"), 2), (("one", "two", "payee"), 3), (("payee", "two", "one"), 3)], ids=str)
 def test_the_users_answer_stands_when_the_second_number_arrives(client, make_case, verdict, after, order, answered):
-    """And once either file has left and come back. While the file of the number the receipt names is out, nothing ties
-    that number to the book that stays: the answer rests, and holds again with the file."""
+    """And once either file has left and come back. The answered payment is the one in the file of the number the receipt
+    names. While that file is out the answer rests, and the same payment as the other file prints it is asked about, as in
+    a case that never had the file: the receipt names its payer beside a number nothing explains. The answer holds again
+    with the file."""
     cid, files, sources = make_case(), _files(ACCOUNT, False, False), {}
     for number, name in enumerate(order, 1):
         sources[name] = register(client, cid, files[name])
@@ -124,8 +126,10 @@ def test_the_users_answer_stands_when_the_second_number_arrives(client, make_cas
     for gone in ("one", "two"):
         assert withdraw(client, cid, sources[gone]) == 200
         left = _reads(client, cid)
-        assert left[1:3] == ((0, 62) if gone == "one" else after[1:3]), gone
+        assert left[1:3] == ((1, 62) if gone == "one" else after[1:3]), gone
         if gone == "one":
+            [asked] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
+            assert _printed(cid, asked) == {sources[name]["source_id"] for name in ("two", "payee")}
             # The case reads as if the file had never been in it.
             never = make_case("never")
             for name in order:
@@ -134,6 +138,40 @@ def test_the_users_answer_stands_when_the_second_number_arrives(client, make_cas
             assert left == _reads(client, never)
         sources[gone] = register(client, cid, files[gone])
         assert _reads(client, cid) == after, gone
+
+
+def _printed(cid, group):
+    """The files that print the rows of a question."""
+    return {row["source_id"] for row in db.q("""select s.source_id from mirror_group_members m join flow_sources s
+        on s.case_id=m.case_id and s.flow_id=m.flow_id where m.case_id=? and m.group_key=?""", [cid, group["group_key"]])}
+
+
+@pytest.mark.parametrize("verdict,after", [("same", (1, 0, 61, 1)), ("separate", (2, 0, 62, 1))])
+@pytest.mark.parametrize("order", [("two", "payee", "one"), ("payee", "two", "one")], ids=str)
+@pytest.mark.parametrize("named", [ACCOUNT, THIRD], ids=["names the first number", "names the second"])
+def test_the_users_answer_holds_for_another_print_of_the_payment(client, make_case, named, verdict, after, order):
+    """The user answers before the first number arrives. Its file prints the answered payment again and is the print kept:
+    the same payment is not asked about twice, nor when that file leaves, for both answered rows stay in the case."""
+    cid, files, sources = make_case(), _files(named, False, False), {}
+    for name in order[:2]:
+        sources[name] = register(client, cid, files[name])
+    assert _reads(client, cid)[1] == 1
+    [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
+    assert _answer(client, cid, verdict, group).status_code == 200
+    alone = _reads(client, cid)
+    assert alone[1:3] == after[1:3]
+    for _ in range(2):
+        sources["one"] = register(client, cid, files["one"])
+        assert _reads(client, cid) == after
+        assert withdraw(client, cid, sources["one"]) == 200
+        assert _reads(client, cid) == alone
+    # Without the answered row the case reads as if its file had never been in it.
+    register(client, cid, files["one"])
+    assert withdraw(client, cid, sources["two"]) == 200
+    never = make_case("never")
+    for name in ("payee", "one"):
+        register(client, never, files[name])
+    assert _reads(client, cid) == _reads(client, never)
 
 
 def _through(holder, party, count=40, plain=0):
