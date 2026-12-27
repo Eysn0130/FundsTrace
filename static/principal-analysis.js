@@ -36,6 +36,7 @@
     const reasons = (value.assessment || []).filter(item => item.status !== 'established').map(item => item.message).filter(Boolean);
     const lines = [value.status === 'ok' || value.status === 'determined' ? '账面规则下的条件范围。' : '账面规则范围：—。'];
     const limitationText = {ledger_coverage_unknown: '账簿覆盖完整性未确定', credit_availability_unknown: '透支或授信条件未确定', funds_availability_unknown: '资金实际可用性未确定',
+      open_rows_of_another_currency: '所核账户另有其他币种的来源记录待核，不影响本次币种的金额',
       external_boundary_returns_unknown: '首次离开本次账户范围后，回流不恢复来源标记；现实外部回流仍待核'};
     for (const limitation of value.limitations || []) reasons.push(limitationText[limitation] || limitation);
     const reasonText = {
