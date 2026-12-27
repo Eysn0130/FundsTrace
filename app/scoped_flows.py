@@ -33,6 +33,8 @@ from . import counterparty_copies, source_ledger
 LARGEST_SHARE = 1 / 3
 # A question about the computed names of every record is put to so many records at a time (``found``).
 LARGEST_PART = 600_000
+# More accounts than this are looked for in every record instead (``found_of``): ``of`` writes each into the query.
+MANY_ACCOUNTS = 2_000
 
 
 def _listed(accounts):
@@ -90,18 +92,39 @@ def found(case_id, query, params, view="effective_visible_flows"):
     Projecting all records of a large case at once holds most of the interactive budget, however few of them
     are wanted. What a record states does not depend on the others, so neither does which part it is found in."""
     from . import db
+    rows = []
+    for flows in _parts(case_id, view):
+        rows += db.q_raw(query.replace("{flows}", flows), params)
+    return rows
+
+
+def found_of(case_id, accounts, queries):
+    """The rows of every ``(query, params)`` over the records naming one of the accounts (``of``), read part by part
+    (``found``) where they hold too much of the case to be read alone.
+
+    One query after another: the engine projects the records once for each place that reads them, and two at a time of
+    the largest part do not fit into the interactive budget."""
+    from . import db
+    view = "effective_flows"
+    many = len(accounts) > MANY_ACCOUNTS or _whole(case_id, accounts, view)
+    parts = [of(case_id, accounts)] if laid_out() or not many else _parts(case_id, view)
+    return [row for query, params in queries for flows in parts for row in db.q_raw(query.replace("{flows}", flows), params)]
+
+
+def _parts(case_id, view):
+    """What to read ``view`` from to have every record of the case, one part after another."""
+    from . import db
     case = int(case_id)
     [records] = db.q_raw("select count(*) n from flows where case_id=?", [case])
     if records["n"] <= LARGEST_PART:
-        whole = db.case_flows(case) if view == "effective_flows" else f"(select * from {view} where case_id={case})"
-        return db.q_raw(query.replace("{flows}", whole), params)
-    rows = []
+        return [db.case_flows(case) if view == "effective_flows" else f"(select * from {view} where case_id={case})"]
+    parts = []
     for part in db.q_raw(f"""select min(id) first,max(id) last from (
             select id,ntile({-(-records["n"] // LARGEST_PART)}) over (order by id) part from flows where case_id=?)
             group by part order by part""", [case]):
         ids = f"(select list(id) from flows where case_id={case} and id between {part['first']} and {part['last']})"
-        rows += db.q_raw(query.replace("{flows}", f"{view}_among({case},{ids})"), params)
-    return rows
+        parts.append(f"{view}_among({case},{ids})")
+    return parts
 
 
 def listed(parts):
