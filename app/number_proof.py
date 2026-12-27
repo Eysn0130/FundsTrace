@@ -388,13 +388,15 @@ def folds(case_id, links, classes, settled, apart, serials, withheld=frozenset()
     counterpart (``mirror_pairs.rebuild``), so it does not count, and another book's receipt of it is still heard."""
     reversals, paired = classes.reversals
     case = Case(case_id, links=links, settled=settled, apart=apart, marked=frozenset({*reversals, *paired, *withheld}))
+    # Nor is a row around a pair explained by an end that only such an answer gave another.
+    written = {end: read for end, read in (written or {}).items() if settled.get(end[0], end[0]) is not None}
     less, asked = frozenset(), [(number, book) for number, met in case.pairs.items() for book in {pair.book for pair, _ in met}]
     while proved := {key: answer.payments for key in asked if (answer := case.answer(*key, less, unasked=True)).proved
                      and not settled.keys() >= {one for pair in answer.payments for one in pair}}:
         # What speaks against a pair takes it out of its proof as well; without it the rows around the others may read
         # otherwise: until none fails.
         found, ends = _shown(case, proved)
-        against = _against(case, found, classes, serials, {**(written or {}), **ends})
+        against = _against(case, found, classes, serials, {**written, **ends})
         if not against:
             return found, ends
         less |= against

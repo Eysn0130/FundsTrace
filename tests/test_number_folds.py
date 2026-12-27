@@ -166,3 +166,19 @@ def test_only_a_persons_answer_counts_for_the_others(client, make_case, monkeypa
         mirror_pairs.rebuild(cid)
         analysis_snapshot.invalidate(cid, refresh_source_index=False)
     assert sorted(_state(client, cid)[0]) == ["decided_same"] + ["number"] * (2 if actor == "user" else 0)
+
+
+@pytest.mark.parametrize("actor", ["user", "model"])
+def test_only_a_person_explains_a_third_books_row_beside_a_pair(client, make_case, actor):
+    """Five minutes after the first payment B's book pays A the same amount. A has it from a number nothing explains."""
+    unknown = "6228480000009999"
+    payments = (("2041-03-01 10:00:00", A, "100.00"), ("2041-03-02 10:00:00", A, "200.00"), ("2041-03-03 10:00:00", E, "300.00"))
+    cid = _case(client, make_case,
+                _book(A, "", (payments[0][0], "出", N, "100.00"), ("2041-03-01 10:05:02", "进", unknown, "100.00"), (payments[1][0], "出", N, "200.00")),
+                _book(E, "", (payments[2][0], "出", N, "300.00")), _book(B, "", ("2041-03-01 10:05:00", "出", A, "100.00")),
+                _book(D, "", *((clock[:-1] + "2", "进", payer, amount) for clock, payer, amount in payments)))
+    assert _state(client, cid)[0] == []
+    [paid] = _ids(cid, 100, B)
+    [got] = [row["id"] for row in db.q_raw("select id from ledger_key_flows where case_id=? and raw_payer_account=?", [cid, unknown])]
+    _say(cid, [paid, got], "same", **(_by_model(cid, [paid, got]) if actor == "model" else {}))
+    assert sorted(_state(client, cid)[0]) == ["decided_same"] + ["number"] * (3 if actor == "user" else 0)
