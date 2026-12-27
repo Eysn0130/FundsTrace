@@ -11,7 +11,10 @@ on:
       - app/code_identity.py
       - app/import_staging.py
       - app/table_import.py
+      - app/table_structure_reading.py
+      - app/table_time_formats.py
       - app/xlsx_cells.py
+      - app/source_ledger.py
       - scripts/build_native.py
       - scripts/build_desktop_backend.py
       - desktop/host-policy.cjs
@@ -64,7 +67,7 @@ jobs:
         run: python scripts/build_native.py
       # FUNDS_TRACE_NATIVE=1 turns a missing module into a failure instead of skipped comparisons.
       - name: Compare it with the Python code
-        run: python -m pytest tests/test_native_staging.py tests/test_native_xlsx.py -q -rs
+        run: python -m pytest tests/test_native_cells.py tests/test_native_ledger.py tests/test_native_staging.py tests/test_native_xlsx.py -q -rs
         env:
           FUNDS_TRACE_NATIVE: '1'
 
