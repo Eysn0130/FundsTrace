@@ -22,6 +22,11 @@ def transaction(own, **changes):
     return row
 
 
+def event_number(name):
+    """A reference made of a test's own word: a word alone names no event."""
+    return f"{name}1" if name and not any(map(str.isdigit, name)) else name
+
+
 def csv_rows(rows):
     output = io.StringIO(newline="")
     writer = csv.DictWriter(output, fieldnames=list(rows[0]))
