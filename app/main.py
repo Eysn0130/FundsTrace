@@ -303,8 +303,8 @@ def _case_transaction(case_id):
 
 def _with_more_memory(write):
     """Decorates a write that decides traced steps in one transaction: short of memory, it is done again with the memory
-    a writer can borrow, and then holding back every account whose numbers it would have to read. What it held back so
-    waits to be decided again (``tracing.refresh``)."""
+    a writer can borrow, and then holding back every account whose numbers it would have to read, until the step is asked
+    for again or the case changes. It must be the transaction alone: whatever follows its commit is not done again."""
     @wraps(write)
     def writing(body):
         try:
@@ -317,12 +317,8 @@ def _with_more_memory(write):
         except duckdb.OutOfMemoryException as error:
             diagnostics.record("trace_steps_held_back", error=error, case_id=body.case_id)
         from . import ledger_navigation
-        from .services import tracing
         with ledger_navigation.numbers_unread():
-            result = write(body)
-        with _case_transaction(body.case_id):
-            tracing.mark_stale(body.case_id)
-        return result
+            return write(body)
     return writing
 
 
@@ -1646,12 +1642,29 @@ class BulkTrackIn(BaseModel):
 
 
 @app.post("/api/track/bulk")
-@_with_more_memory
 def track_bulk(body: BulkTrackIn):
     """批量追踪（本笔交易一并上图）：
     - direction=target 资金去向：看【收款方】(必须是主账号)在锚点之后转出的钱 → 收款方视角
     - direction=source 资金来源：看【付款方】(必须是主账号)在锚点之前收到的钱 → 付款方视角
     对应方不是主账号 → 该锚点拒绝追踪并在 skipped 中说明（本笔仍上图）。"""
+    result, reviews = _traced(body)
+    if reviews and body.expected_ids is not None:
+        # The canvas editor first validates its tracked_ids against the
+        # graph. A fast local answer must not race that initial read.
+        result["trace_reviews"] = reviews
+    elif reviews:
+        from .services.decisions import trace_route
+        by_anchor = {str(item["anchor_id"]): item for item in result["detail"]}
+        for item in reviews:
+            if check := trace_route.schedule(app, body.case_id, body.canvas_id, int(item["anchor_id"]),
+                                             expected=item["ticket"]):
+                by_anchor[item["anchor_id"]]["model_check"] = check
+    return result
+
+
+@_with_more_memory
+def _traced(body):
+    """(the answer, the questions the models may be asked of it) of ``track_bulk``, once drawn and committed."""
     with _case_transaction(body.case_id):
         _require_canvas(body.case_id, body.canvas_id)
         if body.expected_ids is not None:
@@ -1798,17 +1811,7 @@ def track_bulk(body: BulkTrackIn):
         if body.direction == "target" and decisions.runtime_present(app.state):
             from .services.decisions import trace_route
             reviews = trace_route.issue(body.case_id, body.canvas_id, detail)
-    if reviews and body.expected_ids is not None:
-        # The canvas editor first validates its tracked_ids against the
-        # graph. A fast local answer must not race that initial read.
-        result["trace_reviews"] = reviews
-    elif reviews:
-        by_anchor = {str(item["anchor_id"]): item for item in detail}
-        for item in reviews:
-            if check := trace_route.schedule(app, body.case_id, body.canvas_id, int(item["anchor_id"]),
-                                             expected=item["ticket"]):
-                by_anchor[item["anchor_id"]]["model_check"] = check
-    return result
+    return result, reviews
 
 
 class TraceReviewTicket(BaseModel):
@@ -1890,12 +1893,7 @@ def track_refresh(body: CaseIdIn):
         waiting = tracing.needs_refresh(body.case_id)
     # Chunk by chunk, each in its own transaction (Mid 1 of the review of 2a9c0a7).
     # A refresh under way (in the background) is waited for at most 20 seconds; the page asks again later.
-    try:
-        current = tracing.refresh(body.case_id, wait=tracing.REFRESH_WAIT) if waiting else True
-    except duckdb.OutOfMemoryException as error:
-        # The steps stay as they were decided and the case keeps waiting.
-        diagnostics.record("trace_refresh_failed", error=error, case_id=body.case_id)
-        current = False
+    current = tracing.refresh(body.case_id, wait=tracing.REFRESH_WAIT) if waiting else True
     # Automatically drawn steps this or a background refresh took off the canvas, said once (Mid 1).
     withdrawn = tracing.take_withdrawn(body.case_id)
     return {"ok": True, "trace_stale": not current, **({"trace_withdrawn": {"steps": withdrawn}} if withdrawn else {})}
