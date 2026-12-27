@@ -217,9 +217,10 @@ def test_what_the_column_holds_is_said_only_as_the_caller_checked_it():
         meaning.packet(meaning.PARTY_ACCOUNT, "往来号码", "every_row")
 
 
-def R(meaning_, confidence, support=None, ratio=None):
-    """A reading; where it states a support and no ratio is given, the ratio is far above every line."""
-    return meaning.Reading(meaning_, confidence, support, 9. if ratio is None and support is not None else ratio)
+def R(meaning_, confidence, support=None, ratio=None, lead=None):
+    """A reading; where it states a support and no ratio or lead is given, they are far above every line."""
+    far = lambda given: 9. if given is None and support is not None else given
+    return meaning.Reading(meaning_, confidence, support, far(ratio), far(lead))
 
 
 def test_an_answer_counts_only_if_it_is_the_same_in_both_orders():
@@ -234,13 +235,14 @@ def test_an_answer_counts_only_if_it_is_the_same_in_both_orders():
 
 
 def test_the_support_is_the_lower_probability_of_the_allowing_meaning_whatever_was_chosen():
-    stated = lambda choice, confidence, own: native.Stated(choice, confidence, {"OWN": own, "FORMER": .05, "OTHER": 1 - own - .05})
+    stated = lambda choice, confidence, own: native.Stated(choice, confidence, {"OWN": own, "FORMER": .04, "NOT": .01, "OTHER": 1 - own - .05})
     ratio = lambda *owns: min(math.log(own / (1 - own - .05)) for own in owns)
+    lead = lambda *owns: min(math.log(own / max(1 - own - .05, .04)) for own in owns)
     # Chosen in both orders: the lower of the two probabilities.
-    assert meaning.reading(OWN, stated("OWN", .9, .92), stated("OWN", .8, .85)) == R("OWN", .8, .85, ratio(.92, .85))
+    assert meaning.reading(OWN, stated("OWN", .9, .92), stated("OWN", .8, .85)) == R("OWN", .8, .85, ratio(.92, .85), lead(.92, .85))
     # Another meaning chosen, or the answer moved with the order: the support is still what the model gave "own".
-    assert meaning.reading(OWN, stated("OTHER", .7, .2), stated("OTHER", .6, .3)) == R("OTHER", .6, .2, ratio(.2, .3))
-    assert meaning.reading(OWN, stated("OTHER", .5, .4), stated("OWN", .6, .6)) == R(None, None, .4, ratio(.4, .6))
+    assert meaning.reading(OWN, stated("OTHER", .7, .2), stated("OTHER", .6, .3)) == R("OTHER", .6, .2, ratio(.2, .3), lead(.2, .3))
+    assert meaning.reading(OWN, stated("OTHER", .5, .4), stated("OWN", .6, .6)) == R(None, None, .4, ratio(.4, .6), lead(.4, .6))
     # A model that stated no probabilities, or none for the allowing meaning, gives no support.
     assert meaning.reading(OWN, Choice("OWN", .9), stated("OWN", .8, .85)).support is None
     assert meaning.reading(OWN, native.Stated("OWN", .9, {"FORMER": .1}), stated("OWN", .8, .85)).support is None
@@ -249,9 +251,9 @@ def test_the_support_is_the_lower_probability_of_the_allowing_meaning_whatever_w
     assert meaning.reading(meaning.PARTY_ACCOUNT, party(.95), party(.91)).support == .91
 
 
-def _d3(own, other, former=.01):
-    """D3-nano's reading where it gives "own" `own` and "somebody else's" `other` in both orders."""
-    stated = native.Stated("OWN", .95, {"OWN": own, "OTHER": other, "FORMER": former})
+def _d3(own, other, former=.01, none=.005):
+    """D3-nano's reading where it gives "own" `own`, "somebody else's" `other` and "no account number" `none` in both orders."""
+    stated = native.Stated("OWN", .95, {"OWN": own, "OTHER": other, "FORMER": former, "NOT": none})
     return meaning.reading(OWN, stated, stated)
 
 
@@ -302,6 +304,41 @@ def test_d3_nano_must_give_the_allowing_meaning_its_ratio_over_the_rival(monkeyp
     assert not meaning.outcome(PARTY._replace(ratio=None), party(0.)).unsupported
     # The line and the rival are part of the question's version.
     assert len({meaning.version(OWN), meaning.version(OWN._replace(ratio=5.)), meaning.version(OWN._replace(rival="FORMER"))}) == 3
+
+
+def test_own_must_lead_every_other_meaning_and_not_only_the_rival(monkeypatch):
+    """A card's sequence number: far from "somebody else's" and close to "no account number", which no line looked at."""
+    drift = calibration.DRIFT
+    assert OWN.lead == 2 * drift and PARTY.lead is None
+    stated = lambda **given: native.Stated("OWN", .9, {"OWN": .9, "OTHER": .001, "FORMER": .001, "NOT": .001, **given})
+    # The lowest over all other meanings and both orders, whichever meaning comes closest in which order.
+    assert meaning.reading(OWN, stated(NOT=.05), stated(FORMER=.03)).lead == pytest.approx(math.log(.9 / .05))
+    assert meaning.reading(OWN, stated(FORMER=.02), stated(OTHER=.08)).lead == pytest.approx(math.log(.9 / .08))
+    # One meaning without a stated probability: no lead, and then nothing is supported.
+    silent = native.Stated("OWN", .9, {"OWN": .95, "OTHER": .001, "FORMER": .001})
+    missing = meaning.reading(OWN, silent, silent)
+    assert missing.lead is None and missing.ratio > OWN.ratio
+    d1 = R("OWN", .77, .77)
+    assert meaning.outcome(OWN, {"d1-2b": d1, "d3-nano": missing}).unsupported
+    # Every line the form had before lets this one through in a held-out run; the new one does not.
+    level = {"d1-2b": d1, "d3-nano": _d3(.75, .003, former=.04, none=.2)}
+    assert level["d3-nano"].ratio > OWN.ratio and not meaning.outcome(OWN._replace(lead=None), level, **meaning.held_out()).unsupported
+    assert meaning.outcome(OWN, level, **meaning.held_out()).unsupported
+    for held_out, line in ((False, 2 * drift), (True, drift)):
+        monkeypatch.setattr(meaning, "HELD_OUT", held_out)
+        at = lambda lead: meaning.plan(OWN, {"d1-2b": d1, "d3-nano": R("OWN", .95, .95, 9., lead)})
+        assert at(line).ask_review and not at(line - .0001).ask_review
+        assert meaning.may_write(OWN, at(line - .0001).outcome, review_yes=True, proved=True) == (False, "first_support_low")
+        # Only D3-nano's counts, as for the ratio.
+        assert meaning.plan(OWN, {"d1-2b": R("OWN", .77, .77, 9., -3.), "d3-nano": R("OWN", .95, .95)}).ask_review
+    # What the product writes on a computer one allowance away was counted here.
+    for lead in (drift - 1e-9, drift, 1.5 * drift, 2 * drift, 3 * drift):
+        for moved in (-drift, 0, drift):
+            place = lambda value: {"d1-2b": d1, "d3-nano": R("OWN", .95, .95, 9., value)}
+            assert (meaning.outcome(OWN, place(lead + moved), **meaning.product()).unsupported
+                    or not meaning.outcome(OWN, place(lead), **meaning.held_out()).unsupported)
+    # Part of the question's version; import's question keeps the one it had.
+    assert meaning.version(OWN) != meaning.version(OWN._replace(lead=None))
 
 
 def test_a_held_out_run_counts_the_ratio_one_allowance_lower_and_so_covers_every_computer(monkeypatch):
