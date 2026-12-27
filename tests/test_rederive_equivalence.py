@@ -142,6 +142,8 @@ def test_narrow_re_decision_equals_the_full_one(client, database, make_case, see
         for cid, batch in zip(cases.values(), added):
             with narrow(cid == cases["narrow"]):
                 assert client.delete(f"/api/batches/{batch}", params={"case_id": cid}).status_code == 200
+                # The files that stay may be read again: then their steps wait for the refresh, which runs behind the answer.
+                assert tracing.refresh(cid) is not False and not tracing.needs_refresh(cid)
         assert state(client, database, cases["full"]) == state(client, database, cases["narrow"])
         both(add_changes)
     for cid, batch in zip(cases.values(), dated_batches):
