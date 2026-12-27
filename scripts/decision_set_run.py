@@ -310,14 +310,39 @@ def import_party(client, app, question, folder, recorder, timeout):
     from app.services.decisions import heading_meaning
 
     reviewed = None
-    counted = [(attempt["position"], attempt["counts"]["review_path_accepts"]) for attempt in attempts
+    counted = [(attempt["position"], attempt["counts"]) for attempt in attempts
                if "review_path_accepts" in attempt["counts"]]
     if looked and len(counted) == 1 and counted[0][0][1:].isdigit():
-        reviewed = {"asked": True, "path": "review", "column": int(counted[0][0][1:]) if counted[0][1] == 1 else None}
+        position, counts = counted[0]
+        reviewed, why = review_line(counts, int(position[1:]))
+        details["review_path"] = why
     elif looked and getattr(heading_meaning, "HELD_OUT", False):
         # Asked and without a result: the review did not finish. Never a refusal, and never scored.
         raise Unfinished("review_unfinished")
     return answer, details, reviewed
+
+
+# The reasons with which the review itself said no: it named another meaning, or said it cannot tell.
+REVIEW_SAID_NO = ("review_disagree", "review_abstained")
+
+
+def review_line(counts, column):
+    """(the review's own answer for `reviewed.jsonl` or None, what to note in the details) from an attempt's
+    counts. The wiring leaves `review_path_accepts`, 1 or 0, for a review that came to its end, and beside a 0
+    `review_path_<reason>`.
+
+    A line is written only where the review path gave the answer, or where the review itself said no. A review
+    that ended otherwise (a reply the model got wrong, an input over the budget, a look without a result, a yes
+    the program's proof refused) gave no answer of its own: it is neither an acceptance nor a refused near-miss,
+    so it gets no line and is listed in the details with its reason, where a yes that only the proof stopped
+    stays visible."""
+    reasons = sorted(key[len("review_path_"):] for key, value in counts.items()
+                     if key.startswith("review_path_") and key != "review_path_accepts" and value == 1)
+    if counts["review_path_accepts"] == 1:
+        return {"asked": True, "path": "review", "column": column}, {"accepts": True, "reasons": reasons}
+    said_no = bool(reasons) and all(reason in REVIEW_SAID_NO for reason in reasons)
+    return ({"asked": True, "path": "review", "column": None} if said_no else None,
+            {"accepts": False, "reasons": reasons, "said_no": said_no})
 
 
 def number(client, app, question, folder, recorder, timeout):
