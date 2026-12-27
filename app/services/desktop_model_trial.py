@@ -151,7 +151,17 @@ def _checked_response(tag, value, options):
     if (not isinstance(scores, dict) or scores.keys() - options
             or any(normalized_confidence(score) is None for score in scores.values())):
         raise ProviderError("invalid first probabilities")
-    return Choice(answer["choice"], normalized_confidence(answer.get("confidence")))
+    return Choice(answer["choice"], normalized_confidence(answer.get("confidence")), _probabilities(answer, options))
+
+
+def _probabilities(answer, options):
+    """Each option's probability as the model server stated it, or None where it stated none, named something
+    that is no option of the question, or gave a value that is no number in [0, 1]."""
+    scores = answer.get("probabilities")
+    if not isinstance(scores, dict) or not scores or scores.keys() - set(options):
+        return None
+    found = {code: normalized_confidence(score) for code, score in scores.items()}
+    return None if None in found.values() else MappingProxyType(found)
 
 
 class FormedFirst(Mapping):
@@ -289,6 +299,9 @@ class Choice(NamedTuple):
     """
     choice: str
     confidence: float | None
+    # The probability the model gave each option, where the model server stated them: {code: [0, 1]}. None from a
+    # provider that states none. Read-only. Not a confidence: no gate reads it as one (`heading_meaning`).
+    probabilities: Mapping | None = None
 
 
 def normalized_confidence(value):
@@ -847,7 +860,7 @@ class _LoopbackProvider:
                                                     for code, text in options.items()):
             raise ValueError("single choice needs a first-answer model and labelled options")
         answer = self._native_answers(tag, material, _choice_questions(question, options))["choice"]
-        return Choice(answer["choice"], normalized_confidence(answer.get("confidence")))
+        return Choice(answer["choice"], normalized_confidence(answer.get("confidence")), _probabilities(answer, options))
 
     def first(self, tag, view):
         def choice(instructions, criteria):
