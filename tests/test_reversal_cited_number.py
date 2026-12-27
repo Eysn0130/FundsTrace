@@ -390,8 +390,10 @@ def test_a_table_with_a_mark_column_is_read(client, make_case, numbered):
     rows = [OPEN, _paid("10:00:00", 11), _row("01-10 10:00:20", "进", "20.00", "105.00", C, S(15)), _paid("10:00:44", 13), _came("10:00:45", 14)]
     marks = ["", "已冲正", "", "", ""]
     _import(client, cid, "a.csv", _csv([*HEAD, "冲正状态"], [[*(row if numbered else [*row[:-1], ""]), mark] for row, mark in zip(rows, marks)]))
-    # Without numbers the reversal takes the marked payment, both kept out while the table is read.
-    assert db.q_raw("select count(*) n from flows where case_id=?", [cid])[0]["n"] == (5 if numbered else 3)
+    # The reversal takes the marked payment; the one directly before it stays.
+    assert [flow[2] for flow in _money_flows(client, cid)].count("20.00") == 2 and _dots(client, cid) == 0
+    assert [row["trade_time"].strftime("%H:%M:%S") for row in db.q_raw(
+        "select trade_time from source_effective_flows where case_id=? and amount=20 order by trade_time", [cid])] == ["10:00:20", "10:00:44"]
 
 
 def test_a_reversal_first_in_its_second_is_no_reversal_of_the_payment_after_it(client, make_case):
@@ -501,9 +503,7 @@ def test_the_payment_to_the_named_party_is_asked_about(client, make_case, files,
     for at, order in enumerate((files, files[::-1])):
         cid = make_case(f"配走没写对方的一笔 {at}")
         _load(client, cid, **{f"f{n}": rows if numbered else [[*row[:-1], ""] for row in rows] for n, rows in enumerate(order)})
-        # Known limit: a pair settled inside one file is not asked about beside a payment of another file.
-        settled = not numbered and files[0] == NEARER[:2]
-        assert _gone(client, cid) == [(A, B, "20.00")] and _dots(client, cid) == int(not settled)
+        assert _gone(client, cid) == [(A, B, "20.00")] and _dots(client, cid) == 1
 
 
 @pytest.mark.parametrize("proof", ["its number", "the number it names"])

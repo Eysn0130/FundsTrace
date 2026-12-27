@@ -149,9 +149,16 @@ def regions(request):
         if _assessed(entry):
             # Frozen only after its check held on the original; the unit or path is asked for again at the write.
             basis = table_import.ADMITTED_COLUMN if basis == VERIFIED else table_import.ADMITTED_RULE_COLUMN
+        if told_by_second_book(entry):
+            basis = table_import.ADMITTED_PARTY if _assessed(entry) else table_import.CONFIRMED_PARTY
         chosen.setdefault((entry["member_path"], entry["header_row"]), {})[entry["field"]] = (
             entry["column"], basis)
     return chosen or None
+
+
+def told_by_second_book(entry):
+    """Whether the column answers the question that rests on second books of the case (import_party_proof)."""
+    return bool(((entry.get("decision") or {}).get("agreement") or {}).get("second_book"))
 
 
 def _assessed(entry):
@@ -277,7 +284,7 @@ def _admit(case_id, import_id, session, request, choices, revision, original, re
                 raise ServiceError(422, "column_decision_invalid", "同一映射格只能确认一项建议")
             readings.append(reading)
             continue
-        staged = _staged(case_id, import_id, session, choice, revision)
+        staged = _staged(case_id, import_id, session, choice, revision, replay_frozen)
         entries.append(_entry(choice, staged, {item["receipt_id"] for item in rejected}))
     places = {(entry["member_path"], entry["header_row"], entry["field"]) for entry in entries}
     gone = {receipt for receipt, _staged_ in withdrawn}
@@ -302,8 +309,9 @@ def _admit(case_id, import_id, session, request, choices, revision, original, re
     for entry in entries:
         # Reconstructing the committed reading is not a new user choice.
         # Never restore a deleted memory or overwrite a later confirmation.
+        # What second books of this case told says nothing about another file under the same headings.
         if (not replay_frozen and entry["basis"] == CONFIRMED and entry["field"] in table_import.MODEL_COLUMN_FIELDS
-                and entry["decision"].get("header_sha256")):
+                and not told_by_second_book(entry) and entry["decision"].get("header_sha256")):
             _remember(entry)
     for _receipt, staged in withdrawn:
         import_agreement.withdraw(staged.get("header_sha256"), staged["field"], staged["column"])
@@ -526,9 +534,17 @@ def _verify_assessed(case_id, import_id, session, position, staged):
     region = import_queue._whole_region(case_id, import_id, scope)
     if not region or staged["header_sha256"] != import_queue._header_digest(region.headings):
         return False
-    check = import_assessed.verify(region, staged["field"], staged["column"], imports._table_profile(session))
+    check = import_assessed.check(case_id, region, staged["field"], staged["column"], imports._table_profile(session))
+    if told_by_second_book({"decision": staged}):
+        return _still_told(check, proof)
     return check.supported and (check.claim, check.path, check.scope_digest) == (
         proof["claim"], proof["path"], proof["scope_digest"])
+
+
+def _still_told(check, proof):
+    """Second books prove the column now as well. Books that came since may add proof, so the facts need not be the
+    same ones: a book gone or one that contradicts leaves the check without support."""
+    return check.supported and (check.claim, check.path) == (proof["claim"], proof["path"])
 
 
 def _verify_column_rule(case_id, import_id, session, staged):
@@ -584,7 +600,7 @@ def _reading(case_id, import_id, session, request, choice, revision, original):
     return entry
 
 
-def _staged(case_id, import_id, session, choice, revision):
+def _staged(case_id, import_id, session, choice, revision, replay_frozen=False):
     from . import imports
     from .decisions import import_assessed
 
@@ -629,6 +645,12 @@ def _staged(case_id, import_id, session, choice, revision):
         if not _confirmation_valid(session, revision, choice.receipt_id, staged):
             imports._source(session)
             raise ServiceError(422, "column_decision_invalid", "映射建议与本次原件不符")
+    if choice.confirmed_by_user and not replay_frozen and told_by_second_book({"decision": staged}):
+        # The offer rests on other books of the case, which may be gone since. Once confirmed it is the user's.
+        from .decisions import import_party_proof, import_queue
+        region = import_queue._whole_region(case_id, import_id, scope)
+        if not region or not import_party_proof.verify(case_id, region, staged["column"]).supported:
+            raise ServiceError(422, "column_decision_unproven", "佐证这一列的另一本账已有变化，请重新预览核对")
     if staged["field"] == "direction":
         # Late and historical suggestions may predate the sign check. Recheck
         # their original region before a single or batch confirmation.
@@ -686,7 +708,7 @@ def _entry(choice, staged, rejected):
             "proof_kind": staged["proof"]["kind"] if basis != CONFIRMED else "none", "decision": staged}
 
 
-def check_applied(request, plan):
+def check_applied(session, request, plan):
     """Every frozen choice must be read as decided in its own region; otherwise nothing is frozen."""
     from .decisions import import_assessed
 
@@ -695,13 +717,17 @@ def check_applied(request, plan):
                  item.get("basis"))
                 for item in (plan or {}).get("mapping_evidence", ())}
     # Columns taken together share one reading: rows one of them opens in its region are not another's change.
-    opened = import_assessed.opened(frozen(request))
+    opened, party = import_assessed.opened(frozen(request)), import_assessed.names_party(frozen(request))
     for entry in frozen(request):
         if (entry["member_path"], entry["header_row"], entry["field"], entry["column"], entry["basis"]) not in evidence:
             raise ServiceError(422, "column_decision_not_applied", "映射未能用于所指表区，请重新预览")
         if _assessed(entry):
             # The column may add its own facts; whatever the preview accepted before still stands.
-            if not import_assessed.keeps(entry["decision"]["proof"]["base"], plan, opened):
+            # A direction the user gave a row since is not the column's doing: it is judged on the reading without it.
+            before = entry["decision"]["proof"]["base"]
+            judge = lambda reading: import_assessed.keeps(before, reading, opened, party=party)
+            kept = import_assessed.answered_since(session, request, before, judge)
+            if not (judge(plan) if kept is None else kept):
                 raise ServiceError(422, "column_decision_not_applied", "采用映射会改变原行或其他已核字段，请重新预览")
 
 
@@ -710,6 +736,36 @@ def check_qualified(request):
     the freeze refuses the write; the user reviews the preview again."""
     if any(unqualified(entry) for entry in frozen(request)):
         raise ServiceError(409, "preview_history_changed", "自动映射的依据已变化，请重新预览后核对")
+
+
+def party_regions(session, request):
+    """[(entry, its region)] of the columns a second book of the case told, read before the write takes the lock."""
+    from .decisions import evidence_import
+
+    found = []
+    for entry in frozen(request):
+        if not (_assessed(entry) and told_by_second_book(entry)):
+            continue
+        try:
+            region = evidence_import._load(session, entry["member_path"], entry["header_row"],
+                                           entry["decision"]["scope"]["region_last_row"])
+        except evidence_import.Unavailable:
+            region = None
+        # Read as it was judged: the column itself still open.
+        found.append((entry, region and region._replace(
+            decided={n: use for n, use in region.decided.items() if n != entry["column"]})))
+    return found
+
+
+def check_party(case_id, read):
+    """Inside the write transaction: the other books still prove each of these columns as they did at the freeze. A
+    file proves its own columns; these stand on the rest of the case, which may have changed since."""
+    from .decisions import import_party_proof
+
+    for entry, region in read:
+        proof, check = entry["decision"]["proof"], import_party_proof.verify(case_id, region, entry["column"])
+        if not _still_told(check, proof):
+            raise ServiceError(409, "preview_history_changed", "自动映射的依据已变化，请重新预览后核对")
 
 
 def mapping_without_frozen(request, mapping):

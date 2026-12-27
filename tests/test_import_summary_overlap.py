@@ -189,12 +189,12 @@ def test_another_code_that_differs_beside_one_number_and_balance_is_asked(
     counts beside the other and is asked; the three that repeat every number do not."""
     case = make_case("SYN two numbers")
     lines = _data("交易流水号").decode().splitlines()
-    raw = ("\n".join([lines[0] + ",交易唯一编码", *[f"{line},{n:06d}" for n, line in enumerate(lines[1:], 1)]])
+    raw = ("\n".join([lines[0] + ",交易唯一编码", *[f"{line},{20301001 + 7919 * n}" for n, line in enumerate(lines[1:], 1)]])
            + "\n").encode()
     _adopt(client, case, raw, manual=True)
     _, restored = export_import(client, case)
     for cid in (case, restored):
-        result = _complete(client, cid, preview(client, cid, raw.replace(b",000001", b",000101")))
+        result = _complete(client, cid, preview(client, cid, raw.replace(b",20308920", b",20974163")))
         assert (result["ok"], result["rows_dup"], result["table_summary"]["unresolved"]) == (1, 3, 0)
         assert _counted(client, cid) == (5, "12.25", 1)
 
