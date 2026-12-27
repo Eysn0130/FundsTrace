@@ -83,3 +83,25 @@ def test_the_reviews_own_answer_is_written_only_for_a_yes_of_the_path_or_a_no_of
         assert written is None and why == {"accepts": False, "reasons": [reason], "said_no": False}
     # A 0 without a reason is not taken for a refusal.
     assert line({"review_path_accepts": 0}, 5) == (None, {"accepts": False, "reasons": [], "said_no": False})
+
+
+def _run(runner, folder, *, path, line):
+    for name in ("answers.jsonl", "reviewed.jsonl"):
+        (folder / name).touch()
+    runner._write(folder / "details.jsonl", {"id": "a", "looks": [], "reviews": []})
+    runner._write(folder / "details.jsonl", {"id": "b", "looks": [{"answer": "OWN"}], "reviews": [], **({"review_path": path} if path else {})})
+    runner._write(folder / "details.jsonl", {"id": "stopped", "looks": [{}], "reviews": []})  # no answer line: run again
+    for name in ("a", "b"):
+        runner._write(folder / "answers.jsonl", {"id": name, "asked": True})
+    if line:
+        runner._write(folder / "reviewed.jsonl", {"id": "b"})
+    return runner.unrecorded(folder)
+
+
+@pytest.mark.parametrize("path,line,missing", [
+    (None, False, ["b"]), ({"accepts": True, "reasons": []}, False, ["b"]), ({"accepts": True, "reasons": []}, True, []),
+    ({"accepts": False, "reasons": ["review_disagree"], "said_no": True}, False, ["b"]),
+    ({"accepts": False, "reasons": ["input_over_budget"], "said_no": False}, False, [])],
+    ids=["without-held-out", "yes-not-written", "yes-written", "no-not-written", "broken-off"])
+def test_a_run_whose_reviews_are_not_recorded_is_not_counted(runner, tmp_path, path, line, missing):
+    assert _run(runner, tmp_path, path=path, line=line) == missing

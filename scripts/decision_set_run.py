@@ -25,7 +25,9 @@ ANSWERS is a folder this run writes into, one folder per run:
                         program itself took as the other party's account, or null. Number question:
                         {"id", "asked", "path", "joined", "routes"}
     reviewed.jsonl      the review's own answer, in the same format, for every case in which the review was
-                        asked, also where the first models had settled it. There from the start of a run
+                        asked, also where the first models had settled it. There from the start of a run. Filled
+                        only in a run with --held-out: a run whose reviews are not recorded there says so at its
+                        end, exits with 3 and is not to be counted (`unrecorded`)
     failed.jsonl        a case that failed (error, timeout, a review that did not finish): {"id", "error"}. It is
                         not in answers.jsonl and is run again by the next start of this command
     details.jsonl       per case, by code only: what each first model answered in each option order, the
@@ -116,6 +118,23 @@ def _lines(path):
                 continue
             if isinstance(entry, dict) and "id" in entry:
                 found.append(entry)
+    return found
+
+
+def unrecorded(out):
+    """The answered cases of a run whose review was asked while its own answer is missing: no `review_path` in the details,
+    or a yes or no of the review without its line in reviewed.jsonl. A run with any is not to be counted."""
+    out = Path(out)
+    answered, written = ({entry["id"] for entry in _lines(out / name)} for name in ("answers.jsonl", "reviewed.jsonl"))
+    # The last details written for a case are those of its answer.
+    details = {entry["id"]: entry for entry in _lines(out / "details.jsonl") if entry["id"] in answered}
+    found = sorted(answered - details.keys())
+    for name, entry in details.items():
+        if not (entry.get("looks") or entry.get("reviews")):
+            continue
+        ended = entry.get("review_path")
+        if not ended or (ended["accepts"] or ended.get("said_no")) and name not in written:
+            found.append(name)
     return found
 
 
@@ -516,6 +535,10 @@ def main():
     print(f"END; {left} of this range not answered"
           + (f", {elsewhere} of them on another start than expected" if elsewhere else "")
           + (" (start again to run them)" if left else ""), flush=True)
+    if not args.first_only and (missing := unrecorded(out)):
+        print(f"NOT TO BE COUNTED: the review was asked and its own answer is not recorded in {len(missing)} cases"
+              + ("" if args.held_out else "; this run was made without --held-out"), flush=True)
+        raise SystemExit(3)
 
 
 if __name__ == "__main__":
