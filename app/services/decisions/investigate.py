@@ -48,7 +48,8 @@ from .evidence import Unavailable as EvidenceUnavailable
 # does not fit is told of and not delivered, an optional tool that cannot answer is told of, a call repeated
 # with the same arguments is pointed to its earlier result, wrong arguments may be corrected more than once,
 # and the case tables are listed in the task.
-VERSION = "investigate-v12"
+# v13: a sentence written before a reading tool's call is dropped and the call is served; it ended the review.
+VERSION = "investigate-v13"
 # The opening of an investigation whose first answers the program formed (`desktop_model_trial.FormedFirst`): the
 # question is called this question's, not a first request, and no first answer is shown or to be checked.
 FORMED_VERSION = "formed-v1"
@@ -824,7 +825,9 @@ def _paths(receipt):
                 and type(turn.get("reasoning_budget_tokens")) is int and turn["reasoning_budget_tokens"] > 0]
     reasoning = {"review_reasoning_turns": len(reasoned),
                  "review_reasoning_spent": sum(turn.get("reasoning_spent") is True for turn in reasoned)} if reasoned else {}
-    return {**reasoning,
+    # Turns whose text before a tool call was dropped. Counted only where there was one.
+    dropped = sum(isinstance(turn, dict) and turn.get("text_dropped") is True for turn in turns)
+    return {**reasoning, **({"review_text_dropped": dropped} if dropped else {}),
             "review_tool_refused": int(receipt.get("tool_refused") or 0),
             "review_verdict_refused": int(receipt.get("verdict_refused") or 0),
             # Results kept out of a full window, calls that could not be answered (of a tool that only locates

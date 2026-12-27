@@ -144,9 +144,14 @@ _MOVES = f"""typed as (select flow_id,role,coalesce(nullif(endpoint_card,''),nul
         left join standing_ledger_identities i on i.case_id=? and i.member=m.own
         left join standing_ledger_identities j on j.case_id=? and j.member=m.other)"""
 
-def _moves_of(case_id):
-    """The parameters of _MOVES."""
-    return [case_id, *_own_numbers(case_id), case_id, case_id, case_id, case_id]
+def _moves_of(case_id, amounts=None):
+    """The parameters of _MOVES, or with ``amounts`` (as SQL writes them) those of _SOME_MOVES."""
+    chosen = [] if amounts is None else [amounts]
+    return [case_id, *_own_numbers(case_id), case_id, *chosen, case_id, case_id, case_id]
+
+
+# _MOVES of some amounts only: a large case is held once to find them, and then no more.
+_SOME_MOVES = _MOVES.replace("f.amount>0", "f.amount>0 and cast(f.amount as varchar) in (select unnest(?::varchar[]))")
 
 
 def _own_numbers(case_id):
