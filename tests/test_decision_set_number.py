@@ -1,9 +1,9 @@
 """The set runner's number part answers by original places. Synthetic only, no model process."""
 import pytest
 
-from app.services.decisions import calibration, heading_meaning
-from scripts import decision_set_number
-from test_number_question import A, B, C, D, N, SHOP, _book, _look, _models, _reviewer, local  # noqa: F401
+from app.services.decisions import calibration, claims, heading_meaning, number_question
+from scripts import decision_set_number, decision_set_run
+from test_number_question import A, B, C, D, N, SHOP, _BAD, _NO, _YES, _book, _models, _reviewer, local  # noqa: F401
 
 
 def _files(heading):
@@ -25,18 +25,53 @@ def test_a_case_is_answered_by_its_original_places(client, make_case, local, mon
     [attempt] = got.pop("attempts")
     assert attempt["outcome"] == ("adopted" if own else "undecided")
     assert got == {"id": "s1", "asked": True, "path": "first", "joined": [[["one.csv", 4], ["two.csv", 3]]] if own else [],
-                   "routes": [[["one.csv", 3], [["one.csv", 4]] if own else []], [["two.csv", 3], [["two.csv", 4]]]], "reviewed": None}
+                   "routes": [[["one.csv", 3], [["one.csv", 4]] if own else []], [["two.csv", 3], [["two.csv", 4]]]], "reviewed": None, "review_path": None}
 
 
-@pytest.mark.parametrize("meaning", ["OWN", "OTHER"])
-def test_a_held_out_run_also_says_what_the_review_alone_gives(client, make_case, local, monkeypatch, meaning):  # noqa: F811
+def _held_out(client, make_case, local, monkeypatch, said):  # noqa: F811
     monkeypatch.setattr(heading_meaning, "HELD_OUT", True)
     runtime, _ = _models(local, monkeypatch, {"本户卡片": "OWN"}, sure=.8)
-    _reviewer(runtime, (_look(meaning), (meaning, meaning) if meaning == "OWN" else ()))
+    _reviewer(runtime, said)
     got = decision_set_number.answer(client, make_case("SYN set"), CASE, _files("本户卡片"), timeout=120)
     whole = {"joined": [[["one.csv", 4], ["two.csv", 3]]], "routes": [[["one.csv", 3], [["one.csv", 4]]], [["two.csv", 3], [["two.csv", 4]]]]}
+    # What the program gives is the agreement's answer, whatever the review says.
     assert {name: got[name] for name in ("asked", "path", *whole)} == {"asked": True, "path": "review", **whole}
-    assert got["reviewed"] == (whole if meaning == "OWN" else {"joined": [], "routes": [[["one.csv", 3], []], whole["routes"][1]]})
+    return got["reviewed"], got["review_path"], whole
+
+
+def test_a_held_out_run_also_says_what_the_review_alone_gives(client, make_case, local, monkeypatch):  # noqa: F811
+    reviewed, path, whole = _held_out(client, make_case, local, monkeypatch, _YES)
+    assert reviewed == whole and path == {"accepts": True, "reasons": [], "said_no": False}
+
+
+def test_the_reviews_own_no_is_a_refusal(client, make_case, local, monkeypatch):  # noqa: F811
+    reviewed, path, whole = _held_out(client, make_case, local, monkeypatch, _NO)
+    assert reviewed == {"joined": [], "routes": [[["one.csv", 3], []], whole["routes"][1]]}
+    assert path == {"accepts": False, "reasons": ["review_disagree"], "said_no": True}
+    assert decision_set_number.SAID_NO == decision_set_run.REVIEW_SAID_NO
+
+
+def test_a_malformed_reply_is_no_refusal(client, make_case, local, monkeypatch):  # noqa: F811
+    reviewed, path, _ = _held_out(client, make_case, local, monkeypatch, _BAD)
+    assert reviewed is None and path == {"accepts": False, "reasons": ["investigation_reply_invalid"], "said_no": False}
+
+
+def test_a_yes_that_only_the_proof_stopped_is_no_refusal(client, make_case, local, monkeypatch):  # noqa: F811
+    """The proof is gone once the review has answered: the review said yes, so it refused nothing."""
+    monkeypatch.setattr(heading_meaning, "HELD_OUT", True)
+    runtime, _ = _models(local, monkeypatch, {"本户卡片": "OWN"}, sure=.6)
+    _reviewer(runtime, _YES)
+    answers, verified, said = heading_meaning.ask_review, number_question._verified, []
+
+    def answered(*args, **kwargs):
+        said.append(True)
+        return answers(*args, **kwargs)
+    monkeypatch.setattr(heading_meaning, "ask_review", answered)
+    monkeypatch.setattr(number_question, "_verified", lambda *args: (
+        (claims.Verified("insufficient", claim=number_question.CLAIM, reason="proof_failed"), None) if said else verified(*args)))
+    got = decision_set_number.answer(client, make_case("SYN set"), CASE, _files("本户卡片"), timeout=120)
+    assert said and got["joined"] == [] and got["reviewed"] is None
+    assert got["review_path"] == {"accepts": False, "reasons": ["proof_failed"], "said_no": False}
 
 
 def test_a_case_without_a_place_asks_no_model_and_an_unfinished_one_has_no_answer(client, make_case, local, monkeypatch):  # noqa: F811
