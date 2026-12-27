@@ -285,15 +285,20 @@ def test_every_part_of_the_measurement_in_both_orders_is_demanded():
         # The held-out run asks the review up to the routing gate raised twice; a higher threshold of the unit's
         # own would send agreements above that to the review on a user's computer, unmeasured.
         dict(first_threshold=.85),
-        # The two runs: the two starts that ship, each clean, each with enough near-misses at the review.
+        # The two runs: the two starts that ship, each clean, each stating how many near-misses reached the review.
         dict(review_runs=(run("cpu", 59, 0, 59, ON_CPU), run("cpu", 59, 0, 59, ON_ADAPTER))),
         dict(review_runs=(run("shipped", 59, 0, 59, ON_CPU), run("perturbed", 59, 0, 59, ON_ADAPTER))),
         dict(review_runs=(run("cpu", 59, 0, 59, ON_CPU),)),
         dict(review_runs=()),
         dict(review_runs=(run("cpu", 58, 0, 59, ON_CPU), run("vulkan", 59, 0, 59, ON_ADAPTER))),
         dict(review_runs=(run("cpu", 59, 0, 59, ON_CPU), run("vulkan", 59, 1, 59, ON_ADAPTER))),
-        dict(review_runs=(run("cpu", 59, 0, 59, ON_CPU), run("vulkan", 59, 0, 58, ON_ADAPTER))),
-        dict(review_runs=(run("cpu", 59, 0, 58, ON_CPU), run("vulkan", 59, 0, 59, ON_ADAPTER))),
+        # How many near-misses reached the review is stated for each run: left out is not "none".
+        dict(review_runs=(run("cpu", 59, 0, model=ON_CPU), run("vulkan", 59, 0, model=ON_ADAPTER))),
+        dict(review_runs=(run("cpu", 59, 0, 0, ON_CPU), run("vulkan", 59, 0, model=ON_ADAPTER))),
+        dict(review_runs=(run("cpu", 59, 0, True, ON_CPU), run("vulkan", 59, 0, 0, ON_ADAPTER))),
+        dict(review_runs=(run("cpu", 59, 0, 59, ON_CPU), run("vulkan", 59, 0, None, ON_ADAPTER))),
+        dict(review_runs=(run("cpu", 59, 0, -1, ON_CPU), run("vulkan", 59, 0, 59, ON_ADAPTER))),
+        dict(review_runs=(run("cpu", 59, 0, "0", ON_CPU), run("vulkan", 59, 0, 59, ON_ADAPTER))),
         # Each run names the configuration it ran under: the entry's own, then another one of the same first
         # answers. A "vulkan" run that ran on the processor is no second run.
         dict(review_runs=(run("cpu", 59, 0, 59, ON_CPU), run("vulkan", 59, 0, 59, ON_CPU))),
@@ -315,6 +320,10 @@ def test_every_part_of_the_measurement_in_both_orders_is_demanded():
     for changes in wrong:
         with pytest.raises(ValueError):
             calibration._table(_both_orders("cpu", **changes))
+    # No least number of near-misses at the review: the lines are there to stop them before it. None at all is
+    # an entry, as long as each run says so; the 300 refused by the chain and the 59 adopted per run stay.
+    calibration._table(_both_orders("cpu", review_runs=(run("cpu", 59, 0, 0, ON_CPU), run("vulkan", 59, 0, 0, ON_ADAPTER))))
+    calibration._table(_both_orders("cpu", review_runs=(run("cpu", 300, 0, 3, ON_CPU), run("vulkan", 300, 0, 0, ON_ADAPTER))))
     # A review value that is a stated confidence keeps its own rule: shipped and perturbed, and nothing of these.
     calibration._table(_shipped())
     with pytest.raises(ValueError):
