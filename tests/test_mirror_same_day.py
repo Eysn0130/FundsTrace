@@ -1,7 +1,7 @@
 """A pair of one day that only one of its two rows ties to the other's book is asked about (v57).
 
 A pays B 4300.17. One book writes the other's number, or its holder's name beside a number nothing explains. The other
-writes no number at all, or one of the two is written to the day alone. Both counted, with nothing to say so.
+writes no number at all, one nothing explains, or the day alone. Both counted, with nothing to say so.
 """
 import csv
 import io
@@ -84,6 +84,33 @@ def test_a_row_with_a_time_and_no_number_waits_later_that_day(client, make_case,
     assert folded(cid) == 0 and groups(cid) == [moved(cid)]
 
 
+@pytest.mark.parametrize("when", ["10:03:00", "10:40:00", "17:00:00"])
+@pytest.mark.parametrize("name", ["", "李四"])
+@pytest.mark.parametrize("payment_names", [True, False])
+def test_a_number_nothing_explains_waits_later_that_day(client, make_case, when, name, payment_names):
+    cid = make_case("Synthetic late number")
+    book(client, cid, A, [(PAID, B, "李四", True) if payment_names else (PAID, X, name, True)])
+    book(client, cid, B, [(f"2041-03-15 {when}", X, name and "张三", False) if payment_names else (f"2041-03-15 {when}", A, "张三", False)])
+    assert folded(cid) == 0 and groups(cid) == [moved(cid)]
+
+
+def test_the_questions_for_the_models_stay_the_same(client, make_case, monkeypatch):
+    """One payment to the number is answered at once, which is a number question; two more are answered later that day."""
+    cid = make_case("Synthetic number question")
+    book(client, cid, A, [(PAID, X, "", True), ("2041-03-17 10:00:00", X, "", True, "77.31"), ("2041-03-18 10:00:00", X, "", True, "78.32")])
+    book(client, cid, B, [(GOT, A, "张三", False), ("2041-03-17 10:30:00", A, "张三", False, "77.31"), ("2041-03-18 15:00:00", A, "张三", False, "78.32")])
+
+    def asked():
+        number_question._kept.clear()
+        return number_question.candidates(cid, 0), number_question.pending(cid)
+    with_rule, count = asked(), len(groups(cid))
+    monkeypatch.setattr(mirror_cards, "_same_day", lambda *args: [])
+    with db.transaction():
+        mirror_pairs.rebuild(cid)
+    assert (count, len(groups(cid))) == (3, 1)
+    assert asked() == with_rule and len(with_rule[1]) == 1
+
+
 def test_a_holder_only_the_account_table_names(client, make_case, monkeypatch):
     """The receipt names the payer's holder, whom the payer's own rows never write."""
     cid = make_case("Synthetic register")
@@ -104,7 +131,8 @@ def test_a_holder_only_the_account_table_names(client, make_case, monkeypatch):
     ((PAID, X, "", True), [(GOT, "", "", False)], True),
     ((PAID, B, "李四", True), [(GOT, "6222********0404", "", False)], True),  # A number that is not A's.
     ((PAID, B, "李四", True), [(GOT, "6.2284E+17", "", False)], True),  # Nor these digits.
-    ((PAID, X, "", True), [("2041-03-15 10:20:00", A, "张三", False)], False),  # Both write a number and a time.
+    ((PAID, X, "王五", True), [("2041-03-15 10:20:00", A, "张三", False)], False),
+    ((PAID, X, "", True), [("2041-03-15 10:20:00", A, "王五", False)], False),
 ])
 def test_what_speaks_against_it_or_says_too_little_asks_nothing(client, make_case, payment, receipts, day):
     cid = make_case("Synthetic silent")
