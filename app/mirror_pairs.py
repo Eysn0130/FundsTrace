@@ -1858,11 +1858,11 @@ def _world(case_id, classes, paired, key):
     """One record of each payment of a relation both ledgers write, whatever its basis; marked reversals included. The
     numbers one ledger was delivered under are one book here; ``copies``: {number: the payment's record in its list}."""
     rows = _two_ledger_rows(case_id, classes.books, cross_basis=True, numbers=classes.one_book)
-    slot = lambda row: (classes.rep(row["id"]), key(row), row["self_account"])
     # A payment one list shows reversed is reversed in every list.
     rows = [row for row in rows if row["id"] not in paired
             and (row["self_account"] not in classes.one_book or paired.isdisjoint(classes.of(row["id"])))]
     chosen, copies = classes.distinct(rows, key), defaultdict(dict)
+    slot = lambda row: (row["cls"], key(row), row["self_account"])
     for row in sorted((row for row in rows if row["self_account"] in classes.one_book), key=lambda row: classes.rank(row["id"])):
         copies[slot(row)].setdefault(row["book"], row)
     for row in chosen:

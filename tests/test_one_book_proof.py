@@ -132,6 +132,14 @@ def test_a_receipt_reversed_in_one_list_is_no_match(client, make_case, monkeypat
     assert _found(cid)[0] == {"120s": 29}
 
 
+def test_a_receipt_from_the_books_own_other_number_keeps_its_way(client, make_case):
+    ours, theirs = _moves()
+    theirs.append((theirs[21][0] + timedelta(minutes=20), NUMBERS[1], "李四", Decimal(5000), "SYN-E990017"))
+    cid = _import(client, make_case, NUMBERS[:2], ours, theirs, short=False)
+    assert mirror_relations.one_book(cid) == dict.fromkeys(NUMBERS[:2], B)
+    assert _found(cid) == ({"120s": 30}, 0)
+
+
 def test_two_books_with_equal_rows_stay_apart(client, make_case):
     """B and C are paid the same at the same second and spend the same; only what they hold tells them apart."""
     other = NUMBERS[1]

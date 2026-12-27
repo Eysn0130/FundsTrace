@@ -987,7 +987,7 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
 
 def lacks_the_row(index, key, start, end, moved, *, owed=False):
     """Whether the ledger's own balances miss just the movement ``moved`` (out below zero) between the nearest record
-    before ``start`` and the nearest after ``end``: not where the order of the records there is open, or one stands twice.
+    before ``start`` and the nearest after ``end``, in one place: not where the order of the records is open, or one stands twice.
     ``index``: the ``_movement_index`` of the ledger."""
     timelines, intervals, undated, withheld, reach = index
     clocks, ordered = timelines.get(key, ([], []))
@@ -996,8 +996,9 @@ def lacks_the_row(index, key, start, end, moved, *, owed=False):
     if (key in undated or before == first or last == beyond or len(_runs(rows, reach)) < len(rows)
             or any(row["balance"] is None or row["id"] in withheld or len(_moves(row)) > 1 for row in rows)):
         return False
-    step = Decimal(rows[-1]["balance"]) - Decimal(rows[0]["balance"])
-    return (-step if owed else step) - sum(_moves(row)[0] for row in rows[1:]) == moved
+    way = -1 if owed else 1
+    gaps = [way * (Decimal(row["balance"]) - Decimal(last["balance"])) - _moves(row)[0] for last, row in zip(rows, rows[1:])]
+    return [gap for gap in gaps if gap] == [moved]
 
 
 def _around(ledger, start, end):
@@ -1199,7 +1200,8 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None, 
                 if row[side]:
                     row[side] = account_claims.get(row["raw_" + side], row[side])
         own, currency = row["self_account"], row["currency"]
-        row["book"] = own
+        # Between two numbers of one book both ends become one: the row keeps the way it went.
+        row["book"], row["paying"] = own, own == row["payer_account"]
         for side in ("self_account", "payer_account", "payee_account") if numbers else ():
             row[side] = numbers.get(row[side], row[side])
         if row["trade_time"] is None:
@@ -1436,7 +1438,7 @@ def _missing_movements(key, start, end, rows, intervals, reserved):
 
 
 def _paying(row):
-    return row["self_account"] == row["payer_account"]
+    return row["paying"] if "paying" in row else row["self_account"] == row["payer_account"]
 
 
 def _moves(row):
