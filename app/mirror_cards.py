@@ -1052,7 +1052,8 @@ def refused(case_id, same):
 
 def _answers(case_id, same):
     """Read the cards of the pairs the user judged one (``same``: (payer, payee) record pairs) as the other's account:
-    on that record alone. What the case says of the card may change later; the answer about these two records stands,
+    on that record alone, and on the other prints of that posting that write the number alike: whichever of them is kept
+    speaks for it. What the case says of the card may change later; the answer about these two records stands,
     but for an end that names another book here and is no card the other's book lists, or where the case now reads each of the two as a
     move within its own account, which is no transfer to the other book. The answer then waits.
 
@@ -1095,7 +1096,24 @@ def _answers(case_id, same):
         for row, other, role in off:
             ends[row["id"], role] = other["self_account"], (
                 f"按用户认定同一笔，{row['number'] or '未写明的对方'} 认定为账号 {other['raw_self_account']}（认定）")
+    for flow_id, print_id in _prints(case_id, {flow_id for flow_id, _ in ends}):
+        for role in ("payer", "payee"):
+            if end := ends.get((flow_id, role)):
+                ends.setdefault((print_id, role), end)
     return ends, waiting
+
+
+def _prints(case_id, ids):
+    """[(record, another print of its posting that writes the same number for the other end)] for the records ``ids``."""
+    if not ids:
+        return []
+    return [(row["one"], row["other"]) for row in db.q_raw("""with folds as (select flow_id,kept_id from same_side_folds where case_id=?),
+            prints as (select a.flow_id one,b.flow_id other from folds a join folds b on b.kept_id=a.kept_id and b.flow_id<>a.flow_id
+                where a.flow_id in (select unnest(?::bigint[])))
+        select p.one,p.other from prints p join flows f on f.case_id=? and f.id=p.one join flows g on g.case_id=? and g.id=p.other
+        where coalesce(if(f.self_account=f.payer_account,f.payee_account,f.payer_account),'')
+            =coalesce(if(g.self_account=g.payer_account,g.payee_account,g.payer_account),'')
+        order by p.one,p.other""", [case_id, sorted(ids), case_id, case_id])]
 
 
 def _near(one, other):
