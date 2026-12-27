@@ -326,8 +326,15 @@ def test_the_same_original_in_two_exports_is_taken_back_once(client, make_case):
     assert ("0000SYNB", "0000SYNA", "300.00") not in _money_flows(client, cid) and _dots(client, cid) == 0
 
 
+def test_a_payment_to_another_party_is_the_original_where_the_balance_returns_exactly(client, make_case):
+    """18500 - 300 = 18200, + 300 = 18500, whatever party the 冲正 names (ruling of 2026-12-27)."""
+    cid = make_case("对方不同的原交易")
+    _load(client, cid, a=[*BEFORE, _row("01-10 10:00:00", "出", "300.00", "18200.00", C, "转账", "N3")], b=[BACK, *AFTER])
+    assert not [flow for flow in _money_flows(client, cid) if flow[2] == "300.00"] and _dots(client, cid) == 0
+
+
 @pytest.mark.parametrize("paid", (
-    _row("01-10 10:00:00", "出", "300.00", "18200.00", C, "转账", "N3"),    # another party
+    _row("01-10 10:00:00", "出", "300.00", "18210.00", C, "转账", "N3"),    # another party, and another balance
     _row("01-10 10:30:00", "出", "300.00", "18200.00", B, "转账", "N3"),    # after its reversal
     _row("01-10 10:00:00", "出", "301.00", "18199.00", B, "转账", "N3"),    # another amount
     _row("01-10 10:00:00", "进", "300.00", "18800.00", B, "转账", "N3"),    # the same way

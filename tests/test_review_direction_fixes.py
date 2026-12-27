@@ -583,7 +583,7 @@ def test_l9_p28_a_booked_amount_without_its_currency_column_is_never_the_transac
 
 def test_the_committed_source_records_its_reading(client, database, make_case):
     """The unified readings field: the receipt, the records page and
-    import_sources.readings_json carry {"amount_sign": "amount-sign-reading-v25"}, a
+    import_sources.readings_json carry {"amount_sign": "amount-sign-reading-v26"}, a
     name and version registered in importer.SOURCE_READINGS. (The case
     package carries readings_json in the readings layer T1 introduces.)"""
     from app import importer
@@ -591,7 +591,7 @@ def test_the_committed_source_records_its_reading(client, database, make_case):
     headers = ["交易时间", "本方账号", "对方账号", "交易金额", "交易币种"]
     view, job = _import(client, case_id, "reading.csv", _csv(headers, [["2030-06-01 09:00:00", A, B, "-1.00", "CNY"]]))
     expected = job["result"]["readings"]
-    assert expected["amount_sign"] == "amount-sign-reading-v25" and importer.valid_readings(expected)
+    assert expected["amount_sign"] == "amount-sign-reading-v26" and importer.valid_readings(expected)
     page = client.get(f"/api/v1/cases/{case_id}/imports/{view['import_id']}/records").json()
     assert page["readings"] == expected
     [stored] = database.q_raw("select readings_json from import_sources where case_id=?", [int(case_id)])
@@ -726,7 +726,7 @@ def test_low_a_ready_predating_both_readings_records_the_readings_that_read_it(c
                           ["2030-06-01 10:00:00", A, C, "35.00", "进", "CNY", "SYN-L2"]])
     _, fresh = _import(client, make_case("Low fresh"), "low.csv", blob)
     expected = fresh["result"]["readings"]
-    assert expected["amount_sign"] == "amount-sign-reading-v25"
+    assert expected["amount_sign"] == "amount-sign-reading-v26"
     case_id = make_case("Low predating")
     view = _predating_ready(client, database, case_id, "low.csv", blob, _reading_keys())
     job = _commit(client, case_id, view)
@@ -1027,19 +1027,20 @@ def _dotted(client, case_id):
 
 
 def test_review2_m1_a_counted_unmatched_reversal_is_dotted_in_every_carrier(client, make_case):
-    """10 出 to B (100 -> 90), 10 出 to C (80) and -10 出 冲正 to D (back to
-    90): no row before it pays that party, so no original is found. The
-    冲正 is counted by its balance (10.00 in): 1 + 10 + 10 + 10 = 31.00, and
-    it is dotted and counted in exports."""
+    """10 出 to B (100 -> 90), 10 出 to C (80) and -9 出 冲正 to D (89): no row
+    before it has that amount, so no original is found. The 冲正 is counted by
+    its balance (9.00 in): 1 + 10 + 10 + 9 = 30.00, and it is dotted and
+    counted in exports. (With -10 back to 90 it takes the 10 to C back,
+    whatever party it names: ruling of 2026-12-27, test_reversal_other_party.)"""
     from app import table_amount_sign
     from test_export_pending_note import descriptions
     headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "余额", "交易币种", "交易流水号", "摘要"]
     rows = [["2030-07-03 09:00:00", A, B, "1.00", "出", "100.00", "CNY", "SYN-U0", "转账"],
             ["2030-07-03 10:00:00", A, B, "10.00", "出", "90.00", "CNY", "SYN-U1", "转账"],
             ["2030-07-03 11:00:00", A, C, "10.00", "出", "80.00", "CNY", "SYN-U2", "转账"],
-            ["2030-07-03 12:00:00", A, D, "-10.00", "出", "90.00", "CNY", "SYN-U3", "冲正"]]
+            ["2030-07-03 12:00:00", A, D, "-9.00", "出", "89.00", "CNY", "SYN-U3", "冲正"]]
     for carrier, case_id, view in _carriers(client, make_case, "Unmatched counted", headers, rows):
-        assert _totals(_stats(client, case_id)) == {"CNY": "31.00"}, carrier
+        assert _totals(_stats(client, case_id)) == {"CNY": "30.00"}, carrier
         details = _records(client, case_id, view)[5]["details"]
         assert table_amount_sign.reversal_marks(details) == ("reversal", None, False), carrier
         dots, ids = _dotted(client, case_id)
@@ -1049,19 +1050,20 @@ def test_review2_m1_a_counted_unmatched_reversal_is_dotted_in_every_carrier(clie
             assert "本案 1 条记录可能为冲正（含未配对的冲正行）、未能证明" in png
 
 
-@pytest.mark.parametrize("variant,total", [("counterparty", "15.00"), ("amount", "14.00")])
+@pytest.mark.parametrize("variant,total", [("counterparty", "1.00"), ("amount", "14.00")])
 def test_review2_m1_a_strict_reversal_without_its_original_is_dotted(client, make_case, variant, total):
-    """32 columns: the 冲正 names another counterparty (1 + 7 + 7), or
-    returns 6.00 of 7.00 (1 + 7 + 6): no original, counted by its balance,
-    dotted in every carrier."""
+    """32 columns: the 冲正 returns 6.00 of 7.00 (1 + 7 + 6): no original,
+    counted by its balance, dotted in every carrier. One that names another
+    counterparty and returns the balance exactly takes the 7.00 back: 1.00,
+    no dot (ruling of 2026-12-27). Its file names the row, the case settles it."""
     from app import table_amount_sign
     reversal = ({"交易对手账卡号": "SYN-ELSEWHERE", "对手身份证号": "SYN-ELSEWHERE-ID"} if variant == "counterparty"
                 else {"交易金额": "-6.00", "交易余额": "99.00"})
     for carrier, case_id, view in _strict_carriers(client, make_case, f"Strict {variant}", _own_number_reversal(reversal=reversal)):
         assert _totals(_stats(client, case_id)) == {"CNY": total}, carrier
         details = _records(client, case_id, view)[4]["details"]
-        assert table_amount_sign.reversal_marks(details) == ("reversal", None, False), carrier
-        assert _dotted(client, case_id)[0] == 1, carrier
+        assert table_amount_sign.reversal_marks(details) == ("reversal", 3 if variant == "counterparty" else None, False), carrier
+        assert _dotted(client, case_id)[0] == (variant == "amount"), carrier
 
 
 def test_review2_m2_a_balance_that_does_not_close_denies_no_written_reversal(client, make_case):
@@ -1108,7 +1110,7 @@ def test_a_source_read_by_the_amount_sign_reading_and_its_export_imported_again(
                           ["2030-07-05 12:00:00", A, C, "30.00", "出", "70.00", "CNY", "SYN-E2", "转账"]])
     case_id = make_case("Export imported again")
     view, job = _import(client, case_id, "export.csv", blob)
-    assert job["result"]["readings"]["amount_sign"] == "amount-sign-reading-v25"
+    assert job["result"]["readings"]["amount_sign"] == "amount-sign-reading-v26"
     before = (_money_flows(client, case_id), _totals(_stats(client, case_id)))
     assert before == ([(A, B, "1.00"), (A, C, "30.00")], {"CNY": "31.00"})
     again, repeated = _import(client, case_id, "export-copy.csv", blob)
