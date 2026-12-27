@@ -92,7 +92,7 @@ def test_a_column_that_names_the_number_as_the_other_party_speaks_against_every_
 
 
 @pytest.mark.parametrize("heading,alone,reason", [
-    ("原销户卡号", 1, "witness_contradicted"), ("原销户卡号", 0, "witness_contradicted"), ("原因说明", 0, number_proof.STATED), ("主卡号码", 1, number_proof.STATED)])
+    ("原销户卡号", 1, "witness_contradicted"), ("原销户卡号", 0, "witness_contradicted"), ("担保人", 0, "witness_contradicted"), ("原因说明", 0, number_proof.STATED), ("主卡号码", 1, number_proof.STATED)])
 def test_another_column_that_says_otherwise_of_the_number_is_heard(opened, heading, alone, reason):
     cid, found = opened()
     witness = found.add()

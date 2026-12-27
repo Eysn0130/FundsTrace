@@ -44,6 +44,8 @@ _FOREIGN = re.compile(
     "借方|贷方|联名|共管|清算|原|旧|前|曾|销|注销|作废|挂失|换|历史|失效|停用|停止|冻结|"
     "商户|凭证|流水|单号|订单|批次|序号|柜员|网点|机构|终端|设备|手机|电话|证件|身份|合同|协议|支票|票据|摘要|备注|说明|附言|用途|类型|种类|名称|户名|余额|"
     "(?i:other|counter|payee|payer|beneficiary|opposite|merchant|former|old|previous|closed|linked|sender|recipient|voucher|serial|type|name|balance)")
+# A free text, which may write any number in passing.
+_TEXT = re.compile("摘要|备注|说明|附言|用途|(?i:remark|memo|note)")
 _WITHIN = f"interval {int(mirror_pairs.TOLERANCE.total_seconds())} second"
 # Where a place makes up for too few payments, no second row stands this near either.
 _LONE = "interval 10 minute"
@@ -370,9 +372,10 @@ def _witnessed(case_id, number, book, witness, found=None):
         return "witness_not_a_column"
     if not _NUMBERED.search(_plain(place.heading)) or _FOREIGN.search(_plain(place.heading)):
         return "witness_heading"
-    # Another column that writes the number as somebody else's or as one of old contradicts this one: a column of accounts
-    # or cards whatever else its cells hold, a free text only where the number stands by itself.
-    if any((one.alone or _NUMBERED.search(_plain(one.heading))) and _FOREIGN.search(_plain(one.heading)) for one in places):
+    # Another column that writes the number as somebody else's or as one of old contradicts this one, whatever else its
+    # cells hold; a free text only where the number stands by itself.
+    if any(_FOREIGN.search(_plain(one.heading)) and (one.alone or _NUMBERED.search(_plain(one.heading)) or not _TEXT.search(_plain(one.heading)))
+           for one in places):
         return "witness_contradicted"
     rows = db.q_raw(
         f"""select r.source_row,coalesce(i.ledger,f.self_account) account,{other} other
