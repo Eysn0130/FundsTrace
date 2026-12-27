@@ -361,3 +361,31 @@ def test_a_row_of_the_day_alone_may_be_the_next(client, make_case, rows, back):
     cid = make_case("次日只写日期")
     _load(client, cid, [FIRST, _row("09:30:00", "100.00", "1400.00", "出", "丙", "消费", 150), *PAIR, *rows])
     assert ((OWN, PARTIES["乙"], "100.00") not in _money_flows(client, cid)) is back
+
+
+@pytest.mark.parametrize("paid", list(itertools.permutations(range(3))))
+@pytest.mark.parametrize("turned", (False, True))
+def test_reversals_that_restore_the_balance_printed_last_moved_money(client, make_case, paid, turned):
+    """1500 - 100 - 100 - 100 = 1200, then + 100 = 1300 and + 100 = 1400: one payment stays, whatever the page prints last."""
+    first = [_row("10:00:00", "100.00", f"{1400 - 100 * at}.00", "出", "乙", "消费", 201 + at) for at in range(3)]
+    back = [_row("10:00:01", "100.00", "1300.00", "出", "乙", "冲正消费", 211), _row("10:00:01", "100.00", "1400.00", "出", "乙", "冲正消费", 212)]
+    cid = make_case("前一秒乱序")
+    _load(client, cid, [FIRST, *(first[at] for at in paid), *(back[::-1] if turned else back),
+                        _row("11:00:00", "5.00", "1395.00", "出", "丙", "消费", 400)])
+    assert _money_flows(client, cid) == sorted([(OWN, PARTIES["乙"], "100.00"), (OWN, PARTIES["丙"], "5.00"), IN])
+    assert _asked(cid) == []
+
+
+@pytest.mark.parametrize("rows", (
+    # 1500 - 30 = 1470, and a 冲正 of 100 leaves 1470: its payment stands in no row.
+    [_row("10:00:00", "30.00", "1470.00", "出", "丙", "消费", 202)],
+    # 1500 - 100 = 1400, + 100 = 1500 from another party: the second ended on 1500, where the 冲正 leaves it too.
+    [_row("10:00:00", "100.00", "1400.00", "出", "乙", "消费", 201), _row("10:00:00", "100.00", "1500.00", "进", "丙", "转入", 202)]))
+def test_a_reversal_whose_payment_is_missing_takes_no_other(client, make_case, rows):
+    left = "1470.00" if len(rows) == 1 else "1500.00"
+    paid = _row("09:30:00", "100.00", "1500.00", "出", "乙", "消费", 150)
+    start = [_row("09:00:00", "500.00", "1600.00", "进", "甲", "转入", 100, "转账"), paid] if len(rows) == 1 else [FIRST]
+    cid = make_case("冲正原付款缺失")
+    _load(client, cid, [*start, *rows, _row("10:00:01", "100.00", left, "出", "乙", "冲正消费", 211),
+                        _row("11:00:00", "5.00", f"{float(left) - 5:.2f}", "出", "丙", "消费", 400)])
+    assert (OWN, PARTIES["乙"], "100.00") in _money_flows(client, cid) and _asked(cid) == ["S211"]

@@ -1665,7 +1665,8 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
         if tied(original, back):
             return False
         first = leads(original, back) if original["time"] == back["time"] and not original.get("midnight") else None
-        return first is False or first is None and ledgers.behind(original, back) or ledgers.unmoved(original, back)
+        return first is False or first is None and ledgers.behind(original, back) or (
+            ledgers.unmoved(original, back) and not ledgers.moving(back))
 
     def apart(original, back):
         """How many days apart, with no number to tie them and no balance returned to. Where no row is between, equal
@@ -2262,8 +2263,15 @@ class _Ledgers:
             first, last = bisect_left(times, back["time"]), bisect_right(times, back["time"])
             earlier, run = rows[bisect_left(times, times[first - 1]):first] if first else [], rows[first:last]
             later = self.next_rows(key[0], back["time"][:10], rows[last:bisect_right(times, times[last])] if last < len(times) else [])
-            asked = earlier and len(run) <= COURSE_ROWS and all(fact["amount"] and self.balance(fact) is not None for fact in run)
-            passages, stayed = self.passages(earlier, run, later) if asked else (None, False)
+            asked = earlier and self.weighable(run)
+            # Where the second before has an order of its own, this one goes on from the row that ends it.
+            ended, start = earlier, bisect_left(times, times[first - 1]) if first else 0
+            if asked and len(earlier) > 1:
+                ended = self.closing(rows[bisect_left(times, times[start - 1]):start] if start else [], earlier)
+            passages, stayed = self.passages(ended, run, later) if asked and ended else (None, False)
+            proven = passages is not None
+            if asked and not proven and ended is not earlier:
+                passages, stayed = self.passages(earlier, run, later)
             once = list({_printed(fact): fact for fact in run}.values())
             if asked and passages is None and len(once) < len(run):
                 # A row printed again moved nothing: where the second ends is told without it.
@@ -2271,10 +2279,20 @@ class _Ledgers:
                 if closes and stayed:
                     passages = self.passages(earlier, run, [])[0]
                 stayed = without or stayed and not closes
-            self.courses[key] = run, passages, stayed
-        run, passages, _ = self.courses[key]
+            self.courses[key] = run, passages, stayed, proven
+        run, passages, *_ = self.courses[key]
         found = next((passages[at] for at, fact in enumerate(run) if fact["row"] == back["row"]), None) if passages else None
         return run, *(found or (None, set()))
+
+    def weighable(self, run):
+        return len(run) <= COURSE_ROWS and all(fact["amount"] and self.balance(fact) is not None for fact in run)
+
+    def closing(self, earlier, run):
+        """The rows that end a second in the orders its balances allow, a row printed again asked once; [] where none do."""
+        run = list({_printed(fact): fact for fact in run}.values())
+        passages = self.passages(earlier, run, [])[0] if earlier and self.weighable(run) else None
+        whole = (1 << len(run)) - 1
+        return [fact for at, fact in enumerate(run) if whole ^ 1 << at in passages[at][0]] if passages else []
 
     def next_rows(self, book, day, later):
         """The rows of which one is the next after a second of a day: those of the next clock, and those that write
@@ -2456,6 +2474,11 @@ class _Ledgers:
         where it can."""
         unsaid = not fact["flag"] and not fact["column"] or (fact["path"], fact["row"]) in self.constant
         return unsaid and self.went(fact) or _read(fact, self.majorities)
+
+    def moving(self, back):
+        """Whether the balances of the second before a row and of its own prove that it moved money, though the row above
+        it on the page leaves its balance too: the page printed the second before in another order."""
+        return self.course(back)[1] is not None and self.courses[_book(back), back["time"]][3]
 
     def unmoved(self, original, back):
         """Whether the reversal leaves the balance the row above it left: what it took back is a row left out, not
