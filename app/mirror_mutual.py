@@ -307,7 +307,7 @@ class _Book:
     """One book's rows of one amount, found by what each writes for its other end."""
 
     def __init__(self):
-        self.rows, self.numbers, self.names, self.nobody = [], defaultdict(list), defaultdict(list), []
+        self.rows, self.numbers, self.names, self.nobody, self._open = [], defaultdict(list), defaultdict(list), [], None
 
     def add(self, row):
         end = "payee" if _paying(row) else "payer"
@@ -325,13 +325,49 @@ class _Book:
             self.names.get(name, ()) for name in names[peer] if name)) for row in rows}
         return sorted(found.values(), key=lambda row: row["place"])
 
+    def open(self, settled, reach):
+        """The rows without a settled partner, found by time and by serial. Made once: ``settled`` is the same for a whole run."""
+        if self._open is None:
+            self._open = _Open([row for row in self.rows if settled.get(row["id"]) is None], reach)
+        return self._open
+
+
+class _Open:
+    """Open rows of one book and amount: those that pay, and those that receive, by the times they may stand at."""
+
+    def __init__(self, rows, reach):
+        # Rows written to the day are kept apart: a search among the others then begins close to the time asked for.
+        self.serials, self.timeless, self.spans = defaultdict(list), defaultdict(list), defaultdict(list)
+        for row in rows:
+            if (number := mirror_pairs._plain_serial(row)) is not None:
+                self.serials[_paying(row), number].append(row)
+            if row["clock"] is None:
+                self.timeless[_paying(row)].append(row)
+            else:
+                low, high = reach[row["id"]]
+                self.spans[_paying(row), high - low > mirror_pairs._MINUTE].append((low, high, row))
+        self.found = {}
+        for key, spans in self.spans.items():
+            spans.sort(key=lambda span: span[0])
+            self.found[key] = [span[0] for span in spans], max(high - low for low, high, _ in spans)
+
+    def between(self, paying, low, high):
+        """The rows that may stand between the two times; one without a time may stand anywhere."""
+        yield from self.timeless[paying]
+        for key in ((paying, False), (paying, True)):
+            starts, longest = self.found.get(key, ((), timedelta()))
+            for at in range(bisect_left(starts, mirror_pairs._clamped(low, -longest)), bisect_right(starts, high)):
+                _, end, row = self.spans[key][at]
+                if end >= low:
+                    yield row
+
 
 class _Relation:
     """One amount and currency from one book to another, with all that either book writes of that amount."""
 
     def __init__(self, key, books, names, dated, reach):
         payer, payee, amount, currency = key
-        self.dated, self.reach, self.books = dated, reach, (books[payer, amount].rows, books[payee, amount].rows)
+        self.dated, self.reach, self.books = dated, reach, (books[payer, amount], books[payee, amount])
         near = [[row for row in books[own, amount].may_name(peer, names) if row["currency"] in (None, "", currency)]
                 for own, peer in ((payer, payee), (payee, payer))]
         ours = lambda row: (row["payer_account"], row["payee_account"], row["currency"]) == (payer, payee, currency)  # noqa: E731
@@ -368,16 +404,29 @@ class _Relation:
         return [group for group, read in found.values() if len(read) == len(group)]
 
     def later(self, settled, apart, marked, references, serials):
-        """The open pairs of which the receipt was booked later the same day, each alone for LATER_REACH either side."""
-        if any(row["clock"] is None for rows in (*self.sides, *self.back, self.others) for row in rows):
+        """The open pairs of which the receipt was booked later the same day, each alone for LATER_REACH either side.
+
+        Two books may write one amount to each other thousands of times a day: a payment that is not alone with one other
+        row is left by a search in sorted times, and no pair goes through the rows of the relation."""
+        moved, clocks = mirror_pairs._clamped, [row["clock"] for row in self.sides[1]]
+        after = lambda payment: self.sides[1][bisect_right(clocks, moved(payment["clock"], mirror_pairs.TOLERANCE)):  # noqa: E731
+                                              bisect_right(clocks, moved(payment["clock"], LATER))]
+        if (any(row["clock"] is None for rows in (*self.sides, *self.back, self.others) for row in rows)
+                or not any(map(after, self.sides[0]))):
             return []
-        every, found = [*self.sides[0], *self.sides[1], *self.back[0], *self.back[1], *self.others], []
+        every = {row["id"]: row for rows in (*self.sides, *self.back, self.others) for row in rows}
+        starts, ends = (sorted(self.reach[number][end] for number in every) for end in (0, 1))
+        # How many rows may stand between two times: all that begin by the later one, less those over before the earlier.
+        among, found = lambda low, high: bisect_right(starts, high) - bisect_left(ends, low), []
         for payment in self.sides[0]:
-            for receipt in self.sides[1]:
+            low = moved(payment["clock"], -LATER_REACH)
+            if among(low, moved(payment["clock"], LATER_REACH)) > 2:
+                continue  # The span is wider still for any receipt after it.
+            for receipt in after(payment):
                 if not self._follows(payment, receipt) or settled.keys() & {payment["id"], receipt["id"]}:
                     continue
-                around = mirror_pairs._clamped(payment["clock"], -LATER_REACH), mirror_pairs._clamped(receipt["clock"], LATER_REACH)
-                if ({row["id"] for row in every if self._between(row, *around)} == {payment["id"], receipt["id"]}
+                around = low, moved(receipt["clock"], LATER_REACH)
+                if (among(*around) == 2 and self._between(payment, *around) and self._between(receipt, *around)
                         and not self._better(payment, receipt, settled)
                         and self._stands(payment, receipt, settled, apart, marked, references, meet=self._follows)
                         and all(map(_whole, (payment["raw_payee_account"], receipt["raw_payer_account"])))
@@ -399,17 +448,12 @@ class _Relation:
         numbers = {mirror_pairs._plain_serial(row) for row in (payment, receipt)} - {None}
         spans = ((min(moved(got, -LATER), moved(paid, -near)), moved(got, near)),
                  (moved(paid, -near), max(moved(paid, LATER), moved(got, near))))
-        for own, rows, span in zip((payment, receipt), self.books, spans):
-            for row in rows:
-                if (row["id"] in (payment["id"], receipt["id"]) or settled.get(row["id"]) is not None
-                        or row["currency"] not in (None, "", payment["currency"])):
-                    continue
-                if _paying(row) == _paying(own):
-                    if self._between(row, *span) or mirror_pairs._plain_serial(row) in numbers:
-                        return True
-                elif own is payment and self._between(row, paid, moved(got, near)):
-                    return True
-        return False
+        other = lambda row: (row["id"] not in (payment["id"], receipt["id"])  # noqa: E731
+                             and row["currency"] in (None, "", payment["currency"]))
+        return (any(any(map(other, book.open(settled, self.reach).between(_paying(own), *span)))
+                    or any(other(row) for number in numbers for row in book.open(settled, self.reach).serials[_paying(own), number])
+                    for own, book, span in zip((payment, receipt), self.books, spans))
+                or any(map(other, self.books[0].open(settled, self.reach).between(False, paid, moved(got, near)))))
 
     def _follows(self, payment, receipt):
         """Whether the receipt was booked over TOLERANCE and at most LATER after the payment, on the same day."""
