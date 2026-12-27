@@ -18,10 +18,11 @@ The form, as it was settled on 2026-12-26 after the development runs:
    for word as the first models got it, in both option orders, with what its tools returned to it in front.
    Asked for the conclusion with counts of matching books in view, it took a backer's account column for the
    other party's; asked what the heading names, it did not; asked once, it leans to the option listed last. Its
-   "yes" counts only if the look and both answers name the allowing meaning, and may be written only if neither
-   first model said, with confidence and in both orders, that the place names something else, and the proof
-   holds. A look that breaks off keeps its own reason and is asked again where that reason is an unfinished one.
-   Otherwise the question stays open.
+   "yes" counts only if the look and both answers name the allowing meaning, with all headings of the place's
+   table in front. It may be written only where the two first models themselves give that meaning enough
+   probability (`SUPPORT`), neither of them names something else with confidence and in both orders
+   (`DISSENT`), and the proof holds. A look that breaks off keeps its own reason and is asked again where that
+   reason is an unfinished one. Otherwise the question stays open.
 
 This module holds steps 2 to 4 as far as they are the same everywhere: the question's text, how the two models
 are asked in both orders (`ask`), how their answers are read, and what may be written. It proves nothing: the
@@ -214,6 +215,9 @@ class Outcome(NamedTuple):
     # The two first models do not give the allowing meaning the support a review's yes needs (`SUPPORT`): a
     # review's yes about this place cannot be written, and in the product its review is not asked.
     unsupported: bool
+    # A first model names another meaning than the allowing one, in both orders and at the dissent line
+    # (`DISSENT`): on this computer a review's yes about this place is not written. Never set in a held-out run.
+    against: bool = False
 
 
 def lowered(value):
@@ -222,8 +226,20 @@ def lowered(value):
     return odds / (odds + 1 - value)
 
 
+# The dissent line. A first model that names, in both option orders and with at least this confidence, a meaning
+# other than the allowing one speaks against the answer, and a review's yes is then not written. The support
+# line alone would let d1-2B choose another meaning at up to 0.70 as long as it leaves the allowing one 0.30.
+#
+# This is what the veto of the first form did, with its hole closed: it only ever takes a write away, on the
+# computer at hand and by that computer's figures, and it decides nothing about what a held-out run asks or
+# counts. On another computer the model may name something else, so a held-out run does not apply it at all
+# (`held_out`): what it counts is then everything any computer could write. On the 94 development headings it
+# costs none of the 36 true ones that pass the support lines. Part of the question's version.
+DISSENT = lowered(GATE)
+
+
 def product(first_threshold=None):
-    """What `outcome` goes by in the product, on any computer: {"threshold", "support"}.
+    """What `outcome` goes by in the product, on any computer: {"threshold", "support", "dissent"}.
 
     A first answer's figures may differ between two computers by `calibration.DRIFT`. So that this computer
     writes no more than the one of the held-out run, the first gate is raised by the drift
@@ -232,11 +248,11 @@ def product(first_threshold=None):
 
     `first_threshold` is the unit's first threshold as `calibration.lookup` gives it, which is already carried
     to this computer and is not raised a second time. The gate is never below the routing gate carried here."""
-    return {"threshold": max(calibration.carried(GATE), first_threshold or 0), "support": SUPPORT}
+    return {"threshold": max(calibration.carried(GATE), first_threshold or 0), "support": SUPPORT, "dissent": DISSENT}
 
 
 # A held-out run of the acceptance sets, on the computer it is made on. A development setting, named by the
-# runner (`scripts/decision_set_run.py`); never in a distributed build: the desktop passes no `FUNDS_TRACE_*`
+# command that runs a set; never in a distributed build: the desktop passes no `FUNDS_TRACE_*`
 # setting on, and a frozen program ignores it. It changes no question and no version: what is measured under it
 # is the product's own form. It is honoured only where the program's data folder is marked as a run's own
 # (`HELD_OUT_MARK`), so that a held-out run can write nowhere else.
@@ -259,10 +275,11 @@ HELD_OUT = _held_out_run()
 
 
 def held_out():
-    """What `outcome` goes by in a held-out run: {"threshold", "support"}. The first gate is the unraised routing
-    gate and the support lines are one drift lower than the product's: the run counts zero error at these, and
-    the product then asks more (`product`)."""
-    return {"threshold": GATE, "support": MappingProxyType({tag: lowered(line) for tag, line in SUPPORT.items()})}
+    """What `outcome` goes by in a held-out run: {"threshold", "support", "dissent"}. The first gate is the
+    unraised routing gate, the support lines are one drift lower than the product's, and no dissent is applied:
+    the run counts zero error at these, and the product then asks more (`product`)."""
+    return {"threshold": GATE, "support": MappingProxyType({tag: lowered(line) for tag, line in SUPPORT.items()}),
+            "dissent": None}
 
 
 def review_range():
@@ -299,39 +316,48 @@ def plan(kind, readings, first_threshold=None):
     another computer the model may name something else, not only be less sure, and the veto is then gone."""
     found = outcome(kind, readings, **(held_out() if HELD_OUT else product(first_threshold)))
     first_yes = AGREEMENT_WRITES and found.state == "agreed" and found.meaning == kind.yes
+    # A review whose yes could not be written here is not asked: no support, or a first model against.
+    writable = not found.unsupported and not found.against
     if not AGREEMENT_WRITES:
-        # No answer without the review: it is asked wherever the support stands, agreement or not.
-        return Plan(found, False, not found.unsupported)
+        # No answer without the review: it is asked wherever its yes could be written, agreement or not.
+        return Plan(found, False, writable)
     if not HELD_OUT:
-        return Plan(found, first_yes, found.state == "review" and not found.unsupported)
+        return Plan(found, first_yes, found.state == "review" and writable)
     settled = all(item.sure(kind.yes, threshold=review_range()) for item in readings.values())
-    return Plan(found, first_yes, not settled and not found.unsupported)
+    return Plan(found, first_yes, not settled and writable)
 
 
-def outcome(kind, readings, *, threshold=GATE, support=SUPPORT):
+def outcome(kind, readings, *, threshold=GATE, support=SUPPORT, dissent=DISSENT):
     """`Outcome` of one place from the two models' readings ({"d1-2b": Reading, "d3-nano": Reading}).
 
     `threshold` is the first gate: an agreement below it goes to the review. `support` gives each model's line
-    for the probability of the allowing meaning; a model that stated no probabilities gives no support. The
-    defaults are the form's own lines at the unraised gate; the product passes `product(...)`, a held-out run
-    `held_out()`."""
+    for the probability of the allowing meaning; a model that stated no probabilities gives no support.
+    `dissent` is the confidence from which a first model's other meaning, named in both orders, takes a
+    review's yes away; None in a held-out run, which applies none. The defaults are the unraised gate with the
+    product's support and dissent lines; at that gate they take more agreements than the product does, so a
+    caller passes `product(...)` or `held_out()`, as `plan` does."""
     if set(readings) != set(gates.FIRST) or not all(isinstance(item, Reading) for item in readings.values()):
         raise ValueError("a place is read by the two first models")
     if not GATE <= threshold <= 1 or set(support) != set(gates.FIRST) or not all(
             type(line) in (int, float) and 0 < line <= SUPPORT[tag] for tag, line in support.items()):
         raise ValueError("a first gate at or above the routing gate, and support lines not above the form's")
+    if dissent is not None and not (type(dissent) in (int, float) and 0 < dissent <= DISSENT):
+        raise ValueError("a dissent line not above the form's, or none")
     one, other = (readings[tag] for tag in gates.FIRST)
     unsupported = not all(readings[tag].support is not None and readings[tag].support >= line
                           for tag, line in support.items())
+    against = dissent is not None and any(item.sure(threshold=dissent) and item.meaning != kind.yes
+                                          for item in (one, other))
     if one.sure(threshold=threshold) and other.sure(threshold=threshold) and one.meaning == other.meaning:
-        return Outcome("agreed", one.meaning, unsupported)
-    return Outcome("review", None, unsupported)
+        return Outcome("agreed", one.meaning, unsupported, against)
+    return Outcome("review", None, unsupported, against)
 
 
 def may_write(kind, found, *, review_yes=False, proved=False):
     """Whether the form allows the answer that `kind.yes` stands for to be written for one place: only with the
     domain's proof, and either on the two first models' agreement on that meaning, or on a review's "yes" where
-    the first models give that meaning its support. The reason, where it does not, is one fixed code.
+    the first models give that meaning its support and neither names another one with confidence. The reason,
+    where it does not, is one fixed code.
 
     This is necessary, not sufficient. What else a write needs stays the domain's and is not weakened by a yes
     here: a calibration entry for exactly its unit, the review's citation, the steering gate. `review_yes` is
@@ -346,6 +372,8 @@ def may_write(kind, found, *, review_yes=False, proved=False):
         return False, "review_not_yes"
     if found.unsupported:
         return False, "first_support_low"
+    if found.against:
+        return False, "first_names_other_meaning"
     return (True, None) if proved else (False, "proof_missing")
 
 
@@ -371,6 +399,7 @@ def version(kind):
     fixed = sha256("\0".join((_OPEN, _FACTS, _FACTS_CUT, _FACTS_LEFT, _FACTS_NAMED, str(FACTS_CHARS),
                                _TABLE, _TABLE_LEFT, str(TABLE_CHARS), str(kind.look_text),
                                *(f"{tag}={line}" for tag, line in sorted(SUPPORT.items())), str(AGREEMENT_WRITES),
+                               str(DISSENT),
                                kind.unasked or "", kind.both_sides or "")).encode())
     procedure = "" if kind.procedure is None else procedures.DELIVERY + ":" + procedures.digest(kind.procedure)
     # The look is an investigation: a change of its protocol is a change of this question.
@@ -414,7 +443,9 @@ def _table(kind, table):
     column counted from 1). Each heading is quoted as data; one that talks about the review or writes one of this
     question's options is shown as the mark for such text. A table too wide for the line keeps the columns
     nearest the place and says how many are left out."""
-    if table is None:
+    if table is None or not table[0]:
+        # No table at hand, or a place outside the ledger rows, which has no headings: nothing is shown, and
+        # answers without the table in front pass no gate.
         return ""
     headings, at = table
     headings = [" ".join(str(heading or "").split()) for heading in headings]
@@ -462,6 +493,7 @@ class Look(NamedTuple):
     facts: tuple  # ((tool, the text the review model received), ...) in the order of the calls
     result: object  # the investigation's `AgentResult`: its counts, stage, witness and receipt paths
     place: tuple = ()  # (kind's name, heading, fact): the place this look was about
+    table: bool = False  # whether the place's table stood ahead of the look's question
 
 
 def _place(kind, heading, fact):
@@ -518,7 +550,8 @@ def look(provider, kind, heading, fact, decision, tools, schemas, binding, activ
         if trace is not None:
             trace(event, **fields)
 
-    context = _table(kind, table) + (context if not context or context.endswith("\n") else context + "\n")
+    shown = _table(kind, table)
+    context = shown + (context if not context or context.endswith("\n") else context + "\n")
     result = investigate.agent(provider, decision, material, question, {**options, OPEN: _OPEN}, tools, schemas,
                                binding, active, supplement=context + procedure, witness=witness, abstain=(OPEN,),
                                trace=told)
@@ -526,7 +559,7 @@ def look(provider, kind, heading, fact, decision, tools, schemas, binding, activ
         result = investigate.left_unread(result)
     answer = result.answer if result.answer in options or result.answer == OPEN else None
     reason = None if answer is not None else result.reason or "investigation_reply_invalid"
-    return Look(answer, reason, tuple(delivered), result, place)
+    return Look(answer, reason, tuple(delivered), result, place, bool(shown))
 
 
 class Reviewed(NamedTuple):
@@ -536,7 +569,8 @@ class Reviewed(NamedTuple):
     looking at the originals (`Look.answer`), with `looked` false where no look was made and `look_reason` the
     look's own reason where it ended without an answer. `received` counts the results of the question's own
     tools the look received: a look that received none has not seen the table. `shown` counts those of them
-    that stood in front of the two answers, and `table` says whether the place's table did.
+    that stood in front of the two answers, and `table` says whether the place's table (all its headings)
+    stood in front of the look and of the two answers.
 
     Only `review_gate(...).passed` may be handed to `may_write` as the review's yes."""
     forward: str | None
@@ -575,7 +609,8 @@ def ask_review(provider, kind, heading, fact, active, *, looked=None, measure=Fa
     `Unavailable` to the queue, as for every review."""
     if looked is not None and looked.place != _place(kind, heading, fact):
         raise ValueError("the look of another place")
-    seen = {"table": table is not None}
+    # The table counts only if it stood in front of the look as well as of the answers.
+    seen = {"table": bool(_table(kind, table)) and (looked is None or looked.table)}
     if looked is not None:
         # A result that writes one of this question's options is not counted as read: its tool filtered against
         # another question's options, and it is never shown again.
@@ -656,7 +691,11 @@ def review_accepts(kind, reviewed, *, cited, proved):
     """Whether the review path alone gives the allowing answer for one place: the review's yes, whether or not
     the unit is measured yet, and the domain's proof. This is the review's own answer of a held-out run (the
     second answer file), also for a place the first models' agreement had settled. The first models' support is
-    not part of it: it decides where the review is asked at all (`plan`)."""
+    not part of it: it decides where the review is asked at all (`plan`).
+
+    Only in a held-out run: it takes a yes without a measurement, so the product must never go by it."""
+    if not HELD_OUT:
+        raise ValueError("the review path's own answer is counted in a held-out run only")
     gate = review_gate(kind, reviewed, measured=True, cited=cited)
     return gate.passed and proved is True
 

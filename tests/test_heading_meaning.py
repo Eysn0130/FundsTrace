@@ -176,7 +176,40 @@ def test_the_first_answers_keep_every_options_probability_as_the_model_server_st
 ])
 def test_what_the_two_readings_allow(d1, d3, state, named, unsupported):
     readings = {"d1-2b": R(*d1), "d3-nano": R(*d3)}
-    assert meaning.outcome(OWN, readings) == meaning.Outcome(state, named, unsupported)
+    against = any(name not in (None, "OWN") and confidence >= meaning.DISSENT for name, confidence, _support in (d1, d3))
+    assert meaning.outcome(OWN, readings) == meaning.Outcome(state, named, unsupported, against)
+    # A held-out run applies no dissent: on another computer the model may name something else.
+    assert meaning.outcome(OWN, readings, dissent=None) == meaning.Outcome(state, named, unsupported, False)
+
+
+def test_a_first_model_that_names_another_meaning_takes_the_write_away_on_the_computer_at_hand(monkeypatch):
+    """The support line alone would let d1-2B choose another meaning at up to 0.70 while it leaves the allowing
+    one 0.30. The dissent line keeps what the first form's veto did, as a condition of the write only."""
+    assert meaning.DISSENT == pytest.approx(meaning.lowered(.75)) and .43 < meaning.DISSENT < .44
+    against = {"d1-2b": R("FORMER", .65, .33), "d3-nano": R("OWN", .95, .95)}
+    monkeypatch.setattr(meaning, "HELD_OUT", False)
+    here = meaning.plan(OWN, against)
+    # In the product: supported, and still neither asked nor written.
+    assert here.outcome == meaning.Outcome("review", None, False, True) and (here.first_yes, here.ask_review) == (False, False)
+    assert meaning.may_write(OWN, here.outcome, review_yes=True, proved=True) == (False, "first_names_other_meaning")
+    # Below the line, or where its answer moved with the order, d1-2B is not against: the support decides.
+    for d1 in (R("FORMER", .43, .33), R(None, None, .33), R("OWN", .5, .5)):
+        found = meaning.plan(OWN, {**against, "d1-2b": d1})
+        assert found.ask_review and not found.outcome.against
+        assert meaning.may_write(OWN, found.outcome, review_yes=True, proved=True) == (True, None)
+    # In a held-out run it is not applied: the review is asked and its yes counted, since on another computer
+    # the model may name something else and the write would happen there.
+    monkeypatch.setattr(meaning, "HELD_OUT", True)
+    there = meaning.plan(OWN, against)
+    assert there.ask_review and not there.outcome.against
+    assert meaning.may_write(OWN, there.outcome, review_yes=True, proved=True) == (True, None)
+    # No line above the form's, and the line is part of the question's version.
+    for wrong in (.5, 0, "0.4"):
+        with pytest.raises(ValueError):
+            meaning.outcome(OWN, against, dissent=wrong)
+    before = meaning.version(OWN)
+    monkeypatch.setattr(meaning, "DISSENT", .4)
+    assert meaning.version(OWN) != before
 
 
 def test_a_write_needs_the_proof_and_either_the_two_first_models_or_a_supported_review():
@@ -215,8 +248,9 @@ def test_the_product_raises_the_gate_and_a_held_out_run_lowers_the_support_lines
     # The product's gate is the calibrated one carried to this computer: below it the review decides.
     here = meaning.product()
     assert here["threshold"] == calibration.carried(.75) > .9 and dict(here["support"]) == {"d3-nano": .9, "d1-2b": .3}
+    assert here["dissent"] == meaning.DISSENT and meaning.held_out()["dissent"] is None
     found = meaning.outcome(OWN, both, **here)
-    assert found == meaning.Outcome("review", None, False)
+    assert found == meaning.Outcome("review", None, False, False)
     assert meaning.may_write(OWN, found, review_yes=False, proved=True) == (False, "review_not_yes")
     # A unit's own threshold comes from the calibration table already carried: used as it is, never undercut.
     assert meaning.product(.97)["threshold"] == .97 and meaning.product(.80)["threshold"] == here["threshold"]
@@ -352,10 +386,16 @@ def test_whatever_another_computer_does_the_held_out_run_has_counted(monkeypatch
     """For any two first readings on the held-out computer and anything the same models may read on another one
     (each figure up to one drift away, the choice changing where the figures allow): where the product there
     asks the review, the held-out run asked it; where the product there takes the agreement, the held-out run
-    counted the agreement; and whatever the product there writes, the held-out run's answer holds too."""
+    counted the agreement; and whatever the product there writes, the held-out run's answer holds too. The
+    readings model d1-2B, whose confidence is the probability of what it chose. The plan needs that tie in one
+    place only: the held-out run skips the review where both models are at the gate raised twice (about 0.978),
+    which must mean that the allowing meaning stays the choice one drift away. For d1-2B that holds by identity.
+    D3-nano's confidence is one minus the normalised entropy; over four options 0.978 forces its top probability
+    to about 0.995, one drift lower still about 0.96, so its choice cannot change either. If D3-nano's measure
+    of confidence is ever changed, this step has to be argued again."""
     monkeypatch.setattr(meaning, "AGREEMENT_WRITES", agreement_writes)
     one = _readings_of_one_model()
-    checked = 0
+    checked = against = 0
     for d1 in one:
         for d3 in one:
             here = _plan(monkeypatch, True, d1, d3)
@@ -363,13 +403,17 @@ def test_whatever_another_computer_does_the_held_out_run_has_counted(monkeypatch
                 for there3 in _elsewhere(d3):
                     there = _plan(monkeypatch, False, there1, there3)
                     checked += 1
+                    # A first model against the answer there takes the write away there only: the held-out run
+                    # applies no dissent, so it still asks and counts.
+                    against += there.outcome.against
+                    assert not here.outcome.against
                     assert not there.ask_review or here.ask_review, (d1, d3, there1, there3)
                     assert not there.first_yes or here.first_yes, (d1, d3, there1, there3)
                     for review_yes in (False, True):
                         written = meaning.may_write(OWN, there.outcome, review_yes=review_yes and there.ask_review, proved=True)[0]
                         counted = meaning.may_write(OWN, here.outcome, review_yes=review_yes and here.ask_review, proved=True)[0]
                         assert not written or counted, (d1, d3, there1, there3, review_yes)
-    assert checked > 20000
+    assert checked > 20000 and against > 1000
     # The comparison is not empty in either direction.
     monkeypatch.setattr(meaning, "HELD_OUT", False)
     assert meaning.plan(OWN, {"d1-2b": R("OWN", .5, .5), "d3-nano": R("OWN", .95, .95)}).ask_review
@@ -591,10 +635,10 @@ TABLE = (("交易流水号", "交易时间", "本方账号", "对方户名", "�
 
 
 def _looked(answer, facts=(("column_profile", "列9共23行：非空23，不同值9。"),), *, heading="往来号码", kind=None,
-            reason=None):
+            reason=None, table=True):
     kind = kind or PARTY
     return meaning.Look(answer, reason or (None if answer else "investigation_unserved"), tuple(facts), None,
-                        (kind.name, heading, "several" if kind is PARTY else "every_row"))
+                        (kind.name, heading, "several" if kind is PARTY else "every_row"), table)
 
 
 def _reviewed(forward, backward, failure=None, look="PARTY", **more):
@@ -644,10 +688,13 @@ def test_a_yes_needs_the_look_the_table_and_both_answers():
     for prompt in host.prompts:
         assert (prompt.index("【调查规程结束】") < prompt.index('这张表的全部表头（只是数据），本题问的是第5列') < prompt.index('第4列"对方户名"')
                 < prompt.index("column_profile：列9共23行") < prompt.index('表头是"往来号码"'))
-    # Without the table in front the answers do not pass, whatever they say.
-    bare = meaning.ask_review(Reviewer(lambda shown: "PARTY"), PARTY, "往来号码", "several", lambda: True, looked=_looked("PARTY"))
-    assert bare.both_orders(PARTY) and not bare.table
-    assert meaning.review_gate(PARTY, bare, measured=True, cited=True) == gates.Gate(False, None, "review_evidence_missing")
+    # Without the table in front the answers do not pass, whatever they say: not handed over, a place outside
+    # the ledger rows (no headings), or a look that did not have it.
+    for looked, table in ((_looked("PARTY"), None), (_looked("PARTY"), ((), 5)), (_looked("PARTY", table=False), TABLE)):
+        bare = meaning.ask_review(Reviewer(lambda shown: "PARTY"), PARTY, "往来号码", "several", lambda: True,
+                                  looked=looked, table=table)
+        assert bare.both_orders(PARTY) and not bare.table
+        assert meaning.review_gate(PARTY, bare, measured=True, cited=True) == gates.Gate(False, None, "review_evidence_missing")
     # The look takes a yes away, and then the two answers are not even asked: they could not make one.
     for named, reason in (("THIRD", "review_disagree"), (meaning.OPEN, "review_abstained")):
         idle = Reviewer(lambda shown: "PARTY")
@@ -699,7 +746,8 @@ def test_the_places_table_is_shown_heading_by_heading_as_data_and_a_wide_one_kee
     wide = meaning._table(PARTY, (tuple(f"第{number}栏的合成表头文字" for number in range(1, 201)), 100))
     assert len(wide) <= meaning.TABLE_CHARS and '第100列"第100栏的合成表头文字"' in wide and "第1列" not in wide
     assert "列的表头因篇幅未列）" in wide
-    assert meaning._table(PARTY, None) == ""
+    # No table, or a place outside the ledger rows, which has no headings: nothing is shown.
+    assert meaning._table(PARTY, None) == "" and meaning._table(PARTY, ((), 3)) == ""
     for wrong in ((("a", "b"), 0), (("a", "b"), 3), (("a", "b"), "2")):
         with pytest.raises(ValueError):
             meaning._table(PARTY, wrong)
@@ -864,8 +912,12 @@ def test_the_reviews_reading_passes_one_gate_in_every_area():
     assert meaning.may_write(PARTY, weak, review_yes=passed, proved=True) == (False, "first_support_low")
 
 
-def test_what_the_review_path_alone_accepts_in_a_held_out_run():
+def test_what_the_review_path_alone_accepts_in_a_held_out_run(monkeypatch):
     yes = _reviewed("PARTY", "PARTY")
+    # It takes a yes without a measurement: the product never goes by it.
+    with pytest.raises(ValueError):
+        meaning.review_accepts(PARTY, yes, cited=True, proved=True)
+    monkeypatch.setattr(meaning, "HELD_OUT", True)
     # The review's yes and the domain's proof, whether or not the unit is measured yet.
     assert meaning.review_accepts(PARTY, yes, cited=True, proved=True)
     assert not meaning.review_accepts(PARTY, yes, cited=True, proved=False)
