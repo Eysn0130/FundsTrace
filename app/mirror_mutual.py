@@ -21,6 +21,12 @@ One ledger delivered under several numbers is counted once, though nothing may s
 (``account_identity.ONCE``). The other book still names whichever number it knows. All its numbers are read as one book
 here and in every check (``mirror_relations.one_book``), a posting through all its records; the balances are proved in
 the one delivered book the other row names, which must hold the posting itself.
+
+One book's clock may be the time it was written, not the time of the transfer. A receipt more than TOLERANCE after its
+payment on the same day, by LATER at most, is one transfer with it (``mutual_later``, v56) where the two are alone: both
+write the other's number in full, neither book has another row of the amount that may be the other's for LATER_REACH either
+side, in either direction, and both books go on that far. No book need be whole here, but none may be proved to lack a row,
+and what else speaks against a pair does here too, a name that is somebody else's whatever number both write.
 """
 from __future__ import annotations
 
@@ -31,7 +37,8 @@ from datetime import datetime, time, timedelta
 from . import account_identity, account_keys, counterparty, db, mirror_doubts, mirror_pairs, mirror_relations, mirror_same_number
 
 # NAMED_RULE: the two books call the holder by names of two people (v54).
-RULE, GROUP_RULE, NAMED_RULE = "mutual", "mutual_group", "mutual_name"
+RULE, GROUP_RULE, NAMED_RULE, LATER_RULE = "mutual", "mutual_group", "mutual_name", "mutual_later"
+LATER, LATER_REACH = timedelta(hours=6), timedelta(days=3)
 REACH = timedelta(days=15)
 # On so many days, and in so many amounts, two books must meet for a name to part them no more. Not tuned to a case.
 DAYS, AMOUNTS = 3, 3
@@ -58,7 +65,7 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset()):
     names = defaultdict(set)
     for row in rows:
         names[row["self_account"]].add(row["payer_name"] if _paying(row) else row["payee_name"])
-    found, around, seen = [], {}, set()
+    found, around, seen, late = [], {}, set(), []
     for own in list(books.values()):
         for row in own.rows:
             key = row["payer_account"], row["payee_account"], row["amount"], row["currency"]
@@ -66,7 +73,9 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset()):
                     or (row["payee_account"], row["amount"]) not in books):
                 continue
             seen.add(key)
-            found += _Relation(key, books, names, dated, reach).pairs(settled, apart, marked, references, serials, around)
+            relation = _Relation(key, books, names, dated, reach)
+            found += relation.pairs(settled, apart, marked, references, serials, around)
+            late += relation.later(settled, apart, marked, references, serials)
     claims = {"account_claims": classes.ledger_claims[1], "owed": classes.owed, "numbers": classes.one_book}
     doubted = mirror_doubts.doubted(case_id, found, classes, classes.one_book)
     found = [[_delivered(*pair) for pair in group] for group in found if group[0][0]["id"] not in doubted]
@@ -100,7 +109,28 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset()):
         if len(days) >= DAYS and len(amounts) >= AMOUNTS:
             payer["renamed"] = True
             left.discard(payer["id"])
-    return [group for group in found if group[0][0]["id"] not in left]
+    found = [group for group in found if group[0][0]["id"] not in left]
+    taken = {row["id"] for group in found for pair in group for row in pair}
+    return found + _booked_later(case_id, [pair for pair in late if taken.isdisjoint(row["id"] for row in pair)], dated, classes, claims)
+
+
+def _booked_later(case_id, pairs, dated, classes, claims):
+    """[[pair]] of these, alone in their two books, that nothing else of the case speaks against."""
+    if not pairs:
+        return []
+    doubted = mirror_doubts.doubted(case_id, [[pair] for pair in pairs], classes, classes.one_book)
+    pairs = [_delivered(*pair) for pair in pairs if pair[0]["id"] not in doubted]
+    extents = mirror_doubts._extents(case_id, {row["self_account"] for pair in pairs for row in pair})
+
+    def goes_on(payer, payee):
+        low, high = mirror_pairs._clamped(payer["clock"], -LATER_REACH), mirror_pairs._clamped(payee["clock"], LATER_REACH)
+        return all(extents[row["self_account"]][0] <= low and high <= extents[row["self_account"]][1] for row in (payer, payee))
+    pairs = [pair for pair in pairs if goes_on(*pair) and not mirror_same_number.sent_back(*pair, classes.owed)]
+    pairs = [pair for pair, lacking in zip(pairs, mirror_pairs._broken(case_id, pairs, dated, classes.unposted, **claims)) if not any(lacking)]
+    strange = _strange(case_id, [[pair] for pair in pairs], {}, dated, classes, told_by_number=False)
+    for payer, _ in pairs:
+        payer["later"] = True
+    return [[pair] for pair in pairs if pair[0]["id"] not in strange]
 
 
 def _another_at_once(payer, payee, books, numbers, dated):
@@ -124,9 +154,9 @@ def _another_at_once(payer, payee, books, numbers, dated):
     return False
 
 
-def _strange(case_id, groups, references, dated, classes):
+def _strange(case_id, groups, references, dated, classes, told_by_number=True):
     """The first payer record ID of each group in which a record names its other end as certainly somebody else than
-    the holder of that account, and no number that names one transfer is written by both records.
+    the holder of that account, and no number that names one transfer is written by both records (``told_by_number``).
 
     The holder is whom the account's own book names; where it never says, whom the other books do; and where they do
     not either, whom those records of the book in question do that are in none of these groups: what one book repeats
@@ -170,6 +200,8 @@ def _strange(case_id, groups, references, dated, classes):
         case_id, [pair for pair in pairs if mirror_pairs._plain_serial(pair[0]) is not None], classes)
 
     def told(payment, receipt):
+        if not told_by_number:
+            return False
         number = mirror_pairs._plain_serial(payment)
         ours, theirs = (references.get(row["id"]) or {} for row in (payment, receipt))
         return (number is not None and number == mirror_pairs._plain_serial(receipt)
@@ -191,7 +223,8 @@ def _written_apart(name, other):
 
 def rule(group):
     """The code the pairs of one group fold under."""
-    return GROUP_RULE if len(group) > 1 else NAMED_RULE if group[0][0].get("renamed") else RULE
+    first = group[0][0]
+    return GROUP_RULE if len(group) > 1 else NAMED_RULE if first.get("renamed") else LATER_RULE if first.get("later") else RULE
 
 
 def _whole(number):
@@ -329,6 +362,30 @@ class _Relation:
         # Each payment reads the days around itself: a group stands where all of its own read the same one.
         return [group for group, read in found.values() if len(read) == len(group)]
 
+    def later(self, settled, apart, marked, references, serials):
+        """The open pairs of which the receipt was booked later the same day, each alone for LATER_REACH either side."""
+        if any(row["clock"] is None for rows in (*self.sides, *self.back, self.others) for row in rows):
+            return []
+        every, found = [*self.sides[0], *self.sides[1], *self.back[0], *self.back[1], *self.others], []
+        for payment in self.sides[0]:
+            for receipt in self.sides[1]:
+                if not self._follows(payment, receipt) or settled.keys() & {payment["id"], receipt["id"]}:
+                    continue
+                low, high = mirror_pairs._clamped(payment["clock"], -LATER_REACH), mirror_pairs._clamped(receipt["clock"], LATER_REACH)
+                if ({row["id"] for row in every if low <= row["clock"] <= high} == {payment["id"], receipt["id"]}
+                        and self._stands(payment, receipt, settled, apart, marked, references, meet=self._follows)
+                        and all(map(_whole, (payment["raw_payee_account"], receipt["raw_payer_account"])))
+                        and serials.against(payment, receipt) is None
+                        and not self._serial_elsewhere(payment, receipt)):
+                    found.append((payment, receipt))
+        return found
+
+    def _follows(self, payment, receipt):
+        """Whether the receipt was booked over TOLERANCE and at most LATER after the payment, on the same day."""
+        return (payment["basis"] == receipt["basis"] and payment["id"] not in self.dated and receipt["id"] not in self.dated
+                and payment["trade_time"].date() == receipt["trade_time"].date()
+                and mirror_pairs.TOLERANCE < receipt["clock"] - payment["clock"] <= LATER)
+
     def _serial_elsewhere(self, payment, receipt):
         """Whether the serial of one names another row of the other's side, under whichever number of its ledger
         (``mirror_pairs._Serials`` knows the numbers as delivered only)."""
@@ -345,10 +402,10 @@ class _Relation:
         return (row["basis"] == other["basis"] and row["id"] not in self.dated and other["id"] not in self.dated
                 and abs(row["clock"] - other["clock"]) <= mirror_pairs.TOLERANCE)
 
-    def _stands(self, payment, receipt, settled, apart, marked, references):
+    def _stands(self, payment, receipt, settled, apart, marked, references, meet=None):
         """Whether nothing known of these two speaks against their being one transfer."""
         ids = payment["id"], receipt["id"]
-        return (self._meet(payment, receipt) and marked.isdisjoint({*payment["records"], *receipt["records"]})
+        return ((meet or self._meet)(payment, receipt) and marked.isdisjoint({*payment["records"], *receipt["records"]})
                 and all(row["copies"].keys() & {one["named"] for one in other["copies"].values()}
                         for row, other in ((payment, receipt), (receipt, payment))) and frozenset(ids) not in apart
                 and settled.get(ids[0], ids[1]) == ids[1] and settled.get(ids[1], ids[0]) == ids[0]

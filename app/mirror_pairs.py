@@ -109,7 +109,9 @@ from .table_import import _ISO_CURRENCIES
 # other book names (mirror_relations.one_book). A name alone parts no two books that meet on many days (mirror_mutual).
 # v55: a number nothing explains, which only one book answers on several days, in several amounts and to several books,
 # has its answered payments folded, each by its own receipt (number_proof).
-POLICY = "ledger-mirror-pairs-v55"
+# v56: a receipt booked later the same day than its payment folds with it, where the two are alone in both books
+# (mirror_mutual.LATER_RULE).
+POLICY = "ledger-mirror-pairs-v56"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)
@@ -5613,7 +5615,7 @@ def groups_for_rows(case_id, flow_ids):
     return [{**item, "member_ids": sorted(item["payer_ids"] + item["payee_ids"], key=int)} for item in groups.values()]
 
 
-RULE_NAMES = {"120s": "120 秒规则", "same_day": "同日规则", "three_day": "三日规则", "mutual": "双方互写规则", "mutual_name": "双方互写规则",
+RULE_NAMES = {"120s": "120 秒规则", "same_day": "同日规则", "three_day": "三日规则", "mutual": "双方互写规则", "mutual_name": "双方互写规则", "mutual_later": "双方互写规则",
               "serial": "同流水号规则", "card": "卡号对应规则", "number": "号码对应规则"}
 # Folded by count alone (mirror_fold_groups): kept_id and peer_id of such a pair only keep a transfer from being counted
 # twice, and never say which receipt is whose.
@@ -5667,6 +5669,8 @@ def rule_pairs(case_id, flow_ids):
             basis += "，两本账各写明对方账号，两分钟内一付一收，前后 15 天没有别的对应，其中一本账的余额连续、没有缺行"
             if row["rule"] == "mutual_name":
                 basis += "；两边所写户名不同，但都写全了对方号码，两本账这样逐笔对上的至少有三天、三种金额"
+        elif row["rule"] == "mutual_later":
+            basis += "，两本账各写全对方账号，同日先付后收，相隔不超过 6 小时，前后 3 天两本账都没有别的对应"
         elif row["rule"] == "card":
             basis += "，一本账写的卡号属于另一本账的账号，两分钟内一付一收，只有这一对"
         elif row["rule"] == "number":
