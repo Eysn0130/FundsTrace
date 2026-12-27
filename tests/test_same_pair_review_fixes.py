@@ -3,7 +3,9 @@
 Each case is worked by hand from synthetic rows; the comment on each test states what b57bdd9 did.
 """
 import io
+import random
 import zipfile
+from types import SimpleNamespace
 
 import pytest
 
@@ -74,7 +76,7 @@ def test_a_case_read_under_v16_is_read_again(client, database, make_case):
     mirror_pairs.ensure()
     count, totals, _, dots = _state(client, cid)
     assert (count, totals, dots) == (4, [("CNY", "212.00")], 1) and analysis_snapshot.revision(cid) != before
-    assert database.q_raw("select policy from mirror_state where case_id=?", [cid])[0]["policy"] == "ledger-mirror-pairs-v54"
+    assert database.q_raw("select policy from mirror_state where case_id=?", [cid])[0]["policy"] == "ledger-mirror-pairs-v55"
 
 
 def test_a_pair_inside_both_coverages_folds(client, make_case):
@@ -544,3 +546,26 @@ def test_two_against_two_where_time_and_serial_disagree_wait(client, make_case):
     assert (count, dots) == (4, 1)
     [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
     assert len(group["member_ids"]) == 4  # v20: the serials cross both ledgers' time order (number_against_order)
+
+
+def test_each_waiting_group_names_the_first_of_its_serial_notes(database, monkeypatch):
+    """Read once for all groups: which note a group names depends neither on their order nor on their number."""
+    from app import mirror_pairs
+
+    rng = random.Random(7)
+    monkeypatch.setattr(mirror_pairs, "_pair_sources", lambda case_id, ids: {n: {"source_row": n * 10} for n in ids})
+    for _ in range(200):
+        ids = list(range(1, 40))
+        groups = [{"members": rng.sample(ids, rng.randint(2, 9)), "facts": {}, "score": rng.choice((5, 40))} for _ in range(12)]
+        notes = {}
+        for _ in range(rng.randint(1, 60)):
+            row, other, same = ({"id": n} for n in rng.sample(ids, 3))
+            notes[frozenset((row["id"], other["id"]))] = (row, other, same)
+        expected = []
+        for group in groups:
+            members = set(group["members"])
+            own = [notes[pair] for pair in sorted(notes, key=sorted) if pair <= members and notes[pair][2]["id"] in members]
+            expected.append(({"serial_conflict": {"nearest_row": own[0][1]["id"] * 10, "same_serial_row": own[0][2]["id"] * 10}},
+                             min(group["score"], 15)) if own else ({}, group["score"]))
+        mirror_pairs._note_serials(1, groups, SimpleNamespace(notes=notes))
+        assert [(group["facts"], group["score"]) for group in groups] == expected

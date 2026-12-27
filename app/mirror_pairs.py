@@ -107,7 +107,9 @@ from .table_import import _ISO_CURRENCIES
 # the receipt that answers it (mirror_cards._UNKNOWN); before, both were counted without a word.
 # v54: one ledger delivered under several numbers and counted once is one book to the rule of v39, whichever of them the
 # other book names (mirror_relations.one_book). A name alone parts no two books that meet on many days (mirror_mutual).
-POLICY = "ledger-mirror-pairs-v54"
+# v55: a number nothing explains, which only one book answers on several days, in several amounts and to several books,
+# has its answered payments folded, each by its own receipt (number_proof).
+POLICY = "ledger-mirror-pairs-v55"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)
@@ -3817,15 +3819,20 @@ def _note_serials(case_id, groups, serials):
     if not serials.notes:
         return
     rows = _pair_sources(case_id, sorted({row["id"] for note in serials.notes.values() for row in note}))
-    for group in groups:
+    # A large case has thousands of notes and of groups: each note is looked up only in the groups of its own rows.
+    holding, noted = defaultdict(list), set()
+    for index, group in enumerate(groups):
         members = set(group["members"])
-        for pair, (row, chosen, same) in sorted(serials.notes.items(), key=lambda item: sorted(item[0])):
-            if pair <= members and same["id"] in members:
+        for member in members:
+            holding[member].append((index, group, members))
+    for pair, (_, chosen, same) in sorted(serials.notes.items(), key=lambda item: sorted(item[0])):
+        for index, group, members in holding.get(same["id"], ()):
+            if index not in noted and pair <= members:  # A group names the first of its notes alone.
+                noted.add(index)
                 group["facts"]["serial_conflict"] = {
                     "nearest_row": (rows.get(chosen["id"]) or {}).get("source_row"),
                     "same_serial_row": (rows.get(same["id"]) or {}).get("source_row")}
                 group["score"] = min(group["score"], 15)
-                break
 
 
 def named_three_day_pair(case_id, ids):
@@ -4281,7 +4288,7 @@ def reused_numbers(case_id, books=None, rep=None, flow_ids=None):
     # Asked of a few records, only the numbers these write are read: all numbers of a large case do not fit the memory limit.
     written = [] if flow_ids is None else sorted({row["serial"] for row in db.q_raw(
         "select distinct trim(trade_no) serial from flows where case_id=? and id in (select unnest(?::bigint[])) and trim(trade_no)<>''",
-        [case_id, sorted(flow_ids)])})
+        [case_id, sorted(flow_ids)]) if _plain_serial({"trade_no": row["serial"]}) is not None})
     if flow_ids is not None and not written:
         return frozenset()
     only = " and trim(f.trade_no) in (select unnest(?::varchar[]))" if flow_ids is not None else ""
@@ -4907,12 +4914,18 @@ def rebuild(case_id):
                                  serials, withheld | disputed)
     # Last, the records no rule above folds: a card paid here, its account's own book there.
     settled = {classes.rep(flow_id) for pair in (*found, *_keeping(three, classes)) for flow_id in pair[:2]} | held
+    # Of pairs folded by count alone nobody says which receipt is whose. Nor does a model's answer say so to a rule that
+    # asks nobody: its records are taken, but neither count for it nor take another book's receipt out of the way.
+    grouped = set().union(*together, *(pair for pair, *_ in same if decisions[facts[pair][1]]["actor"] == "model"))
+    peers = {one: other for pair in (*found, *_keeping(three + judged, classes)) if pair[0] not in grouped
+             for one, other in (pair[:2], pair[1::-1])}
     carded, waiting = mirror_cards.folds(case_id, classes, settled, classes.expand(frozenset(apart)), serials, balance_conflicts,
                                          {classes.rep(flow_id): number for number, group in enumerate((*groups, *locked))
-                                          if group["verdict"] != "separate" for flow_id in group["members"]})
+                                          if group["verdict"] != "separate" for flow_id in group["members"]},
+                                         peers)
     if carded or waiting:
-        found += _keeping([(mirror_cards.RULE, *((row["cls"], _clock(row)) for row in pair)) for pair in carded], classes)
-        settled |= {row["cls"] for pair in carded for row in pair}
+        found += _keeping([(rule, *((row["cls"], _clock(row)) for row in pair)) for rule, pair in carded], classes)
+        settled |= {row["cls"] for _, pair in carded for row in pair}
         for cached in ("pending_rows", "pending_coverage"):
             classes.__dict__.pop(cached, None)
         asked = {classes.rep(row["id"]) for row in classes.pending_rows if row["carded"]}
@@ -5225,10 +5238,8 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
     (409, ``mirror_pair_scope_required``) for an oversized group, and "same"
     also when the suggested pairs do not pair every member.
     """
-    from datetime import datetime, timezone
-    from uuid import uuid4
     from fastapi import HTTPException
-    from . import account_keys, analysis_snapshot, mirror_cards
+    from . import analysis_snapshot
     # Refusals the modal explains (or that point to a pair answer) are
     # service errors: v1 passes their code and message through, while it
     # rewrites an HTTP 409 detail into a generic message.
@@ -5241,147 +5252,239 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
     named = {int(value) for value in member_ids}
     if scope == "pair" and (len(named) != 2 or len(member_ids) != 2):
         raise ServiceError(422, "mirror_pair_sides", "逐对认定须恰好指定付款、收款各一条记录")
-    changed = ServiceError(409, "mirror_group_changed", "同笔分组已变化，请重新打开追踪核对")
     with db.case_headroom("pair_decision", case_id), tracing.following(case_id), db._lock, db.case_transaction(case_id):
         if analysis_snapshot.revision(case_id) != expected_revision:
             raise ServiceError(409, "analysis_revision_stale", "分析已更新，请重新打开追踪核对后再认定")
-        rows = db.q_raw("select oversize,score_same,facts_json from mirror_groups where case_id=? and group_key=?",
-                        [case_id, group])
-        members = {int(row["flow_id"]): row["side"] for row in db.q_raw(
-            "select flow_id,side from mirror_group_members where case_id=? and group_key=?", [case_id, group])}
-        if not rows:
-            # A pair the rules folded is answered like a group of these two
-            # records (second recheck, item 2), whichever scope names it.
-            # So is a pair the user answered before that no stored group holds.
-            rule = next((item for item in (*rule_groups(case_id, named), *fact_groups(case_id, named))
-                         if item["group_key"] == group), None)
-            if rule is None or set(map(int, rule["member_ids"])) != named:
-                raise changed
-            rows = [{"oversize": False, "score_same": rule["score_same"], "facts_json": json.dumps(rule["facts"])}]
-            members = {int(flow_id): side for side in ("payer", "payee") for flow_id in rule[side + "_ids"]}
-            scope = "group"
-            if verdict == "same" and rule["facts"].get("rule") == GROUP_RULE:
-                raise ServiceError(409, "mirror_pair_already_judged", "这一组已按笔数认定为同一批，不需要再指明哪笔对哪笔")
-        if scope == "group" and rows[0]["oversize"]:
-            # The stored group is over the member limit: never answered whole.
-            raise ServiceError(409, "mirror_pair_scope_required", OVERSIZE_REFUSAL)
-        if set(members) != named if scope == "group" else not named <= set(members):
-            raise changed
-        facts = json.loads(rows[0]["facts_json"])
-        standing, _ = _standing_facts(case_id)
-        if scope == "pair":
-            if {members[flow_id] for flow_id in named} != {"payer", "payee"}:
-                raise ServiceError(409, "mirror_pair_sides", "逐对认定须指定付款、收款各一条记录")
-            payer, payee = sorted(named, key=lambda flow_id: members[flow_id] != "payer")
-            found = _group_pairs(case_id, group)
-            pair = found and found.find(payer, payee)
-            if pair is None:
-                raise ServiceError(409, "mirror_pair_not_adjacent", "这两条记录不在同一候选范围内（时间相隔过远），不能认定为一对")
-            if standing.get(frozenset(named), ("", ""))[0] == verdict and not facts.get("answer_contradicted"):
-                raise ServiceError(409, "mirror_pair_already_judged",
-                                   "这一对已有相同认定" if verdict == "separate" else "这一对已认定为同一笔")
-            stated = [[payer, payee]]
-            # The basis keeps the group's flags and this pair's gap and dates.
-            facts = {**{key: value for key, value in facts.items() if key not in {"pairs", "pair_count", "least_count",
-                                                                                   "separate_count"}},
-                     "named_pair": True, "reference_conflict": pair["reference_conflict"],
-                     "order_conflict": pair["order_conflict"],
-                     "pairs": [{"gap_seconds": pair["gap_seconds"],
-                                "dates": sorted({pair["payer"]["trade_time"].date().isoformat(),
-                                                 pair["payee"]["trade_time"].date().isoformat()})}]}
-        else:
-            pair_hint = '请逐对认定（scope: "pair"）'
-            # "Separate" is one statement about every payer/payee pair of the
-            # group. "Same" states exactly the pairs the user was shown as one
-            # transfer, each recorded on its own so it stands or lapses with its
-            # two records. It is accepted only when those pairs pair every
-            # member: otherwise the suggestion, not the user, would choose
-            # which record is the counterpart (open PR review 7).
-            stated = ([sorted(members)] if verdict == "separate" else
-                      [[int(pair["kept"]), int(pair["folded"])] for pair in facts.get("pairs", ())])
-            if any(flow_id not in members for pair in stated for flow_id in pair):
-                raise changed
-            if not stated:
-                raise ServiceError(409, "mirror_pair_scope_required",
-                                   f"号码可能对应多个本方账户，没有可按同一批合并的配对；{pair_hint}"
-                                   if facts.get("ambiguous_accounts") else
-                                   f"两侧参考号同域不同号，没有可按同一批合并的配对；可认定各自独立，或{pair_hint}"
-                                   if facts.get("reference_conflict") else
-                                   f"这些记录此前已逐对认定为不是同一笔，没有可按同一批合并的配对；如需改答，{pair_hint}")
-            if verdict == "same" and {flow_id for pair in stated for flow_id in pair} != set(members):
-                raise ServiceError(409, "mirror_pair_scope_required",
-                                   f"建议配对不能配齐全部成员（两侧条数不同或有记录配不上），不能整组认定为同一批；{pair_hint}")
-            # Record IDs are renumbered across case packages; keep only facts.
-            facts["pairs"] = [{"gap_seconds": pair["gap_seconds"], "dates": pair["dates"]} for pair in facts.get("pairs", ())]
-        if verdict == "same":
-            # A number the tables tie to another account, or to several, is a binding (F48): the
-            # answer cannot make it this account's.
-            oriented_all = oriented = [tuple(sorted(pair, key=lambda flow_id: members[flow_id] != "payer")) for pair in stated]
-            # Where the tables tie the card to this account as well, the answer reads this one record (mirror_cards).
-            tied = {(row["flow_id"], row["peer_id"]) for row in db.q_raw(
-                "select flow_id,peer_id from mirror_card_doubts where case_id=?", [case_id])}
-            # So it does where a later record only asks for the answer again.
-            oriented = [] if facts.get("answer_contradicted") else [pair for pair in oriented if not tied & {pair, pair[::-1]}]
-            if facts.get("answer_contradicted") and mirror_cards.refused(case_id, oriented_all):
-                raise ServiceError(409, "mirror_card_bound", "其中一行写的号码现在是案内另一本账自己的账号，不能再认定为同一笔；请答“两笔”")
-            disputed = _disputed_cards(case_id, _answered_numbers(case_id, oriented))
-            links = {*_card_links(case_id, oriented).values(), *disputed}
-            bound = _card_bindings(case_id, {card for card, _ in links})
-            # Where only a holder's name speaks against the register's card, the user may say it is the account's.
-            if any(bound.get(card, {account}) - ({card} if actor == "user" and (card, account) in disputed else set()) != {account}
-                   for card, account in links):
-                raise ServiceError(409, "mirror_card_bound", "这张卡号已对应其他账户（一卡绑定多个账户），不能凭户名认定为同一笔")
+        checked = _checked(case_id, group, named, verdict, actor, scope, model_proof)
         answered = answered_cards(case_id)
-        sources = _sources(case_id, {flow_id for pair in stated for flow_id in pair})
-        seq = db.q_raw("select coalesce(max(seq),0)+1 n from mirror_decisions where case_id=?", [case_id])[0]["n"]
-        basis = {"facts": facts, "score_same": rows[0]["score_same"]}
-        if verdict == "same":
-            basis["seen"] = _seen(case_id, oriented_all)
-        if actor == "model":
-            if (not model_proof or scope != "pair" or verdict != "same"
-                    or frozenset(named) in standing or model_proof["revision"] != _model_revision(case_id)
-                    or _user_paired(case_id, named)):
-                raise changed
-            basis["model_proof"] = model_proof
-        else:
-            _pause_overturned(case_id, stated, verdict)
-        basis = json.dumps(basis, ensure_ascii=False)
-        recorded = _decisions(case_id, absent=True)
-        now, decision_ids = datetime.now(timezone.utc).replace(tzinfo=None), []
-        for offset, stated_members in enumerate(stated):
-            decision_ids.append(uuid4().hex)
-            replaced = next((fact[1] for pair, fact in sorted(standing.items(), key=lambda entry: sorted(entry[0]))
-                             if pair <= set(stated_members)), None)
-            if replaced is None:
-                # An answer set aside with its ground is replaced all the same.
-                replaced = max(((item["seq"], key) for key, item in recorded.items()
-                                if item["actor"] == "model" and item["sides"].keys() == set(stated_members)), default=(0, None))[1]
-            db.x("""insert into mirror_decisions(case_id,decision_id,seq,verdict,actor,score_same,basis_json,policy,
-                    created_at_utc,supersedes) values (?,?,?,?,?,?,?,?,?,?)""",
-                 [case_id, decision_ids[-1], seq + offset, verdict, actor, rows[0]["score_same"], basis, POLICY, now, replaced])
-            db.executemany("""insert into mirror_decision_members(case_id,decision_id,flow_id,side,source_id,source_row,
-                    sha256,parser_version) values (?,?,?,?,?,?,?,?)""",
-                [(case_id, decision_ids[-1], flow_id, members[flow_id], *source)
-                 for flow_id in stated_members for source in (sorted(sources.get(flow_id, ())) or [("", 0, "", "")])])
-        decision_id = decision_ids[0]
-        aliases = card_aliases(case_id)
-        changed_cards = {tuple(map(account_keys.full_number, pair)) for pair in answered_cards(case_id) ^ answered}
-        if any(account in bound for card, account in changed_cards
-               for bound in [_card_bindings(case_id, {card}).get(card, ())]):
-            # Whose card it is follows from the answer (evidence_resolution._Disputes), for every record of the card.
-            from . import event_resolution, evidence_resolution
-            evidence_resolution.rebuild(case_id)
-            event_resolution.rebuild(case_id, force_full=True)
-        else:
-            rebuild(case_id)
-        if card_aliases(case_id) != aliases:
-            from . import case_reversals, event_resolution
-            if case_reversals.concerned(case_id):
-                # The card's rows now stand in another own ledger, where a reversal looks for its original.
-                event_resolution.rebuild(case_id)
-        analysis_snapshot.invalidate(case_id, refresh_source_index=False)
-        revision = analysis_snapshot.revision(case_id)
+        decision_id = _store(case_id, checked)[0]
+        revision = _apply_answers(case_id, answered)
     return {"decision_id": decision_id, "group_key": group, "verdict": verdict, "analysis_revision": revision}
+
+
+def decide_pairs(case_id, decisions, expected_revision, receipts=None, *, to_the_end=False):
+    """Write several proved model decisions, each "same" for one or more pairs, with one calculation of the case.
+
+    ``decisions``: functions of no argument, called in turn inside the transaction, so that each looks at its originals and
+    the case again. Each returns ``([(payment, receipt)], proof)``, or None where it no longer holds. ``proof``: as
+    ``decide`` takes ``model_proof``; each pair's own group is put in as ``group_key``. A decision is written with all of
+    its pairs or with none. One that does not hold, that ``decide`` would refuse, or that names a record of an earlier one,
+    is left open, and the others are written. All of them are checked against the case as it was before the first, and any
+    may be taken back alone. Returns ``{"written": [the IDs of each one's decisions, or None], "analysis_revision"}``.
+
+    ``receipts``: called once with that result, after the calculation and before the commit, to record it with the
+    decisions or not at all; what it raises undoes everything. It changes no pair. "Written" says that a decision is stored;
+    whether its pairs stand as the same is read there. An error a decision function raises undoes everything as well.
+
+    Background work: a write of the user's that waits meanwhile ends it before its commit (``foreground.GaveWay``), and
+    nothing is written. ``to_the_end``: it does not give way, for a caller that did so again and again
+    (``upgrade_reread.RETRY_AFTER``) and starts while nobody writes. Not called inside a transaction: a large case is calculated under the headroom borrowed here."""
+    import threading
+    from . import analysis_snapshot, foreground
+    from .services import tracing, upgrade_reread
+    from .services.cases import ServiceError
+    if getattr(db._transaction_state, "depth", 0):
+        raise RuntimeError("several decisions are written in a transaction of their own")
+    written, taken, gives_way = [], set(), upgrade_reread._GivesWay(None if to_the_end else threading.Event())
+    with (db.case_headroom("pair_decision", case_id), tracing.following(case_id), db._lock,
+          db.case_transaction(case_id) as connection, gives_way.writing(connection)):
+        if analysis_snapshot.revision(case_id) != expected_revision:
+            raise ServiceError(409, "analysis_revision_stale", "分析已更新，请重新打开追踪核对后再认定")
+        answered, stored = answered_cards(case_id), []
+        for decision in decisions:
+            written.append(None)
+            if (found := decision()) is None:
+                continue
+            pairs, proof = [tuple(map(int, pair)) for pair in found[0]], found[1]
+            ids = {flow_id for pair in pairs for flow_id in pair}
+            groups = _groups_of(case_id, pairs)
+            if not pairs or len(ids) != 2 * len(pairs) or ids & taken or groups.keys() != set(pairs):
+                continue
+            try:
+                stored.append((len(written) - 1, [
+                    _checked(case_id, groups[pair], set(pair), "same", "model", "pair", {**proof, "group_key": groups[pair]})
+                    for pair in pairs]))
+            except ServiceError:
+                continue
+            taken |= ids
+        # Stored only when all are checked: a proof is good for the decisions it was made beside (_model_revision).
+        for at, checked in stored:
+            written[at] = [decision_id for one in checked for decision_id in _store(case_id, one)]
+        result = {"written": written, "analysis_revision": _apply_answers(case_id, answered) if stored else expected_revision}
+        if receipts is not None:
+            receipts(result)
+        if not to_the_end and foreground.kept_waiting(0):  # also one that came too late to interrupt the calculation
+            raise foreground.GaveWay()
+    return result
+
+
+def _groups_of(case_id, pairs):
+    """{(payment, receipt): the key of the group the case asks about them in}, of the pairs it asks about in exactly one."""
+    rows = db.q_raw("""select a.flow_id payer,b.flow_id payee,min(a.group_key) group_key from mirror_group_members a
+            join mirror_group_members b on b.case_id=a.case_id and b.group_key=a.group_key
+            join (select unnest(?::bigint[]) payer,unnest(?::bigint[]) payee) p on p.payer=a.flow_id and p.payee=b.flow_id
+        where a.case_id=? group by all having count(*)=1""", [*map(list, zip(*pairs)), case_id]) if pairs else []
+    return {(int(row["payer"]), int(row["payee"])): row["group_key"] for row in rows}
+
+
+def _checked(case_id, group, named, verdict, actor, scope, model_proof):
+    """What an answer states, checked against the case as it stands, inside the caller's transaction. Refused, it raises
+    and nothing is stored (``_store``)."""
+    from . import mirror_cards
+    from .services.cases import ServiceError
+    changed = ServiceError(409, "mirror_group_changed", "同笔分组已变化，请重新打开追踪核对")
+    rows = db.q_raw("select oversize,score_same,facts_json from mirror_groups where case_id=? and group_key=?",
+                    [case_id, group])
+    members = {int(row["flow_id"]): row["side"] for row in db.q_raw(
+        "select flow_id,side from mirror_group_members where case_id=? and group_key=?", [case_id, group])}
+    if not rows:
+        # A pair the rules folded is answered like a group of these two
+        # records (second recheck, item 2), whichever scope names it.
+        # So is a pair the user answered before that no stored group holds.
+        rule = next((item for item in (*rule_groups(case_id, named), *fact_groups(case_id, named))
+                     if item["group_key"] == group), None)
+        if rule is None or set(map(int, rule["member_ids"])) != named:
+            raise changed
+        rows = [{"oversize": False, "score_same": rule["score_same"], "facts_json": json.dumps(rule["facts"])}]
+        members = {int(flow_id): side for side in ("payer", "payee") for flow_id in rule[side + "_ids"]}
+        scope = "group"
+        if verdict == "same" and rule["facts"].get("rule") == GROUP_RULE:
+            raise ServiceError(409, "mirror_pair_already_judged", "这一组已按笔数认定为同一批，不需要再指明哪笔对哪笔")
+    if scope == "group" and rows[0]["oversize"]:
+        # The stored group is over the member limit: never answered whole.
+        raise ServiceError(409, "mirror_pair_scope_required", OVERSIZE_REFUSAL)
+    if set(members) != named if scope == "group" else not named <= set(members):
+        raise changed
+    facts = json.loads(rows[0]["facts_json"])
+    standing, _ = _standing_facts(case_id)
+    if scope == "pair":
+        if {members[flow_id] for flow_id in named} != {"payer", "payee"}:
+            raise ServiceError(409, "mirror_pair_sides", "逐对认定须指定付款、收款各一条记录")
+        payer, payee = sorted(named, key=lambda flow_id: members[flow_id] != "payer")
+        found = _group_pairs(case_id, group)
+        pair = found and found.find(payer, payee)
+        if pair is None:
+            raise ServiceError(409, "mirror_pair_not_adjacent", "这两条记录不在同一候选范围内（时间相隔过远），不能认定为一对")
+        if standing.get(frozenset(named), ("", ""))[0] == verdict and not facts.get("answer_contradicted"):
+            raise ServiceError(409, "mirror_pair_already_judged",
+                               "这一对已有相同认定" if verdict == "separate" else "这一对已认定为同一笔")
+        stated = [[payer, payee]]
+        # The basis keeps the group's flags and this pair's gap and dates.
+        facts = {**{key: value for key, value in facts.items() if key not in {"pairs", "pair_count", "least_count",
+                                                                               "separate_count"}},
+                 "named_pair": True, "reference_conflict": pair["reference_conflict"],
+                 "order_conflict": pair["order_conflict"],
+                 "pairs": [{"gap_seconds": pair["gap_seconds"],
+                            "dates": sorted({pair["payer"]["trade_time"].date().isoformat(),
+                                             pair["payee"]["trade_time"].date().isoformat()})}]}
+    else:
+        pair_hint = '请逐对认定（scope: "pair"）'
+        # "Separate" is one statement about every payer/payee pair of the
+        # group. "Same" states exactly the pairs the user was shown as one
+        # transfer, each recorded on its own so it stands or lapses with its
+        # two records. It is accepted only when those pairs pair every
+        # member: otherwise the suggestion, not the user, would choose
+        # which record is the counterpart (open PR review 7).
+        stated = ([sorted(members)] if verdict == "separate" else
+                  [[int(pair["kept"]), int(pair["folded"])] for pair in facts.get("pairs", ())])
+        if any(flow_id not in members for pair in stated for flow_id in pair):
+            raise changed
+        if not stated:
+            raise ServiceError(409, "mirror_pair_scope_required",
+                               f"号码可能对应多个本方账户，没有可按同一批合并的配对；{pair_hint}"
+                               if facts.get("ambiguous_accounts") else
+                               f"两侧参考号同域不同号，没有可按同一批合并的配对；可认定各自独立，或{pair_hint}"
+                               if facts.get("reference_conflict") else
+                               f"这些记录此前已逐对认定为不是同一笔，没有可按同一批合并的配对；如需改答，{pair_hint}")
+        if verdict == "same" and {flow_id for pair in stated for flow_id in pair} != set(members):
+            raise ServiceError(409, "mirror_pair_scope_required",
+                               f"建议配对不能配齐全部成员（两侧条数不同或有记录配不上），不能整组认定为同一批；{pair_hint}")
+        # Record IDs are renumbered across case packages; keep only facts.
+        facts["pairs"] = [{"gap_seconds": pair["gap_seconds"], "dates": pair["dates"]} for pair in facts.get("pairs", ())]
+    if verdict == "same":
+        # A number the tables tie to another account, or to several, is a binding (F48): the
+        # answer cannot make it this account's.
+        oriented_all = oriented = [tuple(sorted(pair, key=lambda flow_id: members[flow_id] != "payer")) for pair in stated]
+        # Where the tables tie the card to this account as well, the answer reads this one record (mirror_cards).
+        tied = {(row["flow_id"], row["peer_id"]) for row in db.q_raw(
+            "select flow_id,peer_id from mirror_card_doubts where case_id=?", [case_id])}
+        # So it does where a later record only asks for the answer again.
+        oriented = [] if facts.get("answer_contradicted") else [pair for pair in oriented if not tied & {pair, pair[::-1]}]
+        if facts.get("answer_contradicted") and mirror_cards.refused(case_id, oriented_all):
+            raise ServiceError(409, "mirror_card_bound", "其中一行写的号码现在是案内另一本账自己的账号，不能再认定为同一笔；请答“两笔”")
+        disputed = _disputed_cards(case_id, _answered_numbers(case_id, oriented))
+        links = {*_card_links(case_id, oriented).values(), *disputed}
+        bound = _card_bindings(case_id, {card for card, _ in links})
+        # Where only a holder's name speaks against the register's card, the user may say it is the account's.
+        if any(bound.get(card, {account}) - ({card} if actor == "user" and (card, account) in disputed else set()) != {account}
+               for card, account in links):
+            raise ServiceError(409, "mirror_card_bound", "这张卡号已对应其他账户（一卡绑定多个账户），不能凭户名认定为同一笔")
+    sources = _sources(case_id, {flow_id for pair in stated for flow_id in pair})
+    basis = {"facts": facts, "score_same": rows[0]["score_same"]}
+    if verdict == "same":
+        basis["seen"] = _seen(case_id, oriented_all)
+    if actor == "model":
+        if (not model_proof or scope != "pair" or verdict != "same"
+                or frozenset(named) in standing or model_proof["revision"] != _model_revision(case_id)
+                or _user_paired(case_id, named)):
+            raise changed
+        basis["model_proof"] = model_proof
+    else:
+        _pause_overturned(case_id, stated, verdict)
+    recorded = _decisions(case_id, absent=True)
+    supersedes = []
+    for stated_members in stated:
+        replaced = next((fact[1] for pair, fact in sorted(standing.items(), key=lambda entry: sorted(entry[0]))
+                         if pair <= set(stated_members)), None)
+        if replaced is None:
+            # An answer set aside with its ground is replaced all the same.
+            replaced = max(((item["seq"], key) for key, item in recorded.items()
+                            if item["actor"] == "model" and item["sides"].keys() == set(stated_members)), default=(0, None))[1]
+        supersedes.append(replaced)
+    return {"verdict": verdict, "actor": actor, "score_same": rows[0]["score_same"], "basis": json.dumps(basis, ensure_ascii=False),
+            "stated": [(ids, {flow_id: members[flow_id] for flow_id in ids}, old) for ids, old in zip(stated, supersedes)],
+            "sources": sources}
+
+
+def _store(case_id, answer):
+    """Append what ``_checked`` found an answer to state; the IDs of its decisions."""
+    from datetime import datetime, timezone
+    from uuid import uuid4
+    seq = db.q_raw("select coalesce(max(seq),0)+1 n from mirror_decisions where case_id=?", [case_id])[0]["n"]
+    now, decision_ids = datetime.now(timezone.utc).replace(tzinfo=None), []
+    for offset, (stated, sides, replaced) in enumerate(answer["stated"]):
+        decision_ids.append(uuid4().hex)
+        db.x("""insert into mirror_decisions(case_id,decision_id,seq,verdict,actor,score_same,basis_json,policy,
+                created_at_utc,supersedes) values (?,?,?,?,?,?,?,?,?,?)""",
+             [case_id, decision_ids[-1], seq + offset, answer["verdict"], answer["actor"], answer["score_same"], answer["basis"],
+              POLICY, now, replaced])
+        db.executemany("""insert into mirror_decision_members(case_id,decision_id,flow_id,side,source_id,source_row,
+                sha256,parser_version) values (?,?,?,?,?,?,?,?)""",
+            [(case_id, decision_ids[-1], flow_id, sides[flow_id], *source)
+             for flow_id in stated for source in (sorted(answer["sources"].get(flow_id, ())) or [("", 0, "", "")])])
+    return decision_ids
+
+
+def _apply_answers(case_id, answered):
+    """Calculate the case once with the answers stored since ``answered`` (``answered_cards``) was read; its new revision."""
+    from . import account_keys, analysis_snapshot
+    aliases = card_aliases(case_id)
+    changed_cards = {tuple(map(account_keys.full_number, pair)) for pair in answered_cards(case_id) ^ answered}
+    if any(account in bound for card, account in changed_cards
+           for bound in [_card_bindings(case_id, {card}).get(card, ())]):
+        # Whose card it is follows from the answer (evidence_resolution._Disputes), for every record of the card.
+        from . import event_resolution, evidence_resolution
+        evidence_resolution.rebuild(case_id)
+        event_resolution.rebuild(case_id, force_full=True)
+    else:
+        rebuild(case_id)
+    if card_aliases(case_id) != aliases:
+        from . import case_reversals, event_resolution
+        if case_reversals.concerned(case_id):
+            # The card's rows now stand in another own ledger, where a reversal looks for its original.
+            event_resolution.rebuild(case_id)
+    analysis_snapshot.invalidate(case_id, refresh_source_index=False)
+    return analysis_snapshot.revision(case_id)
 
 
 def _user_paired(case_id, named):
@@ -5517,7 +5620,7 @@ def groups_for_rows(case_id, flow_ids):
 
 
 RULE_NAMES = {"120s": "120 秒规则", "same_day": "同日规则", "three_day": "三日规则", "mutual": "双方互写规则", "mutual_name": "双方互写规则",
-              "serial": "同流水号规则", "card": "卡号对应规则"}
+              "serial": "同流水号规则", "card": "卡号对应规则", "number": "号码对应规则"}
 # Folded by count alone (mirror_fold_groups): kept_id and peer_id of such a pair only keep a transfer from being counted
 # twice, and never say which receipt is whose.
 GROUP_RULE = "mutual_group"
@@ -5572,6 +5675,8 @@ def rule_pairs(case_id, flow_ids):
                 basis += "；两边所写户名不同，但都写全了对方号码，两本账这样逐笔对上的至少有三天、三种金额"
         elif row["rule"] == "card":
             basis += "，一本账写的卡号属于另一本账的账号，两分钟内一付一收，只有这一对"
+        elif row["rule"] == "number":
+            basis += "，几本账写同一个号码的付款或收款，在本案只有这一本账各有一笔同额、两分钟内、互写对方的对应，这一笔是其中之一"
         elif row["rule"] == "serial":
             basis += "，两本账所记的流水号、时刻、金额都相同，各写明对方账号，本案没有别的流水用这个号码，据此"
         elif same_reference:

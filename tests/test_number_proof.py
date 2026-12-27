@@ -9,6 +9,8 @@ N = "6222000099990003"
 # (writing book, clock, amount) of the payments that write N; each has its receipt in B two seconds later.
 PAYMENTS = [(A, "2041-03-01 10:00:00", "300.00"), (E, "2041-03-02 11:00:00", "410.00"), (A, "2041-03-03 12:00:00", "520.00"),
             (E, "2041-03-04 13:00:00", "630.00")]
+# One book alone writes the number: too little for the rule to fold unasked (number_proof.folds), so a model may be asked.
+BY_ONE = [(A, clock, amount) for _, clock, amount in PAYMENTS]
 
 
 def _members(payments=PAYMENTS, *, into=B, extra=(), writes=N):
@@ -19,7 +21,7 @@ def _members(payments=PAYMENTS, *, into=B, extra=(), writes=N):
         moves[into].append((clock[:-1] + "2", "进", book, amount))
     for book, more in dict(extra).items():
         moves.setdefault(book, []).extend(more)
-    return [_book(book, "", *sorted(rows)) for book, rows in moves.items()]
+    return [_book(book, "", *sorted(rows)) for book, rows in moves.items() if rows]
 
 
 def _answer(cid, number=N, book=B):
@@ -162,7 +164,7 @@ def _decide(cid, pair, verdict, **options):
 @pytest.mark.parametrize("claim,left", [(mirror_pairs.NUMBER_CLAIM, 0), ("PAIR-SAME", 2)], ids=["one ground", "each its own"])
 def test_a_pair_the_user_takes_back_reopens_all_that_was_decided_on_its_ground(client, make_case, claim, left):
     """Three payments were decided the same because N is B's. The user says one of them is two transfers."""
-    cid = _case(client, make_case, *_members(PAYMENTS[:3]))
+    cid = _case(client, make_case, *_members(BY_ONE[:3]))
     pairs = sorted((payment, receipt) for (payment, receipt) in _pairs_of(cid))
     for pair in pairs:
         proof = {"revision": mirror_pairs._model_revision(cid), "claim": claim, "scope_digest": "a" * 64}
@@ -208,7 +210,7 @@ def test_a_pair_of_the_ground_the_model_did_not_write_takes_it_away_too(client, 
     """The user tells apart a payment to the number that the model left alone: a rival by day stood beside it, or the user
     had called it one transfer before."""
     clock, amount = PAYMENTS[0][1:]
-    cid = _case(client, make_case, *_members(PAYMENTS[:4], extra={} if first else {A: [(clock[:10], "出", "", amount)]}))
+    cid = _case(client, make_case, *_members(BY_ONE, extra={} if first else {A: [(clock[:10], "出", "", amount)]}))
     pairs = sorted(_pairs_of(cid))
     left = next(pair for pair in pairs if db.q_raw("select 1 from flows where id=? and amount=?", [pair[0], amount]))
     if first:

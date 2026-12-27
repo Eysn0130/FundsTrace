@@ -5,8 +5,12 @@ Asked on a single table, two models took a third party's or a fee account for th
 and the one review inside the Harness confirmed one: nothing it could read told them apart. A statement that
 writes the book's second number, in a column the import left unread, ties that number to the book, and no review
 tool reached such a column. (The count over the case's second books is the import line's own file and test.)"""
+import json
+
 import pytest
 
+from app.importer import OWN_IDENTITY_SYNONYMS
+from app.services import trace_review
 from app.services.decisions import evidence_number, heading_meaning, import_columns, investigate
 from test_proven_destinations import A, B, C, NAMES, imported
 
@@ -102,6 +106,60 @@ def test_a_line_above_the_heading_and_a_block_below_the_table_are_read_and_place
     assert listed.numbers["as_own"] == 0 and listed.numbers["as_outside"] == 2
 
 
+_ROLES = [
+    # Two columns compete and all is the statement's own: it is, whichever of them the import took.
+    ((("self_card", "查询卡号", 2, "exact_header_alias"),), "own"),
+    ((("self_card", "交易卡号", 2, "exact_header_alias"), ("self_account", "交易卡号", 2, "exact_header_alias")), "own"),
+    ((("self_card", "交易账卡号", 2, "exact_header_alias"),), "candidate"),
+    ((("self_account", "交易账／卡号", 1, "exact_header_alias"),), "candidate"),
+    ((("self_card", "账户卡号", 1, "exact_header_alias"),), "own"),
+    ((("self_card", "卡号", 1, "exact_header_alias"), ("counter_card", "卡号", 2, "exact_header_alias")), "candidate"),
+    ((("self_card", "卡号", 1, "exact_header_alias"), ("counter_card", "卡号", 1, "exact_header_alias")), "other"),
+    ((("counter_account", "卡号", 2, "exact_header_alias"),), "candidate"),
+    # One heading written twice proves no owner.
+    ((("self_account", "账号 [列3]", 2, "exact_header_alias"),), "candidate"),
+    # What a person chose is the use, whatever else was possible.
+    ((("self_card", "备用号码", 2, "manual_override"), ("counter_card", "备用号码", 2, "exact_header_alias")), "own"),
+    ((("self_card", "账号/卡号", 1, "manual_override"),), "own"),
+    ((("counter_card", "本方卡号", 1, "manual_override"), ("self_card", "本方卡号", 1, "exact_header_alias")), "other"),
+    ((("summary", "本方卡号", 1, "manual_override"),), "read"),
+]
+
+
+def test_a_heading_that_names_account_and_card_at_once_is_not_settled():
+    def role(heading):
+        return evidence_number._roles([{"field": "self_account", "column": heading, "header_row": 1, "column_index": 3,
+                                        "candidate_count": 2, "basis": "exact_header_alias"}])[0]["1", "3"]
+    # Every one the import lists as writing either, and other spellings.
+    for heading in (*OWN_IDENTITY_SYNONYMS["self_mixed"], "账号(卡号)", "账号及卡号", "账号或银行卡号", "账户/银行卡号", "账号|卡号", "账号-卡号",
+                    "Account/CardNo", "Card No./Account No."):
+        assert role(heading) == "candidate", heading
+    for heading in ("查询卡号", "账户卡号", "本方账号", "对账卡号", "Card No.", "Account Card No"):
+        assert role(heading) == "own", heading
+
+
+def test_an_old_import_that_kept_no_word_on_who_chose_a_column_settles_nothing():
+    """Such receipts are read with every account or card column marked as chosen by hand."""
+    items = [{"field": "self_card", "column": "卡号", "header_row": 1, "column_index": 3, "candidate_count": 1,
+              "basis": "manual_override", "choice_unknown": True}]
+    assert evidence_number._roles(items)[0] == {("1", "3"): "candidate"}
+    # The reader of the receipts is the one that says so.
+    told = {"table_summary": {"mapping_evidence": [{**items[0], "basis": "exact_header_alias"}]}}
+    told["table_summary"]["mapping_evidence"][0].pop("choice_unknown")
+
+    def role(request):
+        summary = trace_review._review_table_summary({"result_json": json.dumps(told), "request_json": json.dumps(request)})
+        return evidence_number._roles(summary["mapping_evidence"])[0]["1", "3"]
+    assert role({"_table_overrides": {"x": 1}}) == "candidate" and role({}) == "own"
+
+
+@pytest.mark.parametrize("items,role", _ROLES)
+def test_a_column_of_own_numbers_alone_is_the_statements_own(items, role):
+    roles, _ = evidence_number._roles([{"field": field, "column": heading, "header_row": 1, "column_index": 3,
+                                        "candidate_count": count, "basis": basis} for field, heading, count, basis in items])
+    assert roles == {("1", "3"): role}
+
+
 def test_a_column_is_reported_as_read_only_where_the_import_placed_it_with_one_candidate():
     roles, headers = evidence_number._roles([
         {"field": "self_card", "header_row": 1, "column_index": 2, "candidate_count": 1, "basis": "exact_header_alias"},
@@ -109,7 +167,7 @@ def test_a_column_is_reported_as_read_only_where_the_import_placed_it_with_one_c
         {"field": "counter_card", "header_row": 1, "column_index": 5, "candidate_count": 1, "basis": "manual_override"},
         {"field": "summary", "header_row": 1, "column_index": 9},
         {"field": "amount", "column": "交易金额"}])  # evidence by name only places no column
-    assert roles == {("1", "2"): "own", ("1", "4"): "candidate", ("1", "5"): "candidate", ("1", "9"): "read"}
+    assert roles == {("1", "2"): "own", ("1", "4"): "candidate", ("1", "5"): "other", ("1", "9"): "read"}
     assert headers == {"1"}
     # A table whose receipt places no column at all: nothing is known of any column's reading.
     assert evidence_number._roles([{"field": "amount", "column": "交易金额"}]) == ({}, set())

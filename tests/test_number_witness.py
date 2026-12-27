@@ -7,6 +7,7 @@ import pytest
 
 from app import db, number_proof
 from app.services import decisions
+from app.services.decisions import evidence_number
 from test_mirror_cards import A, B, CB, D, SEVERAL, SHOP, _book, _case, _holders
 from test_number_proof import E, N, PAYMENTS, _members
 
@@ -16,6 +17,7 @@ CARD = "6217000010000001"
 
 class _Search:
     """The search of the originals, which finds what the test says; ``rows``: those of the book in its table."""
+    SETTLED_OWN = evidence_number.SETTLED_OWN
 
     def __init__(self, cid):
         self.places, self.complete, self.asked = [], True, []
@@ -207,3 +209,22 @@ def test_a_pair_told_apart_on_a_copy_of_the_payment_stays_apart(opened, monkeypa
     assert number_proof.prove(cid, N, B, witness=witness).proved
     monkeypatch.setattr(number_proof.mirror_pairs, "_standing", lambda case_id: ({frozenset((copy, receipt)): ("separate", "d")}, {}, {}))
     assert number_proof.prove(cid, N, B, witness=witness).reason == "contradicted"
+
+
+def test_a_column_the_import_settled_as_own_still_needs_the_whole_proof(opened):
+    """主账号 may mean the customer's number: the import's reading replaces the question, never the evidence."""
+    cid, found = opened()
+    witness = found.add(heading="主账号", role="own")
+    assert number_proof.prove(cid, N, B, witness=witness).reason == number_proof.STATED
+    [place] = found.places
+    place.alone -= 1
+    assert number_proof.prove(cid, N, B, witness=witness).reason == "witness_other_rows"
+    place.alone, place.heading = place.rows, "原主账号"
+    assert number_proof.prove(cid, N, B, witness=witness).reason == "witness_heading"
+
+
+@pytest.mark.parametrize("role,heading,reason", [
+    ("read", "本户卡片", "witness_not_a_column"), ("candidate", "本户卡片", "witness_not_a_column"), ("unread", "业主账号", "witness_heading"), ("unread", "入账账号", "witness_heading")])
+def test_another_use_an_undecided_one_and_a_word_for_somebody_state_nothing(opened, role, heading, reason):
+    cid, found = opened()
+    assert number_proof.prove(cid, N, B, witness=found.add(heading=heading, role=role)).reason == reason

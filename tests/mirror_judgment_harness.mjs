@@ -565,7 +565,7 @@ for (const side of ['mirror', 'same-side']) for (const succeeds of [false, true]
       state, mirrorJudgment, jsonOpts: body => ({ body }), $: () => ({ scrollTop: 0 }), $$: () => [],
       isCurrentCase: binding => binding.canvasGeneration === state.canvasGeneration,
       contextIsCurrent: (item, binding) => state.ctx === item && binding.canvasGeneration === state.canvasGeneration,
-      toast: () => refreshed.push('toast'), syncContextSelection() {},
+      toast: text => refreshed.push(text), syncContextSelection() {},
       loadGraph: async () => refreshed.push('graph'), doSearch: async () => refreshed.push('rows'),
       loadContext: async () => refreshed.push('modal'),
       api: url => { calls.push(url); const request = Promise.withResolvers(); pending.push(request); return request.promise; },
@@ -595,7 +595,7 @@ for (const side of ['mirror', 'same-side']) for (const succeeds of [false, true]
       else pending[0].reject(new Error('synthetic'));
       await first;
       assert.equal(calls.length, 1);
-      assert.deepEqual(refreshed, succeeds ? ['graph', 'rows'] : []);
+      assert.deepEqual(refreshed, succeeds ? ['graph', 'rows'] : ['上一次认定是否完成未知，请重新打开追踪核对']);
       assert.equal(state.ctx, next);
       assert.deepEqual(next.keepPicks, ['99']);
       assert.equal(next.mirrorSubmitting, undefined);
@@ -696,5 +696,38 @@ for (const side of ['mirror', 'same-side']) for (const verdict of ['same', 'sepa
     assert.deepEqual([[...opened[0].forward_ids], [...opened[0].reverse_ids], [...opened[0].elsewhere_ids]],
       [['10'], ['12'], verdict === 'same' ? ['10'] : []]);
     assert.deepEqual([opened[0].revision, opened[0].analysis_revision, opened[0].membership_digest], [3, 'r2', 'm2']);
+  });
+}
+
+test('an answer taken whose redrawing fails once its card is closed is not called unfinished', async () => {
+  const state = { caseId: 1 };
+  const context = vm.createContext({
+    state, mirrorJudgment: { decided: new Set(), round: 1 }, jsonOpts: body => ({ body }), $: () => ({ scrollTop: 0 }), $$: () => [],
+    isCurrentCase: () => true, contextIsCurrent: item => !!item && state.ctx === item, toast: text => assert.fail(text), syncContextSelection() {},
+    loadGraph: async () => { state.ctx = null; throw new Error('synthetic'); }, api: async () => ({ group_key: 'g1' }) });
+  vm.runInContext(reviewCode, context);
+  state.ctx = { context: { caseId: 1 }, data: { analysis_revision: 'r1', mirror_groups: [{ group_key: 'g1', member_ids: ['1', '2'] }] } };
+  await context.submitMirrorDecision(state.ctx, 'g1', 'same');
+});
+
+for (const [where, open, sameCase, shown] of [['card open', true, true, true], ['card closed', false, true, true], ['another case', false, false, false]]) {
+  test(`${where}: a refused answer says so and is not kept as given`, async () => {
+    const said = [], decided = new Set(), state = { caseId: 1 };
+    let here = true;
+    const context = vm.createContext({
+      state, mirrorJudgment: { decided, round: 1 }, jsonOpts: body => ({ body }), $: () => ({ scrollTop: 0 }), $$: () => [],
+      isCurrentCase: () => here, contextIsCurrent: item => !!item && state.ctx === item && !item.closed,
+      toast: (text, kind) => said.push([text, kind]), syncContextSelection() {},
+      loadGraph: () => assert.fail('nothing changed'), api: async () => {
+        if (!open) state.ctx = null;
+        here = sameCase;
+        throw Object.assign(new Error('分析已更新，请重新打开追踪核对后再认定'), { status: 409 });
+      } });
+    vm.runInContext(reviewCode, context);
+    const selection = state.ctx = { context: { caseId: 1 }, data: { analysis_revision: 'r1', mirror_groups: [{ group_key: 'g1', member_ids: ['1', '2'] }] } };
+    await context.submitMirrorDecision(selection, 'g1', 'same');
+    assert.deepEqual(said, shown ? [[`${open ? '' : '上一次认定未完成：'}分析已更新，请重新打开追踪核对后再认定`, 'err']] : []);
+    assert.equal(decided.size, 0);
+    assert.equal(selection.mirrorSubmitting, false);
   });
 }

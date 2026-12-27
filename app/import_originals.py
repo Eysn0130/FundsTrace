@@ -19,7 +19,7 @@ import zipfile
 from contextlib import contextmanager
 from itertools import islice, pairwise
 
-from . import feedback_import, rar_archive, source_column_use, table_archive, table_import
+from . import feedback_import, rar_archive, source_column_use, table_archive, table_import, table_quotes
 
 
 MAX_PAGE_BYTES = 2 * 1024 * 1024
@@ -44,6 +44,8 @@ def fits_physical_review(rows):
 
 def _csv_records(wrapper, delimiter):
     budget = [0]
+
+    wrapper = table_quotes.original(wrapper, delimiter)
 
     def lines():
         while line := wrapper.readline(MAX_PAGE_BYTES + 1):

@@ -10,7 +10,8 @@ from app.services.decisions import calibration, heading_meaning, import_assessed
 from test_automatic_table_import import preview
 from test_decisions_import_queue import asked_column, models, staged  # noqa: F401
 from test_folder_evidence import complete
-from test_import_assessed_fields import _adopt, _calibrate
+from test_import_assessed_fields import _adopt
+from test_import_assessed_fields import _calibrate as _calibrate_units
 from test_import_column_decision import repreview
 from test_row_direction_answer import waited
 
@@ -43,6 +44,13 @@ def table(made, cell=lambda at, party: account(party), *, heading=ASKED, named=l
     rows = [f"{at},{OWN},合成甲,{cell(n, to)},{named(n, to)},出,{amount},CNY,{number},转账{',' + more(n, to) if more else ''}\n"
             for n, (at, to, amount, number) in enumerate(made)]
     return (HEAD.format(heading, ",备查号码" if more else "") + "".join(rows)).encode()
+
+
+def _calibrate(client, monkeypatch, *paths):
+    """Units as `_calibrate` of the other fields gives them; the party's holds its review path, asked in both orders."""
+    _calibrate_units(client, monkeypatch, *paths)
+    monkeypatch.setattr(calibration, "ENTRIES", tuple(
+        entry._replace(review_measure="both_orders") if entry.path == import_party_proof.PATH else entry for entry in calibration.ENTRIES))
 
 
 def asked(client, case, made, books, *, holder=None, **options):
@@ -289,13 +297,17 @@ def test_an_offer_the_user_confirms_reads_whole_numbers_only_and_is_not_remember
 
 @pytest.mark.parametrize("one,other,offered", [
     (("PARTY", .95), ("PARTY", .95), True),
-    # Another meaning, from both or surely from one, one that moves with the order, and too little confidence.
+    # Below the gate the review decides, where both give the other party enough probability, D3-nano also far more
+    # than a third party (ln 95/3 = 3.46, ln 92/5 = 2.91 against the line of 3.25).
+    (("PARTY", .95), ("PARTY", .7), True), (("PARTY", .95), ("PARTY", .95, {"PARTY": .95, "THIRD": .03}), True),
+    (("PARTY", .95), ("PARTY", .92, {"PARTY": .92, "THIRD": .05}), False), (("PARTY", .95), ("PARTY", .7, {"PARTY": .7, "THIRD": .01}), False),
+    # Another meaning, from both or surely from one, and one that moves with the order.
     (("THIRD", .95), ("THIRD", .95), False), (("PARTY", .95), ("THIRD", .95), False), (("OWN", .95), ("THIRD", .95), False),
-    (("FIRST", .95), ("PARTY", .95), False), (("PARTY", .95), ("PARTY", .7), False)])
-def test_only_two_models_that_name_the_other_party_in_both_orders_offer_the_column(client, make_case, models, one, other, offered):
+    (("FIRST", .95), ("PARTY", .95), False)])
+def test_only_two_models_that_support_the_other_party_in_both_orders_offer_the_column(client, make_case, models, one, other, offered):
     def reply(role, text):
-        choice, confidence = (one, other)[role]
-        return (meaning(text)[0] if choice == "FIRST" else choice) if meaning(text) else "NONE", confidence
+        choice, confidence, *stated = (one, other)[role]
+        return ((meaning(text)[0] if choice == "FIRST" else choice), confidence, *stated) if meaning(text) else ("NONE", confidence)
 
     models[1]["answer"] = reply
     case = make_case()
@@ -432,9 +444,10 @@ def test_a_runtime_that_names_no_model_revision_still_gets_its_offer(client, mak
         ("counter_account", "confirm_required")]
 
 
-@pytest.fixture
+@pytest.fixture(autouse=True)
 def reviewer(monkeypatch):
-    """The review model by its three answers: what it names after looking, and in each option order."""
+    """The review model by its three answers: what it names after looking, and in each option order. In every test of
+    this file, since no answer is given without it; it names the other party unless a test says otherwise."""
     from app.services.decisions import investigate, review
     said = {"look": "PARTY", "forward": "PARTY", "backward": "PARTY", "witness": True, "told": True, "unread": False, "stage": None, "seen": [], "answers": []}
 
@@ -567,6 +580,7 @@ NEAR = (("PARTY", .76), ("PARTY", .95))
       for stage in ("host_terminal_invalid", "mcp_request_unregistered"))])
 def test_the_review_paths_own_result_is_counted_only_where_it_came_to_its_end(
         client, make_case, models, reviewer, monkeypatch, held_out, first, said, offered, ended, accepts):
+    monkeypatch.setattr(heading_meaning, "AGREEMENT_WRITES", True)  # the agreement path, as the form first had it
     monkeypatch.setattr(heading_meaning, "HELD_OUT", held_out)
     models[1]["answer"] = lambda role, text: first[role] if meaning(text) else ("NONE", .95)
     reviewer.update(said)
@@ -598,15 +612,19 @@ def test_a_second_book_withdrawn_while_the_review_runs_leaves_the_column_open(cl
 
     monkeypatch.setattr(review, "choice", withdrawing)
     view, _ = asked(client, case, MADE, ())
-    import_queue.settle(client.app, 30)
+    assert import_queue.settle(client.app, 120)
     assert staged(client, case, view).raise_for_status().json()["decisions"] == []
     outcome, reason, counts = _attempt(case)
     assert (outcome, reason) == ("undecided", import_party_proof.FEW) and counts["review_look_party"] == 1
 
 
-@pytest.mark.parametrize("said,offered,reason", [({}, True, None), ({"look": "THIRD"}, False, "review_disagree")])
-def test_where_no_agreement_writes_the_review_decides_an_agreement_too(client, make_case, models, reviewer, monkeypatch, said, offered, reason):
-    monkeypatch.setattr(heading_meaning, "AGREEMENT_WRITES", False)
+@pytest.mark.parametrize("held_out", [False, True])
+@pytest.mark.parametrize("said,offered,reason", [({}, True, None), ({"look": "THIRD"}, False, "review_disagree"),
+                                                  ({"look": None}, False, "investigation_unserved")])
+def test_an_agreement_alone_is_no_answer_and_the_review_decides_it(
+        client, make_case, models, reviewer, monkeypatch, held_out, said, offered, reason):
+    assert heading_meaning.AGREEMENT_WRITES is False
+    monkeypatch.setattr(heading_meaning, "HELD_OUT", held_out)
     models[1]["answer"] = lambda role, text: SURE[role] if meaning(text) else ("NONE", .95)
     reviewer.update(said)
     case = make_case()
@@ -616,7 +634,28 @@ def test_where_no_agreement_writes_the_review_decides_an_agreement_too(client, m
     assert [d["field"] for d in decisions if d["status"] == "suggested"] == ["counter_account"] * offered
     _, told, counts = _attempt(case)
     # The review path's own count belongs to a held-out run.
-    assert "review_path_accepts" not in counts and len(reviewer["seen"]) == 1 and (offered or told == reason)
+    ended = held_out and reason != "investigation_unserved"
+    assert counts.get("review_path_accepts") == (int(offered) if ended else None)
+    assert len(reviewer["seen"]) == 1 and (offered or told == reason)
+
+
+@pytest.mark.parametrize("held_out", [False, True])
+def test_an_agreement_without_a_review_offers_nothing_and_stays_open(client, make_case, models, reviewer, monkeypatch, held_out):
+    from app.services.decisions import review
+    monkeypatch.setattr(heading_meaning, "HELD_OUT", held_out)
+    monkeypatch.setattr(review, "ready", lambda _provider: False)
+    monkeypatch.setattr(review, "binding", lambda *_a, **_k: "none")
+    models[1]["answer"] = lambda role, text: SURE[role] if meaning(text) else ("NONE", .95)
+    _calibrate(client, monkeypatch, import_party_proof.PATH)
+    case = make_case()
+    view, questions = asked(client, case, MADE, (0, 1, 2))
+    assert questions and import_queue.settle(client.app, 30)
+    assert not [d for d in staged(client, case, view).raise_for_status().json()["decisions"] if d["status"] == "suggested"]
+    outcome, reason, counts = _attempt(case)
+    assert not reviewer["seen"] and not reviewer["answers"] and "review_path_accepts" not in counts
+    # The product asks again once a review model is there; a held-out run has measured nothing.
+    assert (outcome, reason, counts.get("review_pending")) == (
+        ("failed", "review_isolation_unavailable", None) if held_out else ("undecided", "review_not_yes", 1))
 
 
 def test_the_headings_a_review_is_shown_hold_no_identity_value_and_no_instruction():

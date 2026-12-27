@@ -11,7 +11,7 @@ import unicodedata
 from urllib.parse import urlencode
 from zipfile import BadZipFile
 
-from .. import analysis_snapshot, counterparty, db, event_resolution, import_originals, principal_ledger, rar_archive, table_import, time_precision, transaction_time
+from .. import analysis_snapshot, counterparty, db, event_resolution, import_originals, principal_ledger, rar_archive, table_import, table_quotes, time_precision, transaction_time
 from . import cases, imports, trace_group_evidence
 
 
@@ -434,7 +434,7 @@ def _physical_book(case_id, book, note, rows, ordered):
     try:
         with closing(_open_source(case_id, book)) as original:
             raw = _read_leaf(original, book, _BOOK_BYTES)
-        reader = csv.reader(StringIO(raw.decode(book["encoding"]), newline=""), strict=True)
+        reader = csv.reader(StringIO(table_quotes.readable(raw.decode(book["encoding"])), newline=""), strict=True)
         headings = [cell.strip() for cell in next(reader, [])]
         columns = _book_columns(headings)
         if columns is None or reader.line_num != 1:

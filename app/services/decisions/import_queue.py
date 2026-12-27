@@ -981,7 +981,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             return decision
         if evidence.binding["review"] == "none":
             if scope.get("second_book"):
-                if decision.gate.passed:  # A held-out run without a review model measures nothing.
+                if heading_meaning.HELD_OUT:  # A held-out run without a review model measures nothing.
                     return replace(decision, review_gate=gates.Gate(False, None, review.UNAVAILABLE))
                 return replace(decision, counts={**decision.counts, "review_pending": 1})
             if gates.reviewable(decision.first, decision.gate, threshold=import_columns.THRESHOLD,

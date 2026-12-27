@@ -15,7 +15,7 @@ import io
 import json
 import re
 
-from . import direction_totals, table_import
+from . import direction_totals, table_import, table_quotes
 from .money import cny_spelling
 from .table_amount_sign import subaccount
 from .feedback_cancellations import cancellation_text
@@ -313,7 +313,7 @@ def _source_records(payload, csv_format, *, release_consumed):
         with io.TextIOWrapper(io.BytesIO(payload), encoding=csv_format["encoding"],
                               errors="strict", newline="") as stream:
             csv.field_size_limit(max(csv.field_size_limit(), table_import.MAX_FIELD))
-            reader = csv.reader(stream, delimiter=csv_format["delimiter"], strict=True)
+            reader = csv.reader(table_quotes.original(stream, csv_format["delimiter"]), delimiter=csv_format["delimiter"], strict=True)
             def records():
                 for number, cells in enumerate(reader, start=1):
                     table_import._check_row(cells, number)
@@ -496,6 +496,14 @@ def resolve_strict(part, payload, reparse, *, record, allow_feedback28=False, cs
     for key, (partner, role) in fallback["rescue"].items():
         if key[1] not in paired and partner not in paired:
             rescued[key[1]], rescue_roles[key[1]] = partner, role
+    # Another print of a row of a pair goes out with it, as in any table (2026-12-27).
+    prints, halves = fallback.get("prints", {}), {}
+    for (_, row), first in prints.items():
+        if row in paired or row in rescued:
+            halves[first] = (paired.get(row) or rescued[row], roles.get(row) or rescue_roles[row])
+    for (_, row), first in prints.items():
+        if first in halves and row not in paired and row not in rescued:
+            rescued[row], rescue_roles[row] = halves[first]
     extra = {}
     for key, outcome in fallback["extra"].items():
         if key[1] not in paired and key[1] not in rescued and not (key[1] in by_row and kept_failure(key[1])):

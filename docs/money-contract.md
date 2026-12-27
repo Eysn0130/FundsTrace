@@ -98,6 +98,9 @@ XLSX 金额、流水 ID 以文本单元格保存。Excel 只保留 15 位有效�
 - A row is left out as a repeat only where the balances close with every row in its place, whatever its status (ruling of 2026-12-26): a payment paired with its reversal keeps its place among them (`left_out`), and the rows of one second have to lead from the balance before through each of them (`leads`). Where they do not close, or a mark is read the wrong way round, every row counts, and is asked.
 - A row that writes 冲正 is no second print of a row alike without the word (ruling of 2026-12-26): a bank may repeat flag, number, balance and second of the payment on it, so between two tables the two are a payment and its reversal, and neither counts where that pair stands as it would in one table (a running balance that denies it leaves both counted and asked). Another payment of the amount that moved the same way within seven days before, to a party that may be the same, counts and is asked about: it may be what came back. Where one moved the other way, the row without the word is a print of the 冲正 itself, which takes that one back; that a bank copied its payment there as well cannot be told (known limit).
 - A payment the table marks 已冲正 and a 冲正 that names a number no row of the case bears are a pair where each fits nothing else marked so and the balances do not deny it.
+- A bank may print the rows of one second in any order. Where the balances of that second run on from the row before it only with the payment ahead of its 冲正, the two are a pair wherever the page puts them; only with the 冲正 ahead, they are none. Where the balances allow no order, or orders of both kinds, the page decides as before, and a 冲正 above its payment counts and is asked (`leads`, ruling of 2026-12-27).
+- A row of such a pair that its table prints again (every cell alike) leaves the count with the pair. Neither print moved money of its own, so this also holds where the rows write no number and no balance and their table lists a run of them twice. The registered 32-column layout follows the same rule.
+- Of several equal payments of one day a 冲正 takes back the nearest that fits, so one payment leaves the count and the totals stand. Which one it was is asked, on the nearest of the others, which counts (`EQUAL_BESIDE`, ruling of 2026-12-27). Nothing is asked where a printed number names the payment, where the counterparty the 冲正 names sets the other apart, where both payments stand in one moment, or where the 冲正 brings the balance back to exactly what it was before the payment taken. That last case rests on the order of the book and its balance, not on a printed number. A payment that names no counterparty has no line on the canvas: its question stands in the detail of the row and in the note of an export. Known limit: a file that holds one of the payments and its 冲正 settles that pair alone, so an equal payment that only another file prints counts without the question. The totals are the same.
 - One account, time, amount and transaction number that two files mark in opposite directions is one payment in the direction that the running balance of one of them proves, where the other writes no balance or the same one and proves nothing (`_marked_otherwise`). Without that proof each file's row counts, and is asked. A file that lists both ways holds a payment and its return, and so do files whose balances, none of them zero, all follow one another by that amount.
 - Two payments the user answered as two stay two. A later file whose rows would prove them one joins nothing: both count and the pair is asked again, until it is answered with that file known (`_told_two`, ruling of 2026-12-26).
 - One transaction number does not make two rows of one file under two cards of one account one payment while their balance is blank: both count, and are asked (ruling of 2026-12-26).
@@ -183,16 +186,20 @@ v50 起卡号对应规则（规则码 `card`，`app/mirror_cards.py`）：一本
 
 两分钟内可能是同一笔、却不满足上述条件的，或互相写到对方、收款晚于付款两分钟以上但不超过一天的，不得默默两边都计：登记为待判组，各计一笔、打小黄点（`mirror_card_doubts`）。彼此唯一的一对给出建议配对，用户答“同一笔”即把这一条记录的卡号读作该账号，对侧写的是案内无人认领的号码时一并读作这一方账号。资料表同时把卡绑定给别的账号时也可以这样答，因为依据是这个号码，不只是户名。答案只读这两条记录，资料后来增减不使它失效，某一端写的号码在案内另有自己的账本时除外；答“两笔”后，两条各自仍有别的可能对方的，继续待判。可能对应几条的，只能逐对认定。
 
-几本账写同一个号码、案内没有依据说它属于谁时，`app/number_proof.py` 只回答一个问题：案内资料是否证明，写这个号码的哪几笔付款（或收款）与某一本账的哪几笔各是同一笔。它自己不折、不写入，也不证明号码属于该账号。须同时满足：
+几本账写同一个号码、案内没有依据说它属于谁时，`app/number_proof.py` 只回答一个问题：案内资料是否证明，写这个号码的哪几笔付款（或收款）与某一本账的哪几笔各是同一笔。证明本身不折、不写入，也不证明号码属于该账号。须同时满足：
 
 - 对应的一行在这一本账，同额同币种，一付一收，相隔不超过两分钟，写到秒或分钟，并写回付款账本。两本账里都没有第二行可能是它，对方为空、来历不明或写本账自己号码的也算；也没有第三本账写明付款账本的一行可能是它。只写日期的按整天、只写到分钟的按整分钟、时区不同的按可能的范围计。
 - 只有这一本账有这样的对应。另一本账只要有一笔对得上，就不成立。
 - 唯一对应的付款至少在三天，至少有三种金额，至少来自两本写这个号码的账。下限固定，不按案件调整。
-- 没有相反的依据：户名不明显是两人（多一个字的也算），参考号和声明的流水号不矛盾，两本账都没有被余额证明缺行，没有冲正标记，用户没有判开其中任何一笔或它的副本，案内没有一行把这个号码与别的账号写在一起。
+- 没有相反的依据：户名不明显是两人（多一个字的也算），参考号和声明的流水号不矛盾，两本账都没有被余额证明缺行，没有冲正标记，用户没有判开其中任何一笔或它的副本，案内没有一行把这个号码与别的账号写在一起。只有用户的认定或规则的证明能消除一条反证；模型把其中一行认定给了别的流水，反证照旧。写这个号码的任何一行已认定与另一本账的一行是同一笔的，不论由谁认定，都表明号码属于那本账，也是反证。写这个号码的一行，与另一本账的一行流水号、时刻、金额都相同、一付一收，用户没有判开的，同样表明号码属于那本账；对应的一行与别的付款这样相同的，不作这一笔的对应。
 
 只差第三项时，对方账本原件里的一列可以补足：那张表只有该账本的行，至少有两个不同的对方；这个号码单独写满每一行，表头说的是卡号或账号；没有任何一列把它写成对方、旧号或别类编号，该账本也没有与它往来，案内也没有一行把它写在明显是另一人的户名下。此时前后十分钟内也不得有第二行可能是它。表头是否确实指本方号码，程序不判断，由“2+1”或用户判断。写入前用 `confirm` 在同一事务内重查原件、周边流水、余额和流水号，只写它返回的那几笔。
 
 同一答案写下的几笔依据相同，即当时这个号码与该账本的全部对应。用户把其中任何一对判开（不论模型是否写过它），或把写下的一笔改配给第三笔，这个答案写下的几笔就都不再适用，重新待答；用户改回同一笔则恢复。记录不删除。
+
+后台已核实的几个答案一次写入、一次重算（`mirror_pairs.decide_pairs`），少计的记录与逐个写入相同，每个答案各凭自己的证明成立。每个答案在写入前于同一事务内重核，各留记录，可单独撤回；不再成立的留待，不影响其余。提交之前有用户的写入在等待，后台就整批退回，不写入任何一笔，稍后再写；多次退回之后，在没有人写入时开始的一次不再退回。
+
+号码对应规则（规则码 `number`，v55）按这份证明折计：上面各条都没有折、用户也没有认定的记录，才按本条看；以上各项全部满足时，只把有唯一对应的那几笔各折计为一笔。它不查原件，也不用原件里的一列补足数量。因为不经询问就折计，前后十分钟内也不得有第二行可能是它。规则折计或用户认定为同一笔的对应照样计入数量，也照样作为另一本账的反证；模型认定的不计入数量，也不消除另一本账的反证；另一本账对得上的那一行如果只是按笔数认定，或原来的认定因后来的记录要重新回答，也算反证；用户判开的一对，其中一行后来另有归属也仍是反证。这几个下限在另一批资料上一次验证后固定。写同一号码而没有对应的付款照原样计，不算相反的依据。号码不登记归户，账号不合并。读法存放、重算和撤回与 `card` 相同。
 
 单笔余额证明（`bank_single_postings`，v5）在确认“单独一笔”之前按同样的依据查对侧账本：归户后的账号、或资料里这张卡登记的任一账号，有同额反向、互相写到对方的一行，或凭卡写到对方、对侧写的号码案内无人认领而相隔不超过两分钟，就不确认，记 `single_posting_cross_book_candidate`，交上面各条判断。这只说明不能断定是单独一笔，不作折计依据。
 
