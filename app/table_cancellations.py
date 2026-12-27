@@ -496,6 +496,14 @@ def resolve_strict(part, payload, reparse, *, record, allow_feedback28=False, cs
     for key, (partner, role) in fallback["rescue"].items():
         if key[1] not in paired and partner not in paired:
             rescued[key[1]], rescue_roles[key[1]] = partner, role
+    # Another print of a row of a pair goes out with it, as in any table (2026-12-27).
+    prints, halves = fallback.get("prints", {}), {}
+    for (_, row), first in prints.items():
+        if row in paired or row in rescued:
+            halves[first] = (paired.get(row) or rescued[row], roles.get(row) or rescue_roles[row])
+    for (_, row), first in prints.items():
+        if first in halves and row not in paired and row not in rescued:
+            rescued[row], rescue_roles[row] = halves[first]
     extra = {}
     for key, outcome in fallback["extra"].items():
         if key[1] not in paired and key[1] not in rescued and not (key[1] in by_row and kept_failure(key[1])):

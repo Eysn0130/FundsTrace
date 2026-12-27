@@ -59,6 +59,10 @@ def told():
 def test_an_import_and_its_withdrawal_tell_the_queue_after_they_committed(client, make_case, told):
     case = make_case()
     job = _import(client, case)
+    # The import is reported done a moment before the queues are told.
+    deadline = time.monotonic() + 10
+    while not told and time.monotonic() < deadline:
+        time.sleep(.01)
     assert told == [(case, 0, 1)]
     assert client.delete(f"/api/batches/{job['result']['batch_id']}", params={"case_id": case}).status_code == 200
     assert told == [(case, 0, 1), (case, 0, 0)]

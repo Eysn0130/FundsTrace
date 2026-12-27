@@ -58,9 +58,26 @@ def _error_class(error):
     return kind.__qualname__ if kind.__module__ == "builtins" else f"{kind.__module__}.{kind.__qualname__}"
 
 
+# The database engine's own words for its budget, "(1.9 GiB/2.0 GiB used)": of its message only these two amounts.
+_ENGINE_MEMORY = re.compile(r"\((\d{1,6}(?:\.\d)? (?:bytes|[KMGT]iB))/(\d{1,6}(?:\.\d)? (?:bytes|[KMGT]iB)) used\)")
+
+
+def _memory(error):
+    """What the engine held and might hold when it ran out of memory, and what the computer still had."""
+    found = _ENGINE_MEMORY.search(str(error))
+    if found is None:
+        return None
+    from . import write_resources
+    available = write_resources.available_bytes()
+    return {"used": found[1], "limit": found[2],
+            **({} if available is None else {"available": f"{available // 1024**2} MiB"})}
+
+
 def _describe(error):
     frames, omitted = _frames(error)
     described = {"error": _error_class(error), "frames": frames}
+    if type(error).__name__ == "OutOfMemoryException" and (memory := _memory(error)):
+        described["memory"] = memory
     if omitted:
         described["frames_omitted"] = omitted
     code = getattr(error, "code", None)

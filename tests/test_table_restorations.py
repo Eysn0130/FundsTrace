@@ -893,11 +893,12 @@ def test_the_row_after_a_first_one_without_a_direction_moves_as_the_balance_betw
 
 
 def test_a_print_of_a_reversed_row_is_not_read_apart_from_its_copy():
-    """The second print is one row of a pair: the pair stands, and the first print is read as before."""
+    """The second print is one row of a pair: the pair stands, and the first print, which is the same posting, goes out
+    with it (docs/money-contract.md, ruling of 2026-12-27; before, it was read apart). The other rows are read as before."""
     rows = [*TURNED, _row("10:00:00", D, "1.00", "出", "114.00", LONG + "3")]
     rows[0] = _row("09:00:00", C, "5.00", "", "115.00", LONG + "1")
     pairs, flows, _ = _read(100, *rows, *rows, _row("11:00:00", C, "5.00", "进", "119.00", LONG + "1", "冲正"), after=119)
-    assert pairs == {4: 7, 7: 4} and 4 not in flows and flows[2] == flows[5] == BACK
+    assert pairs == {1: 7, 4: 7, 7: 4} and 1 not in flows and 4 not in flows and flows[2] == flows[5] == BACK
 
 
 @pytest.mark.parametrize("flags", [0, 1, 3])
