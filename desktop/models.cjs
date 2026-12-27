@@ -142,17 +142,13 @@ async function renameRetry(from, to, signal) {
 async function transfer({ fetch, url, start, end, bytes, signal, stallMs, deadlineMs, allowLoopback, onData, maxRetryAfterMs = DEFAULTS.maxRetryAfterMs }) {
   const local = new AbortController();
   const linked = AbortSignal.any([signal, local.signal]);
-  let stall, deadline, reader, received = 0;
+  let deadline, reader, received = 0;
   // Cancel the reader directly on abort: Node's fetch can lose the request's
   // abort link after garbage collection, leaving a pending read unresolved.
   const onAbort = () => { reader?.cancel(linked.reason).catch(() => {}); };
   linked.addEventListener('abort', onAbort, { once: true });
-  const arm = () => {
-    clearTimeout(stall);
-    stall = setTimeout(() => local.abort(Object.assign(new Error('Stalled'), { stalled: true })), stallMs);
-  };
   if (deadlineMs) deadline = setTimeout(() => local.abort(Object.assign(new Error('Deadline'), { deadline: true })), deadlineMs);
-  arm();
+  const stall = setTimeout(() => local.abort(Object.assign(new Error('Stalled'), { stalled: true })), stallMs);
   try {
     const response = await fetch(url, { headers: { Range: `bytes=${start}-${end}`, 'Accept-Encoding': 'identity' },
       credentials: 'omit', redirect: 'follow', signal: linked });
@@ -178,12 +174,12 @@ async function transfer({ fetch, url, start, end, bytes, signal, stallMs, deadli
     while (received < expected) {
       const { done, value } = await reader.read();
       if (done) break;
-      arm();
+      stall.refresh();
       const take = Math.min(value?.byteLength || 0, expected - received);
       if (!take) continue;
       await onData(Buffer.from(value.buffer, value.byteOffset, take));
       received += take;
-      arm();
+      stall.refresh();
     }
     if (received < expected) throw Object.assign(new Error('Short response'), { short: true });
     return received;
@@ -416,14 +412,25 @@ function modelService({ enabled = true, manifest, manifestFile, directory, total
   const cooling = new Map();
   const isCooling = source => (cooling.get(source.id) ?? -Infinity) > now();
   const cool = source => { if (source) cooling.set(source.id, now() + config.cooldownMs); };
-  async function probe(entry, source, signal) {
+  async function probe(entry, source, signal, markSlow) {
+    const size = Math.min(config.probeBytes, entry.bytes);
     for (let attempt = 0; ; attempt++) {
       const started = now();
-      let received = 0, first, partial = false;
+      let received = 0, first, partial = false, timer;
+      // Once even a full probe would miss the throughput threshold, other
+      // sources may compete. Keep this one alive in case they are all slow.
+      const watch = ms => {
+        clearTimeout(timer);
+        if (ms < config.probeTimeoutMs) timer = setTimeout(markSlow, Math.ceil(ms) + 1);
+      };
+      watch(config.probeSlowFirstByteMs);
       try {
-        await transfer({ fetch, url: source.url, start: 0, end: Math.min(config.probeBytes, entry.bytes) - 1, bytes: entry.bytes, signal,
+        await transfer({ fetch, url: source.url, start: 0, end: size - 1, bytes: entry.bytes, signal,
           stallMs: config.probeTimeoutMs, deadlineMs: config.probeTimeoutMs, allowLoopback, maxRetryAfterMs: config.maxRetryAfterMs,
-          onData: data => { first ??= now(); received += data.length; } });
+          onData: data => {
+            if (first === undefined) { first = now(); watch(1000 * size / config.probeSlowBytesPerSecond); }
+            received += data.length;
+          } });
       } catch (error) {
         if (signal.aborted) throw abortReason(signal);
         // A public file may answer 401/403 for an expired redirect: resolve the fixed entry once more.
@@ -431,7 +438,7 @@ function modelService({ enabled = true, manifest, manifestFile, directory, total
         if (!error.deadline || received === 0)
           return { source, ok: false, permanent: !!error.permanent || [401, 403, 416].includes(error.status) };
         partial = true;
-      }
+      } finally { clearTimeout(timer); }
       const firstByteMs = (first ?? now()) - started;
       const rate = received / Math.max(1, now() - (first ?? started)) * 1000;
       return { source, ok: true, rate, slow: partial || firstByteMs > config.probeSlowFirstByteMs || rate < config.probeSlowBytesPerSecond };
@@ -446,12 +453,30 @@ function modelService({ enabled = true, manifest, manifestFile, directory, total
     const cooled = order.filter(item => isCooling(item.source)).map(item => item.source);
     if (!fresh.length) return cooled;
     const [primary, ...fallbacks] = fresh;
-    const first = await probe(entry, primary, signal);
-    if (first.ok && !first.slow) return [primary, ...fallbacks, ...cooled];
-    const others = await Promise.all(fallbacks.map(source => probe(entry, source, signal)));
+    const stop = new AbortController();
+    const linked = AbortSignal.any([signal, stop.signal]);
+    const start = source => {
+      const slow = Promise.withResolvers();
+      const result = probe(entry, source, linked, slow.resolve).catch(error => {
+        if (signal.aborted || !stop.signal.aborted) throw error;
+        // A slow, cancelled probe remains a last resort, never a confirmed hit.
+        return { source, ok: false };
+      });
+      return { result, decision: Promise.race([result, slow.promise]) };
+    };
+    const preferred = start(primary);
+    const fast = item => item?.ok && !item.slow;
+    if (fast(await preferred.decision)) return [primary, ...fallbacks, ...cooled];
+    signal.throwIfAborted();
+    const backups = fallbacks.map(start);
+    const decisions = await Promise.all(backups.map(item => item.decision));
+    // Compare every source that can still qualify. Do not wait for a hard
+    // timeout on the rest, or let probe requests overlap the chunk workers.
+    if (decisions.some(fast)) stop.abort();
+    const [first, ...others] = await Promise.all([preferred.result, ...backups.map(item => item.result)]);
     const fastest = list => list.sort((a, b) => b.rate - a.rate).map(item => item.source);
     return [
-      ...fastest(others.filter(item => item.ok && !item.slow)),
+      ...fastest(others.filter(fast)),
       ...(first.ok ? [primary] : []),
       ...fastest(others.filter(item => item.ok && item.slow)),
       ...[first, ...others].filter(item => !item.ok && !item.permanent).map(item => item.source),
@@ -459,33 +484,46 @@ function modelService({ enabled = true, manifest, manifestFile, directory, total
     ];
   }
 
-  async function fetchChunk(file, part, index, source, signal) {
+  async function fetchChunk(file, part, index, source, signal, buffers) {
     const { entry } = file;
     const base = index * config.chunkSize, end = base + chunkLength(entry, index) - 1;
     // A server may answer with a shorter 206 than requested; continue from there.
     while (base + part.written[index] <= end) {
+      signal.throwIfAborted();
       const start = base + part.written[index];
-      let buffered = [], bufferedBytes = 0, position = start;
+      const disk = new AbortController();
+      const linked = AbortSignal.any([signal, disk.signal]);
+      // One in-flight write per worker. Fill the other buffer while the disk
+      // is busy, then apply backpressure before reusing the first one.
+      let filling = 0, buffered = 0, writing, position = start;
       const flush = async () => {
-        if (!bufferedBytes) return;
-        const buffer = buffered.length === 1 ? buffered[0] : Buffer.concat(buffered, bufferedBytes);
-        const count = bufferedBytes;
-        buffered = []; bufferedBytes = 0;
-        await part.write(buffer, position);
-        // Any source that supplied kept bytes is tried last if the file hash fails.
-        part.servedBy.add(source.id);
-        position += count; part.written[index] += count; file.written += count;
-        progressed(); void part.persist().catch(() => {});
+        if (writing) await writing;
+        if (!buffered) return;
+        const buffer = buffers[filling].subarray(0, buffered);
+        filling = 1 - filling; buffered = 0;
+        writing = part.write(buffer, position).then(() => {
+          // Only completed writes count toward resume state and source demotion.
+          part.servedBy.add(source.id);
+          position += buffer.length; part.written[index] += buffer.length; file.written += buffer.length;
+          progressed(); void part.persist().catch(() => {});
+        });
+        // Interrupt even a stalled read. The final await propagates the disk error.
+        writing.catch(error => disk.abort(error));
       };
       try {
-        await transfer({ fetch, url: source.url, start, end, bytes: entry.bytes, signal, stallMs: config.stallTimeoutMs, allowLoopback,
+        await transfer({ fetch, url: source.url, start, end, bytes: entry.bytes, signal: linked, stallMs: config.stallTimeoutMs, allowLoopback,
           maxRetryAfterMs: config.maxRetryAfterMs, onData: async data => {
-            buffered.push(data); bufferedBytes += data.length;
-            if (bufferedBytes >= config.writeBuffer) await flush();
+            for (let offset = 0; offset < data.length;) {
+              const buffer = buffers[filling];
+              const copied = data.copy(buffer, buffered, offset);
+              buffered += copied; offset += copied;
+              if (buffered === buffer.length) await flush();
+            }
           } });
       } finally {
         // Bytes received before a network failure remain valid resume data.
         await flush();
+        await writing;
       }
       if (base + part.written[index] === start) throw Object.assign(new Error('No progress'), { short: true });
     }
@@ -495,24 +533,32 @@ function modelService({ enabled = true, manifest, manifestFile, directory, total
     const queue = part.pending();
     const siblings = new AbortController();
     const linked = AbortSignal.any([signal, siblings.signal]);
-    let current = 0, consecutive = 0;
+    let current = 0, consecutive = 0, active = new AbortController();
     const reresolved = new Set(), rechecked = new Set();
     const exhausted = () => Object.assign(new Error('Sources exhausted'), { exhausted: true });
-    const leave = at => { if (at === current) { cool(ranking[at]); current = at + 1; consecutive = 0; } };
+    const leave = at => {
+      if (at !== current) return;
+      cool(ranking[at]); current++; consecutive = 0;
+      // Retire stalled reads and pending backoff on the old source together.
+      active.abort(); active = new AbortController();
+    };
     async function worker() {
+      const size = Math.max(1, Math.min(config.writeBuffer, config.chunkSize));
+      const buffers = [Buffer.allocUnsafe(size), Buffer.allocUnsafe(size)];
       while (!linked.aborted) {
         const index = queue.shift();
         if (index === undefined) return;
         for (let attempt = 0; ;) {
           const at = current, source = ranking[at];
           if (!source) throw exhausted();
+          const sourceSignal = AbortSignal.any([linked, active.signal]);
           try {
-            await fetchChunk(file, part, index, source, linked);
-            consecutive = 0;
+            await fetchChunk(file, part, index, source, sourceSignal, buffers);
+            if (at === current) consecutive = 0;
             break;
           } catch (error) {
-            if (linked.aborted) return;
             if (error.fatal) throw error;
+            if (linked.aborted) return;
             if (at !== current) { attempt = 0; continue; }
             // 401/403 may be an expired temporary redirect: request the fixed entry once more.
             if ((error.status === 401 || error.status === 403) && !reresolved.has(source.id)) { reresolved.add(source.id); continue; }
@@ -525,7 +571,8 @@ function modelService({ enabled = true, manifest, manifestFile, directory, total
             if (error.permanent || error.status === 401 || error.status === 403 || ++consecutive >= config.sourceFailureLimit) {
               leave(at); attempt = 0; continue;
             }
-            await sleep(retryDelay(attempt++, error.retryAfterMs, config), linked).catch(() => {});
+            await sleep(retryDelay(attempt++, error.retryAfterMs, config), sourceSignal).catch(() => {});
+            if (at !== current) attempt = 0;
           }
         }
       }

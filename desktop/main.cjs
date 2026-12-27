@@ -810,7 +810,7 @@ else {
         enabled: updatesEnabled, version: app.getVersion(),
         notify: value => {
           if (value.phase === 'installing') {
-            // The controller rechecks the release after both native and file prompts.
+            // The controller checks the release and cache before the final file prompts.
             setImmediate(() => {
               if (quitting || updateService.snapshot().phase !== 'installing') return;
               installUpdate = true;
@@ -834,9 +834,9 @@ else {
             detail: '请先保存所有窗口中的画布，并等待导入、导出等操作完成。已有案件和设置会保留。',
             buttons: ['稍后', '重启更新'], defaultId: 0, cancelId: 0, noLink: true };
           const result = await (owner ? dialog.showMessageBox(owner, options) : dialog.showMessageBox(options));
-          if (result.response !== 1 || quitting || updateService.snapshot().phase !== 'confirming') return false;
-          return confirmAllFileWindows();
+          return result.response === 1 && !quitting && updateService.snapshot().phase === 'confirming';
         },
+        confirmFiles: async () => !quitting && await confirmAllFileWindows() && !quitting,
       });
       ipcMain.handle(updates.CHANNEL, (event, action) => {
         if (!updates.allowed(event, origin, owned) || quitting) return null;

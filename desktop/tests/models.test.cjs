@@ -1,5 +1,5 @@
 'use strict';
-// Offline only: every source is a loopback HTTP server serving synthetic bytes.
+// Offline only: synthetic bytes from loopback HTTP servers or scripted responses.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -94,9 +94,9 @@ async function workspace(t) {
   });
   return { root, directory: path.join(root, 'userData', 'models') };
 }
-function service(t, { manifest: list, directory, totalMemory = 32 * GiB, preferences = memoryPreferences(), statfs, chooseFiles, options = {} }) {
+function service(t, { manifest: list, directory, totalMemory = 32 * GiB, preferences = memoryPreferences(), statfs, chooseFiles, options = {}, request = fetch }) {
   const notified = [];
-  const instance = models.modelService({ enabled: true, manifest: list, directory, totalMemory, preferences, fetch, allowLoopback: true,
+  const instance = models.modelService({ enabled: true, manifest: list, directory, totalMemory, preferences, fetch: request, allowLoopback: true,
     statfs: statfs || (async () => ({ bavail: 1e12, bsize: 1 })), chooseFiles, notify: value => notified.push(value),
     options: { chunkSize: CHUNK, writeBuffer: 16 * KiB, probeBytes: PROBE, probeTimeoutMs: 2000, stallTimeoutMs: 1000,
       connections: 3, retryDelays: [5, 10], roundDelays: [5], notifyIntervalMs: 5, persistIntervalMs: 0, retryAfterErrorMs: 600_000,
@@ -107,6 +107,15 @@ function service(t, { manifest: list, directory, totalMemory = 32 * GiB, prefere
   return { instance, notified, preferences };
 }
 const finished = instance => until(() => ['ready', 'error', 'paused', 'idle'].includes(instance.snapshot().phase));
+
+// Script the order of reads, cancellation and disk writes without relying on
+// socket timing. The production service still validates every Range and hash.
+function ranged(file, init, stream) {
+  const [, start, end] = /^bytes=(\d+)-(\d+)$/.exec(init.headers.Range).map(Number);
+  return new Response(stream ?? file.bytes.subarray(start, end + 1), {
+    status: 206, headers: { 'content-range': `bytes ${start}-${end}/${file.bytes.length}` },
+  });
+}
 
 test('the shipped manifest lists ModelScope first, then hf-mirror and Hugging Face, all at pinned revisions', () => {
   const raw = JSON.parse(fs.readFileSync(path.join(__dirname, '../model-manifest.json'), 'utf8'));
@@ -201,6 +210,80 @@ test('pause and a later restart resume from recorded bytes without refetching co
   }
 });
 
+test('a slow disk permits one buffer of read-ahead, and pause waits for both writes before saving progress', async t => {
+  const alpha = synthetic('alpha', CHUNK);
+  const { directory } = await workspace(t);
+  const blocked = Promise.withResolvers(), release = Promise.withResolvers();
+  const open = fsp.open;
+  t.mock.method(fsp, 'open', async (name, ...args) => {
+    const handle = await open(name, ...args);
+    if (name.endsWith('.gguf.part')) {
+      const write = handle.write.bind(handle);
+      t.mock.method(handle, 'write', async (...args) => {
+        blocked.resolve(); await release.promise;
+        return write(...args);
+      });
+    }
+    return handle;
+  });
+  let pulled = 0;
+  const { instance } = service(t, { directory, manifest: manifest('https://example.invalid', [alpha], ['a']),
+    request: async (_url, init) => {
+      if (init.headers.Range === `bytes=0-${PROBE - 1}`) return ranged(alpha, init);
+      return ranged(alpha, init, new ReadableStream({ pull(controller) {
+        controller.enqueue(alpha.bytes.subarray(pulled, pulled + PROBE));
+        pulled += PROBE;
+        if (pulled === CHUNK) controller.close();
+      } }, { highWaterMark: 0 }));
+    } });
+  await instance.init();
+  await blocked.promise;
+  await new Promise(resolve => setImmediate(resolve));
+  const beforePause = pulled;
+  const pending = instance.action('pause');
+  release.resolve();
+  const paused = await pending;
+  assert.equal(beforePause, 2 * PROBE, 'read one buffer behind the in-flight write, then apply backpressure');
+  assert.equal(pulled, beforePause, 'pause stops the reader');
+  assert.equal(paused.percent, 50);
+  const part = path.join(directory, 'alpha.gguf.part');
+  assert.deepEqual(JSON.parse(await fsp.readFile(part + '.json', 'utf8')).written, [pulled]);
+  assert.deepEqual(await fsp.readFile(part), alpha.bytes.subarray(0, pulled));
+});
+
+test('an in-flight disk failure interrupts a pending read and cannot credit a partial write', async t => {
+  const alpha = synthetic('alpha', CHUNK);
+  const { directory } = await workspace(t);
+  const open = fsp.open;
+  t.mock.method(fsp, 'open', async (name, ...args) => {
+    const handle = await open(name, ...args);
+    if (name.endsWith('.gguf.part')) {
+      const write = handle.write.bind(handle);
+      t.mock.method(handle, 'write', async (buffer, offset, _length, position) => {
+        if (!offset) return write(buffer, offset, 123, position);
+        throw Object.assign(new Error('full'), { code: 'ENOSPC' });
+      });
+    }
+    return handle;
+  });
+  let cancelled;
+  const { instance } = service(t, { directory, manifest: manifest('https://example.invalid', [alpha], ['a']),
+    request: async (_url, init) => {
+      if (init.headers.Range === `bytes=0-${PROBE - 1}`) return ranged(alpha, init);
+      return ranged(alpha, init, new ReadableStream({
+        start(controller) { controller.enqueue(alpha.bytes.subarray(0, PROBE)); },
+        cancel(reason) { cancelled = reason; },
+      }));
+    } });
+  await instance.init(); await finished(instance);
+  assert.equal(cancelled?.code, 'ENOSPC');
+  assert.deepEqual([instance.snapshot().phase, instance.snapshot().errorCode, instance.snapshot().percent], ['error', 'ENOSPC', 0]);
+  const part = path.join(directory, 'alpha.gguf.part');
+  assert.deepEqual(JSON.parse(await fsp.readFile(part + '.json', 'utf8')).written, [0]);
+  assert.deepEqual(await fsp.readFile(part), alpha.bytes.subarray(0, 123));
+  assert.equal(fs.existsSync(path.join(directory, 'alpha.gguf')), false);
+});
+
 test('a checksum mismatch discards the part and refetches with the serving source tried last', async t => {
   const alpha = synthetic('alpha', 5 * CHUNK + 77);
   const server = await serve(t, { 'alpha.gguf': alpha.bytes }, { a: { corrupt: true }, b: { delayMs: 60 } });
@@ -245,6 +328,102 @@ test('the primary source is probed alone; fallbacks are probed only when it is s
   const third = service(t, { manifest: manifest(failed.base, [alpha], ['primary', 'mirror', 'hub']), directory: three.directory });
   await third.instance.init(); await until(() => third.instance.snapshot().phase === 'ready');
   assert.deepEqual(new Set(failed.chunks().map(item => item.source)), new Set(['mirror']), 'the first working fallback in order is used');
+});
+
+test('a late first byte or slow body opens fallback probes before timeout, then a fast source cancels stragglers', async t => {
+  const alpha = synthetic('alpha', 2 * CHUNK);
+  for (const sendByte of [false, true]) {
+    const { directory } = await workspace(t);
+    const probes = new Map(), chunks = [];
+    let overlapping = false;
+    const { instance } = service(t, { directory, manifest: manifest('https://example.invalid', [alpha], ['primary', 'mirror', 'hub']),
+      options: { probeTimeoutMs: 800, probeSlowFirstByteMs: 60, probeSlowBytesPerSecond: PROBE * 20 },
+      request: async (url, init) => {
+        const source = new URL(url).pathname.split('/')[1];
+        if (init.headers.Range !== `bytes=0-${PROBE - 1}`) {
+          chunks.push({ source, cancelled: [...probes.values()].every(signal => signal.aborted) });
+          return ranged(alpha, init);
+        }
+        probes.set(source, init.signal);
+        if (source === 'mirror') {
+          overlapping = !probes.get('primary').aborted;
+          return ranged(alpha, init);
+        }
+        return ranged(alpha, init, new ReadableStream({ start(controller) {
+          if (sendByte) controller.enqueue(alpha.bytes.subarray(0, 1));
+        } }));
+      } });
+    await instance.init(); await finished(instance);
+    assert.equal(instance.snapshot().phase, 'ready');
+    assert.deepEqual([...probes.keys()], ['primary', 'mirror', 'hub']);
+    assert.ok(overlapping, 'fallback started while the slow primary was still in flight');
+    assert.ok(chunks.length && chunks.every(item => item.source === 'mirror' && item.cancelled));
+    assert.deepEqual(await fsp.readFile(path.join(directory, 'alpha.gguf')), alpha.bytes);
+  }
+});
+
+test('when all probes are slow the usable primary is retained, and pause cancels outstanding probes', async t => {
+  const alpha = synthetic('alpha', 2 * CHUNK);
+  for (const pause of [true, false]) {
+    const { directory } = await workspace(t);
+    const probes = [], chunks = [];
+    const { instance } = service(t, { directory, manifest: manifest('https://example.invalid', [alpha], ['primary', 'mirror']),
+      options: { probeSlowFirstByteMs: 20, probeSlowBytesPerSecond: 100 * PROBE },
+      request: async (url, init) => {
+        const source = new URL(url).pathname.split('/')[1];
+        if (init.headers.Range !== `bytes=0-${PROBE - 1}`) {
+          chunks.push(source); return ranged(alpha, init);
+        }
+        probes.push(init.signal);
+        return ranged(alpha, init, new ReadableStream({ start(controller) {
+          controller.enqueue(alpha.bytes.subarray(0, 1));
+          if (!pause) setTimeout(() => { controller.enqueue(alpha.bytes.subarray(1, PROBE)); controller.close(); }, 80);
+        } }));
+      } });
+    await instance.init();
+    await until(() => probes.length === 2);
+    if (pause) {
+      assert.ok(probes.every(signal => !signal.aborted));
+      assert.equal((await instance.action('pause')).phase, 'idle');
+      assert.deepEqual(chunks, []);
+    } else {
+      await finished(instance);
+      assert.equal(instance.snapshot().phase, 'ready');
+      assert.deepEqual(chunks, ['primary', 'primary']);
+    }
+    assert.ok(probes.every(signal => signal.aborted));
+  }
+});
+
+test('leaving a failed source cancels its stalled range and backoff, then resumes at exactly the buffered byte count', async t => {
+  const alpha = synthetic('alpha', 3 * CHUNK);
+  const { directory } = await workspace(t);
+  const resumed = [];
+  let previous;
+  const { instance } = service(t, { directory, manifest: manifest('https://example.invalid', [alpha], ['primary', 'mirror']),
+    options: { connections: 3, stallTimeoutMs: 500 },
+    request: async (url, init) => {
+      if (init.headers.Range === `bytes=0-${PROBE - 1}`) return ranged(alpha, init);
+      if (url.includes('/mirror/')) {
+        resumed.push({ range: init.headers.Range, cancelled: previous.aborted });
+        return ranged(alpha, init);
+      }
+      if (init.headers.Range.startsWith('bytes=0-')) {
+        previous = init.signal;
+        return ranged(alpha, init, new ReadableStream({ start(controller) { controller.enqueue(alpha.bytes.subarray(0, 123)); } }));
+      }
+      if (init.headers.Range.startsWith(`bytes=${CHUNK}-`))
+        return new Response(null, { status: 429, headers: { 'retry-after': '60' } });
+      await new Promise(resolve => setImmediate(resolve));
+      return new Response(null, { status: 404 });
+    } });
+  await instance.init(); await finished(instance);
+  assert.equal(instance.snapshot().phase, 'ready');
+  assert.ok(resumed.every(item => item.cancelled), 'a departed source cannot occupy a worker until the stall timeout');
+  assert.deepEqual(resumed.map(item => item.range).sort(), [
+    `bytes=123-${CHUNK - 1}`, `bytes=${CHUNK}-${2 * CHUNK - 1}`, `bytes=${2 * CHUNK}-${3 * CHUNK - 1}`,
+  ].sort());
+  assert.deepEqual(await fsp.readFile(path.join(directory, 'alpha.gguf')), alpha.bytes);
 });
 
 test('a chosen source stays in use; a failing one is left mid-chunk and cooled for the next file', async t => {

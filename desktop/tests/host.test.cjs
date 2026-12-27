@@ -530,7 +530,7 @@ function mainHarness({ mkdir = async () => {}, synthetic = false, totalMemory = 
         init() { this.inits++; return Promise.resolve(); }, async dispose() { this.disposes++; },
         async action(action, owner) { this.actions.push({ action, owner }); return { ...snapshot }; } };
     } };
-    if (name === './updates.cjs') return { ...require('../updates.cjs'), createUpdater: () => ({ updater, cancelCheck() {} }) };
+    if (name === './updates.cjs') return { ...require('../updates.cjs'), createUpdater: () => ({ updater, cancelCheck() {}, verifyInstaller: async () => () => {} }) };
     if (name === './window-shell.cjs') {
       const shell = require('../window-shell.cjs');
       return { ...shell, createWindowShell: options => shell.createWindowShell(options, electron) };
