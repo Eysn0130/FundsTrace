@@ -2262,12 +2262,15 @@ class _Ledgers:
             first, last = bisect_left(times, back["time"]), bisect_right(times, back["time"])
             earlier, run = rows[bisect_left(times, times[first - 1]):first] if first else [], rows[first:last]
             later = self.next_rows(key[0], back["time"][:10], rows[last:bisect_right(times, times[last])] if last < len(times) else [])
-            passages, stayed = self.passages(earlier, run, later) if (
-                earlier and len(run) <= COURSE_ROWS and all(fact["amount"] and self.balance(fact) is not None for fact in run)) else (None, False)
+            asked = earlier and len(run) <= COURSE_ROWS and all(fact["amount"] and self.balance(fact) is not None for fact in run)
+            passages, stayed = self.passages(earlier, run, later) if asked else (None, False)
             once = list({_printed(fact): fact for fact in run}.values())
-            if stayed and len(once) < len(run) and self.passages(earlier, once, later)[0]:
-                # Without the row printed again the second ends where the next row goes on.
-                passages, stayed = self.passages(earlier, run, [])[0], False
+            if asked and passages is None and len(once) < len(run):
+                # A row printed again moved nothing: where the second ends is told without it.
+                closes, without = self.passages(earlier, once, later)
+                if closes and stayed:
+                    passages = self.passages(earlier, run, [])[0]
+                stayed = without or stayed and not closes
             self.courses[key] = run, passages, stayed
         run, passages, _ = self.courses[key]
         found = next((passages[at] for at, fact in enumerate(run) if fact["row"] == back["row"]), None) if passages else None

@@ -338,6 +338,15 @@ def test_a_row_printed_again_does_not_end_its_second(client, make_case, again):
     assert all(payee != PARTIES["乙"] for _, payee, _ in _money_flows(client, cid)) and _asked(cid) == []
 
 
+@pytest.mark.parametrize("again", ((0, 1, 1), (1, 0, 1), (1, 1, 0), (0, 0, 1, 1), (0, 1, 0, 1)))
+def test_a_reversal_printed_again_takes_no_money_that_stayed_out(client, make_case, again):
+    """1400 - 100 = 1300, and - 5 = 1295 goes on from there: the 100 never came back, however often its 冲正 is printed."""
+    cid = make_case("同秒冲正多印一行")
+    _load(client, cid, [FIRST, _row("09:30:00", "100.00", "1400.00", "出", "丙", "消费", 150), *(PAIR[at] for at in again),
+                        _row("11:00:00", "5.00", "1295.00", "出", "丙", "消费", 400)])
+    assert (OWN, PARTIES["乙"], "100.00") in _money_flows(client, cid)
+
+
 def _dated(day, amount, balance, number):
     return [OWN, day, *_row("", amount, balance, "出", "丙", "消费", number)[2:]]
 
