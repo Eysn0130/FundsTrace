@@ -792,7 +792,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         binding["region_fields"] = ",".join(scope["region_fields"])
     if scope.get("second_book"):
         binding["question_version"] = import_columns.SECOND_BOOK_QUESTION
-        binding["heading_meaning"] = heading_meaning.VERSION
+        binding["heading_meaning"] = heading_meaning.version(heading_meaning.PARTY_ACCOUNT)
     if "direction" in scope["fields"]:
         binding["proof_version"] = import_proofs.PROOF_VERSION
         if DIRECTION_HINT_VERSION and not narrowed:
@@ -951,7 +951,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             reason, counts = result.reason, {**counts, **result.counts}
         if not reason and gate.passed:
             granted[PARTY_FIELD] = entry_
-        return replace(decision, review=PARTY_FIELD if found.yes(kind) else import_columns.ABSTAIN, counts=counts,
+        return replace(decision, review=PARTY_FIELD if found.look == kind.yes and found.both_orders(kind) else import_columns.ABSTAIN, counts=counts,
                        review_gate=gates.Gate(False, None, reason) if reason else gates.Gate(True, PARTY_FIELD, None))
 
     def answered(provider, evidence):

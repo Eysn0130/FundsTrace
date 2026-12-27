@@ -15,7 +15,7 @@ from test_import_column_decision import repreview
 from test_row_direction_answer import waited
 
 HEAD = "交易时间,本方账号,本方户名,{},对方户名,收付标志,交易金额,币种,交易流水号,摘要{}\n"
-OWN, ASKED = "6222000000000018", "资金去向号码"
+OWN, ASKED = "6222000000000018", "交易伙伴账号"
 
 
 def account(party):
@@ -123,7 +123,7 @@ def test_what_the_second_books_do_not_prove_is_not_asked(client, make_case, book
 
 
 @pytest.mark.parametrize("heading,speaks", [
-    ("资金去向号码", True), ("交易伙伴账号", True), ("PEER_ACCT", True), ("字段7", False), ("账号二", False), ("A", False), ("", False),
+    ("资金去向号码", False), ("收款人账号", False), ("转入账号", False), ("交易伙伴账号", True), ("PEER_ACCT", True), ("字段7", False), ("账号二", False), ("A", False), ("", False),
     ("担保人账号", False), ("代收账号", False), ("子账户号码", False), ("手续费账号", False), ("原账号", False), ("本方备用账号", False),
     *((word, False) for word in ("保人账号", "旧账号", "增信方账号", "换卡前卡号", "副卡卡号", "附属卡号", "中介账号", "居间人账号", "通道账号", "上手账号",
                                 "第三方账号", "控制人账号", "配偶账号", "垫款人账号", "退款账号", "冲正账号", "银行账号", "交易账号", "开户账号", "登记卡号"))])
