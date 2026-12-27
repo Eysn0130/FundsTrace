@@ -20,7 +20,8 @@ The form, as it was settled on 2026-12-26 after the development runs:
    other party's; asked what the heading names, it did not; asked once, it leans to the option listed last. Its
    "yes" counts only if the look and both answers name the allowing meaning, and may be written only if neither
    first model said, with confidence and in both orders, that the place names something else, and the proof
-   holds. A look that breaks off leaves the question unfinished, to be asked again. Otherwise it stays open.
+   holds. A look that breaks off keeps its own reason and is asked again where that reason is an unfinished one.
+   Otherwise the question stays open.
 
 This module holds steps 2 to 4 as far as they are the same everywhere: the question's text, how the two models
 are asked in both orders (`ask`), how their answers are read, and what may be written. It proves nothing: the
@@ -28,7 +29,9 @@ caller hands it the result of its proof. A domain's question version carries `ve
 """
 from hashlib import sha256
 import math
+import os
 import re
+import sys
 import unicodedata
 from typing import Mapping, NamedTuple
 
@@ -194,6 +197,69 @@ def product(first_threshold=None):
     return {"threshold": max(calibration.carried(GATE), first_threshold or 0), "veto": odds / (odds + 1 - GATE)}
 
 
+# A held-out run of the acceptance sets, on the computer it is made on. A development setting, named by the
+# runner (`scripts/decision_set_run.py`); never in a distributed build: the desktop passes no `FUNDS_TRACE_*`
+# setting on, and a frozen program ignores it. It changes no question and no version: what is measured under it
+# is the product's own form.
+HELD_OUT_RUN = "FUNDS_TRACE_HELD_OUT_RUN"
+
+
+def _held_out_run(environ=None, frozen=None):
+    value = (os.environ if environ is None else environ).get(HELD_OUT_RUN)
+    if not value or (getattr(sys, "frozen", False) if frozen is None else frozen):
+        return False
+    if value != "1":
+        raise ValueError(f"{HELD_OUT_RUN} is 1 or not set")
+    return True
+
+
+HELD_OUT = _held_out_run()
+
+
+def held_out():
+    """The two confidences `outcome` goes by in a held-out run: {"threshold", "veto"}, both the unraised routing
+    gate. The run counts zero error at it; the product then asks more (`product`)."""
+    return {"threshold": GATE, "veto": GATE}
+
+
+def review_range():
+    """In a held-out run the review is asked also for an agreement in which a first model is below this. On
+    another computer a confidence may be one drift lower and the gate is one drift higher, so such an agreement
+    goes to the review somewhere, and its review answer must be measured: the routing gate raised twice."""
+    return calibration.carried(calibration.carried(GATE))
+
+
+class Plan(NamedTuple):
+    """What follows from the two first models' readings of one place, in the product or in a held-out run."""
+    outcome: Outcome  # at the setting's first gate and veto
+    # The two agree on the allowing meaning at the first gate: with the domain's proof, that is the answer.
+    first_yes: bool
+    # The review is to be asked. In a held-out run also where `first_yes` holds: both results are recorded then,
+    # the agreement's as the answer and the review's as the review path's own.
+    ask_review: bool
+
+
+def plan(kind, readings, first_threshold=None):
+    """`Plan` for one place. The same in every area, so that a held-out run covers the same range everywhere.
+
+    In the product the review is asked where the two do not agree at the gate and no first model forbids its
+    yes. In a held-out run (`HELD_OUT`) the gate and the veto are the unraised routing gate, and the review is
+    asked over the whole range another computer would send to it: wherever the two do not agree on the allowing
+    meaning at `review_range()`, unless a first model's veto stands.
+
+    The veto needs no allowance of its own there. The product's veto line is already one drift below the
+    held-out one and a confidence differs by one drift at most between two computers: a veto that stands at
+    the unraised gate here stands on every computer, so that place's review is asked nowhere and a yes of it
+    could be written nowhere. Below it there is no veto in the held-out run and the review is asked anyway."""
+    if not HELD_OUT:
+        found = outcome(kind, readings, **product(first_threshold))
+        return Plan(found, found.state == "agreed" and found.meaning == kind.yes,
+                    found.state == "review" and not found.vetoed)
+    found = outcome(kind, readings, **held_out())
+    settled = all(item.sure(kind.yes, threshold=review_range()) for item in readings.values())
+    return Plan(found, found.state == "agreed" and found.meaning == kind.yes, not settled and not found.vetoed)
+
+
 def outcome(kind, readings, *, threshold=GATE, veto=GATE):
     """`Outcome` of one place from the two models' readings ({"d1-2b": Reading, "d3-nano": Reading}).
 
@@ -242,12 +308,14 @@ _FACTS_NOTES = 60
 
 
 def version(kind):
-    """What a domain's question version carries for this kind: the form, the review's fixed wording around the
-    question, and the kind's procedure by the bytes it is delivered as. A changed procedure is another question."""
+    """What a domain's question version carries for this kind: the form, the investigation's protocol, the
+    review's fixed wording around the question, and the kind's procedure by the bytes it is delivered as. A
+    changed procedure or protocol is another question."""
     fixed = sha256("\0".join((_OPEN, _FACTS, _FACTS_CUT, _FACTS_LEFT, _FACTS_NAMED, str(FACTS_CHARS),
                                kind.unasked or "", kind.both_sides or "")).encode())
     procedure = "" if kind.procedure is None else procedures.DELIVERY + ":" + procedures.digest(kind.procedure)
-    return "|".join((VERSION, kind.name, fixed.hexdigest()[:16], procedure))
+    # The look is an investigation: a change of its protocol is a change of this question.
+    return "|".join((VERSION, investigate.VERSION, kind.name, fixed.hexdigest()[:16], procedure))
 
 
 def _review_options(kind):
@@ -330,8 +398,9 @@ def look(provider, kind, heading, fact, decision, tools, schemas, binding, activ
     taken from the review gate's own account of each call (`_ReviewExchange._run`, the "tool" event with the
     text sent and the finding's digest), the same account a tester's trace receives.
 
-    A look that ends without an answer is unfinished, with the investigation's own reason; so is one whose
-    answer other than the allowing meaning came while a call could not be answered (`investigate.left_unread`).
+    A look that ends without an answer keeps the investigation's own reason, by which the registry asks again
+    or settles as for every investigation; one whose answer other than the allowing meaning came while a call
+    could not be answered is unfinished (`investigate.left_unread`).
     A shipped procedure that is not the registered one fails closed as a failed tool.
 
     A question that looks at several places hands each look a decision with a review library of its own
@@ -433,17 +502,26 @@ def ask_review(provider, kind, heading, fact, active, *, looked=None, measure=Fa
     return Reviewed(*answers, None, **seen) if active() else None
 
 
+def review_measured(entry):
+    """`measured` for `review_gate`, from the unit's calibration entry as it applies on this computer
+    (`calibration.lookup`): its review path was held out in this form, under this model start. Under another
+    start the entry carries no review value, and the review's yes stays an offer."""
+    return calibration.review_in_both_orders(entry)
+
+
 def review_gate(kind, reviewed, *, measured, cited):
     """The gate the review of one place passes, as every area records it (`gates.Gate`).
 
     The review states no confidence here. Naming the allowing meaning after the look and in both option orders
     stands where a calibrated confidence stands for an investigation's answer (`gates.investigation_gate`).
-    `measured`: the unit's calibration entry holds its review path for this model, as for every review that may
-    be written. `cited`: the place is the citation; the program found it, and the domain reads it again at the
-    write.
+    `measured`: the unit's calibration entry holds its review path for this model start (`review_measured`),
+    as for every review that may be written. `cited`: the place is the citation; the program found it, and the
+    domain reads it again at the write.
 
-    A look that ended without an answer leaves the question unfinished with the look's own reason, so that it is
-    asked again as every unfinished investigation is; the domain records the look's counts beside it. A look
+    A look that ended without an answer hands the investigation's own reason on, and the domain records the
+    look's counts beside it. The registry then does what it does for that reason of any investigation: a
+    timeout, a host that did not serve, a failed tool and an unread call are unfinished and asked again; a reply
+    the model itself got wrong is settled, since on the same input it would answer the same. A look
     that says "cannot tell" or names another meaning is no yes, whatever the answers say; neither is one that
     received no result of the question's own tools, since its answers are then as blind as without a look."""
     if not isinstance(reviewed, Reviewed):

@@ -249,6 +249,89 @@ def test_whatever_the_product_writes_the_held_out_setting_would_write_too():
     assert writes(apart, False, True) and not writes(apart, False, True, **here)
 
 
+def _plan(monkeypatch, held_out, d1, d3, first_threshold=None):
+    monkeypatch.setattr(meaning, "HELD_OUT", held_out)
+    return meaning.plan(OWN, {"d1-2b": meaning.Reading(*d1), "d3-nano": meaning.Reading(*d3)}, first_threshold)
+
+
+def test_in_the_product_the_review_is_asked_where_the_two_do_not_agree_at_the_raised_gate_and_no_veto_stands(monkeypatch):
+    high = calibration.carried(.75)
+    # Agreed at the raised gate: the answer, and no review.
+    found = _plan(monkeypatch, False, ("OWN", .95), ("OWN", .93))
+    assert (found.first_yes, found.ask_review) == (True, False) and found.outcome.state == "agreed"
+    # Agreed below it: to the review.
+    assert _plan(monkeypatch, False, ("OWN", .80), ("OWN", .80))[1:] == (False, True)
+    assert _plan(monkeypatch, False, ("OWN", high - .001), ("OWN", .99))[1:] == (False, True)
+    # A first model that names another meaning at the lowered veto line: no review, its yes could not be written.
+    assert _plan(monkeypatch, False, ("OWN", .95), ("FORMER", .50))[1:] == (False, False)
+    assert _plan(monkeypatch, False, ("OWN", .95), ("FORMER", .30))[1:] == (False, True)
+    # Both name another meaning: neither.
+    assert _plan(monkeypatch, False, ("OTHER", .95), ("OTHER", .95))[1:] == (False, False)
+    # A unit's own threshold, already carried, is the gate.
+    assert _plan(monkeypatch, False, ("OWN", .95), ("OWN", .95), .97)[1:] == (False, True)
+
+
+def test_a_held_out_run_counts_at_the_unraised_gate_and_asks_the_review_wherever_another_computer_would(monkeypatch):
+    wide = meaning.review_range()
+    assert wide == calibration.carried(calibration.carried(.75)) > .97
+    # Agreed at 0.75: the agreement is the answer. Another computer may read each confidence one drift lower
+    # against a gate one drift higher, so the review is asked as well and its own answer is recorded.
+    assert _plan(monkeypatch, True, ("OWN", .80), ("OWN", .76))[1:] == (True, True)
+    assert _plan(monkeypatch, True, ("OWN", wide - .001), ("OWN", .999))[1:] == (True, True)
+    # Agreed so far above that it is agreed on every computer: no review anywhere.
+    assert _plan(monkeypatch, True, ("OWN", wide), ("OWN", .999))[1:] == (True, False)
+    # Not agreed at 0.75: the review, as in the product.
+    assert _plan(monkeypatch, True, ("OWN", .74), ("OWN", .99))[1:] == (False, True)
+    assert _plan(monkeypatch, True, (None, None), ("OWN", .99))[1:] == (False, True)
+    # A veto at the unraised gate stands on every computer: that place's review is asked nowhere.
+    assert _plan(monkeypatch, True, ("OWN", .99), ("FORMER", .75))[1:] == (False, False)
+    assert _plan(monkeypatch, True, ("OTHER", .9), ("OTHER", .9))[1:] == (False, False)
+    # Below it there is no veto in the held-out run, and the review is asked.
+    assert _plan(monkeypatch, True, ("OWN", .99), ("FORMER", .74))[1:] == (False, True)
+    # The unit's own threshold plays no part: the run measures at the unraised gate.
+    assert _plan(monkeypatch, True, ("OWN", .80), ("OWN", .80), .97)[1:] == (True, True)
+
+
+def test_whatever_reaches_a_review_on_some_computer_is_reviewed_in_the_held_out_run(monkeypatch):
+    """For any two first readings on the held-out computer and any drift of each confidence to another one: if
+    the product there asks the review, the held-out run has asked it; and where the held-out run counts the
+    agreement as the answer, the product there writes on the agreement or asks the review, never neither."""
+    drift = math.exp(calibration.DRIFT)
+
+    def moved(confidence, factor):
+        odds = confidence / (1 - confidence) * factor
+        return odds / (1 + odds)
+
+    edge = 1e-9
+    lines = (.75, calibration.carried(.75), meaning.review_range(), meaning.product()["veto"])
+    levels = sorted({.05, .30, .60, .85, .99, *(line + step for line in lines for step in (-edge, edge))})
+    one = [(None, None), *((name, level) for name in OWN.meanings for level in levels)]
+    checked = 0
+    for d1 in one:
+        for d3 in one:
+            here = _plan(monkeypatch, True, d1, d3)
+            for up1 in (1 / drift, 1, drift):
+                for up3 in (1 / drift, 1, drift):
+                    there = _plan(monkeypatch, False, (d1[0], d1[1] and moved(d1[1], up1)), (d3[0], d3[1] and moved(d3[1], up3)))
+                    checked += 1
+                    assert not there.ask_review or here.ask_review, (d1, d3, up1, up3)
+                    assert not there.first_yes or here.first_yes, (d1, d3, up1, up3)
+                    assert not here.first_yes or there.first_yes or there.ask_review, (d1, d3, up1, up3)
+    assert checked == len(one) ** 2 * 9
+
+
+def test_the_held_out_setting_is_a_development_setting_and_never_holds_in_a_distributed_build():
+    assert meaning.HELD_OUT is False  # the tests run as the product does
+    assert meaning._held_out_run({}) is False and meaning._held_out_run({meaning.HELD_OUT_RUN: ""}) is False
+    assert meaning._held_out_run({meaning.HELD_OUT_RUN: "1"}, frozen=False) is True
+    assert meaning._held_out_run({meaning.HELD_OUT_RUN: "1"}, frozen=True) is False
+    for value in ("0", "true", "yes", "2"):
+        with pytest.raises(ValueError):
+            meaning._held_out_run({meaning.HELD_OUT_RUN: value}, frozen=False)
+    # It changes no question: the version is the product's.
+    assert meaning.HELD_OUT_RUN not in meaning.version(OWN) and investigate.VERSION in meaning.version(OWN)
+
+
 # --- asking the two first models in both orders -------------------------------------------------------------
 
 class Models:
@@ -679,7 +762,8 @@ def test_a_host_that_cannot_serve_leaves_the_question_open_with_its_reason(monke
 
 def test_a_changed_procedure_or_wording_is_another_question():
     party, own = meaning.version(PARTY), meaning.version(OWN)
-    assert party.startswith(meaning.VERSION + "|party-account|") and own.startswith(meaning.VERSION + "|own-number|")
+    lead = meaning.VERSION + "|" + investigate.VERSION
+    assert party.startswith(lead + "|party-account|") and own.startswith(lead + "|own-number|")
     # The kind's procedure by the bytes it is delivered as; a kind without one names none.
     assert party.endswith("|" + procedures.DELIVERY + ":" + procedures.digest("party-account")) and own.endswith("|")
     assert party != own
