@@ -1240,10 +1240,11 @@ def _balances_at(records, clock):
         balance for _, balance in [item for item in printed if item[0].date() < day][-1:]}
 
 
-def balances_close(case_id, account, currency, rows, start, end):
+def balances_close(case_id, account, currency, rows, start, end, others=None):
     """Whether the account's own balances show that none of the open rows is missing between ``start`` and ``end``, of
     which ``rows`` are its records: they close from the record before those to the one after, and what a closed chain
-    cannot show, open rows that take each other back, there is none of (``unposted_may_cancel``)."""
+    cannot show, open rows that take each other back, there is none of (``unposted_may_cancel``). ``others(low, high)``:
+    the units of posted rows between two times that may be of the account as well, None where they are too many."""
     from . import balance_chain
     key = account, currency
     # The chain is read in written times: they and the instants agree only within one offset.
@@ -1251,13 +1252,39 @@ def balances_close(case_id, account, currency, rows, start, end):
             {row["trade_time_utc"] and row["trade_time_wall"] - row["trade_time_utc"] for row in rows}) != 1:
         return False
     clocks = [clock.replace(tzinfo=None) for clock in (start, end, *(row["trade_time"] for row in rows))]
-    if unposted_may_cancel(case_id, *key, min(clocks), max(clocks)):
+    beside = others(_shift(min(clocks), -WAITING_SLACK), _shift(max(clocks), WAITING_SLACK)) if others else ()
+    if beside is None or unposted_may_cancel(case_id, *key, min(clocks), max(clocks), beside):
         return False
     index = _movements(case_id, key)
     if not {str(row["id"]) for row in rows} <= {str(row["id"]) for row in index[0].get(key, ([], []))[1]}:
         return False
     written = [row["trade_time_wall"] for row in rows]
     return balance_chain.closed_by_time(case_id, [(*key, min(written), max(written))], index=index, rebuilt=_once("rebuilt", dict))[0]
+
+
+def names_its_account(entry):
+    """Whether a posted row whose own account is not settled writes it as an account, whole (``unsettled_may_be``)."""
+    return entry["kind"] == "account" and _whole(entry["account"] or "")
+
+
+def unsettled_may_be(case_id, account, entries):
+    """Whether posted rows whose own account is not settled may be of this account: True where one is of it or of one
+    it shares a number with or may be one book with, None where one does not say whose it is, else False.
+
+    ``entries``: of each such account its entity, kind, and the numbers its rows write. An account number written whole
+    is another account's unless the case ties the two. A card alone, or a number not known to be an account's, is
+    nobody's yet."""
+    numbers, open_entry = maybe_one(case_id, own_numbers(case_id, account)), not _whole(account)
+    # Read together: a large case has many such accounts, and each would read all of its records.
+    asked = frozenset(entry["entity_id"] for entry in entries)
+    known = _once(("unsettled numbers", case_id, asked), lambda: _of_case(
+        ("unsettled numbers", asked), case_id, lambda: known_numbers(case_id, asked, in_parts=len(asked) > 1)))
+    for entry in entries:
+        written = {account_keys.spelling_key(number) or number for number in (entry["entity_id"], entry["account"], entry["card"], entry["own"]) if number}
+        if entry["entity_id"] == account or (written | known[entry["entity_id"]]) & numbers:
+            return True
+        open_entry |= not names_its_account(entry)
+    return None if open_entry else False
 
 
 def unposted_of(case_id, account, currency, rows, start, end):
@@ -1297,14 +1324,14 @@ def unposted_of(case_id, account, currency, rows, start, end):
     return reasons, beside, 0 if reasons else closed
 
 
-def unposted_may_cancel(case_id, account, currency, low, high):
+def unposted_may_cancel(case_id, account, currency, low, high, beside=()):
     """Whether waiting source rows could move money of a closed ledger between two times without its balances showing it.
 
     Each balance of a closed ledger is the previous one moved by the amount, so what it does not show must
     bring its sum back to nothing: one row that writes money both ways, as one whose amounts nobody could
     read may, or several. One that moves money once does not alone, whatever its amount, but beside any other.
     Rows of another account, currency or period are left out by what their own originals state (``_concerning``),
-    and so is one of no amount; the rest must have no signed sum of zero."""
+    and so is one of no amount; the rest must have no signed sum of zero, those ``beside`` (their units) included."""
     low, high = _shift(low.replace(tzinfo=None), -WAITING_SLACK), _shift(high.replace(tzinfo=None), WAITING_SLACK)
     rows = [row for row in _of_case("waiting", case_id, lambda: waiting_rows(case_id))
             if row.units != 0 and (row.clock is None or low <= row.clock <= high)]
@@ -1319,10 +1346,10 @@ def unposted_may_cancel(case_id, account, currency, low, high):
         if any(Decimal(row.balance) not in _balances_at(records, row.clock) for row in own):
             return True
     if any(row.units is None for row in rows):
-        return len(rows) > 1 or not rows[0].single
+        return len(rows) + len(beside) > 1 or not rows[0].single
     sums = set()
-    for row in rows:
-        reached = {row.units, -row.units} | {total + move for total in sums for move in (row.units, -row.units)}
+    for units in (*(row.units for row in rows), *beside):
+        reached = {units, -units} | {total + move for total in sums for move in (units, -units)}
         if 0 in reached:
             return True
         sums |= reached
