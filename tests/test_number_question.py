@@ -2,11 +2,14 @@
 
 The two first models are stand-ins here: what a heading names is given by the test."""
 import json
+import time
+from types import SimpleNamespace
 
 import pytest
 
-from app import analysis_snapshot, db, mirror_pairs
-from app.services.decisions import calibration, claims, evidence_number, heading_meaning, number_question, registry
+from app import analysis_snapshot, db, foreground, mirror_pairs
+from app.services.decisions import calibration, claims, evidence_number, heading_meaning, number_question, queue, registry
+from app.services import upgrade_reread
 from app.services.desktop_model_trial import Stated
 from test_official_review_tools import agent_review, calls, gate
 from test_product_card_queue import calibrate, local  # noqa: F401
@@ -79,7 +82,6 @@ def _models(local, monkeypatch, names, *, sure=.99):  # noqa: F811
 
 def _ask(client, cid):
     """Ask what is open, and the outcome of each question."""
-    from app.services.decisions import queue
     app = client.app
     positions = number_question.pending(cid)
     for position in positions:
@@ -393,13 +395,197 @@ def test_every_payment_or_none_is_written(client, make_case, local, monkeypatch)
     cid, ids = _route(client, make_case, "本户卡片")
     _models(local, monkeypatch, {"本户卡片": "OWN"})
     monkeypatch.setattr(mirror_pairs, "_standing_facts", lambda case_id: ({}, None))
-    assert _ask(client, cid) == [("undecided", "proof_failed")]
+    assert _ask(client, cid) == [("failed", "decision_error")]
     assert not db.q_raw("select 1 from mirror_decisions where case_id=?", [cid])
+
+
+def _two_numbers(client, make_case, local, monkeypatch, third=False):  # noqa: F811
+    """A pays N and M; both receipts stand in the book of B, whose own statement writes each number in a column of its own."""
+    M, L = "6222000088880008", "6222000099990003"
+    cid = make_case("SYN number question")
+    imported(client, cid, _book(A, 1000, ("08:00:00", SHOP, "进", 600), ("10:00:00", N, "出", 300), ("11:00:00", M, "出", 200),
+                                *([("12:00:00", L, "出", 50)] if third else []), ("18:00:00", SHOP, "进", 2)), "a.csv")
+    imported(client, cid, _book(B, 2000, ("08:00:00", SHOP, "进", 1), ("10:00:02", A, "进", 300), ("11:00:02", A, "进", 200),
+                                *([("12:00:02", A, "进", 50)] if third else []), ("18:00:00", SHOP, "进", 2),
+                                extra=[("本户卡片", N), ("主卡号码", M), *([("户内卡号", L)] if third else [])]), "b.csv")
+    for account in (A, B):
+        assert client.post("/api/main-accounts", json={"case_id": cid, "account": account}).status_code == 200
+    _models(local, monkeypatch, {"本户卡片": "OWN", "主卡号码": "OWN", "户内卡号": "OWN"})
+    calls, write = [], mirror_pairs.decide_pairs
+    monkeypatch.setattr(mirror_pairs, "decide_pairs", lambda case_id, decisions, *rest, **more: (
+        calls.append(len(decisions)) or write(case_id, decisions, *rest, **more)))
+    return cid, calls
+
+
+def _written(cid):
+    return db.q_raw("select decision_id from mirror_decisions where case_id=? and actor='model'", [cid])
+
+
+def test_the_answers_of_a_case_are_written_with_one_calculation(client, make_case, local, monkeypatch):  # noqa: F811
+    cid, calls = _two_numbers(client, make_case, local, monkeypatch)
+    assert len(number_question.pending(cid)) == 2
+    assert _ask(client, cid) == [("adopted", None)] * 2
+    assert calls == [2] and len(_written(cid)) == 2
+    # One is taken back; the other stands.
+    [one, other] = [facts["sides"] for facts in mirror_pairs._decisions(cid).values()]
+    [group] = mirror_pairs.groups_for_rows(cid, list(one))
+    mirror_pairs.decide(cid, group["group_key"], list(one), "separate", analysis_snapshot.revision(cid))
+    assert frozenset(other) in number_question._same(cid) and frozenset(one) not in number_question._same(cid)
+
+
+def test_a_write_the_user_waits_for_leaves_the_answers_kept(client, make_case, local, monkeypatch):  # noqa: F811
+    cid, calls = _two_numbers(client, make_case, local, monkeypatch)
+    write, gave = mirror_pairs.decide_pairs, []
+
+    def waited(*args, to_the_end):
+        if len(gave) < 2:
+            gave.append((queue.for_app(client.app).state(cid)["pending"], to_the_end))
+            raise foreground.GaveWay
+        return write(*args, to_the_end=to_the_end)
+    monkeypatch.setattr(mirror_pairs, "decide_pairs", waited)
+    monkeypatch.setattr(upgrade_reread, "RETRY_AFTER", (.1, .1))
+    assert _ask(client, cid) == [("adopted", None)] * 2
+    # The pairs stay marked as being worked on, and no model is asked again.
+    assert [(len(pending), to_the_end) for pending, to_the_end in gave] == [(2, False), (2, False)] and calls == [2]
+
+
+def test_an_answer_that_no_longer_holds_leaves_the_others_written(client, make_case, local, monkeypatch):  # noqa: F811
+    cid, calls = _two_numbers(client, make_case, local, monkeypatch)
+    confirm = number_question.number_proof.confirm
+    monkeypatch.setattr(number_question.number_proof, "confirm", lambda case_id, number, *rest, **more: (
+        confirm(case_id, number, *rest, **more)._replace(proved=number == N)))
+    assert sorted(_ask(client, cid)) == sorted([("adopted", None), ("undecided", "proof_failed")])
+    assert calls == [2] and len(_written(cid)) == 1
+
+
+def test_after_the_last_wait_the_write_does_not_give_way(client, make_case, local, monkeypatch):  # noqa: F811
+    cid, _ = _two_numbers(client, make_case, local, monkeypatch)
+    write, ends = mirror_pairs.decide_pairs, []
+
+    def waited(*args, to_the_end):
+        ends.append(to_the_end)
+        if not to_the_end:
+            raise foreground.GaveWay
+        return write(*args, to_the_end=to_the_end)
+    monkeypatch.setattr(mirror_pairs, "decide_pairs", waited)
+    monkeypatch.setattr(upgrade_reread, "RETRY_AFTER", (.1, .1))
+    assert _ask(client, cid) == [("adopted", None)] * 2 and ends == [False, False, True]
+
+
+def test_an_answer_whose_check_breaks_fails_alone(client, make_case, local, monkeypatch):  # noqa: F811
+    cid, calls = _two_numbers(client, make_case, local, monkeypatch)
+    confirm = number_question.number_proof.confirm
+
+    def broken(case_id, number, *rest, **more):
+        if number != N:
+            raise RuntimeError("synthetic")
+        return confirm(case_id, number, *rest, **more)
+    monkeypatch.setattr(number_question.number_proof, "confirm", broken)
+    assert sorted(_ask(client, cid)) == [("adopted", None), ("failed", "decision_error")]
+    assert sorted(calls) in ([1, 2], [2]) and len(_written(cid)) == 1
+
+
+def test_a_write_that_breaks_for_no_single_answer_is_done_one_at_a_time(client, make_case, local, monkeypatch):  # noqa: F811
+    cid, calls = _two_numbers(client, make_case, local, monkeypatch)
+    record, failed = queue.DecisionQueue._record, []
+
+    def breaks(self, item, outcome, *rest):
+        if outcome == "adopted" and not failed:
+            failed.append(True)
+            raise RuntimeError("synthetic")
+        return record(self, item, outcome, *rest)
+    monkeypatch.setattr(queue.DecisionQueue, "_record", breaks)
+    # The first receipt breaks: nothing of the call stands. Alone, the first is written, and the case it was asked about with
+    # the second is another one now.
+    outcomes = _ask(client, cid)
+    assert ("adopted", None) in outcomes and all(outcome != "failed" for outcome, _ in outcomes)
+    assert calls[:2] == [2, 1] and len(_written(cid)) == outcomes.count(("adopted", None))
+
+
+def test_the_rest_are_written_together_once_the_broken_one_is_found(client, make_case, local, monkeypatch):  # noqa: F811
+    cid, calls = _two_numbers(client, make_case, local, monkeypatch, third=True)
+    record, broken = queue.DecisionQueue._record, []
+
+    def breaks(self, item, outcome, *rest):
+        if outcome == "adopted" and item.position == (broken or broken.append(item.position) or broken)[0]:
+            raise RuntimeError("synthetic")
+        return record(self, item, outcome, *rest)
+    monkeypatch.setattr(queue.DecisionQueue, "_record", breaks)
+    assert sorted(_ask(client, cid)) == [("adopted", None)] * 2 + [("failed", "decision_error")]
+    assert calls == [3, 1, 2] and len(_written(cid)) == 2
+
+
+def test_a_case_that_waits_for_quiet_holds_up_no_other(client, make_case, local, monkeypatch):  # noqa: F811
+    """Neither another case's kept answers nor the cases that wait for the models."""
+    service = queue.DecisionQueue(lambda: queue._ABSENT)
+    first, second = queue._Tries(), queue._Tries()
+    first.gave, first.since = 1, time.monotonic()
+    service._ready.update({1: ["kept"], 2: ["kept"]})
+    service._tries.update({1: first, 2: second})
+    monkeypatch.setattr(foreground, "busy", lambda: False)
+    monkeypatch.setattr(foreground, "idle_for", lambda: 0.)
+    with service._cond:
+        assert service._due() == 2
+        del service._ready[2]
+        assert service._due() is None
+        first.since -= upgrade_reread.RETRY_LIMIT
+        assert service._due() == 1
+        first.since = time.monotonic()
+        service._held.add(3)
+    monkeypatch.setattr(queue, "_HELD_SECONDS", .3)
+    assert service._next() is queue._FEED and set(service._feeding) == {3}
+
+
+def test_a_page_at_the_library_puts_the_write_back(client, make_case, local, monkeypatch):  # noqa: F811
+    cid, calls = _two_numbers(client, make_case, local, monkeypatch)
+    monkeypatch.setattr(upgrade_reread, "RETRY_AFTER", (.1,) * 9)
+    taken = []
+
+    class Library:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def acquire(self, blocking):
+            taken.append(blocking)
+            return len(taken) > 1
+
+        def release(self):
+            pass
+    keep = queue._Ready.__new__
+
+    def kept(cls, item, decision, revision):
+        decision.wiki.grant = SimpleNamespace(publication_lock=Library())
+        monkeypatch.setattr(decision.wiki, "current", lambda: True)
+        decision.wiki.case = item.case_id
+        return keep(cls, item, decision, revision)
+    monkeypatch.setattr(queue._Ready, "__new__", kept)
+    assert _ask(client, cid) == [("adopted", None)] * 2
+    assert taken == [False] * 3 and calls == [2, 2]
+
+
+def test_a_changed_case_drops_what_was_kept(client, make_case, local, monkeypatch):  # noqa: F811
+    cid, calls = _two_numbers(client, make_case, local, monkeypatch)
+    service, blocked = queue.for_app(client.app), [True]
+    monkeypatch.setattr(foreground, "busy", lambda: blocked[0])
+    for position in number_question.pending(cid):
+        number_question.ask(client.app, cid, position)
+    deadline = time.monotonic() + 60
+    while len(service._ready.get(cid, ())) < 2 and time.monotonic() < deadline:
+        time.sleep(.05)
+    assert len(service._ready[cid]) == 2 and calls == []
+    # The same question is not asked twice while its answer waits.
+    number_question.ask(client.app, cid, number_question.pending(cid)[0])
+    assert not service._items and len(service._ready[cid]) == 2
+    service.drop_case(cid)
+    blocked[0] = False
+    assert service.wait_idle(10) and calls == [] and not _written(cid)
 
 
 def test_the_background_asks_both_layers_of_a_route_by_itself(client, make_case, local, monkeypatch):  # noqa: F811
     """A pays a number of B, and B pays a number of C. Reading the canvas is all the user does."""
-    from app.services.decisions import queue
     other = "6222000066660001"
     cid = make_case("SYN two numbers on a route")
     for at, content in enumerate((
