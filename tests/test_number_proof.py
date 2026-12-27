@@ -1,7 +1,7 @@
 """A number no book bears is another number of one book only where the payments leave no other reading. Synthetic numbers."""
 import pytest
 
-from app import db, number_proof
+from app import analysis_snapshot, db, mirror_pairs, number_proof
 from test_mirror_cards import A, B, CA, CB, D, SHOP, _book, _case, _holders
 
 E, F = "7000000000000404", "7000000000000505"
@@ -146,3 +146,39 @@ def test_proving_stores_nothing(client, make_case):
     before = state()
     _answer(cid)
     assert state() == before
+
+
+def _decided(cid):
+    return {row["flow_id"] for row in db.q_raw("select flow_id from mirror_pairs where case_id=? and rule='decided_same'", [cid])}
+
+
+def _decide(cid, pair, verdict, **options):
+    [group] = db.q_raw("select distinct group_key from mirror_group_members where case_id=? and flow_id=?", [cid, pair[0]]) or [
+        {"group_key": item["group_key"]} for item in mirror_pairs.fact_groups(cid, pair)]
+    grouped = db.q_raw("select 1 from mirror_group_members where case_id=? and flow_id=?", [cid, pair[0]])
+    mirror_pairs.decide(cid, group["group_key"], list(pair), verdict, analysis_snapshot.revision(cid), scope="pair" if grouped else "group", **options)
+
+
+@pytest.mark.parametrize("claim,left", [(mirror_pairs.NUMBER_CLAIM, 0), ("PAIR-SAME", 2)], ids=["one ground", "each its own"])
+def test_a_pair_the_user_takes_back_reopens_all_that_was_decided_on_its_ground(client, make_case, claim, left):
+    """Three payments were decided the same because N is B's. The user says one of them is two transfers."""
+    cid = _case(client, make_case, *_members(PAYMENTS[:3]))
+    pairs = sorted((payment, receipt) for (payment, receipt) in _pairs_of(cid))
+    for pair in pairs:
+        proof = {"revision": mirror_pairs._model_revision(cid), "claim": claim, "scope_digest": "a" * 64}
+        _decide(cid, pair, "same", actor="model", model_proof=proof)
+    assert _decided(cid) == {row for pair in pairs for row in pair}
+    _decide(cid, pairs[0], "separate")
+    assert _decided(cid) == {row for pair in pairs[1:1 + left] for row in pair}
+    waiting = {row["flow_id"] for row in db.q_raw("select flow_id from mirror_group_members where case_id=?", [cid])}
+    assert waiting >= {row for pair in pairs[1 + left:] for row in pair}
+    assert sum(item["actor"] == "model" for item in mirror_pairs._decisions(cid, absent=True).values()) == 3
+    # The user's later answer that one of the others is one transfer stands by itself.
+    if not left:
+        _decide(cid, pairs[1], "same")
+        assert _decided(cid) == set(pairs[1])
+
+
+def _pairs_of(cid):
+    met = number_proof.Case(cid, [N]).pairs[N]
+    return [(pair.writer, pair.other) for pair, _ in met]

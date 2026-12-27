@@ -106,6 +106,8 @@ from .table_import import _ISO_CURRENCIES
 # v53: a row that names any number written whole which nothing in the case explains, not a card's alone, is asked about with
 # the receipt that answers it (mirror_cards._UNKNOWN); before, both were counted without a word.
 POLICY = "ledger-mirror-pairs-v53"
+# The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
+NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
@@ -4032,14 +4034,19 @@ def _decisions(case_id, absent=False):
     exactly one record holds such a row now (review of b57bdd9, as the
     same-side answers are found again); otherwise it names no record.
 
+    Model answers that say one number is a book's (``NUMBER_CLAIM``) stand on one ground together: where the user has
+    since said otherwise of one of their pairs, none of them applies, and the others are asked about again.
+
     With ``absent``, what was once answered is asked for, not what applies now: model answers a change has
     set aside are listed too, and a member whose record is gone keeps a negative id of its original row."""
     rows = db.q_raw("""select d.decision_id,d.seq,d.verdict,d.actor,m.flow_id,m.side,m.source_id,m.source_row,
             f.id is not null present,
-            case when d.actor='model' then json_extract_string(try_cast(d.basis_json as json),'$.model_proof.revision') end proof_revision
+            case when d.actor='model' then json_extract_string(try_cast(d.basis_json as json),'$.model_proof.revision') end proof_revision,
+            case when d.actor='model' and json_extract_string(try_cast(d.basis_json as json),'$.model_proof.claim')=? then
+                json_extract_string(try_cast(d.basis_json as json),'$.model_proof.scope_digest') end ground
         from mirror_decisions d join mirror_decision_members m on m.case_id=d.case_id and m.decision_id=d.decision_id
         left join flows f on f.case_id=m.case_id and f.id=m.flow_id
-        where d.case_id=?""", [case_id])
+        where d.case_id=?""", [NUMBER_CLAIM, case_id])
     if not absent and any(row["actor"] == "model" for row in rows):
         revision = _model_revision(case_id)
         rows = [row for row in rows if row["actor"] != "model"
@@ -4062,7 +4069,20 @@ def _decisions(case_id, absent=False):
                 flow_id = gone.setdefault(origins[0], -len(gone) - 1)
         if flow_id is not None:
             item["sides"][flow_id] = row["side"]
-    return grouped
+    if absent:
+        return grouped
+    grounds = {row["decision_id"]: row["ground"] for row in rows if row["ground"]}
+    gone = {ground for key, ground in grounds.items() if _overturned(grouped[key], grouped)}
+    return {key: item for key, item in grouped.items() if grounds.get(key) not in gone}
+
+
+def _overturned(item, decisions):
+    """Whether the user's last word since on the pair of this answer is that it is two, or one of its records and a third."""
+    since = [other for other in decisions.values() if other["actor"] == "user" and other["seq"] > item["seq"]]
+    said = [other for other in since if other["verdict"] == "separate" and item["sides"].keys() <= other["sides"].keys()
+            or other["verdict"] == "same" and not item["sides"].keys().isdisjoint(other["sides"])]
+    last = max(said, key=lambda other: other["seq"], default=None)
+    return last is not None and (last["verdict"] == "separate" or not item["sides"].keys() <= last["sides"].keys())
 
 
 def decision_members(case_id, decision_ids):
