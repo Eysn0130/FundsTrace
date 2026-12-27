@@ -148,6 +148,8 @@ def test_what_the_second_books_do_not_prove_is_not_asked(client, make_case, book
     ("承运商账户及开户行", lambda at, party: f"{GUARANTOR(at % 5)} 合成银行", False), ("承运商账户/户名", lambda at, party: f"{GUARANTOR(at % 5)} 合成丙", False),
     ("CarrierAccountName/No", lambda at, party: f"合成丙 {GUARANTOR(at % 5)}", False), ("承运商账户标识", lambda at, party: "6229******01", False),
     ("承运商账户", lambda at, party: "已脱敏", False), ("CARRIER_AC_NO", lambda at, party: "6229******01", False),
+    ("Carrier Acc. No.", lambda at, party: "6229******01", False), ("Carrier Acc.", lambda at, party: "", False),
+    ("承运商账户及开户行", lambda at, party: "622999xxxxxx0001 合成银行", False),
     # Traditional characters.
     ("承運商帳戶", lambda at, party: "6229******01", False), ("承運商帳號", lambda at, party: "", False),
     # A name, a bank or a kind beside an account word stays what its cells say.
