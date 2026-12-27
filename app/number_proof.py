@@ -380,14 +380,21 @@ def confirm(case_id, number, book, *, witness=None):
     return answer
 
 
-def folds(case_id, links, classes, settled, apart, serials, withheld=frozenset(), written=None):
+def folds(case_id, links, classes, settled, apart, serials, withheld=frozenset(), written=None, alike=()):
     """([(payment, receipt)] the open numbers' proofs by payments show to be one transfer each, {(record, role): (account,
     basis)} of the ends they are read by). What the pairs of the older rules must pass, these must too. ``written``: the ends
     the case reads already; the caller stores what is returned with them. ``settled``: as ``Case`` takes it. A payment decided
-    already counts for its book, and against another one, but is not returned."""
+    already counts for its book, and against another one, but is not returned. ``alike``: [(payment, receipt)] that wait, of one
+    bank number, second and amount (``mirror_cards._one_number``): the one's number is of the other's book, and of no other."""
     reversals, paired = classes.reversals
     case = Case(case_id, links=links, settled=settled, apart=apart, marked=frozenset({*reversals, *paired, *withheld}))
-    less, asked = frozenset(), [(number, book) for number, met in case.pairs.items() for book in {pair.book for pair, _ in met}]
+    twin, whose = {}, defaultdict(set)
+    for one, other in (pair for two in alike for pair in (two, two[::-1])):
+        twin[one["id"]] = other["id"]
+        whose[_written(one["number"])].add(other["self_account"])
+    less = frozenset(flow_id for met in case.pairs.values() for pair, _ in met for flow_id in (pair.writer, pair.other)
+                     if twin.get(pair.writer, pair.other) != pair.other or twin.get(pair.other, pair.writer) != pair.writer)
+    asked = [(number, book) for number, met in case.pairs.items() for book in {pair.book for pair, _ in met} if whose[number] <= {book}]
     while proved := {key: answer.payments for key in asked if (answer := case.answer(*key, less, unasked=True)).proved
                      and not settled.keys() >= {one for pair in answer.payments for one in pair}}:
         # What speaks against a pair takes it out of its proof as well; without it the rows around the others may read

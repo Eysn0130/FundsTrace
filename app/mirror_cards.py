@@ -897,7 +897,7 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked
     _write(case_id, written)
     found = alike + found
     peers = {**dict.fromkeys(taken), **(peers or {}), **{one["id"]: other["id"] for pair in found for one, other in (pair, pair[::-1])}}
-    numbered, ends = number_proof.folds(case_id, step.links, classes, peers, apart, serials, withheld, written)
+    numbered, ends = number_proof.folds(case_id, step.links, classes, peers, apart, serials, withheld, written, unsure)
     _write(case_id, {**ends, **written})
     taken |= {row["id"] for pair in numbered for row in pair}
     # With what waits here already, so that a record several may belong to is asked about with all of them.

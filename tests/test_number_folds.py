@@ -135,3 +135,26 @@ def test_another_book_is_heard_where_an_answer_is_asked_again(client, make_case)
     accepted(client, cid, [_book(D, "", ("2041-03-09 10:00:30", "进", A, "777.00"))], scope_bank=None)
     assert _state(client, cid)[0] == [] and _read_as(cid) == {}
     assert number_proof.prove(cid, N, B).reason == "another_book"
+
+
+@pytest.mark.parametrize("holder,answered,folded", [("X", True, 0), ("X", False, 0), ("B", True, 4)])
+def test_a_bank_number_shared_with_another_books_receipt_says_whose_the_number_is(client, make_case, holder, answered, folded):
+    """The first payment and one receipt have one bank number, second and amount. In X's book it is from a number nothing
+    explains, and B's book may have a receipt two seconds later (``answered``). In B's own it is that very receipt."""
+    serial, unknown, other = {"交易流水号": "TX30000001"}, "6222000066660007", "7000000000000606"
+    first = PAYMENTS[0]
+    writes = lambda book: [(clock, "出", N, amount, *([serial] if (own, clock, amount) == first else []))  # noqa: E731
+                           for own, clock, amount in PAYMENTS if own == book]
+    receipts = [(first[1] if one == first and holder == "B" else one[1][:-1] + "2", "进", one[0], one[2],
+                 *([serial] if one == first and holder == "B" else [])) for one in PAYMENTS if one != first or answered]
+    more = [] if answered else [("2041-03-20 10:00:00", A, "880.00")]
+    books = [_book(A, "", *writes(A), *((clock, "出", N, amount) for clock, _, amount in more)), _book(E, "", *writes(E)),
+             _book(B, "", *receipts, *((clock[:-1] + "2", "进", payer, amount) for clock, payer, amount in more))]
+    if holder == "X":
+        books.append(_book(other, "", (first[1], "进", unknown, first[2], serial)))
+    cid = _case(client, make_case, *books)
+    assert _state(client, cid)[0] == ["number"] * folded
+    if holder == "X":
+        [asked] = db.q_raw("""select count(*) n from mirror_group_members m join mirror_groups g using (case_id,group_key)
+            join ledger_key_flows f on f.id=m.flow_id where m.case_id=? and g.verdict is null and f.raw_self_account=?""", [cid, other])
+        assert asked["n"] == 1
