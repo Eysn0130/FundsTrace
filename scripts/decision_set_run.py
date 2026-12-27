@@ -9,7 +9,8 @@ decision queue asks, the product's model runtime starts the shipped model server
 picks the review model's start by its own rule, and the review runs in the product's review host.
 
     python scripts/decision_set_run.py import-party|number --set QUESTIONS --out ANSWERS --runtime runtime.json \\
-        [--first 1 --last 600] [--expect vulkan|cpu] [--data DIR] [--timeout 900] [--device NAME]
+        [--held-out] [--start cpu|vulkan] [--first 1 --last 600] [--data DIR] [--timeout 900]
+        [--first-only] [--no-repack] [--device NAME] [--split]
 
 QUESTIONS is a questions folder as the question-set side writes it:
     questions.jsonl     one line per case, run in this order. Import: {"id", "first": [files], "table": file}.
@@ -17,29 +18,44 @@ QUESTIONS is a questions folder as the question-set side writes it:
     cases/<id>/...      the case's files
     seal.json           every file's SHA-256; checked before the first case, where the file is there
 
-ANSWERS is a folder this run writes into:
-    answers.jsonl       one line per finished case, appended when the case is finished and never changed.
-                        Import: {"id", "asked", "column"}: whether any model was asked, and the column (from 1)
-                        the program itself took as the other party's account, or null. Number question:
-                        {"id", "asked", "joined", "routes"}
-    failed.jsonl        a case that failed (error, timeout) or whose review used another start than `--expect`
-                        names: {"id", "error"}. It is not in answers.jsonl and is run again by the next start of
-                        this command
-    details.jsonl       per finished case, by code only: what each first model answered in each option order, the
+ANSWERS is a folder this run writes into, one folder per run:
+    answers.jsonl       what the program gives: one line per finished case, appended when the case is finished
+                        and never changed. Import: {"id", "asked", "path", "column"}: whether any model was asked,
+                        by which path the case went ("first", "review" or null), and the column (from 1) the
+                        program itself took as the other party's account, or null. Number question:
+                        {"id", "asked", "path", "joined", "routes"}
+    reviewed.jsonl      the review's own answer, in the same format, for every case in which the review was
+                        asked, also where the first models had settled it. There from the start of a run
+    failed.jsonl        a case that failed (error, timeout, a review that did not finish): {"id", "error"}. It is
+                        not in answers.jsonl and is run again by the next start of this command
+    details.jsonl       per case, by code only: what each first model answered in each option order, the
                         readings made of them, the review's look and its two answers, the attempts with their
                         reasons and counts, the staged decisions, the start and server build the runtime
                         reports, and the seconds. No heading, no cell and no tool text
+    first.jsonl         only with --first-only: per case, the first models' answers and nothing else
 
 runtime.json is what the desktop hands the backend at start: {"server", "lowMemory", "weights": {role: {"path",
 "bytes", "sha256"}}, "review": {"runtime", "node"}}.
 
 A case already in answers.jsonl is skipped, so a run that was stopped (a restart of the computer, a kill) goes on
 where it stopped; the case it was in is run again from its beginning. `--first` and `--last` (counted from 1 over
-the lines of questions.jsonl) let several computers share a set. `--expect` names the start the run is made for:
-a case whose review used another one is marked `start_as_expected: false` in details.jsonl, gets no answer line
-and is listed as failed, to be run again. `--device` and `--split` are for development only: the first puts the review model on a
-display adapter the product would not pick (the Mac's), and the answers then count for no start that ships; the
-second keeps the memory small on a computer the product would give all three models at once.
+the lines of questions.jsonl) let several computers share a set.
+
+`--held-out` is how an acceptance set is run (docs/decision-acceptance.md): the first gate and the veto at the
+unraised routing gate, and the review asked wherever another computer would send the question to it, also where
+the two first models already agree. It sets FUNDS_TRACE_HELD_OUT_RUN for the program it loads.
+
+`--start` names the start of the review model the run is made for. `cpu`: the program is told that no display
+adapter is usable, so the review runs on the processor on every computer. `vulkan`: the product's own rule must
+take the computer's adapter. A case whose review used another start is written to details.jsonl only, with
+`start_as_expected: false`; it has no answer line and is run again.
+
+`--first-only` asks the two first models and no review, and writes first.jsonl; with `--no-repack` every model
+server is started with that switch, for the differently rounded run of the first models.
+
+`--device` and `--split` are for development only: the first puts the review model on a display adapter the
+product would not pick (the Mac's), and the answers then count for no start that ships; the second keeps the
+memory small on a computer the product would give all three models at once.
 """
 import argparse
 from hashlib import sha256
@@ -64,7 +80,10 @@ def _arguments():
     parser.add_argument("--runtime", required=True, help="the model runtime's start configuration (JSON)")
     parser.add_argument("--first", type=int, default=1)
     parser.add_argument("--last", type=int, default=0, help="0: to the end of the set")
-    parser.add_argument("--expect", choices=("vulkan", "cpu"), help="the start this run is made for")
+    parser.add_argument("--held-out", action="store_true", help="run as an acceptance set is run")
+    parser.add_argument("--start", choices=("cpu", "vulkan"), help="the review model's start this run is made for")
+    parser.add_argument("--first-only", action="store_true", help="the two first models only; writes first.jsonl")
+    parser.add_argument("--no-repack", action="store_true", help="start every model server with --no-repack")
     parser.add_argument("--data", help="where this run keeps its cases (a new folder inside it); default: a temporary one")
     parser.add_argument("--timeout", type=float, default=900, help="seconds a case's questions may take")
     parser.add_argument("--device", help="development only: a display adapter for the review model")
@@ -196,10 +215,14 @@ def _preview(client, case, path):
     return response.json() if response.status_code == 200 else {"code": response.status_code}
 
 
+class Unfinished(Exception):
+    """A case without an answer, for a reason given as a code that holds nothing of the case."""
+
+
 def import_party(client, app, question, folder, recorder, timeout):
-    """One case of the question "is this unread column the other party's account?": (answer, details). The
-    files in `first` are imported in full, the table is opened, and the program finishes its questions; no
-    column is chosen by hand."""
+    """One case of the question "is this unread column the other party's account?": (answer, details, the
+    review's own answer or None). The files in `first` are imported in full, the table is opened, and the
+    program finishes its questions; no column is chosen by hand."""
     from app import db
     from app.services.decisions import import_queue
 
@@ -245,14 +268,28 @@ def import_party(client, app, question, folder, recorder, timeout):
     if not taken and by_rule is not None and columns.count(by_rule) == 1:
         taken = [columns.index(by_rule) + 1]
     asked = bool(recorder.first_requests or recorder.looks or recorder.reviews)
+    looked = bool(recorder.looks or recorder.reviews)
     details = {"first_rows": books, "first_requests": recorder.first_requests, "readings": recorder.readings,
                "looks": recorder.looks, "reviews": recorder.reviews, "attempts": attempts, "decisions": decisions,
                "by_rule": bool(by_rule is not None and not decisions)}
-    return {"asked": asked, "column": taken[0] if taken else None}, details
+    answer = {"asked": asked, "path": "review" if looked else "first" if asked else None,
+              "column": taken[0] if taken else None}
+    # The review path's own answer, where the review was asked: the wiring counts it for every review that
+    # finished (`review_path_accepts`, 1 or 0), also where the first models had settled the case.
+    reviewed = None
+    if looked:
+        counted = [(attempt["position"], attempt["counts"]["review_path_accepts"]) for attempt in attempts
+                   if "review_path_accepts" in attempt["counts"]]
+        if len(counted) != 1 or not counted[0][0][1:].isdigit():
+            # Asked and without a result: the review did not finish. Never a refusal, and never scored.
+            raise Unfinished("review_unfinished")
+        reviewed = {"asked": True, "path": "review", "column": int(counted[0][0][1:]) if counted[0][1] == 1 else None}
+    return answer, details, reviewed
 
 
 def number(client, app, question, folder, recorder, timeout):
-    """One case of the number question (same transaction and tracing): (answer, details). The question's own
+    """One case of the number question (same transaction and tracing): (answer, details, the review's own
+    answer or None). The question's own
     steps are the tracing line's, in `decision_set_number.py` beside this file: import all files into a new case,
     set the books as main accounts, let the program finish its questions, then trace from each listed credit."""
     import decision_set_number
@@ -263,12 +300,16 @@ def number(client, app, question, folder, recorder, timeout):
     found = decision_set_number.answer(client, case, question, contents, timeout=timeout)
     details = {"first_requests": recorder.first_requests, "readings": recorder.readings, "looks": recorder.looks,
                "reviews": recorder.reviews}
-    return {"asked": found["asked"], "joined": found["joined"], "routes": found["routes"]}, details
+    answer = {name: found[name] for name in ("asked", "path", "joined", "routes")}
+    reviewed = found.get("reviewed")
+    return answer, details, None if reviewed is None else {
+        "asked": True, "path": "review", "joined": reviewed["joined"], "routes": reviewed["routes"]}
 
 
 # A kind's function takes (client, app, question, folder of the case's files, recorder, timeout) and returns
-# (the answer's fields besides "id", as the question-set side reads them; details by code only). It raises for a
-# case that failed.
+# (the answer's fields besides "id", as the question-set side reads them; details by code only; the review
+# path's own answer in the same fields, or None where the review was not asked). It raises for a case that
+# failed, `Unfinished` with a code where it knows why.
 KINDS = {"import-party": import_party, "number": number}
 
 
@@ -279,36 +320,61 @@ def main():
     last = args.last or len(questions)
     if not 1 <= args.first <= last <= len(questions):
         raise SystemExit(f"the set has {len(questions)} cases; --first and --last must lie within them")
+    if args.no_repack and not args.first_only:
+        raise SystemExit("--no-repack is for the first models' own run: use it with --first-only")
     checked = _sealed(folder)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    answers, failed, details = out / "answers.jsonl", out / "failed.jsonl", out / "details.jsonl"
-    done = {entry["id"] for entry in _lines(answers)}
+    answers, reviewed, failed, details, firsts = (out / name for name in (
+        "answers.jsonl", "reviewed.jsonl", "failed.jsonl", "details.jsonl", "first.jsonl"))
+    if not args.first_only:
+        # Both answer files are there from the start of a run, empty if there is nothing yet.
+        answers.touch()
+        reviewed.touch()
+    done = {entry["id"] for entry in _lines(firsts if args.first_only else answers)}
     data = tempfile.mkdtemp(prefix="set-run-", dir=args.data)
     os.environ.update(FUND_DATA_DIR=str(Path(data) / "data"), MPLCONFIGDIR=data)
     os.environ.setdefault("FUNDS_TRACE_LICENSE_SECRET", "synthetic-regression-key-not-for-use")
+    if args.held_out:
+        os.environ["FUNDS_TRACE_HELD_OUT_RUN"] = "1"
+    else:
+        os.environ.pop("FUNDS_TRACE_HELD_OUT_RUN", None)
+
+    from types import MappingProxyType
 
     from fastapi.testclient import TestClient
 
     from app.main import app
-    from app.services import model_runtime
+    from app.services import model_runtime, qwen_device
     from app.services.decisions import heading_meaning, review
 
+    if args.held_out and getattr(heading_meaning, "HELD_OUT", None) is not True:
+        raise SystemExit("this program knows no held-out setting, or it is a distributed build: nothing was run")
+    parameters = {name: list(values) for name, values in model_runtime.PARAMETERS.items()}
     if args.device:
         # Development only. The shipped start of the review model is the processor, or the adapter the product's
         # own rule picks; answers under this start count for neither.
-        from types import MappingProxyType
-
-        recheck = list(model_runtime.PARAMETERS["recheck"])
-        recheck[recheck.index("--gpu-layers") + 1] = "999"
-        recheck[recheck.index("--device") + 1] = args.device
-        model_runtime.PARAMETERS = MappingProxyType({**model_runtime.PARAMETERS, "recheck": tuple(recheck)})
+        parameters["recheck"][parameters["recheck"].index("--gpu-layers") + 1] = "999"
+        parameters["recheck"][parameters["recheck"].index("--device") + 1] = args.device
+    if args.no_repack:
+        # The differently rounded run of the first models (docs/decision-acceptance.md): every server with it.
+        for name in ("common", "recheck"):
+            parameters[name].append("--no-repack")
+    if args.device or args.no_repack:
+        model_runtime.PARAMETERS = MappingProxyType({name: tuple(values) for name, values in parameters.items()})
+    if args.start == "cpu":
+        # The program is told that no display adapter is usable: the review then runs on the processor, as on
+        # a computer without one, and the runtime names that start in its facts.
+        qwen_device.probe = lambda *_, **__: None
     config = json.loads(Path(args.runtime).read_text("utf-8"))
+    if args.first_only:
+        config.pop("review", None)  # no review host: the two first models answer and nothing follows
     run = {"kind": args.kind, "form": heading_meaning.VERSION, "review": review.REVIEW_VERSION,
-           "expect": args.expect, "development_device": args.device, "development_split": args.split,
-           "range": [args.first, last]}
+           "held_out": args.held_out, "start": args.start, "first_only": args.first_only, "no_repack": args.no_repack,
+           "development_device": args.device, "development_split": args.split, "range": [args.first, last]}
     print(f"set of {len(questions)} cases, {args.first} to {last}; {len(done)} already answered; "
           f"seal: {'not there' if checked is None else f'{checked} files checked'}", flush=True)
+    elsewhere = 0
     with TestClient(app, raise_server_exceptions=False) as client:
         runtime = app.state.model_runtime = model_runtime.from_bootstrap(config)
         if args.split:
@@ -319,36 +385,45 @@ def main():
                 for position, question in enumerate(questions, 1):
                     if not args.first <= position <= last or question["id"] in done:
                         continue
-                    began = time.monotonic()
+                    began, error = time.monotonic(), None
                     try:
-                        answer, more = KINDS[args.kind](client, app, question, folder / "cases" / str(question["id"]),
-                                                        recorder, args.timeout)
-                    except Exception as error:  # noqa: BLE001 - listed as failed, run again by the next start
-                        # A kind's own "unfinished" carries a code that holds nothing of the case; any other
-                        # error is listed by its kind alone.
-                        code = str(error) if type(error).__name__ == "Unfinished" else None
-                        _write(failed, {"id": question["id"], "error": type(error).__name__,
-                                        **({"code": code} if code else {}),
-                                        "seconds": round(time.monotonic() - began, 1)})
-                        print(f"{position}/{len(questions)} failed ({type(error).__name__})", flush=True)
-                        continue
+                        answer, more, review_answer = KINDS[args.kind](
+                            client, app, question, folder / "cases" / str(question["id"]), recorder, args.timeout)
+                    except Exception as raised:  # noqa: BLE001 - listed as failed, run again by the next start
+                        error = raised
+                    seconds = round(time.monotonic() - began, 1)
                     try:
                         facts = runtime.facts()
                     except Exception:  # noqa: BLE001
                         facts = {}
                     start = {key: facts[key] for key in START_KEYS if key in facts}
-                    seconds = round(time.monotonic() - began, 1)
+                    if args.first_only:
+                        # What the two first models answered, whatever the program did with it afterwards.
+                        _write(firsts, {"id": question["id"], "first_requests": recorder.first_requests,
+                                        "readings": recorder.readings, "start": start, "run": run, "seconds": seconds})
+                        print(f"{position}/{len(questions)} {seconds}s", flush=True)
+                        continue
+                    if error is not None:
+                        # A kind's own "unfinished" carries a code that holds nothing of the case; any other
+                        # error is listed by its kind alone.
+                        code = str(error) if type(error).__name__ == "Unfinished" else None
+                        _write(failed, {"id": question["id"], "error": type(error).__name__,
+                                        **({"code": code} if code else {}), "seconds": seconds})
+                        print(f"{position}/{len(questions)} failed ({type(error).__name__})", flush=True)
+                        continue
                     detail = {"id": question["id"], "number": position, **more, "start": start, "run": run, "seconds": seconds}
-                    if args.expect:
-                        detail["start_as_expected"] = start.get("backend") == args.expect and not args.device
-                    # The details first: an answer line is never without them, and a stop between the two lines
+                    if args.start:
+                        detail["start_as_expected"] = start.get("backend") == args.start and not args.device
+                    # The details first: an answer line is never without them, and a stop between the lines
                     # leaves a case that is simply run again (a second details line for it is the later one).
                     _write(details, detail)
                     if not detail.get("start_as_expected", True):
-                        # Not an answer of the start this run is made for: not scored, listed, and run again.
-                        _write(failed, {"id": question["id"], "error": "start_not_expected", "seconds": seconds})
+                        # Not an answer of the start this run is made for: in the details only, and run again.
+                        elsewhere += 1
                         print(f"{position}/{len(questions)} {seconds}s (another start than expected: not answered)", flush=True)
                         continue
+                    if review_answer is not None:
+                        _write(reviewed, {"id": question["id"], **review_answer})
                     _write(answers, {"id": question["id"], **answer})
                     print(f"{position}/{len(questions)} {seconds}s", flush=True)
         finally:
@@ -359,9 +434,11 @@ def main():
             if queue is not None:
                 queue.close()
             runtime.close()
-    left = len([q for n, q in enumerate(questions, 1) if args.first <= n <= last]) - len(
-        {entry["id"] for entry in _lines(answers)} & {q["id"] for n, q in enumerate(questions, 1) if args.first <= n <= last})
-    print(f"END; {left} of this range not answered" + (" (see failed.jsonl; start again to run them)" if left else ""), flush=True)
+    wanted = {question["id"] for position, question in enumerate(questions, 1) if args.first <= position <= last}
+    left = len(wanted - {entry["id"] for entry in _lines(firsts if args.first_only else answers)})
+    print(f"END; {left} of this range not answered"
+          + (f", {elsewhere} of them on another start than expected" if elsewhere else "")
+          + (" (start again to run them)" if left else ""), flush=True)
 
 
 if __name__ == "__main__":
