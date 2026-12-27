@@ -10,6 +10,8 @@ import pytest
 
 from app import balance_chain, db, principal_ledger
 from app.services import trace_group_evidence
+from test_automatic_table_import import preview
+from test_feedback_import_api import complete
 from test_proven_destinations import A, B, C, D, E, NAMES, imported, rows_by, statement
 from test_trace_retained_balance import CARD, _carded
 from test_trace_route import ledger
@@ -179,7 +181,16 @@ def test_a_second_party_column_counts_as_on_a_posted_row(client, make_case):
     assert _range(cid)["reasons"] == ["other_ledger_movement"]
     client.delete(f"/api/batches/{batch}", params={"case_id": cid}).raise_for_status()
     assert not _held(cid)
-    _add(client, cid, beside(A, amount="4.00"))
+    batch = _add(client, cid, beside(A, amount="4.00"))
+    assert _held(cid)
+    client.delete(f"/api/batches/{batch}", params={"case_id": cid}).raise_for_status()
+    # Under a second heading further down, where the first has no such column.
+    first, line = beside("").decode().splitlines()
+    above = [first.replace("收款卡号", "备注"), line.replace("2026-05-19", "2025-03-01").replace("?", "出")]
+    view = preview(client, cid, "\n".join([*above, *beside(A, amount="4.00").decode().splitlines(), ""]).encode(), "two.csv")
+    assert complete(client, cid, view)["stage"] == "done"
+    assert [row["disposition"] for row in db.q_raw("select disposition from import_records where source_id=? order by source_row",
+                                                   [view["import_id"]])] == ["imported", "non_transaction", "unresolved"]
     assert _held(cid)
 
 

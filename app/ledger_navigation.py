@@ -1091,9 +1091,12 @@ def _one_party_column(source_id):
     """Whether the tables of a source name the other end in the counterparty's column alone, as the import read them. A
     posted row takes it from a payer's or payee's column too, and what an open one writes there the journal leaves out."""
     fields = set()
-    for row in db.q_raw("""select s.mapping_json own,cast(json_extract(i.result_json,'$.table_summary.documents[*].mapping') as varchar[]) each
+    for row in db.q_raw("""select s.mapping_json own,cast(json_extract(i.result_json,'$.table_summary.documents[*].mapping') as varchar[]) each,
+                json_extract_string(i.result_json,'$.table_summary.mapping_evidence[*].field') later
             from import_sources s left join import_sessions i on i.case_id=s.case_id and i.import_id=s.source_id where s.source_id=?""",
                         [source_id]):
+        # A document's mapping is of its first heading; the evidence has the headings further down as well.
+        fields.update(filter(None, row["later"] or ()))
         for text in (row["own"], *(row["each"] or ())):
             try:
                 fields |= {field for field, column in json.loads(text or "{}").items() if column}
