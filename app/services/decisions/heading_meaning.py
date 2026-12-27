@@ -95,6 +95,17 @@ class Kind(NamedTuple):
     # must give, the lower of both option orders (`RATIO_MODEL`). None: the kind has no ratio line yet.
     rival: str | None = None
     ratio: float | None = None
+    # What the program counted of the column, said in the same words for every case: a sentence with the names of
+    # `counts`. The caller then gives a `Told` instead of a bare code.
+    counted: str | None = None
+    counts: tuple[str, ...] = ()
+
+
+class Told(NamedTuple):
+    """A fact of the column with the program's own counts: a code of `Kind.facts` and the whole numbers for
+    `Kind.counted`, in the order of `Kind.counts`. It stands wherever a bare code does."""
+    code: str
+    counts: tuple[int, ...]
 
 
 # One side of a payment only: the payer, or the payee. On the rows of one direction that side is the book itself
@@ -336,9 +347,21 @@ def route(kind, heading, *, settled=None):
     return Route(found, None, found == "ask")
 
 
+def _said(kind, fact):
+    """The sentences of a checked fact. A kind with counts is never asked without them, nor another one with them."""
+    code, counts = fact if isinstance(fact, Told) else (fact, None)
+    if code not in kind.facts or (counts is None) != (kind.counted is None):
+        raise ValueError("a fact of the column the caller has checked")
+    if counts is None:
+        return kind.facts[code]
+    if len(counts) != len(kind.counts) or any(type(n) is not int or n < 0 for n in counts):
+        raise ValueError("the counts of the column are whole numbers, one for each name")
+    return kind.facts[code] + kind.counted.format(**dict(zip(kind.counts, counts)))
+
+
 def packet(kind, heading, fact, order="forward"):
     """(material, question, options) of one place for one first model, with the options in `order`; None for a
-    heading that is not asked about. `fact` is a code of `kind.facts`, which the caller has checked on the column.
+    heading that is not asked about. `fact` is a code of `kind.facts`, or a `Told`, which the caller has checked on the column.
 
     The heading is the statement's own text. It is quoted as data, with the sentence that says so. It is asked
     about whole: one longer than `HEADING_CHARS`, an empty one, and one that talks about the review, writes a
@@ -348,14 +371,13 @@ def packet(kind, heading, fact, order="forward"):
     Before any of this the caller asks `route` what the import has settled for the column."""
     if order not in ORDERS:
         raise ValueError("an order is forward or backward")
-    if fact not in kind.facts:
-        raise ValueError("a fact of the column the caller has checked")
+    said = _said(kind, fact)
     written = " ".join(str(heading or "").split())
     if group(kind, written) != "ask":
         return None
     quoted = shown_text.as_data(written, options=(*kind.meanings, *kind.meanings.values()), limit=HEADING_CHARS)
     codes = list(kind.meanings) if order == "forward" else list(reversed(kind.meanings))
-    material = shown_text.PREFACE + kind.setting.format(heading=quoted.text, fact=kind.facts[fact])
+    material = shown_text.PREFACE + kind.setting.format(heading=quoted.text, fact=said)
     return material, kind.question, {code: kind.meanings[code] for code in codes}
 
 
@@ -641,7 +663,11 @@ def version(kind):
                                *(f"{tag}={line}" for tag, line in sorted(SUPPORT.items())), str(AGREEMENT_WRITES),
                                str(DISSENT), kind.words or "", _WORDS_SHA256.get(kind.words, ""),
                                f"{RATIO_MODEL}:{kind.rival}:{kind.ratio!r}",
-                               kind.unasked or "", kind.both_sides or "")).encode())
+                               kind.unasked or "", kind.both_sides or "",
+                               # A kind with counts carries its own wording, so that a change of it is no change of
+                               # the other kinds' questions (`VERSION` stands for all of them).
+                               *(() if kind.counted is None else (kind.setting, *kind.facts.values(), kind.counted,
+                                 *kind.counts, kind.question, *kind.meanings, *kind.meanings.values())))).encode())
     procedure = "" if kind.procedure is None else procedures.DELIVERY + ":" + procedures.digest(kind.procedure)
     # The look is an investigation: a change of its protocol is a change of this question.
     return "|".join((VERSION, investigate.VERSION, kind.name, fixed.hexdigest()[:16], procedure))
