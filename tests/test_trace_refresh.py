@@ -767,17 +767,20 @@ def test_a_refresh_asked_for_before_the_program_ends_does_not_begin_after_it(cli
 def test_a_refresh_waiting_for_another_writer_opens_nothing_once_the_program_ends(client, database, make_case, monkeypatch):
     import contextlib
     import threading
+    from app import ledger_navigation
     from app.services import upgrade_reread
     cid = two_waiting_cases(client, database, make_case, "SYN waits to write")
     refreshes_over()
-    waiting, opened, redrawing = threading.Event(), [], tracing._redrawing
+    waiting, opened, read_unread = threading.Event(), [], ledger_navigation.read_unread_tables
 
-    def seen(*args):
+    def seen(*args, **kwargs):
+        # The first thing a refresh asks of the case, and so the first to wait for the writer.
         waiting.set()
-        return redrawing(*args)
+        return read_unread(*args, **kwargs)
     under_way = threading.Thread(target=tracing.refresh, args=(cid,))
     with monkeypatch.context() as held:
-        held.setattr(tracing, "_redrawing", seen)
+        held.setattr(ledger_navigation, "read_unread_tables", seen)
+        held.setattr(ledger_navigation, "_silent_tables", lambda case_id, tables: opened.append(tables))
         # Entered inside the transaction.
         held.setattr(upgrade_reread, "redrawing", lambda case_id: contextlib.nullcontext(opened.append(case_id)))
         with database._lock:

@@ -519,7 +519,7 @@ def test_trend_calendar_scope_search_and_month_records_share_exact_source(client
     rows=[row('T-DEC','收入','100000.01',stamp='2025-12-31 23:59:00',own='SYN-A1',name='合成甲公司'),
           row('T-JAN','支出','20000.02',stamp='2026-01-01 00:00:00',own='SYN-A1',name='合成甲公司'),
           row('T-FEB-IN','收入','30000.03',stamp='2026-02-01 00:00:00',own='SYN-A2',name='合成甲公司'),
-          row('T-FEB-OUT','支出','4000.04',stamp='2026-02-28 23:59:59',own='SYN-A2',name='合成甲公司'),
+          row('T-FEB-02','支出','4000.04',stamp='2026-02-28 23:59:59',own='SYN-A2',name='合成甲公司'),
           row('T-MAR','收入','50000.05',stamp='2026-03-01 00:00:00',own='SYN-B1',name='合成乙公司'),
           row('T-NOV-OUT','支出','6000.06',stamp='2026-11-13 00:00:00',own='SYN-B1',name='合成乙公司'),
           row('T-NOV-IN','收入','700.07',stamp='2026-11-14 00:00:00',own='SYN-C1',name=''),
@@ -552,7 +552,7 @@ def test_trend_calendar_scope_search_and_month_records_share_exact_source(client
     records=client.get(base+'/report/records',params={**selected,'timeline_search':'合成甲','time_start':'2026-02-01 00:00:00','time_end':'2026-03-01 00:00:00','time_basis':'unqualified','direction':'out','currency':'CNY'})
     assert records.status_code==200,records.text
     assert records.json()['total']==1 and records.json()['items'][0]['preview']['amount']=='4000.04'
-    assert records.json()['items'][0]['preview']['trade_no']=='T-FEB-OUT'
+    assert records.json()['items'][0]['preview']['trade_no']=='T-FEB-02'
     empty=client.get(base+'/report',params={'member_path':'table.csv','timeline_scope':'selected'}).json()
     assert empty['timeline_scope']['account_count']==0 and empty['timeline']==[] and empty['timeline_scope']['summary']['in_count']==0
     excluded=client.get(base+'/report',params={**selected,'timeline_scope':'except'}).json()
