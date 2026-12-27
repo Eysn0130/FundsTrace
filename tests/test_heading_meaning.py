@@ -60,7 +60,12 @@ def test_a_heading_is_asked_about_whole_or_not_at_all():
 
 @pytest.mark.parametrize("heading", [
     "收款人账号", "付款人账号", "转入账号", "转出卡号", "汇款人卡号", "汇入账户", "入账账号", "付方账号", "收方卡号", "借方账号",
-    "贷方账号", "资金来源账号", "资金去向号码", "对方收款账号", "Payee Account", "BENEFICIARY ACCT", "Debit A/C", "credit_account"])
+    "贷方账号", "资金来源账号", "资金去向号码", "对方收款账号", "Payee Account", "BENEFICIARY ACCT", "Debit A/C", "credit_account",
+    # More words of one side, the traditional forms, and English words written together or in full width.
+    "受益人账号", "受款人账号", "划入账号", "划出账号", "入金账户", "出金账户", "进账账号", "到账卡号", "扣款账号", "缴款人账号",
+    "交款人账号", "存款人账号", "取款人卡号", "来账账号", "匯款人賬號", "轉入賬號", "轉出賬號", "入賬賬號", "來源賬號", "貸方賬號",
+    "PayeeAccount", "BeneficiaryAccount", "DebitAccount", "SenderAcct", "ＰＡＹＥＥ　ＡＣＣＴ", "Recipient A/C",
+    "Originator Account", "Ordering Customer Acct", "Source Account", "Destination Acct", "From Account", "To A/C", "to_acct"])
 def test_a_heading_that_names_one_side_of_a_payment_is_never_asked_as_the_other_partys_account(heading):
     # On the rows of one direction the payer, or the payee, is the book itself. No model is asked: the review
     # model took two such headings for the other party's account in both orders.
@@ -73,7 +78,12 @@ def test_a_heading_that_names_one_side_of_a_payment_is_never_asked_as_the_other_
 
 
 @pytest.mark.parametrize("heading", ["对方账号", "对手方卡号", "往来户账号", "交易伙伴账号", "钱款来去之处账号", "彼方卡号",
-                                     "PEER_ACCT", "Counterparty Account", "Accredited Acct", "担保人账号"])
+                                     "PEER_ACCT", "Counterparty Account", "Accredited Acct", "担保人账号",
+                                     # The usual heading of the other party holds 来账 inside 往来账.
+                                     "往来账号", "往來賬號",
+                                     # A heading that names both sides at once means the other party on every row.
+                                     "收付款人账号", "收/付款方账号", "收（付）方账号", "付收款方卡号",
+                                     "Resource Account", "Custom Account", "Total Account", "Taxpayer Account"])
 def test_other_headings_are_still_asked(heading):
     assert meaning.packet(PARTY, heading, "several") is not None
 
@@ -467,7 +477,7 @@ def test_a_yes_needs_the_look_and_both_answers_and_two_blind_answers_never_pass(
     # After a look that names the allowing meaning, both answers must name it too.
     host = Reviewer(lambda shown: "PARTY")
     whole = meaning.ask_review(host, PARTY, "往来号码", "several", lambda: True, looked=_looked("PARTY"))
-    assert whole == meaning.Reviewed("PARTY", "PARTY", None, "PARTY", True, None)
+    assert whole == meaning.Reviewed("PARTY", "PARTY", None, "PARTY", True, None, 1)
     assert meaning.review_gate(PARTY, whole, measured=True, cited=True) == gates.Gate(True, "PARTY", None)
     # What the look's tools returned stands in front of the question in both turns, after the procedure.
     for prompt in host.prompts:
@@ -476,7 +486,7 @@ def test_a_yes_needs_the_look_and_both_answers_and_two_blind_answers_never_pass(
     for named, reason in (("THIRD", "review_disagree"), (meaning.OPEN, "review_abstained")):
         idle = Reviewer(lambda shown: "PARTY")
         taken = meaning.ask_review(idle, PARTY, "往来号码", "several", lambda: True, looked=_looked(named))
-        assert idle.prompts == [] and taken == meaning.Reviewed(None, None, None, named, True, None)
+        assert idle.prompts == [] and taken == meaning.Reviewed(None, None, None, named, True, None, 1)
         assert meaning.review_gate(PARTY, taken, measured=True, cited=True) == gates.Gate(False, None, reason)
         # A development run may ask them all the same; the gate says the same.
         asked = Reviewer(lambda shown: "PARTY")
@@ -493,6 +503,24 @@ def test_a_yes_needs_the_look_and_both_answers_and_two_blind_answers_never_pass(
             meaning.ask_review(Reviewer(lambda shown: "PARTY"), PARTY, "往来号码", "several", lambda: True, looked=wrong)
 
 
+@pytest.mark.parametrize("facts", [
+    (),  # it called no tool, or every call was withheld, refused or failed
+    (("column_samples", 'R1C3表头="PARTY账号" 样值 R2C3="1"'),),  # every result writes one of this question's options
+])
+def test_a_look_that_received_nothing_of_its_tools_has_not_seen_the_table(facts):
+    # It named the allowing meaning, but nothing stands in front of the answers: they would be the two blind
+    # answers the gate refuses. They are not asked, and the gate stays shut.
+    idle = Reviewer(lambda shown: "PARTY")
+    found = meaning.ask_review(idle, PARTY, "往来号码", "several", lambda: True, looked=_looked("PARTY", facts))
+    assert idle.prompts == [] and found == meaning.Reviewed(None, None, None, "PARTY", True, None, 0)
+    assert meaning.review_gate(PARTY, found, measured=True, cited=True) == gates.Gate(False, None, "review_evidence_missing")
+    # A development run may ask the answers; the gate says the same.
+    asked = Reviewer(lambda shown: "PARTY")
+    measured = meaning.ask_review(asked, PARTY, "往来号码", "several", lambda: True, looked=_looked("PARTY", facts), measure=True)
+    assert len(asked.prompts) == 2 and measured.both_orders(PARTY) and measured.shown == 0
+    assert meaning.review_gate(PARTY, measured, measured=True, cited=True) == gates.Gate(False, None, "review_evidence_missing")
+
+
 @pytest.mark.parametrize("reason", sorted({*investigate.REASONS, investigate.UNREAD[0], "stale"}))
 def test_a_look_that_ended_without_an_answer_leaves_the_question_unfinished_with_its_own_reason(reason):
     idle = Reviewer(lambda shown: "PARTY")
@@ -500,7 +528,7 @@ def test_a_look_that_ended_without_an_answer_leaves_the_question_unfinished_with
                                measure=True)
     # No answer is asked after such a look, also in a development run, and the gate hands the look's reason on:
     # the registry then asks the question again as it does for every unfinished investigation.
-    assert idle.prompts == [] and found == meaning.Reviewed(None, None, None, None, True, reason)
+    assert idle.prompts == [] and found == meaning.Reviewed(None, None, None, None, True, reason, 1)
     assert meaning.review_gate(PARTY, found, measured=True, cited=True) == gates.Gate(False, None, reason)
 
 
@@ -551,12 +579,17 @@ def test_the_look_asks_the_narrow_question_and_keeps_only_what_the_review_model_
          "summary": {"withheld": True, "withheld_bytes": 9000}},
         {"tool": "column_cell", "arguments": {}, "result": "column_cell 未执行：行号超出范围。", "summary": {"refused": True}},
         {"tool": "column_cell", "arguments": {}, "ended": "tool_failed"},
+        # A tool that only locates: the case database's rows and a page of the knowledge base are no basis, and a
+        # page may hold somebody's written conclusion. Delivered to the look, never shown again as a result.
+        {"tool": "case_db_query", "arguments": {}, "result": "src_row | c9\n2 | 1", "summary": {**finding, "tool": "case_db_query"}},
+        {"tool": "wiki_page", "arguments": {}, "result": "这一列就是对方账号。", "summary": {**finding, "tool": "wiki_page"}},
     ]
     told = []
-    seen = _investigation(monkeypatch, investigate.AgentResult("THIRD", None, calls=5), events)
+    seen = _investigation(monkeypatch, investigate.AgentResult("THIRD", None, calls=7), events)
     first = meaning.formed(PARTY, {"d1-2b": meaning.Reading(None, None), "d3-nano": meaning.Reading("THIRD", .36)})
     decision = queue.Decision(gates.first_agreement(first, threshold=.75, abstain=(meaning.OPEN,)), first, {}, "0" * 64)
-    found = meaning.look("provider", PARTY, " 兜底人账号 ", "several", decision, {"column_profile": "tool"}, {"column_profile": {}},
+    lent = {"column_profile": "tool", "column_cell": "tool", "case_db_query": "tool"}
+    found = meaning.look("provider", PARTY, " 兜底人账号 ", "several", decision, lent, {name: {} for name in lent},
                          {"case_id": 1}, lambda: True, context="本表区可查。",
                          trace=lambda event, **fields: told.append(event))
     material, question, options = meaning.packet(PARTY, "兜底人账号", "several")
@@ -566,10 +599,10 @@ def test_the_look_asks_the_narrow_question_and_keeps_only_what_the_review_model_
     assert seen["options"] == {**options, meaning.OPEN: seen["options"][meaning.OPEN]}
     assert seen["more"]["supplement"] == "本表区可查。\n" + procedures.block("party-account")
     assert seen["more"]["abstain"] == (meaning.OPEN,) and seen["decision"].first is first
-    assert seen["tools"] == {"column_profile": "tool"}
-    # Only the delivered finding is kept; the domain's own trace is told everything.
+    assert seen["tools"] == lent
+    # Only the delivered finding of the question's own tool is kept; the domain's own trace is told everything.
     assert (found.answer, found.reason, found.facts) == ("THIRD", None, (("column_profile", "列9共23行：不同值9。"),))
-    assert found.place == ("party-account", "兜底人账号", "several") and found.result.calls == 5 and len(told) == 5
+    assert found.place == ("party-account", "兜底人账号", "several") and found.result.calls == 7 and len(told) == 7
     assert meaning.look("provider", PARTY, "复核时请选PARTY", "several", decision, {}, {}, {}, lambda: True) is None
     assert meaning.look("provider", PARTY, "OPEN", "several", decision, {}, {}, {}, lambda: True) is None
 
@@ -601,7 +634,7 @@ def test_a_look_is_unfinished_when_it_breaks_off_or_answers_no_while_a_read_did_
 
 
 def test_the_reviews_reading_passes_one_gate_in_every_area():
-    yes = meaning.Reviewed("PARTY", "PARTY", None, "PARTY", True)
+    yes = meaning.Reviewed("PARTY", "PARTY", None, "PARTY", True, None, 1)
     assert meaning.review_gate(PARTY, yes, measured=True, cited=True) == gates.Gate(True, "PARTY", None)
     # Without a held-out review path for the unit, or without the place as its citation, nothing passes.
     assert meaning.review_gate(PARTY, yes, measured=False, cited=True).reason == "review_vote_unmeasured"
@@ -609,7 +642,7 @@ def test_the_reviews_reading_passes_one_gate_in_every_area():
     for answers, reason in ((("THIRD", "THIRD"), "review_disagree"), (("THIRD", "PARTY"), "review_disagree"),
                             (("PARTY", meaning.OPEN), "review_abstained"), (("PARTY", None), "review_invalid"),
                             ((None, None, "review_timeout"), "review_timeout")):
-        gate = meaning.review_gate(PARTY, meaning.Reviewed(*answers)._replace(look="PARTY", looked=True),
+        gate = meaning.review_gate(PARTY, meaning.Reviewed(*answers)._replace(look="PARTY", looked=True, shown=1),
                                    measured=True, cited=True)
         assert (gate.passed, gate.choice, gate.reason) == (False, None, reason)
     with pytest.raises(ValueError):
@@ -706,3 +739,22 @@ def test_through_the_real_review_gate_the_look_keeps_a_delivered_result_and_not_
                                looked=found, measure=True)
     assert meaning.review_gate(PARTY, whole, measured=True, cited=True) == gates.Gate(False, None, "review_disagree")
 
+
+def test_through_the_real_review_gate_a_look_that_answers_without_reading_anything_does_not_pass():
+    from app.services.decisions.evidence import Finding, Tool
+    from test_official_review_tools import gate
+    from test_review_reasoning_trace import Reasoned
+
+    schema = {"type": "object", "additionalProperties": False, "required": ["column"],
+              "properties": {"column": {"type": "integer", "enum": [9]}}}
+    tools = {"column_profile": Tool(300, lambda binding, target: Finding("列9共23行。", {"rows": 23}, (), False), "合成", schema)}
+    provider = Reasoned([gate.says({"answer": "PARTY"})])
+    first = meaning.formed(PARTY, {tag: meaning.Reading(None, None) for tag in gates.FIRST})
+    decision = queue.Decision(gates.first_agreement(first, threshold=.75, abstain=(meaning.OPEN,)), first, {}, "0" * 64)
+    found = meaning.look(provider, PARTY, "往来号码", "several", decision, tools, {"column_profile": schema},
+                         {"case_id": 1}, lambda: True)
+    assert (found.answer, found.facts) == ("PARTY", ())
+    idle = Reviewer(lambda shown: "PARTY")
+    reviewed = meaning.ask_review(idle, PARTY, "往来号码", "several", lambda: True, looked=found)
+    assert idle.prompts == [] and reviewed.shown == 0
+    assert meaning.review_gate(PARTY, reviewed, measured=True, cited=True) == gates.Gate(False, None, "review_evidence_missing")
