@@ -19,7 +19,7 @@ import zipfile
 from contextlib import contextmanager
 from itertools import islice, pairwise
 
-from . import feedback_import, rar_archive, source_column_use, table_archive, table_import
+from . import feedback_import, rar_archive, source_column_use, table_archive, table_import, table_quotes
 
 
 MAX_PAGE_BYTES = 2 * 1024 * 1024
@@ -45,14 +45,14 @@ def fits_physical_review(rows):
 def _csv_records(wrapper, delimiter):
     budget = [0]
 
-    def lines():
-        while line := wrapper.readline(MAX_PAGE_BYTES + 1):
+    def lines(stream):
+        while line := stream.readline(MAX_PAGE_BYTES + 1):
             budget[0] += len(line)
             if budget[0] > MAX_PAGE_BYTES:
                 raise ValueError('原始记录内容较大，请另存原件查看')
             yield line
 
-    for row in csv.reader(lines(), delimiter=delimiter, strict=True):
+    for row in table_quotes.records(wrapper, delimiter, lines):
         yield row
         budget[0] = 0
 

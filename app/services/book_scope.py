@@ -41,7 +41,7 @@ class BookScope:
         self.encoding = None
 
     def bind(self, stream):
-        from app import feedback_import, table_archive, table_import
+        from app import feedback_import, table_archive, table_import, table_quotes
         stream.seek(0)
         if hashlib.file_digest(stream, "sha256").hexdigest() != self.binding["archive_sha256"]:
             fail()
@@ -64,7 +64,7 @@ class BookScope:
         account, card, other = (header.index(s) for s in ("交易账号","交易卡号","交易对手账卡号"))
         def records():
             with io.TextIOWrapper(io.BytesIO(payload), encoding=encoding, newline="") as text:
-                yield from enumerate(csv.reader(text, strict=True), 1)
+                yield from enumerate(csv.reader(table_quotes.original(text), strict=True), 1)
         # Outside the two books only the two ownership columns take part in resolution.
         ownership = {}
         anchor_account = anchor_other = ""

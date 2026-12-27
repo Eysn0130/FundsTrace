@@ -39,7 +39,7 @@ from .table_mapping import (
 from . import balance_chain, table_financial, table_contracts, table_time_formats, table_source_roles, table_sign_declarations
 from . import table_amount_sign, table_status
 from . import reported_account_material, source_transaction_status, table_counterparty, table_direction_recheck, table_tiered_headers
-from . import original_currency, table_structure_reading
+from . import original_currency, table_quotes, table_structure_reading
 from . import feedback_limits, long_number_reading
 from . import unit_statement_reading
 from . import pdf_ledger, pdf_tables
@@ -6608,8 +6608,11 @@ def _strict_source_csv(text, profile, trimmed_cells=None, misaligned_rows=None, 
         valid = not (auxiliary_rows and header is not None)
         # A width difference anywhere else keeps the existing rule.
         trimmed, closing, misaligned, last_full, cut = {}, (), [], 0, {}
+        opened = getattr(text, "opened", {})
         if structure and header is not None:
-            closing = _closing_notes(rows, start)
+            # A line whose cells cannot be told is neither a note nor a record cut short.
+            closing = _closing_notes([[] if number in opened else row for number, row in enumerate(rows, 1)]
+                                     if opened else rows, start)
             if middle:
                 last_full = max((number for number, row in enumerate(rows[start + 1:], start + 2)
                                  if len(row) >= width and not any(cell.strip() for cell in row[width:])
@@ -6617,14 +6620,14 @@ def _strict_source_csv(text, profile, trimmed_cells=None, misaligned_rows=None, 
                 if not last_full and table_structure_reading.joint_counterparty_and_single_records():
                     written = [number for number, row in enumerate(rows[start + 1:], start + 2)
                                if number not in closing and any(cell.strip() for cell in row)]
-                    if written == [start + 2] and _single_record_lost_its_note(
+                    if not opened and written == [start + 2] and _single_record_lost_its_note(
                             rows, start, start + 1, _boundary_candidates(rows[start], profile)):
                         rows[start + 1].append("")
                         cut[start + 2], last_full = (1, {}, ()), start + 2
                 if last_full and not cut and table_structure_reading.cut_tails_and_twin_headings():
                     # Totals and printed notes may follow the last transaction.
                     last = max(number for number, row in enumerate(rows, 1)
-                               if number not in closing and any(cell.strip() for cell in row))
+                               if number not in closing and number not in opened and any(cell.strip() for cell in row))
                     region, found = (_last_region(rows, start, last - 1, _boundary_candidates(rows[start], profile), profile)
                                      if len(rows[last - 1]) < width or not text.endswith(("\n", "\r")) else (start, {}))
                     if last > start + 1 and len(rows[last - 1]) < width and (
@@ -6645,6 +6648,9 @@ def _strict_source_csv(text, profile, trimmed_cells=None, misaligned_rows=None, 
             if not row or not any(cell.strip() for cell in row):
                 continue
             if number in closing:
+                continue
+            if number in opened:
+                misaligned.append(number)
                 continue
             if structure and header is not None and len(row) > width and not any(cell.strip() for cell in row[width:]):
                 trimmed[number] = len(row) - width
@@ -6710,6 +6716,7 @@ def _quotes_in_calls_only(text, profile):
 
 def _physical_lines(text, delimiter, numbers):
     """{record: {"line", "text"}}: the first physical line and original text of each CSV record."""
+    opened = getattr(text, "opened", {})
     wanted, found = set(numbers), {}
     lines = text.splitlines()
     reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True)
@@ -6717,7 +6724,8 @@ def _physical_lines(text, delimiter, numbers):
     for number, _record in enumerate(reader, 1):
         end = reader.line_num
         if number in wanted:
-            found[number] = {"line": start, "text": "\n".join(lines[start - 1:end])[:512]}
+            found[number] = {"line": start, "text": opened.get(number, "\n".join(lines[start - 1:end]))[:512],
+                             **({"quotes": True} if number in opened else {})}
             if len(found) == len(wanted):
                 break
         start = end + 1
@@ -6738,7 +6746,7 @@ def _csv_text(raw):
     if text is None or "\x00" in text:
         raise TableImportError("CSV编码无法安全识别")
     csv.field_size_limit(max(csv.field_size_limit(), MAX_FIELD))
-    return text, encoding
+    return table_quotes.readable(text) if table_structure_reading.bare_quotes() else text, encoding
 
 
 def _csv(raw, suffix, profile=IDENTITY_PROFILE):
@@ -14128,6 +14136,8 @@ def _account_material_rows(sheet, raw, *, opening_snapshot):
     from . import feedback_import
 
     text = raw.decode(sheet["encoding"])
+    if table_structure_reading.bare_quotes():
+        text = table_quotes.readable(text)
     try:
         reader = csv.reader(io.StringIO(text, newline=""), delimiter="\t", strict=True)
         header = next(reader, [])
@@ -15135,7 +15145,7 @@ def _confirmed_csv_sheet(raw, layout):
 
     encoding = layout["encoding"]
     try:
-        text = raw.decode(encoding, errors="strict")
+        text = table_quotes.readable(raw.decode(encoding, errors="strict"))
         delimiter = import_originals._layout_csv_delimiter(io.StringIO(text, newline=""))
         feedback_import._validate_csv_quotes(text, delimiter)
         rows = _collect_rows(import_originals._csv_records(io.StringIO(text, newline=""), delimiter))
@@ -16937,9 +16947,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 # F23: a record of another width between full ones is this row's
                 # matter alone; extra cells go back into one text column only
                 # when the merged row is valid and its own balances close.
-                column, merged = _merged_misaligned_row(row, headers, candidates, actual_mode, profile,
-                                                        active_reference_policy, source_contract,
-                                                        sign_contracts.get(sheet["path"]), sheet["delimiter"])
+                # Pieces of a line with bare quotation marks do not say which text was one cell.
+                column, merged = (None, None) if "quotes" in misaligned_rows[index] else _merged_misaligned_row(
+                    row, headers, candidates, actual_mode, profile, active_reference_policy, source_contract,
+                    sign_contracts.get(sheet["path"]), sheet["delimiter"])
                 structure_notes["misaligned_row"] = {"line": misaligned_rows[index]["line"], **(
                     {"merged_column": column + 1} if merged else {"text": misaligned_rows[index]["text"]})}
                 if merged:

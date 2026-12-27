@@ -599,6 +599,8 @@ def _auxiliary(payload, path, header, encoding, role, *, evidence=False, native_
         if checked_rows is None:
             text = payload.decode(encoding, errors="strict")
             csv.field_size_limit(max(csv.field_size_limit(), table_import.MAX_FIELD))
+            if table_import.table_structure_reading.bare_quotes():
+                text = table_import.table_quotes.readable(text)
             if standalone_feedback:
                 feedback_import._validate_csv_quotes(text, delimiter)
             reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True)
