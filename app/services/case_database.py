@@ -301,7 +301,7 @@ class Snapshot:
     case_id: int
     revision: str
     store: str
-    connection: duckdb.DuckDBPyConnection
+    connection: duckdb_engine.Connection
     path: Path | None
     reserved: frozenset
     rows: dict

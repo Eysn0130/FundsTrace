@@ -56,16 +56,19 @@ def observe_snapshot_query(database, monkeypatch):
     state = {"connection": connection, "executions": 0, "sizes": [], "lengths": [], "drained": False, "references": [], "peak_live": 0}
 
     class Cursor:
+        def __init__(self, result):
+            self.result = result
+
         @property
         def description(self):
-            return connection.description
+            return self.result.description
 
         def fetchall(self):
             raise AssertionError("source ledger snapshot must never fetchall")
 
         def fetchmany(self, size):
             state["sizes"].append(size)
-            rows = connection.fetchmany(size)
+            rows = self.result.fetchmany(size)
             result = []
             for row in rows:
                 text = LedgerText(row[-1])
@@ -84,7 +87,7 @@ def observe_snapshot_query(database, monkeypatch):
             if normalized.startswith("select record_no,member_path,member_sha256,source_row,disposition,ledger_evidence from source_ledger_records"):
                 assert normalized.endswith("where case_id=? and source_id=? order by record_no")
                 state["executions"] += 1
-                return Cursor()
+                return Cursor(result)
             return result
 
         def __getattr__(self, name):
