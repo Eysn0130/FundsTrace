@@ -1677,15 +1677,15 @@ def _reach(row, dated):
     return stamp, _clamped(stamp, _MINUTE if row["id"] in getattr(dated, "minute", ()) else _SECOND)
 
 
-def _may_meet(row, other, dated):
-    """Whether the two records may stand within TOLERANCE of each other, whatever their precision or basis."""
+def _may_meet(row, other, dated, within=TOLERANCE):
+    """Whether the two records may stand within TOLERANCE (or ``within``) of each other, whatever their precision or basis."""
     (low, high), (other_low, other_high) = _reach(row, dated), _reach(other, dated)
     if row["basis"] != other["basis"]:
         if row["basis"] == "unqualified":
             low, high = _clamped(low, -_BARE_AHEAD), _clamped(high, _BARE_BEHIND)
         else:
             other_low, other_high = _clamped(other_low, -_BARE_AHEAD), _clamped(other_high, _BARE_BEHIND)
-    return other_low <= _clamped(high, TOLERANCE) and low <= _clamped(other_high, TOLERANCE)
+    return other_low <= _clamped(high, within) and low <= _clamped(other_high, within)
 
 
 # How long before the payer's book a payee's book may stand and still be one transfer read on two
@@ -5530,7 +5530,7 @@ def rule_pairs(case_id, flow_ids):
         if row["rule"] in ("mutual", "mutual_name"):
             basis += "，两本账各写明对方账号，两分钟内一付一收，前后 15 天没有别的对应，其中一本账的余额连续、没有缺行"
             if row["rule"] == "mutual_name":
-                basis += "；两边所写户名不同，但号码都写全，且两本账至少三天、三种金额都这样逐笔对上"
+                basis += "；两边所写户名不同，但都写全了对方号码，两本账这样逐笔对上的至少有三天、三种金额"
         elif row["rule"] == "card":
             basis += "，一本账写的卡号属于另一本账的账号，两分钟内一付一收，只有这一对"
         elif row["rule"] == "number":

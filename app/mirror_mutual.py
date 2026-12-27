@@ -26,7 +26,7 @@ from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 
 from . import account_identity, account_keys, counterparty, db, mirror_doubts, mirror_pairs, mirror_relations, mirror_same_number
 
@@ -81,23 +81,47 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset()):
     # Under a name that is somebody else's, only a number both write, or both books whole, tells one transfer; where the
     # receipt comes to what the payment left from, as money sent back does, both books whole alone (v49).
     strange = _strange(case_id, found, references, dated, classes)
+    back = {group[0][0]["id"] for group in found if any(mirror_same_number.sent_back(*pair, classes.owed) for pair in group)}
+    left = strange | back
+    left -= {group[0][0]["id"] for group in mirror_pairs._one_whole(
+        case_id, [group for group in found if group[0][0]["id"] in left], dated, classes.unposted, beside=beside, both=True, **claims)}
     # But a number written in full says who is meant, and where the two books meet again and again by it, another name is
-    # what the one book calls the other (v54). Its pairs only, each the only one of its days, and never the accounts.
-    met = defaultdict(lambda: (set(), set()))
+    # what the one book calls the other (v54). Only pairs that pass all else count and fold so, each the only one of its
+    # days and with nobody else paid the same at that moment, and never the accounts.
+    met, renamed = defaultdict(lambda: (set(), set())), []
     for [(payer, payee), *more] in found:
-        if not more and _whole(payer["raw_payee_account"]) and _whole(payee["raw_payer_account"]):
+        if (payer["id"] in left & strange - back and not more and _whole(payer["raw_payee_account"]) and _whole(payee["raw_payer_account"])
+                and not _another_at_once(payer, payee, books, classes.one_book, dated)):
+            renamed.append(payer)
             for seen, one in zip(met[_ends(payer)], (payer["clock"].date(), payer["amount"])):
                 seen.add(one)
-    for [(payer, payee), *more] in found:
-        days, amounts = met.get(_ends(payer), ((), ()))
-        if (payer["id"] in strange and not more and _whole(payer["raw_payee_account"]) and _whole(payee["raw_payer_account"])
-                and len(days) >= DAYS and len(amounts) >= AMOUNTS):
+    for payer in renamed:
+        days, amounts = met[_ends(payer)]
+        if len(days) >= DAYS and len(amounts) >= AMOUNTS:
             payer["renamed"] = True
-            strange.discard(payer["id"])
-    strange |= {group[0][0]["id"] for group in found if any(mirror_same_number.sent_back(*pair, classes.owed) for pair in group)}
-    sure = {group[0][0]["id"] for group in mirror_pairs._one_whole(
-        case_id, [group for group in found if group[0][0]["id"] in strange], dated, classes.unposted, beside=beside, both=True, **claims)}
-    return [group for group in found if group[0][0]["id"] not in strange - sure]
+            left.discard(payer["id"])
+    return [group for group in found if group[0][0]["id"] not in left]
+
+
+def _another_at_once(payer, payee, books, numbers, dated):
+    """Whether the payer's book may pay the same amount to another number about then, or the payee's get it from another,
+    whatever name either writes: the name that is not the holder's may be meant for that one. A bare midnight here is a day
+    without a time: such a row need not have an opposite one, where ``mirror_pairs._precision`` looks."""
+    days = mirror_pairs._Dated(dated)
+    days.minute = getattr(dated, "minute", frozenset())
+    for own, end in ((payer, "payee_account"), (payee, "payer_account")):
+        # The pair stands under the numbers it was delivered with, the rows of the books under each ledger's first.
+        for row in books[numbers.get(own["self_account"], own["self_account"]), own["amount"]].rows:
+            if (_paying(row) != (own is payer) or numbers.get(row[end], row[end]) == numbers.get(own[end], own[end])
+                    or row["currency"] not in (None, "", own["currency"])):
+                continue
+            if row["clock"] is None:
+                return True
+            if row["trade_time"].time() == time.min:
+                days.add(row["id"])
+            if any(mirror_pairs._may_meet(row, one, days, mirror_pairs.LONE_REACH) for one in (payer, payee)):
+                return True
+    return False
 
 
 def _strange(case_id, groups, references, dated, classes):
@@ -222,7 +246,8 @@ def _rows(case_id, classes, settled):
         row["cls"] = classes.rep(row["id"])
         of[row["cls"]].append(row)
     events = {row["flow_id"] for row in db.q_raw(
-        "select distinct flow_id from event_members where case_id=? and status in ('confirmed','conflict')", [case_id])}
+        """select distinct flow_id from event_members where case_id=? and status in ('confirmed','conflict')
+            and flow_id in (select unnest(?::bigint[]))""", [case_id, sorted({one for kept in of for one in classes.of(kept)})])}
     keys = classes.stable({row["id"] for row in rows})
     order = lambda row: (row["clock"] or datetime.min, keys.get(row["id"], ()), row["id"])  # noqa: E731
     read = []
@@ -299,10 +324,22 @@ class _Relation:
             known = [n for n, pair in enumerate(pairs) if settled.keys() & {row["id"] for row in pair}]
             group = [pairs[n] for n in mirror_pairs._exchangeable(pairs, self.reach, apart, known, paid.index(payment))]
             around.update((row["id"], (row, other)) for row, other in pairs)
-            if all(serials.against(*pair, "120s") is None for pair in group):
+            if all(serials.against(*pair, "120s") is None and not self._serial_elsewhere(*pair) for pair in group):
                 found.setdefault(tuple(row["id"] for pair in group for row in pair), (group, []))[1].append(payment)
         # Each payment reads the days around itself: a group stands where all of its own read the same one.
         return [group for group, read in found.values() if len(read) == len(group)]
+
+    def _serial_elsewhere(self, payment, receipt):
+        """Whether the serial of one names another row of the other's side, under whichever number of its ledger
+        (``mirror_pairs._Serials`` knows the numbers as delivered only)."""
+        serial = lambda row: mirror_pairs._serial(mirror_pairs._own_number(row))  # noqa: E731
+        for row, other, side in ((payment, receipt, 1), (receipt, payment, 0)):
+            number = serial(row)
+            if number is not None and not (number.isdigit() and len(number) < 6):
+                same = {one["id"] for one in self.sides[side] if serial(one) == number and self._meet(row, one)}
+                if len(same) == 1 and other["id"] not in same:
+                    return True
+        return False
 
     def _meet(self, row, other):
         return (row["basis"] == other["basis"] and row["id"] not in self.dated and other["id"] not in self.dated

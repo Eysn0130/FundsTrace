@@ -164,26 +164,68 @@ def test_the_ledger_says_who_holds_it_under_each_of_its_numbers(client, make_cas
     assert _several(client, make_case, _own("payer.csv", PAYS, [(AT, THIRD, "借", SUM)], named="王五"), other) == ([], 2)
 
 
-@pytest.mark.parametrize("days,met", [(2, 0), (3, 3)])
-def test_a_name_does_not_part_two_books_that_meet_again_and_again(client, make_case, days, met):
-    """As above, but the two books meet on several days, each time in an amount of its own."""
-    sums = [SUM + at for at in range(days)]
-    clocks = [AT + timedelta(days=at) for at in range(days)]
+ELSE = "6217000000000955"
+
+
+def _again(client, make_case, days=3, same=False, paid=None, got=None):
+    """As above, but the two books meet on several days, each time in an amount of its own (or in the ``same``).
+    ``paid``, ``got``: (seconds later, name) of a row of that book with somebody else on each day, of the same amount;
+    ``paid`` may write "day" or "midnight" in place of a time."""
+    sums, clocks = [SUM + (0 if same else at) for at in range(days)], [AT + timedelta(days=at) for at in range(days)]
     rows, balance = [], Decimal(20000)
     receipts = [(clock + timedelta(seconds=4), PAYS, "贷", amount, None, f"SYN-IN-{at}") for at, (clock, amount) in enumerate(zip(clocks, sums))]
+    receipts += [(clock + timedelta(seconds=got[0]), ELSE, "贷", amount, None, f"SYN-ELSE-{at}")
+                 for at, (clock, amount) in enumerate(zip(clocks, sums)) if got]
     for clock, peer, side, amount, _, serial in sorted([*_busy(), *receipts]):
         balance += amount if side == "贷" else -amount
         rows.append((clock, peer, side, amount, balance, serial))
     cid, late = make_case("Synthetic name again and again"), len(rows) - 5
-    register(client, cid, _own("payer.csv", PAYS, [(clock, THIRD, "借", amount) for clock, amount in zip(clocks, sums)], named="王五"))
+    moves = [(clock, THIRD, "借", amount) for clock, amount in zip(clocks, sums)]
+    moves += [(clock.replace(hour=0, minute=0, second=0) if paid[0] in ("day", "midnight") else clock + timedelta(seconds=paid[0]),
+               ELSE, "借", amount) for clock, amount in zip(clocks, sums) if paid]
+    name, book = _own("payer.csv", PAYS, moves, named="王五")
+    if paid:
+        book = book.replace(f"{ELSE},王五".encode(), f"{ELSE},{paid[1]}".encode())
+    if paid and paid[0] == "day":
+        book = book.replace(b" 00:00:00,", b",")
+    register(client, cid, (name, book))
     register(client, cid, _own("third.csv", "6217000000000900", [(AT + timedelta(days=25), THIRD, "借", "9.00")], holder="孙七", named="王五"))
     register(client, cid, _sheet("listed.csv", [(ACCOUNT, rows), (THIRD, rows[:late] + rows[late + 1:])]))
     _settle(cid)
+    return cid
+
+
+@pytest.mark.parametrize("days,met", [(2, 0), (3, 3)])
+def test_a_name_does_not_part_two_books_that_meet_again_and_again(client, make_case, days, met):
+    cid = _again(client, make_case, days)
     assert _pairs(cid) == ["mutual_name"] * met
     from app import mirror_pairs
     paid = [row["id"] for row in db.q_raw("select id from flows where case_id=? and self_account=? and amount>=?", [cid, PAYS, SUM])]
     told = mirror_pairs.rule_pairs(cid, paid)
     assert len(told) == met and all("户名不同" in one["statement"] and "可改答为两笔" in one["statement"] for one in told.values())
+
+
+def test_one_amount_again_and_again_is_not_enough_against_a_name(client, make_case):
+    assert _pairs(_again(client, make_case, same=True)) == []
+
+
+@pytest.mark.parametrize("beside", [
+    {"paid": (3, "")}, {"paid": (3, "李四（工资）")}, {"paid": (-60, "李**")}, {"paid": (300, "赵六")}, {"got": (3, "")}],
+    ids=["paid nobody", "paid the holder with a note", "paid the holder masked", "paid another later", "got from another"])
+def test_a_name_counts_where_the_same_was_paid_to_another_number_at_that_moment(client, make_case, beside):
+    """The ledger may have been delivered under a number that is not its own: the receipt is then the other payment's."""
+    assert _pairs(_again(client, make_case, **beside)) == []
+
+
+def test_the_same_paid_to_another_number_an_hour_later_changes_nothing(client, make_case):
+    assert _pairs(_again(client, make_case, paid=(3600, "赵六"))) == ["mutual_name"] * 3
+
+
+@pytest.mark.parametrize("days,met", [(3, 0), (4, 3)])
+def test_a_pair_that_fails_another_check_does_not_count_for_the_name(client, make_case, monkeypatch, days, met):
+    from app import mirror_same_number
+    monkeypatch.setattr(mirror_same_number, "sent_back", lambda payment, receipt, owed: payment["amount"] == SUM)
+    assert _pairs(_again(client, make_case, days)) == ["mutual_name"] * met
 
 
 def test_two_accounts_with_receipts_of_their_own_are_never_read_for_each_other(client, make_case):
@@ -198,3 +240,27 @@ def test_two_accounts_with_receipts_of_their_own_are_never_read_for_each_other(c
         met = db.q_raw("""select f.payee_account paid,g.self_account own,g.trade_time clock from mirror_pairs m join flows f on f.id=m.flow_id
             join flows g on g.id=m.peer_id where m.case_id=? and m.flow_id<>m.peer_id and f.self_account=?""", [cid, PAYS])
         assert {(row["own"], (row["clock"] - AT).seconds) for row in met} == expected and all(row["paid"] == row["own"] for row in met)
+
+
+@pytest.mark.parametrize("written", ["day", "midnight"])
+def test_another_payment_without_a_time_may_be_the_one_meant(client, make_case, written):
+    assert _pairs(_again(client, make_case, paid=(written, "赵六"))) == []
+
+
+@pytest.mark.parametrize("beside", [False, True])
+@pytest.mark.parametrize("named", [ACCOUNT, THIRD])
+def test_the_ledger_that_pays_may_be_the_one_under_several_numbers(client, make_case, named, beside):
+    """It pays PAYS on three days and, ``beside``, the same to another number three seconds later; PAYS' book names ``named``."""
+    clocks = [AT + timedelta(days=at) for at in range(3)]
+    moves = [(clock, PAYS, "借", SUM + at, None, f"SYN-OUT-{at}") for at, clock in enumerate(clocks)]
+    moves += [(clock + timedelta(seconds=3), ELSE, "借", SUM + at, None, f"SYN-ELSE-{at}") for at, clock in enumerate(clocks) if beside]
+    rows, balance = [], Decimal(20000)
+    for clock, peer, side, amount, _, serial in sorted([*_busy(), *moves]):
+        balance += amount if side == "贷" else -amount
+        rows.append((clock, peer, side, amount, balance, serial))
+    cid, late = make_case("Synthetic ledger of several numbers that pays"), len(rows) - 5
+    register(client, cid, _own("payee.csv", PAYS, [(clock + timedelta(seconds=5), named, "贷", SUM + at) for at, clock in enumerate(clocks)], named="王五"))
+    register(client, cid, _sheet("listed.csv", [(ACCOUNT, rows), (THIRD, rows[:late] + rows[late + 1:])]))
+    _settle(cid)
+    found = _pairs(cid)
+    assert found == [] if beside else len(found) == 3 and set(found) <= {"mutual", "mutual_name"}

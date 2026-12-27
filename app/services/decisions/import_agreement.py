@@ -118,7 +118,8 @@ def suggested(staged, reason):
     if binding := staged.get("gate", {}).get("investigation_binding"):
         gate["investigation_binding"] = binding
     return {**staged, "proof": {"kind": "none"}, "admission": "confirm_required", "gate": gate,
-            "agreement": {"admitted": False, "reason": reason}}
+            "agreement": {**{key: value for key, value in (staged.get("agreement") or {}).items()
+                             if key in {"second_book", "first_readings"}}, "admitted": False, "reason": reason}}
 
 
 def current(staged):
