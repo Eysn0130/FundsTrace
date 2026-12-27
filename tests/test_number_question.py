@@ -6,7 +6,7 @@ import json
 import pytest
 
 from app import analysis_snapshot, db, mirror_pairs
-from app.services.decisions import calibration, evidence_number, heading_meaning, number_question, registry
+from app.services.decisions import calibration, claims, evidence_number, heading_meaning, number_question, registry
 from app.services.desktop_model_trial import Stated
 from test_official_review_tools import agent_review, calls, gate
 from test_product_card_queue import calibrate, local  # noqa: F401
@@ -326,6 +326,39 @@ def test_a_yes_given_while_a_call_could_not_be_answered_stands_on_the_proof(clie
     _reviewer(runtime, _YES)
     _ending(monkeypatch, unread=True)
     assert _ask(client, cid) == [("adopted", None)]
+
+
+def _proof_gone_after_the_review(monkeypatch):
+    answers, verified, said = heading_meaning.ask_review, number_question._verified, []
+
+    def answered(*args, **kwargs):
+        said.append(True)
+        return answers(*args, **kwargs)
+    monkeypatch.setattr(heading_meaning, "ask_review", answered)
+    monkeypatch.setattr(number_question, "_verified", lambda *args: (
+        (claims.Verified("insufficient", claim=number_question.CLAIM, reason="proof_failed"), None) if said else verified(*args)))
+
+
+def test_a_yes_the_proof_refuses_is_no_answer_while_a_call_could_not_be_answered(client, make_case, local, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(heading_meaning, "HELD_OUT", True)
+    cid, _ = _route(client, make_case, "主卡号码")
+    runtime, _ = _models(local, monkeypatch, {"主卡号码": "OWN"}, sure=.6)
+    _reviewer(runtime, _YES)
+    _ending(monkeypatch, unread=True)
+    _proof_gone_after_the_review(monkeypatch)
+    assert _ask(client, cid) == [("failed", "investigation_tool_failed")] and _path(cid) == (None, set())
+
+
+@pytest.mark.parametrize("held_out", [False, True])
+def test_a_yes_of_a_review_nobody_measured_writes_nothing(client, make_case, local, monkeypatch, held_out):  # noqa: F811
+    monkeypatch.setattr(heading_meaning, "HELD_OUT", held_out)
+    cid, _ = _route(client, make_case, "主卡号码")
+    runtime, _ = _models(local, monkeypatch, {"主卡号码": "OWN"}, sure=.6)
+    [*others, entry] = calibration.ENTRIES
+    monkeypatch.setattr(calibration, "ENTRIES", (*others, entry._replace(review_measure="confidence")))
+    _reviewer(runtime, _YES)
+    assert _ask(client, cid) == [("undecided", "review_vote_unmeasured")] and _path(cid) == (1 if held_out else None, set())
+    assert not db.q_raw("select 1 from mirror_decisions where case_id=?", [cid])
 
 
 @pytest.mark.parametrize("reason,outcome,path", [
