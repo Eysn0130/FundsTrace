@@ -823,7 +823,9 @@ def _paths(receipt):
                 and type(turn.get("reasoning_budget_tokens")) is int and turn["reasoning_budget_tokens"] > 0]
     reasoning = {"review_reasoning_turns": len(reasoned),
                  "review_reasoning_spent": sum(turn.get("reasoning_spent") is True for turn in reasoned)} if reasoned else {}
-    return {**reasoning,
+    # Turns whose text before a tool call was dropped. Counted only where there was one.
+    dropped = sum(isinstance(turn, dict) and turn.get("text_dropped") is True for turn in turns)
+    return {**reasoning, **({"review_text_dropped": dropped} if dropped else {}),
             "review_tool_refused": int(receipt.get("tool_refused") or 0),
             "review_verdict_refused": int(receipt.get("verdict_refused") or 0),
             # Results kept out of a full window, calls that could not be answered (of a tool that only locates
