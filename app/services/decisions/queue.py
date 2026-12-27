@@ -692,11 +692,11 @@ class DecisionQueue:
         refused, looking = {}, []
 
         def checked(at, item, decision, _):
-            looking[:] = [ready[at]]
             with self._cond:
                 if not any(one.item is item for one in self._ready.get(case_id, ())):
                     refused[at] = None  # Dropped meanwhile, with its case or for a newer question: no receipt.
                     return None
+            looking[:] = [ready[at]]
             # The library's lock is not waited for under the writer (`ReviewLibrary.lock`), nor kept for the calculation.
             library = contextlib.nullcontext() if (grant := decision.wiki.grant) is None else grant.publication_lock
             if grant is not None:
@@ -733,7 +733,8 @@ class DecisionQueue:
             # Nothing is written. The answer that was being looked at fails alone, the others are tried again.
             _log.error("2+1 write failed: %s", type(error).__name__)
             done = looking or (ready if len(ready) == 1 else [])
-            tries.alone = tries.alone or not done
+            # Once the one that breaks the write is found, the rest are written together again.
+            tries.alone = not done
             for one in done:
                 self._record(one.item, "failed", "decision_error", one.decision, one.revision)
         finally:

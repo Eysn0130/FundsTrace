@@ -399,16 +399,18 @@ def test_every_payment_or_none_is_written(client, make_case, local, monkeypatch)
     assert not db.q_raw("select 1 from mirror_decisions where case_id=?", [cid])
 
 
-def _two_numbers(client, make_case, local, monkeypatch):  # noqa: F811
+def _two_numbers(client, make_case, local, monkeypatch, third=False):  # noqa: F811
     """A pays N and M; both receipts stand in the book of B, whose own statement writes each number in a column of its own."""
-    M = "6222000088880008"
+    M, L = "6222000088880008", "6222000099990003"
     cid = make_case("SYN number question")
-    imported(client, cid, _book(A, 1000, ("08:00:00", SHOP, "进", 600), ("10:00:00", N, "出", 300), ("11:00:00", M, "出", 200), ("18:00:00", SHOP, "进", 2)), "a.csv")
-    imported(client, cid, _book(B, 2000, ("08:00:00", SHOP, "进", 1), ("10:00:02", A, "进", 300), ("11:00:02", A, "进", 200), ("18:00:00", SHOP, "进", 2),
-                                extra=[("本户卡片", N), ("主卡号码", M)]), "b.csv")
+    imported(client, cid, _book(A, 1000, ("08:00:00", SHOP, "进", 600), ("10:00:00", N, "出", 300), ("11:00:00", M, "出", 200),
+                                *([("12:00:00", L, "出", 50)] if third else []), ("18:00:00", SHOP, "进", 2)), "a.csv")
+    imported(client, cid, _book(B, 2000, ("08:00:00", SHOP, "进", 1), ("10:00:02", A, "进", 300), ("11:00:02", A, "进", 200),
+                                *([("12:00:02", A, "进", 50)] if third else []), ("18:00:00", SHOP, "进", 2),
+                                extra=[("本户卡片", N), ("主卡号码", M), *([("户内卡号", L)] if third else [])]), "b.csv")
     for account in (A, B):
         assert client.post("/api/main-accounts", json={"case_id": cid, "account": account}).status_code == 200
-    _models(local, monkeypatch, {"本户卡片": "OWN", "主卡号码": "OWN"})
+    _models(local, monkeypatch, {"本户卡片": "OWN", "主卡号码": "OWN", "户内卡号": "OWN"})
     calls, write = [], mirror_pairs.decide_pairs
     monkeypatch.setattr(mirror_pairs, "decide_pairs", lambda case_id, decisions, *rest, **more: (
         calls.append(len(decisions)) or write(case_id, decisions, *rest, **more)))
@@ -498,6 +500,19 @@ def test_a_write_that_breaks_for_no_single_answer_is_done_one_at_a_time(client, 
     outcomes = _ask(client, cid)
     assert ("adopted", None) in outcomes and all(outcome != "failed" for outcome, _ in outcomes)
     assert calls[:2] == [2, 1] and len(_written(cid)) == outcomes.count(("adopted", None))
+
+
+def test_the_rest_are_written_together_once_the_broken_one_is_found(client, make_case, local, monkeypatch):  # noqa: F811
+    cid, calls = _two_numbers(client, make_case, local, monkeypatch, third=True)
+    record, broken = queue.DecisionQueue._record, []
+
+    def breaks(self, item, outcome, *rest):
+        if outcome == "adopted" and item.position == (broken or broken.append(item.position) or broken)[0]:
+            raise RuntimeError("synthetic")
+        return record(self, item, outcome, *rest)
+    monkeypatch.setattr(queue.DecisionQueue, "_record", breaks)
+    assert sorted(_ask(client, cid)) == [("adopted", None)] * 2 + [("failed", "decision_error")]
+    assert calls == [3, 1, 2] and len(_written(cid)) == 2
 
 
 def test_a_case_that_waits_for_quiet_holds_up_no_other(client, make_case, local, monkeypatch):  # noqa: F811
