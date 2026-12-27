@@ -229,10 +229,6 @@ def _left(case_id, payments):
     return tuple(pair for pair in payments if frozenset(pair) not in same)
 
 
-# How a review says no by itself: another meaning, an answer that moved with the order, or "cannot tell".
-_DENIALS = frozenset({"review_disagree", "review_abstained"})
-
-
 def _broken_off(reason):
     """Whether a review that ended for this reason is recorded as failed, to be asked again, and not as an answer."""
     return queue._OUTCOMES.get(reason, "undecided") != "undecided" or reason == investigate.UNREAD[0]
@@ -389,9 +385,9 @@ def ask(app, case_id, position):
         unsure = all(one.meaning == KIND.yes for _, readings, _ in read for one in readings.values())
         decision = ended("confidence_below_gate" if unsure else "first_disagree", first)
         # Every heading must name the book's own number: the first one that does not ends the question. In a held-out run
-        # the review is asked beside an agreement too, and what it says there is recorded only (`review_path_yes`: 1, 0 where
-        # the review itself said no, and nothing where it ended in any other way).
-        counts, reviews, gate, alone, denied = dict(decision.counts), 0, None, True, False
+        # the review is asked beside an agreement too, and what its path alone gives is recorded only: `review_path_accepts`,
+        # 1 or 0, and beside a 0 `review_path_<reason>` for each way it ended.
+        counts, reviews, gate, ends = dict(decision.counts), 0, None, set()
         for place, ((heading, table), _) in zip(read, headings):
             if not place[0].ask_review:
                 continue
@@ -413,21 +409,22 @@ def ask(app, case_id, position):
             if said.reason == "review_invalid" and (reviewed.failure is None or review.refused_answer(provider)):
                 # The model itself answered badly, as in an investigation: on the same input it would again.
                 said = said._replace(reason="investigation_reply_invalid")
-            alone &= said.passed
-            denied |= said.reason in _DENIALS
+            if not said.passed:
+                ends.add(said.reason)
             if not said.passed and (not place[0].first_yes or _broken_off(said.reason)):
                 # A review that was asked and did not end is no refusal: the whole question is unfinished.
                 gate = said
                 break
         if reviews:
             counts["review_headings"] = reviews
-            if denied:
-                counts["review_path_yes"] = 0
         grant = None
         if gate is None:
             grant, refused = granted(read, reviewed=len(agreed) < len(read))
-            if reviews and alone and grant is not None:
-                counts["review_path_yes"] = 1
+            if grant is None:
+                ends.add(refused or "review_vote_unmeasured")
+        if reviews and heading_meaning.HELD_OUT:
+            counts.update({"review_path_accepts": int(not ends), **{f"review_path_{reason}": 1 for reason in ends}})
+        if gate is None:
             if len(agreed) == len(read):
                 if grant is None:
                     return replace(decision, gate=gates.Gate(False, None, refused or "first_vote_unmeasured"), counts=counts)

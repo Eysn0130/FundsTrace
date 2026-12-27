@@ -276,7 +276,7 @@ def test_the_library_changed_between_two_looks_leaves_nothing_written(client, ma
 @pytest.mark.parametrize("said,outcome,alone", [
     ((_look("OWN"), ("OWN", "OWN")), ("adopted", None), 1),
     ((_look("OTHER"), ()), ("adopted", None), 0),
-    (((_LOOK, gate.says({"answer": "nonsense"})), ()), ("adopted", None), None)], ids=["yes", "no", "invalid"])
+    (((_LOOK, gate.says({"answer": "nonsense"})), ()), ("adopted", None), 0)], ids=["yes", "no", "invalid"])
 def test_a_held_out_run_records_the_review_beside_an_agreement(client, make_case, local, monkeypatch, said, outcome, alone):  # noqa: F811
     monkeypatch.setattr(heading_meaning, "HELD_OUT", True)
     cid, _ = _route(client, make_case, "主卡号码")
@@ -285,7 +285,10 @@ def test_a_held_out_run_records_the_review_beside_an_agreement(client, make_case
     assert _ask(client, cid) == [outcome]
     [row] = db.q_raw("select counts_json from model_attempts where case_id=? and position like 'number:%'", [cid])
     counts = json.loads(row["counts_json"])
-    assert (counts["review_headings"], counts.get("review_path_yes")) == (1, alone)
+    assert (counts["review_headings"], counts["review_path_accepts"]) == (1, alone)
+    # Why the review's own path gave nothing: only the first of these is the review's own no.
+    assert {key for key in counts if key.startswith("review_path_")} - {"review_path_accepts"} == (
+        set() if alone else {"review_path_review_disagree"} if "nonsense" not in str(said) else {"review_path_investigation_reply_invalid"})
 
 
 def test_every_payment_or_none_is_written(client, make_case, local, monkeypatch):  # noqa: F811
