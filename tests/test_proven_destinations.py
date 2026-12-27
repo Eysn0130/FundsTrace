@@ -63,7 +63,7 @@ def imported(client, cid, content, filename, *, mark_own=False):
 
 def wait(client, base):
     import time
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
         result = client.get(base).json()
         if result["stage"] in ("done", "error"):

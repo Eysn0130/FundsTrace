@@ -25,6 +25,7 @@ accounts, or one money is collected under. No other payment to the number is rea
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+import hashlib
 import re
 from typing import NamedTuple
 import unicodedata
@@ -46,6 +47,8 @@ _FOREIGN = re.compile(
     "(?i:other|counter|payee|payer|beneficiary|opposite|merchant|former|old|previous|closed|linked|sender|recipient|voucher|serial|type|name|balance)")
 # A free text, which may write any number in passing.
 _TEXT = re.compile("摘要|备注|说明|附言|用途|(?i:remark|memo|note)")
+# The three lists by their content, for the version of the question they stand before.
+WORDS = "proof-words-" + hashlib.sha256("\0".join(words.pattern for words in (_NUMBERED, _FOREIGN, _TEXT)).encode()).hexdigest()[:16]
 _WITHIN = f"interval {int(mirror_pairs.TOLERANCE.total_seconds())} second"
 # Where a place makes up for too few payments, no second row stands this near either.
 _LONE = "interval 10 minute"
