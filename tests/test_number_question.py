@@ -440,6 +440,27 @@ def test_the_answers_of_a_case_are_written_with_one_calculation(client, make_cas
     assert frozenset(other) in number_question._same(cid) and frozenset(one) not in number_question._same(cid)
 
 
+def test_one_call_takes_no_more_than_its_most_payments(client, make_case, local, monkeypatch):  # noqa: F811
+    """Three numbers, three payments, two to a call: the third is written by a call of its own, and nothing is lost."""
+    assert number_question.PAYMENTS == queue.TOGETHER == 50
+    cid, calls = _two_numbers(client, make_case, local, monkeypatch, third=True)
+    monkeypatch.setattr(queue, "TOGETHER", 2)
+    first = _ask(client, cid)
+    assert calls[0] == 2 and first.count(("adopted", None)) >= 2 and len(_written(cid)) >= 2
+    # What did not fit was looked at in the changed case; if it was put back, the next feed asks it again.
+    if len(_written(cid)) < 3:
+        assert set(first) == {("adopted", None), ("stale", "evidence_changed")}
+        _ask(client, cid)
+    assert len(_written(cid)) == 3 and max(calls) == 2
+
+
+def test_a_number_with_more_payments_than_one_call_takes_reaches_no_model(client, make_case, local, monkeypatch):  # noqa: F811
+    cid, _ = _route(client, make_case, "主卡号码")
+    _, asked = _models(local, monkeypatch, {"主卡号码": "OWN"})
+    monkeypatch.setattr(number_question, "PAYMENTS", 0)
+    assert _ask(client, cid) == [("over_budget", queue.OVER_BUDGET)] and not asked
+
+
 def test_a_write_the_user_waits_for_leaves_the_answers_kept(client, make_case, local, monkeypatch):  # noqa: F811
     cid, calls = _two_numbers(client, make_case, local, monkeypatch)
     write, gave = mirror_pairs.decide_pairs, []

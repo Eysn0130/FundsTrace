@@ -24,6 +24,7 @@ import contextlib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 import functools
+import itertools
 from hashlib import sha256
 import json
 import logging
@@ -231,6 +232,14 @@ class Together(NamedTuple):
     # Raises `foreground.GaveWay` where the user waited for it: nothing is written then. With `to_the_end` it does not
     # give way.
     write: Callable[..., Any]
+    # How many records or payments this answer writes, counted towards the most of one call (`TOGETHER`).
+    size: Callable[[Decision], int] = lambda decision: 1
+
+
+# The most one call of `Together.write` takes, unless its first answer alone is larger. Measured on the large case
+# (2026-12-27): 50 payments in one call took 28 minutes, one took 17. More was not measured, and all of it is done
+# again each time the call gives way to the user.
+TOGETHER = 50
 
 
 class _Release:
@@ -689,7 +698,12 @@ class DecisionQueue:
             ready, tries = list(self._ready.get(case_id, ())), self._tries.get(case_id)
         if not ready:
             return
-        ready = ready[:1] if tries.alone else ready
+        if tries.alone:
+            ready = ready[:1]
+        else:
+            # What does not fit stays kept. Its case has changed by then, so it is looked at anew and asked again if need be.
+            taken = itertools.accumulate(one.item.together.size(one.decision) for one in ready)
+            ready = ready[:max(1, sum(size <= TOGETHER for size in taken))]
         refused, looking = {}, []
 
         def checked(at, item, decision, _):
