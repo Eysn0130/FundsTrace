@@ -221,18 +221,19 @@ def _unread_of(case_id, books):
 
 
 def _of_another_account(case_id, flows):
-    """Whether the files state one of these flows to be one event with a flow of another own account: by a member of the
+    """Whether the files state one of these flows to be one event with the other side of it in another own account: by a member of the
     same event, or by a reference both declare in one scope (event_resolution)."""
     if not flows:
         return False
     from .event_resolution import declared_references
     others = {row["id"]: row["one"] for row in db.q_raw("""with these as materialized (
-                select f.self_account own,abs(f.amount) amount,m.event_id from flows f
+                select f.self_account own,abs(f.amount) amount,f.self_account=f.payer_account pays,m.event_id from flows f
                 left join event_members m on m.case_id=f.case_id and m.flow_id=f.id
                 where f.case_id=? and f.id in (select unnest(?::bigint[])))
             select f.id,coalesce(m.event_id in (select event_id from these where event_id is not null),false) one from flows f
             left join event_members m on m.case_id=f.case_id and m.flow_id=f.id
-            where f.case_id=? and abs(f.amount) in (select amount from these) and f.self_account not in (select own from these)""",
+            where f.case_id=? and abs(f.amount) in (select amount from these) and f.self_account not in (select own from these)
+              and (f.self_account=f.payer_account) not in (select pays from these)""",
         [case_id, sorted(flows), case_id])}
     if any(others.values()):
         return True
@@ -252,8 +253,8 @@ def _tell_elsewhere(case_id, books, keys):
         raws[key].add(balance_chain.account_key(raw))
 
     def of(fact, names):
-        return lambda: _of_another_account(case_id, _flows(fact)) or any(
-            (own is None or own in names) and _may_be(fact, amount, at) for own, amount, at in unread())
+        return lru_cache(maxsize=1)(lambda: _of_another_account(case_id, _flows(fact)) or any(
+            (own is None or own in names) and _may_be(fact, amount, at) for own, amount, at in unread()))
     for (account, _), facts in books.items():
         for fact in facts:
             if fact["reversal"]:

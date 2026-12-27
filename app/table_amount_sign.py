@@ -1897,8 +1897,8 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
                 and unbroken(original, max(map(partner, later), key=lambda fact: (ledgers.moment(fact), ledgers.place(fact))), (back, original)))
 
     def went_on(original, back):
-        """Whether the rows of the one moment of a payment and its reversal, or of the next, go on from the balance the
-        payment left and none from the one the reversal left: then the money stayed out, whichever the page prints first.
+        """Whether a row of the one moment of a payment and its reversal, or of the next, goes on from the balance the
+        payment left: then the money stayed out, or may have, whichever the page prints first and whatever else follows.
         Where none goes on from either, as at the end of a book, the balances they come from say it: a payment that
         leaves what stood before the moment came after its reversal. A row of a pair told so far says nothing of it."""
         if ledgers.moment(original) != ledgers.moment(back):
@@ -1915,7 +1915,7 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
         starts = {ledgers.balance(fact) - ledgers.change(fact, way(fact)) for fact in others(rows[first:last]) if fact["amount"] and way(fact)}
         paid, left = ledgers.balance(original), ledgers.balance(back)
         if paid in starts or left in starts:
-            return left not in starts
+            return paid in starts
         # The balances the moment before may have ended on: all of that moment, for the page is no evidence of its order.
         earlier = rows[bisect_left(rows, ledgers.moment(rows[first - 1]), key=ledgers.moment):first] if first else []
         stood = {ledgers.balance(fact) for fact in (*earlier, *others(rows[first:end]))}
