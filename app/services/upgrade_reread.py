@@ -339,6 +339,8 @@ from .cases import ServiceError
 #      hours earlier, and an equal payment of another day of the week carries the question which of them came back.
 #      No reversal takes back another print of itself: a payment and its reversal printed twice in one second leave whole.
 #      A pair stays where the row after the second runs on from the balance that only the payment left.
+#      A reversal that the balances prove moved money takes its payment back also where the page prints a row with the
+#      same balance above it; formerly both counted.
 #  80  posting-identity-v18: an account that its table lists whole more than once counts once also where its times and
 #      balances disagree; formerly a few of the repeated rows counted twice and were asked.
 REREAD_GENERATION = 80
