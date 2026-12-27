@@ -149,4 +149,5 @@ def test_narrow_re_decision_equals_the_full_one(client, database, make_case, see
     for cid, batch in zip(cases.values(), dated_batches):
         with narrow(cid == cases["narrow"]):
             assert client.delete(f"/api/batches/{batch}", params={"case_id": cid}).status_code == 200
+            assert tracing.refresh(cid) is not False and not tracing.needs_refresh(cid)
     assert state(client, database, cases["full"]) == state(client, database, cases["narrow"])

@@ -2198,7 +2198,8 @@ def carry_verifications(case_id, receipts):
         sources.setdefault((row["flow_id"], row["sha256"], row["member_path"], row["member_sha256"], int(row["source_row"])),
                            row["source_id"])
     revision, carried = analysis_snapshot.revision(case_id), {}
-    for flow_id, anchor_id, receipt in receipts:
+    # Of two records that are one now, a check that proved something goes before one that is open.
+    for flow_id, anchor_id, receipt in sorted(receipts, key=lambda item: item[2].get("business_status") != "verified"):
         citation = receipt.get("citation")
         if flow_id not in carried and (source_id := sources.get((flow_id, *(receipt.get("record") or ())))):
             carried[flow_id] = {**receipt, "analysis_revision": revision, "flow_id": str(flow_id),
