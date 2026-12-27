@@ -236,6 +236,8 @@ class _ReviewExchange:
         # The first failure of a review keeps its stage.
         if self.terminal_failure is None:
             self.terminal_failure = stage
+            # The gate's own fixed words, never the model's.
+            self._trace("refused", stage=stage, why=message)
         raise ValueError(message)
 
     def _check_active(self):
@@ -513,7 +515,20 @@ class _ReviewExchange:
                         withdrawn_because=withdrawn or None, window_tokens=self.window_tokens,
                         reasoning_allowance=reasoning, reasoning_tokens=entry.get("reasoning_tokens"),
                         reasoning_spent=entry.get("reasoning_spent", False), reasoning=thought or None)
-            return body, wire.terminal(body, self.provider.protocol)
+            try:
+                return body, wire.terminal(body, self.provider.protocol)
+            except wire.TextBesideCall:
+                if not (self.tools and approved.get("tools")):
+                    raise
+                # A sentence before a tool call ("I look at the samples next"). The server's grammar binds the call,
+                # not the text before it, and at temperature 0 the same turn would come again. The text is dropped
+                # as reasoning is: it is no answer and never reaches the host, a later turn or the receipt (a
+                # tester's trace, where one is on, holds it). The call then passes every check a call without text
+                # passes.
+                body, text = wire.without_text(body)
+                entry["text_dropped"] = True
+                self._trace("text_dropped", turn=len(self.requests), text=text)
+                return body, wire.terminal(body, self.provider.protocol)
         except wire.TerminalFailure as exc:
             if (approved.get("tools") and self.answer_schema is not None and self.provider.answer_format == "json_schema"
                     and exc.stage in ("proposal_unparseable", "proposal_shape_invalid")):
@@ -526,6 +541,7 @@ class _ReviewExchange:
                 entry["mixed_submission"] = True
                 return body, None
             self.terminal_failure = exc.stage
+            self._trace("refused", stage=exc.stage, why=str(exc))
             raise
         except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
             # The reader or server failed. No evidence of a bad model answer.
@@ -565,7 +581,7 @@ class _ReviewExchange:
                 "tool_failures": [list(failure) for failure in self.tool_failures],
                 "final_round_constrained": bool(self.tools) and self.answer_constrained,
                 "native_turns": [{key: entry[key] for key in ("withdrawn_because", "reasoning_budget_tokens",
-                                                               "reasoning_spent", "synthetic") if key in entry}
+                                                               "reasoning_spent", "synthetic", "text_dropped") if key in entry}
                                  for entry in self.requests]}
 
     def _may_correct(self):

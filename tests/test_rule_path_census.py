@@ -44,9 +44,18 @@ def test_every_wrong_column_of_a_real_layout_is_fed_and_the_open_ones_are_told(c
         assert row["wrong_columns"] >= 6 and row["capped"] == 5
         # 装得下的才算近似反例，还差几道按它算。
         assert row["near_columns"] < row["wrong_columns"] and row["missing"] == 300 - row["near_capped"]
-    # 表里自己待认的两列都由核证认出，没有剩给模型的题。
-    assert report["asked"] == {"columns": 2, "verified:time_part": 1, "verified:currency": 1}
+    # 币种列每行都读得出人民币，不必再问；时间列由核证认出，没有剩给模型的题。
+    assert report["asked"] == {"columns": 1, "verified:time_part": 1}
     assert found.remaining == [] and all("合成" not in json.dumps(row) for row in found.passed)
+
+
+def test_a_currency_the_rows_do_not_settle_is_still_asked_about_and_verified(client, tmp_path):
+    book = _book(tmp_path / "合成外币.csv")
+    book.write_text(book.read_text(encoding="utf-8").replace("人民币", "美元"), encoding="utf-8")
+    found = census.Census()
+    census.look(found, client, 1, book)
+    assert found.report()["asked"] == {"columns": 2, "verified:time_part": 1, "verified:currency": 1}
+    assert found.remaining == []
 
 
 def test_a_wrong_column_that_passes_is_counted_with_its_place_only(client, tmp_path, monkeypatch):
