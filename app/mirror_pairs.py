@@ -4878,9 +4878,14 @@ def rebuild(case_id):
                                  serials, withheld | disputed)
     # Last, the records no rule above folds: a card paid here, its account's own book there.
     settled = {classes.rep(flow_id) for pair in (*found, *_keeping(three, classes)) for flow_id in pair[:2]} | held
+    # Of pairs folded by count alone nobody says which receipt is whose.
+    grouped = set().union(*together)
+    peers = {one: other for pair in (*found, *_keeping(three + judged, classes)) if pair[0] not in grouped
+             for one, other in (pair[:2], pair[1::-1])}
     carded, waiting = mirror_cards.folds(case_id, classes, settled, classes.expand(frozenset(apart)), serials, balance_conflicts,
                                          {classes.rep(flow_id): number for number, group in enumerate((*groups, *locked))
-                                          if group["verdict"] != "separate" for flow_id in group["members"]})
+                                          if group["verdict"] != "separate" for flow_id in group["members"]},
+                                         peers)
     if carded or waiting:
         found += _keeping([(rule, *((row["cls"], _clock(row)) for row in pair)) for rule, pair in carded], classes)
         settled |= {row["cls"] for _, pair in carded for row in pair}

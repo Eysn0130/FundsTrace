@@ -82,3 +82,44 @@ def test_the_reading_goes_back_with_the_files_it_rests_on(client, make_case):
     [batch] = db.q_raw("select distinct batch_id from flows where case_id=? and self_account like '%303%'", [cid])
     client.delete(f"/api/batches/{batch['batch_id']}", params={"case_id": cid}).raise_for_status()
     assert _state(client, cid) == (["number"] * 4, 4, 0)
+
+
+def _ids(cid, amount, *books):
+    rows = db.q_raw("select id,raw_self_account own from ledger_key_flows where case_id=? and amount=?", [cid, amount])
+    return [next(row["id"] for row in rows if row["own"] == book) for book in books]
+
+
+def _say(cid, pair, verdict, **options):
+    groups = db.q_raw("""select distinct a.group_key from mirror_group_members a join mirror_group_members b using (case_id,group_key)
+        where a.case_id=? and a.flow_id=? and b.flow_id=?""", [cid, *pair])
+    [group] = groups or mirror_pairs.rule_groups(cid, pair) or mirror_pairs.fact_groups(cid, pair)
+    mirror_pairs.decide(cid, group["group_key"], pair, verdict, analysis_snapshot.revision(cid), scope="pair" if groups else "group", **options)
+
+
+def test_a_payment_to_nobody_named_some_minutes_before_may_be_the_one_received(client, make_case):
+    """A paid B, naming nobody, and five minutes later N, for somebody without a book here; B's receipt comes late."""
+    extra = {A: [("2041-03-09 09:55:00", "出", "", "777.00"), ("2041-03-09 10:00:00", "出", N, "777.00")],
+             B: [("2041-03-09 10:00:02", "进", A, "777.00")]}
+    cid = _case(client, make_case, *_members(extra=extra))
+    assert _state(client, cid)[0] == ["number"] * 4
+    assert not db.q_raw("select 1 from mirror_pairs p join flows f on f.id=p.flow_id where p.case_id=? and f.amount=777", [cid])
+
+
+@pytest.mark.parametrize("actor", ["user", "model"])
+def test_an_answer_for_another_book_speaks_against_this_one(client, make_case, actor):
+    extra = {A: [("2041-03-09 10:00:00", "出", N, "777.00")], D: [("2041-03-09 10:00:02", "进", A, "777.00")]}
+    cid = _case(client, make_case, *_members(extra=extra))
+    assert _state(client, cid)[0] == []
+    proof = {"model_proof": {"revision": mirror_pairs._model_revision(cid), "claim": "SYN", "scope_digest": "a" * 64}} if actor == "model" else {}
+    _say(cid, _ids(cid, 777, A, D), "same", actor=actor, **proof)
+    assert _state(client, cid)[0] == ["decided_same"]
+
+
+def test_a_pair_called_the_same_again_counts_for_the_others(client, make_case):
+    cid = _case(client, make_case, *_members(PAYMENTS[:3]))
+    assert _state(client, cid)[0] == ["number"] * 3
+    pair = _ids(cid, 300, A, B)
+    _say(cid, pair, "separate")
+    assert _state(client, cid)[0] == []
+    _say(cid, pair, "same")
+    assert sorted(_state(client, cid)[0]) == ["decided_same", "number", "number"]

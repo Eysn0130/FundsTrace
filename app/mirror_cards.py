@@ -745,12 +745,13 @@ def _held(case_id):
         "select flow_id,role,account,basis from mirror_card_ends where case_id=?", [case_id])}
 
 
-def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked=None):
+def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked=None, peers=None):
     """([(rule, (payer row, payee row))] this rule or that of a number proves one transfer, whether any two wait); stores
     what it read.
 
     ``settled``: the records a user or an older rule decided; ``apart``: the pairs told apart; ``withheld``: records
-    whose balances already speak against their pair; ``asked``: {record: group} of those that wait in one already."""
+    whose balances already speak against their pair; ``asked``: {record: group} of those that wait in one already;
+    ``peers``: {record: its counterpart} of the settled ones where that is known."""
     asked = asked or {}
     answered = _held(case_id)
     step = _Step(case_id, classes, settled, apart, serials, withheld)
@@ -758,7 +759,9 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked
     taken = {row["id"] for pair in found for row in pair} | settled
     from . import number_proof
     written = {**step._ends(found), **answered}
-    numbered, ends = number_proof.folds(case_id, step.links, classes, taken, apart, serials, withheld, written)
+    _write(case_id, written)
+    peers = {**dict.fromkeys(taken), **(peers or {}), **{one["id"]: other["id"] for pair in found for one, other in (pair, pair[::-1])}}
+    numbered, ends = number_proof.folds(case_id, step.links, classes, peers, apart, serials, withheld, written)
     _write(case_id, {**ends, **written})
     taken |= {row["id"] for pair in numbered for row in pair}
     # With what waits here already, so that a record several may belong to is asked about with all of them.
