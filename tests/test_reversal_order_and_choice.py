@@ -280,14 +280,35 @@ def test_one_payment_and_two_like_reversals_of_a_second_leave_one_reversal(clien
     assert left in (["S150", "S202"], ["S150", "S203"]) and _asked(cid) == left[1:]
 
 
-@pytest.mark.parametrize("order", list(itertools.permutations(range(4)))[::3])
+@pytest.mark.parametrize("order", sorted(set(itertools.permutations((0, 1, 0, 1)))))
 @pytest.mark.parametrize("number,others", ((201, 0), (202, 0), (202, 2)))
 def test_a_pair_printed_twice_within_its_second_goes_out_whole(client, make_case, order, number, others):
     """Two prints of a payment and two of its reversal: no reversal takes back another print of itself."""
     paid, back = _row("10:00:00", "100.00", "1300.00", "出", "乙", "消费", 201), _row("10:00:00", "100.00", "1400.00", "出", "乙", "冲正消费", number)
     more = [_row("10:00:00", "11.00", "1389.00", "出", "甲", "消费", 301), _row("10:00:00", "18.00", "1371.00", "出", "甲", "消费", 302)][:others]
-    second = [(paid, back, paid, back)[at] for at in order]
+    second = [(paid, back)[at] for at in order]
     cid = make_case("一秒内成对印两遍")
     _load(client, cid, [FIRST, _row("09:30:00", "100.00", "1400.00", "出", "丙", "消费", 150), *second[:2], *more, *second[2:],
                         _row("11:00:00", "5.00", f"{1366 if others else 1395}.00", "出", "丙", "消费", 400)])
     assert all(payee != PARTIES["乙"] for _, payee, _ in _money_flows(client, cid)) and _asked(cid) == []
+
+
+@pytest.mark.parametrize("order", list(itertools.permutations(range(4)))[1::6])
+def test_two_reversals_of_one_number_in_a_second_do_not_take_each_other_back(client, make_case, order):
+    """1400 - 100 = 1300, + 100 = 1400, - 11 = 1389, - 100 = 1289, + 100 = 1389: both payments came back."""
+    pairs = [_row("10:00:00", "100.00", "1300.00", "出", "乙", "消费", 201), _row("10:00:00", "100.00", "1400.00", "出", "乙", "冲正消费", 209),
+             _row("10:00:00", "100.00", "1289.00", "出", "乙", "消费", 202), _row("10:00:00", "100.00", "1389.00", "出", "乙", "冲正消费", 209)]
+    cid = make_case("两冲正同号")
+    _load(client, cid, [FIRST, _row("09:30:00", "100.00", "1400.00", "出", "丙", "消费", 150), *(pairs[at] for at in order),
+                        _row("10:00:00", "11.00", "1389.00", "出", "甲", "消费", 301), _row("11:00:00", "5.00", "1384.00", "出", "丙", "消费", 400)])
+    assert all(payee != PARTIES["乙"] for _, payee, _ in _money_flows(client, cid)) and _asked(cid) == []
+
+
+@pytest.mark.parametrize("above", (False, True))
+def test_a_written_off_row_is_taken_back_within_its_second(client, make_case, above):
+    """1400 - 100 = 1300, + 100 = 1400: 冲账 names no payment here, and the 冲正 of the second takes it back."""
+    rows = [_row("10:00:00", "100.00", "1300.00", "出", "乙", "冲账", 201), _row("10:00:00", "100.00", "1400.00", "进", "乙", "冲正", 202)]
+    cid = make_case("冲账被冲正")
+    _load(client, cid, [FIRST, _row("09:30:00", "100.00", "1400.00", "出", "丙", "消费", 150), *(rows[::-1] if above else rows),
+                        _row("11:00:00", "5.00", "1395.00", "出", "丙", "消费", 400)])
+    assert all(PARTIES["乙"] not in ends[:2] for ends in _money_flows(client, cid))
