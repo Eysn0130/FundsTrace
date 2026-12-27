@@ -157,6 +157,7 @@ def main(argv=None):
         # A tester's own settings for the review never reach the suite.
         env.pop("FUNDS_TRACE_REVIEW_TRACE_DIR", None)
         env.pop("FUNDS_TRACE_REVIEW_REASONING", None)
+        env.pop("FUNDS_TRACE_HELD_OUT_RUN", None)
         env["PYTHONDONTWRITEBYTECODE"] = "1"
 
         def run(extra):

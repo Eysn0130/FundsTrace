@@ -65,6 +65,10 @@ class Place(NamedTuple):
     alone: int  # of them, cells that hold nothing else
     with_own: int  # of them, cells that also hold one of the book's own numbers in full
     first: tuple  # the first physical rows
+    # Every heading of the place's heading row as written, in column order, so that `headings[column - 1]` is
+    # `heading`. () for rows that are no ledger rows. The table the review sees with its question
+    # (`heading_meaning.look` and `ask_review`: `table=(place.headings, place.column)`).
+    headings: tuple = ()
 
 
 class Found(NamedTuple):
@@ -199,7 +203,10 @@ def search(case_id, number, accounts, *, check, row_limit=ROWS):
                             label = heading.get(column, ("text", ""))[1] if inside and isinstance(heading, dict) else ""
                             role = ("outside" if not inside else roles.get((str(header), str(column)))
                                     or ("unread" if str(header) in placed else "unknown"))
-                            place = places[at] = [str(label or ""), role, 0, 0, 0, []]
+                            row_headings = tuple(str(heading.get(n, ("text", ""))[1] or "")
+                                                 for n in range(1, max(heading, default=0) + 1)
+                                                 ) if inside and isinstance(heading, dict) else ()
+                            place = places[at] = [str(label or ""), role, 0, 0, 0, [], row_headings]
                         place[2] += 1
                         place[3] += whole == asked
                         place[4] += bool(keys & own)
@@ -214,8 +221,9 @@ def search(case_id, number, accounts, *, check, row_limit=ROWS):
                 import_originals.ET.ParseError):
             complete = False
     check()
-    listed = tuple(Place(*at[:4], heading, role, rows, under[at[:3]] if at[4] else 0, alone, with_own, tuple(first))
-                   for at, (heading, role, rows, alone, with_own, first) in places.items())
+    listed = tuple(Place(*at[:4], heading, role, rows, under[at[:3]] if at[4] else 0, alone, with_own, tuple(first),
+                         headings)
+                   for at, (heading, role, rows, alone, with_own, first, headings) in places.items())
     return Found(tuple(sorted(listed, key=lambda place: (place.role == "outside", -place.rows, place.source_id,
                                                          place.member_path, place.header_row, place.column))),
                  members, read, complete)
