@@ -116,7 +116,9 @@ from .table_import import _ISO_CURRENCIES
 # other book names (mirror_relations.one_book). A name alone parts no two books that meet on many days (mirror_mutual).
 # v61: a number nothing explains, which only one book answers on several days, in several amounts and to several books,
 # has its answered payments folded, each by its own receipt (number_proof).
-POLICY = "ledger-mirror-pairs-v61"
+# v62: all lists of one statement are one book to the meeting question, the 120-second rule and the same-number rule. Two
+# rows whose balance shows both moved one book raise no question; a row only another list holds needs its gap in the named one.
+POLICY = "ledger-mirror-pairs-v62"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)
