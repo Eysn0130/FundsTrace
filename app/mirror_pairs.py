@@ -4034,8 +4034,9 @@ def _decisions(case_id, absent=False):
     exactly one record holds such a row now (review of b57bdd9, as the
     same-side answers are found again); otherwise it names no record.
 
-    Model answers that say one number is a book's (``NUMBER_CLAIM``) stand on one ground together: where the user has
-    since said otherwise of one of their pairs, none of them applies, and the others are asked about again.
+    Model answers that say one number is a book's (``NUMBER_CLAIM``) stand on one ground together: every open pair of the
+    number and the book when they were written (``number_proof.Answer.ground``, kept in the proof). Where the user's last word
+    of one of these is otherwise, written by the model or not, none of the answers applies, and their pairs are asked about again.
 
     With ``absent``, what was once answered is asked for, not what applies now: model answers a change has
     set aside are listed too, and a member whose record is gone keeps a negative id of its original row."""
@@ -4043,7 +4044,7 @@ def _decisions(case_id, absent=False):
             f.id is not null present,
             case when d.actor='model' then json_extract_string(try_cast(d.basis_json as json),'$.model_proof.revision') end proof_revision,
             case when d.actor='model' and json_extract_string(try_cast(d.basis_json as json),'$.model_proof.claim')=? then
-                json_extract_string(try_cast(d.basis_json as json),'$.model_proof.scope_digest') end ground
+                json_extract(try_cast(d.basis_json as json),'$.model_proof')::varchar end proof
         from mirror_decisions d join mirror_decision_members m on m.case_id=d.case_id and m.decision_id=d.decision_id
         left join flows f on f.case_id=m.case_id and f.id=m.flow_id
         where d.case_id=?""", [NUMBER_CLAIM, case_id])
@@ -4071,18 +4072,23 @@ def _decisions(case_id, absent=False):
             item["sides"][flow_id] = row["side"]
     if absent:
         return grouped
-    grounds = {row["decision_id"]: row["ground"] for row in rows if row["ground"]}
-    gone = {ground for key, ground in grounds.items() if _overturned(grouped[key], grouped)}
-    return {key: item for key, item in grouped.items() if grounds.get(key) not in gone}
+    proofs = {row["decision_id"]: json.loads(row["proof"]) for row in rows if row["proof"]}
+    gone = {proof["scope_digest"] for key, proof in proofs.items() if _overturned(grouped[key], proof.get("ground") or (), grouped)}
+    return {key: item for key, item in grouped.items() if key not in proofs or proofs[key]["scope_digest"] not in gone}
 
 
-def _overturned(item, decisions):
-    """Whether the user's last word since on the pair of this answer is that it is two, or one of its records and a third."""
-    since = [other for other in decisions.values() if other["actor"] == "user" and other["seq"] > item["seq"]]
-    said = [other for other in since if other["verdict"] == "separate" and item["sides"].keys() <= other["sides"].keys()
-            or other["verdict"] == "same" and not item["sides"].keys().isdisjoint(other["sides"])]
-    last = max(said, key=lambda other: other["seq"], default=None)
-    return last is not None and (last["verdict"] == "separate" or not item["sides"].keys() <= last["sides"].keys())
+def _overturned(item, ground, decisions):
+    """Whether the user's last word on the pair of this answer, or on a pair of its ``ground``, is that it is two; or, on
+    its own pair, that one of its records and a third are one."""
+    own = frozenset(item["sides"])
+    for pair in {own, *map(frozenset, ground)}:
+        said = [other for other in decisions.values() if other["actor"] == "user" and (
+            other["verdict"] == "separate" and pair <= other["sides"].keys()
+            or other["verdict"] == "same" and (pair == other["sides"].keys() or pair == own and not pair.isdisjoint(other["sides"])))]
+        last = max(said, key=lambda other: other["seq"], default=None)
+        if last is not None and (last["verdict"] == "separate" or not pair <= last["sides"].keys()):
+            return True
+    return False
 
 
 def decision_members(case_id, decision_ids):
@@ -5323,11 +5329,16 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
         else:
             _pause_overturned(case_id, stated, verdict)
         basis = json.dumps(basis, ensure_ascii=False)
+        recorded = _decisions(case_id, absent=True)
         now, decision_ids = datetime.now(timezone.utc).replace(tzinfo=None), []
         for offset, stated_members in enumerate(stated):
             decision_ids.append(uuid4().hex)
             replaced = next((fact[1] for pair, fact in sorted(standing.items(), key=lambda entry: sorted(entry[0]))
                              if pair <= set(stated_members)), None)
+            if replaced is None:
+                # An answer set aside with its ground is replaced all the same.
+                replaced = max(((item["seq"], key) for key, item in recorded.items()
+                                if item["actor"] == "model" and item["sides"].keys() == set(stated_members)), default=(0, None))[1]
             db.x("""insert into mirror_decisions(case_id,decision_id,seq,verdict,actor,score_same,basis_json,policy,
                     created_at_utc,supersedes) values (?,?,?,?,?,?,?,?,?,?)""",
                  [case_id, decision_ids[-1], seq + offset, verdict, actor, rows[0]["score_same"], basis, POLICY, now, replaced])

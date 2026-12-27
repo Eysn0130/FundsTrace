@@ -201,3 +201,28 @@ def test_a_number_written_with_another_account_is_known(client, make_case, accou
         load(client, cid, carried("csv", [(CARD_HEAD, [[clock, own, to, card, "", money, way, "CNY", f"S{own[-3:]}{at}", ""]
                                                        for at, (clock, to, card, money, way) in enumerate((rest, row))])])[0])
     assert _answer(cid, book=book).reason in {"number_known", "no_receipt"}
+
+
+@pytest.mark.parametrize("first", [False, True], ids=["never written", "answered by the user first"])
+def test_a_pair_of_the_ground_the_model_did_not_write_takes_it_away_too(client, make_case, first):
+    """The user tells apart a payment to the number that the model left alone: a rival by day stood beside it, or the user
+    had called it one transfer before."""
+    clock, amount = PAYMENTS[0][1:]
+    cid = _case(client, make_case, *_members(PAYMENTS[:4], extra={} if first else {A: [(clock[:10], "出", "", amount)]}))
+    pairs = sorted(_pairs_of(cid))
+    left = next(pair for pair in pairs if db.q_raw("select 1 from flows where id=? and amount=?", [pair[0], amount]))
+    if first:
+        _decide(cid, left, "same")
+    written = [pair for pair in pairs if pair != left]
+    for pair in written:
+        _decide(cid, pair, "same", actor="model", model_proof={
+            "revision": mirror_pairs._model_revision(cid), "claim": mirror_pairs.NUMBER_CLAIM, "scope_digest": "a" * 64, "ground": pairs})
+    assert _decided(cid) >= {row for pair in written for row in pair}
+    _decide(cid, left, "separate")
+    assert _decided(cid) == set()
+    # The user's own later answer replaces the one set aside.
+    _decide(cid, written[0], "same")
+    assert _decided(cid) == set(written[0])
+    [row] = db.q_raw("""select old.actor from mirror_decisions d join mirror_decisions old on old.case_id=d.case_id and old.decision_id=d.supersedes
+        where d.case_id=? order by d.seq desc limit 1""", [cid])
+    assert row["actor"] == "model"
