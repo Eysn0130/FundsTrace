@@ -124,6 +124,31 @@ def test_an_assessed_pair_is_written_read_back_cold_and_overturned(client, datab
     assert registry.reason_class("assessed_paused") == "improvable"
 
 
+def test_models_never_write_that_a_pair_is_two_payments(client, make_case, local, monkeypatch):
+    """The question offers the other row or no answer. Two models sure that it is not the other row change nothing: both rows
+    count, the question stays open for the user, and the write itself refuses such an answer from a model."""
+    cid, anchor, peer = _books(client, make_case)
+    before = state(client, cid)
+    offered = []
+    real = card_queue._offer
+    monkeypatch.setattr(card_queue, "_offer", lambda question, options: offered.append(set(options)) or real(question, options))
+    runtime, _ = _runtime(local, monkeypatch, choice=card_queue._ABSTAIN)
+    review(client, cid, anchor)
+    assert _settled(client, cid, "pair")["outcome"] != "adopted" and runtime.seen
+    assert offered and all(codes == {"R2"} for codes in offered)
+    assert state(client, cid) == before and before[2] == 1 and not _decisions(cid)
+    [group] = review(client, cid, anchor)["mirror_groups"]
+    assert group["verdict"] is None
+    from app import analysis_snapshot
+    with pytest.raises(ValueError):
+        mirror_pairs.decide(cid, group["group_key"], (anchor, peer), "separate", analysis_snapshot.revision(cid),
+                            scope="pair", actor="model", model_proof={"revision": "x"})
+    assert state(client, cid) == before and not _decisions(cid)
+    # The user may.
+    assert decide(client, cid, group, "separate").status_code == 200
+    assert [(row["actor"], row["verdict"]) for row in _decisions(cid)] == [("user", "separate")]
+
+
 def test_without_a_calibrated_unit_nothing_is_written(client, make_case, local, monkeypatch):
     cid, anchor, _ = _books(client, make_case)
     _runtime(local, monkeypatch, path=pair_assessed.PAYEE_PATH)

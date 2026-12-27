@@ -115,17 +115,18 @@ def test_a_ledger_that_posts_once_to_each_key_keeps_them_apart(client, make_case
     """Two keys hold one leg alike, under one number. The payer's own ledger posts twice under that number,
     once to each: two receipts on two ledgers. Paying one of them and a stranger tells nothing of the two."""
     cid = make_case("identity posted twice")
+    # The last two imports wait for the comparison of the two long books: 15 s alone, more beside other tests.
     register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, _busy()))
     register(client, cid, _book("card.csv", "本方卡号", CARD, _busy()))
     stamp, _, _, amount, _, number = _busy()[0]
     batch = [(stamp, ACCOUNT, "借", amount, Decimal("900.00"), number),
              (stamp, THIRD, "借", amount, Decimal("900.00") - amount, number)]
-    stranger = register(client, cid, _book("payer.csv", "本方账号", PAYER, batch, holder="张三"))
+    stranger = register(client, cid, _book("payer.csv", "本方账号", PAYER, batch, holder="张三"), timeout=120)
     joined, held, _ = _read(cid)
     assert len(joined) == 1 and held == {}
     assert withdraw(client, cid, stranger) == 200
     batch[1] = (stamp, CARD, *batch[1][2:])
-    register(client, cid, _book("payer.csv", "本方账号", PAYER, batch, holder="张三"))
+    register(client, cid, _book("payer.csv", "本方账号", PAYER, batch, holder="张三"), timeout=120)
     joined, held, _ = _read(cid)
     assert joined == {} and held[tuple(sorted((ACCOUNT, CARD)))] == "counter_posts_twice"
 

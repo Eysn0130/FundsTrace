@@ -18,7 +18,7 @@ def books(client, make_case):
     def row(own, trade, clock, currency="CNY", *, reverse=False):
         return transaction("SYN-" + own, **SCOPE, **{
             "交易流水号": "SYN-" + trade, "交易时间": "2026-01-01 " + clock,
-            "交易金额": "100.01", "交易币种": currency, "跨账簿事件参考号": "REF-" + trade,
+            "交易金额": "100.01", "交易币种": currency, "跨账簿事件参考号": "REF-1" + trade,
             "付款账号": "SYN-B" if reverse else "SYN-A", "收款账号": "SYN-A" if reverse else "SYN-B"})
 
     cid = make_case("Synthetic query")

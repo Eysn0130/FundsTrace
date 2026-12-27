@@ -30,7 +30,7 @@ from datetime import datetime, time, timedelta
 
 from . import account_identity, account_keys, counterparty, db, mirror_doubts, mirror_pairs, mirror_relations, mirror_same_number
 
-# NAMED_RULE: the two books call the holder by names of two people (v54).
+# NAMED_RULE: the two books call the holder by names of two people (v60).
 RULE, GROUP_RULE, NAMED_RULE = "mutual", "mutual_group", "mutual_name"
 REACH = timedelta(days=15)
 # On so many days, and in so many amounts, two books must meet for a name to part them no more. Not tuned to a case.
@@ -86,7 +86,7 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset()):
     left -= {group[0][0]["id"] for group in mirror_pairs._one_whole(
         case_id, [group for group in found if group[0][0]["id"] in left], dated, classes.unposted, beside=beside, both=True, **claims)}
     # But a number written in full says who is meant, and where the two books meet again and again by it, another name is
-    # what the one book calls the other (v54). Only pairs that pass all else count and fold so, each the only one of its
+    # what the one book calls the other (v60). Only pairs that pass all else count and fold so, each the only one of its
     # days and with nobody else paid the same at that moment, and never the accounts.
     met, renamed = defaultdict(lambda: (set(), set())), []
     for [(payer, payee), *more] in found:
