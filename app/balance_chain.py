@@ -1275,8 +1275,9 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None, 
 class _Movements(defaultdict):
     """The movements of each ledger by clock. ``cards``: {number that keeps a node of its own, a card or a short
     number of two holders: the accounts the case's register or records state for it}; ``words``: {record that
-    writes one of either: what it says of its two ends (``_Words``)}."""
-    cards, words = {}, {}
+    writes one of either: what it says of its two ends (``_Words``)}; ``first(number, number)``: the number that
+    stands for the ledger's, where one ledger has several."""
+    cards, words, first = {}, {}, {}.get
 
     def books(self, own, other, end):
         """Whether a ledger's record books the movement another book records: the ledger's own end the same, and

@@ -4278,17 +4278,22 @@ def reused_numbers(case_id, books=None, rep=None, flow_ids=None):
     are records of one same-side payment (``rep``). With ``flow_ids``, only the numbers these write."""
     rep = rep or (lambda flow_id: flow_id)
     source, params = mirror_relations.comparison_source(books, case_id)
-    only = """ and (self_account,paying,serial) in (select (self_account,paying,serial) from numbered
-                    where id in (select unnest(?::bigint[])))""" if flow_ids is not None else ""
+    # Asked of a few records, only the numbers these write are read: all numbers of a large case do not fit the memory limit.
+    written = [] if flow_ids is None else sorted({row["serial"] for row in db.q_raw(
+        "select distinct trim(trade_no) serial from flows where case_id=? and id in (select unnest(?::bigint[])) and trim(trade_no)<>''",
+        [case_id, sorted(flow_ids)])})
+    if flow_ids is not None and not written:
+        return frozenset()
+    only = " and trim(f.trade_no) in (select unnest(?::varchar[]))" if flow_ids is not None else ""
     rows = db.q_raw(f"""with numbered as materialized (
             select f.id,f.self_account,f.self_account=f.payer_account paying,trim(f.trade_no) serial,
                    f.trade_time,f.trade_time_utc,f.amount,f.balance,f.payer_account,f.payee_account
             from {source} f where f.case_id=? and f.self_account in (f.payer_account,f.payee_account)
-              and f.trade_no is not null and trim(f.trade_no)<>''
+              and f.trade_no is not null and trim(f.trade_no)<>''{only}
         ), repeated as (
             select self_account,paying,serial from numbered group by all having count(*)>1
-        ) select n.* from numbered n join repeated using (self_account,paying,serial)
-        where true{only}""", [*params, case_id, *([sorted(flow_ids)] if flow_ids is not None else [])])
+        ) select n.* from numbered n join repeated using (self_account,paying,serial)""",
+                    [*params, case_id, *([written] if written else [])])
     observations = defaultdict(lambda: defaultdict(list))
     for row in rows:
         if _plain_serial({"trade_no": row["serial"]}) is None:
@@ -5007,7 +5012,12 @@ def _member_rows(case_id, flow_ids):
     ids = sorted(flow_ids)
     if not ids:
         return {}
-    return {row["id"]: row for row in db.q_raw(_ROW_SQL.format(flows=db.case_flows(case_id)), [case_id, ids, ids[0], ids[-1]])}
+    sql = _ROW_SQL.format(flows=db.case_flows(case_id))
+    if len(ids) <= PAIR_PAGE_LIMIT:
+        # Between two records far apart lies most of a large case, which does not fit the memory limit. Written out, the
+        # few IDs themselves reach the scan.
+        sql += f" and f.id in ({','.join(str(int(value)) for value in ids)})"
+    return {row["id"]: row for row in db.q_raw(sql, [case_id, ids, ids[0], ids[-1]])}
 
 
 PAIR_PAGE = 20
