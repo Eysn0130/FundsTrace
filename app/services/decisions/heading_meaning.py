@@ -333,8 +333,9 @@ def outcome(kind, readings, *, threshold=GATE, support=SUPPORT, dissent=DISSENT)
     `threshold` is the first gate: an agreement below it goes to the review. `support` gives each model's line
     for the probability of the allowing meaning; a model that stated no probabilities gives no support.
     `dissent` is the confidence from which a first model's other meaning, named in both orders, takes a
-    review's yes away; None in a held-out run, which applies none. The defaults are the form's own lines at the
-    unraised gate; the product passes `product(...)`, a held-out run `held_out()`."""
+    review's yes away; None in a held-out run, which applies none. The defaults are the unraised gate with the
+    product's support and dissent lines; at that gate they take more agreements than the product does, so a
+    caller passes `product(...)` or `held_out()`, as `plan` does."""
     if set(readings) != set(gates.FIRST) or not all(isinstance(item, Reading) for item in readings.values()):
         raise ValueError("a place is read by the two first models")
     if not GATE <= threshold <= 1 or set(support) != set(gates.FIRST) or not all(
