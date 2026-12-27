@@ -93,6 +93,14 @@ def _arguments():
     return parser.parse_args()
 
 
+def _ready(status, first_only=False):
+    """Whether the runtime can serve a run: the models, and the review host unless only the first models are
+    asked."""
+    review = status.get("review") if isinstance(status, dict) else None
+    return (isinstance(status, dict) and status.get("state") == "ready"
+            and (first_only or isinstance(review, dict) and review.get("state") == "ready"))
+
+
 def _lines(path):
     """The whole lines of a JSON-lines file. A last line cut by a stop is not one."""
     found = []
@@ -380,7 +388,12 @@ def main():
         if args.split:
             runtime._split = True
         try:
-            print("runtime", runtime.status(), flush=True)
+            status = runtime.status()
+            print("runtime", status, flush=True)
+            if not _ready(status, args.first_only):
+                # A run with a model or the review host missing would answer the easy cases and fail the rest
+                # one after another.
+                raise SystemExit("the models or the review host are not ready: nothing was run")
             with Recorder() as recorder:
                 for position, question in enumerate(questions, 1):
                     if not args.first <= position <= last or question["id"] in done:

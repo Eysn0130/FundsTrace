@@ -53,3 +53,14 @@ def test_the_seal_is_checked_before_any_case_and_a_file_that_differs_stops_the_r
 
 def test_the_kinds_are_what_the_command_offers(runner):
     assert set(runner.KINDS) == {"import-party", "number"} and all(callable(run) for run in runner.KINDS.values())
+
+
+def test_a_run_does_not_start_while_a_model_or_the_review_host_is_missing(runner):
+    ready = {"state": "ready", "reason": None, "review": {"state": "ready", "reason": None}}
+    assert runner._ready(ready)
+    assert not runner._ready({**ready, "state": "unavailable", "reason": "models_missing"})
+    assert not runner._ready({**ready, "review": {"state": "pending", "reason": "review_isolation_unavailable"}})
+    assert not runner._ready({"state": "ready"}) and not runner._ready(None)
+    # A run of the first models alone needs no review host.
+    assert runner._ready({**ready, "review": {"state": "pending", "reason": "review_isolation_unavailable"}}, first_only=True)
+    assert not runner._ready({**ready, "state": "unavailable"}, first_only=True)
