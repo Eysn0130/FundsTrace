@@ -62,7 +62,8 @@ BATCH_STEP_LIMIT = 10
 # v34: a waiting row in another ledger of the case that writes none of the account's numbers, and an unread table whose
 # original lists no postings, hide no money of the account: they no longer hold its steps open.
 # v35: what the journal holds and the ledger does not post holds back the ranges of the accounts it could change alone.
-TRACE_POLICY = "trace-window-v35"
+# v36: an open row of no amount, or that closed balances show to be missing nowhere, holds nothing back; one is no ledger of its own.
+TRACE_POLICY = "trace-window-v36"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 
@@ -2473,7 +2474,8 @@ def _waiting_changed(case_id, batch_id, ties=(), *, gone=False):
     reached, every, others, all_undone = [], set(), None, None
     for account, numbers in ledger_navigation.known_numbers(case_id, {step["account"] for step in steps if step["account"]}).items():
         rows, marks = brought, undone
-        if named := [tie for tie in ties if tie & numbers]:
+        one = ledger_navigation.maybe_one(case_id, numbers) if ties else numbers
+        if named := [tie for tie in ties if tie & one]:
             every.add(account)
             numbers = numbers.union(*named)
             others = ledger_navigation.waiting_rows(case_id) if others is None else others

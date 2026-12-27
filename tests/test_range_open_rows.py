@@ -353,3 +353,121 @@ def test_a_traced_step_follows_the_book_that_frees_it(client, make_case, monkeyp
     assert drawn() == {int(anchor), *map(int, out)}
     client.delete(f"/api/batches/{batch}", params={"case_id": cid}).raise_for_status()
     assert drawn() == {int(anchor)}
+
+
+_ONE_COLUMN = "交易时间,交易账号,交易户名,对方账号,对方户名,收付标志,交易金额,余额,币种"
+_NO_PARTY = "交易时间,交易账号,交易户名,收付标志,交易金额,余额,币种"
+_TWO_COLUMNS = "交易时间,交易账号,交易户名,对方账号,对方户名,收入,支出,余额,币种"
+_NEAR = "2026-05-19 09:30:00"
+
+
+def _table(heading, *rows):
+    """Open rows under a heading of their own, beside one posted row of another year that makes it a table of postings."""
+    first = {"交易时间": "2025-01-02 09:00:00", "交易账号": D, "交易户名": "丁", "对方账号": E, "对方户名": "戊", "收付标志": "出",
+             "交易金额": "9.00", "支出": "9.00", "币种": "CNY"}
+    return "\n".join([heading, *(",".join(row.get(name, "") for name in heading.split(",")) for row in (first, *rows))]).encode() + b"\n"
+
+
+@pytest.mark.parametrize("heading,cells,held", [
+    (_ONE_COLUMN, {"交易金额": "0.00"}, False), (_ONE_COLUMN, {"交易金额": "0", "币种": "CNY"}, False),
+    (_NO_PARTY, {"交易金额": "0.00"}, False), (_ONE_COLUMN, {"交易金额": "0", "交易账号": A}, False),
+    (_ONE_COLUMN, {"交易金额": "", "交易时间": _NEAR}, True), (_ONE_COLUMN, {"交易金额": "八", "交易时间": _NEAR}, True),
+    (_ONE_COLUMN, {"交易金额": "0.001", "交易时间": _NEAR}, True),
+    (_ONE_COLUMN, {"交易金额": "0.00/5.00", "交易时间": _NEAR}, True), (_ONE_COLUMN, {"交易金额": "—", "交易时间": _NEAR}, True),
+    (_TWO_COLUMNS, {"收入": "0.00", "支出": "八"}, True), (_TWO_COLUMNS, {"收入": "0.00", "支出": "5.00"}, True),
+    (_TWO_COLUMNS, {"收入": "八", "支出": "0.00"}, True)])
+def test_an_amount_printed_as_zero_moves_nothing_and_one_nobody_read_may(client, make_case, heading, cells, held):
+    cid = _started(client, make_case)
+    _add(client, cid, _table(heading, cells))
+    assert _held(cid) is held
+
+
+@pytest.mark.parametrize("name", ["李四", "定期一本通", ""])
+def test_a_number_without_a_ledger_may_be_of_anyone_whatever_holder_stands_beside_it(client, make_case, name):
+    """The amount is negative beside a flag that says money came in, so the row waits, and what it states makes no
+    ledger of its number. No balances reach around the range."""
+    cid = _started(client, make_case)
+    _add(client, cid, _table(_ONE_COLUMN, {"交易时间": _NEAR, "交易账号": UNBOOKED, "交易户名": name, "收付标志": "进", "交易金额": "-3.00", "币种": "CNY"}))
+    assert _held(cid)
+
+
+def test_a_row_without_stored_cells_is_of_its_own_book_where_its_other_end_is_blank(client, make_case):
+    """What the import noted of the row then says so; without the note nobody knows."""
+    cid = _started(client, make_case, _BOOK)
+    _add(client, cid, _table(_ONE_COLUMN, {"交易时间": _NEAR, "交易账号": D, "交易金额": "3.00", "币种": "CNY"}))
+    _edit(cid, "delete from import_identity_cells where case_id=?", [cid])
+    assert not _held(cid)
+    _edit(cid, """update import_records set details_json=json_merge_patch(details_json,'{"counterparty_basis":null}')
+        where case_id=? and disposition='unresolved'""", [cid])
+    assert _held(cid)
+
+
+@pytest.mark.parametrize("pairs,held", [([(A, D, "same")], True), ([(A, D, "copy_serial_differs")], True), ([(A, D, "number_differs")], False),
+                                        ([(A, D, "names_differ")], True), ([(A, D, "class_number_differs")], True),
+                                        ([(A, E, "copy_serial_differs"), (E, D, "counted_once")], True)])
+def test_a_book_that_may_be_the_accounts_own_shares_its_open_rows(client, make_case, pairs, held):
+    cid = _started(client, make_case, _BOOK)
+    _add(client, cid, _table(_ONE_COLUMN, {"交易时间": _NEAR, "交易账号": D, "交易金额": "3.00", "币种": "CNY"}))
+    assert not _held(cid)
+    for left, right, verdict in pairs:
+        _edit(cid, "insert into ledger_identity_pairs(case_id,left_key,right_key,verdict,shared,detail) values (?,?,?,?,9,'')", [cid, *sorted((left, right)), verdict])
+    assert _held(cid) is held
+
+
+def test_a_card_of_a_book_that_may_be_the_accounts_own_shares_its_open_rows_too(client, make_case):
+    """The card has records of its own, so that it is a book of the case as well."""
+    cid = _started(client, make_case, _carded(_BOOK), statement(CARD, ("2025-01-03 09:00:00", E, "出", "8.00")))
+    _add(client, cid, _table(_ONE_COLUMN, {"交易时间": _NEAR, "交易账号": CARD, "交易金额": "3.00", "币种": "CNY"}))
+    assert not _held(cid)
+    _edit(cid, "insert into ledger_identity_pairs(case_id,left_key,right_key,verdict,shared,detail) values (?,?,?,'copy_serial_differs',9,'')", [cid, *sorted((A, D))])
+    assert _held(cid)
+
+
+def _closing(gap=""):
+    """A's ledger with balances from the day before the range to the day after; ``gap``: one that the balances jump over."""
+    rows, balances = [("2026-05-18 09:00:00", B, "进", "500.00"), ("2026-05-19 09:00:00", B, "进", "100.00"),
+                      ("2026-05-19 10:00:00", C, "出", "60.00"), ("2026-05-20 09:00:00", C, "出", "1.00")], ["500.00", "600.00", "540.00", "539.00"]
+    if gap:
+        balances[2:] = ["543.00", "542.00"]
+    return _with(statement(A, *rows), "交易后账面余额", balances)
+
+
+@pytest.mark.parametrize("heading,rows,gap,held", [
+    (_ONE_COLUMN, [{"交易金额": ""}], "", False), (_ONE_COLUMN, [{"交易金额": "八", "交易账号": ""}], "", False),
+    (_ONE_COLUMN, [{"交易金额": "3.00", "交易账号": A}], "", False),
+    # Its own balance is one the account has, or one it never had by the others.
+    (_ONE_COLUMN, [{"交易金额": "八", "交易账号": A, "余额": "600.00"}], "", False), (_ONE_COLUMN, [{"交易金额": "八", "交易账号": A, "余额": "7.00"}], "", True),
+    (_ONE_COLUMN, [{"交易金额": "3.00", "交易账号": A, "余额": "7.00"}], "", True),
+    (_ONE_COLUMN, [{"交易金额": "八", "交易账号": A, "余额": "539.00"}], "", True),
+    # The one posting the balances miss.
+    (_ONE_COLUMN, [{"交易金额": "3.00"}], "gap", True), (_ONE_COLUMN, [{"交易金额": ""}], "gap", True),
+    # Closed balances do not show what came and went.
+    (_ONE_COLUMN, [{"交易金额": "3.00"}, {"交易金额": "3.00"}], "", True), (_ONE_COLUMN, [{"交易金额": "3.00"}, {"交易金额": "4.00"}], "", False),
+    (_ONE_COLUMN, [{"交易金额": "3.00"}, {"交易金额": "4.00"}, {"交易金额": "7.00"}], "", True),
+    (_ONE_COLUMN, [{"交易金额": ""}, {"交易金额": "4.00"}], "", True), (_ONE_COLUMN, [{"交易金额": ""}, {"交易金额": ""}], "", True),
+    (_ONE_COLUMN, [{"交易金额": ""}, {"交易金额": "0.00"}], "", False),
+    (_ONE_COLUMN, [{"交易金额": ""}, {"交易金额": "4.00", "交易时间": "2026-08-19 09:30:00"}], "", False),
+    (_ONE_COLUMN, [{"交易金额": ""}, {"交易金额": "4.00", "交易时间": ""}], "", True),
+    (_TWO_COLUMNS, [{"收入": "八", "支出": "八"}], "", True)])
+def test_closed_balances_leave_aside_what_they_would_show(client, make_case, heading, rows, gap, held):
+    cid = make_case("SYN closed balances")
+    imported(client, cid, _closing(gap), "a.csv")
+    _add(client, cid, _table(heading, *({"交易时间": _NEAR, "交易账号": UNBOOKED, "币种": "CNY", **row} for row in rows)))
+    ids = [row["id"] for row in db.q_raw("select id from flows where case_id=? and self_account=? order by trade_time", [cid, A])][1:3]
+    picked = sorted(db.q("select * from effective_flows where case_id=? and id in (select unnest(?::bigint[]))", [cid, ids]), key=lambda row: row["trade_time"])
+    found = trace_group_evidence.evidence(A, picked[:1], picked[1:], trace_group_evidence.prepare(cid, A, picked))
+    assert (HELD in found["reasons"]) is held
+    if not gap:
+        assert (found["conditional_group_share"] is None) is held
+        assert ("没有缺记" in found["judgment"]) is not held
+
+
+@pytest.mark.parametrize("end,held", [("2026-05-19 23:00:00", False), ("2026-06-10 00:00:00", True)])
+def test_open_rows_that_cancel_are_looked_for_to_the_end_of_the_period_asked_for(client, make_case, end, held):
+    """The balances close from May to late June, and in and out between them show nowhere."""
+    cid = make_case("SYN period end")
+    imported(client, cid, _closing().replace(b"2026-05-20 09:00:00", b"2026-06-20 09:00:00"), "a.csv")
+    row = {"交易时间": "2026-06-01 09:30:00", "交易账号": A, "交易金额": "30.00", "币种": "CNY"}
+    _add(client, cid, _table(_ONE_COLUMN, row, row))
+    read = principal_ledger.read(cid, A, "CNY", datetime(2026, 5, 19), datetime.fromisoformat(end))
+    assert ("unresolved_source_records" in read["reasons"]) is held

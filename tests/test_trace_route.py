@@ -830,10 +830,10 @@ def test_only_an_independently_dated_gap_outside_the_full_window_can_be_excluded
                  ("2026-05-01 10:00:00", C, "出", "20.01"),
                  ("2026-05-01 11:00:00", D, "出", "30.02"),
                  ("2026-05-02 12:00:00", B, "进", "10.00"))
-    # No reliable own account on the additional posting.
-    raw += f"{clock},,合成甲,{B},合成乙,出,12.00,CNY,0.00,转账\n".encode()
+    # No reliable own account on the additional postings. They take each other back: A's closed balances would show one alone.
+    raw += "".join(f"{clock},,合成甲,{B},合成乙,{side},12.00,CNY,0.00,转账\n" for side in "出进").encode()
     imported(client, cid, raw, "chronology.csv")
-    assert db.q_raw("select count(*) n from import_records where case_id=? and disposition='unresolved'", [cid]) == [{"n": 1}]
+    assert db.q_raw("select count(*) n from import_records where case_id=? and disposition='unresolved'", [cid]) == [{"n": 2}]
     client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
     ids = rows_by(client, cid)
     anchor = ids[B, A, "100.03"]
@@ -911,17 +911,19 @@ def test_unresolved_support_has_a_date_but_no_authority_to_decide_a_pair(client,
     client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
     ids = rows_by(client, cid)
     anchor = ids[B, A, "100.03"]
+    # A's closed balances show one open row to be missing nowhere, whenever it was; where its original changed nobody knows.
     assert trace(client, cid, anchor)["picked_ids"] == (
-        [ids[A, C, "20.01"], ids[A, D, "30.02"]] if kind == "distant" else [])
+        [ids[A, C, "20.01"], ids[A, D, "30.02"]] if kind != "changed" else [])
 
 
-def _route_with_separate_gap(client, make_case):
+def _route_with_separate_gap(client, make_case, day="2026-02-01", sides="出"):
     cid = make_case("SYN retained receipt and a separate missing identity")
     raw = ledger(-100, ("2026-05-01 09:00:00", B, "进", "100.03"),
                  ("2026-05-01 10:00:00", C, "出", "20.01"),
                  ("2026-05-01 11:00:00", D, "出", "30.02"),
                  ("2026-05-02 12:00:00", B, "进", "10.00"))
-    gap = raw.splitlines(keepends=True)[0] + f"2026-02-01 09:00:00,,合成甲,{B},合成乙,出,12.00,CNY,0.00,转账\n".encode()
+    gap = raw.splitlines(keepends=True)[0] + "".join(
+        f"{day} 09:00:00,,合成甲,{B},合成乙,{side},12.00,CNY,0.00,转账\n" for side in sides).encode()
     source = imported(client, cid, gap, "SYN-remote.csv")["result"]["source_id"]
     imported(client, cid, raw, "SYN-window.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
@@ -953,7 +955,7 @@ def test_cold_start_rechecks_the_original_day_behind_a_v8_receipt(client, make_c
 def test_unfinished_gap_scan_never_launches_the_judges(client, make_case, local, monkeypatch):
     from app.services.decisions import pending_clock
 
-    cid, anchor, _, _ = _route_with_separate_gap(client, make_case)
+    cid, anchor, _, _ = _route_with_separate_gap(client, make_case, "2026-05-01", "出进")
     runtime = local()
     monkeypatch.setattr(pending_clock, "MAX_PENDING", 0)
     assert trace(client, cid, anchor)["picked_ids"] == []

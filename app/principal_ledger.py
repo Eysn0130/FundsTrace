@@ -37,7 +37,8 @@ _WINDOW = """(coalesce(f.trade_time_utc,f.trade_time) between ? and ? or coalesc
 
 def limitations(*loaded):
     """What the ranges over these ledgers (``read``) leave open."""
-    return [*EVIDENCE_LIMITATIONS, *(["open_rows_of_another_currency"] if any(item.get("open_rows_beside") for item in loaded) else [])]
+    return [*EVIDENCE_LIMITATIONS, *(["open_rows_of_another_currency"] if any(item.get("open_rows_beside") for item in loaded) else []),
+            *(["open_rows_outside_closed_balances"] if any(item.get("open_rows_closed") for item in loaded) else [])]
 
 
 def units(value):
@@ -270,7 +271,7 @@ def read(case_id, account, currency, start, end):
     # What the journal holds and the ledger does not post holds back the accounts whose money it could change. A
     # caller's completeness assertion cannot override such a gap.
     from . import ledger_navigation
-    held, beside = ledger_navigation.unposted_of(case_id, account, currency)
+    held, beside, closed = ledger_navigation.unposted_of(case_id, account, currency, rows, start, end)
     reasons += held
     if db.q_raw("select 1 from event_members where case_id=? and status='conflict' limit 1", [case_id]):
         from . import event_resolution
@@ -289,7 +290,7 @@ def read(case_id, account, currency, start, end):
         except (TypeError, ValueError):
             reasons.append("amount_evidence_unknown")
     return {"status": "unknown" if reasons else "ready", "reasons": sorted(set(reasons)), "rows": rows,
-            **({"open_rows_beside": beside} if beside else {})}
+            **({"open_rows_beside": beside} if beside else {}), **({"open_rows_closed": closed} if closed else {})}
 
 
 def source_order(group, metadata):
