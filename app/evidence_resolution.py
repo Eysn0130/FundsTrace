@@ -28,7 +28,7 @@ from . import account_keys, analysis_snapshot, counterparty, db, table_direction
 from .table_import import PAYMENT_SOURCE_PROFILE, CSV_TAIL_FINANCIAL_PROFILES, DEPOSIT_CSV_TRIAL_PROFILES, TRIAL_MEMBER_ARCHIVE_PROFILE, TRIAL_TABLE_PROFILES
 
 POLICY = "typed-account-evidence-v1"
-CARD_PROJECTION = "endpoint-cards-v12-short-accounts"
+CARD_PROJECTION = "endpoint-cards-v13-repeated-card"
 _SCOPED_EQUAL_REASON = "scoped_equal_account_card_declaration"
 DETAIL_FIELD = "resolution_evidence"
 TRIAL_LEAF_OCCURRENCE_PREFIX = "trial-leaf:"
@@ -1192,6 +1192,12 @@ def _project(evidence, collect_endpoints, staging):
         case.card_accounts = short | claims | {
             number: {nodes.get(account, account)} for number, account in currency_ledgers.items()}
 
+    @lru_cache(maxsize=128)
+    def given(card):
+        """The other accounts the registers of the case give a card, and those with their subaccounts."""
+        ledgers = card_ledgers[card] - {card}
+        return ledgers, ledgers | {child for (_, parent), children in children_by_parent.items() if parent in ledgers for child in children}
+
     # A ledger recurs as both self and one side of many observations. Cache
     # only within this replay: the mutable targets belong to these declarations.
     @lru_cache(maxsize=128)
@@ -1334,7 +1340,15 @@ def _project(evidence, collect_endpoints, staging):
                 allowed = set(targets)
                 for parent in targets:
                     allowed.update(children_by_parent.get((bank, parent), ()))
-                conflict = bool(number and targets and number not in allowed) or mixed and ambiguity and bool(card_targets.get((bank, number), set()))
+                # A register that writes the card in its account column too states no account: it speaks for none and
+                # against none. Then what other registers of the case give the card counts, whatever bank stands beside
+                # it, and two accounts that rows write beside the card still contradict each other.
+                stated = targets - {card}
+                if targets and not stated:
+                    stated, theirs = given(card)
+                    allowed |= theirs
+                    stated = stated or len(beside.get(card, set()) | counter_cards.get(card, set())) > 1
+                conflict = bool(number and stated and number not in allowed) or mixed and ambiguity and bool(card_targets.get((bank, number), set()))
                 state = "conflict" if conflict else "unscoped" if bank.startswith("unscoped:") else "identifier_undetermined" if kind == "identifier" else "card_only" if kind == "card" else "resolved"
                 target["status"] = min(target["status"] or state, state, key=_STATE_RANK.__getitem__)
                 if not collect_endpoints:
