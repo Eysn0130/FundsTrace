@@ -758,4 +758,3 @@ def test_through_the_real_review_gate_a_look_that_answers_without_reading_anythi
     reviewed = meaning.ask_review(idle, PARTY, "往来号码", "several", lambda: True, looked=found)
     assert idle.prompts == [] and reviewed.shown == 0
     assert meaning.review_gate(PARTY, reviewed, measured=True, cited=True) == gates.Gate(False, None, "review_evidence_missing")
-
