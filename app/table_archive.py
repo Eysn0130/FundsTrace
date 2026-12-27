@@ -9,6 +9,7 @@ import hashlib
 import io
 from itertools import islice
 import json
+import lzma
 import re
 from pathlib import PurePosixPath
 import stat
@@ -381,6 +382,39 @@ def member_batches(source):
         source.seek(0)
 
 
+def _entry_limits(profile):
+    """The entries and unpacked bytes one reading takes."""
+    return ((EVIDENCE_MAX_MEMBERS, EVIDENCE_MAX_EXPANDED_BYTES) if profile in EVIDENCE_PROFILES
+            else (MAX_MEMBERS, MAX_EXPANDED_BYTES))
+
+
+def listed_over_limit(source, profile):
+    """Whether the listing already shows that one reading stops at a limit and batches follow.
+
+    It only chooses the way: every reading still counts what it opens. A listing
+    that cannot be read, or leaves nothing to split, is left to the reading.
+    So is a directory: one reading takes more of it than a batch holds, and
+    finds paths that repeat across batches.
+    """
+    if profile in EVIDENCE_PROFILES:
+        return False
+    member_limit, expanded_limit = _entry_limits(profile)
+    try:
+        source.seek(0)
+        with rar_archive.open_archive(source) as archive:
+            entries = archive.infolist()
+            sizes = [info.file_size for info in entries if not info.is_dir()]
+            names = [info.filename for info in entries]
+            nested = tuple(f"{name}/" for name in names if name.lower().endswith((".zip", ".rar", ".7z")))
+            if nested and any(name.startswith(nested) for name in names):
+                return False  # A path beside a nested archive may repeat one inside it.
+            return len(sizes) > 1 and (len(entries) > member_limit or sum(sizes) > expanded_limit)
+    except (zipfile.BadZipFile, RuntimeError, OSError, ValueError):
+        return False
+    finally:
+        source.seek(0)
+
+
 def write_batch(source, names, target):
     """Copy the named top-level members, bytes and paths unchanged, into a new ZIP."""
     source.seek(0)
@@ -400,7 +434,7 @@ def write_batch(source, names, target):
                         sink.write(block)
                 if size != info.file_size:
                     raise table_import.TableImportError("反馈包成员大小校验失败")
-    except (zipfile.BadZipFile, RuntimeError, OSError, ValueError) as error:
+    except (zipfile.BadZipFile, zlib.error, lzma.LZMAError, EOFError, RuntimeError, OSError, ValueError) as error:
         if isinstance(error, table_import.TableImportError):
             raise
         raise table_import.TableImportError("反馈包读取或完整性校验失败，整包未接纳") from None
@@ -2426,9 +2460,8 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
         from .import_staging import stage_plan
         stage_plan(plan)
     budget = {"members": 0, "bytes": 0}
-    member_limit = EVIDENCE_MAX_MEMBERS if profile in EVIDENCE_PROFILES else MAX_MEMBERS
+    member_limit, expanded_limit = _entry_limits(profile)
     record_limit = EVIDENCE_MAX_RECORDS if profile in EVIDENCE_PROFILES else MAX_RECORDS
-    expanded_limit = EVIDENCE_MAX_EXPANDED_BYTES if profile in EVIDENCE_PROFILES else MAX_EXPANDED_BYTES
     seen = set()
     selected = False
     retained = {}  # member path -> why it was retained without being read
