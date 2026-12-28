@@ -81,7 +81,8 @@ licensing.save_key(licensing.issue(licensing.machine_code()))
 from app.main import app
 with TestClient(app) as client:
     # No user action: an interrupted commit is redone once from its retained original.
-    for _ in range(2000):
+    deadline=time.monotonic()+60
+    while time.monotonic()<deadline:
         response=client.get(f'/api/v1/cases/{cid}/imports/{iid}')
         assert response.status_code==200,response.text
         job=response.json()
