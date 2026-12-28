@@ -167,12 +167,12 @@ def _tell_strange(case_id, books, keys):
             continue
         # A book that states no number for any row (one word, zeros or nothing in every cell) has no form of its own.
         longest = max(map(len, written), default=0)
-        # One number on rows of three days and more, as an account's own, was issued to no posting.
+        # One long number on rows of three days and more, as an account's own, was issued to no posting. A short one starts again each day.
         borne_on = defaultdict(set)
         for fact in facts:
             if fact["time"] and not sign.placeholder_number(fact["number"]):
                 borne_on[fact["number"]].add(fact["time"][:10])
-        serials = any(len(days) < 3 for days in borne_on.values())
+        serials = any(len(days) < 3 or not sign._serial(number) for number, days in borne_on.items())
         for fact in backs:
             fact["serials"] = serials
             # Letters before the digits may be a label (NO.), which makes no number longer, or a part of the number:
