@@ -1,11 +1,12 @@
-"""Whether the days and amounts a question names were the ones searched, and whether its hours were searched at all.
+"""Whether the days or the amounts a question names were the ones searched, and whether its hours were searched at all.
 
-Held to what the words say for certain: a period with its month or year written out, and a plain limit on the single payment.
-What is left out, cut short, too wide or turned round is told to the model once, together with the hours (canvas_hours), and
-named in the answer where it stays so.
+Only a question that is read to its last word is held to: one ask, with one period or one plain limit on the single payment,
+and beside it one stretch of hours. Every word must be one of a short list (`_WORDS`). Any other question is left as it was.
+A search that misses the condition is told to the model once, together with the hours (canvas_hours), and what is still
+missed then is named in the answer.
 """
+from calendar import monthrange
 from dataclasses import dataclass, replace
-from datetime import date
 from decimal import Decimal
 import re
 
@@ -13,30 +14,23 @@ from . import canvas_dates, canvas_hours
 
 _LIMITS = ("over", "at_least", "under", "at_most")
 _UNIT = {"千": 1000, "万": 10_000, "亿": 100_000_000}
-_VALUE = r"(?<![\d.,一二两三四五六七八九十百千万亿几数半零])(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?[千万亿]?|[一二两三四五六七八九十百千万零]+)(?:元|块钱?|人民币|美元|美金|港币|港元|欧元)?"
-_NOT = r"(?:不|没有?|未)"
-# Longest first: 不超过 before 超过.
-_BEFORE = [(rf"{_NOT}(?:超过|大于|高于|多于)|至多", "at_most"), (rf"{_NOT}(?:低于|少于|小于)|至少", "at_least"),
-           (r"超过|大于|高于|多于", "over"), (r"不到|不足|低于|少于|小于", "under")]
-_AFTER = [(r"(?:及|或|含)?以上", "at_least"), (r"(?:及|或|含)?(?:以下|以内)", "at_most")]
-# After the limit something must follow that it is the limit of. 他付给周二的超过三万吗 asks about a sum.
-_OF = r"(?=(?:之间)?(?:的(?!对方|人|户|公司|账户|单位|商户)|有|付|收|支|转|流水|交易))"
-_LIMIT = re.compile("|".join(
-    [rf"(?P<between>(?P<low>{_VALUE})(?:到|至|~|～|-|—)(?P<high>{_VALUE})){_OF}",
-     rf"(?P<at_least_c>{_VALUE})(?:及|或|含)?以上(?P<at_most_c>{_VALUE[_VALUE.index(')') + 1:]})(?:及|或|含)?以[下内]{_OF}"]
-    + [rf"(?:{words})(?P<{name}_a>{_VALUE}){_OF}" for words, name in _BEFORE]
-    + [rf"(?P<{name}_b>{_VALUE})(?:{words}){_OF}" for words, name in _AFTER]))
-_LOOSE = re.compile(rf"(?:超过|大于|高于|多于|低于|少于|小于|不到|不足|至多|至少){_VALUE}|{_VALUE}(?:及|或|含)?(?:以上|以下|以内)")
-# A sum, a balance or somebody's total is no limit on the single payment, and 除了 asks for the rest.
-_NO_LIMIT = re.compile(r"总|合计|累计|一共|共计|加起来|余额|平均|每[个人天月年次]|除|不算|不含|不要|不看|不包括|剔除|排除|扣|去掉|其余|其他|其它|剩下")
-
-_MARK = r"(?:\d{4}年(?:\d{1,2}月(?:\d{1,2}[日号])?|[上下]半年|第?[1-4]季度)?|\d{4}-\d{1,2}-\d{1,2}|\d{1,2}月(?:\d{1,2}[日号])?)(?:[上中下]旬)?份?"
-_PERIOD = re.compile(rf"从?(?P<one>{_MARK})(?:(?:到|至|~|～|—)(?P<two>{_MARK}|\d{{1,2}}[日号]))?(?P<open>以后|之后|以来|以前|之前|为止|起|前(?!\d))?")
-# Words beside a date that make it another one, or no period at all: 去年5月, 每月, 4到5月, 5月底, 5月第一周, 5月前10天.
-_OTHER_BEFORE = re.compile(r"(?:[去今明前本上次当]年?|每年?|[\d到至、和\-/.]|截至|截止到?|到)$")
-_OTHER_AFTER = re.compile(r"^(?:[初底末中\d/.\-]|的?(?:第|头|上半|下半|前|后|最后|最初|周)|左右|前后|到|至|~|～|—|、(?!\d{1,2}月)\d)")
-_ONE_PAYMENT = re.compile(r"[那这]一?笔|流水号|编号|借.*还|后来|然后")
-_MORE = re.compile(r"[，,。；;？?！!、]|其中|另外|还有|以及|分别|各|同时|占|相比|对比|比[^例]")
+_COIN = r"(?:元|块钱?|人民币|美元|美金|港币|港元|欧元)"
+_VALUE = r"(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?[千万亿]?|[一二两三四五六七八九十百千万零]+)" + _COIN + "?"
+_APART = r"(?<![\d.,\-一二两三四五六七八九十百千万亿几数半零])"
+# The limit stands before 的. 没有超过三万的付款 may also mean that there is none, and is not read.
+_LIMIT = re.compile("|".join((
+    rf"{_APART}(?P<low>{_VALUE})[到至](?P<high>{_VALUE})之间(?=的)", rf"(?:不超过|不高于|不多于|至多)(?P<at_most_a>{_VALUE})(?=的)",
+    rf"(?:不低于|不少于|至少)(?P<at_least_a>{_VALUE})(?=的)", rf"(?:超过|大于|高于|多于)(?P<over_a>{_VALUE})(?=的)",
+    rf"(?:不到|不足|低于|少于|小于)(?P<under_a>{_VALUE})(?=的)", rf"{_APART}(?P<at_least_b>{_VALUE})[及或]?以上(?=的)",
+    rf"{_APART}(?P<at_most_b>{_VALUE})[及或]?以[下内](?=的)")))
+_MARK = r"(?:\d{4}年(?:\d{1,2}月(?:份|\d{1,2}[日号])?)?|\d{4}-\d{1,2}-\d{1,2}|\d{1,2}月(?:份|\d{1,2}[日号])?)"
+_PERIOD = re.compile(rf"(?<![\d\-/.])从?{_MARK}(?:[到至~～—](?:{_MARK}|\d{{1,2}}[日号]))?(?![\d\-/.])")
+_TOTAL = "一共|总共|合计|总计|加起来|共"
+_WAY = "付给|转给|转(?!账)|付出去?|支出|转出去?|花|付款|收款|收到|收进来?|收入|进账|转入|付|收"
+_ASKING = "多少|哪几|几|哪些|哪|什么|谁"
+_WORDS = re.compile(
+    rf"(?P<way>{_WAY})|(?P<total>{_TOTAL})|(?P<asking>{_ASKING})|(?P<who>[他她]|本方|本人|这个账户|该账户|本案|N)|(?P<rest>请|帮我|给我|查一下|查查|看一下|看看|列出来?|列一下|"
+    r"把|导出成?|Excel|有没有|单笔|金额|之间|期间|那天|当天|当日|这天|发生|流水|交易|转账|钱|笔|有|过|了|的|里|内|在|是|给|吗|呢)", re.I)
 
 
 @dataclass(frozen=True)
@@ -46,14 +40,6 @@ class Asked:
     words: str
     fill: str
     held: frozenset = frozenset()
-
-
-def one_ask(question):
-    """Whether the question asks one thing, so that all its conditions belong together."""
-    plain = re.sub(r"\s+|(?<=\d),(?=\d{3})", "", question)
-    # ，分别是什么？ asks for more of the same payments.
-    plain = re.sub(r"[，,](?:分别|都|一共|合计|加起来)*(?:是|有|付给|付了|收了)*(?:什么|哪些|哪几笔|谁|多少|几笔)(?:钱|付的|收的)*(?=[，,？?。]|$)", "", plain)
-    return not _MORE.search(plain.rstrip("，,。；;？?！!"))
 
 
 def _value(text):
@@ -82,58 +68,59 @@ def _value(text):
     return Decimal(total + section + number) or None
 
 
-def limits(question):
-    """[{name of the condition: amount}] for each limit on the single payment, or [] where one cannot be read for certain."""
-    plain = re.sub(r"\s+", "", question)
-    found = []
-    for clause in re.split(r"[，。；;？?！!]|,(?!\d{3})", plain):
-        for match in _LIMIT.finditer(clause):
-            if _NO_LIMIT.search(clause[:match.start()]) or re.match(r"的?(?:除外|以外|之外|不算|不含|不要|不看)", clause[match.end():]):
-                return []
-            groups = {name: text for name, text in match.groupdict().items() if text}
-            if "between" in groups:
-                low, high = groups["low"], groups["high"]
-                if unit := re.search(r"[千万亿]", high):  # 一到五万 may mean either.
-                    if not re.search(r"[千万亿]", low) and (_value(low) or 0) < _UNIT[unit[0]]:
-                        return []
-                one = {"at_least": _value(low), "at_most": _value(high)}
-            else:
-                one = {name[:-2]: _value(text) for name, text in groups.items()}
-            if None in one.values() or len(one) == 2 and one["at_least"] > one["at_most"]:
-                return []
-            found.append(one)
-        if _LOOSE.search(_LIMIT.sub("，", clause)):
-            return []  # Another limit stands there that cannot be read: 超过一万不到五万, 付给他的超过三万吗.
-    return found
-
-
-def periods(question, first, last):
-    """[(words, first day, last day)] of the periods of a question that names its months or years, or [] where one cannot be
-    read for certain. Without a year it is the one year of the books that has these days."""
-    plain = canvas_dates._digits(re.sub(r"\s+", "", question))
-    found = []
-    for match in _PERIOD.finditer(plain):
-        before, after = plain[:match.start()], plain[match.end():]
-        if _OTHER_BEFORE.search(before) and not (found and re.search(r"(?:\d[日号]|月份?|年)[和、]$", before)) or _OTHER_AFTER.search(after) or (
-                canvas_dates.not_these(before, after)):
-            return []
+def read(question, first, last, names=()):
+    """(period as (first day, last day), limit as {condition: amount}, ways of the hours), None for each that is not there, or
+    None where the question is not read to its last word. `names`: the people it may speak of."""
+    plain = re.sub(r"\s+", "", question).rstrip("？?。！!")
+    # 有几笔，分别是什么？ asks for more of the same payments.
+    plain = re.sub(r"(?<=几笔)[，,](?:分别)?(?:是(?:什么|哪些|哪几笔))$", "", plain)
+    for name in sorted({one for one in names if one and len(one) > 1}, key=len, reverse=True):
+        plain = plain.replace(name, "N")
+    # Only the numerals of dates and hours: 三万五千 stays as it is written.
+    plain = re.sub(r"[零〇一二三四五六七八九十]+(?=[年月日号点时])", lambda one: canvas_dates._digits(one[0]), plain)
+    # Days before amounts: 2026-04-15 is no 4 to 15.
+    periods, plain = _PERIOD.findall(plain), _PERIOD.sub("D", plain)
+    hours = canvas_dates.hours(question)
+    stretches, plain = [one[0] for one in canvas_dates._CLOCKS.finditer(plain)], canvas_dates._CLOCKS.sub("H", plain)
+    limits, plain = [one.groupdict() for one in _LIMIT.finditer(plain)], _LIMIT.sub("A", plain)
+    if len(periods) + len(limits) > 1 or len(stretches) > 1 or len(hours) != len(stretches) or not (periods or limits or hours):
+        return None
+    found = list(_WORDS.finditer(plain))
+    if _WORDS.sub("", plain).strip("DHA") or any(sum(bool(one[kind]) for one in found) > 1 for kind in ("way", "total", "asking")) or plain.count("N") > 1:
+        return None
+    if limits and (re.search(rf"(?:{_TOTAL}).*A|谁", plain)):
+        return None  # The limit may be meant of a sum.
+    limit = span = None
+    if limits:
+        given = {name: _value(text) for name, text in limits[0].items() if text}
+        if "low" in given:
+            # 一到五万 may mean either, and 4到15 no amount at all.
+            if not re.search(rf"{_COIN}$|[千万亿]", limits[0]["high"]) or re.search("[千万亿]", limits[0]["high"]) and not re.search("[千万亿]", limits[0]["low"]):
+                return None
+            given = {"at_least": given["low"], "at_most": given["high"]}
+        limit = {re.sub("_[ab]$", "", name): value for name, value in given.items()}
+        if None in limit.values() or len(limit) == 2 and limit["at_least"] > limit["at_most"]:
+            return None
+    if periods:
+        if not first:
+            return None
         try:
-            spans = canvas_dates.ranges(match[0], first, last)
+            spans = [span for span in canvas_dates.ranges(periods[0], first, last) if span[0] <= last and span[1] >= first]
         except canvas_dates.Unread:
-            return []
-        inside = [span for span in spans if span[0] <= last and span[1] >= first]
-        if len(inside) > 1:
-            return []
-        found.append((match[0], *(inside or spans)[0]))
-    return found
+            return None
+        if len(spans) != 1:
+            return None  # Without a year it is the one year of the books that has these days.
+        span, = spans
+    return span, limit, hours[0] if hours else None
 
 
-def _points(marks, given):
-    """The amounts a search takes in, on a scale cut at every limit in play: just below, at and just above each."""
+def _points(marks, given, exact):
+    """The amounts a search takes in, on a scale cut at every limit in play: just below, at and just above each.
+    `exact`: the limits some payment is of. Where none is, 不到一千 and 一千以下 are the same payments."""
     low = [(Decimal(given[name]), edge) for name, edge in (("over", 1), ("at_least", 0)) if name in given]
     high = [(Decimal(given[name]), edge) for name, edge in (("under", -1), ("at_most", 0)) if name in given]
     return frozenset((mark, edge) for mark in marks for edge in (-1, 0, 1)
-                     if all((mark, edge) >= one for one in low) and all((mark, edge) <= one for one in high))
+                     if (edge or mark in exact) and all((mark, edge) >= one for one in low) and all((mark, edge) <= one for one in high))
 
 
 def _said(limit):
@@ -144,31 +131,41 @@ def _said(limit):
 def _asked(facts, searches):
     """The conditions of the question that searches are held to, and the scale of the amounts."""
     from .canvas_answer import of_documents
-    if not facts.question or _ONE_PAYMENT.search(facts.question) or of_documents(facts):
-        return [], ()  # The days and amounts of a paper, or of one payment that is pointed at, are no limits.
-    plain, found = canvas_dates._digits(re.sub(r"\s+", "", facts.question)), []
-    if facts.books and facts.books[0]:
-        low, high = facts.books
-        for words, start, stop in periods(facts.question, low, high):
-            if start == stop and not re.search(rf"{re.escape(words)}(?:那天|当天|当日|这天|的?(?:流水|交易|转账|往来|收支)|有|发生)", plain):
-                continue  # 4月7日借的钱还了吗 is not asked of that day.
-            found.append(Asked("days", f"{start}" if start == stop else f"{start} 至 {stop}", f"when 填 {start} 到 {stop}",
-                               frozenset(range(max(start, low).toordinal(), min(stop, high).toordinal() + 1))))
-    named = limits(facts.question)
-    marks = {value for one in named for value in one.values()} | {Decimal(one.given[name]) for one in searches for name in _LIMITS if name in one.given}
-    found += [Asked("amount", _said(one), "，".join(f"{name} 填 {value:f}" for name, value in one.items()), _points(marks, one)) for one in named]
-    # Hours cut short are the business of canvas_hours. Here is only whether there were any.
-    found += [Asked("hours", "每天 " + canvas_hours.named([ways[0]]), canvas_hours.fill([ways[0]])) for ways in canvas_dates.hours(facts.question)]
-    return found, marks
+    low, high = facts.books or (None, None)
+    if not facts.question or not low or of_documents(facts) or not (found := read(facts.question, low, high, {*facts.own, *facts.parties})):
+        return [], ()
+    (span, limit, ways), asked = found, []
+    marks = {*(limit or {}).values()} | {Decimal(one.given[name]) for one in searches for name in _LIMITS if name in one.given}
+    if span:
+        start, stop = span
+        asked.append(Asked("days", f"{start}" if start == stop else f"{start} 至 {stop}", f"when 填 {start} 到 {stop}",
+                           frozenset(range(max(start, low).toordinal(), min(stop, high).toordinal() + 1))))
+    if limit:
+        asked.append(Asked("amount", _said(limit), "，".join(f"{name} 填 {value:f}" for name, value in limit.items()), _points(marks, limit, facts.exact)))
+    if ways:
+        # Hours cut short are the business of canvas_hours. Here is only whether there were any.
+        asked.append(Asked("hours", "每天 " + canvas_hours.named([ways[0]]), canvas_hours.fill([ways[0]])))
+    return asked, marks
 
 
-def _held(one, kind, marks, books):
-    """What a search takes in of this kind, or None where it has no such condition."""
-    if kind == "hours":
-        return frozenset() if one.timed else None
+def _held(facts, one, kind, marks):
+    """What a search takes in of this kind: all there is, where it has no such condition."""
     if kind == "amount":
-        return _points(marks, one.given) if any(name in one.given for name in _LIMITS) else None
-    return None if one.days is None else frozenset(day for day in one.days if books[0].toordinal() <= day <= books[1].toordinal())
+        return _points(marks, one.given, facts.exact)
+    first, last = (day.toordinal() for day in facts.books)
+    return frozenset(range(first, last + 1)) if one.days is None else frozenset(day for day in one.days if first <= day <= last)
+
+
+def _monthly(one, ask, held):
+    """A table by months has a line for each whole month that is asked for."""
+    if ask.kind != "days" or one.given.get("by") != "月份" or not ask.held <= held:
+        return False
+    return not re.search(r"-\d\d-(?!01)\d\d(?: |$)", ask.words[:11]) and _month_end(ask.words)
+
+
+def _month_end(words):
+    year, month, day = map(int, words[-10:].split("-"))
+    return day == monthrange(year, month)[1]
 
 
 def _look(facts, searches):
@@ -176,33 +173,26 @@ def _look(facts, searches):
     asked, marks = _asked(facts, searches)
     if not asked:
         return [], {}
-    kinds, whole, wrong = list(dict.fromkeys(one.kind for one in asked)), one_ask(facts.question), {}
-    held = [{kind: _held(one, kind, marks, facts.books) for kind in kinds} for one in searches]
-    # A table by months has a line for the month that is asked for.
-    monthly = lambda at, ask: ask.kind == "days" and held[at]["days"] is None and searches[at].given.get("by") == "月份" and "月" in facts.question  # noqa: E731
-    area = {kind: frozenset().union(*(ask.held for ask in asked if ask.kind == kind)) for kind in kinds}
-    inside = lambda at, ask: held[at][ask.kind] is not None and held[at][ask.kind] <= area[ask.kind] and (held[at][ask.kind] & ask.held or not ask.held) or monthly(at, ask)  # noqa: E731
-    for at in range(len(searches)):
-        for kind in kinds:
-            if not any(inside(at, ask) for ask in asked if ask.kind == kind):
-                # Asked one thing, every search has all of its conditions. Else another part may be without them.
-                if whole or held[at][kind] is not None and (kind == "amount" or any(held[at][kind] & ask.held for ask in asked if ask.kind == kind)):
-                    wrong.setdefault(at, set()).add(kind)
-    right = [at for at in range(len(searches)) if at not in wrong]
+
+    def inside(one, ask):
+        if ask.kind == "hours":
+            return one.timed
+        held = _held(facts, one, ask.kind, marks)
+        return held <= ask.held or _monthly(one, ask, held)
+    # One payment looked up by its number is no search for those of the question.
+    looked = {at: one for at, one in enumerate(searches) if "trade_no" not in one.given}
+    wrong = {at: kinds for at, one in looked.items() if (kinds := {ask.kind for ask in asked if not inside(one, ask)})}
+    right = [one for at, one in looked.items() if at not in wrong]
 
     def kept(ask):
-        for at in right:
-            if inside(at, ask):
-                rest = _rest(searches[at], ask.kind)
-                if monthly(at, ask) or ask.held <= frozenset().union(*(
-                        held[other][ask.kind] or () for other in right if inside(other, ask) and _rest(searches[other], ask.kind) <= rest)):
-                    return True
-        return False
+        """Whether one search, or several together under no more conditions than it, went through the whole of it."""
+        return any(ask.kind == "hours" or ask.held <= frozenset().union(*(
+            _held(facts, other, ask.kind, marks) for other in right if _rest(other, ask.kind) <= _rest(one, ask.kind))) for one in right)
     missing = [ask for ask in asked if not kept(ask)]
-    for ask in missing:
-        for at in right:
-            if inside(at, ask) and ask.kind != "hours":
-                wrong.setdefault(at, set()).add(ask.kind)  # Cut short.
+    if missing:
+        for at, one in looked.items():
+            if at not in wrong and (short := {ask.kind for ask in missing if ask.kind != "hours"}):
+                wrong[at] = short  # Cut short.
     return missing, wrong
 
 
@@ -213,8 +203,7 @@ def _rest(one, *kinds):
 def short(facts):
     """(the conditions of the question no search keeps to, the searches to take back for it)"""
     if not facts.searches:
-        # What a free query was limited to is not known here.
-        return (_asked(facts, [])[0], []) if facts.flows or facts.nothing else ([], [])
+        return [], []  # What a free query was limited to is not known here.
     missing, wrong = _look(facts, facts.searches)
     return missing, [facts.searches[at] for at in sorted(wrong)] if missing else []
 
@@ -222,7 +211,7 @@ def short(facts):
 def righted(facts, cut):
     """The searches whose hours stopped short, with the days and amounts of the question where theirs were wrong."""
     asked, _ = _asked(facts, facts.searches)
-    days = frozenset().union(*(one.held for one in asked if one.kind == "days"))
+    days = next((one.held for one in asked if one.kind == "days"), None)
     wrong = {facts.searches[at].block: kinds for at, kinds in _look(facts, facts.searches)[1].items()}
     return [replace(one, given=dict(_rest(one, "amount")) if "amount" in wrong.get(one.block, ()) else one.given,
                     days=days if "days" in wrong.get(one.block, ()) else one.days) for one in cut]
@@ -230,7 +219,7 @@ def righted(facts, cut):
 
 def replaced(facts, cut):
     """Whether the model, sent back, kept to every condition, and what it had asked about before is still asked about."""
-    if short(facts)[0] or not facts.searches:
+    if short(facts)[0]:
         return False
     return all(any(_rest(one, "amount") >= _rest(old, "amount") for one in facts.searches) for old in cut)
 
@@ -238,31 +227,31 @@ def replaced(facts, cut):
 def dropped(facts):
     """The searches that missed a condition and were followed by the same one with it."""
     missing, wrong = _look(facts, facts.searches)
-    if missing:
+    asked, marks = _asked(facts, facts.searches)
+    if missing or not asked:
         return []
-    _, marks = _asked(facts, facts.searches)
-    for at, one in enumerate(facts.searches if one_ask(facts.question) else ()):
-        for kind in ("days", "amount"):
-            # Asked one thing, 4月1日到4月10日 before 4月1日到4月15日 was a slip.
-            mine = _held(one, kind, marks, facts.books)
-            if at not in wrong and mine is not None and any((_held(other, kind, marks, facts.books) or frozenset()) > mine for other in facts.searches[at + 1:]):
+    kind = next((one.kind for one in asked if one.kind != "hours"), None)
+
+    def same(one, other, kinds):
+        return (_rest(one, *kinds) == _rest(other, *kinds) and ("days" in kinds or one.days == other.days)
+                and ("hours" in kinds or (one.start, one.stop) == (other.start, other.stop)))
+    for at, one in enumerate(facts.searches if kind else ()):
+        # 4月1日到4月10日 before 4月1日到4月15日 was a slip. 4月 and 5月 before 4月到5月 are its parts.
+        mine = _held(facts, one, kind, marks)
+        for other in facts.searches[at + 1:] if at not in wrong else ():
+            whole = _held(facts, other, kind, marks)
+            parts = [held for part in facts.searches if same(part, other, {kind}) and (held := _held(facts, part, kind, marks)) < whole]
+            if mine < whole and same(one, other, {kind}) and frozenset().union(*parts) != whole:
                 wrong[at] = {kind}
     return [facts.searches[at] for at, kinds in wrong.items() if any(
-        later not in wrong and _rest(other, *kinds) == _rest(facts.searches[at], *kinds)
-        and ("days" in kinds or other.days == facts.searches[at].days)
-        and ("hours" in kinds or (other.start, other.stop) == (facts.searches[at].start, facts.searches[at].stop))
-        for later, other in enumerate(facts.searches) if later > at)]
+        later not in wrong and same(other, facts.searches[at], kinds) for later, other in enumerate(facts.searches) if later > at)]
 
 
 def told(facts, alone=None):
-    """What to say of the conditions no search kept to. `alone`: a search that goes into a file. Another part may have the rest."""
-    if alone:
-        missing, wrong = _look(facts, [alone])
-        missing = [one for one in missing if one.kind in wrong.get(0, ())]
-    else:
-        missing, _ = short(facts)
-        _, wrong = _look(facts, facts.searches)
-        if one_ask(facts.question) and len(wrong) == len(facts.searches) > 0:
-            nearest = min(wrong.values(), key=len)
-            missing = [one for one in missing if one.kind in nearest]
+    """What to say of the conditions no search kept to. `alone`: a search that goes into a file."""
+    searches = [alone] if alone else facts.searches
+    missing, wrong = _look(facts, searches) if searches else ([], {})
+    if wrong and len(wrong) == len(searches):
+        nearest = min(wrong.values(), key=len)
+        missing = [one for one in missing if one.kind in nearest]
     return f"没有确认按问到的{'、'.join(one.words for one in missing)}查全，以上结果可能不全，或含有不符合的流水。" if missing else ""

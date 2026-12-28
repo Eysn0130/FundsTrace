@@ -175,6 +175,7 @@ class Facts:
     papers: set = field(default_factory=set)  # Numbers of papers the question names.
     orders: dict = field(default_factory=dict)  # {block: the order its records are listed in}
     books: tuple = ()  # The first and last day of the ledgers.
+    exact: set = field(default_factory=set)  # The limits searched by that some payment is exactly of.
     searches: list = field(default_factory=list)  # The days and hours of every search that was answered (canvas_hours).
     ahead: set = field(default_factory=set)  # What the program read before the model's first look.
     repeats: int = 0
@@ -382,6 +383,7 @@ def _asked_side(question):
     """over or under, the side of the amount the question names, or None where it names both or neither."""
     if _REST.search(question):
         return None
+    question = question.replace("有没有", " ")  # 有没有超过三万的 is not 没有超过.
     below, above = bool(_BELOW.search(question)), bool(_ABOVE.search(question))
     return None if below == above else "under" if below else "over"
 
@@ -1132,6 +1134,8 @@ class Flows:
                     raise Refused(f"{error}本案有个对方叫“{named[0]}”，用户说的“{word}”如果是这个人，就去掉 when，填进 payer、payee 或 party 再查。") from None
                 raise Refused(f"{error}{self._parties()}") from None
         self.searched = canvas_hours.search(given, (first, last))
+        if limits := [given[name] for name in _AMOUNTS if name in given and abs(given[name]) < 10 ** 15]:
+            facts.exact |= {row[0] for row in db.execute("select distinct amount from ledger_rows where amount in (select unnest(?::decimal(38,8)[]))", [limits]).fetchall()}
         part = given.get("trade_no", "").upper()
         if part not in facts.papers and "paper" not in facts.objected and (
                 whole := next((one for one in facts.papers if part and part in re.split(r"[-_/]", one)), None)):
