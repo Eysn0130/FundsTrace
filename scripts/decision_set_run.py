@@ -77,8 +77,9 @@ server is started with that switch, for the differently rounded run of the first
 
 `--looked` is a pass of its own, started after the counted part is finished for the range. In the product a case
 whose first models' lines do not stand never reaches the review. This pass asks the review about every such case
-all the same, each of them alike, to show how the review does where the lines would not have helped. It can
-neither pass nor fail a question type.
+all the same, each of them alike, to show how the review does where the lines would not have helped. It never
+helps a question type pass. It speaks against one only for a near-miss that the lines stopped here and let through
+in the first models' other run: what the review says here is then its answer (docs/decision-acceptance.md).
 - It refuses to start unless every case of the range has its answer and was counted under the same kind, form,
   review version, `--held-out` and `--start` as the pass is started with. Do not start a counted run in the same
   output folder while it runs.
@@ -230,7 +231,8 @@ def _in_parts(args, names, out):
             return ended
         code = code or ended
     if args.looked:
-        print("END of all parts; every case the lines stopped is looked at", flush=True)
+        left = len(Log(out, "looked").asks.keys() & set(names) - {entry["id"] for entry in _lines(out / "looked.jsonl")})
+        print(f"END of all parts; {left} of the whole range not looked at" + (" (start again to run them)" if left else ""), flush=True)
     else:
         left = len(set(names) - {entry["id"] for entry in _lines(answers)})
         print(f"END of all parts; {left} of the whole range not answered" + (" (start again to run them)" if left else ""), flush=True)
@@ -925,7 +927,11 @@ def main():
         beyond = set(stopped_by_the_lines([counted[one] for one in wanted], last_details.values(),
                                           lambda detail: lines_stopped(heading_meaning, args.kind, detail)))
         looked.touch()
-        done = {entry["id"] for entry in _lines(looked)}
+        ended = {entry["id"]: entry for entry in _lines(looked)}
+        for name, entry in ended.items():
+            if log.open(name):  # stopped between the case's line and its end in the log
+                log.end(name, "answered", code=entry["reason"])
+        done = set(ended)
         print(f"set of {len(questions)} cases, {args.first} to {last}; the lines stopped {len(beyond)} asked cases, "
               f"{len(beyond & done)} already looked at; "
               f"seal: {'not there' if checked is None else f'{checked} files checked'}", flush=True)
@@ -985,21 +991,28 @@ def main():
                         facts = {}
                     start = {key: facts[key] for key in START_KEYS if key in facts}
                     if args.looked:
-                        # What the review itself said, and nothing of the counted files. A case without an
-                        # answer of the review is written as such: this pass counts for nothing and is not
-                        # repeated for it.
+                        # What the review itself said, and nothing of the counted files. A case that came to its end
+                        # without an answer of the review is written as such and is not asked again.
                         differs = error is None and any(
                             answer.get(name) != counted[question["id"]].get(name) for name in GIVEN[args.kind])
                         yes, reason, stop = looked_outcome(
                             error, recorder.plans, differs, not args.start or start.get("backend") == args.start,
                             recorder.looks, recorder.reviews, recorder.gates)
-                        _write(looked_details, {"id": question["id"], "number": position, **(more if error is None else {}),
+                        # The review gave nothing because the attempt did not end: asked again by the next start, as in the
+                        # counted part and with its limit.
+                        if unread:
+                            outcome = "unread" if log.unread(question["id"]) < registry.UNREAD_ASKS else "answered"
+                        else:
+                            outcome = "no_answer" if error is not None or reason == "another_start" else "answered"
+                        _write(looked_details, {"id": question["id"], "attempt": attempt, "number": position, **(more if error is None else {}),
                                                 "plans": recorder.plans, "gates": recorder.gates, "looks": recorder.looks,
                                                 "reviews": recorder.reviews, "readings": recorder.readings,
                                                 "start": start, "run": run, "seconds": seconds})
-                        _write(looked, {"id": question["id"], "yes": yes, "reason": reason})
-                        log.end(question["id"], "answered" if error is None or unread else "no_answer", unread=unread, code=reason,
-                                answer=answer if error is None else None)
+                        if outcome == "answered":
+                            _write(looked, {"id": question["id"], "yes": yes, "reason": reason})
+                        # `review`: what the review said on the product's own path, where the lines stood this time.
+                        log.end(question["id"], outcome, unread=unread, code=reason, answer=answer if error is None else None,
+                                review=review_answer if error is None else None)
                         print(f"{position}/{len(questions)} looked {seconds}s", flush=True)
                         if error is not None:
                             _drain(app, error)
@@ -1082,8 +1095,9 @@ def main():
             runtime.close()
     end = "END of this part" if args.part else "END"
     if args.looked:
-        print(f"{end}; {len(beyond - {entry['id'] for entry in _lines(looked)})} of the {len(beyond)} cases the lines "
-              "stopped not looked at", flush=True)
+        left = len(beyond - {entry["id"] for entry in _lines(looked)})
+        print(f"{end}; {left} of the {len(beyond)} cases the lines stopped not looked at"
+              + (" (start again to run them)" if left else ""), flush=True)
         return
     wanted = {question["id"] for position, question in enumerate(questions, 1) if args.first <= position <= last}
     left = len(wanted - {entry["id"] for entry in _lines(firsts if args.first_only else answers)})

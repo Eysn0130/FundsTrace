@@ -523,6 +523,29 @@ def test_answers_without_the_log_or_asked_under_another_setting_are_refused(runn
                 start()
 
 
+def test_a_look_beyond_the_lines_that_did_not_end_is_made_up_with_the_same_limit(runner, client, tmp_path, monkeypatch, capsys):
+    calls, given = [], ({**GIVEN, "path": "first"}, {"looks": [], "reviews": [], "readings": []}, None)
+
+    def case():
+        calls.append(True)
+        if len(calls) == 1:
+            return given  # the counted part
+        raise RuntimeError("synthetic") if len(calls) == 3 else _left(runner)
+    start, read = _started(runner, tmp_path, monkeypatch, case)
+    start()
+    monkeypatch.setattr(runner, "stopped_by_the_lines", lambda *_: ["a"])
+    look = lambda: start("--held-out", "--start", "cpu", "--looked")
+    for left in (1, 1, 1, 0, 0):
+        look()
+        assert f"END; {left} of the 1 cases the lines stopped not looked at" in capsys.readouterr().out
+        assert len(read("looked.jsonl")) == 1 - left
+    # Two repeats for a tool, none counted for the fault in between, and the counted files are as they were.
+    assert len(calls) == 5 and read("looked.jsonl") == [{"id": "a", "yes": None, "reason": "question_investigation_tool_failed"}]
+    assert [one["outcome"] for one in read("starts.jsonl") if one["event"] == "end" and one["pass"] == "looked"] == [
+        "unread", "no_answer", "unread", "answered"]
+    assert len(read("answers.jsonl")) == 1 and read("failed.jsonl") == []
+
+
 @pytest.mark.parametrize("reasons,answered", [
     (None, True), (["question_review_isolation_unavailable"], True), (["review_unfinished"], True),
     (["question_model_error"], False), (["question_review_isolation_unavailable", "question_model_timeout"], False),
@@ -602,8 +625,9 @@ def test_a_pass_beyond_the_lines_starts_no_part_unless_the_whole_range_is_counte
             runner._write(tmp_path / "out/answers.jsonl", {"id": str(at)})
             runner._write(tmp_path / "out/details.jsonl", {"id": str(at), "run": {"start": last if at == 6 else "one", "range": [at, at]}})
     process, seen = _parts(tmp_path, "--fresh", "3", "--looked", "--held-out", "--start", "cpu")
-    process.wait(60)
+    said = process.communicate(timeout=60)[0]
     assert len(seen()) == (0 if why else 3) and (process.returncode == 0) == (why is None)
+    assert ("END of all parts; 0 of the whole range not looked at" in said) == (why is None)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="asks for a process by a signal")
