@@ -209,6 +209,20 @@ def test_walks():
     assert not walks({paid: 2}) and not walks({paid: 1, (50, 1000): 1}) and not walks({paid: 1}, 201) and not walks({})
 
 
+def test_one_file_that_writes_a_row_twice_speaks_for_two():
+    paid, back, after = (200, 100), (100, 200), (100, 50)
+
+    def one(opening, closing, moves):
+        return interval_walk.Interval(moves, opening, closing, False, False).one(paid, (1, 2))
+    # The balances need both, allow both, or allow one alone.
+    assert not one(200, 50, {paid: {"a": {1, 2}}, back: {"a": {3}}, after: {"a": {4}}})
+    assert not one(None, None, {paid: {"a": {1, 2}}, back: {"a": {3}}, after: {"a": {4}}})
+    assert one(200, 100, {paid: {"a": {1, 2}}})
+    # Two files that write it once each.
+    assert one(None, None, {paid: {"a": {1}, "b": {2}}, after: {"a": {4}}})
+    assert not one(200, 50, {paid: {"a": {1}, "b": {2}}, back: {"a": {3}}, after: {"a": {4}, "b": {5}}})
+
+
 # An account number and the same number with a sequence, or with a currency's code and a digit.
 MAIN = "110020000001777"
 

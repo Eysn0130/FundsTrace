@@ -1469,8 +1469,7 @@ def _once_within(case, flows, pairs):
         return set()
     from app import account_identity
     intervals = interval_walk.read(case, {key for key, _ in keys.values()}, withheld=account_identity._covered_balances(case))
-    return {pair for pair, (key, move) in keys.items()
-            if not (found := intervals[key]).torn and move in found.moves and found.closes()}
+    return {pair for pair, (key, move) in keys.items() if intervals[key].one(move, pair)}
 
 
 def one_by_balance(case, pairs, vouched=()):

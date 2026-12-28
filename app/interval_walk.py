@@ -80,6 +80,18 @@ class Interval(NamedTuple):
             times[again] += 1
         return walks(times, self.opening, self.closing)
 
+    def one(self, move, pair):
+        """Whether the movements run through with the two flows of ``pair``, which state ``move``, taken as one. Where one
+        listing states both, they also must not run through with the two of them: a listing that writes a row twice
+        speaks for two."""
+        if self.torn or self.unread or move not in self.moves:
+            return False
+        if not any(flows.issuperset(pair) for flows in self.moves[move].values()):
+            return self.closes()
+        times = self.times()
+        times[move] = max(len(flows) - flows.issuperset(pair) for flows in self.moves[move].values())
+        return walks(times, self.opening, self.closing) and not self.closes()
+
     def returns(self, move):
         """Whether as much came back as ``move`` moved: without that no second one leaves the same balance."""
         change = move[1] - move[0]
