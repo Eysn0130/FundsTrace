@@ -119,6 +119,27 @@ def test_a_heading_whose_words_say_the_books_own_opens_the_route_without_a_model
     assert number_question.pending(cid) == []
 
 
+def test_an_answer_the_user_takes_back_waits_and_is_not_asked_again(client, make_case, local, monkeypatch):  # noqa: F811
+    cid, ids = _route(client, make_case, "主卡号码")
+    first, named = ids[A, SHOP, A], [ids[A, A, N], ids[B, A, B]]
+    runtime, asked = _models(local, monkeypatch, {"主卡号码": "OWN"})
+    _reviewer(runtime, (_look("OWN"), ("OWN", "OWN")))
+    before = _walk(client, cid, first)
+    assert _ask(client, cid) == [("adopted", None)] and asked
+    assert frozenset(named) in number_question._same(cid)
+    [group] = mirror_pairs.groups_for_rows(cid, named[:1])
+    mirror_pairs.decide(cid, group["group_key"], named, "open", analysis_snapshot.revision(cid))
+    # Open again as before the answer: not one transfer, and not two either.
+    assert _walk(client, cid, first) == before and _open(cid) == 1
+    assert not mirror_pairs._standing_facts(cid)[0]
+    asked.clear()
+    assert _ask(client, cid)[-1] == ("undecided", number_question.REOPENED) and not asked
+    # The user's own answer settles it.
+    [group] = mirror_pairs.groups_for_rows(cid, named[:1])
+    mirror_pairs.decide(cid, group["group_key"], named, "same", analysis_snapshot.revision(cid))
+    assert _walk(client, cid, first)[0] == [A, B, C, D]
+
+
 @pytest.mark.parametrize("names,reason", [
     ({"房东账号": "OTHER"}, number_question.OTHER),
     ({"弃用卡号": "FORMER"}, number_question.OTHER),
@@ -439,6 +460,18 @@ def test_the_answers_of_a_case_are_written_with_one_calculation(client, make_cas
     [group] = mirror_pairs.groups_for_rows(cid, list(one))
     mirror_pairs.decide(cid, group["group_key"], list(one), "separate", analysis_snapshot.revision(cid))
     assert frozenset(other) in number_question._same(cid) and frozenset(one) not in number_question._same(cid)
+
+
+def test_taking_one_answer_back_leaves_the_other_with_its_proof(client, make_case, local, monkeypatch):  # noqa: F811
+    cid, _ = _two_numbers(client, make_case, local, monkeypatch)
+    assert _ask(client, cid) == [("adopted", None)] * 2
+    [one, other] = [facts["sides"] for facts in mirror_pairs._decisions(cid).values()]
+    [group] = mirror_pairs.groups_for_rows(cid, list(one))
+    mirror_pairs.decide(cid, group["group_key"], list(one), "open", analysis_snapshot.revision(cid))
+    [(pair, fact)] = mirror_pairs._standing_facts(cid)[0].items()
+    assert pair == frozenset(other) and fact[0] == "same"
+    [row] = db.q_raw("select actor,basis_json from mirror_decisions where case_id=? and decision_id=?", [cid, fact[1]])
+    assert row["actor"] == "model" and json.loads(row["basis_json"])["model_proof"]["ground"]
 
 
 @pytest.mark.parametrize("most,writes", [(2, [2, 1]), (0, [1, 1, 1])], ids=["two-to-a-call", "each-larger-than-a-call"])

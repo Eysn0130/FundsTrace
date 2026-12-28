@@ -10519,7 +10519,7 @@
       },
       "MirrorDecisionRequest": {
         "additionalProperties": false,
-        "description": "A user's decision on one pending same-pair group (ticket P0-2).\n\n``scope`` \"group\" answers the whole group (``member_ids`` lists every\nmember). \"pair\" names one payer and one payee record of the group\n(``member_ids`` lists exactly those two), any adjacent pair, also in a\ngroup too large to answer as a whole. A whole-group answer to an\noversized group (more than 64 members), and a whole-group \"same\" whose\nsuggested pairs do not pair every member, are refused with 409\n``mirror_pair_scope_required``. Other refusals name their reason:\n``analysis_revision_stale``, ``mirror_group_changed``, and for a pair\n``mirror_pair_sides``, ``mirror_pair_not_adjacent`` or\n``mirror_pair_already_judged``.",
+        "description": "A user's decision on one pending same-pair group (ticket P0-2).\n\n``scope`` \"group\" answers the whole group (``member_ids`` lists every\nmember). \"pair\" names one payer and one payee record of the group\n(``member_ids`` lists exactly those two), any adjacent pair, also in a\ngroup too large to answer as a whole. A whole-group answer to an\noversized group (more than 64 members), and a whole-group \"same\" whose\nsuggested pairs do not pair every member, are refused with 409\n``mirror_pair_scope_required``. Other refusals name their reason:\n``analysis_revision_stale``, ``mirror_group_changed``, and for a pair\n``mirror_pair_sides``, ``mirror_pair_not_adjacent`` or\n``mirror_pair_already_judged``. ``verdict`` \"open\" takes the standing\nanswer back; without one it is refused with ``mirror_pair_not_judged``.",
         "properties": {
           "analysis_revision": {
             "pattern": "^[0-9a-f]{32}$",
@@ -10553,7 +10553,8 @@
           "verdict": {
             "enum": [
               "same",
-              "separate"
+              "separate",
+              "open"
             ],
             "title": "Verdict",
             "type": "string"
@@ -10586,7 +10587,8 @@
           "verdict": {
             "enum": [
               "same",
-              "separate"
+              "separate",
+              "open"
             ],
             "title": "Verdict",
             "type": "string"
