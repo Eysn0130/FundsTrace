@@ -740,6 +740,10 @@ def _identical(left, right, related):
 _LISTED_BARS = "bar=listed", "bar=row_for_row"
 # The verdict of two numbers whose common rows count once and that are two accounts all the same (``_joined``).
 ONCE = "counted_once"
+# The verdict on two keys that agree only as far as one of them writes the time (``_roughly_coinciding``).
+ROUGH = "copy_time_open"
+# So many days on which each of two such keys has a row the other knows nothing of show two books (``_days_apart``).
+ROUGH_DAYS = 2
 
 
 # A number with fewer digits is an end or a beginning of one: it names nobody by itself.
@@ -1440,11 +1444,11 @@ REFERENCE_STRETCH = 32768
 
 
 def _coinciding(case_id):
-    """``({(left, right): records}, faint, bare)``: the pairs of ledger keys that state a leg alike, those of
+    """``({(left, right): records}, faint, bare, rough)``: the pairs of ledger keys that state a leg alike, those of
     them that number every such leg otherwise or state it without a balance, and those of these where
     neither writes a balance.
 
-    Two passes over the case's own records and no join of the case with
+    Passes over the case's own records and no join of the case with
     itself: the first keeps a hash of each movement (time, amount, balance,
     direction) that two keys state, the second reads those. A serial or a
     counterparty one of the two leaves blank keeps no pair from being
@@ -1453,7 +1457,9 @@ def _coinciding(case_id):
     and amounts: two exports may number one book otherwise. So does a balance
     one of the two leaves out, or both, unless such rows show as many
     amounts; a third pass finds them, where the case has rows without a
-    balance. No pair of keys is compared otherwise.
+    balance. ``rough`` are pairs that agree only as far as one of the two
+    writes the time (``_roughly_coinciding``), in ``SHORT_BALANCES`` balances
+    or more. No pair of keys is compared otherwise.
     """
     from . import db
     pairs, otherwise, faint, bare = Counter(), {}, set(), set()
@@ -1507,7 +1513,58 @@ def _coinciding(case_id):
             pairs[pair] = count["rows"]
             if not count["one_sided"]:
                 bare.add(pair)
-    return pairs, faint, bare
+    rough = set()
+    for pair, (rows, balances) in _roughly_coinciding(case_id).items():
+        if pair not in pairs and len(balances) >= SHORT_BALANCES and not _days_apart(case_id, *pair):
+            faint.add(pair)
+            rough.add(pair)
+            pairs[pair] = rows
+    return pairs, faint, bare, rough
+
+
+def _roughly_coinciding(case_id):
+    """``{(left, right): (rows, balances)}``: the keys that state one day, direction, amount and balance
+    where one of the two writes the day or the minute alone, and no two numbers or other ends. No row of theirs meets
+    another to the second, so that nothing else compares the two. A balance of zero, or of the amount itself (money
+    that comes to an empty account), is no sign of one book."""
+    found = {}
+    for row in _query(f"""select balance,list(distinct {{'k':k,'at':moment,'dated':dated,'serial':serial,'counter':counter}}) written
+            from (select *,coalesce(trade_time_utc,trade_time) moment,trade_time_utc is null and trade_time=trade_time::date dated
+                from ({_OWN}) where {_COUNTED} and balance<>0 and balance<>amount)
+            group by moment::date,trade_time_utc is null,amount,currency,balance,dir
+            having min(k)<>max(k) and min(moment)<>max(moment) and bool_or(second(moment)=0)""", [case_id]):
+        cells = {}
+        for cell in row["written"]:
+            counter = cell["counter"] if counterparty.given(cell["counter"]) else ""
+            cells.setdefault(cell["k"], []).append((cell["at"], cell["dated"], {(_numbered(cell["serial"]), counter)}))
+        if len(cells) > PAIR_FAN:
+            continue
+        for left, right in combinations(sorted(cells), 2):
+            if any(_one_time(one, other) and _compatible(one[2], other[2]) for one, other in product(cells[left], cells[right])):
+                rows, balances = found.setdefault((left, right), (Counter(), set()))
+                rows["rows"] += 1
+                balances.add(row["balance"])
+    return {pair: (rows["rows"], balances) for pair, (rows, balances) in found.items()}
+
+
+def _days_apart(case_id, left, right):
+    """Whether two keys are shown to be two books: on ``ROUGH_DAYS`` days on which both have rows, each has one of which the
+    other states neither the amount nor the balance, that day or a day beside it. What one export leaves out, and what
+    two of one book write in another order, on another date or as one sum, is no such row."""
+    rows = f"""select k,coalesce(trade_time_utc,trade_time)::date as day,currency,dir,amount,balance from ({_OWN})
+        where k in (?,?) and trade_time is not null and amount>0 and dir is not null"""
+    [found] = _query(f"""with legs as materialized ({rows}), alone as (select a.k,a.day from legs a where not exists (
+                select 1 from legs b where b.k<>a.k and b.currency is not distinct from a.currency
+                  and b.day between a.day-1 and a.day+1 and (b.dir=a.dir and b.amount=a.amount or b.balance=a.balance)))
+            select count(*) as days from (select day from alone group by day having count(distinct k)=2)""", [case_id, left, right])
+    return found["days"] >= ROUGH_DAYS
+
+
+def _one_time(one, other):
+    """Whether two ``(moment, day alone, …)`` of one day are one time as far as both state it."""
+    (at, dated, *_), (also, undated, *_) = one, other
+    return (at == also or dated or undated
+            or at.replace(second=0, microsecond=0) == also.replace(second=0, microsecond=0) and 0 in (at.second, also.second))
 
 
 def _unbalanced(case_id):
@@ -1806,7 +1863,7 @@ def _joined(case_id, withheld):
     two accounts stay on the number that states the most (then the one an account would be named by), so that one
     whole book stands there whatever was imported first."""
     from . import db, time_precision
-    pairs, faint, bare = _coinciding(case_id)
+    pairs, faint, bare, rough = _coinciding(case_id)
     if not pairs:
         return {}, {}, [], {}
     parent = {}
@@ -1958,6 +2015,10 @@ def _joined(case_id, withheld):
             _step()
             # A short overlap is inconclusive, not a waiver of contrary evidence.
             reason, verdict, beside = apart(left, right), None, one_table(left, right)
+            if reason is None and (left, right) in rough:
+                # Never joined: their equal rows are asked about (``same_side_pairs``).
+                verdicts[(left, right)] = (ROUGH, pairs[left, right], "")
+                continue
             dealt = beside and reason in ("members_transact", "transfers_unsettled")
             other_reason = apart(left, right, listed=True) if dealt else reason
             if other_reason in (None, "number_differs"):
@@ -3448,10 +3509,16 @@ def repeats(case_id, account, other=None, *, offset=0, limit=PAGE):
         and verdict in ('number_differs','copy_two_numberings','copy_twin_serials')
         and left_key in (select unnest(?::varchar[])) and right_key in (select unnest(?::varchar[])) limit 1""",
                             [case_id, keys, keys]))
+    # Two that agree only as far as one writes the time are listed by the day.
+    rough = bool(db.q_raw("""select 1 from standing_ledger_identity_pairs where case_id=? and verdict=?
+        and left_key in (select unnest(?::varchar[])) and right_key in (select unnest(?::varchar[])) limit 1""",
+                          [case_id, ROUGH, keys, keys]))
+    clock = "coalesce(trade_time_utc,trade_time)::date,trade_time_utc is null" if rough else "trade_time,trade_time_utc"
     pairs = []
     for row in db.q_raw(f"""with own as (select id,k in (select unnest(?::varchar[])) ours,
-                    hash(trade_time,trade_time_utc,amount,currency,dir) h,
-                    {{'id':id,'serial':serial,'counter':counter,'balance':balance}} written
+                    hash({clock},amount,currency,dir) h,
+                    {{'id':id,'serial':serial,'counter':counter,'balance':balance,'at':coalesce(trade_time_utc,trade_time),
+                      'dated':trade_time_utc is null and trade_time=trade_time::date}} written
                 from ({_OWN}) where trade_time is not null and amount>0 and dir is not null
                     and k in (select unnest(?::varchar[])))
             select list(written order by id) filter (where ours) mine,
@@ -3461,7 +3528,7 @@ def repeats(case_id, account, other=None, *, offset=0, limit=PAGE):
         for leg in (*row["mine"], *row["theirs"]):
             leg["counter"] = leg["counter"] if counterparty.given(leg["counter"]) else ""
         alike = [(one["id"], leg["id"]) for one, leg in product(row["mine"], row["theirs"])
-                 if _blank_or_same(one["counter"], leg["counter"])
+                 if _one_time((one["at"], one["dated"]), (leg["at"], leg["dated"])) and _blank_or_same(one["counter"], leg["counter"])
                  and (one["balance"] == leg["balance"] or (one["balance"] is None) != (leg["balance"] is None))
                  and (numbers or _blank_or_same(one["serial"], leg["serial"]))]
         if alike:

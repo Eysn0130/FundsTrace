@@ -315,6 +315,65 @@ def test_equal_rows_without_a_number_of_their_own_are_asked(client, make_case, s
     assert (_counted(client, cid), same_side_pairs.undecided_count(int(cid))) == (27, 12)
 
 
+def _coarse(name, rows, seconds, holder="李四"):
+    """An export of an account with an unrelated number that writes the day (10) or the minute (16) alone."""
+    from test_ledger_identity import _book
+    name, data = _book(name, "本方账号", "6217000088880006", rows, holder=holder)
+    for stamp, *_ in rows:
+        data = data.replace(f"{stamp:%Y-%m-%d %H:%M:%S}".encode(), f"{stamp:%Y-%m-%d %H:%M:%S}"[:seconds].encode())
+    return name, data
+
+
+@pytest.mark.parametrize("first", ["long", "short"])
+@pytest.mark.parametrize("seconds", [10, 16])
+def test_two_unlike_numbers_are_asked_where_one_export_never_writes_the_second(client, make_case, seconds, first):
+    """No row of the one meets a row of the other to the second. Each common row is asked, none is folded."""
+    from test_ledger_identity import _book
+    cid, rows = make_case(), _busy(15)
+    exports = [_book("long.csv", "本方账号", MAIN, rows), _coarse("short.csv", rows[3:], seconds)]
+    for export in exports if first == "long" else exports[::-1]:
+        register(client, cid, export)
+    assert (_counted(client, cid), same_side_pairs.undecided_count(int(cid))) == (27, 12)
+    assert account_identity.repeats(int(cid), MAIN, "6217000088880006")["total"] == 12
+
+
+@pytest.mark.parametrize("seconds", [10, 16])
+@pytest.mark.parametrize("change,holder", [
+    # Two balances in common.
+    (lambda at, amount, balance: (amount, Decimal(5000 + at % 2)) if at < 6 else (amount, balance), "李四"),
+    # Money that comes to an empty account.
+    (lambda at, amount, balance: (amount, amount), "李四"),
+    # Four rows in common, and on the other days each states what the other does not.
+    (lambda at, amount, balance: (amount, balance), "李四"),
+    # Two holders.
+    (lambda at, amount, balance: (amount, balance), "王五"),
+], ids=["two balances", "empty account", "days apart", "two holders"])
+def test_two_accounts_that_share_a_few_rows_by_chance_are_not_asked(client, make_case, seconds, change, holder):
+    from test_ledger_identity import _book
+    cid = make_case()
+    rows = [(START + timedelta(days=5 * at, hours=9, seconds=7), COUNTERS[at % 3], side, *change(at, amount, balance), "")
+            for at, (_, _, side, amount, balance, _) in enumerate(_busy(12))]
+    other = [row if at < (6 if holder == "李四" and row[4] < 6000 else 4) else (*row[:3], row[3] + 7, row[4] + 1000, "") for at, row in enumerate(rows)]
+    register(client, cid, _book("one.csv", "本方账号", MAIN, rows))
+    register(client, cid, _coarse("other.csv", other, seconds, holder))
+    assert (_counted(client, cid), same_side_pairs.undecided_count(int(cid))) == (24, 0)
+    assert account_identity.unread(int(cid)) is None
+
+
+@pytest.mark.parametrize("own,asked", [(1, 6), (2, 0)])
+def test_days_on_which_both_books_state_a_row_of_their_own_show_two(client, make_case, own, asked):
+    """A row that one export leaves out shows nothing: here the second leaves out the last rows but ``own`` of them."""
+    from test_ledger_identity import _book
+    cid = make_case()
+    rows = [(START + timedelta(days=5 * at, hours=9, seconds=7), COUNTERS[at % 3], side, amount, balance, "")
+            for at, (_, _, side, amount, balance, _) in enumerate(_busy(12))]
+    other = [*rows[:6], *((*row[:3], row[3] + 7, row[4] + 1000, "") for row in rows[6:6 + own])]
+    register(client, cid, _book("one.csv", "本方账号", MAIN, rows))
+    register(client, cid, _coarse("other.csv", other, 10))
+    assert (_counted(client, cid), same_side_pairs.undecided_count(int(cid))) == (18 + own, asked)
+    assert account_identity.unread(int(cid)) is None
+
+
 def test_a_large_book_is_read_in_little_memory(client, make_case, database):
     """An interval of a book that holds most of a large case is read without holding the journal of its rows."""
     cid, rows = make_case(), _statement()
