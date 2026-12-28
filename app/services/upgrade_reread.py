@@ -483,6 +483,9 @@ PACKAGE_SAFE_RECORDS = 1_800_000
 # two of the largest originals); the others are parsed at the write, one at a
 # time, each released after its own rows are written (review L3).
 _PARSED_RECORDS = 500_000
+# How many rows of a case are captured in one statement, a larger source apart: withdrawing one file of
+# a large case captures all that were judged beside it, and their facts are joined in memory.
+_CAPTURED_RECORDS = 500_000
 _FOLDER = re.compile(r"[0-9a-f]{32}")
 _worker = None
 _running = None  # the worker thread while it drains; guarded by _worker_lock
@@ -511,11 +514,19 @@ def _row(case_id):
     return rows[0] if rows else None
 
 
+def _unjudged(row):
+    """The entries of files that stay as they were judged beside one withdrawn since (``list_unjudged``)."""
+    return [item for item in json.loads((row or {}).get("review_json") or "[]") if item.get("reason") == UNJUDGED]
+
+
 def _set(case_id, **fields):
     current = _row(case_id) or {"case_id": case_id, "generation": 0, "declined_generation": 0, "state": "none",
                                 "snapshot_dir": None, "staging_dir": None, "write_revision": None,
                                 "summary_json": None, "progress_done": 0, "progress_total": 0,
                                 "code_identity": None, "review_json": None}
+    if "review_json" in fields and (unjudged := _unjudged(current)):
+        # What a re-read lists does not end these: each stays until its own registration is gone.
+        fields["review_json"] = json.dumps([*json.loads(fields["review_json"] or "[]"), *unjudged], ensure_ascii=False)
     current.update(fields, updated_at_utc=_now())
     columns = list(current)
     db.x(f"insert or replace into case_rereads({','.join(columns)}) values ({','.join('?' for _ in columns)})",
@@ -569,7 +580,7 @@ def preserve_pending_copies(case_id, batch_id):
     if not copies:
         return
     state = _row(case_id) or {}
-    waiting = {item["source_id"] for item in json.loads(state.get("review_json") or "[]")}
+    waiting = {item["source_id"] for item in json.loads(state.get("review_json") or "[]") if item.get("reason") != UNJUDGED}
     pending = [copy for copy in copies if copy["source_id"] in waiting
                or _needs_reading(json.loads(copy["request_json"] or "{}"), copy)]
     if not pending:
@@ -736,6 +747,20 @@ _ELSEWHERE = """select (select count(*) from source_number_cells where case_id=?
         from reread_sources union select new_source from reread_sources))"""
 
 
+def _captured_together(case_id, side):
+    """The compared sources in groups of at most ``_CAPTURED_RECORDS`` rows, a larger one alone; never none."""
+    groups, held = [[]], 0
+    for row in db.q_raw(f"""select w.source_id, coalesce(r.n,0) n from (select distinct {side} source_id from reread_sources) w
+            left join (select source_id, count(*) n from import_records where case_id=? group by source_id) r on r.source_id=w.source_id
+            order by w.source_id""", [case_id]):
+        if groups[-1] and held + row["n"] > _CAPTURED_RECORDS:
+            groups.append([])
+            held = 0
+        groups[-1].append(row["source_id"])
+        held += row["n"]
+    return groups
+
+
 def _capture(name, case_id, side, pair):
     """Every record of the compared sources with its complete persisted facts, in the engine (never in Python).
 
@@ -752,13 +777,16 @@ def _capture(name, case_id, side, pair):
     record = ("to_json(struct_pack(k := r.record_key, d := case when r.disposition in ('imported','duplicate') then 'linked' "
               "else r.disposition end, c := r.reason_code, j := r.details_json, hi := c.hi, lo := c.lo))")
     sources = f"(select {side} from reread_sources)"
+    here = "(select unnest(?::varchar[]))"
     # import_transaction fixes join order. Restrict the links before
     # building any hash table of wide flow facts. The effective view still
     # evaluates cancellation and ledger membership against the entire case.
-    db.x(f"""create temp table {name} as
+    for index, group in enumerate(_captured_together(case_id, side)):
+        write = f"create temp table {name} as" if index == 0 else f"insert into {name}"
+        db.x(f"""{write}
         with links as materialized (
             select case_id, source_id, source_row, flow_id from flow_sources
-            where case_id=? and disposition in ('imported','duplicate') and source_id in {sources}),
+            where case_id=? and disposition in ('imported','duplicate') and source_id in {here}),
         facts_here as materialized (
             select id,case_id,{','.join((*_FACT_COLUMNS, *_DISPLAY_COLUMNS))}
             from flows where case_id=? and id in (select flow_id from links)),
@@ -769,7 +797,7 @@ def _capture(name, case_id, side, pair):
             select source_id, member_path, source_row, sum(md5_number_upper(cell)) hi, sum(md5_number_lower(cell)) lo
             from (select *, to_json(struct_pack(h := header_row, w := header_width, c := column_index, t := heading,
                                                 l := literal, k := kind)) cell
-                  from source_number_cells where case_id=? and source_id in {sources}) group by all)
+                  from source_number_cells where case_id=? and source_id in {here}) group by all)
         select s.sha256 original, r.member_path, m.sha256 member, r.source_row, r.source_id, r.record_no, s.filename,
                md5_number_upper({record}) record_hi, md5_number_lower({record}) record_lo,
                f.id flow_id, e.id is not null counted,
@@ -783,14 +811,14 @@ def _capture(name, case_id, side, pair):
                cast(f.amount as varchar) amount, f.currency, f.payer_account, f.payee_account,
                cast(f.trade_time as varchar) trade_time, cast(f.balance as varchar) balance
         from import_records r
-        semi join {sources} wanted on wanted.{side}=r.source_id
+        semi join (select unnest(?::varchar[]) source_id) wanted on wanted.source_id=r.source_id
         join import_sources s on s.case_id=r.case_id and s.source_id=r.source_id
         join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
         left join cells c on c.source_id=r.source_id and c.member_path=r.member_path and c.source_row=r.source_row
         left join links fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
         left join facts_here f on f.case_id=fs.case_id and f.id=fs.flow_id
         left join counted_here e on e.case_id=f.case_id and e.id=f.id
-        where r.case_id=?""", [case_id] * 5)
+        where r.case_id=?""", [case_id, group, case_id, case_id, case_id, group, group, case_id])
     db.x(f"""create temp table {name}_src as
         with described as (
             select i.source_id, i.readings_json reading,
@@ -2327,7 +2355,7 @@ def status(case_id):
         if state == "failed" and _memory_failure(row):
             message = "重读时内存不足，案件保持原样。重新尝试时将逐份解析原件，使用单线程写入。"
         rereadable = None
-        if state == "review" and not review:
+        if state == "review" and not [item for item in review if item["reason"] not in (UNJUDGED, UNJUDGED_UNREADABLE)]:
             message = REVIEWED  # the user went through every original the write held
             rereadable = len(_eligible(case_id))  # what "完成重读" reads again
         can_revert = state == "current" and blocked is None
@@ -2351,8 +2379,39 @@ def _still_to_review(case_id, row):
     # An original unreadable then and readable again now says so (the panel says what happens next).
     back = {source["import_id"] for source in _restored(case_id, row)} if any(
         item.get("reason") == MISSING for item in items) else set()
-    return [{**item, "reason": RESTORED} if item["source_id"] in back else item
-            for item in items if item["source_id"] in active]
+    items = [{**item, "reason": RESTORED} if item["reason"] == MISSING and item["source_id"] in back else item
+             for item in items if item["source_id"] in active]
+    if any(item["reason"] == UNJUDGED for item in items):
+        from . import imports
+        readable = {session["import_id"] for session in db.q_raw("""select * from import_sessions
+            where case_id=? and import_id in (select unnest(?::varchar[]))""", [case_id, [item["source_id"] for item in items]])
+                    if imports._source_available(session)}
+        items = [{**item, "reason": UNJUDGED_UNREADABLE} if item["reason"] == UNJUDGED and item["source_id"] not in readable
+                 else item for item in items]
+    return items
+
+
+def list_unjudged(case_id, kept, again=()):
+    """Inside a withdrawal: list the files that stay as they were judged beside the withdrawn one, ``kept``, until
+    each is replaced or withdrawn itself. ``again``: those judged again now, which leaves nothing open of before."""
+    row = _row(case_id)
+    earlier = _unjudged(row)
+    listed = {item["source_id"]: item for item in earlier if item["source_id"] not in again}
+    for source in db.q_raw("""select source_id import_id,filename from import_sources
+            where case_id=? and source_id in (select unnest(?::varchar[])) order by imported_at,source_id""", [case_id, list(kept)]):
+        listed.setdefault(source["import_id"], _review_item(source, UNJUDGED))
+    if list(listed.values()) != earlier:
+        others = [item for item in json.loads((row or {}).get("review_json") or "[]") if item.get("reason") != UNJUDGED]
+        _set(case_id)  # the row, where the case has none
+        db.x("update case_rereads set review_json=? where case_id=?",
+             [json.dumps([*others, *listed.values()], ensure_ascii=False), case_id])
+
+
+def unjudged_count(case_id):
+    """How many files of the case count as they were judged beside one withdrawn since."""
+    listed = [item["source_id"] for item in _unjudged(_row(case_id))]
+    return db.q_raw("""select count(distinct source_id) n from import_source_operations
+        where case_id=? and active and source_id in (select unnest(?::varchar[]))""", [case_id, listed])[0]["n"] if listed else 0
 
 
 def review_preview_sync(cancelled, case_id, source_id):
@@ -2380,6 +2439,9 @@ DEFERRED = "案件较大，待案件包分片功能上线后再重读"
 MISSING = "source_missing"
 RESTORED = "source_restored"
 RESTORE_FAILED = "restore_failed"
+# A file that counts as it was judged beside one withdrawn since; whose original cannot be read says so.
+UNJUDGED = "judged_beside_withdrawn"
+UNJUDGED_UNREADABLE = "source_judged_beside_withdrawn"
 REVIEWED = "待核原件已处理完"
 _STATES = {
     "deferred": DEFERRED,
