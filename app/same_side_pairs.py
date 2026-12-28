@@ -72,7 +72,8 @@ from .services.import_posting_overlap import vector_relation
 # v20 (2026-12-28; v19 was a candidate that did not join): the balances around a day or a minute tell whether a payment
 # was made once in it (``interval_walk``); what the ledger comparison leaves as two is asked (``_held_apart``), and a
 # pair of one own number settles that of the other.
-POLICY = "same-side-pending-v20"
+# v21 (the same day): a third print of one payment, which another file writes by the day or the minute, is asked too (``_half_timed``).
+POLICY = "same-side-pending-v21"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
 NUMBERS_VERSION = "3"
@@ -887,7 +888,9 @@ def _half_timed(case_id):
     that day, or one the minute alone and another a second of that minute, in one file or two. They may be one
     payment printed twice or two: where they write one transaction number or one balance that is not zero, or one of
     them neither and both the same counterparty, each counts and is asked (ruling of 2026-12-26), unless
-    ``_dated`` settles or asks about the row that writes the day in another file (``_groups``). Each row is asked beside one other, in an order no import decides."""
+    ``_dated`` settles or asks about the row that writes the day in another file (``_groups``). Each row is asked beside
+    one other, those of one minute first, in an order no import decides; a print of a further file is asked beside one
+    of those asked already."""
     from . import time_precision
     book = _book(case_id)
     found = db.q_raw(f"""
@@ -955,22 +958,39 @@ def _half_timed(case_id):
     clocked = {row for row, _ in near if by_id[row]["at"].time() != time.min}
     minutes = time_precision.whole_minutes(case_id, {flow_id: by_id[flow_id]["at"] for flow_id in clocked})
     order = {flow_id: _stable(rows[flow_id]) for flow_id in flows if rows.get(flow_id)}
-    pairs, taken = set(), set()
+    pairs, asked, over = set(), _Classes(), []
 
     def sure(pair):
         one, other = (by_id[flow_id] for flow_id in pair)
         return (not (one["number"] and other["number"]), one["left"] is None or one["left"] != other["left"])
 
     for pair in sorted((pair for pair in near if pair[0] in order and pair[1] in order), key=lambda pair: (
-            sure(pair), order[pair[0]], order[pair[1]], pair)):
+            sure(pair), pair[0] not in clocked, order[pair[0]], order[pair[1]], pair)):
         one, other = pair
-        if taken & set(pair) or confirmed & set(pair) or one in clocked and one not in minutes or any(
+        if confirmed & set(pair) or one in clocked and one not in minutes or any(
                 not row["kind"] or row["verified"] for flow_id in pair for row in rows[flow_id]):
             continue
         if not (by_id[one]["number"] and by_id[other]["number"]) and _numbers_differ(rows[one], rows[other]):
             continue
-        taken.update(pair)
+        if asked.parent.keys() & set(pair):
+            over.append(pair)
+            continue
+        asked.union(one, other)
         pairs.add((min(pair), max(pair)))
+
+    def third(row, beside, whole):
+        """Whether a row left over may be one more print of what is asked about: its file states none of it yet."""
+        members = asked.members(beside)
+        return not _files(rows, [row]) & _files(rows, members) and (
+            not whole or all((row, member) in near or (member, row) in near for member in members))
+
+    # First where it fits all that is asked together, then where it fits one of them.
+    for whole in (True, False):
+        for pair in over:
+            for row, beside in (pair, pair[::-1]):
+                if row not in asked.parent and beside in asked.parent and third(row, beside, whole):
+                    asked.union(row, beside)
+                    pairs.add((min(pair), max(pair)))
     return pairs, {flow_id: rows[flow_id] for pair in pairs for flow_id in pair}
 
 
@@ -2250,7 +2270,7 @@ def _groups(case_id, printed=None):
             for row in found:
                 row["lesser"] = flow_id in unread, flow_id in undated or flow_id in repeats or flow_id in turned
                 row["balanced"], row["holder"], row["text"] = balanced.get(flow_id), holders.get(flow_id, ""), texts.get(flow_id)
-                row["known"] = flow_id in known
+                row["known"], row["turned"] = flow_id in known, flow_id in turned
                 row["own"] = owns.get(flow_id)
 
     describe(rows)
@@ -3357,10 +3377,11 @@ def rebuild(case_id):
     folds = _with_copies(case_id, folds, _printed_again(printed, {flow_id for group in groups for flow_id in group["members"]}), apart)
     folds = _with_ledger_legs(case_id, folds, apart)
     # The ledger may count two rows once by what was judged of the same posting under its other number: nothing is left to ask.
-    # Stored as such, never as judged: the ledger is read again from what was judged alone (``ledger_parts``).
-    counted = dict(folds)
-    pairs = [(*pair, COUNTED if judged is None and pair[1] in counted and counted[pair[1]] == counted.get(pair[2]) else judged)
-             for *pair, judged in pairs]
+    # Stored as such, never as judged: the ledger is read again from what was judged alone (``ledger_parts``). A row
+    # whose direction another file disproves stays asked about: the ledger does not tell which way its other number had it.
+    counted, turned = dict(folds), {flow_id for flow_id, found in rows.items() if any(row.get("turned") for row in found)}
+    pairs = [(*pair, COUNTED if judged is None and pair[1] in counted and counted[pair[1]] == counted.get(pair[2])
+              and turned.isdisjoint(pair[1:3]) else judged) for *pair, judged in pairs]
     before = (
         {(row["group_key"], row["flow_id"]) for row in db.q_raw(
             "select group_key,flow_id from same_side_group_members where case_id=?", [case_id])},

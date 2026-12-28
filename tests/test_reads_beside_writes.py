@@ -126,13 +126,25 @@ def test_every_page_shows_an_operation_as_soon_as_it_is_answered(client, databas
             bodies.append(response.json())
         return bodies
 
+    # The books are compared in the background, and the page says so meanwhile: not between the two reads.
+    free, read = threading.Event(), account_identity._read
+
+    def held(case_id):
+        assert threading.current_thread().name != "ledger-identity" or free.wait(60)
+        return read(case_id)
+
+    monkeypatch.setattr(account_identity, "_read", held)
+
     def operate(operation, rows, payments, total, leader):
+        free.clear()
         result = operation()
         now = shown()
         with monkeypatch.context() as patch:
             patch.setattr(database, "read_snapshot", locked)
             uncached(patch)
             assert now == shown()
+        free.set()
+        assert account_identity.wait_idle(60)
         stats, page, listed = now[0], now[1], now[-1]["items"]
         assert stats["amount_totals"] == page["amount_totals"]
         assert stats["analysis_revision"] == page["analysis_revision"]
