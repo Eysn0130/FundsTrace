@@ -20,6 +20,8 @@ from typing import NamedTuple
 from . import db
 
 DAY, MINUTE = timedelta(days=1), timedelta(minutes=1)
+# Records whose original rows one statement reads.
+ROWS_AT_ONCE = 16384
 
 
 def walks(moves, opening=None, closing=None):
@@ -107,32 +109,46 @@ def read(case_id, asked, books=None, *, withheld=frozenset(), query=None):
         return {}
     wanted = [(at, own, *key[1:]) for at, key in enumerate(keys) for own in (books or {}).get(key[0], (key[0],))]
     scope = [list(column) for column in zip(*wanted)]
-    # The rows of the days the intervals lie in, and of the nearest days with rows on either side.
-    rows = query(f"""with w as materialized (select unnest(?::integer[]) as slot,unnest(?::varchar[]) own,unnest(?::varchar[]) currency,
+    # The rows of the days the intervals lie in, and of the nearest days with rows on either side. The books may hold most
+    # of the case: their days first, then the rows of these days alone.
+    owns = sorted(set(scope[1]))
+    met = query("""with w as materialized (select unnest(?::integer[]) as slot,unnest(?::varchar[]) own,unnest(?::varchar[]) currency,
               unnest(?::boolean[]) utc,unnest(?::timestamp[]) lo,unnest(?::timestamp[]) hi),
-            f as materialized (
-              select id,self_account own,currency,trade_time_utc is not null utc,coalesce(trade_time_utc,trade_time) stamp,
-                  coalesce(trade_time_utc,trade_time)::date as day,amount,balance,payer_account,payee_account from flows
+            days as materialized (
+              select distinct self_account own,currency,trade_time_utc is not null utc,coalesce(trade_time_utc,trade_time)::date as day from flows
               where case_id=? and trade_time is not null and amount<>0 and self_account in (select unnest(?::varchar[]))),
-            days as materialized (select distinct own,currency,utc,day from f),
             near as materialized (
-              select w.slot,max(b.day) prior,min(a.day) later from w
-                asof left join days b on b.own=w.own and b.currency=w.currency and b.utc=w.utc and w.lo::date>b.day
-                asof left join days a on a.own=w.own and a.currency=w.currency and a.utc=w.utc and w.lo::date<a.day
-              group by w.slot),
-            met as materialized (
-              select w.slot,w.lo,w.hi,f.* from (
-                select w.*,unnest([w.lo::date,near.prior,near.later]) as day from w join near using (slot)) w
-              join f on f.own=w.own and f.currency=w.currency and f.utc=w.utc and f.day=w.day)
-        select m.*,r.source_id,r.member_path,i.sha256 member_sha,
-            contains(r.details_json,'"{table_amount_sign.BALANCE_ASIDE_FIELD}"') aside,
-            json_extract_string(json_extract_string(r.details_json,'$.{table_import.table_structure_reading.DETAIL_FIELD}'),
-                                '$.duplicate_support') support
-        from met m join flow_sources s on s.case_id=? and s.flow_id=m.id
-        join import_source_operations op on op.case_id=s.case_id and op.source_id=s.source_id and op.active
-        join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
-        join import_members i on i.case_id=r.case_id and i.source_id=r.source_id and i.member_path=r.member_path
-        where r.disposition in ('imported','duplicate')""", [*scope, case_id, sorted(set(scope[1])), case_id])
+              select w.slot,w.own,w.currency,w.utc,w.lo,w.hi,max(d.day) filter (where d.day<w.lo::date) prior,
+                  min(d.day) filter (where d.day>w.lo::date) later
+              from w left join days d on d.own=w.own and d.currency=w.currency and d.utc=w.utc group by all),
+            wanted as materialized (select * exclude (prior,later),unnest([lo::date,prior,later]) as day from near)
+        select f.id,w.slot,w.own,w.lo,w.hi,w.utc,coalesce(f.trade_time_utc,f.trade_time) stamp,f.amount,f.balance,f.payer_account,f.payee_account
+        from flows f join wanted w on w.own=f.self_account and w.currency=f.currency and w.utc=(f.trade_time_utc is not null)
+          and w.day=coalesce(f.trade_time_utc,f.trade_time)::date
+        where f.case_id=? and f.trade_time is not null and f.amount<>0 and f.self_account in (select unnest(?::varchar[]))""",
+                [*scope, case_id, owns, case_id, owns])
+    found, prints, flows = defaultdict(list), [], sorted({row["id"] for row in met})
+    for row in met:
+        found[row["id"]].append(row)
+    for start in range(0, len(flows), ROWS_AT_ONCE):
+        # The journal is streamed against the narrow links: on the other side of the join every row's JSON would be held.
+        links = query("""select fs.flow_id,fs.source_id,fs.source_row from flow_sources fs
+            join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
+            where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[]))""", [case_id, flows[start:start + ROWS_AT_ONCE]])
+        prints += query(f"""with links as materialized (
+                select unnest(?::bigint[]) flow_id,unnest(?::varchar[]) source_id,unnest(?::bigint[]) source_row)
+            select l.flow_id,r.source_id,r.member_path,contains(r.details_json,'"{table_amount_sign.BALANCE_ASIDE_FIELD}"') aside,
+                case when r.disposition='duplicate' and contains(r.details_json,'not_adopted') then
+                  json_extract_string(json_extract_string(r.details_json,'$.{table_import.table_structure_reading.DETAIL_FIELD}'),
+                                      '$.duplicate_support') end support
+            from import_records r join links l on r.source_id=l.source_id and r.record_no=l.source_row
+            where r.case_id=? and r.source_id in (select unnest(?::varchar[])) and r.disposition in ('imported','duplicate')""",
+                        [*([link[name] for link in links] for name in ("flow_id", "source_id", "source_row")), case_id,
+                         sorted({link["source_id"] for link in links})])
+    digests = {(row["source_id"], row["member_path"]): row["sha256"] for row in query(
+        "select source_id,member_path,sha256 from import_members where case_id=? and source_id in (select unnest(?::varchar[]))",
+        [case_id, sorted({row["source_id"] for row in prints})])}
+    rows = [{**row, **seen, "member_sha": digests.get((row["source_id"], row["member_path"]))} for row in prints for seen in found[row["flow_id"]]]
     sources = sorted({row["source_id"] for row in rows})
     torn_tables = {(row["source_id"], row["member_path"]) for row in query("""select distinct source_id,member_path from import_records
         where case_id=? and disposition='unresolved' and source_id in (select unnest(?::varchar[]))""", [case_id, sources])}
