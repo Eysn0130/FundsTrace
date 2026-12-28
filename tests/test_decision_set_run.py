@@ -396,19 +396,24 @@ if "--part" in sys.argv:
     with open({log!r}, "a") as out:
         out.write(json.dumps([args.first, args.last, args.fresh, args.held_out, os.getpid()]) + "\\n")
     time.sleep({wait})
+    for at in range(args.first - 1, args.last):
+        if at not in {failed}:
+            runner._write(pathlib.Path(args.out) / "answers.jsonl", {{"id": str(at)}})
     raise SystemExit({codes}.get(args.first, 0))
 runner.main()
 """
 
 
-def _parts(tmp_path, *more, codes=None, wait=0, cases=7):
+def _parts(tmp_path, *more, codes=None, wait=0, cases=7, failed=()):
     import subprocess
+    (tmp_path / "out").mkdir(exist_ok=True)
     (tmp_path / "set").mkdir(exist_ok=True)
     (tmp_path / "set/questions.jsonl").write_text("".join(json.dumps({"id": str(at)}) + "\n" for at in range(cases)))
     script = tmp_path / "part.py"
-    script.write_text(PART.format(scripts=str(ROOT / "scripts"), log=str(tmp_path / "log"), wait=wait, codes=codes or {}))
+    script.write_text(PART.format(scripts=str(ROOT / "scripts"), log=str(tmp_path / "log"), wait=wait, codes=codes or {}, failed=list(failed)))
     return subprocess.Popen([sys.executable, str(script), "number", "--set", str(tmp_path / "set"), "--out", str(tmp_path / "out"),
-                             "--runtime", "none", *more]), lambda: [json.loads(line) for line in (tmp_path / "log").read_text().splitlines()]
+                             "--runtime", "none", *more], stdout=subprocess.PIPE, text=True), lambda: [
+        json.loads(line) for line in (tmp_path / "log").read_text().splitlines()] if (tmp_path / "log").exists() else []
 
 
 def test_a_long_range_is_run_in_parts_each_by_a_process_of_its_own(tmp_path):
@@ -424,6 +429,29 @@ def test_a_part_that_does_not_end_well_ends_the_run(tmp_path, held, code, parts,
     assert process.wait(60) == ends and len(seen()) == parts
 
 
+def test_the_last_line_speaks_of_the_whole_range_and_a_finished_part_is_not_started_again(tmp_path):
+    process, seen = _parts(tmp_path, "--fresh", "3", failed=[1])
+    assert "END of all parts; 1 of the whole range not answered" in process.communicate(timeout=60)[0] and len(seen()) == 3
+    process, seen = _parts(tmp_path, "--fresh", "3")
+    assert "END of all parts; 0 of the whole range" in process.communicate(timeout=60)[0]
+    assert [entry[:2] for entry in seen()[3:]] == [[1, 3]]
+    process, seen = _parts(tmp_path, "--fresh", "3")  # nothing is open: the last part checks the folder
+    assert process.wait(60) == 0 and [entry[:2] for entry in seen()[4:]] == [[7, 7]]
+
+
+@pytest.mark.parametrize("last,why", [(None, "1 of this range not answered"), ("other", "more than one setting"), ("one", None)])
+def test_a_pass_beyond_the_lines_starts_no_part_unless_the_whole_range_is_counted_alike(runner, tmp_path, last, why):
+    (tmp_path / "out").mkdir()
+    for at in range(7):
+        if at < 6 or last:
+            runner._write(tmp_path / "out/answers.jsonl", {"id": str(at)})
+            runner._write(tmp_path / "out/details.jsonl", {"id": str(at), "run": {"start": last if at == 6 else "one", "range": [at, at]}})
+    process, seen = _parts(tmp_path, "--fresh", "3", "--looked", "--held-out", "--start", "cpu")
+    process.wait(60)
+    assert len(seen()) == (0 if why else 3) and (process.returncode == 0) == (why is None)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="asks for a process by a signal")
 def test_a_part_does_not_outlive_the_run_that_started_it(tmp_path):
     process, seen = _parts(tmp_path, "--fresh", "3", wait=60)
     deadline = time.monotonic() + 30

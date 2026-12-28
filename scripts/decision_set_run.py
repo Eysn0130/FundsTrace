@@ -99,6 +99,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import signal
 import sys
 import tempfile
 import time
@@ -173,28 +174,55 @@ def _end_with(starter):
         else:
             while os.getppid() == starter:
                 time.sleep(0.2)
-        os._exit(1)
+            os._exit(1)
+        os.kill(os.getpid(), signal.SIGTERM)  # on Windows: at once, without the libraries' own ending
     Thread(target=wait, daemon=True).start()
 
 
-def _in_parts(first, last, size, held_out):
-    """Run the cases ``first`` to ``last`` in parts of ``size``, each by this same command in a process of its own: the
-    exit code. A part that ends otherwise than well ends the run, but for a run that is no sealed one, whose every
-    part says that it is not to be counted."""
+def _in_parts(args, names, out):
+    """Run the cases ``names``, the range asked for, in parts of ``--fresh``, each by this same command in a process of
+    its own: the exit code. A part that ends otherwise than well ends the run, but for a run that is no sealed one,
+    whose every part says that it is not to be counted."""
     import subprocess
 
+    answers = out / ("first.jsonl" if args.first_only else "answers.jsonl")
+    done = {entry["id"] for entry in _lines(answers)}
+    parts = [(args.first + at, names[at:at + args.fresh]) for at in range(0, len(names), args.fresh)]
+    if args.looked:
+        # What a part asks of its own cases is asked of the whole range before the first one.
+        if missing := [name for name in names if name not in done]:
+            raise SystemExit(f"the counted part is not finished: {len(missing)} of this range not answered; "
+                             "nothing was run")
+        details = {entry["id"]: entry for entry in _lines(out / "details.jsonl")}
+        settings = [_setting((details.get(name) or {}).get("run")) for name in names]
+        if any(one != settings[0] for one in settings):
+            raise SystemExit("the cases of this range were counted under more than one setting; nothing was run")
+    else:
+        # Without an open case only the last part is run: it checks the folder as every start does.
+        parts = [part for part in parts if not done.issuperset(part[1])] or parts[-1:]
     code = 0
-    for begin in range(first, last + 1, size):
-        part = subprocess.Popen([sys.executable, os.path.abspath(sys.argv[0]), *sys.argv[1:], "--fresh", "0", "--part", str(os.getpid()),
-                                 "--first", str(begin), "--last", str(min(last, begin + size - 1))])
+    for begin, held in parts:
+        part = subprocess.Popen([sys.executable, *subprocess._args_from_interpreter_flags(), os.path.abspath(sys.argv[0]),
+                                 *sys.argv[1:], "--fresh", "0", "--part", str(os.getpid()),
+                                 "--first", str(begin), "--last", str(begin + len(held) - 1)])
         try:
             ended = part.wait()
         finally:
             if part.poll() is None:
-                part.kill()
-        if ended and (ended != 3 or held_out):
+                # Stopped from the keyboard, as the part was too: it closes its models first.
+                try:
+                    part.wait(20)
+                except subprocess.TimeoutExpired:
+                    part.kill()
+                    part.wait()
+        if ended and (ended != 3 or args.held_out):
             return ended
         code = code or ended
+    if args.looked:
+        print("END of all parts; every case the lines stopped is looked at", flush=True)
+    else:
+        left = len(set(names) - {entry["id"] for entry in _lines(answers)})
+        print(f"END of all parts; {left} of the whole range not answered" + (" (start again to run them)" if left else ""), flush=True)
     return code
 
 
@@ -699,8 +727,10 @@ def main():
     last = args.last or len(questions)
     if not 1 <= args.first <= last <= len(questions):
         raise SystemExit(f"the set has {len(questions)} cases; --first and --last must lie within them")
+    if args.fresh < 0:
+        raise SystemExit("--fresh is a number of cases, or 0")
     if args.fresh and last - args.first + 1 > args.fresh:
-        raise SystemExit(_in_parts(args.first, last, args.fresh, args.held_out))
+        raise SystemExit(_in_parts(args, [question["id"] for question in questions[args.first - 1:last]], Path(args.out)))
     if args.no_repack and not args.first_only:
         raise SystemExit("--no-repack is for the first models' own run: use it with --first-only")
     if args.looked and (not args.held_out or args.first_only or args.device):
@@ -908,13 +938,14 @@ def main():
             if queue is not None:
                 queue.close()
             runtime.close()
+    end = "END of this part" if args.part else "END"
     if args.looked:
-        print(f"END; {len(beyond - {entry['id'] for entry in _lines(looked)})} of the {len(beyond)} cases the lines "
+        print(f"{end}; {len(beyond - {entry['id'] for entry in _lines(looked)})} of the {len(beyond)} cases the lines "
               "stopped not looked at", flush=True)
         return
     wanted = {question["id"] for position, question in enumerate(questions, 1) if args.first <= position <= last}
     left = len(wanted - {entry["id"] for entry in _lines(firsts if args.first_only else answers)})
-    print(f"END; {left} of this range not answered"
+    print(f"{end}; {left} of this range not answered"
           + (f", {elsewhere} of them on another start than expected" if elsewhere else "")
           + (" (start again to run them)" if left else ""), flush=True)
     if not args.first_only and (wrong := uncountable(out)):
