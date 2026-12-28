@@ -41,7 +41,7 @@ class Recorder:
     __exit__ = lambda *_: None
 
 
-def prepare(args):
+def prepare(args, whole=True):
     from app.services import model_runtime
     ready = {"state": "ready", "review": {"state": "ready"}}
     model_runtime.from_bootstrap = lambda config: SimpleNamespace(

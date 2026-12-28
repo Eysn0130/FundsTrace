@@ -69,6 +69,8 @@ def test_two_workers_ask_the_same_servers_one_after_the_other(lab, lent):  # noq
     assert [name for name, _ in order] == ["one", "one ends", "two"] and order[0][1] == order[2][1]
     assert len(lab.started()) == 3 and not one._processes and not two._processes
     assert len(runtime._processes) == 3
+    # As the runtime itself gives them: an address the program can connect to.
+    assert order[0][1] == {role: ("127.0.0.1", process.port) for role, process in runtime._processes.items()}
 
 
 def test_a_worker_keeps_no_model_after_its_lease_and_starts_none(lab, lent):  # noqa: F811
@@ -232,6 +234,43 @@ def test_an_answer_under_another_id_is_never_written_and_no_case_begins_before_a
     written = []
     assert why in workers.beside(1, target, (), [(1, {"id": "a"})], written.append, lab.runtime())
     assert not written
+
+
+def _plain(folder, cases, leases, info):
+    cases.send(("next", None))
+    while (given := cases.recv()) is not None:
+        position, question = given
+        with open(os.path.join(folder, "log"), "a") as log:
+            log.write(f"begins {question['id']}\n")
+        time.sleep(0.2)
+        with open(os.path.join(folder, "log"), "a") as log:
+            log.write(f"ends {question['id']}\n")
+        cases.send(("case", {"id": question["id"], "entries": [], "stop": None}))
+        cases.send(("next", None))
+    cases.send(("ended", None))
+
+
+@pytest.mark.parametrize("left", [[0], [workers.ROOM]], ids=["short", "enough"])
+def test_where_memory_is_short_a_case_waits_for_the_one_beside_it(lab, tmp_path, monkeypatch, left):  # noqa: F811
+    # Short: there is room for a case only while no other is in hand.
+    begun, done = [], []
+    monkeypatch.setattr(workers, "room", lambda: left[0] or (0 if len(begun) > len(done) else workers.ROOM))
+
+    def jobs():
+        for at in range(6):
+            begun.append(at)
+            yield at, {"id": str(at)}
+    assert workers.beside(2, _plain, (str(tmp_path),), jobs(), lambda found: done.append(found["id"]), lab.runtime()) is None
+    assert sorted(done) == [str(at) for at in range(6)]
+    kinds = [line.split()[0] for line in (tmp_path / "log").read_text().splitlines()]
+    assert (kinds == ["begins", "ends"] * 6) == (left[0] == 0)
+
+
+def test_no_case_begins_where_waiting_for_memory_does_not_help(lab, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(workers, "room", lambda: 0)
+    monkeypatch.setattr(workers, "PATIENCE", 0)
+    assert workers.beside(2, _plain, (str(tmp_path),), [(1, {"id": "a"})], lambda _: None, lab.runtime()) == workers.NO_ROOM
+    assert not (tmp_path / "log").exists()
 
 
 def test_the_settings_of_a_run_hold_for_one_worker_and_for_several():

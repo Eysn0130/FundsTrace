@@ -6,27 +6,34 @@ swaps and stops them as it does for one case after the other, and picks the revi
 worker leases them through it, one lease at a time over all workers, and asks the servers itself. It starts none.
 """
 from contextlib import contextmanager
-import ctypes
 from multiprocessing import connection, get_context
-import os
 import sys
 from threading import Lock, Thread
-from time import monotonic
+from time import monotonic, sleep
 
 # The models a lease names are loaded before it is given; asking for their ports again never takes long.
 LOADED = 600
+# Less than this left to commit, and a case waits for the others to end; with none beside it, this many seconds.
+ROOM, PATIENCE = 1024 ** 3, 120
+NO_ROOM = "too little memory is left to begin a case: the run is stopped. Start it again, with fewer workers"
 LEFT = "a worker process ended before its case was finished: the run is stopped. Start it again"
 
 
-def lowest_priority():
-    """This process gives way to the models, which the runtime starts below normal."""
-    if sys.platform == "win32":
-        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel.GetCurrentProcess.restype = ctypes.c_void_p
-        kernel.SetPriorityClass.argtypes = (ctypes.c_void_p, ctypes.c_uint32)
-        kernel.SetPriorityClass(kernel.GetCurrentProcess(), 0x40)  # IDLE_PRIORITY_CLASS
-    else:
-        os.nice(10)
+def room():
+    """The bytes this computer can still commit, or None where that is not limited so (it is on Windows)."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+
+    class Status(ctypes.Structure):
+        _fields_ = [("length", ctypes.c_uint32), ("load", ctypes.c_uint32), *((name, ctypes.c_uint64) for name in (
+            "total", "free", "commit_limit", "commit_free", "virtual", "virtual_free", "extended"))]
+
+    status = Status()
+    status.length = ctypes.sizeof(status)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.GlobalMemoryStatusEx.argtypes = (ctypes.c_void_p,)
+    return status.commit_free if kernel.GlobalMemoryStatusEx(ctypes.byref(status)) else None
 
 
 class Models:
@@ -71,7 +78,7 @@ class Models:
 
     def _port(self, role, left):
         """(port, the server's key or None) of a model of the lease in hand, loaded if need be within ``left`` seconds."""
-        port = self._runtime._endpoint(role, self._runtime._lease, monotonic() + (LOADED if left is None else left))
+        _, port = self._runtime._endpoint(role, self._runtime._lease, monotonic() + (LOADED if left is None else left))
         slot = self._runtime._processes[role].slot
         return port, slot._secret if slot else None
 
@@ -182,7 +189,7 @@ def beside(count, target, given, jobs, record, models):
     case is begun before every worker is ready, nor after a stop; the cases in hand are finished. Returns why the run
     stopped, or None at its end."""
     context, lent, jobs = get_context("spawn"), Models(models), iter(jobs)
-    crew, hands, stop, whole = [], {}, None, False
+    crew, hands, waiting, stop, whole = [], {}, [], None, False
     try:
         for _ in range(count):
             # One after the other: each worker prepares the review's files and their access rights when it starts.
@@ -198,13 +205,28 @@ def beside(count, target, given, jobs, record, models):
                 return what
             hands[near[0]] = None
 
-        def give(pipe):
-            job = None if stop else next(jobs, None)
-            hands[pipe] = job and job[1]["id"]
-            pipe.send(job)
+        def short():
+            left = room()
+            return left is not None and left < ROOM
 
-        for pipe in list(hands):
-            give(pipe)
+        def give(pipes):
+            """A case for each of them, or its end. Where memory is short it waits while another case is in hand."""
+            nonlocal stop
+            waiting.clear()
+            for pipe in pipes:
+                if not stop and short():
+                    if any(hands.values()):
+                        waiting.append(pipe)
+                        continue
+                    until = monotonic() + PATIENCE
+                    while short() and monotonic() < until:
+                        sleep(1)
+                    stop = NO_ROOM if short() else None
+                job = None if stop else next(jobs, None)
+                hands[pipe] = job and job[1]["id"]
+                pipe.send(job)
+
+        give(list(hands))
         while hands:
             for pipe in connection.wait(list(hands)):
                 kind, what = _said(pipe)
@@ -214,10 +236,14 @@ def beside(count, target, given, jobs, record, models):
                     hands[pipe] = None
                     stop = record(what) or stop
                 elif kind == "next":
-                    give(pipe)
+                    give([*waiting, pipe])
                 else:
                     del hands[pipe]
                     stop = stop or what
+                    if left := [one for one in waiting if one in hands]:
+                        give(left)
+                    else:
+                        waiting.clear()
         whole = True
         return stop
     finally:

@@ -10,7 +10,7 @@ picks the review model's start by its own rule, and the review runs in the produ
 
     python scripts/decision_set_run.py import-party|number --set QUESTIONS --out ANSWERS --runtime runtime.json \\
         [--held-out] [--start cpu|vulkan] [--first 1 --last 600] [--data DIR] [--timeout 900]
-        [--first-only] [--no-repack] [--device NAME] [--split] [--workers N]
+        [--first-only] [--no-repack] [--device NAME] [--split] [--fresh 100] [--workers N]
     python scripts/decision_set_run.py import-party|number --looked --held-out --set QUESTIONS --out ANSWERS ...
 
 QUESTIONS is a questions folder as the question-set side writes it:
@@ -89,7 +89,11 @@ neither pass nor fail a question type.
 `--workers N` works on N cases beside each other, each in a process of its own with its own data folder
 (`decision_set_workers`). They share one set of models, which this process alone starts and which one of them at a
 time may ask. This process alone writes the files, a case's lines together when the case is finished, so the lines
-stand in the order in which the cases ended. Without it, or with 1, everything happens in this one process.
+stand in the order in which the cases ended. On Windows a case begins beside another one only while about 1 GB of
+memory can still be committed. Without it, or with 1, everything happens in this one process.
+A case takes longer the more cases lie in the run's library. A range of more than `--fresh` cases is therefore run in
+parts of that many, one after the other, each by a process of its own with a new library; `--fresh 0` runs it whole.
+The models are loaded anew with each part. The answers folder is the same, and so is what a stop leaves.
 
 `--device` and `--split` are for development only: the first puts the review model on a display adapter the
 product would not pick (the Mac's), and the answers then count for no start that ships; the second keeps the
@@ -138,7 +142,68 @@ def _arguments():
                         help="development only: unload the first two models before the review model loads, as the "
                              "product does by itself on a computer with little memory")
     parser.add_argument("--workers", type=int, default=1, help="how many cases to work on beside each other")
+    parser.add_argument("--fresh", type=int, default=100, help="begin a new library after this many cases; 0: never")
+    parser.add_argument("--part", type=int, help=argparse.SUPPRESS)  # set by `_in_parts`: the process that waits for this one
     return parser.parse_args()
+
+
+def _normal_priority():
+    """On Windows: normal priority and no power throttling for this process, whatever started it. Below normal, Windows
+    keeps it on the slow cores. The program gives the model servers their own priority."""
+    if sys.platform != "win32":
+        return
+    import ctypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.GetCurrentProcess.restype = ctypes.c_void_p
+    kernel.SetPriorityClass.argtypes = (ctypes.c_void_p, ctypes.c_uint32)
+    kernel.SetProcessInformation.argtypes = (ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32)
+    this = kernel.GetCurrentProcess()
+    # ProcessPowerThrottling (4): version 1, the execution speed is ours to say (1), and it is not throttled (0).
+    state = (ctypes.c_uint32 * 3)(1, 1, 0)
+    done = kernel.SetPriorityClass(this, 0x20), kernel.SetProcessInformation(this, 4, state, ctypes.sizeof(state))
+    if not all(done):
+        print("normal priority or full speed was refused: the run will be slower", flush=True)
+
+
+def _end_with(starter):
+    """End this process when the one that started it is gone: a part left alone would write beside the next start."""
+    from threading import Thread
+
+    def wait():
+        if sys.platform == "win32":
+            import _winapi
+
+            try:
+                _winapi.WaitForSingleObject(_winapi.OpenProcess(0x100000, False, starter), 0xFFFFFFFF)
+            except OSError:
+                pass  # it is gone already
+        else:
+            while os.getppid() == starter:
+                time.sleep(0.2)
+        os._exit(1)
+    Thread(target=wait, daemon=True).start()
+
+
+def _in_parts(first, last, size, held_out):
+    """Run the cases ``first`` to ``last`` in parts of ``size``, each by this same command in a process of its own: the
+    exit code. A part that ends otherwise than well ends the run, but for a run that is no sealed one, whose every
+    part says that it is not to be counted."""
+    import subprocess
+
+    code = 0
+    for begin in range(first, last + 1, size):
+        part = subprocess.Popen([sys.executable, os.path.abspath(sys.argv[0]), *sys.argv[1:], "--fresh", "0", "--part", str(os.getpid()),
+                                 "--first", str(begin), "--last", str(min(last, begin + size - 1))])
+        try:
+            ended = part.wait()
+        finally:
+            if part.poll() is None:
+                part.kill()
+        if ended and (ended != 3 or held_out):
+            return ended
+        code = code or ended
+    return code
 
 
 def _ready(status, first_only=False):
@@ -639,8 +704,9 @@ def _config(args):
     return config
 
 
-def _prepare(args):
-    """A data folder of this process's own, and the program loaded on it with the settings of the run."""
+def _prepare(args, whole=True):
+    """A data folder of this process's own, and the program loaded on it with the settings of the run. ``whole`` false:
+    only its models' side, for a process that runs no case."""
     data = tempfile.mkdtemp(prefix="set-run-", dir=args.data)
     os.environ.update(FUND_DATA_DIR=str(Path(data) / "data"), MPLCONFIGDIR=data)
     os.environ.setdefault("FUNDS_TRACE_LICENSE_SECRET", "synthetic-regression-key-not-for-use")
@@ -656,7 +722,8 @@ def _prepare(args):
 
     from types import MappingProxyType
 
-    import app.main  # noqa: F401 - the whole program, before any part of it
+    if whole:
+        import app.main  # noqa: F401 - the whole program, before any part of it
     from app.services import model_runtime, qwen_device
     from app.services.decisions import heading_meaning
 
@@ -782,7 +849,7 @@ def _worker(args, run, total, counted, cases, leases, info):
     import decision_set_workers
 
     def told():
-        decision_set_workers.lowest_priority()
+        _normal_priority()
         _prepare(args)
         if _program() != run["program"]:
             raise SystemExit("the program's files changed while the run started: nothing was run")
@@ -808,11 +875,17 @@ def _worker(args, run, total, counted, cases, leases, info):
 
 def main():
     args = _arguments()
+    _normal_priority()
+    if args.part:
+        _end_with(args.part)
     folder = Path(args.questions)
     questions = [json.loads(line) for line in (folder / "questions.jsonl").read_text("utf-8").splitlines() if line.strip()]
     last = args.last or len(questions)
     if not 1 <= args.first <= last <= len(questions):
         raise SystemExit(f"the set has {len(questions)} cases; --first and --last must lie within them")
+    if args.fresh and last - args.first + 1 > args.fresh * args.workers:
+        # Every worker of a part has a library of its own.
+        raise SystemExit(_in_parts(args.first, last, args.fresh * args.workers, args.held_out))
     if args.no_repack and not args.first_only:
         raise SystemExit("--no-repack is for the first models' own run: use it with --first-only")
     if not 1 <= args.workers <= 8:
@@ -845,7 +918,7 @@ def main():
             raise SystemExit(f"the counted part is not finished: {len(missing)} of this range not answered; "
                              "nothing was run")
         counted = {entry["id"]: entry for entry in _lines(answers)}
-    _prepare(args)
+    _prepare(args, args.workers == 1)
     from app.services import model_runtime
     from app.services.decisions import heading_meaning, review
 
