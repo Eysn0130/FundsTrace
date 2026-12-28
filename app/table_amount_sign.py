@@ -1489,16 +1489,18 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
 
     def sole(original, back):
         """Whether in a book that states no issued number (``serials``, case_reversals) this is the one payment of the week
-        still free that the party of the reversal fits, and the balances run on through both: the money went out and
-        came in. With other rows between the two the balance returns to no payment, and denies none (2026-12-28)."""
+        still free that the party of the reversal fits, and the balances run on from the row before it through every row
+        to the reversal: no payment is missing there that may be the one (2026-12-28). With other rows between the
+        two the balance returns to no payment, and denies none."""
         way, paid = ledgers.way(original), ledgers.balance(original)
         return (back.get("strange") and not back.get("serials", True) and placeholder_number(original["number"]) and _same_party(original, back)
                 and None not in (way, paid) and paid - ledgers.change(original, way) in ledgers.beside(original)
-                and ledgers.went(back) == _turned(way) and not ledgers.unclosed(original, back)
+                and ledgers.went(back) == _turned(way)
                 and 0 <= _days(original, back) <= ADJACENT_DAYS and not any(
                     fact is not original and fact is not back and not _says(fact) and (fact["path"], fact["row"]) not in taken
                     and _days(fact, back) <= ADJACENT_DAYS and ledgers.moment(fact) <= ledgers.moment(back)
-                    and ledgers.way(fact) in (None, way) and _may_be_one(fact, back) for fact in books[_book(back), back["amount"]]))
+                    and ledgers.way(fact) in (None, way) and _may_be_one(fact, back) for fact in books[_book(back), back["amount"]])
+                and unbroken(original, back, (back, original)))
 
     def both_say(original, back):
         """Whether the table marks this payment as reversed and it and the 冲正 fit nothing else (2026-12-26): both state

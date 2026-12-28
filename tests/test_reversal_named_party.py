@@ -6,8 +6,8 @@ from decimal import Decimal
 
 import pytest
 
-from test_amount_direction_rules import _money_flows
-from test_reversal_order_and_choice import FIRST, OWN, PARTIES, _asked, _load, _row
+from test_amount_direction_rules import _csv, _import, _money_flows
+from test_reversal_order_and_choice import FIRST, HEAD, OWN, PARTIES, _asked, _load, _row
 from test_reversal_other_party import _other, 丁
 
 A = (丁, "合成丁")
@@ -112,12 +112,12 @@ def test_a_number_no_row_bears_leaves_the_one_payment_to_the_party(client, make_
     assert _hundreds(client, cid) == [PAID_B] and _taken_back(client, cid) == (True, False)
 
 
-@pytest.mark.parametrize("days,taken", ((3, True), (2, False)))
-def test_one_number_on_rows_of_many_days_is_no_issued_number(client, make_case, days, taken):
+@pytest.mark.parametrize("days,number,taken", ((3, "500123456789", True), (2, "500123456789", False), (3, "000012", False)))
+def test_one_number_on_rows_of_many_days_is_no_issued_number(client, make_case, days, number, taken):
     """A bank may write one value on some rows of an account, whatever the day. A payment, its fee and its return bear one
-    issued number, of two days at most."""
+    issued number, of two days at most. A short counter starts again each day."""
     others = [_at(f"2025-03-{day:02}", "1.00", "出", "丙", "消费", 300 + at) for at, day in enumerate((2, 5, 8)[:days] * 2)]
-    others = [[row[0], f"{row[1]} 20:{at:02}:00", *row[2:8], "500123456789", *row[9:]] for at, row in enumerate(others)]
+    others = [[row[0], f"{row[1]} 20:{at:02}:00", *row[2:8], number, *row[9:]] for at, row in enumerate(others)]
     rows = sorted([*_unnumbered(_reported()), *others], key=lambda row: row[1])
     cid = make_case("同一数字写在多日")
     _load(client, cid, _book(rows, "1000.00"))
@@ -145,6 +145,18 @@ def test_where_another_payment_may_fit_both_count_and_the_reversal_is_asked(clie
     _load(client, cid, _unnumbered(_reported(*more)))
     back, asked = _taken_back(client, cid)
     assert (back, asked, sum(flow[0] == OWN for flow in _hundreds(client, cid))) == ((False, True, left) if left == 3 else (True, False, left))
+
+
+def test_a_payment_the_file_leaves_out_may_be_the_one(client, make_case):
+    """The balances fall by 100 between the payment and the reversal in no row: that payment may be what came back. A second file that
+    holds it changes nothing."""
+    whole = _unnumbered(_reported(("2025-03-02 06:00:00", A, "出")))
+    at = next(at for at, row in enumerate(whole) if row[1] == "2025-03-02 06:00:00")
+    cid = make_case("两笔之间缺一笔同额付款")
+    _load(client, cid, whole[:at] + whole[at + 1:])
+    assert _taken_back(client, cid) == (False, True)
+    _import(client, cid, "缺的一笔.csv", _csv(HEAD, whole[at:at + 1]))
+    assert _taken_back(client, cid) == (False, True)
 
 
 def test_a_second_payment_with_a_reversal_of_its_own_is_no_rival(client, make_case):
