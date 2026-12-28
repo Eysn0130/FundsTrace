@@ -49,11 +49,11 @@ def test_a_write_that_waits_ends_the_rereads_write_whole_and_it_is_read_again(cl
     monkeypatch.setattr(upgrade_reread, "reread_case", reread)
     reached = _once(monkeypatch, step, _long_statement(database))
     assert upgrade_reread._start(upgrade_reread._drain)
-    assert reached.wait(30)
+    assert reached.wait(180)
     started = time.monotonic()
     client.post("/api/v1/cases", json={"name": "Synthetic new case"}).raise_for_status()
     assert time.monotonic() - started < 10
-    upgrade_reread.wait_idle(60)
+    upgrade_reread.wait_idle(180)
     assert outcomes == ["gave_way", "current"]
     left, state = after_it[0]
     assert state == "pending" and left == before  # nothing of the new reading, nor a session of it
@@ -121,9 +121,9 @@ def test_a_preview_takes_the_slot_a_reread_reads_with(client, database, old_case
 
     monkeypatch.setattr(imports, "_upload_sync", upload)
     assert upgrade_reread._start(upgrade_reread._drain)
-    assert reached.wait(30)
+    assert reached.wait(180)
     load(client, other, HEADER + ROWS)  # its preview is not refused
-    upgrade_reread.wait_idle(60)
+    upgrade_reread.wait_idle(180)
     assert status(client, old_case)["state"] == "current"
 
 

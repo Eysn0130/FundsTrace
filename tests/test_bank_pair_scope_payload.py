@@ -757,20 +757,21 @@ def legacy_known_references(case_id, candidates):
     references, direct = defaultdict(set), {r["member_sha256"] for r in candidates if r["position_path"] is None}
     for row in candidates:
         references[row["reference"]].add(bank_single_postings._physical(row))
-    cursor = db.con().execute(f"""select r.member_path,r.source_row,m.sha256,
-        json_extract_string(field.value,'$.column') source_column,
-        json_extract_string(field.value,'$.raw') reference
-        from import_records r join import_sources s on s.case_id=r.case_id and s.source_id=r.source_id
-        join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path,
-        json_each(json_extract_string(r.details_json,'$.source_field_evidence')) field
-        where r.case_id=? and r.disposition<>'removed' and {active_support_sql('s')}""", [case_id])
-    while batch := cursor.fetchmany(4096):
-        for path, position, digest, column, raw in batch:
-            if not isinstance(column, str) or column.replace("\\t", "").strip() != "交易流水号":
-                continue
-            reference = _identifier(raw)
-            if reference in references:
-                references[reference].add((None if digest in direct else path, digest, position))
+    with db._lock:  # A background step on the shared connection would take the place of the rows.
+        cursor = db.con().execute(f"""select r.member_path,r.source_row,m.sha256,
+            json_extract_string(field.value,'$.column') source_column,
+            json_extract_string(field.value,'$.raw') reference
+            from import_records r join import_sources s on s.case_id=r.case_id and s.source_id=r.source_id
+            join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path,
+            json_each(json_extract_string(r.details_json,'$.source_field_evidence')) field
+            where r.case_id=? and r.disposition<>'removed' and {active_support_sql('s')}""", [case_id])
+        while batch := cursor.fetchmany(4096):
+            for path, position, digest, column, raw in batch:
+                if not isinstance(column, str) or column.replace("\\t", "").strip() != "交易流水号":
+                    continue
+                reference = _identifier(raw)
+                if reference in references:
+                    references[reference].add((None if digest in direct else path, digest, position))
     return references
 
 
