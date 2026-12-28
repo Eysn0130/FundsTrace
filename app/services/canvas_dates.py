@@ -60,7 +60,8 @@ def _point(text, year=None, month=None):
 
 
 _PERIOD = "凌晨|清晨|早上|早晨|上午|中午|下午|傍晚|晚上|夜里|深夜|半夜"
-_CLOCK = rf"(?:({_PERIOD})的?)?(\d{{1,2}})(?::(\d{{2}})(?::\d{{2}})?|[点时]钟?(?:(半)|(\d{{1,2}})分?)?)"
+# 一点三千元 and 一点50笔 say an amount and a number after the hour, and no minutes.
+_CLOCK = rf"(?:({_PERIOD})的?)?(\d{{1,2}})(?::(\d{{2}})(?::\d{{2}})?|[点时]钟?(?:(半)|(\d{{1,2}})(?![\d.,千百万亿元块笔条个次人家])分?)?)"
 _CLOCKS = re.compile(rf"(?:每天|(?P<nightly>每晚)|从)?{_CLOCK}(?P<after>以后|之后|后|起)?(?:(?:到|至|~|～|-|—+)(?P<next>第二天|次日|隔天|翌日)?的?{_CLOCK})?(?P<before>以前|之前|前)?(?:之间|期间|为止|止)?")
 _EVENING = ("下午", "傍晚", "晚上", "夜里", "深夜")
 

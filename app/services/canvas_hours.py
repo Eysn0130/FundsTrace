@@ -95,7 +95,11 @@ def _nights(one, way):
 
 def _covers(searches, one, way):
     """Whether the searches under no more conditions than `one` has looked through all of the stretch, on its days."""
-    parts = [part for other in searches if other.holds() <= one.holds() and (other.timed or not one.timed) for part in other.parts]
+    return _through([other for other in searches if other.holds() <= one.holds() and (other.timed or not one.timed)], one, way)
+
+
+def _through(searches, one, way):
+    parts = [part for other in searches for part in other.parts]
     if not _missing(_parts(_nights(one, way), *way), parts, one.books):
         return True
     # 5月 searched before and after midnight has every hour of the month's own days, and its title says which days they are.
@@ -136,10 +140,21 @@ def short(facts, alone=None):
 
 
 def replaced(facts, cut):
-    """Whether the model, sent back, searched every stretch whole, and nobody it had asked about before is left out."""
+    """Whether the model, sent back, searched every stretch whole, and what it had asked about before with it: the days and
+    the conditions of each search that stopped short, and no other days."""
     asked, timed = canvas_dates.hours(facts.question), [one for one in facts.searches if one.timed]
-    return not short(facts)[0] and all(any(_covers(facts.searches, one, way) for one in timed for way in ways) for ways in asked) and all(
-        any(one.holds() <= old.holds() or one.holds() >= old.holds() for one in timed) for old in cut)
+    if short(facts)[0] or not all(any(_covers(facts.searches, one, way) for one in timed for way in ways) for ways in asked):
+        return False
+    dated = frozenset().union(*(days or () for old in cut for days in (old.days, *(_nights(old, way) for ways in asked for way in ways))))
+    for old in cut:
+        near = [ways for ways in asked if any(_overlap(old, way)[0] for way in ways)]
+        if any(_nights(old, way) != old.days and any(other.days == old.days and other.holds() == old.holds() and _nights(other, way) == old.days
+                                                     for other in cut) for ways in near for way in ways):
+            continue  # 5月5日 before and after midnight: the one night was meant, and the other search stands for it.
+        again = [one for one in timed if one.holds() >= old.holds() and (old.days is None or one.days is not None and one.days <= dated)]
+        if not all(any(_through(again, old, way) for way in ways) for ways in near):
+            return False
+    return True
 
 
 def fuller(facts):
