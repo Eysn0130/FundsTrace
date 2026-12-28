@@ -266,6 +266,7 @@ def withdraw(case_id, batch_id, left, canvases_beside, originals=None):
         again = {source: session for source in found if source not in left and (session := _again(case_id, source))}
     kept = [source for source in found if source not in again]
     if not again:
+        upgrade_reread.list_unjudged(case_id, kept)
         with canvases_beside():
             return imports._withdraw_batch(case_id, batch_id), kept
     if db.q_raw("select 1 from import_sessions where case_id=? and stage in ('parsing','importing') limit 1", [case_id]):
@@ -273,7 +274,9 @@ def withdraw(case_id, batch_id, left, canvases_beside, originals=None):
     if originals and originals.missing(again):
         raise Unread(again)
     try:
-        return _judged_again(case_id, batch_id, again, originals), kept
+        steps = _judged_again(case_id, batch_id, again, originals)
+        upgrade_reread.list_unjudged(case_id, kept, again)
+        return steps, kept
     except (Refused, db.duckdb.InterruptException, foreground.GaveWay):
         raise
     except Exception as error:
