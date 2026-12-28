@@ -64,7 +64,7 @@ def require(case_id):
 
 
 def refuse_report(case_id):
-    """Refuse to hand out figures of a case that waits: a report, or a result the page saves as a file."""
+    """Refuse to hand out figures of a case that waits: a report, a result the page saves as a file, a calculation."""
     if (why := reason(case_id)) is not None:
         from fastapi import HTTPException
         raise HTTPException(409, _MESSAGES.get(why, BUSY), headers={"X-FundsTrace-Case": "waits"})

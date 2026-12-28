@@ -293,6 +293,30 @@ def test_no_figures_of_a_waiting_case_are_handed_out(client, database, monkeypat
     assert {name: answer.status_code for name, answer in answered.items()} == dict.fromkeys(answered, 200)
 
 
+def test_a_waiting_case_is_not_calculated(client, database, monkeypatch):
+    cid = released(database, monkeypatch)
+
+    def asked():
+        flow = database.q_raw("""select id,payer_account,payee_account,currency from effective_flows where case_id=?
+            and payer_account<>'' and payee_account<>'' order by id limit 1""", [cid])[0]
+        source = str(flow["id"])
+        share = {"case_id": str(cid), "currency": flow["currency"], "start": "2000-01-01T00:00:00", "end": "2099-12-31T00:00:00",
+                 "source_flow_id": source, "target_flow_ids": [source]}
+        answers = {
+            "run": client.post("/api/analysis/run", json={"case_id": cid, "params": {"algorithms": ["cycles"]}}),
+            "paths": client.post("/api/analysis/paths", json={
+                "case_id": cid, "src": flow["payer_account"], "dst": flow["payee_account"]}),
+            "principal": client.post("/api/analysis/principal", json={**share, "account": flow["payee_account"]}),
+            "network": client.post("/api/analysis/principal/network", json={
+                **share, "accounts": [{"account": flow["payee_account"]}]}),
+        }
+        return {name: (answer.status_code, answer.json().get("detail")) for name, answer in answers.items()}
+
+    assert asked() == dict.fromkeys(("run", "paths", "principal", "network"), (409, case_derivation.BUSY))
+    case_derivation.settle_all()
+    assert asked() == dict.fromkeys(("run", "paths", "principal", "network"), (200, None))
+
+
 def test_the_assistant_and_the_2_plus_1_leave_a_waiting_case_alone(database, monkeypatch):
     cid = released(database, monkeypatch)
     with pytest.raises(case_database.SnapshotError) as error:

@@ -67,6 +67,7 @@ def calculate(body):
 
 @router.post("")
 def run(body: PrincipalIn):
+    case_derivation.refuse_report(int(body.case_id))
     return calculate(body)
 
 
@@ -108,6 +109,7 @@ def calculate_network(body, *, trial_originals=False):
 
 @router.post("/network")
 def run_network(body: NetworkIn, request: Request):
+    case_derivation.refuse_report(int(body.case_id))
     return calculate_network(body, trial_originals=getattr(request.app.state, "desktop_model_trial", None) is not None)
 
 
