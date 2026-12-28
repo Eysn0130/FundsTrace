@@ -3073,7 +3073,11 @@ def _import_package(content, progress):
                 # Restoring a case rebuilds its whole ledger in this transaction,
                 # as an import's final rebuild does: the same bounded headroom,
                 # one worker, and the import join order for rows without statistics.
-                with db.memory_headroom("case_package_import", relieve=True), db.import_transaction(single_thread=True) as con:
+                from .services import upgrade_reread
+                incoming = max(db.q_raw("select num_rows n from parquet_file_metadata(?)", [str(paths[table])])[0]["n"]
+                               for table in ("flows", "flow_sources", "import_records") if table in paths)
+                relieve = upgrade_reread.models_give_way(None, incoming=incoming) or True
+                with db.memory_headroom("case_package_import", relieve=relieve), db.import_transaction(single_thread=True) as con:
                     existing = {r["name"] for r in db.q("select name from cases")}
                     final_name, suffix = name, 1
                     while final_name in existing:

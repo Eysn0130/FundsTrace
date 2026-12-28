@@ -429,12 +429,30 @@ _headroom_thread = None
 # A context factory that releases other local memory for one long write
 # (the local models: model_runtime.hold_for_write); it yields True once released.
 _memory_relief = None
+# On a computer too small for all the models at once a write that passes ``GIVE_WAY`` asks also with memory to spare
+# when it starts: a model that started meanwhile would take that memory from it (upgrade_reread.models_give_way).
+_relief_always = False
+GIVE_WAY = "give_way"
 
 
-def set_memory_relief(factory):
-    """Install (or clear, with None) the release for long writes short of memory."""
-    global _memory_relief
-    _memory_relief = factory
+def set_memory_relief(factory, *, always=False):
+    """Install (or clear, with None) the release for long writes short of memory, or for every large one (``always``: a small computer)."""
+    global _memory_relief, _relief_always
+    _memory_relief, _relief_always = factory, always
+
+
+@contextmanager
+def models_away(reason: str):
+    """On a small computer, keep the local models stopped for a long step that is no write (reading a large original);
+    nested in or around ``memory_headroom`` it asks nothing more. Elsewhere, or when the release fails, nothing."""
+    with ExitStack() as relief:
+        if _relief_always and _memory_relief is not None:
+            try:
+                relief.enter_context(_memory_relief())
+            except Exception as error:  # noqa: BLE001 - the step goes on beside the models, as it did before
+                from . import diagnostics
+                diagnostics.record("memory_relief_failed", error=error, code=reason)
+        yield
 
 
 @contextmanager
@@ -461,8 +479,8 @@ def memory_headroom(reason: str, *, relieve=False, wait=True):
     global _active_headroom, _headroom_text
     _require_writable()
     relief = ExitStack()
-    # A large write (``relieve``) short of the full loan asks the local models
-    # to make way first, held until it ends. Asked before taking the lock where
+    # A large write (``relieve``) short of the full loan, or one that passes
+    # ``GIVE_WAY``, asks the local models to make way first, held until it ends. Asked before taking the lock where
     # the caller does not hold it already: stopping the models can take seconds
     # (at most 5 for each process, model_runtime.hold_for_write), and readers
     # are not kept waiting for it. Ordinary writes never ask: the background
@@ -472,8 +490,8 @@ def memory_headroom(reason: str, *, relieve=False, wait=True):
     if (relieve and _memory_relief is not None and _headroom_thread != threading.get_ident()
             and not getattr(_transaction_state, "depth", 0)):
         resting = _memory_limit or 0
-        if (resting >= 1024**3 and headroom_bytes(resting, used=0, growth=_write_growth())
-                < headroom_bytes(resting, used=resting, growth=HEADROOM_CAP)):
+        if relieve == GIVE_WAY or (resting >= 1024**3 and headroom_bytes(resting, used=0, growth=_write_growth())
+                              < headroom_bytes(resting, used=resting, growth=HEADROOM_CAP)):
             try:
                 relief.enter_context(_memory_relief())
             except Exception as error:  # noqa: BLE001 - a failed release only forgoes the loan
