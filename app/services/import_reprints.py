@@ -548,8 +548,13 @@ def _times(edges, stated, openings, closings=(None,)):
         walk = edges + [step for (_, change, balance), many in zip(keys, times)
                         for step in ([(balance - many * change, balance)] if many > 0 else [(balance - change, balance)] * -many)]
         ends = moved + sum(abs(many) * change for (_, change, _), many in zip(keys, times))
-        return min(((open_ends + (opening is not None and None not in closings and opening + ends not in closings), starts)
-                    for opening in openings for open_ends, starts in [_open_ends(walk, opening)]), key=lambda found: found[0])
+        found = []
+        for opening in openings:
+            open_ends, starts = _open_ends(walk, opening)
+            # Where nothing earlier tells it, one walk starts from the one balance that nothing leads to.
+            first = opening if opening is not None else next(iter(starts)) if len(starts) == 1 else None
+            found.append((open_ends + (first is not None and None not in closings and first + ends not in closings), starts))
+        return min(found, key=lambda one: one[0])
 
     times = [1] * len(keys)
     least, starts = count(times)
@@ -1457,13 +1462,17 @@ def _once_within(case, flows, pairs):
     """Of ``pairs`` of ``flows`` that write one day or one minute alone, those whose book runs through it with what
     the file that states the payment most often states of it (``interval_walk``)."""
     keys = {}
+    # A book goes by the number the case reads it as, however a table writes it.
+    book = {row["id"]: row["self_account"] for row in db.q_raw(
+        "select id,self_account from ledger_book_flows where case_id=? and id in (select unnest(?::bigint[]))",
+        [case, sorted({pair[0] for pair in pairs})])} if pairs else {}
     for pair in pairs:
         row = flows[pair[0]]
-        if row["balance"] is None or not row["currency"]:
+        if row["balance"] is None or not row["currency"] or pair[0] not in book:
             continue
         (basis, stamp), dated = same_ledger_repeat.moment(row)
         way = -1 if row["payer_account"] == row["self_account"] else 1
-        keys[pair] = ((row["self_account"], row["currency"], basis == "utc", *interval_walk.span(stamp, dated)),
+        keys[pair] = ((book[pair[0]], row["currency"], basis == "utc", *interval_walk.span(stamp, dated)),
                       (row["balance"] - way * row["amount"], row["balance"]))
     if not keys:
         return set()

@@ -80,22 +80,31 @@ class Interval(NamedTuple):
             times[again] += 1
         return walks(times, self.opening, self.closing)
 
+    def once(self, move):
+        """Whether the movements show one posting of ``move``: they run through with it as the listings state it. Where they
+        would with one more as well, a listing that states the money coming back has to state it so: exports that each
+        leave the return out may leave out a posting too."""
+        return move in self.moves and self.closes() and (not self.closes(again=move) or any(
+            self.returns(move, listing) for listing in self.moves[move]))
+
     def one(self, move, pair):
-        """Whether the movements run through with the two flows of ``pair``, which state ``move``, taken as one. Where one
-        listing states both, they also must not run through with the two of them: a listing that writes a row twice
-        speaks for two."""
+        """Whether the two flows of ``pair``, which state ``move``, are one posting by the balances (``once``). Where one
+        listing states both, the movements also must not run through with the two of them: a listing that writes a row
+        twice speaks for two."""
         if self.torn or self.unread or move not in self.moves:
             return False
         if not any(flows.issuperset(pair) for flows in self.moves[move].values()):
-            return self.closes()
+            return self.once(move)
         times = self.times()
         times[move] = max(len(flows) - flows.issuperset(pair) for flows in self.moves[move].values())
         return walks(times, self.opening, self.closing) and not self.closes()
 
-    def returns(self, move):
-        """Whether as much came back as ``move`` moved: without that no second one leaves the same balance."""
+    def returns(self, move, listing=None):
+        """Whether as much came back as ``move`` moved, by all listings or by one: without that no second one leaves the
+        same balance."""
         change = move[1] - move[0]
-        return sum(times * abs(after - before) for (before, after), times in self.times().items()
+        times = self.times() if listing is None else {other: len(found.get(listing, ())) for other, found in self.moves.items()}
+        return sum(many * abs(after - before) for (before, after), many in times.items()
                    if (after > before) != (change > 0)) >= abs(change)
 
 
@@ -112,9 +121,10 @@ def _listing(row):
 
 
 def read(case_id, asked, books=None, *, withheld=frozenset(), query=None):
-    """``{key: Interval}`` of ``asked``, ``{(book, currency, utc, first, end)}``. ``books``: ``{book: own numbers}`` where
+    """``{key: Interval}`` of ``asked``, ``{(book, currency, utc, first, end)}``, a book by the number the case reads it as
+    (``ledger_book_flows``). ``books``: ``{book: own numbers}`` where
     a book has several; ``withheld``: flows whose balance is none of the book's."""
-    from . import balance_chain, table_amount_sign, table_import
+    from . import account_keys, balance_chain, table_amount_sign, table_import
     query = query or db.q_raw
     keys = sorted(asked)
     if not keys:
@@ -126,22 +136,27 @@ def read(case_id, asked, books=None, *, withheld=frozenset(), query=None):
     owns = sorted(set(scope[1]))
     met = query("""with w as materialized (select unnest(?::integer[]) as slot,unnest(?::varchar[]) own,unnest(?::varchar[]) currency,
               unnest(?::boolean[]) utc,unnest(?::timestamp[]) lo,unnest(?::timestamp[]) hi),
-            days as materialized (
-              select distinct self_account own,currency,trade_time_utc is not null utc,coalesce(trade_time_utc,trade_time)::date as day from flows
-              where case_id=? and trade_time is not null and amount<>0 and self_account in (select unnest(?::varchar[]))),
+            own as materialized (select id,self_account own from ledger_own_numbers where case_id=? and self_account in (select unnest(?::varchar[]))),
+            book as materialized (
+              select f.id,o.own,f.currency,f.trade_time_utc is not null utc,coalesce(f.trade_time_utc,f.trade_time)::date as day
+              from flows f join own o on o.id=f.id where f.case_id=? and f.trade_time is not null and f.amount<>0),
+            days as materialized (select distinct own,currency,utc,day from book),
             near as materialized (
               select w.slot,w.own,w.currency,w.utc,w.lo,w.hi,max(d.day) filter (where d.day<w.lo::date) prior,
                   min(d.day) filter (where d.day>w.lo::date) later
               from w left join days d on d.own=w.own and d.currency=w.currency and d.utc=w.utc group by all),
             wanted as materialized (select * exclude (prior,later),unnest([lo::date,prior,later]) as day from near)
-        select f.id,w.slot,w.own,w.lo,w.hi,w.utc,coalesce(f.trade_time_utc,f.trade_time) stamp,f.amount,f.balance,f.payer_account,f.payee_account
-        from flows f join wanted w on w.own=f.self_account and w.currency=f.currency and w.utc=(f.trade_time_utc is not null)
-          and w.day=coalesce(f.trade_time_utc,f.trade_time)::date
-        where f.case_id=? and f.trade_time is not null and f.amount<>0 and f.self_account in (select unnest(?::varchar[]))""",
-                [*scope, case_id, owns, case_id, owns])
+        select b.id,w.slot,w.own,w.lo,w.hi,w.utc from book b join wanted w on w.own=b.own and w.currency=b.currency and w.utc=b.utc and w.day=b.day""",
+                [*scope, case_id, owns, case_id])
+    facts = {row["id"]: row for row in query("""select id,raw_self_account written,coalesce(trade_time_utc,trade_time) stamp,amount,balance,
+              payer_account,payee_account from ledger_book_flows where case_id=? and id in (select unnest(?::bigint[]))""",
+                                             [case_id, sorted({row["id"] for row in met})])}
+    met = [{**row, **facts[row["id"]]} for row in met if row["id"] in facts]
     found, prints, flows = defaultdict(list), [], sorted({row["id"] for row in met})
     for row in met:
         found[row["id"]].append(row)
+        # A table may list one row under an account and its card: each is a listing, whatever number both are read as.
+        row["under"] = account_keys.spelling_key(row["written"]) or row["written"]
     for start in range(0, len(flows), ROWS_AT_ONCE):
         # The journal is streamed against the narrow links: on the other side of the join every row's JSON would be held.
         links = query("""select fs.flow_id,fs.source_id,fs.source_row from flow_sources fs
@@ -184,7 +199,7 @@ def read(case_id, asked, books=None, *, withheld=frozenset(), query=None):
         moves = {}
         for row in found:
             if row["move"]:
-                moves.setdefault(row["move"], {}).setdefault((_listing(row), row["own"]), set()).add(row["id"])
+                moves.setdefault(row["move"], {}).setdefault((_listing(row), row["under"]), set()).add(row["id"])
         return moves
 
     def unplaced(found, moves):
@@ -196,7 +211,7 @@ def read(case_id, asked, books=None, *, withheld=frozenset(), query=None):
         for (before, after), listings in moves.items():
             placed[after - before] += max(map(len, listings.values()))
         for row in found:
-            listed[_listing(row), row["own"], row["change"]].add(row["id"])
+            listed[_listing(row), row["under"], row["change"]].add(row["id"])
         return any(not change or len(flows) > placed[change] for (*_, change), flows in listed.items())
 
     def edge(at, place):

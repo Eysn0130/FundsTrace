@@ -1302,13 +1302,14 @@ def _related(one, other):
 def _short_book(left, right, stated):
     """Whether two exports under an account number and that number with a sequence (``_related``) show the same few rows:
     neither holds a row of its own over the days both cover, each common row bears a second, a balance and a number that
-    stands on it alone, and the balances move. Too few to call the numbers one account, but each row is one posting."""
+    stands on it alone, and the balances move. A balance of zero proves nothing and speaks against nothing. Too few to
+    call the numbers one account, but each row is one posting."""
     if stated.only_left or stated.only_right or stated.parted:
         return False
     common = list((Counter(left) & Counter(right)).elements())
     numbers = [Counter(map(_serial, side)) for side in (left, right)]
-    return (len(common) == stated.shared and len({leg.balance for leg in common}) >= SHORT_BALANCES
-            and all(_to_second(leg) and leg.balance and leg.amount and _serial(leg) and all(side[_serial(leg)] == 1 for side in numbers)
+    return (len(common) == stated.shared and len({leg.balance for leg in common if leg.balance}) >= SHORT_BALANCES
+            and all(_to_second(leg) and leg.balance is not None and leg.amount and _serial(leg) and all(side[_serial(leg)] == 1 for side in numbers)
                     for leg in common))
 
 
@@ -2633,7 +2634,7 @@ def _two_within(case_id, asked, joined, withheld):
     found = set()
     for name, (key, move, numbered) in asked.items():
         within = intervals[key]
-        if (within.unread or within.returns(move)) and not within.closes() and (
+        if (within.unread or move not in within.moves or within.returns(move)) and not (within.closes() if numbered else within.once(move)) and (
                 not numbered or move in within.moves and within.closes(again=move)):
             found.add(name)
     return found
@@ -3371,6 +3372,17 @@ def readings_changed(case_id):
     if enabled():
         _queue([case_id])
     return True
+
+
+def read_again(case_id):
+    """In the caller's transaction: what the ledgers are compared by changed (an answer about two of their rows), and no
+    number they are read as. The identities stand until the case is read, after the transaction."""
+    from . import db
+    db.x("update ledger_identity_state set recheck='pending' where case_id=? and policy=?", [case_id, POLICY])
+    with _guard:
+        _tried.discard(case_id)
+    if enabled():
+        _queue([case_id])
 
 
 def ensure_all():

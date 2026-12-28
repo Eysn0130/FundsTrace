@@ -94,12 +94,13 @@ def _pair(cid):
         join flows f on f.case_id=p.case_id and f.id=p.left_id where p.case_id=? and p.judged is null order by p.left_id""", [cid])
 
 
-def _answer(client, cid, pair, verdict):
+def _answer(client, cid, pair, verdict, status=200):
     revision = client.get("/api/graph", params={"case_id": cid}).json()["analysis_revision"]
     response = client.post(f"/api/v1/cases/{cid}/same-side-decisions", json={
         "group_key": pair["group_key"], "member_ids": [str(pair["left_id"]), str(pair["right_id"])], "verdict": verdict,
         "analysis_revision": revision})
-    assert response.status_code == 200, response.text
+    assert response.status_code == status, response.text
+    return response.json()
 
 
 def test_an_open_question_adds_one_payment_and_one_answer_settles_both_numbers(client, make_case):
@@ -119,11 +120,19 @@ def test_an_open_question_adds_one_payment_and_one_answer_settles_both_numbers(c
         payment = next(row for row in db.q_raw("""select p.group_key,p.left_id,p.right_id from same_side_group_pairs p
             join flows f on f.case_id=p.case_id and f.id=p.left_id where p.case_id=? and f.amount=101
               and f.self_account=? order by p.left_id""", [cid, ACCOUNT]))
+        shown = client.get(f"/api/v1/cases/{cid}/stats").json()["flows"]
         _answer(client, cid, payment, verdict)
+        # What was read of the ledgers stands until it is read again: the whole case is never counted as written meanwhile.
+        assert min(shown, before + change) <= client.get(f"/api/v1/cases/{cid}/stats").json()["flows"] <= max(shown, before + change)
         assert _counted(client, cid) == before + change
-        asked = [row for row in _pair(cid) if row["own"] == THIRD and db.q_raw(
-            "select 1 from flows where id=? and amount=101", [row["left_id"]])]
-        assert not asked if verdict == "same" else True
+        twin = next(row for row in db.q_raw("""select p.group_key,p.left_id,p.right_id,p.judged from same_side_group_pairs p
+            join flows f on f.case_id=p.case_id and f.id=p.left_id where p.case_id=? and f.amount=101
+              and f.self_account=? order by p.left_id""", [cid, THIRD]))
+        assert (twin["judged"] is None) == (verdict == "open")
+        if verdict != "open":
+            # The opposite answer under the other number is refused, and names the one that stands.
+            refused = _answer(client, cid, twin, {"same": "separate", "separate": "same"}[verdict], status=409)
+            assert refused["error"]["code"] == "same_side_conflict" and _counted(client, cid) == before + change
 
 
 def _day(rows, extra, serial=""):
@@ -139,6 +148,7 @@ def _day(rows, extra, serial=""):
 
 
 @pytest.mark.parametrize("owns,serial", [(((ACCOUNT, THIRD), (ACCOUNT, THIRD)), ""), (((ACCOUNT,), (THIRD,)), ""),
+                                         ((("SYNA-1000-2001",), ("SYNA10002001",)), ""), ((("SYNA-1000-2001", THIRD),) * 2, ""),
                                          (((ACCOUNT,), (ACCOUNT,)), "SYN-BATCH-1"), (((ACCOUNT, THIRD), (ACCOUNT, THIRD)), "SYN-BATCH-1")])
 def test_a_payment_returned_and_made_again_stays_two(client, make_case, owns, serial):
     """Both exports list the payment, its return and the same payment again: the balances need both, also where one
@@ -152,17 +162,18 @@ def test_a_payment_returned_and_made_again_stays_two(client, make_case, owns, se
     assert _counted(client, cid) == len(rows)
 
 
-@pytest.mark.parametrize("second,coarse,blank", [(4, "15:00", False), (0, "15:00", True), (4, "", False)])
-def test_a_day_or_a_minute_does_not_bridge_a_payment_made_again(client, make_case, second, coarse, blank):
+@pytest.mark.parametrize("second,coarse,blank,first", [
+    (4, "15:00", False, ACCOUNT), (0, "15:00", True, ACCOUNT), (4, "", False, ACCOUNT), (4, "", False, "SYNA-1000-2001")])
+def test_a_day_or_a_minute_does_not_bridge_a_payment_made_again(client, make_case, second, coarse, blank, first):
     """The balance goes on from the return, so one posting does not close the day. Each counts and the user is asked."""
     from test_ledger_identity import _book
     cid, rows = make_case(), _busy(60)
     stamp, peer, side, amount, balance, serial = rows[1]
     rows[1] = (stamp.replace(second=second), peer, side, amount, balance, serial)
     rows.insert(2, (stamp.replace(second=30), peer, "贷", amount, balance + amount, "SYN-RETURN"))
-    for own in (ACCOUNT, THIRD):
+    for own in (first, THIRD):
         name, data = _book(own + ".csv", "本方账号", own, rows)
-        if own == ACCOUNT:
+        if own == first:
             data = data.replace(f" 15:00:{second:02}".encode(), (" " + coarse if coarse else "").encode())
             if blank:
                 data = data.replace(serial.encode(), b"")
@@ -171,7 +182,8 @@ def test_a_day_or_a_minute_does_not_bridge_a_payment_made_again(client, make_cas
     [pair] = _pair(cid)
     _answer(client, cid, pair, "same")
     assert _counted(client, cid) == 61
-    assert not account_identity.node_marks(int(cid), {ACCOUNT, THIRD}).get(ACCOUNT, {}).get("legs")
+    read = first.replace("-", "")
+    assert not account_identity.node_marks(int(cid), {read, THIRD}).get(read, {}).get("legs")
 
 
 def test_two_postings_of_one_second_that_leave_two_balances_stay_two(client, make_case):
@@ -197,6 +209,10 @@ def test_times_of_one_number_at_one_moment():
     # Nothing shows what the next moment starts from, or neither count leads there.
     assert _times([back], twice, [Decimal(200)]) == once and _times([back], twice, [Decimal(200)], [Decimal(750)]) == once
     assert _times([], twice, [Decimal(200)], [Decimal(100)]) == once
+    # Nothing earlier tells the balance the moment starts from, and only one is left.
+    first = Decimal(-600), Decimal(200)
+    assert _times([first, back], twice, [None], [Decimal(100)]) == twice
+    assert _times([first, back], twice, [None], [Decimal(200)]) == once and _times([first, back], twice, [None]) == once
     # A batch that prints the balance after all of it.
     assert _times([], twice, [Decimal(300)], [Decimal(100)]) == twice
 
@@ -220,6 +236,9 @@ def test_one_file_that_writes_a_row_twice_speaks_for_two():
     assert one(200, 100, {paid: {"a": {1, 2}}})
     # Two files that write it once each.
     assert one(None, None, {paid: {"a": {1}, "b": {2}}, after: {"a": {4}}})
+    # The return stands with the payment, or in a third file alone, where a second payment may be missing.
+    assert one(None, None, {paid: {"a": {1}, "b": {2}}, back: {"a": {3}}, after: {"a": {4}}})
+    assert not one(None, None, {paid: {"a": {1}, "b": {2}}, back: {"c": {3}}, after: {"c": {4}}})
     assert not one(200, 50, {paid: {"a": {1}, "b": {2}}, back: {"a": {3}}, after: {"a": {4}, "b": {5}}})
 
 
@@ -243,7 +262,8 @@ def test_a_few_rows_under_two_numbers_count_once_or_are_asked(client, make_case,
 
 
 def test_two_accounts_that_share_a_few_amounts_are_not_one(client, make_case):
-    """The second of a number and its sequence holds a payment of its own among the common ones: nothing is folded, and each equal row is asked."""
+    """The second of a number and its sequence holds a payment of its own among the common ones: nothing is folded, and
+    each equal row is asked."""
     from test_ledger_identity import _book
     cid, rows = make_case(), _busy(16)
     stamp, peer, _, amount, balance, serial = rows[8]
@@ -252,6 +272,43 @@ def test_two_accounts_that_share_a_few_amounts_are_not_one(client, make_case):
     register(client, cid, _book("short.csv", "本方账号", MAIN + "001", [*rows[4:9], own, *rows[9:]]))
     assert _counted(client, cid) == 16 + 13
     assert same_side_pairs.undecided_count(int(cid)) == 12
+
+
+def _balances(rows, change):
+    return [(*row[:4], change(at, row[4]), row[5]) for at, row in enumerate(rows)]
+
+
+@pytest.mark.parametrize("change,other,counted,asked", [
+    # One balance of zero among rows whose balances prove the book.
+    (lambda at, balance: Decimal(0) if at == 5 else balance, MAIN + "001", 15, 0),
+    # Every balance zero, or all but two: nothing is proven, whatever the numbers look like, and each equal row is asked.
+    (lambda at, balance: Decimal(0), MAIN + "001", 27, 12),
+    (lambda at, balance: balance if at in (5, 6) else Decimal(0), MAIN + "001", 27, 12),
+    (lambda at, balance: Decimal(0), "6217000088880006", 27, 12)], ids=["one zero", "all zero", "two balances", "unrelated, all zero"])
+def test_a_balance_of_zero_neither_proves_nor_refuses(client, make_case, change, other, counted, asked):
+    from test_ledger_identity import _book
+    cid, rows = make_case(), _balances(_busy(15), change)
+    register(client, cid, _book("long.csv", "本方账号", MAIN, rows))
+    register(client, cid, _book("short.csv", "本方账号", other, rows[3:]))
+    assert (_counted(client, cid), same_side_pairs.undecided_count(int(cid))) == (counted, asked)
+
+
+def test_two_accounts_with_like_numbers_and_empty_balances_stay_two(client, make_case):
+    """One payer pays both the same amounts in the same seconds under numbers of their own; both are emptied each time."""
+    from test_ledger_identity import _book
+    cid, rows = make_case(), _balances(_busy(15), lambda at, balance: Decimal(0))
+    register(client, cid, _book("long.csv", "本方账号", MAIN, rows))
+    register(client, cid, _book("short.csv", "本方账号", MAIN + "001", [(*row[:5], f"SYN-Z-{at}") for at, row in enumerate(rows[3:])]))
+    assert (_counted(client, cid), same_side_pairs.undecided_count(int(cid))) == (27, 0)
+
+
+@pytest.mark.parametrize("serial", ["", "SYN-BATCH-7"])
+def test_equal_rows_without_a_number_of_their_own_are_asked(client, make_case, serial):
+    from test_ledger_identity import _book
+    cid, rows = make_case(), [(*row[:5], serial) for row in _busy(15)]
+    register(client, cid, _book("long.csv", "本方账号", MAIN, rows))
+    register(client, cid, _book("short.csv", "本方账号", "6217000088880006", rows[3:]))
+    assert (_counted(client, cid), same_side_pairs.undecided_count(int(cid))) == (27, 12)
 
 
 def test_a_large_book_is_read_in_little_memory(client, make_case, database):
