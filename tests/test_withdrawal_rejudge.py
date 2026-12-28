@@ -228,6 +228,12 @@ def test_a_file_not_judged_again_is_listed_until_it_is_replaced_or_withdrawn(cli
     with database.transaction():
         upgrade_reread._set(case, review_json="[]")
     assert unjudged(client, case) == listed
+    # A re-read whose own originals were gone through says so, whatever else is listed.
+    with database.transaction():
+        upgrade_reread._set(case, state="review")
+    assert client.get(f"/api/v1/cases/{case}/reread").json()["message"] == upgrade_reread.REVIEWED
+    with database.transaction():
+        upgrade_reread._set(case, state="none")
     # Its new preview, confirmed, replaces the registration.
     bare = sources(database, case)["bare.csv"]
     ready = client.post(f"/api/v1/cases/{case}/reread/sources/{bare}/preview").raise_for_status().json()
@@ -243,6 +249,16 @@ def test_a_file_not_judged_again_is_listed_until_it_is_replaced_or_withdrawn(cli
     assert unjudged(client, case) == (1, listed[1][1:])
     withdraw(client, database, case, "back")
     assert unjudged(client, case) == (0, [])
+
+
+def test_an_entry_keeps_its_reason_when_the_original_comes_back(client, database, make_case, monkeypatch):
+    case = without_memory(client, database, make_case, monkeypatch)
+    bare = sources(database, case)["bare.csv"]
+    with database.transaction():
+        upgrade_reread._set(case, review_json=json.dumps([{"source_id": bare, "filename": "bare.csv", "reason": upgrade_reread.MISSING}]))
+    monkeypatch.setattr(upgrade_reread, "_restored", lambda case_id, row: [{"import_id": bare}])
+    assert unjudged(client, case) == (2, [("bare.csv", upgrade_reread.RESTORED), ("bare.csv", upgrade_reread.UNJUDGED),
+                                         ("back.csv", upgrade_reread.UNJUDGED)])
 
 
 def test_a_later_withdrawal_that_judges_a_file_again_ends_its_entry(client, database, make_case, monkeypatch):
