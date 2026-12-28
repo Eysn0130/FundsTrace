@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from app import funds_projection, source_ledger
-from app.services import imports, withdrawal_rejudge
+from app.services import imports, upgrade_reread, withdrawal_rejudge
 from test_cross_source_support import register
 from test_mirror_pending_groups import decide
 from test_mirror_unnamed_pending import track_all
@@ -70,6 +70,12 @@ def shown(client, database, case):
             [(question["field"], question["state"]) for question in source_ledger.open_questions(case)], stats["undecided_groups"])
 
 
+def unjudged(client, case):
+    """How many files the case statistics name as not judged again, and which ones the import records list."""
+    return (client.get(f"/api/v1/cases/{case}/stats").json().get("unjudged_files", 0),
+            [(item["filename"], item["reason"]) for item in client.get(f"/api/v1/cases/{case}/reread").json()["needs_review"]])
+
+
 def sources(database, case):
     return {row["filename"]: row["source_id"] for row in database.q_raw("""select i.filename,i.source_id from import_sources i
         join import_source_operations o using(case_id,source_id) where i.case_id=? and o.active""", [case])}
@@ -89,6 +95,7 @@ def test_what_only_the_withdrawn_file_stated_decides_nothing(client, database, m
     case = imported(client, make_case, before)
     kept = sources(database, case)
     assert "import_again" not in withdraw(client, database, case, gone)
+    assert unjudged(client, case) == (0, [])
     # The files that remain keep their registration.
     assert sources(database, case) == {name: source for name, source in kept.items() if name != f"{gone}.csv"}
     for name in after:
@@ -200,6 +207,65 @@ def test_a_file_judged_again_before_a_case_package_is_named(client, database, ma
         where o.case_id=? and o.active and i.filename='repeated.csv'""", [case])
     done = client.delete(f"/api/batches/{batch['batch_id']}", params={"case_id": case})
     assert done.status_code == 200 and done.json()["import_again"] == {"filenames": ["bare.csv"]}
+
+
+def without_memory(client, database, make_case, monkeypatch, names=("wrong", "bare", "back")):
+    case = imported(client, make_case, names)
+    with monkeypatch.context() as short:
+        short.setattr(withdrawal_rejudge, "_judged_again", lambda *args: (_ for _ in ()).throw(MemoryError("synthetic")))
+        withdraw(client, database, case, "wrong")
+    return case
+
+
+def test_a_file_not_judged_again_is_listed_until_it_is_replaced_or_withdrawn(client, database, make_case, monkeypatch):
+    case = without_memory(client, database, make_case, monkeypatch)
+    listed = (2, [("bare.csv", upgrade_reread.UNJUDGED), ("back.csv", upgrade_reread.UNJUDGED)])
+    assert unjudged(client, case) == listed
+    # The next start reads nothing again and leaves the list; so does what a re-read lists of its own.
+    upgrade_reread.start_background()
+    upgrade_reread.wait_idle()
+    assert unjudged(client, case) == listed
+    with database.transaction():
+        upgrade_reread._set(case, review_json="[]")
+    assert unjudged(client, case) == listed
+    # A re-read whose own originals were gone through says so, whatever else is listed.
+    with database.transaction():
+        upgrade_reread._set(case, state="review")
+    assert client.get(f"/api/v1/cases/{case}/reread").json()["message"] == upgrade_reread.REVIEWED
+    with database.transaction():
+        upgrade_reread._set(case, state="none")
+    # Its new preview, confirmed, replaces the registration.
+    bare = sources(database, case)["bare.csv"]
+    ready = client.post(f"/api/v1/cases/{case}/reread/sources/{bare}/preview").raise_for_status().json()
+    assert unjudged(client, case) == listed  # A preview alone changes nothing.
+    body = {"mode": ready["mode"], "mapping": ready["mapping"], "mark_accounts": []}
+    if evidence := ready.get("ready_evidence") or ready.get("layout_review"):
+        body["ready_revision"] = evidence["revision"]
+    address = f"/api/v1/cases/{case}/imports/{ready['import_id']}"
+    client.post(f"{address}/commit", json=body).raise_for_status()
+    while (job := client.get(address).json())["stage"] not in ("done", "error"):
+        time.sleep(0.05)
+    assert job["stage"] == "done", job
+    assert unjudged(client, case) == (1, listed[1][1:])
+    withdraw(client, database, case, "back")
+    assert unjudged(client, case) == (0, [])
+
+
+def test_an_entry_keeps_its_reason_when_the_original_comes_back(client, database, make_case, monkeypatch):
+    case = without_memory(client, database, make_case, monkeypatch)
+    bare = sources(database, case)["bare.csv"]
+    with database.transaction():
+        upgrade_reread._set(case, review_json=json.dumps([{"source_id": bare, "filename": "bare.csv", "reason": upgrade_reread.MISSING}]))
+    monkeypatch.setattr(upgrade_reread, "_restored", lambda case_id, row: [{"import_id": bare}])
+    assert unjudged(client, case) == (2, [("bare.csv", upgrade_reread.RESTORED), ("bare.csv", upgrade_reread.UNJUDGED),
+                                         ("back.csv", upgrade_reread.UNJUDGED)])
+
+
+def test_a_later_withdrawal_that_judges_a_file_again_ends_its_entry(client, database, make_case, monkeypatch):
+    case = without_memory(client, database, make_case, monkeypatch, ("wrong", "whole", "bare"))
+    assert ("bare.csv", upgrade_reread.UNJUDGED) in unjudged(client, case)[1]
+    assert "import_again" not in withdraw(client, database, case, "whole")
+    assert unjudged(client, case) == (0, [])
 
 
 def test_a_file_answered_after_another_met_it_is_withdrawn_from_that_one_too(client, database, make_case):
@@ -338,6 +404,9 @@ def test_a_file_that_cannot_be_judged_again_is_named(client, database, make_case
                             if session["import_id"] != bare else (_ for _ in ()).throw(imports.ServiceError(409, "preview_changed", "合成")))
     assert withdraw(client, database, case, "wrong")["import_again"] == {
         "filenames": ["bare.csv", "back.csv"] if broken.startswith("no memory") else ["bare.csv"]}
+    reason = upgrade_reread.UNJUDGED_UNREADABLE if broken == "original gone" else upgrade_reread.UNJUDGED
+    names = ["bare.csv", "back.csv"] if broken.startswith("no memory") else ["bare.csv"]
+    assert unjudged(client, case) == (len(names), [(name, reason) for name in names])
     # The withdrawal stands, and nothing else is lost.
     assert set(sources(database, case)) == {"bare.csv", "back.csv"}
     assert [row[1:3] for row in shown(client, database, case)[0]].count(("out", "20.00")) == 1

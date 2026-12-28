@@ -138,11 +138,13 @@ describe('FundsPanel host isolation', () => {
     expect([...within(facts as HTMLElement).getByText('待认定组数').nextElementSibling!.children].map(node => node.textContent)).toEqual(['2 CNY', '1 未标注币种']);
     const money = [...facts.querySelectorAll('.money-fact .currency-total')].map(node => node.textContent!.replace(/\s+/g, ' '));
     expect(within(facts as HTMLElement).getByText('交易时间范围').nextElementSibling?.textContent).toBe('2026-01-01 10:00:00 – 2026-01-28 10:55:00');
+    expect(within(facts as HTMLElement).queryByText('待重新核对')).toBeNull();
     expect(money).toEqual(['9,999,999,999,999,999.99 CNY2 笔', '金额待定 USD1 笔']);
     view.unmount();
-    const settled = render(<FundsPanel host={host(session('1', 'settled', 0, { stats: async () => ({ ...dense, undecided_groups: [] }) as CaseStats }).value)} />);
+    const settled = render(<FundsPanel host={host(session('1', 'settled', 0, { stats: async () => ({ ...dense, undecided_groups: [], unjudged_files: 2 }) as CaseStats }).value)} />);
     await screen.findByRole('button', { name: '核对流水 HOST-1' });
     expect(within(settled.container.querySelector('.case-facts') as HTMLElement).getByText('待认定组数').nextElementSibling?.textContent).toBe('0');
+    expect(within(settled.container.querySelector('.case-facts') as HTMLElement).getByText('待重新核对').nextElementSibling?.textContent).toBe('2 份文件');
     settled.unmount();
     const unknown = render(<FundsPanel host={host(session('1', 'unknown', 0, { stats: async () => ({ ...dense, undecided_groups: null }) as CaseStats }).value)} />);
     await screen.findByRole('button', { name: '核对流水 HOST-1' });
