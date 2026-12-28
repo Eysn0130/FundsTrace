@@ -39,7 +39,7 @@ from time import monotonic
 from typing import NamedTuple
 import unicodedata
 
-from . import balance_chain, counterparty
+from . import account_keys, balance_chain, counterparty
 
 # v2: the identities are read by effective_flows and the repeated legs counted once in
 # same_side_folds; a case read under v1 (stored only) is read again.
@@ -158,6 +158,8 @@ DAY_NUMBER = 4
 COUNTED_STEP = 10
 # One number that is the other with a few digits more, as an account and its sequence.
 NUMBER_STEM, NUMBER_TAIL = 12, 4
+# How many balances the few rows that two such exports share have to pass (``_short_book``).
+SHORT_BALANCES = 3
 # Of rows that two keys state alike but for the number, or but for a balance one leaves out, how many amounts
 # (and balances) have the pair compared at all, and shown as a possible repeat where it is not joined: below,
 # one batch paid two accounts.
@@ -1186,11 +1188,12 @@ _SET_APART = "set_apart_"
 # number, many payees): its ledgers are not compared for it.
 PAIR_FAN = 16
 
-_OWN = """select id,self_account k,raw_self_account raw_k,coalesce(trim(trade_no),'') serial,trade_time,trade_time_utc,
+# The other end's number is compared as written, but for how a whole number is split (account_keys).
+_OWN = f"""select id,self_account k,raw_self_account raw_k,coalesce(trim(trade_no),'') serial,trade_time,trade_time_utc,
         amount,currency,balance,payer_account payer,payee_account payee,
         case when payee_account=self_account and payer_account<>self_account then 1
              when payer_account=self_account and payee_account<>self_account then -1 end dir,
-        coalesce(case when payee_account=self_account then raw_payer_account else raw_payee_account end,'') counter,
+        coalesce({account_keys.sql_full_number("case when payee_account=self_account then raw_payer_account else raw_payee_account end")},'') counter,
         case when payee_account=self_account then payer_name else payee_name end counter_name,
         trim(coalesce(self_name,'')) own_name
     from ledger_book_flows where case_id=? and coalesce(self_account,'')<>''"""
@@ -1287,10 +1290,26 @@ def _holder_conflict(names):
 
 def _related(one, other):
     """Whether one own number is the other with a few digits more, as an account and its sequence are
-    (``NUMBER_STEM``). Numbers that only begin alike were issued in one batch and say nothing."""
+    (``NUMBER_STEM``), or with a currency's code and a digit behind it. Numbers that only begin alike were issued in one
+    batch and say nothing."""
     short, long = sorted((one, other), key=len)
+    if (ledger := account_keys.currency_ledger(long)) and ledger[1] == short:
+        return True
     return (long.isdigit() and len(short) >= NUMBER_STEM and 0 < len(long) - len(short) <= NUMBER_TAIL
             and long.startswith(short))
+
+
+def _short_book(left, right, stated):
+    """Whether two exports under an account number and that number with a sequence (``_related``) show the same few rows:
+    neither holds a row of its own over the days both cover, each common row bears a second, a balance and a number that
+    stands on it alone, and the balances move. Too few to call the numbers one account, but each row is one posting."""
+    if stated.only_left or stated.only_right or stated.parted:
+        return False
+    common = list((Counter(left) & Counter(right)).elements())
+    numbers = [Counter(map(_serial, side)) for side in (left, right)]
+    return (len(common) == stated.shared and len({leg.balance for leg in common}) >= SHORT_BALANCES
+            and all(_to_second(leg) and leg.balance and leg.amount and _serial(leg) and all(side[_serial(leg)] == 1 for side in numbers)
+                    for leg in common))
 
 
 def _slot(stamp, utc, amount, balance):
@@ -1977,6 +1996,10 @@ def _joined(case_id, withheld):
             if reason is None and beside and (left, right) not in by_table:
                 # The rule for two files takes a blank counterparty for none that differs: rows of one table need more.
                 reason = "copy_union_open"
+            if (reason or "").startswith("copy_short_") and not beside and _related(left, right) and _short_book(ours, theirs, verdict):
+                reason = None
+                by_table.add((left, right))
+                not_one.add((left, right))
             alone = min(verdict.only_left, verdict.only_right)
             if (reason and (left, right) in bare and alone > ALONE_SHARE * (verdict.alike + alone)
                     and not (verdict.book and all(map(ge, verdict.book, BARE_ALIKE)))):
@@ -3069,6 +3092,7 @@ def _read(case_id):
             stood = bool(db.q_raw("select 1 from ledger_identity_state where case_id=? and policy=?",
                                   [case_id, POLICY]))
             former = _marked(case_id) if stood else set()
+            asked = stood and _rows_asked(case_id)
             against, open_pairs = _speaking_against(case_id), maybe_one(case_id)
             refresh(case_id, compared)
             if maybe_one(case_id) != open_pairs:
@@ -3079,7 +3103,7 @@ def _read(case_id):
             # The write derived its folds while these were still spoken against: their rows may be one again.
             cleared = {number for pair in against - _speaking_against(case_id) for number in pair}
             if stood and _taking_up(case_id):
-                _take_up(case_id, former | cleared)
+                _take_up(case_id, former | cleared, asked)
         if mode() != "on":
             return
         if not stood:
@@ -3154,7 +3178,7 @@ def maybe_one(case_id):
     """The pairs of numbers whose ledgers are one, or may be: they coincide, and nothing shows them to be two. What
     could not be settled or compared shows nothing, and neither does a holder written otherwise, nor a third book
     that only one of the two agrees with (``class_``). Each number is there as stored and as it is compared."""
-    from . import account_keys, db
+    from . import db
     return {frozenset(spelling for number in (row["one"], row["other"]) for spelling in (number, account_keys.spelling_key(number)) if spelling)
             for row in db.q_raw("""select member one,ledger other,'same' verdict from ledger_identities where case_id=?
                 union all select left_key,right_key,verdict from ledger_identity_pairs where case_id=?""", [case_id, case_id])
@@ -3174,6 +3198,12 @@ def _counted_against(case_id):
     return {number for row in folded if (row["one"], row["other"]) in pairs for number in (row["one"], row["other"])}
 
 
+def _rows_asked(case_id):
+    """Whether two numbers may be one account and are not shown to be: rows both write are asked about (``same_side_pairs``)."""
+    from . import db
+    return bool(db.q_raw("select 1 from ledger_identity_pairs where case_id=? and regexp_matches(verdict,'^(class_)?copy_') limit 1", [case_id]))
+
+
 def _speaking_against(case_id):
     """The pairs of the case that something speaks against."""
     from . import db
@@ -3181,19 +3211,19 @@ def _speaking_against(case_id):
         "select left_key,right_key,verdict from ledger_identity_pairs where case_id=?", [case_id]) if speaks_against(row["verdict"])}
 
 
-def _take_up(case_id, former=frozenset()):
+def _take_up(case_id, former=frozenset(), asked=False):
     """Have the case's readers count under the identities just read, in the transaction that lets them stand.
 
     The write that changed the case derived its events and folds while no
     identity stood, each record as written, or under ``former`` identities. Where keys are now one ledger or
     records one leg, those are derived again; where only a mark changed (a
     pair that coincides and is not joined, a group held), the revision moves
-    so that a reader fetches it.
+    so that a reader fetches it. ``asked``: rows were asked about under the former verdicts.
     """
     from . import analysis_snapshot, db, event_resolution
     from .services import upgrade_reread
     numbers = _marked(case_id) | set(former) | _counted_against(case_id)
-    if numbers:
+    if numbers or asked or _rows_asked(case_id):
         _step()
         # Only the records of those numbers read otherwise now (``former``: the identities that stood
         # until this read): the events of their sources are derived again, the rest stay. A delta the

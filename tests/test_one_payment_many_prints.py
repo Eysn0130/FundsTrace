@@ -209,6 +209,37 @@ def test_walks():
     assert not walks({paid: 2}) and not walks({paid: 1, (50, 1000): 1}) and not walks({paid: 1}, 201) and not walks({})
 
 
+# An account number and the same number with a sequence, or with a currency's code and a digit.
+MAIN = "110020000001777"
+
+
+@pytest.mark.parametrize("other,asked", [(MAIN + "001", 0), (MAIN + "CNY1", 0), ("6217000088880006", 12)])
+def test_a_few_rows_under_two_numbers_count_once_or_are_asked(client, make_case, other, asked):
+    """Twelve payments stand in two exports under two numbers. A number and its sequence are one book, each row one
+    posting. Under two unrelated numbers each counts and is asked, and one answer settles one payment."""
+    from test_ledger_identity import _book
+    cid, rows = make_case(), _busy(15)
+    register(client, cid, _book("long.csv", "本方账号", MAIN, rows))
+    register(client, cid, _book("short.csv", "本方账号", other, rows[3:]))
+    assert _counted(client, cid) == 15 + asked
+    assert same_side_pairs.undecided_count(int(cid)) == asked
+    if asked:
+        _answer(client, cid, _pair(cid)[0], "same")
+        assert (_counted(client, cid), same_side_pairs.undecided_count(int(cid))) == (26, 11)
+
+
+def test_two_accounts_that_share_a_few_amounts_are_not_one(client, make_case):
+    """The second of a number and its sequence holds a payment of its own among the common ones: nothing is folded, and each equal row is asked."""
+    from test_ledger_identity import _book
+    cid, rows = make_case(), _busy(16)
+    stamp, peer, _, amount, balance, serial = rows[8]
+    own = (stamp + timedelta(minutes=1), peer, "贷", Decimal("3.21"), Decimal("777.00"), "SYN-OWN-1")
+    register(client, cid, _book("long.csv", "本方账号", MAIN, rows))
+    register(client, cid, _book("short.csv", "本方账号", MAIN + "001", [*rows[4:9], own, *rows[9:]]))
+    assert _counted(client, cid) == 16 + 13
+    assert same_side_pairs.undecided_count(int(cid)) == 12
+
+
 def test_a_large_book_is_read_in_little_memory(client, make_case, database):
     """An interval of a book that holds most of a large case is read without holding the journal of its rows."""
     cid, rows = make_case(), _statement()

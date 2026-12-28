@@ -2288,6 +2288,8 @@ def _groups(case_id, printed=None):
                            "key": hashlib.sha256(json.dumps(identities).encode()).hexdigest()[:32],
                            "links": {}, "rule": set()})
     asked, held_rows = _held_apart(case_id, groups, full, links)
+    alike, alike_rows = _alike_in_two_books(case_id)
+    asked, held_rows = asked | alike - full - links.keys(), {**alike_rows, **held_rows}
     links.update(dict.fromkeys(asked, "unproved"))
     for flow_id, found in held_rows.items():
         rows.setdefault(flow_id, found)
@@ -2300,6 +2302,34 @@ def _groups(case_id, printed=None):
             group["copied"] = group["rule"] & copied
     groups.sort(key=lambda group: group["members"][0])
     return groups, rows
+
+
+def _alike_in_two_books(case_id):
+    """``(pairs, rows)``: rows of two own numbers in two files that write one second, side, amount, balance and transaction
+    number, where the two exports are not shown to be one book and nothing speaks against it
+    (``account_identity.speaks_against``). Each counts, and is asked."""
+    found = db.q_raw(f"""
+            with near as materialized (
+              select left_key,right_key from standing_ledger_identity_pairs where case_id=? and regexp_matches(verdict,'^(class_)?copy_')
+            ), legs as materialized (
+              select id,self_account own,currency,amount,balance,payer_account=self_account paid,trim(trade_no) number,
+                     trade_time_utc is not null utc,coalesce(trade_time_utc,trade_time) moment
+              from {_spelled(case_id, _book(case_id))} where case_id=? and balance<>0 and amount<>0 and coalesce(trim(trade_no),'')<>''
+                and trade_time<>trade_time::date and self_account in (select left_key from near union select right_key from near)
+                and id in (select id from {_standing_flows(case_id)} where case_id=?)
+              qualify count(*) over (partition by own,number)=1
+            )
+            select a.id one,b.id other,a.number from near join legs a on a.own=near.left_key join legs b on b.own=near.right_key
+              and b.moment=a.moment and b.utc=a.utc and b.amount=a.amount and b.balance=a.balance and b.paid=a.paid
+              and b.number=a.number and b.currency is not distinct from a.currency""", [case_id] * 3) if db.q_raw(
+        "select 1 from standing_ledger_identity_pairs where case_id=? and regexp_matches(verdict,'^(class_)?copy_') limit 1", [case_id]) else []
+    found = [row for row in found if import_posting_overlap.stated_trade_no({"trade_no": row["number"]})]
+    flows = sorted({row[side] for row in found for side in ("one", "other")})
+    rows, confirmed = (_rows(case_id, flows), _confirmed(case_id, flows)) if flows else ({}, set())
+    pairs = {(min(pair), max(pair)) for row in found if not confirmed.intersection(pair := (row["one"], row["other"]))
+             and all(rows.get(flow_id) and all(item["kind"] and not item["verified"] for item in rows[flow_id]) for flow_id in pair)
+             and _files(rows, pair[:1]).isdisjoint(_files(rows, pair[1:])) and not _numbers_differ(*(rows[flow_id] for flow_id in pair))}
+    return pairs, {flow_id: rows[flow_id] for pair in pairs for flow_id in pair}
 
 
 def _held_apart(case_id, groups, full, links):
