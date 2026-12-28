@@ -1,0 +1,343 @@
+"""After an update a large case opens with the figures it had, and is derived beside the user (``case_derivation``).
+
+``fixtures/data-0.1.17.zip`` is the data folder the released 0.1.17 left (scripts/package_format_compat.py): one case with
+an account under two names, the user's marks on both, a photo, a canvas and tracked records. Synthetic data only.
+"""
+from pathlib import Path
+import threading
+import time
+import zipfile
+
+import duckdb
+import pytest
+
+from app import account_identity, analysis_snapshot, case_derivation, foreground, mirror_pairs, same_side_pairs
+from app.services import case_database, import_intake_queue, imports, upgrade_reread
+from app.services.decisions import queue as decision_queue
+from test_import_auto_resume import interrupted_commit, no_workbench  # noqa: F401 - a fixture
+from test_mirror_pending_groups import decide, payee, payer, pending
+
+RELEASED = Path(__file__).parent / "fixtures" / "data-0.1.17.zip"
+OWN = "6222000000000018"
+MARKS = ("main_accounts", "account_ids", "account_photos", "focus_nodes", "canvases", "tracked_flows")
+# When something was written, and the numbers of revisions and stored folders, differ between any two derivations.
+_VARYING = ("revision", "generation", "basis", "source_generation", "index_generation")
+
+
+@pytest.fixture(autouse=True)
+def quiet(monkeypatch):
+    monkeypatch.setattr(upgrade_reread, "RETRY_AFTER", (0.0, 0.0, 0.0))
+
+
+def reopen(database):
+    assert case_derivation.stop(30) and account_identity.stop(30)
+    with database._lock:
+        if database._con is not None:
+            database._con.close()
+        database._con = None
+        return database.con()
+
+
+def released(database, monkeypatch, rows=0):
+    """The folder of 0.1.17 opened by this program; cases of more than ``rows`` records wait."""
+    monkeypatch.setattr(case_derivation, "OPENING_ROWS", rows)
+    assert case_derivation.stop(30) and account_identity.stop(30)
+    with database._lock:
+        if database._con is not None:
+            database._con.close()
+        database._con = None
+        for path in database.DATA_DIR.glob("fund.duckdb*"):
+            path.unlink()
+        with zipfile.ZipFile(RELEASED) as folder:
+            folder.extractall(database.DATA_DIR)
+        database.con()
+    return database.q_raw("select id from cases where name like 'Synthetic%'")[0]["id"]
+
+
+def stored(database, case_id):
+    """{table: its rows of the case}, without when they were written."""
+    assert account_identity.wait_idle(60)
+    found = {}
+    for table in database.q_raw("""select t.table_name name from information_schema.tables t join information_schema.columns c
+            on c.table_name=t.table_name and c.column_name='case_id' where t.table_type='BASE TABLE' order by 1"""):
+        columns = [row["column_name"] for row in database.q_raw("""select column_name from information_schema.columns
+            where table_name=? and data_type not like 'TIMESTAMP%' order by ordinal_position""", [table["name"]])
+                   if row["column_name"] not in _VARYING]
+        listed = ",".join(f'"{column}"' for column in columns)
+        found[table["name"]] = sorted(map(repr, database.con().execute(
+            f'select {listed} from "{table["name"]}" where case_id=?', [case_id]).fetchall()))
+    return found
+
+
+def differing(one, other):
+    return {table: (one[table], other[table]) for table in one if one[table] != other[table]}
+
+
+def make_stale(database, *case_ids):
+    """As an earlier version of the program left the cases."""
+    assert account_identity.wait_idle(60)
+    for case_id in case_ids:
+        database.x("update mirror_state set policy='earlier' where case_id=?", [case_id])
+        database.x("update same_side_state set policy='earlier' where case_id=?", [case_id])
+
+
+def stale():
+    return {case_id for find, _ in case_derivation._steps() for case_id in find()}
+
+
+def test_a_case_of_0_1_17_derived_in_the_background_is_the_one_derived_at_opening(client, database, monkeypatch):
+    cid = released(database, monkeypatch, rows=10**6)
+    assert not case_derivation.waits(cid) and not stale()
+    at_opening = stored(database, cid)
+    assert [len(at_opening[table]) for table in MARKS] == [1, 1, 1, 1, 1, 6]
+
+    assert released(database, monkeypatch) == cid
+    assert case_derivation.reason(cid) == "pending" and cid in stale()
+    before = stored(database, cid)
+    assert [len(before[table]) for table in MARKS] == [2, 1, 1, 1, 1, 6]
+    # It opens as it was, and says that its figures wait.
+    graph = client.get("/api/graph", params={"case_id": cid})
+    assert graph.status_code == 200 and graph.json()["ledgers_unread"] == "pending" and len(graph.json()["edges"])
+    stats = client.get(f"/api/v1/cases/{cid}/stats").json()
+    assert stats["unjudged_files"] == 3 and stats["ledgers_pending"] is True
+    assert not differing(before, stored(database, cid))
+
+    case_derivation.settle_all()
+    assert not case_derivation.waits(cid) and not stale()
+    after = stored(database, cid)
+    assert not differing(at_opening, after)
+    assert database.q_raw("select account from main_accounts where case_id=?", [cid]) == [{"account": OWN}]
+    assert database.q_raw("select account from focus_nodes where case_id=?", [cid]) == [{"account": OWN}]
+    [node] = [node for node in client.get("/api/graph", params={"case_id": cid}).json()["nodes"] if node["account"] == OWN]
+    assert node["id_no"] == "11010519491231002X" and node["photo_at"] and node["is_main"]
+    assert "ledgers_pending" not in client.get(f"/api/v1/cases/{cid}/stats").json()
+
+
+def test_an_answer_given_before_stands_after_the_background(client, database, make_case, monkeypatch):
+    from test_cross_source_support import register
+    cid = make_case("SYN answered")
+    register(client, cid, payer("2026-01-02 10:00:00"))
+    register(client, cid, payee("2026-01-02 10:10:00"))
+    [group] = pending(client, cid)["mirror_pending"]
+    assert decide(client, cid, group, "same").status_code == 200
+    reopen(database)  # the look for number cells at the start after an import
+    answered = stored(database, cid)
+    make_stale(database, cid)
+    monkeypatch.setattr(case_derivation, "OPENING_ROWS", 0)
+    reopen(database)
+    assert case_derivation.waits(cid)
+    case_derivation.settle_all()
+    assert not stale() and not differing(answered, stored(database, cid))
+
+
+def test_stopped_in_the_middle_it_is_as_it_was_and_the_next_start_derives_it(client, database, monkeypatch):
+    cid = released(database, monkeypatch, rows=10**6)
+    at_opening = stored(database, cid)
+    released(database, monkeypatch)
+    before = stored(database, cid)
+    there, rebuild = threading.Event(), mirror_pairs.rebuild
+
+    def held(case_id):
+        there.set()
+        while not case_derivation._ended.is_set():
+            database.q_raw("select count(*) from range(1000)")
+        return rebuild(case_id)
+
+    with monkeypatch.context() as stopped:
+        stopped.setattr(mirror_pairs, "rebuild", held)
+        worker = threading.Thread(target=case_derivation.settle_all)
+        worker.start()
+        assert there.wait(60)
+        assert case_derivation.stop(60)
+        worker.join(60)
+        assert not worker.is_alive()
+    assert case_derivation.reason(cid) == "pending" and not differing(before, stored(database, cid))
+
+    reopen(database)
+    assert case_derivation.reason(cid) == "pending"
+    case_derivation.settle_all()
+    assert not differing(at_opening, stored(database, cid))
+
+
+@pytest.mark.parametrize("step", [same_side_pairs, mirror_pairs])
+def test_short_of_memory_the_case_stays_readable_and_the_next_start_tries_again(client, database, monkeypatch, step):
+    cid = released(database, monkeypatch, rows=10**6)
+    at_opening = stored(database, cid)
+    released(database, monkeypatch)
+    before = stored(database, cid)
+
+    def short(*_):
+        raise duckdb.OutOfMemoryException("SYN")
+
+    with monkeypatch.context() as small:
+        small.setattr(step, "rebuild", short)
+        case_derivation.settle_all()
+        assert case_derivation.reason(cid) == "memory" and not differing(before, stored(database, cid))
+        assert client.get("/api/graph", params={"case_id": cid}).json()["ledgers_unread"] == "memory"
+        assert client.get(f"/api/v1/cases/{cid}/stats").json()["unjudged_files"] == 3
+        case_derivation.settle_all()  # not again in this run
+        # At opening too: the program starts, whatever the case's size.
+        small.setattr(case_derivation, "OPENING_ROWS", 10**6)
+        reopen(database)
+        assert case_derivation.reason(cid) == "pending" and not differing(before, stored(database, cid))
+    reopen(database)
+    case_derivation.settle_all()
+    assert not differing(at_opening, stored(database, cid))
+
+
+def test_another_failure_at_opening_still_ends_the_start(database, monkeypatch):
+    def broken(*_):
+        raise ValueError("SYN")
+
+    monkeypatch.setattr(mirror_pairs, "rebuild", broken)
+    with pytest.raises(ValueError):
+        released(database, monkeypatch, rows=10**6)
+    assert database._con is None
+
+
+def test_what_would_recalculate_a_waiting_case_is_refused_whole_and_works_afterwards(client, database, monkeypatch):
+    from test_automatic_table_import import preview
+    cid = released(database, monkeypatch)
+    base = f"/api/v1/cases/{cid}"
+    view = preview(client, cid, ("交易时间,本方账号,本方户名,对方账号,对方户名,收付标志,交易金额,币种,余额,摘要\n"
+                                 "2024-02-05 09:00:00,SYN-0001,甲,SYN-0002,乙,收,100.00,CNY,1100.00,转账\n").encode())
+    body = {"mode": view["mode"], "mapping": view["mapping"], "mark_accounts": []}
+    if ready := view.get("ready_evidence") or view.get("layout_review"):
+        body["ready_revision"] = ready["revision"]
+    batch = database.q_raw("select min(id) id from batches where case_id=?", [cid])[0]["id"]
+    before = stored(database, cid)
+
+    refused = client.post(f"{base}/imports/{view['import_id']}/commit", json=body)
+    assert refused.status_code == 409 and refused.json()["error"]["message"] == case_derivation.BUSY
+    refused = client.delete(f"/api/batches/{batch}", params={"case_id": cid})
+    assert refused.status_code == 409 and refused.json()["detail"] == case_derivation.BUSY
+    for rebuild in (mirror_pairs.rebuild, same_side_pairs.rebuild):
+        with pytest.raises(Exception) as error, database.transaction():
+            database.x("delete from main_accounts where case_id=?", [cid])
+            rebuild(cid)
+        assert error.value.code == "case_waits"
+    assert not differing(before, stored(database, cid))
+    # Reports wait; the case itself can be handed on, and marks of the user's are written.
+    revision = analysis_snapshot.revision(cid)
+    exported = client.get("/api/export/tracked.xlsx", params={"case_id": cid, "expected_revision": revision})
+    assert exported.status_code == 409
+    assert client.get(f"/api/cases/{cid}/export").status_code == 200
+    node = database.q_raw("select account from focus_nodes where case_id=?", [cid])[0]["account"]
+    assert client.post("/api/focus-nodes/set", json={"case_id": cid, "account": node, "on": False}).status_code == 200
+
+    case_derivation.settle_all()
+    assert not database.q_raw("select 1 from focus_nodes where case_id=?", [cid])
+    assert client.post(f"{base}/imports/{view['import_id']}/commit", json=body).status_code == 200
+    deadline = time.monotonic() + 60
+    while (job := client.get(f"{base}/imports/{view['import_id']}").json())["stage"] not in ("done", "error"):
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    assert job["stage"] == "done", job
+    assert client.delete(f"/api/batches/{batch}", params={"case_id": cid}).status_code == 200
+
+
+def test_the_assistant_and_the_2_plus_1_leave_a_waiting_case_alone(database, monkeypatch):
+    cid = released(database, monkeypatch)
+    with pytest.raises(case_database.SnapshotError) as error:
+        case_database.give_way(cid)
+    assert str(error.value) == case_database.BUSY or case_database.BUSY in error.value.args
+    asked = []
+    waiting = decision_queue.DecisionQueue.__new__(decision_queue.DecisionQueue)
+    monkeypatch.setattr(decision_queue, "_calibrated", lambda domain: asked.append(domain))
+    waiting.feed(cid)
+    assert asked == []
+
+
+def test_a_reread_waits_for_the_case(database, monkeypatch):
+    cid = released(database, monkeypatch)
+    assert upgrade_reread.reread_case(cid) == "waiting"
+
+
+def test_an_import_the_update_interrupted_is_redone_once_its_case_is_derived(database, make_case, monkeypatch, no_workbench):  # noqa: F811
+    cid = make_case("SYN interrupted")
+    interrupted_commit(database, monkeypatch, cid)
+    with case_derivation._guard:
+        case_derivation._waiting[cid] = "pending"
+    order, derive, run = [], case_derivation._derive, imports._run
+    monkeypatch.setattr(case_derivation, "_derive", lambda case_id, *more: (order.append("derived"), derive(case_id, *more)))
+    monkeypatch.setattr(imports, "_run", lambda import_id: (order.append("imported"), run(import_id)))
+    imports.recover_interrupted()
+    imports.wait_resumed(60)
+    assert order == ["derived", "imported"]
+    assert database.q_raw("select count(*) n from flows where case_id=?", [cid])[0]["n"] == 2
+
+
+def test_many_cases_together_open_within_the_time_and_are_all_derived(client, database, make_case, monkeypatch):
+    from test_cross_source_support import register
+    cases = [make_case(f"SYN case {turn}") for turn in range(6)]
+    for turn, cid in enumerate(cases):
+        register(client, cid, payer(*(f"2026-01-{day:02} 10:00:00" for day in range(1, turn + 2))))
+        register(client, cid, payee(*(f"2026-01-{day:02} 10:10:00" for day in range(1, turn + 2))))
+    reopen(database)
+    kept = {cid: stored(database, cid) for cid in cases}
+    make_stale(database, *cases)
+    clock, derive = [0.0], case_derivation._derive
+
+    def takes_25_seconds(case_id, *more):
+        derive(case_id, *more)
+        clock[0] += 25.0
+
+    with monkeypatch.context() as slow:
+        slow.setattr(case_derivation, "_derive", takes_25_seconds)
+        slow.setattr(case_derivation.time, "monotonic", lambda: clock[0])
+        reopen(database)
+    # The smallest first; none is begun once the time is used up.
+    assert [cid for cid in cases if not case_derivation.waits(cid)] == cases[:3] and stale() == set(cases[3:])
+    case_derivation.settle_all()
+    assert not stale() and not any(map(case_derivation.waits, cases))
+    assert all(not differing(kept[cid], stored(database, cid)) for cid in cases)
+
+
+def test_a_large_new_case_waits_for_nothing_at_the_next_start(client, database, make_case, monkeypatch):
+    from test_cross_source_support import register
+    cid = make_case("SYN new")
+    register(client, cid, payer("2026-01-02 10:00:00"))
+    monkeypatch.setattr(case_derivation, "OPENING_ROWS", 0)
+    reopen(database)
+    assert not case_derivation.waits(cid) and stale() == {cid}
+    register(client, cid, payee("2026-01-02 10:10:00"))
+    before = stored(database, cid)
+    case_derivation.settle_all()
+    assert not stale() and differing(before, stored(database, cid)).keys() == {"same_side_state"}
+    reopen(database)
+    assert not case_derivation._unread
+
+
+def test_the_user_works_in_another_case_meanwhile(client, database, make_case, monkeypatch):
+    monkeypatch.setattr(upgrade_reread, "GIVE_WAY_AFTER", 0.1)
+    monkeypatch.setattr(case_derivation, "OPENING_ROWS", 10**6)
+    cid = released(database, monkeypatch, rows=10**6)
+    at_opening = stored(database, cid)
+    released(database, monkeypatch)
+    there, rebuild, tries = threading.Event(), mirror_pairs.rebuild, []
+
+    def long(case_id):
+        tries.append(case_id)
+        there.set()
+        until = time.monotonic() + 60
+        while len(tries) == 1 and time.monotonic() < until:  # the first try would take a minute
+            database.q_raw("select count(*) from range(1000)")
+        return rebuild(case_id)
+
+    monkeypatch.setattr(mirror_pairs, "rebuild", long)
+    worker = threading.Thread(target=case_derivation.settle_all)
+    worker.start()
+    assert there.wait(60)
+    began = time.monotonic()
+    assert client.post("/api/cases", json={"name": "SYN other"}).status_code == 200
+    assert time.monotonic() - began < 30
+    worker.join(120)
+    assert not worker.is_alive() and len(tries) >= 2 and not case_derivation.waits(cid)
+    assert not differing(at_opening, stored(database, cid))
+
+
+def test_a_case_deleted_while_it_waits_is_dropped(client, database, monkeypatch):
+    cid = released(database, monkeypatch)
+    assert client.delete(f"/api/cases/{cid}").status_code == 200
+    case_derivation.settle_all()
+    assert not case_derivation.waits(cid)

@@ -2149,12 +2149,9 @@ def con():
                 # Views and the connection must exist before replay uses the
                 # normal transaction API. Only stale derived projections replay;
                 # immutable earlier revisions and source facts stay untouched.
-                from . import evidence_resolution, event_resolution
-                evidence_resolution.ensure_card_projection()
-                event_resolution.ensure_bank_projection()
-                from . import mirror_pairs, same_side_pairs
-                same_side_pairs.ensure()
-                mirror_pairs.ensure()
+                # A large case waits for the background instead.
+                from . import case_derivation
+                case_derivation.at_opening()
             except BaseException:
                 _con = None
                 candidate.close()

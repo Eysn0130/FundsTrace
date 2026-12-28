@@ -249,6 +249,18 @@ G6 普通文件选择支持多选，逐个执行上传、预览及首次自动�
 
 `source_available` 是廉价文件存在／类型提示，不是完整性认证。`recoverable` 表示错误状态下存在可尝试重新预览的注册文件；实际操作仍检查摘要和大小。文件缺失、篡改或已清理时重新上传，不凭恢复标志绕过核验。当前是一个服务进程与后台线程，没有跨进程任务队列。
 
+## Derived again after an update
+
+What is derived from a case (accounts, events, same-payment pairs) carries the versions of the rules that wrote it. A start of a program with newer rules derives the cases of older versions again (`app/case_derivation.py`).
+
+- **At opening:** the cases of up to 20,000 records, the smallest first, as long as they took no more than 60 seconds together. An error other than too little memory still ends the start.
+- **In the background:** every other case. It opens with the figures it had. The overview lists its files under 待重新核对, and the graph answers `ledgers_unread` with `pending`. The case is derived before the re-read below and before an interrupted import of the case is redone, each time after the user has nothing under way, and it gives way to the user's writes as the re-read does.
+- **One transaction for each case.** Stopped at any point, the case is as it was, and the next start takes it up again. Too little memory leaves it readable and marked (`memory`); the next start tries again.
+- **While a case waits,** whatever would recalculate it is refused as a whole (`case_waits`): an import, a withdrawal, an answer to a same-payment question. Reports are not exported, the assistant answers that the books are being checked, and the 2+1 asks nothing about the case. Marks, notes and canvases can be changed, and the case can be exported as a package. Marks on an account the new rules name otherwise move to it with the derivation.
+- **A new case** has its number cells looked for once, at the start after its first import. Its figures follow the present rules, so a large one waits for nothing while that is done in the background.
+
+`tests/test_case_waits.py` compares both ways on a data folder the released 0.1.17 wrote (`tests/fixtures/data-0.1.17.zip`, synthetic).
+
 ## 升级后自动重读（P5）
 
 维护者 2026-12-04 决定 P5：升级后，后台按新的解析与解释版本重读本机留存的原件，生成案件的新修订；原件和旧回执不动；提示“本次升级改了 N 笔”，可一键退回上一修订。实现在 `app/services/upgrade_reread.py`。

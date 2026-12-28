@@ -3321,6 +3321,8 @@ def _own_prints(case_id, folds, rows):
 
 def rebuild(case_id):
     """Recompute groups, pair states and folds from the active rows; True when counts or groups changed."""
+    from . import case_derivation
+    case_derivation.require(case_id)
     printed = []
     groups, rows = _groups(case_id, printed)
     classes, apart, _, _ = _resolve(case_id, groups, rows)
@@ -3469,14 +3471,29 @@ def backfill(case_id):
             on conflict(case_id) do update set numbers_version=excluded.numbers_version""", [case_id, NUMBERS_VERSION])
 
 
-def ensure():
-    """Startup: read missing number cells once and compute groups for cases written before this policy."""
-    from . import account_keys, analysis_snapshot, counterparty_copies, mirror_pairs
-    stale = db.q_raw("""select c.id case_id,coalesce(s.numbers_version,'')<>? backfill from cases c
+def stale(case_id=None):
+    """The cases (or this one) written before this policy, or whose number cells were not read."""
+    return [row["case_id"] for row in _stale(case_id)]
+
+
+def unread():
+    """The cases whose groups follow this policy and whose number cells were not looked for yet, as a new case is until
+    the start after its first import."""
+    return [row["case_id"] for row in _stale(None) if row["ruled"]]
+
+
+def _stale(case_id):
+    return db.q_raw("""select c.id case_id,coalesce(s.numbers_version,'')<>? backfill,coalesce(s.policy,'')=? ruled from cases c
         left join same_side_state s on s.case_id=c.id
-        where (coalesce(s.policy,'')<>? or coalesce(s.numbers_version,'')<>?)
-          and exists(select 1 from flows f where f.case_id=c.id)""", [NUMBERS_VERSION, POLICY, NUMBERS_VERSION])
-    if stale:
+        where (coalesce(s.policy,'')<>? or coalesce(s.numbers_version,'')<>?) and (?::integer is null or c.id=?)
+          and exists(select 1 from flows f where f.case_id=c.id)""", [NUMBERS_VERSION, POLICY, POLICY, NUMBERS_VERSION, case_id, case_id])
+
+
+def ensure(only=None):
+    """Startup (``case_derivation``): read missing number cells once and compute groups for cases written before this
+    policy; of the case ``only`` inside its caller's transaction."""
+    from . import account_keys, analysis_snapshot, counterparty_copies, mirror_pairs
+    if stale := _stale(only):
         # One case per transaction: a startup stopped midway keeps the cases done.
         for row in stale:
             with db.case_headroom("same_side_policy", row["case_id"]), db.case_transaction(row["case_id"]):
@@ -3489,8 +3506,9 @@ def ensure():
                 if changed:
                     mirror_pairs.rebuild(row["case_id"])
                     analysis_snapshot.invalidate(row["case_id"], refresh_source_index=False)
-        with db._lock:
-            db.con().execute("checkpoint")
+        if only is None:
+            with db._lock:
+                db.con().execute("checkpoint")
 
 
 def pending_on_canvas(case_id, canvas_id, *, flow_ids=None):

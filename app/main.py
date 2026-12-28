@@ -100,7 +100,7 @@ async def application_lifespan(application):
     # it first for that case (its canvas shows 追踪结果待更新 meanwhile).
     import threading
 
-    from . import account_identity
+    from . import account_identity, case_derivation
 
     def refresh():
         # Where the ledger identities are switched on, the cases not read yet are queued for their worker.
@@ -116,6 +116,7 @@ async def application_lifespan(application):
     yield
     # Before the database closes: a refresh of the tracing ends with the steps it is deciding, and its case keeps
     # waiting for the next start. The waits below come to 11 seconds; the host gives the whole exit 12.
+    case_derivation.stop()
     tracing.stop(3)
     case_database.release()
     # The case being read for its ledger identities ends at its next step and stays unread.
@@ -3166,8 +3167,9 @@ def _check_tracing_current(case_id, canvas_id):
     """Refuse an export of a canvas whose traced steps wait to be decided again on the ledger as it stands.
 
     The page reads the canvas again on the refusal, which has them decided. Call under db._lock."""
+    from . import case_derivation
     from .services import tracing
-    if tracing.waits_on(case_id, canvas_id):
+    if case_derivation.waits(case_id) or tracing.waits_on(case_id, canvas_id):
         raise HTTPException(409, "追踪结果待更新，请稍后再导出", headers={"X-FundsTrace-Canvas-Error": "revision"})
 
 

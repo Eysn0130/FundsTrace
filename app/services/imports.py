@@ -31,7 +31,7 @@ from urllib.parse import urlencode
 import anyio
 
 from app import analysis_snapshot, db, originals, importer, feedback_import, table_import, table_archive, import_validation, evidence_resolution
-from app import diagnostics, foreground, import_preview_cache, import_progress, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
+from app import case_derivation, diagnostics, foreground, import_preview_cache, import_progress, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
 from app import table_amount_sign
 from app import table_structure_reading
 from app import pdf_glyphs, pdf_ledger, pdf_tables
@@ -4828,6 +4828,7 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
         if session["stage"] in (*_active_stages, "done"):
             result = {"import_id": import_id, "started": False}
         else:
+            case_derivation.require(session["case_id"])
             _source(session)
             if trial_roles:
                 from . import import_column_trial
@@ -5333,6 +5334,7 @@ def _withdrawal(case_id):
             yield _cid(case_id), nullcontext
             return
         cid = _cid(case_id)
+        case_derivation.require(cid)
         # A graph reader may keep its old snapshot until the withdrawal
         # returns. Do not wait for that reader to change global settings,
         # except where the rebuild needs the borrowed budget: a large case.
@@ -6548,6 +6550,8 @@ def _redo_interrupted(queue):
     """One worker, in commit order: each redo finishes before the next begins."""
     for _, import_id, same_code, case_id, surface, frozen in queue:
         try:
+            case_derivation.settle(case_id)
+            case_derivation.require(case_id)
             if same_code or _commit_after_update(case_id, import_id, surface, frozen):
                 _run(import_id)
         except Exception as error:

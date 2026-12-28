@@ -24,7 +24,7 @@ import uuid
 
 import duckdb
 
-from .. import analysis_snapshot, db, diagnostics, foreground, import_progress
+from .. import analysis_snapshot, case_derivation, db, diagnostics, foreground, import_progress
 from . import tracing
 from .cases import ServiceError
 
@@ -651,7 +651,9 @@ def _candidate_ids(candidates):
 
 
 def _busy(case_id, own=()):
-    return bool(db.q_raw("""select 1 from import_sessions where case_id=? and stage in ('parsing','importing')
+    """Whether an import of the case runs, or the case waits to be derived after an update: read again before, it would
+    lose the user's marks on accounts the new rules name otherwise (``case_derivation``)."""
+    return case_derivation.waits(case_id) or bool(db.q_raw("""select 1 from import_sessions where case_id=? and stage in ('parsing','importing')
         and import_id not in (select unnest(?::varchar[])) limit 1""", [case_id, list(own)]))
 
 
@@ -2305,6 +2307,7 @@ def run_pending():
     if REREAD_GENERATION <= 0:
         return {"reread": 0, "skipped": 0}
     from . import imports
+    case_derivation.settle_all()  # before the interrupted imports, which wait for their own case
     try:
         imports.wait_resumed()  # interrupted imports are redone first (F45)
     except Exception as error:  # noqa: BLE001 - the re-read still runs; each case checks for busy imports itself
@@ -2617,6 +2620,7 @@ def apply(case_id, force_large=False):
         row = _row(case_id) or {}
         if row.get("state") not in ("reverted", "pending", "failed", "review", "deferred", "waiting"):
             raise ServiceError(409, "reread_apply_unavailable", "当前没有可以重新应用的升级重读")
+        case_derivation.require(case_id)
         if _busy(case_id):
             raise ServiceError(409, "import_in_progress", "请在当前案件的导入结算后再按新版本重读。")
         sources, missing = _candidates(case_id)
