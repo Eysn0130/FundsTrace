@@ -2355,7 +2355,7 @@ def status(case_id):
         if state == "failed" and _memory_failure(row):
             message = "重读时内存不足，案件保持原样。重新尝试时将逐份解析原件，使用单线程写入。"
         rereadable = None
-        if state == "review" and not review:
+        if state == "review" and not [item for item in review if item["reason"] not in (UNJUDGED, UNJUDGED_UNREADABLE)]:
             message = REVIEWED  # the user went through every original the write held
             rereadable = len(_eligible(case_id))  # what "完成重读" reads again
         can_revert = state == "current" and blocked is None
@@ -2379,7 +2379,7 @@ def _still_to_review(case_id, row):
     # An original unreadable then and readable again now says so (the panel says what happens next).
     back = {source["import_id"] for source in _restored(case_id, row)} if any(
         item.get("reason") == MISSING for item in items) else set()
-    items = [{**item, "reason": RESTORED} if item["source_id"] in back else item
+    items = [{**item, "reason": RESTORED} if item["reason"] == MISSING and item["source_id"] in back else item
              for item in items if item["source_id"] in active]
     if any(item["reason"] == UNJUDGED for item in items):
         from . import imports
