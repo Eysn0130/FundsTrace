@@ -69,9 +69,10 @@ from .services.import_posting_overlap import vector_relation
 # v17 (the same day): ``_two_numbers`` compares the counterparty as one table's two numbers are (account_identity.same_party).
 # v18 (the same day): the balances of one file prove its rows payments of their own, whatever is answered of rows matched with them
 # (``_proved_apart``); a voucher booked as the number, and the zeros of a table without balances, tell nothing (``_numbers_apart``).
-# v19 (2026-12-28): the balances around a day or a minute tell whether a payment was made once in it (``interval_walk``); what the
-# ledger comparison leaves as two is asked (``_held_apart``), and a pair of one own number settles that of the other.
-POLICY = "same-side-pending-v19"
+# v20 (2026-12-28; v19 was a candidate that did not join): the balances around a day or a minute tell whether a payment
+# was made once in it (``interval_walk``); what the ledger comparison leaves as two is asked (``_held_apart``), and a
+# pair of one own number settles that of the other.
+POLICY = "same-side-pending-v20"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
 NUMBERS_VERSION = "3"

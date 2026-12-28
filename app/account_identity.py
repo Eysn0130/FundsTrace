@@ -1,4 +1,4 @@
-"""Which identifiers name one ledger (``ledger-identity-v6``).
+"""Which identifiers name one ledger (``ledger-identity-v7``).
 
 A node of the canvas is one ledger: one running balance. An account number
 and a card number are identifiers of it. A ledger may carry several (a
@@ -47,9 +47,9 @@ from . import account_keys, balance_chain, counterparty
 # v5: every coinciding pair is compared. Under v3 a look at the original rows ended the reading of the case early.
 #     A row a table prints under two numbers counts once by its counterparty as well (``same_party``), and the two
 #     numbers are one account only where neither pays the other nor has a row of its own (``_joined``).
-# v6 (2026-12-28): records that stay apart part a leg, they do not keep all its records apart (``ledger_parts``). Midnight is
+# v7 (2026-12-28; v6 was a candidate that did not join): records that stay apart part a leg, they do not keep all its records apart (``ledger_parts``). Midnight is
 #     a day however written, and the balances around a day or a minute tell one posting from two (``_two_within``).
-POLICY = "ledger-identity-v6"
+POLICY = "ledger-identity-v7"
 
 
 class Bar(NamedTuple):

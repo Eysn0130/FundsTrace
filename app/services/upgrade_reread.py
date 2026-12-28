@@ -347,15 +347,16 @@ from .cases import ServiceError
 #      otherwise, if the balance returns exactly to what stood before the payment and every row between belongs to a
 #      pair that cancels out, or if both bear one issued number and what they write may be one party; formerly both
 #      counted. A row printed twice beside a reversal, or one missing before it, no longer turns the way it moved.
-#  82  posting-identity-v19: a payment made again under one number after its return at the same written time counts
+#  83  posting-identity-v20: a payment made again under one number after its return at the same written time counts
 #      twice where the balance the next moment starts from needs both; formerly the second was read as a reprint.
-REREAD_GENERATION = 82
+#      (82, posting-identity-v19, was a candidate that did not join.)
+REREAD_GENERATION = 83
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {82: "51399a7f1719963de99126c055dbec06"}
+READINGS_PINNED = {83: "f71305b32eaf306923ae00cc202f7362"}
 
 
 def readings_digest():
