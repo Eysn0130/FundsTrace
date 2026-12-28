@@ -715,7 +715,8 @@ def test_a_second_batch_of_a_number_passes_by_the_same_place(client, make_case, 
     assert number_question.pending(cid) == []
 
 
-def test_a_models_answer_and_a_settled_one_are_written_together(client, make_case, local, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("verdict", ["separate", "open"])
+def test_a_models_answer_and_a_settled_one_are_written_together(client, make_case, local, monkeypatch, verdict):  # noqa: F811
     M = "6222000088880008"
     cid = make_case("SYN number question")
     imported(client, cid, _book(A, 1000, ("08:00:00", SHOP, "进", 600), ("10:00:00", N, "出", 300), ("11:00:00", M, "出", 200),
@@ -739,5 +740,5 @@ def test_a_models_answer_and_a_settled_one_are_written_together(client, make_cas
     for facts in list(mirror_pairs._decisions(cid).values()):
         rows = list(facts["sides"])
         [group] = mirror_pairs.groups_for_rows(cid, rows)
-        mirror_pairs.decide(cid, group["group_key"], rows, "separate", analysis_snapshot.revision(cid))
+        mirror_pairs.decide(cid, group["group_key"], rows, verdict, analysis_snapshot.revision(cid))
     assert paused == [unit]

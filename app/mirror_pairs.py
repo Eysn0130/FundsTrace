@@ -5881,7 +5881,9 @@ def _checked(case_id, group, named, verdict, actor, scope, model_proof):
                 or _user_paired(case_id, named) or reopened(case_id, [named])):
             raise changed
         basis["model_proof"] = model_proof
-    elif verdict != "open":
+    elif verdict == "open":
+        _pause_taken_back(case_id, named, [key for _, key in opens])
+    else:
         _pause_overturned(case_id, stated, verdict)
     recorded = _decisions(case_id, absent=True) if verdict != "open" else {}
     supersedes = [key for _, key in opens]
@@ -5979,6 +5981,20 @@ def _pause_overturned(case_id, stated, verdict):
         pair = set(answered.get(row["decision_id"], {"sides": ()})["sides"])
         if pair and row["unit"] and any(pair <= set(ids) if verdict == "separate" else pair & set(ids) and pair != set(ids)
                                for ids in stated):
+            calibration.pause(row["unit"])
+
+
+def _pause_taken_back(case_id, named, taken):
+    """The same where the user takes a standing answer back that a model gave on the pair they opened. The user's own
+    answer, and one that goes with it, says nothing against a unit."""
+    from .services.decisions import calibration
+
+    answered, classes = _decisions(case_id, absent=True), _Classes(case_id)
+    prints = {copy for flow_id in named for copy in classes.of(flow_id)}
+    for row in db.q_raw("""select decision_id,json_extract_string(try_cast(basis_json as json),'$.model_proof.unit') unit
+            from mirror_decisions where case_id=? and actor='model' and decision_id in (select unnest(?::varchar[]))""",
+                        [case_id, taken]):
+        if row["unit"] and answered[row["decision_id"]]["sides"].keys() <= prints:
             calibration.pause(row["unit"])
 
 
