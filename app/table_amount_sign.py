@@ -1471,7 +1471,7 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
     def another(original, back):
         """Whether the text of the reversal names the number of another row, in the table or not (2026-12-24). A number
         no row of the case can bear (``strange``, case_reversals) speaks neither way, so there the balances must prove
-        the row, and that row alone (2026-12-26). A row that bears no number, whether its cell is blank or holds zeros
+        the row, and that row alone (2026-12-26), or no other may fit (``sole``). A row that bears no number, whether its cell is blank or holds zeros
         or a word, is another one where the balances do not close (the reversal's neither returns to before it nor
         follows from the row above). It may not be the one a 冲正 names by a long number either: again the balances must
         prove it. Neither holds where they say nothing there and one payment alone fits (``lone``). A 冲账 and a row a
@@ -1485,7 +1485,22 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
         return bool(named and (_another_number(named, original["number"])
                                or placeholder_number(original["number"]) and (unproven or ledgers.unclosed(original, back))
                                and not lone(original, back))
-                    and not (back.get("strange") and (proven(original, back) or both_say(original, back))))
+                    and not (back.get("strange") and (proven(original, back) or both_say(original, back) or sole(original, back))))
+
+    def sole(original, back):
+        """Whether in a book that states no issued number (``serials``, case_reversals) this is the one payment of the week
+        still free that the party of the reversal fits, and the balances run on from the row before it through every row
+        to the reversal: no payment is missing there that may be the one (2026-12-28). With other rows between the
+        two the balance returns to no payment, and denies none."""
+        way, paid = ledgers.way(original), ledgers.balance(original)
+        return (back.get("strange") and not back.get("serials", True) and placeholder_number(original["number"]) and _same_party(original, back)
+                and None not in (way, paid) and paid - ledgers.change(original, way) in ledgers.beside(original)
+                and ledgers.went(back) == _turned(way)
+                and 0 <= _days(original, back) <= ADJACENT_DAYS and not any(
+                    fact is not original and fact is not back and not _says(fact) and (fact["path"], fact["row"]) not in taken
+                    and _days(fact, back) <= ADJACENT_DAYS and ledgers.moment(fact) <= ledgers.moment(back)
+                    and ledgers.way(fact) in (None, way) and _may_be_one(fact, back) for fact in books[_book(back), back["amount"]])
+                and unbroken(original, back, (back, original)))
 
     def both_say(original, back):
         """Whether the table marks this payment as reversed and it and the 冲正 fit nothing else (2026-12-26): both state
@@ -1650,9 +1665,11 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
                 or numbered(original) and numbered(original) == numbered(back))
 
     def moved(back):
-        """The way a reversal went by its balance: in the one order its second allows, else as the page has it."""
+        """The way a reversal went by its balance: in the one order its second allows, else as the page has it. An order
+        that goes on from no known end of the second before, as where a row is missing, says nothing against the page."""
         _, before, ways = ledgers.course(back)
-        return next(iter(ways)) if before and len(ways) == 1 else ledgers.went(back)
+        went = ledgers.went(back)
+        return next(iter(ways)) if before and len(ways) == 1 and (went is None or ledgers.moving(back)) else went
 
     def follows(original, back):
         """Whether the balances of its second prove that a reversal gave back a payment before it. What the rows beside
