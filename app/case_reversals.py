@@ -28,11 +28,11 @@ import json
 import re
 import unicodedata
 from collections import Counter, defaultdict
-from datetime import datetime, time, timedelta
+from datetime import datetime, time, timezone
 from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 
-from . import balance_chain, counterparty, db, table_amount_sign as sign
+from . import balance_chain, counterparty, db, table_amount_sign as sign, table_time_formats
 from .principal_ledger import KNOWN_CURRENCIES
 from .source_ledger import open_currency_twins_sql, settled_flows_sql
 from .table_archive import DIRECTORY_ORIGINAL
@@ -60,12 +60,45 @@ def _marked(case_id):
     not successful."""
     return db.q_raw(f"""select r.source_id,r.record_no,r.member_path,r.source_row,r.reason_code in ('{sign.PAIRED}','matched_cancellation') kept,
             json_extract_string(r.details_json,'$.{sign.POSTING_FIELD}') posting,
+            case when contains(r.details_json,'explicit_offset') then json_extract_string(r.details_json,'$.source_time_evidence') end clocks,
+            json_extract_string(r.details_json,'$.source_time_evidence_limited') limited,
             json_extract_string(r.details_json,'$.{sign.ROLE_FIELD}') as role,
             json_extract_string(r.details_json,'$.{sign.PAIR_ROW_FIELD}') partner_row,
             contains(r.details_json,'{sign.RETURNED_PARTY}') proposed
         from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
         where r.case_id=? and r.disposition<>'removed' and contains(r.details_json,'"{sign.POSTING_FIELD}"')
           and {active_support_sql('p')} order by r.source_id,r.record_no""", [case_id])
+
+
+def _stored_clock(row, wall):
+    """Restore the clock of a posting without a flow, including the two rows a table pairs off.
+
+    Its recorded time is the wall clock. Only the validated transaction cell of the same record can
+    place it in UTC. An incomplete or contradictory reading cannot establish an order.
+    """
+    if wall is None or row["limited"]:
+        return None
+    text = row["clocks"]
+    if not text or "explicit_offset" not in text:
+        return wall
+    if not table_time_formats.validate_source_time_evidence(text):
+        return None
+    cells = [item for item in json.loads(text)["values"] if item["role"] in ("transaction", "unspecified")]
+    # Retained evidence also includes business times that the import did
+    # not select. In particular a paired-off row has no ordinary_time_role.
+    from . import table_import
+    transaction = [item for item in cells if item["role"] == "transaction"]
+    if any(item["basis"] == "explicit_offset" or (
+            table_import._time(item["raw"]) is not None and not table_import._date_only(item["raw"]))
+           for item in transaction):
+        cells = transaction
+    stated = [item for item in cells if item["basis"] == "explicit_offset"]
+    if not stated:
+        return wall
+    if len({item["utc"] for item in stated}) != 1 or not any(
+            datetime.fromisoformat(item["wall_clock"]) == wall for item in stated):
+        return None
+    return datetime.fromisoformat(stated[0]["utc"])
 
 
 def _failed(row):
@@ -76,6 +109,10 @@ def rebuild(case_id):
     """Find the pairs of the case; True when flows leave the totals for one. ``same_side_folds`` is current."""
     marked = _marked(case_id)
     told = [{**row, **posting} for row in marked if row["posting"] and (posting := sign.read_posting(row["posting"]))]
+    for row in told:
+        clock = _stored_clock(row, datetime.fromisoformat(row["time"]) if row["time"] else None)
+        row["utc"] = clock is not None and clock.tzinfo is not None
+        row["time"] = clock.replace(tzinfo=None).isoformat(sep=" ") if clock else None
     kept = [row for row in told if row["kept"]]
     numbers = {_position(row): row["record_no"] for row in kept}
     for row in kept:
@@ -90,11 +127,12 @@ def rebuild(case_id):
     accounts = _accounts(case_id, keys, alone, kept, idle)
     if not accounts:
         return False
-    found, facts = {}, _facts(case_id, keys, accounts, kept, alone, idle)
+    facts, unplaced = _facts(case_id, keys, accounts, kept, alone, idle)
     _tell_strange(case_id, facts, keys)
     _tell_elsewhere(case_id, facts, keys)
-    taken = {}
-    books = [_pairs(facts[book]) for book in sorted(facts)]
+    found, taken = {}, {}
+    # Both clocks can bear rivals. _pairs orders and matches only within a clock.
+    books = [_pairs(facts[book], unplaced.get(book, ())) for book in sorted(facts)]
     for certain in (True, False):
         for book in books:
             # A posting listed under two own numbers stands in both books: what one book paired pairs with nothing else.
@@ -203,9 +241,9 @@ def _tell_strange(case_id, books, keys):
     names = {account: raws[account] | {balance_chain.account_key(account)} for account in account_of.values()}
     if named and left:
         keyed = lru_cache(maxsize=4096)(balance_chain.account_key)
-        with db.raw_rows("""select distinct trade_no number,self_account own,abs(amount) amount,trade_time from flows
+        with db.raw_rows("""select distinct trade_no number,self_account own,abs(amount) amount,trade_time,trade_time_utc from flows
                 where case_id=? and trade_no in (select unnest(?::varchar[]))""", [case_id, sorted(named)]) as rows:
-            bearing = ((row["number"], keyed(row["own"]), row["amount"], row["trade_time"]) for row in rows)
+            bearing = ((row["number"], keyed(row["own"]), row["amount"], _flow_clock(row)) for row in rows)
             _leave_out(left, named, names, account_of, bearing)
         _leave_out(left, named, names, account_of, _kept_out(case_id, sorted(named)))
     strange = [fact for facts in left.values() for fact in facts]
@@ -217,12 +255,18 @@ def _tell_strange(case_id, books, keys):
                                   for own, amount, at in unread) and ("unnumbered" if id(fact) in unnumbered else True)
 
 
+def _flow_clock(row):
+    """An aware instant or an unqualified local time, preserving which comparisons are possible."""
+    return row["trade_time_utc"].replace(tzinfo=timezone.utc) if row["trade_time_utc"] is not None else row["trade_time"]
+
+
 def _unread_of(case_id, books):
     """``_unread``, and the money of a currency nobody can read, which stands in a book of its own."""
     unread = _unread(case_id)
     for (account, currency), facts in books.items():
         if (currency or "").strip().upper() not in KNOWN_CURRENCIES:
-            unread += [(balance_chain.account_key(account), Decimal(fact["amount"]), datetime.fromisoformat(fact["time"]))
+            unread += [(balance_chain.account_key(account), Decimal(fact["amount"]),
+                        datetime.fromisoformat(fact["time"]).replace(tzinfo=timezone.utc if fact["utc"] else None))
                        for fact in facts if fact["time"] and not fact["reversal"]]
     return unread
 
@@ -319,19 +363,20 @@ def _kept_out(case_id, numbers):
     for row in db.q_raw(f"""with met as materialized (select * from ({_KEPT_OUT_NUMBERS}) where number in (select unnest(?::varchar[]))),
                 linked as materialized (select s.source_id,s.source_row,s.flow_id from flow_sources s
                     where s.case_id=? and (s.source_id,s.source_row) in (select (source_id,record_no) from met)),
-                posted as materialized (select id,self_account,amount,trade_time from flows where case_id=? and id in (select flow_id from linked))
+                posted as materialized (select id,self_account,amount,trade_time,trade_time_utc from flows where case_id=? and id in (select flow_id from linked))
             select distinct n.number,n.facts,n.posting,n.clocks,n.limited,n.blank,json_valid(n.evidence) and f.id is null as told,
                 coalesce(f.self_account,case when json_valid(n.evidence) then json_extract_string(n.evidence,'$.row.self_account') end) own,
                 abs(coalesce(f.amount,case when json_valid(n.evidence) then try_cast(json_extract_string(n.evidence,'$.row.amount') as decimal(38,2)) end)) amount,
                 coalesce(f.trade_time,case when json_valid(n.evidence) then try_cast(json_extract_string(n.evidence,'$.row.trade_time') as timestamp) end) trade_time,
-                f.id is not null posted
+                f.trade_time_utc,f.id is not null posted
             from met n left join linked s on s.source_id=n.source_id and s.source_row=n.record_no left join posted f on f.id=s.flow_id""",
                         [*[case_id] * 4, numbers, case_id, case_id]):
         if row["posted"] or row["told"]:
-            yield row["number"], balance_chain.account_key(row["own"]), row["amount"], row["trade_time"]
+            at = _flow_clock(row) if row["posted"] else _stored_clock(row, row["trade_time"])
+            yield row["number"], balance_chain.account_key(row["own"]), row["amount"], at
         elif stated := sign.read_posting(row["posting"]):
             yield (row["number"], balance_chain.account_key(stated["own"]), stated["amount"] and abs(Decimal(stated["amount"])),
-                   stated["time"] and datetime.fromisoformat(stated["time"]))
+                   _stored_clock(row, datetime.fromisoformat(stated["time"]) if stated["time"] else None))
         else:
             yield row["number"], *_shown(row)
 
@@ -352,11 +397,13 @@ def _may_be(fact, amount, at, any_day=False):
     be any moment of its day."""
     if amount is not None and amount != Decimal(fact["amount"]):
         return False
-    if at is None:
-        return True
+    if at is None or (at.tzinfo is not None) != bool(fact.get("utc")):
+        return True  # An incomparable clock cannot eliminate a rival.
+    if at.tzinfo is not None:
+        at = at.astimezone(timezone.utc).replace(tzinfo=None)
     back = datetime.fromisoformat(fact["time"]).replace(tzinfo=None)
-    timed = not fact["midnight"] and at.time() != time.min
-    return (at.date() <= back.date() and (any_day or back.date() <= at.date() + timedelta(days=sign.ADJACENT_DAYS))
+    timed = not fact["midnight"] and (fact.get("utc") or at.time() != time.min)
+    return (at.date() <= back.date() and (any_day or (back.date() - at.date()).days <= sign.ADJACENT_DAYS)
             and (not timed or at <= back))
 
 
@@ -411,7 +458,7 @@ def _shown(row):
         amount = None
     if amount is not None and not amount.is_finite():
         amount = None
-    return own if isinstance(own := facts.get("account"), str) and own else None, amount, at and at.replace(tzinfo=None)
+    return own if isinstance(own := facts.get("account"), str) and own else None, amount, _stored_clock(row, at)
 
 
 # How many of the numbers named in a case, and at least half of them, hold a piece that names a branch.
@@ -443,7 +490,7 @@ def _keys(case_id):
 
 
 def _facts(case_id, keys, accounts, kept, alone, idle):
-    """{(account, currency): the facts of its postings}, as ``table_amount_sign`` reads them in one file."""
+    """Postings by account and currency, and separately the failed attempts with no reliable clock."""
     raws = sorted({raw for raw, key in keys.items() if key in accounts} | set(accounts))
     folds = {row["flow_id"]: row["kept_id"] for row in db.q_raw(
         "select flow_id,kept_id from same_side_folds where case_id=?", [case_id])}
@@ -517,11 +564,13 @@ def _facts(case_id, keys, accounts, kept, alone, idle):
             plain, worded = ([link for link in rows if (_file(link) in tables) is told] for told in (False, True))
             if plain and worded:
                 copied.append((fact, *(_of_class(part, flows, own, keys, said, eligible) for part in (plain, worded))))
+    unplaced = defaultdict(list)
     for row in (*kept, *idle, *(row for row in alone if (row["source_id"], row["record_no"]) not in met)):
         own, record = keys.get(row["own"], row["own"]), (row["source_id"], row["record_no"])
-        if own in accounts and row["time"] and row["amount"]:
-            books[own, row["currency"] or "CNY"].append(_fact(
-                **{key: row[key] for key in ("currency", "amount", "sign", "flag", "time", "midnight", "balance", "number", "held",
+        if own in accounts and (row["time"] or _failed(row)) and row["amount"]:
+            target = books if row["time"] else unplaced
+            target[own, row["currency"] or ""].append(_fact(
+                **{key: row[key] for key in ("currency", "amount", "sign", "flag", "time", "utc", "midnight", "balance", "number", "held",
                                              "owed", "chain_balance", "sub", "counter_name", "original_number", "reason")},
                 counter=keys.get(row["counter"], row["counter"]), own=own, rows=[] if row["kept"] or _failed(row) else [(record, None)],
                 sources={_file(row)}, told={_file(row)}, position=_position(row), record=record, reversal=row["role"] == "reversal" and not row["offset"], offset=row["offset"], reversed=row["reversed"],
@@ -529,12 +578,12 @@ def _facts(case_id, keys, accounts, kept, alone, idle):
     _part_copied_flags(books, copied)
     _name_currencies(books)
     # One ledger is money held or money owed whole: what the table of one file shows is so in the others.
-    owing = {(keys.get(row["own"], row["own"]), row["currency"] or "CNY") for row in (*kept, *alone) if row["owed"]}
+    owing = {(keys.get(row["own"], row["own"]), row["currency"] or "") for row in (*kept, *alone) if row["owed"]}
     for book, facts in books.items():
         if book in owing or any(fact["owed"] for fact in facts):
             for fact in facts:
                 fact["owed"] = True
-    return books
+    return books, unplaced
 
 
 def _of_class(rows, flows, own, keys, said, eligible):
@@ -583,7 +632,7 @@ def _part_copied_flags(books, copied):
     for fact, plain, worded in copied:
         way = sign._read(fact, {})
         before = [other for other in alike[fact["own"], fact["currency"], fact["amount"]]
-                  if (other["time"] <= fact["time"] or other["midnight"] and other["time"][:10] == fact["time"][:10])
+                  if other["utc"] == fact["utc"] and (other["time"] <= fact["time"] or other["midnight"] and other["time"][:10] == fact["time"][:10])
                   and sign._days(other, fact) <= sign.ADJACENT_DAYS and sign._may_be_one(other, fact)]
         if all(sign._read(other, {}) in (None, way) for other in before):
             worded["rivals"] = before
@@ -605,7 +654,9 @@ def _name_currencies(books):
     currency alone stands among those who name it. Where nothing proves the likeness, the pair moves all the same,
     so that it is asked about as it is between two files of one currency: a row goes only if nothing beside it is of
     its amount."""
-    unread = [key for key in books if key[1] not in KNOWN_CURRENCIES]
+    # An unread code can be compared with another writing of that code.
+    # A deliberately unlabelled amount supplies no such evidence.
+    unread = [key for key in books if key[1] and key[1] not in KNOWN_CURRENCIES]
     if not unread:
         return
     told = defaultdict(list)
@@ -624,7 +675,7 @@ def _name_currencies(books):
 
     def named(own, fact, sole):
         met = [(currency, other) for currency, other in told.get((own, fact["time"][:10], fact["amount"]), ())
-               if (fact["kept"] or other["kept"]) and not fact["sources"] & other["sources"]]
+               if fact["utc"] == other["utc"] and (fact["kept"] or other["kept"]) and not fact["sources"] & other["sources"]]
         return ({currency for currency, other in met if one(fact, other)}
                 or {currency for currency, other in met if (fact["kept"] or sole) and _alike(fact, other)
                     and (fact["time"] == other["time"] or fact["midnight"] or other["midnight"])})
@@ -652,14 +703,14 @@ def _number(text):
 
 def _fact(**known):
     known["number"] = _number(known.get("number"))
-    return {"path": "", "header": 0, "status": sign.DECIDED, "reason": None, "refund": False, "doubt": None,
+    return {"path": "", "header": 0, "utc": False, "status": sign.DECIDED, "reason": None, "refund": False, "doubt": None,
             "held": False, "column": None, "witness": None, "original_number": "", "strange": False, "serials": True, "proposed": False, "rivals": (), "owed": False, "kept": None, "idle": False, "offset": False, "reversed": False, **known}
 
 
 def _of_flow(flow, link, keys):
     """The fact of a flow, or None where it is no posting the pairing may read."""
     ends = {"in": ("payer_account", "payer_name"), "out": ("payee_account", "payee_name")}
-    amount, stamp = flow["amount"], flow["trade_time"]
+    amount, stamp = flow["amount"], flow["trade_time_utc"] or flow["trade_time"]
     if flow["counted"]:
         payer, payee = flow["payer_account"] or "", flow["payee_account"] or ""
         if payer == payee or flow["own"] not in (payer, payee):
@@ -677,15 +728,15 @@ def _of_flow(flow, link, keys):
         return None
     # A placeholder (-, 0, 无) names nobody, as in one file.
     account, name = account if counterparty.given(account) else "", name if counterparty.given(name, name=True) else ""
-    return _fact(currency=flow["currency"] or "CNY", amount=format(abs(amount), ".2f"), sign=mark, flag=flag, status=status,
+    return _fact(currency=flow["currency"] or "", amount=format(abs(amount), ".2f"), sign=mark, flag=flag, status=status,
                  reason=reason, held=mark == "-" and flag is not None, time=stamp.isoformat(sep=" "),
-                 midnight=stamp.time().isoformat() == "00:00:00" and not flow["trade_time_utc"],
+                 utc=flow["trade_time_utc"] is not None, midnight=stamp.time() == time.min and flow["trade_time_utc"] is None,
                  balance=None if flow["balance"] is None else format(flow["balance"], ".2f"), number=flow["trade_no"] or "",
                  counter=keys.get(account, account), counter_name=(name or "").strip(), sub=sign.subaccount(flow["card"]),
                  refund=sign.refund(flow["summary"] or ""), position=_position(link), record=(link["source_id"], link["record_no"]))
 
 
-def _pairs(facts):
+def _pairs(facts, unplaced=()):
     """{(record, its flow): (role, paired, partner's source, partner's record, flows of the pair)} of one book."""
     printed = _in_order(facts)
     facts, idle = [fact for fact in printed if not fact["idle"]], [fact for fact in printed if fact["idle"]]
@@ -700,14 +751,14 @@ def _pairs(facts):
     by_day = defaultdict(list)
     for fact in facts:
         if not fact["kept"]:
-            by_day[fact["time"][:10], fact["amount"]].append(fact)
+            by_day[fact["utc"], fact["time"][:10], fact["amount"]].append(fact)
     covered = [set(posting["sources"]) for posting in known]
     # What a balance or a number proves goes first, so that no lesser likeness takes its place. A pair that nothing
     # proves is asked about once, of its reversal where that is printed again.
     known, asked = sorted(zip(known, covered), key=lambda item: not item[0]["reversal"]), set()
     for certain in (True, False):
         for posting, files in known:
-            for fact in by_day.get((posting["time"][:10], posting["amount"]), ()):
+            for fact in by_day.get((posting["utc"], posting["time"][:10], posting["amount"]), ()):
                 if not certain and posting["record"] in asked:
                     break
                 dated = posting["midnight"] or fact["midnight"]
@@ -736,8 +787,13 @@ def _pairs(facts):
         never, unclear = sign._never_moved(facts, idle, answered, owing) if idle else ({}, set())
         doubts, rivals, apart = {}, {}, {*answered, *never, *unclear}
         paired = sign._told_pairs(facts, ledgers, apart, doubts, idle, rivals)
+        # An unplaceable failed attempt can veto a match, never establish one or supply a balance.
+        # Give it its own row key outside the ordered entries, solely for the competing-row check.
+        for row, fact in enumerate(unplaced, len(printed)):
+            fact["row"] = row
+        competing = [*idle, *unplaced] if unplaced else idle
         # One that may as well take back another row takes back none, as in one file, and another may then take its payment.
-        while paired and (fresh := sign._of_waiting(facts, idle, ledgers, paired, {*answered, *never})):
+        while paired and (fresh := sign._of_waiting(facts, competing, ledgers, paired, {*answered, *never})):
             apart |= fresh
             unclear |= fresh
             doubts.clear()
@@ -806,14 +862,14 @@ def _in_order(facts):
     """The rows of all files down one page: by day, then file by file, each in the order its own page and balances give."""
     files = defaultdict(list)
     for fact in facts:
-        files[fact["position"][:2]].append(fact)
+        files[fact["utc"], fact["position"][:2]].append(fact)
     ranked = []
     for rows in files.values():
         for fact in rows:
             fact["row"] = fact["position"][2]
         line = sign._Ledgers(rows, {}, {("", fact["row"]) for fact in rows if fact["owed"]}).line
         first = min((fact["time"], fact["amount"], fact["balance"] or "") for fact in rows)
-        ranked += [((fact["time"][:10], first, line["", fact["row"]]), fact) for fact in rows]
+        ranked += [((fact["utc"], fact["time"][:10], first, line["", fact["row"]]), fact) for fact in rows]
     return [fact for _, fact in sorted(ranked, key=lambda pair: (pair[0], pair[1]["time"], pair[1]["amount"], pair[1]["number"]))]
 
 
@@ -852,7 +908,7 @@ def _once(postings):
     """The kept-out postings, one of each that several files print, and the others."""
     kept, doubles, by_clock = [], [], defaultdict(list)
     for posting in postings:
-        met = by_clock[posting["time"], posting["amount"], posting["kept"]]
+        met = by_clock[posting["utc"], posting["time"], posting["amount"], posting["kept"]]
         same = next((other for other in met if not other["sources"] & posting["sources"]
                      and _alike(other, posting) and _same_posting(other, posting)), None)
         if same is None:

@@ -266,3 +266,61 @@ def test_only_the_balances_answer_a_contradicted_status_without_a_question():
     stood = records(("500", "470"))
     assert asked(stood) == [False] * 3 and stood[1]["details"]["reported_status"] == "explicit_failure"
     assert "没有动账" in stood[1]["details"]["reason"]
+
+
+@pytest.mark.parametrize("offset", ["+08:00", "+09:00", "+00:00", "-03:00"])
+def test_a_hold_cannot_borrow_its_predecessor_from_another_clock(offset):
+    rows = [row("2026-07-01 10:00:00", "进", "500", "500"), row("2026-07-01 12:00:00", "出", "30", "470"),
+            row(f"2026-07-01T19:00:00{offset}", "出", "100", "500", "冻结")]
+    assert (read(rows), asked(rows)) == ("AAA", [2])
+
+
+@pytest.mark.parametrize("clocks", [
+    ("2026-07-01 10:00:00", "2026-07-01 12:00:00", "2026-07-01 11:00:00"),
+    ("2026-07-01T10:00:00Z", "2026-07-01T12:00:00Z", "2026-07-01T19:00:00+08:00"),
+])
+def test_a_hold_with_a_comparable_standing_balance_does_not_count(clocks):
+    rows = [row(clocks[0], "进", "500", "500"), row(clocks[1], "出", "30", "470"),
+            row(clocks[2], "出", "100", "500", "冻结")]
+    assert (read(rows), asked(rows)) == ("AAx", [])
+
+
+@pytest.mark.parametrize("before,expected", [("500", "AAx"), ("600", "AAA")])
+def test_a_hold_can_still_use_its_own_before_and_after_balances_with_mixed_clocks(before, expected):
+    rows = [row("2026-07-01 10:00:00", "进", "500", "500"), row("2026-07-01 12:00:00", "出", "30", "470"),
+            row("2026-07-01T19:00:00+08:00", "出", "100", "500", "冻结")]
+    head = [*HEAD[:5], "交易前账面余额", "交易后账面余额", *HEAD[6:]]
+    rows = [[*cells[:5], start, *cells[5:]] for cells, start in zip(rows, ("0", "500", before))]
+    assert (read(rows, head), asked(rows, head)) == (expected, [])
+
+
+@pytest.mark.parametrize("stamp,adjacent", [
+    ("2026-07-01T19:00:00+08:00", False),
+    ("2026-07-01T19:00:00+00:00", False),
+    ("2026-07-01 11:00:00", True),
+])
+def test_only_a_comparable_reversal_can_interrupt_the_local_balance_chain(stamp, adjacent):
+    rows = [row("2026-07-01 09:00:00", "进", "500", "500"), row("2026-07-01 10:00:00", "", "100", "400"),
+            row("2026-07-01 12:00:00", "出", "30", "370"), row(stamp, "进", "100", "", "冲正")]
+    raw = io.StringIO()
+    csv.writer(raw).writerows([HEAD, *rows])
+    plan = table_import.parse(raw.getvalue().encode(), suffix=".csv", _ordinary_source_posting=True,
+                              _amount_sign=True, _structure_reading=True)
+    _, payment, _, reversal = plan["records"]
+    assert reversal["details"]["possible_reversal_pair"] == ("3" if adjacent else "")
+    if adjacent:
+        assert payment["reason_code"] == "missing_direction"
+        assert payment["details"]["possible_reversal_pair"] == "5"
+    else:
+        assert payment["disposition"] == "accepted" and "possible_reversal_pair" not in payment["details"]
+        assert payment["details"]["direction_basis"] == "source_running_balance"
+        assert plan["rows"][1]["payer_account"] == OWN and str(plan["rows"][1]["amount"]) == "100.00"
+
+
+@pytest.mark.parametrize("local", [True, False])
+def test_an_incomparable_credit_can_be_the_predecessor_of_a_hold(local):
+    rows = [row("2026-07-01T10:00:00Z", "进", "500", "500"),
+            row("2026-07-01 11:00:00" if local else "2026-07-01T14:00:00Z", "进", "100", "600"),
+            row("2026-07-01T12:00:00Z", "出", "100", "500", "冻结"),
+            row("2026-07-01T13:00:00Z", "出", "30", "470")]
+    assert read(rows) == ("AAAA" if local else "AAxA")

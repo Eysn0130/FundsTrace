@@ -114,10 +114,11 @@ SESSION_KEY = "_amount_sign_interpretation"
 # before an earlier one, and the one asked about may be of another day of the week.
 # 26: a written reversal takes back a payment of another party, as written, where the balance returns exactly to what
 # stood before it and all between cancels out, or where both bear one issued number and the parties may be one.
-VERSION = 26
+# 27: keep reversal chronology on a comparable clock and an unresolved currency separate from CNY.
+VERSION = 27
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
-READING = "amount-sign-reading-v26"
+READING = "amount-sign-reading-v27"
 # The name a committed source and a session's readings dictionary give it.
 RECEIPT_KEY = "amount_sign"
 # The readings that run the strict cancellation pairing on every complete
@@ -131,7 +132,7 @@ STRICT_READINGS = frozenset(("amount-sign-reading-v2", "amount-sign-reading-v3",
                              "amount-sign-reading-v19", "amount-sign-reading-v20",
                              "amount-sign-reading-v21", "amount-sign-reading-v22", "amount-sign-reading-v23",
                              "amount-sign-reading-v24", "amount-sign-reading-v25",
-                             "amount-sign-reading-v26"))
+                             "amount-sign-reading-v26", "amount-sign-reading-v27"))
 
 
 def session_read(request):
@@ -989,6 +990,9 @@ def _standing(facts, unlocated, proven):
 
     def read(members, days, falls):
         """The rows of one ledger found so, its moments read down the page, or up where ``falls``."""
+        # Filtering a mixed book by clock can hide a predecessor. Only
+        # before/after evidence on the row itself can prove no movement.
+        adjacent = len(bases[_ledger(members[0])]) == 1
         def moment(fact):
             return fact["time"][:10] if fact["time"][:10] in days else fact["time"]
         groups = [list(rows) for _, rows in groupby(
@@ -1010,7 +1014,7 @@ def _standing(facts, unlocated, proven):
                         still.add(fact["row"])
                     continue
                 # No row but this one, for the amount is not zero, prints a balance its amount leads from.
-                if above is not None and (stands is None or stands == above and not {stands + amount, stands - amount} & (before | beside)):
+                if adjacent and above is not None and (stands is None or stands == above and not {stands + amount, stands - amount} & (before | beside)):
                     still.add(fact["row"])
             before = {balance(item) for item in rows} - {None} or before
         # The rows that remain, with the place of each group and of each row found among them.
@@ -1062,8 +1066,11 @@ def _standing(facts, unlocated, proven):
     # A table that writes one code and a balance of 0 on every row, whoever's it is: a bank that prints neither. It
     # shows of no row that it moved nothing. Another balance that never moves may be one.
     tables = defaultdict(list)
+    bases = defaultdict(set)
     for fact in facts:
         tables[fact["path"], fact.get("columns")].append(fact)
+        if fact["own"] and fact["time"] and fact["sign"] in {"+", "-"}:
+            bases[_ledger(fact)].add(bool(fact.get("utc")))
     blank = {table for table, rows in tables.items() if len(rows) > 2 and all(balance(fact) == 0 for fact in rows) and (
         rows[0].get("state") and all(fact.get("state") == rows[0]["state"] for fact in rows)
         or all(fact.get("doubt") == "unexplained" for fact in rows))}
@@ -1428,8 +1435,8 @@ def placeholder_number(number):
 
 
 def _book(fact):
-    """One own account and currency of one file, whichever printed header a row stands under."""
-    return fact["path"], fact["own"], fact["currency"] or fact.get("open_currency") or ""
+    """One account, currency and comparable clock. A local time has no known order against an instant."""
+    return fact["path"], fact["own"], fact["currency"] or fact.get("open_currency") or "", bool(fact.get("utc"))
 
 
 def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
@@ -1521,6 +1528,8 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
             own = fact["own"] in (None, "", back["own"])
             amount = fact["amount"] in (None, "", back["amount"]) or _QUESTION_FIELDS.get(fact["reason"]) == _MONEY_QUESTION
             time = None if _QUESTION_FIELDS.get(fact["reason"]) == _QUESTION_FIELDS["invalid_time"] else fact["time"]
+            if bool(fact.get("utc")) != bool(back.get("utc")):
+                time = None
             known = 10 if time and (back.get("midnight") or fact.get("midnight")) else 19
             return (own and amount and _may_be_one(fact, back)
                     and (not time or time[:known] <= back["time"][:known] and _days(fact, back) <= ADJACENT_DAYS))
@@ -2199,16 +2208,21 @@ def _of_waiting(facts, failed, ledgers, paired, spent=frozenset(), known=None):
             continue
         if (fact["path"], fact["number"]) in wanted:
             bearing[fact["path"], fact["number"]].append(fact)
-        if counted and fact["time"] and (counter := (fact["path"], _bare_number(fact["number"]))) in counted:
+        if counted and (fact["time"] or (fact["path"], fact["row"]) in tried) and (
+                counter := (fact["path"], _bare_number(fact["number"]))) in counted:
             counters[counter].append(fact)
         if not fact["own"]:
             continue
-        if fact["time"] and fact["amount"] is not None and ((fact["path"], fact["row"]) in tried or _pairable(fact)):
-            rivals[_book(fact), fact["amount"]].append(fact)
+        if fact["amount"] is not None and ((fact["path"], fact["row"]) in tried or _pairable(fact)):
+            # Only a comparable clock can establish a pair. Either clock can still bear a competing payment.
+            rivals[_book(fact)[:-1], fact["amount"]].append(fact)
     rows, unsure = {(fact["path"], fact["row"]): fact for fact in facts}, set()
 
     def opposite(fact, back):
         return _read(fact, ledgers.majorities) != ledgers.way(back) or fact["sign"] != back["sign"]
+
+    def comparable(fact, back):
+        return bool(fact["time"]) and bool(fact.get("utc")) == bool(back.get("utc"))
 
     def earlier(fact, back):
         if _book(fact) != _book(back) or (fact["path"], fact["row"]) not in ledgers.line:
@@ -2224,13 +2238,14 @@ def _of_waiting(facts, failed, ledgers, paired, spent=frozenset(), known=None):
 
     def original(fact, back):
         """Whether a row of the number the reversal states may be its original, what does not read left open."""
-        if any(fact[part] and fact[part] != back[part] for part in ("own", "currency")) or fact["time"] and not earlier(fact, back):
+        timed = fact["time"] and comparable(fact, back)
+        if any(fact[part] and fact[part] != back[part] for part in ("own", "currency")) or timed and not earlier(fact, back):
             return False
         if back.get("original_number"):
             return True
         # A number is used again after days, and a fee may bear the reversal's: neither is its original.
         undirected = not fact["column"] and not fact["flag"] and (fact["path"], fact["header"]) in flagged
-        return ((not fact["time"] or _days(fact, back) <= 1)
+        return ((not timed or _days(fact, back) <= 1)
                 and (fact["amount"] is None or Decimal(fact["amount"]) >= Decimal(back["amount"]) and (undirected or opposite(fact, back))))
     for key, partner in paired.items():
         back, taken = rows[key], rows.get((key[0], partner))
@@ -2241,22 +2256,27 @@ def _of_waiting(facts, failed, ledgers, paired, spent=frozenset(), known=None):
         number = named or back["number"]
         if _bare_number(named) and _bare_number(named) == _bare_number(taken["number"]):
             # A short counter starts again each day: a later row of that number is likelier the one named.
-            if not _serial(named) and any(fact["time"][:10] > taken["time"][:10] and original(fact, back)
-                                          for fact in counters.get((back["path"], _bare_number(named)), ())):
+            if not _serial(named) and any((not comparable(fact, back) or fact["time"][:10] > taken["time"][:10])
+                                          and original(fact, back) for fact in counters.get((back["path"], _bare_number(named)), ())):
                 unsure.add(key)
             continue
         if not named and _one_number(taken, back):
             continue
         doubted = open_(taken)
-        for fact in rivals.get((_book(back), back["amount"]), ()):
+        for fact in rivals.get((_book(back)[:-1], back["amount"]), ()):
             place = fact["path"], fact["row"]
-            if place in spent or place not in tried and (fact is taken or place in (known or paired) or not doubted and not open_(fact)):
+            if place in spent or place not in tried and (fact is taken or place in (known or paired)):
                 continue
-            # With no number to say so, a row of a day before the payment's is less likely its original.
-            if (earlier(fact, back) and _days(fact, back) <= ADJACENT_DAYS and not _one_number(fact, taken)
-                    and (not later(taken, fact) if place in tried else fact["time"][:10] >= taken["time"][:10]
-                         or fact["number"] == number and not placeholder_number(number))
-                    and opposite(fact, back) and not (fact.get("sub") and back.get("sub") and fact["sub"] != back["sub"])
+            # With incomparable clocks even another successful payment can be nearer. Neither a day nor
+            # the order on the page settles that question. The balance and reference checks above still apply.
+            if comparable(fact, back):
+                if place not in tried and not doubted and not open_(fact):
+                    continue
+                if not (earlier(fact, back) and _days(fact, back) <= ADJACENT_DAYS and not _one_number(fact, taken)
+                        and (not later(taken, fact) if place in tried else fact["time"][:10] >= taken["time"][:10]
+                             or fact["number"] == number and not placeholder_number(number))):
+                    continue
+            if (opposite(fact, back) and not (fact.get("sub") and back.get("sub") and fact["sub"] != back["sub"])
                     and _may_be_one(fact, back)
                     # Where the balances about it show the money come back, a row that moved none is not what it takes back.
                     and not (place in tried and ledgers.came(back, tried, (taken,)))):
@@ -2282,6 +2302,7 @@ class Ended(NamedTuple):
     original_number: str
     waits: str = ""
     failed: bool = False
+    utc: bool = False
 
 
 def two_ended(facts, numbers=()):
@@ -2312,7 +2333,7 @@ def two_ended(facts, numbers=()):
     facts = [fact for fact in facts if not fact.failed]
     for fact in facts:
         if all(fact.ends):
-            groups[fact.path, fact.currency, fact.amount, frozenset(fact.ends)].append(fact)
+            groups[fact.path, fact.currency, fact.amount, frozenset(fact.ends), fact.utc].append(fact)
         if not fact.reversal and fact.number:
             bearing[fact.path, fact.number].add(fact.time[:10])
 
@@ -2327,14 +2348,20 @@ def two_ended(facts, numbers=()):
     def contested(original, back):
         """Whether another row, no earlier state of the original, may as well be what the reversal takes back: one that
         failed or whose status is open; any, where the original's is."""
+        # Another clock basis cannot supply a match, but it cannot rule one
+        # out either. A successful payment on it can still be the original.
+        if any(not fact.reversal and not fact.negative and (not back.negative or fact.ends == back.ends)
+               for fact in groups.get((back.path, back.currency, back.amount, frozenset(back.ends), not back.utc), ())):
+            return True
         rivals = [fact for ends in (frozenset(back.ends), None) for fact in pending.get((back.path, back.currency, back.amount, ends), ())]
         if original.waits:
-            rivals += [fact for fact in groups[back.path, back.currency, back.amount, frozenset(back.ends)]
+            rivals += [fact for fact in groups[back.path, back.currency, back.amount, frozenset(back.ends), back.utc]
                        if not fact.waits and not fact.reversal and not fact.negative and free(fact)]
         return any(fact is not original and free(fact)
-                   and (original.time <= fact.time <= back.time if fact.failed else
+                   and (fact.utc != back.utc or (
+                       (original.time <= fact.time <= back.time if fact.failed else
                         (fact.time, fact.row) < (back.time, back.row) and fact.time[:10] >= original.time[:10])
-                   and _apart(fact, back) <= ADJACENT_DAYS
+                       and _apart(fact, back) <= ADJACENT_DAYS))
                    and all(not end or end == own or not back.negative and end in back.ends for end, own in zip(fact.ends, back.ends))
                    and (placeholder_number(fact.number) or fact.number != original.number) for fact in rivals)
 
@@ -2915,12 +2942,12 @@ def _order(fact):
 
 
 def _scopes(facts):
-    """Timed movements of one own ledger and currency (one table region), in
-    time order: "beside" and "just before" are read here."""
+    """Timed movements of one ledger, currency and clock in a table region. Only comparable
+    clocks establish adjacency. The competing payments in _of_waiting include both clocks."""
     scopes = defaultdict(list)
     for fact in facts:
         if fact["own"] and fact["time"] and fact["sign"] in {"+", "-"}:
-            scopes[_ledger(fact)].append(fact)
+            scopes[_ledger(fact), bool(fact.get("utc"))].append(fact)
     return [sorted(members, key=_order) for members in scopes.values()]
 
 
@@ -3064,7 +3091,9 @@ def _posting(fact, majorities, owing=frozenset(), rows=frozenset()):
         texts["number"] = ""
     if (fact["path"], _bare_number(texts["original_number"])) in rows:
         texts["original_number"] = OWN_ROW + texts["original_number"]
-    return json.dumps({**{key: fact[key] for key in ("currency", "amount", "time", "midnight", "balance", "reason")}, **ways, **texts,
+    # The separate source_time_evidence keeps the offset and instant, including when this pair has no flow.
+    return json.dumps({**{key: fact[key] for key in ("currency", "amount", "midnight", "balance", "reason")}, **ways, **texts,
+                       "time": fact.get("wall_time", fact["time"]),
                        "offset": bool(fact.get("offset")) and not fact.get("reversal"), "reversed": bool(fact.get("reversed")),
                        "chain_balance": bool(fact.get("chain_balance", True)), "owed": (fact["path"], fact["row"]) in owing},
                       ensure_ascii=False, sort_keys=True, separators=(",", ":"))

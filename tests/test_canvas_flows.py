@@ -190,6 +190,142 @@ def test_a_day_without_its_hour_is_not_told_as_midnight(client, make_case, quest
     case_database.release(cid)
 
 
+@pytest.mark.parametrize("most,order", [("最早", "时间从早到晚"), ("最晚", "时间从晚到早")])
+def test_a_minute_without_seconds_competes_beyond_the_list_limit(client, make_case, monkeypatch, most, order):
+    monkeypatch.setattr(case_database, "LARGE", 0)  # A deferred clock may belong to the row outside the list.
+    cid = make_case("Synthetic minute order")
+    snap = _taken(client, cid, {"a.csv": [("SYN-1", "2026-03-01 09:15", "9.00")],
+                                "b.csv": [("SYN-2", "2026-03-01 09:15:30", "8.00")]})
+    try:
+        tool = canvas_flows.Flows(canvas_flows.Facts(question=f"{most}的一笔是哪笔？"), print)
+        text = tool.read(snap, {"order": order, "limit": 1})
+        shown = canvas_answer.answer(tool.facts, "[[R1]]")
+        for answer in (text, shown):
+            assert f"**{most}的在 2026-03-01 09:15**，这一分钟有 2 笔，其中 1 笔只记到分，分不出先后。" in answer
+            assert "的一笔**" not in answer and "另有 1 笔未列" in answer
+            assert "09:15:00" not in answer
+    finally:
+        case_database.release(cid)
+
+
+def test_first_and_last_use_only_the_selected_minute_and_its_written_precision(client, make_case):
+    cid = book(client, make_case, [
+        ("a.csv", "2026-03-01 09:15", "出", "乙", "9.00", "USD", "合成"),
+        ("a.csv", "2026-03-01 09:15:00", "出", "丙", "8.00", "CNY", "合成"),
+        ("a.csv", "2026-03-01 09:15:30", "出", "丁", "7.00", "CNY", "合成"),
+        ("a.csv", "2026-03-01 09:14:59", "出", "戊", "6.00", "CNY", "合成"),
+        ("a.csv", "2026-03-01 09:16:00", "出", "戊", "5.00", "CNY", "合成")])
+    snap = case_database.snapshot(cid)
+    try:
+        for most, edge, exact in (("最早", "09:14:59", "09:15:00"), ("最晚", "09:16:00", "09:15:30")):
+            def read(**filters):
+                tool = canvas_flows.Flows(canvas_flows.Facts(question=f"{most}的一笔是哪笔？"), print)
+                return tool.read(snap, {"limit": 1, **filters})
+
+            assert f"**{most}的一笔**：2026-03-01 {edge}，" in read()
+            assert f"**{most}的一笔**：2026-03-01 {exact}，" in read(currency="CNY", at_least="7")
+            assert f"**{most}的一笔**：2026-03-01 09:15（只记到分），" in read(currency="USD")
+            assert "这一分钟有 3 笔，其中 1 笔只记到分，分不出先后。" in read(at_least="7")
+    finally:
+        case_database.release(cid)
+
+
+def test_day_uncertainty_precedes_minute_uncertainty_and_explicit_ties_stay_tied(client, make_case):
+    cid = make_case("Synthetic nested clocks")
+    snap = _taken(client, cid, {
+        "day.csv": [("SYN-1", "2026-03-01", "9.00")],
+        "minute.csv": [("SYN-2", "2026-03-01 09:15", "8.00"), ("SYN-3", "2026-03-01 09:15", "7.00")],
+        "second.csv": [("SYN-4", "2026-03-01 09:15:00", "6.00"), ("SYN-5", "2026-03-01 09:15:00", "5.00")]})
+    try:
+        def read(**filters):
+            tool = canvas_flows.Flows(canvas_flows.Facts(question="最晚的一笔是哪笔？"), print)
+            return tool.read(snap, {"limit": 1, **filters})
+
+        assert "当天有 5 笔，其中 1 笔时刻不明，分不出先后。" in read()
+        assert "这一分钟有 2 笔，其中 2 笔只记到分，分不出先后。" in read(file="minute.csv")
+        assert "**最晚的有 2 笔，时间相同**，其中一笔：2026-03-01 09:15:00，" in read(file="second.csv")
+    finally:
+        case_database.release(cid)
+
+
+def _ordered_answer(snap, most, limit=1, **filters):
+    tool = canvas_flows.Flows(canvas_flows.Facts(question=f"{most}的一笔是哪笔？"), print)
+    tool.read(snap, {"limit": limit, **filters})
+    return canvas_answer.answer(tool.facts, "[[R1]]")
+
+
+def test_limited_clock_evidence_does_not_supply_a_zero_second(client, make_case):
+    from test_direction_recheck import csv_bytes
+
+    cid = make_case("Synthetic limited clocks")
+    payload = csv_bytes(
+        ["交易流水号", "交易时间", *(["记账时间"] * 9), "本方账号", "付款账号", "收款账号", "交易金额", "交易币种"],
+        ("SYN-LIMITED-1", "2026-07-05 09:15", *(["2026-07-06 01:02:03"] * 9), "SYN-A", "SYN-A", "SYN-B", "0.50", "CNY"))
+    upload = preview(client, cid, payload)
+    assert complete(client, cid, upload)["result"]["ok"] == 1
+    records = client.get(f"/api/v1/cases/{cid}/imports/{upload['import_id']}/records").json()["items"]
+    [record] = [r for r in records if r["disposition"] == "imported"]
+    assert record["details"]["source_time_evidence_limited"] == "true"
+    snap = _taken(client, cid, {"other.csv": [("SYN-2", "2026-07-05 09:15:30", "8.00")]})
+    try:
+        for most in ("最早", "最晚"):
+            answer = _ordered_answer(snap, most)
+            assert f"**{most}的在 2026-07-05 09:15**，这一分钟有 2 笔，其中 1 笔秒数不明，分不出先后。" in answer
+            assert "的一笔**" not in answer and "09:15:00" not in answer and "另有 1 笔未列" in answer
+            alone = _ordered_answer(snap, most, trade_no="SYN-LIMITED-1")
+            assert f"**{most}的一笔**：2026-07-05 09:15（秒数不明）" in alone
+    finally:
+        case_database.release(cid)
+
+
+def test_zoned_times_compare_instants_and_still_show_the_original_offsets(client, make_case):
+    cid = make_case("Synthetic instants")
+    snap = _taken(client, cid, {"zoned.csv": [
+        ("SYN-EARLY-1", "2026-07-05 10:00:00+08:00", "9.00"),
+        ("SYN-LATE-2", "2026-07-05 03:00:00Z", "8.00")]})
+    try:
+        for most, wall, trade, other in (("最早", "10:00:00+08:00", "SYN-EARLY-1", "SYN-LATE-2"),
+                                          ("最晚", "03:00:00Z", "SYN-LATE-2", "SYN-EARLY-1")):
+            answer = _ordered_answer(snap, most)
+            assert trade in answer and other not in answer
+            assert f"**{most}的一笔**：2026-07-05 {wall}，" in answer
+            shown = _ordered_answer(snap, most, limit=2)
+            assert shown.index(trade) < shown.index(other)
+            assert "10:00:00+08:00" in shown and "03:00:00Z" in shown
+    finally:
+        case_database.release(cid)
+
+
+def test_mixed_clocks_outside_the_limit_prevent_a_first_or_last_claim(client, make_case):
+    cid = make_case("Synthetic mixed clock domains")
+    snap = _taken(client, cid, {"a.csv": [("SYN-ZONE-2", "2026-07-05 10:00:00+08:00", "9.00")],
+                                "b.csv": [("SYN-LOCAL-1", "2026-07-05 03:00:00", "8.00")]})
+    try:
+        for most in ("最早", "最晚"):
+            answer = _ordered_answer(snap, most)
+            assert "有的流水写明了时区，有的没有，分不出先后" in answer
+            assert f"**{most}" not in answer and "另有 1 笔未列" in answer
+            assert "SYN-ZONE-2" in answer and "SYN-LOCAL-1" not in answer
+            assert f"**{most}的一笔**：2026-07-05 03:00:00，" in _ordered_answer(snap, most, file="b.csv")
+    finally:
+        case_database.release(cid)
+
+
+def test_same_utc_instant_across_source_days_ties_and_microseconds_decide(client, make_case):
+    cid = make_case("Synthetic calendar boundary")
+    snap = _taken(client, cid, {"a.csv": [("SYN-3", "2026-07-06 00:15:30+08:00", "9.00"),
+                                          ("SYN-4", "2026-07-05 16:15:29.999999Z", "6.00")],
+                                "b.csv": [("SYN-1", "2026-07-05 16:15:30Z", "8.00"),
+                                          ("SYN-2", "2026-07-05 11:15:30-05:00", "7.00")]})
+    try:
+        answer = _ordered_answer(snap, "最晚", limit=4)
+        assert "**最晚的有 3 笔，时间相同**" in answer and "2026-07-06 00:15:30+08:00" in answer
+        assert "2026-07-05 11:15:30-05:00" in answer
+        assert "**最早的一笔**：2026-07-05 16:15:29.999999Z，" in _ordered_answer(snap, "最早")
+    finally:
+        case_database.release(cid)
+
+
 def test_the_largest_few_are_not_lost_in_a_longer_list_by_time(client, make_case):
     cid = make_case("Synthetic orders")
     snap = _taken(client, cid, {"a.csv": [(f"SYN-{n}", f"2026-03-{n:02} 09:00:00", f"{1000 + n if n in (3, 6) else n}.00") for n in range(1, 13)]})

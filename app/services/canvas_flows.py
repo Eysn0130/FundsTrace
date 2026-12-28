@@ -6,7 +6,7 @@ from the ledger, never by the model: `canvas_answer` puts the answer together fr
 from collections import defaultdict
 from copy import copy
 from dataclasses import dataclass, field, replace
-from datetime import time
+from datetime import time, timezone
 from decimal import Decimal, InvalidOperation
 import json
 import re
@@ -20,7 +20,7 @@ GROUPS = {"不分组": (), "对方": ("peer_key",), "月份": ("month",), "摘�
           "本方账户": ("own_account", "own_name")}
 RETURNED = "同额往返"
 ORDERS = {"不列明细": None, "金额从大到小": "amount desc nulls last", "金额从小到大": "amount nulls last",
-          "时间从早到晚": '"time" nulls last', "时间从晚到早": '"time" desc nulls last'}
+          "时间从早到晚": "(utc_time is null),sort_time nulls last", "时间从晚到早": "(utc_time is null),sort_time desc nulls last"}
 # The own side's part in words that read one way only, whoever the question is put from.
 MONEY = {"本方付出，别人收了本方的钱": "payer", "本方收入，别人给了本方钱": "payee"}
 _MOST = {"金额从大到小": "金额最大", "金额从小到大": "金额最小", "时间从早到晚": "最早", "时间从晚到早": "最晚"}
@@ -1606,58 +1606,103 @@ class Flows:
         self.held = held
         return given
 
+    def _time_edge(self, db, chosen, params, rows, most):
+        """Read the displayed clocks and any wider intervals that could change the first or last payment."""
+        # A stored zero second can be the start of a whole minute. Do not display it as an exact second without evidence.
+        check = {flow: stamp for flow, stamp, *_ in rows if stamp and not (stamp.second or stamp.microsecond)}
+        starts = []
+        if most and rows and rows[0][1]:
+            utc = rows[0][-2]
+            edge = utc or rows[0][1]
+            minute, day = edge.replace(second=0, microsecond=0), edge.date()
+            # Count before LIMIT, at the instant for zoned clocks. Only an unqualified midnight might mean a whole day.
+            starts = db.execute(chosen + """
+                select flow_no,"time",sort_time,count(*) over (),count(*) filter (where date_trunc('minute',sort_time)=?) over ()
+                from chosen where rn=1 and sort_time::date=?
+                qualify (utc_time is null and "time"::time=time '00:00:00') or sort_time=?""",
+                                [*params, minute, day, minute]).fetchall()
+            check.update((flow, stamp) for flow, stamp, *_ in starts)
+        if not check:
+            return "", {}
+        ids = list(check)
+        self.snap.clocks(ids)
+        # Another support can supply the second only at the same registered wall time.
+        precise = dict(db.execute("""select s.flow_no,bool_or(s.time_precision in ('second','fraction'))
+            from source_records s join (select unnest(?::bigint[]) flow_no,unnest(?::timestamp[]) stamp) c
+                on c.flow_no=s.flow_no and c.stamp=s.source_time
+            where s.time_precision in ('minute','second','fraction') group by s.flow_no""",
+                                  [ids, list(check.values())]).fetchall())
+        if starts:
+            dates = sum(utc is None and stamp.time() == MIDNIGHT and flow not in precise for flow, stamp, *_ in starts)
+            minutes = [flow for flow, _, at, *_ in starts if at == minute and not precise.get(flow)]
+            total, together = starts[0][3:]
+            if dates and total > 1:
+                return f"**{most}的在 {day}**，当天有 {total} 笔，其中 {dates} 笔时刻不明，分不出先后。", precise
+            if minutes and together > 1:
+                written = minute.isoformat(" ", timespec="minutes") + (" UTC" if utc is not None else "")
+                why = "秒数不明" if any(flow not in precise for flow in minutes) else "只记到分"
+                return f"**{most}的在 {written}**，这一分钟有 {together} 笔，其中 {len(minutes)} 笔{why}，分不出先后。", precise
+        return "", precise
+
+    @staticmethod
+    def _listed_time(when, utc, precise):
+        """Show the source wall clock with its recorded offset, independently of the ordering key."""
+        if when is None:
+            return "未写"
+        if utc is None and when.time() == MIDNIGHT and precise is None:
+            return f"{when.date()}（时刻不明）"
+        stamp = when if utc is None else when.replace(tzinfo=timezone(when - utc))
+        coarse = not (when.second or when.microsecond or precise)
+        text = stamp.isoformat(" ", timespec="minutes" if coarse else "auto").replace("+00:00", "Z")
+        return text + ("（只记到分）" if precise is False else "（秒数不明）") if coarse else text
+
     def _listed(self, db, order, limit, where, params, original):
         by_amount = order.startswith("amount")
         window = "partition by currency " if by_amount else ""
         # Those that stand level with it, or the first of several would pass for the only one.
-        level = "partition by currency,amount" if by_amount else 'partition by "time"'
-        rows = db.execute(_BASE + f""", chosen as (select *, row_number() over (partition by coalesce(fact_key,'flow:'||flow_no)
-                order by flow_no) rn from base where {where}),
+        level = "partition by currency,amount" if by_amount else "partition by (utc_time is null),sort_time"
+        # Every selected observation contributes its clock basis, even if two observations count as one payment.
+        chosen = _BASE + f""", chosen as (select *, coalesce(utc_time,"time") sort_time,
+                bool_or(utc_time is not null) over () and bool_or(utc_time is null and "time" is not null) over () mixed,
+                row_number() over (partition by coalesce(fact_key,'flow:'||flow_no) order by flow_no) rn from base where {where})"""
+        rows = db.execute(chosen + f""",
             placed as (select *, row_number() over ({window}order by {order}, flow_no) place, count(*) over ({window}) many,
                 count(*) over ({level}) alike
                 from chosen where rn=1)
             select flow_no,"time",payer_label,payee_label,currency,amount,summary,trade_no,source_id,record_no,sheet,src_row,
-                fact_key is null conflicted,pending,place,many,alike from placed where place<=?
+                fact_key is null conflicted,pending,place,many,alike,utc_time,mixed from placed where place<=?
             order by {"currency nulls last," if by_amount else ""} place""", [*params, limit]).fetchall()
         named = next(name for name, sql in ORDERS.items() if sql == order)
         asked = _asked_order(self.facts.question) == named
-        unclear, dated = "", False
-        if asked and not by_amount and rows and rows[0][1]:
-            # A day without an hour is kept as its midnight, which says nothing of what came before it that day.
-            alike_day = f"""{_BASE}, chosen as (select *, row_number() over (partition by coalesce(fact_key,'flow:'||flow_no)
-                order by flow_no) rn from base where {where}) select flow_no,"time"::time=time '00:00:00' from chosen where rn=1 and "time"::date=?::date"""
-            day = str(rows[0][1])[:10]
-            flows = db.execute(alike_day, [*params, day]).fetchall()
-            if bare := [flow for flow, midnight in flows if midnight]:
-                self.snap.clocks(bare)
-                bare = len(bare) - db.execute("""select count(distinct flow_no) from source_records where flow_no in (select unnest(?::bigint[]))
-                    and time_precision in ('minute','second','fraction')""", [bare]).fetchone()[0]
-            dated = bool(bare) and len(flows) == 1
-            if bare and not dated:
-                unclear = f"**{_MOST[named]}的在 {day}**，当天有 {len(flows)} 笔，其中 {bare} 笔时刻不明，分不出先后。"
+        mixed = not by_amount and rows and rows[0][-1]
+        most = _MOST[named] if asked and not by_amount and not mixed else None
+        unclear, precise = self._time_edge(db, chosen, params, rows, most)
+        if mixed:
+            unclear = "有的流水写明了时区，有的没有，分不出先后。先列写明时区的，再列未写时区的，两组各自排序。"
         stands = located(self.snap.case_id, [(row[8], row[9]) for row in rows])
         lines, places, many, first = [], [], {}, [unclear] if unclear else []
         if asked:
             column, words = ("amount", "金额") if by_amount else ('"time"', "时间")
             if blank := db.execute(_BASE + f"select count(*) from base where {column} is null and ({where})", params).fetchone()[0]:
                 first.append(f"另有 {blank} 条流水没有登记{words}，没有参加比较。")
-        for flow, when, payer, payee, currency, amount, summary, trade, source, record, sheet, line, conflicted, pending, place, count, alike in rows:
+        for flow, when, payer, payee, currency, amount, summary, trade, source, record, sheet, line, conflicted, pending, place, count, alike, utc, _ in rows:
             self.facts.listed.add(flow)
             many[currency if by_amount else ""] = count
             state = "、".join(word for word, on in (("冲突", conflicted), ("待核", pending)) if on)
             position = _linked(stands.get((source, record)) or f"{_text(sheet)} 第 {line} 行", flow)
-            lines.append([str(when) if when else "未写", _text(payer) if payer else "方向未定", _text(payee) if payee else "方向未定",
+            lines.append([self._listed_time(when, utc, precise.get(flow)), _text(payer) if payer else "方向未定", _text(payee) if payee else "方向未定",
                           _text(currency), "未写" if amount is None else format(amount, ",f"),
                           _text(summary) + (f"（{state}）" if state else ""), _text(trade), position])
             if asked and not unclear and place == 1 and (amount if by_amount else when) is not None:
-                one = f"{str(when)[:10] + '（时刻不明）' if dated else lines[-1][0]}，{lines[-1][1]} 付给 {lines[-1][2]} {lines[-1][3]} {lines[-1][4]}{f'（{state}）' if state else ''}，{position}。"
+                one = f"{lines[-1][0]}，{lines[-1][1]} 付给 {lines[-1][2]} {lines[-1][3]} {lines[-1][4]}{f'（{state}）' if state else ''}，{position}。"
                 most = (f"{_text(currency)} " if by_amount else "") + _MOST[named]
                 first.insert(sum(line.startswith("**") for line in first), f"**{most}的一笔**：{one}" if alike == 1 else f"**{most}的有 {alike} 笔，{'金额' if by_amount else '时间'}相同**，其中一笔：{one}")
             if original and len(places) < ORIGINALS:
                 places.append(drill.Place(flow, source, record, sheet, line))
         table = _table(["时间", "付款方", "收款方", "币种", "金额", "摘要", "交易流水号", "原件位置"], lines)
         left = sum(many.values()) - len(rows)
-        return first, table + (f"\n\n以上按{'各币种' if by_amount else ''}{named}列出 {len(rows)} 笔，另有 {left} 笔未列。" if left else ""), places
+        ordering = ("各币种" if by_amount else "各组" if mixed else "") + named
+        return first, table + (f"\n\n以上按{ordering}列出 {len(rows)} 笔，另有 {left} 笔未列。" if left else ""), places
 
     def _returned(self, db, where, params, word=None, timed=False, person=None):
         other = "另一笔不限摘要" + ("，但也在同一时间内" if timed else "")

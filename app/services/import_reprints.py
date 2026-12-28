@@ -989,7 +989,7 @@ def candidates(case, incoming, history, replays):
         return found
     columns = [[row["_source_row"] for row in wanted], [row.get("trade_time_utc") is not None for row in wanted],
                [row.get("trade_time_utc") or row["trade_time"] for row in wanted], [row["amount"] for row in wanted],
-               [row.get("currency") or "CNY" for row in wanted], [row["self_account"] for row in wanted],
+               [importer._currency_or(row.get("currency"), "CNY") for row in wanted], [row["self_account"] for row in wanted],
                [row.get("balance") for row in wanted],
                [row.get("payee_account" if _own_side(row) == "payer" else "payer_account") or "" for row in wanted],
                [_own_side(row) == "payer" for row in wanted], [overlap.stated_trade_no(row) for row in wanted]]
@@ -1390,13 +1390,18 @@ def _turned_back(case, plan, by_position, positions, excluded=()):
     """Of these rows, those whose account took in (or paid out) as much as the row's amount again within the day or the
     minute the row writes, by one file of the upload or by the case: two postings may then have left one balance. Without
     that they cannot, and the balance tells one posting although no second is written."""
+    def period(start, day):
+        # An inclusive end also works for the final day of year 9999.
+        last = start.replace(second=59, microsecond=999999)
+        return start, last.replace(hour=23, minute=59) if day else last
+
     wanted = {}
     for pos in positions:
         row = by_position[pos]
         (basis, stamp), dated = same_ledger_repeat.moment(row)
         first = stamp.replace(second=0, microsecond=0)
-        wanted[pos] = (row["self_account"], row.get("currency") or "CNY", _own_side(row) != "payer", basis == "utc", first,
-                       first + (dt.timedelta(days=1) if dated else dt.timedelta(minutes=1)))
+        wanted[pos] = (row["self_account"], importer._currency_or(row.get("currency"), "CNY"), _own_side(row) != "payer", basis == "utc",
+                       *period(first, dated))
     if not wanted:
         return set()
     spans = defaultdict(set)
@@ -1405,11 +1410,11 @@ def _turned_back(case, plan, by_position, positions, excluded=()):
     totals = defaultdict(Counter)    # {span: {(instant, amount): times}}, the most of any one file
     files = defaultdict(lambda: defaultdict(Counter))
     for pos, row in by_position.items():
-        key = row.get("self_account"), row.get("currency") or "CNY", _own_side(row) == "payer", row.get("trade_time_utc") is not None
+        key = row.get("self_account"), importer._currency_or(row.get("currency"), "CNY"), _own_side(row) == "payer", row.get("trade_time_utc") is not None
         if key in spans and _own_side(row) and row.get("trade_time"):
             stamp = same_ledger_repeat.moment(row)[0][1]
             day, minute = stamp.replace(hour=0, minute=0, second=0, microsecond=0), stamp.replace(second=0, microsecond=0)
-            for span in ((day, day + dt.timedelta(days=1)), (minute, minute + dt.timedelta(minutes=1))):
+            for span in (period(day, True), period(minute, False)):
                 if span in spans[key]:
                     files[plan["records"][pos - 1]["member_path"]][(*key, *span)][stamp, Decimal(str(row["amount"]))] += 1
     for found in files.values():
@@ -1422,7 +1427,7 @@ def _turned_back(case, plan, by_position, positions, excluded=()):
                 unnest(?::timestamp[]) lo,unnest(?::timestamp[]) hi)
             select w.*,coalesce(v.trade_time_utc,v.trade_time) stamp,v.amount,count(*) times from w join flows v
               on v.self_account=w.own and v.currency=w.currency and (v.trade_time_utc is not null)=w.utc
-                and coalesce(v.trade_time_utc,v.trade_time)>=w.lo and coalesce(v.trade_time_utc,v.trade_time)<w.hi
+                and coalesce(v.trade_time_utc,v.trade_time)>=w.lo and coalesce(v.trade_time_utc,v.trade_time)<=w.hi
             where v.case_id=? and v.payer_account is distinct from v.payee_account and (v.payer_account=v.self_account)=w.paid
               and exists (select 1 from flow_sources f where f.case_id=v.case_id and f.flow_id=v.id
                           and f.source_id not in (select unnest(?::varchar[]))) group by all""",
@@ -1475,7 +1480,7 @@ def balance_tells_nothing(case, by_position, positions, excluded=()):
 
     def slot(row, side):
         return (row.get("trade_time_utc") is not None, row.get("trade_time_utc") or row["trade_time"], Decimal(str(row["amount"] or 0)),
-                row.get("currency") or "CNY", row.get("self_account") or "", side)
+                importer._currency_or(row.get("currency"), "CNY"), row.get("self_account") or "", side)
     back = {slot(row, _own_side(row)) for row in by_position.values()}
     wanted = {pos: slot(by_position[pos], "payee" if _own_side(by_position[pos]) == "payer" else "payer") for pos in positions}
     utc, moment, amount, currency, own, side = map(list, zip(*wanted.values()))

@@ -332,3 +332,16 @@ def test_what_the_rows_as_stated_hold_against_two_ledgers_stands(client, make_ca
     assert account_identity._taken_back(int(cid)).get(ACCOUNT) and joined == {}
     assert [({*pair}, found) for pair, found in held.items()] == [({ACCOUNT, CARD}, reason)]
     assert _totals(client, cid)[0]["upper"] == len(acc) - 2 + len(card)
+
+
+def test_a_cancelled_pair_keeps_its_zoned_clock_for_the_ledger_comparison(client, make_case):
+    cid, entries = make_case(), _busy(4)
+    full, paid, back = _reversed(entries, len(entries))
+    name, content = _export("zone.csv", "本方账号", ACCOUNT, full, {"SYN-BACK"})
+    for stamp, *_ in full:
+        text = stamp.strftime("%Y-%m-%d %H:%M:%S").encode()
+        content = content.replace(text, text + b"+08:00")
+    register(client, cid, (name, content))
+    _read(cid)
+    legs = account_identity._taken_back(cid)[ACCOUNT]
+    assert {leg.clock for leg in legs} == {("utc", row[0] - timedelta(hours=8), False) for row in (paid, back)}
