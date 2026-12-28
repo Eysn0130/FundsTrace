@@ -664,6 +664,7 @@ SMALL = 16 * 1024 ** 3
 
 def test_with_little_memory_the_review_model_replaces_the_first_answer_models(lab):
     runtime = lab.runtime(total_memory=SMALL)
+    assert runtime.small_memory and not lab.runtime(total_memory=32 * 1024 ** 3).small_memory
     with runtime.lease(mr.FIRST) as provider:
         first = lab.pids(runtime)
         assert set(first) == set(mr.FIRST)
@@ -762,6 +763,69 @@ def test_a_large_write_cuts_background_work_but_not_a_conversation(lab, monkeypa
     worker.join(10)
     assert not runtime.background_blocked() and runtime.background_wait() is None
     with runtime.front(10):
+        pass
+
+
+@pytest.mark.parametrize("stuck", [False, True])
+def test_a_write_that_meets_a_conversation_holds_the_models_once_it_ends(lab, monkeypatch, stuck):
+    monkeypatch.setattr(mr, "CHAT_GRACE_SECONDS", 1)
+    monkeypatch.setattr(mr, "SWITCH_GRACE_SECONDS", 1)
+    runtime = lab.runtime(total_memory=SMALL)
+    leased = threading.Event()
+
+    def background():
+        with runtime.lease(("d1-2b",)):
+            leased.set()
+
+    worker = threading.Thread(target=background)
+    talk = runtime.front(10)
+    talk.__enter__()
+    if stuck:  # The first attempt to stop the model fails: the write is still protected.
+        process = runtime._processes[mr.RECHECK]
+        stop = process.stop
+
+        def failing():
+            stop()
+            raise OSError("synthetic")
+        monkeypatch.setattr(process, "stop", failing)
+    with runtime.hold_for_write() as held:
+        assert held is False
+        worker.start()
+        # The conversation goes on, also with its next request; the background work waits.
+        with runtime.front(10):
+            assert not leased.wait(0.5) and mr.RECHECK in runtime._processes
+        with pytest.raises(mr.FrontBusy):
+            with runtime.front(1, kind="batch"):
+                pass
+        talk.__exit__(None, None, None)
+        for _ in range(100):
+            if not runtime._processes:
+                break
+            time.sleep(0.05)
+        assert runtime._processes == {} and runtime.background_wait() == "write"
+        assert not leased.wait(0.8)
+    assert leased.wait(10)
+    worker.join(10)
+    assert (runtime._holds, runtime._writes) == (0, 0) and not runtime.background_blocked()
+
+
+def test_a_hold_that_fails_halfway_does_not_refuse_the_models_for_good(lab, monkeypatch):
+    runtime = lab.runtime()
+    with runtime.lease(("d1-2b",)):
+        pass
+    [process] = runtime._processes.values()
+    stop = process.stop
+
+    def failing():
+        stop()
+        raise OSError("synthetic")
+
+    monkeypatch.setattr(process, "stop", failing)
+    with pytest.raises(OSError):
+        with runtime.hold_for_write():
+            pass
+    assert runtime._holds == 0
+    with runtime.lease(("d1-2b",)):
         pass
 
 

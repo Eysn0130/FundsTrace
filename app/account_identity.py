@@ -2930,7 +2930,7 @@ def _read(case_id):
     _step()
     # As much memory as the import that wrote the case: a large case has the local models make way.
     budget = nullcontext() if getattr(db._transaction_state, "depth", 0) else db.memory_headroom(
-        "ledger_identity", relieve=upgrade_reread.large_write(case_id))
+        "ledger_identity", relieve=upgrade_reread.models_give_way(case_id))
     with budget:
         with db.transaction():
             _step()
