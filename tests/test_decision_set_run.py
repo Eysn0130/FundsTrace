@@ -3,10 +3,14 @@ real models and is rehearsed on development cases."""
 from hashlib import sha256
 import importlib.util
 import json
+import os
 from pathlib import Path
+import sys
+import time
 
 import pytest
 
+ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/decision_set_run.py"
 
 
@@ -380,3 +384,60 @@ def test_a_run_from_its_first_case_to_its_end_and_a_restart_under_another_settin
     (tmp_path / "set/seal.json").unlink()
     with pytest.raises(SystemExit, match="seal.json"):
         start(*held)
+
+
+PART = """
+import json, os, pathlib, sys, time
+sys.path.insert(0, {scripts!r})
+import decision_set_run as runner
+if "--part" in sys.argv:
+    args = runner._arguments()
+    runner._end_with(args.part)
+    with open({log!r}, "a") as out:
+        out.write(json.dumps([args.first, args.last, args.fresh, args.held_out, os.getpid()]) + "\\n")
+    time.sleep({wait})
+    raise SystemExit({codes}.get(args.first, 0))
+runner.main()
+"""
+
+
+def _parts(tmp_path, *more, codes=None, wait=0, cases=7):
+    import subprocess
+    (tmp_path / "set").mkdir(exist_ok=True)
+    (tmp_path / "set/questions.jsonl").write_text("".join(json.dumps({"id": str(at)}) + "\n" for at in range(cases)))
+    script = tmp_path / "part.py"
+    script.write_text(PART.format(scripts=str(ROOT / "scripts"), log=str(tmp_path / "log"), wait=wait, codes=codes or {}))
+    return subprocess.Popen([sys.executable, str(script), "number", "--set", str(tmp_path / "set"), "--out", str(tmp_path / "out"),
+                             "--runtime", "none", *more]), lambda: [json.loads(line) for line in (tmp_path / "log").read_text().splitlines()]
+
+
+def test_a_long_range_is_run_in_parts_each_by_a_process_of_its_own(tmp_path):
+    process, seen = _parts(tmp_path, "--fresh", "3", "--held-out", "--first", "2")
+    assert process.wait(60) == 0
+    assert [entry[:4] for entry in seen()] == [[2, 4, 0, True], [5, 7, 0, True]] and len({entry[4] for entry in seen()}) == 2
+
+
+@pytest.mark.parametrize("held,code,parts,ends", [(True, 3, 1, 3), (False, 3, 3, 3), (False, 1, 1, 1)],
+                         ids=["a-sealed-run-not-to-be-counted", "a-development-run", "a-part-that-broke"])
+def test_a_part_that_does_not_end_well_ends_the_run(tmp_path, held, code, parts, ends):
+    process, seen = _parts(tmp_path, "--fresh", "3", *(["--held-out"] if held else []), codes={1: code})
+    assert process.wait(60) == ends and len(seen()) == parts
+
+
+def test_a_part_does_not_outlive_the_run_that_started_it(tmp_path):
+    process, seen = _parts(tmp_path, "--fresh", "3", wait=60)
+    deadline = time.monotonic() + 30
+    while not (tmp_path / "log").exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    time.sleep(0.2)
+    process.kill()
+    process.wait(20)
+    [part] = seen()
+    while time.monotonic() < deadline:
+        try:
+            os.kill(part[4], 0)
+        except OSError:
+            break
+        time.sleep(0.05)
+    else:
+        pytest.fail("the part still runs")
