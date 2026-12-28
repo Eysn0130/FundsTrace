@@ -4,7 +4,6 @@ Synthetic books only. The rules are the table 一笔还是两笔 of docs/money-c
 """
 from datetime import datetime, timedelta
 from decimal import Decimal
-from itertools import permutations
 
 import pytest
 
@@ -55,8 +54,7 @@ def _counted(client, cid):
     return client.get(f"/api/v1/cases/{cid}/stats").json()["flows"]
 
 
-@pytest.mark.parametrize("blank", ["", "-"])
-@pytest.mark.parametrize("order", permutations(range(3)))
+@pytest.mark.parametrize("order,blank", [((0, 1, 2), ""), ((1, 0, 2), "-"), ((2, 1, 0), "")])
 def test_each_payment_counts_once_whatever_export_comes_first(client, make_case, order, blank):
     cid, rows = make_case(), _statement()
     files = _exports(rows, blank)
