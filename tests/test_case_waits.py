@@ -4,6 +4,7 @@
 an account under two names, the user's marks on both, a photo, a canvas and tracked records. Synthetic data only.
 """
 from pathlib import Path
+import json
 import threading
 import time
 import zipfile
@@ -11,8 +12,11 @@ import zipfile
 import duckdb
 import pytest
 
-from app import account_identity, analysis_snapshot, case_derivation, foreground, mirror_pairs, same_side_pairs
-from app.services import case_database, import_intake_queue, imports, upgrade_reread
+from fastapi.testclient import TestClient
+
+from app import account_identity, analysis_snapshot, case_derivation, diagnostics, mirror_pairs, same_side_pairs
+from app.main import app
+from app.services import case_database, imports, upgrade_reread
 from app.services.decisions import queue as decision_queue
 from test_import_auto_resume import interrupted_commit, no_workbench  # noqa: F401 - a fixture
 from test_mirror_pending_groups import decide, payee, payer, pending
@@ -185,14 +189,34 @@ def test_short_of_memory_the_case_stays_readable_and_the_next_start_tries_again(
     assert not differing(at_opening, stored(database, cid))
 
 
-def test_another_failure_at_opening_still_ends_the_start(database, monkeypatch):
-    def broken(*_):
-        raise ValueError("SYN")
+def test_an_error_in_one_case_keeps_neither_the_program_nor_the_others_from_opening(client, database, make_case, monkeypatch):
+    from test_cross_source_support import register
+    broken, sound = make_case("SYN broken"), make_case("SYN sound")
+    for cid in (broken, sound):
+        register(client, cid, payer("2026-01-02 10:00:00"))
+    reopen(database)
+    before = stored(database, broken)
+    make_stale(database, broken, sound)
+    left, recorded, rebuild = stored(database, broken), [], mirror_pairs.rebuild
 
-    monkeypatch.setattr(mirror_pairs, "rebuild", broken)
-    with pytest.raises(ValueError):
-        released(database, monkeypatch, rows=10**6)
-    assert database._con is None
+    def fails(case_id):
+        if case_id == broken:
+            raise ValueError("SYN")
+        return rebuild(case_id)
+
+    monkeypatch.setattr(diagnostics, "record", lambda event, **more: recorded.append((event, more)))
+    with monkeypatch.context() as faulty:
+        faulty.setattr(mirror_pairs, "rebuild", fails)
+        reopen(database)
+        assert case_derivation.reason(broken) == "pending" and stale() == {broken}
+        [(event, more)] = recorded
+        assert (event, more["case_id"], more["code"]) == ("case_derivation_failed", broken, "failed")
+        assert isinstance(more["error"], ValueError)
+        case_derivation.settle_all()
+        assert case_derivation.reason(broken) == "failed" and not differing(left, stored(database, broken))
+        assert client.get("/api/graph", params={"case_id": broken}).json()["ledgers_unread"] == "failed"
+    reopen(database)
+    assert not stale() and not differing(before, stored(database, broken))
 
 
 def test_what_would_recalculate_a_waiting_case_is_refused_whole_and_works_afterwards(client, database, monkeypatch):
@@ -236,6 +260,39 @@ def test_what_would_recalculate_a_waiting_case_is_refused_whole_and_works_afterw
     assert client.delete(f"/api/batches/{batch}", params={"case_id": cid}).status_code == 200
 
 
+def test_no_figures_of_a_waiting_case_are_handed_out(client, database, monkeypatch):
+    cid = released(database, monkeypatch)
+    source = database.q_raw("select source_id,member_path from import_members where case_id=? and role='table' order by 1 limit 1", [cid])[0]
+    accounts = [row["account"] for row in database.q_raw("""select distinct payer_account account from effective_flows where case_id=?
+        and payer_account<>'' order by 1""", [cid])]
+    share = {"case_id": str(cid), "expected_revision": analysis_snapshot.revision(cid)}
+
+    def asked():
+        revision = analysis_snapshot.revision(cid)
+        brief = f"/api/v1/cases/{cid}/imports/{source['source_id']}/report"
+        member = {"member_path": source["member_path"], "expected_revision": revision}
+        return {
+            "report": client.post("/api/analysis/report", json={"case_id": cid, "params": {"algorithms": ["cycles"]}, "expected_revision": revision}),
+            "brief": client.get(brief, params=member), "brief document": client.get(brief + "/document", params=member),
+            "paths": client.post("/api/canvas/investigation/paths", json={
+                "case_id": cid, "canvas_id": 0, "start_account": accounts[0], "end_account": accounts[1]}),
+            "workbook": client.get("/api/export/tracked.xlsx", params={"case_id": cid, "expected_revision": revision}),
+        }
+
+    refused = asked()
+    assert {name: answer.status_code for name, answer in refused.items()} == dict.fromkeys(refused, 409)
+    assert refused["report"].json()["detail"] == case_derivation.BUSY and refused["report"].headers["X-FundsTrace-Case"] == "waits"
+    assert refused["brief document"].json()["error"]["message"] == case_derivation.BUSY
+    with pytest.raises(Exception) as error:
+        case_derivation.refuse_report(int(share["case_id"]))  # the source-share reports ask the same (principal_routes)
+    assert error.value.status_code == 409
+    case_derivation.settle_all()
+    accounts[:] = [row["account"] for row in database.q_raw("""select distinct payer_account account from effective_flows where case_id=?
+        and payer_account<>'' order by 1""", [cid])]
+    answered = asked()
+    assert {name: answer.status_code for name, answer in answered.items()} == dict.fromkeys(answered, 200)
+
+
 def test_the_assistant_and_the_2_plus_1_leave_a_waiting_case_alone(database, monkeypatch):
     cid = released(database, monkeypatch)
     with pytest.raises(case_database.SnapshotError) as error:
@@ -264,7 +321,57 @@ def test_an_import_the_update_interrupted_is_redone_once_its_case_is_derived(dat
     imports.recover_interrupted()
     imports.wait_resumed(60)
     assert order == ["derived", "imported"]
+    assert imports.list_sessions(str(cid))["items"][0]["resumed_after_restart"] is True
     assert database.q_raw("select count(*) n from flows where case_id=?", [cid])[0]["n"] == 2
+
+
+def test_an_import_whose_case_was_still_waiting_when_the_program_closed_stays_with_the_next_start(
+        database, make_case, monkeypatch, no_workbench):  # noqa: F811
+    cid, other = make_case("SYN interrupted"), make_case("SYN other")
+    first, second = interrupted_commit(database, monkeypatch, cid), interrupted_commit(database, monkeypatch, other)
+    with case_derivation._guard:
+        case_derivation._waiting[cid] = "pending"
+
+    def closes(case_id, *_):
+        case_derivation._ended.set()
+        raise InterruptedError
+
+    with monkeypatch.context() as closing:
+        closing.setattr(case_derivation, "_derive", closes)
+        assert imports.recover_interrupted()["resumed"] == 2
+        imports.wait_resumed(60)
+    count = lambda case_id: database.q_raw("select count(*) n from flows where case_id=?", [case_id])[0]["n"]
+    # The other case does not wait for this one; what was not tried is not marked as tried.
+    assert (count(cid), count(other)) == (0, 2)
+    [row] = database.q_raw("select stage,error_code,request_json from import_sessions where import_id=?", [first])
+    assert (row["stage"], row["error_code"]) == ("parsing", None) and imports._RESUMED_AFTER_RESTART not in json.loads(row["request_json"])
+
+    monkeypatch.setattr(imports, "OWNER_TOKEN", "next-process")
+    reopen(database)
+    assert imports.recover_interrupted()["resumed"] == 1
+    imports.wait_resumed(60)
+    assert (count(cid), count(other)) == (2, 2)
+
+
+def test_closing_while_the_program_computes_ends_the_derivation_at_its_next_statement(database, monkeypatch):
+    released(database, monkeypatch)
+    there, asked = threading.Event(), []
+
+    def computes(case_id):
+        there.set()
+        until = time.monotonic() + 1.0
+        while time.monotonic() < until:  # no statement runs: an interrupt now is lost
+            sum(range(1000))
+        for turn in range(200):
+            asked.append(turn)
+            database.q_raw("select count(*) from range(200000000) t(i) where i%7=3")
+
+    monkeypatch.setattr(mirror_pairs, "rebuild", computes)
+    monkeypatch.setattr(imports, "recover_interrupted", lambda: None)
+    with TestClient(app):
+        assert there.wait(60)
+    assert case_derivation._running is None and len(asked) <= 1
+    upgrade_reread.wait_idle(30)
 
 
 def test_many_cases_together_open_within_the_time_and_are_all_derived(client, database, make_case, monkeypatch):

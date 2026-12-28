@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
-from . import analytics, db, evidence_resolution, analysis_snapshot, event_resolution, funds_projection
+from . import analytics, case_derivation, db, evidence_resolution, analysis_snapshot, event_resolution, funds_projection
 from .money import money_decimal, wire_money
 
 router = APIRouter(prefix="/api/analysis", tags=["analysis"])
@@ -114,6 +114,7 @@ def trace_paths(body: PathsIn):
 def download_report(body: RunIn):
     """Self-contained HTML with evidence ranges and a lossless JSON snapshot."""
     with db._lock:
+        case_derivation.refuse_report(body.case_id)
         revision = analysis_snapshot.revision(body.case_id, body.expected_revision)
         results = evidence_resolution.decorate_analysis(body.case_id, analytics.run_all(body.case_id, _params(body.params)))
         results["statistics_policy"] = funds_projection.SELECTION_POLICY

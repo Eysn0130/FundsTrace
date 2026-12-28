@@ -2224,9 +2224,9 @@ def _mark_due():
 QUEUED_IMPORT_LIMIT = 300.0
 
 
-def _yield_to_user(gave_way=0, since=0.0):
+def _yield_to_user(gave_way=0, since=0.0, *, requested=True):
     """Before a case is taken: wait while the user writes, waits for an answer or imports; False when a
-    case the user asks for meanwhile comes first.
+    case the user asks for meanwhile comes first (not unless ``requested``).
 
     One that gave way ``gave_way`` times, the last time at ``since``, also waits for a longer quiet.
 
@@ -2238,7 +2238,7 @@ def _yield_to_user(gave_way=0, since=0.0):
                                 and import_intake_queue.unread()) or (
             gave_way and foreground.idle_for() < RETRY_AFTER[min(gave_way, len(RETRY_AFTER)) - 1]
             and time.monotonic() - since < RETRY_LIMIT):
-        if gave_way and _requeued:
+        if requested and gave_way and _requeued:
             return False
         time.sleep(0.1)
     return True

@@ -6153,6 +6153,14 @@ def _list_sessions(case_id, limit, import_id):
     return {"case_id": str(cid), "items": items}
 
 
+def _resuming(import_id, request, same_code):
+    """Marked once: a redo stopped again is never redone. A request frozen by other code counts its attempt when it
+    is committed again."""
+    db.x("""update import_sessions set request_json=?,stage='parsing',done=0,total=0,result_json=null,
+              error_code=null,attempt=attempt+?,owner_token=?,updated_at=? where import_id=?""",
+         [_json({**request, _RESUMED_AFTER_RESTART: True}), int(same_code), OWNER_TOKEN, _now(), import_id])
+
+
 def recover_interrupted():
     """Call once during startup, after the single database owner is established.
 
@@ -6193,13 +6201,15 @@ def recover_interrupted():
                     unavailable += 1
                 continue
             same_code = request.get(_CODE_IDENTITY_KEY) == code_identity()
-            # Marked once here: a redo stopped again is never redone. A request
-            # frozen by other code counts its attempt when it is committed again.
-            db.x("""update import_sessions set request_json=?,stage='parsing',done=0,total=0,result_json=null,
-                      error_code=null,attempt=attempt+?,owner_token=?,updated_at=? where import_id=?""",
-                 [_json({**request, _RESUMED_AFTER_RESTART: True}), int(same_code), OWNER_TOKEN, now, row["import_id"]])
+            if waited := case_derivation.waits(row["case_id"]):
+                # Not tried before the case is derived: marked then (``_resuming``), so that a stop until then leaves
+                # it to the next start.
+                db.x("update import_sessions set stage='parsing',done=0,total=0,owner_token=? where import_id=?",
+                     [OWNER_TOKEN, row["import_id"]])
+            else:
+                _resuming(row["import_id"], request, same_code)
             queue.append((request.get(_COMMITTED_AT_KEY) or row["updated_at"].isoformat(), row["import_id"],
-                          same_code, row["case_id"], row["surface"], request))
+                          same_code, row["case_id"], row["surface"], request, waited))
         rows = db.q_raw("""update import_sessions set stage='error',done=0,result_json=null,error_code='import_interrupted',
                            updated_at=?,expires_at=? where stage in ('parsing','importing')
                            and (owner_token is null or owner_token<>?) returning import_id""",
@@ -6211,7 +6221,7 @@ def recover_interrupted():
     for row in interrupted:
         diagnostics.record("import_resumed" if row["import_id"] in queued else "import_interrupted",
                            import_id=row["import_id"], stage=row["stage"])
-    queue.sort(key=lambda item: (item[0], item[1]))
+    queue.sort(key=lambda item: (item[6], item[0], item[1]))  # nothing waits for the derivation of another case
     if queue:
         global _resume_worker
         try:
@@ -6547,11 +6557,17 @@ def _commit_after_update(case_id, import_id, surface, frozen):
 
 
 def _redo_interrupted(queue):
-    """One worker, in commit order: each redo finishes before the next begins."""
-    for _, import_id, same_code, case_id, surface, frozen in queue:
+    """One worker, in commit order: each redo finishes before the next begins. Those of a case that waited to be derived
+    come last."""
+    for _, import_id, same_code, case_id, surface, frozen, waited in queue:
         try:
-            case_derivation.settle(case_id)
-            case_derivation.require(case_id)
+            if waited:
+                case_derivation.settle(case_id)
+                if case_derivation.ending():
+                    return  # the program closes: the next start redoes it and those after it
+                case_derivation.require(case_id)
+                with db.transaction():
+                    _resuming(import_id, frozen, same_code)
             if same_code or _commit_after_update(case_id, import_id, surface, frozen):
                 _run(import_id)
         except Exception as error:

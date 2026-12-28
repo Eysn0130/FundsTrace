@@ -9,7 +9,7 @@ from decimal import Decimal, localcontext
 from html import escape
 import json
 
-from app import analysis_snapshot, db, funds_projection, table_cancellation_links, transaction_time
+from app import analysis_snapshot, case_derivation, db, funds_projection, table_cancellation_links, transaction_time
 from . import imports
 from .cases import ServiceError
 
@@ -162,6 +162,7 @@ def report(case_id, source_id, member_path, currency=None, account=None, page=1,
     accounts_page = accounts_page if accounts_page is not None else page
     relations_page = relations_page if relations_page is not None else page
     with db._lock:
+        case_derivation.require(case_id)  # the brief is saved as a file, and its text copied
         cid, source, member, revision = _scope(case_id, source_id, member_path, expected_revision)
         prefix, params = _selection(cid, source_id, member_path)
         aggregate_sql = prefix + f""", _report_options as (

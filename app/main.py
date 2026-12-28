@@ -19,6 +19,7 @@ import mimetypes
 import os
 import re
 import sys
+import time
 import urllib.parse
 import unicodedata
 import uuid
@@ -35,7 +36,7 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, model_validator
 
 from . import analysis_snapshot, db, diagnostics, foreground, importer, sample_data, table_import
-from . import canvas_investigation, counterparty, evidence_resolution
+from . import canvas_investigation, case_derivation, counterparty, evidence_resolution
 from .case_packages import CASE_PKG_TABLES, CASE_PKG_COLS, delete_package_case, export_package, import_package, photo_files, photo_name, require_case
 from . import license as lic
 from .services import imports as import_service
@@ -100,7 +101,7 @@ async def application_lifespan(application):
     # it first for that case (its canvas shows 追踪结果待更新 meanwhile).
     import threading
 
-    from . import account_identity, case_derivation
+    from . import account_identity
 
     def refresh():
         # Where the ledger identities are switched on, the cases not read yet are queued for their worker.
@@ -116,11 +117,14 @@ async def application_lifespan(application):
     yield
     # Before the database closes: a refresh of the tracing ends with the steps it is deciding, and its case keeps
     # waiting for the next start. The waits below come to 11 seconds; the host gives the whole exit 12.
-    case_derivation.stop()
+    case_derivation.stop()  # it begins to end here, and is waited for below
     tracing.stop(3)
     case_database.release()
-    # The case being read for its ledger identities ends at its next step and stays unread.
-    account_identity.stop(8)
+    # The case being derived after an update ends unwritten; the one being read for its ledger identities ends at its
+    # next step and stays unread.
+    closing = time.monotonic() + 8
+    case_derivation.stop(8)
+    account_identity.stop(max(0.0, closing - time.monotonic()))
 
 
 app = FastAPI(title="FundsTrace", version="1.0.0", lifespan=application_lifespan)
@@ -881,6 +885,7 @@ def canvas_investigation_paths(body: canvas_investigation.PathInvestigationIn):
     with db._lock:
         require_case(body.case_id)
         _require_canvas(body.case_id, body.canvas_id)
+        case_derivation.refuse_report(body.case_id)  # the page saves the paths as a file
         return canvas_investigation.paths(body)
 
 
@@ -3167,7 +3172,6 @@ def _check_tracing_current(case_id, canvas_id):
     """Refuse an export of a canvas whose traced steps wait to be decided again on the ledger as it stands.
 
     The page reads the canvas again on the refusal, which has them decided. Call under db._lock."""
-    from . import case_derivation
     from .services import tracing
     if case_derivation.waits(case_id) or tracing.waits_on(case_id, canvas_id):
         raise HTTPException(409, "追踪结果待更新，请稍后再导出", headers={"X-FundsTrace-Canvas-Error": "revision"})

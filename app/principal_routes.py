@@ -111,16 +111,11 @@ def run_network(body: NetworkIn, request: Request):
     return calculate_network(body, trial_originals=getattr(request.app.state, "desktop_model_trial", None) is not None)
 
 
-def _require_derived(body):
-    if case_derivation.waits(int(body.case_id)):
-        raise HTTPException(409, case_derivation.BUSY)
-
-
 @router.post("/network/export")
 def export_network(body: NetworkIn, request: Request):
     if body.expected_revision is None:
         raise HTTPException(422,"导出须提供已分析结果的修订")
-    _require_derived(body)
+    case_derivation.refuse_report(int(body.case_id))
     return export_snapshot(calculate_network(
         body, trial_originals=getattr(request.app.state, "desktop_model_trial", None) is not None))
 
@@ -129,7 +124,7 @@ def export_network(body: NetworkIn, request: Request):
 def export(body: PrincipalIn):
     if body.expected_revision is None:
         raise HTTPException(422, "导出须提供已分析结果的修订")
-    _require_derived(body)
+    case_derivation.refuse_report(int(body.case_id))
     return export_snapshot(calculate(body))
 
 

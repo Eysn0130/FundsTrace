@@ -2,7 +2,7 @@
 
 The derived rows of a case carry the versions of the rules that wrote them. Opening the database derives the cases
 whose rows are of other versions: small ones at once, within a budget of time. A large case would keep the start past
-the limit the desktop gives it, each time anew, and one short of memory would end it: such a case *waits*. It opens with
+the limit the desktop gives it, each time anew, and an error in one would end it: such a case *waits*. It opens with
 the rows it has, says so (``reason``, read by ``account_identity.unread``), and is derived beside the user
 (``settle``), who goes first. Each case is one transaction: stopped at any point it is as it was, and the versions it
 carries make the next start take it up again.
@@ -63,6 +63,17 @@ def require(case_id):
         raise ServiceError(409, "case_waits", _MESSAGES.get(why, BUSY))
 
 
+def refuse_report(case_id):
+    """Refuse to hand out figures of a case that waits: a report, or a result the page saves as a file."""
+    if (why := reason(case_id)) is not None:
+        from fastapi import HTTPException
+        raise HTTPException(409, _MESSAGES.get(why, BUSY), headers={"X-FundsTrace-Case": "waits"})
+
+
+def ending():
+    return _ended.is_set()
+
+
 def _short_of_memory(error):
     # A commit short of memory is a TransactionException.
     return (isinstance(error, (MemoryError, db.duckdb.OutOfMemoryException))
@@ -108,10 +119,9 @@ def at_opening():
                 _derive(case_id)
                 derived = True
                 continue
-            except Exception as error:
-                if not _short_of_memory(error):
-                    raise
-                diagnostics.record("case_derivation_failed", error=error, case_id=case_id, code="memory")
+            except Exception as error:  # noqa: BLE001 - one case never keeps the program from opening
+                diagnostics.record("case_derivation_failed", error=error, case_id=case_id,
+                                   code="memory" if _short_of_memory(error) else "failed")
         with _guard:
             if case_id in usable:
                 _unread.add(case_id)
@@ -132,7 +142,7 @@ def settle(case_id):
     global _running
     gave_way, since = 0, 0.0
     while True:
-        upgrade_reread._yield_to_user(gave_way, since)
+        upgrade_reread._yield_to_user(gave_way, since, requested=False)  # a re-read asked for comes after this
         with _turn:
             with _guard:
                 why, unread = _waiting.get(case_id), case_id in _unread
@@ -187,13 +197,21 @@ def settle_all():
 
 
 def stop(timeout=0.0):
-    """The program closes: the case being derived ends unwritten at its next step, and none is begun. Whether none is
-    being derived any more, after at most ``timeout`` seconds."""
+    """The program closes: the case being derived ends unwritten at its next statement, and none is begun. Whether none
+    is being derived any more, after at most ``timeout`` seconds."""
     _ended.set()
+    if _running is not None:
+        threading.Thread(target=_interrupt, name="case-derivation-stop", daemon=True).start()
     until = time.monotonic() + timeout
-    while (running := _running) is not None:
-        db.interrupt(running)
+    while _running is not None:
         if time.monotonic() >= until:
             return False
         time.sleep(0.02)
     return True
+
+
+def _interrupt():
+    # One that finds the thread between two statements is lost: again, until it has ended.
+    while (running := _running) is not None and _ended.is_set():
+        db.interrupt(running)
+        time.sleep(0.02)
