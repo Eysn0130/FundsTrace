@@ -346,7 +346,7 @@ from .cases import ServiceError
 #  81  amount-sign-reading-v26: a written reversal and its payment leave the count where the two write their party
 #      otherwise, if the balance returns exactly to what stood before the payment and every row between belongs to a
 #      pair that cancels out, or if both bear one issued number and what they write may be one party; formerly both
-#      counted.
+#      counted. A row printed twice beside a reversal, or one missing before it, no longer turns the way it moved.
 REREAD_GENERATION = 81
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS

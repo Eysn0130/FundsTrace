@@ -153,7 +153,7 @@ def _tell_strange(case_id, books, keys):
     against the pair whatever its amount; one that writes a part of it, or shows it masked or as a spreadsheet shortens
     it, does where it may be the payment itself (``_leave_out``). A day of the calendar inside the number is no number of
     a row (2026-12-26). A bank may name its own trace number there, not the serial it prints: that
-    speaks neither for a payment nor against one (2026-12-26). A row nobody could read bears its number all the same,
+    speaks neither for a payment nor against one (2026-12-26). ``serials``: whether the book states a number issued to a posting. A row nobody could read bears its number all the same,
     and where it may be the payment itself the balances prove no other (``_unread``)."""
     citing, forms, account_of, unnumbered = {}, {}, {}, set()
     for (account, _), facts in books.items():
@@ -167,7 +167,14 @@ def _tell_strange(case_id, books, keys):
             continue
         # A book that states no number for any row (one word, zeros or nothing in every cell) has no form of its own.
         longest = max(map(len, written), default=0)
+        # One long number on rows of three days and more, as an account's own, was issued to no posting. A short one starts again each day.
+        borne_on = defaultdict(set)
+        for fact in facts:
+            if fact["time"] and not sign.placeholder_number(fact["number"]):
+                borne_on[fact["number"]].add(fact["time"][:10])
+        serials = any(len(days) < 3 or not sign._serial(number) for number, days in borne_on.items())
         for fact in backs:
+            fact["serials"] = serials
             # Letters before the digits may be a label (NO.), which makes no number longer, or a part of the number:
             # another row may write it with them or without.
             stated = unicodedata.normalize("NFKC", fact["original_number"])
@@ -646,7 +653,7 @@ def _number(text):
 def _fact(**known):
     known["number"] = _number(known.get("number"))
     return {"path": "", "header": 0, "status": sign.DECIDED, "reason": None, "refund": False, "doubt": None,
-            "held": False, "column": None, "witness": None, "original_number": "", "strange": False, "proposed": False, "rivals": (), "owed": False, "kept": None, "idle": False, "offset": False, "reversed": False, **known}
+            "held": False, "column": None, "witness": None, "original_number": "", "strange": False, "serials": True, "proposed": False, "rivals": (), "owed": False, "kept": None, "idle": False, "offset": False, "reversed": False, **known}
 
 
 def _of_flow(flow, link, keys):
