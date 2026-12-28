@@ -104,6 +104,9 @@ def test_a_case_of_0_1_17_derived_in_the_background_is_the_one_derived_at_openin
     assert graph.status_code == 200 and graph.json()["ledgers_unread"] == "pending" and len(graph.json()["edges"])
     stats = client.get(f"/api/v1/cases/{cid}/stats").json()
     assert stats["unjudged_files"] == 3 and stats["ledgers_pending"] is True
+    with monkeypatch.context() as unfiled:  # as in a case whose payments no file states
+        unfiled.setattr(upgrade_reread, "unjudged_count", lambda _: 0)
+        assert client.get(f"/api/v1/cases/{cid}/stats").json()["ledgers_pending"] is True
     assert not differing(before, stored(database, cid))
 
     case_derivation.settle_all()

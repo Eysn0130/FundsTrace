@@ -149,7 +149,7 @@ def account_count(case_id):
 
 @analysis_snapshot.beside_writes("case_stats", book=True)
 def stats(case_id):
-    from app import account_identity, evidence_resolution, event_resolution, funds_projection
+    from app import account_identity, case_derivation, evidence_resolution, event_resolution, funds_projection
     with db.read_lock():
         cid = require_case(case_id)
         source = "select * from effective_flows where case_id=?"
@@ -176,8 +176,10 @@ def stats(case_id):
                 "undecided_groups": undecided_groups(cid), "undecided_rows": undecided_rows(cid),
                 "answered_rows": len(source_ledger.answered_rows(cid)),
                 "unjudged_files": waiting,
-                # Payments that no file states have no second print to be compared with.
-                "ledgers_pending": waiting > 0 and account_identity.unread(cid) == "pending",
+                # Payments that no file states have no second print to be compared with; their case waits all the same
+                # to be derived after an update, and the page reads it again then.
+                "ledgers_pending": case_derivation.reason(cid) == "pending"
+                or waiting > 0 and account_identity.unread(cid) == "pending",
                 **row, "amount_total": fields["total"],
                 "currency": fields["amount_totals"][0]["currency"] if len(fields["amount_totals"]) == 1 else None,
                 "amount_totals": fields["amount_totals"], "import_coverage": coverage}
