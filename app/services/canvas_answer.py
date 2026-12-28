@@ -7,7 +7,7 @@ month, side or "largest" reads as well as a right one, and checking free text fo
 from decimal import Decimal
 import re
 
-from . import canvas_claims, canvas_flows, canvas_library, case_database
+from . import canvas_claims, canvas_flows, canvas_hours, canvas_library, case_database
 from .canvas_flows import CURRENCIES
 
 ANSWER_TOOL = "case_db_answer"
@@ -106,6 +106,10 @@ def _carries(other, one, facts):
     return one != other and (one in other or lines < more)
 
 
+def uncited(text):
+    return _CITED.sub("", text)
+
+
 def answer(facts, text, other=False):
     """`other`: the person asked for more than the books, or the model did more, such as a file or a reminder."""
     cited, text = {int(number) for number in _CITED.findall(text)}, canvas_flows.unlinked(_CITED.sub("", text)).strip()
@@ -147,7 +151,11 @@ def _condition(block):
 def _results(facts, cited, held=False):
     """The results that answer. The model's choice may add to them, but leaves out nothing of a short answer:
     asked what came in and what went out, it may well name one of the two. What is left out is named."""
-    every = _whole([one for one in dict.fromkeys(facts.blocks) if not (held and one in facts.carried)], facts)
+    shorter = canvas_hours.fuller(facts)
+    longer = [one for one in facts.searches if one not in shorter]
+    most = {key: text for key, text in facts.most.items() if not any(one.most == key for one in shorter) or any(one.most == key for one in longer)}
+    shorter = {one.block for one in shorter} - {one.block for one in longer}
+    every = _whole([one for one in dict.fromkeys(facts.blocks) if one not in shorter and not (held and one in facts.carried)], facts)
     # What a longer one took in is told by it, and keeps its place.
     told = lambda block: {one for one in every if one == block or _carries(one, block, facts)}  # noqa: E731
     first = {one for one in every if facts.first and (facts.first in one or _carries(one, facts.first, facts))}
@@ -180,6 +188,8 @@ def _results(facts, cited, held=False):
     if by_word or listed and (any("摘要含“" in one or "| 摘要 | 付款方" in one for one in blocks) or re.search(
             "摘要|备注|附言|借|退", facts.question) or canvas_flows._REPAID.search(facts.question)):
         said.append(_REMARK + ("按摘要查的，摘要没有写这些字的流水不在内。" if by_word else ""))
+    if hours := canvas_hours.told(facts):
+        said.append(hours)
     if facts.late:
         said.append("资料里写到的编号、对方和金额没有在流水里全部查完。")
     if left:
@@ -204,4 +214,4 @@ def _results(facts, cited, held=False):
     if facts.nothing:
         said.append("另有一次查询没有查到流水，那次的条件可能与问题不符。" if shown else
                     "这次查询没有查到流水，但查询的条件可能与问题不符，不能说明没有这样的流水。请换个说法再问。")
-    return "\n\n".join(filter(None, [facts.against, *(facts.most.values() if blocks else ()), *blocks, canvas_library.compared(facts), *said])) or NOTHING
+    return "\n\n".join(filter(None, [facts.against, *(most.values() if blocks else ()), *blocks, canvas_library.compared(facts), *said])) or NOTHING

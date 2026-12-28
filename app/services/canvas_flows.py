@@ -12,7 +12,7 @@ import json
 import re
 
 from .. import counterparty, db as books
-from . import canvas_dates, canvas_pairs, canvas_paths, canvas_sums, case_database as database, case_database_drill as drill
+from . import canvas_dates, canvas_hours, canvas_pairs, canvas_paths, canvas_sums, case_database as database, case_database_drill as drill
 
 OWN = "本方"
 OWN_WORDS = ("本方账户", "全部本方账户", "这个账户", "该账户", "本账户", "账户本人", "本方", "本人", "他", "她", "我")
@@ -173,6 +173,7 @@ class Facts:
     late: bool = False  # The program's own reading ahead was cut short.
     papers: set = field(default_factory=set)  # Numbers of papers the question names.
     orders: dict = field(default_factory=dict)  # {block: the order its records are listed in}
+    searches: list = field(default_factory=list)  # The days and hours of every search that was answered (canvas_hours).
     ahead: set = field(default_factory=set)  # What the program read before the model's first look.
     repeats: int = 0
     ways: dict = None  # {"payer": [names], "payee": [names]} as the question plainly puts them (`canvas_pairs.ways`).
@@ -205,6 +206,24 @@ class Facts:
 
     def back(self, kept):
         vars(self).update(kept)
+
+    def anew(self, cut):
+        """Takes back the searches that stopped short, or what free queries showed where nothing else was read."""
+        if not self.searches:
+            self.flows, self.nothing = {}, False
+        self.searches = [one for one in self.searches if one not in cut]
+        kept = {one.block for one in self.searches}
+        gone = {one.block for one in cut} - kept
+        self.blocks = [one for one in self.blocks if one not in gone]
+        for one in cut:
+            if one.most not in {other.most for other in self.searches}:
+                self.most.pop(one.most, None)
+        # A free query may show them again.
+        places = lambda blocks: {int(flow) for block in blocks for flow in re.findall(r"\(ftrow:(\d+)\)", block)}  # noqa: E731
+        self.listed -= places(gone) - places(self.blocks)
+        if self.first in gone:
+            self.first, self.held, self.shown = "", frozenset(), False
+        self.repeats = 0
 
     def found(self):
         return [one for one in self.blocks if one not in self.documents and not one.startswith(NONE)]
@@ -630,6 +649,8 @@ class Flows:
         self.facts.shown = self.facts.shown or self.paired
         if self.answers:
             self.facts.first, self.facts.held = block, self.held
+        if self.export is None:
+            self.facts.searches.append(replace(self.searched, block=block))
         if again := repeated(self.facts, block):
             return again
         self.facts.blocks.append(block)
@@ -883,6 +904,8 @@ class Flows:
             notes = [*notes, undecided]
         if left := canvas_pairs.left_out(db, self.facts.question):
             notes = [*notes, f"用户说的“{'；'.join(left)}”没有作为条件，表里没有去掉。"]
+        if hours := canvas_hours.told(self.facts, self.searched):
+            notes = [*notes, hours.replace("以上结果", "本表")]
         self.export.update(title=title, head=[*([by] if by in ("月份", "摘要") else []), "付款方", "收款方", "币种", "笔数", "合计"], sums=lines,
                            notes=[plain(re.sub(r"\*\*", "", unlinked(one))) for one in notes], midnight=midnight, rows=rows)
 
@@ -1046,8 +1069,8 @@ class Flows:
     def _checked(self, db, given):
         """The conditions held to the person's own words, where these leave no doubt. Each objection is made once."""
         facts, asked = self.facts, re.sub(r"\s", "", self.facts.question)
+        first, last = db.execute('select min("time")::date,max("time")::date from ledger_rows').fetchone()
         if "when" in given:
-            first, last = db.execute('select min("time")::date,max("time")::date from ledger_rows').fetchone()
             try:
                 if not first:
                     raise canvas_dates.Unread("本案流水都没有登记时间，不能按时间查。")
@@ -1063,6 +1086,7 @@ class Flows:
                 if len(word) > 1 and len(named := [name for name in facts.parties if name.endswith(word) and re.search("[一-鿿]", name)]) == 1:
                     raise Refused(f"{error}本案有个对方叫“{named[0]}”，用户说的“{word}”如果是这个人，就去掉 when，填进 payer、payee 或 party 再查。") from None
                 raise Refused(f"{error}{self._parties()}") from None
+        self.searched = canvas_hours.search(given, (first, last))
         part = given.get("trade_no", "").upper()
         if part not in facts.papers and "paper" not in facts.objected and (
                 whole := next((one for one in facts.papers if part and part in re.split(r"[-_/]", one)), None)):
@@ -1320,7 +1344,8 @@ class Flows:
             if open_:
                 said.append(f"{'' if first else place}不能确定谁{word}最多" + (f"的币种：{'、'.join(open_)}" if first else "") + (f"，因为{'、'.join(why)}可能改变结果。" if why else "。"))
         if said:
-            facts.most[where, tuple(map(str, params))] = "不分本方对方，" + (f"按“{_text_long(told)}”，" if free else "") + "".join(said)
+            self.searched = replace(self.searched, most=(where, tuple(map(str, params))))
+            facts.most[self.searched.most] = "不分本方对方，" + (f"按“{_text_long(told)}”，" if free else "") + "".join(said)
 
     def _drawn(self, db, given, where, params):
         """What of it the canvas in front of the person shows, where that is not all of it."""

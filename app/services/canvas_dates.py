@@ -60,7 +60,8 @@ def _point(text, year=None, month=None):
 
 
 _PERIOD = "凌晨|清晨|早上|早晨|上午|中午|下午|傍晚|晚上|夜里|深夜|半夜"
-_CLOCK = rf"(?:({_PERIOD})的?)?(\d{{1,2}})(?::(\d{{2}})(?::\d{{2}})?|[点时]钟?(?:(半)|(\d{{1,2}})分?)?)"
+# 一点三千元 and 一点50笔 say an amount and a number after the hour, and no minutes.
+_CLOCK = rf"(?:({_PERIOD})的?)?(\d{{1,2}})(?::(\d{{2}})(?::\d{{2}})?|[点时]钟?(?:(半)|(\d{{1,2}})(?![\d.,千百万亿元块笔条个次人家])分?)?)"
 _CLOCKS = re.compile(rf"(?:每天|(?P<nightly>每晚)|从)?{_CLOCK}(?P<after>以后|之后|后|起)?(?:(?:到|至|~|～|-|—+)(?P<next>第二天|次日|隔天|翌日)?的?{_CLOCK})?(?P<before>以前|之前|前)?(?:之间|期间|为止|止)?")
 _EVENING = ("下午", "傍晚", "晚上", "夜里", "深夜")
 
@@ -109,6 +110,73 @@ def clocks(text):
     if match["before"]:
         return rest, "00:00", begin
     return rest, begin, begin if start[2] or start[3] or start[4] else begin[:3] + "59"
+
+
+# 除了晚上10点到1点 and 晚上10点到1点的不算 say which hours not to look at. 不含工资 after them is about something else.
+_NOT_THESE = r"除了|除去|除开|去掉|(?<!算)不算|不含|(?<!要)不要|不看|不包括|剔除|排除|扣除"
+_NOT_BEFORE = re.compile(rf"(?:{_NOT_THESE}|(?<!在)不在|(?<!是)不是)(?:在|从|每天|每晚)*$")
+_NOT_AFTER = re.compile(rf"^(?:这段|时间|时段|期间|的|流水|转账|交易|付款|收款|钱|都)*(?:以外|之外|除外|(?:{_NOT_THESE})(?:在内|了|的)*$)")
+_CLAUSE = re.compile(r"[，,。；;？?！!]")
+
+
+def _one_night(match):
+    """3月5日22:00到3月6日1:00 is one night, and is read as 到次日. Two days further apart are no hours of a day."""
+    month, day, clock, later, end = match.groups()
+    following = int(end) == int(day) + 1 and later in (None, month) or end in ("1", "01") and int(day) >= 28 and later != month
+    return f"{month + '月' if month else ''}{day}日{clock}到次日" if following else match[0]
+
+
+def hours(question):
+    """The stretches of the day a question names: for each, the ways it reads as (from, to)."""
+    return _stretches(question)[0]
+
+
+_HOUR = re.compile(rf"{_PERIOD}|午夜|小时|\d{{1,2}}[点时:]")
+
+
+def one_stretch(question):
+    """Whether the question names one stretch and speaks of no other hour or part of the day."""
+    found, rest = _stretches(question)
+    return len(found) == 1 and not _HOUR.search(rest)
+
+
+def _stretches(question):
+    """(what `hours` gives, the question without them). The stretches of the day a question names from one clock to another, or from or up to one: for each, the ways it
+    reads as (from, to). 晚上10点到1点 reads one way, 10点到11点 may be the evening's too. A single 晚上10点 is no stretch:
+    whether it means the minute or the hour is not said."""
+    plain = re.sub(r"\s+", "", _digits(re.sub("两(?=[点时])", "二", question))).replace("：", ":")
+    plain = re.sub(r"(?<=[点时半分钟])(?:多|左右|过(?=[后到至以之]))|[，,、](?=[到至])", "", plain)
+    plain = re.sub(rf"(?:(\d{{1,2}})月)?(\d{{1,2}})[日号]((?:{_PERIOD})?的?\d{{1,2}}[:点时][^，,。到至]{{0,5}})[到至](?:(\d{{1,2}})月)?(\d{{1,2}})[日号]", _one_night, plain)
+    plain = re.sub(rf"({_CLOCK})[和与跟]({_CLOCK})(?=之间)", r"\1到\7", plain)
+    found, rest = [], []
+    for clause in _CLAUSE.split(plain):
+        at = 0
+        for match in _CLOCKS.finditer(clause):
+            start, stop = match.groups()[1:6], match.groups()[8:13]
+            if not (stop[1] or match["after"] or match["before"]) or _NOT_BEFORE.search(clause[:match.start()]) or _NOT_AFTER.search(clause[match.end():]):
+                continue
+            bare = start[0] is None and 0 < int(start[1]) <= 12 and start[2] is None
+            ways = []
+            for period in ("晚上",) if bare and match["nightly"] else (None, "晚上") if bare else (start[0],):
+                try:
+                    begin = _clock(period, *start[1:])
+                    if stop[1]:
+                        way = begin, _until(begin, (period, *start[1:]), stop, match["next"])
+                    elif begin < "01:00":
+                        continue  # 晚上12点以后 has no end.
+                    else:
+                        way = (begin, "23:59") if match["after"] else ("00:00", begin)
+                except Unread:
+                    continue
+                if way not in ways:
+                    ways.append(way)
+            if ways:
+                rest.append(clause[at:match.start()])
+                at = match.end()
+            if ways and ways not in found:
+                found.append(ways)
+        rest.append(clause[at:])
+    return found, "，".join(rest)
 
 
 def ranges(text, first, last):
