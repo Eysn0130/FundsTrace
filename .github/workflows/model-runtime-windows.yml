@@ -214,7 +214,7 @@ jobs:
             if ($env:CANDIDATE_SHA -cnotmatch '^[0-9a-f]{40}$') { throw 'A full candidate commit is required' }
             $since = gh api "repos/$env:GITHUB_REPOSITORY/compare/$env:CANDIDATE_SHA...$env:GITHUB_SHA" | ConvertFrom-Json
             if ($LASTEXITCODE -or $since.status -cne 'ahead' -or $since.files.Count -ge 300 -or
-                @($since.files.filename | Where-Object { $_ -cnotmatch '^(desktop/harness/tests/|desktop/tests/|\.github/workflows/model-runtime-windows\.yml$)' }).Count) {
+                @(@($since.files.filename) + @($since.files.previous_filename) | Where-Object { $_ -and $_ -cnotmatch '^(desktop/harness/tests/|desktop/tests/|\.github/workflows/model-runtime-windows\.yml$)' }).Count) {
               throw 'This commit changes more than the installed test'
             }
             $built = $env:CANDIDATE_SHA

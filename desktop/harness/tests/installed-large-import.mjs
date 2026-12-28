@@ -24,6 +24,12 @@ export function largeTable(rows, headings) {
 }
 export const tableOf = rows => largeTable(rows, HEADINGS);
 
+// The number of rows asked for. A slip must stop the test, not skip it; the table's dates end with 28 February.
+export function rowsAsked(value = '0') {
+  if (!/^(0|[1-9]\d*)$/.test(value) || Number(value) > 28 * 86400) throw Error('The number of rows must be a whole number from 0 to ' + 28 * 86400);
+  return Number(value);
+}
+
 // One line a second: time, free memory, free commit, the backend's private bytes (MiB) and the model servers alive.
 const WATCH = `$ErrorActionPreference='SilentlyContinue'
 while($true){ $m=Get-CimInstance Win32_OperatingSystem -Property FreePhysicalMemory,FreeVirtualMemory
@@ -40,14 +46,16 @@ export function parseSamples(text) {
 }
 
 // `phases` is [{name, from, to}] in milliseconds. The first seconds of a phase are the time models need to stop.
+const STOP = 15000;
 export function summary(samples, phases) {
   return phases.map(({ name, from, to }) => {
     const seen = samples.filter(sample => sample.at >= from && sample.at <= to);
+    const late = seen.filter(sample => sample.at > from + STOP);
     const least = key => seen.length ? Math.min(...seen.map(sample => sample[key])) : null;
     return { name, seconds: Math.round((to - from) / 1000), samples: seen.length, leastFreeMiB: least('free'),
       leastCommitMiB: least('commit'), mostBackendMiB: seen.length ? Math.max(...seen.map(sample => sample.backend)) : null,
       mostServers: seen.length ? Math.max(...seen.map(sample => sample.servers)) : null,
-      withServersAfterStop: seen.filter(sample => sample.servers && sample.at > from + 15000).length };
+      samplesAfterStop: late.length, withServersAfterStop: late.filter(sample => sample.servers).length };
   });
 }
 
@@ -60,7 +68,8 @@ export function verdict({ rows, total, job, stats, lines, questions, before }) {
   if (stats.flows !== rows) wrong.push('rows_in_case');
   if (String(stats.amount_total).replaceAll(',', '') !== total) wrong.push('total');
   for (const name of ['reading', 'writing']) {
-    if (!phase(name)?.samples) wrong.push(name + '_not_measured');
+    // A phase that ended within the time to stop proves nothing.
+    if (!phase(name)?.samplesAfterStop) wrong.push(name + '_not_measured');
     else if (phase(name).withServersAfterStop) wrong.push('models_during_' + name);
   }
   if (!questions.finished) wrong.push('questions_did_not_continue');
