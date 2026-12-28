@@ -164,6 +164,7 @@ class Facts:
     paid: dict = field(default_factory=dict)
     documents: list = field(default_factory=list)
     absent: set = field(default_factory=set)  # Numbers of contracts asked for that no document has.
+    whole: tuple = ()  # (a name no record has, the two pieces it was searched by).
     trades: set = field(default_factory=set)  # Numbers that turned out to be a payment's.
     agreed: object = None
     nowhere: str = ""  # What to do about a number that neither the documents nor the books have.
@@ -535,6 +536,12 @@ def _named(side, value):
     return (f"({written(side + '_name')} or (way='{own_way}' and ({written('own_name')} or own_card=?))"
             f" or {side}_party in (select party from party_numbers where number=?)"
             f" or ({side}_key,{side}_written) in (select key,written from asked_names where asked=? and state in ('named','same')))", [value] * 9)
+
+
+def _unseen(db, value):
+    """Whether no record has it, in any name or number."""
+    return not db.execute("select count(*) from ledger_rows where contains(lower(concat_ws(' ',own_name,own_account,own_card,"
+                          "payer_name,payer_account,payee_name,payee_account,peer_name,peer_account)),lower(?))", [value]).fetchone()[0]
 
 
 def _where(given):
@@ -922,7 +929,7 @@ class Flows:
                 self._called(db, given)
         self.answers = self.paired = self.unsure = self.named_alone = False
         self.order = None
-        given = self._subject(_settled(self._asked(db, given), facts.own, facts.parties))
+        given = self._subject(_settled(self._own_side(db, self._asked(db, self._unsplit(db, given))), facts.own, facts.parties))
         if "file" in given:
             # The books name a file by the case's own label, a person by the name it came under.
             with database.committed(self.snap.case_id):
@@ -962,9 +969,7 @@ class Flows:
             facts.empties += 1
             for name in ("payer", "payee", "party"):
                 value = given.get(name)
-                if value and value not in OWN_WORDS and not db.execute(
-                        "select count(*) from ledger_rows where contains(lower(concat_ws(' ',own_name,own_account,own_card,"
-                        "payer_name,payer_account,payee_name,payee_account,peer_name,peer_account)),lower(?))", [value]).fetchone()[0]:
+                if value and value not in OWN_WORDS and _unseen(db, value):
                     notes.insert(0, f"本案流水里没有出现“{_text(value)}”。")
             if "summary" in given and given.keys() - {"summary", "by", "order", "limit", "original"}:
                 sql, values, _ = _where({k: v for k, v in given.items() if k != "summary"})
@@ -1027,6 +1032,44 @@ class Flows:
             first = back.startswith("没有查到") and side and not self._both(given) and _asked_way(re.sub(r"\s", "", facts.question), facts.own, facts.parties) not in (None, side)
             parts.insert(1 if first else len(parts), back + ("下面是反方向的，不是所问的。" if first else ""))
         return "\n\n".join(parts + notes), places
+
+    def _own_side(self, db, given):
+        """A piece of a name may fit the case's own side and others too. Where `money` says that the own side paid or
+        received, only the own side's payments are meant, and the result's title names them so."""
+        side, own = MONEY.get(given.get("money")), self.facts.own
+        for name in ("payer", "payee") if side else ():
+            value = given.get(name, OWN)
+            if value in OWN_WORDS or value in own or not _ours(value, own, self.facts.parties):
+                continue
+            canvas_sums.ask(db, value)
+            sql, values = _named(name, value)
+            if not db.execute(_BASE + f"select count(*) from base where {sql} and not coalesce({name}_own,false)", values).fetchone()[0]:
+                continue
+            if name == side:
+                holders = [one for one in own if value.lower() in one.lower()]
+                if len(holders) > 1:
+                    raise Refused(f"“{value}”对得上本方的几个名字或账号，也对得上别人。问本方全部就把 {name} 填成本方，问其中一人就填全名，再查一次。")
+                given = {**given, name: holders[0]}
+            elif given.get(side, OWN) in OWN_WORDS:
+                given = {**{key: one for key, one in given.items() if key != "money"}, side: OWN}
+        return given
+
+    def _unsplit(self, db, given):
+        """给测试王五转 names one person. Searched by as payer 测试 and payee 王五, where no record has the one or the other,
+        it is put together again, and so is 测试 alone after that: its payments are nobody's who was asked for."""
+        facts = self.facts
+        named = {name: given[name] for name in ("payer", "payee", "party") if given.get(name, OWN) not in OWN_WORDS}
+        if self.export is not None or not named:
+            return given
+        if named.keys() == {"payer", "payee"} and not {*named.values()} & facts.own:
+            asked, (one, other) = re.sub(r"\s", "", facts.question), named.values()
+            for whole in (one + other, other + one):
+                if re.search(rf"[给向跟从]{re.escape(whole)}(?:[转付打汇借还收]|支付)", asked) and _unseen(db, whole) and (_unseen(db, one) or _unseen(db, other)):
+                    facts.whole = whole, one, other
+        if not facts.whole or not {*named.values()} <= {*facts.whole}:
+            return given
+        side = {"payer": "payee", "payee": "payer"}.get(MONEY.get(given.get("money")), "party")
+        return {**{key: value for key, value in given.items() if key not in named}, side: facts.whole[0]}
 
     def _both(self, given):
         """Who paid whom is settled, or no word of 付 or 收 tells it: the question's own two, or two of the case's own people."""
