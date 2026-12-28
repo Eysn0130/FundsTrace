@@ -262,10 +262,15 @@ def test_a_case_of_the_pass_is_written_whatever_became_of_it_and_only_a_real_fau
     # The lines stopped the case again and the program gave the counted answer: what the review said.
     assert outcome(None, stopped, False, True, *seen) == (True, None, False)
     assert outcome(None, stopped, False, True, seen[0], seen[1], [[False, "review_disagree"]]) == (False, "review_disagree", False)
-    # This time the first models' answers let the lines stand: no look beyond the lines, and no stop, also where
-    # the program then gives another answer than the counted part did.
-    assert outcome(None, stood, False, True, *seen) == (None, "lines_stood", False)
-    assert outcome(None, stood, True, True, *seen) == (None, "lines_stood", False)
+    # This time the first models' answers let the lines stand: what the review said on the product's own path is the
+    # look, and no stop, also where the program then gives another answer than the counted part did.
+    assert outcome(None, stood, False, True, *seen) == outcome(None, stood, True, True, *seen) == (True, "lines_stood", False)
+    assert outcome(None, stood, False, True, seen[0], seen[1], [[False, "review_disagree"]]) == (False, "lines_stood", False)
+    # Without an answer of the review there its own reason stands; not asked, or on another start, it is asked again.
+    assert outcome(None, stood, False, True, seen[0], seen[1], [[False, "review_invalid"]]) == (None, "review_invalid", False)
+    assert outcome(None, stood, False, True, [], [], []) == (None, "review_not_asked", False)
+    assert outcome(None, stood, False, False, *seen) == (None, "another_start", False)
+    assert {"review_not_asked", "another_start"} < set(runner.NOT_LOOKED) and "review_invalid" not in runner.NOT_LOOKED
     assert outcome(None, [*stood, *stopped], False, True, *seen) == (True, None, False)  # one stopped place is enough
     # The lines stopped it and the program gave another answer all the same: written, and the pass stops.
     assert outcome(None, stopped, True, True, *seen) == (None, "answer_differs", True)
@@ -544,6 +549,21 @@ def test_a_look_beyond_the_lines_that_did_not_end_is_made_up_with_the_same_limit
     assert [one["outcome"] for one in read("starts.jsonl") if one["event"] == "end" and one["pass"] == "looked"] == [
         "unread", "no_answer", "unread", "answered"]
     assert len(read("answers.jsonl")) == 1 and read("failed.jsonl") == []
+
+
+def test_a_case_the_lines_let_through_in_the_look_is_asked_until_the_review_answers(runner, client, tmp_path, monkeypatch):
+    calls, said = [], [(None, "review_not_asked", False), (True, "lines_stood", False)]
+
+    def case():
+        calls.append(True)
+        return {**GIVEN, "path": "first"}, {"looks": [], "reviews": []}, None
+    start, read = _started(runner, tmp_path, monkeypatch, case)
+    start()
+    monkeypatch.setattr(runner, "stopped_by_the_lines", lambda *_: ["a"])
+    monkeypatch.setattr(runner, "looked_outcome", lambda *_: said.pop(0))
+    for _ in range(3):
+        start("--held-out", "--start", "cpu", "--looked")
+    assert len(calls) == 3 and said == [] and read("looked.jsonl") == [{"id": "a", "yes": True, "reason": "lines_stood"}]
 
 
 @pytest.mark.parametrize("reasons,answered", [

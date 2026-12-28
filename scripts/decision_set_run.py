@@ -89,8 +89,8 @@ in the first models' other run: what the review says here is then its answer (do
 - Each of those cases is run again from its beginning in this run's own data folder, so the first models are asked
   again; the one thing changed is that a place the form would not send to the review is sent to it. The program
   still refuses what the lines refuse, so the case's answer must come out as in the counted part.
-- Where the first models' answers come out so that the lines stand this time, the case is written without an
-  answer of the review ("lines_stood") and the pass goes on. Where the lines stopped the case again and the
+- Where the first models' answers come out so that the lines stand this time, the review was asked on the product's
+  own path: what it said there is written with the reason "lines_stood", and the pass goes on. Where the lines stopped the case again and the
   program gives another answer all the same, that case is written ("answer_differs") and the pass stops: it has
   changed more than whom it asks.
 - "yes" is true only where the review itself said yes for every place of the case, by the wiring's own call of
@@ -785,6 +785,10 @@ def looked_line(looks, reviews, gates):
     return None, broken[-1] if broken else "review_not_asked"
 
 
+# The review was not asked, or not on the start this run is made for: the case is asked again by the next start.
+NOT_LOOKED = ("another_start", "not_asked_again", "review_not_asked", "stale")
+
+
 def looked_outcome(error, plans, differs, start_ok, looks, reviews, gates):
     """(yes, reason, whether the pass must stop) for one case of the pass after the counted part.
 
@@ -794,15 +798,18 @@ def looked_outcome(error, plans, differs, start_ok, looks, reviews, gates):
 
     The first models are asked again in this pass. Where their readings now let the form itself send every place
     to the review, the lines did not stop the case this time: what the review says then is the product's own
-    path, not a look beyond the lines, and whatever the program gives is its own. Such a case is written with no
-    answer and the pass goes on. Only where the lines stopped the case again and the program still gives another
+    path, and whatever the program gives is its own. The review's answer there counts as the look, with the reason
+    "lines_stood", and the pass goes on. Only where the lines stopped the case again and the program still gives another
     answer has the pass changed more than whom it asks: that line is written, and the pass stops."""
     if error is not None:
         return None, (str(error) if type(error).__name__ == "Unfinished" else type(error).__name__), False
     if not plans:
         return None, "not_asked_again", False
     if not any(not first_yes and not by_form for first_yes, by_form, _ in plans):
-        return None, "lines_stood", False
+        if not start_ok:
+            return None, "another_start", False
+        yes, reason = looked_line(looks, reviews, gates)
+        return yes, reason if yes is None else "lines_stood", False
     if differs:
         return None, "answer_differs", True
     if not start_ok:
@@ -1003,7 +1010,7 @@ def main():
                         if unread:
                             outcome = "unread" if log.unread(question["id"]) < registry.UNREAD_ASKS else "answered"
                         else:
-                            outcome = "no_answer" if error is not None or reason == "another_start" else "answered"
+                            outcome = "no_answer" if error is not None or reason in NOT_LOOKED else "answered"
                         _write(looked_details, {"id": question["id"], "attempt": attempt, "number": position, **(more if error is None else {}),
                                                 "plans": recorder.plans, "gates": recorder.gates, "looks": recorder.looks,
                                                 "reviews": recorder.reviews, "readings": recorder.readings,
