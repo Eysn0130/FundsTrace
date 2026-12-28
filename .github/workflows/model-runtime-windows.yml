@@ -36,6 +36,14 @@ on:
         description: Expected SHA-256 of the unsigned NSIS installer
         type: string
         default: ''
+      candidate_sha:
+        description: The candidate's commit, when this commit adds only installed-test files to it
+        type: string
+        default: ''
+      large_import_rows:
+        description: Also import this many synthetic rows beside the loaded models (0 = no; the 16 GB check uses 300000)
+        type: string
+        default: '0'
 
 permissions:
   contents: read
@@ -178,7 +186,7 @@ jobs:
       actions: read
       contents: read
     runs-on: windows-2022
-    timeout-minutes: 65
+    timeout-minutes: ${{ inputs.large_import_rows != '0' && 180 || 65 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -192,6 +200,7 @@ jobs:
         env:
           CANDIDATE_RUN: ${{ inputs.candidate_run_id }}
           INSTALLER_SHA256: ${{ inputs.installer_sha256 }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
           GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
@@ -199,10 +208,21 @@ jobs:
           if ($env:CANDIDATE_RUN -notmatch '^[1-9][0-9]{0,18}$' -or $env:INSTALLER_SHA256 -notmatch '^[0-9a-f]{64}$') {
             throw 'Both a candidate run ID and a full installer digest are required'
           }
+          $built = $env:GITHUB_SHA
+          if ($env:CANDIDATE_SHA) {
+            # A candidate of an earlier commit is taken only where nothing it was built from has changed since.
+            if ($env:CANDIDATE_SHA -cnotmatch '^[0-9a-f]{40}$') { throw 'A full candidate commit is required' }
+            $since = gh api "repos/$env:GITHUB_REPOSITORY/compare/$env:CANDIDATE_SHA...$env:GITHUB_SHA" | ConvertFrom-Json
+            if ($LASTEXITCODE -or $since.status -cne 'ahead' -or $since.files.Count -ge 300 -or
+                @($since.files.filename | Where-Object { $_ -cnotmatch '^(desktop/harness/tests/|desktop/tests/|\.github/workflows/model-runtime-windows\.yml$)' }).Count) {
+              throw 'This commit changes more than the installed test'
+            }
+            $built = $env:CANDIDATE_SHA
+          }
           $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:CANDIDATE_RUN" | ConvertFrom-Json
           if ($LASTEXITCODE -or $run.path -cne '.github/workflows/windows-candidate.yml' -or
               $run.head_repository.full_name -ne $env:GITHUB_REPOSITORY -or $run.event -ne 'workflow_dispatch' -or
-              $run.conclusion -ne 'success' -or $run.head_sha -cne $env:GITHUB_SHA) { throw 'Unexpected candidate' }
+              $run.conclusion -ne 'success' -or $run.head_sha -cne $built) { throw 'Unexpected candidate' }
           $dir = Join-Path $env:RUNNER_TEMP 'tested-installer'
           gh run download $env:CANDIDATE_RUN -n "fundstrace-windows-x64-candidate-$env:CANDIDATE_RUN" -D $dir
           if ($LASTEXITCODE) { throw 'Download failed' }
@@ -217,6 +237,8 @@ jobs:
           Remove-Item Env:GH_TOKEN
           $setup = Start-Process -FilePath $file -ArgumentList "/S /D=$root" -Wait -PassThru
           if ($setup.ExitCode -ne 0) { throw 'NSIS installation failed' }
-          Write-Host "Installed verified candidate $env:GITHUB_SHA"
+          Write-Host "Installed verified candidate $built"
       - name: Check the installed model controls with public model files
+        env:
+          FT_LARGE_IMPORT_ROWS: ${{ inputs.large_import_rows }}
         run: node desktop/harness/tests/installed-model-journey.mjs
