@@ -741,6 +741,8 @@ class Flows:
             return None
         if names[0] in self.facts.own and any(settled.get(one) in OWN_WORDS and not self._fits(db, OWN, names[0]) for one in ("payer", "payee")):
             return None  # 本方 is all of several holders, and `_subject` says whether that one is meant.
+        if names[0] and not people and canvas_pairs.first_of_two(self.facts.question, names[0], next((one for one in ("payer", "payee") if settled.get(one) in OWN_WORDS), None)):
+            return None
         self.facts.objected.add("way")
         rest = {key: value for key, value in given.items() if key not in ("money", "party", "payer", "payee")}
         return {**rest, side: names[0] or OWN}
