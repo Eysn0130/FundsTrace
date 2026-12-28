@@ -9,7 +9,7 @@ from time import monotonic, time
 from fastapi import HTTPException
 
 from .. import analysis_snapshot, db
-from . import canvas_ahead, canvas_answer, canvas_claims, canvas_flows, case_database, case_database_review
+from . import canvas_ahead, canvas_answer, canvas_claims, canvas_flows, canvas_hours, case_database, case_database_review
 from .decisions import evidence
 from .decisions.investigate import ReviewToolFailure
 from .inference_slot import Scope
@@ -138,6 +138,8 @@ class _Task:
                     # It turned to the books and then read nothing: the case as a whole still answers.
                     for whole in ({}, {"by": "对方"}):
                         self._run("case_db_summary", whole)
+                if not late:
+                    self._hours()
                 return {"content": [{"type": "text", "text": canvas_answer.answer(self.facts, said, other)}]}
             if self.facts.nowhere and not first:
                 self.more -= 1
@@ -243,6 +245,15 @@ class _Task:
         self.facts.unfinished.discard(canvas_flows.PAIR)
         for pair in pairs:
             self._run("case_db_summary", {"payer": pair[0], "payee": pair[1]})
+
+    def _hours(self):
+        """Hours the question names and the model did not search: the program reads them itself."""
+        before = len(self.facts.blocks)
+        for _ in range(2):  # A condition may be asked back once.
+            for one, way in canvas_hours.short(self.facts):
+                for conditions in canvas_hours.conditions(one, way):
+                    self._run("case_db_summary", conditions)
+        self.facts.ahead.update(self.facts.blocks[before:])
 
     def _run(self, name, arguments):
         before = self.facts.repeats

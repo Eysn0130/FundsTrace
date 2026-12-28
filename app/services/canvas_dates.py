@@ -111,6 +111,54 @@ def clocks(text):
     return rest, begin, begin if start[2] or start[3] or start[4] else begin[:3] + "59"
 
 
+# 晚上10点到1点的除外 says which hours not to look at.
+_EXCEPT = re.compile(r"除了|除去|除开|除外|以外|之外|去掉|(?<!算)不算|不含|(?<!要)不要|不看|不包括|(?<!在)不在|(?<!是)不是|剔除|排除|扣除")
+_CLAUSE = re.compile(r"[，,。；;？?！!]")
+
+
+def _one_night(match):
+    """3月5日22:00到3月6日1:00 is one night, and is read as 到次日. Two days further apart are no hours of a day."""
+    month, day, clock, later, end = match.groups()
+    following = int(end) == int(day) + 1 and later in (None, month) or end in ("1", "01") and int(day) >= 28 and later != month
+    return f"{month + '月' if month else ''}{day}日{clock}到次日" if following else match[0]
+
+
+def hours(question):
+    """The stretches of the day a question names from one clock to another, or from or up to one: for each, the ways it
+    reads as (from, to). 晚上10点到1点 reads one way, 10点到11点 may be the evening's too. A single 晚上10点 is no stretch:
+    whether it means the minute or the hour is not said."""
+    plain = re.sub(r"\s+", "", _digits(re.sub("两(?=[点时])", "二", question))).replace("：", ":")
+    plain = re.sub(r"(?<=[点时半分钟])(?:多|左右|过(?=[后到至以之]))|[，,、](?=[到至])", "", plain)
+    plain = re.sub(rf"(?:(\d{{1,2}})月)?(\d{{1,2}})[日号]((?:{_PERIOD})?的?\d{{1,2}}[:点时][^，,。到至]{{0,5}})[到至](?:(\d{{1,2}})月)?(\d{{1,2}})[日号]", _one_night, plain)
+    plain = re.sub(rf"({_CLOCK})[和与跟]({_CLOCK})(?=之间)", r"\1到\7", plain)
+    found = []
+    for clause in _CLAUSE.split(plain):
+        if _EXCEPT.search(clause):
+            continue
+        for match in _CLOCKS.finditer(clause):
+            start, stop = match.groups()[1:6], match.groups()[8:13]
+            if not (stop[1] or match["after"] or match["before"]):
+                continue
+            bare = start[0] is None and 0 < int(start[1]) <= 12 and start[2] is None
+            ways = []
+            for period in ("晚上",) if bare and match["nightly"] else (None, "晚上") if bare else (start[0],):
+                try:
+                    begin = _clock(period, *start[1:])
+                    if stop[1]:
+                        way = begin, _until(begin, (period, *start[1:]), stop, match["next"])
+                    elif begin < "01:00":
+                        continue  # 晚上12点以后 has no end.
+                    else:
+                        way = (begin, "23:59") if match["after"] else ("00:00", begin)
+                except Unread:
+                    continue
+                if way not in ways:
+                    ways.append(way)
+            if ways and ways not in found:
+                found.append(ways)
+    return found
+
+
 def ranges(text, first, last):
     """[(first day, last day)] the words mean within books that run from `first` to `last`."""
     plain = re.sub(r"\s+|的?时候|当天|那天|期间|之间|整个|全月", "", _digits(text))
