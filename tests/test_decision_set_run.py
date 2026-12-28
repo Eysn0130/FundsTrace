@@ -369,6 +369,7 @@ def test_a_run_from_its_first_case_to_its_end_and_a_restart_under_another_settin
     # A start that gave no answer, under another setting: its details stay and do not count against the answers after them.
     out.mkdir()
     runner._write(out / "details.jsonl", {"id": "a", "start_as_expected": False, "run": {"start": "vulkan"}})
+    runner.Log(out, "counted").run({"start": "vulkan", "range": [1, 2]})
     start(*held)
     assert "END; 1 of this range not answered" in capsys.readouterr().out and [one["id"] for one in runner._lines(out / "failed-details.jsonl")] == ["b"]
     with pytest.raises(SystemExit, match="another program"):
@@ -507,10 +508,19 @@ def test_answers_without_the_log_or_asked_under_another_setting_are_refused(runn
     with pytest.raises(SystemExit, match="another program"):
         start("--held-out", "--start", "vulkan")
     assert len(read("failed.jsonl")) == 1
+    # A lost log would begin the count of repeats anew, whichever other file still speaks of a case.
     (tmp_path / "out/starts.jsonl").unlink()
-    runner._write(tmp_path / "out/answers.jsonl", {"id": "a"})
-    with pytest.raises(SystemExit, match="no starts.jsonl"):
-        start()
+    kept = {path.name: path.read_bytes() for path in (tmp_path / "out").glob("*.jsonl")}
+    assert set(name for name, content in kept.items() if content) == {"failed.jsonl", "failed-details.jsonl"}
+    for name in ("answers.jsonl", "details.jsonl", "failed.jsonl", "first.jsonl", "dropped.jsonl"):
+        for path in (tmp_path / "out").glob("*.jsonl"):
+            path.unlink()
+        runner._write(tmp_path / "out" / name, {"id": "a"})
+        for log in (False, True):
+            if log:
+                (tmp_path / "out/starts.jsonl").touch()  # there, and empty
+            with pytest.raises(SystemExit, match="missing or empty"):
+                start()
 
 
 @pytest.mark.parametrize("reasons,answered", [

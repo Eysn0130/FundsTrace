@@ -836,14 +836,17 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     answers, reviewed, failed, details, firsts = (out / name for name in (
         "answers.jsonl", "reviewed.jsonl", "failed.jsonl", "details.jsonl", "first.jsonl"))
+    if not ((out / "starts.jsonl").is_file() and (out / "starts.jsonl").stat().st_size) and any(
+            path.stat().st_size for path in out.glob("*.jsonl")):
+        # Without the log nobody knows how often a case was asked: whatever another file holds, its count would begin anew.
+        raise SystemExit("this folder has been run in and its starts.jsonl is missing or empty: nothing was run. "
+                         "Start in a new folder")
     _mend(out, counted=not args.first_only and not args.looked, own=("failed",) if args.first_only else ())
     if not args.first_only and not args.looked:
         # Both answer files are there from the start of a run, empty if there is nothing yet.
         answers.touch()
         reviewed.touch()
     log = Log(out, "first" if args.first_only else "looked" if args.looked else "counted")
-    if (_lines(answers) or _lines(firsts)) and not log.path.is_file():
-        raise SystemExit("this folder has answers and no starts.jsonl: nothing was run. Start in a new folder")
     done = {entry["id"] for entry in _lines(firsts if args.first_only else answers)}
     looked, looked_details, counted, beyond = out / "looked.jsonl", out / "looked-details.jsonl", {}, set()
     if args.looked:
