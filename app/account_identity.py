@@ -2356,13 +2356,15 @@ def _leg_folds(case_id, joined, links=(), *, withheld=frozenset(), listed=frozen
         renumbered = {linked[one][0] for one, *_, two_numberings in links if two_numberings}
         for leg, (parts, broken) in same_side_pairs.ledger_parts(case_id, {
                 flow: leg for flow, (leg, held, _) in linked.items() if held is None and leg not in unavailable}, renumbered).items():
-            # What tells two of its records apart leaves the others together: each part is one posting.
+            # What tells two of its records apart leaves the others together: each part is one posting. Where no two are
+            # left together it stays one leg whose records are kept apart.
+            split = any(len(part) > 1 and broken.isdisjoint(part) for part in parts)
             for part in parts:
                 name = min(part, key=lambda one: (written.get(one, (3,)), one))
                 for flow in part:
                     ledger = linked[flow][2]
                     several = len(part) < 2 or flow in broken
-                    linked[flow] = (flow if several else name, "leg_number_conflict" if several else None, ledger)
+                    linked[flow] = ((flow if split else leg) if several else name, "leg_number_conflict" if several else None, ledger)
                     beside[flow] = (leg, ledger)
         # Where the record a leg is read by leaves its counterparty blank, the fullest that names one says it.
         named = {}
