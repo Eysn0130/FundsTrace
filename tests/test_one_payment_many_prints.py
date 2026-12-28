@@ -126,20 +126,24 @@ def test_an_open_question_adds_one_payment_and_one_answer_settles_both_numbers(c
         assert not asked if verdict == "same" else True
 
 
-def _day(rows, extra):
-    """``rows`` with ``extra`` movements of one day without a clock before them, the balances carried."""
+def _day(rows, extra, serial=""):
+    """``rows`` with ``extra`` movements of one day without a clock before them, the balances carried; the payments
+    among these bear ``serial``."""
     balance, result = Decimal(5000), []
     for i, amount in enumerate(map(Decimal, extra)):
         balance += amount
-        result.append((datetime(2025, 12, 1), COUNTERS[0], "贷" if amount > 0 else "借", abs(amount), balance, ""))
+        result.append((datetime(2025, 12, 1), COUNTERS[0], "贷" if amount > 0 else "借", abs(amount), balance,
+                       serial if amount < 0 else ""))
     shift = balance - Decimal(20000)
     return result + [(stamp, peer, side, amount, left + shift, serial) for stamp, peer, side, amount, left, serial in rows]
 
 
-@pytest.mark.parametrize("owns", [((ACCOUNT, THIRD), (ACCOUNT, THIRD)), ((ACCOUNT,), (THIRD,)), ((ACCOUNT,), (ACCOUNT,))])
-def test_a_payment_returned_and_made_again_stays_two(client, make_case, owns):
-    """Both exports list the payment, its return and the same payment again: the balances need both."""
-    cid, rows = make_case(), _day(_busy(40), (700, -100, 100, -100))
+@pytest.mark.parametrize("owns,serial", [(((ACCOUNT, THIRD), (ACCOUNT, THIRD)), ""), (((ACCOUNT,), (THIRD,)), ""),
+                                         (((ACCOUNT,), (ACCOUNT,)), "SYN-BATCH-1"), (((ACCOUNT, THIRD), (ACCOUNT, THIRD)), "SYN-BATCH-1")])
+def test_a_payment_returned_and_made_again_stays_two(client, make_case, owns, serial):
+    """Both exports list the payment, its return and the same payment again: the balances need both, also where one
+    batch number stands on both."""
+    cid, rows = make_case(), _day(_busy(40), (700, -100, 100, -100), serial)
     for turn, (own, form) in enumerate(zip(owns, FORMS)):
         cells = _rows(rows, form=form)
         for at in (1, 3):
@@ -183,9 +187,46 @@ def test_two_postings_of_one_second_that_leave_two_balances_stay_two(client, mak
     assert _counted(client, cid) == 41
 
 
+def test_times_of_one_number_at_one_moment():
+    """Listed twice under one number, a payment counts as often as the balances before and after the moment need."""
+    from app.services.import_reprints import _times
+    paid, back = ("N", Decimal(-100), Decimal(100)), (Decimal(100), Decimal(200))
+    once, twice = {paid: 1}, {paid: 2}
+    assert _times([back], twice, [Decimal(200)], [Decimal(100)]) == twice
+    assert _times([back], twice, [Decimal(200)], [Decimal(200)]) == once
+    # Nothing shows what the next moment starts from, or neither count leads there.
+    assert _times([back], twice, [Decimal(200)]) == once and _times([back], twice, [Decimal(200)], [Decimal(750)]) == once
+    assert _times([], twice, [Decimal(200)], [Decimal(100)]) == once
+    # A batch that prints the balance after all of it.
+    assert _times([], twice, [Decimal(300)], [Decimal(100)]) == twice
+
+
 def test_walks():
     paid, back = (200, 100), (100, 200)
     walks = interval_walk.walks
     assert walks({paid: 1}) and walks({paid: 1, back: 1}) and walks({paid: 1, back: 1}, 200, 200)
     assert not walks({paid: 1, back: 1}, 200, 100) and walks({paid: 2, back: 1}, 200, 100)
     assert not walks({paid: 2}) and not walks({paid: 1, (50, 1000): 1}) and not walks({paid: 1}, 201) and not walks({})
+
+
+def test_a_large_book_is_read_in_little_memory(client, make_case, database):
+    """An interval of a book that holds most of a large case is read without holding the journal of its rows."""
+    cid, rows = make_case(), _statement()
+    register(client, cid, _export("a.csv", rows))
+    count, limit = 60_000, 96 * 1024 ** 2
+    db.x("""insert into import_records select r.* replace(100000+i as record_no,100000+i as source_row,
+            json_object('filler',repeat(md5(i::varchar),120)) as details_json)
+        from import_records r, range(?) t(i) where r.case_id=? and r.record_no=1""", [count, cid])
+    db.x("""insert into flows select f.* replace(10000000+i as id,timestamp '2015-01-01'+to_seconds(i*3600) as trade_time)
+        from flows f, range(?) t(i) where f.id=(select min(id) from flows where case_id=?)""", [count, cid])
+    db.x("""insert into flow_sources select s.* replace(10000000+i as flow_id,100000+i as source_row)
+        from flow_sources s, range(?) t(i) where s.case_id=? and s.flow_id=(select min(id) from flows where case_id=?)""", [count, cid, cid])
+    day = datetime(2025, 12, 20)
+    before = database.memory_bytes(database._limit_text(database.con()))
+    try:
+        database._set_memory_limit(database.con(), limit)
+        with db.import_transaction():
+            [found] = interval_walk.read(int(cid), {(ACCOUNT, "CNY", False, day, day + timedelta(days=1))}).values()
+    finally:
+        database._set_memory_limit(database.con(), before)
+    assert found.times() and found.closes()

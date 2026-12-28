@@ -535,34 +535,41 @@ def _open_ends(edges, opening):
     return sum(count or int(part != held) for part, count in waiting.items()), {node for node, count in lead.items() if count > 0}
 
 
-def _times(edges, stated, openings):
+def _times(edges, stated, openings, closings=(None,)):
     """``{(number, change, balance): times}``: how often the account moved for each posting that ``stated`` rows of one
     moment write under one number, amount and balance, where a bank prints the balance after all of a batch beside
-    each of it. The fewest that leave the least without a balance to start from; ``edges`` are the other postings."""
+    each of it. The fewest that leave the least without a balance to start from, or without the balance that the time
+    after goes on from (``closings``; None: not known); ``edges`` are the other postings. An account that makes a payment
+    again after the money came back leaves one balance too: such times are tried as negative numbers."""
     keys = sorted(stated, key=str)
+    moved = sum(left - start for start, left in edges)
 
     def count(times):
-        walk = edges + [(balance - many * change, balance) for (_, change, balance), many in zip(keys, times)]
-        return min((_open_ends(walk, opening) for opening in openings), key=lambda found: found[0])
+        walk = edges + [step for (_, change, balance), many in zip(keys, times)
+                        for step in ([(balance - many * change, balance)] if many > 0 else [(balance - change, balance)] * -many)]
+        ends = moved + sum(abs(many) * change for (_, change, _), many in zip(keys, times))
+        return min(((open_ends + (opening is not None and None not in closings and opening + ends not in closings), starts)
+                    for opening in openings for open_ends, starts in [_open_ends(walk, opening)]), key=lambda found: found[0])
 
     times = [1] * len(keys)
     least, starts = count(times)
     best = int(None in openings)
     if least <= best:
         return dict(zip(keys, times))
-    if prod(stated[key] for key in keys) <= WALKS_TRIED:
-        _, _, times = min((count(tried)[0], sum(tried), tried) for tried in product(*(range(1, stated[key] + 1) for key in keys)))
-        return dict(zip(keys, times))
+    ways = {key: [1, *(many * way for many in range(2, stated[key] + 1) for way in (1, -1))] for key in keys}
+    if prod(map(len, ways.values())) <= WALKS_TRIED:
+        _, _, times = min((count(tried)[0], sum(map(abs, tried)), tried) for tried in product(*ways.values()))
+        return dict(zip(keys, map(abs, times)))
     for place, key in enumerate(keys):
         if least <= best:
             break
         if key[2] - key[1] not in starts:
             continue
-        for many in range(2, stated[key] + 1):
+        for many in ways[key][1:]:
             tried = [*times[:place], many, *times[place + 1:]]
             if (found := count(tried))[0] < least:
                 (least, starts), times = found, tried
-    return dict(zip(keys, times))
+    return dict(zip(keys, map(abs, times)))
 
 
 def _several(plan, groups, by_position, numbers):
@@ -613,6 +620,18 @@ def _several(plan, groups, by_position, numbers):
         ends.subtract(Counter(start for start, _ in edges))
         return sorted(left for left, count in ends.items() if count > 0) or sorted({left for _, left in edges})
 
+    def closings(key, at):
+        """The balances the time after may have begun with; a row that writes the day alone stands anywhere in it."""
+        place = bisect_left(order[key], at) + 1
+        if place >= len(order[key]) or any(same_ledger_repeat.moment(by_position[pos])[1] for pos in books[key][at]) and (
+                order[key][place][:10] == at[:10]):
+            return [None]
+        edges, stated = moment(key, order[key][place])
+        edges += [(balance - many * change, balance) for (_, change, balance), many in _times(edges, stated, [None]).items()]
+        starts = Counter(start for start, _ in edges)
+        starts.subtract(Counter(left for _, left in edges))
+        return sorted(start for start, count in starts.items() if count > 0) or sorted({start for start, _ in edges})
+
     def told(one, other, kept):
         balance, change = moved(by_position[one])
         if not change:
@@ -620,7 +639,7 @@ def _several(plan, groups, by_position, numbers):
         key, at = book(one), str(by_position[one]["trade_time"])
         if (key, at) not in known:
             edges, stated = moment(key, at)
-            known[key, at] = (_times(edges, stated, openings(key, at)[:OPENINGS_TRIED]),
+            known[key, at] = (_times(edges, stated, openings(key, at)[:OPENINGS_TRIED], closings(key, at)[:OPENINGS_TRIED]),
                               {moved(by_position[pos]) for pos in books[key][at]})
         times, moves = known[key, at]
         if sum(posting(at) == posting(one) for at in kept) < times[posting(one)]:
