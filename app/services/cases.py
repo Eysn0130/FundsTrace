@@ -162,6 +162,7 @@ def stats(case_id):
         row = rows[0]
         row["flows"] = fields["cnt"]
         from app import source_ledger
+        from . import upgrade_reread
         row["source_ledger"] = source_ledger.summary(cid)
         row["accounts"] = account_count(cid)
         coverage = import_coverage(cid, known_excluded=row.pop("raw_flows") - funds["observation_count"] - source_ledger.nonpositive_count(cid))
@@ -173,6 +174,7 @@ def stats(case_id):
                 "currency_counts": currency_counts,
                 "undecided_groups": undecided_groups(cid), "undecided_rows": undecided_rows(cid),
                 "answered_rows": len(source_ledger.answered_rows(cid)),
+                "unjudged_files": upgrade_reread.unjudged_count(cid),
                 **row, "amount_total": fields["total"],
                 "currency": fields["amount_totals"][0]["currency"] if len(fields["amount_totals"]) == 1 else None,
                 "amount_totals": fields["amount_totals"], "import_coverage": coverage}

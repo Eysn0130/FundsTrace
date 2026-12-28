@@ -514,11 +514,19 @@ def _row(case_id):
     return rows[0] if rows else None
 
 
+def _unjudged(row):
+    """The entries of files that stay as they were judged beside one withdrawn since (``list_unjudged``)."""
+    return [item for item in json.loads((row or {}).get("review_json") or "[]") if item.get("reason") == UNJUDGED]
+
+
 def _set(case_id, **fields):
     current = _row(case_id) or {"case_id": case_id, "generation": 0, "declined_generation": 0, "state": "none",
                                 "snapshot_dir": None, "staging_dir": None, "write_revision": None,
                                 "summary_json": None, "progress_done": 0, "progress_total": 0,
                                 "code_identity": None, "review_json": None}
+    if "review_json" in fields and (unjudged := _unjudged(current)):
+        # What a re-read lists does not end these: each stays until its own registration is gone.
+        fields["review_json"] = json.dumps([*json.loads(fields["review_json"] or "[]"), *unjudged], ensure_ascii=False)
     current.update(fields, updated_at_utc=_now())
     columns = list(current)
     db.x(f"insert or replace into case_rereads({','.join(columns)}) values ({','.join('?' for _ in columns)})",
@@ -572,7 +580,7 @@ def preserve_pending_copies(case_id, batch_id):
     if not copies:
         return
     state = _row(case_id) or {}
-    waiting = {item["source_id"] for item in json.loads(state.get("review_json") or "[]")}
+    waiting = {item["source_id"] for item in json.loads(state.get("review_json") or "[]") if item.get("reason") != UNJUDGED}
     pending = [copy for copy in copies if copy["source_id"] in waiting
                or _needs_reading(json.loads(copy["request_json"] or "{}"), copy)]
     if not pending:
@@ -2371,8 +2379,39 @@ def _still_to_review(case_id, row):
     # An original unreadable then and readable again now says so (the panel says what happens next).
     back = {source["import_id"] for source in _restored(case_id, row)} if any(
         item.get("reason") == MISSING for item in items) else set()
-    return [{**item, "reason": RESTORED} if item["source_id"] in back else item
-            for item in items if item["source_id"] in active]
+    items = [{**item, "reason": RESTORED} if item["source_id"] in back else item
+             for item in items if item["source_id"] in active]
+    if any(item["reason"] == UNJUDGED for item in items):
+        from . import imports
+        readable = {session["import_id"] for session in db.q_raw("""select * from import_sessions
+            where case_id=? and import_id in (select unnest(?::varchar[]))""", [case_id, [item["source_id"] for item in items]])
+                    if imports._source_available(session)}
+        items = [{**item, "reason": UNJUDGED_UNREADABLE} if item["reason"] == UNJUDGED and item["source_id"] not in readable
+                 else item for item in items]
+    return items
+
+
+def list_unjudged(case_id, kept, again=()):
+    """Inside a withdrawal: list the files that stay as they were judged beside the withdrawn one, ``kept``, until
+    each is replaced or withdrawn itself. ``again``: those judged again now, which leaves nothing open of before."""
+    row = _row(case_id)
+    earlier = _unjudged(row)
+    listed = {item["source_id"]: item for item in earlier if item["source_id"] not in again}
+    for source in db.q_raw("""select source_id import_id,filename from import_sources
+            where case_id=? and source_id in (select unnest(?::varchar[])) order by imported_at,source_id""", [case_id, list(kept)]):
+        listed.setdefault(source["import_id"], _review_item(source, UNJUDGED))
+    if list(listed.values()) != earlier:
+        others = [item for item in json.loads((row or {}).get("review_json") or "[]") if item.get("reason") != UNJUDGED]
+        _set(case_id)  # the row, where the case has none
+        db.x("update case_rereads set review_json=? where case_id=?",
+             [json.dumps([*others, *listed.values()], ensure_ascii=False), case_id])
+
+
+def unjudged_count(case_id):
+    """How many files of the case count as they were judged beside one withdrawn since."""
+    listed = [item["source_id"] for item in _unjudged(_row(case_id))]
+    return db.q_raw("""select count(distinct source_id) n from import_source_operations
+        where case_id=? and active and source_id in (select unnest(?::varchar[]))""", [case_id, listed])[0]["n"] if listed else 0
 
 
 def review_preview_sync(cancelled, case_id, source_id):
@@ -2400,6 +2439,9 @@ DEFERRED = "案件较大，待案件包分片功能上线后再重读"
 MISSING = "source_missing"
 RESTORED = "source_restored"
 RESTORE_FAILED = "restore_failed"
+# A file that counts as it was judged beside one withdrawn since; whose original cannot be read says so.
+UNJUDGED = "judged_beside_withdrawn"
+UNJUDGED_UNREADABLE = "source_judged_beside_withdrawn"
 REVIEWED = "待核原件已处理完"
 _STATES = {
     "deferred": DEFERRED,
