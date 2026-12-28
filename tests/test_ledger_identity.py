@@ -10,7 +10,7 @@ import threading
 import pytest
 
 from app import account_identity, db
-from test_cross_source_support import register, withdraw
+from test_cross_source_support import cold_reopen, register, withdraw
 
 ACCOUNT, CARD = "6230000000000101", "6222000011110001"
 PAYER, THIRD = "6217000000000009", "6230000000000226"
@@ -328,6 +328,47 @@ def test_reading_the_identities_never_fails_an_import(client, make_case, monkeyp
     assert len(_read(cid)[0]) == 1
     stats = client.get(f"/api/v1/cases/{cid}/stats").json()
     assert stats["flows"] == 60 and "unjudged_files" not in stats
+
+
+def test_files_wait_to_be_checked_while_their_books_are_compared_and_after_a_restart(client, make_case, database, monkeypatch):
+    """The totals look finished only when the comparison has ended: not while it runs, nor where the program was closed first."""
+    cid, compare = make_case("identity pending"), account_identity._compared
+    waiting = lambda: {name: value for name, value in client.get(f"/api/v1/cases/{cid}/stats").json().items()
+                       if name in ("flows", "unjudged_files", "ledgers_pending")}
+    assert waiting() == {"flows": 0}
+    register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, _busy()))
+    register(client, cid, _book("card.csv", "本方卡号", CARD, _busy()))
+    assert account_identity.wait_idle(60) and waiting() == {"flows": 60}
+
+    def again():
+        with db.transaction():
+            # As a program with other rules finds the case.
+            db.x("update ledger_identity_state set policy='former' where case_id=?", [cid])
+        account_identity.ensure_all()
+    begun, go = threading.Event(), threading.Event()
+
+    def held(case_id):
+        begun.set()
+        assert go.wait(60)
+        return compare(case_id)
+    monkeypatch.setattr(account_identity, "_compared", held)
+    again()
+    assert begun.wait(60)
+    assert waiting() == {"flows": 60, "unjudged_files": 2, "ledgers_pending": True}
+    go.set()
+    assert account_identity.wait_idle(60) and waiting() == {"flows": 60}
+
+    def closed(_case_id):
+        raise account_identity._Cancelled
+    monkeypatch.setattr(account_identity, "_compared", closed)
+    again()
+    assert account_identity.wait_idle(60)
+    cold_reopen(database)
+    # Opened again, every print counts until the books are compared.
+    assert waiting() == {"flows": 120, "unjudged_files": 2, "ledgers_pending": True}
+    monkeypatch.setattr(account_identity, "_compared", compare)
+    account_identity.ensure_all()
+    assert account_identity.wait_idle(60) and waiting() == {"flows": 60}
 
 
 def test_the_identities_are_not_read_where_switched_off(client, make_case, monkeypatch):
