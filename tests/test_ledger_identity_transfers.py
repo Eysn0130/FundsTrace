@@ -9,7 +9,7 @@ from itertools import permutations
 
 import pytest
 
-from app import account_identity, db
+from app import account_identity, db, mirror_pairs, number_proof
 from app.same_side_pairs import undecided_count
 from test_card_account_alias import _answer
 from test_cross_source_support import register, withdraw
@@ -172,6 +172,30 @@ def test_the_users_answer_holds_for_another_print_of_the_payment(client, make_ca
     for name in ("payee", "one"):
         register(client, never, files[name])
     assert _reads(client, cid) == _reads(client, never)
+
+
+@pytest.mark.parametrize("actor", ["user", "model"])
+@pytest.mark.parametrize("named,first,late", [(ACCOUNT, "two", "one"), (THIRD, "one", "two")], ids=["the first number late", "the second late"])
+def test_what_a_models_answer_read_explains_no_print_to_the_number_rule(client, make_case, monkeypatch, named, first, late, actor):
+    """The rule that folds without asking hears a person's answer, on every print of the payment, and never a model's."""
+    cid, files, heard = make_case(), _files(named, False, False), []
+    for name in (first, "payee"):
+        register(client, cid, files[name])
+    assert _reads(client, cid)[1] == 1
+    [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
+    assert _answer(client, cid, "same", group).status_code == 200
+    register(client, cid, files[late])
+    assert _reads(client, cid) == (1, 0, 61, 1)
+    decisions, unmodelled = mirror_pairs._decisions, number_proof._unmodelled
+    monkeypatch.setattr(mirror_pairs, "_decisions", lambda *given, **more: {
+        key: {**item, "actor": actor} for key, item in decisions(*given, **more).items()})
+    monkeypatch.setattr(number_proof, "_unmodelled", lambda *given: heard.append((given[0], unmodelled(*given))) or heard[-1][1])
+    with db.transaction():
+        mirror_pairs.rebuild(cid)
+    ends, explaining = heard[-1]
+    # The unexplained number is read as the payee's account on both prints of the payment.
+    assert len({flow_id for flow_id, role in ends if role == "payee"}) == 2
+    assert explaining == (ends if actor == "user" else {})
 
 
 def _through(holder, party, count=40, plain=0):
