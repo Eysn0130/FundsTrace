@@ -57,7 +57,8 @@ starts.jsonl, so that a wrong answer counts also where the case was asked again.
 
 A case already in answers.jsonl is skipped, so a run that was stopped (a restart of the computer, a kill) goes on
 where it stopped; the case it was in is run again from its beginning. It goes on only with the same program,
-question, models and settings (`run` in the details). A run that is not to be counted says so at its end and exits
+question, models and settings (`run` in the details), and with the time limit of a case (`--timeout`) that every start
+in the folder had, whichever pass it was. A run that is not to be counted says so at its end and exits
 with 3 (`uncountable`). `--first` and `--last` (counted from 1 over
 the lines of questions.jsonl) let several computers share a set.
 
@@ -269,7 +270,7 @@ class Log:
 
     def __init__(self, out, passed):
         self.path, self.passed = Path(out) / "starts.jsonl", passed
-        self.asks, self.ends, self.settings, setting = {}, {}, [], None
+        self.asks, self.ends, self.settings, self.timeouts, setting = {}, {}, [], set(), None
         for line in self.path.read_bytes().split(b"\n") if self.path.exists() else ():
             try:
                 entry = json.loads(line.decode("utf-8"))
@@ -277,6 +278,8 @@ class Log:
                 continue
             if entry.get("event") == "run":
                 setting = _setting(entry["run"])
+                if "timeout" in setting:
+                    self.timeouts.add(setting["timeout"])
             elif entry.get("pass") == passed and entry["event"] == "ask":
                 self.asks[entry["id"]] = entry["attempt"]
             elif entry.get("pass") == passed and entry["event"] == "end":
@@ -857,6 +860,10 @@ def main():
         answers.touch()
         reviewed.touch()
     log = Log(out, "first" if args.first_only else "looked" if args.looked else "counted")
+    if log.timeouts - {args.timeout}:
+        # Also where no case was answered yet: the limit may be why, and the folder's log would show both.
+        raise SystemExit("this folder was run in with another time limit for a case: nothing was run. "
+                         "Use the same --timeout or start in a new folder")
     done = {entry["id"] for entry in _lines(firsts if args.first_only else answers)}
     looked, looked_details, counted, beyond = out / "looked.jsonl", out / "looked-details.jsonl", {}, set()
     if args.looked:
@@ -920,7 +927,7 @@ def main():
                         *(number_question.questions() if args.kind == "number" else ())],
            "weights": {role: entry["sha256"] for role, entry in sorted(config["weights"].items())}, "review": review.REVIEW_VERSION,
            "held_out": args.held_out, "start": args.start, "first_only": args.first_only, "no_repack": args.no_repack,
-           "development_device": args.device, "development_split": args.split, "range": [args.first, last]}
+           "development_device": args.device, "development_split": args.split, "timeout": args.timeout, "range": [args.first, last]}
     if args.looked:
         run["looked"] = True
         # The cases the lines stopped, by the counted part's own readings; and that part was made as this pass
@@ -928,9 +935,9 @@ def main():
         last_details = {entry["id"]: entry for entry in _lines(details)}
         other = [one for one in wanted if any((last_details.get(one, {}).get("run") or {}).get(name) != run[name]
                                                  for name in ("kind", "form", "review", "held_out", "start",
-                                                              "program", "question", "weights", "set"))]
+                                                              "program", "question", "weights", "set", "timeout"))]
         if other:
-            raise SystemExit(f"{len(other)} cases of this range were counted under another setting, start or form "
+            raise SystemExit(f"{len(other)} cases of this range were counted under another setting, start, form or time limit "
                              "than this pass is started with; nothing was run")
         beyond = set(stopped_by_the_lines([counted[one] for one in wanted], last_details.values(),
                                           lambda detail: lines_stopped(heading_meaning, args.kind, detail)))

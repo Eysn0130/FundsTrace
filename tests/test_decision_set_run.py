@@ -398,7 +398,7 @@ def test_a_run_from_its_first_case_to_its_end_and_a_restart_under_another_settin
         start(*held)
 
 
-def _started(runner, tmp_path, monkeypatch, case, *, backend="cpu"):
+def _started(runner, tmp_path, monkeypatch, case, *, backend="cpu", kind="number"):
     """The run loop over one case, with stand-ins for the models: (start it, read a file of its folder). ``backend``: the
     start its review runs on, or a list whose first entry is it."""
     from types import SimpleNamespace
@@ -416,11 +416,11 @@ def _started(runner, tmp_path, monkeypatch, case, *, backend="cpu"):
         status=lambda: {"state": "ready", "review": {"state": "ready"}}, facts=lambda: {"backend": backend if type(backend) is str else backend[0]}, close=lambda: None))
     monkeypatch.setattr(import_queue, "settle", lambda *_: True)
     monkeypatch.setattr(heading_meaning, "HELD_OUT", True)
-    monkeypatch.setitem(runner.KINDS, "number", lambda *_: case())
+    monkeypatch.setitem(runner.KINDS, kind, lambda *_: case())
     out, held = tmp_path / "out", ("--held-out", "--start", "cpu")
 
     def start(*more):
-        monkeypatch.setattr("sys.argv", ["run", "number", "--set", str(tmp_path / "set"), "--out", str(out),
+        monkeypatch.setattr("sys.argv", ["run", kind, "--set", str(tmp_path / "set"), "--out", str(out),
                                          "--runtime", str(tmp_path / "runtime.json"), *(more or held)])
         runner.main()
 
@@ -527,6 +527,60 @@ def test_answers_without_the_log_or_asked_under_another_setting_are_refused(runn
                 (tmp_path / "out/starts.jsonl").touch()  # there, and empty
             with pytest.raises(SystemExit, match="missing or empty"):
                 start()
+
+
+@pytest.mark.parametrize("kind", ["number", "import-party"])
+def test_every_pass_writes_its_time_limit_and_no_start_goes_on_with_another(runner, client, tmp_path, monkeypatch, kind):
+    given = []
+
+    def case():
+        if not given:
+            raise RuntimeError("synthetic")
+        return given[0]
+    start, read = _started(runner, tmp_path, monkeypatch, case, kind=kind)
+    monkeypatch.setattr(runner, "stopped_by_the_lines", lambda *_: ["a"])
+    held, limit = ("--held-out", "--start", "cpu"), ("--timeout", "7200")
+    kept = lambda: {path.name: path.read_bytes() for path in (tmp_path / "out").glob("*.jsonl")}
+
+    def refused():
+        before = kept()
+        for other in ((), ("--timeout", "7201")):  # The first one is the runner's own 900.
+            for more in ((), ("--looked",), ("--first-only", "--no-repack")):
+                with pytest.raises(SystemExit, match="another time limit"):
+                    start(*held, *more, *other)
+        assert kept() == before
+    start(*held, *limit)
+    assert read("answers.jsonl") == [] and len(read("failed.jsonl")) == 1
+    (tmp_path / "out/reviewed.jsonl").touch()
+    refused()  # Even where nothing was answered under it.
+    given.append(({**GIVEN, "path": "first"}, {"looks": [], "reviews": [], "readings": []}, None))
+    start(*held, *limit)
+    start(*held, "--looked", *limit)
+    refused()
+    assert [(one["run"]["timeout"], one["run"].get("looked", False)) for one in read("starts.jsonl") if one["event"] == "run"] == [
+        (7200, False), (7200, False), (7200, True)]
+    assert read("details.jsonl")[-1]["run"]["timeout"] == read("looked-details.jsonl")[-1]["run"]["timeout"] == 7200
+    # A folder of the runner before this, whose log names no limit: its answers do not say which one they had.
+    log = [json.loads(line) for line in (tmp_path / "out/starts.jsonl").read_text("utf-8").splitlines()]
+    for one in log:
+        one.get("run", {}).pop("timeout", None)
+    (tmp_path / "out/starts.jsonl").write_text("".join(json.dumps(one) + "\n" for one in log))
+    details = read("details.jsonl")
+    details[-1]["run"].pop("timeout")
+    (tmp_path / "out/details.jsonl").write_text("".join(json.dumps(one) + "\n" for one in details))
+    with pytest.raises(SystemExit, match="another program"):
+        start(*held, *limit)
+    with pytest.raises(SystemExit, match="time limit"):
+        start(*held, "--looked", *limit)
+
+
+def test_the_first_models_own_run_writes_its_time_limit(runner, client, tmp_path, monkeypatch):
+    start, read = _started(runner, tmp_path, monkeypatch, lambda: ({**GIVEN, "path": "first"}, {"looks": [], "reviews": []}, None))
+    own = ("--held-out", "--start", "cpu", "--first-only", "--no-repack")
+    start(*own, "--timeout", "7200")
+    assert [one["run"]["timeout"] for one in read("starts.jsonl") if one["event"] == "run"] == [7200] == [read("first.jsonl")[0]["run"]["timeout"]]
+    with pytest.raises(SystemExit, match="another time limit"):
+        start(*own)
 
 
 def test_a_look_beyond_the_lines_that_did_not_end_is_made_up_with_the_same_limit(runner, client, tmp_path, monkeypatch, capsys):
