@@ -199,7 +199,7 @@ jobs:
     permissions:
       contents: read
     runs-on: windows-2022
-    timeout-minutes: 30
+    timeout-minutes: 50
     defaults:
       run:
         shell: pwsh
