@@ -314,14 +314,20 @@ def test_reading_the_identities_never_fails_an_import(client, make_case, monkeyp
     cid = make_case("identity failure")
     register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, _busy()))
 
+    read = account_identity._joined
+
     def broken(case_id, *_):
         raise RuntimeError("synthetic failure")
     monkeypatch.setattr(account_identity, "_joined", broken)
     register(client, cid, _book("card.csv", "本方卡号", CARD, _busy()))
     assert client.get(f"/api/v1/cases/{cid}/stats").json()["funds"]["observation_count"] == 120
     assert _read(cid)[0] == {} and account_identity.unread(cid) == "failed"
-    monkeypatch.undo()
+    # The totals do not look finished: both files wait to be checked again.
+    assert client.get(f"/api/v1/cases/{cid}/stats").json()["unjudged_files"] == 2
+    monkeypatch.setattr(account_identity, "_joined", read)
     assert len(_read(cid)[0]) == 1
+    stats = client.get(f"/api/v1/cases/{cid}/stats").json()
+    assert stats["flows"] == 60 and "unjudged_files" not in stats
 
 
 def test_the_identities_are_not_read_where_switched_off(client, make_case, monkeypatch):

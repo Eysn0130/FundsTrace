@@ -2411,7 +2411,12 @@ def list_unjudged(case_id, kept, again=()):
 
 
 def unjudged_count(case_id):
-    """How many files of the case count as they were judged beside one withdrawn since."""
+    """How many files of the case count as they were judged beside one withdrawn since. All that state payments, where the
+    comparison of their books broke off (``account_identity.unread``): what several of them print may count more than once."""
+    from .. import account_identity
+    if account_identity.unread(case_id) in ("failed", "memory"):
+        return db.q_raw("""select count(distinct op.source_id) n from import_source_operations op
+            join flow_sources fs on fs.case_id=op.case_id and fs.source_id=op.source_id where op.case_id=? and op.active""", [case_id])[0]["n"]
     listed = [item["source_id"] for item in _unjudged(_row(case_id))]
     return db.q_raw("""select count(distinct source_id) n from import_source_operations
         where case_id=? and active and source_id in (select unnest(?::varchar[]))""", [case_id, listed])[0]["n"] if listed else 0

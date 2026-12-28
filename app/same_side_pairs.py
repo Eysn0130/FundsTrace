@@ -2239,16 +2239,21 @@ def _groups(case_id, printed=None):
     for flow_id, found in (*link_rows.items(), *half_rows.items(), *dated_rows.items(), *listed_rows.items(), *carded_rows.items(), *vague_rows.items(),
                            *((flow_id, account_rows[flow_id]) for pair in loose | answered for flow_id in pair)):
         rows.setdefault(flow_id, found)
-    book, unread, owns = _book(case_id), set(), _written_own(case_id, rows)
-    if book != "flows":
-        unread = {row["id"] for row in db.q_raw(f"""select id from {book} where case_id=? and id in (select unnest(?::bigint[]))
-            and upper(trim(coalesce(currency,''))) not in (select unnest(?::varchar[]))""", [case_id, sorted(rows), list(KNOWN_CURRENCIES)])}
-    for flow_id, found in rows.items():
-        for row in found:
-            row["lesser"] = flow_id in unread, flow_id in undated or flow_id in repeats or flow_id in turned
-            row["balanced"], row["holder"], row["text"] = balanced.get(flow_id), holders.get(flow_id, ""), texts.get(flow_id)
-            row["known"] = flow_id in known
-            row["own"] = owns.get(flow_id)
+
+    def describe(rows):
+        """What ``_row_relation`` and the choice of the row that counts read beside the cells of each row."""
+        book, unread, owns = _book(case_id), set(), _written_own(case_id, rows)
+        if book != "flows":
+            unread = {row["id"] for row in db.q_raw(f"""select id from {book} where case_id=? and id in (select unnest(?::bigint[]))
+                and upper(trim(coalesce(currency,''))) not in (select unnest(?::varchar[]))""", [case_id, sorted(rows), list(KNOWN_CURRENCIES)])}
+        for flow_id, found in rows.items():
+            for row in found:
+                row["lesser"] = flow_id in unread, flow_id in undated or flow_id in repeats or flow_id in turned
+                row["balanced"], row["holder"], row["text"] = balanced.get(flow_id), holders.get(flow_id, ""), texts.get(flow_id)
+                row["known"] = flow_id in known
+                row["own"] = owns.get(flow_id)
+
+    describe(rows)
     groups = []
     for ids in candidates:
         # Flows whose rows read alike relate alike: compare one flow per
@@ -2295,10 +2300,9 @@ def _groups(case_id, printed=None):
     alike, alike_rows = _alike_in_two_books(case_id)
     asked, held_rows = asked | alike - full - links.keys(), {**alike_rows, **held_rows}
     links.update(dict.fromkeys(asked, "unproved"))
-    for flow_id, found in held_rows.items():
-        rows.setdefault(flow_id, found)
-        for row in found:
-            row.setdefault("lesser", (False, False))
+    if added := {flow_id: found for flow_id, found in held_rows.items() if flow_id not in rows}:
+        describe(added)
+        rows.update(added)
     if full or links:
         groups = _with_links(groups, full, links, rows)
         copied = answered - (halves | dates | listed | carded | named | _links_full)

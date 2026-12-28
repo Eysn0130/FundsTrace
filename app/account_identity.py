@@ -742,8 +742,9 @@ _LISTED_BARS = "bar=listed", "bar=row_for_row"
 ONCE = "counted_once"
 # The verdict on two keys that agree only as far as one of them writes the time (``_roughly_coinciding``).
 ROUGH = "copy_time_open"
-# So many days on which each of two such keys has a row the other knows nothing of show two books (``_days_apart``).
-ROUGH_DAYS = 2
+# The verdict on the keys whose comparison stopped with an error: their equal rows are asked about, and the case says that
+# its comparison is not complete (``unread``).
+BROKEN = "copy_unread"
 
 
 # A number with fewer digits is an end or a beginning of one: it names nobody by itself.
@@ -1515,7 +1516,7 @@ def _coinciding(case_id):
                 bare.add(pair)
     rough = set()
     for pair, (rows, balances) in _roughly_coinciding(case_id).items():
-        if pair not in pairs and len(balances) >= SHORT_BALANCES and not _days_apart(case_id, *pair):
+        if pair not in pairs and len(balances) >= SHORT_BALANCES:
             faint.add(pair)
             rough.add(pair)
             pairs[pair] = rows
@@ -1545,19 +1546,6 @@ def _roughly_coinciding(case_id):
                 rows["rows"] += 1
                 balances.add(row["balance"])
     return {pair: (rows["rows"], balances) for pair, (rows, balances) in found.items()}
-
-
-def _days_apart(case_id, left, right):
-    """Whether two keys are shown to be two books: on ``ROUGH_DAYS`` days on which both have rows, each has one of which the
-    other states neither the amount nor the balance, that day or a day beside it. What one export leaves out, and what
-    two of one book write in another order, on another date or as one sum, is no such row."""
-    rows = f"""select k,coalesce(trade_time_utc,trade_time)::date as day,currency,dir,amount,balance from ({_OWN})
-        where k in (?,?) and trade_time is not null and amount>0 and dir is not null"""
-    [found] = _query(f"""with legs as materialized ({rows}), alone as (select a.k,a.day from legs a where not exists (
-                select 1 from legs b where b.k<>a.k and b.currency is not distinct from a.currency
-                  and b.day between a.day-1 and a.day+1 and (b.dir=a.dir and b.amount=a.amount or b.balance=a.balance)))
-            select count(*) as days from (select day from alone group by day having count(distinct k)=2)""", [case_id, left, right])
-    return found["days"] >= ROUGH_DAYS
 
 
 def _one_time(one, other):
@@ -1950,7 +1938,7 @@ def _joined(case_id, withheld):
                 free.remove(peer)
         return True
 
-    def settle(legs, names, unread, compared, flows, parties):
+    def settle(legs, names, unread, compared, flows, parties, found, held, links, counted):
         """One component of coinciding keys: its classes into ``found``, each of its pairs into ``held``."""
         slots, blocked, books = {}, set(), {}
         for key, side in flows.items():
@@ -2236,10 +2224,28 @@ def _joined(case_id, withheld):
     # A pair one table lists may need its original rows (``same_cells``), and another statement on the connection
     # ends an open stream without an error: such a component is read to its end first, the others in one pass.
     looks = {number for number, group in compared.items() if any(one_table(*pair) for pair in group)}
+    # The numbers that the last reading joined, where it stands.
+    stands = {number for row in db.q_raw("""select member one,ledger other from standing_ledger_identities where case_id=?
+        union all select left_key,right_key from standing_ledger_identity_pairs where case_id=? and verdict=?""",
+                                        [case_id, case_id, ONCE]) for number in row.values()}
     for reading in ([compared.keys() - looks] if compared.keys() - looks else []) + [{number} for number in sorted(looks)]:
         found_here = components(reading)
         for number, legs, names, unread, flows, parties in found_here if looks.isdisjoint(reading) else list(found_here):
-            settle(legs, names, unread, compared[number], flows, parties)
+            settled = {}, {}, [], {}
+            try:
+                settle(legs, names, unread, compared[number], flows, parties, *settled)
+            except (_Cancelled, MemoryError, db.duckdb.OutOfMemoryException):
+                raise
+            except Exception as error:  # noqa: BLE001 - one component does not keep the others from being read
+                if not stands.isdisjoint(number for pair in compared[number] for number in pair):
+                    raise  # What the last reading joined says more than one that leaves these keys out.
+                from . import diagnostics
+                diagnostics.record("ledger_identity_failed", error=error, code="failed")
+                held.update({pair: (BROKEN, pairs[pair], "") for pair in compared[number]})
+                continue
+            for whole, part in zip((found, held, counted), (settled[0], settled[1], settled[3])):
+                whole.update(part)
+            links += settled[2]
     return found, held, links, counted
 
 
@@ -3007,9 +3013,10 @@ def refresh(case_id, compared=None):
     # Identities that stood through the write and read the same need not be taken up again.
     standing = mode() == "on" and not changed and bool(db.q_raw(
         "select 1 from ledger_identity_state where case_id=? and policy=?", [case_id, POLICY]))
-    db.x("insert into ledger_identity_state(case_id,policy,print,recheck) values (?,?,?,null) "
-         "on conflict(case_id) do update set policy=excluded.policy,print=excluded.print,recheck=null",
-         [case_id, _reading() + ("" if standing or mode() != "on" else _TAKING_UP), _print(case_id)])
+    db.x("insert into ledger_identity_state(case_id,policy,print,recheck) values (?,?,?,?) "
+         "on conflict(case_id) do update set policy=excluded.policy,print=excluded.print,recheck=excluded.recheck",
+         [case_id, _reading() + ("" if standing or mode() != "on" else _TAKING_UP), _print(case_id),
+          "failed" if any(verdict == BROKEN for verdict, *_ in held.values()) else None])
     return changed
 
 
