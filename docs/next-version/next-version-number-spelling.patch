@@ -1,0 +1,96 @@
+diff --git a/app/account_identity.py b/app/account_identity.py
+index 10c116401..3c92bdf77 100644
+--- a/app/account_identity.py
++++ b/app/account_identity.py
+@@ -39,7 +39,7 @@ from time import monotonic
+ from typing import NamedTuple
+ import unicodedata
+ 
+-from . import balance_chain, counterparty
++from . import account_keys, balance_chain, counterparty
+ 
+ # v2: the identities are read by effective_flows and the repeated legs counted once in
+ # same_side_folds; a case read under v1 (stored only) is read again.
+@@ -1170,11 +1170,12 @@ _SET_APART = "set_apart_"
+ # number, many payees): its ledgers are not compared for it.
+ PAIR_FAN = 16
+ 
+-_OWN = """select id,self_account k,raw_self_account raw_k,coalesce(trim(trade_no),'') serial,trade_time,trade_time_utc,
++# The other end's number is compared as written, but for how a whole number is split (account_keys).
++_OWN = f"""select id,self_account k,raw_self_account raw_k,coalesce(trim(trade_no),'') serial,trade_time,trade_time_utc,
+         amount,currency,balance,payer_account payer,payee_account payee,
+         case when payee_account=self_account and payer_account<>self_account then 1
+              when payer_account=self_account and payee_account<>self_account then -1 end dir,
+-        coalesce(case when payee_account=self_account then raw_payer_account else raw_payee_account end,'') counter,
++        coalesce({account_keys.sql_full_number("case when payee_account=self_account then raw_payer_account else raw_payee_account end")},'') counter,
+         case when payee_account=self_account then payer_name else payee_name end counter_name,
+         trim(coalesce(self_name,'')) own_name
+     from ledger_book_flows where case_id=? and coalesce(self_account,'')<>''"""
+@@ -3032,7 +3033,7 @@ def maybe_one(case_id):
+     """The pairs of numbers whose ledgers are one, or may be: they coincide, and nothing shows them to be two. What
+     could not be settled or compared shows nothing, and neither does a holder written otherwise, nor a third book
+     that only one of the two agrees with (``class_``). Each number is there as stored and as it is compared."""
+-    from . import account_keys, db
++    from . import db
+     return {frozenset(spelling for number in (row["one"], row["other"]) for spelling in (number, account_keys.spelling_key(number)) if spelling)
+             for row in db.q_raw("""select member one,ledger other,'same' verdict from ledger_identities where case_id=?
+                 union all select left_key,right_key,verdict from ledger_identity_pairs where case_id=?""", [case_id, case_id])
+diff --git a/app/account_keys.py b/app/account_keys.py
+index 920351c4c..339433d19 100644
+--- a/app/account_keys.py
++++ b/app/account_keys.py
+@@ -74,6 +74,12 @@ def full_number(value):
+     return key if key is not None and _whole_digits(key) else value
+ 
+ 
++def sql_full_number(expression):
++    """``full_number`` in SQL, for the spellings tables use: blanks, hyphens, quotes, and a formula's sign around a number."""
++    bare = f"""regexp_replace({expression},'[\\s\\pZ''"=-]','','g')"""
++    return f"case when regexp_full_match({bare},'[0-9]{{{FULL_DIGITS},}}') then {bare} else {expression} end"
++
++
+ # A bank may write the ledger of one currency as the account's number, the currency's code and a digit.
+ CURRENCY_CODES = frozenset(("CNY RMB CNH USD HKD EUR JPY GBP AUD CAD SGD NZD CHF KRW THB MYR MOP TWD RUB INR BRL ZAR AED SAR SEK "
+                             "NOK DKK PLN CZK HUF TRY IDR PHP VND MXN ILS").split())
+diff --git a/tests/test_ledger_identity_transfers.py b/tests/test_ledger_identity_transfers.py
+index 852a8afa5..98fef0f5d 100644
+--- a/tests/test_ledger_identity_transfers.py
++++ b/tests/test_ledger_identity_transfers.py
+@@ -140,6 +140,21 @@ def test_the_users_answer_stands_when_the_second_number_arrives(client, make_cas
+         assert _reads(client, cid) == after, gone
+ 
+ 
++@pytest.mark.parametrize("spelled,books", [("6222 0000 9999 8888", 1), ("6222-0000-9999-8888", 1), ("6222\u00a00000\u00a099998888", 1),
++                                           ("6222 0000 9999 8889", 2)], ids=["spaces", "hyphens", "no-break spaces", "another number"])
++@pytest.mark.parametrize("together", [False, True], ids=["two files", "one table"])
++def test_a_number_split_otherwise_is_the_same_number_to_two_prints_of_a_book(client, make_case, spelled, books, together):
++    """One payment names its other end in groups in one of the two prints: they are one book, and it counts once. A number
++    with another digit is another account: that payment counts on both."""
++    cid, (rows, _) = make_case(), _transfer(ACCOUNT, sure=False)
++    others = [*rows[:PLACE], (*rows[PLACE][:1], spelled, *rows[PLACE][2:]), *rows[PLACE + 1:]]
++    for file in ([_file("both", (ACCOUNT, "钱七", rows), (THIRD, "钱七", others))] if together
++                 else [_file("one", (ACCOUNT, "钱七", rows)), _file("two", (THIRD, "钱七", others))]):
++        register(client, cid, file)
++    counted = _reads(client, cid)[2]
++    assert counted == len(rows) if books == 1 else counted > len(rows)
++
++
+ def _printed(cid, group):
+     """The files that print the rows of a question."""
+     return {row["source_id"] for row in db.q("""select s.source_id from mirror_group_members m join flow_sources s
+@@ -148,11 +163,13 @@ def _printed(cid, group):
+ 
+ @pytest.mark.parametrize("verdict,after", [("same", (1, 0, 61, 1)), ("separate", (2, 0, 62, 1))])
+ @pytest.mark.parametrize("order", [("two", "payee", "one"), ("payee", "two", "one")], ids=str)
+-@pytest.mark.parametrize("named", [ACCOUNT, THIRD], ids=["names the first number", "names the second"])
+-def test_the_users_answer_holds_for_another_print_of_the_payment(client, make_case, named, verdict, after, order):
++@pytest.mark.parametrize("named,spelled", [(ACCOUNT, ELSEWHERE), (THIRD, ELSEWHERE), (ACCOUNT, "6222 0000 9999 8888")],
++                         ids=["names the first number", "names the second", "spelled with spaces"])
++def test_the_users_answer_holds_for_another_print_of_the_payment(client, make_case, named, spelled, verdict, after, order):
+     """The user answers before the first number arrives. Its file prints the answered payment again and is the print kept:
+     the same payment is not asked about twice, nor when that file leaves, for both answered rows stay in the case."""
+     cid, files, sources = make_case(), _files(named, False, False), {}
++    files["one"] = files["one"][0], files["one"][1].replace(ELSEWHERE.encode(), spelled.encode())
+     for name in order[:2]:
+         sources[name] = register(client, cid, files[name])
+     assert _reads(client, cid)[1] == 1
