@@ -16,10 +16,12 @@ SCRIPT = Path(__file__).resolve().parents[1] / "scripts/decision_set_run.py"
 
 @pytest.fixture(scope="module")
 def runner():
+    sys.path.insert(0, str(SCRIPT.parent))  # as when it is started: the number part lies beside it
     spec = importlib.util.spec_from_file_location("decision_set_run", SCRIPT)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module
+    yield module
+    sys.path.remove(str(SCRIPT.parent))
 
 
 def test_an_answer_is_a_whole_line_and_a_line_cut_by_a_stop_is_none(runner, tmp_path):
@@ -296,8 +298,10 @@ BAD = '{"review_path_accepts": 0, "review_path_review_invalid": 1}'
 
 @pytest.mark.parametrize("outcome,reason,counts,ends", [
     ("failed", "model_timeout", "{}", False), ("stale", "evidence_changed", "{}", False), ("undecided", "first_support_low", "{}", True),
-    ("failed", "review_invalid", BAD, True), ("failed", "review_invalid", "{}", False)],
-    ids=["failed", "stale", "answered", "the-models-bad-reply", "a-bad-reply-without-its-counts"])
+    ("failed", "review_invalid", BAD, True), ("failed", "review_invalid", "{}", False),
+    ("failed", "investigation_tool_failed", '{"review_stage_locating_tool_unread": 1}', False),
+    ("failed", "investigation_tool_failed", "{}", False)],
+    ids=["failed", "stale", "answered", "the-models-bad-reply", "a-bad-reply-without-its-counts", "left-unread", "a-tool-without-its-stage"])
 def test_an_import_question_that_did_not_end_is_no_answer(runner, client, make_case, monkeypatch, outcome, reason, counts, ends):
     """The table's own question decides, and a finished one of the first files does not stand in for it."""
     from types import SimpleNamespace
@@ -322,8 +326,10 @@ def test_an_import_question_that_did_not_end_is_no_answer(runner, client, make_c
         assert [one["position"] for one in details["attempts"]] == ["c1"] and reviewed is None
         assert details.get("review_path") == (None if counts == "{}" else {"accepts": False, "reasons": ["review_invalid"], "said_no": False})
     else:
-        with pytest.raises(runner.Unfinished, match="review_unfinished" if reason == "review_invalid" else "question_" + reason):
+        with pytest.raises(runner.Unfinished, match="review_unfinished" if reason == "review_invalid" else "question_" + reason) as ended:
             ask()
+        # Only what the product itself asks again, and only so often, is left unread; what was given stands in either case.
+        assert ended.value.unread is ("locating_tool_unread" in counts) and ended.value.found[0]["column"] is None
 
 
 def test_a_run_from_its_first_case_to_its_end_and_a_restart_under_another_setting(runner, client, tmp_path, monkeypatch, capsys):
@@ -384,6 +390,145 @@ def test_a_run_from_its_first_case_to_its_end_and_a_restart_under_another_settin
     (tmp_path / "set/seal.json").unlink()
     with pytest.raises(SystemExit, match="seal.json"):
         start(*held)
+
+
+def _started(runner, tmp_path, monkeypatch, case, *, backend="cpu"):
+    """The run loop over one case, with stand-ins for the models: (start it, read a file of its folder)."""
+    from types import SimpleNamespace
+
+    from app.services import model_runtime
+    from app.services.decisions import heading_meaning, import_queue
+    for name in ("FUND_DATA_DIR", "MPLCONFIGDIR", "FUNDS_TRACE_LICENSE_SECRET", "FUNDS_TRACE_HELD_OUT_RUN"):
+        monkeypatch.setenv(name, "synthetic")
+    (tmp_path / "set/cases/a").mkdir(parents=True)
+    (tmp_path / "set/cases/a/one.csv").write_text("a")
+    (tmp_path / "set/questions.jsonl").write_text(json.dumps({"id": "a", "files": ["one.csv"]}) + "\n")
+    (tmp_path / "set/seal.json").write_text(json.dumps({"cases/a/one.csv": sha256(b"a").hexdigest()}))
+    (tmp_path / "runtime.json").write_text(json.dumps({"weights": {"d3": {"sha256": "1"}}}))
+    monkeypatch.setattr(model_runtime, "from_bootstrap", lambda config: SimpleNamespace(
+        status=lambda: {"state": "ready", "review": {"state": "ready"}}, facts=lambda: {"backend": backend}, close=lambda: None))
+    monkeypatch.setattr(import_queue, "settle", lambda *_: True)
+    monkeypatch.setattr(heading_meaning, "HELD_OUT", True)
+    monkeypatch.setitem(runner.KINDS, "number", lambda *_: case())
+    out, held = tmp_path / "out", ("--held-out", "--start", "cpu")
+
+    def start(*more):
+        monkeypatch.setattr("sys.argv", ["run", "number", "--set", str(tmp_path / "set"), "--out", str(out),
+                                         "--runtime", str(tmp_path / "runtime.json"), *(more or held)])
+        runner.main()
+
+    def read(name):
+        path = out / name
+        return [json.loads(line) for line in path.read_text("utf-8").splitlines()] if path.exists() else []
+    return start, read
+
+
+GIVEN = {"asked": True, "path": "review", "joined": [], "routes": []}
+
+
+def _left(runner, joined=()):
+    """What a kind raises for a case whose review a tool could not serve."""
+    ended = {"accepts": False, "reasons": ["investigation_tool_failed"], "said_no": False}
+    return runner.Unfinished("question_investigation_tool_failed", reasons=["question_investigation_tool_failed"], unread=True,
+                             found=({**GIVEN, "joined": list(joined)}, {"looks": [{}], "reviews": [], "review_path": ended}, None))
+
+
+def test_a_case_left_unread_is_asked_again_twice_and_not_a_third_time_over_restarts(runner, client, tmp_path, monkeypatch):
+    calls = []
+
+    def case():
+        calls.append(True)
+        raise RuntimeError("synthetic") if len(calls) == 2 else _left(runner, joined=[[len(calls)]])
+    start, read = _started(runner, tmp_path, monkeypatch, case)
+    start(), start(), start()
+    # A fault in between uses up none of the two repeats, and nothing is answered yet.
+    assert read("answers.jsonl") == [] and [one.get("code") for one in read("failed.jsonl")] == ["review_unread", None, "review_unread"]
+    start()
+    # Each start is a new process of the loop: the count comes from the log. The third time what the program gives is the answer.
+    assert read("answers.jsonl") == [{"id": "a", **GIVEN, "joined": [[4]]}] and read("reviewed.jsonl") == []
+    assert read("details.jsonl")[0]["unread"] is True and runner.uncountable(tmp_path / "out") == {}
+    start(), start()
+    assert len(calls) == 4
+    log = read("starts.jsonl")
+    ends = [one for one in log if one["event"] == "end"]
+    assert [(one["attempt"], one["outcome"], one["unread"]) for one in ends] == [
+        (1, "unread", True), (2, "no_answer", False), (3, "unread", True), (4, "answered", True)]
+    # What an attempt gave stands in the log also where the case was asked again.
+    assert [one["answer"] and one["answer"]["joined"] for one in ends] == [[[1]], None, [[3]], [[4]]]
+    assert [one["event"] for one in log] == ["run", "ask", "end"] * 4 + ["run", "run"]
+    assert all(one["pass"] == "counted" for one in log if one["event"] != "run")
+
+
+def test_a_case_cut_off_is_asked_again_and_a_stop_after_its_answer_is_not(runner, client, tmp_path, monkeypatch):
+    calls = []
+
+    class Cut(BaseException):
+        pass
+
+    def case():
+        calls.append(True)
+        if len(calls) < 5:
+            raise Cut  # the computer stops: nothing of the attempt is written
+        return GIVEN, {"looks": [{}], "reviews": [{}], "review_path": NO}, GIVEN
+    start, read = _started(runner, tmp_path, monkeypatch, case)
+    for _ in range(4):
+        with pytest.raises(Cut):
+            start()
+    end = runner.Log.end
+
+    def cut(self, name, outcome, **more):
+        raise Cut
+    monkeypatch.setattr(runner.Log, "end", cut)
+    with pytest.raises(Cut):
+        start()
+    monkeypatch.setattr(runner.Log, "end", end)
+    start()
+    assert len(calls) == 5 and [one["id"] for one in read("answers.jsonl")] == ["a"]
+    log = read("starts.jsonl")
+    assert [one["attempt"] for one in log if one["event"] == "ask"] == [1, 2, 3, 4, 5]
+    [ended] = [one for one in log if one["event"] == "end"]
+    assert (ended["attempt"], ended["outcome"], ended["answer"], ended["review"]) == (5, "answered", GIVEN, GIVEN)
+
+
+def test_a_case_on_another_start_gives_its_answer_to_the_log_only(runner, client, tmp_path, monkeypatch):
+    start, read = _started(runner, tmp_path, monkeypatch, lambda: (GIVEN, {"looks": [{}], "reviews": [{}], "review_path": NO}, None),
+                           backend="vulkan")
+    start()
+    [ended] = [one for one in read("starts.jsonl") if one["event"] == "end"]
+    assert (ended["outcome"], ended["code"], ended["answer"]) == ("no_answer", "another_start", GIVEN)
+    assert read("answers.jsonl") == [] and [one["code"] for one in read("failed.jsonl")] == ["another_start"]
+
+
+def test_answers_without_the_log_or_asked_under_another_setting_are_refused(runner, client, tmp_path, monkeypatch):
+    def case():
+        raise _left(runner)
+    start, read = _started(runner, tmp_path, monkeypatch, case)
+    start()
+    with pytest.raises(SystemExit, match="another program"):
+        start("--held-out", "--start", "vulkan")
+    assert len(read("failed.jsonl")) == 1
+    (tmp_path / "out/starts.jsonl").unlink()
+    runner._write(tmp_path / "out/answers.jsonl", {"id": "a"})
+    with pytest.raises(SystemExit, match="no starts.jsonl"):
+        start()
+
+
+@pytest.mark.parametrize("reasons,answered", [
+    (None, True), (["question_review_isolation_unavailable"], True), (["review_unfinished"], True),
+    (["question_model_error"], False), (["question_review_isolation_unavailable", "question_model_timeout"], False),
+    ([], False)], ids=["answered", "no-review", "review-unfinished", "a-model-failed", "one-of-two", "the-import-failed"])
+def test_a_run_of_the_first_models_asks_again_where_one_gave_no_answer(runner, client, tmp_path, monkeypatch, reasons, answered):
+    def case():
+        if reasons is not None:
+            raise runner.Unfinished("code", reasons=reasons)
+        return GIVEN, {}, None
+    start, read = _started(runner, tmp_path, monkeypatch, case)
+    start("--first-only")
+    assert [one["id"] for one in read("first.jsonl")] == ["a"] * answered and len(read("failed.jsonl")) == (not answered)
+    start("--first-only")
+    log = read("starts.jsonl")
+    assert sum(one["event"] == "ask" for one in log) == (1 if answered else 2)
+    assert {(one["outcome"], one["pass"]) for one in log if one["event"] == "end"} == {("answered" if answered else "no_answer", "first")}
 
 
 PART = """

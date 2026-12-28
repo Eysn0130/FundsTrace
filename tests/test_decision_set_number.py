@@ -107,3 +107,29 @@ def test_a_yes_the_write_refuses_is_no_line_of_the_review(client, make_case, loc
     monkeypatch.setattr(number_question.number_proof, "confirm", lambda *_, **__: number_question.number_proof.Answer(False, "proof_failed"))
     got = decision_set_number.answer(client, make_case("SYN set"), CASE, _files("主卡号码"), timeout=120)
     assert got["joined"] == [] and got["reviewed"] is None and not got["review_path"]["accepts"] and not got["review_path"]["said_no"]
+
+
+def _tool_fails(monkeypatch):
+    look = heading_meaning.look
+    monkeypatch.setattr(heading_meaning, "look", lambda *args, **kwargs: (
+        lambda found: found._replace(result=found.result._replace(unread=True)))(look(*args, **kwargs)))
+
+
+def test_a_review_a_tool_could_not_serve_says_so_and_what_the_program_gave(client, make_case, local, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(heading_meaning, "HELD_OUT", True)
+    runtime, _ = _models(local, monkeypatch, {"主卡号码": "OWN"}, sure=.8)
+    _reviewer(runtime, _NO)
+    _tool_fails(monkeypatch)
+    with pytest.raises(decision_set_number.Unfinished, match="^question_investigation_tool_failed$") as ended:
+        decision_set_number.answer(client, make_case("SYN set"), CASE, _files("主卡号码"), timeout=120)
+    assert ended.value.unread and ended.value.found["joined"] == [] and ended.value.found["path"] == "review"
+    assert ended.value.found["review_path"] == {"accepts": False, "reasons": ["investigation_tool_failed"], "said_no": False}
+
+
+def test_a_yes_after_a_tool_failed_is_an_answer(client, make_case, local, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(heading_meaning, "HELD_OUT", True)
+    runtime, _ = _models(local, monkeypatch, {"主卡号码": "OWN"}, sure=.8)
+    _reviewer(runtime, _YES)
+    _tool_fails(monkeypatch)
+    got = decision_set_number.answer(client, make_case("SYN set"), CASE, _files("主卡号码"), timeout=120)
+    assert got["joined"] and got["review_path"]["accepts"]

@@ -28,8 +28,11 @@ ANSWERS is a folder this run writes into, one folder per run:
     reviewed.jsonl      the review's own answer, in the same format, for every case in which the review was
                         asked, also where the first models had settled it. There from the start of a run. Filled
                         only in a run with --held-out (`uncountable`)
-    failed.jsonl        a case that failed (error, timeout, a review that did not finish): {"id", "error"}. It is
-                        not in answers.jsonl and is run again by the next start of this command
+    starts.jsonl        the log of the run, only ever appended: when a process began and with which setting ("run"),
+                        each attempt before any model is asked ("ask") and its end with what the program and the
+                        review gave in it ("end"). An "ask" without an "end" is an attempt the computer cut off
+    failed.jsonl        an attempt that failed (error, timeout, a review that did not finish): {"id", "error",
+                        "attempt"}. The case is not in answers.jsonl and is run again by the next start of this command
     details.jsonl       per case, by code only: what each first model answered in each option order, the
                         readings made of them, the review's look and its two answers, the attempts with their
                         reasons and counts, the staged decisions, the start and server build the runtime
@@ -45,6 +48,12 @@ ANSWERS is a folder this run writes into, one folder per run:
 
 runtime.json is what the desktop hands the backend at start: {"server", "lowMemory", "weights": {role: {"path",
 "bytes", "sha256"}}, "review": {"runtime", "node"}}.
+
+A case is asked again only for want of an answer (a stop, a time limit, a fault): as often as it takes. The one
+exception is the product's own (`investigate.left_unread`): a review that a tool could not serve, and that could not
+tell or whose answer was not adopted. Such a case is asked again at most twice (`registry.UNREAD_ASKS`), counted from
+starts.jsonl over all starts; the third time what the program gives is its answer. Whatever an attempt gave stands in
+starts.jsonl, so that a wrong answer counts also where the case was asked again.
 
 A case already in answers.jsonl is skipped, so a run that was stopped (a restart of the computer, a kill) goes on
 where it stopped; the case it was in is run again from its beginning. It goes on only with the same program,
@@ -62,7 +71,8 @@ adapter is usable, so the review runs on the processor on every computer. `vulka
 take the computer's adapter. A case whose review used another start is written to details.jsonl only, with
 `start_as_expected: false`; it has no answer line and is run again.
 
-`--first-only` asks the two first models and no review, and writes first.jsonl; with `--no-repack` every model
+`--first-only` asks the two first models and no review, and writes first.jsonl; a case in which one of them gave no
+answer goes to failed.jsonl and is asked again. With `--no-repack` every model
 server is started with that switch, for the differently rounded run of the first models.
 
 `--looked` is a pass of its own, started after the counted part is finished for the range. In the product a case
@@ -95,6 +105,7 @@ product would not pick (the Mac's), and the answers then count for no start that
 memory small on a computer the product would give all three models at once.
 """
 import argparse
+from datetime import datetime, timezone
 from hashlib import sha256
 import json
 import os
@@ -249,6 +260,57 @@ def _lines(path):
     return found
 
 
+class Log:
+    """starts.jsonl of a run folder, for one pass ("counted", "first" or "looked"). What it holds is read from the file, so
+    that a count goes on over a restart."""
+
+    def __init__(self, out, passed):
+        self.path, self.passed = Path(out) / "starts.jsonl", passed
+        self.asks, self.ends, self.settings, setting = {}, {}, [], None
+        for line in self.path.read_bytes().split(b"\n") if self.path.exists() else ():
+            try:
+                entry = json.loads(line.decode("utf-8"))
+            except ValueError:
+                continue
+            if entry.get("event") == "run":
+                setting = _setting(entry["run"])
+            elif entry.get("pass") == passed and entry["event"] == "ask":
+                self.asks[entry["id"]] = entry["attempt"]
+            elif entry.get("pass") == passed and entry["event"] == "end":
+                self.ends.setdefault(entry["id"], []).append(entry)
+                if entry["outcome"] != "no_answer":
+                    self.settings.append(setting)
+
+    def _add(self, **entry):
+        _write(self.path, {"at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"), **entry})
+
+    def run(self, run):
+        self._add(event="run", range=run["range"], run=run)
+
+    def ask(self, name):
+        """The number of this attempt, on the disk before anything of the case is asked."""
+        self.asks[name] = self.asks.get(name, 0) + 1
+        self._add(event="ask", id=name, attempt=self.asks[name], **{"pass": self.passed})
+        return self.asks[name]
+
+    def end(self, name, outcome, *, unread=False, code=None, answer=None, review=None):
+        entry = {"event": "end", "id": name, "attempt": self.asks[name], "pass": self.passed, "outcome": outcome,
+                 "unread": unread, "code": code, "answer": answer, "review": review}
+        self._add(**entry)
+        self.ends.setdefault(name, []).append(entry)
+
+    def unread(self, name):
+        """How often the case was left unread and is to be asked again for it."""
+        return sum(end["outcome"] == "unread" for end in self.ends.get(name, ()))
+
+    def answered(self):
+        return {name for name, ends in self.ends.items() if any(end["outcome"] == "answered" for end in ends)}
+
+    def open(self, name):
+        """Whether the case's last attempt has no end."""
+        return self.asks.get(name, 0) > max((end["attempt"] for end in self.ends.get(name, ())), default=0)
+
+
 def _setting(run):
     """What must be the same in every case of one run: all but which cases were asked for."""
     return {name: value for name, value in (run or {}).items() if name not in ("range", "looked")}
@@ -283,12 +345,12 @@ def uncountable(out):
     return found
 
 
-def _mend(out, *, counted=True):
+def _mend(out, *, counted=True, own=()):
     """Before the first case of a start: what a stop left half done. A line that was cut gets its end, so that the next one
     stands by itself, and a line of reviewed.jsonl whose case has no answer line is moved to dropped.jsonl.
-    ``counted`` false: the files of the counted part are left as they are."""
+    ``counted`` false: the files of the counted part are left as they are, but for those the pass writes too (``own``)."""
     for path in out.glob("*.jsonl"):
-        content = path.read_bytes() if counted or path.name.startswith(("looked", "first")) else b""
+        content = path.read_bytes() if counted or path.name.startswith(("looked", "first", "starts", *own)) else b""
         if content and not content.endswith(b"\n"):
             with open(path, "ab") as file:
                 file.write(b"\n")
@@ -509,7 +571,19 @@ def _preview(client, case, path):
 
 
 class Unfinished(Exception):
-    """A case without an answer, for a reason given as a code that holds nothing of the case."""
+    """A case without an answer, for a reason given as a code that holds nothing of the case. ``reasons``, ``unread``: as
+    `decision_set_number.Unfinished`. ``found``: (answer, details, review's own answer) as far as they stand, or None."""
+
+    def __init__(self, code, *, reasons=(), unread=False, found=None):
+        super().__init__(code)
+        self.reasons, self.unread, self.found = tuple(reasons), unread, found
+
+
+def _review_only(error):
+    """Whether a case ended without an answer only because no review followed: all a run of the first models lacks."""
+    reasons = getattr(error, "reasons", ())
+    return bool(reasons) and all(reason == "review_unfinished" or reason.startswith(("question_review_", "question_investigation_"))
+                                 for reason in reasons)
 
 
 def import_party(client, app, question, folder, recorder, timeout):
@@ -518,6 +592,7 @@ def import_party(client, app, question, folder, recorder, timeout):
     program finishes its questions; no column is chosen by hand."""
     from app import db
     from app.services.decisions import import_queue
+    from decision_set_number import left_unread
 
     case = int(client.post("/api/v1/cases", json={"name": f"set-{time.time_ns()}"}).json()["id"])
     books = []
@@ -533,8 +608,7 @@ def import_party(client, app, question, folder, recorder, timeout):
     view = _preview(client, case, folder / question["table"])
     if "import_id" not in view:
         raise RuntimeError(f"the table could not be opened: {view.get('code')}")
-    if not import_queue.settle(app, timeout):
-        raise TimeoutError("the table's questions did not finish")
+    broken = [] if import_queue.settle(app, timeout) else [("questions_timeout", False)]
     revision = (view.get("ready_evidence") or {}).get("revision")
     # The table's own questions, each by its last attempt: the first files' stand in the same case.
     last = {row["position"]: row for row in db.q_raw(
@@ -544,7 +618,8 @@ def import_party(client, app, question, folder, recorder, timeout):
         # `review_invalid`: the model's own bad answer, the same if asked again. Of the party question it leaves its counts, and
         # where they are missing the check below says so; another column's question does not touch this answer.
         if row["outcome"] in ("failed", "stale", "not_enabled") and row["reason"] != "review_invalid":
-            raise Unfinished("question_" + (row["reason"] or row["outcome"]))
+            broken.append(("question_" + (row["reason"] or row["outcome"]),
+                           left_unread(row["reason"], json.loads(row["counts_json"] or "{}"))))
     attempts = [{"position": row["position"].split(":")[-1], "outcome": row["outcome"], "reason": row["reason"],
                  "gate_passed": row["gate_passed"], "runtime_revision": row["runtime_revision"],
                  "counts": json.loads(row["counts_json"] or "{}")}
@@ -587,8 +662,15 @@ def import_party(client, app, question, folder, recorder, timeout):
         reviewed, why = review_line(counts, int(position[1:]))
         details["review_path"] = why
     elif looked and getattr(heading_meaning, "HELD_OUT", False):
-        # Asked and without a result: the review did not finish. Never a refusal, and never scored.
-        raise Unfinished("review_unfinished")
+        # Asked and without a result: the review did not finish. Never a refusal of its own.
+        broken = broken or [("review_unfinished", False)]
+        details["review_path"] = {"accepts": False, "reasons": sorted({code.removeprefix("question_") for code, _ in broken}),
+                                  "said_no": False}
+    if broken:
+        # Its code is the first one that a tool is not to blame for.
+        codes = [code for code, unread in broken if not unread] or [code for code, _ in broken]
+        raise Unfinished(codes[0], reasons=[code for code, _ in broken], unread=all(unread for _, unread in broken),
+                         found=(answer, details, reviewed))
     return answer, details, reviewed
 
 
@@ -625,7 +707,13 @@ def number(client, app, question, folder, recorder, timeout):
     case = int(client.post("/api/v1/cases", json={"name": f"set-{time.time_ns()}"}).json()["id"])
     contents = {name: (folder / name).read_bytes() for name in question["files"]}
     recorder.clear()
-    found = decision_set_number.answer(client, case, question, contents, timeout=timeout)
+    ended = None
+    try:
+        found = decision_set_number.answer(client, case, question, contents, timeout=timeout)
+    except decision_set_number.Unfinished as error:
+        if error.found is None:
+            raise
+        found, ended = error.found, error
     details = {"first_requests": recorder.first_requests, "readings": recorder.readings, "plans": recorder.plans,
                "looks": recorder.looks, "reviews": recorder.reviews, "attempts": found["attempts"],
                "earlier_attempts": found["earlier"], "settled": found["settled"]}
@@ -633,8 +721,11 @@ def number(client, app, question, folder, recorder, timeout):
         details["review_path"] = found["review_path"]
     answer = {name: found[name] for name in ("asked", "path", "joined", "routes")}
     reviewed = found.get("reviewed")
-    return answer, details, None if reviewed is None else {
+    given = answer, details, None if reviewed is None else {
         "asked": True, "path": "review", "joined": reviewed["joined"], "routes": reviewed["routes"]}
+    if ended is not None:
+        raise Unfinished(str(ended), reasons=ended.reasons, unread=ended.unread, found=given)
+    return given
 
 
 # A kind's function takes (client, app, question, folder of the case's files, recorder, timeout) and returns
@@ -745,11 +836,14 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     answers, reviewed, failed, details, firsts = (out / name for name in (
         "answers.jsonl", "reviewed.jsonl", "failed.jsonl", "details.jsonl", "first.jsonl"))
-    _mend(out, counted=not args.first_only and not args.looked)
+    _mend(out, counted=not args.first_only and not args.looked, own=("failed",) if args.first_only else ())
     if not args.first_only and not args.looked:
         # Both answer files are there from the start of a run, empty if there is nothing yet.
         answers.touch()
         reviewed.touch()
+    log = Log(out, "first" if args.first_only else "looked" if args.looked else "counted")
+    if (_lines(answers) or _lines(firsts)) and not log.path.is_file():
+        raise SystemExit("this folder has answers and no starts.jsonl: nothing was run. Start in a new folder")
     done = {entry["id"] for entry in _lines(firsts if args.first_only else answers)}
     looked, looked_details, counted, beyond = out / "looked.jsonl", out / "looked-details.jsonl", {}, set()
     if args.looked:
@@ -780,7 +874,7 @@ def main():
 
     from app.main import app
     from app.services import model_runtime, qwen_device
-    from app.services.decisions import heading_meaning, review
+    from app.services.decisions import heading_meaning, registry, review
 
     if args.held_out and (getattr(heading_meaning, "HELD_OUT", None) is not True
                           or getattr(heading_meaning, "HELD_OUT_MARK", HELD_OUT_MARK) != HELD_OUT_MARK):
@@ -838,9 +932,23 @@ def main():
         if any(_setting(entry.get("run")) != _setting(run) for name, entry in last_details.items() if name in done):
             raise SystemExit("this folder's cases were answered under another program, question, model or setting: "
                              "nothing was run. Start in a new folder")
+        if any(setting != _setting(run) for setting in log.settings):
+            raise SystemExit("this folder's cases were asked under another program, question, model or setting: "
+                             "nothing was run. Start in a new folder")
+        # Stopped between a case's answer line and its end in the log: the end is written now.
+        given = {entry["id"]: entry for entry in _lines(firsts if args.first_only else answers)}
+        own = {entry["id"]: entry for entry in _lines(reviewed)}
+        plain = lambda entry: None if entry is None else {name: value for name, value in entry.items() if name != "id"}
+        for name in given:
+            if log.open(name):
+                log.end(name, "answered", unread=bool(last_details.get(name, {}).get("unread")),
+                        answer=None if args.first_only else plain(given[name]),
+                        review=None if args.first_only else plain(own.get(name)))
+        done |= log.answered()
         print(f"set of {len(questions)} cases, {args.first} to {last}; {len(done)} already answered; "
               f"seal: {'not there' if checked is None else f'{checked} files checked'}", flush=True)
     elsewhere = 0
+    log.run(run)
     with TestClient(app, raise_server_exceptions=False) as client:
         runtime = app.state.model_runtime = model_runtime.from_bootstrap(config)
         if args.split:
@@ -859,12 +967,14 @@ def main():
                         continue
                     if args.looked and question["id"] not in beyond:
                         continue
+                    attempt = log.ask(question["id"])
                     began, error = time.monotonic(), None
                     try:
                         answer, more, review_answer = KINDS[args.kind](
                             client, app, question, folder / "cases" / str(question["id"]), recorder, args.timeout)
                     except Exception as raised:  # noqa: BLE001 - listed as failed, run again by the next start
                         error = raised
+                    unread = bool(getattr(error, "unread", False))
                     seconds = round(time.monotonic() - began, 1)
                     try:
                         facts = runtime.facts()
@@ -885,6 +995,8 @@ def main():
                                                 "reviews": recorder.reviews, "readings": recorder.readings,
                                                 "start": start, "run": run, "seconds": seconds})
                         _write(looked, {"id": question["id"], "yes": yes, "reason": reason})
+                        log.end(question["id"], "answered" if error is None or unread else "no_answer", unread=unread, code=reason,
+                                answer=answer if error is None else None)
                         print(f"{position}/{len(questions)} looked {seconds}s", flush=True)
                         if error is not None:
                             _drain(app, error)
@@ -894,42 +1006,69 @@ def main():
                             raise SystemExit(f"case {position}: beyond the lines the program gave another answer "
                                              "than in the counted part; the pass is stopped")
                         continue
+                    given = (answer, more, review_answer) if error is None else getattr(error, "found", None)
+                    gave, own = (given[0], given[2]) if given else (None, None)
+
+                    def without_answer(outcome, kind, code):
+                        """An attempt that leaves the case to be asked again: listed, with what it gave."""
+                        _write(failed, {"id": question["id"], "attempt": attempt, "error": kind,
+                                        **({"code": code} if code else {}), "seconds": seconds})
+                        _write(out / "failed-details.jsonl", {
+                            "id": question["id"], "attempt": attempt, "number": position,
+                            "first_requests": recorder.first_requests, "readings": recorder.readings, "plans": recorder.plans,
+                            "looks": recorder.looks, "reviews": recorder.reviews, "gates": recorder.gates,
+                            "reasons": list(getattr(error, "reasons", ())), "start": start, "run": run})
+                        log.end(question["id"], outcome, unread=unread, code=code or kind,
+                                answer=None if args.first_only else gave, review=None if args.first_only else own)
+
+                    # A kind's own "unfinished" carries a code that holds nothing of the case; any other error is
+                    # listed by its kind alone.
+                    kind = type(error).__name__
+                    code = str(error) if kind == "Unfinished" else None
                     if args.first_only:
-                        # What the two first models answered, whatever the program did with it afterwards.
-                        _write(firsts, {"id": question["id"], "first_requests": recorder.first_requests,
-                                        "readings": recorder.readings, "start": start, "run": run, "seconds": seconds})
-                        print(f"{position}/{len(questions)} {seconds}s", flush=True)
+                        # What the two first models answered, whatever the program did with it afterwards: no review
+                        # follows here. A case in which one of them gave no answer has none.
+                        if error is None or _review_only(error):
+                            _write(firsts, {"id": question["id"], "attempt": attempt, "first_requests": recorder.first_requests,
+                                            "readings": recorder.readings, "start": start, "run": run, "seconds": seconds})
+                            log.end(question["id"], "answered", code=code)
+                            print(f"{position}/{len(questions)} {seconds}s", flush=True)
+                        else:
+                            without_answer("no_answer", kind, code)
+                            print(f"{position}/{len(questions)} failed ({kind})", flush=True)
                         if error is not None:
                             _drain(app, error)
                         continue
-                    if error is not None:
-                        # A kind's own "unfinished" carries a code that holds nothing of the case; any other
-                        # error is listed by its kind alone.
-                        code = str(error) if type(error).__name__ == "Unfinished" else None
-                        _write(failed, {"id": question["id"], "error": type(error).__name__,
-                                        **({"code": code} if code else {}), "seconds": seconds})
-                        _write(out / "failed-details.jsonl", {
-                            "id": question["id"], "number": position, "first_requests": recorder.first_requests,
-                            "readings": recorder.readings, "plans": recorder.plans, "looks": recorder.looks,
-                            "reviews": recorder.reviews, "gates": recorder.gates, "start": start, "run": run})
-                        print(f"{position}/{len(questions)} failed ({type(error).__name__})", flush=True)
+                    expected = not args.start or start.get("backend") == args.start and not args.device
+                    # Left unread as often as the product asks again: what the program gives now is the answer.
+                    settled = unread and expected and given is not None and log.unread(question["id"]) >= registry.UNREAD_ASKS
+                    if error is not None and not settled:
+                        again = unread and expected and given is not None
+                        without_answer("unread" if again else "no_answer", kind, "review_unread" if again else code)
+                        print(f"{position}/{len(questions)} failed ({kind})", flush=True)
                         _drain(app, error)
                         continue
-                    detail = {"id": question["id"], "number": position, **more, "start": start, "run": run, "seconds": seconds}
+                    answer, more, review_answer = given
+                    detail = {"id": question["id"], "attempt": attempt, "number": position, **more, "unread": unread,
+                              "start": start, "run": run, "seconds": seconds}
                     if args.start:
-                        detail["start_as_expected"] = start.get("backend") == args.start and not args.device
+                        detail["start_as_expected"] = expected
                     # The details first: an answer line is never without them, and a stop between the lines
                     # leaves a case that is simply run again (a second details line for it is the later one).
                     _write(details, detail)
-                    if not detail.get("start_as_expected", True):
+                    if not expected:
                         # Not an answer of the start this run is made for: in the details only, and run again.
                         elsewhere += 1
+                        without_answer("no_answer", "AnotherStart", "another_start")
                         print(f"{position}/{len(questions)} {seconds}s (another start than expected: not answered)", flush=True)
                         continue
                     if review_answer is not None:
                         _write(reviewed, {"id": question["id"], **review_answer})
                     _write(answers, {"id": question["id"], **answer})
+                    log.end(question["id"], "answered", unread=unread, code=code, answer=answer, review=review_answer)
                     print(f"{position}/{len(questions)} {seconds}s", flush=True)
+                    if error is not None:
+                        _drain(app, error)
         finally:
             from app.services.decisions import import_queue
 
