@@ -54,7 +54,9 @@ if os.environ['CRASH_PHASE']=='after_data_commit':
             os._exit(82)
     db.import_transaction=exit_after_commit
 imports.commit(str(cid),preview['import_id'],CommitRequest(mode=preview['mode'],mapping=preview['mapping'],mark_accounts=[]))
-for _ in range(1000):
+# By the clock: this import alone needs about 900 looks on an idle machine.
+deadline=time.monotonic()+60
+while time.monotonic()<deadline:
     job=imports.progress(str(cid),preview['import_id'])
     if job['stage']=='done':
         os._exit(80)
@@ -79,7 +81,8 @@ licensing.save_key(licensing.issue(licensing.machine_code()))
 from app.main import app
 with TestClient(app) as client:
     # No user action: an interrupted commit is redone once from its retained original.
-    for _ in range(2000):
+    deadline=time.monotonic()+60
+    while time.monotonic()<deadline:
         response=client.get(f'/api/v1/cases/{cid}/imports/{iid}')
         assert response.status_code==200,response.text
         job=response.json()
@@ -164,9 +167,9 @@ def test_real_process_interruption_and_committed_receipt_reopen(tmp_path, phase,
            "FUNDS_TRACE_LICENSE_SECRET": "synthetic-crash-key-not-for-use", "CRASH_PHASE": phase,
            "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1", "LEGACY_SCHEMA": str(int(legacy_schema))}
     root = Path(__file__).resolve().parents[1]
-    crashed = subprocess.run([sys.executable, "-c", PREPARE], cwd=root, env=env, capture_output=True, text=True, encoding="utf-8", timeout=30)
+    crashed = subprocess.run([sys.executable, "-c", PREPARE], cwd=root, env=env, capture_output=True, text=True, encoding="utf-8", timeout=120)
     assert crashed.returncode == exit_code, crashed.stdout + crashed.stderr
-    recovered = subprocess.run([sys.executable, "-c", RECOVER], cwd=root, env=env, capture_output=True, text=True, encoding="utf-8", timeout=30)
+    recovered = subprocess.run([sys.executable, "-c", RECOVER], cwd=root, env=env, capture_output=True, text=True, encoding="utf-8", timeout=120)
     assert recovered.returncode == 0, recovered.stdout + recovered.stderr
     result = json.loads(recovered.stdout)
     # A write interrupted mid-commit is redone once at startup (decision P6); a committed
