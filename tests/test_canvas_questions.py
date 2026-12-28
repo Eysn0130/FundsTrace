@@ -351,8 +351,10 @@ def judge(name, answer, wanted, rows):
     books = "\n".join(line for line in answer.splitlines() if not (name in MIXED and (line.startswith(">") or line.startswith(("流水里 ", "合同 SYN", "- 资料《")))))
     books = re.sub(r"金额(?:等于|不低于|不高于) [\d,.]+", "", books)  # What was looked for, not what was found.
     # Sums over an amount or an hour of the day, which no plain grouping of the books gives.
-    # Each only as the case's own side paying it, as in the books.
-    own = {"q35": ("测试林一", r"2,?026\.00"), "q22": ("测试林一", r"9,?050\.75"), "above": ("合成甲", r"48,?845\.67")}.get(name)
+    # Each only as the case's own side paying it, as in the books: in the table, and in the sentence before it, which stands
+    # there when what went out was asked for by itself.
+    own = {"q35": ("测试林一", r"2,?026\.00", 3), "q22": ("测试林一", r"9,?050\.75", 4), "above": ("合成甲", r"48,?845\.67", 2)}.get(name)
+    books = re.sub(rf"(?m)^本方 付出共 {own[2]} 笔，合计 (?:CNY {own[1]}|{own[1]} CNY)。$", "", books) if own else books
     books = re.sub(rf"(?m)^(\| {own[0]}(?:（2 个账户）)? \|.*\| ){own[1]}(?= \|$)", r"\1", books) if own else books
     return [*map(str, missing(answer, wanted)), *faults(books, rows, FORBIDDEN.get(name, ()))]
 

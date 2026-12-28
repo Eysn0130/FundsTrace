@@ -111,8 +111,10 @@ def clocks(text):
     return rest, begin, begin if start[2] or start[3] or start[4] else begin[:3] + "59"
 
 
-# 晚上10点到1点的除外 says which hours not to look at.
-_EXCEPT = re.compile(r"除了|除去|除开|除外|以外|之外|去掉|(?<!算)不算|不含|(?<!要)不要|不看|不包括|(?<!在)不在|(?<!是)不是|剔除|排除|扣除")
+# 除了晚上10点到1点 and 晚上10点到1点的不算 say which hours not to look at. 不含工资 after them is about something else.
+_NOT_THESE = r"除了|除去|除开|去掉|(?<!算)不算|不含|(?<!要)不要|不看|不包括|剔除|排除|扣除"
+_NOT_BEFORE = re.compile(rf"(?:{_NOT_THESE}|(?<!在)不在|(?<!是)不是)(?:在|从|每天|每晚)*$")
+_NOT_AFTER = re.compile(rf"^(?:这段|时间|时段|期间|的|流水|转账|交易|付款|收款|钱|都)*(?:以外|之外|除外|(?:{_NOT_THESE})(?:在内|了|的)*$)")
 _CLAUSE = re.compile(r"[，,。；;？?！!]")
 
 
@@ -133,11 +135,9 @@ def hours(question):
     plain = re.sub(rf"({_CLOCK})[和与跟]({_CLOCK})(?=之间)", r"\1到\7", plain)
     found = []
     for clause in _CLAUSE.split(plain):
-        if _EXCEPT.search(clause):
-            continue
         for match in _CLOCKS.finditer(clause):
             start, stop = match.groups()[1:6], match.groups()[8:13]
-            if not (stop[1] or match["after"] or match["before"]):
+            if not (stop[1] or match["after"] or match["before"]) or _NOT_BEFORE.search(clause[:match.start()]) or _NOT_AFTER.search(clause[match.end():]):
                 continue
             bare = start[0] is None and 0 < int(start[1]) <= 12 and start[2] is None
             ways = []

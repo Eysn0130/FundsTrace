@@ -7,9 +7,12 @@ from app import analysis_snapshot
 from app.services import canvas_dates, case_database, case_database_review
 from test_folder_evidence import accepted
 from test_canvas_query import binding, desktop, register, send  # noqa: F401
-from test_canvas_questions import SECOND_OWN, SECOND_PEERS, SECOND_ROWS
+from test_canvas_questions import SECOND_OWN, SECOND_PEERS, SECOND_QUESTIONS, SECOND_ROWS, book, judge
 from test_event_import import csv_rows
 
+WHOLE = {"clock_from": "22:00", "clock_to": "01:00"}
+CUT = {"clock_from": "22:00", "clock_to": "23:59"}
+NAMED = "问到的每天 22:00 至次日 01:00 没有确认查全，以上结果可能不全。"
 NIGHT = "晚上十点以后到凌晨一点之间转过钱吗？"
 FOUR = ["5,000.00", "3,000.00", "600.00", "450.75"]
 
@@ -32,15 +35,27 @@ def books(client, make_case):
 
 @pytest.fixture
 def answer(books, client, desktop):  # noqa: F811
-    def ask(question, *searches, tool="case_db_summary", **said):
+    def ask(question, *searches, tool="case_db_summary", again=None, **said):
+        """`again`: what is searched when the model is sent back, or None where it must not be."""
         grant = register(desktop, binding(client, books))
 
         def call(name, arguments):
             return send(desktop, {"method": "tools/call", "grant": grant, "params": {
-                "name": name, "arguments": arguments, "question": question}})["content"][0]["text"]
-        told = [call(tool, one) for one in searches]
-        assert not any("核对条件" in one or "读不出" in one for one in told), told
-        return call("case_db_answer", {"text": "[[R1]]"} | said)
+                "name": name, "arguments": arguments, "question": question}})
+        def search(name, arguments):
+            told = call(name, arguments)["content"][0]["text"]
+            assert "核对条件" not in told and "读不出" not in told, told
+        for one in searches:
+            search(tool, one)
+        shown = call("case_db_answer", {"text": "[[R1]]"} | said)
+        assert ("again" in shown) is (again is not None), shown
+        if again is not None:
+            assert shown["content"][0]["text"] == "" and "从头再查一次" in shown["again"]
+            for one in again:
+                search("case_db_summary", one)
+            shown = call("case_db_answer", {"text": "[[R1]]"} | said)
+            assert "again" not in shown
+        return shown["content"][0]["text"]
     return ask
 
 
@@ -49,13 +64,39 @@ def results(shown):
 
 
 @pytest.mark.parametrize("search", [
-    {"when": "22:00 到 23:59"}, {"clock_from": "22:00", "clock_to": "23:59"}, {"clock_from": "22:00"},
-    {"clock_from": "00:00", "clock_to": "01:00"}, {"clock_from": "22:00", "clock_to": "00:30"}])
-def test_the_hour_after_midnight_is_read_when_the_model_stops_before_it(answer, search):
-    shown = answer(NIGHT, search)
-    assert all(amount in shown for amount in FOUR), shown
-    # One result, not a short one beside the whole.
-    assert len(results(shown)) == 1 and "每天 22:00 至次日 01:00" in results(shown)[0] and "没有确认查全" not in shown
+    {"when": "22:00 到 23:59"}, CUT, {"clock_from": "22:00"}, {"clock_from": "00:00", "clock_to": "01:00"}, {"clock_from": "22:00", "clock_to": "00:30"}])
+def test_the_model_is_sent_back_when_it_stops_before_midnight(answer, search):
+    shown = answer(NIGHT, search, again=[WHOLE])
+    assert not judged(shown) and len(results(shown)) == 1 and "没有确认查全" not in shown, shown
+    # Whatever it does then, what is still missing is named, and what it had found is not lost.
+    for again in ([], [search], [{**CUT, "payer": "本方"}]):
+        shown = answer(NIGHT, search, again=again)
+        assert NAMED in shown and len(results(shown)) == 1 and results(shown)[0] in answer(NIGHT, search, late=True)
+
+
+def judged(shown):
+    rows, _, _ = book("second")
+    return judge("q22", shown, next(one[2] for one in SECOND_QUESTIONS if one[0] == "q22"), rows)
+
+
+@pytest.mark.parametrize("cut", [True, False])
+@pytest.mark.parametrize("searches", [
+    [{}], [{"payer": "本方"}], [{"payer": "本方"}, {"payee": "本方"}], [{"payee": "本方"}, {"payer": "本方"}], [{"payer": "本方", "order": "时间从早到晚"}]])
+def test_the_shown_answer_has_each_payment_once_and_the_whole_sum(answer, searches, cut):
+    whole = [{**one, **WHOLE} for one in searches]
+    shown = answer(NIGHT, *({**one, **CUT} for one in searches), again=whole) if cut else answer(NIGHT, *whole)
+    assert not judged(shown), shown
+    assert [shown.count(f"| SYN{number:04} |") for number in (3, 8, 14, 22)] == [1] * 4
+    assert shown.count("| CNY | 4 | 9,050.75 |") == 1 and "6,050.75" not in shown
+    # The judge takes the sum either way round, and no other.
+    assert not judged(shown.replace("合计 CNY 9,050.75", "合计 9,050.75 CNY"))
+    assert judged(shown.replace("9,050.75", "9,050.76")) and judged(shown.replace("9,050.75", "6,050.75")) and judged(shown.replace("3,000.00", ""))
+
+
+def test_a_full_search_after_a_short_one_takes_its_place(answer):
+    question = "晚上十点到凌晨一点谁收到的钱最多？"
+    for shown in (answer(question, {**CUT, "by": "对方"}, {**WHOLE, "by": "对方"}), answer(question, {**CUT, "by": "对方"}, again=[{**WHOLE, "by": "对方"}])):
+        assert "8,450.75" in shown and "5,450.75" not in shown and shown.count("收到最多的是") == 1, shown
 
 
 @pytest.mark.parametrize("question, searches", [
@@ -67,6 +108,9 @@ def test_the_hour_after_midnight_is_read_when_the_model_stops_before_it(answer, 
     ("只看晚上十一点以后的", [{"clock_from": "23:00", "clock_to": "23:59"}]),
     ("十点到十一点有哪些？", [{"clock_from": "10:00", "clock_to": "11:00"}]), ("十点到十一点有哪些？", [{"clock_from": "22:00", "clock_to": "23:00"}]),
     ("5月5日晚上十点到凌晨一点有哪些？", [{"when": "5月5日", "clock_from": "22:00", "clock_to": "23:59"}, {"when": "5月6日", "clock_from": "00:00", "clock_to": "01:00"}]),
+    ("5月晚上十点到凌晨一点转过钱吗？", [{**CUT, "when": "5月"}, {"when": "5月", "clock_from": "00:00", "clock_to": "01:00"}]),
+    ("四月到六月晚上十点到凌晨一点给测试周二转过多少？", [{**CUT, "when": "4月到6月", "payee": "测试周二"}, {"when": "4月到6月", "clock_from": "00:00", "clock_to": "01:00", "payee": "测试周二"}]),
+    ("晚上十点到凌晨一点给测试周二和测试吴三各转过多少？", [{**WHOLE, "payee": "测试周二"}, {**WHOLE, "payee": "测试吴三"}]),
     ("除了晚上十点到凌晨一点，别的时间有哪些？", [{"clock_from": "01:01", "clock_to": "21:59"}]),
     ("晚上十点那笔是什么？", [{"clock_from": "22:00", "clock_to": "22:10"}])])
 def test_hours_searched_in_full_are_left_as_they_are(answer, question, searches):
@@ -75,44 +119,56 @@ def test_hours_searched_in_full_are_left_as_they_are(answer, question, searches)
     assert "没有确认查全" not in shown
 
 
-def test_of_two_stretches_the_one_not_searched_is_read(answer):
-    shown = answer("早上八点到九点和晚上十点到凌晨一点各有几笔？", {"clock_from": "08:00", "clock_to": "09:00"})
-    assert len(results(shown)) == 2 and all(amount in shown for amount in FOUR)
+TWO = "早上八点到九点给测试周二转过多少，晚上十点到凌晨一点给测试吴三转过多少？"
+EARLY = {"clock_from": "08:00", "clock_to": "09:00", "payee": "测试周二"}
 
 
-def test_the_conditions_of_the_search_are_kept(answer):
-    shown = answer("晚上十点到凌晨一点给测试周二转过多少？", {"payer": "本方", "payee": "测试周二", "clock_from": "22:00", "clock_to": "23:59"})
-    assert all(one in shown for one in ("5,000.00", "3,000.00", "450.75")) and "600.00" not in shown
-    assert len(results(shown)) == 1
+def test_a_stretch_never_searched_is_not_answered_with_another_persons(answer):
+    shown = answer(TWO, EARLY, again=[EARLY, {**WHOLE, "payee": "测试吴三"}])
+    assert "600.00" in shown and "450.75" not in shown and "没有确认查全" not in shown
+    shown = answer(TWO, EARLY, again=[EARLY])
+    assert NAMED in shown and "450.75" not in shown
+
+
+def test_one_of_two_people_searched_short_is_seen(answer):
+    question = "晚上十点到凌晨一点给测试周二和测试吴三各转过多少？"
+    both = [{**WHOLE, "payee": one} for one in ("测试周二", "测试吴三")]
+    shown = answer(question, both[1], {**CUT, "payee": "测试周二"}, again=both)
+    assert "8,450.75" in shown and "5,450.75" not in shown and "600.00" in shown and len(results(shown)) == 2
 
 
 @pytest.mark.parametrize("searches", [
-    [{"when": "5月5日", "clock_from": "22:00", "clock_to": "23:59"}], [{"when": "5月5日"}],
-    [{"when": "5月6日", "clock_from": "00:00", "clock_to": "00:10"}]])
+    [{**CUT, "when": "5月5日"}], [{"when": "5月5日"}], [{"when": "5月6日", "clock_from": "00:00", "clock_to": "00:10"}],
+    [{**CUT, "when": "5月5日"}, {"when": "5月5日", "clock_from": "00:00", "clock_to": "01:00"}]])
 def test_the_night_of_a_day_runs_into_the_next(answer, searches):
-    shown = answer("5月5日晚上十点到凌晨一点转过钱吗？", *searches)
-    assert "3,000.00" in shown and "没有确认查全" not in shown, shown
+    question = "5月5日晚上十点到凌晨一点转过钱吗？"
+    shown = answer(question, *searches, again=[{**WHOLE, "when": "5月5日"}])
+    assert "3,000.00" in shown and shown.count("| SYN0008 |") == 1 and "没有确认查全" not in shown, shown
+    assert NAMED in answer(question, *searches, again=[])
 
 
 def test_a_free_query_does_not_say_which_hours_it_searched(answer):
-    sql = "select flow_no from ledger_rows where strftime(\"time\",'%H:%M')>='22:00'"
-    assert all(amount in answer(NIGHT, {"sql": sql}, tool="case_db_query") for amount in FOUR)
+    sql = "select flow_no from ledger_rows where amount>1000 and strftime(\"time\",'%H:%M')>='22:00'"
+    question = "晚上十点以后到凌晨一点之间超过一千的付款有哪些？"
+    shown = answer(question, {"sql": sql}, tool="case_db_query", again=[{**WHOLE, "payer": "本方", "over": "1000"}])
+    assert "5,000.00" in shown and "3,000.00" in shown and "600.00" not in shown and "没有确认查全" not in shown
+    shown = answer(question, {"sql": sql}, tool="case_db_query", again=[])
+    assert "5,000.00" in shown and "600.00" not in shown and "450.75" not in shown and NAMED in shown
 
 
-def test_hours_left_out_are_read_beside_other_work(answer):
-    shown = answer(NIGHT, {"clock_from": "22:00", "clock_to": "23:59"}, text="已经提醒。", other=True)
+def test_what_the_model_said_before_it_was_sent_back_is_not_shown(answer):
+    shown = answer(NIGHT, CUT, again=[WHOLE], text="已经提醒。", other=True)
     assert all(amount in shown for amount in FOUR) and "已经提醒。" in shown
 
 
-def test_hours_there_was_no_time_to_read_are_named(answer):
-    shown = answer(NIGHT, {"clock_from": "22:00", "clock_to": "23:59"}, late=True)
-    assert "3,000.00" not in shown and "22:00 至次日 01:00 没有确认查全，以上结果可能不全。" in shown
+def test_hours_there_was_no_time_to_search_are_named(answer):
+    shown = answer(NIGHT, CUT, late=True)
+    assert "3,000.00" not in shown and NAMED in shown
 
 
-def test_a_reading_that_fails_leaves_the_answer_marked(answer, monkeypatch):
-    from app.services import canvas_query
-    monkeypatch.setattr(canvas_query.canvas_hours, "conditions", lambda one, way: [{"when": "上个月"}])
-    assert "没有确认查全" in answer(NIGHT, {"clock_from": "22:00", "clock_to": "23:59"})
+def test_what_is_left_out_beside_the_hours_does_not_hide_them(answer):
+    question = "晚上十点到凌晨一点不含工资的有哪些？"
+    assert NAMED in answer(question, CUT, again=[]) and "3,000.00" in answer(question, CUT, again=[WHOLE])
 
 
 @pytest.mark.parametrize("stop, more, marked", [("23:59", "", True), ("01:00", "", False), ("01:00", "，早上八点到九点的另做一张", False)])
@@ -131,7 +187,7 @@ def test_a_file_says_which_hours_it_lacks(books, client, desktop, stop, more, ma
     ("昨晚10点到1点", [[("22:00", "01:00")]]), ("晚上十点到次日两点", [[("22:00", "02:00")]]), ("每晚10点到2点", [[("22:00", "02:00")]]),
     ("3月5日22：00到3月6日01：00", [[("22:00", "01:00")]]), ("3月31日晚上10点到4月1日凌晨1点", [[("22:00", "01:00")]]),
     ("10点到11点", [[("10:00", "11:00"), ("22:00", "23:00")]]), ("他是不是晚上10点到凌晨1点转过钱", [[("22:00", "01:00")]]),
-    ("晚上10点到凌晨1点，不算工资", [[("22:00", "01:00")]]), ("晚上10点到凌晨1点以外的", []), ("晚上12点以后", []),
+    ("晚上10点到凌晨1点，不算工资", [[("22:00", "01:00")]]), ("晚上10点到凌晨1点不含工资的有哪些", [[("22:00", "01:00")]]), ("晚上10点到凌晨1点以外的", []), ("晚上10点到凌晨1点的不算", []), ("不在晚上10点到凌晨1点的", []), ("晚上12点以后", []),
     ("4月1日到4月15日", []), ("说得详细一点", []), ("超过三万的收款有哪几笔？", []), ("3月5日8:00到3月9日10:00", [])])
 def test_the_hours_of_a_question(question, found):
     assert canvas_dates.hours(question) == found

@@ -207,6 +207,13 @@ class Facts:
     def back(self, kept):
         vars(self).update(kept)
 
+    def anew(self, clean):
+        """Puts the books' results back to what they were at `clean`. What was learned of the question stays, and the papers."""
+        for name in ("blocks", "flows", "listed", "nothing", "unshown", "unfinished", "empties", "most", "paid", "tied", "orders", "searches",
+                     "first", "held", "shown", "repeats"):
+            setattr(self, name, copy(clean[name]))
+        self.blocks += [one for one in self.documents if one not in self.blocks]
+
     def found(self):
         return [one for one in self.blocks if one not in self.documents and not one.startswith(NONE)]
 
@@ -1050,7 +1057,7 @@ class Flows:
 
     def _checked(self, db, given):
         """The conditions held to the person's own words, where these leave no doubt. Each objection is made once."""
-        facts, asked, day = self.facts, re.sub(r"\s", "", self.facts.question), ""
+        facts, asked = self.facts, re.sub(r"\s", "", self.facts.question)
         first, last = db.execute('select min("time")::date,max("time")::date from ledger_rows').fetchone()
         if "when" in given:
             try:
@@ -1068,7 +1075,7 @@ class Flows:
                 if len(word) > 1 and len(named := [name for name in facts.parties if name.endswith(word) and re.search("[一-鿿]", name)]) == 1:
                     raise Refused(f"{error}本案有个对方叫“{named[0]}”，用户说的“{word}”如果是这个人，就去掉 when，填进 payer、payee 或 party 再查。") from None
                 raise Refused(f"{error}{self._parties()}") from None
-        self.searched = canvas_hours.search(given, day, (first, last))
+        self.searched = canvas_hours.search(given, (first, last))
         part = given.get("trade_no", "").upper()
         if part not in facts.papers and "paper" not in facts.objected and (
                 whole := next((one for one in facts.papers if part and part in re.split(r"[-_/]", one)), None)):
@@ -1326,7 +1333,8 @@ class Flows:
             if open_:
                 said.append(f"{'' if first else place}不能确定谁{word}最多" + (f"的币种：{'、'.join(open_)}" if first else "") + (f"，因为{'、'.join(why)}可能改变结果。" if why else "。"))
         if said:
-            facts.most[where, tuple(map(str, params))] = "不分本方对方，" + (f"按“{_text_long(told)}”，" if free else "") + "".join(said)
+            self.searched = replace(self.searched, most=(where, tuple(map(str, params))))
+            facts.most[self.searched.most] = "不分本方对方，" + (f"按“{_text_long(told)}”，" if free else "") + "".join(said)
 
     def _drawn(self, db, given, where, params):
         """What of it the canvas in front of the person shows, where that is not all of it."""

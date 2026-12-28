@@ -31,6 +31,7 @@ class _Task:
         self.case_id, self.case_key = cid, case_key
         self.sources = set()
         self.described = self.retried = False
+        self.clean = self.short = None  # What was read before the model's first search, and what stands when it was sent back for hours.
         self.looked = False
         self.more = 2  # Looks left to the model for a number that is nowhere to be found.
         self.carried = []  # The parts of a file's records the host has still to fetch.
@@ -106,6 +107,7 @@ class _Task:
                 text = canvas_claims.nothing_there(self.case_id, self.facts.worded)
                 return {"content": [{"type": "text", "text": text}], "library": not text and canvas_claims.in_library(self.case_id, self.facts, params.get("question", ""))}
             first = "" if params["arguments"].get("late") is True else self._ahead()
+            self.clean = self.clean or self.facts.kept()
             if params["name"] == canvas_answer.ANSWER_TOOL:
                 # Never offered to the model: the host hands in the answer before it is shown.
                 said = params["arguments"].get("text")
@@ -114,6 +116,12 @@ class _Task:
                 if (set(params["arguments"]) - {"late", "other", "file", "holds"} != {"text"} or type(holds) is not str or type(said) is not str
                         or type(late) is not bool or type(other) is not bool or type(file) is not bool):
                     raise HTTPException(400)
+                if self.short:
+                    before, self.short = self.short, None
+                    if not self.facts.searches or canvas_hours.short(self.facts):
+                        # Sent back, it still did not search them whole. What it had first stands, and the hours are named.
+                        self.facts.back(before)
+                        said = canvas_answer.uncited(said)
                 if holds:
                     # More than the file was asked: its contents, and after them whatever else there is to say.
                     self._still_current()
@@ -129,7 +137,12 @@ class _Task:
                     self._still_current()
                 if not late and not other:
                     self._pair()
-                if not late and not other and not self.retried and (again := canvas_answer.again(self.facts, said, self.described)):
+                again = "" if late or other or self.retried else canvas_answer.again(self.facts, said, self.described) or ""
+                if not late and not self.retried and (hours := canvas_hours.short(self.facts)):
+                    self.short = self.facts.kept()
+                    self.facts.anew(self.clean)
+                    again += canvas_hours.ask(hours) + "已经做过的其他事不要再做。" * other
+                if again:
                     # Asked back once. The host keeps the first answer from the person and lets the model go on.
                     self.retried = True
                     self.rounds = {}
@@ -138,8 +151,6 @@ class _Task:
                     # It turned to the books and then read nothing: the case as a whole still answers.
                     for whole in ({}, {"by": "对方"}):
                         self._run("case_db_summary", whole)
-                if not late:
-                    self._hours()
                 return {"content": [{"type": "text", "text": canvas_answer.answer(self.facts, said, other)}]}
             if self.facts.nowhere and not first:
                 self.more -= 1
@@ -245,15 +256,6 @@ class _Task:
         self.facts.unfinished.discard(canvas_flows.PAIR)
         for pair in pairs:
             self._run("case_db_summary", {"payer": pair[0], "payee": pair[1]})
-
-    def _hours(self):
-        """Hours the question names and the model did not search: the program reads them itself."""
-        before = len(self.facts.blocks)
-        for _ in range(2):  # A condition may be asked back once.
-            for one, way in canvas_hours.short(self.facts):
-                for conditions in canvas_hours.conditions(one, way):
-                    self._run("case_db_summary", conditions)
-        self.facts.ahead.update(self.facts.blocks[before:])
 
     def _run(self, name, arguments):
         before = self.facts.repeats

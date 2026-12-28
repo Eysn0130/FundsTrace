@@ -106,6 +106,10 @@ def _carries(other, one, facts):
     return one != other and (one in other or lines < more)
 
 
+def uncited(text):
+    return _CITED.sub("", text)
+
+
 def answer(facts, text, other=False):
     """`other`: the person asked for more than the books, or the model did more, such as a file or a reminder."""
     cited, text = {int(number) for number in _CITED.findall(text)}, canvas_flows.unlinked(_CITED.sub("", text)).strip()
@@ -148,6 +152,9 @@ def _results(facts, cited, held=False):
     """The results that answer. The model's choice may add to them, but leaves out nothing of a short answer:
     asked what came in and what went out, it may well name one of the two. What is left out is named."""
     shorter = canvas_hours.fuller(facts)
+    longer = [one for one in facts.searches if one not in shorter]
+    most = {key: text for key, text in facts.most.items() if not any(one.most == key for one in shorter) or any(one.most == key for one in longer)}
+    shorter = {one.block for one in shorter} - {one.block for one in longer}
     every = _whole([one for one in dict.fromkeys(facts.blocks) if one not in shorter and not (held and one in facts.carried)], facts)
     # What a longer one took in is told by it, and keeps its place.
     told = lambda block: {one for one in every if one == block or _carries(one, block, facts)}  # noqa: E731
@@ -207,4 +214,4 @@ def _results(facts, cited, held=False):
     if facts.nothing:
         said.append("另有一次查询没有查到流水，那次的条件可能与问题不符。" if shown else
                     "这次查询没有查到流水，但查询的条件可能与问题不符，不能说明没有这样的流水。请换个说法再问。")
-    return "\n\n".join(filter(None, [facts.against, *(facts.most.values() if blocks else ()), *blocks, canvas_library.compared(facts), *said])) or NOTHING
+    return "\n\n".join(filter(None, [facts.against, *(most.values() if blocks else ()), *blocks, canvas_library.compared(facts), *said])) or NOTHING

@@ -2,15 +2,15 @@
 
 The model fills in the hours of a search, and may cut 晚上十点以后到凌晨一点 down to 22:00 to 23:59. One search does not show
 that: the rest may come with the next. So nothing is refused. Before the answer is shown, the hours of all searches are set
-against those of the question, and what is missing is read by the program itself, under the conditions of the search that
-stopped short.
+against those of the question. Where some are missing, the model is sent back once to search anew, and what it finds then takes
+the place of what it found before, so that rows, conditions and sums come from one reading. What is missing after that is named.
 """
 from dataclasses import dataclass
 from datetime import date
 
 from . import canvas_dates
 
-DAY = 24 * 60
+DAY, MONTH = 24 * 60, 28
 _VIEW = {"by", "order", "limit", "original"}  # How a result is shown, not what it holds.
 
 
@@ -25,12 +25,13 @@ def _minutes(start, stop):
 class Search:
     """One search that was answered. `days` are ordinals, None where it names no day."""
     given: dict
-    when: str
     days: frozenset | None
     start: str | None
     stop: str | None
     books: tuple
+    month: bool = False  # Of a month or more.
     block: str = ""
+    most: tuple = ()  # What it wrote into `Facts.most`.
 
     @property
     def parts(self):
@@ -44,16 +45,17 @@ class Search:
         return {key: value for key, value in self.given.items() if key not in _VIEW}.items()
 
 
-def search(given, when, books):
-    """`given`: the conditions as settled. `when`: the words for the day without the hours. `books`: their first and last day."""
-    days = None
+def search(given, books):
+    """`given`: the conditions as settled, with the hours that are really searched. `books`: their first and last day."""
+    days, month = None, False
     if "when" in given:
+        month = any((b - a).days + 1 >= MONTH for a, b in given["when"])
         low, high = (date.fromisoformat(str(one)).toordinal() for one in books)
         # Outside the books there is nothing to miss.
         days = frozenset(day for a, b in given["when"] for day in range(max(a.toordinal(), low - 1), min(b.toordinal(), high) + 1))
     rest = {key: str(value) if key in ("over", "at_least", "under", "at_most") else value for key, value in given.items()
             if key not in ("when", "clock_from", "clock_to", "sources")}
-    return Search(rest, when, days, given.get("clock_from"), given.get("clock_to"), books)
+    return Search(rest, days, given.get("clock_from"), given.get("clock_to"), books, month)
 
 
 def _parts(days, start, stop):
@@ -93,7 +95,11 @@ def _nights(one, way):
 def _covers(searches, one, way):
     """Whether the searches under no more conditions than `one` has looked through all of the stretch, on its days."""
     parts = [part for other in searches if other.holds() <= one.holds() and (other.timed or not one.timed) for part in other.parts]
-    return not _missing(_parts(_nights(one, way), *way), parts, one.books)
+    if not _missing(_parts(_nights(one, way), *way), parts, one.books):
+        return True
+    # 5月 searched before and after midnight has every hour of the month's own days, and its title says which days they are.
+    # Of a single night the hours after midnight would be the wrong ones.
+    return one.month and not _missing([(one.days, found) for found in _minutes(*way)], parts, one.books)
 
 
 def _overlap(one, way):
@@ -103,55 +109,45 @@ def _overlap(one, way):
 
 
 def short(facts, alone=None):
-    """[(search, (from, to))]: the stretches of the question that no search went through, each with the search that came
-    nearest. `alone`: a search that goes into a file, held to the stretches it looked into. Another part may have the rest."""
+    """The stretches (from, to) of the question that were not searched whole. `alone`: a search that goes into a file, held
+    to the stretches it looked into. Another part may have the rest."""
     asked = canvas_dates.hours(facts.question)
-    if not asked:
-        return []
-    searches, found = [alone] if alone else facts.searches, []
-    if not searches:
-        # Only free queries were read, whose hours are not known here.
-        return [(Search({}, "", None, None, None, ()), ways[0]) for ways in asked] if facts.flows or facts.nothing else []
-    done = set()
-    for one in searches:
+    searches, found, done = [alone] if alone else facts.searches, [], set()
+    if asked and not searches and (facts.flows or facts.nothing):
+        return [ways[0] for ways in asked]  # Only free queries were read, whose hours are not known here.
+    for one in searches if asked else ():
         near = [(at, ways) for at, ways in enumerate(asked) if any(_overlap(one, way)[0] for way in ways)]
         if not one.timed and one.days is None:
             continue  # It holds every hour, and says so.
         whole = [at for at, ways in near if any(_covers(searches, one, way) for way in ways)]
-        done.update(whole)
+        done.update(whole or [at for at, _ in near])
         if not whole:
-            found += [(one, at, max(ways, key=lambda way: _overlap(one, way))) for at, ways in near]
-            done.update(at for at, _ in near)
-    if not alone and (timed := [one for one in searches if one.timed]):
-        found += [(timed[-1], at, max(ways, key=lambda way: _overlap(timed[-1], way))) for at, ways in enumerate(asked) if at not in done]
-    return list({(tuple(sorted(one.given.items())), one.when, way): (one, way) for one, _, way in found}.values())
-
-
-def conditions(one, way):
-    """What to ask to have the whole stretch, each a set of arguments of the tool."""
-    nights = _nights(one, way)
-    clock = {"clock_from": way[0], "clock_to": way[1]}
-    if nights == one.days:
-        return [{**one.given, **({"when": one.when} if one.when else {}), **clock}]
-    spans = []
-    for day in sorted(nights):
-        if spans and spans[-1][1] == day - 1:
-            spans[-1][1] = day
-        else:
-            spans.append([day, day])
-    return [{**one.given, "when": " 到 ".join(date.fromordinal(day).isoformat() for day in span), **clock} for span in spans]
+            found += [max(ways, key=lambda way: _overlap(one, way)) for _, ways in near]
+    if not alone and any(one.timed for one in searches):
+        found += [ways[0] for at, ways in enumerate(asked) if at not in done]
+    return list(dict.fromkeys(found))
 
 
 def fuller(facts):
-    """The results that a later one of the same conditions takes in, where the question did not ask for them by themselves."""
+    """The searches that another of the same conditions takes in, where the question did not ask for them by themselves."""
     asked = canvas_dates.hours(facts.question)
-    told = {one.block for one in facts.searches if any(_covers([one], one, way) for ways in asked for way in ways)}
-    return {one.block for one in facts.searches if one.timed and one.block not in told and any(
-        other.block != one.block and other.block in told and other.given == one.given and not _missing(one.parts, other.parts, one.books)
-        for other in facts.searches)} if asked else set()
+    whole = [one for one in facts.searches if any(_covers([one], one, way) for ways in asked for way in ways)]
+    return [one for one in facts.searches if one.timed and one not in whole and any(
+        other.given == one.given and not _missing(one.parts, other.parts, one.books) for other in whole)]
+
+
+def _named(ways):
+    return "、".join(f"{a} 至{'次日' if a > b else ''} {b}" for a, b in ways)
+
+
+def ask(ways):
+    """What the model is told, to search once more."""
+    return (f"用户问的是每天 {_named(ways)}，刚才没有查全。刚才查到的流水不再使用，请从头再查一次：用 case_db_summary，"
+            + "；".join(f"clock_from 填 {a}，clock_to 填 {b}" for a, b in ways)
+            + "，每段一次查完，不要分开。when 只填日期，没说日期就不填。用户说的其他条件都要填上。")
 
 
 def told(facts, alone=None):
     """What to say of the hours that are still missing."""
-    ways = dict.fromkeys(way for _, way in short(facts, alone))
-    return "问到的每天 " + "、".join(f"{a} 至{'次日' if a > b else ''} {b}" for a, b in ways) + " 没有确认查全，以上结果可能不全。" if ways else ""
+    ways = short(facts, alone)
+    return f"问到的每天 {_named(ways)} 没有确认查全，以上结果可能不全。" if ways else ""
