@@ -399,7 +399,8 @@ def test_a_run_from_its_first_case_to_its_end_and_a_restart_under_another_settin
 
 
 def _started(runner, tmp_path, monkeypatch, case, *, backend="cpu"):
-    """The run loop over one case, with stand-ins for the models: (start it, read a file of its folder)."""
+    """The run loop over one case, with stand-ins for the models: (start it, read a file of its folder). ``backend``: the
+    start its review runs on, or a list whose first entry is it."""
     from types import SimpleNamespace
 
     from app.services import model_runtime
@@ -412,7 +413,7 @@ def _started(runner, tmp_path, monkeypatch, case, *, backend="cpu"):
     (tmp_path / "set/seal.json").write_text(json.dumps({"cases/a/one.csv": sha256(b"a").hexdigest()}))
     (tmp_path / "runtime.json").write_text(json.dumps({"weights": {"d3": {"sha256": "1"}}}))
     monkeypatch.setattr(model_runtime, "from_bootstrap", lambda config: SimpleNamespace(
-        status=lambda: {"state": "ready", "review": {"state": "ready"}}, facts=lambda: {"backend": backend}, close=lambda: None))
+        status=lambda: {"state": "ready", "review": {"state": "ready"}}, facts=lambda: {"backend": backend if type(backend) is str else backend[0]}, close=lambda: None))
     monkeypatch.setattr(import_queue, "settle", lambda *_: True)
     monkeypatch.setattr(heading_meaning, "HELD_OUT", True)
     monkeypatch.setitem(runner.KINDS, "number", lambda *_: case())
@@ -549,6 +550,63 @@ def test_a_look_beyond_the_lines_that_did_not_end_is_made_up_with_the_same_limit
     assert [one["outcome"] for one in read("starts.jsonl") if one["event"] == "end" and one["pass"] == "looked"] == [
         "unread", "no_answer", "unread", "answered"]
     assert len(read("answers.jsonl")) == 1 and read("failed.jsonl") == []
+
+
+def test_a_look_that_ended_with_an_error_keeps_what_the_program_gave(runner, client, tmp_path, monkeypatch):
+    """A wrong link written in such an attempt must not disappear, also where a stop comes before the end in the log."""
+    calls, wrong = [], [["one.csv", 1], ["two.csv", 2]]
+
+    def case():
+        calls.append(True)
+        if len(calls) == 1:
+            return {**GIVEN, "path": "first"}, {"looks": [], "reviews": []}, None
+        error = _left(runner, joined=[wrong]) if len(calls) != 3 else runner.Unfinished(
+            "question_model_error", reasons=["question_model_error"], found=({**GIVEN, "joined": [wrong]}, {}, GIVEN))
+        raise error
+    start, read = _started(runner, tmp_path, monkeypatch, case)
+    start()
+    monkeypatch.setattr(runner, "stopped_by_the_lines", lambda *_: ["a"])
+    look = lambda: start("--held-out", "--start", "cpu", "--looked")
+    look(), look(), look()
+    end = runner.Log.end
+    monkeypatch.setattr(runner.Log, "end", lambda *_, **__: (_ for _ in ()).throw(KeyboardInterrupt))
+    with pytest.raises(KeyboardInterrupt):
+        look()
+    monkeypatch.setattr(runner.Log, "end", end)
+    look()
+    ends = [one for one in read("starts.jsonl") if one["event"] == "end" and one["pass"] == "looked"]
+    assert [(one["outcome"], one["unread"]) for one in ends] == [
+        ("unread", True), ("no_answer", False), ("unread", True), ("answered", True)] and len(calls) == 5
+    for kept in (ends, read("looked-details.jsonl")):
+        assert [one["answer"]["joined"] for one in kept] == [[wrong]] * 4
+        assert [one["review"] for one in kept] == [None, GIVEN, None, None]
+
+
+def test_a_look_left_unread_on_another_start_uses_up_no_repeat(runner, client, tmp_path, monkeypatch):
+    calls, backend = [], ["cpu"]
+
+    def case():
+        calls.append(True)
+        if len(calls) == 1:
+            return {**GIVEN, "path": "first"}, {"looks": [], "reviews": []}, None
+        raise _left(runner)
+    start, read = _started(runner, tmp_path, monkeypatch, case, backend=backend)
+    start()
+    monkeypatch.setattr(runner, "stopped_by_the_lines", lambda *_: ["a"])
+    look = lambda: start("--held-out", "--start", "cpu", "--looked")
+    outcomes = lambda: [one["outcome"] for one in read("starts.jsonl") if one["event"] == "end" and one["pass"] == "looked"]
+    backend[0] = "vulkan"
+    look(), look(), look()
+    assert outcomes() == ["no_answer"] * 3 and read("looked.jsonl") == []
+    backend[0] = "cpu"
+    look(), look()
+    assert read("looked.jsonl") == []
+    backend[0] = "vulkan"
+    look()  # the limit is reached, and still this start says nothing for the other
+    assert read("looked.jsonl") == []
+    backend[0] = "cpu"
+    look(), look()
+    assert outcomes() == [*["no_answer"] * 3, "unread", "unread", "no_answer", "answered"] and len(read("looked.jsonl")) == 1
 
 
 def test_a_case_the_lines_let_through_in_the_look_is_asked_until_the_review_answers(runner, client, tmp_path, monkeypatch):

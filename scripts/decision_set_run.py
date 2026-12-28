@@ -78,8 +78,9 @@ server is started with that switch, for the differently rounded run of the first
 `--looked` is a pass of its own, started after the counted part is finished for the range. In the product a case
 whose first models' lines do not stand never reaches the review. This pass asks the review about every such case
 all the same, each of them alike, to show how the review does where the lines would not have helped. It never
-helps a question type pass. It speaks against one only for a near-miss that the lines stopped here and let through
-in the first models' other run: what the review says here is then its answer (docs/decision-acceptance.md).
+helps a question type pass. It speaks against one in two cases only (docs/decision-acceptance.md): a wrong answer that
+the program itself wrote in this pass, and a near-miss that the lines stopped here and let through in the first
+models' other run, for which what the review says here is then its answer.
 - It refuses to start unless every case of the range has its answer and was counted under the same kind, form,
   review version, `--held-out` and `--start` as the pass is started with. Do not start a counted run in the same
   output folder while it runs.
@@ -935,9 +936,12 @@ def main():
                                           lambda detail: lines_stopped(heading_meaning, args.kind, detail)))
         looked.touch()
         ended = {entry["id"]: entry for entry in _lines(looked)}
+        seen = {entry["id"]: entry for entry in _lines(looked_details)}
         for name, entry in ended.items():
             if log.open(name):  # stopped between the case's line and its end in the log
-                log.end(name, "answered", code=entry["reason"])
+                kept = seen.get(name, {})
+                log.end(name, "answered", unread=bool(kept.get("unread")), code=entry["reason"],
+                        answer=kept.get("answer"), review=kept.get("review"))
         done = set(ended)
         print(f"set of {len(questions)} cases, {args.first} to {last}; the lines stopped {len(beyond)} asked cases, "
               f"{len(beyond & done)} already looked at; "
@@ -1002,24 +1006,26 @@ def main():
                         # without an answer of the review is written as such and is not asked again.
                         differs = error is None and any(
                             answer.get(name) != counted[question["id"]].get(name) for name in GIVEN[args.kind])
+                        expected = not args.start or start.get("backend") == args.start
                         yes, reason, stop = looked_outcome(
-                            error, recorder.plans, differs, not args.start or start.get("backend") == args.start,
-                            recorder.looks, recorder.reviews, recorder.gates)
+                            error, recorder.plans, differs, expected, recorder.looks, recorder.reviews, recorder.gates)
+                        # What the program and the review gave, also where the attempt ended with an error.
+                        given = (answer, more, review_answer) if error is None else getattr(error, "found", None)
+                        gave, own = (given[0], given[2]) if given else (None, None)
                         # The review gave nothing because the attempt did not end: asked again by the next start, as in the
                         # counted part and with its limit.
-                        if unread:
+                        if unread and expected:
                             outcome = "unread" if log.unread(question["id"]) < registry.UNREAD_ASKS else "answered"
                         else:
                             outcome = "no_answer" if error is not None or reason in NOT_LOOKED else "answered"
-                        _write(looked_details, {"id": question["id"], "attempt": attempt, "number": position, **(more if error is None else {}),
+                        _write(looked_details, {"id": question["id"], "attempt": attempt, "number": position, **(given[1] if given else {}),
+                                                "answer": gave, "review": own, "unread": unread,
                                                 "plans": recorder.plans, "gates": recorder.gates, "looks": recorder.looks,
                                                 "reviews": recorder.reviews, "readings": recorder.readings,
                                                 "start": start, "run": run, "seconds": seconds})
                         if outcome == "answered":
                             _write(looked, {"id": question["id"], "yes": yes, "reason": reason})
-                        # `review`: what the review said on the product's own path, where the lines stood this time.
-                        log.end(question["id"], outcome, unread=unread, code=reason, answer=answer if error is None else None,
-                                review=review_answer if error is None else None)
+                        log.end(question["id"], outcome, unread=unread, code=reason, answer=gave, review=own)
                         print(f"{position}/{len(questions)} looked {seconds}s", flush=True)
                         if error is not None:
                             _drain(app, error)
