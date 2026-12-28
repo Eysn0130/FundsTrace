@@ -302,12 +302,16 @@ def test_two_accounts_with_like_numbers_and_empty_balances_stay_two(client, make
     assert (_counted(client, cid), same_side_pairs.undecided_count(int(cid))) == (27, 0)
 
 
-@pytest.mark.parametrize("serial", ["", "SYN-BATCH-7"])
-def test_equal_rows_without_a_number_of_their_own_are_asked(client, make_case, serial):
+@pytest.mark.parametrize("serial,seconds", [("", 19), ("SYN-BATCH-7", 19), ("", 16), ("", 10)])
+def test_equal_rows_without_a_number_of_their_own_are_asked(client, make_case, serial, seconds):
+    """Also where one of the two exports writes the minute or the day alone in some of them."""
     from test_ledger_identity import _book
     cid, rows = make_case(), [(*row[:5], serial) for row in _busy(15)]
     register(client, cid, _book("long.csv", "本方账号", MAIN, rows))
-    register(client, cid, _book("short.csv", "本方账号", "6217000088880006", rows[3:]))
+    name, data = _book("short.csv", "本方账号", "6217000088880006", rows[3:])
+    for stamp, *_ in rows[9:]:
+        data = data.replace(f"{stamp:%Y-%m-%d %H:%M:%S}".encode(), f"{stamp:%Y-%m-%d %H:%M:%S}"[:seconds].encode())
+    register(client, cid, (name, data))
     assert (_counted(client, cid), same_side_pairs.undecided_count(int(cid))) == (27, 12)
 
 

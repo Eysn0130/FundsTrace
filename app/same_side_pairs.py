@@ -2309,35 +2309,45 @@ def _groups(case_id, printed=None):
 
 
 def _alike_in_two_books(case_id):
-    """``(pairs, rows)``: rows of two own numbers in two files that write one second, side, amount and balance and no two
-    transaction numbers, where the two exports are not shown to be one book and nothing speaks against it
-    (``account_identity.speaks_against``). Each counts, and is asked. A balance of zero stands on many accounts: there one
-    number that stands on no other row of either, and one other end, have to say the same. Rows that one book writes
-    several times meet those of the other one to one."""
-    found = db.q_raw(f"""
+    """``(pairs, rows)``: rows of two own numbers in two files that write one side, amount and balance, one time as far as
+    both state it, and no two transaction numbers, where the two exports are not shown to be one book and nothing speaks
+    against it (``account_identity.speaks_against``). Each counts, and is asked. A balance of zero stands on many accounts:
+    there one second, one number that stands on no other row of either, and one other end have to say the same. Rows that
+    one book writes several times meet those of the other one to one, those of one second first."""
+    if not db.q_raw("""select 1 from standing_ledger_identity_pairs where case_id=? and regexp_matches(verdict,'^(class_)?copy_')
+            limit 1""", [case_id]):
+        return set(), {}
+    near = db.q_raw(f"""
             with near as materialized (
               select left_key,right_key from standing_ledger_identity_pairs where case_id=? and regexp_matches(verdict,'^(class_)?copy_')
             ), legs as materialized (
-              select id,self_account own,currency,amount,balance,payer_account=self_account paid,trim(coalesce(trade_no,'')) number,
-                     trade_time_utc is not null utc,coalesce(trade_time_utc,trade_time) moment,
+              select id,self_account own,coalesce(currency,'') currency,amount,balance,payer_account=self_account paid,trim(coalesce(trade_no,'')) number,
+                     trade_time_utc is not null utc,coalesce(trade_time_utc,trade_time) moment,coalesce(trade_time_utc,trade_time)::date as day,
+                     trade_time_utc is null and trade_time=trade_time::date dated,
                      coalesce(case when payer_account=self_account then payee_account else payer_account end,'') peer,
-                     count(*) over (partition by self_account,trim(coalesce(trade_no,'')))=1 lone,
-                     row_number() over (partition by self_account,currency,amount,balance,payer_account=self_account,trade_time_utc is not null,
-                       coalesce(trade_time_utc,trade_time) order by trim(coalesce(trade_no,'')),id) place
-              from {_spelled(case_id, _book(case_id))} where case_id=? and balance is not null and amount<>0 and trade_time<>trade_time::date
+                     count(*) over (partition by self_account,trim(coalesce(trade_no,'')))=1 lone
+              from {_spelled(case_id, _book(case_id))} where case_id=? and balance is not null and amount<>0 and trade_time is not null
                 and self_account in (select left_key from near union select right_key from near)
                 and id in (select id from {_standing_flows(case_id)} where case_id=?)
+              qualify row_number() over (partition by own,currency,amount,balance,paid,utc,day order by moment,number,id)<={GROUP_LIMIT}
             )
-            select a.id one,b.id other,a.number,b.number number2,a.balance=0 zero from near join legs a on a.own=near.left_key
-              join legs b on b.own=near.right_key and b.moment=a.moment and b.utc=a.utc and b.amount=a.amount and b.balance=a.balance
-                and b.paid=a.paid and b.place=a.place and b.currency is not distinct from a.currency
-            where a.balance<>0 or a.number=b.number and a.lone and b.lone and a.peer=b.peer""", [case_id] * 3) if db.q_raw(
-        "select 1 from standing_ledger_identity_pairs where case_id=? and regexp_matches(verdict,'^(class_)?copy_') limit 1", [case_id]) else []
-
-    def one_number(row):
+            select a.id one,b.id other,a.number,b.number number2,a.balance=0 zero,a.moment<>b.moment coarse,a.dated or b.dated dated,a.own,b.own own2
+            from near join legs a on a.own=near.left_key join legs b on b.own=near.right_key and b.day=a.day and b.utc=a.utc
+              and b.amount=a.amount and b.balance=a.balance and b.paid=a.paid and b.currency=a.currency
+            where case when a.balance=0 then a.moment=b.moment and not a.dated and a.number=b.number and a.lone and b.lone and a.peer=b.peer
+                       else a.moment=b.moment or a.dated or b.dated or date_trunc('minute',a.moment)=date_trunc('minute',b.moment)
+                         and (second(a.moment)=0 or second(b.moment)=0) end
+            order by coarse,dated,a.moment,b.moment,a.number<>b.number,a.number,b.number,a.id,b.id""", [case_id] * 3)
+    found, met = [], set()
+    for row in near:
         numbers = [import_posting_overlap.stated_trade_no({"trade_no": row[side]}) for side in ("number", "number2")]
-        return all(numbers) and numbers[0] == numbers[1] or not row["zero"] and not all(numbers)
-    found = [row for row in found if one_number(row)]
+        if (all(numbers) and numbers[0] != numbers[1]) or row["zero"] and not all(numbers):
+            continue
+        # One row may be asked beside each further book, and beside one row of it.
+        ends = (row["one"], row["own2"]), (row["other"], row["own"])
+        if met.isdisjoint(ends):
+            met.update(ends)
+            found.append(row)
     flows = sorted({row[side] for row in found for side in ("one", "other")})
     rows, confirmed = (_rows(case_id, flows), _confirmed(case_id, flows)) if flows else ({}, set())
     pairs = {(min(pair), max(pair)) for row in found if not confirmed.intersection(pair := (row["one"], row["other"]))
