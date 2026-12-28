@@ -731,6 +731,11 @@
             },
             "title": "Undecided Rows",
             "type": "array"
+          },
+          "unjudged_files": {
+            "default": 0,
+            "title": "Unjudged Files",
+            "type": "integer"
           }
         },
         "required": [

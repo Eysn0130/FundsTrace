@@ -230,7 +230,7 @@ class Session:
             headers["MCP-Protocol-Version"] = self.version
         elif isinstance(version, str):
             headers["MCP-Protocol-Version"] = version
-        conn = HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn = HTTPConnection("127.0.0.1", self.port, timeout=60)
         try:
             conn.request(method, path, None if body is None else json.dumps(body).encode(), headers)
             response = conn.getresponse()

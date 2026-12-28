@@ -454,8 +454,7 @@ def folds(case_id, links, classes, settled, apart, serials, withheld=frozenset()
     counterpart (``mirror_pairs.rebuild``), so it does not count, and another book's receipt of it is still heard."""
     reversals, paired = classes.reversals
     case = Case(case_id, links=links, settled=settled, apart=apart, marked=frozenset({*reversals, *paired, *withheld}), classes=classes)
-    # Nor is a row around a pair explained by an end that only such an answer gave another.
-    written = {end: read for end, read in (written or {}).items() if settled.get(end[0], end[0]) is not None}
+    written = _unmodelled(written or {}, settled, classes)
     less, asked = frozenset(), [(number, book) for number, met in case.pairs.items() for book in {pair.book for pair, _ in met}]
     while proved := {key: answer.payments for key in asked if (answer := case.answer(*key, less, unasked=True)).proved
                      and not settled.keys() >= {one for pair in answer.payments for one in pair}}:
@@ -532,6 +531,12 @@ def _witnessed(case_id, number, book, witness, found=None):
     if len({row["other"] for row in rows if counterparty.given(row["other"])}) < 2:
         return "witness_one_party"
     return None
+
+
+def _unmodelled(ends, settled, classes):
+    """The ends that may explain a row around a pair: none that only a model's answer gave a record, whichever print of the
+    posting it is read on (``settled`` names the kept one alone)."""
+    return {end: read for end, read in ends.items() if settled.get(classes.rep(end[0]), end[0]) is not None}
 
 
 def _against(case, found, classes, serials, ends):
