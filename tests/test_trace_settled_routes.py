@@ -1,10 +1,11 @@
 """Destinations the balance settles by itself: a debit that spends the account to zero, and one whose
 original names no payee. Every expected share is worked by hand from the synthetic ledger."""
+from datetime import datetime
 import json
 
 import pytest
 
-from app import db
+from app import db, principal_ledger
 from app.services.decisions import queue, registry
 from test_product_card_queue import local  # noqa: F401
 from test_proven_destinations import A, B, C, D, E, NAMES, graph, imported, judge, rows_by, statement, trace
@@ -627,13 +628,15 @@ def test_a_record_of_the_account_far_from_the_step_decides_it_again(client, make
     assert tracing.refresh(cid) and _kept(client, cid, anchor) == before
 
 
-def _by_card(client, cid):
-    """A payment that names its card alone may be of any account."""
+def _by_card(client, cid, *, back=False):
+    """A payment that names its card alone may be of any account. ``back``: the card receives it again a minute later."""
     from test_folder_evidence import accepted, table, transaction
-    accepted(client, cid, [("flows.csv", table("transaction", [transaction(**{
-        "交易账号": "", "交易金额": "50.00", "交易余额": "7.00", "交易时间": "2026-05-01 10:30:30", "交易流水号": "SYN-CARD1"})]))])
+    rows = [{"交易时间": "2026-05-01 10:30:30", "交易余额": "7.00", "交易流水号": "SYN-CARD1"},
+            {"交易时间": "2026-05-01 10:31:30", "交易余额": "57.00", "交易流水号": "SYN-CARD2", "收付标志": "进"}][:1 + back]
+    accepted(client, cid, [("flows.csv", table("transaction", [
+        transaction(**{"交易账号": "", "交易金额": "50.00", **row}) for row in rows]))])
     assert [row["state"] for row in db.q_raw("select state from resolved_endpoints where case_id=? and role='self' and state<>'resolved'",
-                                             [cid])] == ["card_only"]
+                                             [cid])] == ["card_only"] * len(rows)
 
 
 def _undone(client, cid):
@@ -671,16 +674,58 @@ def test_a_far_record_leaves_what_a_package_brought_as_the_refresh_does(client, 
     assert _kept(client, other, anchor) == brought
 
 
+def _missing(raw, units):
+    """``_sealed`` without a payment of so much between its two payments: from the second on each balance is lower."""
+    lines = raw.decode().splitlines(keepends=True)
+    for number, line in enumerate(lines[5:], 5):
+        cells = line.split(",")
+        cells[8] = f"{float(cells[8]) - units:.2f}"
+        lines[number] = ",".join(cells)
+    return "".join(lines).encode()
+
+
 @pytest.mark.parametrize("opening", [1000, 0], ids=["bounded", "drawn"])
-def test_a_record_of_no_settled_account_decides_the_step_again(client, make_case, opening):
+def test_a_record_of_no_settled_account_leaves_a_step_whose_balances_close(client, make_case, opening):
+    """A holds 90.02 (80.02) before the 50.00 paid by an unknown card at 10:30:30 and, after its own 30.02 at 11:00:00,
+    60.00 (50.00): nothing else left it between. Of the 50.03 A paid, at most the 10.00 (0.00) held before the credit of
+    100.03 can come from elsewhere. So 40.03 to 50.03 (all of it) is of the credit, with that payment as without it."""
     from app.services import tracing
     cid, ids, _ = _case(client, make_case, _sealed(opening))
     anchor = ids[B, A, "100.03"]
     trace(client, cid, anchor)
     before = _kept(client, cid, anchor)
     _by_card(client, cid)
+    assert _kept(client, cid, anchor) == before and before[0] == [] and not graph(client, cid)["trace_stale"]
+    proof = _step(client, cid, anchor)["proof"]
+    assert (proof["lower"], proof["upper"]) == (("40.03", "50.03") if opening else ("50.03", "50.03"))
+    tracing.mark_stale(cid)
+    assert tracing.refresh(cid) and _kept(client, cid, anchor) == before
+
+
+def test_a_payment_the_balances_miss_leaves_no_bounds_with_or_without_a_record_that_may_be_it(client, make_case):
+    """A's balances fall by 50.00 more than its payments between 10:00 and 11:00, and an unknown card paid just that."""
+    cid, ids, _ = _case(client, make_case, _missing(_sealed(1000), 50))
+    trace(client, cid, ids[B, A, "100.03"])
+    day = cid, A, "CNY", datetime(2026, 5, 1), datetime(2026, 5, 1, 23)
+    assert _kept(client, cid, ids[B, A, "100.03"]) == (["no_exact_amount"], set()) and principal_ledger.read(*day)["reasons"] == []
+    _by_card(client, cid)
+    assert _kept(client, cid, ids[B, A, "100.03"]) == (["no_exact_amount"], set())
+    assert principal_ledger.read(*day)["reasons"] == ["account_ledger_identity_unknown"]
+
+
+@pytest.mark.parametrize("opening", [1000, 0], ids=["bounded", "drawn"])
+def test_a_record_of_no_settled_account_decides_the_step_again(client, make_case, opening):
+    """The card pays 50.00 and receives it a minute later: had A made both, its balances would not show it, and the
+    50.00 that came back could pay all of the 30.02."""
+    from app.services import tracing
+    cid, ids, _ = _case(client, make_case, _sealed(opening))
+    anchor = ids[B, A, "100.03"]
+    trace(client, cid, anchor)
+    before = _kept(client, cid, anchor)
+    assert before[0] == [] and len(before[1]) == (0 if opening else 2)
+    _by_card(client, cid, back=True)
     found = _kept(client, cid, anchor)
-    assert found == (["no_exact_amount"], set()) != before and not graph(client, cid)["trace_stale"]
+    assert found == (["no_exact_amount"], set()) and not graph(client, cid)["trace_stale"]
     tracing.mark_stale(cid)
     assert tracing.refresh(cid) and _kept(client, cid, anchor) == found
     [batch] = db.q_raw("select batch_id from flows where case_id=? and trade_no='SYN-CARD1'", [cid])
