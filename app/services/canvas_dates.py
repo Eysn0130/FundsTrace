@@ -126,15 +126,30 @@ def _one_night(match):
 
 
 def hours(question):
-    """The stretches of the day a question names from one clock to another, or from or up to one: for each, the ways it
+    """The stretches of the day a question names: for each, the ways it reads as (from, to)."""
+    return _stretches(question)[0]
+
+
+_HOUR = re.compile(rf"{_PERIOD}|午夜|小时|\d{{1,2}}[点时:]")
+
+
+def one_stretch(question):
+    """Whether the question names one stretch and speaks of no other hour or part of the day."""
+    found, rest = _stretches(question)
+    return len(found) == 1 and not _HOUR.search(rest)
+
+
+def _stretches(question):
+    """(what `hours` gives, the question without them). The stretches of the day a question names from one clock to another, or from or up to one: for each, the ways it
     reads as (from, to). 晚上10点到1点 reads one way, 10点到11点 may be the evening's too. A single 晚上10点 is no stretch:
     whether it means the minute or the hour is not said."""
     plain = re.sub(r"\s+", "", _digits(re.sub("两(?=[点时])", "二", question))).replace("：", ":")
     plain = re.sub(r"(?<=[点时半分钟])(?:多|左右|过(?=[后到至以之]))|[，,、](?=[到至])", "", plain)
     plain = re.sub(rf"(?:(\d{{1,2}})月)?(\d{{1,2}})[日号]((?:{_PERIOD})?的?\d{{1,2}}[:点时][^，,。到至]{{0,5}})[到至](?:(\d{{1,2}})月)?(\d{{1,2}})[日号]", _one_night, plain)
     plain = re.sub(rf"({_CLOCK})[和与跟]({_CLOCK})(?=之间)", r"\1到\7", plain)
-    found = []
+    found, rest = [], []
     for clause in _CLAUSE.split(plain):
+        at = 0
         for match in _CLOCKS.finditer(clause):
             start, stop = match.groups()[1:6], match.groups()[8:13]
             if not (stop[1] or match["after"] or match["before"]) or _NOT_BEFORE.search(clause[:match.start()]) or _NOT_AFTER.search(clause[match.end():]):
@@ -154,9 +169,13 @@ def hours(question):
                     continue
                 if way not in ways:
                     ways.append(way)
+            if ways:
+                rest.append(clause[at:match.start()])
+                at = match.end()
             if ways and ways not in found:
                 found.append(ways)
-    return found
+        rest.append(clause[at:])
+    return found, "，".join(rest)
 
 
 def ranges(text, first, last):

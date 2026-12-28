@@ -44,6 +44,8 @@ def answer(books, client, desktop):  # noqa: F811
                 "name": name, "arguments": arguments, "question": question}})
         def search(name, arguments):
             told = call(name, arguments)["content"][0]["text"]
+            if told.startswith("核对条件"):  # Asked back once, and meant.
+                told = call(name, arguments)["content"][0]["text"]
             assert "核对条件" not in told and "读不出" not in told, told
         for one in searches:
             search(tool, one)
@@ -135,6 +137,35 @@ def test_one_of_two_people_searched_short_is_seen(answer):
     both = [{**WHOLE, "payee": one} for one in ("测试周二", "测试吴三")]
     shown = answer(question, both[1], {**CUT, "payee": "测试周二"}, again=both)
     assert "8,450.75" in shown and "5,450.75" not in shown and "600.00" in shown and len(results(shown)) == 2
+
+
+@pytest.mark.parametrize("question, other, amount", [
+    ("他一共收了多少？晚上十点到凌晨一点付出多少？", {"payee": "本方"}, "214,850.00"), ("五月份收了多少钱？晚上十点到凌晨一点转过钱吗？", {"payee": "本方", "when": "五月"}, "20,600.00")])
+def test_what_was_not_cut_short_stays_when_the_model_is_sent_back(answer, question, other, amount):
+    for again in ([{**WHOLE, "payer": "本方"}], [other, {**WHOLE, "payer": "本方"}]):
+        shown = answer(question, other, {**CUT, "payer": "本方"}, again=again)
+        assert amount in shown and "9,050.75" in shown and "6,050.75" not in shown and len(results(shown)) == 2 and "没有确认查全" not in shown, shown
+    shown = answer(question, other, {**CUT, "payer": "本方"}, again=[])
+    assert amount in shown and "6,050.75" in shown and NAMED in shown
+
+
+def test_a_person_left_out_the_second_time_is_not_lost(answer):
+    shown = answer("晚上十点到凌晨一点给测试周二和测试吴三各转过多少？", {**CUT, "payee": "测试周二"}, {**CUT, "payee": "测试吴三"}, again=[{**WHOLE, "payee": "测试周二"}])
+    assert "600.00" in shown and NAMED in shown
+
+
+@pytest.mark.parametrize("more, part", [
+    ("其中零点以后有几笔？", {"clock_from": "00:00", "clock_to": "01:00"}), ("其中十一点的有几笔？", {"clock_from": "23:00", "clock_to": "23:59"}),
+    ("半夜十二点以前几笔？", CUT)])
+def test_a_part_the_question_asks_for_is_shown(answer, more, part):
+    for searches in ([WHOLE, part], [part, WHOLE]):
+        shown = answer("晚上十点到凌晨一点转过钱吗？" + more, *searches)
+        assert len(results(shown)) + shown.count("没有查到流水：") == 2 and "没有确认查全" not in shown, shown
+
+
+def test_a_search_without_hours_is_not_held_to_a_stretch_searched_whole(answer):
+    shown = answer("5月6日收了多少？晚上十点到凌晨一点付了多少？", {"when": "5月6日", "payee": "本方"}, {**WHOLE, "payer": "本方"})
+    assert "没有确认查全" not in shown and "9,050.75" in shown
 
 
 @pytest.mark.parametrize("searches", [

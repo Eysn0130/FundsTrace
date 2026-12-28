@@ -31,7 +31,7 @@ class _Task:
         self.case_id, self.case_key = cid, case_key
         self.sources = set()
         self.described = self.retried = False
-        self.clean = self.short = None  # What was read before the model's first search, and what stands when it was sent back for hours.
+        self.short = None  # What stands, and the searches that stopped short, when it was sent back for hours.
         self.looked = False
         self.more = 2  # Looks left to the model for a number that is nowhere to be found.
         self.carried = []  # The parts of a file's records the host has still to fetch.
@@ -107,7 +107,6 @@ class _Task:
                 text = canvas_claims.nothing_there(self.case_id, self.facts.worded)
                 return {"content": [{"type": "text", "text": text}], "library": not text and canvas_claims.in_library(self.case_id, self.facts, params.get("question", ""))}
             first = "" if params["arguments"].get("late") is True else self._ahead()
-            self.clean = self.clean or self.facts.kept()
             if params["name"] == canvas_answer.ANSWER_TOOL:
                 # Never offered to the model: the host hands in the answer before it is shown.
                 said = params["arguments"].get("text")
@@ -117,8 +116,8 @@ class _Task:
                         or type(late) is not bool or type(other) is not bool or type(file) is not bool):
                     raise HTTPException(400)
                 if self.short:
-                    before, self.short = self.short, None
-                    if not self.facts.searches or canvas_hours.short(self.facts):
+                    (before, cut), self.short = self.short, None
+                    if not canvas_hours.replaced(self.facts, cut):
                         # Sent back, it still did not search them whole. What it had first stands, and the hours are named.
                         self.facts.back(before)
                         said = canvas_answer.uncited(said)
@@ -138,9 +137,10 @@ class _Task:
                 if not late and not other:
                     self._pair()
                 again = "" if late or other or self.retried else canvas_answer.again(self.facts, said, self.described) or ""
-                if not late and not self.retried and (hours := canvas_hours.short(self.facts)):
-                    self.short = self.facts.kept()
-                    self.facts.anew(self.clean)
+                hours, cut = ([], []) if late or self.retried else canvas_hours.short(self.facts)
+                if hours:
+                    self.short = self.facts.kept(), cut
+                    self.facts.anew(cut)
                     again += canvas_hours.ask(hours) + "已经做过的其他事不要再做。" * other
                 if again:
                     # Asked back once. The host keeps the first answer from the person and lets the model go on.

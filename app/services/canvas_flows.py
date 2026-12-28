@@ -207,12 +207,23 @@ class Facts:
     def back(self, kept):
         vars(self).update(kept)
 
-    def anew(self, clean):
-        """Puts the books' results back to what they were at `clean`. What was learned of the question stays, and the papers."""
-        for name in ("blocks", "flows", "listed", "nothing", "unshown", "unfinished", "empties", "most", "paid", "tied", "orders", "searches",
-                     "first", "held", "shown", "repeats"):
-            setattr(self, name, copy(clean[name]))
-        self.blocks += [one for one in self.documents if one not in self.blocks]
+    def anew(self, cut):
+        """Takes back the searches that stopped short, or what free queries showed where nothing else was read."""
+        if not self.searches:
+            self.flows, self.nothing = {}, False
+        self.searches = [one for one in self.searches if one not in cut]
+        kept = {one.block for one in self.searches}
+        gone = {one.block for one in cut} - kept
+        self.blocks = [one for one in self.blocks if one not in gone]
+        for one in cut:
+            if one.most not in {other.most for other in self.searches}:
+                self.most.pop(one.most, None)
+        # A free query may show them again.
+        places = lambda blocks: {int(flow) for block in blocks for flow in re.findall(r"\(ftrow:(\d+)\)", block)}  # noqa: E731
+        self.listed -= places(gone) - places(self.blocks)
+        if self.first in gone:
+            self.first, self.held, self.shown = "", frozenset(), False
+        self.repeats = 0
 
     def found(self):
         return [one for one in self.blocks if one not in self.documents and not one.startswith(NONE)]
