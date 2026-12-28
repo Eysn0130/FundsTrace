@@ -19,10 +19,10 @@ def _reopen(database):
 
 @pytest.mark.parametrize("last_debit_balance,folded", [("958.59", True), ("958.58", False)])
 def test_two_bank_excerpts_need_independent_ledger_support(client, database, make_case, last_debit_balance, folded):
-    # Same local number and second, but no common bank posting contract.
+    # One second, numbers of their own, and no common bank posting contract.
     cid = make_case("SYN two bank excerpts")
     original = entries()
-    original[3]["对手开户银行"] = "SYN Other Institution"
+    original[3].update({"对手开户银行": "SYN Other Institution", "交易流水号": "SYN-PAIR-B1"})
     raw = encoded(original)
     view, _ = add_source(client, cid, raw)
     base = f"/api/v1/cases/{cid}"
@@ -71,10 +71,10 @@ def test_two_bank_excerpts_need_independent_ledger_support(client, database, mak
         {**original[index], "交易流水号": "SYN-PREV-" + number, "交易时间": "2038-02-04 " + stamp,
          "交易金额": amount, "交易余额": balance}
         for index, number, stamp, amount, balance in (
-            (0, "EARLY-A", "08:51:00", "2.00", "1001.00"),
-            (2, "EARLY-B", "08:51:00", "3.00", "1999.00"),
-            (0, "LATE-A", "09:11:00", "4.00", last_debit_balance),
-            (2, "LATE-B", "09:11:00", "5.00", "2042.41"),
+            (0, "EARLY-A1", "08:51:00", "2.00", "1001.00"),
+            (2, "EARLY-B1", "08:51:00", "3.00", "1999.00"),
+            (0, "LATE-A1", "09:11:00", "4.00", last_debit_balance),
+            (2, "LATE-B1", "09:11:00", "5.00", "2042.41"),
         )]
     _, support = add_source(client, cid, encoded(witnesses), "balance-witnesses.csv")
     totals = (7, "53.41") if folded else (8, "90.82")
@@ -104,40 +104,44 @@ def test_reused_serial_cannot_ignore_an_independent_reference_on_duplicate_suppo
     assert len(graph["mirror_pending"]) == 1
 
 
-def test_matching_local_serials_can_belong_to_different_transfers(client, make_case):
-    # The same two visible postings as above also admit a two-payment history.
-    # Each of the missing counterparts is 101 s from the visible one. The
-    # missing two are 202 s apart and cannot be each other's counterpart.
+@pytest.mark.parametrize("shared", [True, False], ids=["one number", "two numbers"])
+def test_one_number_of_one_second_tells_the_pair_among_two_payments(client, make_case, shared):
+    # The history behind these rows is two payments, each received 101 s later: the payment of 09:00:01 is the second,
+    # the receipt of 09:00:01 the first's. Under one number the two are read as one transfer (v44) and one payment is
+    # counted short: the residual risk docs/money-contract.md states for two ledgers that number on their own.
+    # Under two numbers nothing tells which receipt is whose, and the two are never folded as one.
     cid = make_case("SYN opposite sides of two payments")
     original = entries()
     original[3]["对手开户银行"] = "SYN Other Institution"
+    if not shared:
+        original[3]["交易流水号"] = "SYN-PAIR-B1"
     add_source(client, cid, encoded(original))
     observed = targets(client, cid)
     graph = tracked_graph(client, cid, observed)
-    assert (graph["transaction_count"], graph["edges"][0]["total"]) == (2, "74.82")
+    assert (graph["transaction_count"], len(graph["mirror_pending"])) == ((1, 0) if shared else (2, 1))
     # Both complete books balance to the cent, including the previously
-    # visible 1.00 postings. The 37.41 debit and credit with SYN-PAIR
-    # are respectively the second and first payment.
+    # visible 1.00 postings.
     rest = [
-        {**original[0], "交易流水号": "SYN-PREV-OPEN-A", "交易时间": "2038-02-04 08:51:00",
+        {**original[0], "交易流水号": "SYN-PREV-OPEN-A1", "交易时间": "2038-02-04 08:51:00",
          "交易金额": "2.00", "交易余额": "1038.41"},
-        {**original[1], "交易流水号": "SYN-FIRST-DEBIT", "交易时间": "2038-02-04 08:58:20", "交易余额": "1001.00"},
-        {**original[0], "交易流水号": "SYN-PREV-CLOSE-A", "交易时间": "2038-02-04 09:11:00",
+        {**original[1], "交易流水号": "SYN-FIRST-DEBIT1", "交易时间": "2038-02-04 08:58:20", "交易余额": "1001.00"},
+        {**original[0], "交易流水号": "SYN-PREV-CLOSE-A1", "交易时间": "2038-02-04 09:11:00",
          "交易金额": "4.00", "交易余额": "958.59"},
-        {**original[2], "交易流水号": "SYN-PREV-OPEN-B", "交易时间": "2038-02-04 08:51:00",
+        {**original[2], "交易流水号": "SYN-PREV-OPEN-B1", "交易时间": "2038-02-04 08:51:00",
          "交易金额": "3.00", "交易余额": "1999.00"},
-        {**original[3], "交易流水号": "SYN-SECOND-CREDIT", "交易时间": "2038-02-04 09:01:42", "交易余额": "2074.82"},
-        {**original[2], "交易流水号": "SYN-PREV-CLOSE-B", "交易时间": "2038-02-04 09:11:00",
+        {**original[3], "交易流水号": "SYN-SECOND-CREDIT1", "交易时间": "2038-02-04 09:01:42", "交易余额": "2074.82"},
+        {**original[2], "交易流水号": "SYN-PREV-CLOSE-B1", "交易时间": "2038-02-04 09:11:00",
          "交易金额": "5.00", "交易余额": "2079.82"},
     ]
     add_source(client, cid, encoded(rest), "other-postings.csv")
     all_four = targets(client, cid)
-    assert sorted(row["trade_no"] for row in all_four) == ["SYN-FIRST-DEBIT", "SYN-PAIR", "SYN-PAIR", "SYN-SECOND-CREDIT"]
-    current = client.get("/api/graph", params={"case_id": cid}).json()
+    assert len(all_four) == 4
+    current = tracked_graph(client, cid, all_four)
     edge, = current["edges"]
-    assert set(map(str, edge["ids"])) == {row["id"] for row in observed}
-    assert (current["transaction_count"], edge["cnt"], edge["total"]) == (2, 2, "74.82")
-    assert current["funds"]["confirmed_event_count"] == 0
+    assert (current["transaction_count"], edge["total"]) == ((3, "112.23") if shared else (4, "149.64"))
+    [group] = current["mirror_pending"]
+    waiting = {row["id"] for row in all_four} - ({row["id"] for row in observed} if shared else set())
+    assert set(group["member_ids"]) == waiting and current["funds"]["confirmed_event_count"] == 0
 
 
 @pytest.mark.parametrize("account,direction,stamp,unit,folded", [
@@ -155,7 +159,7 @@ def test_third_book_can_disprove_a_native_balance_movement(
     add_source(client, cid, encoded(rows))
     _check_reused_pair(client, cid, folded=True)
     extra = {**rows[0], "交易账号": "SYN-C", "交易卡号": "SYN-C", "交易对手账卡号": account,
-             "交易时间": "2038-02-04 " + stamp, "交易流水号": "SYN-OTHER-OP", "交易币种": unit,
+             "交易时间": "2038-02-04 " + stamp, "交易流水号": "SYN-OTHER-OP1", "交易币种": unit,
              "交易金额": "5.00", "交易余额": "995.00", "收付标志": direction}
     _, source = add_source(client, cid, encoded([extra]), "third.csv")
     _check_reused_pair(client, cid, folded=folded)
@@ -176,10 +180,10 @@ def test_third_book_receipts_cannot_share_one_corresponding_posting(client, make
     assert balance_chain.closed_by_time(cid, spans) == [False, False]
     # The debit of 23.54 preceding the target can explain only one receipt.
     first = {**rows[0], "交易账号": "SYN-C", "交易卡号": "SYN-C", "交易对手账卡号": "SYN-A",
-             "交易时间": "2038-02-04 08:50:05", "交易流水号": "SYN-C-FIRST",
+             "交易时间": "2038-02-04 08:50:05", "交易流水号": "SYN-C-FIRST1",
              "交易余额": "1023.54", "收付标志": "进"}
     add_source(client, cid, encoded([first]), "first.csv")
     _check_reused_pair(client, cid, folded=True)
-    second = {**first, "交易时间": "2038-02-04 08:50:06", "交易流水号": "SYN-C-SECOND", "交易余额": "1047.08"}
+    second = {**first, "交易时间": "2038-02-04 08:50:06", "交易流水号": "SYN-C-SECOND1", "交易余额": "1047.08"}
     add_source(client, cid, encoded([second]), "second.csv")
     _check_reused_pair(client, cid, folded=False)

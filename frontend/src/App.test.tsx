@@ -103,6 +103,60 @@ describe('FundsTrace case workspace', () => {
     } finally { h.close(); }
   });
 
+  it('sends every quick case choice, also back to the case shown, and stays quiet about the ones given up', async () => {
+    const h = embeddedHost();
+    try {
+      render(<App api={fakeApi()} embedded />); h.bind();
+      await screen.findByRole('button', { name: '核对流水 SYN-1' });
+      const choices = () => h.requests().filter(request => request.action === 'select-case');
+      const first = screen.getByRole('button', { name: '合成案件甲' }), second = screen.getByRole('button', { name: '合成案件乙' });
+      fireEvent.click(second); fireEvent.click(second);
+      expect(choices().map(request => request.payload)).toEqual([{ caseId: '2' }]);
+      await act(async () => { await Promise.resolve(); });
+      fireEvent.click(first);
+      expect(choices().map(request => request.payload)).toEqual([{ caseId: '2' }, { caseId: '1' }]);
+      await act(async () => h.send({ type: 'result', requestId: choices()[0].requestId, ok: false, superseded: true, error: '合成让位' }));
+      await act(async () => h.send({ type: 'result', requestId: choices()[1].requestId, ok: true }));
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('合成案件甲');
+      expect((screen.getByRole('button', { name: '导入流水' }) as HTMLButtonElement).disabled).toBe(false);
+      fireEvent.click(first); expect(choices()).toHaveLength(2);
+    } finally { h.close(); }
+  });
+
+  it('keeps the case list in place while it is read again', async () => {
+    const h = embeddedHost(), api = fakeApi(), read = api.cases;
+    try {
+      render(<App api={api} embedded />); h.bind();
+      await screen.findByRole('button', { name: '核对流水 SYN-1' });
+      let answer = () => {};
+      api.cases = vi.fn(signal => new Promise<void>(done => { answer = done; }).then(() => read(signal)));
+      await act(async () => h.send({ type: 'cases-changed' }));
+      expect(api.cases).toHaveBeenCalledOnce();
+      fireEvent.click(screen.getByRole('button', { name: '合成案件乙' }));
+      expect(h.requests().at(-1)).toMatchObject({ action: 'select-case', payload: { caseId: '2' } });
+      await act(async () => answer());
+      expect(screen.getByRole('button', { name: '合成案件乙' })).toBeTruthy();
+    } finally { h.close(); }
+  });
+
+  it('keeps a refused case choice readable after the list it caused is read again', async () => {
+    const h = embeddedHost(), api = fakeApi(), read = api.cases;
+    try {
+      render(<App api={api} embedded />); h.bind();
+      await screen.findByRole('button', { name: '核对流水 SYN-1' });
+      fireEvent.click(screen.getByRole('button', { name: '合成案件乙' }));
+      let answer = () => {};
+      api.cases = vi.fn(signal => new Promise<void>(done => { answer = done; }).then(() => read(signal)));
+      await act(async () => h.send({ type: 'cases-changed' }));
+      await act(async () => h.send({ type: 'result', requestId: h.requests().at(-1)!.requestId, ok: false, error: '合成案件已不存在' }));
+      await act(async () => answer());
+      expect(screen.getByRole('alert').textContent).toContain('合成案件已不存在');
+      api.cases = read; fireEvent.click(screen.getByRole('button', { name: '重新加载案件' }));
+      expect(screen.queryByRole('alert')).toBeNull();
+    } finally { h.close(); }
+  });
+
   it('keeps a current operation error visible when the idle context precedes its result', async () => {
     const h = embeddedHost();
     try {

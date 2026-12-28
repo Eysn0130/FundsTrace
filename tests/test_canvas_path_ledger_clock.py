@@ -116,7 +116,7 @@ def test_date_only_credit_is_a_strict_step_only_when_its_order_is_proved(client,
 def test_same_second_folded_transfer_is_one_strict_path_in_either_import_order(client, make_case, payee_first):
     case = make_case("Synthetic canvas same-second mirror")
     stamp = "2026-06-02 10:00:00"
-    payer = ("payer.csv", csv_rows([plain("SYN-A", "SYN-A", "SYN-B", stamp, "SYN-B1", "58.93")]))
+    payer = ("payer.csv", csv_rows([plain("SYN-A", "SYN-A", "SYN-B", stamp, "SYN-A1", "58.93")]))
     payee = ("payee.csv", csv_rows([plain("SYN-B", "SYN-A", "SYN-B", stamp, "SYN-B1", "141.07", "1"),
                                     plain("SYN-B", "SYN-B", "SYN-C", stamp, "SYN-B2", "100.00", "2")]))
     for source in ((payee, payer) if payee_first else (payer, payee)):
@@ -328,7 +328,7 @@ def test_left_out_steps_are_counted_only_when_they_could_reach_the_end(client, m
         row("SYN-B", "SYN-C", 1, "SYN-B-DEAD1", "50.00", "50.00", "2"),
         row("SYN-X", "SYN-B", 2, "SYN-B-IN2", "100.00", "150.00", "3"),
         row("SYN-B", "SYN-C", 3, "SYN-B-DEAD2", "50.00", "100.00", "4"),
-        row("SYN-B", "SYN-Z", 4, "SYN-B-OUT", "100.00", "0.00", "5"),
+        row("SYN-B", "SYN-Z", 4, "SYN-B-OUT1", "100.00", "0.00", "5"),
         row("SYN-X", "SYN-B", 5, "SYN-B-IN3", "100.00", "100.00", "6")]))], scope_bank=None)
     tracked(client, case)
     result = strict(client, case, "SYN-X", "SYN-Z")

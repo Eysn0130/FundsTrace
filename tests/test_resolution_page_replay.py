@@ -102,7 +102,7 @@ def test_replay_damage_rolls_back_the_next_public_import(
     cid = make_case("Synthetic damaged resolution replay")
     accepted(client, cid, [("old.csv", table("transaction", [transaction()]))])
     before = snapshot(database, cid)
-    view = preview(client, cid, [("new.csv", table("transaction", [transaction(**{"交易流水号": "SYN-NEW"})]))])
+    view = preview(client, cid, [("new.csv", table("transaction", [transaction(**{"交易流水号": "SYN-NEW1"})]))])
     finish, streams = e._EvidenceReplay.finish, []
 
     def damage_snapshot(replay, count):

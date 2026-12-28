@@ -13,7 +13,7 @@ def test_bulk_respects_explicit_order_independently_of_file_rows(client, make_ca
     rows = [book_row("B", "EXT", "B", "100.00", "100.00", 0, 2, "LATER-IN"),
             book_row("B", "B", "C", "100.00", "0.00", 0, 1, "EARLIER-OUT")]
     imported = import_books(client, cid, rows[::-1] if reverse else rows)
-    incoming, outgoing = imported["SYN-B-LATER-IN"], imported["SYN-B-EARLIER-OUT"]
+    incoming, outgoing = imported["SYN-B1-LATER-IN"], imported["SYN-B1-EARLIER-OUT"]
     assert client.post("/api/main-accounts", json={"case_id": cid, "account": incoming["self_account"]}).status_code == 200
     anchor = incoming if direction == "target" else outgoing
     result = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(anchor["id"])],
@@ -35,7 +35,7 @@ def test_bulk_includes_proven_same_time_neighbor(client, make_case, reverse, dir
     rows = [book_row("B", "EXT", "B", "100.00", "100.00", 0, 1, "IN"),
             book_row("B", "B", "C", "100.00", "0.00", 0, 2, "OUT")]
     imported = import_books(client, cid, rows[::-1] if reverse else rows)
-    incoming, outgoing = imported["SYN-B-IN"], imported["SYN-B-OUT"]
+    incoming, outgoing = imported["SYN-B1-IN"], imported["SYN-B1-OUT"]
     assert client.post("/api/main-accounts", json={"case_id": cid, "account": incoming["self_account"]}).status_code == 200
     anchor = incoming if direction == "target" else outgoing
     result = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(anchor["id"])],
@@ -57,7 +57,7 @@ def test_bulk_cannot_compare_missing_or_unrelated_source_orders(client, make_cas
                     params={"granularity": "observations"}).json()["items"]}
     else:
         imported = import_books(client, cid, rows)
-    anchor = imported["SYN-B-IN" if direction == "target" else "SYN-B-OUT"]
+    anchor = imported["SYN-B1-IN" if direction == "target" else "SYN-B1-OUT"]
     assert client.post("/api/main-accounts", json={"case_id": cid, "account": anchor["self_account"]}).status_code == 200
     result = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(anchor["id"])],
                                                 "direction": direction}).json()
@@ -72,7 +72,7 @@ def test_bulk_counter_observation_uses_only_confirmed_own_order_and_same_currenc
             book_row("B", "B", "C", "100.00", "0.00", 0, 2, "OUT"),
             {**book_row("B", "B", "D", "100.00", "0.00", 1, 3, "USD"), "交易币种": "USD"}]
     imported = import_books(client, cid, rows)
-    anchor, own, outgoing = imported["SYN-A-IN"], imported["SYN-B-IN"], imported["SYN-B-OUT"]
+    anchor, own, outgoing = imported["SYN-A1-IN"], imported["SYN-B1-IN"], imported["SYN-B1-OUT"]
     assert client.post("/api/main-accounts", json={"case_id": cid, "account": own["self_account"]}).status_code == 200
     result = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(anchor["id"])],
                                                 "direction": "target"}).json()
@@ -87,7 +87,7 @@ def test_bulk_does_not_split_an_unordered_nearest_boundary_by_import_id(client, 
             book_row("B", "B", "C", "50.00", "", 1, "", "OUT1"),
             book_row("B", "B", "D", "50.00", "", 1, "", "OUT2")]
     imported = import_books(client, cid, rows)
-    anchor = imported["SYN-B-IN"]
+    anchor = imported["SYN-B1-IN"]
     assert client.post("/api/main-accounts", json={"case_id": cid, "account": anchor["self_account"]}).status_code == 200
     # The listed nearest records stop inside the tie at N=1; the proof reads
     # its own window, and 50+50 takes the whole tie, so it holds in either
@@ -107,7 +107,7 @@ def test_original_bulk_action_calculates_conditional_share_with_untracked_compet
             book_row("B", "B", "D", "50.00", "90.00", 1, 2, "COMPETITOR"),
             book_row("B", "B", "C", "90.00", "0.00", 2, 3, "OUT")]
     imported = import_books(client, cid, rows)
-    incoming, outgoing = imported["SYN-B-IN"], imported["SYN-B-OUT"]
+    incoming, outgoing = imported["SYN-B1-IN"], imported["SYN-B1-OUT"]
     assert client.post("/api/main-accounts", json={"case_id": cid, "account": incoming["self_account"]}).status_code == 200
     anchor = incoming if direction == "target" else outgoing
     response = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(anchor["id"])],
@@ -118,7 +118,7 @@ def test_original_bulk_action_calculates_conditional_share_with_untracked_compet
     if direction == "source":
         assert value["candidate_semantics"] == "independent_conditional_source_shares"
         value = value["source_candidates"][0]
-        assert imported["SYN-B-COMPETITOR"]["id"] not in {str(key) for key in response.json()["tracked_ids"]}
+        assert imported["SYN-B1-COMPETITOR"]["id"] not in {str(key) for key in response.json()["tracked_ids"]}
     assert value["status"] == "ok" and value["ledger_count"] == 3
     target = next(row for row in value["targets"] if str(row["id"]) == outgoing["id"])
     assert (target["min"], target["max"], target["fifo"]) == ("50.00", "90.00", "90.00")
@@ -135,11 +135,11 @@ def test_context_source_candidates_stay_inside_displayed_window(client, make_cas
         book_row('B', 'EXT', 'B', '100.00', '100.00', 0, 1, 'IN'),
         book_row('B', 'B', 'C', '50.00', '50.00', 1, 2, 'OUT1'),
         book_row('B', 'B', 'D', '50.00', '0.00', 2, 3, 'OUT2')])
-    anchor = imported['SYN-B-OUT2']
+    anchor = imported['SYN-B1-OUT2']
     result = client.get(f"/api/context/{anchor['id']}", params={'case_id': cid, 'side': 'payer', 'x': 1})
     assert result.status_code == 200
     body = result.json()
-    assert str(imported['SYN-B-IN']['id']) not in {str(row['id']) for row in body['rows']}
+    assert str(imported['SYN-B1-IN']['id']) not in {str(row['id']) for row in body['rows']}
     assert not body['principal'].get('source_candidates')
 
 
@@ -151,15 +151,15 @@ def test_context_and_bulk_preserve_fractional_second_chronology(client, make_cas
     for row, fraction in zip(inputs, ('100000', '200000', '300000')):
         row['交易时间'] = '2026-01-01 10:00:00.' + fraction
     imported = import_books(client, cid, inputs[::-1])
-    anchor = imported['SYN-B-OUT2']
+    anchor = imported['SYN-B1-OUT2']
     result = client.get(f"/api/context/{anchor['id']}", params={'case_id': cid, 'side': 'payer', 'x': 1}).json()
     assert result['pos'] == 3
-    assert {str(row['id']) for row in result['rows']} == {imported['SYN-B-OUT1']['id'], anchor['id']}
+    assert {str(row['id']) for row in result['rows']} == {imported['SYN-B1-OUT1']['id'], anchor['id']}
     assert next(row for row in result['rows'] if str(row['id']) != anchor['id'])['context_relation'] == 'before'
     wider = client.get(f"/api/context/{anchor['id']}", params={'case_id': cid, 'side': 'payer', 'x': 3}).json()
-    assert {str(i) for item in wider['suggestions']['sources'] for i in item['ids']} == {imported['SYN-B-IN']['id']}
+    assert {str(i) for item in wider['suggestions']['sources'] for i in item['ids']} == {imported['SYN-B1-IN']['id']}
     assert client.post('/api/main-accounts', json={'case_id': cid, 'account': anchor['self_account']}).status_code == 200
     tracked = client.post('/api/track/bulk', json={'case_id': cid, 'flow_ids': [int(anchor['id'])], 'direction': 'source'}).json()
     # The ledger's nearest earlier credit; 100.00 is not a proven source of 50.00, so it is not drawn (F31).
-    assert tracked['detail'][0]['candidate_ids'] == [imported['SYN-B-IN']['id']]
+    assert tracked['detail'][0]['candidate_ids'] == [imported['SYN-B1-IN']['id']]
     assert set(tracked['tracked_ids']) == {int(anchor['id'])}

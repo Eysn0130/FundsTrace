@@ -500,21 +500,21 @@ def test_actual_import_writer_keeps_unknown_signed_currency_and_source_rows_cohe
     from test_unknown_direction_source import unknown
 
     cid = make_case('Synthetic import and committed flow reader')
-    rows = [transaction(**{'交易流水号': 'SYN-FIN', '交易金额': '10.00'}),
-            transaction(**{'交易流水号': 'SYN-NEG', '交易金额': '-5.00'}),
-            transaction(**{'交易流水号': 'SYN-ZERO', '交易金额': '0.00'}),
-            unknown('7.00', **{'交易流水号': 'SYN-UNKNOWN'}),
-            transaction(**{'交易流水号': 'SYN-FX', '交易金额': '90071992547409.91', '交易币种': 'USD'})]
+    rows = [transaction(**{'交易流水号': 'SYN-FIN1', '交易金额': '10.00'}),
+            transaction(**{'交易流水号': 'SYN-NEG1', '交易金额': '-5.00'}),
+            transaction(**{'交易流水号': 'SYN-ZERO1', '交易金额': '0.00'}),
+            unknown('7.00', **{'交易流水号': 'SYN-UNKNOWN1'}),
+            transaction(**{'交易流水号': 'SYN-FX1', '交易金额': '90071992547409.91', '交易币种': 'USD'})]
     raw, name = upload_bytes(rows)
     add_source(client, cid, raw, name)
     before = client.get('/api/flows', params={'case_id': cid}).json()
     assert before['total'] == 5
     facts = {row['trade_no']: row for row in before['rows']}
-    assert facts['SYN-NEG']['amount'] == '-5.00' and facts['SYN-ZERO']['amount'] == '0.00'
-    assert facts['SYN-UNKNOWN']['payer_account'] == facts['SYN-UNKNOWN']['payee_account'] == ''
-    assert facts['SYN-UNKNOWN']['source_ledger']['direction'] == 'unknown'
+    assert facts['SYN-NEG1']['amount'] == '-5.00' and facts['SYN-ZERO1']['amount'] == '0.00'
+    assert facts['SYN-UNKNOWN1']['payer_account'] == facts['SYN-UNKNOWN1']['payee_account'] == ''
+    assert facts['SYN-UNKNOWN1']['source_ledger']['direction'] == 'unknown'
     assert [(t['currency'], t['upper']) for t in before['funds']['totals']] == [('CNY', '10.00'), ('USD', '90071992547409.91')]
-    added, name = upload_bytes([transaction(**{'交易流水号': 'SYN-ADDED', '交易时间': '2026-01-02 10:00:00',
+    added, name = upload_bytes([transaction(**{'交易流水号': 'SYN-ADDED1', '交易时间': '2026-01-02 10:00:00',
         '交易金额': '1.01', '交易币种': 'USD'})])
     view = preview(client, cid, added, name)
     entered, release = threading.Event(), threading.Event()
@@ -550,4 +550,4 @@ def test_actual_import_writer_keeps_unknown_signed_currency_and_source_rows_cohe
     after = client.get('/api/flows', params={'case_id': cid}).json()
     assert after['total'] == 6 and after['analysis_revision'] != before['analysis_revision']
     assert [(t['currency'], t['upper']) for t in after['funds']['totals']] == [('CNY', '10.00'), ('USD', '90071992547410.92')]
-    assert {row['trade_no']: row for row in after['rows']}['SYN-UNKNOWN'] == facts['SYN-UNKNOWN']
+    assert {row['trade_no']: row for row in after['rows']}['SYN-UNKNOWN1'] == facts['SYN-UNKNOWN1']

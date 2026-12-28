@@ -2,7 +2,7 @@ import type { ImportIntakeBinding, ImportIntakeList, ImportIntakeRequest, Import
 import type { CaseStats, CleanupResult, CommitRequest, FlowPage, FlowSourceList, ImportJob, ImportPreview, ImportSourceMetadata, ImportRecordPage, ImportReviewPage, ImportReport, ImportReportIntegrity, ImportReportRecords, ImportReportAccountOptions, ImportSessionList, RepreviewRequest, WithdrawnImport, ImportAssistanceRequest, ImportBalanceRoleTrialRequest, ImportPostingRoleTrialRequest, ModelTrialResult } from '../../../contracts/api-v1';
 import type { ImportReferenceTrialRequest, ImportRowCompareRequest, ImportRowComparison, ImportSignedAmountReview } from '../../../contracts/api-v1';
 import type { ColumnUseDecisions, ColumnUseAskRequest, ColumnUseAsked, ColumnApplyRequest, ColumnApplyResult, ColumnMappingReview, ImportColumnEvidence, ImportColumnEvidenceRequest, IntakeReceipt, ModelTrialStatus } from '../../../contracts/api-v1';
-import type { RereadStatus } from '../../../contracts/api-v1';
+import type { CommitStarted, RereadStatus, RowDirectionPage, RowDirectionsRequest } from '../../../contracts/api-v1';
 
 export const FUNDS_PANEL_VERSION = 'funds-panel.v1' as const;
 
@@ -43,10 +43,16 @@ export interface FundsCaseClientV1 {
   job(importId: string, signal?: AbortSignal): Promise<ImportJob>;
   importSourceMetadata?(sourceId: string, signal?: AbortSignal): Promise<ImportSourceMetadata>;
   withdrawImportSource?(sourceId: string, batchId: string, signal?: AbortSignal): Promise<WithdrawnImport>;
+  /** What the withdrawal of this registration is doing now, if it runs from this window. */
+  withdrawalStep?(sourceId: string, signal?: AbortSignal): Promise<string | undefined>;
   imports(signal?: AbortSignal, importId?: string): Promise<ImportSessionList>;
   importRecords?(sourceId: string, page?: number, signal?: AbortSignal, memberPath?: string, sourceRow?: number, pdfPage?: number): Promise<ImportRecordPage>;
   importReview?(sourceId: string, memberPath: string, query: {view: ImportReviewPage['view']; page: number; issueIndex?: number}, signal?: AbortSignal): Promise<ImportReviewPage>;
   compareImportRows?(sourceId: string, body: ImportRowCompareRequest, signal?: AbortSignal): Promise<ImportRowComparison>;
+  /** Original rows whose direction their source leaves open, and the ones the user answered. */
+  rowDirections?(page: number, signal?: AbortSignal): Promise<RowDirectionPage>;
+  /** Starts an import that replaces this source; it is followed with `job`. */
+  answerRowDirections?(sourceId: string, body: RowDirectionsRequest, signal?: AbortSignal): Promise<CommitStarted>;
   importSignedAmounts?(sourceId: string, memberPath: string, signal?: AbortSignal): Promise<ImportSignedAmountReview | null>;
   importFundsReport?(sourceId: string, query: FundsReportQueryV1, signal?: AbortSignal): Promise<ImportReport>;
   verifyImportSource?(sourceId: string, query: Readonly<{ memberPath: string; expectedRevision: string }>, signal?: AbortSignal): Promise<ImportReportIntegrity>;

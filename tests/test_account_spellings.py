@@ -88,9 +88,10 @@ def test_a_card_spelled_with_spaces_is_still_its_accounts(client, make_case):
 
 
 def test_letters_and_digits_that_differ_stay_two_accounts(client, make_case):
+    """Both count. That the two books write one bank number for them is asked about, never folded."""
     cid = make_case("Synthetic different numbers")
     register(client, cid, _payer("6222 0000 3333 4445", name="王五"))
     register(client, cid, PAYEE)
     track_all(client, cid)
     assert _graph(client, cid) == (2, [(ZHANG, "6222 0000 3333 4445", 1), (ZHANG, LI, 1)],
-                                   sorted([ZHANG, LI, "6222 0000 3333 4445"]), 0)
+                                   sorted([ZHANG, LI, "6222 0000 3333 4445"]), 1)

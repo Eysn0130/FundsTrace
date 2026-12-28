@@ -168,6 +168,26 @@ describe('a re-read that waits for the user', () => {
       await waitFor(() => expect(applyReread).toHaveBeenCalledWith(expect.any(AbortSignal), { forceLarge: true }));
     });
 
+  it('lists the files judged beside a withdrawn one, whether or not the case was re-read', async () => {
+    const beside = [{ source_id: 'a'.repeat(32), filename: '合成 甲.csv', reason: 'judged_beside_withdrawn' },
+      { source_id: 'b'.repeat(32), filename: '合成 乙.csv', reason: 'source_judged_beside_withdrawn' }];
+    const reviewRereadSource = vi.fn(async () => { throw new Error('合成'); });
+    const ports = { reviewRereadSource };
+    const { container, unmount } = render(<UpgradeRereadPanel client={client({ ...ports, reread: async () => status({ state: 'none', summary: null, message: null,
+      revert_available: false, needs_review: beside }) })} caseId="7" scopeSignal={new AbortController().signal} onReview={vi.fn()} />);
+    expect(await screen.findByRole('region', { name: '待重新核对的文件' })).toBeTruthy();
+    expect(screen.queryByRole('region', { name: '升级后重读' })).toBeNull();
+    expect([...container.querySelectorAll('li')].map(node => node.textContent)).toEqual([
+      '合成 甲.csv · 请重新预览后导入，或撤回后重新导入 重新预览', '合成 乙.csv · 保存的原件无法读取，请撤回后重新导入']);
+    fireEvent.click(screen.getByRole('button', { name: '重新预览' }));
+    await waitFor(() => expect(reviewRereadSource).toHaveBeenCalledWith('a'.repeat(32), expect.any(AbortSignal)));
+    unmount();
+    render(<UpgradeRereadPanel client={client({ reread: async () => status({ needs_review: beside }) })} caseId="7" scopeSignal={new AbortController().signal} />);
+    expect(await screen.findByRole('region', { name: '待重新核对的文件' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: '升级后重读' })).toBeTruthy();
+    expect(screen.queryByText(/没有自动重读/)).toBeNull();
+  });
+
   it('finishes a review whose originals were all handled, saying what it reads again', async () => {
     const applyReread = vi.fn(async () => status({ state: 'none', summary: null, message: null }));
     const { container } = render(<UpgradeRereadPanel client={client({ reread: async () => status({ state: 'review', summary: null,

@@ -220,7 +220,7 @@ def _without_unit(rows):
 
 
 @pytest.mark.parametrize("seen", [True, False], ids=["withheld", "refused_by_the_parser"])
-@pytest.mark.parametrize("good", [{**UNKNOWN}, {"余额": "本次余额"}], ids=["unit", "balance_rule"])
+@pytest.mark.parametrize("good", [{**UNKNOWN}, {"余额": "当前余额"}], ids=["unit", "balance_rule"])
 def test_one_region_left_open_takes_nothing_from_another(client, make_case, monkeypatch, seen, good):
     if not seen:
         monkeypatch.setattr(import_readings, "_silent_beside", lambda *_args: False)
@@ -261,24 +261,29 @@ def test_a_rule_refused_after_a_reading_leaves_the_preview_the_session_holds(cli
     monkeypatch.setattr(imports, "repreview", repreview)
     case = make_case()
     view = preview(client, case, _zip(**{"甲/明细.csv": _csv(_rows(), **UNKNOWN),
-                                         "乙/明细.csv": _csv(_rows(scale=1), 余额="本次余额")}), filename="合成.zip")
+                                         "乙/明细.csv": _csv(_rows(scale=1), 余额="当前余额")}), filename="合成.zip")
     assert "unknown_unit" not in view["table_summary"]["reason_counts"]
     job = complete(client, case, view, ready=True)
-    assert job["stage"] == "done" and job["result"]["ok"] == view["table_summary"]["accepted"]
+    # Both files print one ledger: what the second lists again supports the first's rows and adds none.
+    result = job["result"]
+    assert job["stage"] == "done" and result["ok"] + result["rows_dup"] == view["table_summary"]["accepted"]
+    assert result["ok"] > 0
 
 
 @pytest.mark.parametrize("unit_open", [False, True])
 def test_rows_that_need_the_user_once_read_hold_the_upload(client, make_case, unit_open):
-    def table(note, unit_open=False, **size):
-        renamed = UNKNOWN if unit_open else {"余额": "余额(元)"}
-        head = [*[renamed.get(name, name) for name in HEAD], "交易流水号"]
+    """Ten rows under the numbers of ten booked before, with one more column of notes, in tables without an own
+    account: held for the user. (Another summary alone holds none any more, ruling of 2026-12-24.)"""
+    def table(unit_open=False, more=False, **size):
+        renamed = {**(UNKNOWN if unit_open else {"余额": "余额(元)"}), "本方账号": "付款账号", "对方账号": "收款账号"}
+        head = [*[renamed.get(name, name) for name in HEAD], "交易流水号", *(["备注"] if more else [])]
         rows = _rows(scale=100 if unit_open else 1)[:size.get("n")]
         return "\n".join(",".join(line) for line in [
-            head, *[[*row[:6], note, f"SYN{i:04}"] for i, row in enumerate(rows)]]).encode() + b"\n"
+            head, *[[*row, f"SYN{i:04}", *(["附注"] if more else [])] for i, row in enumerate(rows)]]).encode() + b"\n"
 
     case = make_case()
-    assert complete(client, case, preview(client, case, table("合成", n=10)), ready=True)["result"]["ok"] == 10
-    view = preview(client, case, table("另一种写法", unit_open), filename="再传.csv")
+    assert complete(client, case, preview(client, case, table(n=10)), ready=True)["result"]["ok"] == 10
+    view = preview(client, case, table(unit_open, more=True), filename="再传.csv")
     assert view["table_summary"]["accepted"] == 14 and view["automatic"] is False
 
 

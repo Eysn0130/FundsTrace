@@ -23,14 +23,16 @@ from collections import Counter
 from datetime import timedelta
 from typing import Mapping, NamedTuple
 
-from . import evidence
+from . import evidence, shown_text
 from .evidence import Finding, Tool, Unavailable, render
-from .evidence_pair import (MAX_ITEMS, ArgumentError, _ENDS, _fit, _line, _records, _revision, _show, _span,
-                            _tied, _valid_id, _when, _written, ordered)
+from .evidence_pair import (MAX_ITEMS, ArgumentError, _ENDS, _fit, _heading, _line, _number, _place, _records,
+                            _revision, _show, _span, _tied, _valid_id, _when, _written, evidence_uses, ordered)
 
 # v5: rows of one ledger at one instant listed in the order their sources state (or marked of unknown order).
 # v13: two records' original cells side by side; the other end's and same-amount lookups name the range they searched.
-VERSION = "evidence-trace-v13"
+# v14: a remark, a name or a file's name is shown only to a question that is about it, and then as quoted data
+# (`shown_text`); an account or a serial is shown where it is one written number.
+VERSION = "evidence-trace-v14"
 # How far from a record's written day the other end's own ledger is searched for its mirror row (calendar days
 # either way). The tool shows, and the program's check of a written counterparty must use, this one horizon, so the
 # model never reads "none found" where the check would find one (v4: was one day).
@@ -127,12 +129,12 @@ def window_outflows(ledger, window):
     arrivals = [(row, where) for row, where in placed if row.way == "in"]
     unordered = sum(1 for _row, where in arrivals if where not in ("after", "stated_after"))
     equal = sum(1 for row, _where in out if row.amount == arrival.amount and row.currency == arrival.currency)
-    head = (f"{_show(_own_number(arrival))}于{_when(arrival)}{_written(arrival)}收{arrival.amount}{arrival.currency}"
-            + (f"（来自{_show(_other_number(arrival))}）" if arrival.counterpart else "")
+    head = (f"{_number(_own_number(arrival))}于{_when(arrival)}{_written(arrival)}收{arrival.amount}{arrival.currency}"
+            + (f"（来自{_number(_other_number(arrival))}）" if arrival.counterpart else "")
             + f"，{label}{'（按到账原件所写日期计）' if arrival.utc else ''}本账本同币种流出{len(out)}笔（其中与收入同额{equal}笔），其间另有收入{len(arrivals)}笔"
             + (f"（其中{unordered}笔与到账先后不定或不可比）" if unordered else ""))
     parts = [f"{'：' if index == 0 else '；'}{_line(row)}{_MARK[where] or _tied(row)}"
-             + (f" 去向{_show(_other_number(row))}" if row.counterpart else "")
+             + (f" 去向{_number(_other_number(row))}" if row.counterpart else "")
              for index, (row, where) in enumerate(out)]
     text, cut, shown = _fit(head, parts, lambda dropped: "。" + (f"（另{dropped}笔未列）" if dropped else ""), LIST)
     numbers = {"outflows": len(out), "equal_amount": equal, "other_arrivals": len(arrivals),
@@ -223,7 +225,8 @@ class Question(NamedTuple):
 
 
 def _cells(case_id, record):
-    """The record's other-end cells as its original writes them: ((column, heading, value), ...), or None."""
+    """The record's other-end cells as its original writes them: ((column, heading, value, uses), ...) with the
+    uses each column was registered with, or None."""
     from .. import trace_review
     from .evidence_pair import originals
 
@@ -233,13 +236,26 @@ def _cells(case_id, record):
     entry, _cells_read, raw = found[int(record.id)]
     _document, evidence = trace_review._original_layout(case_id, entry)
     wanted = _COUNTER_FIELDS | _END_FIELDS.get(record.way, frozenset())
-    columns = sorted({int(item["column_index"]) for item in evidence
-                      if item.get("header_row") == entry["header_scope"] and item.get("field") in wanted})
-    return entry, tuple(tuple(raw[column - 1]) for column in columns if column <= len(raw))
+    uses = {}
+    for item in evidence:
+        if item.get("header_row") == entry["header_scope"] and item.get("field") in wanted:
+            uses.setdefault(int(item["column_index"]), []).append(item["field"])
+    return entry, tuple((*raw[column - 1], tuple(uses[column])) for column in sorted(uses) if column <= len(raw))
 
 
-def _cell(value):
-    return "缺格" if value is None else "空" if value == "" else _show(value)
+def _cell(value, uses=()):
+    """One original cell as the question may see it: a number of an account or card column as written, a
+    name only where the question is about names (`shown_text.about`), any other text as its marker."""
+    if value is None or value == "":
+        return "缺格" if value is None else "空"
+    shown = shown_text.by_use(value, uses, evidence=shown_text.evidence(), options=shown_text.options())[0]
+    return _show(value) if shown == value else shown
+
+
+def _told(value, uses):
+    """Whether `_cell` shows the cell's own text."""
+    return value not in (None, "") and shown_text.by_use(
+        value, uses, evidence=shown_text.evidence(), options=shown_text.options())[0] == value
 
 
 def mirrors(case_id, record, days=COUNTER_HORIZON):
@@ -298,28 +314,29 @@ def counterpart(case_id, own, name):
         raise Unavailable("source_unavailable")
     entry, cells = read
     ledger, mirrors_found = mirrors(case_id, own)
-    head = (f"{name}（成员{_show(entry['member_path'])}原第{entry['source_row']}行，{_when(own)}{_WAY_TEXT[own.way]}{own.amount}{own.currency}）对端原格{len(cells)}列"
+    head = (f"{name}（成员{_place(entry['member_path'])}原第{entry['source_row']}行，{_when(own)}{_WAY_TEXT[own.way]}{own.amount}{own.currency}）对端原格{len(cells)}列"
             + ("" if cells else "（原件没有对端列）"))
-    parts = [f"{'：' if index == 0 else '；'}列{column}{_show(heading) if heading is not None else '（无表头）'}={_cell(value)}"
-             for index, (column, heading, value) in enumerate(cells)]
+    parts = [f"{'：' if index == 0 else '；'}列{column}{_heading(heading) if heading is not None else '（无表头）'}={_cell(value, uses)}"
+             for index, (column, heading, value, uses) in enumerate(cells)]
     if ledger is None:
         tail = "。对端账号未知，不能查对方账本"
     elif not ledger:
-        tail = f"。本案没有对方{_show(_other_number(own))}自己的账本"
+        tail = f"。本案没有对方{_number(_other_number(own))}自己的账本"
     else:
-        tail = (f"。对方{_show(_other_number(own))}自己的账本有{ledger}笔记录，前后{COUNTER_HORIZON}天内同币种同金额反向{len(mirrors_found)}笔"
+        tail = (f"。对方{_number(_other_number(own))}自己的账本有{ledger}笔记录，前后{COUNTER_HORIZON}天内同币种同金额反向{len(mirrors_found)}笔"
                 + "".join(f"；{_line(item)}{_tied(item)}" for item in mirrors_found[:MAX_ITEMS]))
     # Without a known other end nothing was searched, so no range is named.
     note = "。" + (_searched(own, COUNTER_HORIZON if ledger else None) if ledger is not None else "未查询对方账本") + "。"
     text, cut = render(head + "".join(parts) + tail, LIST - len(note))
     text += note
-    numbers = {"counter_columns": len(cells), "blank_cells": sum(value in (None, "") for _c, _h, value in cells),
+    numbers = {"counter_columns": len(cells), "blank_cells": sum(value in (None, "") for _c, _h, value, _u in cells),
                "mirror_rows": len(mirrors_found)}
     if ledger is not None:
         numbers["counter_ledger_rows"] = ledger
-    # The cells read are cited by column; a mirror row by its record.
-    cited = (tuple((*own.source, column) for column, _heading, _value in cells) or (own.source,)) + tuple(
-        item.source for item in mirrors_found[:MAX_ITEMS] if item.source)
+    # The cells read are cited by column, a mirror row by its record. A cell shown as its marker was not
+    # read: with none shown, the record itself is cited, which no check takes for a reread of its cells.
+    cited = (tuple((*own.source, column) for column, _head, value, uses in cells if _told(value, uses))
+             or (own.source,)) + tuple(item.source for item in mirrors_found[:MAX_ITEMS] if item.source)
     return Finding(text, numbers, cited, cut)
 
 
@@ -357,10 +374,10 @@ def same_amount(case_id, own, name, shown, window):
             + "，".join(f"{_LEDGER[key]}{counts[key]}笔" for key in _LEDGER)
             + f"；其中本题已列{inside}笔")
     parts = [f"；{_LEDGER[kind(item)]}"
-             + (_show(_own_number(item)) if kind(item) == "other" else "")
+             + (_number(_own_number(item)) if kind(item) == "other" else "")
              + (f"（{shown[item.id]}）" if item.id in shown else "")
              + f" {_line(item)}{_tied(item)}"
-             + (f" 对方{_show(_other_number(item))}" if item.counterpart else "")
+             + (f" 对方{_number(_other_number(item))}" if item.counterpart else "")
              for item in rows]
     note = _searched(own, days) + "。"
     text, cut, listed = _fit(head, parts, lambda dropped: "。" + (f"（另{dropped}笔未列）" if dropped else ""),
@@ -383,7 +400,23 @@ def _pick(question, record):
 
 # --- the opening dossier ------------------------------------------------------
 
-DOSSIER = "trace-dossier-v1"
+# v3 (after v1; v2 is the destination dossier below): a cell is listed as `_listed` shows it.
+DOSSIER = "trace-dossier-v3"
+_SHOWN_NOTE = f"与本题无关的文字格（摘要、备注、户名、文件名等）不展示，记作{shown_text.MARK}。"
+
+
+def _listed(cells, options=(), asked=None):
+    """A row's cells [column, heading, value] as a dossier lists them where each column's use is not known to
+    the renderer: a heading as the statement writes it, less a sentence about the review; a value where it is
+    one written number or cannot carry words, else the marker. The cell the question asks about (`asked`,
+    its column) is the evidence itself and is listed as written, less such a sentence."""
+    def seen(column, value):
+        if not isinstance(value, str):
+            return value
+        return shown_text.kept(value, options)[0] if column == asked else shown_text.loose(value, options)
+
+    return [[column, heading if heading is None else shown_text.kept(heading, options)[0], seen(column, value)]
+            for column, heading, value in cells]
 
 
 def competition(window):
@@ -402,16 +435,17 @@ def dossier(window, options):
     rows = [material["本笔入账"], *material["全部候选出账"]]
     if len(window.cited) != len(rows):
         raise ValueError("every row of the window cites its registered place")
-    records = {f"R{index}": {"原行": row["原行"], "place": place, "cells": row["列号、表头、原值"]}
+    codes = (*options, *options.values())
+    records = {f"R{index}": {"原行": row["原行"], "place": place, "cells": _listed(row["列号、表头、原值"], codes)}
                for index, (row, place) in enumerate(zip(rows, window.cited))}
     rivals = competition(window)
-    head = {"成员": material["成员"], "表头行": material["表头行"], "本笔入账": "R0",
-            "全部候选出账": [f"R{index}" for index in range(1, len(rows))]}
+    head = {"原文展示": _SHOWN_NOTE, "成员": shown_text.loose(material["成员"], codes), "表头行": material["表头行"],
+            "本笔入账": "R0", "全部候选出账": [f"R{index}" for index in range(1, len(rows))]}
     return evidence.dossier(DOSSIER, head, records, rivals, options)
 
 
 
-DESTINATION_DOSSIER = "trace-dossier-v2"
+DESTINATION_DOSSIER = "trace-dossier-v4"
 DESTINATION_PROCEDURE = "trace-destination"
 
 
@@ -421,15 +455,16 @@ def _destination_rivals(count):
     return rivals
 
 
-def destination_dossier(question, options):
+def destination_dossier(question, options, evidence=()):
     """(the dossier, its rows) of a destination question: R0 the arrival, Rn the n-th candidate outflow, with
-    each column's registered use. The competition is `competition`'s."""
+    each column's registered use. The competition is `competition`'s. `evidence` names the registered uses
+    whose text the question is about (`evidence_dossier.build`): none by default."""
     from . import evidence_dossier
 
     codes = [f"R{number}" for number in range(len(question.records))]
     found = evidence_dossier.rows(question.case_id, question.records, codes, ["到账", *["候选出账"] * (len(codes) - 1)])
     return (evidence_dossier.build(DESTINATION_DOSSIER, {"本笔入账": "R0", "全部候选出账": codes[1:]}, found,
-                                   _destination_rivals(len(codes) - 1), options), found)
+                                   _destination_rivals(len(codes) - 1), options, evidence=evidence), found)
 
 
 def destination_inquiry(found, options, abstain):
@@ -464,7 +499,7 @@ def destination_inquiry(found, options, abstain):
 
 # --- the counterparty question (path ①: is the one external number written on this row its other end?) -------
 
-COUNTERPARTY_DOSSIER = "trace-counterparty-dossier-v1"
+COUNTERPARTY_DOSSIER = "trace-counterparty-dossier-v2"
 COUNTERPARTY_PROCEDURE = "trace-counterparty"
 COUNTERPARTY_OPTIONS = {"YES": "标出的号码是这笔钱的对方", "NO": "标出的号码不是这笔钱的对方（属第三方，或与本笔无关）",
                         "DEFER": "证据不足，保留待核"}
@@ -527,12 +562,17 @@ def counterparty_dossier(row, options=COUNTERPARTY_OPTIONS):
     """The counterparty question's dossier: the row's member, header row, physical line and every cell as written;
     the cell of the number asked about and the number cut from it; the own account as written; the row's way, amount, currency and time.
     Citations name cells ("C" and the column), each resolving to (source_id, record_no, column)."""
-    head = {"成员": row.member, "表头行": row.header_row, "标出号码所在格": _cell_code(row.candidate),
-            "标出的号码": _asked_text(row),
-            "本方账号原写法": row.own_number, "方向": _WAYS[row.way], "金额": row.amount, "币种": row.currency,
+    asked = _asked_text(row)
+    codes = (*options, *options.values())
+    head = {"原文展示": (f"标出号码所在格（{_cell_code(row.candidate)}）的原文是本题的证据，照原样引用。" + shown_text.PREFACE
+                     + f"其余文字格不展示，记作{shown_text.MARK}。"),
+            "成员": shown_text.loose(row.member, codes), "表头行": row.header_row,
+            "标出号码所在格": _cell_code(row.candidate), "标出的号码": asked,
+            "本方账号原写法": shown_text.loose(row.own_number, codes) if isinstance(row.own_number, str)
+            else row.own_number, "方向": _WAYS[row.way], "金额": row.amount, "币种": row.currency,
             "记账时刻": row.time, "引文写法": "C加列号，指本行该列的格"}
-    found = evidence.dossier(COUNTERPARTY_DOSSIER, head, {"R0": {"原行": row.line, "place": row.place,
-                                                                 "cells": row.cells}},
+    found = evidence.dossier(COUNTERPARTY_DOSSIER, head, {"R0": {
+        "原行": row.line, "place": row.place, "cells": _listed(row.cells, codes, asked=row.candidate)}},
                              counterparty_competition(row), options)
     return found._replace(refs={_cell_code(column): (*tuple(row.place), column)
                                 for column, _heading, _value in row.cells})
@@ -676,7 +716,7 @@ def number_places(case_id, number, name="标出的号码", *, aliases=()):
     head = (f"{name}在本案出现{len(places)}处（{len({place[:2] for place, _group in places})}条记录）："
             + "，".join(f"{label}{counts[group]}处" for group, label in _PLACE_GROUPS.items()))
     ordered = [item for group in _PLACE_GROUPS for item in places if item[1] == group]
-    lines = [f"；{_PLACE_GROUPS[group]}：来源{_show(source)}第{record}条{_show(column)}"
+    lines = [f"；{_PLACE_GROUPS[group]}：来源{_number(source)}第{record}条{_heading(column)}"
              for (source, record, column), group in ordered]
     tail = "。" + NOT_SEARCHED + "。"
     text, cut, shown = _fit(head, lines, lambda n: f"；另{n}处未列" if n else "", LIST - len(tail))
@@ -718,7 +758,7 @@ def counterparty_cells(case_id, own, place):
 
     column = place[0]
     entry, text = _asked_number(case_id, own, place)
-    where = f"本行（成员{_show(entry['member_path'])}原第{entry['source_row']}行）列{column}标出的号码"
+    where = f"本行（成员{_place(entry['member_path'])}原第{entry['source_row']}行）列{column}标出的号码"
     numbers_out = {"counter_ledger_absent": 0, "ledger_ambiguous": 0}
     try:
         ledger = numbers.ledger_key(case_id, text)
@@ -772,8 +812,19 @@ def _counterparty_question(binding):
     return own, tuple(place)
 
 
+def _option_codes(binding):
+    """The codes a trace question's answer may name, as far as its binding tells them: R0 for the arrival, one
+    per candidate, and the two words for all of them and for a range. No shown cell may spell one."""
+    ids = binding.get("record_ids", ()) if isinstance(binding, Mapping) else ()
+    return ("ALL", "RANGE", *(f"R{number}" for number in range(len(ids) + 1 if isinstance(ids, list) else 1)))
+
+
 def _counterparty_run(name):
     def run(binding, target):
+        with shown_text.about(evidence_uses(binding), tuple(COUNTERPARTY_OPTIONS)):
+            return read(binding, target)
+
+    def read(binding, target):
         fields = _COUNTERPARTY_TARGETS[name]
         if not isinstance(target, Mapping) or set(target) != set(fields):
             raise ArgumentError(f"{name} 的参数须正好是：{'、'.join(fields) or '（不带参数）'}。")
@@ -924,6 +975,10 @@ _ON_QUESTION = {"counterpart_cells": counterpart_cells, "same_amount_rivals": sa
 
 def _run(name):
     def run(binding, target):
+        with shown_text.about(evidence_uses(binding), _option_codes(binding)):
+            return read(binding, target)
+
+    def read(binding, target):
         found = check(name, target)
         if name in _ON_QUESTION:
             question = _question(binding)

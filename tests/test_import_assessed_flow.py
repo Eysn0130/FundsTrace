@@ -22,6 +22,12 @@ LEDGER = ("交易时间,本方账号,对方账号,对方户名,标记,交易金�
 PATH = "direction__chain_closed"
 
 
+@pytest.fixture(autouse=True)
+def short_tables(monkeypatch):
+    # Three rows show the whole way; the length a direction needs is held in test_import_assessed.py.
+    monkeypatch.setattr(import_assessed, "_DIRECTION_STEPS", 1)
+
+
 @pytest.fixture
 def calibrated(monkeypatch, client, models):
     """Both first models name the direction column; its unit carries a synthetic entry."""
@@ -326,3 +332,22 @@ def test_a_question_asked_again_keeps_nothing_an_earlier_review_passed(
     assert import_queue.settle(client.app, 20)
     [decision] = staged(client, case, view).raise_for_status().json()["decisions"]
     assert tuple(reviews) == confidences and decision["admission"] == admission
+
+
+def test_two_columns_named_for_one_use_are_both_held_back(client, make_case, calibrated, models):
+    lines = LEDGER.decode().splitlines()
+    # The second column is no marker of this posting to the program, but both models say so of both.
+    data = "\n".join([lines[0] + ",收付", *(line + f",{i % 2}" for i, line in enumerate(lines[1:]))]).encode() + b"\n"
+    case = make_case()
+    view = preview(client, case, data)
+    assert import_queue.settle(client.app, 10)
+    [decision] = staged(client, case, view).raise_for_status().json()["decisions"]
+    assert decision["admission"] == "auto"
+    other = {**json.loads(db.q_raw("select decision_json from import_column_decisions")[0]["decision_json"]), "column": 8}
+    revision = other["scope"]["preview_revision"]
+    import_queue._stage(case, view["import_id"], revision, decision["position"].rsplit(":", 1)[0] + ":c8", other)
+    shown = {d["column"]: d for d in staged(client, case, view).raise_for_status().json()["decisions"]}
+    assert (shown[5]["admission"], shown[5]["agreement"]["reason"]) == ("confirm_required", import_column_decision.TWICE)
+    assert _submit(client, case, view, decision).status_code == 422
+    # The user may still take it.
+    _submit(client, case, view, decision, confirmed_by_user=True).raise_for_status()

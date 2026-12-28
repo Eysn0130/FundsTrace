@@ -51,6 +51,56 @@ test('incremental spatial indexing terminates for finite coordinates beyond safe
   }
 });
 
+// The amount as the canvas draws it: halfway along its line.
+const amountBoxes = (graph, p) => graph.edges.map(e => {
+  const a = p.get(e.source), b = p.get(e.target), dx = b.x - a.x, dy = b.y - a.y, bend = graph.straight ? 0 : .16;
+  let x = (a.x + b.x) / 2 - dy * bend / 2, y = (a.y + b.y) / 2 + dx * bend / 2;
+  if (graph.straight && graph.edges.some(o => o.source === e.target && o.target === e.source)) {
+    const span = Math.hypot(dx, dy), nx = -dy / span, ny = dx / span, out = 11 + Math.abs(nx) * e.labelWidth / 2 + Math.abs(ny) * e.labelHeight / 2;
+    x += nx * out; y += ny * out; // Two straight lines between one pair carry their amounts on their outer sides.
+  }
+  return { minX: x - e.labelWidth / 2, maxX: x + e.labelWidth / 2, minY: y - e.labelHeight / 2, maxY: y + e.labelHeight / 2 };
+});
+function assertReadable(graph, result) {
+  const p = points(result), amounts = amountBoxes(graph, p); assertSeparated(graph, result);
+  amounts.forEach((box, at) => {
+    for (const n of graph.nodes) assert.equal(overlaps(box, bounds(p.get(n.id), n)), false, `${n.id} covers ${graph.edges[at].source} to ${graph.edges[at].target}`);
+    for (let k = 0; k < at; k++) assert.equal(overlaps(box, amounts[k]), false, 'two amounts share a spot');
+  });
+}
+const party = (id, more = {}) => node(id, { width: 137, height: 74, size: 40, offsetY: 17, ...more });
+const paid = (source, target) => edge(source, target, { labelWidth: 66, labelHeight: 29 });
+
+for (const direction of ['LR', 'TB']) for (const straight of [false, true])
+  test(`traced parties of a small graph go on in payment direction and cover no amount (${direction}, ${straight ? 'lines' : 'arcs'})`, () => {
+    const at = direction === 'LR' ? [{ x: 0, y: 0 }, { x: 256, y: 0 }] : [{ x: 0, y: 0 }, { x: 0, y: 200 }], along = direction === 'LR' ? 'x' : 'y';
+    let graph = { ...input([party('A', { ...at[0], fixed: true }), party('B', { ...at[1], fixed: true }), party('C'), party('D'), party('S')],
+      [paid('A', 'B'), paid('B', 'C'), paid('B', 'D'), paid('S', 'A')], 'incremental'), direction, straight };
+    let result = layout.placeIncremental(graph), p = points(result);
+    assertReadable(graph, result);
+    assert.deepEqual([p.get('A').x, p.get('A').y, p.get('B').x, p.get('B').y], [at[0].x, at[0].y, at[1].x, at[1].y]);
+    assert.ok(p.get('C')[along] > p.get('B')[along] && p.get('D')[along] > p.get('B')[along] && p.get('S')[along] < p.get('A')[along]);
+    // The next trace starts from the new party, inside the picture that is there.
+    graph = { ...graph, nodes: [...graph.nodes.map(n => ({ ...n, x: p.get(n.id).x, y: p.get(n.id).y, fixed: true })), party('E'), party('F')],
+      edges: [...graph.edges, paid('C', 'E'), paid('C', 'F'), ...(direction === 'LR' ? [paid('B', 'A')] : [])] };
+    result = layout.placeIncremental(graph); assertReadable(graph, result);
+    for (const n of graph.nodes.filter(n => n.fixed)) assert.deepEqual([points(result).get(n.id).x, points(result).get(n.id).y], [n.x, n.y]);
+    p = points(result); assert.ok(p.get('E')[along] > p.get('C')[along] && p.get('F')[along] > p.get('C')[along]);
+    const shuffled = { ...graph, nodes: [...graph.nodes].reverse(), edges: [...graph.edges].reverse() };
+    assert.deepEqual(canonical(layout.placeIncremental(shuffled)), canonical(result));
+  });
+
+test('a traced party keeps clear of a line the user led round its payer', () => {
+  const path = [{ x: 0, y: 0 }, { x: 256, y: -170 }, { x: 547, y: -110 }, { x: 547, y: 130 }, { x: 256, y: 20 }];
+  const graph = { ...input([party('A', { x: 0, y: 0, fixed: true }), party('B', { x: 256, y: 0, fixed: true }), party('C'), party('D')],
+    [paid('A', 'B'), paid('B', 'C'), paid('B', 'D')], 'incremental'), direction: 'LR', straight: true };
+  const through = result => ['C', 'D'].some(id => { const box = bounds(points(result).get(id), party(id));
+    return path.slice(1).some((q, k) => Array.from({ length: 101 }, (_, t) => ({ x: path[k].x + (q.x - path[k].x) * t / 100, y: path[k].y + (q.y - path[k].y) * t / 100 }))
+      .some(p => p.x > box.minX && p.x < box.maxX && p.y > box.minY && p.y < box.maxY)); });
+  assert.equal(through(layout.placeIncremental(graph)), true, 'the line runs where the parties would go');
+  assert.equal(through(layout.placeIncremental({ ...graph, obstacles: [{ source: 'A', target: 'B', points: path }] })), false);
+});
+
 test('new boxes stay outside the old crossing core and explicit old label/curve obstacles', () => {
   const graph = oldCore(); graph.obstacles = [
     { bounds: { minX: 300, maxX: 540, minY: -150, maxY: 430 } },
@@ -538,4 +588,47 @@ test('a deep tree is not drawn as one long column of its last generation', () =>
   const graph = { ...input(nodes, edges), direction: 'LR', width: 1157, height: 672 }, result = finish(graph), p = points(result), boxes = nodes.map(n => bounds(p.get(n.id), n));
   assertSeparated(graph, result, 4);
   assert.ok(Math.max(...boxes.map(b => b.maxY)) - Math.min(...boxes.map(b => b.minY)) < 4000);
+});
+
+test('an account that comes back to a taken place gets the nearest free one and moves nobody else', () => {
+  const at = (id, x, y, more = {}) => node(id, { x, y, ...more });
+  const settle = (nodes, more = {}) => Array.from(layout.returnPlaces({ nodes, ...more }), p => ({ ...p }));
+  // Its place is free: it stays there, though names touch.
+  assert.deepEqual(settle([at('A', 0, 0), at('B', 90, 0, { returning: true })]), []);
+  // The findings of the Windows test: one lies almost on the other.
+  const nodes = [at('A', 88, 177), at('B', 300, 177), at('C', 115, 152, { returning: true })];
+  const [moved] = settle(nodes), all = [...nodes.slice(0, 2), { ...nodes[2], ...moved }];
+  assert.equal(moved.id, 'C');
+  assertSeparated({ nodes: all }, { nodes: all }, 24);
+  // No free place is nearer.
+  const far = Math.hypot(moved.x - 115, moved.y - 152);
+  for (let x = -80; x <= 80; x++) for (let y = -80; y <= 80; y++) if (Math.hypot(2 * x, 2 * y) < far - 3) {
+    const box = bounds({ x: 115 + 2 * x, y: 152 + 2 * y }, nodes[2]);
+    assert.ok(nodes.slice(0, 2).some(n => overlaps(box, bounds(n, n), 24)), 'every nearer place is taken');
+  }
+  // Two that come back to one place: one keeps it. The order they are given in does not matter.
+  const pair = [at('X', 0, 0), at('P', 400, 0, { returning: true }), at('Q', 410, 5, { returning: true })];
+  assert.deepEqual(settle(pair).map(p => p.id), ['Q']);
+  assert.deepEqual(settle([...pair].reverse()), settle(pair));
+  // One the user fixed keeps its place, and the other gives way.
+  assert.deepEqual(settle([at('X', 0, 0), at('P', 400, 0, { returning: true }), at('Q', 410, 5, { returning: true, fixed: true })]).map(p => p.id), ['P']);
+  // It is not put on an amount either.
+  const amount = { minX: moved.x - 40, minY: moved.y - 10, maxX: moved.x + 40, maxY: moved.y + 10 }, [other] = settle(nodes, { amounts: [amount] });
+  assert.equal(overlaps(bounds(other, nodes[2]), amount), false);
+  // In a crowd wider than what is looked at first there is still a place.
+  const crowd = Array.from({ length: 900 }, (_, i) => at(`N${i}`, i % 30 * 100, Math.floor(i / 30) * 90));
+  const [out] = settle([...crowd, at('Z', 1510, 1310, { returning: true })]), box = bounds(out, node('Z'));
+  assert.equal(crowd.some(n => overlaps(box, bounds(n, n))), false);
+  // Deep inside, no place is found near by: it goes to the nearest outer side.
+  const [left] = settle([...crowd, at('Z', 910, 1310, { returning: true })]);
+  assert.ok(left.x < 0 && left.y === 1310, JSON.stringify(left));
+  // The place of a fixed account that is off the canvas is not given away.
+  const [clear] = settle([at('X', 100, 310), at('C', 100, 300, { returning: true })], { reserved: [{ x: 110, y: 206 }] });
+  assert.equal(overlaps(bounds(clear, node('C')), bounds({ x: 110, y: 206 }, node('P'))), false);
+  assert.deepEqual(settle([at('X', 900, 0), at('C', 100, 300, { returning: true })], { reserved: [{ x: 100, y: 206 }] }), []);
+  // Very many at once are not searched one by one: they are left to be put down together.
+  const many = Array.from({ length: 5000 }, (_, i) => at(`M${i}`, i % 70 * 100, Math.floor(i / 70) * 90, { returning: true }));
+  const block = settle([...many.map(n => at(`T${n.id}`, n.x + 10, n.y)), ...many]);
+  assert.equal(block.length, 5000);
+  assert.ok(block.every(p => p.x === undefined && p.y === undefined));
 });

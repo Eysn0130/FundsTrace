@@ -65,3 +65,32 @@ test('a later mark on the same line takes the next free place instead of coverin
   assert.ok(second.x - 2.5 >= first.x + 6, 'side by side, not stacked');
   assert.equal(first.y, second.y);
 });
+
+test('a pair question marks its own subtotal line before a traced step does', () => {
+  const h = harness(), data = { account: 'SYN-A', terminal_subtotals: [{ label: '现金收入', trace_anchors: ['9'] }, { label: '无对手方支出' }] };
+  const item = node(data, '合成户名\n现金收入 1笔·1.00\n无对手方支出 1笔·43.00'), y = () => item.children.find(shape => shape.name === 'funds-trace-node-dot').attrs.y;
+  h.state.graphView.traceDotNodes.add('SYN-A'); h.syncTraceNodeDot(item);
+  assert.equal(y(), 20 + 15 * 1.5);
+  h.state.graphView.mirrorDotNodes = new Map([['SYN-A', new Map([['无对手方支出', [{ group_key: 'g1', anchor: '10' }]]])]]);
+  h.syncTraceNodeDot(item);
+  assert.equal(y(), 20 + 15 * 2.5);
+});
+
+test('rows whose direction is open have a line of their own under the subtotals, with the dot when no subtotal asks', () => {
+  const h = harness(), from = app.indexOf('function nodeLabel(n) {');
+  Object.assign(h, { FundsMoney: { count: String }, totalLabel: totals => totals.map(item => item.amount + item.currency).join('，') });
+  vm.runInContext(app.slice(from, app.indexOf('/* ----------', from)), h);
+  const fee = { label: '费用', cnt: 2, amount_totals: [{ currency: 'CNY', amount: '3.00' }] };
+  const data = { account: 'SYN-A', name: '合成户名', terminal_subtotals: [fee],
+    open_rows: { cnt: 2, amount_totals: [{ currency: 'CNY', amount: '80.00' }], source_id: 'a'.repeat(32) } };
+  const label = h.nodeLabel(data);
+  assert.equal(label, '合成户名\nSYN-A\n费用 2笔·3.00CNY\n收付待定 2条·80.00CNY');
+  assert.ok(!h.nodeLabel({ ...data, open_rows: undefined }).includes('收付待定'));
+  const item = node(data, label);
+  h.state.graphView.traceDotNodes.add('SYN-A'); h.syncTraceNodeDot(item);
+  const at = () => item.children.find(shape => shape.name === 'funds-trace-node-dot').attrs.y;
+  assert.equal(at(), 20 + 15 * 3.5, 'on its own line');
+  assert.equal(h.traceNodeDotLine({ data }), 1);
+  fee.trace_anchors = ['9']; h.syncTraceNodeDot(item);
+  assert.equal(at(), 20 + 15 * 2.5, 'a subtotal that asks comes first');
+});

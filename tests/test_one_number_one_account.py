@@ -69,8 +69,8 @@ def test_a_record_in_two_files_counts_once(client, make_case):
     assert all(facts == shown["singles"] for facts in shown.values()), shown
 
 
-@pytest.mark.parametrize("own", ["10086", "0012", "6222****0018", "6222XXXXXXXX0018", "6.222E+15"])
-def test_a_short_or_partial_number_joins_no_accounts_of_two_folders(client, make_case, own):
+@pytest.mark.parametrize("own", ["6222****0018", "6222XXXXXXXX0018", "6.222E+15"])
+def test_a_partial_number_joins_no_accounts_of_two_folders(client, make_case, own):
     cid = make_case("SYN partial " + own)
     CARRIERS["folders"](client, cid, _book("a.csv", LEFT, 2, own=own), _book("b.csv", RIGHT, 3, own=own))
     nodes, _, totals, edges = _facts(client, cid)
@@ -103,7 +103,8 @@ def test_the_own_number_as_counterparty_is_no_loop(client, make_case):
 
 
 @pytest.mark.parametrize("mixed", [False, True])
-def test_a_card_of_two_ledgers_is_not_the_one_that_carries_its_number(client, make_case, mixed):
+def test_a_card_of_two_ledgers_is_its_own_number_in_every_column(client, make_case, mixed):
+    """The register gives the number to itself and to another account: nobody's card, and still one number."""
     from test_folder_evidence import accepted, account, table, transaction
 
     cid = make_case(f"SYN shared card {mixed}")
@@ -115,7 +116,7 @@ def test_a_card_of_two_ledgers_is_not_the_one_that_carries_its_number(client, ma
                                          transaction(**{"交易卡号": "", "交易账号": OWN, "交易对手账卡号": LEFT, "交易流水号": "SYN-T2"})])),
         ("accounts.csv", table("account", [account(number=OWN, card=OWN), account(number=RIGHT, card=OWN)]))])
     rows = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
-    assert len({row["payer_account"] for row in rows}) == 2 and OWN in {row["payer_account"] for row in rows}
+    assert {row["payer_account"] for row in rows} == {OWN}
     assert {row["payee_account"] for row in rows} == {LEFT}
 
 
@@ -200,9 +201,9 @@ def test_a_card_of_one_account_is_that_account_whatever_bank_text(client, make_c
         tx = (head + "\n" + "".join(f"2026-01-0{turn + 2} 10:00:00,{RIGHT},丙,{card},甲,{bank},借,10.25,CNY\n"
                                     for turn, bank in enumerate(banks))).encode()
     else:
-        tx = table("transaction", [transaction(**{"交易卡号": "", "交易账号": RIGHT, "交易对手账卡号": card, "对手开户银行": bank,
+        tx = table("transaction", [transaction(**{"交易卡号": "", "交易账号": RIGHT, "对手户名": "甲", "交易对手账卡号": card, "对手开户银行": bank,
                                                   "交易流水号": f"SYN-T{turn}"}) for turn, bank in enumerate(banks)])
-    accepted(client, cid, [("tx.csv", tx), ("accounts.csv", table("account", [account(number=OWN, card=card)]))])
+    accepted(client, cid, [("tx.csv", tx), ("accounts.csv", table("account", [account(number=OWN, card=card, **{"账户开户名称": "甲"})]))])
     assert _facts(client, cid)[3] == [(RIGHT, OWN, 3, "30.75")]
 
 
@@ -265,17 +266,16 @@ def test_the_mark_set_by_hand_is_kept(client, database, make_case, monkeypatch, 
 
 
 @pytest.mark.parametrize("bank", ["Synthetic bank", "Synthetic bank branch"])
-def test_a_number_that_is_a_card_here_and_an_account_there_stays_open(client, database, make_case, bank):
+def test_a_card_that_heads_its_own_ledger_is_still_its_accounts(client, database, make_case, bank):
+    """A bank may print an account's ledger under the card: the register says whose card it is."""
     from test_folder_evidence import accepted, account, table, transaction
 
     cid, card = make_case("SYN both " + bank), "6222000000000099"
     accepted(client, cid, [("tx.csv", table("transaction", [transaction(**{
-        "交易卡号": "", "交易账号": RIGHT, "交易对手账卡号": card, "对手开户银行": bank, "交易流水号": "SYN-T1"})])),
-        ("accounts.csv", table("account", [account(number=OWN, card=card)]))])
+        "交易卡号": "", "交易账号": RIGHT, "对手户名": "甲", "交易对手账卡号": card, "对手开户银行": bank, "交易流水号": "SYN-T1"})])),
+        ("accounts.csv", table("account", [account(number=OWN, card=card, **{"账户开户名称": "甲"})]))])
     _folder(client, cid, _event("own.csv", card, "甲", "Synthetic bank", LEFT, "乙", "样例银行", "借", "3.00", ",,,", "09 10:00:00"))
-    [end] = database.q_raw("""select e.entity_id,e.state from resolved_endpoints e join flows f on f.id=e.flow_id and f.case_id=e.case_id
-        where e.case_id=? and e.role<>'self' and f.self_account=? and e.entity_id<>?""", [cid, RIGHT, RIGHT])
-    assert end["entity_id"] != OWN and end["state"] != "resolved"
+    assert _facts(client, cid)[3] == sorted([(OWN, LEFT, 1, "3.00"), (RIGHT, OWN, 1, "10.25")])
 
 
 def test_a_later_material_leaves_the_node_of_a_subaccount(client, database, make_case):
@@ -370,9 +370,9 @@ def test_marks_of_a_subaccount_and_of_a_card_now_read_as_its_account(client, dat
     with monkeypatch.context() as earlier:
         earlier.setattr(evidence_resolution, "_whole_number", lambda number: False)
         accepted(client, cid, [
-            ("tx.csv", table("transaction", [transaction(**{"交易卡号": "", "交易账号": RIGHT, "交易对手账卡号": other, "对手开户银行": bank,
+            ("tx.csv", table("transaction", [transaction(**{"交易卡号": "", "交易账号": RIGHT, "对手户名": "甲", "交易对手账卡号": other, "对手开户银行": bank,
                                                             "交易流水号": f"SYN-{bank}{other}"}) for bank in banks for other in (child, card)])),
-            ("accounts.csv", table("account", [account(number=OWN, card=card)])),
+            ("accounts.csv", table("account", [account(number=OWN, card=card, **{"账户开户名称": "甲"})])),
             ("sub.csv", table("subaccount", [{"银行名称": bank, "开户账号": "6222000000000115", "子账户账号": child} for bank in banks]))], scope_bank=None)
         for number, title in ((child, "SYN-CHILD"), (card, "SYN-CARD")):
             nodes = [row["entity_id"] for row in database.q_raw(
@@ -420,10 +420,10 @@ def test_a_mark_on_a_card_never_reaches_the_account_of_the_same_number(client, d
 
 @pytest.mark.parametrize("registered", [False, True])
 @pytest.mark.parametrize("bank", ["Synthetic bank", "Synthetic bank branch", ""])
-def test_only_the_account_register_makes_another_number_the_own_account(client, database, make_case, registered, bank):
-    """A second card opposite its own account: a ledger row that writes both numbers side by side does not join them.
+def test_a_card_opposite_its_own_account_is_that_account(client, database, make_case, registered, bank):
+    """A second card opposite its own account, joined to it by the ledger row that writes both or by the register.
 
-    Joined, the record is a move inside the account: counted once, and no node or loop of its own.
+    The record is a move inside the account: counted once, and no node or loop of its own.
     """
     from test_folder_evidence import accepted, account, table, transaction
 
@@ -432,22 +432,20 @@ def test_only_the_account_register_makes_another_number_the_own_account(client, 
             transaction(**{"交易卡号": "", "交易账号": OWN, "交易对手账卡号": card, "对手开户银行": bank, "对手户名": "", "交易流水号": "SYN-T2"})]
     files = [("tx.csv", table("transaction", rows))]
     if registered:
-        files.append(("accounts.csv", table("account", [account(number=OWN, card=card)])))
+        files.append(("accounts.csv", table("account", [account(number=OWN, card=card, **{"账户开户名称": "甲"})])))
     accepted(client, cid, files)
     nodes, _, totals, edges = _facts(client, cid)
-    others = [LEFT] if registered else [LEFT, card]
-    assert sorted(edges) == sorted((OWN, other, 1, "10.25") for other in others)
-    assert nodes == sorted([OWN, *others])
-    assert database.q_raw("select raw_payee_account from effective_flows where case_id=? and own_transfer='out'", [cid]) == (
-        [{"raw_payee_account": card}] if registered else [])
+    assert edges == [(OWN, LEFT, 1, "10.25")] and nodes == sorted([OWN, LEFT])
+    assert database.q_raw("select raw_payee_account from effective_flows where case_id=? and own_transfer='out'", [cid]) == [
+        {"raw_payee_account": card}]
     stats = client.get(f"/api/v1/cases/{cid}/stats").json()
     assert stats["flows"] == 2 and totals == [{"currency": "CNY", "amount": "20.50"}]
 
 
 @pytest.mark.parametrize("also_account", [False, True])
 @pytest.mark.parametrize("way", ["opened", "restored"])
-def test_a_mark_on_an_unregistered_card_stays_on_the_card(client, database, make_case, monkeypatch, way, also_account):
-    """One row writes the card beside the account; no account register gives it to that account."""
+def test_a_mark_on_a_card_written_beside_its_account_follows_to_the_account(client, database, make_case, monkeypatch, way, also_account):
+    """One row writes the card beside the account; no account register is needed to say whose it is."""
     from app import evidence_resolution
     from test_folder_evidence import accepted, table, transaction
 
@@ -467,4 +465,4 @@ def test_a_mark_on_an_unregistered_card_stays_on_the_card(client, database, make
         package = client.get(f"/api/cases/{cid}/export").content
     cid = _reopened(client, database, cid, way, package)
     for name in ("effective_main_accounts", "effective_account_ids", "focus_nodes"):
-        assert database.q_raw(f"select account from {name} where case_id=?", [cid]) == [{"account": card}], name
+        assert database.q_raw(f"select account from {name} where case_id=?", [cid]) == [{"account": OWN}], name

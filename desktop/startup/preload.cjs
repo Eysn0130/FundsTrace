@@ -6,7 +6,7 @@ const stageListeners = new Set();
 const STAGES = ['backend', 'database', 'workbench', 'data'];
 // The Agent's part (desktop/startup.cjs AGENT_KEYS and AGENT_REASONS; a source test keeps them the same).
 const AGENT_KEYS = ['agent-unpack', 'agent-check', 'agent-settings', 'agent-host', 'agent-session', 'agent-failed'];
-const AGENT_REASONS = ['tar_missing', 'disk_full', 'verify_failed', 'unpack_failed', 'path_too_long', 'harness_start_failed', 'session_failed', 'timeout'];
+const AGENT_REASONS = ['tar_missing', 'disk_full', 'verify_failed', 'unpack_failed', 'path_too_long', 'data_unprotected', 'harness_start_failed', 'session_failed', 'timeout'];
 const scaleListeners = new Set(), agentListeners = new Set();
 let scale = null, agent = null;
 let stage = null;

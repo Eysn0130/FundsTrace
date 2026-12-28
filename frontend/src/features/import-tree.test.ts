@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { createElement } from 'react';
 import { render, screen } from '@testing-library/react';
 import type { ImportItem } from './import-workflow.mjs';
-import { buildImportTree } from './import-tree';
+import { buildImportTree, type ImportTreeNode } from './import-tree';
 import { ImportTree, filesBookedNothing, filesUnread, importState } from './ImportTree';
 import { TableSummary } from './ImportDetails';
 
@@ -71,6 +71,16 @@ it('never labels an unconfirmed or rolled-back archive as completed', () => {
     expect(screen.getAllByRole('treeitem')[0].textContent).not.toContain('已完成');
     view.unmount();
   }
+});
+it('names the direction words a file waits for, on the sheet they stand in', () => {
+  const item = workbook(), documents = item.preview!.table_summary!.documents!;
+  item.phase = 'ready';
+  documents[1] = { ...documents[1], direction_values: [{ header_row: 1, column: 4, values: [
+    { value: '甲', rows: 3, waiting: 3, direction: null }, { value: '乙', rows: 1, waiting: 0, direction: null }] }] };
+  const [root] = buildImportTree([item]);
+  expect(importState(item, root).label).toBe('收支含义待指定：甲');
+  expect(importState(item, root.children.find(node => node.memberPaths.includes(String(documents[1].member_path)))).label).toBe('收支含义待指定：甲');
+  expect(importState(item, root.children.find(node => node.memberPaths.includes(String(documents[0].member_path)))).label).toBe('待确认');
 });
 it('does not count a folder named like an Excel file as one physical workbook', () => {
   const item = workbook(true), summary = item.preview!.table_summary!;
@@ -187,6 +197,26 @@ it('titles a preview row by its member written name', async () => {
   const row = { source_member: raw, source_row: 2 } as unknown as import('../../../contracts/api-v1').PreviewFlow;
   const { container } = render(createElement(ImportDataPreview, { rows: [row], filename: 'synthetic.zip', memberNames: { [raw]: '合成流水.csv' } }));
   expect(container.querySelector('td')?.getAttribute('title')).toBe('合成流水.csv · 原始第 2 行');
+});
+
+it('names the imported file whose bytes a member repeats', () => {
+  const item = workbook(), summary = item.preview!.table_summary!;
+  summary.members = ['worksheets/0001', 'worksheets/0002'].map(sheet => ({ ...summary.members[0], member_path: `内/甲.xls/${sheet}`, role: 'table' }))
+    .concat([{ ...summary.members[0], member_path: '乙.csv', role: 'table' }]);
+  summary.documents = summary.members.slice(0, 2).map((member, index) => ({ member_path: member.member_path, sheet: `表${index + 1}` }));
+  const repeat = (member_path: string, filename: string): { member_path: string; filename: string; source_member: string; archive?: string } => ({ member_path, filename, source_member: 'worksheets/0001' });
+  const names = (member_repeats: ReturnType<typeof repeat>[]) => {
+    summary.member_repeats = member_repeats;
+    const found: Record<string, string | undefined> = {};
+    const visit = (node: ImportTreeNode) => { found[node.name] = node.repeats; node.children.forEach(visit); };
+    visit(buildImportTree([{ ...item, filename: '资料.zip' }])[0]);
+    return found;
+  };
+  expect(names([repeat('内/甲.xls/worksheets/0001', '单独.xls'), repeat('内/甲.xls/worksheets/0002', '单独.xls')]))
+    .toMatchObject({ '甲.xls': '「单独.xls」', 表1: '「单独.xls」', '乙.csv': undefined, '资料.zip': undefined });
+  expect(names([{ ...repeat('乙.csv', '乙.csv'), archive: '旧包.zip' }])).toMatchObject({ '乙.csv': '「旧包.zip」里的「乙.csv」' });
+  // A workbook only one sheet of which repeats is not that file.
+  expect(names([repeat('内/甲.xls/worksheets/0001', '单独.xls')])).toMatchObject({ '甲.xls': undefined, 表1: '「单独.xls」', 表2: undefined });
 });
 
 it('never ticks a file, sheet or member of which the receipt holds no row', () => {

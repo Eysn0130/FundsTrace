@@ -20,10 +20,12 @@ const llamaReceipt = path.resolve(__dirname, '../build/desktop/llama-receipt.jso
 // The knowledge base's engine (Windows only), staged and checked against the engine build's digest by
 // scripts/build-windows.ps1 (desktop/knowledge-engine.cjs), with its receipt.
 const knowledgeEngine = path.resolve(__dirname, '../build/desktop/knowledge-engine');
+// Keeps the Agent out of the app's data (Windows only), built by scripts/build-windows.ps1 from desktop/agent-guard.
+const agentGuard = path.resolve(__dirname, '../build/desktop/agent-guard.exe');
 module.exports = {
   appId: 'com.eysn.fundstrace', productName: 'FundsTrace',
   directories: { output: '../build/desktop/electron' },
-  files: ['package.json', 'main.cjs', 'backend.cjs', 'host-policy.cjs', 'preferences.cjs', 'preload.cjs', 'updates.cjs', 'startup.cjs', 'window-shell.cjs', 'appearance.cjs', 'source-copies.cjs', 'models.cjs', 'model-manifest.json', 'runtime-unpack.cjs',
+  files: ['package.json', 'main.cjs', 'backend.cjs', 'host-policy.cjs', 'preferences.cjs', 'preload.cjs', 'updates.cjs', 'startup.cjs', 'window-shell.cjs', 'appearance.cjs', 'source-copies.cjs', 'scratch.cjs', 'models.cjs', 'model-manifest.json', 'runtime-unpack.cjs',
     'titlebar/index.html', 'titlebar/style.css', 'titlebar/renderer.js', 'titlebar/preload.cjs',
     'startup/index.html', 'startup/style.css', 'startup/renderer.js', 'startup/preload.cjs', 'assets/icon.png', 'assets/icon.ico',
     { from: path.resolve(__dirname, '..'), to: '.', filter: ['LICENSE'] }],
@@ -98,6 +100,8 @@ module.exports = {
     await verifyWorkIconInventory(harnessStage);
     await verifyWorkIconFiles(path.join(resources, 'harness-adapter'));
     if (context.electronPlatformName === 'win32') {
+      // Without it no Host starts.
+      if (!fs.readFileSync(path.join(resources, 'agent-guard.exe')).equals(fs.readFileSync(agentGuard))) throw new Error('The Agent guard is not the one built');
       require('./llama-runtime.cjs').verifyLlamaRuntime(path.join(resources, 'llama'), { receipt: llamaReceipt });
       const { verifyEngine, engineConfig } = require('./knowledge-engine.cjs');
       const packed = engineConfig(resources);
@@ -106,7 +110,7 @@ module.exports = {
     }
   },
   win: { icon: windowsIcon, target: [{ target: 'nsis', arch: ['x64'] }], signExecutable: false,
-    extraResources: [{ from: llamaStage, to: 'llama', filter: ['**/*'] }, { from: knowledgeEngine, to: 'knowledge-engine', filter: ['**/*'] }] },
+    extraResources: [{ from: llamaStage, to: 'llama', filter: ['**/*'] }, { from: knowledgeEngine, to: 'knowledge-engine', filter: ['**/*'] }, { from: agentGuard, to: 'agent-guard.exe' }] },
   nsis: { oneClick: false, perMachine: false, allowElevation: false, allowToChangeInstallationDirectory: true, deleteAppDataOnUninstall: false, installerIcon: windowsIcon, uninstallerIcon: windowsIcon, include: path.join(__dirname, 'installer.nsh'), artifactName: 'FundsTrace-${version}-windows-${arch}-unsigned.${ext}' },
   publish: { provider: 'generic', url: 'https://analytix.top/fundstrace/' }
 };

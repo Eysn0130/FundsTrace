@@ -219,7 +219,7 @@ def test_other_ledger_round_trip_refutes_apparent_full_contribution(client, make
     [original] = _review(client, cid, anchor)["suggestions"]["targets"]
     assert original["evidence"]["conditional_group_share"] == {"min": "100.00", "max": "100.00"}
     imported(client, cid, statement(C, ("2026-05-01 09:40:00", A, "进", "100.00"),
-                                   ("2026-05-01 10:10:00", A, "出", "100.00")), "SYN-other.csv")
+                                   ("2026-05-01 10:10:00", A, "出", "100.00")), "SYN-other1.csv")
     current = _review(client, cid, anchor)
     assert current["review"]["trace_steps"][0]["status"] == "pending"
     target = rows_by(client, cid)[(A, D, "100.00")]
@@ -262,9 +262,9 @@ def test_minute_precision_does_not_override_a_posting_order(client, make_case):
     debit = book_row("B", "B", "C", "100.00", "0.00", 0, 1, "debit")
     credit["交易时间"], debit["交易时间"] = "2026-01-01 10:00", "2026-01-01 10:00:30"
     ids = import_books(client, cid, [debit, credit])
-    card = _review(client, cid, ids["SYN-B-credit"]["id"])
+    card = _review(client, cid, ids["SYN-B1-credit"]["id"])
     [entry] = [item["evidence"] for item in card["suggestions"]["targets"]
-               if ids["SYN-B-debit"]["id"] in item["ids"]]
+               if ids["SYN-B1-debit"]["id"] in item["ids"]]
     assert not entry["checks"]["order"]
     assert entry["conditional_group_share"] == {"min": "0.00", "max": "0.00"}
     assert "早于入账" in entry["judgment"]
@@ -285,8 +285,8 @@ def test_coarse_utc_window_includes_millisecond_competitors_in_posting_order(cli
         entry["交易时间"] = f"2026-01-01 {clock}+00:00"
         rows.append(entry)
     ids = import_books(client, cid, rows)
-    card = _review(client, cid, ids["SYN-B-source"]["id"], limit=1)
-    [evidence] = [g["evidence"] for g in card["suggestions"]["targets"] if ids["SYN-B-selected"]["id"] in g["ids"]]
+    card = _review(client, cid, ids["SYN-B1-source"]["id"], limit=1)
+    [evidence] = [g["evidence"] for g in card["suggestions"]["targets"] if ids["SYN-B1-selected"]["id"] in g["ids"]]
     assert evidence["conditional_group_share"] == {"min": "0.00", "max": "0.00"}
     assert evidence["other_entries"]["out"] == {"count": 1, "amount": "100.00"}
 

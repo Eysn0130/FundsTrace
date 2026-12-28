@@ -17,7 +17,7 @@ COLUMNS = ["id", "payer_account", "payee_account", "self_account", "amount", "cu
            "summary", "trade_no", "payer_name", "payee_name", "raw_payer_account", "raw_payee_account",
            "raw_self_account", "payer_card", "payee_card", "self_card", "self_source_card", "payer_display_account",
            "payee_display_account", "self_display_account", "basis", "event_conflict", "link_payer", "link_payee",
-           "ambiguous_partners", "ambiguous", "reversal"]
+           "ambiguous_partners", "ambiguous", "unnamed_partners", "carded", "reversal"]
 
 
 def _ledger(name, rows):
@@ -59,6 +59,19 @@ def test_the_candidates_of_two_own_ledgers_are_read_as_before(client, make_case)
             row["id"] for row in rows[1:]]
 
 
+def test_a_name_links_a_record_only_to_the_one_account_that_bears_it(client, make_case):
+    """A pays two cards, one bearing the name of two own accounts and one no name: neither has a receipt to be linked to."""
+    cid = make_case("Synthetic candidates by name")
+    register(client, cid, _ledger("SYN-A.csv", [
+        "2026-03-04 12:00:00,SYN-A-0001,SYN甲,SYN-CARD-9,SYN丙,借,30.00",
+        "2026-03-05 12:00:00,SYN-A-0001,SYN甲,SYN-CARD-8,,借,40.00",
+        "2026-03-06 12:00:00,SYN-A-0001,SYN甲,SYN-A-0001,SYN甲,借,30.00"]))
+    for own, name, amount in (("SYN-C-0003", "SYN丙", "30.00"), ("SYN-D-0004", " SYN丙 ", "30.00"), ("SYN-E-0005", "", "40.00")):
+        register(client, cid, _ledger(own + ".csv", [f"2026-03-04 12:00:10,{own},{name},SYN-A-0001,SYN甲,贷,{amount}"]))
+    with db.transaction():
+        assert mirror_pairs._pending_candidates(int(cid), set()) == []
+
+
 def test_crossing_proofs_reopen_both_pairs_without_rereading_the_books(client, make_case, monkeypatch):
     from test_mirror_second_review import A, B, Z, book, row, state
 
@@ -82,3 +95,23 @@ def test_crossing_proofs_reopen_both_pairs_without_rereading_the_books(client, m
         assert (mirror_pairs._pending_candidates.call_count, mirror_pairs._coverage.call_count,
                 mirror_pairs._reversals.call_count) == (1, 1, 1)
     assert state(client, cid) == (8, "176.00", 1)
+
+
+def test_a_case_of_a_hundred_thousand_records_is_read_within_a_small_memory(client, make_case):
+    """As an answer of the user has it read, joins in whatever order the engine picks: once every ledger row beside every other."""
+    cid, count, books = int(make_case("SYN many")), 103_000, 40
+    db.x(f"""insert into flows(id,case_id,trade_no,trade_time,payer_name,payer_account,payee_name,payee_account,amount,currency,self_account,self_name)
+        select n,{cid},'S'||n,timestamp '2041-01-01'+to_seconds((n*104729)%60000000),if(paying,own_name,'N'||(n%60)),if(paying,own,other),
+            if(paying,'N'||(n%60),own_name),if(paying,other,own),((hash(n)%200)+1)::decimal(18,2),'CNY',own,own_name
+        from (select n,(6217000000000000000+n%{books})::varchar own,'N'||(n%20) own_name,hash(n*3)%2=0 paying,
+            case n%3 when 0 then (6217000000000000000+(n//7)%{books})::varchar when 1 then '' else (6228480000000000000+(n*37)%3000)::varchar end other
+            from range(1,{count}) t(n))""")
+    db.x(f"""insert into mirror_card_doubts select {cid},id,id+1,(6217000000000000000+(id*13)%{books})::varchar,id%4=0
+        from flows where case_id={cid} and id%50=1""")
+    limit = db.q_raw("select current_setting('memory_limit') m")[0]["m"]
+    db.x("set memory_limit='600MB'")
+    try:
+        with db.transaction():
+            assert mirror_pairs._pending_candidates(cid, set())
+    finally:
+        db.x(f"set memory_limit='{limit}'")

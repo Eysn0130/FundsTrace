@@ -20,7 +20,7 @@ import sqlite3
 import unicodedata
 from urllib.parse import unquote
 
-from . import evidence, library, paths, review
+from . import evidence, library, materials, paths, review
 
 LIMIT = 20
 # The engine release the query below is ported from; tests fail once scripts/knowledge/upstream.json moves.
@@ -159,7 +159,10 @@ def _published(case, binding):
 
 
 def search(case, query, limit=LIMIT, *, binding=None, for_review=False):
-    """Return one hit per chunk, with both original document and engine section (knowledge_id)."""
+    """Return one hit per chunk, with both original document and engine section (knowledge_id).
+
+    The text of a document whose original is missing or damaged is never returned: a review's lookup counts as
+    not done, any other caller gets the hit with "unavailable" and no text."""
     if not isinstance(query, str) or type(limit) is not int or not 1 <= limit <= 100:
         raise ValueError("Invalid search")
     with _published(case, binding) as (folder, view):
@@ -192,6 +195,12 @@ def search(case, query, limit=LIMIT, *, binding=None, for_review=False):
                     break
         finally:
             db.close()
+        gone = materials.lost(folder, [doc for doc in view["documents"] if doc["id"] in {hit["document"] for hit in found.values()}])
+        if gone and for_review:
+            raise ValueError("Source unavailable")
+        for hit in found.values():
+            if hit["document"] in gone:
+                hit.update(text="", unavailable=True)
         if for_review and found:
             # The native reader rechecks the carriers and titles in this
             # snapshot. Keep the part references before projection folds
@@ -234,6 +243,9 @@ def wiki_page(case, ref, *, binding=None):
         pages = [{**p, "content": p["content"] if name in (p["slug"], p["title"]) else ""}
                  for p in published]
         pages = review.project({**view, "pages": pages}, folder, allow_helper=False)["pages"]
+        asked = {p["id"] for p in published if name in (p["slug"], p["title"])}
+        if any(p.get("risk") == "source" and (p["id"] in asked or name in (p["slug"], p["title"])) for p in pages):
+            raise ValueError("Source unavailable")
         matches = [p for p in pages if p["slug"] == name] or [p for p in pages if p["title"] == name]
         if len(matches) != 1:
             return None

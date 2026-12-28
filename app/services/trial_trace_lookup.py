@@ -219,7 +219,7 @@ def _csv_observation(case_id, member, matches, *, role, match_column, card_colum
 
 def _snapshot_original(case_id, member):
     """Read the declared snapshot columns from a registered, active account table."""
-    with db._lock:
+    with db.read_lock():
         original = imports._registered_original(case_id, member["source_id"])
         document, _ = trace_review._original_layout(case_id, member)
         last = document.get("source_rows")
@@ -282,7 +282,7 @@ def _account_snapshot(case_id, member, body):
 
 def account_registration_context(case_id, postings):
     """Find same-case lexical account and currency references without a time binding."""
-    with db._lock:
+    with db.read_lock():
         revision = analysis_snapshot.revision(case_id)
         members = _observation_members(case_id, snapshots_only=True)
     complete = len(members) <= _OBSERVATION_MEMBERS
@@ -312,7 +312,7 @@ def account_registration_context(case_id, postings):
                     "posting_card_present": bool(original_card),
                     "name_present": bool(row["name"]), "document_present": bool(row["document"]),
                 }, row))
-    with db._lock:
+    with db.read_lock():
         analysis_snapshot.revision(case_id, revision)
     if not matched:
         return None

@@ -12,6 +12,10 @@ os.environ["FUND_DATA_DIR"] = str(Path(_sandbox.name) / "data")
 os.environ["MPLCONFIGDIR"] = str(Path(_sandbox.name) / "matplotlib")
 os.environ["FUNDS_TRACE_LICENSE_SECRET"] = "synthetic-regression-key-not-for-use"
 os.environ.pop("FUNDS_TRACE_LICENSE_PUBLIC_KEY_FILE", None)
+# A tester's own settings for the review never reach the suite: no trace into their folder, no other reviewer.
+os.environ.pop("FUNDS_TRACE_REVIEW_TRACE_DIR", None)
+os.environ.pop("FUNDS_TRACE_REVIEW_REASONING", None)
+os.environ.pop("FUNDS_TRACE_HELD_OUT_RUN", None)
 # A database use that can wait on itself fails the test that made it, in whichever thread (app/db.py).
 os.environ["FUND_DB_LOCK_CHECKS"] = "raise"
 
@@ -38,6 +42,19 @@ def _database_lock_order(request):
             _SURVEY.setdefault(item, [0, request.node.nodeid])[0] += 1
         return
     assert not found, f"database lock order: {found}"
+
+
+@pytest.fixture(autouse=True)
+def _originals_may_be_damaged(request):
+    """Many tests damage a kept original to see it refused; the read-only mark has tests of its own.
+
+    Not through the ``monkeypatch`` fixture: asked for here it would outlive ``tmp_path``, and a test that
+    replaces ``os.scandir`` would then break the removal of its own folder."""
+    with pytest.MonkeyPatch.context() as patch:
+        if request.node.path.name not in ("test_originals.py", "test_import_cleanup_cli.py"):
+            from app import originals
+            patch.setattr(originals, "keep", lambda path: None)
+        yield
 
 
 def pytest_terminal_summary(terminalreporter):
@@ -186,11 +203,12 @@ def records_read_alone(database):
 
     The proofs of cancellation are read for the records asked for only (scoped_flows, db.source_effective_sql)."""
     def check():
-        for view in ("effective_flows", "effective_visible_flows"):
-            whole = {(row["case_id"], row["id"]) for row in database.q_raw(f"select case_id,id from {view}")}
-            flows = [(row["case_id"], row["id"]) for row in database.q_raw("select case_id,id from flows")]
-            alone = {key for key in flows if database.q_raw(f"select id from {view}_among(?,?)", [key[0], [key[1]]])}
-            assert alone == whole, view
+        with database._lock:  # One state for all of them: ledger identities are still read in the background.
+            for view in ("effective_flows", "effective_visible_flows"):
+                whole = {(row["case_id"], row["id"]) for row in database.q_raw(f"select case_id,id from {view}")}
+                flows = [(row["case_id"], row["id"]) for row in database.q_raw("select case_id,id from flows")]
+                alone = {key for key in flows if database.q_raw(f"select id from {view}_among(?,?)", [key[0], [key[1]]])}
+                assert alone == whole, view
 
     yield check
     check()

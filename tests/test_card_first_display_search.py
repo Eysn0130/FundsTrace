@@ -121,10 +121,10 @@ def test_mirrored_source_cards_stay_with_their_own_accounts(client, database, ma
 
     cid = make_case("Synthetic mirrored source cards")
     lines = ["C-A,A,2026-01-01 10:00:00,10,90,出,B,,same,T1,CNY,01\n",
-             "C-B,B,2026-01-01 10:00:00,10,90,进,A,,same,T1,CNY,01\n"]
+             "C-B,B,2026-01-01 10:00:00,10,90,进,A,,same,T2,CNY,01\n"]
     view = preview(client, cid, (HEADER + "".join(reversed(lines) if reverse else lines)).encode())
     job = complete(client, cid, view)
-    # Card aliases are visible before deciding whether the two T1 entries correspond.
+    # Card aliases are visible before deciding whether the two entries correspond.
     assert (job["result"]["ok"], job["result"]["rows_dup"]) == (2, 0)
     page = client.get(f"/api/v1/cases/{cid}/flows").json()
     books = {item["self_account"]: item for item in page["items"]}

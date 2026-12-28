@@ -377,6 +377,7 @@ def verify_host_report(host, version, package, source_file):
     main_source = source_file("main.cjs")
     # The model download module also loads its reviewed manifest at startup.
     for binding, modules in ((b"appearance", ("appearance.cjs",)), (b"sourceCopies", ("source-copies.cjs",)),
+                             (b"scratchFolder", ("scratch.cjs",)),
                              (b"models", ("models.cjs", "model-manifest.json"))):
         pattern = (
             rb"(?m)^[ \t]*const[ \t]+%s[ \t]*=[ \t]*"

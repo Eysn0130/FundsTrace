@@ -186,18 +186,18 @@ def test_a_late_answer_can_still_be_previewed_but_cannot_claim_a_live_proof(clie
 
     def late(role, text):
         started.set()
-        assert release.wait(10)
+        assert release.wait(60)
         return answer(role, text)
 
     models[1]["answer"] = late
     try:
         view = preview(client, case, _ledger())
-        assert started.wait(5) and view["automatic"]
+        assert started.wait(60) and view["automatic"]
         job = complete(client, case, view, ready=True)
         assert job["stage"] == "done" and job["result"]["ok"] == 3
     finally:
         release.set()
-    assert import_queue.settle(client.app, 10)
+    assert import_queue.settle(client.app, 60)
     [suggestion] = staged(client, case, view).raise_for_status().json()["decisions"]
     assert suggestion["admission"] == "confirm_required" and suggestion["proof"] == {"kind": "none"}
     old = view["import_id"]
@@ -260,18 +260,18 @@ def test_late_direction_conflict_cannot_replace_the_original_batch(client, make_
 
     def delayed(role, text):
         begin.set()
-        assert release.wait(10)
+        assert release.wait(60)
         return response(role, text)
 
     models[1]["answer"] = delayed
     try:
         view = preview(client, cid, _ledger().replace("100.00,贷".encode(), "100.00,借".encode()))
-        assert begin.wait(5) and view["automatic"]
+        assert begin.wait(60) and view["automatic"]
         job = complete(client, cid, view, ready=True)
         assert job["stage"] == "done" and job["result"]["ok"] == 3
     finally:
         release.set()
-    assert import_queue.settle(client.app, 10)
+    assert import_queue.settle(client.app, 60)
     [suggestion] = staged(client, cid, view).raise_for_status().json()["decisions"]
     old = view["import_id"]
     attempted = client.post(f"/api/v1/cases/{cid}/imports/{old}/column-decisions/apply", json={

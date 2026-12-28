@@ -623,3 +623,145 @@ test('a stop that comes while a preview is being listed keeps it from being comm
     expect(lines(flow)).toEqual([['a.csv', 'ready'], ['b.csv', 'skipped']]);
   } finally { flow.dispose(); }
 });
+
+// ---- a preview that waits for the user ------------------------------------------------------------------------------
+async function closedOnPreview(...names) {
+  const base = service(), { client, calls, entries } = base, waiting = new Map(), preview = client.preview;
+  client.preview = async chosen => { const value = { ...await preview(chosen), automatic: false }; waiting.set(value.import_id, value); return value; };
+  const state = { available: true, stage: 'ready' };
+  client.imports = async (_signal, importId) => ({ case_id: '1', items: [...waiting.values()].filter(value => value.import_id === importId).map(value => ({
+    case_id: '1', import_id: value.import_id, surface: 'v1', filename: value.filename, mode: value.mode, mapping: value.mapping, stage: state.stage,
+    source_available: state.available, request: { mode: value.mode, mapping: value.mapping } })) });
+  client.repreview = async importId => { calls.push(['repreview', importId]); return waiting.get(importId); };
+  const first = open(client);
+  await first.start();
+  await first.upload(() => names.map((name, index) => file(name, index + 1)));
+  expect(lines(first)).toEqual(names.map(name => [name, 'ready']));
+  first.stop(); first.dispose();
+  calls.length = 0;
+  const again = createImportWorkflow({ target: { caseId: '1', name: 'Synthetic selection' }, signal: new AbortController().signal, client, editableWaitMs: 1 });
+  return { ...base, client, calls, entries, state, again };
+}
+const settled = () => new Promise(resolve => setTimeout(resolve, 20));
+
+test('a preview the user closed before confirming it is there again, each when its line is opened, and nothing is booked by it', async () => {
+  const { client, calls, entries, again } = await closedOnPreview('a.csv', 'b.csv');
+  const read = client.repreview;
+  let loading = true; // the case screen refuses the first call
+  client.repreview = async (...args) => { if (loading) { loading = false; throw Object.assign(new Error('当前案件不可编辑'), { code: 'case_not_editable' }); } return read(...args); };
+  try {
+    await again.start();
+    expect(calls).toEqual([['repreview', entries[0].import_ids[0]]]);
+    expect(again.snapshot().items.map(item => [item.phase, !!item.preview])).toEqual([['ready', true], ['ready', false]]);
+    again.select(again.snapshot().items[1].id); await settled();
+    expect(calls.slice(1)).toEqual([['repreview', entries[1].import_ids[0]]]);
+    expect(again.snapshot().items[1].preview.mapping).toEqual({ amount: '交易金额' });
+    expect(again.remove(again.snapshot().items[0].id)).toBe(true);
+    expect(entries[0].removed).toBe(true);
+  } finally { again.dispose(); }
+});
+
+test('the same file chosen again takes the place of its preview', async () => {
+  const { client, entries, again } = await closedOnPreview('a.csv');
+  try {
+    await again.start();
+    const earlier = entries[0].import_ids[0];
+    await again.append(() => [file('a.csv', 1)]);
+    expect(lines(again)).toEqual([['a.csv', 'ready']]);
+    expect(entries).toHaveLength(1);
+    expect(entries[0].import_ids).not.toEqual([earlier]);
+    await again.commit(again.snapshot().items[0].id);
+    expect((await client.selections.pending()).items).toEqual([]);
+  } finally { again.dispose(); }
+});
+
+test.each(['original gone', 'original changed'])('without its original the line says that nothing was booked and takes the file again: %s', async reason => {
+  const { client, entries, state, again } = await closedOnPreview('a.csv');
+  if (reason === 'original gone') state.available = false;
+  else client.repreview = async () => { throw Object.assign(new Error('原件已变化'), { status: 409, code: 'source_changed' }); };
+  try {
+    await again.start();
+    const [item] = again.snapshot().items;
+    expect([item.phase, item.importId, item.error]).toEqual(['failed', null, '尚未入账，上次的预览已失效，请重新选择这个文件。']);
+    await again.append(() => [file('a.csv', 1)]);
+    expect(lines(again)).toEqual([['a.csv', 'ready']]);
+    expect(entries).toHaveLength(1);
+  } finally { again.dispose(); }
+});
+
+test('files can be added while a preview is read again, and a stop starts no further one', async () => {
+  const { client, calls, entries, again } = await closedOnPreview('a.csv', 'b.csv');
+  const read = client.repreview;
+  let release;
+  client.repreview = async (...args) => { await new Promise(resolve => { release = resolve; }); return read(...args); };
+  try {
+    const started = again.start(); await settled();
+    await again.append(() => [file('new.csv', 9)]);
+    expect(entries).toHaveLength(3);
+    expect(lines(again)).toEqual([['a.csv', 'previewing'], ['b.csv', 'ready'], ['new.csv', 'queued']]);
+    release(); await started;
+    expect(lines(again)).toEqual([['a.csv', 'ready'], ['b.csv', 'ready'], ['new.csv', 'ready']]);
+    again.stop(); await settled();
+    expect(calls.filter(call => call[0] === 'repreview')).toHaveLength(1);
+  } finally { again.dispose(); }
+});
+
+test('a preview another window is at, or one submitted meanwhile, is not taken over', async () => {
+  for (const [locks, stage, text] of [[{ request: async (_name, _options, run) => run(null) }, 'ready', '这个文件正在另一个窗口中处理。'], [undefined, 'done', '导入状态已变化，请从导入记录核对。']]) {
+    const { client, calls, state, again } = await closedOnPreview('a.csv');
+    again.dispose(); state.stage = stage;
+    const flow = createImportWorkflow({ target: { caseId: '1', name: 'Synthetic selection' }, signal: new AbortController().signal, client, ...(locks ? { locks } : {}) });
+    try {
+      await flow.start();
+      expect(flow.snapshot().items.map(item => [item.phase, item.error])).toEqual([[locks ? 'ready' : 'failed', text]]);
+      expect(calls).toEqual([]);
+    } finally { flow.dispose(); }
+  }
+});
+
+test('behind a file that was no statement a preview is still opened again', async () => {
+  const { client, entries, calls, again } = await closedOnPreview('a.csv', 'b.csv');
+  client.selections.store = client.selections.preview = client.selections.forget = async () => ({ case_id: '1', items: [] });
+  Object.assign(entries[0], { unreadable: true, import_ids: [] });
+  Object.assign(entries[1], { staged: true, interrupted: true });
+  try {
+    await again.start();
+    again.select(again.snapshot().items[1].id); await settled();
+    expect(calls).toEqual([['repreview', entries[1].import_ids[0]]]);
+    expect(again.snapshot().items.map(item => item.phase)).toEqual(['failed', 'ready']);
+  } finally { again.dispose(); }
+});
+
+test.each(['another line is read', 'another line is imported', 'the selected line is removed'])('the next waiting line opens although it was selected while %s', async when => {
+  const { client, again } = await closedOnPreview('a.csv', 'b.csv');
+  try {
+    await again.start();
+    const [first, second] = again.snapshot().items.map(item => item.id), read = client.repreview;
+    let release;
+    const held = write => async (...args) => { await new Promise(resolve => { release = resolve; }); return write(...args); };
+    if (when === 'the selected line is removed') again.remove(first);
+    else {
+      if (when === 'another line is read') client.repreview = held(read); else client.commit = held(client.commit);
+      const busy = when === 'another line is read' ? again.repreview(first) : again.commit(first);
+      await settled(); again.select(second); client.repreview = read; release(); await busy;
+    }
+    await settled();
+    expect(again.snapshot().items.find(item => item.id === second).preview?.mapping).toEqual({ amount: '交易金额' });
+    expect(again.snapshot().selectedId).toBe(second);
+  } finally { again.dispose(); }
+});
+
+test('a waiting line opens once the other window is closed', async () => {
+  const { client, again } = await closedOnPreview('a.csv');
+  again.dispose();
+  let taken = true;
+  const locks = { request: (_name, _options, run) => Promise.resolve(run(taken ? null : {})) };
+  const flow = createImportWorkflow({ target: { caseId: '1', name: 'Synthetic selection' }, signal: new AbortController().signal, client, locks });
+  try {
+    await flow.start();
+    const [item] = flow.snapshot().items;
+    expect(item).toMatchObject({ phase: 'ready', error: '这个文件正在另一个窗口中处理。', preview: null });
+    taken = false; flow.select(item.id); await settled();
+    expect(flow.snapshot().items[0]).toMatchObject({ error: '', preview: { mapping: { amount: '交易金额' } } });
+  } finally { flow.dispose(); }
+});

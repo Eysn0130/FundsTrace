@@ -204,6 +204,122 @@ test('a retired list cannot publish or release the next document’s selection',
   assert.equal(h.pending.at(-1), false);
 });
 
+// Three cases on the real host scripts; each case's first graph read can be held open.
+async function threeCases() {
+  const h = await embeddedWorkbench(), c = h.context, held = new Map(), sent = [], contexts = [];
+  h.gate.resolve(); c.projection.resolve(); await h.opening; await flush();
+  c.held = held;
+  const cases = [{ id: 1, name: 'A' }, { id: 2, name: 'B' }, { id: 3, name: 'C' }];
+  vm.runInContext(`state.cases = ${JSON.stringify(cases)};
+    loadGraph = async () => { const id = state.caseId; await held.get(id)?.promise; if (state.caseId === id) state.graphLoading = false; };`, c);
+  c.caseRequest = async path => path === '/api/cases' ? cases : { id: 7, snapshot: { nodes: [], edges: [] } };
+  const deliver = h.frame.contentWindow.postMessage;
+  h.frame.contentWindow.postMessage = message => {
+    if (message.type === 'result') sent.push(message);
+    if (message.type === 'context') contexts.push([message.caseId, message.name]);
+    deliver(message);
+  };
+  const from = c.caseContext();
+  const choose = (requestId, caseId, context = c.caseContext()) => h.send({ type: 'request', action: 'select-case', requestId,
+    caseId: String(context.caseId), generation: context.generation, payload: { caseId } });
+  return { ...h, c, held, sent, contexts, from, choose, hold: id => { held.set(id, Promise.withResolvers()); return held.get(id); } };
+}
+
+test('a case chosen while the one before it is still loading opens at once, and nothing of the earlier one follows', async () => {
+  const h = await threeCases(), slow = h.hold(2);
+  const first = h.choose('b', '2'); await flush();
+  assert.equal(h.c.caseContext().caseId, 2);
+  await h.choose('c', '3');
+  assert.equal(h.c.caseContext().caseId, 3);
+  assert.deepEqual(h.sent.map(item => [item.requestId, item.ok]), [['c', true]]);
+  const settled = [...h.pages];
+  slow.resolve(); await first; await flush();
+  assert.equal(h.c.caseContext().caseId, 3);
+  assert.deepEqual(h.pages, settled);
+  assert.equal(h.pages.some(page => page.startsWith('2/')), false);
+  assert.deepEqual(h.contexts.at(-1), ['3', 'C']);
+  assert.equal(h.pending.at(-1), false);
+});
+
+test('of several choices waiting on the case list only the last opens, and the others are not reported as failures', async () => {
+  const h = await threeCases(), list = Promise.withResolvers(), read = h.c.caseRequest;
+  h.c.caseRequest = async path => { await list.promise; return read(path); };
+  const all = [h.choose('b', '2'), h.choose('c', '3'), h.choose('b-again', '2'), h.choose('c-last', '3')];
+  await flush(); list.resolve(); await Promise.all(all);
+  assert.equal(h.c.caseContext().caseId, 3);
+  assert.equal(h.c.caseContext().generation, h.from.generation + 1);
+  assert.deepEqual(h.sent.filter(item => item.requestId !== 'c-last').map(item => [item.ok, item.superseded]), [[false, true], [false, true], [false, true]]);
+  assert.equal(h.sent.find(item => item.requestId === 'c-last').ok, true);
+});
+
+test('choosing the case still shown calls off a switch that has not happened yet', async () => {
+  const h = await threeCases(), list = Promise.withResolvers(), read = h.c.caseRequest;
+  h.c.caseRequest = async path => { await list.promise; return read(path); };
+  const all = [h.choose('b', '2'), h.choose('back', '1')];
+  await flush(); list.resolve(); await Promise.all(all);
+  assert.deepEqual({ ...h.c.caseContext() }, { ...h.from });
+  assert.equal(h.sent.find(item => item.requestId === 'back').ok, true);
+});
+
+test('a choice sent before the page heard of its own switch counts, one from any other old binding does not', async () => {
+  const h = await threeCases(), slow = h.hold(2);
+  const first = h.choose('b', '2'); await flush();
+  await h.choose('c', '3', h.from);
+  assert.equal(h.c.caseContext().caseId, 3);
+  slow.resolve(); await first;
+  await h.choose('old', '2', h.from);
+  assert.equal(h.c.caseContext().caseId, 3);
+  assert.equal(h.sent.find(item => item.requestId === 'old').ok, false);
+});
+
+test('several choices sent before the page heard of its own switch: always the last one opens', async () => {
+  const cases = ['1', '2', '3'];
+  for (const x of cases) for (const y of cases) for (const z of cases) {
+    const h = await threeCases(), slow = h.hold(2), list = Promise.withResolvers(), read = h.c.caseRequest;
+    const first = h.choose('b', '2'); await flush();
+    h.c.caseRequest = async path => { await list.promise; return read(path); };
+    const all = [h.choose('x', x, h.from), h.choose('y', y, h.from), h.choose('z', z, h.from)];
+    await flush(); list.resolve(); slow.resolve(); await Promise.all([first, ...all]);
+    assert.equal(String(h.c.caseContext().caseId), z, [x, y, z].join());
+    assert.equal(h.sent.find(item => item.requestId === 'z').ok, true);
+    assert.equal(h.sent.filter(item => ['x', 'y'].includes(item.requestId)).every(item => item.superseded), true);
+    assert.equal(h.pending.at(-1), false);
+  }
+});
+
+test('a case chosen while the earlier one settles on its last canvas still opens', async () => {
+  const h = await threeCases(), slow = h.hold(2), list = Promise.withResolvers(), read = h.c.caseRequest;
+  const first = h.choose('b', '2'); await flush();
+  h.c.caseRequest = async path => { await list.promise; return read(path); };
+  const second = h.choose('c', '3'); await flush();
+  h.c.activateCanvas(7); vm.runInContext('state.firstScreen.context = caseContext()', h.c);
+  list.resolve(); await second;
+  assert.equal(h.c.caseContext().caseId, 3);
+  slow.resolve(); await first;
+  assert.equal(h.c.caseContext().caseId, 3);
+});
+
+test('the last choice wins between the list and the selector at the top', async () => {
+  for (const last of ['selector', 'list']) {
+    const h = await threeCases(), permission = Promise.withResolvers();
+    h.c.window.FundsImportWorkflow.canWrite = () => permission.promise;
+    const list = () => h.choose('list', '3'), selector = () => h.c.openManagedCase(2, h.c.caseContext());
+    const all = last === 'selector' ? [list(), selector()] : [selector(), list()];
+    await flush(); permission.resolve(true); await Promise.all(all);
+    assert.equal(h.c.caseContext().caseId, last === 'selector' ? 2 : 3, last);
+  }
+});
+
+test('an unfinished import keeps the case, and the refusal of the last choice is answered', async () => {
+  const h = await threeCases();
+  h.c.window.FundsImportWorkflow.canWrite = async () => false;
+  await Promise.all([h.choose('b', '2'), h.choose('c', '3')]);
+  assert.deepEqual({ ...h.c.caseContext() }, { ...h.from });
+  const last = h.sent.find(item => item.requestId === 'c');
+  assert.equal(last.ok, false); assert.equal(last.superseded, undefined);
+  assert.equal(h.pending.at(-1), false);
+});
+
 for (const phase of ['current', 'permission', 'snapshot', 'other activation']) test(`embedded open-canvas ownership at ${phase}`, async () => {
   const h = await embeddedWorkbench(), c = h.context, gate = Promise.withResolvers();
   h.gate.resolve(); c.projection.resolve(); await h.opening;

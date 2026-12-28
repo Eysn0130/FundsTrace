@@ -43,7 +43,7 @@ def test_legacy_flows_and_tracked_export_preserve_fractional_source_times(client
     response = client.get("/api/flows", params={"case_id": cid})
     assert response.status_code == 200, response.text
     assert {row["trade_no"]: datetime.fromisoformat(row["trade_time"]).microsecond
-            for row in response.json()["rows"]} == {"SYN-B-IN": 900001, "SYN-B-OUT": 100002}
+            for row in response.json()["rows"]} == {"SYN-B1-IN": 900001, "SYN-B1-OUT": 100002}
     assert client.post("/api/track", json={"case_id": cid,
         "flow_ids": [row["id"] for row in imported.values()]}).status_code == 200
     exported = client.get("/api/export/tracked.xlsx", params={"case_id": cid})
@@ -62,8 +62,8 @@ def test_fractional_reverse_path_stays_topological_and_does_not_pair(client, mak
     rows = [timed_book("A", "B", ".900", 2, "IN"),
             timed_book("B", "C", ".100", 1, "OUT")]
     imported = import_books(client, cid, rows[::-1] if reverse else rows)
-    result, text = analysis(client, cid, surface, imported["SYN-B-IN"]["payer_account"],
-                            imported["SYN-B-OUT"]["payee_account"])
+    result, text = analysis(client, cid, surface, imported["SYN-B1-IN"]["payer_account"],
+                            imported["SYN-B1-OUT"]["payee_account"])
     paths = result if surface == "paths" else result["paths"]
     assert paths["count"] == 1
     path = paths["paths"][0]
@@ -83,8 +83,8 @@ def test_same_time_path_uses_only_shared_source_posting_order(client, make_case,
     rows = [timed_book("A", "B", ".123456", orders[0], "IN"),
             timed_book("B", "C", ".123456", orders[1], "OUT")]
     imported = import_books(client, cid, rows[::-1] if reverse else rows)
-    result, text = analysis(client, cid, "report", imported["SYN-B-IN"]["payer_account"],
-                            imported["SYN-B-OUT"]["payee_account"])
+    result, text = analysis(client, cid, "report", imported["SYN-B1-IN"]["payer_account"],
+                            imported["SYN-B1-OUT"]["payee_account"])
     path = result["paths"]["paths"][0]
     assert path["continuous"] is expected
     assert path["temporal_status"] == ("unknown" if expected is None else "continuous" if expected else "reversed")
@@ -101,8 +101,8 @@ def test_independent_source_sequences_do_not_order_equal_time_legs(client, make_
                            ("synthetic-out.csv", csv_rows(rows[1:]))], scope_bank=None)
     imported = {row["trade_no"]: row for row in client.get(f"/api/v1/cases/{cid}/flows",
                 params={"granularity": "observations"}).json()["items"]}
-    result, _ = analysis(client, cid, "run", imported["SYN-B-IN"]["payer_account"],
-                         imported["SYN-B-OUT"]["payee_account"])
+    result, _ = analysis(client, cid, "run", imported["SYN-B1-IN"]["payer_account"],
+                         imported["SYN-B1-OUT"]["payee_account"])
     assert result["paths"]["paths"][0]["continuous"] is None
     assert result["fast_flows"]["pairs"] == []
 
@@ -111,8 +111,8 @@ def test_one_microsecond_forward_step_remains_continuous_and_pairable(client, ma
     cid = make_case("Synthetic microsecond forward step")
     imported = import_books(client, cid, [timed_book("A", "B", ".100001", 9, "IN"),
                                           timed_book("B", "C", ".100002", 1, "OUT")])
-    result, _ = analysis(client, cid, "run", imported["SYN-B-IN"]["payer_account"],
-                         imported["SYN-B-OUT"]["payee_account"])
+    result, _ = analysis(client, cid, "run", imported["SYN-B1-IN"]["payer_account"],
+                         imported["SYN-B1-OUT"]["payee_account"])
     path = result["paths"]["paths"][0]
     assert path["continuous"] is True and path["temporal_status"] == "continuous"
     assert len(result["fast_flows"]["pairs"]) == 1
@@ -122,9 +122,9 @@ def test_missing_recorded_time_does_not_claim_path_continuity(client, database, 
     cid = make_case("Synthetic unknown path time")
     imported = import_books(client, cid, [timed_book("A", "B", ".100001", 1, "IN"),
                                           timed_book("B", "C", ".100002", 2, "OUT")])
-    database.x("update flows set trade_time=null where case_id=? and id=?", [cid, imported["SYN-B-IN"]["id"]])
-    result, _ = analysis(client, cid, "run", imported["SYN-B-IN"]["payer_account"],
-                         imported["SYN-B-OUT"]["payee_account"])
+    database.x("update flows set trade_time=null where case_id=? and id=?", [cid, imported["SYN-B1-IN"]["id"]])
+    result, _ = analysis(client, cid, "run", imported["SYN-B1-IN"]["payer_account"],
+                         imported["SYN-B1-OUT"]["payee_account"])
     path = result["paths"]["paths"][0]
     assert path["continuous"] is None and path["temporal_status"] == "unknown"
     assert result["fast_flows"]["pairs"] == []
@@ -139,10 +139,10 @@ def test_confirmed_events_use_the_shared_accounts_own_order_not_representative_i
             timed_book("B", "C", ".123456", 2, "OUT"),
             timed_book("B", "C", ".123456", 1, "OUT", own="C")]
     imported = import_books(client, cid, rows)
-    result, _ = analysis(client, cid, "run", imported["SYN-A-IN"]["payer_account"],
-                         imported["SYN-C-OUT"]["payee_account"])
+    result, _ = analysis(client, cid, "run", imported["SYN-A1-IN"]["payer_account"],
+                         imported["SYN-C1-OUT"]["payee_account"])
     path = result["paths"]["paths"][0]
-    assert str(path["path"][0]["id"]) == imported["SYN-A-IN"]["id"]
+    assert str(path["path"][0]["id"]) == imported["SYN-A1-IN"]["id"]
     assert path["continuous"] is True and path["temporal_status"] == "continuous"
     assert len(result["fast_flows"]["pairs"]) == 1
 
@@ -180,8 +180,8 @@ def test_fractional_cycle_uses_the_actual_chronological_rotation(client, make_ca
     response = client.post("/api/analysis/run", json={"case_id": cid, "params": {"algorithms": ["cycles"]}})
     assert response.status_code == 200, response.text
     cycle = response.json()["cycles"]["cycles"][0]
-    assert cycle["accounts"] == [imported["SYN-B-BC"]["payer_account"],
-                                  imported["SYN-B-BC"]["payee_account"], imported["SYN-B-AB"]["payer_account"]]
+    assert cycle["accounts"] == [imported["SYN-B1-BC"]["payer_account"],
+                                  imported["SYN-B1-BC"]["payee_account"], imported["SYN-B1-AB"]["payer_account"]]
     assert [datetime.fromisoformat(edge["time"]).microsecond for edge in cycle["edges"]] == [100000, 500000, 900000]
 
 
@@ -225,7 +225,7 @@ def test_fast_flow_unknown_outgoing_tie_is_whole_group_not_id_prefix(client, mak
     assert len(pairs) == int(paired)
     if paired:
         assert {str(row["id"]) for row in pairs[0]["out_flows"]} == {
-            imported["SYN-B-ONE"]["id"], imported["SYN-B-TWO"]["id"]}
+            imported["SYN-B1-ONE"]["id"], imported["SYN-B1-TWO"]["id"]}
 
 
 @pytest.mark.parametrize("reverse", [False, True])
@@ -246,4 +246,4 @@ def test_fast_flow_competing_incoming_tie_uses_source_order_or_stays_unknown(cli
     pairs = response.json()["fast_flows"]["pairs"]
     assert len(pairs) == int(known != "unclosed")
     if known != "unclosed":
-        assert str(pairs[0]["in_flow"]["id"]) == imported["SYN-B-FIRST"]["id"]
+        assert str(pairs[0]["in_flow"]["id"]) == imported["SYN-B1-FIRST"]["id"]

@@ -13,7 +13,7 @@ from urllib.parse import urlencode
 from zipfile import BadZipFile, ZipFile
 
 from .. import bank_posting_pairs, db, event_resolution, feedback_import, import_originals
-from .. import source_ledger, source_transaction_status, table_import, table_source_roles, transaction_time
+from .. import rar_archive, source_ledger, source_transaction_status, table_import, table_source_roles, transaction_time
 from . import imports, trace_review
 from .cases import ServiceError
 
@@ -149,8 +149,9 @@ def _accepted_postings(header, physical, selected, document, evidence):
 
 
 def _matching_reference(first, second):
+    from .import_posting_overlap import is_placeholder
     value = bank_posting_pairs._identifier(first)
-    return (bool(value) and value == second.strip()
+    return (bool(value) and value == second.strip() and not is_placeholder(value)
             and value not in {"未提供", "未取得", "未详", "缺失", "待核", "无流水号"}
             and not any(char in value for char in "*＊?？…•")
             and not re.fullmatch(r"(?:[xX]{3,}[0-9]+|[0-9]+[xX]{3,}|[+-]?0+(?:\.0+)?)", value))
@@ -254,6 +255,13 @@ def _feedback_clock(value):
     return None if table_import._date_only(value) else table_import._time(value)
 
 
+def _booked_number(cell):
+    """The transaction number a posting books for this cell: a placeholder, such as zeros or a word, is none."""
+    from . import import_posting_overlap
+    number = cell.strip()
+    return "" if import_posting_overlap.is_placeholder(number) else number
+
+
 def _feedback_posting(record, cells, *, allow_missing_card=False):
     try:
         book = source_ledger.validate(record["ledger_evidence"] or "")
@@ -272,12 +280,14 @@ def _feedback_posting(record, cells, *, allow_missing_card=False):
             or (card or not allow_missing_card) and (not _ACCOUNT_DIGITS.fullmatch(card) or not card.strip("0"))
             or not side or (side, raw_marker) != (book["direction"], book["source_direction"])
             or (account, card) != (snapshot["self_account"], book["own_card"])
-            or counter != snapshot["payer_account" if side == "in" else "payee_account"]
+            # The row's own card written as the other party's names nobody: that end is left blank.
+            or snapshot["payer_account" if side == "in" else "payee_account"] not in ((counter, "") if counter == card else (counter,))
             or not clock or snapshot["trade_time_utc"] is not None
             or clock.isoformat(sep=" ") != snapshot["trade_time"]
             or amount is None or amount <= 0 or amount != Decimal(book["signed_amount"])
             or not currency or currency != book["source_currency"]
-            or cells[20].strip() != snapshot["trade_no"]):
+            # A posting booked before placeholders were left out still holds the text of its cell.
+            or snapshot["trade_no"] not in (cells[20].strip(), _booked_number(cells[20]))):
         return None
     return book
 
@@ -390,6 +400,8 @@ def _feedback_matching_books(material, selected, *, books=None):
             or [row[6].strip() for row in rows] != cards[::-1]
             or not first[15].strip() or first[15].strip() != second[15].strip()
             or any(books[0]["row"][key] != books[1]["row"][key] for key in ("trade_time", "amount", "currency"))
+            # A word both rows carry in place of a number, such as 跨行转账, names no transfer.
+            or not _booked_number(reference)
             or not _matching_reference(reference, second[20]) or sorted(positions) != references[20, reference]
             or any(card in account_numbers or owners.get(card) != {account}
                    for card, account in zip(cards, accounts, strict=True))):
@@ -420,8 +432,9 @@ def _feedback_observations(case_id, locator, document, selected, *, source_sessi
                    "same_recorded_clock": first_book["row"]["trade_time"] == second_book["row"]["trade_time"],
                    "same_currency": first_book["source_currency"] == second_book["source_currency"],
                    "same_amount": first_book["signed_amount"] == second_book["signed_amount"],
-                   "same_reference": competition is not None,
-                   "reference_occurrences": [len(references[20, row[20].strip()]) if _matching_reference(row[20], row[20]) else None
+                   "same_reference": competition is not None and bool(_booked_number(records[0][20])),
+                   "reference_occurrences": [len(references[20, row[20].strip()])
+                                             if _booked_number(row[20]) and _matching_reference(row[20], row[20]) else None
                                              for row in records],
                    "columns": {"own_card": 1, "clock": 3, "amount": 4, "direction": 6,
                                "peer": 7, "currency": 13, "reference": 21}}
@@ -675,7 +688,7 @@ def archive_nearby_observations(case_id, anchor, limit):
     if len(locations) != 1:
         return None
     [loc] = locations
-    if (loc["suffix"] != ".zip" or loc["parser_version"] != table_import.BANK_SOURCE_EVIDENCE_ARCHIVE_PROFILE
+    if (loc["suffix"] not in rar_archive.ARCHIVE_SUFFIXES or loc["parser_version"] != table_import.BANK_SOURCE_EVIDENCE_ARCHIVE_PROFILE
             or loc["header_scope"] != "1" or not loc["member_path"].lower().endswith(".csv")):
         return None
     original = imports._registered_original(case_id, loc["source_id"])
@@ -1649,7 +1662,8 @@ def _bank32_compare(case_id, original, locator, document, evidence, selected, re
     # Report original occurrence counts, including placeholders, with no
     # authority to match this source's ledger logs.
     primary_counts = [len(journal.references.get((20, row[20]), ())) or None for row in (first, second)]
-    same_reference = _matching_reference(first[20], second[20]) and primary_counts[0] == 2
+    same_reference = (bool(_booked_number(first[20])) and _matching_reference(first[20], second[20])
+                      and primary_counts[0] == 2)
     result["posting_comparison"] = {
         "opposite_directions": result["rows"][0]["direction"] != result["rows"][1]["direction"],
         "reciprocal_card_text": first[0] != second[0] and (first[6], second[6]) == (second[0], first[0]),
@@ -2059,7 +2073,7 @@ def compare(case_id, source_id, body):
         if len(by_record) == 2 and len(set(by_record.values())) == 2:
             first, second = (by_record[number] for number in body.record_nos)
             rule = mirror_pairs.rule_conclusions(int(case_id), [first]).get(first)
-            if rule is not None and int(rule["peer_id"]) == second:
+            if rule is not None and rule["peer_id"] == str(second):
                 result.update(status="same_by_rule", reason="two_ledger_rule",
                               two_ledger_rule={key: rule[key] for key in ("rule", "same_serial", "statement")})
     return result
@@ -2095,7 +2109,7 @@ def _compare(case_id, source_id, body):
                       "own_account_column": None, "direction_column": None} for row in selected],
         }
         archive = (source["parser_version"] == table_import.BANK_SOURCE_EVIDENCE_ARCHIVE_PROFILE
-                   and original["suffix"] == ".zip")
+                   and original["suffix"] in rar_archive.ARCHIVE_SUFFIXES)
         standalone_csv = (source["parser_version"] == table_import.BANK_SOURCE_PROFILE
                           and original["suffix"] == ".csv" and path == "table.csv")
         feedback_csv = (source["parser_version"] == table_import.VOUCHER_REFERENCE_PROFILE

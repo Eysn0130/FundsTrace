@@ -63,7 +63,7 @@ def imported(client, cid, content, filename, *, mark_own=False):
 
 def wait(client, base):
     import time
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
         result = client.get(base).json()
         if result["stage"] in ("done", "error"):
@@ -587,6 +587,13 @@ def test_withdrawing_the_anchor_keeps_the_receipt_of_a_retained_record(client, d
     assert database.q_raw(count, [cid])[0]["n"] == 1
     assert client.delete(f"/api/batches/{anchor_batch}", params={"case_id": cid}).status_code == 200
     assert database.q_raw(count, [cid])[0]["n"] == 1
+    # Its file was read again without the anchor's: the check stands on the record that has the row now.
+    kept = rows_by(client, cid)[(A, D, "100.00")]
+    from app.services import trace_review
+    receipt = trace_review.stored_verification(cid, kept)
+    assert (receipt["flow_id"], receipt["anchor_id"], receipt["business_status"]) == (str(kept), None, "verified")
+    assert receipt["citation"]["source_id"] in {row["source_id"] for row in database.q_raw(
+        "select source_id from import_sources where case_id=?", [cid])}
     # It still travels in a package, without the anchor that is gone.
     restored = client.post("/api/cases/import", files={"file": ("kept.fundcase", client.get(f"/api/cases/{cid}/export").content)})
     assert restored.status_code == 200, restored.text

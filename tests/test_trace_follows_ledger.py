@@ -446,10 +446,10 @@ def test_a_cancellation_another_batch_proves_changes_the_steps_while_it_is_there
     row = lambda clock, serial, **changes: transaction(**{
         "交易时间": f"2026-01-01 {clock}", "交易流水号": serial, "交易金额": "3.21", "交易余额": "20.00", **changes})
     text, package = source([
-        row("09:00:00", "SYN-IN", 收付标志="进", 交易余额="23.21", 交易对手账卡号="SYN-PAYER"),
-        row("10:01:00", "SYN-REVOKE"),
-        row("10:02:00", "SYN-REVOKE", 交易金额="-3.21", 交易余额="23.21", 摘要说明="冲正"),
-        row("11:00:00", "SYN-OUT", 交易对手账卡号="SYN-OTHER")])
+        row("09:00:00", "SYN-IN1", 收付标志="进", 交易余额="23.21", 交易对手账卡号="SYN-PAYER"),
+        row("10:01:00", "SYN-REVOKE1"),
+        row("10:02:00", "SYN-REVOKE1", 交易金额="-3.21", 交易余额="23.21", 摘要说明="冲正"),
+        row("11:00:00", "SYN-OUT1", 交易对手账卡号="SYN-OTHER")])
     parse, cid = imports._parse, make_case("SYN cancellation comes and goes")
     with monkeypatch.context() as pinned:
         # A former reading of the table, which did not read the cancellation.

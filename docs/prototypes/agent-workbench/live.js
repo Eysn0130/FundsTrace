@@ -9,8 +9,11 @@ export function liveAvailable() {
 
 const RUNTIME_REASONS = {
   tar_missing: '系统缺少解压组件', disk_full: '磁盘空间不足', verify_failed: '组件校验未通过',
-  unpack_failed: '组件解包失败', path_too_long: '用户目录路径过长', harness_start_failed: 'Agent 组件未能启动',
+  unpack_failed: '组件解包失败', path_too_long: '用户目录路径过长', data_unprotected: '案件数据未能设置访问保护', harness_start_failed: 'Agent 组件未能启动',
 };
+
+const unavailable = (error, otherwise) => 'Agent 暂不可用：' + (error?.advice ? error.advice + '，再重新打开应用。'
+  : (RUNTIME_REASONS[error?.reason] || otherwise) + '。重新打开应用会再试一次。');
 
 export function connectLive(avatar, invalidate, {sessions, createSession, onSessions, activate, onReady}) {
   const host = document.querySelector('#transcripts');
@@ -212,7 +215,7 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
       });
     } catch (error) {
       note.classList.remove('ft-loading-mark');
-      note.textContent = 'Agent 暂不可用：' + (RUNTIME_REASONS[error?.reason] || '组件未能准备好') + '。重新打开应用会再试一次。';
+      note.textContent = unavailable(error, '组件未能准备好');
       if (!note.isConnected) host.append(note);
       throw error;
     }
@@ -246,10 +249,13 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
     if (!connected() || frame.contentDocument?.defaultView?.FundsHarnessEmbed !== embed) throw Error('Superseded');
     frame.contentWindow.addEventListener('pagehide', () => { window.FundsLiveQuery = null; queryChanged(); }, {once:true});
     guardFocus();
-    // A source link in a 知识库查证 answer opens the cited passage on the knowledge page, only while this panel is
-    // still the frame of its case; the page checks the case again. A frame made inert by guardFocus gets no click.
+    // A source link in a 知识库查证 answer opens the cited passage on the knowledge page, and a place in an original
+    // that record on the canvas, only while this panel is still the frame of its case; the page checks the case
+    // again. A frame made inert by guardFocus gets no click.
     frame.contentWindow.addEventListener('click', event => {
-      if (connected() && visible && frame.style.visibility !== 'hidden') window.parent.FundsKnowledgeLocate?.(caseId, event);
+      if (!connected() || !visible || frame.style.visibility === 'hidden') return;
+      window.parent.FundsKnowledgeLocate?.(caseId, event);
+      window.parent.FundsRecordLocate?.(caseId, event);
     }, true);
     epoch++;
     workspaceId = await embed.workspace();
@@ -260,7 +266,7 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
     dock().appearanceFor?.(embed);
     } catch (error) {
       note.classList.remove('ft-loading-mark');
-      note.textContent = 'Agent 暂不可用：会话未能启动。重新打开应用会再试一次。';
+      note.textContent = unavailable(error, '会话未能启动');
       if (!note.isConnected) host.append(note);
       throw error;
     }

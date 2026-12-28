@@ -123,3 +123,20 @@ def test_diagnostic_fields_are_checked_by_value_as_well_as_by_name():
     error = worker.agent.HarnessExit(SimpleNamespace(returncode=3, stderr=b"dsh: SYN_RAW: 500\n"))
     assert error.diagnostic["reason"] == "unknown" and "SYN" not in str(error)
     assert error.diagnostic["exit"] == 3 and len(error.diagnostic["digest"]) == 12
+
+
+def test_the_time_limit_of_a_document_does_not_count_the_wait_for_the_model(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(library.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(library.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + 600))
+    monkeypatch.setattr(library, "pending", lambda store: {})
+    provider = SimpleNamespace(waiting=True, model_failed=False,
+                               summarize=lambda: {"count": 1, "inflight": int(clock[0] < 9000)})
+    store = SimpleNamespace(api=lambda path: {"parse_status": "completed" if clock[0] >= 9000 else "processing"})
+    events = []
+    library.wait_document(store, "d", provider, lambda event, **info: events.append(info))
+    assert clock[0] > 9000 and events[0]["waiting"] is True
+    provider.waiting = False
+    clock[0] = 0
+    with pytest.raises(TimeoutError):
+        library.wait_document(store, "d", provider, lambda *a, **k: None)

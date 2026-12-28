@@ -15,7 +15,7 @@ def transaction(**changes):
     row.update({"交易账号": "SYN-ACCOUNT", "交易卡号": "SYN-CARD",
                 "交易时间": "2026-01-01 10:00:00", "交易金额": "1.00",
                 "交易余额": "100.00", "收付标志": "出", "交易币种": "CNY",
-                "交易是否成功": "01", "交易流水号": "SYN-WITNESS",
+                "交易是否成功": "01", "交易流水号": "SYN-WITNESS1",
                 "交易对手账卡号": "SYN-COUNTERPARTY", "摘要说明": "Synthetic transfer"})
     row.update(changes)
     return row
@@ -47,10 +47,10 @@ def round_trip(direction="出", cancellation_direction=None):
     return [transaction(),
             transaction(**{"交易时间": "2026-01-01 10:01:00", "交易金额": "10.00",
                            "交易余额": "90.00" if direction == "出" else "110.00",
-                           "收付标志": direction, "交易流水号": "SYN-PAIR"}),
+                           "收付标志": direction, "交易流水号": "SYN-PAIR1"}),
             transaction(**{"交易时间": "2026-01-01 10:02:00", "交易金额": "-10.00",
                            "收付标志": cancellation_direction or direction,
-                           "摘要说明": "冲正", "交易流水号": "SYN-PAIR"})]
+                           "摘要说明": "冲正", "交易流水号": "SYN-PAIR1"})]
 
 
 def assert_unmatched(plan):
@@ -242,7 +242,7 @@ def test_negative_leg_must_pass_every_other_validation_and_balance_condition(cha
 @pytest.mark.parametrize("position,changes", [
     (0, {"交易余额": ""}), (0, {"交易余额": "bad"}), (0, {"交易余额": "100.001"}),
     (1, {"交易余额": ""}), (1, {"交易余额": "bad"}), (1, {"交易余额": "90.01"}),
-    (1, {"交易是否成功": "02"}), (1, {"交易流水号": "syn-pair"}),
+    (1, {"交易是否成功": "02"}), (1, {"交易流水号": "syn-pair1"}),
     (1, {"交易时间": "2026-01-01 10:02:00"}),
     (0, {"交易时间": "2026-01-01 10:01:00"}),
 ])
@@ -252,11 +252,11 @@ def test_original_and_unique_prior_balance_are_required(position, changes):
     assert_unmatched(parse(rows))
 
 
-@pytest.mark.parametrize("time,reference", [("2026-01-01 10:00:00", "SYN-EXTRA"),
-                                          ("2026-01-01 10:01:00", "SYN-EXTRA"),
-                                          ("2026-01-01 10:02:00", "SYN-EXTRA"),
-                                          ("2026-01-01 10:01:30", "SYN-EXTRA"),
-                                          ("2026-01-01 09:59:00", "SYN-PAIR")])
+@pytest.mark.parametrize("time,reference", [("2026-01-01 10:00:00", "SYN-EXTRA1"),
+                                          ("2026-01-01 10:01:00", "SYN-EXTRA1"),
+                                          ("2026-01-01 10:02:00", "SYN-EXTRA1"),
+                                          ("2026-01-01 10:01:30", "SYN-EXTRA1"),
+                                          ("2026-01-01 09:59:00", "SYN-PAIR1")])
 def test_time_ties_intervening_rows_and_reference_reuse_do_not_choose_csv_order(time, reference):
     rows = round_trip() + [transaction(**{"交易时间": time, "交易流水号": reference})]
     assert_unmatched(parse(rows))
@@ -278,7 +278,7 @@ def test_member_boundaries_do_not_cross_match():
 
 @pytest.mark.parametrize("amount", ["", "bad", "2.00", "-2.00", "0.001"])
 def test_unlocated_nonzero_or_unknown_transaction_in_scope_blocks_pair(amount):
-    rows = round_trip() + [transaction(**{"交易时间": "bad", "交易金额": amount, "交易流水号": "SYN-UNLOCATED"})]
+    rows = round_trip() + [transaction(**{"交易时间": "bad", "交易金额": amount, "交易流水号": "SYN-UNLOCATED1"})]
     assert_unmatched(parse(rows))
 
 
@@ -286,7 +286,7 @@ def test_unlocated_nonzero_or_unknown_transaction_in_scope_blocks_pair(amount):
                                      {"交易时间": "", "交易金额": "", "收付标志": ""},
                                      {"交易时间": "bad", "交易金额": "3.00", "交易账号": "SYN-OTHER"}])
 def test_zero_feedback_only_and_unrelated_scope_do_not_block_pair(changes):
-    rows = round_trip() + [transaction(**{"交易流水号": "SYN-EXTRA", **changes})]
+    rows = round_trip() + [transaction(**{"交易流水号": "SYN-EXTRA1", **changes})]
     assert parse(rows)["stats"]["cancelled"] == 2
 
 
@@ -310,9 +310,9 @@ def test_unmatched_positive_reversal_text_keeps_v2_acceptance():
 def test_multiple_pairs_keep_distinct_roles_and_one_identity_conflict_does_not_reinstate_flows():
     rows = round_trip() + [
         transaction(**{"交易时间": "2026-01-01 10:03:00", "交易金额": "20.00",
-                       "交易余额": "80.00", "交易流水号": "SYN-SECOND"}),
+                       "交易余额": "80.00", "交易流水号": "SYN-SECOND1"}),
         transaction(**{"交易时间": "2026-01-01 10:04:00", "交易金额": "-20.00",
-                       "交易流水号": "SYN-SECOND", "摘要说明": "撤销"})]
+                       "交易流水号": "SYN-SECOND1", "摘要说明": "撤销"})]
     plan = parse(rows)
     assert plan["cancellations"] == [
         {"original_record_no": 2, "cancellation_record_no": 3, "witness_record_no": 1},

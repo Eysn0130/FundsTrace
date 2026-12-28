@@ -1,11 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { ImportReviewPage, ImportReviewRecord, ImportOriginalCell, ImportRowComparison, ImportSignedAmountReview } from '../../../contracts/api-v1';
+import type { ImportJob, ImportReviewPage, ImportReviewRecord, ImportOriginalCell, ImportRowComparison, ImportSignedAmountReview } from '../../../contracts/api-v1';
 import type { FundsCaseClientV1 } from '../panel/host';
 import { linkAbortSignal } from '../panel/cancellation';
 import { feedbackReason, originalPlace } from './ImportDetails';
 import { ImportCellValue, ImportTable } from './ImportTable';
 import { ImportIcon } from './ImportTree';
 import { ImportFullValue } from './ImportFullValue';
+import { RowDirectionSelect, settleRowDirection, type RowWay } from './RowDirections';
 import { previewCells, previewHeadings, previewWidths } from './ImportDataPreview';
 
 const fields = ['source_row','trade_time','kind','counterparty','payer_name','payer_account','payee_name','payee_account','amount','currency','balance','summary','trade_no','payer_bank','payee_bank','channel','self_account','self_name'];
@@ -99,9 +100,11 @@ function SignedAmountDetails({review}: {review:ImportSignedAmountReview}) {
 }
 
 /** One source-bound table: full-file filters and server-located issue positions. */
-export function ImportReview({client,scopeSignal,sourceId,memberPath,reserveIssueBar,startInReview=false,allowCompare=false}: {
+export function ImportReview({client,scopeSignal,sourceId,memberPath,reserveIssueBar,startInReview=false,allowCompare=false,onReplaced}: {
   client: FundsCaseClientV1; scopeSignal: AbortSignal; sourceId: string; memberPath: string; reserveIssueBar?: boolean;
   startInReview?: boolean; allowCompare?: boolean;
+  /** A row was given a direction: the finished import that replaced this source. Without it no row takes one here. */
+  onReplaced?: (job: ImportJob) => void;
 }) {
   const [query,setQuery] = useState<{view:ImportReviewPage['view'];page:number;issueIndex?:number}>(
     () => ({view:startInReview?'review':'all',page:1,issueIndex:1}));
@@ -110,6 +113,8 @@ export function ImportReview({client,scopeSignal,sourceId,memberPath,reserveIssu
   const [comparison,setComparison] = useState<Comparison>();
   const [signedAmounts,setSignedAmounts] = useState<{client:FundsCaseClientV1; scopeSignal:AbortSignal; sourceId:string;
     memberPath:string; review?:ImportSignedAmountReview; error?:string}>();
+  const [settling,setSettling] = useState(false),[refusal,setRefusal] = useState('');
+  const settlement = useRef<AbortController | undefined>(undefined);
   const comparisonRequest = useRef<AbortController | undefined>(undefined);
   const compareEnabled = !!(allowCompare && client.compareImportRows && !scopeSignal.aborted);
   const pair = compareEnabled && comparison?.client === client && comparison.sourceId === sourceId
@@ -133,6 +138,14 @@ export function ImportReview({client,scopeSignal,sourceId,memberPath,reserveIssu
   const issuePlaceholder = !counts && !error && reserveIssueBar;
   const hide = () => {clearTimeout(timer.current);pinned.current=false;setPopover(undefined);};
   useEffect(()=>()=>clearTimeout(timer.current),[]);
+  useEffect(()=>()=>settlement.current?.abort(),[client,scopeSignal]);
+  async function settle(row: ImportReviewRecord, direction: RowWay) {
+    const controller = settlement.current = new AbortController(), unlink = linkAbortSignal(scopeSignal, controller);
+    setSettling(true); setRefusal('');
+    try { onReplaced!(await settleRowDirection(client, sourceId, row, direction, controller.signal)); }
+    catch (reason) { if (!controller.signal.aborted) { setRefusal((reason as Error).message); setReload(value => value + 1); } }
+    finally { unlink(); if (!controller.signal.aborted) setSettling(false); }
+  }
   useEffect(() => () => { comparisonRequest.current?.abort(); comparisonRequest.current = undefined; },
     [client,scopeSignal,sourceId,memberPath,compareEnabled]);
   useEffect(() => {
@@ -224,7 +237,8 @@ export function ImportReview({client,scopeSignal,sourceId,memberPath,reserveIssu
   const knownColumns=discovered.current.cells;
   for(const row of data?.items||[])for(const cell of row.original||[])if(!knownColumns.some(existing=>existing.column===cell.column&&existing.header===cell.header))knownColumns.push({...cell,value:''});
   const sourceOnly=counts?.accepted===0&&knownColumns.length>0;
-  const base=sourceOnly?[baseColumns[0]]:baseColumns;
+  const asksWay=!!onReplaced&&!!client.answerRowDirections&&!!data?.items.some(row=>row.row_direction);
+  const base=sourceOnly?baseColumns.filter(column=>column.index===0||asksWay&&column.field==='direction'):baseColumns;
   const extras=sourceOnly?knownColumns:knownColumns.filter(cell=>!cell.fields.some(field=>covered.has(field)));
   const columns=[...base,...extras.map(cell=>({field:`original:${cell.column}:${cell.header}`,heading:sourceOnly?cell.header:`原始·${cell.header}`,width:180,index:-2}))];
   const setView=(view:ImportReviewPage['view'])=>{hide();setQuery({view,page:1,...(view!=='accepted'?{issueIndex:1}:{})});};
@@ -341,6 +355,8 @@ export function ImportReview({client,scopeSignal,sourceId,memberPath,reserveIssu
             if(!values&&!row.original)return index===1?<td key="unavailable" colSpan={columns.length-1}>原始单元格不可用</td>:null;
             const original=column.index===-2?row.original?.find(cell=>cell.column===extras[index-base.length].column&&cell.header===extras[index-base.length].header):undefined;
             const value=column.index===-2?(original?cellText(original):'—'):column.index>=0&&values?values[column.index]:rawValue(row,column.field,column.heading);
+            const way=asksWay&&column.field==='direction'?row.row_direction:undefined;
+            if(way)return <td key={column.field}><RowDirectionSelect value={way.direction} settled={!way.answered} basis={way.answered?undefined:row.details.sign_convention} place={originalPlace(row)} disabled={settling} onChange={direction=>void settle(row,direction)}/></td>;
             const problem=bad&&(original?original.fields.some(field=>problems.has(field)):problems.has(column.field));
             return <td key={column.field} data-problem={problem||undefined} data-fit-text={!values||column.index<0||undefined} className={!sourceOnly&&moneyColumns.includes(index)?'ft-money':undefined}><ImportCellValue fullValue={problem?cellIssueText(row,column.field,original):undefined}>{value}</ImportCellValue></td>;
           })}
@@ -348,6 +364,7 @@ export function ImportReview({client,scopeSignal,sourceId,memberPath,reserveIssu
       })}
       {data&&!data.items.length&&<tr><td colSpan={columns.length} className="ft-review-message">{query.view==='review'?'没有待核对记录':query.view==='accepted'?'没有已接纳记录':'没有可查询的来源记录'}</td></tr>}
     </tbody></ImportTable>
+    {refusal&&<p className="ft-review-source-error" role="alert">{refusal}</p>}
     {data?.original_error&&<p className="ft-review-source-error" role="status">{data.original_error}</p>}
     {data&&data.total>data.page_size&&<div className="source-pagination ft-review-pagination"><button className="ft-text-button" disabled={data.page<=1} onClick={()=>setQuery({view:query.view,page:data.page-1})}>上一页</button><span>{data.page} / {Math.ceil(data.total/data.page_size)}</span><button className="ft-text-button" disabled={data.page*data.page_size>=data.total} onClick={()=>setQuery({view:query.view,page:data.page+1})}>下一页</button></div>}
     {popover&&<ImportFullValue anchor={popover.anchor} value={popover.value} onClose={hide} onPointerEnter={()=>clearTimeout(timer.current)} onPointerLeave={leave}/>}

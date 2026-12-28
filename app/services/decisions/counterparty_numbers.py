@@ -400,7 +400,7 @@ def disputed(case_id, keys):
 
 def _holders(case_id, key):
     """The holder names written with a number, as either end, across the case."""
-    from ... import db
+    from ... import counterparty_copies, db
 
     # A first sieve in SQL: full-width letters and digits made narrow (as NFKC does), then letters and digits
     # only; any number with a character beyond ASCII passes too (NFKC reads ① or Ⅱ as digits and letters the
@@ -412,8 +412,10 @@ def _holders(case_id, key):
                            payee_card,self_account,raw_self_account,self_card,self_source_card]) a,
                    unnest([payer_name,payer_name,payer_name,payee_name,payee_name,
                            payee_name,self_name,self_name,self_name,self_name]) n
-            from effective_flows where case_id=?)
-        select distinct a,n from holders where a is not null and n<>'' and {sieve('a')}""", [case_id, key])
+            from effective_flows where case_id=?
+            -- And those that the copies of a payment write where another number is drawn, or none.
+            union all select account,"name" from {counterparty_copies.STATED} where case_id=?)
+        select distinct a,n from holders where a is not null and n<>'' and {sieve('a')}""", [case_id, case_id, key])
     return {row["n"] for row in rows if row["n"] and _key(row["a"]) == key}
 
 

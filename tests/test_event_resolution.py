@@ -64,14 +64,14 @@ def test_one_flow_with_conflicting_references_invalidates_both_groups():
 
 def test_parser_requires_closed_explicit_reference_headers_and_valid_order():
     headers = list(events.HEADERS.values()) + ["本笔交易后账面余额", "记账顺序号"]
-    values = ["Synthetic bank", "Synthetic channel", "Synthetic payments", "SYN-REF", "99.00", "9007199254740993"]
+    values = ["Synthetic bank", "Synthetic channel", "Synthetic payments", "SYN-REF1", "99.00", "9007199254740993"]
     result = events.parse_fields(headers, values, accepted=True, posting_scope=3)
-    assert events.validate_reference(result[events.DETAIL_FIELD])["reference"] == "SYN-REF"
+    assert events.validate_reference(result[events.DETAIL_FIELD])["reference"] == "SYN-REF1"
     assert events.validate_ledger(result[events.LEDGER_FIELD]) == {
         "policy": events.LEDGER_POLICY, "balance_kind": "post_book", "posting_order": "9007199254740993", "posting_scope": "3"}
     assert events.DETAIL_FIELD not in events.parse_fields(headers[:-3], values[:-3], accepted=True)
     assert events.DETAIL_FIELD not in events.parse_fields(headers + [headers[0]], values + [values[0]], accepted=True)
-    assert events.parse_fields(["交易流水号", "交易类型", "交易余额"], ["SYN-REF", "Transfer", "99"], accepted=True) == {}
+    assert events.parse_fields(["交易流水号", "交易类型", "交易余额"], ["SYN-REF1", "Transfer", "99"], accepted=True) == {}
     assert events.LEDGER_FIELD not in events.parse_fields(headers, values, accepted=False)
     for invalid in ["0", "-1", "1.0", "1e3", " 1", "1" * 39]:
         result = events.parse_fields(["记账顺序号"], [invalid], accepted=True, posting_scope=1)

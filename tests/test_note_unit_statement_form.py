@@ -611,7 +611,7 @@ def test_v1_preview_requires_repreview_before_booking_a_v2_activity(client, data
     assert client.get(f"/api/v1/cases/{cid}/flows").json()["total"] == 0
     after = complete(client, cid, preview(client, cid, raw))
     assert after["stage"] == "done" and after["result"]["ok"] == 4
-    assert after["result"]["readings"]["unit_statement"] == "unit-statement-reading-v3"
+    assert after["result"]["readings"]["unit_statement"] == "unit-statement-reading-v4"
 
 
 @pytest.mark.parametrize("other,accepted", [
@@ -712,7 +712,7 @@ def test_v3_a_booked_table_can_be_found_by_what_was_let_go(client, database, mak
     job = complete(client, cid, preview(client, cid, bank_table([NOTICE + "漏万", "", NOTICE + "合成货款3万元"])))
     assert job["result"]["ok"] == 130
     found = database.q("select r.source_row from import_records r join import_sources s using (case_id, source_id) "
-                       "where s.readings_json like '%unit-statement-reading-v3%' "
+                       "where s.readings_json like '%unit-statement-reading-v4%' "
                        "and r.details_json like '%余额请以账户余额为主/%' order by 1")
     assert [row["source_row"] for row in found] == [2, 4]
 

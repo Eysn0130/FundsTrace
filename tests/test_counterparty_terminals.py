@@ -194,8 +194,10 @@ def test_a_two_ended_table_with_placeholder_ends_is_never_drawn(client, make_cas
     cid = make_case("SYN two-ended placeholders")
     content = ("交易时间,付款方账号,付款方户名,收款方账号,收款方户名,交易金额,交易币种,摘要\n"
                f"2026-03-04 09:00:00,{ZHANG},张三,{LI},李四,100.00,CNY,转账\n"
-               "2026-03-04 10:00:00,--,,--,,12.00,CNY,现金\n"
-               "2026-03-04 11:00:00,/,,无,,4.00,CNY,现金\n").encode()
+               "2026-03-04 10:00:00,--,王五,--,赵六,12.00,CNY,现金\n"
+               "2026-03-04 11:00:00,/,钱七,无,孙八,4.00,CNY,现金\n"
+               # No account and no name: there is nobody it belongs to, so it waits (ruling of 2026-12-24).
+               "2026-03-04 12:00:00,--,,无,,8.00,CNY,现金\n").encode()
     imported(client, cid, content, "two-ended.csv")
     assert client.get(f"/api/v1/cases/{cid}/stats").json()["amount_totals"] == [{"currency": "CNY", "amount": "116.00"}]
     rows = {row["amount"]: int(row["id"]) for row in flows(client, cid)}

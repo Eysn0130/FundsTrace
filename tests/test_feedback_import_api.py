@@ -396,7 +396,7 @@ def test_v2_surfaces_multiple_legacy_identity_interpretations_without_rewriting_
 def test_v1_upgrade_keeps_existing_facts_and_receipts_and_pins_preview_rules(client, database, make_case, monkeypatch):
     from app import feedback_import
     cid = make_case("Rules upgrade")
-    rows = [transaction(), transaction(**{"摘要说明": "冲正", "交易流水号": "SYN-REV"}),
+    rows = [transaction(), transaction(**{"摘要说明": "冲正", "交易流水号": "SYN-REV1"}),
             transaction(**{"交易金额": "0.00"}), transaction(**{"交易金额": "-1.00"}),
             {"交易账号": "SYN-A", "查询反馈结果原因": "Synthetic query feedback"}]
     content = archive(rows, account=False)

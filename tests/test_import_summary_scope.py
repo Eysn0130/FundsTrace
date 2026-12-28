@@ -67,8 +67,6 @@ def test_independent_serials_preserve_both_postings_and_the_held_physical_rows(
     assert not active_sources(case) and not listing(client, case)["items"]
 
 
-@pytest.mark.xfail(raises=AssertionError, reason="mirror pairs still take a number a person typed into a summary (第一期/第二期) for a "
-                          "different transaction; a separate change to the pairing drops that rule")
 @pytest.mark.parametrize("late", [False, True])
 @pytest.mark.parametrize("payer_first", [False, True])
 def test_an_adopted_summary_never_splits_one_transfer_by_the_words_typed_in_it(

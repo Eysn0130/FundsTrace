@@ -40,14 +40,14 @@ def _files(q_time="10:00:00", c_time="11:00:00", receipt=None, *, scoped=True):
             ref = ",SYN-BANK,SYN-CLEAR,SYN-PAY,SYN-ORDER-563"
             folder = (f"{header},参考号机构,参考号渠道,参考号业务域,跨账簿事件参考号\n"
                       f"{payment}{ref}\n{credit}{ref}\n")
-    if q_time is not None:
-        folder = _with_balance(folder.encode()).decode()
     files = {"E": ("ledger.csv", folder.encode()),
              "C": ("onward.csv", ("交易时间,本方账号,对方账号,借贷标志,交易金额\n"
                                   f"2026-01-02 {c_time},SYN-B-02,SYN-C-0003,借,100.00\n").encode())}
     if q_time is not None:
+        # P's number at P's second would prove the transfer before the balances do (money contract v44).
+        number = "SYN-RECEIPT-02" if q_time == "10:00:00" else "SYN-XFER-01"
         files["Q"] = ("payee.csv", ("交易时间,本方账号,对方账号,借贷标志,交易金额,余额,交易流水号\n"
-                                    f"2026-01-02 {q_time},SYN-B-02,SYN-A-01,贷,100.00,600.00,SYN-XFER-01\n").encode())
+                                    f"2026-01-02 {q_time},SYN-B-02,SYN-A-01,贷,100.00,600.00,{number}\n").encode())
     return files
 
 

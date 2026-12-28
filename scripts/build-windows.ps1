@@ -41,6 +41,11 @@ try {
     if (-not $KnowledgeEngine -or $KnowledgeEngineSha256 -notmatch '^[0-9a-f]{64}$') { throw 'Give the knowledge engine folder and its SHA-256 (-KnowledgeEngine, -KnowledgeEngineSha256).' }
     Invoke-Checked { node desktop/knowledge-engine.cjs stage $KnowledgeEngine $KnowledgeEngineSha256 (Join-Path $ProjectRoot 'build/desktop/knowledge-engine') }
     Invoke-Checked { & $PythonExe scripts/build_desktop_backend.py }
+    # The program that keeps the Agent out of the app's data. Built inside its folder, whose toolchain and flags apply.
+    Push-Location desktop/agent-guard
+    try { Invoke-Checked { cargo build --release --locked --target-dir (Join-Path $ProjectRoot 'build/agent-guard') } }
+    finally { Pop-Location }
+    Copy-Item -LiteralPath (Join-Path $ProjectRoot 'build/agent-guard/release/agent-guard.exe') -Destination (Join-Path $ProjectRoot 'build/desktop/agent-guard.exe') -Force
     # The Agent panel's Harness: official Node 24.22.3 (checked against the release's SHA-256) and the reviewed
     # npm stage built from desktop/harness/runtime's lock for win32-x64. electron-builder packs both beside app.asar.
     $HarnessRoot = Join-Path $ProjectRoot "build/desktop/harness"

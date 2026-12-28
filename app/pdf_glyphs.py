@@ -52,9 +52,12 @@ PASSWORD = "这份 PDF 需要密码，请用密码打开后另存为不加密的
 DAMAGED = "PDF 文件损坏或不完整，未导入"
 TOO_LARGE = "PDF 页数或单页内容超出可处理范围，请拆分后导入"
 STALLED = "PDF 读取超时，未导入，请拆分后重试"
+BROKEN = "PDF 读取中断，未导入，请重试"
 UNAVAILABLE = "PDF 读取组件无法启动，未导入"
 CANCELLED = "已取消读取 PDF"
 _MESSAGES = {"password": PASSWORD, "damaged": DAMAGED, "large": TOO_LARGE, "unavailable": UNAVAILABLE}
+# Failures of the reading itself: the same original may well be read the next time.
+PASSING = frozenset((STALLED, BROKEN, UNAVAILABLE, CANCELLED))
 _cancelled = ContextVar("pdf_cancelled", default=None)
 
 
@@ -474,13 +477,13 @@ def pages(raw):
                         raise PdfReadError(STALLED) from None
             remaining -= time.monotonic() - started
             if not line:
-                raise PdfReadError(DAMAGED)
+                raise PdfReadError(BROKEN)
             if not line.endswith(b"\n"):
                 raise PdfReadError(TOO_LARGE)
             try:
                 value = json.loads(line)
             except ValueError:
-                raise PdfReadError(DAMAGED) from None
+                raise PdfReadError(BROKEN) from None
             if "error" in value:
                 raise PdfReadError(_MESSAGES[value["error"]])
             if expected is None:
@@ -488,7 +491,7 @@ def pages(raw):
                 continue
             done += 1
             if value["number"] != done:
-                raise PdfReadError(DAMAGED)
+                raise PdfReadError(BROKEN)
             yield value
     finally:
         stopped.set()

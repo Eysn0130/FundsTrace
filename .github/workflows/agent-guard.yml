@@ -1,0 +1,130 @@
+name: Agent data guard
+
+# Windows itself must keep the Agent's processes out of the app's data, while the app, the user and the background
+# review still work on it. Synthetic files only.
+on:
+  pull_request:
+    branches: [main, 'train/**']
+    paths:
+      - desktop/agent-guard/**
+      - desktop/harness/workbench/data-guard.mjs
+      - desktop/harness/workbench/share-guard.mjs
+      - desktop/harness/workbench/ask-guard.mjs
+      - desktop/harness/workbench/file-guard.mjs
+      - desktop/harness/workbench/file-results.mjs
+      - desktop/harness/tests/file-results.mjs
+      - desktop/harness/workbench/gateway.mjs
+      - desktop/harness/client/embed/**
+      - desktop/host-policy.cjs
+      - desktop/harness/tests/ask-guard*
+      - desktop/harness/tests/nothing-outside.mjs
+      - desktop/harness/workbench/host.mjs
+      - desktop/harness/workbench/profile-sync.mjs
+      - desktop/scratch.cjs
+      - desktop/source-copies.cjs
+      - app/originals.py
+      - tests/test_originals.py
+      - tests/test_private_folders.py
+      - desktop_backend.py
+      - app/services/official_review_host.py
+      - desktop/harness/tests/guard*
+      - desktop/harness/runtime/**
+      - app/services/review_isolation_win.py
+      - .github/workflows/agent-guard.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-guard-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      # The receipts pin the bytes of the lock file as committed.
+      - name: Keep committed line endings
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '22.22.1'
+          package-manager-cache: false
+      - name: Build the guard
+        working-directory: desktop/agent-guard
+        run: cargo build --release --locked
+      - name: Fetch the Harness for its own sandbox
+        run: npm ci --ignore-scripts --no-audit --no-fund --prefix desktop/harness/runtime
+      - name: The app's own window on a stamped folder
+        run: |
+          npm ci --prefix desktop --no-audit --no-fund
+          node desktop/agent-guard/tests/window.mjs desktop/agent-guard/target/release/agent-guard.exe
+      - name: Every way in, as an administrator
+        if: '!cancelled()'
+        run: node desktop/agent-guard/tests/attack.mjs desktop/agent-guard/target/release/agent-guard.exe desktop/harness/workbench/data-guard.mjs 0 desktop/harness/runtime/node_modules/@deepseek-ai/dsh-sandbox-windows-acl/lib/runner.js
+      - name: Every way in, as a standard user
+        if: '!cancelled()'
+        run: desktop/agent-guard/tests/standard-user.ps1
+      - name: Fetch the official Node and stage the Harness
+        if: '!cancelled()'
+        run: |
+          python -m pip install --require-hashes -r requirements-dev.lock
+          if ($LASTEXITCODE -ne 0) { throw 'The test environment did not install' }
+          $pin = (Get-Content desktop/harness/runtime/reviewed.json -Raw | ConvertFrom-Json).'win32-x64'
+          $file = Join-Path $env:RUNNER_TEMP $pin.archive
+          Invoke-WebRequest "https://nodejs.org/dist/$($pin.archive.Split('-')[1])/$($pin.archive)" -OutFile $file
+          if ((Get-FileHash $file -Algorithm SHA256).Hash -ne $pin.archiveSha256) { throw 'Unexpected Node archive' }
+          Expand-Archive -LiteralPath $file -DestinationPath (Join-Path $env:RUNNER_TEMP 'node')
+          $node = (Get-ChildItem (Join-Path $env:RUNNER_TEMP 'node') -Recurse -Filter node.exe | Select-Object -First 1).FullName
+          $stage = python desktop/harness/runtime/stage.py --node $node --target win32-x64 | Select-Object -Last 1
+          if ($LASTEXITCODE -ne 0) { throw 'Harness staging failed' }
+          "FT_HARNESS_NODE=$node" >> $env:GITHUB_ENV
+          "FT_HARNESS_STAGE=$stage" >> $env:GITHUB_ENV
+      - name: The real Harness behind the guard
+        if: '!cancelled()'
+        run: node desktop/harness/tests/guarded-host.mjs desktop/agent-guard/target/release/agent-guard.exe
+      - name: Refused and misplaced files are told as they are
+        if: '!cancelled()'
+        run: node desktop/harness/tests/file-results.mjs desktop/agent-guard/target/release/agent-guard.exe
+      - name: Nothing leaves a case without a yes
+        if: '!cancelled()'
+        run: node desktop/harness/tests/ask-guard.mjs
+      - name: Answers and previews load nothing from outside
+        if: '!cancelled()'
+        run: |
+          npm ci --prefix desktop/harness/tests --no-audit --no-fund
+          $env:FUNDS_TRACE_PYTHON = (Get-Command python).Source
+          node desktop/harness/tests/nothing-outside.mjs
+      # Its container works in the data service's own temporary folder, which carries the stamp.
+      - name: The background review in a protected folder
+        if: '!cancelled()'
+        run: |
+          $reviewNode = Join-Path (Split-Path -Parent $env:FT_HARNESS_NODE) 'fundstrace-review-node.exe'
+          Copy-Item -LiteralPath $env:FT_HARNESS_NODE -Destination $reviewNode
+          $files = Join-Path $env:RUNNER_TEMP 'review files'
+          python -m app.services.official_review_runtime $env:FT_HARNESS_STAGE $files win32-x64
+          if ($LASTEXITCODE -ne 0) { throw 'Review subset staging failed' }
+          $folder = Join-Path $env:LOCALAPPDATA 'FundsTraceScratch'
+          [void](New-Item -ItemType Directory $folder)
+          "app=S-1-5-15,S-1-5-1000;links`t$folder" | desktop/agent-guard/target/release/agent-guard.exe stamp
+          if ($LASTEXITCODE -ne 0) { throw 'The folder was not protected' }
+          $env:TEMP = $folder; $env:TMP = $folder
+          $env:FUNDS_TRACE_REVIEW_NODE = $reviewNode; $env:FUNDS_TRACE_REVIEW_FILES = $files
+          # With folders made as the installed app makes them.
+          python -c "import sys, pytest, desktop_backend; desktop_backend.inherit_folder_access(); sys.exit(pytest.main(sys.argv[1:]))" tests/test_official_review_tools.py tests/test_review_workspace.py -q -x -rs
+      - name: Read-only originals on Windows
+        if: '!cancelled()'
+        run: python -m pytest tests/test_originals.py tests/test_import_cleanup_cli.py tests/test_private_folders.py -q

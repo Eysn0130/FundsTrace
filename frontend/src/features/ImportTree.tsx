@@ -58,6 +58,15 @@ export function importState(item: ImportItem, node?: ImportTreeNode) {
     return { label: unresolved ? `完成 · 待核对 ${unresolved} 条` : counts.imported ? `已导入 ${counts.imported} 条` : counts.removed ? `已移除 ${counts.removed} 条` : counts.duplicate ? `重复 ${counts.duplicate} 条` : '处理完成',
       icon: unresolved ? 'import-clock' : 'import-circle-check', tone: unresolved ? 'warning' : 'success', active: false };
   }
+  // The words of a direction column that only the user can explain, on the sheet they stand in and on its file.
+  const words = item.phase !== 'ready' ? [] : (item.preview?.table_summary?.documents ?? [])
+    .filter(document => !node?.memberPaths.length || node.memberPaths.includes(String(document.member_path)))
+    .flatMap(document => (document.direction_values ?? []) as { values: { value: string; waiting: number }[] }[])
+    .flatMap(column => column.values.filter(row => row.waiting > 0).map(row => row.value));
+  if (words.length) {
+    const named = [...new Set(words)];
+    return { label: `收支含义待指定：${named.slice(0, 3).join('、')}${named.length > 3 ? ' 等' : ''}`, icon: 'import-clock', tone: 'warning', active: false };
+  }
   if (item.phase === 'ready') return { label: '待确认', icon: 'import-clock', tone: 'accent', active: false };
   if (item.phase === 'queued') return { label: '排队中', icon: 'import-clock', tone: 'muted', active: false };
   if (item.job?.stage === 'importing' && (!node || node.id === item.id)) {
@@ -112,7 +121,7 @@ function reviewMetadata(item: ImportItem, node: ImportTreeNode, canReview: boole
   const other = counts && notIncluded.reduce((sum, key) => sum + (counts[key] ?? 0), 0);
   const summary = [
     pendingSummary, counts?.not_imported ? `${countText(counts.not_imported)} 个文件未导入` : '', imported ? `${countText(imported)} 条已导入` : '',
-    duplicate ? `${countText(duplicate)} 条重复` : '', other ? `${countText(other)} 条未计入` : '',
+    duplicate ? `${countText(duplicate)} 条重复${node.repeats ? `（与${node.repeats}相同）` : ''}` : '', other ? `${countText(other)} 条未计入` : '',
   ].filter(Boolean).join(' · ');
   const confirmed = legacy || counts && (node.dataRows === 0 || Object.keys(counts).length > 0);
   return { summary: summary || undefined, tone: pending ? 'warning' : undefined,

@@ -83,6 +83,14 @@ def complete(client, cid, view, *, legacy=False, ready=False, timeout=60):
     raise AssertionError("synthetic task timed out")
 
 
+def staging_closed(stores, timeout=60):
+    """The task closes its staging just after the stage it reports can be read."""
+    deadline = time.monotonic() + timeout
+    while not all(store._closed for store in stores) and time.monotonic() < deadline:
+        time.sleep(.005)
+    return bool(stores) and all(store._closed for store in stores)
+
+
 def scoped(members, bank):
     result, has_tx = [], False
     for path, content in members:
@@ -321,7 +329,7 @@ def _confirm_folder_pair(client, cid, rows, observed_total):
 def test_new_projection_uses_accepted_ledger_records_and_folds_the_two_ledger_mirror(client, make_case):
     cid = make_case("Synthetic dual ledgers")
     rows = [transaction(**{"交易账号": "SYN-A", "交易卡号": "SYN-C1", "交易金额": "100.00", "对手开户银行": "Synthetic bank B"}),
-            transaction(**{"交易账号": "SYN-B", "交易卡号": "SYN-C2", "交易流水号": "SYN-T1", "交易金额": "100.00", "收付标志": "入", "交易对手账卡号": "SYN-A", "对手开户银行": "Synthetic bank A"})]
+            transaction(**{"交易账号": "SYN-B", "交易卡号": "SYN-C2", "交易流水号": "SYN-T2", "交易金额": "100.00", "收付标志": "入", "交易对手账卡号": "SYN-A", "对手开户银行": "Synthetic bank A"})]
     accepted(client, cid, [("SYN-REQUEST/Synthetic bank A交易明细信息.csv", table("transaction", rows[:1])),
                            ("SYN-REQUEST/Synthetic bank B交易明细信息.csv", table("transaction", rows[1:])),
                            ("manifest.csv", table("task", [{"请求单号": "SYN-REQUEST", "银行名称": "Synthetic bank A"}, {"请求单号": "SYN-REQUEST", "银行名称": "Synthetic bank B"}])),
@@ -352,7 +360,8 @@ def test_new_projection_uses_accepted_ledger_records_and_folds_the_two_ledger_mi
 def test_mixed_counterparty_card_and_explicit_ledger_share_entity_without_event_dedup(client, make_case):
     cid = make_case("Synthetic typed counterparty")
     a = transaction(**{"交易账号": "SYN-A", "交易卡号": "SYN-CA", "交易对手账卡号": "SYN-CB", "对手开户银行": "Synthetic bank B"})
-    b = transaction(**{"交易账号": "SYN-B", "交易卡号": "SYN-CB", "交易对手账卡号": "SYN-CA", "对手开户银行": "Synthetic bank A", "收付标志": "入", "交易流水号": "SYN-T1"})
+    b = transaction(**{"交易账号": "SYN-B", "交易卡号": "SYN-CB", "交易对手账卡号": "SYN-CA", "对手开户银行": "Synthetic bank A", "收付标志": "入", "交易流水号": "SYN-T2",
+                       "交易时间": "2026-01-06 10:10:00"})  # past the days in which registered cards alone prove one transfer
     members = [("SYN-REQUEST/Synthetic bank A交易明细信息.csv", table("transaction", [a])),
                ("SYN-REQUEST/Synthetic bank B交易明细信息.csv", table("transaction", [b])),
                ("accounts.csv", table("account", [account(card="SYN-CA", bank="Synthetic bank A"), account(number="SYN-B", card="SYN-CB", bank="Synthetic bank B")])),
@@ -455,13 +464,13 @@ def test_new_case_policy_covers_legacy_unprojected_rows_and_export_revision(clie
     from app import importer
     cid = make_case("Synthetic mixed policy")
     first = flow_row(trade_no="SYN-L1", trade_time="2026-01-01 10:00:07", payer_account="SYN-A", payee_account="SYN-B", self_account="SYN-A", amount=Decimal("100.00"))
-    second = flow_row(trade_no="SYN-L1", trade_time="2026-01-01 10:00:07", payer_account="SYN-A", payee_account="SYN-B", self_account="SYN-B", amount=Decimal("100.00"))
+    second = flow_row(trade_no="SYN-L2", trade_time="2026-01-01 10:00:07", payer_account="SYN-A", payee_account="SYN-B", self_account="SYN-B", amount=Decimal("100.00"))
     importer.commit_rows("historical.csv", "A", [first, second], case_id=cid)
     accepted(client, cid, [("aux.csv", table("account", [account(number="SYN-UNRELATED")]))], scope_bank=None)
     ids = [row["id"] for row in database.q_raw("select id from flows where case_id=?", [cid])]
     assert client.post("/api/track", json={"case_id": cid, "flow_ids": ids}).status_code == 200
     graph = client.get("/api/graph", params={"case_id": cid}).json()
-    # An unrelated account list supplies no proof about a bare local serial.
+    # Each book numbers the transfer its own way, and an unrelated account list proves nothing about that.
     assert (graph["edges"][0]["cnt"], graph["edges"][0]["total"]) == (2, '200.00')
     [pending] = graph["mirror_pending"]
     from test_mirror_pending_groups import decide
@@ -518,9 +527,9 @@ def test_manifest_from_another_logical_source_family_does_not_bind_a_bare_source
 
 
 def test_legacy_feedback_cancellation_counts_survive_mixed_workbook_envelope(client, make_case):
-    records = [transaction(**{"交易时间": "2026-01-01 10:00:00", "交易金额": "1.00", "交易余额": "100.00", "交易流水号": "SYN-WITNESS"}),
-               transaction(**{"交易时间": "2026-01-01 10:01:00", "交易金额": "10.25", "交易余额": "89.75", "交易流水号": "SYN-PAIR"}),
-               transaction(**{"交易时间": "2026-01-01 10:02:00", "交易金额": "-10.25", "交易余额": "100.00", "交易流水号": "SYN-PAIR", "摘要说明": "冲正"})]
+    records = [transaction(**{"交易时间": "2026-01-01 10:00:00", "交易金额": "1.00", "交易余额": "100.00", "交易流水号": "SYN-WITNESS1"}),
+               transaction(**{"交易时间": "2026-01-01 10:01:00", "交易金额": "10.25", "交易余额": "89.75", "交易流水号": "SYN-PAIR1"}),
+               transaction(**{"交易时间": "2026-01-01 10:02:00", "交易金额": "-10.25", "交易余额": "100.00", "交易流水号": "SYN-PAIR1", "摘要说明": "冲正"})]
     members = scoped([("tx.csv", table("transaction", records)), ("acc.csv", table("account", [account()]))], "Synthetic bank")
     cid = make_case("Synthetic feedback policy")
     _, plain = accepted(client, cid, members, scope_bank=None)
@@ -545,13 +554,13 @@ def test_updated_whole_folder_cannot_silently_duplicate_unscoped_original(client
     cid = make_case("Synthetic forward context update")
     tx = table("transaction", [transaction()])
     accepted(client, cid, [("SYN-REQUEST/Synthetic bank交易明细信息.csv", tx)], scope_bank=None)
-    response = client.post(f"/api/v1/cases/{cid}/imports/directory/preview", files=[
-        ("files", ("SYN-REQUEST/Synthetic bank交易明细信息.csv", tx)),
-        ("files", ("accounts.csv", table("account", [account()]))),
-        ("files", ("manifest.csv", table("task", [{"请求单号": "SYN-REQUEST", "银行名称": "Synthetic bank"}]))),
-    ])
-    assert response.status_code == 409, response.text
-    assert response.json()["error"]["code"] == "evidence_context_overlap"
+    _, result = accepted(client, cid, [
+        ("SYN-REQUEST/Synthetic bank交易明细信息.csv", tx),
+        ("accounts.csv", table("account", [account()])),
+        ("manifest.csv", table("task", [{"请求单号": "SYN-REQUEST", "银行名称": "Synthetic bank"}])),
+    ], scope_bank=None)
+    # The statement is the one already imported; the account list and the manifest are new.
+    assert (result["ok"], result["rows_dup"]) == (0, 1)
     assert database.q_raw("select count(*) n,sum(amount) amount from flows where case_id=?", [cid]) == [{"n": 1, "amount": Decimal("10.25")}]
 
 
@@ -607,9 +616,9 @@ def test_closed_native28_directory_preserves_normalized_direction_after_reopen(d
     observations = [
         (code, "10.25", f"SYN-DIR-{index}") for index, code in enumerate(direction_codes, 1)
     ] + [
-        ("SYN-UNKNOWN", "10.25", "SYN-UNKNOWN"),
-        ("SYN-UNKNOWN", "0.00", "SYN-ZERO"),
-        ("收入", "-10.25", "SYN-NEGATIVE"),
+        ("SYN-UNKNOWN1", "10.25", "SYN-UNKNOWN1"),
+        ("SYN-UNKNOWN1", "0.00", "SYN-ZERO1"),
+        ("收入", "-10.25", "SYN-NEGATIVE1"),
     ]
     members = [
         (member, table("transaction", [
@@ -666,7 +675,7 @@ def test_closed_native28_directory_preserves_normalized_direction_after_reopen(d
         }
         ledger_controls = [
             (10, "invalid_direction", "unknown", "unknown", None),
-            (12, "cancellation_action_unproven", "in", "unknown", None),
+            (12, "negative_amount", "in", "unknown", None),    # it names no reversal, so it is refused as none
         ]
         # Nothing moved, so a flag nobody can read leaves no question (2026-12-24).
         zero = records[11]
@@ -856,11 +865,12 @@ def test_new_envelope_expanded_budget_is_versioned_and_checks_nested_bytes(monke
 def test_deleted_auxiliary_policy_survives_package_roundtrip(client, make_case, flow_row):
     from app import importer
     cid = make_case("Synthetic retained statistical policy")
+    # Each book numbers the transfer its own way: one number on both would prove it (same-transaction rules, v44).
     # This historical source lacks retained time cells. A nonzero second
     # fixes second precision on both sides before and after restoration.
     importer.commit_rows("historical.csv", "A", [
         flow_row(trade_no="SYN-L1", trade_time="2026-01-01 10:00:07", payer_account="SYN-A", payee_account="SYN-B", self_account="SYN-A", amount=Decimal("100.00")),
-        flow_row(trade_no="SYN-L1", trade_time="2026-01-01 10:00:07", payer_account="SYN-A", payee_account="SYN-B", self_account="SYN-B", amount=Decimal("100.00")),
+        flow_row(trade_no="SYN-L2", trade_time="2026-01-01 10:00:07", payer_account="SYN-A", payee_account="SYN-B", self_account="SYN-B", amount=Decimal("100.00")),
     ], case_id=cid)
     _, auxiliary = accepted(client, cid, [("aux.csv", table("account", [account(number="SYN-OTHER")]))], scope_bank=None)
     assert client.delete(f"/api/batches/{auxiliary['batch_id']}", params={"case_id": cid}).status_code == 200
@@ -976,10 +986,10 @@ def test_auxiliary_missing_card_literal_is_preserved_but_not_a_relation_or_alias
 
 def test_streamed_preview_and_commit_share_typed_endpoint_counts(client, make_case):
     cid = make_case("Synthetic shared preview decisions")
-    rows = [transaction(**{"交易卡号": "", "交易流水号": "SYN-EXPLICIT"}),
-            transaction(**{"交易账号": "", "交易流水号": "SYN-CARD"}),
-            transaction(**{"交易账号": "SYN-S", "交易流水号": "SYN-SUB"}),
-            transaction(**{"交易账号": "SYN-X", "交易流水号": "SYN-CONFLICT", "交易对手账卡号": ""})]
+    rows = [transaction(**{"交易卡号": "", "交易流水号": "SYN-EXPLICIT1"}),
+            transaction(**{"交易账号": "", "交易流水号": "SYN-CARD1"}),
+            transaction(**{"交易账号": "SYN-S", "交易流水号": "SYN-SUB1"}),
+            transaction(**{"交易账号": "SYN-X", "交易流水号": "SYN-CONFLICT1", "交易对手账卡号": ""})]
     view, receipt = accepted(client, cid, [("tx.csv", table("transaction", rows)),
         ("acc.csv", table("account", [account(number="SYN-P")])),
         ("sub.csv", table("subaccount", [{"银行名称": "Synthetic bank", "开户账号": "SYN-P", "子账户账号": "SYN-S"}]))])
@@ -1106,7 +1116,7 @@ def test_history_uses_the_linked_member_record_not_another_members_same_physical
 
     case = make_case("SYN member support")
     first = table("transaction", [transaction()])
-    second = table("transaction", [transaction(**{"交易流水号": "SYN-other", "交易金额": "87.65"})])
+    second = table("transaction", [transaction(**{"交易流水号": "SYN-other1", "交易金额": "87.65"})])
     names = ["a.csv", "b.csv"]
     accepted(client, case, list(zip(names, [first, second])), scope_bank=None)
     rows = database.q_raw("""select r.member_path,r.source_row,r.record_no,r.source_id,m.sha256
@@ -1118,7 +1128,7 @@ def test_history_uses_the_linked_member_record_not_another_members_same_physical
 
     def recheck(row):
         evidence_resolution.reject_historical_overlap(case, {
-            "profile": next(iter(evidence_resolution.OCCURRENCE_PROFILES)),
+            "profile": evidence_resolution.TABLE_PROFILE,
             "members": [{"member_path": "SYN-new.csv", "sha256": row["sha256"]}],
             "records": [{"record_no": 1, "member_path": "SYN-new.csv", "source_row": row["source_row"]}],
             "rows": [{"_source_row": 1, "_occurrence_scope": "unscoped:SYN-change"}],
@@ -1137,7 +1147,7 @@ def test_occurrence_history_matches_only_active_member_and_honors_replacement(
         client, database, make_case, monkeypatch):
     cid = make_case("SYN occurrence comparison")
     docs = [("a.csv", table("transaction", [transaction()])),
-            ("b.csv", table("transaction", [transaction(**{"交易流水号": "SYN-second", "交易金额": "87.65"})]))]
+            ("b.csv", table("transaction", [transaction(**{"交易流水号": "SYN-second1", "交易金额": "87.65"})]))]
     accepted(client, cid, docs, scope_bank=None)
     rows = database.q_raw("""select v.*, m.sha256, r.source_id, r.source_row,
             json_extract_string(r.details_json,'$.occurrence_scope') as scope
@@ -1149,13 +1159,16 @@ def test_occurrence_history_matches_only_active_member_and_honors_replacement(
     assert rows[0]["sha256"] != rows[1]["sha256"]
     source = rows[0]["source_id"]
     plan = {"profile": next(iter(evidence_resolution.OCCURRENCE_PROFILES)),
-            "members": [{"sha256": row["sha256"]} for row in rows]}
+            "members": [{"member_path": f"{i}.csv", "sha256": row["sha256"]} for i, row in enumerate(rows)],
+            "records": [{"record_no": i, "member_path": f"{i - 1}.csv", "source_row": row["source_row"]}
+                        for i, row in enumerate(rows, 1)]}
     changed = [{**row, "_source_row": i, "_occurrence_scope": row["scope"],
                 "_occurrence_key": evidence_resolution.occurrence_key(row["sha256"], row["source_row"])}
                for i, row in enumerate(rows, 1)]
+    plan["rows"] = changed
     changed[1]["amount"] += Decimal("0.01")
     held = set()
-    monkeypatch.setattr(imports, "_table_history_conflicts", lambda plan, rows, stats, conflicts: held.update(conflicts))
+    monkeypatch.setattr(imports, "_table_history_conflicts", lambda plan, rows, stats, conflicts, **_: held.update(conflicts))
     with database.import_transaction(single_thread=True):
         imports._bind_occurrence_history(cid, plan, changed, {}, [source])
         assert not held

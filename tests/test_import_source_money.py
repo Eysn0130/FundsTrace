@@ -70,7 +70,8 @@ def test_unregistered_transaction_amounts_have_distinct_source_roles_without_wri
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
     case = make_case()
     base = f"/api/v1/cases/{case}"
-    header = ["交易账号", "处理日期", "交易金额", "交易后金额", "备注"]
+    # 交易账号 would register the table by its headings (ruling of 2026-12-24); this first column names no account.
+    header = ["经办编号", "处理日期", "交易金额", "交易后金额", "备注"]
     rows = [
         ["000081", "2042-02-10", "0.00", "0.00", "同值按各自原列核对"],
         ["000081", "2042-02-11", "(0.00)", "12.50", ""],

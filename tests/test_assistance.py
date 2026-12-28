@@ -75,7 +75,7 @@ def test_pair_assistance_shows_time_gap_as_lead_and_keeps_confirmed_witnesses(cl
     case = make_case()
     values = entries()
     if late:
-        values[3].update({"交易时间": "2038-02-04 09:00:04", "交易流水号": "SYN-PEER-OTHER-REFERENCE"})
+        values[3].update({"交易时间": "2038-02-04 09:00:04", "交易流水号": "SYN-PEER-OTHER-REFERENCE1"})
     add_source(client, case, encoded(values))
     items = client.get(f"/api/v1/cases/{case}/flows", params={"granularity": "observations"}).json()["items"]
     anchor, peer = (next(row for row in items if row["raw_self_account"] == own and row["amount"] == "37.41")
@@ -104,7 +104,7 @@ def test_trace_advice_cites_untracked_rows_and_preserves_product_interval(client
             book_row("B", "B", "D", "50.00", "90.00", 1, 2, "COMPETITOR"),
             book_row("B", "B", "C", "90.00", "0.00", 2, 3, "TARGET")]
     found = import_books(client, case, rows)
-    source, competitor, target = (found[f"SYN-B-{ref}"] for ref in ("SOURCE", "COMPETITOR", "TARGET"))
+    source, competitor, target = (found[f"SYN-B1-{ref}"] for ref in ("SOURCE", "COMPETITOR", "TARGET"))
     context = review(client, case, target["id"], x=3)
     path, body, packet = ask_flow(client, case, target["id"], context, "trace_source", source["id"])
     assert packet["facts"]["conditional_group_share"] == {"min": "50.00", "max": "90.00"}

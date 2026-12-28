@@ -151,13 +151,48 @@ def _checked_response(tag, value, options):
     if (not isinstance(scores, dict) or scores.keys() - options
             or any(normalized_confidence(score) is None for score in scores.values())):
         raise ProviderError("invalid first probabilities")
-    return Choice(answer["choice"], normalized_confidence(answer.get("confidence")))
+    return Stated(answer["choice"], normalized_confidence(answer.get("confidence")), _probabilities(answer, options))
+
+
+def _probabilities(answer, options):
+    """Each option's probability as the model server stated it, or None where it stated none, named something
+    that is no option of the question, or gave a value that is no number in [0, 1]."""
+    scores = answer.get("probabilities")
+    if not isinstance(scores, dict) or not scores or scores.keys() - set(options):
+        return None
+    found = {code: normalized_confidence(score) for code, score in scores.items()}
+    return None if None in found.values() else MappingProxyType(found)
+
+
+class FormedFirst(Mapping):
+    """First answers the program formed from the two first models' readings of a place (`decisions.heading_meaning`):
+    the models were asked what a heading names, not the question these answers are recorded for. Read-only, like
+    every pair of first answers. A review that follows has no exchange of the first models to match, and is shown
+    none of their answers; the requests they did answer are proved by the domain's own record of them."""
+
+    def __init__(self, answers):
+        self._answers = MappingProxyType(dict(answers))
+
+    def __getitem__(self, tag):
+        return self._answers[tag]
+
+    def __iter__(self):
+        return iter(self._answers)
+
+    def __len__(self):
+        return len(self._answers)
+
+    def __repr__(self):
+        return f"FormedFirst({dict(self._answers)!r})"
 
 
 def first_review(provider, decision, request, active, *, after_blind=False):
     """Match the current decision and its live source check, even for byte-identical questions."""
     transport = getattr(provider, "first_transport", None)
     if not isinstance(provider, _LoopbackProvider) or not (decision.first or transport):
+        return None
+    if isinstance(decision.first, FormedFirst):
+        # The models answered another question than the review's, so there is no exchange of theirs to match.
         return None
     current = provider._first_review
     if (current is None or current.active is not active or current.pair.answers is not decision.first
@@ -264,6 +299,20 @@ class Choice(NamedTuple):
     """
     choice: str
     confidence: float | None
+
+
+class Stated(Choice):
+    """A first answer together with the probability the model server gave each option: {code: [0, 1]}, read-only,
+    or None where it stated none. It is a `Choice` in every respect: two values, equal to the plain one, so that
+    nothing that takes a first answer apart or compares it sees a difference. The probabilities ride along for
+    the one reader that asks for them (`heading_meaning.reading`). They are no confidence, and no gate reads them
+    as one. A copy made with `_replace` carries none."""
+    probabilities = None
+
+    def __new__(cls, choice, confidence, probabilities=None):
+        self = super().__new__(cls, choice, confidence)
+        self.probabilities = probabilities
+        return self
 
 
 def normalized_confidence(value):
@@ -415,7 +464,7 @@ def _trace_rule_matches(packet):
         return False
     accounts = {row["raw"]["raw_self_account"] for row in rows.values()}
     currency = facts["currency"]
-    if len(accounts) != 1 or not next(iter(accounts)) or currency.strip().casefold() in principal_ledger.UNKNOWN_CURRENCIES:
+    if len(accounts) != 1 or not next(iter(accounts)) or principal_ledger.unknown_currency(currency):
         return False
     locations = set()
     totals = {side: {"count": 0, "units": 0} for side in ("in", "out")}
@@ -822,7 +871,7 @@ class _LoopbackProvider:
                                                     for code, text in options.items()):
             raise ValueError("single choice needs a first-answer model and labelled options")
         answer = self._native_answers(tag, material, _choice_questions(question, options))["choice"]
-        return Choice(answer["choice"], normalized_confidence(answer.get("confidence")))
+        return Stated(answer["choice"], normalized_confidence(answer.get("confidence")), _probabilities(answer, options))
 
     def first(self, tag, view):
         def choice(instructions, criteria):

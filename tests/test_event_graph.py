@@ -56,12 +56,12 @@ def test_graph_counts_selected_event_once_and_never_adds_unselected_events(clien
 
 def test_time_projection_scopes_event_totals_and_separates_unknown_conflict_and_currencies(client, make_case):
     cid = make_case("Synthetic projected event totals")
-    unknown = transaction("SYN-A", **{"交易流水号": "SYN-UNKNOWN", "交易金额": "7.00",
+    unknown = transaction("SYN-A", **{"交易流水号": "SYN-UNKNOWN1", "交易金额": "7.00",
         **{header: "" for header in event_resolution.HEADERS.values()}})
-    conflict = pair("SYN-CONFLICT", "8.00")
+    conflict = pair("SYN-CONFLICT1", "8.00")
     conflict[1]["交易金额"] = "9.00"
     rows = imported(client, cid, pair("SYN-E1") + pair("SYN-E2", "99.00", day="02") +
-                    pair("SYN-USD", "0.10", currency="USD") + [unknown] + conflict)
+                    pair("SYN-USD1", "0.10", currency="USD") + [unknown] + conflict)
     track(client, cid, rows)
     full = graph(client, cid)
     first = projection(client, cid, start="2026-01-01T00:00:00", end="2026-01-01T23:59:59")
@@ -85,9 +85,9 @@ def test_time_projection_scopes_event_totals_and_separates_unknown_conflict_and_
 def test_ordinary_graph_has_no_event_claim_and_case_scope_excludes_foreign_ids(client, make_case):
     cid, other = make_case("Synthetic ordinary graph"), make_case("Synthetic unrelated graph")
     ordinary = [{key: value for key, value in row.items() if key not in event_resolution.HEADERS.values()}
-                for row in pair("SYN-ORDINARY")]
-    for row in ordinary:
-        row["交易流水号"] = "SYN-SHARED-001"
+                for row in pair("SYN-ORDINARY1")]
+    for number, row in enumerate(ordinary, 1):  # each ledger numbers the transfer its own way
+        row["交易流水号"] = f"SYN-LOCAL-{number:03d}"
     rows = imported(client, cid, ordinary)
     track(client, cid, rows)
     edge = graph(client, cid)["edges"][0]
@@ -101,7 +101,7 @@ def test_ordinary_graph_has_no_event_claim_and_case_scope_excludes_foreign_ids(c
     assert "event_summary" not in projection(client, cid)["edges"][0]
     # A same-case projection now exists, but these selected rows have no
     # declaration. Neither unselected nor foreign confirmed events may leak.
-    imported(client, cid, pair("SYN-UNTRACKED", "3.00", day="02"))
+    imported(client, cid, pair("SYN-UNTRACKED1", "3.00", day="02"))
     foreign = imported(client, other, pair("SYN-E1", "999.00"))
     edge["ids"] += [row["id"] for row in foreign]
     edge["event_summary"] = {"stale": True}
@@ -169,7 +169,7 @@ def test_default_graph_table_stats_profile_and_export_share_one_hundred(client, 
     from openpyxl import load_workbook
 
     cid = make_case("Synthetic default event contract")
-    observations = imported(client, cid, pair("SYN-ONE"))
+    observations = imported(client, cid, pair("SYN-ONE1"))
     assert len(observations) == 2
     track(client, cid, observations)
     live = graph(client, cid)

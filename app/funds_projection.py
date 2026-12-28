@@ -385,7 +385,7 @@ def cte(source_sql, *, include_ids=False, scope=None, unique=False, totals=False
                 and (fact_same_side_kept is null or fact_same_side_kept=id)
                 then case when id=fact_rep_id then 'kept' else 'folded' end end mirror_role,
             case when fact_mirror_rule is not null and _funds_mirror_count=2 and fact_mirror_rule<>'pending'
-                and (fact_same_side_kept is null or fact_same_side_kept=id)
+                and fact_mirror_rule<>'mutual_group' and (fact_same_side_kept is null or fact_same_side_kept=id)
                 then fact_mirror_peer_id end mirror_peer_id,
             case when fact_same_side_kept is not null and _funds_same_side_count>=2
                 then case when id=fact_same_side_kept then 'kept' else 'folded' end end same_side_role,
@@ -820,6 +820,49 @@ def graph_summaries(source_sql, params, *, accounts=None):
             {key: _graph_ledger(values) for key, values in groups.items()})
 
 
+def undrawn_records(case_id, canvas_id, source_sql, params):
+    """The canvas's records with no account to draw, and every other record there of their payments.
+
+    ``source_sql`` narrows the case's visible records to a window. ``_fact`` names the payment and ``_funds_rank``
+    the record that stands for it (``undrawn_summary``). A canvas rarely has one: the rest of it is not ranked."""
+    from . import canvas_totals, counterparty
+    chosen = f"""select f.* from ({source_sql}) f join tracked_flows t on t.case_id=f.case_id and t.flow_id=f.id
+        where f.case_id=? and t.canvas_id=?"""
+    params = [*params, case_id, canvas_id]
+    with db.read_lock():
+        found = [row["id"] for row in db.q_raw(f"select f.id from ({chosen}) f where not {counterparty.SQL_DRAWABLE}", params)]
+        size = 0
+        while size < len(found):
+            size, found = len(found), [row["id"] for row in db.q_raw(f"""with payments as materialized ({canvas_totals.PAYMENTS}),
+                    named as materialized (select unnest(?::bigint[]) id)
+                select id from named union select q.flow_id from payments p join payments q on q.payment=p.payment
+                    where p.flow_id in (select id from named)""", [case_id, case_id, found])]
+        if not found:
+            return []
+        return db.q_raw(cte(f"select f.* from ({chosen}) f where f.id in (select unnest(?::bigint[]))", unique=True) + f"""
+            select f.id,f.fact_currency currency,f.fact_amount amount,f.trade_time,f.trade_time_utc,f._funds_rank,
+                coalesce(f.fact_event_id,'record '||coalesce(f.fact_rep_id,f.id)::varchar) _fact,
+                not {counterparty.SQL_DRAWABLE} _undrawn from _funds_ranked f""", [*params, found])
+
+
+def undrawn_summary(records, drawn=()):
+    """The payments of ``undrawn_records`` whose standing record has nothing to draw: their number, and their money by
+    currency. ``drawn``: records that a filtered view counts, whose payments stand there."""
+    drawn, standing, totals = set(drawn), {}, {}
+    for row in records:
+        if row["_fact"] not in standing or row["_funds_rank"] < standing[row["_fact"]]["_funds_rank"]:
+            standing[row["_fact"]] = row
+    elsewhere = {row["_fact"] for row in records if row["id"] in drawn}
+    payments = [row for fact, row in standing.items() if row["_undrawn"] and fact not in elsewhere]
+    for row in payments:
+        totals.setdefault(row["currency"], []).append(row["amount"])
+    with localcontext() as context:
+        context.prec = 50
+        return {"count": len(payments), "amount_totals": [
+            {"currency": currency, "amount": None if None in amounts else format(sum(amounts), ".2f")}
+            for currency, amounts in sorted(totals.items(), key=lambda item: (item[0] is None, item[0] or ""))]}
+
+
 def relation_summaries(source_sql, params, *, currency=None):
     """``{(payer, payee): {cnt, total, amount_totals}}`` of a one-case selection holding each record once.
 
@@ -977,6 +1020,25 @@ def observation_edges(case_id, source_sql, params):
         order by fact_id,payer_account,payee_account,id""", params)
 
 
+def terminals_counted_elsewhere(case_id, source_sql, params):
+    """The selected records with no counterparty whose payment is stood for by a record that is not one of them.
+
+    That payment is counted where its representative is drawn, never on the subtotal line as well."""
+    from . import counterparty
+    if not db.q_raw("""select 1 from fact_fold_members where case_id=$1 and flow_id<>kept_id
+            union all select 1 from event_members where case_id=$1 and status='confirmed' limit 1""", [case_id]):
+        return []
+    columns = "case_id,id,payer_account,payee_account,payer_name,payee_name,self_account,own_transfer,summary,channel,amount,currency,balance"
+    shared = "select * from _funds_ranked where observation_count>1"
+    return [row["id"] for row in db.q_raw(cte(f"select {columns} from ({source_sql}) f", unique=True, totals=True) + f""", _funds_alone as (
+            select t.*,first_value(t._alone) over (partition by t.case_id,t.fact_event_id,
+                case when t.fact_event_id is null then coalesce(t.fact_rep_id,t.id) end
+                order by t._funds_rank rows between unbounded preceding and unbounded following) _stands_alone
+            from (select f.case_id,f.id,f.fact_event_id,f.fact_rep_id,f._funds_rank,a.id is not null _alone from ({shared}) f
+                left join ({counterparty.terminal_records(shared)}) a on a.id=f.id) t)
+        select id from _funds_alone where _alone and not _stands_alone order by id""", params)]
+
+
 def from_rows(case_id, rows):
     """Return (representative copies, funds) for loaded rows of this case only.
 
@@ -992,11 +1054,12 @@ def from_rows(case_id, rows):
         flow_id = _selected_id(row.get("id"))
         if flow_id is not None and (row.get("case_id") is None or _selected_id(row["case_id"]) == case_id):
             selected.setdefault(flow_id, row)
+    from .source_ledger import settled_flows_sql
     grouped = {}
     with db.read_lock():
-        ids = sorted(selected)
+        ids, book = sorted(selected), settled_flows_sql(case_id, every=True)
         for start in range(0, len(ids), CHUNK):
-            query = cte("select * from flows where case_id=? and id in (select unnest(?::bigint[]))")
+            query = cte(f"select * from {book} where case_id=? and id in (select unnest(?::bigint[]))")
             observed = db.q_raw(query + "select id,amount,currency,balance,fact_status,fact_event_id,fact_rep_id,fact_amount,fact_currency,fact_time_pending,fact_pending_reference,fact_pair_pending,fact_single_posting "
                                 "from selected_observations order by id", [case_id, ids[start:start + CHUNK]])
             for fact in observed:

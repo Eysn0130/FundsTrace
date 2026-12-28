@@ -127,9 +127,9 @@ def test_public_chain_has_independent_literal_raw_and_effective_oracles(client, 
     stats = client.get(f'/api/v1/cases/{cid}/stats').json()
     # Literal effective rows below are the ordinary transaction oracle. The
     # separate conditional event bounds remain unresolved for these records.
-    effective = [('SYN-W', '1.00'), ('SYN-XW', '2.00')]
+    effective = [('SYN-W1', '1.00'), ('SYN-XW1', '2.00')]
     if conflict:
-        effective += [('SYN-P', '10.00'), ('SYN-Q', '20.00')]
+        effective += [('SYN-P1', '10.00'), ('SYN-Q1', '20.00')]
     assert stats['flows'] == len(effective)
     from funds_assertions import unresolved_funds
     assert stats['funds'] == unresolved_funds(4 if conflict else 2, ('CNY', '33.00' if conflict else '3.00'))
@@ -145,7 +145,7 @@ def test_public_chain_has_independent_literal_raw_and_effective_oracles(client, 
         # coordinates; their signed negative observations remain separate.
         assert len(observed) == 11
         assert sorted((row['trade_no'], row['amount']) for row in observed if row['amount'].startswith('-')) == sorted([
-            ('SYN-P', '-10.00'), ('SYN-Q', '-20.00'), ('SYN-XP', '-7.00')] * 2)
+            ('SYN-P1', '-10.00'), ('SYN-Q1', '-20.00'), ('SYN-XP1', '-7.00')] * 2)
         _, replay = upload(client, cid, fixture_dir, prefix + '.zip', 'nested.zip')
         assert replay['result']['ok'] == 0
         repeated = client.get(f'/api/v1/cases/{cid}/flows', params={'granularity': 'observations'}).json()['items']
@@ -161,17 +161,17 @@ def test_public_chain_has_independent_literal_raw_and_effective_oracles(client, 
         assert package['rawFlows'] == 5
         assert package['rawAmountTotals'] == [{'currency': 'CNY', 'amount': '40.00'}]
     expected_raw = [
-        ('SYN-P', '10.00', '90.00', 'SYN-A'), ('SYN-Q', '20.00', '80.00', 'SYN-A'),
-        ('SYN-W', '1.00', '100.00', 'SYN-A'), ('SYN-XP', '7.00', '193.00', 'SYN-X'), ('SYN-XW', '2.00', '200.00', 'SYN-X')]
+        ('SYN-P1', '10.00', '90.00', 'SYN-A'), ('SYN-Q1', '20.00', '80.00', 'SYN-A'),
+        ('SYN-W1', '1.00', '100.00', 'SYN-A'), ('SYN-XP1', '7.00', '193.00', 'SYN-X'), ('SYN-XW1', '2.00', '200.00', 'SYN-X')]
 
     if current:
-        expected_raw += [('SYN-P', '-10.00', '100.00', 'SYN-A'),
-                         ('SYN-Q', '-20.00', '100.00', 'SYN-A'),
-                         ('SYN-XP', '-7.00', '200.00', 'SYN-X')] * 2
+        expected_raw += [('SYN-P1', '-10.00', '100.00', 'SYN-A'),
+                         ('SYN-Q1', '-20.00', '100.00', 'SYN-A'),
+                         ('SYN-XP1', '-7.00', '200.00', 'SYN-X')] * 2
         if not conflict:
-            expected_raw += [('SYN-P', '10.00', '90.00', 'SYN-A'),
-                             ('SYN-Q', '20.00', '80.00', 'SYN-A'),
-                             ('SYN-XP', '7.00', '193.00', 'SYN-X')]
+            expected_raw += [('SYN-P1', '10.00', '90.00', 'SYN-A'),
+                             ('SYN-Q1', '20.00', '80.00', 'SYN-A'),
+                             ('SYN-XP1', '7.00', '193.00', 'SYN-X')]
     assert sorted((row['trade_no'], row['amount'], row['balance'], row['self_account'])
                   for row in package['tables']['flows']) == sorted(expected_raw)
     if current:
@@ -274,7 +274,7 @@ def test_public_chain_under_the_current_amount_sign_reading(client, make_case, f
     # As the smoke reads them: the financial flows, not the reversal-pair source observations.
     effective = [row for row in client.get(f'/api/v1/cases/{cid}/flows', params={'page_size': 200}).json()['items']
                  if not row['source_ledger']]
-    assert sorted((row['trade_no'], row['amount']) for row in effective) == [('SYN-W', '1.00'), ('SYN-XW', '2.00')]
+    assert sorted((row['trade_no'], row['amount']) for row in effective) == [('SYN-W1', '1.00'), ('SYN-XW1', '2.00')]
     if conflict:
         package = public_package(client, cid, tmp_path)
         assert package['rawFlows'] == 8

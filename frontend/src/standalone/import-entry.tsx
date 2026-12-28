@@ -76,6 +76,9 @@ export function mountImport(element: HTMLElement, options: CanvasImportOptions) 
     onWithdrawn: async (result, signal) => {
       if (result.trace_withdrawn?.steps) options.feedback({ id: 'trace-withdrawn:' + result.source_id, kind: 'toast',
         operation: 'import', severity: 'info', title: `有 ${result.trace_withdrawn.steps} 条自动追踪的去向因新数据不再唯一，已撤下。` });
+      const again = result.import_again?.filenames;
+      if (again?.length) options.feedback({ id: 'withdraw-again:' + result.source_id, kind: 'toast', operation: 'import', severity: 'warning',
+        title: `${again.length === 1 ? `“${again[0]}”` : `“${again[0]}”等 ${again.length} 份文件`}曾与它一起核对，无法自动重新核对，请撤回后重新导入。` });
       try { await options.changed(); }
       catch { if (!signal.aborted) options.feedback({ id: 'withdraw-refresh:' + result.source_id, kind: 'toast', operation: 'import', severity: 'warning', title: '已撤回导入，案件列表刷新未完成' }); }
     },

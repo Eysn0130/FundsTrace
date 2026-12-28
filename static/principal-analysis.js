@@ -36,6 +36,8 @@
     const reasons = (value.assessment || []).filter(item => item.status !== 'established').map(item => item.message).filter(Boolean);
     const lines = [value.status === 'ok' || value.status === 'determined' ? '账面规则下的条件范围。' : '账面规则范围：—。'];
     const limitationText = {ledger_coverage_unknown: '账簿覆盖完整性未确定', credit_availability_unknown: '透支或授信条件未确定', funds_availability_unknown: '资金实际可用性未确定',
+      open_rows_outside_closed_balances: '另有来源记录待核，所核账户区间前后余额逐笔衔接，区间内没有缺记',
+      open_rows_of_another_currency: '所核账户另有其他币种的来源记录待核，不影响本次币种的金额',
       external_boundary_returns_unknown: '首次离开本次账户范围后，回流不恢复来源标记；现实外部回流仍待核'};
     for (const limitation of value.limitations || []) reasons.push(limitationText[limitation] || limitation);
     const reasonText = {
@@ -52,12 +54,12 @@
       posting_order_unknown: '同刻记账先后尚无可比来源依据',
       boundary_date_precision_unknown: '存在仅能核实日期的流水，同一天的记账先后仍待核',
       opening_balance_unknown: '首笔记录前的账面余额缺少依据',
-      internal_transfer_requires_confirmed_opposite_ledgers: '内部转账尚未由双方本方记录证实为同笔',
+      internal_transfer_requires_confirmed_opposite_ledgers: '所选账户之间有转账尚未认定为同一笔，或收款时间早于付款',
       network_originals_unavailable: '本次跨账计算涉及的原件不能完整核回',
       internal_event_missing_own_entry: '内部转账缺少范围内双方本方记录',
       unresolved_source_records: '案内有尚未界定账簿或时段的来源记录',
       currency_evidence_unknown: '相关记录币种未确定',
-      source_currency_unproved: '原件未明确提供币种，历史默认值仍待核',
+      source_currency_unproved: '原件写了币种但现有依据读不出，这些记录的币种仍待核',
       ambiguous_own_entry_direction: '相关本方记录的收支方向尚未明确'
     };
     for (const reason of value.reasons || []) {

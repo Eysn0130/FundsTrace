@@ -10,7 +10,7 @@ import time
 
 import pytest
 
-from app import paths, pdf_glyphs, pdf_tables, table_import
+from app import paths, pdf_glyphs, pdf_tables, table_amount_sign, table_import
 from app.services import imports
 from pdf_forms import Page, document, width
 from pdf_ledgers import Ledger, money
@@ -40,6 +40,11 @@ def flows(plan):
 
 def reasons(plan):
     return [record["details"]["reason"] for record in plan["records"] if record["reason_code"] == "pdf_unverified"]
+
+
+def drop(page, texts):
+    """Take printed strings off a page."""
+    page.ops = [op for op in page.ops if not any(f"<{text.encode('utf-16-be').hex()}>" in op.lower() for text in texts)]
 
 
 def assert_whole_hold(raw, words):
@@ -320,31 +325,327 @@ def broken(change_rows):
     return ledger.raw(rows)
 
 
-@pytest.mark.parametrize("change", [
-    lambda rows: rows.pop(7),
-    lambda rows: rows[9].__setitem__(8, "+9.99"),
-    lambda rows: rows[13].__setitem__(9, "1.00"),
-    lambda rows: rows.insert(5, list(rows[5])),
+def broken_at(plan):
+    """What the import says of the rows at a break: the counted ones, then the waiting ones."""
+    counted = [record["details"]["reason"] for record in plan["records"]
+               if record["disposition"] == "accepted" and "相差" in record["details"].get("reason", "")]
+    return counted, reasons(plan)
+
+
+@pytest.mark.parametrize("change, spoiled, counted, waiting", [
+    (lambda rows: rows.pop(7), 7, "第 1 页第 8 笔与上一笔的余额相差 17.73", None),
+    (lambda rows: rows[9].__setitem__(8, "+9.99"), 9, "第 1 页第 10 笔与上一笔的余额相差", None),
+    (lambda rows: rows[13].__setitem__(9, "1.00"), 13, "第 2 页第 2 笔与上一笔的余额相差", None),
+    (lambda rows: rows.insert(5, list(rows[5])), None, None, "第 1 页第 7 笔与第 1 页第 6 笔的时间、金额和余额都相同"),
 ], ids=["row missing", "amount", "balance", "row twice"])
-def test_a_broken_balance_chain_holds_the_original(change):
-    assert_whole_hold(broken(change), "整份待核")
+def test_a_break_of_the_balances_leaves_the_rows_on_either_side(change, spoiled, counted, waiting):
+    plan = plan_of(broken(change))
+    items = expected(entries(24))
+    kept = [item for index, item in enumerate(items) if index != spoiled]
+    assert [flow for flow in flows(plan) if flow in items] == kept
+    assert len(plan["rows"]) == (23 if counted and "8 笔" in counted else 24)
+    found = broken_at(plan)
+    assert [len(part) for part in found] == [bool(counted), bool(waiting)]
+    assert (counted or waiting) in (found[0] or found[1])[0]
 
 
-def test_a_side_the_balance_disproves_holds_the_original():
-    raw = broken(lambda rows: rows[9].__setitem__(8, rows[9][8].translate(str.maketrans("+-", "-+"))))
-    assert_whole_hold(raw, "相反")
+@pytest.mark.parametrize("layout", ["grid", "list", "newest first", "split"])
+def test_rows_a_listing_leaves_out_change_no_other_row(layout):
+    items = entries(20)
+    for gone in ({4}, {4, 5}, {3, 11}, {0}, {19}, {2, 8, 15}):
+        left = [item for index, item in enumerate(items) if index not in gone]
+        if layout == "split":
+            raw = document(split_book(left))
+        else:
+            ledger, rows = (signed_grid if layout == "grid" else plain_list)(left[::-1] if layout == "newest first" else left)
+            raw = ledger.raw(rows)
+        plan = plan_of(raw)
+        allowed = expected(left, clock=layout != "split")
+        got = flows(plan)
+        assert set(got) <= set(allowed) and len(set(got)) == len(got), gone
+        # Only a row at a break may wait.
+        assert len(got) >= len(left) - len(gone), (gone, reasons(plan))
 
 
-def test_a_missing_row_that_leaves_the_next_amount_with_the_other_sign_holds_the_original():
+def test_a_stretch_printed_again_counts_once():
+    items = entries(16)
+    ledger, rows = plain_list([*items[:9], *items[4:]])
+    assert sorted(flows(plan_of(ledger.raw(rows)))) == sorted(expected(items))
+
+
+def chained(changes, *, start=100_000, first=dt.datetime(2024, 1, 2, 9, 0, 5), hours=7):
+    items, balance = [], start
+    for index, change in enumerate(changes):
+        balance += change
+        items.append((first + dt.timedelta(hours=hours * index), change, balance))
+    return items
+
+
+def signed_book(items, *, extra=None, **options):
+    columns = [("交易日期", 20, 110, "left"), ("交易金额", 130, 200, "right"), ("账户余额", 200, 280, "right"), ("对方账号", 285, 390, "left")]
+    rows = [[f"{time:%Y-%m-%d %H:%M:%S}", money(change, "+"), "" if balance is None else money(balance), OTHER] for time, change, balance in items]
+    if extra:
+        columns.append((extra[0], 395, 520, "left"))
+        rows = [[*row, value] for row, value in zip(rows, extra[1], strict=True)]
+    return Ledger(columns, head=[[(20, f"账号：{CARD}"), (300, "币种：人民币")]], **options), rows
+
+
+BREAKING = [5000, -3000, 1000, -2000, 7700, -900, 4400, -1250, 3300, -777]
+
+
+@pytest.mark.parametrize("line", ["卡号：6222020200033334444", "账号 6222020200033334444", "美元账户", "储种：定期", "Account No. 6222020200033334444",
+                                  "定期存款", "子户 002", "尾号 4444", "姓名：测试乙", "明细账户二",
+                                  "副卡明细", "说明：以下为定期存款明细", "注：以下为附属卡交易", "备注：账户二明细", "提示：以下交易属于李四账户", "说明：另一账户明细", "定期存款测试银行", "结算户工商银行对账单", "编号：002", "结算户 起止日期：2024-02-01 至 2024-02-28", "开户网点：测试支行 账户 002", "期初余额：5,550.00"])
+@pytest.mark.parametrize("blank", [0, 1])
+def test_a_break_where_the_page_names_another_ledger_holds_the_original(line, blank):
+    first, second = chained(BREAKING), chained(BREAKING, start=555_000, first=dt.datetime(2024, 2, 2, 9, 0, 5))
+    pages = []
+    for number, items in enumerate((first, second)):
+        ledger, rows = signed_book(items, per_page=99)
+        if number:
+            ledger.head = [[(20, line)]]
+            rows[0][2] = "" if blank else rows[0][2]
+            ledger.repeat_heading = False
+        pages += ledger.pages(rows)
+    plan = plan_of(document(pages))
+    # Two ledgers told apart are as good; counted as one with a row left out is not.
+    assert not [reason for reason in broken_at(plan)[0] if "可能缺少流水" in reason]
+
+
+@pytest.mark.parametrize("name, values", [("分账号", ("001", "002")), ("账户类型", ("活期", "定期")), ("备注", ("人民币", "美元"))])
+def test_two_ledgers_told_apart_by_a_column_are_not_rows_left_out(name, values):
+    first, second = chained(BREAKING), chained(BREAKING, start=555_000, first=dt.datetime(2024, 2, 2, 9, 0, 5))
+    ledger, rows = signed_book(first + second, extra=(name, [values[0]] * 10 + [values[1]] * 10))
+    assert not broken_at(plan_of(ledger.raw(rows)))[0]
+
+
+def test_a_single_row_a_column_tells_apart_from_the_rest_waits():
+    first, second = chained(BREAKING)[:1], chained(BREAKING, start=555_000, first=dt.datetime(2024, 2, 2, 9, 0, 5))
+    ledger, rows = signed_book(first + second, extra=("分账号", ["001"] + ["002"] * 10))
+    assert flows(plan_of(ledger.raw(rows))) == expected(second)
+
+
+@pytest.mark.parametrize("name", ["起息日", "清算日期", "交易网点"])
+def test_a_column_of_days_or_places_makes_no_second_ledger(name):
+    items = chained(BREAKING * 2, hours=5)
+    gone = next(index for index in range(5, 20) if items[index][0].date() != items[index + 1][0].date())  # the last row of a day
+    left = [item for index, item in enumerate(items) if index != gone]
+    values = [("0200" if index < gone else "0317") if name == "交易网点" else f"{item[0]:%Y-%m-%d}" for index, item in enumerate(left)]
+    ledger, rows = signed_book(left, extra=(name, values))
+    assert flows(plan_of(ledger.raw(rows))) == expected(left)
+
+
+def test_a_break_stands_where_the_whole_table_has_it_not_its_own_account():
+    pages = []
+    for number, card in enumerate((CARD, "6222020200033334444")):
+        for part, start in enumerate((100_000 * (number + 1), 555_000)):
+            items = chained(BREAKING, start=start, first=dt.datetime(2024, 1 + 2 * part + number, 2, 9, 0, 5))
+            ledger, rows = signed_book(items, extra=("储种", ["活期" if number == 0 else "定期"] * 10), per_page=99)
+            pages.append((part, ledger, rows))
+    body = []
+    for part in (0, 1):
+        groups = [(ledger, rows) for at, ledger, rows in pages if at == part]
+        ledger = groups[0][0]
+        if part:
+            ledger.head, ledger.repeat_heading = [[(20, "户名：测试乙")]], False
+        body += ledger.pages(groups[0][1] + groups[1][1])
+    assert_whole_hold(document(body), "可能换了账户或币种")
+
+
+def test_two_accounts_that_empty_alike_are_not_printed_twice():
+    items = [(dt.datetime(2024, 1, 2 + index // 2), (-1) ** index * (5000 + index // 2 * 100), 0 if index % 2 else 5000 + index // 2 * 100) for index in range(12)]
+    columns = [("交易日期", 20, 110, "left"), ("交易金额", 130, 200, "right"), ("账户余额", 200, 280, "right"), ("对方账号", 285, 390, "left"), ("账号", 395, 520, "left")]
+    rows = [[f"{time:%Y-%m-%d}", money(change, "+"), money(balance), OTHER, card] for card in (CARD, "6222020200033334444") for time, change, balance in items]
+    assert len(flows(plan_of(Ledger(columns, head=[[(20, "账户明细"), (300, "币种：人民币")]]).raw(rows)))) == 24
+
+
+def test_a_red_amount_under_a_flag_never_counts_the_way_of_the_black_ones():
+    # 借 -22.00 is 22.00 given back; -44.00 above it is not printed, so the balances read it as paid.
+    items = chained([5000, -3000, 1000, -2000, 7700, -900, -4400, 2200, -1250, 3300, -777])
+    ledger, rows = signed_book(items, extra=("借贷标志", ["借" if change < 0 or index == 7 else "贷" for index, (_time, change, _balance) in enumerate(items)]))
+    for index, (row, (_time, change, _balance)) in enumerate(zip(rows, items)):
+        row[1] = money(-change if index == 7 else abs(change))
+    assert flows(plan_of(ledger.raw(rows))) == expected(items)
+    assert flows(plan_of(ledger.raw(rows[:6] + rows[7:]))) == expected([item for index, item in enumerate(items) if index not in (6, 7)])
+
+
+@pytest.mark.parametrize("line", ["2024-02-02 至 2024-02-28", "2 月份", "打印时间：2024-03-01 10:00:00", "校验码：A8842", "温馨提示：请妥善保管账户信息",
+                                  "温馨提示：以下交易如有疑问请到开户网点核对", "说明：本对账单为账户明细",
+                                  "测试银行股份有限公司北京分行", "测试银行个人账户交易明细", "流水号：202403010001"])
+def test_a_line_new_on_a_page_that_names_no_ledger_leaves_the_rows_counted(line):
+    items = chained(BREAKING * 2)
+    pages = []
+    for number, part in enumerate((items[:10], items[11:])):
+        ledger, rows = signed_book(part, per_page=99)
+        ledger.head = [[(20, line)]] if number else [[(20, "测试银行")], *ledger.head]
+        pages += ledger.pages(rows)
+    assert len(flows(plan_of(document(pages)))) == 19
+
+
+def test_one_minus_among_plain_amounts_leaves_a_whole_ledger_counted():
+    items = chained([5000, -3100, 1200, -7700, 900, -4400, 1250, 3300, -777, 2600, 1700, -3900, 820, -1111, 2020, -640, 555, -321, 888, 1234, -432, 600])
+    ledger, rows = signed_book(items)
+    for index, row in enumerate(rows):
+        row[1] = row[1].lstrip("+" if index == 5 else "+-")
+    assert flows(plan_of(ledger.raw(rows))) == expected(items)[1:]
+
+
+@pytest.mark.parametrize("changes, gone, wrong", [
+    ([-4000, -1000, 4000, -2000, -3500, -2600, -4100], {2}, {3}),
+    ([-4000, -1000, 4000, -2000, -3500, 5200, -2600, -4100, -700], {2, 5}, {3, 6}),
+])
+@pytest.mark.parametrize("newest", [False, True])
+def test_a_minus_never_counts_as_received_beside_minuses_paid(changes, gone, wrong, newest):
+    items = chained(changes)
+    left = [item for index, item in enumerate(items) if index not in gone]
+    ledger, rows = signed_book(left[::-1] if newest else left)
+    plan = plan_of(ledger.raw(rows))
+    assert not {flow[0] for flow in flows(plan)} & {items[index][0] for index in wrong}
+    assert set(flows(plan)) <= set(expected(items)) and len(flows(plan)) >= len(left) - len(wrong) - 1
+
+
+def test_plain_amounts_beside_few_minuses_never_count_as_paid():
+    items = chained([5000, 3000, -1000, 1500, -1800, 900, 2100, 4300, -6600, 3300, 1200, 800, 2500, 700])
+    ledger, rows = signed_book([item for index, item in enumerate(items) if index not in (4, 8)])
+    for row in rows:
+        row[1] = row[1].lstrip("+")
+    assert set(flows(plan_of(ledger.raw(rows)))) <= set(expected(items))
+
+
+@pytest.mark.parametrize("newest", [False, True])
+@pytest.mark.parametrize("changes, minus", [
+    # Purchases are written plainly and a refund with a minus: nothing says that the wages above them came in.
+    ([800000, -3000, -1250, -9900, -4500, 1990, -700, -8800, -2300, -1500, -640], {5}),
+    # A refund first and wages taken back later, both with a minus.
+    ([5200, -3000, -1250, -9900, 300000, -4500, -880, -6000, -7700, -2600, 12000, -3140, -990], {0, 6}),
+    # The one row that speaks against the signs is held itself.
+    ([-50000, 3000, 1250, 50000, 9900, 4500, 8800], {3}),
+])
+def test_a_first_row_is_not_paid_because_rows_written_like_it_are(newest, changes, minus):
+    items = chained(changes, start=1_000_000)
+    ledger, rows = signed_book(items)
+    for index, row in enumerate(rows):
+        row[1] = ("-" if index in minus else "") + row[1].lstrip("+-")
+    found = sorted(flows(plan_of(ledger.raw(rows[::-1] if newest else rows))))
+    assert found == [item for item in expected(items)[1:] if item in found] and len(found) >= len(items) - 2
+
+
+@pytest.mark.parametrize("newest", [False, True])
+@pytest.mark.parametrize("changes", [
+    [800000, -3000, -1250, -9900, -4500, 1990, -700, -8800], [5000, -3000, 1000, -2000, 7700, -900, 4400, -1250],
+    [800000, -3000, -1250, -9900, -4500, -700, -8800]])
+def test_a_first_row_received_under_a_column_of_minuses_is_never_silent(newest, changes):
+    items = chained(changes, start=1_000_000)
+    ledger, rows = signed_book(items)
+    for row in rows:
+        row[1] = "-" + row[1].lstrip("+-")
+    counted = [record for record in plan_of(ledger.raw(rows[::-1] if newest else rows))["records"] if record["disposition"] == "accepted"]
+    assert "amount_sign_question" in counted[-1 if newest else 0]["details"]
+
+
+@pytest.mark.parametrize("newest", [False, True])
+def test_a_lone_plus_below_does_not_make_a_plain_first_payment_come_in(newest):
+    items = chained([-50000, -3000, 1990, -1250, -9900, -4500, -8800, -700], start=1_000_000)
+    ledger, rows = signed_book(items)
+    for index, row in enumerate(rows):
+        row[1] = ("+" if index == 2 else "") + row[1].lstrip("+-")
+    found = flows(plan_of(ledger.raw(rows[::-1] if newest else rows)))
+    assert all(item in expected(items)[1:] for item in found)
+
+
+def test_a_written_plus_never_counts_as_paid():
+    # +10.00 below a -20.00 that is not printed: the balances alone read it as 10.00 paid.
+    items = chained([5000, -3000, -2000, 1000, -2000, 7700, -900, 4400, 600])
+    ledger, rows = signed_book([item for index, item in enumerate(items) if index != 2])
+    plan = plan_of(ledger.raw(rows))
+    assert flows(plan) == expected([item for index, item in enumerate(items) if index not in (0, 2, 3)])
+    [reason] = reasons(plan)  # The first row waits for its side by the ordinary rules.
+    assert "第 3 笔" in reason and "相差 20.00" in reason
+
+
+def test_a_row_printed_again_waits_with_its_balance_missing_too():
+    items = chained(BREAKING)
+    again = [(time, change, None if index == 4 else balance) for index, (time, change, balance) in enumerate(items)]
+    ledger, rows = signed_book([*items[:7], *again[2:7], *items[7:]])
+    assert sorted(flows(plan_of(ledger.raw(rows)))) == expected(items)
+
+
+def test_a_stretch_printed_again_that_closes_on_itself_counts_once():
+    items = chained([5000, -1000, 3000, -2000, 700, -900], hours=24)
+    # -10, +30, -20 leave the balance where it was, so the second print closes as well.
+    ledger, rows = signed_book([*items[:4], *items[1:4], *items[4:]])
+    assert sorted(flows(plan_of(ledger.raw(rows)))) == expected(items)
+
+
+def test_like_payments_of_one_day_are_not_a_second_print():
+    items = chained([5000, 1000, -1000, 1000, -1000, 700], first=dt.datetime(2024, 1, 2), hours=0)
+    ledger, rows = signed_book(items)
+    assert len(flows(plan_of(ledger.raw(rows)))) == 6
+
+
+def test_a_break_on_one_page_explains_no_subtotal_of_another():
+    columns = [("交易日期", 20, 80, "left"), ("摘要", 130, 210, "left"), ("借方发生额", 210, 290, "right"),
+               ("贷方发生额", 290, 370, "right"), ("余额", 370, 450, "right"), ("对方账号", 455, 560, "left")]
+
+    def book(more):
+        items, pages = chained(BREAKING, hours=24), []
+        for number, part in enumerate((items[:5], items[5:])):
+            paid, came = (sum(abs(change) for _time, change, _balance in part if (change > 0) == side) + (more if number else 0) for side in (False, True))
+            rows = [[f"{time:%Y-%m-%d}", "往来", money(-change) if change < 0 else "", money(change) if change > 0 else "", money(balance), OTHER]
+                    for time, change, balance in part if number or change != 1000]
+            rows.append(["", "本页小计", money(paid), money(came), "", ""])
+            pages += Ledger(columns, ruled=True, per_page=99, head=[[(20, f"账号：{ACCOUNT}"), (420, "币种：人民币")]]).pages(rows)
+        return document(pages)
+
+    assert len(flows(plan_of(book(0)))) == 9
+    # 88.88 in and out on the second page, printed in its subtotal alone.
+    assert_whole_hold(book(8888), "第 2 页的「本页小计")
+
+
+def test_a_break_on_a_row_that_is_no_payment_is_told_beside_it():
+    items = chained([5000, -3000, 0, -2000, 0, 7700, -900])
+    ledger, rows = signed_book([item for index, item in enumerate(items) if index != 3])
+    plan = plan_of(ledger.raw(rows))
+    counted, _waiting = broken_at(plan)
+    assert len(flows(plan)) == 4 and len(counted) == 1 and "第 1 页第 4 笔与上一笔的余额相差 20.00" in counted[0]
+
+
+def test_a_side_only_the_balance_tells_waits_at_a_break():
+    items = entries(12)
+    # No sign and no flag: which way a row went shows in the balances alone.
+    columns = [("交易时间", 20, 110, "left"), ("交易金额", 130, 200, "right"), ("账户余额", 200, 280, "right"), ("对方账号", 285, 390, "left")]
+    ledger = Ledger(columns, head=[[(20, f"账号：{CARD}"), (300, "币种：人民币")]])
+    rows = [[f"{time:%Y-%m-%d %H:%M:%S}", money(abs(change)), money(balance), OTHER] for time, change, balance in items]
+    plan = plan_of(ledger.raw(rows[:5] + rows[6:]))
+    assert set(flows(plan)) <= set(expected(items))
+
+
+def test_balances_that_never_close_hold_the_original_and_name_the_first_break():
+    ledger, rows = plain_list(entries(12))
+    assert_whole_hold(ledger.raw(rows[::2]), "第 1 页第 2 笔的金额与相邻余额对不上，相差")
+
+
+def test_a_side_the_balance_disproves_waits_alone():
+    plan = plan_of(broken(lambda rows: rows[9].__setitem__(8, rows[9][8].translate(str.maketrans("+-", "-+")))))
+    items = expected(entries(24))
+    assert flows(plan) == items[:9] + items[10:]
+    [reason] = reasons(plan)
+    assert reason.startswith("第 1 页第 10 笔") and "相反" in reason
+
+
+def test_a_missing_row_that_leaves_the_next_amount_with_the_other_sign_never_counts_that_row():
     items, balance = [], 100_000
     for index, change in enumerate([5_000, -3_000, 1_000, -2_000, 7_700, -900, 4_400, -1_250]):
         balance += change
         items.append((dt.datetime(2024, 1, 2 + index, 9), change, balance))
-    ledger, rows = plain_list(items)
     # Without the 20.00 paid, the balance after +10.00 seems to have fallen by 10.00.
     moved = [*items[:2], (items[3][0], -2_000, items[2][2] - 3_000), (items[2][0].replace(day=6), 1_000, items[3][2]), *items[4:]]
     ledger, rows = plain_list(moved)
-    assert_whole_hold(ledger.raw([*rows[:2], *rows[3:]]), "相反")
+    plan = plan_of(ledger.raw([*rows[:2], *rows[3:]]))
+    # The ordinary reading leaves the first row, whose sign one row contradicts, without a side.
+    assert flows(plan) == expected([moved[1], *moved[4:]])
+    [reason] = reasons(plan)
+    assert "相反" in reason
 
 
 def test_a_wrong_subtotal_holds_the_original():
@@ -387,10 +688,12 @@ def test_one_row_alone_does_not_hold_the_other_accounts():
     assert plan["stats"]["unresolved"] == 1
 
 
-def test_money_under_the_table_that_is_no_total_holds_the_original():
+def test_money_under_the_table_that_is_no_total_waits_beside_the_rows():
     ledger, rows = plain_list(entries(6))
     ledger.foot = [[(20, "调整"), (180, "88.00")]]
-    assert_whole_hold(ledger.raw(rows), "整份待核")
+    plan = plan_of(ledger.raw(rows))
+    assert flows(plan) == expected(entries(6))
+    assert plan["stats"]["unresolved"] == 1
 
 
 @pytest.mark.parametrize("spoil, words", [
@@ -506,6 +809,12 @@ def test_the_stated_account_is_the_whole_number_and_nothing_beside_it(statement,
     assert flows(plan) == expected(items) and {row["self_account"] for row in plan["rows"]} == {own}
 
 
+def assert_open_currency(plan, count):
+    """As a sheet that names a foreign currency outside its columns: every row counts in no currency and it is asked (F91)."""
+    assert [row["currency"] for row in plan["rows"]] == [""] * count
+    assert any(table_amount_sign.QUESTION in record["details"] for record in plan["records"])
+
+
 @pytest.mark.parametrize("closing", [["期末余额：1,000.00"], ["总笔数：4"], ["期初余额：1,000.00", "期末余额：1,000.00"], ["本页小计 4 笔"]])
 @pytest.mark.parametrize("own, currency", [(CARD, "美元"), ("NRA0200011118888", "人民币")])
 def test_a_second_ledger_begins_at_its_own_statement(closing, own, currency):
@@ -520,8 +829,11 @@ def test_a_second_ledger_begins_at_its_own_statement(closing, own, currency):
     for row in sides_with_total(items[5:]):
         y = ledger._row(page, y, row)
     plan = plan_of(document([page]))
-    assert [row["self_account"] for row in plan["rows"] if row["self_account"] != CARD] == [own] * 4 * (currency == "人民币")
-    assert len([row for row in plan["rows"] if row["self_account"] == CARD]) <= 5 * (currency == "人民币")
+    if currency != "人民币":
+        assert_open_currency(plan, len(items))
+        return
+    assert [row["self_account"] for row in plan["rows"] if row["self_account"] != CARD] == [own] * 4
+    assert len([row for row in plan["rows"] if row["self_account"] == CARD]) <= 5
 
 
 def test_an_account_whose_end_is_unclear_holds_the_original():
@@ -535,7 +847,7 @@ def test_a_foreign_ledger_is_never_counted_in_yuan(statement):
     items = entries(6)
     ledger, rows = plain_list(items)
     ledger.head = [[(20, "户名：测试甲"), (100, f"账号：{CARD}")], [(20, statement)]]
-    assert not plan_of(ledger.raw(rows))["rows"]
+    assert_open_currency(plan_of(ledger.raw(rows)), len(items))
 
 
 @pytest.mark.parametrize("remark", ["往来", "备注：货款"])
@@ -933,3 +1245,43 @@ def test_rows_under_a_heading_that_reads_like_a_box_are_not_lost_unsaid(name, fo
 
     raw = document(pages("交易日期", "%Y-%m-%d", items[:-count]) + pages(name, form, items[-count:]))
     assert not plan_of(raw)["rows"] and reasons(plan_of(raw))
+
+
+@pytest.mark.parametrize("name, form", [("起始日期", "%Y-%m-%d"), ("起始日期", "%m%d"), ("", "%d/%m/%Y"), ("月份", "%m%d")])
+@pytest.mark.parametrize("last", ["余额", "终止日期"])
+def test_a_lone_row_that_no_column_explains_holds_the_original(name, form, last):
+    items = entries(16)
+    columns = [("交易日期", 20, 90, "left"), ("支出", 120, 200, "right"), ("收入", 210, 290, "right"), ("余额", 300, 380, "right")]
+    cells = lambda form, some: [[f"{time:{form}}", money(-change) if change < 0 else "", money(change) if change > 0 else "", money(balance)]
+                                for time, change, balance in some]
+    head = [[(20, f"账号：{CARD}"), (300, "币种：人民币")]]
+    odd = [(name, 20, 90, "left"), *columns[1:]] + ([("终止日期", 390, 450, "left")] if last == "终止日期" else [])
+    rows = [row + [""] * (len(odd) - 4) for row in cells(form, items[-1:])]
+    raw = document(Ledger(columns, head=head).pages(cells("%Y-%m-%d", items[:-1])) + Ledger(odd, head=head).pages(rows))
+    assert_whole_hold(raw, "整份待核")
+
+
+def test_whole_amounts_above_an_unread_heading_hold_the_original():
+    """One row to a page, its date on two lines, whole amounts, and no heading on the first page."""
+    items = [(time, change * 100, balance * 100) for time, change, balance in entries(6)]
+    columns = [("交易时间", 20, 90, "left"), ("借方发生额", 120, 200, "right"), ("贷方发生额", 210, 290, "right"), ("账户余额", 300, 380, "right")]
+    whole = lambda cents: f"{cents // 100:,}"
+    rows = [[f"{time:%Y-%m-%d}\n{time:%H:%M:%S}", whole(-change) if change < 0 else "", whole(change) if change > 0 else "", whole(balance)]
+            for time, change, balance in items]
+    ledger = Ledger(columns, head=[[(20, f"账号：{CARD}"), (300, "币种：人民币")]], per_page=1, valign="middle")
+    pages = ledger.pages(rows)
+    drop(pages[0], [name for name, *_place in columns])
+    assert_whole_hold(document(pages), "第 1 页有流水样的行没有读进表格")
+
+
+def test_pages_without_a_row_are_named():
+    items = entries(20)
+    ledger, rows = plain_list(items, per_page=10)
+    cover = Page().text(300, 200, "个人账户对账单", 16).text(300, 260, "测试银行股份有限公司")
+    notes = Page().text(20, 100, "本对账单仅供核对，请妥善保管")
+    pages = ledger.pages(rows)
+    for number, page in enumerate(pages, 1):
+        drop(page, [f"第{number}页，共2页"])
+    plan = plan_of(document([cover, *pages, notes, notes]))
+    assert flows(plan) == expected(items)
+    assert plan["documents"][0]["pages_without_rows"] == "1、4-5"

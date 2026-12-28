@@ -7,6 +7,12 @@ const changes = { added: '新增', removed: '移除', changed: '内容变化', d
 const reasons: Record<string, string> = {
   reread_needs_review: '新版本读法需要重新预览确认映射',
   reread_held_at_write: '写入时出现预览时没有的待核行',
+  evidence_context_overlap: '其中有文件与本案另一来源是同一份原件，仍按原读法保留',
+  historical_evidence_overlap: '其中有文件与本案另一来源是同一份原件，仍按原读法保留',
+  invalid_table_file: '保存的原件这次没有读出，请重新预览',
+  pdf_read_interrupted: '其中的 PDF 没有读完，请重新预览',
+  judged_beside_withdrawn: '请重新预览后导入，或撤回后重新导入',
+  source_judged_beside_withdrawn: '保存的原件无法读取，请撤回后重新导入',
   source_missing: '保存的原件暂时读不到（被移走或所在磁盘未连接），放回原处后下次启动会按新版本重读',
 };
 // An original back after it could not be read: read again at a start only after a re-read that
@@ -110,8 +116,19 @@ export function UpgradeRereadPanel({ client, caseId, scopeSignal, onChanged, onR
   </div> : null;
   const revision = status.revert_revision;
   const confirm = confirmation?.caseId === caseId && confirmation.revision === revision ? confirmation : null;
-  const { state, summary, progress, needs_review: review } = status;
-  if (state === 'none' && !review.length) return alert;
+  const { state, summary, progress } = status;
+  // Files that count as they were judged beside one withdrawn since: no matter of an upgrade.
+  const beside = status.needs_review.filter(item => item.reason.endsWith('judged_beside_withdrawn'));
+  const review = status.needs_review.filter(item => !beside.includes(item));
+  const files = (items: typeof review) => <ul>{items.map((item, index) => <li key={`${item.source_id}:${item.reason}:${index}`}>
+    {`${item.filename} · ${item.reason === 'source_restored' ? restored(state) : reasons[item.reason] ?? item.reason}${item.rows ? `（${item.rows} 行）` : ''}`}
+    {client.reviewRereadSource && onReview && !item.reason.startsWith('source_') && <> <button className="text-button" disabled={busy}
+      onClick={() => void openReview(item.source_id)}>重新预览</button></>}</li>)}</ul>;
+  const besideList = beside.length > 0 && <section className="upgrade-reread" aria-label="待重新核对的文件">
+    <h3>待重新核对的文件</h3>
+    <div className="source-note"><p>以下文件曾与已撤回的文件一起核对，计入结果可能有误：</p>{files(beside)}</div>
+  </section>;
+  if (state === 'none' && !review.length) return <>{besideList}{alert}</>;
   // A case too large for one package member is re-read only when the user says so, knowing
   // its package cannot be exported until case packages split large tables.
   const large = state === 'deferred' || status.large === true;
@@ -119,7 +136,7 @@ export function UpgradeRereadPanel({ client, caseId, scopeSignal, onChanged, onR
     <button className="button secondary" disabled={busy || !client.applyReread} onClick={() => void act(client.applyReread
       && (large ? (signal?: AbortSignal) => client.applyReread!(signal, { forceLarge: true }) : client.applyReread))}>{label}</button>
     {large && <span className="source-note">重读后暂时无法导出案件包：重读保留旧登记的原行记录，案件超出案件包单个成员的上限，待案件包分片功能上线后可以导出。</span>}</div>;
-  return <section className="upgrade-reread" aria-label="升级后重读">
+  return <>{besideList}<section className="upgrade-reread" aria-label="升级后重读">
     <h3>升级后按新版本重读</h3>
     {(state === 'running' || state === 'pending') && <p role="status">{state === 'running' && progress && progress.total
       ? `正在按新版本重读本案保存的原文件（${progress.done}/${progress.total}）…`
@@ -152,10 +169,7 @@ export function UpgradeRereadPanel({ client, caseId, scopeSignal, onChanged, onR
       : large ? '立即重读' : '重新尝试')}
     {state === 'deferred' && applyButton('立即重读')}
     {review.length > 0 && <div className="source-note"><p>以下原件按新版本读法需要核对，没有自动重读：</p>
-      <ul>{review.map((item, index) => <li key={`${item.source_id}:${item.reason}:${index}`}>
-        {`${item.filename} · ${item.reason === 'source_restored' ? restored(state) : reasons[item.reason] ?? item.reason}${item.rows ? `（${item.rows} 行）` : ''}`}
-        {client.reviewRereadSource && onReview && !item.reason.startsWith('source_') && <> <button className="text-button" disabled={busy}
-          onClick={() => void openReview(item.source_id)}>重新预览</button></>}</li>)}</ul></div>}
+      {files(review)}</div>}
     {alert}
-  </section>;
+  </section></>;
 }
