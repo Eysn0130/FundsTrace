@@ -937,24 +937,26 @@ def _answers(case_id, same):
         for row, other, role in off:
             ends[row["id"], role] = other["self_account"], (
                 f"按用户认定同一笔，{row['number'] or '未写明的对方'} 认定为账号 {other['raw_self_account']}（认定）")
-    for flow_id, print_id in _prints(case_id, {flow_id for flow_id, _ in ends}):
+    for flow_id, print_id, own_account in _prints(case_id, {flow_id for flow_id, _ in ends}):
         for role in ("payer", "payee"):
-            if end := ends.get((flow_id, role)):
+            if (end := ends.get((flow_id, role))) and end[0] != own_account:
                 ends.setdefault((print_id, role), end)
     return ends, waiting
 
 
 def _prints(case_id, ids):
-    """[(record, another print of its posting that writes the same number for the other end)] for the records ``ids``."""
+    """[(record, another print of its posting that writes the same number for the other end, that print's own account)] for
+    the records ``ids``."""
     prints = [(row["one"], row["other"]) for row in db.q_raw("""select a.flow_id one,b.flow_id other from same_side_folds a
             join same_side_folds b on b.case_id=a.case_id and b.kept_id=a.kept_id and b.flow_id<>a.flow_id
             where a.case_id=? and a.flow_id in (select unnest(?::bigint[])) order by one,other""", [case_id, sorted(ids)])] if ids else []
     if not prints:
         return []
-    written = {row["id"]: account_keys.spelling_key(row["number"]) or row["number"] for row in db.q_raw(
-        """select id,coalesce(if(self_account=payer_account,payee_account,payer_account),'') number from flows
-           where case_id=? and id in (select unnest(?::bigint[]))""", [case_id, sorted({flow_id for pair in prints for flow_id in pair})])}
-    return [(one, other) for one, other in prints if written.get(one) == written.get(other)]
+    from . import scoped_flows
+    rows = {row["id"]: (account_keys.spelling_key(row["number"]) or row["number"], row["self_account"]) for row in db.q_raw(
+        f"""select id,self_account,coalesce(if(self_account=payer_account,raw_payee_account,raw_payer_account),'') number
+            from {scoped_flows.among(case_id, {flow_id for pair in prints for flow_id in pair})} where case_id=?""", [case_id])}
+    return [(one, other, rows[other][1]) for one, other in prints if one in rows and other in rows and rows[one][0] == rows[other][0]]
 
 
 def _near(one, other):
