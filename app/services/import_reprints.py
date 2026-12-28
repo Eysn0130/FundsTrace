@@ -19,7 +19,7 @@ from math import prod
 import datetime as dt
 import json
 
-from app import balance_chain, db, evidence_resolution, import_validation, importer, posting_prints, same_ledger_repeat, source_ledger, table_amount_sign as sign, table_import as table
+from app import balance_chain, db, evidence_resolution, import_validation, importer, interval_walk, posting_prints, same_ledger_repeat, source_ledger, table_amount_sign as sign, table_import as table
 from app import time_precision
 from . import import_posting_overlap as overlap
 
@@ -1434,6 +1434,26 @@ def _turned_back(case, plan, by_position, positions, excluded=()):
         amount * times for (_, amount), times in totals[span].items()) >= Decimal(str(by_position[pos]["amount"]))}
 
 
+def _once_within(case, flows, pairs):
+    """Of ``pairs`` of ``flows`` that write one day or one minute alone, those whose book runs through it with what
+    the file that states the payment most often states of it (``interval_walk``)."""
+    keys = {}
+    for pair in pairs:
+        row = flows[pair[0]]
+        if row["balance"] is None or not row["currency"]:
+            continue
+        (basis, stamp), dated = same_ledger_repeat.moment(row)
+        way = -1 if row["payer_account"] == row["self_account"] else 1
+        keys[pair] = ((row["self_account"], row["currency"], basis == "utc", *interval_walk.span(stamp, dated)),
+                      (row["balance"] - way * row["amount"], row["balance"]))
+    if not keys:
+        return set()
+    from app import account_identity
+    intervals = interval_walk.read(case, {key for key, _ in keys.values()}, withheld=account_identity._covered_balances(case))
+    return {pair for pair, (key, move) in keys.items()
+            if not (found := intervals[key]).torn and move in found.moves and found.closes()}
+
+
 def one_by_balance(case, pairs, vouched=()):
     """Of these pairs of flows of one own account, moment, amount and side that state one balance, those that are one
     posting as the case stands now, read as ``_reason`` reads a row beside a flow: by the balance, or where it tells
@@ -1452,10 +1472,13 @@ def one_by_balance(case, pairs, vouched=()):
     turned = {by_position[pos]["flow_id"] for pos in turned}
     written = {flow: [_written(row, still) for _, row in entries] for flow, entries in _stating(case, flows, flows, ()).items()}
 
+    # What a day or a minute hides, the balances around it tell: they run through it with the payment taken once.
+    settled = _once_within(case, flows, sorted(pair for pair in pairs if coarse & set(pair)))
+
     def one(left, right):
         two_kinds = (left in vouched) != (right in vouched)
         rows = {flow: list(map(posting_prints.numberless, written[flow])) if two_kinds and flow in vouched else written[flow] for flow in (left, right)}
-        timed = not coarse & {left, right}
+        timed = (left, right) in settled or not coarse & {left, right}
         met = {row["account"] for row in rows[left]} & {row["account"] for row in rows[right]}
         for here, there in ((left, right), (right, left)):
             mine, theirs = posting_prints.joined(rows[here]), rows[there]
