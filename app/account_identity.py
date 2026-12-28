@@ -1,4 +1,4 @@
-"""Which identifiers name one ledger (``ledger-identity-v5``).
+"""Which identifiers name one ledger (``ledger-identity-v6``).
 
 A node of the canvas is one ledger: one running balance. An account number
 and a card number are identifiers of it. A ledger may carry several (a
@@ -47,7 +47,8 @@ from . import balance_chain, counterparty
 # v5: every coinciding pair is compared. Under v3 a look at the original rows ended the reading of the case early.
 #     A row a table prints under two numbers counts once by its counterparty as well (``same_party``), and the two
 #     numbers are one account only where neither pays the other nor has a row of its own (``_joined``).
-POLICY = "ledger-identity-v5"
+# v6: resolved same-side prints and the date-only clocks of a listed book.
+POLICY = "ledger-identity-v6"
 
 
 class Bar(NamedTuple):
@@ -1643,6 +1644,8 @@ def _pairs_off():
     from . import table_amount_sign as sign
     from .table_cancellation_links import active_support_sql
     return f"""select r.source_id,r.member_path,r.source_row,json_extract_string(r.details_json,'$.{sign.POSTING_FIELD}') posting,
+            json_extract_string(r.details_json,'$.source_time_evidence') clocks,
+            json_extract_string(r.details_json,'$.source_time_evidence_limited') limited,
             json_extract_string(r.details_json,'$.{sign.PAIR_ROW_FIELD}') partner
         from import_records r
         semi join (select p.source_id from import_sources p where p.case_id=? and {active_support_sql('p')}) p on p.source_id=r.source_id
@@ -1656,7 +1659,7 @@ def _taken_back(case_id):
     No flow states them, though the export prints them: another export that ends at the payment, or leaves the 冲正
     out, still states the payment. They are no evidence that two exports are one ledger (one batch paid and taken
     back stands alike on every payee's), only that such a payment is no row the first one lacks (``_unless_printed``)."""
-    from . import table_amount_sign as sign
+    from . import case_reversals, table_amount_sign as sign
     rows = _query(_pairs_off(), [case_id, case_id])
     # A 冲正 of a payment that failed has no other half here: its balance may show nothing of it.
     halves = {(row["source_id"], row["member_path"], str(row["source_row"])) for row in rows}
@@ -1668,9 +1671,12 @@ def _taken_back(case_id):
             continue
         # Without a flag the way a sign reads is the table's, which the row does not say.
         way = 0 if posting["flag"] is None else 1 if sign._read({**posting, "column": None}, {}) == "in" else -1
-        leg = Leg(posting["number"].strip() or None, balance_chain.clock(datetime.fromisoformat(posting["time"])), way,
+        stamp = case_reversals._stored_clock(row, datetime.fromisoformat(posting["time"]))
+        if stamp is None:
+            continue
+        leg = Leg(posting["number"].strip() or None, balance_chain.clock(stamp.replace(tzinfo=None), stamp.tzinfo is not None), way,
                   Decimal(posting["amount"]), None if posting["balance"] is None else Decimal(posting["balance"]),
-                  posting["currency"] or "CNY", posting["counter"] if counterparty.given(posting["counter"]) else "")
+                  posting["currency"] or "", posting["counter"] if counterparty.given(posting["counter"]) else "")
         printed.setdefault(posting["own"], {}).setdefault((row["source_id"], row["member_path"]), Counter())[leg] += 1
     found = {}
     # One writing (a masked number) may be of two ledgers, and a file that states no flow under it does not say whose it is.
@@ -1760,7 +1766,38 @@ def _copies_unpaired(ours, theirs, printed, related=False):
     return copies(*less, sourced=True, related=related)
 
 
-def _joined(case_id, withheld):
+def _coarse_returns(members, legs, pairs):
+    """A direct link for a partial clock can straddle a return.
+
+    The comparison for equal starts in _leg_folds cannot see a rewritten
+    serial or a minute beside a nonzero second. Check the entire interval
+    against every member of this book, including any third export.
+    """
+    def slot(leg, side, day):
+        basis, stamp, _ = leg.clock
+        return leg.currency, basis, stamp.date() if day else stamp.replace(second=0, microsecond=0), side
+
+    wanted = {leg for one, other, aside in pairs if aside is not None
+              and one.clock[1].date() == other.clock[1].date()
+              for leg in (one, other) if leg.clock[2] or not leg.to_second}
+    held = set()
+    for day in (True, False):
+        opposite = {slot(leg, -leg.direction, day) for leg in wanted if leg.clock[2] == day}
+        if not opposite:
+            continue
+        # Two exports showing the identical return do not provide two returns.
+        returns = Counter()
+        for member in members:
+            returns |= Counter(leg for leg in legs[member] if slot(leg, leg.direction, day) in opposite)
+        totals = Counter()
+        for leg, count in returns.items():
+            totals[slot(leg, leg.direction, day)] += count * leg.amount
+        held.update(leg for leg in wanted if leg.clock[2] == day
+                    and totals[slot(leg, -leg.direction, day)] >= leg.amount)
+    return held
+
+
+def _joined(case_id, withheld, clock_holds):
     """``({member: (ledger, basis)}, {(left, right): (verdict, records, detail)}, [(flow, flow, aside)],
     {member: (book, basis)})``: the keys two exports prove one ledger, every coinciding pair with ``same`` or the reason no rule
     joins it, and the records of joined keys that are one posting the exports do not write alike, with
@@ -2083,6 +2120,7 @@ def _joined(case_id, withheld):
             for pair in inside:
                 if len({found.get(member, (member,))[0] for member in pair}) > 1:
                     verdicts[pair] = (ONCE, *verdicts[pair][1:])
+            unsure = _coarse_returns(members, legs, (p for pair in inside for p in paired[pair][0]))
             for pair in inside:
                 # Equal legs of one key are taken in the order of their records.
                 turn = Counter()
@@ -2095,6 +2133,8 @@ def _joined(case_id, withheld):
                         link.append(stated[turn[side, posting] % len(stated)])
                         turn[side, posting] += 1
                     links.append((*link, None if aside is None else link[aside], renumbered))
+                    if aside is not None and not unsure.isdisjoint(both):
+                        clock_holds.update(link)
         held.update({pair: (verdict[0] or "same", *verdict[1:]) for pair, verdict in verdicts.items()})
 
     classed = {}
@@ -2166,7 +2206,7 @@ class _Movement(NamedTuple):
     clock: tuple
 
 
-def _leg_folds(case_id, joined, links=(), *, withheld=frozenset(), listed=frozenset(), nodes=None):
+def _leg_folds(case_id, joined, links=(), *, withheld=frozenset(), listed=frozenset(), nodes=None, clock_holds=frozenset()):
     """``{flow: (leg, held, ledger, payer, payee, beside)}``: records of one ledger that state one leg more
     than once, for a record counted with another the ends that leg is read by (``_ends``), and for one of
     several legs alike in an export the group they stand in (``_apart_in_each``).
@@ -2245,6 +2285,7 @@ def _leg_folds(case_id, joined, links=(), *, withheld=frozenset(), listed=frozen
             # One export prints it once more than the others: it counts, and is as open as the rest.
             linked.setdefault(flow, (flow, "leg_repeats_in_source", ledger))
         unavailable = {leg for flow, (leg, _, _) in linked.items() if flow in withheld}
+        uncertain = {leg for flow, (leg, _, _) in linked.items() if flow in clock_holds}
         # Two exports proved one book under two numberings: their numbers differ on every leg.
         renumbered = {linked[one][0] for one, *_, two_numberings in links if two_numberings}
         blocked = same_side_pairs.ledger_conflicts(case_id, {flow: leg for flow, (leg, held, _) in linked.items()
@@ -2259,6 +2300,8 @@ def _leg_folds(case_id, joined, links=(), *, withheld=frozenset(), listed=frozen
         for flow, (leg, held, ledger) in linked.items():
             if leg in unavailable:
                 held = "leg_balance_withheld"
+            elif leg in uncertain:
+                held = "leg_clock_competition"
             elif leg in blocked:
                 held = "leg_number_conflict"
             # A row that stays another account's is read by its own ends: a receipt may name that one (mirror_pairs).
@@ -2314,7 +2357,13 @@ def _leg_folds(case_id, joined, links=(), *, withheld=frozenset(), listed=frozen
                 # order. The whole instant is accounted for from the balance the ledger reaches it
                 # with to the one it leaves it with; one posting where that is the one solution.
                 runs_in = runs_out = _once(instants, before, after, stated_here, leg)
-            if (any(flow in minutes for flow, *_ in records) and len({record[3] for record in records}) > 1
+            # An unzoned midnight is a day, not a minute. The same table can
+            # list one book twice with either compact or colon-separated
+            # midnight cells. A listed posting with a serial is compared by
+            # its day and its other facts in _listed, never by clock syntax.
+            listed_day = (leg.low.time() == time.min and leg.high.time() == time.max
+                          and leg.serial and all(member in listed for *_, member in records))
+            if (not listed_day and any(flow in minutes for flow, *_ in records) and len({record[3] for record in records}) > 1
                     and (len(bases) != 1 or None in bases or len(stated_here or {}) > 1 and not runs_in)):
                 # The cross-export shortcut below cannot exclude another
                 # posting within this minute. Keep the entire group apart.
@@ -2790,11 +2839,13 @@ def _compared(case_id):
         _, places, _, segments = balance_chain._ledger_segments(case_id, withheld)
         for segment in {scope for pairs, _ in places.values() for scope, _ in pairs}:
             withheld.update(flow for _, _, flow in segments[segment][2])
-    found, held, links, counted = _joined(case_id, withheld)
+    clock_holds = set()
+    found, held, links, counted = _joined(case_id, withheld, clock_holds)
     _step()
     listed = {key for pair, (status, *_, detail) in held.items() if status in ("same", ONCE) and detail.endswith(_LISTED_BARS)
               for key in pair}
-    return found, held, _leg_folds(case_id, counted, links, withheld=withheld, listed=listed, nodes=found)
+    return found, held, _leg_folds(case_id, counted, links, withheld=withheld, listed=listed, nodes=found,
+                                   clock_holds=clock_holds)
 
 
 def refresh(case_id, compared=None):
@@ -2858,7 +2909,7 @@ def _print(case_id):
         [*[case_id] * 5, sorted(_covered_balances(case_id)), case_id])
     # What a file pairs off speaks for a joined pair too (``_taken_back``).
     [taken] = db.q_raw(f"""with taken as ({_pairs_off()})
-        select count(*) records,sum(hash(source_id,member_path,source_row,posting,partner)::hugeint) digest from taken
+        select count(*) records,sum(hash(source_id,member_path,source_row,posting,partner,clocks,limited)::hugeint) digest from taken
         where json_extract_string(posting,'$.own') in (select raw_self_account from ledger_book_flows where case_id=?
             and self_account in (select member from ledger_identities where case_id=?
                 union select ledger from ledger_identities where case_id=?

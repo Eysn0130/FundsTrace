@@ -11472,7 +11472,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         notes[table_amount_sign.FACT] = {
             "ends": (fields["payer_account"], fields["payee_account"]), "amount": format(amount.copy_abs(), ".2f"),
             "negative": amount < 0, "currency": currency or "CNY", "number": fields["trade_no"] or "",
-            "time": times[0].isoformat(sep=" "),
+            "time": (zoned_fields.get("trade_time_utc") or times[0]).isoformat(sep=" "),
+            "utc": zoned_fields.get("trade_time_utc") is not None,
             "reversal": bool(amount_sign.get("mark")) or table_amount_sign.reversal(words),
             "original_number": table_amount_sign.original_number(words), "waits": (state or doubt) if doubt else ""}
     if issues:
@@ -12155,7 +12156,9 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
                       declared=False, doubt=None, state=None, success=None, standing=False, limit_type=False):
     """Record the facts pass two needs and, for an undecided row, its 2+1 question."""
     from . import counterparty
-    stamp = times[0] if times else None
+    # Decide in the clock of the ledger. The persisted posting and original cells keep the wall time.
+    instant = (zoned or {}).get("trade_time_utc")
+    stamp = instant or (times[0] if times else None)
     status = sign["status"] if sign is not None else "other"
     card_number = _field(row, candidates, "self_card", [])
     # A number that only counts the rows is none of the posting's, yet a reversal of this table may name its original by it.
@@ -12197,8 +12200,9 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
             ("counter", fields.get("counter_account") or ""), ("counter_name", _text(fields.get("counter_name")).strip()))},
         # A currency nobody can read reads the balances under its writing (table_amount_sign.one_currency).
         "currency": currency or "", "open_currency": open_currency, "number": fields.get("trade_no") or row_count, "row_number": bool(row_count),
-        "time": stamp.isoformat(sep=" ") if stamp else None, "utc": bool(zoned and zoned.get("trade_time_utc")),
-        "midnight": bool(stamp and stamp.time() == dt.time() and not (zoned and zoned.get("trade_time_utc"))),
+        "time": stamp.isoformat(sep=" ") if stamp else None, "utc": instant is not None,
+        **({"wall_time": times[0].isoformat(sep=" ")} if instant is not None and times else {}),
+        "midnight": bool(stamp and stamp.time() == dt.time() and instant is None),
         "balance": format(balance, ".2f") if balance is not None else None, "before": before is not None,
         "reason": issues[0] if issues else None,
         # Whether the row enters the ledger once its direction is known: a question put elsewhere is lost.
@@ -17825,6 +17829,29 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 own_side = parsed_details.pop("_resolved_own_side", "")
                 if sign_reading:
                     fact = parsed_details.pop(table_amount_sign.FACT, None)
+                    if fact is not None and result is not None and result.get("currency") == "":
+                        # A declaration outside the table can veto the CNY
+                        # default after the row was parsed. A saved reversal
+                        # must carry the same unresolved currency as its row.
+                        fact["currency"] = ""
+                    # A failed attempt has no booked result. Read its
+                    # hypothetical posting under the same currency veto as
+                    # successful rows before it can explain a reversal.
+                    failed_fact = None
+                    if (fact is None and reason == "failed_transaction" and sheet["path"] not in adapted
+                            and (actual_mode == "B" or actual_mode == "A" and amount_sign_overrides is None)):
+                        sign_options = {**sign_options, "status_override": "supposed", "used": set()}
+                        if actual_mode == "B":
+                            sign_options.update(override=None, role=None)
+                        attempted = read_row(row)[0][3]
+                        failed_fact = attempted.get(table_amount_sign.FACT)
+                        if (failed_fact is not None and attempted.get("currency_basis") == DEFAULT_CNY_BASIS
+                                and (preamble_withhold or forced or foreign_elsewhere or _foreign_money_format(row, row_candidates))
+                                and _block_currency_read()):
+                            column, basis = _unbound_currency_reading(
+                                row, headers, row_candidates, unbound_currency, deselected=currency_deselected)
+                            if not column and basis == DEFAULT_CNY_BASIS:
+                                failed_fact["currency"] = ""
                     region = (sheet["path"], document["header_rows"][-1] if document["header_rows"] else 0)
                     if amount_sign_overrides is None and any(item.get("by_balance") for item in candidates.get("direction", ())):
                         # As the chain read them (import_queue.balance_rule), whatever becomes of the row.
@@ -17852,21 +17879,16 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         idle_numbers |= {(region[0], _text(_value(row, item)).strip()) for item in row_candidates.get("trade_no", ())}
                         if disposition == "unresolved":
                             sign_unlocated.add(region)
-                        elif amount_sign_overrides is None and sheet["path"] not in adapted:
-                            sign_options = {**sign_options, "status_override": "supposed", "used": set()}
-                            if (fact := read_row(row)[0][3].get(table_amount_sign.FACT)) is not None and "ends" in fact:
-                                two_ended.append(table_amount_sign.Ended(path=region[0], row=index, **{**fact, "waits": ""}, failed=True))
+                        elif failed_fact is not None and "ends" in failed_fact:
+                            two_ended.append(table_amount_sign.Ended(path=region[0], row=index, **{**failed_fact, "waits": ""}, failed=True))
                     elif disposition == "unresolved":
                         sign_unlocated.add(region)
-                    elif reason == "failed_transaction" and actual_mode == "B" and sheet["path"] not in adapted:
-                        # What the row would say had it happened: a 冲正 of it, here or in another file, took nothing back.
-                        sign_options = {**sign_options, "status_override": "supposed", "override": None, "role": None, "used": set()}
-                        if (fact := read_row(row)[0][3].get(table_amount_sign.FACT)) is not None:
-                            fact = {**fact, "path": region[0], "header": region[1], "row": index}
-                            if amount_sign_overrides is None:
-                                failed_facts.append(fact)
-                            if posting := table_amount_sign.idle_posting(fact):
-                                parsed_details[table_amount_sign.POSTING_FIELD] = posting
+                    elif failed_fact is not None and actual_mode == "B":
+                        fact = {**failed_fact, "path": region[0], "header": region[1], "row": index}
+                        if amount_sign_overrides is None:
+                            failed_facts.append(fact)
+                        if posting := table_amount_sign.idle_posting(fact):
+                            parsed_details[table_amount_sign.POSTING_FIELD] = posting
                 if profile in SOURCE_LEDGER_PROFILES and "source_ledger_evidence" in parsed_details:
                     observation = json.loads(parsed_details["source_ledger_evidence"])
                     observation["header_scope"] = document["header_rows"][-1]

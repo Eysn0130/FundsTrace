@@ -69,7 +69,10 @@ test('a file a command breaks is put back whole, and the answer says so', async 
   assert.match(await answer(), /程序核对.*说明\.docx 改后.*已恢复/);
   assert.equal(await answer(), '', 'said once');
   // What was turned down but may be somebody's work can still be opened.
-  assert.equal((await names()).filter(name => name.includes('未采用')).length, 3);
+  const rejected = (await names()).filter(name => name.includes('未采用'));
+  assert.equal(rejected.filter(name => name.endsWith('.docx')).length, 3);
+  assert.equal(rejected.filter(name => name.endsWith('.ft-recovery')).length, broken.length);
+  assert.equal(rejected.length, 3 + broken.length);
   assert.ok(!(await names()).some(name => name.includes('保存前')));
   // The bytes look right and the office engine still cannot open them. The engine is only asked about changed files.
   let asked = 0;
@@ -229,6 +232,257 @@ test('a save during the restore wins, and a file another program locks stops nob
   assert.ok((await names()).some(name => name.startsWith('锁（保存前')));
 });
 
+// Force an interleaving at the actual filesystem operation, after the last content and stat checks.
+function intercept(t, name, run) {
+  const { syncBuiltinESMExports } = require('node:module'), original = fs[name];
+  fs[name] = (...args) => run(original, ...args);
+  syncBuiltinESMExports();
+  const restore = () => { fs[name] = original; syncBuiltinESMExports(); };
+  t.after(restore);
+  return restore;
+}
+
+for (const moment of ['just before the move', 'while the name is vacant', 'both']) {
+  test(`the person's save wins ${moment}, even if their new document drops a header`, async t => {
+    const { run, put, get, names, file, word } = await setup(t);
+    const id = '说明.docx', first = word('原'), saved = word('手改', { 'word/header1.xml': null }), later = word('又改');
+    await put(id, first);
+    let met = false;
+    intercept(t, 'rename', async (move, from, to) => {
+      if (met || (from !== file(id) && to !== file(id))) return move(from, to);
+      met = true;
+      if (moment !== 'while the name is vacant') await put(id, saved);
+      await move(from, to);
+      if (moment !== 'just before the move') await fs.writeFile(file(id), later, { flag: 'wx' });
+    });
+    const said = await run('bash', {}, () => put(id, 'text'));
+    assert.ok(met);
+    assert.deepEqual(await get(id), moment === 'just before the move' ? saved : later);
+    assert.doesNotMatch(said, /已恢复/);
+    const present = await Promise.all((await names()).map(get));
+    assert.ok(present.some(bytes => bytes.equals(first)));
+    if (moment === 'both') assert.ok(present.some(bytes => bytes.equals(saved)));
+  });
+}
+
+for (const phase of ['normal restore', 'interrupted compensation']) {
+  test(`a save through a held descriptor at the final unlink survives ${phase}`, async t => {
+    const { run, put, get, file, names, word, start, base } = await setup(t);
+    const id = '有空格 的文档.docx', original = word('原'), saved = word('编辑器保存'), later = word('另存');
+    const broken = phase === 'normal restore' ? word('工具修改', { 'word/header1.xml': null }) : Buffer.from('text');
+    await put(id, original);
+    const editor = await fs.open(file(id), 'r+');
+    t.after(() => editor.close());
+    const held = await editor.stat({ bigint: true });
+    let wrote = false;
+    intercept(t, 'unlink', async (remove, name) => {
+      if (!wrote && name.endsWith('.displaced')) {
+        await editor.truncate(0);
+        await editor.write(saved, 0, saved.length, 0);
+        await editor.close();
+        wrote = true;
+      }
+      return remove(name);
+    });
+    if (phase === 'normal restore') {
+      assert.match(await run('bash', {}, () => put(id, broken)), /已恢复/);
+      assert.deepEqual(await get(id), original);
+      const rejected = (await names()).find(name => name.endsWith('.docx') && name.includes('未采用'));
+      assert.deepEqual(await get(rejected), broken);
+    } else {
+      const enable = intercept(t, 'link', (publish, from, to) => {
+        if (to === file(id)) throw Object.assign(Error('held'), { code: 'EBUSY' });
+        return publish(from, to);
+      });
+      assert.match(await run('bash', {}, () => put(id, broken)), /没能核对/);
+      enable();
+      await fs.writeFile(file(id), later, { flag: 'wx' });
+      await start();
+      assert.deepEqual(await get(id), later);
+    }
+    assert.ok(wrote);
+    const entries = (await names()).filter(name => name.endsWith('.ft-recovery'));
+    assert.equal(entries.length, 1);
+    assert.match(entries[0], /未采用[^/]*恢复\//);
+    const recovered = await fs.stat(file(entries[0]), { bigint: true });
+    assert.equal(recovered.ino, held.ino);
+    assert.equal(recovered.dev, held.dev);
+    assert.deepEqual(await get(entries[0]), saved);
+    const restarted = await start();
+    // A later write through the open descriptor is now the only copy of the person's save.
+    // Whatever the next command does, that version must remain recoverable.
+    let backedUp;
+    await restarted.run('bash', {}, async () => {
+      const pending = JSON.parse(await fs.readFile(path.join(base, 'file-copies', 'pending.json'), 'utf8'));
+      backedUp = pending.some(([name]) => name === entries[0]);
+      if (phase === 'normal restore') await fs.unlink(file(entries[0]));
+      else await put(entries[0], 'another edit');
+    });
+    await start();
+    const surviving = await Promise.all((await names()).map(get));
+    assert.ok(surviving.some(bytes => bytes.equals(saved)));
+    assert.ok(backedUp);
+    assert.ok(!(await fs.readdir(path.join(base, 'file-copies'))).some(name => name.endsWith('.displaced')));
+  });
+}
+
+for (const next of ['answer', 'another command', 'restart']) {
+  test(`a failed restore of an Agent-created file keeps its last good version through ${next}`, async t => {
+    const { run, put, get, names, word, start, answer } = await setup(t);
+    const id = 'a.docx', good = word('好文件');
+    await run('bash', { command: 'make a.docx' }, () => put(id, good));
+    intercept(t, 'link', () => { throw Object.assign(Error('unsupported'), { code: 'ENOTSUP' }); });
+    assert.match(await run('bash', {}, () => put(id, 'text')), /没能核对/);
+    if (next === 'answer') await answer();
+    else if (next === 'another command') await run('bash', {});
+    else await start();
+    assert.equal((await get(id)).toString(), 'text');
+    const copies = (await names()).filter(name => name.includes('保存前'));
+    assert.equal(copies.length, 1);
+    assert.deepEqual(await get(copies[0]), good);
+    await start();
+    assert.deepEqual(await get(copies[0]), good);
+  });
+}
+
+test('recovery links and user files are both protected, and an interrupted release is idempotent', async t => {
+  const { run, put, get, file, names, word, start, base } = await setup(t);
+  const id = 'a.docx', folder = '未采用文件恢复', user = folder + '/自备（恢复副本-0123456789abcdef01234567）.ft-recovery';
+  await fs.mkdir(file(folder));
+  await put(user, 'mine');
+  await put(id, word('原'));
+  const enable = intercept(t, 'unlink', (remove, name) => {
+    if (name.endsWith('.displaced')) throw Object.assign(Error('busy'), { code: 'EBUSY' });
+    return remove(name);
+  });
+  assert.match(await run('bash', {}, () => put(id, 'broken')), /没能核对/);
+  enable();
+  const active = await start();
+  const aliases = async () => (await names()).filter(name => name.endsWith('.ft-recovery') && name !== user);
+  const [alias] = await aliases();
+  assert.deepEqual(await aliases(), [alias]);
+  assert.equal((await get(alias)).toString(), 'broken');
+  const inventory = async () => JSON.parse(await fs.readFile(path.join(base, 'file-copies', 'pending.json'), 'utf8')).map(([name]) => name);
+  let items;
+  await active.run('bash', {}, async () => { items = await inventory(); });
+  assert.ok(items.includes(user) && items.includes(alias));
+  await put('my-file.txt', 'new');
+  await fs.rename(file('my-file.txt'), file(alias));
+  await active.run('bash', {}, async () => { items = await inventory(); await put(alias, 'changed'); });
+  assert.ok(items.includes(alias));
+  const others = (await names()).filter(name => name.includes('保存前'));
+  assert.ok((await Promise.all(others.map(get))).some(bytes => bytes.toString() === 'new'));
+  assert.equal((await get(user)).toString(), 'mine');
+  const store = path.join(base, 'file-copies');
+  for (const other of ['unrelated.txt', '00000000-0000-4000-8000-000000000000']) {
+    await fs.writeFile(path.join(store, other), 'unregistered');
+  }
+  await start();
+  for (const other of ['unrelated.txt', '00000000-0000-4000-8000-000000000000']) {
+    assert.equal(await fs.readFile(path.join(store, other), 'utf8'), 'unregistered');
+  }
+});
+
+test('repeated damage with identical bytes keeps separate open editors and no active document aliases', async t => {
+  const { run, put, get, file, names, word, start } = await setup(t);
+  const id = 'a.docx', good = word('原'), editors = [];
+  await put(id, good);
+  for (const label of ['第一次', '第二次']) {
+    const editor = await fs.open(file(id), 'r+');
+    t.after(() => editor.close());
+    editors.push([editor, word(label)]);
+    assert.match(await run('bash', {}, () => put(id, 'text')), /未采用文件恢复.*\.ft-recovery/);
+  }
+  const aliases = (await names()).filter(name => name.endsWith('.ft-recovery'));
+  assert.equal(aliases.length, 2);
+  for (const [editor, bytes] of editors) {
+    await editor.truncate(0); await editor.write(bytes, 0, bytes.length, 0); await editor.close();
+  }
+  await start();
+  const versions = await Promise.all(aliases.map(get));
+  for (const [, bytes] of editors) assert.ok(versions.some(version => version.equals(bytes)));
+  assert.deepEqual(await get(id), good);
+  const active = await start();
+  await active.run('bash', {}, () => put(id, word('新的正文')));
+  for (const [i, alias] of aliases.entries()) {
+    assert.deepEqual(await get(alias), versions[i]);
+    if (process.platform !== 'win32') assert.equal((await fs.stat(file(alias))).mode & 0o111, 0);
+  }
+});
+
+test('a volume without hard links leaves both versions available and never moves the file', async t => {
+  const { run, put, get, names, word, file, start } = await setup(t);
+  const id = '说明.docx', first = word('原');
+  await put(id, first);
+  let moved = false;
+  intercept(t, 'rename', (move, from, to) => { moved ||= from === file(id); return move(from, to); });
+  intercept(t, 'link', () => { throw Object.assign(Error('unsupported'), { code: 'ENOTSUP' }); });
+  assert.match(await run('bash', {}, () => put(id, 'text')), /没能核对/);
+  assert.equal(moved, false);
+  await start();
+  assert.equal((await get(id)).toString(), 'text');
+  assert.deepEqual(await get((await names()).find(name => name.includes('保存前'))), first);
+});
+
+test('a failed publication and failed compensation keep recovery pending until the name is available', async t => {
+  const { run, put, get, file, names, word, start } = await setup(t);
+  const id = 'a.docx', first = word('原');
+  await put(id, first);
+  const restore = intercept(t, 'link', (publish, from, to) => {
+    if (to === file(id)) throw Object.assign(Error('busy'), { code: 'EBUSY' });
+    return publish(from, to);
+  });
+  assert.match(await run('bash', {}, () => put(id, 'text')), /没能核对/);
+  await assert.rejects(get(id), { code: 'ENOENT' });
+  assert.match((await (await start()).begin('bash')).refused, /没有执行/);
+  restore();
+  await start();
+  assert.equal((await get(id)).toString(), 'text');
+  assert.deepEqual(await get((await names()).find(name => name.includes('保存前'))), first);
+});
+
+test('restart after the move never discards either save, even across a second restart', async t => {
+  const { root, base, put, get, word, names, start } = await setup(t);
+  const id = 'a.docx', first = word('原'), saved = word('手改'), later = word('又改');
+  await put(id, first);
+  const store = path.join(base, 'file-copies'), { fileCopies } = await load('file-copies');
+  const { spawnSync } = require('node:child_process');
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { fileCopies } from '${pathToFileURL(path.join(__dirname, '../harness/workbench/file-copies.mjs')).href}';
+    import fs from 'node:fs/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    import path from 'node:path';
+    const [root, store, id, save] = process.argv.slice(1), file = path.join(root, id);
+    const copies = fileCopies(root, store), move = fs.rename;
+    await copies.take();
+    await fs.writeFile(file, 'text');
+    fs.rename = async (from, to) => {
+      if (from !== file) return move(from, to);
+      await fs.writeFile(file, Buffer.from(save, 'base64'));
+      await move(from, to);
+      process.exit(41);
+    };
+    syncBuiltinESMExports();
+    await copies.settle();
+  `, root, store, id, saved.toString('base64')], { timeout: 15000, encoding: 'utf8' });
+  assert.equal(child.status, 41, child.stderr);
+  const originalFiles = (await fs.readdir(store)).sort();
+  const unlock = intercept(t, 'readFile', async (read, name, ...args) => {
+    if (name === path.join(store, 'pending.json')) throw Object.assign(Error('locked'), { code: 'EACCES' });
+    return read(name, ...args);
+  });
+  await assert.rejects(fileCopies(root, store).resume(), { code: 'EACCES' });
+  assert.deepEqual((await fs.readdir(store)).sort(), originalFiles);
+  unlock();
+  assert.equal(await fileCopies(root, store).resume(), true);
+  await put(id, later);
+  await start();
+  assert.deepEqual(await get(id), later);
+  const present = await Promise.all((await names()).map(get));
+  for (const wanted of [first, saved]) assert.ok(present.some(bytes => bytes.equals(wanted)));
+  assert.equal(await fileCopies(root, store).resume(), false);
+});
+
 test('the Agent may rework its own file, and a log that only grows needs no copy', async t => {
   const { run, put, names, zip } = await setup(t);
   const book = sheets => zip([['[Content_Types].xml', '<a/>'], ['xl/workbook.xml', '<workbook/>'], ...Array.from({ length: sheets }, (_, n) => [`xl/worksheets/sheet${n + 1}.xml`, '<worksheet/>'])]);
@@ -242,7 +496,84 @@ test('the Agent may rework its own file, and a log that only grows needs no copy
 });
 
 test('nothing runs when the copy cannot be made', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async t => {
-  const { begin, put, file } = await setup(t);
+  const { begin, put, file, run } = await setup(t);
   await put('a.md', 'a'); await fs.chmod(file('a.md'), 0);
   assert.match((await begin('bash')).refused, /没有执行/);
+  // A former copy cannot stand in for the person's newer, now unreadable save.
+  await fs.chmod(file('a.md'), 0o600);
+  await run('bash', {});
+  await put('a.md', 'later'); await fs.chmod(file('a.md'), 0);
+  assert.match((await begin('bash')).refused, /没有执行/);
+});
+
+test('a second interruption after linking a replacement leaves no private alias to a live file', async t => {
+  const { root, base, file, put, get, start, word } = await setup(t);
+  const id = 'a.docx', store = path.join(base, 'file-copies');
+  await put(id, word('原文'));
+  const child = require('node:child_process').spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { fileCopies } from '${pathToFileURL(path.join(__dirname, '../harness/workbench/file-copies.mjs')).href}';
+    import fs from 'node:fs/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    import path from 'node:path';
+    const [root, store, id] = process.argv.slice(1), file = path.join(root, id);
+    const copies = fileCopies(root, store), link = fs.link;
+    await copies.take();
+    await fs.writeFile(file, 'text');
+    let publication = true;
+    fs.link = async (from, to) => {
+      if (to !== file) return link(from, to);
+      if (publication) { publication = false; throw Object.assign(Error('busy'), { code: 'EBUSY' }); }
+      await link(from, to);
+      process.exit(42);
+    };
+    syncBuiltinESMExports();
+    await copies.settle();
+  `, root, store, id], { timeout: 15000, encoding: 'utf8' });
+  assert.equal(child.status, 42, child.stderr);
+  assert.equal((await get(id)).toString(), 'text');
+  const later = word('新保存');
+  await put(id, later);
+  await start();
+  assert.deepEqual(await get(id), later);
+  const live = await fs.stat(file(id), { bigint:true });
+  for (const name of await fs.readdir(store)) {
+    const item = await fs.lstat(path.join(store, name), { bigint:true });
+    assert.ok(!live.ino || live.dev !== item.dev || live.ino !== item.ino, name);
+  }
+});
+
+test('a pre-link interruption and a late editor save leave both versions and allow the next tool', async t => {
+  const { root, base, put, get, names, start, word } = await setup(t);
+  const id = 'a.docx', store = path.join(base, 'file-copies'), first = word('原文'), last = word('又保存');
+  await put(id, first);
+  const child = require('node:child_process').spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { fileCopies } from '${pathToFileURL(path.join(__dirname, '../harness/workbench/file-copies.mjs')).href}';
+    import fs from 'node:fs/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    import path from 'node:path';
+    const [root, store, id, content] = process.argv.slice(1), file = path.join(root, id);
+    const copies = fileCopies(root, store), link = fs.link;
+    await copies.take();
+    await fs.writeFile(file, 'text');
+    const editor = await fs.open(file, 'r+');
+    let publication = true;
+    fs.link = async (from, to) => {
+      if (to !== file) return link(from, to);
+      if (publication) { publication = false; throw Object.assign(Error('busy'), { code: 'EBUSY' }); }
+      await editor.truncate(0);
+      await editor.write(Buffer.from(content, 'base64'));
+      await editor.close();
+      process.exit(43);
+    };
+    syncBuiltinESMExports();
+    await copies.settle();
+  `, root, store, id, last.toString('base64')], { timeout: 15000, encoding: 'utf8' });
+  assert.equal(child.status, 43, child.stderr);
+  await start();
+  const host = await start();
+  assert.deepEqual(await get(id), last);
+  const versions = await Promise.all((await names()).map(get));
+  assert.ok(versions.some(content => content.equals(first)));
+  assert.ok(versions.some(content => content.toString() === 'text'));
+  await host.run('bash', {});
 });

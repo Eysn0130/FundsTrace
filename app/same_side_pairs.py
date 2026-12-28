@@ -68,7 +68,8 @@ from .services.import_posting_overlap import vector_relation
 # v17 (the same day): ``_two_numbers`` compares the counterparty as one table's two numbers are (account_identity.same_party).
 # v18 (the same day): the balances of one file prove its rows payments of their own, whatever is answered of rows matched with them
 # (``_proved_apart``); a voucher booked as the number, and the zeros of a table without balances, tell nothing (``_numbers_apart``).
-POLICY = "same-side-pending-v18"
+# v19: two dated exports can establish that a payment did not come back during the day.
+POLICY = "same-side-pending-v19"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
 NUMBERS_VERSION = "3"
@@ -1803,6 +1804,106 @@ def _named_whole(row):
     return row if evidence_resolution._whole_number(row["account"]) else {**row, "account": ""}
 
 
+def _same_day_walk(case_id, candidates, flows, resolved):
+    """Two copies of a whole day's postings can rule out a return inside the day.
+
+    The gross opposite turnover alone can exceed a payment even on a straight
+    balance path. Require both sources to show *every* step exactly once, in
+    one currency and on one clock basis. A branch, a cycle, a missing balance,
+    an extra print or an unrelated flow leaves the ordinary question in place.
+    Only apply this to pairs already checked for party, number and file scope.
+    """
+    from . import balance_chain, table_amount_sign
+    pairs = {pair for pair in candidates if all(
+        flows[i]["trade_time"].time() == time.min and not flows[i]["utc"]
+        and flows[i]["currency"] in KNOWN_CURRENCIES and flows[i]["balance"] for i in pair)}
+    keys = {(flows[a]["own"], flows[a]["currency"], flows[a]["trade_time"].date()) for a, _ in pairs - resolved}
+    if not keys:
+        return set()
+    # Read the support of each print. A canonical balance from the first
+    # file cannot stand in for a missing one in the second. Do not use a
+    # table with unbooked, unresolved rows as evidence of a complete path.
+    incomplete = {(r["source_id"], r["member_path"]) for r in db.q_raw(
+        "select distinct source_id,member_path from import_records where case_id=? and disposition='unresolved'",
+        [case_id])}
+    # Before per-row balance markers, only the saved heading can tell us
+    # whether the balance is a running one.
+    legacy = {r["source_id"] for r in db.q_raw(
+        "select source_id,mapping_json,readings_json from import_sources where case_id=?", [case_id])
+              if not table_amount_sign.tells_balances_aside(r["readings_json"])
+              and not balance_chain.eligible_heading(balance_chain._balance_heading(r["mapping_json"]) or "")}
+    days = defaultdict(list)
+    for row in db.q_raw(f"""
+            with wanted as (select unnest(?::varchar[]) own,unnest(?::varchar[]) currency,unnest(?::date[]) as day),
+            found as materialized (
+              select w.*,f.id,f.amount,f.balance,f.payer_account,f.payee_account,
+                     f.trade_time=w.day and f.trade_time_utc is null dated
+              from flows f join wanted w on f.self_account=w.own and f.currency=w.currency and f.trade_time::date=w.day
+              where f.case_id=?),
+            links as materialized (
+              select f.*,s.source_id,s.source_row from flow_sources s
+              join import_source_operations op on op.case_id=s.case_id and op.source_id=s.source_id and op.active
+              join found f on f.id=s.flow_id where s.case_id=?)
+            select l.*,r.member_path,r.source_row as physical,m.sha256 as member_sha,
+                contains(r.details_json,'"{table_amount_sign.BALANCE_ASIDE_FIELD}"') aside,
+                json_extract_string(json_extract_string(r.details_json,'$.{table_import.table_structure_reading.DETAIL_FIELD}'),
+                                    '$.duplicate_support') support
+            from import_records r join links l on l.source_id=r.source_id and l.source_row=r.record_no
+            join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
+            where r.case_id=? and r.disposition in ('imported','duplicate')""",
+                        [*map(list, zip(*keys)), case_id, case_id, case_id]):
+        days[row["own"], row["currency"], row["day"]].append(row)
+    if statements := balance_chain._statements(case_id):
+        spans = {key: (balance_chain.account_key(key[0]), key[1],
+                       [(datetime.datetime.combine(key[2], time.min), datetime.datetime.combine(key[2], time.max), r["id"])
+                        for r in rows]) for key, rows in days.items()}
+        for key in balance_chain._withheld_segments(case_id, spans, statements):
+            del days[key]
+
+    def proved(rows):
+        by_start, ends, sources = {}, set(), {row["member_sha"] for row in rows}
+        tables = {(row["source_id"], row["member_path"]) for row in rows}
+        if len(sources) != 2 or not all(sources) or tables & incomplete:
+            return set()
+        # Two CSV members are two originals even in one ZIP. Conversely,
+        # uploading one workbook twice cannot turn its two sheets into
+        # independent exports. Check the workbook in every active upload.
+        sheets = {}
+        for row in rows:
+            if (book := _workbook(row)) and sheets.setdefault(book, row["member_sha"]) != row["member_sha"]:
+                return set()
+            paid = row["payer_account"] == row["own"]
+            if (not row["dated"] or not row["balance"] or not row["amount"] or row["aside"] or row["source_id"] in legacy
+                    or "balance" in json.loads(row["support"] or "{}").get("not_adopted", ())
+                    or paid == (row["payee_account"] == row["own"])):
+                return set()
+            end = row["balance"]
+            start = end + row["amount"] if paid else end - row["amount"]
+            target, prints = by_start.setdefault(start, (end, {}))
+            # The same bytes and physical row under another upload support
+            # the original posting. Another row of this table is a rival.
+            origin = row["physical"], row["id"]
+            if end != target or prints.setdefault(row["member_sha"], origin) != origin:
+                return set()
+            ends.add(end)
+        first = by_start.keys() - ends
+        if len(by_start) < 2 or len(first) != 1 or len(ends) != len(by_start):
+            return set()
+        point, result = first.pop(), set()
+        while point in by_start:
+            point, prints = by_start.pop(point)
+            if prints.keys() != sources:
+                return set()
+            pair = tuple(sorted(flow for _, flow in prints.values()))
+            if pair[0] != pair[1]:
+                if pair not in pairs:
+                    return set()
+                result.add(pair)
+        return result if not by_start else set()
+
+    return {pair for rows in days.values() for pair in proved(rows)}
+
+
 def _numbers_apart(case_id):
     """``(full, partial, rows)`` of flows of one own account, moment, amount and side that no file states both of.
 
@@ -1939,6 +2040,8 @@ def _numbers_apart(case_id):
                 posting_prints.named_apart(left, right) for left in here for right in there):
             partial.add(pair)
     full |= import_reprints.one_by_balance(case_id, open_pairs, vouched)
+    if open_pairs.keys() - full:
+        full |= _same_day_walk(case_id, open_pairs, flows, full)
     # Flows that are one posting each with each are one. One that may be either of two that are not is one of them: it
     # joins the first, those that write most coming first, in an order no import decides.
     near, group_of, groups = defaultdict(set), {}, []
@@ -3030,7 +3133,7 @@ def ledger_conflicts(case_id, legs, renumbered=frozenset()):
     """
     if not legs:
         return set()
-    blocked, seen = set(), set()
+    blocked, seen = set(), defaultdict(list)
     # A question about one row under two own numbers (``_two_numbers``) is open only while the numbers are two accounts.
     blocked.update(legs[row["left_id"]] for row in db.q_raw(
         "select left_id,right_id from same_side_group_pairs where case_id=? and judged='separate'", [case_id])
@@ -3039,9 +3142,18 @@ def ledger_conflicts(case_id, legs, renumbered=frozenset()):
             join flows f on f.case_id=g.case_id and f.id=g.flow_id where g.case_id=?""", [case_id]):
         if (leg := legs.get(row["flow_id"])) is not None:
             key = row["group_key"], leg, row["own"]
-            if key in seen:
+            seen[key].append(row["flow_id"])
+    # Two descriptions of an already resolved payment are one member.
+    # Check every pair in its own group. Missing (including oversize), open
+    # or excluded pairs must not become one by passing through a third row.
+    repeats = {key: ids for key, ids in seen.items() if len(ids) > 1}
+    if repeats:
+        same = {(row["group_key"], min(row["left_id"], row["right_id"]), max(row["left_id"], row["right_id"]))
+                for row in db.q_raw("""select group_key,left_id,right_id from same_side_group_pairs
+                    where case_id=? and judged='same'""", [case_id])}
+        for (group, leg, _), ids in repeats.items():
+            if any((group, a, b) not in same for a, b in combinations(sorted(ids), 2)):
                 blocked.add(leg)
-            seen.add(key)
     if not db.q_raw("select 1 from source_number_cells where case_id=? and kind='issued' limit 1", [case_id]):
         return blocked
     # The mapped trade_no was compared by the ledger reader. These are the
@@ -3750,11 +3862,18 @@ def decide(case_id, group_key, member_ids, verdict, expected_revision, *, scope=
         dormant = _resolve(case_id, *_groups(case_id))[3].get(decision_id)
         if dormant is not None:
             raise ServiceError(409, "same_side_conflict", f"这项认定现在不能生效：{DORMANT[dormant[0]]}")
-        from . import account_keys, case_reversals, counterparty_copies, evidence_resolution
+        from . import account_identity, account_keys, case_reversals, counterparty_copies, evidence_resolution
+        # A ledger leg may depend on a same-side answer. Hide the previous
+        # leg before rebuilding, including when the user reopens a pair.
+        # Include a comparison stored but not yet activated by the worker.
+        reread_ledger = db.q_raw("""select 1 from ledger_leg_folds
+            where case_id=? and flow_id in (select unnest(?::bigint[])) limit 1""", [case_id, sorted(members)])
+        if reread_ledger:
+            account_identity.readings_changed(case_id)
         if typed := counterparty_copies.typed(case_id):
             # The end that typed evidence names was set aside for the party the copies name: read again.
             evidence_resolution.rebuild(case_id)
-        if typed or case_reversals.concerned(case_id):
+        if typed or reread_ledger or case_reversals.concerned(case_id):
             # Which records are one payment decides which original a reversal of another file takes back.
             from . import event_resolution
             event_resolution.rebuild(case_id, force_full=typed)
