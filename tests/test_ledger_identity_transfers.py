@@ -140,6 +140,21 @@ def test_the_users_answer_stands_when_the_second_number_arrives(client, make_cas
         assert _reads(client, cid) == after, gone
 
 
+@pytest.mark.parametrize("spelled,books", [("6222 0000 9999 8888", 1), ("6222-0000-9999-8888", 1), ("6222\u00a00000\u00a099998888", 1),
+                                           ("6222 0000 9999 8889", 2)], ids=["spaces", "hyphens", "no-break spaces", "another number"])
+@pytest.mark.parametrize("together", [False, True], ids=["two files", "one table"])
+def test_a_number_split_otherwise_is_the_same_number_to_two_prints_of_a_book(client, make_case, spelled, books, together):
+    """One payment names its other end in groups in one of the two prints: they are one book, and it counts once. A number
+    with another digit is another account: that payment counts on both."""
+    cid, (rows, _) = make_case(), _transfer(ACCOUNT, sure=False)
+    others = [*rows[:PLACE], (*rows[PLACE][:1], spelled, *rows[PLACE][2:]), *rows[PLACE + 1:]]
+    for file in ([_file("both", (ACCOUNT, "钱七", rows), (THIRD, "钱七", others))] if together
+                 else [_file("one", (ACCOUNT, "钱七", rows)), _file("two", (THIRD, "钱七", others))]):
+        register(client, cid, file)
+    counted = _reads(client, cid)[2]
+    assert counted == len(rows) if books == 1 else counted > len(rows)
+
+
 def _printed(cid, group):
     """The files that print the rows of a question."""
     return {row["source_id"] for row in db.q("""select s.source_id from mirror_group_members m join flow_sources s
@@ -148,11 +163,13 @@ def _printed(cid, group):
 
 @pytest.mark.parametrize("verdict,after", [("same", (1, 0, 61, 1)), ("separate", (2, 0, 62, 1))])
 @pytest.mark.parametrize("order", [("two", "payee", "one"), ("payee", "two", "one")], ids=str)
-@pytest.mark.parametrize("named", [ACCOUNT, THIRD], ids=["names the first number", "names the second"])
-def test_the_users_answer_holds_for_another_print_of_the_payment(client, make_case, named, verdict, after, order):
+@pytest.mark.parametrize("named,spelled", [(ACCOUNT, ELSEWHERE), (THIRD, ELSEWHERE), (ACCOUNT, "6222 0000 9999 8888")],
+                         ids=["names the first number", "names the second", "spelled with spaces"])
+def test_the_users_answer_holds_for_another_print_of_the_payment(client, make_case, named, spelled, verdict, after, order):
     """The user answers before the first number arrives. Its file prints the answered payment again and is the print kept:
     the same payment is not asked about twice, nor when that file leaves, for both answered rows stay in the case."""
     cid, files, sources = make_case(), _files(named, False, False), {}
+    files["one"] = files["one"][0], files["one"][1].replace(ELSEWHERE.encode(), spelled.encode())
     for name in order[:2]:
         sources[name] = register(client, cid, files[name])
     assert _reads(client, cid)[1] == 1

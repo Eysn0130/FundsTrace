@@ -8,7 +8,7 @@ from decimal import Decimal
 
 import pytest
 
-from app import account_identity, db
+from app import account_identity, db, same_side_pairs
 from app.services import import_reprints
 
 from test_cross_source_support import register
@@ -90,3 +90,34 @@ def test_a_comparison_that_breaks_off_is_said_and_keeps_no_smaller_result(client
     register(client, cid, listed[1])
     assert account_identity.wait_idle(120) and account_identity.unread(cid) == "failed"
     assert db.q_raw("select member,ledger from standing_ledger_identities where case_id=?", [cid]) == links
+
+
+def test_one_couple_that_cannot_be_compared_leaves_the_others_compared_and_the_case_marked(client, make_case, monkeypatch):
+    """An error in the comparison of one couple: the other books count once, its own rows are asked, and every file waits to
+    be checked again until a later reading ends."""
+    cid, couples = make_case(), [(numbers, rows[:120]) for numbers, rows in _couples(3)]
+    compare = account_identity._copies_unpaired
+
+    def broken(ours, theirs, *args, **options):
+        if ours[0].serial.endswith("-1"):
+            raise KeyError("synthetic")
+        return compare(ours, theirs, *args, **options)
+    monkeypatch.setattr(account_identity, "_copies_unpaired", broken)
+    for turn, (numbers, rows) in enumerate(couples):
+        for own in numbers:
+            register(client, cid, _table(f"{own}.csv", [(own, _rows(rows))]))
+
+    def state():
+        assert account_identity.wait_idle(120)
+        response = client.get(f"/api/v1/cases/{cid}/stats")
+        assert response.status_code == 200, response.text
+        stats = response.json()
+        joined = {row["member"][-5] for row in db.q_raw("select member from standing_ledger_identities where case_id=?", [cid])}
+        return joined, account_identity.unread(int(cid)), stats["flows"], stats.get("unjudged_files", 0)
+    assert state() == ({"0", "2"}, "failed", 480, 6)
+    assert _verdicts(cid)[couples[1][0]] == account_identity.BROKEN
+    assert same_side_pairs.undecided_count(int(cid)) == 120
+    monkeypatch.setattr(account_identity, "_copies_unpaired", compare)
+    with db.transaction():
+        account_identity.read_later(int(cid))
+    assert state() == ({"0", "1", "2"}, None, 360, 0)
