@@ -10,11 +10,12 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import os from 'node:os';
 import assert from 'node:assert/strict';
-import { largeImport, rowsAsked } from './installed-large-import.mjs';
+import { largeImport, requireLarge, rowsAsked } from './installed-large-import.mjs';
 
 assert.equal(process.platform,'win32');
 assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted');
 const largeRows=rowsAsked(process.env.FT_LARGE_IMPORT_ROWS);
+if(largeRows)console.log('FTQA large original bytes',requireLarge(largeRows));
 assert.equal(process.env.GITHUB_ACTIONS,'true');
 const install=path.join(process.env.RUNNER_TEMP,'FTModelTest');
 const root=path.join(process.env.LOCALAPPDATA,'FundsTrace','models');

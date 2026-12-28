@@ -30,6 +30,14 @@ export function rowsAsked(value = '0') {
   return Number(value);
 }
 
+// A small computer keeps the models away while it reads an original of 16 MiB or more unpacked and while it writes
+// from 100,000 rows. A smaller table promises nothing, so it must not be tested. A CSV unpacks to its own bytes.
+const LEAST_BYTES = 16 * 2 ** 20, LEAST_ROWS = 100000;
+export function requireLarge(rows, bytes = Buffer.byteLength(tableOf(rows).text)) {
+  if (rows < LEAST_ROWS || !(bytes >= LEAST_BYTES)) throw Error('The table is too small for the promise: ' + rows + ' rows, ' + bytes + ' bytes');
+  return bytes;
+}
+
 // One line a second: time, free memory, free commit, the backend's private bytes (MiB) and the model servers alive.
 const WATCH = `$ErrorActionPreference='SilentlyContinue'
 while($true){ $m=Get-CimInstance Win32_OperatingSystem -Property FreePhysicalMemory,FreeVirtualMemory
@@ -45,7 +53,8 @@ export function parseSamples(text) {
   });
 }
 
-// `phases` is [{name, from, to}] in milliseconds. The first seconds of a phase are the time models need to stop.
+// `phases` is [{name, from, to}] in milliseconds: the reading call, and the write from the commit on. Between the two
+// models may run, and a conversation is never cut, so this test opens none. The first seconds of a phase are the time models need to stop.
 const STOP = 15000;
 export function summary(samples, phases) {
   return phases.map(({ name, from, to }) => {
@@ -95,12 +104,13 @@ export async function largeImport({ rows, evaluate, until, phase }) {
     await begin('ftLargeText', `window.ftLarge=(${largeTable.toString()})(${rows},${JSON.stringify(HEADINGS)});return window.ftLarge.text.length`);
     console.log('FTQA large table characters', await ended('ftLargeText', 120000));
     const reading = Date.now();
-    await begin('ftLargeView', `const f=new FormData();f.append('file',new File([window.ftLarge.text],'SYN-LARGE.csv',{type:'text/csv'}));
+    await begin('ftLargeView', `const f=new FormData();const o=new File([window.ftLarge.text],'SYN-LARGE.csv',{type:'text/csv'});f.append('file',o);
       const r=await fetch('${base}preview',{method:'POST',body:f});if(!r.ok)return {http:r.status};const v=await r.json();window.ftLarge=null;window.ftView=v;
-      return {http:r.status,id:v.import_id,questions:v.column_questions}`);
+      return {http:r.status,bytes:o.size,id:v.import_id,questions:v.column_questions}`);
     const view = await ended('ftLargeView', 1800000);
     console.log('FTQA large preview', JSON.stringify(view));
     if (view.http !== 200) throw Error('large preview');
+    requireLarge(rows, view.bytes);
     phases.push({ name: 'reading', from: reading, to: Date.now() });
 
     phase('large import: write it while another table asks its questions');

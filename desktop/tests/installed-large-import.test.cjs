@@ -62,3 +62,14 @@ test('only a whole number of rows of 0 or more is taken', async () => {
   assert.deepEqual([undefined, '0', '300000'].map(value => rowsAsked(value)), [0, 0, 300000]);
   for (const value of ['', ' ', 'abc', '-1', '1.5', '3e5', '300,000', '300000 ', '0300', 'NaN', 'Infinity', '2419201']) assert.throws(() => rowsAsked(value), /whole number/);
 });
+
+test('a table below 16 MiB or 100,000 rows is refused, because models may stay beside it', async () => {
+  const { requireLarge, tableOf } = await load();
+  assert.equal(requireLarge(300000), Buffer.byteLength(tableOf(300000).text));
+  assert(requireLarge(300000) >= 16 * 2 ** 20);
+  assert.throws(() => requireLarge(100000), /too small/); // Enough rows, 13.8 MiB.
+  assert.throws(() => requireLarge(99999, 16 * 2 ** 20), /too small/);
+  assert.throws(() => requireLarge(300000, 16 * 2 ** 20 - 1), /too small/);
+  assert.throws(() => requireLarge(300000, null), /too small/);
+  assert.equal(requireLarge(100000, 16 * 2 ** 20), 16 * 2 ** 20);
+});
