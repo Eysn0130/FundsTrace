@@ -56,6 +56,7 @@ import re
 from typing import NamedTuple
 import unicodedata
 
+from . import owed_tables
 from .table_structure_reading import split_own_number
 
 POLICY = "amount-sign-direction-v1"
@@ -118,10 +119,13 @@ SESSION_KEY = "_amount_sign_interpretation"
 # 27: a row whose word the balances deny on both sides moves as they say where a second sign says so as well: its payment
 # stands right before it, both words of a stretch are exchanged, or several returns follow each other (_Book.beyond).
 # 28: so does a return whose payment is made again after it, though the like round could be one printed twice.
-VERSION = 28
+# 30: where the balance is a debt or a ledger between two companies, no balance step and no sign turns a row in silence:
+# a card its document names and its rows prove is read as one, and any other such table waits with one question
+# (owed_tables). (29 belongs to PR 882.)
+VERSION = 30
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
-READING = "amount-sign-reading-v28"
+READING = "amount-sign-reading-v30"
 # The name a committed source and a session's readings dictionary give it.
 RECEIPT_KEY = "amount_sign"
 # The readings that run the strict cancellation pairing on every complete
@@ -135,7 +139,8 @@ STRICT_READINGS = frozenset(("amount-sign-reading-v2", "amount-sign-reading-v3",
                              "amount-sign-reading-v19", "amount-sign-reading-v20",
                              "amount-sign-reading-v21", "amount-sign-reading-v22", "amount-sign-reading-v23",
                              "amount-sign-reading-v24", "amount-sign-reading-v25",
-                             "amount-sign-reading-v26", "amount-sign-reading-v27", "amount-sign-reading-v28"))
+                             "amount-sign-reading-v26", "amount-sign-reading-v27", "amount-sign-reading-v28",
+                             "amount-sign-reading-v30"))
 
 
 def session_read(request):
@@ -4767,6 +4772,11 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
     if refused:
         left_out = {(fact["path"], fact["row"]) for fact in refused}
         facts = [fact for fact in facts if (fact["path"], fact["row"]) not in left_out]
+    facts = owed_tables.signed(facts)
+    cards_read, waits = owed_tables.verdicts(facts, lambda rows: _chain_movements(rows, (), chain_breaks(rows)))
+    if cards_read:
+        facts = [{**fact, "card_ledger": True} if (fact["path"], fact["header"]) in cards_read else fact for fact in facts]
+        debts.update((fact["path"], fact["row"]) for fact in facts if (fact["path"], fact["header"]) in cards_read)
     # A ledger whose flags all stand against its balances is turned first, so
     # that every step below (reversal pairs too) reads its rows as they moved.
     books, as_written = _printed_once(facts, table_restorations.copies(facts)), facts
@@ -5312,6 +5322,25 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
                                                f"{UNREACHED_REASON}；本表有 {len(plain)} 行前后没有余额可核对，已按这一列计入，本行的回答对这些行一并生效")
             elif way and way != speaks["direction"]:
                 outcomes[path, fact["row"]] = ("direction", "in" if fact["direction"] == "out" else "out", FOLLOWED_BASIS)
+    # Where the balance is no money held on this account, nothing it or a sign says is taken: the rows wait, and one of
+    # them asks for all.
+    speaks_for = {}
+    for reason, rows, moved in waits:
+        rows = [fact for fact in rows if (fact["path"], fact["row"]) not in paired]
+        ways, owes = owed_tables.follow(rows, moved, answers or {})
+        # The first row that nothing else holds back asks.
+        first = next((fact for fact in sorted(rows, key=lambda fact: fact["row"]) if fact.get("countable") and fact["sign"] != "0"), None)
+        for fact in rows:
+            key, outcomes = (fact["path"], fact["row"]), fallback if watched(fact) else final
+            way = ways.get(fact["row"]) if key not in (answers or {}) else None
+            outcomes[key] = ("direction", way, FOLLOWED_BASIS) if way else ("question", reason)
+            asked.pop(key, None)
+            taken.pop(key, None)
+            minuses.discard(key)
+            debts.discard(key)
+            (debts if owes and (way or key in answers) else unread).add(key)
+            if not way and first is not None and fact is not first:
+                speaks_for[key] = first["row"]
     # What the original leaves open moves as the user says, and so does a minus read as the spelling of a repayment and
     # a flag the balances beside it contradict; what it settles does not. A row printed again follows.
     marked = {key for outcomes in (final, fallback) for key, outcome in outcomes.items() if any(map(_doubted, outcome[4:]))}
@@ -5416,6 +5445,8 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
              and fact.get("own") == by_key[first := (key[0], folded[key])].get("own")
              and not {key, first} & (paired.keys() | rescue.keys())
              and fact["status"] != DECIDED and outcomes.get(key, ("question",))[0] == "question"}
+    again.update((key, row) for key, row in speaks_for.items() if outcomes.get(key, ("",))[0] == "question"
+                 and outcomes.get((key[0], row), ("",))[0] == "question")
     # The strict pairing of a registered table asks for them: a print of a row it pairs goes out with the pair.
     prints = _prints({key: first for key, first in folded.items() if by_key[key].get("strict")}) if PAIRS else {}
     if (not overrides and not status_final and not fallback and not marks and not held_marks and not rescue and not prints
