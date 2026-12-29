@@ -82,7 +82,10 @@ def chain(root,name):
           and pair['rust_dispatch'] and not pair['reuse'] and end['footprint']['binary']==pin['code']['ft-lab']
           and model['reason']=='disagree' and blind['stage']=='blind' and inv['stage']=='investigation',
           'evidence chain')
-    baseline=list(map(decode,(root/'budget_direct').read_bytes().splitlines()))
+    control_raw,control_pin=result(root/'budget_direct','flow')
+    if control_pin:
+        check(control_pin['args']==['direct','2','budget'],'control variant')
+    baseline=list(map(decode,control_raw.splitlines()))
     old=next(r['legs'] for r in baseline if 'legs' in r)
     workers={}
     judges={}
@@ -118,7 +121,7 @@ def chain(root,name):
           and receipt['blind_consistent']==(decode(blind['result']['answer'])['choice']==proof['exact']),
           'verified readback')
     return dict(pin=pin,pair=pair,workers=workers,judges=judges,reason=model['reason'],blind=parts[0],
-        investigation=parts[1],direct_result=sha((root/'budget_direct').read_bytes()),
+        investigation=parts[1],direct_result=sha(control_raw),
         readback=dict(source=proof['source_sha'],counts=proof['counts'],minor=proof['minor'],
             rivals=len(proof['rivals']),status=actual['status'],readback_ms=actual['readback_ms'],
             consistent=actual['consistent'],elapsed_ms=receipt['elapsed_ms'],

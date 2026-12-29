@@ -45,17 +45,34 @@ class Bridge(BaseHTTPRequestHandler):
             return
         print(json.dumps(dict(path=self.path,body=body.decode(),
                     versions=self.headers.get_all('MCP-Protocol-Version',[]))),flush=True)
-        data=sys.stdin.readline()
-        if not data:
-            self.send_error(403)
-            return
-        reply=json.loads(data)
-        data=reply['body'].encode()
-        self.send_response(reply['status'])
-        self.send_header('Content-Type',reply['mime'])
-        self.send_header('Content-Length',str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
+        started=False
+        while True:
+            data=sys.stdin.readline(40<<20)
+            if not data or not data.endswith('\n'):
+                self.close_connection=True
+                return
+            reply=json.loads(data)
+            chunk=reply['body'].encode()
+            partial=reply.get('partial',False)
+            if started or partial:
+                if self.path!='/v1/chat/completions' or reply['status']!=200 or reply['mime']!='text/event-stream':
+                    self.close_connection=True
+                    return
+            if not started:
+                self.send_response(reply['status'])
+                self.send_header('Content-Type',reply['mime'])
+                if partial:
+                    self.close_connection=True
+                    self.send_header('Connection','close')
+                else:
+                    self.send_header('Content-Length',str(len(chunk)))
+                self.end_headers()
+                started=True
+            self.wfile.write(chunk)
+            self.wfile.flush()
+            if not partial:
+                return
+
 
 
 server=HTTPServer(('127.0.0.1',0),Bridge)

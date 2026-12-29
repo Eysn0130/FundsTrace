@@ -147,9 +147,59 @@ def choice(role, body, response):
     return a
 
 
+class Provisional:
+    """Group original SSE bytes at text boundaries; hold terminal and usage until validation."""
+    def __init__(self,emit):
+        self.emit=emit
+        self.frame=bytearray()
+        self.sent=0
+        self.ident=None
+        self.pending=None
+        self.sealed=False
+
+    def feed(self,line):
+        if self.sealed:
+            return
+        self.frame.extend(line)
+        if line in (b'\n',b'\r\n'):
+            if self.pending:
+                self.emit(self.pending,self.frame.decode())
+                self.pending=None
+                self.sent+=len(self.frame)
+                self.frame.clear()
+            return
+        if line.rstrip(b'\r\n')==b':':
+            return
+        check(line.startswith(b'data:') and self.pending is None,'invalid text frame')
+        data=line[5:].strip()
+        if data==b'[DONE]':
+            self.sealed=True
+            return
+        event=decode(data)
+        check(event.get('model')==QWEN and type(event.get('id')) is str and event['id']
+              and self.ident in (None,event['id']),'foreign stream')
+        self.ident=event['id']
+        parts=event.get('choices')
+        if parts==[] and event.get('usage'):
+            self.sealed=True
+            return
+        check(isinstance(parts,list) and len(parts)==1 and parts[0].get('index')==0,'stream multiplicity')
+        piece=parts[0]
+        delta=piece['delta']
+        if piece.get('finish_reason') is not None:
+            self.sealed=True
+            return
+        check(not event.get('usage') and delta.keys()<={'role','content'}
+              and delta.get('role','assistant')=='assistant','non-text authority')
+        text=delta.get('content')
+        check(text is None or type(text) is str,'non-text fragment')
+        self.pending=text or None
+
+
 class Server:
     def __init__(self, root, role, threads=4, *, experiment=None):
         start = CLOCK()
+        check(socket.if_nameindex()==[(1,'lo')],'private network required')
         root = Path(root).resolve()
         self.role = role
         rec = next(i for i in stage.manifest() if i['id']==role)
@@ -235,6 +285,7 @@ class Server:
             limit = 131072 if path=='/v1/systemone' else 16<<20
             if path=='/v1/chat/completions' and res.status==200:
                 buf = bytearray()
+                provisional=Provisional(emit) if emit is not None else None
                 while True:
                     line = res.readline(limit+1)
                     if not line:
@@ -247,10 +298,8 @@ class Server:
                             for k in ('content','tool_calls'):
                                 if delta.get(k):
                                     first.setdefault(k,CLOCK())
-                                    if emit is not None:
-                                        check(k=='content' and type(delta[k]) is str and part['index']==0,
-                                              'unsupported streaming delta')
-                                        emit(delta[k])
+                    if provisional:
+                        provisional.feed(line)
                 raw=bytes(buf)
             else:
                 expected=res.length
@@ -324,8 +373,8 @@ class Server:
             check(self.role==QWEN and not review and 'tools' not in decode(body)
                   and 'json_schema' not in decode(body),'stream authority')
             request=sha(wire)
-            def emit(text):
-                print(encode(dict(request=request,pid=self.proc.pid,delta=text)),flush=True)
+            def emit(text,fragment):
+                print(encode(dict(request=request,pid=self.proc.pid,delta=text,wire_fragment=fragment)),flush=True)
         status,raw,first=self.http(path,wire,timeout,emit)
         end=CLOCK()
         check(status==200, f'HTTP {status}')

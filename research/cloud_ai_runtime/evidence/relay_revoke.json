@@ -1,0 +1,72 @@
+{
+  "pin": {
+    "program": "limits",
+    "args": [
+      "chat"
+    ],
+    "code": {
+      "ft-lab": "4cc957b098534edec7d8cfcc37635b05895675ce877cc94612d8ae6d6f0fe9f3",
+      "isolate.py": "604c24c668b5fbf2a45528f1a38881c0cebd458de5400dd62bee4db2ccc4abcd",
+      "worker.py": "885b86258044826761077e1655910e12a6a95875842cd05c92e9c15e46f8b5b7",
+      "stage.py": "a73baa4a0cc6495c7354a850d08aabfac6e1ced30ba904dce71363cc76cf6908",
+      "harness.py": "f6699ab2d6695fba0756a2079b0a04ffce2d856d4267e69efc4b72503d172d6b",
+      "driver.py": "1b3f19bc0537bf69977fc7f8cea86ae65f69efccf92e8b55d9333399041e078e",
+      "meter.py": "9c511899f4fba7f80b37f433463bdda58225f25c4cf3e4c09fa23520ee38ca91",
+      "limits.py": "bf81eb75904071f8872306805a07935ef4d8b821f4e000565adeb4aca5234e17",
+      "dialogue.py": "e9e5c31c88a0780f7ee835a4629f7e489aa29b1e46f054d389c1c2336ebf1a60",
+      "workloads.py": "38c476a509927259d8fd7105a0e307cb27a2fa8463bb2bb04f311950103fae91",
+      "faults.py": "79791e35c27656d551963baf7fbbad5c4b0538d564141354e3307fd876f2cfa0"
+    },
+    "returncode": 0,
+    "memory_events": {
+      "low": 0,
+      "high": 0,
+      "max": 0,
+      "oom": 0,
+      "oom_kill": 0,
+      "oom_group_kill": 0
+    },
+    "meter": {
+      "arm_wall_ms": 42933.503,
+      "exit": 0,
+      "samples": 832,
+      "sampled_tree_kib": 9637328,
+      "sampled_anon_kib": 4068540,
+      "sampled_servers_kib": 9594664,
+      "individual_max_kib": {
+        "python3": 37444,
+        "ft-lab": 2116,
+        "llama-server": 9594664
+      },
+      "child_max_kib": 9594248,
+      "cpu_s": 56.926099,
+      "major_faults": 0,
+      "immediate_survivors": 0,
+      "survivors": 0
+    },
+    "receipts": "7ae17f34c087fa18003495c19bd1c0e2da99ecc1a6024ba91a025e0e2280b947"
+  },
+  "over_budget": {
+    "id": 1,
+    "status": "over_budget",
+    "elapsed_ms": 14485,
+    "completed_legs": 0
+  },
+  "interrupt": {
+    "interrupted": {
+      "id": 2,
+      "status": "stale",
+      "elapsed_ms": 28309,
+      "completed_legs": 0
+    },
+    "provisional": 1
+  },
+  "host": {
+    "footprint": {
+      "binary": "4cc957b098534edec7d8cfcc37635b05895675ce877cc94612d8ae6d6f0fe9f3",
+      "mode": "serial2",
+      "samples": 317,
+      "sampled_rss_kib": 9618580
+    }
+  }
+}

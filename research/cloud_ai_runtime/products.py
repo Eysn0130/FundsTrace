@@ -54,8 +54,10 @@ def run(root,inputs,out,mode='serial',cache=False):
 
 def summarize(root,control,names):
     from score import dist
+    from checked import result as checked_result
     def rows(n):
-        return [decode(l) for l in (root/n).read_bytes().splitlines()]
+        body,_=checked_result(root/n,'workloads' if n==control else 'products')
+        return [decode(l) for l in body.splitlines()]
     base=rows(control)
     k0=base[1]['kb']
     baseline={k:x['result'] for k,x in zip(('review','chat'),base[3:])}

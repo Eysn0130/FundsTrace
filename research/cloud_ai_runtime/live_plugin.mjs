@@ -44,6 +44,11 @@ async function run(ctx) {
     await a.whenIdle()
     const start = a.session.seq
     const data = []
+    const offStream = a.ctx.on('agent/assistant-stream', ({ agent, frame }) => {
+      if (agent !== a || frame.type !== 'chunk' || frame.chunk.type !== 'text-delta') return
+      if (frame.chunk.text) data.push({ type: 'text', text: frame.chunk.text,
+        observed: process.hrtime.bigint().toString(), revision: frame.revision })
+    })
     const off = a.ctx.on('session/event', (owner, event) => {
       if (owner !== a.session || event.seq < start) return
       if (event.type === 'assistant/message') {
@@ -61,6 +66,7 @@ async function run(ctx) {
       await a.whenIdle()
       await sessions.flush(a.session)
     } finally {
+      offStream()
       off()
     }
     assert.equal(a.status, 'idle')

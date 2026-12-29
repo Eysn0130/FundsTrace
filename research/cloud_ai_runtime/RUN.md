@@ -38,24 +38,40 @@ measurement. The initial direct control and development seed predate the
 supervisor. Version-specific receipts are in [evidence](evidence/).
 
 ```sh
-d="$R/replay"
+d="$R/dev"
 python3 -B "$P/truth.py" "$d" 20261229
-python3 -B "$P/control.py" "$R" "$d/input" "$d/control"
-python3 -B "$P/workloads.py" "$R" "$d/input" "$d/product1"
-python3 -B "$P/driver.py" "$R" "$d/input" "$d/serial" serial
-python3 -B "$P/driver.py" "$R" "$d/input" "$d/paired" paired
-python3 -B "$P/score.py" "$d" control serial paired
-python3 -B "$P/products.py" "$R" "$d/input" "$d/candidate"
+python3 -B "$P/capsule.py" "$R" "$d/input" "$d/control" control
+python3 -B "$P/isolate.py" "$R" "$d/product1" workloads
+python3 -B "$P/isolate.py" "$R" "$d/budget_direct" flow direct 2 budget
+for mode in serial paired13 paired; do
+  python3 -B "$P/capsule.py" "$R" "$d/input" "$d/$mode" "$mode"
+done
+python3 -B "$P/score.py" "$d" control serial paired13 paired
+python3 -B "$P/isolate.py" "$R" "$d/candidate" products
 python3 -B "$P/products.py" score "$d" product1 candidate
-python3 -B "$P/faults.py" "$R" "$d/input" "$d/faults"
-python3 -B "$P/flow.py" "$R" "$d/input" "$d/flow_direct" direct
-python3 -B "$P/flow.py" "$R" "$d/input" "$d/flow_serial" serial
+python3 -B "$P/isolate.py" "$R" "$d/budget_serial" flow serial 2 budget
+python3 -B "$P/interaction_report.py" "$d" budget_serial
+python3 -B "$P/isolate.py" "$R" "$d/interaction" interaction
+python3 -B "$P/interaction_report.py" "$d" interaction
 ```
 
-For the optional comparison only, run `stage_server.py "$R" b13368` and
-then `ablate.py "$R" "$d/input" "$d/versions" all stock v1.2.0`. Use
-`ablation_report.py "$d" versions` for scoring. This path keeps the
-newer release in its own directory and cannot make it a Rust worker.
+Create `$R/dev` with truth.py on the first run only. A rerun must retain the
+inputs and use distinct output names. The two collectors use the Linux
+bubblewrap command at /usr/bin/bwrap. Model launch requires a loopback-only
+network namespace. Never run the internal launch or driver scripts directly
+in a networked shell. The control program is the direct Python reference.
+Only the opt-in supervisor arms launch Rust workers. The separate blind,
+witness and one-tool-budget probes are different diagnostic workloads.
+No probe changes the locked prompt, profile or calibration of a live app.
+
+For the optional comparison, run `stage_server.py "$R" b13368` then
+
+```sh
+python3 -B "$P/isolate.py" "$R" "$d/versions" ablate all stock v1.2.0
+python3 -B "$P/ablation_report.py" "$d" versions
+```
+
+The newer release stays in its own directory and cannot serve a Rust worker.
 
 ## Private host interface
 
@@ -100,19 +116,17 @@ fresh, local and excluded from receipts.
 Every raw request, response, failure and detailed process trace stays in
 external scratch. Compare semantic CLI answers and exact wire digests
 separately. Upstream stream timings measure first content or tool delta
-at the local gateway. The CLI bridge validates a complete reply before
-relaying it. These times cannot establish first paint in a desktop UI.
+at the local gateway. Tool-bearing and review turns wait for complete validation.
+Plain chat can relay exact provisional text frames. These times cannot establish first paint in a desktop UI.
 
 ## Scoped native chat and policy fixtures
 
-Use `dialogue.py "$R" "$d/dialog_uncached" uncached 14` followed by
-`dialogue.py "$R" "$d/dialog_scoped" scoped 14`. Compare both using
-`dialog_report.py "$d" dialog_uncached dialog_scoped`. These are synthetic
+Use the metered `dialogue` commands below. These are synthetic
 OpenAI chat streams on the pinned 32K server. The optional `stream` argument
 after `scoped` or `uncached` enables provisional plain-chat text on the
 private Rust pipe. The host checks sequence, authority, generation and final
 text. No partial output grants tools, creates a receipt or authorizes caching.
-The DSH path still validates complete native replies before forwarding.
+The DSH agent stream is measured separately from this host pipe.
 
 `"$R/target/release/laptop-policy" < "$P/laptop.json"` runs the portable
 offline simulator. The fictional numbers and 1-second freshness bound are
@@ -132,10 +146,10 @@ on server processes.
 
 ```sh
 for lane in pair lookup chat review; do
-  python3 -B "$P/limits.py" "$R" "$d/limits_$lane" "$lane"
+  python3 -B "$P/isolate.py" "$R" "$d/limits_$lane" limits "$lane"
 done
 for mode in serial resident; do
-  python3 -B "$P/sessions.py" "$R" "$d/sessions_$mode" "$mode"
+  python3 -B "$P/isolate.py" "$R" "$d/sessions_$mode" sessions "$mode"
 done
 python3 -B "$P/session_report.py" "$d" sessions_serial sessions_resident
 ```
@@ -164,10 +178,6 @@ receipts and diagnostics in private scratch and publish safe aggregates only.
 
 ```sh
 python3 -B "$P/isolate.py" "$R" "$R/box-test" probe
-for mode in serial resident; do
-  python3 -B "$P/isolate.py" "$R" "$R/dev/sessions_$mode" sessions "$mode"
-done
-python3 -B "$P/session_report.py" "$R/dev" sessions_serial sessions_resident
 for n in a1 b1 b2 a2; do
   case "$n" in a*) policy=uncached;; b*) policy=scoped;; esac
   python3 -B "$P/isolate.py" "$R" "$R/dev/repeat_$n" dialogue "$policy" 6 8
@@ -240,3 +250,43 @@ Allow only one live turn and verify the CLI event sequence at return.
 An initial plugin setup callback mistakenly returned its installation
 result to the Harness commit hook. The corrected callback returns nothing.
 Probe runs deliberately deny dispatch and count as no model results.
+
+
+## Live sessions, scheduling and withdrawal
+
+```sh
+python3 -B "$P/isolate.py" "$R" "$d/source_first" live resident grounded 4
+python3 -B "$P/live_report.py" "$d" source_first
+python3 -B "$P/isolate.py" "$R" "$d/cli_probe" cli_play text-probe 1
+for mode in buffered uncached scoped; do
+  python3 -B "$P/isolate.py" "$R" "$d/text_$mode" cli_play "$mode" 1
+done
+python3 -B "$P/cli_report.py" "$d" text_buffered text_uncached text_scoped
+for mode in serial resident; do
+  python3 -B "$P/isolate.py" "$R" "$d/mix_$mode" mixed "$mode"
+done
+python3 -B "$P/mixed_report.py" "$d" mix_serial mix_resident
+```
+
+The live source-first script uses two session objects inside one real CLI,
+a synthetic in-memory host and a fresh profile. Each first turn needs an
+authorized original-page read. Only that session's exact messages, tool
+correlation and reply can return on a later turn. No history is trimmed.
+
+The text test has an empty tool catalog from initialization. Its trusted
+plugin observes `agent/assistant-stream` events for the actual current agent,
+using the Linux monotonic clock in the same VM. It checks the assembled CLI
+text, session event sequence and final status independently of upstream SSE.
+The handler forwards intact frames including the original stream identifier.
+The Rust supervisor verifies the final raw prefix, resulting text and authority.
+A provisional fragment cannot complete a turn. The proxy holds the terminal
+event and usage until the whole upstream stream has been checked. No receipt
+or cache acknowledgment is issued for abandoned output. This narrow path
+does not forward early tool calls, hidden reasoning, schemas or review text.
+
+An isolated attempt keeps `meter` and `receipts` in its new scratch directory.
+A successful `pin` identifies code, binary, counts and the raw result digest.
+A failure can have a separate `failed` record. An incomplete directory,
+a failure record or inconsistent memory and process evidence cannot score.
+Historical pilots used earlier runner versions. Compare like-for-like arms
+only, preserving initial errors and denied attempts.

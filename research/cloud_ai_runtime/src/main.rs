@@ -175,6 +175,7 @@ struct Active {
     replies: HashMap<Role, Value>,
     reuse: bool,
     provisional: String,
+    wire_prefix: String,
     sequence: u64,
 }
 struct Runtime {
@@ -449,6 +450,7 @@ impl Runtime {
             return;
         }
         if let Some(text) = v["delta"].as_str() {
+            let bytes = v["wire_fragment"].as_str().unwrap_or("");
             if r != Q
                 || !self.stream
                 || a.job.lane != Lane::Chat
@@ -456,6 +458,8 @@ impl Runtime {
                 || v["request"] != hash
                 || v["pid"] != w.info.as_ref().unwrap()["pid"]
                 || text.is_empty()
+                || bytes.is_empty()
+                || a.wire_prefix.len() + bytes.len() > 16 << 20
                 || a.provisional.len() + text.len() > 16 << 20
             {
                 self.end("unapproved_delta");
@@ -466,18 +470,23 @@ impl Runtime {
                 return;
             }
             a.provisional.push_str(text);
+            a.wire_prefix.push_str(bytes);
             a.sequence += 1;
             w.pending = Some((id, hash));
             emit(
                 json!({"event":"delta","job":id,"epoch":a.job.scope.epoch,"scope_digest":a.job.scope.identity(),"generation":g,
-                "sequence":a.sequence,"content":text,"provisional":true}),
+                "sequence":a.sequence,"content":text,"wire_fragment":bytes,"provisional":true}),
             );
             return;
         }
         if id != a.job.id
             || v["request"] != hash
             || v["pid"] != w.info.as_ref().unwrap()["pid"]
-            || (a.sequence > 0 && v["answer"] != a.provisional)
+            || (a.sequence > 0
+                && (v["answer"] != a.provisional
+                    || !v["raw"]
+                        .as_str()
+                        .is_some_and(|s| s.starts_with(&a.wire_prefix))))
             || v["response"] != digest(v["raw"].as_str().unwrap_or(""))
         {
             self.end("provenance_failed");
@@ -571,6 +580,7 @@ impl Runtime {
                     replies: HashMap::new(),
                     reuse: false,
                     provisional: String::new(),
+                    wire_prefix: String::new(),
                     sequence: 0,
                 });
             } else {

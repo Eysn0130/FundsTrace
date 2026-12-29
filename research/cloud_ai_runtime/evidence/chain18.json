@@ -1,0 +1,365 @@
+{
+  "pin": {
+    "program": "flow",
+    "args": [
+      "serial",
+      "2",
+      "budget"
+    ],
+    "code": {
+      "ft-lab": "94d43c3a259e8d1184988ddbf800b9e493248a27581f147a294ab1e11791c8a3",
+      "isolate.py": "6d651292061b83f9ed0a9fcdc2a3bca498957c85338d78f7057d1dd1db12a58c",
+      "worker.py": "522b301ee05647260cf93e8867154db8b7cad8ad45de7158b4ce1901b18c41b6",
+      "stage.py": "a73baa4a0cc6495c7354a850d08aabfac6e1ced30ba904dce71363cc76cf6908",
+      "harness.py": "f6699ab2d6695fba0756a2079b0a04ffce2d856d4267e69efc4b72503d172d6b",
+      "driver.py": "1b3f19bc0537bf69977fc7f8cea86ae65f69efccf92e8b55d9333399041e078e",
+      "meter.py": "9c511899f4fba7f80b37f433463bdda58225f25c4cf3e4c09fa23520ee38ca91",
+      "flow.py": "034e9bb670634e50e2558b89e382af9810552091ed3c96a5db79a4cc02ae452b",
+      "workloads.py": "38c476a509927259d8fd7105a0e307cb27a2fa8463bb2bb04f311950103fae91",
+      "cli_box.py": "40a1cf8a35533d180abbff639b3b2ed3af00656a8086478b8bbbce15d4c65e65",
+      "score.py": "29a7db382241c4566498a46aa399418699bfdcb1551f60d95e41691e80d4d7a6",
+      "readback.py": "7d33154a8348e7a3ea6035e413383d49a8b74bbd00fd7b080ebddfe8ba969d3d",
+      "truth.py": "bd0a60d2f660fec0b049327b29479788c536b16ff27b2a185cb2d7789a8aa8f8"
+    },
+    "returncode": 0,
+    "memory_events": {
+      "low": 0,
+      "high": 0,
+      "max": 0,
+      "oom": 0,
+      "oom_kill": 0,
+      "oom_group_kill": 0
+    },
+    "meter": {
+      "arm_wall_ms": 148730.055,
+      "exit": 0,
+      "samples": 2902,
+      "sampled_tree_kib": 9928980,
+      "sampled_anon_kib": 4297640,
+      "sampled_servers_kib": 9688652,
+      "individual_max_kib": {
+        "python3": 274380,
+        "ft-lab": 2056,
+        "llama-server": 9688652,
+        "bwrap": 904,
+        "MainThread": 150720
+      },
+      "child_max_kib": 9687936,
+      "cpu_s": 474.894443,
+      "major_faults": 0,
+      "immediate_survivors": 0,
+      "survivors": 0
+    },
+    "receipts": "b44087a2cc10231e392998af3f2beb3cf2079cdd3f8b6e8d5779c71d43e80244"
+  },
+  "pair": {
+    "status": "ok",
+    "id": 1,
+    "epoch": 1,
+    "scope_digest": "3e197d660d4dd3de48ff862c84dc7b19aabb79d511f44a923b4d816c73e2b253",
+    "input_digest": "2e15421af2a735a9007efcd3912f57b34af51ce9d8c9a96999a0bb802aa9d966",
+    "queue_ms": 0.048,
+    "elapsed_ms": 26830.327,
+    "rust_dispatch": true,
+    "reuse": false
+  },
+  "workers": {
+    "1": {
+      "pid": 8,
+      "birth": "1026846",
+      "role": "d1-2b",
+      "weight": "adca5789ad30ae6027e8e936749bb9f19673097492ab26fa1c5b69643ca50b4b",
+      "server": "522b326d16d96db471d5a9d511c7a4b43efa08ae49204205444e291080fd9720",
+      "archive": "e98e27262d2406be5f0cd7681c7918ba143d1851feefc314dbbd9369aaf2dce4",
+      "slots": 1,
+      "build": "b12548-f8caa5ea3",
+      "params": "5ac94e3a8252f4b5858a71ab60c3e5d5a913f0b398ddbf029b705d154f13e41e",
+      "threads": 4,
+      "context": 8192,
+      "verify_ms": 3287.547169,
+      "load_ms": 4105.910479,
+      "peak_kib": 1857576
+    },
+    "2": {
+      "pid": 24,
+      "birth": "1028096",
+      "role": "d3-nano",
+      "weight": "a4d7563d9622a4c34cc7276a3381c3e27a25bbf8d4c0f5ee2f1404fc89ce2ab9",
+      "server": "522b326d16d96db471d5a9d511c7a4b43efa08ae49204205444e291080fd9720",
+      "archive": "e98e27262d2406be5f0cd7681c7918ba143d1851feefc314dbbd9369aaf2dce4",
+      "slots": 1,
+      "build": "b12548-f8caa5ea3",
+      "params": "5ac94e3a8252f4b5858a71ab60c3e5d5a913f0b398ddbf029b705d154f13e41e",
+      "threads": 4,
+      "context": 8192,
+      "verify_ms": 8293.896046,
+      "load_ms": 1037.884856,
+      "peak_kib": 2705232
+    },
+    "3": {
+      "pid": 56,
+      "birth": "1029861",
+      "role": "qwen35-9b",
+      "weight": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
+      "server": "522b326d16d96db471d5a9d511c7a4b43efa08ae49204205444e291080fd9720",
+      "archive": "e98e27262d2406be5f0cd7681c7918ba143d1851feefc314dbbd9369aaf2dce4",
+      "slots": 1,
+      "build": "b12548-f8caa5ea3",
+      "params": "698c0b123e961b478698276920ab66e850d761beaf4a8afd540ac659be161882",
+      "threads": 4,
+      "context": 32768,
+      "verify_ms": 5768.915158,
+      "load_ms": 6252.142749,
+      "peak_kib": 9425332
+    }
+  },
+  "judges": {
+    "d1-2b": {
+      "generation": 1,
+      "confidence": 0.9766800567555978,
+      "choice": "unknown",
+      "ms": 2235.345497,
+      "response": "86cf5c1a2a4e4d777e8bc8809b725d9118db074a7d9eedea294fc65b596a824f"
+    },
+    "d3-nano": {
+      "generation": 2,
+      "confidence": 0.7564968440119944,
+      "choice": "9007199254740998",
+      "ms": 7677.371752,
+      "response": "6b4fccfe6624a2a9daaa6d1c3bbdbc605ac6fe234bb6f80e9124df3feba1daad"
+    }
+  },
+  "reason": "disagree",
+  "blind": {
+    "issuer": "8ef206711c9e1d201017ecdb44de5d750d2916f9ca2705fbae2acdeb65ad85d0",
+    "dispatched": [
+      {
+        "status": "ok",
+        "id": 2,
+        "epoch": 1,
+        "scope_digest": "8ef206711c9e1d201017ecdb44de5d750d2916f9ca2705fbae2acdeb65ad85d0",
+        "input_digest": "a4d8dc815fd356820abe6eb0cfd532dc1b4c5c19a7e2c2e4bb61b50591f219fc",
+        "queue_ms": 0.16,
+        "elapsed_ms": 28680.44,
+        "rust_dispatch": true,
+        "reuse": false,
+        "generation": 3,
+        "request": "a4d8dc815fd356820abe6eb0cfd532dc1b4c5c19a7e2c2e4bb61b50591f219fc",
+        "response": "9eb0f501d1435137e9b23ed446f435cabfc88a86a1b37e305aa324c3d730203e",
+        "ms": 16500.494636
+      }
+    ],
+    "native": [
+      {
+        "native": "cc29233bf42691f69b8d2dd1f82afa28de46c3c2889b225803a082b710cab6d5",
+        "withdrawn": false,
+        "comparison": "a4d8dc815fd356820abe6eb0cfd532dc1b4c5c19a7e2c2e4bb61b50591f219fc",
+        "usage": {
+          "completion_tokens": 6,
+          "prompt_tokens": 352,
+          "total_tokens": 358,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          }
+        },
+        "ms": 16500.494636,
+        "bytes": 1193,
+        "request": "a4d8dc815fd356820abe6eb0cfd532dc1b4c5c19a7e2c2e4bb61b50591f219fc",
+        "response": "9eb0f501d1435137e9b23ed446f435cabfc88a86a1b37e305aa324c3d730203e",
+        "first_ms": {
+          "content": 14347.977054
+        },
+        "peak_kib": 9558532,
+        "pid": 56,
+        "budget": {
+          "window": 16384,
+          "estimate": 177,
+          "material": 340,
+          "rendered": 352,
+          "prompt_sha256": "95beac321277e5c7bd34e0d3e6dd78834178d1870740b168e6203eb17ea81d40",
+          "reserved": 256
+        },
+        "preflight_ms": 11.541318,
+        "timings": {
+          "cache_n": 0,
+          "prompt_n": 352,
+          "prompt_ms": 14343.044,
+          "prompt_per_token_ms": 40.74728409090909,
+          "prompt_per_second": 24.54151294522976,
+          "predicted_n": 6,
+          "predicted_ms": 2152.519,
+          "predicted_per_token_ms": 430.5038,
+          "predicted_per_second": 2.322859867903605
+        }
+      }
+    ],
+    "methods": [
+      "server/discover",
+      "initialize",
+      "notifications/initialized",
+      "tools/list"
+    ],
+    "tools": [],
+    "elapsed_ms": 29555.722547,
+    "answer": "0b81accf5af639524d48beb15f1c77ff37c7e30f973d834e7f1ab44846710000",
+    "first_upstream_ms": 27306.518173
+  },
+  "investigation": {
+    "issuer": "8ef206711c9e1d201017ecdb44de5d750d2916f9ca2705fbae2acdeb65ad85d0",
+    "dispatched": [
+      {
+        "status": "ok",
+        "id": 3,
+        "epoch": 1,
+        "scope_digest": "8ef206711c9e1d201017ecdb44de5d750d2916f9ca2705fbae2acdeb65ad85d0",
+        "input_digest": "cf71d447fdfac80472807c3e0adf5516209601731f910dffe0b64f6abddca729",
+        "queue_ms": 3.052,
+        "elapsed_ms": 43305.826,
+        "rust_dispatch": true,
+        "reuse": false,
+        "generation": 3,
+        "request": "cf71d447fdfac80472807c3e0adf5516209601731f910dffe0b64f6abddca729",
+        "response": "aeb8f8354c7472a427b72033e1becd54628fe676a576cf200a23de43ddfcad7f",
+        "ms": 43281.82976
+      },
+      {
+        "status": "ok",
+        "id": 4,
+        "epoch": 1,
+        "scope_digest": "8ef206711c9e1d201017ecdb44de5d750d2916f9ca2705fbae2acdeb65ad85d0",
+        "input_digest": "6e886ebeee30f236a1d243cb2477adf163d1b99bbb04844a49c0f0b371e0c2e7",
+        "queue_ms": 0.158,
+        "elapsed_ms": 43195.891,
+        "rust_dispatch": true,
+        "reuse": false,
+        "generation": 3,
+        "request": "6e886ebeee30f236a1d243cb2477adf163d1b99bbb04844a49c0f0b371e0c2e7",
+        "response": "f445973ea711a5e4505e51945e50d9cdbfeaabda366f283ca6894e22f9158927",
+        "ms": 43177.240021
+      }
+    ],
+    "native": [
+      {
+        "native": "d5520f10c58a35628e4264f4c58d72fbd919238f085f53606176e1fde1f69cec",
+        "withdrawn": false,
+        "comparison": "cf71d447fdfac80472807c3e0adf5516209601731f910dffe0b64f6abddca729",
+        "usage": {
+          "completion_tokens": 36,
+          "prompt_tokens": 877,
+          "total_tokens": 913,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          }
+        },
+        "ms": 43281.82976,
+        "bytes": 1806,
+        "request": "cf71d447fdfac80472807c3e0adf5516209601731f910dffe0b64f6abddca729",
+        "response": "aeb8f8354c7472a427b72033e1becd54628fe676a576cf200a23de43ddfcad7f",
+        "first_ms": {
+          "tool_calls": 38158.72977
+        },
+        "peak_kib": 9688652,
+        "pid": 56,
+        "budget": {
+          "window": 16384,
+          "estimate": 407,
+          "material": 643,
+          "rendered": 877,
+          "prompt_sha256": "4a53839f5a4f6e3e0abd2b10756dd602ceb2de1fd6d134b7ceb26662eb241ef2",
+          "reserved": 256
+        },
+        "preflight_ms": 19.626655,
+        "timings": {
+          "cache_n": 0,
+          "prompt_n": 877,
+          "prompt_ms": 33889.045,
+          "prompt_per_token_ms": 38.6420125427594,
+          "prompt_per_second": 25.878569313475783,
+          "predicted_n": 36,
+          "predicted_ms": 9385.046,
+          "predicted_per_token_ms": 268.14417142857144,
+          "predicted_per_second": 3.729337075172567
+        }
+      },
+      {
+        "native": "2e9674dbb65453fc21f4933b59ef54ad1a9bfacfab77c5e512ed9123a80e9395",
+        "withdrawn": true,
+        "comparison": "33962dd266135d5e356f7995c827cedf44a407c0dd2ab976fff4e0bdddcfd593",
+        "usage": {
+          "completion_tokens": 29,
+          "prompt_tokens": 843,
+          "total_tokens": 872,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          }
+        },
+        "ms": 43177.240021,
+        "bytes": 2534,
+        "request": "6e886ebeee30f236a1d243cb2477adf163d1b99bbb04844a49c0f0b371e0c2e7",
+        "response": "f445973ea711a5e4505e51945e50d9cdbfeaabda366f283ca6894e22f9158927",
+        "first_ms": {
+          "content": 34921.994893
+        },
+        "peak_kib": 9687936,
+        "pid": 56,
+        "budget": {
+          "window": 16384,
+          "estimate": 443,
+          "material": 797,
+          "rendered": 843,
+          "prompt_sha256": "c9f57d14488f3a7b3538f2b5609b37755f025fc2fbc30e6f29a4fd7bcdaab663",
+          "reserved": 256
+        },
+        "preflight_ms": 14.307447,
+        "timings": {
+          "cache_n": 0,
+          "prompt_n": 843,
+          "prompt_ms": 34916.142,
+          "prompt_per_token_ms": 41.41891103202847,
+          "prompt_per_second": 24.143560877945795,
+          "predicted_n": 29,
+          "predicted_ms": 8254.595,
+          "predicted_per_token_ms": 294.8069642857143,
+          "predicted_per_second": 3.392050124809273
+        }
+      }
+    ],
+    "methods": [
+      "server/discover",
+      "initialize",
+      "notifications/initialized",
+      "tools/list",
+      "tools/call"
+    ],
+    "tools": [
+      {
+        "name": "read_source_witness",
+        "call_sha256": "61b01d040cc600dfbd295dc8c8b445e3534cde4b8ce7bda48b7014cb055ed78a",
+        "facts_sha256": "21360b2a0f6f205f9cecb9ebe58604b53d0a816923982a7167634ccc66151a72",
+        "tool_ms": 0.066886
+      }
+    ],
+    "elapsed_ms": 87528.5587,
+    "answer": "a2847d378df6cf2aa6ef2b6d343f706270ef5f8f8262104c8dec88546d87588c",
+    "first_upstream_ms": 39061.973915
+  },
+  "direct_result": "c823556d59da117316fcb7979207bac1ce374af97d895978a759855cdd44a5dd",
+  "readback": {
+    "source": "40bc7292dcd85241ebccdf3094bc442ce310fd91906b5a9d1eb79573d8228f04",
+    "counts": {
+      "CNY": 2,
+      "EUR": 1
+    },
+    "minor": {
+      "CNY": 24689,
+      "EUR": 12345
+    },
+    "rivals": 3,
+    "status": "unresolved",
+    "readback_ms": 0.76807,
+    "consistent": true,
+    "elapsed_ms": 143928.166145,
+    "blind_consistent": true
+  },
+  "adopted": false
+}

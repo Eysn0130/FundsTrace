@@ -10,6 +10,8 @@ COMMON=('worker.py','stage.py','harness.py','driver.py','meter.py')
 PROGRAMS={
  'sessions':('sessions.py','workloads.py','citation.py','skill_probe.mjs','cli_box.py'),
  'dialogue':('dialogue.py',),
+ 'mixed':('mixed.py','faults.py','workloads.py','dialogue.py'),
+ 'workloads':('workloads.py','cli_box.py'),
  'interaction':('interaction.py','faults.py','workloads.py','cli_box.py'),
  'flow':('flow.py','workloads.py','cli_box.py','score.py','readback.py','truth.py'),
  'duel':('duel.py','workloads.py','cli_box.py'),
@@ -19,6 +21,8 @@ PROGRAMS={
  'faults':('faults.py',),
  'lifetime':('lifetime.py','faults.py'),
  'circuit':('circuit.py','faults.py'),
+ 'cli_play':('cli_play.py','live.py','live_box.py','live_plugin.mjs','sessions.py',
+             'workloads.py','citation.py','skill_probe.mjs','cli_box.py'),
  'live':('live.py','live_box.py','live_plugin.mjs','sessions.py','workloads.py',
          'citation.py','skill_probe.mjs','cli_box.py'),
  'probe':('sessions.py','workloads.py','citation.py','skill_probe.mjs','cli_box.py','check_box.py'),
@@ -60,13 +64,13 @@ def run(root,out,program,*params):
         expose(node)
         expose(stage)
         expose(PROFILE.absolute())
-    roles={'interaction':[QWEN],'flow':[*FIRST,QWEN],'duel':[QWEN],'probe':[],'sessions':[QWEN,EMBED],'dialogue':[QWEN],
+    roles={'workloads':[QWEN,EMBED],'cli_play':[QWEN],'interaction':[QWEN],'flow':[*FIRST,QWEN],'duel':[QWEN],'probe':[],'sessions':[QWEN,EMBED],'dialogue':[QWEN],
            'circuit':[FIRST[0],EMBED],'lifetime':list(FIRST),'live':[QWEN,EMBED],'faults':[*FIRST,EMBED],'products':[QWEN,EMBED]}.get(program,[*FIRST,QWEN,EMBED])
     for role in roles:
         expose(root/(role+'.gguf'))
     entry='check_box.py' if program=='probe' else program+'.py'
     argv=[root]
-    if program in ('interaction','flow','ablate','faults','products','lifetime','circuit','duel'):
+    if program in ('mixed','workloads','interaction','flow','ablate','faults','products','lifetime','circuit','duel'):
         expose(root/'dev/input','/packets')
         argv.append('/packets')
     argv+=['/results/receipts',*params]

@@ -192,7 +192,14 @@ def score(root,names):
     packets,labels,summary=freeze_check(root)
     out=dict(dataset=summary,reference=names[0],runs={})
     for n,name in enumerate(names):
-        row,votes=read_run(root/name,packets,labels)
+        arm=root/name
+        if arm.is_dir():
+            meter=decode((arm/'meter').read_bytes())
+            check(meter['exit']==meter['survivors']==0 and meter['samples']>0,'unclean control')
+            row,votes=read_run(arm/'receipts',packets,labels,attested=True)
+            row['meter']=meter
+        else:
+            row,votes=read_run(arm,packets,labels)
         if n==0:
             ref=votes
         else:

@@ -11,8 +11,13 @@ from worker import FIRST,QWEN,EMBED,check,choice,decode,sha,stage
 
 def summarize(root,name):
     packets,labels,_=freeze_check(root)
-    baseline={(r['role'],r['i']):r for r in map(decode,(root/'control').read_bytes().splitlines()) if 'i' in r}
-    native=[decode(x) for x in (root/'product1').read_bytes().splitlines()]
+    control=root/'control'
+    if control.is_dir():
+        stat=decode((control/'meter').read_bytes())
+        check(stat['exit']==stat['survivors']==0 and stat['samples']>0,'control did not finish')
+        control=control/'receipts'
+    baseline={(r['role'],r['i']):r for r in map(decode,control.read_bytes().splitlines()) if 'i' in r}
+    native=[decode(x) for x in result(root/'product1','workloads')[0].splitlines()]
     kb=native[1]['kb']
     items=defaultdict(list)
     raw,pin=result(root/name,'ablate')

@@ -5,21 +5,19 @@ measure and harden the isolated candidate. No Windows runs or GPU jobs.
 Laptop placement remains simulation only. Preserve earlier evidence and partials.
 M5 verified at 73da4b0c66961bec47cd808edaa41abdb7b4f947.
 
-### M19 Verify interrupted review, withheld source and same-budget retry
-Parent e97809e0baf98eef5c2a65e84658a13e00d571f9. Verify this candidate with git rev-parse HEAD and remote.
-Binary 94d43c3a259e8d1184988ddbf800b9e493248a27581f147a294ab1e11791c8a3.
-22 Rust, 33 Python, Clippy. Ten real alternating DSH turns 10/10, two
-page reads, 6/6 ranks. See evidence/live_long.json and interaction.json.
-Malformed chat refused without displacement. Authorized chat reaped active
-review and delivered one correct citation. Separate withdrawal withheld
-a real MCP reply and refused stale work. Fresh blind retry waited 19.19 s,
-matched original request and initial wrong abstention within 360 s. Zero
-adoptions, OOM or survivors. Isolated runner records failures separately.
-Session 21895 in /workspace/ft5/dev/chain18 runs flow serial 2 budget.
-Next reconcile with interaction_report.py. Build a native SSE relay for
-text-only sessions and measure actual CLI events. Recheck interruption,
-run longer dialogue, Q profiles, then commit candidate and fresh holdout
-before collection. Preserve earlier results and limits.
+### M20 Relay verified text frames into the real CLI and measure client delivery
+Parent 6b3d6c8797a0609ac1d27d77b75a1b0f9546ff13. Verify this candidate with git rev-parse HEAD and remote.
+Binary 4cc957b098534edec7d8cfcc37635b05895675ce877cc94612d8ae6d6f0fe9f3.
+22 Rust, 36 Python, Clippy. See evidence/chain18.json. Direct and Rust
+blind plus budget investigation match after call ID mapping, exact readback,
+unresolved. CLI pilot six correct per arm. P50 first CLI text 11.85 to
+5.81 s, P95 final 21.22 to 21.45 s. Combined pilot only. One provisional
+then revoke withheld final. Launch requires private network. Updated RUN.
+Session 32370 in /workspace/ft5/dev runs mix20_serial then mix20_resident.
+Next score with mixed_report.py, inspect any timeouts. Repeat three CLI
+arms with longer histories and Q profiles. Recheck current binary and
+resource limits. Freeze and push fresh commitment before blind collection.
+No OOM, adoption, Windows or GPU run.
 
 ## Permanent priority · ordinary Windows laptops
 

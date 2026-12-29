@@ -261,6 +261,11 @@ class Conversation:
 
 def drive(root,host):
     proc=subprocess.Popen(command(root),env={},stdin=-1,stdout=-1)
+    def relay(piece):
+        check(host.active() and piece,'expired before provisional delivery')
+        proc.stdin.write((encode(dict(status=200,mime='text/event-stream',body=piece,partial=True))+'\n').encode())
+        proc.stdin.flush()
+    host.relay=relay
     try:
         while True:
             check(select.select([proc.stdout],[],[],245)[0],'CLI timeout')
@@ -271,7 +276,7 @@ def drive(root,host):
                 if msg['exit']:
                     # Only the isolated runner's bounded, redacted startup
                     # diagnostics are sent to the external scratch log.
-                    if host.kind=='probe':
+                    if host.kind in ('probe','text-probe'):
                         print(host.n,host.gate.methods,msg['diagnostic'],file=sys.stderr)
                     raise ValueError('CLI exit')
                 check(host.done and msg['result']==dict(turns=len(host.tasks),sessions=2)
