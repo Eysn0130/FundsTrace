@@ -1617,7 +1617,7 @@ def open_questions(case_id, flow_ids=None):
         fact = row["sha256"], row["member_path"], first
         if row["state"] == "counted":
             fact, others = payments[row["flow_id"]]
-            if others - asking:
+            if others - asking and not row.get("book"):  # a file's question leaves out what another book settles
                 continue
             fact = ("currency", row["book"]) if row.get("book") else fact
         elif row["flow_id"] is not None:
