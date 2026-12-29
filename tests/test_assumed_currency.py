@@ -385,3 +385,22 @@ def test_the_answer_stands_when_the_file_that_raised_the_question_is_withdrawn(c
     assert stats["currency_files"] == {"waiting": 0, "answered": 1}
     withdraw(client, case, jobs, True)
     assert two_books(case) == ({"USD": 5}, 0) and not source_ledger.open_questions(case)
+
+
+def test_the_next_start_keeps_the_question_and_the_currency_lent(client, make_case):
+    """The first start after an import reads the number cells again and derives the groups of one side anew."""
+    asked, lent, says = int(make_case("asked")), int(make_case("lent")), ("balance",)
+    payer, payee, found = account(0), account(1), rows(3)
+    brought(client, asked, {payer: written(payer, found[:1], "USD", says)}, {payer: written(payer, found, NONE, says)})
+    brought(client, lent, {payer: written(payer, [{**found[0], "peer": payee}], "USD")},
+            {payee: mirrored(payee, payer, found[:1], NONE, (), seconds=3 * 3600)})
+
+    def state():
+        return len(source_ledger.open_questions(asked)), two_books(asked), two_books(lent)
+
+    before = state()
+    assert before == (2, ({"USD": 1, "CNY": 2}, 0), ({"USD": 2}, 1))
+    db.x("update same_side_state set numbers_version=''")
+    same_side_pairs.ensure()
+    settle()
+    assert state() == before
