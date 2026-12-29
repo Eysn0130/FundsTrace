@@ -754,3 +754,23 @@ def test_rows_printed_again_below_wait_with_the_table_and_take_its_answer(client
     assert len(waits) == 13 and set(questions.values()) == {owed_tables.REASONS[owed_tables.WAITS[owed_tables.CARD]]}
     settle(client, database, int(case), "out", row=5)
     assert set(_booked(client, case).values()) == {"out"}
+
+
+@pytest.mark.parametrize("kind,falls,rises,asks", [
+    (DEBT, "收货", "付款", True), (DEBT, "进货", "付款", True), (DEBT, "发货", "收款", True),
+    # The other sign for the same ledger; words that name only goods.
+    (HELD, "收货", "付款", True), (HELD, "发货", "收款", True),
+    # A bank prints these: the holder pays for goods, and a customer calls what it sends 付款.
+    (HELD, "进货", "付款", False), (HELD, "付款", "收款", False), (HELD, "付货款", "销售", False)])
+def test_goods_on_one_sign_and_their_money_on_the_other_ask_whose_balance_it_is(client, make_case, kind, falls, rises, asks):
+    moves = [(falls if money[0] == "-" else rises, money) for _, money in PLAIN]
+    headers, rows = _each_row(_rows(moves, kind, signed=True), BANK, ["日期", "摘要", "金额", "余额"])
+    _, waits, _, records, _ = _read(client, make_case, [], headers, rows)
+    assert waits == [] and _says_money(records) == (not asks)
+
+
+def test_goods_named_once_ask_nothing(client, make_case):
+    moves = [(("收货" if at == 1 else "转账") if money[0] == "-" else "付款", money) for at, (_, money) in enumerate(PLAIN)]
+    headers, rows = _each_row(_rows(moves, HELD, signed=True), BANK, ["日期", "摘要", "金额", "余额"])
+    _, waits, _, records, _ = _read(client, make_case, [], headers, rows)
+    assert waits == [] and _says_money(records)

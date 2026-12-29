@@ -181,6 +181,33 @@ def due(text):
     return bool(re.search(r"计费|进货(?!款)|应[交缴](?!款)", text or "")) and not re.search("退|返|冲|沖|撤", text)
 
 
+_TRADE = (("came", re.compile(r"(?:收货|到货|入库)(?!款)")), ("bought", re.compile(r"(?:进货|购货)(?!款)")),
+          ("went", re.compile(r"(?:发货|出货|出库)(?!款)")), ("sold", re.compile(r"(?:销售|销货)(?!款|收入|收款|回款)")),
+          ("paid", re.compile(r"(?:付款|付货款|支付货款)(?!人|方|账|帐|户|行|码)")),
+          ("received", re.compile(r"(?<!代)收款(?!人|方|账|帐|户|行|码)|回款|收货款")))
+
+
+def trade(text):
+    """Whether the row names goods that came or went, or the money for them; None where it names both or a return."""
+    if not text or re.search("退|返|冲|沖|撤", text):
+        return None
+    found = {name for name, words in _TRADE if words.search(text)}
+    return found.pop() if len(found) == 1 else None
+
+
+def traded(rows, moved):
+    """Whether goods stand on one sign and the money for them on the other, each at least twice and nearly always so: a
+    running account with a supplier or a customer. 进货 on money paid and a customer's 付款 on money received are what a
+    bank prints too, so against that way round only words that name the goods themselves count."""
+    told = Counter((fact.get("trade"), moved[fact["row"]] > 0) for fact in rows if fact.get("trade") and moved.get(fact["row"]))
+
+    def stands(names, side):
+        ours, others = sum(told[name, side] for name in names), sum(told[name, not side] for name in names)
+        return ours >= 2 and ours > 4 * others
+    return any(stands(goods, True) and stands((money,), False) or stands(goods[:1], False) and stands((money,), True)
+               for goods, money in ((("came", "bought"), "paid"), (("went", "sold"), "received")))
+
+
 def says(text):
     """What the row's words say of its money: "out" (spent, paid), "in" (wages, a receipt), "lent" (what is owed on a
     loan rises by it), "back" (it falls by it) or None."""
@@ -271,7 +298,8 @@ def unshown(facts, outcomes, bases, apart, movements):
         # against it, it passes for a bank's statement (a named limit: a loan printed so, whose words say nothing).
         books = [book for book in _accounts(rows) if any(fact["row"] in resting for fact in book)
                  and not held(book, moved) and not agreed(book, {**signs, **moved})
-                 and not (signs and exported(book) and rows[0].get("titled") != PARTY and not rows[0].get("owed") and not contradicted(book, {**signs, **moved}))]
+                 and not (signs and exported(book) and rows[0].get("titled") != PARTY and not rows[0].get("owed") and not contradicted(book, {**signs, **moved})
+                         and not traded(book, {**signs, **moved}))]
         if books:
             found.append((rows, books, moved))
     return found

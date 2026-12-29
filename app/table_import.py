@@ -13352,6 +13352,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "ledger_side": bool(sign) and any(owed_tables.ledger_side(item.get("source_name") if sign["column"] else _text(_value(row, item)))
                                           for field in (("income_amt", "expense_amt") if sign["column"] else ("direction",))
                                           for item in candidates.get(field, ()) if "index" in item),
+        "trade": owed_tables.trade(text) or owed_tables.trade(book.get("type")) or owed_tables.trade(book.get("words")),
         "says_sides": bool(sign and sign["column"]) and owed_tables.says_sides(*(next((
             item.get("source_name") for item in candidates.get(field, ()) if "index" in item), "") for field in ("income_amt", "expense_amt"))),
         "says": owed_tables.says(text or book.get("words")) or ("out" if book.get("shop") else None),
