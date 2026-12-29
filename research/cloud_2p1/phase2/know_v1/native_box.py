@@ -66,7 +66,7 @@ def identities():
 
 
 def command(folder,*,stage,mode):
-    require(stage in ("probe","measure","withdraw","empty") and mode in ("registered","reference","pinned"),
+    require(stage in ("probe","measure","withdraw","empty") and mode in ("registered","reference","pinned","rehearsal"),
             "unregistered projection")
     safe(folder)
     for p in (folder,folder/"cases",folder/"result"):
@@ -111,7 +111,7 @@ def command(folder,*,stage,mode):
         expose(PRIVATE/"models/verified.json",WORK/"models/verified.json")
         peer_package.verify()
         expose(peer_package.HOOKS/"source/clock_v1.py",LAB/"clock_v1.py")
-        if mode!="registered" or stage=="probe":
+        if mode in ("reference","pinned") or stage=="probe":
             peer_recheck.verify()
             expose(peer_recheck.executable("first"),LAB/"ft25-runtime")
             expose(peer_package.HOOKS/"source/bridge_v2.py",LAB/"bridge_v2.py")
@@ -129,7 +129,11 @@ def create(label):
 
 def execute(folder,stage,mode):
     require(folder.name.startswith("box-") and folder==scratch(folder.name[4:]),"unknown experiment")
-    if stage!="probe":
+    if mode=="rehearsal":
+        from . import native_practice
+        require(stage!="probe" and fresh.binary(native_practice.public())==(folder/"questions.json").read_bytes(),
+                "not the public rehearsal")
+    elif stage!="probe":
         from . import native_lock
         native_lock.check_permit(folder,stage,mode)
     args=command(folder,stage=stage,mode=mode)
@@ -144,7 +148,7 @@ def execute(folder,stage,mode):
         elapsed=round(monotonic()-start,3)
     require(identities()==manifest and fresh.digest((folder/"questions.json").read_bytes())==mark["cases"],
             "mounted file changed while running")
-    if stage=="probe" or mode!="registered":
+    if stage=="probe" or mode in ("reference","pinned"):
         peer_recheck.verify()
     receipt=dict(**mark,elapsed=elapsed,exit=trial.returncode,
                  log=fresh.digest((folder/(stage+".log")).read_bytes()))

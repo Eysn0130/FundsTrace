@@ -109,7 +109,7 @@ def question(folder,client,rt,trace,kind,key,sample,expected):
                 assert_question(q,item["packet"])
                 trace.inputs[key]=item["packet"]
                 record(key+"-bound.json",item)
-                for arm in ("single","two"):
+                for arm in (() if kind=="rehearsal" else ("single","two")):
                     assert_question(q,item["packet"])
                     print("start",arm,sample.kind,flush=True)
                     observed=measure.observe(rt,q,arm)
@@ -117,7 +117,7 @@ def question(folder,client,rt,trace,kind,key,sample,expected):
                     print("done",arm,sample.kind,flush=True)
                     require(q.active(),"question moved")
     except (Incomplete,Unavailable) as result:
-        require(kind=="controls" and not admitted and "admission" not in item, "registration failed after opening")
+        require(kind in ("controls","rehearsal") and not admitted and "admission" not in item, "registration failed after opening")
         item.update(admission="unavailable",reason=str(result))
     compare.authorization()
     require([asdict(s) for s in ordinary.active_sources(item["case"])]==item["registered"],"extra sources")
@@ -158,6 +158,8 @@ def measure_batch(folder,client,mode,cohort,samples):
                     with trace.work(k):
                         completed[k]=question(folder,client,runtime,trace,cohort["kind"],k,samples[k],
                                               cohort.get("bindings",{}).get(k))
+                if mode=="rehearsal":
+                    require(not runtime._processes and not host.events,"inference during rehearsal")
                 runtime.close()
                 require(not runtime._processes and host.running is None,"surviving process")
                 trace.log("measured",elapsed_s=round(monotonic()-started,3))
@@ -166,7 +168,44 @@ def measure_batch(folder,client,mode,cohort,samples):
     record("complete.json",dict(completed=completed,mode=mode,cohort=cohort["kind"]))
 
 
-def retire(client,samples,*,empty):
+def preview(case,item,sample):
+    """A direction position here is an uncommitted preview. No batch to withdraw."""
+    from app import db
+    from app.services import imports
+    key,=item["ready"]
+    row=imports._session(case,key)
+    body,=sample.bodies
+    require(int(row["case_id"])==case and row["stage"]=="ready" and
+            row["sha256"]==fresh.digest(body) and row["suffix"]==".csv","preview changed on restart")
+    with imports._source(row,snapshot=True) as source:
+        require(source.read()==body,"changed cold original")
+    proof=json.loads(row["request_json"])["_ready_evidence_v1"]
+    require(proof["layout_source_rows"]==len(body.decode().splitlines()) and
+            len(db.q_raw("select 1 from import_sessions where case_id=?",[case]))==1 and
+            not db.q_raw("select 1 from import_column_decisions where import_id=?",[key]),"preview scope changed")
+
+
+def library_end(folder,item,kind,*,empty):
+    from app.services.knowledge import lookup,library
+    from . import local_library as lib
+    if "edition" not in item:
+        require(item["admission"]!="open","lost approval history")
+        return False
+    case=item["case"]
+    with lib.session(folder) as select:
+        grant=select(case)
+        if not empty:
+            require(grant.head and lib.verify(case,kind,grant)==item["edition"],"cold publication mismatch")
+            with grant.publication_lock:
+                require(lookup.bind(case)==grant,"stale before rollback")
+                library.rollback(grant.root,library.state(grant.root),engine=None)
+                require(not lookup.bind(case).head and lookup.bind(case).sequence>grant.sequence,
+                        "authority not retired")
+        require(not lookup.bind(case).head,"retired edition returned")
+    return True
+
+
+def retire(folder,client,samples,*,empty):
     from app import db, analysis_snapshot
     from .. import compare,last_reopen,ordinary
     from ..inventory import inventory,check_flows
@@ -180,6 +219,9 @@ def retire(client,samples,*,empty):
         case=item["case"]
         sources=tuple(intake.Source(**s) for s in item["registered"])
         require(len(sources)==(0 if sample.kind=="direction" else len(sample.bodies)),"missing source")
+        if sample.kind=="direction":
+            preview(case,item,sample)
+        publication=library_end(folder,item,sample.kind,empty=empty)
         if not empty:
             require(ordinary.active_sources(case)==sources and item["revision"]==analysis_snapshot.revision(case),
                     "different case after restart")
@@ -197,7 +239,8 @@ def retire(client,samples,*,empty):
         history=db.q_raw("select source_id,batch_id from import_source_operations where case_id=?",[case])
         require(sorted((v["source_id"],str(v["batch_id"])) for v in history)==
                 sorted((s.upload,s.batch) for s in sources),"operation history lost")
-        results[k]=dict(empty=True,retired=len(sources),reopened=empty)
+        results[k]=dict(empty=True,retired=len(sources),reopened=empty,publication=publication,
+                        preview=sample.kind=="direction")
     record("empty.json" if empty else "withdraw.json",results)
 
 
@@ -205,14 +248,18 @@ def run(stage,mode):
     from . import readiness
     raw=Path("/lab/questions.json").read_bytes()
     cohort=json.loads(raw)
-    require(fresh.binary(cohort)==raw and cohort["mode"]==mode and mode in ("registered","reference","pinned")
-            and cohort["kind"] in ("historical","controls"),"unregistered study")
+    require(fresh.binary(cohort)==raw and cohort["mode"]==mode
+            and ((mode in ("registered","reference","pinned") and cohort["kind"] in ("historical","controls"))
+                 or mode==cohort["kind"]=="rehearsal"),"unregistered study")
     inputs=cohort["questions"]
     samples=readiness.samples(inputs)
     require(sorted(cohort["order"])==sorted(samples),"missing or duplicated input")
     if cohort["kind"]=="historical":
         require(set(samples)=={"window","issuer"} and all(samples[k].kind==k and
                 samples[k].identity()==cohort["bindings"][k]["sources"] for k in samples),"wrong replay")
+    elif mode=="rehearsal":
+        require(sorted(samples)==sorted(fresh.POLICY) and all(s.kind==k for k,s in samples.items()),
+                "public rehearsal only")
     else:
         require(len(samples)==6 and all(sum(s.kind==k for s in samples.values())==2 for k in fresh.POLICY),
                 "wrong native population")
@@ -229,4 +276,4 @@ def run(stage,mode):
             measure_batch(folder,client,mode,cohort,samples)
         else:
             require(stage in ("withdraw","empty"),"unknown stage")
-            retire(client,samples,empty=stage=="empty")
+            retire(folder,client,samples,empty=stage=="empty")
