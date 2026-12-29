@@ -250,6 +250,22 @@ describe('bank feedback ZIP import dialog', () => {
     expect(await screen.findByText(/升级重读/, { selector: 'p' })).toBeTruthy();
   });
 
+  it('names the files and sheets an import left out, past three how many more, and nothing without any', async () => {
+    const table: NonNullable<ImportJob['result']>['table_summary'] = { profile: 'synthetic', record_total: 9, accepted: 2, unresolved: 7, non_monetary: 0,
+      non_transaction: 0, auxiliary: 0, reason_counts: {}, currency_totals: {}, members: [], member_names: { 'raw.csv': '合成登记.csv' } };
+    const failures = [{ member_path: 'raw.csv', reason: '未识别表头', rows: 3 }, { member_path: '网银.xls/worksheets/0002', reason: '网银.xls 第2张表：未识别表头', rows: 2 },
+      { member_path: '说明.docx', reason: '文件损坏、加密或不是能识别的表格' }, { member_path: 'c.csv', reason: '未识别表头' }, { member_path: 'd.csv', reason: '未识别表头' }];
+    const record = (name: string, count: number): ImportSession => ({ case_id: '1', import_id: `SYN-${count}`, filename: name, surface: 'v1', mode: 'B', mapping: preview.mapping,
+      stage: 'done', source_state: 'retained', source_available: true, recoverable: false, created_at: '2026-01-01T00:00:00Z', expires_at: null,
+      error_code: null, attempt: 1, request: null, result: { ...result(), feedback: undefined, table_summary: { ...table, member_failures: failures.slice(0, count) } } });
+    const client = clientFor(); client.imports = vi.fn(async () => ({ case_id: '1', items: [record('five.zip', 5), record('three.zip', 3), record('none.zip', 0)] }));
+    render(<ImportHistoryDialog target={{ caseId: '1', name: '合成案件' }} client={client} scopeSignal={new AbortController().signal} onClose={vi.fn()} onOpen={vi.fn()} />);
+    await screen.findByText('five.zip');
+    const listed = (name: string) => within(screen.getByText(name).closest('article')!).queryAllByRole('listitem').map(entry => entry.textContent);
+    const first = ['未导入：合成登记.csv（未识别表头）', '未导入：网银.xls 第2张表：未识别表头', '未导入：说明.docx（文件损坏、加密或不是能识别的表格）'];
+    expect([listed('five.zip'), listed('three.zip'), listed('none.zip')]).toEqual([[...first, '另有 2 个未导入'], first, []]);
+  });
+
   it('says in one line that an import interrupted by the last stop completed at startup', async () => {
     const record: ImportSession = { case_id: '1', import_id: 'SYN-IMPORT', filename: 'synthetic.zip', surface: 'v1', mode: 'B', mapping: preview.mapping,
       stage: 'done', source_state: 'retained', source_available: true, recoverable: false, created_at: '2026-01-01T00:00:00Z', expires_at: null,

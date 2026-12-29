@@ -3,13 +3,22 @@ import { RESUMED_LINE } from './resumed-import';
 import { UpgradeRereadPanel } from './UpgradeRereadPanel';
 import { canWithdrawColumn, sourceIssueMessage } from './import-workflow.mjs';
 import { fieldNames } from './import-fields';
-import type { CleanupResult, ColumnUseDecisions, ImportSession } from '../../../contracts/api-v1';
+import { refusedMember } from './ImportDetails';
+import type { CleanupResult, ColumnUseDecisions, ImportSession, TableSummary } from '../../../contracts/api-v1';
 import { Modal } from '../components/Modal';
 import { displayOperationalTime } from '../lib/format';
 import type { FundsCaseClientV1, FundsCaseContextV1, FundsHostActionsV1 } from '../panel/host';
 import { linkAbortSignal } from '../panel/cancellation';
 
 const stages = { ready: '等待确认', parsing: '正在解析', importing: '正在写入', done: '已完成', error: '未完成' };
+
+// Files and sheets that were not imported, in the receipt's words; past a few, how many more it lists.
+const LISTED = 3;
+const refused = (summary: TableSummary) => {
+  const failures = summary.member_failures ?? [];
+  return failures.length > 0 && <ul className="history-refused" aria-label="未导入的文件">{failures.slice(0, LISTED).map(failure => <li key={failure.member_path}>{refusedMember(summary, failure)}</li>)}
+    {failures.length > LISTED && <li>另有 {failures.length - LISTED} 个未导入</li>}</ul>;
+};
 
 // Inspect the saved revision without creating a new preview or scheduling any work.
 function ReadyFields({ client, signal, importId, revision, onCheck, onWithdraw, busy }: {
@@ -169,7 +178,7 @@ export function ImportHistoryDialog({ target, client, scopeSignal, importId, act
         <div className="history-description"><strong>{item.filename}</strong><p>{displayOperationalTime(item.created_at)} · {stages[item.stage]}{item.replaces_source_id && ' · 确认导入后替换原批次'}{item.attempt > 0 ? ` · 已尝试 ${item.attempt} 次` : ''}{item.upgrade_reread ? (item.upgrade_reverted ? ' · 升级重读（已退回）' : ' · 升级重读') : ''}</p>
           {item.result && (item.result.feedback ? <><p>自动处理完成 · 已保存 {item.result.feedback.record_total} 条记录</p><p>新增流水记录 {item.result.ok} 条 · 重复 {item.result.rows_dup} 条 · 已配对冲正/撤销 {item.result.feedback.cancelled ?? 0} 条（双方均不计有效资金） · 无资金变动 {item.result.feedback.non_monetary ?? 0} 条 · 含义未确定 {(item.result.feedback.unresolved ?? 0) + (item.result.feedback.review ?? 0)} 条 · 来源反馈 {item.result.feedback.non_transaction} 条 · 辅助资料 {item.result.feedback.auxiliary} 条</p>{(item.result.feedback.excluded_flows ?? 0) > 0 && <p className="source-note">本案有 {item.result.feedback.excluded_flows} 条留存来源流水未计入有效统计。</p>}<p className="source-note">含义未确定的记录已独立保留，不计入资金统计。</p></> : item.result.table_summary ? (() => {
             const summary = item.result.table_summary!;
-            return <><p>自动处理完成 · 已保存 {summary.record_total} 条记录</p><p>新增流水记录 {summary.effective_added ?? item.result.ok} 条 · 重复 {item.result.rows_dup} 条 · 本次规则未接纳为流水 {summary.record_total - summary.accepted} 条（含义未确定 {summary.unresolved} 条） · 已配对冲正/撤销 {summary.cancelled ?? 0} 条（双方均不计有效资金）</p>{summary.effective_added != null && summary.effective_added !== item.result.ok && <p className="source-note">本次保留来源流水记录 {item.result.ok} 条，其中新增有效流水记录 {summary.effective_added} 条；已有配对依据的记录不重复进入统计。</p>}{(summary.excluded_flows ?? 0) > 0 && <p className="source-note">本案有 {summary.excluded_flows} 条留存来源流水未计入有效统计。</p>}<p className="source-note">未确定记录保留来源和原因。分析仅使用有效流水，未计入不代表金额为零或没有交易。</p></>;
+            return <><p>自动处理完成 · 已保存 {summary.record_total} 条记录</p><p>新增流水记录 {summary.effective_added ?? item.result.ok} 条 · 重复 {item.result.rows_dup} 条 · 本次规则未接纳为流水 {summary.record_total - summary.accepted} 条（含义未确定 {summary.unresolved} 条） · 已配对冲正/撤销 {summary.cancelled ?? 0} 条（双方均不计有效资金）</p>{summary.effective_added != null && summary.effective_added !== item.result.ok && <p className="source-note">本次保留来源流水记录 {item.result.ok} 条，其中新增有效流水记录 {summary.effective_added} 条；已有配对依据的记录不重复进入统计。</p>}{(summary.excluded_flows ?? 0) > 0 && <p className="source-note">本案有 {summary.excluded_flows} 条留存来源流水未计入有效统计。</p>}<p className="source-note">未确定记录保留来源和原因。分析仅使用有效流水，未计入不代表金额为零或没有交易。</p>{refused(summary)}</>;
           })() : <p>新增流水记录 {item.result.ok} 条 · 重复 {item.result.rows_dup} 条 · 跳过 {item.result.skipped} 行</p>)}
           {item.resumed_after_restart && item.stage === 'done' && <p className="source-note">{item.resumed_notice ?? RESUMED_LINE}。</p>}
           {!item.source_available && <p className="source-note">{item.source_state === 'cleaned' ? '原始上传已清理' : '原始上传不可用'}</p>}
