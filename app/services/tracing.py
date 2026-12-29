@@ -2162,6 +2162,10 @@ def _reachable(case_id, requests, changed, gone):
             if touching and answered:
                 beyond.append((request, anchor, account))
             continue
+        # Past a payment that was sent back the step reads on, however far that is.
+        if request["direction"] == "target" and ledger_navigation.returns(case_id, account):
+            found.append((request, anchor, account))
+            continue
         # A row that waits is no record of a window: a whole ledger alone is read against it.
         place = beyond if answered and all(item.get("waiting") for item in relevant) else found
         own = anchor

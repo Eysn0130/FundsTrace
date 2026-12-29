@@ -868,6 +868,8 @@ def _read(case_id, anchor_id, revision):
         anchor = db.q_raw("select * from effective_visible_flows_among(?,[?::bigint])", [case_id, own["id"]])
     [anchor] = anchor
     decision = ledger_navigation.proven(case_id, anchor["payee_account"], anchor, "target")
+    if past := decision.get("_from"):
+        return _read(case_id, int(past["id"]), revision)
     if (decision["status"] != "pending" or decision["rule"] not in _PENDING
             or not decision["candidates"] or decision.get("_currency_break")):
         return

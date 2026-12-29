@@ -6,6 +6,7 @@ from decimal import Decimal, InvalidOperation
 from functools import lru_cache, wraps
 from itertools import groupby
 import operator
+import re
 from typing import NamedTuple
 
 from . import account_keys, counterparty, db, event_resolution, principal_ledger, scoped_flows, time_precision, transaction_time
@@ -38,6 +39,8 @@ LIMITED = "limited"
 RETAINED = "retained_until"
 # An equal amount or sum whose share of the anchor the balances bound short of the whole, and one they cannot check.
 SHARED, SUM_ALONE = "balance_share", "equal_sum_alone"
+# A payment of the step was, or may have been, sent back (``returned``): the way of the money is open.
+RETURNED = "payment_returned"
 
 
 def _anchor_day(case_id, anchor, source, params):
@@ -368,9 +371,66 @@ def proven(case_id, account, anchor, direction):
     answered instead (``retained_until``): the whole amount was still in the
     account then, whatever later debits it may have funded. ``candidates``
     are the records the rule considered.
+
+    A payment that was sent back is no destination: the trace goes on from its return (``_past_returns``).
     """
     with one_reading():
-        return _by_balances(case_id, account, anchor, _proven(case_id, account, anchor, direction), direction)
+        decision = _by_balances(case_id, account, anchor, _proven(case_id, account, anchor, direction), direction)
+        return _past_returns(case_id, account, anchor, decision) if direction == "target" else decision
+
+
+_RETURN_WORDS = re.compile("退汇|退回|退票|退款|退货|返还|冲正|冲销|撤销|撤消|抹账|拒付")
+_NUMBER_IN_TEXT = re.compile(r"(?<![0-9A-Za-z])[0-9A-Za-z]*[0-9][0-9A-Za-z]*(?![0-9A-Za-z])")
+
+
+def returns(case_id, account):
+    """The receipts of the account whose own text says that money came back. They count as any receipt does: the text
+    decides no amount, only where a trace goes on."""
+    return _once(("returns", case_id, account), lambda: [row for row in db.q_raw(
+        f"""select * from {_flows(case_id, account)} where case_id=? and payee_account=? and self_account=?
+            and payer_account is distinct from payee_account and trade_time is not null and regexp_matches(coalesce(summary,''),?)
+            order by trade_time,id""", [case_id, account, account, _RETURN_WORDS.pattern])])
+
+
+def _returned(case_id, account, payments):
+    """{payment: its return, or None where one only may be}. The return names the payment's own number, which no other
+    payment of the account has, and gives back its whole amount, from the same party where both rows name one. One
+    without such a number that fits otherwise proves nothing, nor does a number beside another amount or party."""
+    found = {}
+    for paid in db.q_raw("select * from effective_flows_among(?,?) order by id", [case_id, sorted({int(row["id"]) for row in payments})]):
+        if paid["trade_time"] is None:
+            continue
+        number = (paid.get("trade_no") or "").strip()
+        for back in returns(case_id, account):
+            if back["trade_time"] < paid["trade_time"] or back["id"] == paid["id"] or back["currency"] != paid["currency"]:
+                continue
+            numbers = {text for text in _NUMBER_IN_TEXT.findall(back["summary"]) if len(text) >= 6}
+            fits = back["amount"] == paid["amount"]
+            party = not back["payer_account"] or not paid["payee_account"] or back["payer_account"] == paid["payee_account"]
+            if len(number) >= 6 and number in numbers:
+                alone = db.q_raw(f"""select count(*) n from {_flows(case_id, account)} where case_id=? and payer_account=?
+                    and self_account=? and trim(trade_no)=?""", [case_id, account, account, number])[0]["n"] == 1
+                named = [other for other in returns(case_id, account) if number in _NUMBER_IN_TEXT.findall(other["summary"])]
+                found[int(paid["id"])] = back if fits and party and alone and len(named) == 1 and back["trade_time"] > paid["trade_time"] else None
+                break
+            if fits and party and back["payer_account"] and not numbers:
+                found.setdefault(int(paid["id"]), None)
+    return found
+
+
+def _past_returns(case_id, account, anchor, decision):
+    """The decision past a payment that was sent back whole: that of the return, ``_from`` which it is read. The money of
+    the receipt is then the money of the return, so only a payment that is the whole receipt is passed. Any other
+    payment sent back, or one that only may have been, leaves the step open."""
+    considered = decision["rows"] or decision["candidates"]
+    back = _returned(case_id, account, considered) if considered and returns(case_id, account) else {}
+    if not back:
+        return decision
+    [first, *more] = considered
+    again = back.get(int(first["id"]))
+    if decision["status"] == "proven" and not more and again and Decimal(str(first["amount"])) == Decimal(str(anchor["amount"])):
+        return {"_from": again, **proven(case_id, account, again, "target")}
+    return {"status": "pending", "rule": RETURNED, "rows": [], "candidates": considered}
 
 
 def _by_balances(case_id, account, anchor, decision, direction):
@@ -2054,7 +2114,9 @@ def proof(case_id, account, anchor, decision, direction):
     The decision itself is unchanged, and the grade is never stored.
     """
     with db.read_lock():
-        return _proof(case_id, account, anchor, decision, direction)
+        past = decision.get("_from")
+        graded = _proof(case_id, account, past or anchor, decision, direction)
+        return {**graded, "sentence": "先付出的一笔已按原流水号核对为退回，退回后：" + graded["sentence"]} if past and graded else graded
 
 
 def _proof(case_id, account, anchor, decision, direction):
