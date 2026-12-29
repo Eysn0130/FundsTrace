@@ -52,7 +52,8 @@ def test_a_card_bill_without_flags_or_balances_reads_its_signs_by_the_class_of_i
     # A class that goes either way follows the signs the others explain.
     assert read(BILL, bill(("消费", "100.00"), ("还款", "-50.00"), ("其他", "7.00"))) == [
         ("out", "100.00", "CNY", None), ("in", "50.00", "CNY", None), ("out", "7.00", "CNY", None)]
-    assert read(BILL, bill(("POS消费", "100.00"), ("ATM取现", "50.00"))) == [("out", "100.00", "CNY", None), ("out", "50.00", "CNY", None)]
+    # Without a sign, a flag or a balance a purchase alone states no direction (ruling of 2026-12-29); cash drawn does.
+    assert read(BILL, bill(("POS消费", "100.00"), ("ATM取现", "50.00"))) == [("missing_direction", "direction"), ("out", "50.00", "CNY", None)]
 
 
 def test_a_debit_card_writes_the_same_postings_the_other_way():
@@ -644,8 +645,9 @@ def test_the_class_of_a_reversal_says_nothing_of_the_signs():
     # The purchases themselves say it, and the reversal stands on neither side.
     paid = [[*row[:3], "消费", f"-{amount}.00", ""] for row, amount in zip(rows, range(10, 15))]
     assert [row[0] for row in read(head, [*paid, [*rows[4][:3], "消费", "99.00", "冲正"]])] == ["out"] * 5 + ["in"]
-    # Where no row has a sign it moves against its class.
-    assert [row[0] for row in read(head, [[*row[:3], "消费", "20.00", ""] for row in rows[:3]] + [rows[4]])] == ["out"] * 3 + ["in"]
+    # Where no row has a sign it moves against its class, if that states a direction (消费 alone does not, ruling of 2026-12-29).
+    assert [row[0] for row in read(head, [[*row[:3], "取现", "20.00", ""] for row in rows[:3]] + [[*rows[4][:3], "取现", "88.00", "冲正"]])] == ["out"] * 3 + ["in"]
+    assert {row[0] for row in read(head, [[*row[:3], "消费", "20.00", ""] for row in rows[:3]] + [rows[4]])} == {"missing_direction"}
 
 
 def account(cells, balance, owed):
