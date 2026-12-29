@@ -140,7 +140,7 @@ def run(args):
         from app.main import app
         from workbench import mount
 
-        mount(app, reuse=args.reuse)
+        mount(app, reuse=args.reuse, settle_hover=args.settle_hover)
     server, thread, url, spans = serve(args.n, args.wasm, args.ordered, args.stable_wire)
     if args.served:
         url += '/lab/'
@@ -273,6 +273,7 @@ if __name__ == '__main__':
     parser.add_argument('--browser', default='/usr/bin/chromium')
     parser.add_argument('--rounds', type=int, default=1)
     parser.add_argument('--grid', action='store_true')
+    parser.add_argument('--settle-hover', action='store_true')
     parser.add_argument('--reuse', action='store_true', help='research incremental label and node refresh')
     parser.add_argument('--wasm', type=Path)
     parser.add_argument('--capture')
@@ -285,6 +286,8 @@ if __name__ == '__main__':
     )
     parser.add_argument('--served', action='store_true', help='exercise the complete loopback candidate')
     args = parser.parse_args()
+    if args.settle_hover and not args.served:
+        parser.error('--settle-hover requires --served')
     if args.served and not args.wasm:
         parser.error('--served requires --wasm')
     with tempfile.TemporaryDirectory(prefix='canvas-') as folder:

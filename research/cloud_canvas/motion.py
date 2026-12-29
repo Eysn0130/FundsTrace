@@ -85,5 +85,6 @@ class Motion:
                 timeout=10000,
             )
         result = self.neutral()
+        result['settlement'] = page.evaluate('window.canvasHover || null')
         result['visitMs'] = 1000 * (time.monotonic() - start)
         return result

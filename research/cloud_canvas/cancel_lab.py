@@ -1,0 +1,204 @@
+"""Measure abort and replacement of in-flight source pages on the real service."""
+
+import argparse
+import asyncio
+import json
+import math
+import os
+from pathlib import Path
+from statistics import median
+import tempfile
+import threading
+import time
+
+from playwright.sync_api import sync_playwright
+
+from detail_lab import fixture, open_edge
+from lab import serve
+from workbench import mount
+
+
+class PendingBody:
+    def __init__(self, path):
+        self.path = path
+        self.requested = threading.Event()
+        self.closed = threading.Event()
+        self.disconnect = None
+
+
+class HoldOneBody:
+    """Interpose only in this fixture. Let the DB read and headers finish."""
+
+    def __init__(self, app, queue):
+        self.app = app
+        self.queue = queue
+
+    async def __call__(self, scope, receive, send):
+        if scope['type'] != 'http' or not self.queue or self.queue[0].path != scope['path']:
+            return await self.app(scope, receive, send)
+        pending = self.queue.pop(0)
+
+        async def until_disconnect():
+            while True:
+                if (await receive())['type'] == 'http.disconnect':
+                    return
+
+        async def deliver(message):
+            if message['type'] == 'http.response.start':
+                assert message['status'] == 200
+            elif message['type'] == 'http.response.body':
+                started = time.monotonic()
+                pending.requested.set()
+                try:
+                    await asyncio.wait_for(until_disconnect(), timeout=12)
+                    pending.disconnect = (time.monotonic() - started) * 1000
+                except asyncio.TimeoutError:
+                    pass
+                finally:
+                    pending.closed.set()
+            await send(message)
+
+        await self.app(scope, receive, deliver)
+
+
+ARM = """mode=>{
+  const source=ledgerLab.current,fetch=window.fetch;
+  const sample=window.interrupted={source,mode,start:performance.now(),first:true};
+  window.fetch=function(url,options) {
+    if (sample.first && String(url).includes('/api/flows')) {
+      sample.first=false;
+      if (!options.signal) throw Error('missing fetch cancellation');
+      options.signal.addEventListener('abort',()=>{sample.aborted=performance.now();},{once:true});
+    }
+    return fetch.apply(this,arguments);
+  };
+  sample.fetch=fetch;
+  sample.pending=source.read(1,mode).then(accepted=>{
+    sample.settled=performance.now();
+    return accepted;
+  });
+}"""
+
+
+REPLACE = """async next=>{
+  const s=window.interrupted;
+  window.fetch=s.fetch;
+  const t=performance.now();
+  const replacement=s.source.read(next,s.mode);
+  const [prior,accepted]=await Promise.all([s.pending,replacement]);
+  await new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(ok)));
+  const finish=performance.now();
+  const live=ledgerLab.current;
+  if (s.first || prior || !accepted || !s.aborted || s.source!==live || live.page!==next ||
+      s.settled<t || s.aborted<t || s.settled<s.aborted) throw Error('cancellation protocol failed');
+  const active=live.root.querySelector('[aria-pressed=true]').dataset.kind;
+  if (active!==s.mode || live.root.querySelector('[aria-busy]').getAttribute('aria-busy')!=='false')
+    throw Error('replacement not active');
+  const table=document.querySelector('#edgeTbody tr[data-flow-id]') || live.root.querySelector('tbody tr[data-flow]');
+  if (!table?.getBoundingClientRect().width) throw Error('replacement table hidden');
+  const rendered=Array.from(table.parentElement.children,tr=>tr.dataset.flowId || tr.dataset.flow);
+  const ids=live.rows.map(row=>String(row.id));
+  if (JSON.stringify(rendered)!==JSON.stringify(ids)) throw Error('table differs from accepted page');
+  delete window.interrupted;
+  return {ids,readUntilCancel:t-s.start,signal:s.aborted-t,
+    settled:s.settled-t,replacement:finish-t};
+}"""
+
+
+def summary(values):
+    return dict(
+        median=median(values), p95=sorted(values)[math.ceil(len(values) * 0.95) - 1], worst=max(values)
+    )
+
+
+def trials(page, queue, fan, mode, rounds):
+    path = '/api/flows/by-ids' if mode == 'events' else '/api/flows'
+    samples = []
+    expected = {}
+    for next_page in (2, 11):
+        keys = page.evaluate(
+            """async ([p,mode])=>{
+          const pager=ledgerLab.current;
+          if (!await pager.read(p,mode)) throw Error('missing control');
+          return pager.rows.map(row=>String(row.id));
+        }""",
+            [next_page, mode],
+        )
+        assert len(keys) == (50 if next_page == 2 else 1)
+        assert len(set(keys)) == len(keys)
+        left = 13000 if fan else 12000
+        assert all(left < int(k) <= left + 501 for k in keys)
+        expected[next_page] = keys
+    assert set(expected[2]).isdisjoint(expected[11])
+    for i in range(rounds):
+        next_page = 2 if i % 2 == 0 else 11
+        pending = PendingBody(path)
+        queue.append(pending)
+        page.evaluate(ARM, mode)
+        assert pending.requested.wait(30), 'body did not start'
+        row = page.evaluate(REPLACE, next_page)
+        assert pending.closed.wait(15) and pending.disconnect is not None, 'disconnect did not reach ASGI'
+        assert row.pop('ids') == expected[next_page]
+        row['holdToDisconnect'] = pending.disconnect
+        samples.append(row)
+    print(
+        json.dumps(
+            dict(
+                fan=fan,
+                mode=mode,
+                rounds=rounds,
+                ms={k: summary([s[k] for s in samples]) for k in samples[0]},
+            )
+        ),
+        flush=True,
+    )
+
+
+def run(args):
+    from app import main
+
+    queue = []
+    mount(main.app)
+    main.app.add_middleware(HoldOneBody, queue=queue)
+    server, thread, url, _ = serve(0, args.wasm)
+    try:
+        fixture(url)
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=args.browser)
+            page = browser.new_page(viewport={'width': 1600, 'height': 1000})
+            page.set_default_timeout(90000)
+            errors = []
+            page.on('pageerror', lambda exc: errors.append(str(exc)))
+            page.goto(url + '/lab/')
+            page.wait_for_function("document.documentElement.dataset.canvasLab==='ready'")
+            for fan in (False, True):
+                if fan:
+                    page.evaluate("showNodeDrawer('Root3')")
+                else:
+                    open_edge(page, 'Root2')
+                page.wait_for_function('ledgerLab.current?.members.length===501')
+                for mode in ('events', 'observations'):
+                    trials(page, queue, fan, mode, args.rounds)
+                page.evaluate('closeDrawer()')
+                assert page.evaluate('!ledgerLab.current')
+            stats = page.evaluate('ledgerLab.stats')
+            assert stats['aborted'] == stats['stale'] == 4 * args.rounds and stats['denied'] == 0, stats
+            assert not queue and not errors, (queue, errors)
+            print(stats, flush=True)
+            browser.close()
+    finally:
+        server.should_exit = True
+        thread.join(15)
+
+
+if __name__ == '__main__':
+    cli = argparse.ArgumentParser()
+    cli.add_argument('--rounds', type=int, default=10)
+    cli.add_argument('--wasm', type=Path, required=True)
+    cli.add_argument('--browser', default='/usr/bin/chromium')
+    args = cli.parse_args()
+    if args.rounds < 2:
+        cli.error('At least two rounds exercise a middle page and the partial final page.')
+    with tempfile.TemporaryDirectory(prefix='canvas-cancel-') as tmp:
+        os.environ['FUND_DATA_DIR'] = tmp
+        run(args)

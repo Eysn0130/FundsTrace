@@ -7,7 +7,7 @@ import sys
 import tempfile
 
 
-def run(folder, module, rounds, sizes, browser, served, motion, capture, stable_wire, reuse):
+def run(folder, module, rounds, sizes, browser, served, motion, capture, stable_wire, reuse, settle_hover):
     for i, n in enumerate(sizes):
         arms = ['base', 'rust'] if i % 2 == 0 else ['rust', 'base']
         for arm in arms:
@@ -35,6 +35,8 @@ def run(folder, module, rounds, sizes, browser, served, motion, capture, stable_
                 command.extend(['--wasm', str(module)])
                 if served:
                     command.append('--served')
+                    if settle_hover:
+                        command.append('--settle-hover')
                     if reuse:
                         command.append('--reuse')
             with (folder / f'{arm}-{n}.log').open('x') as out:
@@ -55,8 +57,11 @@ if __name__ == '__main__':
     cli.add_argument(
         '--stable-wire', action='store_true', help='sort every projection for a separate visual control'
     )
+    cli.add_argument('--settle-hover', action='store_true')
     cli.add_argument('--reuse', action='store_true')
     args = cli.parse_args()
+    if args.settle_hover and not args.served:
+        cli.error('--settle-hover requires --served')
     if args.reuse and not args.served:
         cli.error('--reuse requires --served')
     folder = Path(tempfile.mkdtemp(prefix='ft-matched-'))
@@ -72,4 +77,5 @@ if __name__ == '__main__':
         args.capture,
         args.stable_wire,
         args.reuse,
+        args.settle_hover,
     )

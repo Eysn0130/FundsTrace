@@ -86,6 +86,69 @@ def sweep(page, args):
     return errors
 
 
+def crossing(page, args):
+    # Center the true long closing edge, not a fixture with invented routes.
+    key = f'A{args.n - 1}=>A0'
+    page.evaluate(
+        """key=>{
+      const g=state.graph,v=state.graphView,item=v.edgeItems.get(key);
+      const p=v.edgeLabelGeometry.get(key)?.anchor || ptAtRatio(edgePts(item),.5);
+      g.zoomTo(1.25);
+      const at=g.getCanvasByPoint(p.x,p.y);
+      g.translate(g.getWidth()/2-at.x,g.getHeight()/2-at.y);
+      applyGraphViewport(true);
+      g.paint();
+    }""",
+        key,
+    )
+    idle(page)
+    metrics = observe(page, 'through ' + key)
+    assert metrics['through'] and not any(
+        metrics[k] for k in ['unmeasured', 'missing', 'invisible', 'missed', 'misplaced', 'outOfIndex']
+    ), metrics
+    target = page.evaluate(
+        """key=>{
+      const g=state.graph,v=state.graphView,item=v.edgeItems.get(key),c=g.get('canvas');
+      const m=item.getModel(),r=c.get('el').getBoundingClientRect();
+      const text=labelShapes(item).find(s=>s.get('name')==='text-shape' && s.get('visible')!==false);
+      for (const id of [m.source,m.target]) {
+        const b=g.findById(id).getKeyShape().getCanvasBBox();
+        if (b.maxX>=0 && b.maxY>=0 && b.minX<g.getWidth() && b.minY<g.getHeight())
+          throw Error('endpoint still visible');
+      }
+      const box=text.getCanvasBBox(),x=(box.minX+box.maxX)/2,y=(box.minY+box.maxY)/2;
+      const hit=(x,y)=>c.getShape(x,y,{type:'mousemove',buttons:0})?.get('parent')?.get('item');
+      if (hit(x,y)!==item || document.elementFromPoint(x+r.left,y+r.top)!==c.get('el'))
+        throw Error('closing edge is not accessible');
+      let ink=0,owned=0;
+      const path=edgePts(item);
+      for(let i=1;i<200;i++) {
+        const p=ptAtRatio(path,i/200),q=g.getCanvasByPoint(p.x,p.y);
+        if (q.x<2 || q.y<2 || q.x>g.getWidth()-2 || q.y>g.getHeight()-2 ||
+            (q.x>=box.minX-3 && q.x<=box.maxX+3 && q.y>=box.minY-3 && q.y<=box.maxY+3)) continue;
+        ink++;
+        if (hit(q.x,q.y)===item) owned++;
+      }
+      return {point:[x+r.left,y+r.top],pathSamples:ink,owned,visibleText:text.attr('text')};
+    }""",
+        key,
+    )
+    report(edge=key, **target)
+    page.mouse.click(*target['point'])
+    page.wait_for_function('key=>state.graphView.selectedEdge===key', arg=key, timeout=15000)
+    page.keyboard.press('Enter')
+    if args.base:
+        page.wait_for_function('edgeWorkspace?.rows.length===1')
+        keys = page.evaluate('edgeWorkspace.rows.map(row=>String(row.id))')
+    else:
+        page.wait_for_function('ledgerLab.current?.rows.length===1')
+        keys = page.evaluate('ledgerLab.current.rows.map(row=>String(row.id))')
+    assert keys == [str(args.n)], keys
+    report(drill=key, ids=keys)
+    page.evaluate('closeDrawer()')
+    assert target['owned'] > 0, target
+
+
 def run(args):
     from app import main
 
@@ -113,6 +176,8 @@ def run(args):
                 page.wait_for_function("document.documentElement.dataset.canvasLab==='ready'")
             idle(page)
             failures = sweep(page, args)
+            if args.through:
+                crossing(page, args)
             page.evaluate('n=>auditCanvas(n,false)', args.n)
             assert not errors, errors
             browser.close()
@@ -127,6 +192,11 @@ if __name__ == '__main__':
     cli.add_argument('--wasm', type=Path, required=True)
     cli.add_argument('--n', type=int, default=8000)
     cli.add_argument('--base', action='store_true')
+    cli.add_argument(
+        '--through',
+        action='store_true',
+        help='check and drill a crossing with both endpoints outside the viewport',
+    )
     cli.add_argument('--dense', action='store_true')
     cli.add_argument('--reuse', action='store_true')
     cli.add_argument('--width', type=int, default=1600)

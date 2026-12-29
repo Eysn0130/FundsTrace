@@ -22,6 +22,10 @@ python -B "$R/workbench.py" --wasm "$W" --n 8000
 
 Open the printed loopback URL in an isolated browser on that same Cloud machine. The badge indicates readiness. Use 流水全览 to check and uncheck the latest synthetic payment. Select a node or relationship and press Enter for details. 按笔查看 uses event rows, 来源观察 uses the frozen observation IDs, and 回查 opens the existing review. In the view label options, 避让重叠金额 requests a reversible placement edit. Press Ctrl+C to end the temporary service. Use `--smoke` to run the automated entry point instead. The app is unmodified on disk. The lab URL adds script tags to a response in memory.
 
+Use `--reader` to make an extra checkbox available after selecting HTML in the export dialog. Checking it adds a self-contained reader to that download. The original server response passes through byte-for-byte when the option is off. The offline 逐条阅读 panel lists 50 accounts or directed relationships per page, searches labels and exact observation IDs (prefix the ID with `#`), and focuses the original G6 item. 查看导出字段 exposes the supplied fields. Closing the panel restores the camera unless a resize has fitted a new viewport. The panel cannot supply ledger rows absent from the file. The standard HTML, PNG, PDF and Excel commands remain available.
+
+Use `--settle-hover` to request one guarded whole-canvas paint after leaving an item. This addresses differences between the regional bitmap and the same camera's full repaint. This option preserves history and gesture locks. Both options are independent of the Rust index.
+
 ## Reproduce
 
 Run these from the same shell. Pass `--browser /path/to/chromium` where needed. Use one measurement process at a time.
@@ -32,11 +36,16 @@ cargo clippy --manifest-path "$R/Cargo.toml" --all-targets -- -D warnings
 node "$R/adapter_test.mjs" "$W"
 node "$R/publication_test.mjs" "$W"
 node "$R/camera_test.mjs"
+node "$R/hover_test.mjs"
 node "$R/geometry_test.mjs" "$W"
 python -B "$R/matrix.py" --wasm "$W" --rounds 5 --served
 # Use the printed temporary directory for the summary.
 python -B "$R/summarize.py" "$MATRIX_DIR"
 python -B "$R/detail_lab.py" --wasm "$W"
+python -B "$R/cancel_lab.py" --wasm "$W" --rounds 10
+python -B "$R/reader_lab.py" --wasm "$W" --capture
+python -B "$R/reader_lab.py" --wasm "$W" --n 8000
+python -B "$R/precision_lab.py" --wasm "$W" --reader
 python -B "$R/source_lab.py" --wasm "$W"
 python -B "$R/source_lab.py" --wasm "$W" --fan
 python -B "$R/source_lab.py" --wasm "$W" --events 513
@@ -45,6 +54,7 @@ python -B "$R/precision_lab.py" --n 8000 --wasm "$W"
 python -B "$R/topology.py" --wasm "$W"
 python -B "$R/interaction_lab.py" --wasm "$W"
 python -B "$R/interaction_lab.py" --wasm "$W" --n 8000 --cycles 100
+python -B "$R/lifetime_lab.py" --wasm "$W" --n 8000 --cycles 5 --strict
 python -B "$R/interaction_lab.py" --wasm "$W" --n 8000 --offline --restore
 python -B "$R/binding_lab.py" --wasm "$W" --n 72
 python -B "$R/binding_lab.py" --wasm "$W" --n 8000 --stream
@@ -97,6 +107,12 @@ python -B "$R/runtime_matrix.py" --electron "$ELECTRON" --wasm "$W" --reuse --ro
 ```
 
 In `replay_lab.py`, `--surface` checks all drawing shapes, including offscreen coordinates, styles, transforms, arrowheads and text bounds on the opening and both edits. `--roam` then checks another four cameras. `--move` additionally shifts an unrelated endpoint at publication to test the ordering of dependent route updates. The separate coverage sweep uses actual G6 shape commands and independently subdivides curves to find viewport crossings. Its checks for omitted or invisible elements, label placement and unambiguous hit owners are separate from its reported overlaps, tiny type and boundary clipping.
+
+For the explicit endpoint-free crossing, append `--through` to the coverage sweep. The final camera moves onto the long closing relationship. The probe verifies its label owner and samples the path. A browser click followed by Enter must reach the original observation through the drawer. In the publication lifetime test a cycle is add, undo, redo, remove. Each step compares the full graph after publication. The probe holds weak references to old graph, index and frame objects. The optional strict check fails if any remain after two requested garbage collections at the final observation. Pass `--base` to the lifetime or gesture test for the production control.
+
+For the cancellation test an ASGI wrapper pauses one real response body after its headers. Each replacement must abort the old fetch, reach a server disconnect and present the correct middle or final page. The reported server wait includes orchestration. The database query has already completed when the hold starts.
+
+For the separate hover diagnostic, run `matrix.py --served --motion --capture --stable-wire --settle-hover --sizes 144 --rounds 1 --wasm "$W"`. Compare the printed directory's two prefixes `base-144-capture-` and `rust-144-capture-` with `visual_diff.py`. It retains live, outside, matched and full-repaint failures. With the correction active, native regional pixels can differ from the candidate even when both arms agree after a full draw. Keep that distinction in the report.
 
 ## Read and render boundaries
 

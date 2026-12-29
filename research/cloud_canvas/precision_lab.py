@@ -16,7 +16,12 @@ WIDE = [str(2**53), str(2**53 + 1), str(2**63 - 1)]
 def run(args):
     from app import db, main
 
-    mount(main.app)
+    mount(main.app, reader=args.reader)
+    if args.reader:
+        from reader_lab import OriginCopy, download
+
+        origin = bytearray()
+        main.app.add_middleware(OriginCopy, body=origin)
     server, thread, url, _ = serve(args.n, args.wasm, True)
     try:
         for i, key in enumerate(WIDE):
@@ -73,6 +78,36 @@ def run(args):
             stats = page.evaluate('canvasExact')
             assert stats['integers'] >= 6 and (stats['streams'] > 0) == (args.n + 2 >= 8000), stats
             print('exact scene, reload, events, observations and context', stats, flush=True)
+            if args.reader:
+                page.click('#ctxClose')
+                page.evaluate('closeDrawer()')
+                file = download(page, True, origin)
+                offline = browser.new_context(offline=True, viewport={'width': 1600, 'height': 1000})
+                try:
+                    view = offline.new_page()
+                    view.set_default_timeout(180000)
+                    view.on('pageerror', lambda error: errors.append(str(error)))
+                    view.set_content(file.read_text(), wait_until='load')
+                    view.locator('#readGraph').click()
+                    edge = view.evaluate(
+                        """DATA.edges.find(m=>m.source==='Wide-L' && m.target==='Wide-R').data"""
+                    )
+                    assert edge['ids'] == WIDE and edge['amount_totals'] == [
+                        dict(currency='EUR', amount='0.06')
+                    ], edge
+                    panel = view.locator('#graphReader')
+                    for key in WIDE:
+                        panel.locator('input').fill('#' + key)
+                        assert panel.locator('li').count() == 1
+                        row = panel.locator('li').first.text_content()
+                        assert 'EUR 0.06' in row and '、'.join(WIDE) in row
+                    panel.locator('input').fill('#' + str(2**53 + 2))
+                    assert not panel.locator('li').count()
+                    print(
+                        'all three wide IDs, amount and adjacent negative lookup passed offline', flush=True
+                    )
+                finally:
+                    offline.close()
             assert not errors, errors
             browser.close()
     finally:
@@ -83,6 +118,7 @@ def run(args):
 if __name__ == '__main__':
     cli = argparse.ArgumentParser()
     cli.add_argument('--wasm', type=Path, required=True)
+    cli.add_argument('--reader', action='store_true')
     cli.add_argument('--n', type=int, default=12)
     cli.add_argument('--browser', default='/usr/bin/chromium')
     with tempfile.TemporaryDirectory(prefix='canvas-precision-') as tmp:
