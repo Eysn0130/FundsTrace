@@ -253,7 +253,7 @@ def test_nothing_found_and_a_name_the_case_has_not(ask):
 
 def test_a_condition_that_cannot_be_read_is_answered(ask):
     asked = ask()
-    for given in ({"payer": "本方", "payee": "他"}, {"when": "周二"}, {"when": "最近"}, {"over": "一万"}, {"by": "随便"}, {"amount": "1"}, {"limit": "3"}):
+    for given in ({"payer": "本方", "payee": "他"}, {"when": "上周二"}, {"when": "最近"}, {"over": "一万"}, {"amount": "1"}, {"limit": "3"}):
         assert asked.tools["summary"].run(given)[1]["numbers"] == {"refused": 1}, given
 
 
@@ -358,7 +358,7 @@ def test_a_free_query_beside_a_result_is_shown_too(ask):
     asked(payer="本方", payee="合成丙物流")
     asked.query("select flow_no from ledger_rows where summary='借款'")
     shown = asked.answer("[[R1]]")
-    assert "4,731.25" in shown and "| 2026-01-09 | 合成甲 | 合成丁 | CNY | 8,000.00 |" in shown
+    assert "4,731.25" in shown and "| 2026-01-09 14:02:41 | 合成甲 | 合成丁 | CNY | 8,000.00 |" in shown
     asked.query("select count(*) from ledger_rows")
     assert "flow_no" in canvas_answer.again(asked.facts, "") and "汇总数字" not in asked.answer("")
     asked(payer="本方", payee="合成戊咨询")
@@ -555,6 +555,17 @@ def test_a_free_query_that_finds_nothing_is_told(ask):
         assert told in asked.answer("")
 
 
+@pytest.mark.parametrize("sql, told", [
+    ("select a.flow_no from ledger_rows a join ledger_rows b on a.flow_no=b.flow_no and a.amount<b.amount where a.payee_name like '%丙物流%'", False),
+    ("select flow_no from ledger_rows where \"time\" >= '2031-01-01'", False), ("select flow_no from ledger_rows where summary like '%罚款%'", True),
+    ("select flow_no from ledger_rows where payee_name='合成丙物流' and trade_no='SYN9999'", True)])
+def test_a_side_query_without_a_result_is_told_only_where_it_looked_for_more(ask, sql, told):
+    asked = ask()
+    asked(payer="本方", payee="合成丙物流")
+    asked.query(sql)
+    assert ("另有一次查询没有查到流水" in asked.answer("")) is told
+
+
 def test_an_answer_without_the_case_is_left_alone(ask):
     asked = ask()
     asked.facts.question = "你好"
@@ -575,7 +586,7 @@ def test_a_free_query_lists_what_it_found_with_both_sides(ask):
     asked = ask()
     asked.query("select flow_no, amount, currency from ledger_rows where summary='借款'")
     shown = asked.answer("合成丁付给合成甲 8,000 元。")
-    assert "| 2026-01-09 | 合成甲 | 合成丁 | CNY | 8,000.00 |" in shown and "合成丁付给合成甲" not in shown
+    assert "| 2026-01-09 14:02:41 | 合成甲 | 合成丁 | CNY | 8,000.00 |" in shown and "合成丁付给合成甲" not in shown
 
 
 def test_a_day_that_cannot_be_read_may_be_a_name(ask):

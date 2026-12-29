@@ -145,6 +145,7 @@ class Facts:
     flows: dict = field(default_factory=dict)
     listed: set = field(default_factory=set)  # Those a result lists already.
     nothing: bool = False  # A free query found no record.
+    lost: list = field(default_factory=list)  # Those queries, as DuckDB reads them.
     unshown: bool = False  # The last thing read were bare numbers of a free query, which are not shown.
     unread: str = ""  # Why the case could not be read for questions at all.
     unfinished: set = field(default_factory=set)  # What ran out of memory or time and was not asked again with success.
@@ -191,6 +192,7 @@ class Facts:
     refused: str = ""  # Why a search was not run, until another one is.
     undated: str = ""  # A time a search was to keep to and that is not read.
     everything: bool = False  # A free query without any condition read the whole books.
+    complete: bool = False  # Whether they found every one.
     cut: str = ""  # What a free query left out of the time asked for, and is not shown for (canvas_free).
     surnamed: bool = False  # 周五福 is a party, and the question names it.
     weekdays: dict = field(default_factory=dict)  # {周二: the parties of the case who are called so}.
@@ -232,7 +234,7 @@ class Facts:
     def anew(self, cut):
         """Takes back the searches that stopped short, or what free queries showed where nothing else was read."""
         if not self.searches:
-            self.flows, self.nothing, self.queries, self.everything = {}, False, [], False
+            self.flows, self.nothing, self.lost, self.queries, self.everything = {}, False, [], [], False
         self.searches = [one for one in self.searches if one not in cut]
         kept = {one.block for one in self.searches}
         gone = {one.block for one in cut} - kept
@@ -1165,6 +1167,8 @@ class Flows:
         """The conditions held to the person's own words, where these leave no doubt. Each objection is made once."""
         facts, asked = self.facts, re.sub(r"\s", "", self.facts.question)
         first, last = db.execute('select min("time")::date,max("time")::date from ledger_rows').fetchone()
+        if canvas_dates.always(given.get("when", "")):
+            del given["when"]
         if "when" in given:
             try:
                 if not first:
@@ -1851,7 +1855,8 @@ class Flows:
         rows = db.execute(found + f"""select a.flow_no,a."time",a.payer_label,a.payee_label,a.currency,a.amount,
                 b.flow_no,b."time",b.payer_label,b.payee_label,
                 a.fact_key is null or b.fact_key is null or a.pending and b.pending doubtful, {name},
-                count(*) over (partition by party,a.payee_party,b.payer_party,a.currency,a.amount,a."time",b."time")>1, count(*) over (), bool_and(own) over ()
+                count(*) over (partition by party,a.payee_party,b.payer_party,a.currency,a.amount,a."time",b."time")>1, count(*) over (), bool_and(own) over (),
+                a.trade_no,a.source_id,a.record_no,a.sheet,a.src_row,b.trade_no,b.source_id,b.record_no,b.sheet,b.src_row
             from pairs join chosen a on a.flow_no=paid join chosen b on b.flow_no=got
             order by (a.payee_label=b.payer_label) desc, a.amount desc, a."time", b."time", a.flow_no, b.flow_no limit ?""",
                           [*params, *theirs, *more, word or "", word or "", LIST_ROWS]).fetchall()
@@ -1861,13 +1866,19 @@ class Flows:
             whose = "本方" if beside else ""
             return "\n\n".join([f"没有同一{whose}账户一出一入、币种和金额都相同的两笔。" + (f"（其中一笔摘要含“{_text(word)}”，{other}）" if word else ""), *beside])
         lines, days = [], self._days_alone(db, [stamp for row in rows for stamp in (row[:2], row[6:8])])
-        for out, out_time, payer, payee, currency, amount, back, back_time, back_payer, back_payee, doubtful, named, again, count, own in rows:
+        stands = located(self.snap.case_id, [row[at:at + 2] for row in rows for at in (16, 21)])
+
+        def origin(flow, trade, source, record, sheet, line):
+            self.facts.listed.add(flow)
+            return (_text(trade) + "，" if trade else "") + _linked(stands.get((source, record)) or f"{_text(sheet)} 第 {line} 行", flow)
+        for out, out_time, payer, payee, currency, amount, back, back_time, back_payer, back_payee, doubtful, named, again, count, own, *places in rows:
             lines.append([_text(currency), format(amount, ",f"), f"{_text(payer)} 付给 {_text(payee)}", _moment(out_time, out in days),
                           f"{_text(back_payer)} 付给 {_text(back_payee)}", _moment(back_time, back in days),
+                          origin(out, *places[:5]), origin(back, *places[5:]),
                           "、".join(word_ for word_, on in (
                               ("待核", doubtful), ("没有账号，按户名配", named), ("与另一对两端、金额、时间都相同，可能重复", again)) if on)])
         return "\n\n".join([(f"其中一笔有这个摘要，{other}。" if word else "") + f"同一{'本方' if own else ''}账户付出又收进相同金额的，有 {count} 对。金额相同不等于就是还款，是不是要另行核实，摘要只作线索。",
-                            _table(["币种", "金额", "付出", "付出时间", "收进", "收进时间", "状态"], lines)]
+                            _table(["币种", "金额", "付出", "付出时间", "收进", "收进时间", "付出的流水号和原件位置", "收进的流水号和原件位置", "状态"], lines)]
                            + ([f"另有 {count - len(rows)} 对未列。"] if count > len(rows) else []) + beside)
 
     def _passed(self, db, where, params, word):
@@ -1921,6 +1932,7 @@ class Flows:
         columns, rows, self.facts.used = result.columns, result.rows, True
         with database.checked_read(snap, "select flow_no from ledger_rows", timeout=SECONDS):
             who(snap.connection, self.facts)
+            tree = canvas_free.written(snap.connection, sql)
             self.facts.cut, said = canvas_free.look(snap.connection, self.facts, sql, result)
         if self.facts.cut:
             self.facts.unshown = True
@@ -1931,12 +1943,13 @@ class Flows:
         if not rows:
             self.facts.empties += 1
             self.facts.nothing = True
+            self.facts.lost.append(tree)
         elif "flow_no" in names:
             self.facts.queries += [said] * (said not in self.facts.queries)
             self.facts.everything = self.facts.everything or not said
             self.seen(snap, {row[names.index("flow_no")] for row in rows if type(row[names.index("flow_no")]) is int})
             with database.checked_read(snap, "select flow_no from ledger_rows", timeout=SECONDS):
-                self.facts.beyond = canvas_free.beyond(snap.connection, self.facts)
+                self.facts.beyond, self.facts.complete = canvas_free.beyond(snap.connection, self.facts)
         else:
             self.facts.unshown = True
 
@@ -2000,7 +2013,10 @@ def listing(facts):
     rows = found[:LIST_ROWS]
     if not rows:
         return ""
-    told = "以下流水由模型自己写的查询得到，程序没有核对这些条件是不是所问的，不能当作已经查全。" + "".join(facts.queries) + facts.beyond if facts.queries else ""
+    told, complete = "".join(facts.queries), facts.complete and canvas_free.UNSURE not in "".join(facts.queries)
+    if facts.queries:
+        told = "以下流水由模型自己写的查询得到" + (f"。{told}程序数过，{facts.beyond}" if complete else
+                                          f"，程序没有核对这些条件是不是所问的，不能当作已经查全。{told}{'' if facts.complete else facts.beyond}")
     days = [one.day for one in found if one.day]
     many = f"共 {len(found)} 笔" + (f"，时间 {min(days)} 至 {max(days)}" if days else "") + "。"
     return "\n\n".join(filter(None, ["**查到的流水**", told, many, _table(LINE, [one.cells for one in rows])])) + (

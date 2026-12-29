@@ -12,12 +12,14 @@ _HALF = re.compile(r"(?:(\d{4})年)?([上下])半年")
 SAMPLES = "如 三月、2026年3月5日、4月1日到4月15日、5月以后、每周二"
 _WEEK = r"(?:周|星期|礼拜)"
 _DAYS = "一二三四五六日"
-# 周一三五 and 周一、三、五 go on without the word. 周二三笔, 周二三月 and 周五一共 do not.
-_NUMBERED = r"[百千万亿多几来点笔个次条年月日号天块元分成位家人份张种]"
-MORE = rf"(?:[二三四五六](?![二三四五六]*{_NUMBERED})|日(?![均常期子记内间前后])|一(?![共起些直般定笔次个下点月天百千万]))"
+# 周一三五 and 周一、三、五 go on without the word, but only before the end or what is known to follow a day: 周二三笔,
+# 周二三十元 and 周五一共 name one day and something else.
+_AFTER = (r"(?=$|[的都付收转支花有晚早、,，和与及跟到至各每总共合打汇进出流交往是在我他她本给从向谁哪什查列?？。！!]|上午|下午|中午|凌晨|白天|夜里|深夜"
+          r"|来往|多少|几[笔次]|一[共起]|以外|之外|\d{1,2}[点时:])")
+MORE = rf"(?:[二三四五六日]|一(?![共起]))+{_AFTER}"
 # 上周二 and 第一个周二 are single days.
-_WEEKLY = re.compile(rf"(?<![上下本这])(?<![上下本这]个)(?<![第一二三四五六七八九十两几0-9]个)(?:每周(?=周)|每一?个?|每?逢|所有|全部|各个?)?的?{_WEEK}(?:[一二三四五六日]{MORE}*|[天末])"
-                     rf"(?:(?:[、,，和与及跟]|以及)(?:(?:每个?)?{_WEEK}(?:[一二三四五六日]{MORE}*|[天末])|{MORE}+)|[到至]{_WEEK}?[一二三四五六日天](?![月日号笔千万百个点年次十]))*"
+_WEEKLY = re.compile(rf"(?<![上下本这])(?<![上下本这]个)(?<![第一二三四五六七八九十两几0-9]个)(?:每周(?=周)|每一?个?|每?逢|所有|全部|各个?)?的?{_WEEK}(?:[一二三四五六日](?:{MORE})?|[天末])"
+                     rf"(?:(?:[、,，和与及跟]|以及)(?:(?:每个?)?{_WEEK}(?:[一二三四五六日](?:{MORE})?|[天末])|{MORE})|[到至]{_WEEK}?[一二三四五六日天](?![月日号笔千万百个点年次十]))*"
                      rf"(?![一二三四五六七日天](?!共))(?:的?(?:全天|整天|当天|当日))?")
 _TO_THE_END = re.compile(r"(?<=[日号月份年])(?:[到至](?:最后一天|最末一天|现在|目前|今天|今日|如今)(?:为止)?|至今(?![年天日]))")
 
@@ -205,7 +207,7 @@ def years(text, first, last):
     if not first or not last:
         return text
     # 从6月15日到最后一天 ends with the books.
-    return re.sub("|".join(_YEAR), written, _TO_THE_END.sub(f"到{last.year}年{last.month}月{last.day}日", text))
+    return re.sub("|".join(_YEAR), written, _TO_THE_END.sub("到{}年{}月{}日".format(*map(int, str(last)[:10].split("-"))), text))
 
 
 def beyond(question, first, last):
@@ -213,6 +215,14 @@ def beyond(question, first, last):
     left = [word for word in _YEAR if first and last and word in years(question, first, last)]
     return "".join(f"{word}按电脑日期是 {today().year + _YEAR[word]} 年，本案流水" + (
         f"只到 {last}。" if last.year < today().year + _YEAR[word] else f"从 {first} 到 {last}。") for word in left)
+
+
+_ALWAYS = re.compile(r"(?:全部|所有|整个|全|不限)的?(?:时间|期间|日期|时段|时间段)|从(?:开始|头|第一天|最早|最开始)[到至](?:最后(?:一天)?|结束|尾|现在|最近)|(?:一直|有史)以来|一直|历史上?|历来|从来|至今|到现在|到目前为?止?")
+
+
+def always(text):
+    """Whether the words mean the books from end to end: 全部时间, 从开始到最后."""
+    return bool(_ALWAYS.fullmatch(re.sub(r"\s+", "", text)))
 
 
 def weekly(text):

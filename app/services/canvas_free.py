@@ -111,7 +111,9 @@ def _plainly(node):
                 known = column[0] == "amount" or kind in ("COMPARE_EQUAL", "COMPARE_NOTEQUAL")
                 return [f"{_COLUMNS[column[0]]}{_SIGNS[kind]} {value}" if known else None]
             if kind in _TIMES:
-                return [f"时间{_TIMES[kind]} {value}" + (" 起" if _TIMES[kind] == "从" else "")]
+                # As a time, a bare day is its first moment.
+                bare = not column[1] and re.fullmatch(r"\d{4}-\d\d-\d\d", value) and kind not in ("COMPARE_GREATERTHANOREQUALTO", "COMPARE_LESSTHAN")
+                return [f"时间{_TIMES[kind]} {value}" + (" 0 点" if bare else " 起" if _TIMES[kind] == "从" else "")]
     if kind == "COMPARE_BETWEEN" and (column := _column(node["input"])) and None not in (low := _value(node["lower"]), high := _value(node["upper"])):
         # As a time, a bare day ends as it begins.
         return [f"{_COLUMNS[column[0]]}从 {low} 到 {high}" + (" 0 点" if column == ("time", False) and re.fullmatch(r"\d{4}-\d\d-\d\d", high) else "")]
@@ -126,6 +128,16 @@ def _plainly(node):
     return [None]
 
 
+def _simple(tree):
+    """Whether it is one SELECT straight from the payments. Anywhere else a condition may mean the opposite, or be of another table."""
+    text, node = json.dumps(tree), tree["statements"][0]["node"]
+    table = node.get("from_table") or {}
+    return (len(tree["statements"]) == 1 and node.get("type") == "SELECT_NODE" and table.get("type") == "BASE_TABLE"
+            and table.get("table_name", "").lower() == "ledger_rows" and text.count('"SELECT_NODE"') == 1 and '"class": "SUBQUERY"' not in text
+            and not any(one.get("alias", "").lower() in _COLUMNS and one.get("column_names", [""])[-1].lower() != one["alias"].lower() for one in node["select_list"])
+            and not node.get("having") and not node.get("qualify") and not node.get("group_expressions"))
+
+
 def _conditions(wheres):
     """The conditions of a query for a reader who knows no SQL. What is not put into words is said to be unchecked."""
     found = [one for where in wheres for one in _plainly(where)]
@@ -136,7 +148,42 @@ def _conditions(wheres):
     other = None in found or len(text) > SHOWN
     if len(text) > SHOWN:
         text = "；".join(one for one in said if one.startswith("时间"))[:SHOWN]
-    return "查询条件：" + (text + "。" if text else "") + ("其他条件未核对。" if other and text else "未核对。" if other else "")
+    return (f"查询条件：{text}。" if text else "") + (f"查询还有别的条件，程序{UNSURE}。" if other else "")
+
+
+_DATED = r"\d{4}-\d\d(?:-\d\d)?(?:[ T][\d:.]+)?"
+UNSURE = "没能确认"
+
+
+def _literals(tree):
+    """What a query writes out: the words, days and numbers in it, wherever they stand."""
+    if isinstance(tree, dict):
+        if tree.get("class") == "CONSTANT" and isinstance(literal := tree.get("literal"), dict) and literal.get("text") not in (None, ""):
+            yield re.sub(r"\s+", " ", str(literal["text"])).strip("% ").replace("`", "'")
+        for value in tree.values():
+            yield from _literals(value)
+    elif isinstance(tree, list):
+        for value in tree:
+            yield from _literals(value)
+
+
+def _unsure(tree):
+    """A query whose conditions are not put into words: what is written in it, and that no more than that is known."""
+    named = [one for one in dict.fromkeys(_literals(tree)) if re.fullmatch(_DATED, one) or re.search(r"[\u4e00-\u9fff]|\d{4}", one)]
+    text = "、".join(one if re.fullmatch(_DATED, one) else f"“{one}”" for one in named)
+    return "查的是本案流水" + (f"，查询里写到 {text}" if text and len(text) <= SHOWN else "") + f"。程序{UNSURE}这次查询的条件，请逐笔对照下面的流水。"
+
+
+def unanswered(facts, sql, shown):
+    """Whether a query that found nothing looked for a word or number that the results shown do not have. One that only looked
+    for the same again, in its own way, says nothing to the person."""
+    asked, shown = re.sub(r"[\s,，]", "", facts.question), re.sub(r"[\s,，]", "", "".join(shown))
+    for one in (re.sub(r"\s", "", text) for text in _literals(sql)):
+        if re.fullmatch(_DATED.replace("[ T]", "T?"), one) or one in shown:
+            continue
+        if re.search(r"[\u4e00-\u9fff]", one) or re.fullmatch(r"\d{3,}(?:\.\d+)?", one) and one in asked or re.search(r"[A-Za-z].*\d", one) and "%Y" not in one:
+            return True
+    return False
 
 
 def span(question, books):
@@ -165,10 +212,15 @@ def narrower(facts):
     return f"{asked[0]} 至 {asked[1]}"
 
 
+def written(db, sql):
+    return json.loads(db.execute("select json_serialize_sql(?)", [sql]).fetchone()[0])
+
+
 def look(db, facts, sql, result):
     """(what to tell the model where the query lost the first or the last day, what to tell the person of the query)."""
-    wheres = [*_wheres(json.loads(db.execute("select json_serialize_sql(?)", [sql]).fetchone()[0]))]
-    said = _conditions(wheres)
+    tree = written(db, sql)
+    wheres = [*_wheres(tree)]
+    said = _conditions(wheres) if _simple(tree) else _unsure(tree)
     if result.limit is not None:
         said += f"查询只取 {result.limit} 行。"
     if result.listed < result.total or result.more:
@@ -192,7 +244,8 @@ def look(db, facts, sql, result):
 
 
 def beyond(db, facts):
-    """How many payments the case has in the time the question is about, and how many of them the free queries did not find."""
+    """(how many payments the case has in the time the question is about, and how many of them the free queries did not find,
+    whether they found every one)"""
     asked = span(facts.question, facts.books) if facts.question and all(facts.books) else None
     within, days = ("true", []) if not asked or asked == tuple(facts.books) else ('"time"::date between ?::date and ?::date', [str(day) for day in asked])
     key = "coalesce(fact_key,'flow:'||flow_no)"
@@ -200,4 +253,4 @@ def beyond(db, facts):
         select count(distinct {key}),count(distinct {key}) filter ({key} in (select payment from found)) from ledger_rows where {within}""",
                             [[*facts.flows], *days]).fetchone()
     where = f"本案在 {asked[0]} 至 {asked[1]} " if days else "全案"
-    return f"{where}共 {many} 笔，" + (f"其中 {many - held} 笔不在查询结果里。" if many > held else "都在查询结果里。")
+    return f"{where}共 {many} 笔，" + (f"其中 {many - held} 笔不在查询结果里。" if many > held else "都在查询结果里。"), many == held

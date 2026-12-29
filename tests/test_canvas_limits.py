@@ -55,17 +55,20 @@ def test_a_search_that_misses_the_amount_is_sent_back(answer):  # noqa: F811
 
 def test_hours_left_out_altogether_are_sent_back(answer):  # noqa: F811
     each(answer, [("5月晚上十点到凌晨一点付出几笔？", [{**OUT, "when": "5月"}], [{**OUT, **WHOLE, "when": "5月"}], ["3,000.00"], ["54,875.75", "41,200.00"])])
-    assert "54,875.75" in (shown := answer("5月晚上十点到凌晨一点付出几笔？", {**OUT, "when": "5月"}, again=[])) and "没有确认按问到的每天 22:00 至次日 01:00查全" in shown
+    # Sent back in vain, the program searches the days and hours itself (canvas_limits.search).
+    assert "3,000.00" in (shown := answer("5月晚上十点到凌晨一点付出几笔？", {**OUT, "when": "5月"}, again=[])) and "每晚 22:00 至次日 01:00" in results(shown)[0] and "没有确认" not in shown
 
 
 def test_what_is_still_missed_is_named_and_nothing_found_is_lost(answer):  # noqa: F811
     shown = answer(APRIL, {**OUT, "when": "4月1日到4月10日"}, again=[{**OUT, "when": "4月1日到4月11日"}])
-    assert "2026-04-10" in results(shown)[0] and "没有确认按问到的2026-04-01 至 2026-04-15查全，以上结果可能不全，或含有不符合的流水。" in shown
+    assert "2026-04-01 至 2026-04-15" in results(shown)[0] and "没有确认" not in shown
+    # Of a person the question names, whose side is not sure, the program does not search by itself.
+    assert "没有确认按问到的2026-04-01 至 2026-04-15查全，以上结果可能不全，或含有不符合的流水。" in answer("4月1日到4月15日付给测试远山物流几笔？", {**OUT, "payee": "测试远山物流", "when": "4月1日到4月10日"}, again=[{**OUT, "payee": "测试远山物流", "when": "4月1日到4月11日"}])
     assert MARKED in answer("超过三万的收款有哪几笔？", {**IN, "over": "50000"}, late=True)
     # Another person in the second round is no answer to the first.
     assert MARKED not in answer("5月付给测试周二几笔？", {"payee": "测试周二"}, again=[{"payee": "测试周二", "when": "5月"}])
     shown = answer("5月付出几笔？", {"payee": "测试周二"}, {"payee": "测试吴三"}, again=[{"payee": "测试周二", "when": "5月"}])
-    assert MARKED in shown and "测试吴三" in shown
+    assert "测试" not in results(shown)[0] and "2026-05-01 至 2026-05-31" in results(shown)[0] and "测试吴三" in shown and MARKED not in shown
 
 
 def test_a_wrong_search_that_was_put_right_is_not_shown(answer):  # noqa: F811
@@ -210,7 +213,8 @@ def test_the_amount_limits_that_are_read(question, found):
     ("2026-04-01到2026-04-15的流水", "0401 0415"), ("2026-04-15的流水", "0415 0415"), ("本案2026年3月一共收了多少？", "0301 0331"), ("4月到6月付给测试周二多少？", "0401 0630"),
     ("2026年付出多少", "0101 1231"), ("5月超过三万的付款", "0501 0531"), ("三月份一共花了多少？", "0301 0331"),
     ("去年5月付出多少", "0501 0531"), ("2026年5000元以上的付款", "0101 1231"), ("5月5000元以上的付款", "0501 0531"), ("4月1500元以下的付款", "0401 0430"), ("6月底付出几笔", "0621 0630"), ("五月末付出几笔", "0521 0531"), ("5月初付出多少", "0501 0510"), ("5月中付出多少", "0511 0520"), ("5月中旬的付款", "0511 0520"), ("5月上旬付出多少", "0501 0510"),
-    ("2026年6月底付出几笔", "0621 0630"), ("5月底到6月初付出多少", "0521 0610"),
+    ("2026年6月底付出几笔", "0621 0630"), ("5月底到6月初付出多少", "0521 0610"), ("5月6日以后付出多少", "0506 0630"), ("5月6日之前付出多少", "0103 0505"), ("5月起付出多少", "0501 0630"),
+    ("6月15日到最后一天付出多少", "0615 0630"), ("6月15日至今付出多少", "0615 0630"),
     *((one, None) for one in (
         "今年付出多少", "上个月付出多少", "最近三个月付出多少", "4到5月收了多少", "4、5月收了多少", "5月、6月收了多少", "5月6月收了多少", "5月中超过三万的付款", "5月中有几笔付款", "5月底以前付出多少", "月底付出多少",
         "5月前10天付出多少", "5月第一周付出多少", "除了5月收了多少", "除5月外收了多少", "5月以外收了多少", "每月付出多少", "截至5月收了多少", "5月以后收了多少", "5月之前收了多少", "2026年上半年收了多少",
@@ -307,7 +311,7 @@ def test_hours_beside_those_that_were_named_are_sent_back(answer):  # noqa: F811
         shown = answer(question, {**right, **wide}, right)
         assert len(results(shown)) == 1 and "22:00 至次日 01:00" in results(shown)[0], shown
         shown = answer(question, {**right, **wide}, again=[])
-        assert "没有确认按问到的每天 22:00 至次日 01:00查全，以上结果可能不全，或含有不符合的流水。" in shown and len(results(shown)) == 1
+        assert "22:00 至次日 01:00" in results(shown)[0] and "3,000.00" in shown and "没有确认" not in shown and len(results(shown)) == 1, shown
     # Cut in two, they are all there.
     assert MARKED not in answer(question, {**right, "clock_to": "23:59"}, {**right, "clock_from": "00:00", "clock_to": "01:00"})
 

@@ -32,7 +32,8 @@ _LIMIT = re.compile("|".join((
 # 5月中付出 is the middle of it. 5月中超过三万的 may be all of May, and is not read.
 _PART = "[初底末]|[上中下]旬|中(?=[付转收支花])"
 _MARK = rf"(?:\d{{4}}年(?:\d{{1,2}}月(?:份|\d{{1,2}}[日号]|{_PART})?)?|\d{{4}}-\d{{1,2}}-\d{{1,2}}|\d{{1,2}}月(?:份|\d{{1,2}}[日号]|{_PART})?)"
-_PERIOD = re.compile(rf"(?<![\d\-/.])从?{_MARK}(?:[到至~～—](?:{_MARK}|\d{{1,2}}[日号]))?(?:(?<=[年月日号])|(?![\d\-/.]))(?:以后|之后|以来|开始|起(?![诉初来])|以前|之前|前(?![后一二两三四五六七八九十几\d]))?")
+# Whether 5月以后 has May in it nobody can tell: only a day takes 以后 and 以前.
+_PERIOD = re.compile(rf"(?<![\d\-/.])从?{_MARK}(?:[到至~～—](?:{_MARK}|\d{{1,2}}[日号]))?(?:(?<=[年月日号])|(?![\d\-/.]))(?:以来|开始|起(?![诉初来])|(?<=[日号\d])(?:以后|之后|以前|之前|前(?![后一二两三四五六七八九十几\d])))?")
 _TOTAL = "一共|总共|合计|总计|加起来|共"
 _OUT, _IN = "付给|转给|付出去?|支出|转出去?|花|付款|付", "收款|收到|收进来?|收入|进账|转入|收"
 _WAY = f"{_OUT}|{_IN}|转(?!账)"
@@ -315,15 +316,17 @@ def short(facts):
 
 
 def search(facts):
-    """The program's own search for a question read to its last word, where no search kept to the days it names, or None."""
-    if not any(one.kind == "days" for one in short(facts)[0]):
+    """The program's own search for a question read to its last word, where no search kept to the days and hours it names, or None."""
+    if not any(one.kind in ("days", "hours") for one in short(facts)[0]) or not read(facts.question, *facts.books, {*facts.own, *facts.parties})[0]:
         return None
     names = {*facts.own, *facts.parties}
     if re.search("[N谁他她]", _plain(facts.question, names)):
         return None
-    (start, stop), limit, way = read(facts.question, *facts.books, names)
+    (start, stop), limit, ways = read(facts.question, *facts.books, names)
+    if ways and len(ways) > 1:
+        return None  # 十点 may be of the morning or the evening.
     return {"when": f"{start}至{stop}" if start != stop else f"{start}", **{name: f"{value:f}" for name, value in (limit or {}).items()},
-            **({"clock_from": way[0], "clock_to": way[1]} if way else {}), **({one: "本方"} if (one := side(facts)) else {})}
+            **({"clock_from": ways[0][0], "clock_to": ways[0][1]} if ways else {}), **({one: "本方"} if (one := side(facts)) else {})}
 
 
 def whole(facts):

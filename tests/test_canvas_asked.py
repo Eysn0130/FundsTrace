@@ -215,7 +215,7 @@ def test_days_of_the_week_are_read(text, rest, days):
     assert canvas_dates.weekly(text)[:2] == (rest, days)
 
 
-@pytest.mark.parametrize("text", ["上周二", "下周二", "本周二", "第一个周二", "周二三百元", "周二三笔", "周二日均", "周三一", "5月", "周转", "周一和上周三"])
+@pytest.mark.parametrize("text", ["上周二", "下周二", "本周二", "第一个周二", "周二三百元", "周二三笔", "周二日均", "周三一", "周二三十元以上的付款", "周五六十元以上的支出", "周一二季度的支出", "周二三倍", "周二三月", "5月", "周转", "周一和上周三"])
 def test_what_is_no_day_of_every_week_is_not_read(text):
     assert canvas_dates.weekly(text) is None
 
@@ -256,7 +256,7 @@ def test_an_end_that_cuts_off_the_last_day_is_sent_back_and_not_shown(lenient, q
     ("都有哪些转账？", "SELECT flow_no FROM ledger_rows", "全案共 22 笔，都在查询结果里")])
 def test_the_model_s_own_table_says_what_it_was_limited_to(lenient, question, sql, words):
     said, _, shown = lenient(question, sql)
-    assert "没有查全" not in said[0] and LIST in shown and "程序没有核对" in shown and words in shown, shown
+    assert "没有查全" not in said[0] and LIST in shown and words in shown and ("程序没有核对" in shown) is ("都在查询结果里" not in shown), shown
 
 
 @pytest.fixture
@@ -287,7 +287,7 @@ def test_the_other_party_of_a_payment_is_looked_up(told, calls):
 @pytest.mark.parametrize("calls", [[{}], [{}, "SELECT flow_no FROM ledger_rows WHERE amount > 100"]])
 def test_nobody_is_shown_the_whole_case_beside_a_person(told, calls):
     _, shown = told("周二从来没还过钱，对吗？", *calls, {"party": "测试周二"})
-    assert "测试周二" in results(shown)[0] and not any(WHOLE in one or LIST in one for one in results(shown)) and "没有列出" in shown
+    assert "测试周二" in results(shown)[0] and not any(WHOLE in one or LIST in one for one in results(shown)) and "没有列出" not in shown
 
 
 def test_the_whole_case_stays_where_it_is_asked_for(told):
@@ -309,7 +309,7 @@ def test_a_query_that_names_no_payment_is_no_answer(lenient):
 @pytest.mark.parametrize("wider", [{"when": "5月", "payer": "本方"}, {"when": "5月"}, {}, {"payer": "本方"}])
 def test_nothing_on_the_day_asked_for_comes_first(told, wider):
     _, shown = told("5月13日付了几笔？", {"when": "5月13日", "payer": "本方"}, wider)
-    assert shown.startswith("**没有查到符合条件的流水**：付款方：本方；时间：2026-05-13") and len(results(shown)) == 1 and "没有列出" in shown, shown
+    assert shown.startswith("**没有查到符合条件的流水**：付款方：本方；时间：2026-05-13") and len(results(shown)) == 1 and "没有列出" not in shown, shown
 
 
 def test_more_days_stay_where_they_are_asked_for(told):
@@ -350,8 +350,10 @@ def test_the_month_asked_for_as_well_is_shown(told):
 
 @pytest.mark.parametrize("sql, words", [
     ("CAST(time AS date) = '2026-05-12' AND amount > 100", "时间在 2026-05-12；金额超过 100。"), ("time::date BETWEEN '2026-05-01' AND '2026-05-31' AND summary LIKE '%费%'", "时间从 2026-05-01 到 2026-05-31；摘要含“费”。"),
-    ("currency IN ('CNY','USD') AND 100 < amount", "币种是 CNY、USD 之一；金额超过 100。"), ("time >= '2026-05-01' AND abs(amount) > 5", "时间从 2026-05-01 起。其他条件未核对。"),
-    ("amount > 100 OR summary = '费'", "查询条件：未核对。"), ("contains(summary, '费') AND own_name <> 'x'", "摘要含“费”；本方户名不是 x。")])
+    ("currency IN ('CNY','USD') AND 100 < amount", "币种是 CNY、USD 之一；金额超过 100。"), ("time >= '2026-05-01' AND abs(amount) > 5", "时间从 2026-05-01 起。查询还有别的条件，程序没能确认。"),
+    ("amount > 100 OR summary = '费'", "程序没能确认"), ("contains(summary, '费') AND own_name <> 'x'", "摘要含“费”；本方户名不是 x。"),
+    ("time > '2026-06-01'", "时间晚于 2026-06-01 0 点。"), ("time::date > '2026-06-01'", "时间晚于 2026-06-01。"),
+    ("NOT EXISTS (SELECT 1 FROM ledger_rows b WHERE b.flow_no=ledger_rows.flow_no AND b.summary LIKE '%费%')", "程序没能确认")])
 def test_the_conditions_are_said_in_the_person_s_words(lenient, sql, words):
     _, _, shown = lenient("最近都有哪些转账？", f"SELECT flow_no FROM ledger_rows WHERE {sql}")
     assert words in shown and not re.search("SELECT|WHERE|CAST|AND|LIKE|\"", shown), shown
@@ -412,3 +414,49 @@ def test_a_role_is_no_name(told):
 def test_the_way_asked_for_stands_first_though_nothing_was_paid(told):
     _, shown = told("5月12日（周二）付了几笔？", {"when": "5月12日"}, {"when": "5月12日", "payer": "本方"})
     assert results(shown)[0].startswith("**没有查到符合条件的流水**：付款方：本方；时间：2026-05-12") or "没有查到" in shown.splitlines()[0], shown
+
+
+@pytest.mark.parametrize("sql", [
+    "SELECT a.flow_no FROM ledger_rows a LEFT JOIN (SELECT flow_no f FROM ledger_rows WHERE amount>1000) b ON f=a.flow_no",
+    "SELECT flow_no FROM (SELECT flow_no, payee_name AS payer_name FROM ledger_rows) WHERE payer_name = '测试海港代理'",
+    "SELECT a.flow_no FROM ledger_rows a JOIN ledger_rows b ON a.flow_no=b.flow_no AND b.amount > 1000",
+    "WITH a AS (SELECT * FROM ledger_rows WHERE amount > 1000) SELECT flow_no FROM a"])
+def test_only_a_plain_query_is_put_into_words(lenient, sql):
+    _, _, shown = lenient("最近都有哪些转账？", sql)
+    assert "程序没能确认这次查询的条件" in shown and "金额" not in shown.split("| ---")[0].split("| 时间")[0] and "付款方是" not in shown, shown
+
+
+@pytest.mark.parametrize("words", ["全部时间", "所有时间", "从开始到最后", "一直以来", "整个期间", "历史上"])
+def test_words_for_the_whole_time_are_no_limit(told, words):
+    said, shown = told(f"{words}付了多少？", {"when": words, "payer": "本方"})
+    assert "本方 付出共 14 笔" in shown and "没有按" not in shown and "读不出" not in said[0], shown
+
+
+@pytest.mark.parametrize("question", ["上个月付了多少？", "最近两周付了多少？"])
+def test_a_time_the_model_never_searched_by_is_named(told, question):
+    _, shown = told(question, {})
+    assert "没有按“" in shown and "|" not in shown, shown
+
+
+def test_a_pair_leads_to_both_of_its_rows(told):
+    _, shown = told("有没有同样金额一出一进的？", {"by": "同额往返"})
+    assert "SYN0003，[A.csv 第 4 行](ftrow:3)" in shown and "SYN0009，[A.csv 第 10 行](ftrow:9)" in shown, shown
+
+
+def test_a_payment_listed_twice_is_said_to_be_one(told):
+    _, shown = told("5月12日（周二）付了几笔？", {"when": "5月12日", "payer": "本方"}, {"when": "5月12日"})
+    assert (shown.count("| SYN0009 |") > 1) is ("流水 SYN0009 在上面不止一项结果里列出" in shown), shown
+    _, shown = told("5月有几笔流水？", {"when": "5月"})
+    assert "不止一项结果" not in shown
+
+
+def test_nothing_on_a_day_nobody_asked_about_is_not_told(told):
+    _, shown = told("5月12日收了几笔？", {"when": "5月2日"}, {"when": "5月12日", "payee": "本方"})
+    assert "2026-05-02" not in shown and "SYN0009" in shown, shown
+
+
+def test_completeness_is_said_once(lenient):
+    _, _, shown = lenient("从6月15日到最后一天一共有几笔流水？", "SELECT flow_no FROM ledger_rows WHERE time >= '2026-06-15'")
+    assert "程序数过，本案在 2026-06-15 至 2026-06-30 共 4 笔，都在查询结果里。" in shown and "不能当作" not in shown, shown
+    _, _, shown = lenient("从6月15日到最后一天一共有几笔流水？", "SELECT flow_no FROM ledger_rows WHERE epoch(time) >= epoch(TIMESTAMP '2026-06-15')")
+    assert "不能当作已经查全" in shown and "都在查询结果里" not in shown, shown

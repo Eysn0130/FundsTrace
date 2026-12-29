@@ -38,7 +38,7 @@ _CURRENCY = re.compile("元|块|人民币|美元|港币")
 
 WEEK = "周[一二三四五六日天]"
 # 每周二, 所有周二, 5月的周二, 周二那天 and 周一到周五 are days.
-_DAY = re.compile(rf"(?<![每上下本这逢日号个按的)）])(?<!所有)(?<![到至])(?<!每周)(?<!个月)({WEEK})(?![(（]\d|那天|这天|当[天日]|[全整]天|\d{{1,2}}[:点时]|晚|夜|早|上午|下午|中午|凌晨|白天|[到至](?:周|[一二三四五六日天](?!月))|[、,，和与]?{canvas_dates.MORE})")
+_DAY = re.compile(rf"(?<![每上下本这逢日号个按的)）])(?<!所有)(?<![到至])(?<!每周)(?<!个月)({WEEK})(?![(（]\d|那天|这天|当[天日]|[全整]天|\d{{1,2}}[:点时]|晚|夜|早|上午|下午|中午|凌晨|白天|[到至](?:周|[一二三四五六日天](?!月))|[、,，和与]?(?:{canvas_dates.MORE}))")
 _DATED = re.compile(r"\d[日号]|\d{1,4}[-./]\d{1,2}(?![\d.]*[万千百亿元块%])")  # 3.5万 is no date.
 _BY_WEEKDAY = re.compile(r"dayname|dayofweek|isodow|weekday|yearweek|extract\s*\(\s*dow|date_part\s*\(\s*'(?:iso)?dow|\bdow\b|%[aAwu]", re.I)
 
@@ -282,11 +282,26 @@ def unapplied(facts):
     plain = re.sub(r"\s", "", facts.question)
     if facts.undated and re.sub(r"\s", "", facts.undated) in plain and not any(one.endswith(re.sub(r"\s", "", facts.undated)) for one in facts.parties):
         return re.sub(r"\s", "", facts.undated)
-    word = re.search(rf"[上下本这]*个?(?:第[一二三四五]个)?{canvas_dates._WEEK}[一二三四五六日天末]+", plain)
+    word = re.search(rf"[上下本这]*个?(?:第[一二三四五]个)?{canvas_dates._WEEK}(?:[一二三四五六日](?:{canvas_dates.MORE})?|[天末])"
+                     r"|[上下本这]个?(?:月|周|星期|礼拜|季度)(?!初|底|末)|昨天|前天|今天|最近(?:[一二两三四五六七八九十几半\d]+个?)(?:天|日|周|星期|礼拜|月|季度|年)", plain)
     return word[0] if word else ""
 
 
 _FULL = re.compile("全案|本案|占|比例|整个案")
+
+
+def beside(facts, one):
+    """Whether a search was for days the question does not speak of: that nothing is there tells the person nothing."""
+    from . import canvas_free
+    if one.days is None or not facts.books or not all(facts.books):
+        return False
+    if (days := of_week(facts)) is None:
+        if not (asked := canvas_free.span(facts.question, facts.books)):
+            return False
+        days = range(asked[0].toordinal(), asked[1].toordinal() + 1)
+        if asked == tuple(facts.books) and not canvas_limits._PERIOD.search(facts.question):
+            return True
+    return not one.days & frozenset(days)
 
 
 def _wider(facts):
