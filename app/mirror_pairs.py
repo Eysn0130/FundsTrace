@@ -6360,8 +6360,14 @@ def _pair_group(case_id, members, verdict, facts):
             if payers[0]["trade_time"] == payees[0]["trade_time"] else None)
     group = _group(payers, payees, _precision(case_id, members), keys=keys)
     # Several such pairs can share the anchor: the clocks of both records tell them apart.
-    times = [row["trade_time"].isoformat(sep=" ") for row in (payers[0], payees[0])]
-    return {"group_key": group["key"], "score_same": group["score"], "facts": {**group["facts"], **facts, "times": times},
+    sides = (payers[0], payees[0])
+    times = [row["trade_time"].isoformat(sep=" ") for row in sides]
+    # For the screen alone, side by side with ``times``: the day whose midnight that record states.
+    shown = time_precision.written_midnights(case_id, {row["id"]: row["trade_time"] for row in sides if row["trade_time_utc"] is None})
+    midnights = [[stamp[:10]] if row["id"] in shown or row["trade_time_utc"] is not None and stamp.endswith(" 00:00:00") else []
+                 for row, stamp in zip(sides, times)]
+    return {"group_key": group["key"], "score_same": group["score"],
+            "facts": {**group["facts"], **facts, "times": times, **({"written_midnights": midnights} if any(midnights) else {})},
             "verdict": verdict, "oversize": False, "payer_ids": [str(payers[0]["id"])],
             "payee_ids": [str(payees[0]["id"])], "member_ids": sorted(map(str, group["members"]), key=int)}
 

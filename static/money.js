@@ -52,5 +52,10 @@
     if (!from || !to || from === to) return from || to;
     return `${from} — ${from.length > 10 && to.length > 10 && from.slice(0, 10) === to.slice(0, 10) ? to.slice(11) : to}`;
   }
-  root.FundsTime = Object.freeze({ day, text, span });
+  /** The time one side of a hop check compared: `name` is credit or debit. A day compared alone says so, unless the
+   * original writes its midnight out (analytics.show_check_midnights). */
+  function compared(check, name) {
+    return `${check[`${name}_time`] || '未确定'}${check[`${name}_written_midnight`] ? ' 00:00:00' : check[`${name}_time_precision`] === 'date' ? '（仅日期）' : ''}`;
+  }
+  root.FundsTime = Object.freeze({ day, text, span, compared });
 })(typeof globalThis === 'undefined' ? self : globalThis);

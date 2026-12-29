@@ -590,13 +590,19 @@ def _line_evidence(case_id, rows):
     members = event_resolution.members(case_id, [row["id"] for row in rows]) if confirmed else []
     ids = {member["flow_id"] for member in members if member["event_id"] in confirmed}
     proved = _ordered([row for row in rows if str(row["id"]) in ids])
-    stamps = [transaction_time.text(row["trade_time"]) for row in proved if row.get("trade_time")]
+    timed = [row for row in proved if row.get("trade_time")]
+    stamps = [transaction_time.text(row["trade_time"]) for row in timed]
     # Do not place a date-only or unqualified observation ahead of a clock in
     # a different basis. The source dates remain available in each record.
     comparable = len({transaction_time.basis(row) for row in proved if row.get("trade_time")}) <= 1
     notes = [row.get("review_fields", {}).get("remark") for row in proved]
     summaries = [row.get("summary") for row in proved]
-    return funds, booked, {"times": [stamps[0], stamps[-1]] if stamps and comparable else [],
+    times = [stamps[0], stamps[-1]] if stamps and comparable else []
+    # A bound's midnight is stated where every payment there writes it out (_decorate_rows marks them).
+    midnights = [day for day in dict.fromkeys(stamp[:10] for stamp in times)
+                 if (there := [row for row, stamp in zip(timed, stamps) if stamp == f"{day} 00:00:00"])
+                 and all(row.get("trade_time_utc") or day in row.get("written_midnights", ()) for row in there)]
+    return funds, booked, {"times": times, **({"written_midnights": midnights} if midnights else {}),
                    "remarks": list(dict.fromkeys(filter(None, notes)))[:6],
                    "summaries": list(dict.fromkeys(filter(None, summaries)))[:6]}
 

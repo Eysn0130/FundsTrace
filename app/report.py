@@ -124,7 +124,8 @@ def _hop_checks(item):
     """The pair of times compared on each transit account, as the conclusion used them."""
     lines = []
     for check in item.get("hop_checks") or []:
-        sides = [(check.get(f"{side}_time") or "未确定") + ("（仅日期）" if check.get(f"{side}_time_precision") == "date" else "")
+        sides = [(check.get(f"{side}_time") or "未确定")
+                 + (" 00:00:00" if check.get(f"{side}_written_midnight") else "（仅日期）" if check.get(f"{side}_time_precision") == "date" else "")
                  + _time_source_note(check.get(f"{side}_time_source")) for side in ("credit", "debit")]
         lines.append(f"<br><span class='small'>{check.get('display_account', check['account'])}：入账 {sides[0]} → 出账 {sides[1]}"
                      f"（{_HOP_ORDERS[check['order']]}）</span>")

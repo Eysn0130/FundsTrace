@@ -524,6 +524,9 @@ test('pairs listed for one anchor name the clocks of their two records', () => {
   assert.equal(toldSame.basis, '付 10:00:00 · 收 10:00:30 · 两侧相差 30 秒 · CNY 100.00');
   // A clock not known is its day alone, never 00:00:00.
   assert.equal(markup([pair('u', '2', '2026-01-02 00:00:00', null, 'same', {})])[0].basis, '已认定，再点撤回 · 付 2026-01-02 10:00:00 · 收 2026-01-02 · CNY 100.00');
+  // The midnight one record writes out stands beside the day of the other.
+  assert.equal(markup([pair('w', '2', '2026-01-02 00:00:00', null, 'same', { times: ['2026-01-02 00:00:00', '2026-01-02 00:00:00'], written_midnights: [['2026-01-02'], []] })])[0].basis,
+    '已认定，再点撤回 · 付 2026-01-02 00:00:00 · 收 2026-01-02 · CNY 100.00');
   for (const [seconds, gap] of [[0, '不足 1 秒'], [8, '8 秒'], [119, '1 分钟 59 秒'],
       [120, '2 分钟'], [121, '2 分钟 1 秒'], [3661, '1 小时 1 分钟 1 秒']]) {
     const entry = pair('gap', '2', '', seconds, null, {});

@@ -488,7 +488,7 @@ const hopOrders = { credit_first: '先入后出', debit_first: '先出后入', u
 function timeSourceNote(source, label = '') { return timeSources[source] ? `（${label}${timeSources[source]}）` : ''; }
 function hopChecks(item) {
   return (item.hop_checks || []).map(check => {
-    const side = name => `${esc(check[`${name}_time`] || '未确定')}${check[`${name}_time_precision`] === 'date' ? '（仅日期）' : ''}${timeSourceNote(check[`${name}_time_source`])}`;
+    const side = name => `${esc(FundsTime.compared(check, name))}${timeSourceNote(check[`${name}_time_source`])}`;
     return `<br><span class="hint">${esc(check.display_account || check.account)}：入账 ${side('credit')} → 出账 ${side('debit')}（${hopOrders[check.order] || '先后未定'}）</span>`;
   }).join('');
 }

@@ -489,9 +489,31 @@ def _project_results(rows, result_key, group):
                 item["value"] = None
     for (item, _), undecided in zip(counted, _undecided([selected for _, selected in counted])):
         item["undecided_groups"] = undecided
+    case_id = rows[0].get("case_id") if rows else None
+    if case_id is None:  # Rows of no stored case have no originals to read.
+        return
     sequences = {"paths": "path", "cycles": "edges"}
-    _show_midnights(rows[0].get("case_id") if rows else None, stated,
-                    [(item, item[sequences[result_key]]) for item, _ in counted] if result_key in sequences else [])
+    _show_midnights(case_id, stated, [(item, item[sequences[result_key]]) for item, _ in counted] if result_key in sequences else [])
+    show_check_midnights(case_id, [check for item, _ in counted for check in item.get("hop_checks") or ()], rows)
+
+
+def show_check_midnights(case_id, checks, flows):
+    """Name each side of ``checks`` whose compared day is a midnight the original writes out, for screens and the
+    report to state it so. The day alone was compared: precision and order stay as they are."""
+    rows, sides = {str(row["id"]): row for row in flows}, []
+    for check in checks:
+        for side in ("credit", "debit"):
+            if check[side + "_time_precision"] == "date":
+                row = rows[str(check[side + "_id"])]
+                entries = row.get("_ledger_entries")
+                # The records _ledger_clock read: the fact itself, the account's own entry, or all that agree.
+                sides.append((check, side, [row] if entries is None else
+                              [entries[check["account"]]] if entries.get(check["account"]) is not None else row["_entries"]))
+    shown = time_precision.written_midnights(case_id, {
+        int(record["id"]): record["trade_time"] for *_, records in sides for record in records}) if sides else set()
+    for check, side, records in sides:
+        if all(int(record["id"]) in shown for record in records):
+            check[side + "_written_midnight"] = True
 
 
 def _show_midnights(case_id, stated, sequences):
@@ -500,7 +522,7 @@ def _show_midnights(case_id, stated, sequences):
     compared by it."""
     bare = {int(record["id"]): record["trade_time"] for _value, record in stated
             if record.get("_day_only") and record.get("trade_time")}
-    shown = time_precision.written_midnights(case_id, bare) if bare and case_id is not None else set()
+    shown = time_precision.written_midnights(case_id, bare)
     if not shown:
         return
     unread = set()

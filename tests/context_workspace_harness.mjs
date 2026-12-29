@@ -557,6 +557,16 @@ test('relationship summary shows only count and money and keeps actual date prec
   assert.doesNotMatch(cells(h.rows()[1])[4].textContent, /时刻未证/);
 });
 
+test('the times on a line state a written midnight, and the day alone where the clock is unknown', () => {
+  const h = harness(), times = ['2026-10-16 00:00:00', '2026-10-17 00:00:00'];
+  const line = (meta, format = 'long') => h.run(`contextLineTime(${JSON.stringify(meta)}, '${format}')`);
+  assert.equal(line({ times }), '2026年10月16日 – 2026年10月17日');
+  assert.equal(line({ times, written_midnights: ['2026-10-17'] }), '2026年10月16日 – 2026年10月17日 00:00:00');
+  assert.equal(line({ times, written_midnights: ['2026-10-17'] }, 'short'), '2026年10月16日 – 2026年10月17日');
+  assert.equal(line({ times: [times[0], '2026-10-17 09:08:07'] }), '2026年10月16日 – 2026年10月17日 09:08:07');
+  assert.deepEqual([line({ times: [] }), line(undefined)], ['—', '—']);
+});
+
 test('a reviewed relation states each currency of its lines, their sum and their difference', async () => {
   const h = harness(), data = result(), line = (cnt, ...totals) => ({ cnt, total: null, amount_totals: totals.map(([currency, amount]) => ({ currency, amount })) });
   data.anchor = { ...data.anchor, id: null }; data.review.kind = 'edge';

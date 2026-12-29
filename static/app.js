@@ -7809,7 +7809,7 @@ function mirrorGroupBasis(group) {
   if (multi) return `付款方 ${fmtCount(facts.payer_count)} 条 · 收款方 ${fmtCount(facts.payee_count)} 条 · 每条 ${money}${conflicts}`;
   // A pair a rule folded, or one the user answered, names its two records'
   // clocks: several of them can hold the same anchor.
-  const [paid, received] = Array.isArray(facts.times) ? facts.times.map(stamp => FundsTime.text({ trade_time: String(stamp) })) : [];
+  const [paid, received] = Array.isArray(facts.times) ? facts.times.map((stamp, side) => FundsTime.text({ trade_time: String(stamp), written_midnights: facts.written_midnights?.[side] })) : [];
   const sameDay = paid?.length > 10 && received?.length > 10 && paid.slice(0, 10) === received.slice(0, 10);
   const clocks = paid && received ? `付 ${esc(sameDay ? paid.slice(11) : paid)} · 收 ${esc(sameDay ? received.slice(11) : received)} · ` : '';
   const pair = facts.pairs?.[0];
@@ -8419,15 +8419,15 @@ async function loadContext() {
   if (!request.edge && ['pair', 'trace'].includes(value.review.model_check?.domain)) watchContextCheck(request, value.review.model_check);
 }
 
-function contextLineTime(times, format) {
-  if (!times?.length) return '—';
+function contextLineTime(meta, format) {
+  if (!meta?.times?.length) return '—';
   const formatStamp = stamp => {
-    const text = FundsTime.text({ trade_time: stamp });
+    const text = FundsTime.text({ trade_time: stamp, written_midnights: meta.written_midnights });
     const iso = /^(\d{4})-(\d{2})-(\d{2})(.*)$/.exec(text);
     if (!iso) return text;
     return `${iso[1]}年${iso[2]}月${iso[3]}日${format === 'long' ? iso[4] : ''}`;
   };
-  return [...new Set(times.map(formatStamp))].join(' – ');
+  return [...new Set(meta.times.map(formatStamp))].join(' – ');
 }
 
 function contextFundsMarkup(directions, options = {}, aggregate = true) {
@@ -8435,7 +8435,7 @@ function contextFundsMarkup(directions, options = {}, aggregate = true) {
     const booked = directions?.booked?.[direction], meta = directions?.annotations?.[direction];
     const countLabel = booked ? `${fmtCount(booked.cnt)} 笔` : '—';
     const amountLabel = booked ? totalLabel(booked.amount_totals, booked.total).replaceAll('\n', ' / ') : '—';
-    const time = options.time ? `<small>${esc(contextLineTime(meta?.times, options.format))}</small>` : '';
+    const time = options.time ? `<small>${esc(contextLineTime(meta, options.format))}</small>` : '';
     const remark = options.remark ? `<small>备注 ${esc(meta?.remarks?.join(' / ') || '—')}</small>` : '';
     const summary = options.summary ? `<small>摘要 ${esc(meta?.summaries?.join(' / ') || '—')}</small>` : '';
     return `<span class="context-fund-line ${direction}">
