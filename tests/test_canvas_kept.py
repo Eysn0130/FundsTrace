@@ -184,10 +184,20 @@ def test_which_way_the_money_went(question, way):
 
 
 @pytest.mark.parametrize("words, days", [
-    ("上个月", "2026年11月1日到2026年11月30日"), ("本月", "2026年12月1日到2026年12月31日"), ("端午节", "2026年6月19日"), ("最近7天", "2026年12月23日到2026年12月29日")])
+    ("上个月", "2026年11月1日到2026年11月30日"), ("本月", "2026年12月1日到2026年12月31日"), ("端午节", "2026年6月19日"), ("端午假期", "2026年6月19日到2026年6月21日"), ("清明小长假", "2026年4月4日到2026年4月6日"), ("清明节放假那三天", "2026年4月4日到2026年4月6日"), ("最近7天", "2026年12月23日到2026年12月29日")])
 def test_the_calendar_counts_from_today(words, days):
     found = canvas_dates.ranges(words, date(2026, 4, 2), date(2026, 6, 30))
     assert found == canvas_dates.ranges(days, date(2026, 4, 2), date(2026, 6, 30))
+
+
+def test_days_off_that_are_set_anew_each_year_are_not_guessed():
+    assert "元旦假期" in canvas_dates.years("2026年元旦假期付了多少", "2026-01-01", "2026-06-30")
+
+
+@pytest.mark.parametrize("question", ["请列示5月的全部付款", "把5月的付款逐笔调出来瞅瞅", "嗯，顺便报一下5月付了多少", "烦请查明5月有无任何付款"])
+def test_words_that_only_make_the_request_are_not_named(told, question):
+    shown = told(question, {"when": "5月", "payer": "本方"})[2]
+    assert shown.startswith("**付款方：本方；时间：2026-05-01 至 2026-05-31**"), shown
 
 
 @pytest.mark.parametrize("text, plain", [("周二三到五点付了多少", "周二的3点到5点"), ("周二和周三付了多少", "周二和周三")])

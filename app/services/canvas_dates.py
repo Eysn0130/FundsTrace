@@ -218,7 +218,7 @@ _FIXED = {"元旦": "0101", "情人节": "0214", "妇女节": "0308", "劳动节
           "双11": "1111", "双十二": "1212", "双12": "1212", "平安夜": "1224", "618": "0618", "六一八": "0618", "圣诞": "1225"}
 _LUNAR = {"春节": (0, -1, 6), "过年": (0, -1, 6), "除夕": (0, -1, -1), "元宵": (0, 14, 14), "端午": (1, 0, 0), "七夕": (2, 0, 0), "中秋": (3, 0, 0), "重阳": (4, 0, 0)}
 _FEAST = "|".join(sorted([*_FIXED, *_LUNAR, "清明"], key=len, reverse=True))
-_HOLIDAY = re.compile(rf"(?:(\d{{4}})年的?)?(?:(?<![\u4e00-\u9fff])|(?<=[年在从到至于是他她我方时了和及与跟或的日号月]))(?<!\d)(?P<name>{_FEAST})(?!\d)(?![共起万千百元块笔个次条月日号一二两三四五六七八九十])节?(?:小?长?假期?间?|放假)?(?:期间|当天|当日|那天)?")
+_HOLIDAY = re.compile(rf"(?:(\d{{4}})年的?)?(?:(?<![\u4e00-\u9fff])|(?<=[年在从到至于是他她我方时了和及与跟或的日号月]))(?<!\d)(?P<name>{_FEAST})(?!\d)(?![共起万千百元块笔个次条月日号一二两三四五六七八九十])节?(?:(?:小?长?假期?间?|放假)(?:的?那[几两三]天)?)?(?:期间|当天|当日|那天)?")
 
 
 def _feast(name, year):
@@ -232,6 +232,13 @@ def _feast(name, year):
         return None
     day = date(year, int(_MOON[year][which][:2]), int(_MOON[year][which][2:]))
     return day + timedelta(first), day + timedelta(last)
+
+
+def _days_off(day):
+    """The days off around a feast of one day: with the weekend beside it, or three days where it falls on one. On a Tuesday
+    or Thursday they are set anew each year, and nothing is said."""
+    before, after = {0: (2, 0), 2: (0, 0), 4: (0, 2), 5: (0, 2), 6: (1, 1)}.get(day.weekday(), (None, None))
+    return None if before is None else (day - timedelta(before), day + timedelta(after))
 
 
 def _written(first, last):
@@ -303,6 +310,8 @@ def _calendar(text, first=None, last=None):
         if span and re.search("当[天日]$", match[0]):
             day = span[0] + timedelta(match["name"] in ("春节", "过年"))  # 五一当天 is one day, not the days off.
             span = (day, day)
+        elif span and "假" in match[0] and match["name"] in ("清明", "端午", "中秋", "元旦"):
+            span = _days_off(span[0])
         return put(match, _written(*span)) if span else match[0]
 
     def part(match):
