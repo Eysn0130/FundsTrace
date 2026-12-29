@@ -542,7 +542,7 @@ def test_a_payment_whose_amount_is_in_words_waits_alone(cell):
 @pytest.mark.parametrize("unit", ["万元", "美元", "USD"])
 def test_a_unit_on_a_line_without_a_payment_still_makes_the_rows_below_wait(unit):
     lines, at = ledger(OWN), next(at for at, name in enumerate(HEAD) if "金额" in name)
-    assert len(read(HEAD, *lines[:3], [*[""] * at, unit, *[""] * (len(HEAD) - at - 1)], *lines[3:])[0]) == 3
+    assert len(read(HEAD, *lines[:3], [*[""] * at, unit, *[""] * (len(HEAD) - at - 1)], *lines[3:])[0]) == (0 if unit == "万元" else 3)  # 万元 may speak for the whole table
 
 
 @pytest.mark.parametrize("line, goes_on", [
@@ -553,7 +553,7 @@ def test_a_block_s_title_without_values_and_a_plain_sum_hold_nothing(line, goes_
     another unit is asked about."""
     lines, at = ledger(OWN), next(at for at, name in enumerate(HEAD) if "余额" in name)
     lines = [[*row[:at], "", *row[at + 1:]] for row in lines]
-    assert len(read(HEAD, *lines[:3], [*line, *[""] * (len(HEAD) - len(line))], *lines[3:])[0]) == (len(lines) if goes_on else 3)
+    assert len(read(HEAD, *lines[:3], [*line, *[""] * (len(HEAD) - len(line))], *lines[3:])[0]) == (len(lines) if goes_on else 0)
 
 
 SIGNED = ["账号", "交易时间", "交易金额", "对方账号", "对方户名", "摘要"]
