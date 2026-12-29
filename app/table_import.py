@@ -5478,7 +5478,7 @@ _PLAIN_MONEY = re.compile(r"-?\d+(?:\.\d+)?")
 
 
 # A character that says what a column holds: a heading with one of them is explained, though no field reads it.
-_SAYS_SOMETHING = re.compile(r"[日时期间号费行码额款币类型态名址构点道人注要明果因率次数别式途户卡证摘备端柜员网序单票据折册钞汇冲状留部门局省市区县国籍性职邮电话商场所标志识附言描述流水机方借贷进出信息地手往来件]|查询条件|[a-z]{3}|(?:ip|id|no\.?)$", re.I)
+_SAYS_SOMETHING = re.compile(r"[日时期间号费行码额款币类型态名址构点道人注要明果因率次数别式途户卡证摘备端柜员网序单票据折册钞汇冲状留部门局省市区县国籍性职邮电话商场所标志识附言描述流水机方借贷进出信息地手往来件]|查询条件|结存|[a-z]{3}|(?:ip|id|no\.?)$", re.I)
 _HEADING_UNIT = re.compile(r"[十百千万亿萬億]|k\b|usd|美元|港[元币]|欧元|日元", re.I)
 _SECOND_OF_ITS_KIND = re.compile(r"(?:(?<![0-9])[2-9]|[(（][2-9二三乙丙bc][)）])$", re.I)
 _SAYS_MONEY = re.compile(r"[额款金价费元]|amount|amt|sum", re.I)
@@ -11428,7 +11428,8 @@ def _booked_clock(row, candidates):
             text = _plain_stamp(_text(_value(row, item)))
             stamp = _time(text)
             clock = stamp.time() if stamp is not None else table_financial.clock(text)
-            if item.get("posting_date_only") and clock not in (None, dt.time.min):
+            if (item.get("posting_date_only") or table_structure_reading.clocks_and_parties() and item.get("time_role") == "posting") and clock not in (
+                    None, dt.time.min):
                 return text
     return ""
 
