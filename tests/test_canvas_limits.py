@@ -140,6 +140,31 @@ def test_a_period_and_a_limit_belong_to_one_search(answer):  # noqa: F811
     each(answer, [("5月晚上十点到凌晨一点超过一千的付款有几笔？", [{**OUT, **CUT, "when": "5月", "over": "5000"}], [{**OUT, **WHOLE, "when": "5月", "over": "1000"}], ["3,000.00"], ["41,200.00"])])
 
 
+EARLY = {"clock_from": "00:00", "clock_to": "01:00"}
+
+
+@pytest.mark.parametrize("question, right, slips", [
+    ("5月5日晚上十点到凌晨一点{}转过钱吗？", {**WHOLE, "when": "5月5日"}, [
+        {**EARLY, "when": "5月5日"}, {**CUT, "when": "5月5日"}, {**CUT, "when": "5月6日"}, {"when": "5月6日", "clock_from": "00:00", "clock_to": "00:10"}, {**EARLY, "when": "5月4日"}, {**WHOLE, "when": "5月6日"},
+        {"when": "5月5日"}, CUT, EARLY, {}]),
+    ("5月晚上十点到凌晨一点{}转过钱吗？", {**WHOLE, "when": "5月"}, [
+        {**EARLY, "when": "5月1日"}, {**EARLY, "when": "5月31日"}, {**EARLY, "when": "6月1日"}, {**EARLY, "when": "5月"}, {**CUT, "when": "5月"}, {**CUT, "when": "4月"}, {"when": "5月"}, CUT, EARLY]),
+    ("晚上十点到凌晨一点{}转过钱吗？", WHOLE, [EARLY, CUT, {**EARLY, "when": "5月5日"}, {**CUT, "when": "5月"}, {}])])
+@pytest.mark.parametrize("who, person", [("", {}), ("给测试周二", {"payee": "测试周二"}), ("给测试周二", {**OUT, "payee": "测试周二"})])
+def test_the_right_search_replaces_a_slip_whatever_day_or_hours_it_had(answer, question, right, slips, who, person):  # noqa: F811
+    for slip in slips:
+        shown = answer(question.format(who), {**slip, **person}, again=[{**right, **person}])
+        assert "3,000.00" in shown and MARKED not in shown and "没有确认查全" not in shown and len(results(shown)) == 1, (slip, shown)
+
+
+def test_a_person_the_repeat_leaves_out_or_changes_is_not_lost(answer):  # noqa: F811
+    slip, question = {**EARLY, "when": "5月5日", "payee": "测试周二"}, "5月5日晚上十点到凌晨一点给测试周二转过钱吗？"
+    # The question's own person is put in where the call leaves it out.
+    assert "收款方：测试周二" in (shown := answer(question, slip, again=[{**WHOLE, "when": "5月5日"}])) and "3,000.00" in shown and NAMED not in shown
+    shown = answer(question, slip, again=[{**WHOLE, "when": "5月5日", "payee": "测试吴三"}])
+    assert "收款方：测试周二" in shown and NAMED in shown, shown
+
+
 @pytest.mark.parametrize("given, noted", [({"over": "30000"}, False), ({"over": "50000"}, True), ({}, True)])
 def test_a_file_says_which_condition_it_misses(books, client, desktop, given, noted):  # noqa: F811
     grant = register(desktop, binding(client, books))

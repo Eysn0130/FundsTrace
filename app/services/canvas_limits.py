@@ -6,7 +6,7 @@ A search that misses the condition is told to the model once, together with the 
 missed then is named in the answer.
 """
 from calendar import monthrange
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from decimal import Decimal
 import re
 
@@ -213,18 +213,15 @@ def short(facts):
     return missing, [facts.searches[at] for at in sorted(wrong)] if missing else []
 
 
-def righted(facts, cut):
-    """The searches whose hours stopped short, with the days and amounts of the question where theirs were wrong."""
-    asked, _ = _asked(facts, facts.searches)
-    days = next((one.held for one in asked if one.kind == "days"), None)
-    wrong = {facts.searches[at].block: kinds for at, kinds in _look(facts, facts.searches)[1].items()}
-    return [replace(one, given=dict(_rest(one, "amount")) if "amount" in wrong.get(one.block, ()) else one.given,
-                    days=days if "days" in wrong.get(one.block, ()) else one.days) for one in cut]
+def whole(facts):
+    """Whether the question is read to its last word, and so says by itself what a right search is."""
+    return bool(_asked(facts, facts.searches)[0])
 
 
 def replaced(facts, cut):
-    """Whether the model, sent back, kept to every condition, and what it had asked about before is still asked about."""
-    if short(facts)[0]:
+    """Whether the model, sent back, kept to every condition of the question, hours searched whole included, and whoever the
+    slips in `cut` asked about is still asked about. What days or hours a slip had does not matter."""
+    if not facts.searches or canvas_hours.short(facts)[0] or short(facts)[0]:
         return False
     return all(any(_rest(one, "amount") >= _rest(old, "amount") for one in facts.searches) for old in cut)
 
