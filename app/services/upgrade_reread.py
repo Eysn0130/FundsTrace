@@ -368,13 +368,16 @@ from .cases import ServiceError
 #      account, and 6200990000000000001.0 is that number without its decimal: formerly an account of its own, whose
 #      payments could count twice. The other party is read under more headings (对手账/卡号, 转出户名, bare 对方).
 #      An original whose columns change by this waits for the user, its earlier reading still counted.
-REREAD_GENERATION = 88
+#  89  amount-sign-reading-v30: a table whose balance is a debt or whose title names a ledger between two companies waits
+#      with one question; formerly every payment of it was counted the other way round. A card's table that names itself
+#      and whose rows prove it (消费 raises the balance, 还款 lowers it) is read as a card's. No other table changes.
+REREAD_GENERATION = 89
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {88: "fc1249450b906b3b4a3617ab8baaeb20"}
+READINGS_PINNED = {89: "b5c0023a06bc5b403d6ee7f0965ba3f0"}
 
 
 def readings_digest():

@@ -878,3 +878,11 @@ def test_an_earlier_reading_keeps_the_company_as_a_unit_it_does_not_know():
     for version, known in ((True, True), (25, True), (24, False), (23, False)):
         with table_structure_reading.reading(version):
             assert (table_movement_units._statement("单位：云岭信息技术有限公司") is None) is known, version
+
+
+def test_a_company_s_cash_book_counts_its_debit_side_as_money_in(upload):
+    counted, waits, _ = of_company(upload, "单位：云岭信息技术有限公司", "银行存款日记账", ("贷方金额", "借方金额"))
+    assert (sums(counted), waits) == ({1: "50.00", 2: "-20.00", 3: "70.00", 4: "-30.00"}, {})
+    # A bank's own statement of the same company: its debit side is money out.
+    counted, waits, _ = of_company(upload, "单位：云岭信息技术有限公司", heads=("借方金额", "贷方金额"))
+    assert (sums(counted), waits) == ({1: "50.00", 2: "-20.00", 3: "70.00", 4: "-30.00"}, {})
