@@ -356,3 +356,13 @@ def test_what_a_cell_under_a_code_heading_says(cell, holds):
     from app import table_import
 
     assert table_import._sum_under_a_code(cell) is holds
+
+
+@pytest.mark.parametrize("heading, cell, waits", [
+    *(("某栏", cell, True) for cell in ("柒美元", "柒港元", "付柒", "收柒", "支付柒元", "美元柒", "柒付")), *(("某栏", cell, False) for cell in ("一月付", "一次付", "第三方收款", "二维码收款")),
+    *((heading, cell, True) for heading in ("支出说明", "支付备注", "支出摘要") for cell in ("支付肆拾元整", "支付40元", "付柒")),
+    ("支出说明", "工资代发", False), ("备注", "支付肆拾元整", False)])
+def test_a_sum_in_words_or_in_a_remark_on_the_other_side_speaks_against_a_zero(heading, cell, waits):
+    raw = f"账号,交易日期,收入金额,对方账号,{heading}\n6200990000000000001,2024-03-01,0,6000990000000000011,{cell}\n6200990000000000001,2024-03-02,5.00,6000990000000000011,\n".encode()
+    reasons = read(raw)["stats"]["reason_counts"]
+    assert reasons["transaction_valid"] == 1 and ("zero_amount" in reasons) is not waits
