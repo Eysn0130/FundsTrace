@@ -47,6 +47,18 @@ def test_two_equal_loans_in_the_batches_of_a_third_are_asked(client, make_case, 
     assert undecided_count(case) == count
 
 
+@pytest.mark.parametrize("count,days", [(16, 0), (16, 1), (16, 3), (16, 45), (5, 3)])
+def test_a_batch_taken_days_later_on_the_third_is_asked(client, make_case, count, days):
+    """One batch may take two accounts on Friday and the third on Monday: an issued number names it at any distance."""
+    loan = _loan(count=count)
+    larger = [(at + timedelta(days=days), *row) for at, *row in _loan(2, count)]
+    case = make_case()
+    register(client, case, _table("loans.csv", [(ACCOUNT, _rows(loan)), (THIRD, _rows(loan))]))
+    register(client, case, _table("third.csv", [(OTHER_CARD, _rows(larger))]))
+    _count(client, case, loan * 2 + larger, 3 * count)
+    assert undecided_count(case) == count
+
+
 @pytest.mark.parametrize("order", list(permutations(range(3))))
 def test_the_third_account_tells_in_every_order(client, make_case, order):
     """The third account stands in a file of its own; a file that does not bear on the loans comes too."""
