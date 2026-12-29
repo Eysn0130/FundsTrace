@@ -208,7 +208,7 @@ def test_a_lone_d_follows_the_pair_under_every_heading_that_names_the_direction(
     assert _sides(plan) == ("100.00", "60.00", 0)
 
 
-@pytest.mark.parametrize("beside", ["-", "无", "X", "期初", "(D/J)", "收付"])
+@pytest.mark.parametrize("beside", ["-", "无", "期初", "(D/J)", "收付", "方向不明"])
 @pytest.mark.parametrize("heading", ["借贷标志", "借贷方向", "D/C"])
 def test_a_text_between_the_heading_and_its_letters_hides_no_pair(client, make_case, heading, beside):
     from openpyxl import Workbook
@@ -239,3 +239,27 @@ def test_a_batch_tells_the_others_its_pair_below_an_opening_row():
         bundle.writestr("a.csv", "\n".join([lines[0], "6200990000000000001,2024-03-01,0.00,-,,", *lines[1:]]) + "\n")
     told = table_archive.parse(io.BytesIO(raw.getvalue()), upload_notes=[], structure_reading=True, amount_sign=True)
     assert told[table_archive.UPLOAD_NOTES_KEY]["notes"] == [table_archive.LETTER_NOTES["pair"]]
+
+
+@pytest.mark.parametrize("later, cells", [
+    ("账号,交易日期,交易金额,渠道,对方账号,对方户名,借贷标志", ["6200990000000000001,2024-03-05,5.00,D,6200990000000000003,合成乙,借",
+                                                "6200990000000000001,2024-03-06,5.00,J,6200990000000000003,合成乙,借"]),
+    ("账号,姓名,开户日期,渠道", ["6200990000000000001,合成甲,2020-01-01,D", "6200990000000000002,合成乙,2020-01-02,J"])])
+def test_letters_of_another_column_below_an_older_table_are_no_pair(client, make_case, later, cells):
+    """They stand under 渠道 of the second table, not under the 借贷标志 of the first."""
+    from openpyxl import Workbook
+
+    from test_automatic_table_import import preview
+
+    sheets, ledger = Workbook(), later.endswith("借贷标志")
+    first = flagged(["借", "贷"], balances=False)
+    if first[0].split(",").index("借贷标志") != 3:
+        first = ["账号,交易日期,交易金额,借贷标志,对方账号", "6200990000000000001,2024-03-01,10.00,借,6200990000000000003",
+                 "6200990000000000001,2024-03-02,20.00,贷,6200990000000000003"]
+    for sheet, lines in ((sheets.active, [*first, "", later, *cells]), (sheets.create_sheet(), flagged(["D"] * 3, balances=False))):
+        for line in lines:
+            sheet.append(line.split(","))
+    book = io.BytesIO()
+    sheets.save(book)
+    summary = preview(client, make_case(), book.getvalue(), "letters.xlsx")["table_summary"]
+    assert summary["currency_direction_totals"] == {"CNY": {"in": "20.00", "out": "80.00" if ledger else "70.00"}}
