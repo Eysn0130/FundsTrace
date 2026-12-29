@@ -21,7 +21,13 @@ One second, which one of the two writes more finely    as two rows of one second
 
 Rows of two files meet one to one, those that write most alike first. What one file lists several times within minutes are
 payments of their own and are never compared with each other. That two files agree otherwise keeps no pair quiet: each
-of them should list both payments."""
+of them should list both payments.
+
+A row that says 冲正 and nothing else of it, and repeats the way, number and balance of a payment, is no late print of that
+payment: ``case_reversals`` finds which one it takes back, or asks. The same holds for 冲账 with a minus and the payment's
+own number, which prove it there. Any other wording (冲正后重发, 冲正业务手续费, 冲账 alone) stands on payments as well and stays
+asked, and so does a pair where another earlier row may be the payment (``_taken_back``)."""
+import re
 from collections import defaultdict, deque
 from datetime import time, timedelta
 from functools import lru_cache
@@ -29,7 +35,7 @@ from heapq import merge
 from itertools import combinations, islice
 from typing import NamedTuple
 
-from . import account_identity, db
+from . import account_identity, db, table_amount_sign as sign
 from .services import import_posting_overlap
 
 # Rows that share a number or a balance are compared so far apart: clocks that differ stay within a day.
@@ -165,6 +171,33 @@ class _Slot:
         return any((there, here) in left for here, there in left)
 
 
+# The words a row that takes a payment back says of itself; another word beside one (冲正后重发, 冲销借款) says something else.
+_PLAIN = re.compile("(?:转账|转帐|交易)?(?:" + "|".join(sign.REVERSAL_WORDS) + ")(?:交易)?")
+_AGAIN = re.compile("[重补補再]")
+
+
+def _plain(text):
+    """Whether cells say that the row takes a payment back, and none of them says more of a reversal or a new payment."""
+    cells = [cell.strip() for cell in text.split("；") if cell.strip()]
+    return any(map(_PLAIN.fullmatch, cells)) and not any(
+        _AGAIN.search(cell) or not _PLAIN.fullmatch(cell) and (sign.reversal(cell) or sign.offset(cell)) for cell in cells)
+
+
+def _taken_back(slot, books, one, other):
+    """Whether the later of two rows takes a payment back, and of all rows before it only the earlier may be that payment.
+    Where the two write one number, that is what tells which rows may be, however long before."""
+    first, second = (one, other) if one["moment"] <= other["moment"] else (other, one)
+    number = second["number"] if first["number"] == second["number"] else ""
+    if first["back"] or not (second["back"] == "word" or second["back"] == "minus" and number):
+        return False
+    if number and any(moment < second["moment"] and moment != first["moment"] for moment in books.numbered[second["own"], second["paid"], number]):
+        return False
+    return not any(row["id"] != first["id"] and not row["back"] and second["moment"] - WITHIN < row["moment"] <= second["moment"]
+                   and (not number or row["number"] == number)
+                   and not (row["moment"] == first["moment"] and _alike(row, first) and slot.files[row["id"]].isdisjoint(slot.files[first["id"]]))
+                   for row in slot.rows)
+
+
 def _mark(row):
     return row["number"], row["balance"], row["other"], row["called"]
 
@@ -202,10 +235,11 @@ class _Books:
             if row["balances"] > 1 or row["n"] == 1:
                 self.moves.add((row["own"], row["file"]))
         numbered = sorted({slot.rows[0]["own"] for slot in slots if any(row["number"] for row in slot.rows)})
-        lists = defaultdict(list)
+        lists, self.numbered = defaultdict(list), defaultdict(set)
         for row in db.q_raw(setup + " select own,file,moment,paid,number from placed where number<>''",
                             [case_id, numbered, case_id, case_id]) if numbered else ():
             lists[row["own"], row["file"]].append((row["moment"], row["paid"], row["number"]))
+            self.numbered[row["own"], row["paid"], import_posting_overlap.stated_trade_no({"trade_no": row["number"]})].add(row["moment"])
         # In each file by itself: the other file writes the same number at another time.
         self.issued = {}
         for place, listed in lists.items():
@@ -287,7 +321,7 @@ def _matched(slot, books):
             for later in islice(listed, at + 1, None):
                 if later["moment"] - row["moment"] >= WITHIN or weighed == WEIGHED:
                     break
-                if _comparable(row, later) and slot.loose(row, later):
+                if _comparable(row, later) and slot.loose(row, later) and not _taken_back(slot, books, row, later):
                     weighed += 1
                     if (told := _tell(row, later, books, files)) and told[0] != TIME:
                         found[row["id"], later["id"]] = row, later, told
@@ -305,7 +339,7 @@ def _matched(slot, books):
     def told(one, other):
         """What two rows close in time share, or None. What they write is weighed once for all rows that write it."""
         first, second = (one, other) if (one["moment"], one["id"]) <= (other["moment"], other["id"]) else (other, one)
-        if not _comparable(first, second) or second["moment"] - first["moment"] > CLOSE:
+        if not _comparable(first, second) or second["moment"] - first["moment"] > CLOSE or _taken_back(slot, books, first, second):
             return None
         if _finer(first, second):
             return (found := _tell(first, second, books, files)) and found[0] == TIME and found or None
@@ -393,6 +427,24 @@ def _in_turn(left, right, told):
     return taken
 
 
+def _backs(case_id, rows):
+    """{flow: how a file writes that it takes a payment back}: "word" for 冲正 and nothing else of it, "minus" for 冲账 with
+    a minus, "" for any other wording of a reversal."""
+    found = {}
+    for row in db.q_raw(f"""
+            select fs.flow_id,json_extract_string(r.details_json,'$.{sign.ROLE_FIELD}') as role,json_extract_string(r.details_json,'$.{sign.POSTING_FIELD}') posting
+            from (select unnest(?::bigint[]) id) l join flow_sources fs on fs.case_id=? and fs.flow_id=l.id
+            join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
+            join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+            where r.disposition in ('imported','duplicate') and contains(r.details_json,'"{sign.POSTING_FIELD}"')""", [sorted(rows), case_id]):
+        posting = sign.read_posting(row["posting"]) or {}
+        if row["role"] == "reversal" and not posting.get("offset"):
+            found[row["flow_id"]] = "word" if _plain(rows[row["flow_id"]]["summary"]) else ""
+        elif posting.get("offset"):
+            found[row["flow_id"]] = "minus" if posting["sign"] == "-" else ""
+    return found
+
+
 def pairs(case_id):
     """Every ``Pair`` of the case."""
     from .same_side_pairs import _filled, _vouched, _zeros_alone
@@ -407,7 +459,9 @@ def pairs(case_id):
     _filled(case_id, list(rows.values()))
     zeros = _zeros_alone(case_id, {row["id"] for row in rows.values() if row["balance"] == 0})
     vouched = _vouched(case_id, {row["id"] for row in rows.values() if row["number"]})
+    backs = _backs(case_id, rows)
     for row in rows.values():
+        row["back"] = backs.get(row["id"], "")
         number = import_posting_overlap.stated_trade_no({"trade_no": row["number"]})
         row["number"] = number if number.strip("0") and row["id"] not in vouched else ""
         row["balance"] = None if row["id"] in zeros else row["balance"]

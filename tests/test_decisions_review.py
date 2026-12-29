@@ -1,5 +1,6 @@
 """G5: the first round of review (the "+1"), synthetic only, no model process."""
 from contextlib import contextmanager
+from decimal import Decimal
 import json
 
 import pytest
@@ -554,6 +555,10 @@ def test_cold_weak_direction_requires_its_actual_investigation_attempt(client, m
     assert len(provider.prompts) == 2 and not db.q_raw("select 1 from flows")
 
 
+DIRECTED = [{"amount": Decimal(amount), "payer_account": "SYN-A" if way == "J" else "", "payee_account": "" if way == "J" else "SYN-A"}
+            for amount, way in (("100.25", "J"), ("22.50", "D"), ("3.00", "J"), ("4.00", "D"))]
+
+
 @pytest.mark.parametrize("second", [.68, .95])
 @pytest.mark.parametrize("forget", [True, False])
 def test_frozen_manual_direction_is_rechecked_as_the_users_decision(
@@ -586,7 +591,9 @@ def test_frozen_manual_direction_is_rechecked_as_the_users_decision(
     current = repreview(client, case, original, column_decisions=[choice]).raise_for_status().json()
     assert import_queue.settle(client.app, 15)
     result = complete(client, case, current, ready=True)["result"]
-    assert result["ok"] == 2 and result["model_mapping"][0]["basis"] == "manual_override"
+    # The user named the column, so D is 贷 (in) and J is 借 (out) in all four rows (ruling of 2026-12-28 on D and J).
+    assert result["ok"] == 4 and result["model_mapping"][0]["basis"] == "manual_override"
+    assert db.q_raw("select amount,payer_account,payee_account from flows where case_id=? order by trade_time", [case]) == DIRECTED
     [saved] = db.q_raw("select * from import_column_memory")
     if forget:
         assert client.delete(f"/api/v1/import-column-memory/{saved['header_sha256']}/direction").status_code == 204
@@ -613,7 +620,7 @@ def test_frozen_manual_direction_is_rechecked_as_the_users_decision(
     response = client.post(url, json={**body, "ready_revision": latest}).raise_for_status().json()
     assert not response["committed"] and response["preview"]["mapping"]["direction"] == current["mapping"]["direction"]
     assert active_sources(case) == [source]
-    assert len(db.q_raw("select id from flows where case_id=?", [case])) == 2
+    assert db.q_raw("select amount,payer_account,payee_account from flows where case_id=? order by trade_time", [case]) == DIRECTED
 
     assert response["preview"]["ready_evidence"]["revision"] not in (first, latest)
     assert db.q_raw("select * from import_column_memory") == before
