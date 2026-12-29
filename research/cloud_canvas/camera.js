@@ -5,12 +5,20 @@ window.addEventListener('DOMContentLoaded',()=>{
   const apply=window.applyCanvasSnapshot;
   const info=window.canvasCamera={restored:0,declined:0};
   function overview() {
-    return !state.graphView.visibleIds && !graphViewIsFiltered() &&
+    return !state.screenFailed && !state.screenRefreshRequired &&
+      !state.graphView.visibleIds && !graphViewIsFiltered() &&
       !window.FundsInvestigation?.active?.() && !layoutJob && !state.graphLoading;
+  }
+  function observation(id) {
+    // The same decimal ID can cross the read boundary as a safe integer or
+    // a lossless string. Other JSON types never identify a source row.
+    if (typeof id!=='string' && !Number.isSafeInteger(id)) return null;
+    const token=String(id);
+    return /^[1-9]\d{0,18}$/.test(token) && BigInt(token)<=9223372036854775807n ? token : null;
   }
   function valid(snap,context) {
     const v=snap?.display?.canvasLabCamera, data=state.lastGraph, g=state.graph;
-    if (!context || !isCurrentCase(context) || !context.canvasId || !overview() ||
+    if (!context || !isCurrentCase(context) || !context.canvasId || !g || g.destroyed || !overview() ||
         snap?.case_id!==context.caseId || snap?.view?.scope!=='all' || snap.view.mode!=='overview' ||
         !data?.membership_digest || !data.analysis_revision ||
         v?.version!==1 || v.digest!==data.membership_digest ||
@@ -39,8 +47,9 @@ window.addEventListener('DOMContentLoaded',()=>{
       const key=edgeKey(e), members=pairs.get(key);
       if (!members || !Array.isArray(e.ids) || e.ids.length!==members.length) return false;
       pairs.delete(key);
-      const ids=new Set(members.map(String));
-      if (ids.size!==members.length || e.ids.some(id=>!ids.delete(String(id)))) return false;
+      const ids=new Set(members.map(observation));
+      if (!members.length || ids.size!==members.length || ids.has(null) ||
+          e.ids.some(id=>!ids.delete(observation(id))) || ids.size) return false;
     }
     const m=v.matrix;
     if (!Array.isArray(m) || m.length!==9 || !m.every(Number.isFinite) || m[0]!==m[4] ||
@@ -73,14 +82,20 @@ window.addEventListener('DOMContentLoaded',()=>{
     const collect=window.__collectSnapshot;
     if (typeof collect!=='function') return;
     window.__collectSnapshot=async function(options) {
-      const context=caseContext(), g=state.graph, data=state.lastGraph;
+      const context=caseContext(), g=state.graph, data=state.lastGraph, view=state.graphView;
       const matrix=g?.get('group')?.getMatrix()?.slice();
+      const width=g?.getWidth(),height=g?.getHeight(),index=view?.index,revision=view?.revision;
+      const digest=data?.membership_digest,analysis=data?.analysis_revision,resolution=data?.resolution_revision;
+      const eligible=options?.scope==='all' && g && !g.destroyed && view && data && overview();
       const snap=await collect.apply(this,arguments);
-      if (snap && options?.scope==='all' && snap.view?.mode==='overview' && overview() &&
-          isCurrentCase(context) && data===state.lastGraph && g===state.graph &&
-          matrix && matrix.every((v,i)=>v===g.get('group').getMatrix()?.[i])) {
-        snap.display.canvasLabCamera={version:1,width:g.getWidth(),height:g.getHeight(),matrix,
-          digest:data.membership_digest,resolution:data.resolution_revision??null};
+      if (eligible && snap?.display && snap.view?.mode==='overview' && snap.view.scope==='all' &&
+          snap.case_id===context.caseId && snap.view.analysis_revision===analysis &&
+          isCurrentCase(context) && data===state.lastGraph && g===state.graph && !g.destroyed &&
+          view===state.graphView && index===view.index && revision===view.revision &&
+          analysis===data.analysis_revision && resolution===data.resolution_revision &&
+          digest===data.membership_digest && overview() && width===g.getWidth() && height===g.getHeight() &&
+          matrix?.length===9 && matrix.every((v,i)=>Number.isFinite(v) && v===g.get('group').getMatrix()?.[i])) {
+        snap.display.canvasLabCamera={version:1,width,height,matrix,digest,resolution:resolution??null};
       }
       return snap;
     };

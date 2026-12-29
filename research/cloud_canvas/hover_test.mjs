@@ -56,6 +56,12 @@ for (const changeBinding of [
   ()=>{state.graphView={...state.graphView};},
   ()=>{state.graph={...state.graph};},
   ()=>{state.lastGraph={};},
+  ()=>{state.lastGraph.membership_digest='new';},
+  ()=>{state.lastGraph.analysis_revision='new';},
+  ()=>{state.lastGraph.resolution_revision='new';},
+  ()=>{state.graphView.index={};},
+  ()=>{state.screenRefreshRequired=true;},
+  ()=>{state.screenFailed=true;},
   ()=>{state.graphView.exportDepth=1;},
   ()=>{state.graphView.surfacePan=true;},
   ()=>{allowed=false;},
@@ -65,6 +71,7 @@ for (const changeBinding of [
   changeBinding();
   flush();
   assert.equal(paintCount,1,changeBinding.toString());
+  state.screenRefreshRequired=state.screenFailed=false;
   state.graphView.exportDepth=0;
   state.graphView.surfacePan=false;
   allowed=autopaint=true;

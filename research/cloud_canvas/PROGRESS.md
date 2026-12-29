@@ -121,3 +121,9 @@ The 501-counterparty browser case started at 14:15 UTC. All 1002 observations we
 [The live node run](INTERACTION.md#a-visible-original-for-each-of-1002-observations-on-one-node) finished at 16:57 UTC. Each of the 1002 observation IDs opened its actual article through the native review. Checked every ordered cell, file, physical row and DOM entry. Median / p95 / worst through closing were 9350.90 / 12333.63 / 16593.89 ms. The review dominated. The final collected heap was 0.85 MiB above the opening heap. The different final page prevents a leak inference. All 501 incident pairs, both repeated originals, removal, undo, redo and undo passed.
 
 Next exercise negative controls for retired scene updates, unsafe observation tokens on saved camera reads, snapshot and hover invalidation. Then run the new live caption chooser and directed source oracle, the large offline reader sweep, serial matched edits, gestures, memory and focused regressions. No concurrent timed process remains from the source runs.
+
+## M49 · 2026-12-29 UTC · single-use scene plans and exact camera IDs
+
+[The interruption tests](INTERACTION.md#scene-and-snapshot-retirement) reproduced 54 missed guard expectations out of 76 before correction. Failed-screen snapshot, single-element array ID and pending hover controls failed too. Hold the authority fields by value. Require the active revision and publication on plan entry and during render, and validate source IDs before accepting a saved camera. All new checks passed on the corrected adapter. Both 120-step comparisons and the 30 row cases passed.
+
+Six serial browser checks passed including both smoke sizes, switch and conflict cases, lost receipt, stream supersession, 72-account cold camera and the 8000-account fractional cold clone and worker failures. Next run the live chooser on deliberately coincident labels and the additional directed source checks before the large export, performance, interaction and lifetime comparisons.

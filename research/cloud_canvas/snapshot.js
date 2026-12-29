@@ -73,7 +73,7 @@
       const valid=()=>isCurrentCase(context) && state.graph===graph && !graph.destroyed &&
         view===state.graphView && view.revision===revision && view.index===index &&
         data===state.lastGraph && stamp(data)===binding && !state.graphLoading && !layoutJob &&
-        !state.screenRefreshRequired && !view.visibleIds && !graphViewIsFiltered();
+        !state.screenRefreshRequired && !state.screenFailed && !view.visibleIds && !graphViewIsFiltered();
       window.canvasSnapshotCounts=null;
       if (!valid()) return null;
       const before=capture(graph,view);

@@ -50,6 +50,8 @@ await reject(()=>{context.caseId++;context.generation++;context.caseId--;context
 await reject(()=>{data.resolution_revision++;});
 await reject(()=>{data.analysis_revision='b';});
 await reject(()=>{data.membership_digest='n';});
+await reject(()=>{state.screenFailed=true;return ()=>{state.screenFailed=false;};});
+await reject(()=>{state.screenRefreshRequired=true;return ()=>{state.screenRefreshRequired=false;};});
 await reject(()=>{view.revision++;});
 await reject(()=>{view.index={};});
 await reject(()=>{state.lastGraph={...data};return ()=>{state.lastGraph=data;};});
@@ -64,4 +66,4 @@ filtered=true;
 const pass=collect();
 release(native);
 assert.equal(await pass,native);
-console.log('Exact node, bend and anchor, native metadata, 15 retired or inconsistent snapshots and filtered passthrough passed');
+console.log('Exact node, bend and anchor, native metadata, 17 retired or inconsistent snapshots and filtered passthrough passed');

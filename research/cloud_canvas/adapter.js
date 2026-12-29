@@ -5,7 +5,6 @@ window.installCanvasDelta = async function installCanvasDelta(url,fullControl) {
   const wasm=fullControl?null:(await WebAssembly.instantiateStreaming(fetch(url))).instance.exports;
   const original = FundsGraphView.createIndex;
   const append = window.appendGraphItems;
-  const plans = new WeakMap();
   const stats = {updates:0, patches:0, fallbacks:0, epoch:0};
   // Release the previous full graph as soon as its binding is discarded.
   // Only the latest publication can match the kernel's current epoch.
@@ -38,14 +37,21 @@ window.installCanvasDelta = async function installCanvasDelta(url,fullControl) {
     }
     return true;
   }
-  const compatible = (prev,graph) => prev && isCurrentCase(prev.context) &&
-    prev.data===state.lastGraph && prev.data.analysis_revision===graph.analysis_revision &&
-    prev.data.resolution_revision===graph.resolution_revision &&
+  // Keep the authority fields by value. A retained object reference alone
+  // cannot distinguish a revision edited in place or a retired candidate.
+  const currentFacts = p => p && p.data===state.lastGraph && isCurrentCase(p.context) &&
+    p.membership===p.data.membership_digest && p.analysis===p.data.analysis_revision &&
+    p.resolution===p.data.resolution_revision;
+  const compatible = (prev,graph) => currentFacts(prev) && prev.analysis===graph.analysis_revision &&
+    prev.resolution===graph.resolution_revision &&
     prev.slots.size===graph.nodes.length && graph.nodes.every(v=>prev.slots.has(v.account));
 
   function build(data) {
     const n=data.nodes.length,m=data.edges.length;
-    if (n+m>1100000 || !Array.isArray(data.tracked_ids)) return original(data);
+    if (n+m>1100000 || !Array.isArray(data.tracked_ids)) {
+      prior=new WeakMap();
+      return original(data);
+    }
     const last=prior.get(state.lastGraph);
     const prev=compatible(last,data)?last:null;
     const frame=typeof graphFrames==='undefined'?null:graphFrames.get(data);
@@ -128,8 +134,10 @@ window.installCanvasDelta = async function installCanvasDelta(url,fullControl) {
     const reusable=prev && prev.data.membership_digest && data.membership_digest &&
       prev.data.membership_digest!==data.membership_digest && removed===0 &&
       prev.idx.edgeKeys.size===data.edges.length && prev.idx===state.graphView.fullIndex;
-    if (reusable) plans.set(data,{context,idx,nodes,edges});
-    prior=new WeakMap([[data,{slots,context,idx,epoch,data,backing}]]);
+    const view=state.graphView;
+    const plan=reusable?{context,idx,nodes,edges,view,graph:state.graph,revision:view.revision}:null;
+    prior=new WeakMap([[data,{slots,context,idx,epoch,data,backing,plan,
+      membership:data.membership_digest,analysis:data.analysis_revision,resolution:data.resolution_revision}]]);
     Object.assign(stats,{epoch,updates:stats.updates+1,dirtyNodes:nodes.size,
       dirtyEdges:edges.size,rebuilt,removed,wasmBytes:wasm?.memory.buffer.byteLength||0});
     return idx;
@@ -163,8 +171,17 @@ window.installCanvasDelta = async function installCanvasDelta(url,fullControl) {
     }
     return changed;
   }
+  function ready(plan,inside=false) {
+    if (!plan || state.screenFailed || state.screenRefreshRequired || !plan.graph || plan.graph.destroyed ||
+        plan.graph!==state.graph || plan.view!==state.graphView || plan.view.fullIndex!==plan.idx) return false;
+    const publication=prior.get(state.lastGraph);
+    // renderGraph itself advances view.revision once before building models.
+    const revision=inside && plan.revision!==undefined ? plan.revision+1 : plan.revision;
+    return plan.view.revision===revision && currentFacts(publication) && publication.idx===plan.idx &&
+      (!inside || plan.view.index===plan.idx);
+  }
   function patch(graph,nodes,edges,nodeItems,edgeItems,changed) {
-    if (!active || active.idx!==state.graphView.index || !isCurrentCase(active.context))
+    if (!ready(active,true) || active.graph!==graph)
       return append(graph,nodes,edges,nodeItems,edgeItems,changed);
     const ns=partition(nodes,nodeItems,active.nodes,false);
     const dirty=active.edges;
@@ -181,18 +198,19 @@ window.installCanvasDelta = async function installCanvasDelta(url,fullControl) {
   }
   const render=window.renderGraph;
   window.renderGraph=function(rebinding,reconcile,options) {
-    const g=state.graph, v=state.graphView, plan=plans.get(state.lastGraph);
-    plans.delete(state.lastGraph);
-    if (!plan || rebinding || options?.restoringCanvas || state.forceRebuild || !state.graphInited ||
-        !isCurrentCase(plan.context) || v.visibleIds || graphViewIsFiltered() || v.fullIndex!==plan.idx ||
+    const g=state.graph, v=state.graphView, publication=prior.get(state.lastGraph);
+    const plan=publication?.plan;
+    if (publication) publication.plan=null;
+    if (!ready(plan) || rebinding || options?.restoringCanvas || state.forceRebuild || !state.graphInited ||
+        v.visibleIds || graphViewIsFiltered() ||
         v.nodeItems.size!==plan.idx.nodeIds.size || v.edgeItems.size!==plan.idx.edgeKeys.size ||
         ![...plan.idx.nodeIds].every(k=>v.nodeItems.has(k)) || ![...plan.idx.edgeKeys].every(k=>v.edgeItems.has(k)))
       return render.apply(this,arguments);
-    active=plan;
     const change=g.changeData, oldNodes=v.nodeItems, oldEdges=v.edgeItems;
     // Small scenes otherwise take changeData, even for a single value edit.
     // Keep production layout, labels, clipping, selection and camera handling.
     const reuse=window.prepareCanvasReuse?.(g,v,plan);
+    active=plan;
     let retained=false;
     g.changeData=function(data,...rest) {
       // G6 4.8.19 diffItems keeps existing node containers in place but
@@ -200,7 +218,7 @@ window.installCanvasDelta = async function installCanvasDelta(url,fullControl) {
       // Edge paint, hits and node-local incidence must follow that order too.
       const layer=g.get('edgeGroup'), children=layer?.get('children');
       const native=()=>change.call(this,data,...rest);
-      if (G6.version!=='4.8.19' || v.index!==plan.idx || g.get('enabledStack') ||
+      if (G6.version!=='4.8.19' || !ready(plan,true) || g.get('enabledStack') ||
           g.get('animate') || g.get('edgeMapper') || g.get('nodeMapper') || data.combos ||
           g.getCombos().length || !Array.isArray(data.edges) || !Array.isArray(data.nodes) ||
           data.edges.length!==oldEdges.size || data.nodes.length!==oldNodes.size ||
@@ -248,14 +266,14 @@ window.installCanvasDelta = async function installCanvasDelta(url,fullControl) {
       }
       for (const [node,list] of adj) node.set('edges',list);
       g.emit('afterchangedata');
-      reuse?.install();
+      if (ready(plan,true)) reuse?.install();
       return g;
     };
     try {
       const result=render.apply(this,arguments);
       // A local repaint can omit ink crossing the host boundary. Flush the
       // same version-guarded full draw as the workspace resize handler.
-      if (retained && isCurrentCase(plan.context)) {
+      if (retained && ready(plan,true)) {
         if (paintWorkspaceResize(g)) stats.fullDraws=(stats.fullDraws||0)+1;
         else g.paint();
       }

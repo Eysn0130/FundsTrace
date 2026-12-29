@@ -14,7 +14,7 @@
   function eligible(g,v) {
     return g && !g.destroyed && v?.index && !v.hoveredAccount && !v.hoveredEdge &&
       !host.hasAttribute('data-graph-hit') && state.graphInited &&
-      !v.exportDepth && !v.surfacePan && !v.movingArcs && g.get('autoPaint')!==false &&
+      !state.screenFailed && !state.screenRefreshRequired && !v.exportDepth && !v.surfacePan && !v.movingArcs && g.get('autoPaint')!==false &&
       graphCameraInteractionAllowed();
   }
   const observer=new MutationObserver(records=>{
@@ -23,13 +23,16 @@
     const g=state.graph,v=state.graphView;
     if (!eligible(g,v)) return;
     const revision=v.revision,publication=state.lastGraph,context=caseContext();
+    const facts=()=>[publication?.analysis_revision,publication?.resolution_revision,publication?.membership_digest];
+    const stamp=facts(),index=v.index;
     stats.scheduled++;
     // The native hover pass and its G6 draw are already queued. Coalesce
     // transitions and redraw only after leaving all targets in the live view.
     frame=requestAnimationFrame(()=>{
       frame=null;
       if (state.graph!==g || state.graphView!==v || v.revision!==revision ||
-          state.lastGraph!==publication || !isCurrentCase(context) || !eligible(g,v)) {
+          state.lastGraph!==publication || v.index!==index || !isCurrentCase(context) ||
+          facts().some((v,i)=>v!==stamp[i]) || !eligible(g,v)) {
         stats.cancelled++;
         return;
       }

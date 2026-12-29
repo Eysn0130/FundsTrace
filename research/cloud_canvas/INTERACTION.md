@@ -134,3 +134,24 @@ The browser counters were sampled before opening the observation list, at each p
 After the timed sequence, the 11 relationship pages covered all 501 unique keys with disjoint pairs and complete membership. The last relationship was opened by keyboard. Both articles matched again, giving 1004 successful article checks in total. The native menu then removed that pair, followed by undo, redo and undo. Those two repeat visits and history actions are outside the 1002 timing samples. The retained heap increased by 0.85 MiB, the DOM node count by 30 and the listener count by one. The initial page showed events and the final page showed two observations. These endpoints are distinct browser states and this test alone cannot establish a leak or its absence.
 
 The link checks here compare against the current graph and the synthetic pair declarations. The next control binds both endpoints separately to the imported raw accounts.
+
+## Scene and snapshot retirement
+
+A simulated interruption in the harness exposed a gap between computing a change set and rendering the matching publication. Two references to one mutable object could not prove that its metadata was unchanged. A deferred change set could also survive another index request. One captured publication now owns a single-use plan. Store the analysis revision, resolution revision and membership digest by value. Check the current binding, full index, graph, view, screen status and view revision before entering the retained renderer and again during the render. The application advances the revision exactly once before appending models. Loss of eligibility returns to the application's own rendering path.
+
+The deterministic Node test supplied 38 cases per index implementation, including the real Wasm module. Each case invoked the render twice to check single use. The uncorrected adapter failed 54 of the 76 expectations. Both updated arms passed all 76. Injected invalidations include a replacement carrying identical facts, an extra index, a projection, case and canvas A→B→A, and revision changes at entry and inside the renderer. These are deliberate interruptions in a test harness. They do not establish how often production has such a race. The separate 120-step comparisons of JS and Rust against the original index and the lazy edge dependencies also passed.
+
+Three further controls failed on the old code. A failed screen could return an enhanced snapshot. An in-place membership change still allowed a pending hover repaint. An array containing one wide observation ID passed camera validation through implicit string conversion. The corrected controls require a live publication and a positive decimal BIGINT token or a positive safe integer. Snapshot and camera tests passed 17 invalidations each. The hover settlement test accounted for all 21 scheduled callbacks without an invalid paint. Saved camera metadata is omitted on a stale capture. The application's underlying snapshot remains under its own authority.
+
+```bash
+node "$R/publication_guard_test.mjs" "$W"
+node "$R/camera_test.mjs"
+node "$R/snapshot_test.mjs"
+node "$R/hover_test.mjs"
+python -B "$R/binding_lab.py" --wasm "$W" --n 72
+python -B "$R/binding_lab.py" --wasm "$W" --n 8000 --stream
+```
+
+The served controls used the unchanged V6 Wasm. Workbench smoke at 72 and 8000 produced two patches each and zero fallbacks. The 72-account interleaving test passed reordered responses, both A→B→A switches, a superseded add, an actual 409 and a held write across a switch. A deliberately lost acknowledgement left one write and 73 members on reopen. At 8000, replacement of a full NDJSON read held after the first 39867 bytes left the latest graph in place. Cancellation was observed 2060.8 ms after replacement began and 0.7 ms after releasing the held read. These are distinct clocks and a single sample.
+
+Cold opening with the combined options at 72 matched all positions, current facts and saved camera. The 8000-account fractional-bend test passed the held, timeout, invalid and non-improving Worker cases. The final cold clone kept two automatic route changes and 11 placed labels. In the tested window 20 bodies and 40 text centers all picked correctly. The minimum measured font was 13 px. No overlap between text boxes or control occlusion was detected there.
